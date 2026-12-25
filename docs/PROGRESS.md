@@ -188,6 +188,38 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The new name in the code too, and folders for the core's sources — on `rename/bdsm` (PR #«NN»)
+
+The project is called Bounded Dissipative Solver and Modeler (BDSM) since 24 December (PR #71); until then it was PM Engine. ADR-0020 records
+the name. Now the code, the tools, the texts and the field guide have it too: namespace `bdsm`, `bdsmcore`, `bdsmtools` and `bdsmrender`
+for the three Python names, `BDSM_...` for macros and options. Nothing was renamed by hand that a script could do; the script is in the
+pull request's text. In this log the names have changed, and no date and no number.
+
+**Folders.** `core/src` has the folders of `core/include`: assemblies (with the two generated tables in `data/`), engine and resonators.
+
+**What no longer reads what it read:** scenes with `"schema": "pm-scene/2"`, saved states of the plug-in, and computed mode tables. A table
+is mended in place: its first eight bytes become `BDSMTAB` and a zero byte, its name ends in `.bdsmt`. Settings are looked for in the folder
+`BDSM`.
+
+**The frozen reference** of T21 is the same code as before. The script was run on the commit that it was frozen from, and the copy taken
+from there, so that the check still holds it against a commit.
+
+**The same bits.** T21's 42 scenes, in double and in single precision, each with and without flush-to-zero, give the same values as `main` before
+(8e55572): 168 runs, every public value hashed after every sample, and none differs. The nine reference takes are the same files, bit
+for bit, and the live step agrees with the frozen one.
+
+**Tests,** release preset: C++ 1151 of 1151, the comparison with the frozen reference and the mutants among them; Python 1052 passed, 5
+skipped, 1 deselected.
+
+**Benchmarks** (CPU time, medians, before and after in turns under the lock): nothing beyond the spread.
+
+| | Before | After |
+| --- | --- | --- |
+| one key on the bridge (`BM_BridgeKey`), 48 samples | 65 us | 68 us |
+| the piano at rest on the serial step, 32 samples | 1.23 ms | 1.22 ms |
+| the same with eight keys ringing | 1.21 ms | 1.19 ms |
+| the same, every step audited | 9.40 ms | 9.24 ms |
+
 ### CI: as many tests at once as the runner has cores (2026-12-24) — on `m3/ci-one-test-a-core`
 
 `main` at 9c98563 was red in one job. Under RealtimeSanitizer the live set's two runs over T21's library met their limit of

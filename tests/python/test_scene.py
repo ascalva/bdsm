@@ -297,7 +297,8 @@ def test_a_name_that_stands_twice_in_an_object_is_refused(tmp_path: Path) -> Non
     path = tmp_path / "twice.json"
     keys = '{"overrides": {"60": {"unison": 1}, "60": {"unison": 2}}}'
     path.write_text(
-        f'{{"schema": "bdsm-scene/2", "name": "n", "assembly": {{"type": "piano", "keys": {keys}}}}}'
+        '{"schema": "bdsm-scene/2", "name": "n", '
+        f'"assembly": {{"type": "piano", "keys": {keys}}}}}'
     )
     with pytest.raises(S.SceneError, match="'60' stands twice in one object"):
         S.load_scene(path)

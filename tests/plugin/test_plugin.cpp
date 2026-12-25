@@ -117,10 +117,10 @@ TEST_CASE("BDSM Piano: the identity placeholders are pinned", "[plugin][B30]") {
   // PLACEHOLDERS from plugin/identity.cmake. Change them there and here together, and only
   // before the first release: hosts find the plugin and its saved projects by them.
   CHECK(std::string_view(JucePlugin_Name) == "BDSM Piano");
-  CHECK(std::string_view(JucePlugin_Manufacturer) == "BDSM");
+  CHECK(std::string_view(JucePlugin_Manufacturer) == "Bounded Dissipative Solver and Modeler");
   CHECK(static_cast<std::uint32_t>(JucePlugin_ManufacturerCode) == fourcc("Bdsm"));
   CHECK(static_cast<std::uint32_t>(JucePlugin_PluginCode) == fourcc("Bdpn"));
-  CHECK(std::string_view(BDSM_TEST_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "org.example.bdsm.pmpiano");
+  CHECK(std::string_view(BDSM_TEST_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "org.example.bdsm.piano");
   CHECK(JucePlugin_IsSynth == 1);
   CHECK(JucePlugin_WantsMidiInput == 1);
   CHECK(JucePlugin_ProducesMidiOutput == 0);

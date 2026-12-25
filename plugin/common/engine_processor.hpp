@@ -39,9 +39,9 @@
 // The thread settings (thread_settings.hpp) are read at each prepare that is not on a real-time thread, from
 // the environment and from a file of the user's, which the plug-in never writes:
 //
-//   macOS   ~/Library/Application Support/<company>/<plug-in>.settings
+//   macOS   ~/Library/Application Support/BDSM/<plug-in>.settings
 //           (in a host that macOS keeps in a sandbox, ~ is the host's own container)
-//   Linux   ~/.config/<company>/<plug-in>.settings
+//   Linux   ~/.config/BDSM/<plug-in>.settings
 //
 // The file is JUCE's PropertiesFile: <PROPERTIES><VALUE name="threads" val="4"/></PROPERTIES>. The editor
 // that will set it comes later; until then a user makes the folder and the file by hand. The entry
@@ -89,6 +89,9 @@
 #include "worker_pool.hpp"
 
 namespace bdsm::plugin {
+
+/// The folder of the user's that holds every plug-in's settings file: the project's short name.
+inline constexpr const char* kSettingsFolder = "BDSM";
 
 /// What a plugin target tells the processor about itself. Static data.
 struct PluginInfo {

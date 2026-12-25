@@ -182,7 +182,8 @@ def test_a_patch_whose_lines_moved_or_changed_is_refused(tmp_path: Path) -> None
     # A patch that changes nothing is no mutant.
     same = tmp_path / "same.patch"
     same.write_text(
-        "--- a/core/include/bdsm/rt/sync.hpp\n+++ b/core/include/bdsm/rt/sync.hpp\n@@ -1,1 +1,1 @@\n"
+        "--- a/core/include/bdsm/rt/sync.hpp\n+++ b/core/include/bdsm/rt/sync.hpp\n"
+        "@@ -1,1 +1,1 @@\n"
         f" {text.splitlines()[0]}\n"
     )
     (tree / rel).write_text(text)

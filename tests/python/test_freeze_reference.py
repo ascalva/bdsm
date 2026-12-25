@@ -30,7 +30,9 @@ spec.loader.exec_module(fr)
 
 # A step in small: the two roots, a header of the core with two sources, one that nothing needs.
 FILES = {
-    "tests/cpp/t21/driver.hpp": '#include <vector>\n#include "bdsm/step.hpp"\n#include "scene.hpp"\n',
+    "tests/cpp/t21/driver.hpp": (
+        '#include <vector>\n#include "bdsm/step.hpp"\n#include "scene.hpp"\n'
+    ),
     "tests/cpp/t21/scenes.hpp": '  #  include "t21/scene.hpp"\n// #include "t21/nowhere.hpp"\n',
     "tests/cpp/t21/scene.hpp": '#include "bdsm/step.hpp"\n',
     "tests/cpp/t21/candidates.hpp": '#include "t21/driver.hpp"\n',

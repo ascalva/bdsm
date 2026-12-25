@@ -281,7 +281,7 @@ if(BDSM_PYTHON3)
   # patch changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include and
   # pools/workgroups/include, P6's W mutants): each patched copy's include root goes first on the binary's
   # include path. Or a header of the plug-ins' (plugin/common, P6.5's W17), the same way. Or a source of the
-  # core (core/src/*.cpp, P6.4's W13 and W14): the patched copy is compiled into the binary, and since it
+  # core (under core/src, P6.4's W13 and W14): the patched copy is compiled into the binary, and since it
   # defines all the original does, the linker takes nothing of that name from libbdsm_core.a. SUFFIX: another
   # binary of the same patch, from another source (a copy of its own).
   function(bdsm_add_mutant name source)
@@ -299,7 +299,7 @@ if(BDSM_PYTHON3)
         list(APPEND roots ${out}/${CMAKE_MATCH_1}/include)
       elseif(rel MATCHES "^plugin/common/[^/]+\\.hpp$")
         list(APPEND roots ${out}/plugin/common)
-      elseif(NOT rel MATCHES "^core/src/[^/]+\\.cpp$")
+      elseif(NOT rel MATCHES "^core/src/.+\\.cpp$")
         message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches the core's, the pools' or the "
                             "plug-ins' headers, or a source of the core")
       endif()

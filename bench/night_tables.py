@@ -409,7 +409,7 @@ def errors_in(path: Path) -> list[str]:
 
 
 def bench_file(path: Path, faults: list[str]) -> dict[str, float]:
-    """A bdsm_bench file's medians [ns]; none, and a fault, where it is not there or was cut short."""
+    """A bdsm_bench file's medians [ns]; none, and a fault, if it is not there or was cut short."""
     if not path.exists():
         faults.append(f"{path.name}: not there")
         return {}

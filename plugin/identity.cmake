@@ -11,11 +11,11 @@
 # reserved for examples (RFC 2606).
 
 # --- Shared by every BDSM plugin ----------------------------------------------------------
-set(BDSM_PLUGIN_COMPANY_NAME "BDSM")                   # PLACEHOLDER manufacturer name
-set(BDSM_PLUGIN_MANUFACTURER_CODE "Bdsm")                   # PLACEHOLDER: first letter upper-case, rest lower-case (AU, GarageBand)
+set(BDSM_PLUGIN_COMPANY_NAME "Bounded Dissipative Solver and Modeler")  # PLACEHOLDER manufacturer name
+set(BDSM_PLUGIN_MANUFACTURER_CODE "Bdsm")               # PLACEHOLDER: first letter upper-case, rest lower-case (AU, GarageBand)
 set(BDSM_PLUGIN_BUNDLE_ID_PREFIX "org.example.bdsm")    # PLACEHOLDER reverse-DNS prefix
 
 # --- BDSM Piano -----------------------------------------------------------------------------
-set(BDSM_PIANO_PRODUCT_NAME "BDSM Piano")                     # PLACEHOLDER plugin and file name
-set(BDSM_PIANO_PLUGIN_CODE "Bdpn")                          # PLACEHOLDER AU subtype: exactly one upper-case letter
-set(BDSM_PIANO_BUNDLE_ID "${BDSM_PLUGIN_BUNDLE_ID_PREFIX}.pmpiano")
+set(BDSM_PIANO_PRODUCT_NAME "BDSM Piano")               # PLACEHOLDER plugin and file name
+set(BDSM_PIANO_PLUGIN_CODE "Bdpn")                      # PLACEHOLDER AU subtype: exactly one upper-case letter
+set(BDSM_PIANO_BUNDLE_ID "${BDSM_PLUGIN_BUNDLE_ID_PREFIX}.piano")

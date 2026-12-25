@@ -250,8 +250,8 @@ def full_board(spec: Any, fs: int) -> Any:
     path = TABLES / recipe.file_name()
     if not path.exists():
         print(
-            f"bdsmrender: computing the full soundboard, once: about ten minutes and 14 GB of memory "
-            f"({path})",
+            "bdsmrender: computing the full soundboard, once: about ten minutes and 14 GB of "
+            f"memory ({path})",
             file=sys.stderr,
         )
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -349,8 +349,8 @@ def render_piano(
         raise SceneError(f"$.assembly: the piano cannot be built: {_why(e)}") from None
     if threads > 1:
         print(
-            "bdsmrender: note: a piano renders on one thread for now (its step on several is a later "
-            "one); the output is the same",
+            "bdsmrender: note: a piano renders on one thread for now (its step on several is a "
+            "later one); the output is the same",
             file=sys.stderr,
         )
     mics = len(assembly.get("mics", ()))
