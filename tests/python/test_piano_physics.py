@@ -1,8 +1,8 @@
 # -- Tests / The piano's physics: DESIGN.md's T3, T6, T7 and T9 on the whole instrument, and more --
 # OBJECT:    the assembled piano (pmcore.Piano) measured as an instrument: its energy over five
 #            seconds of playing, its strings' partials, its hammer's contact time, how a chord's
-#            partials beat, how long a damped string rings, and a string that rings because another
-#            was struck.
+#            partials beat, how long a damped string rings, a string that rings because another
+#            was struck, and a key on a computed board against the exact answer.
 # INVARIANT: the reference values are computed here from the physical inputs, never read back from
 #            the engine.
 # ENFORCED:  by themselves. T3's five seconds are marked slow (a minute and a half): CI runs the
@@ -17,7 +17,9 @@ row of the table, its hammer could meet two strings instead of three, a damper c
 wrong key. And T9 needs a second key: C3's strings, held without being struck, must take up energy
 from C4 through the bridge, and must not when their damper lies on them. Two more tests hold what
 is only wrong with many keys at once, or on some of them: unisons that all beat to one clock, and a
-partial that its damper does not stop.
+partial that its damper does not stop. And one test asks for everything between the hammer and the
+microphones at once: after the blow the piano is linear, so its sound can be worked out exactly
+without a time step, and compared.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ import pytest
 import pmcore
 from pmtools.analysis import features as F
 from pmtools.analysis import rod, t9
+from pmtools.fem import mode_table
 from pmtools.render.t19 import SplitMix64
 
 FS = 48000
@@ -197,6 +200,125 @@ def test_t7_c4s_contact_time_on_the_piano() -> None:
     d = np.array(durations)
     assert np.all((d >= 1.5) & (d <= 5.0)), d
     assert np.all(np.diff(d) < 0.0), d
+
+
+# --------------------------------------------------------------------------- the whole chain
+
+
+def one_keys_board(strings: int, modes: int = 60, seed: int = 5) -> dict[str, np.ndarray]:
+    """The table of a computed board that nobody has computed, with places for one key's strings:
+    modes at random up to 21.6 kHz, a hundredth of whose energy goes per radian, two microphones,
+    and at rest a little more give than the modes have, as a real table's left-out modes leave."""
+    rng = np.random.default_rng(seed)
+    f = np.sort(rng.uniform(60.0, 21600.0, modes))
+    weight = 0.3 * rng.standard_normal((2 * strings, modes))
+    more = 3e-5 * rng.standard_normal((2 * strings, 2 * strings))
+    give = (weight / (2.0 * np.pi * f) ** 2) @ weight.T + more @ more.T
+    return {
+        "mode.complete_to_hz": np.array([21600.0]),
+        "mode.freq_hz": f,
+        "mode.decay_per_s": 0.01 * np.pi * f,
+        "mode.mass_kg": np.ones(modes),
+        "mode.role": np.zeros(modes, dtype=np.uint8),
+        "string.note": np.full(strings, C4, dtype=np.uint8),
+        "string.unison": np.arange(strings, dtype=np.uint8),
+        "port.weight": weight,
+        "port.compliance": 0.5 * (give + give.T),
+        "mic.place_m": np.array([[0.35, -0.40, 2.5], [0.05, 0.45, 2.5]]),
+        "mic.acceleration": 0.01 * rng.standard_normal((2, modes)),
+        "mic.velocity": 30.0 * rng.standard_normal((2, modes)),
+    }
+
+
+def exact_sound(spec: Any, struck: int, board: dict[str, np.ndarray], s: np.ndarray) -> np.ndarray:
+    """The pressure at the microphones for each newton of the hammer on one of C4's strings, at the
+    complex frequencies s [1/s], shape (2, len(s)): strings, bridge and board solved together, from
+    the strings' physics and the board's table, with no time step in it.
+
+    With D = s^2 + 2 sigma s + omega^2 for any mode, a string whose end at the bridge moves by U
+    and which the hammer pushes with E at the fraction x of its length needs there the force
+    R = K U + G E (cb_string.hpp's matrices, solved for the modes):
+
+        K = mu L s^2 / 3 + T / L - sum_n s^4 b_n^2 / (m D_n),   m = mu L / 2,
+        G = sum_n s^2 b_n h_n / (m D_n) - x,                    b_n = mu L (-1)^(n+1) / (n pi).
+
+    The board gives way to the opposite of these forces, U = -C R, where C is the sum of its modes,
+    w_k w_k^T / (m_k D_k), and what the table's compliance at rest has beyond that sum at s = 0.
+    The hammer pushes down and a little to the side: -cos(tilt) of E on the vertical axis and
+    sin(tilt) on the other (board_frame.hpp). And its push reaches partial n cos(pi f_n T) times
+    too weakly, with T the engine's step: a known error of the step, so the reference makes it
+    too, until ADR-0006 7's correction is in."""
+    key = spec.keys[C4 - 21].key
+    strings, sz = key.unison, s[:, None]
+    tilt = np.arctan2(key.hammer.horizontal_fraction, 1.0 - key.hammer.horizontal_fraction)
+    push = (-np.cos(tilt), np.sin(tilt))
+    end = np.zeros((len(s), 2 * strings), dtype=complex)  # K, a string and its two axes by columns
+    blow = np.zeros_like(end)  # G E for E = 1 N
+    for u in range(strings):
+        for axis in (0, 1):
+            row, physics = pmcore.piano_string(spec, C4, u, axis), key.strings[u]
+            n = np.arange(1, row["modes_kept"] + 1)
+            f, sigma = row["freq_hz"][: len(n)], row["decay_per_s"][: len(n)]
+            mu = physics.density_kg_m3 * np.pi * physics.core_diameter_m**2 / 4.0
+            kg = (mu + physics.winding_mass_kg_m) * physics.length_m
+            b = kg * (-1.0) ** (n + 1) / (n * np.pi)
+            d = 0.5 * kg * (sz**2 + 2.0 * sigma * sz + (2.0 * np.pi * f) ** 2)
+            column = axis * strings + u
+            end[:, column] = kg * s**2 / 3.0 + row["boundary_stiffness_n_m"]
+            end[:, column] -= s**4 * np.sum(b**2 / d, axis=1)
+            if u == struck:
+                h = row["hammer"][: len(n)] * np.cos(np.pi * f / FS)
+                through = s**2 * np.sum(b * h / d, axis=1) - key.hammer.strike_position
+                blow[:, column] = push[axis] * through
+    w, omega = board["port.weight"], 2.0 * np.pi * board["mode.freq_hz"]
+    beyond = board["port.compliance"] - (w / (board["mode.mass_kg"] * omega**2)) @ w.T
+    out = np.zeros((2, len(s)), dtype=complex)
+    for i, z in enumerate(s):
+        per_newton = 1.0 / (
+            board["mode.mass_kg"] * (z**2 + 2.0 * board["mode.decay_per_s"] * z + omega**2)
+        )
+        give = (w * per_newton) @ w.T + beyond
+        moved = np.linalg.solve(np.eye(2 * strings) + give * end[i], -give @ blow[i])
+        q = per_newton * (w.T @ -(end[i] * moved + blow[i]))
+        out[:, i] = (board["mic.acceleration"] * z**2 + board["mic.velocity"] * z) @ q
+    return out
+
+
+@pytest.mark.parametrize("struck", [0, 1, 2])
+def test_a_key_on_a_computed_board_sounds_as_the_exact_answer(struck: int) -> None:
+    """C4 with one of its three strings struck, the other two hanging out of the felt's reach. The
+    hammer's force is known then, and all that follows is linear: the string, its place on the
+    bridge, the board, the other two strings that ring with it, the microphones. So the sound per
+    force has an exact answer, and the piano must give it: within 0.15% up to 2 kHz and 1% up to 8.
+    So little is enough to see the strings' own loss off by a tenth, the board's by a fiftieth, or
+    a sign turned round between the two axes, which no energy book can show.
+
+    The two are compared at s = s0 + i omega, not on the imaginary axis: with s0 = 12 / s the
+    render's end, 1.4 s on, weighs e^-16, and nothing needs to have died away by then."""
+    spec = pmcore.default_piano_spec(float(FS))
+    for i, k in enumerate(spec.keys):
+        k.present = 21 + i == C4
+    spec.high_band = spec.fdn = spec.case_noise = False
+    spec.set_highest_damped_note(0)
+    spec.keys[C4 - 21].hammer_gap_m = [0.0 if u == struck else 5.0e-3 for u in range(3)]
+    spec.keys[C4 - 21].key.substeps = 1
+    board = one_keys_board(3)
+    piano = pmcore.PianoD(spec, pmcore.FullBoard(mode_table.to_bytes(board), float(FS)))
+    n, s0 = 1 << 16, 12.0
+    r = piano.render(n, [(0, note_on(C4, 76))], parts=True, watch=C4)
+    assert 0.0 < np.max(r["compression"]) < 2.0e-3  # far less than the others' distance
+
+    fades = np.exp(-s0 * np.arange(n) / FS) / FS
+    f = np.fft.rfftfreq(n, 1.0 / FS)
+    at = np.flatnonzero((f > 40.0) & (f < 8000.0))[::4]
+    force = np.fft.rfft(r["force"] * fades)[at]
+    want = exact_sound(spec, struck, board, s0 + 2j * np.pi * f[at]) * force
+    got = np.fft.rfft(r["board"] * fades, axis=1)[:, at]
+    for low, high, within in ((40.0, 2000.0, 1.5e-3), (2000.0, 8000.0, 1e-2)):
+        band = (f[at] >= low) & (f[at] < high)
+        off = np.linalg.norm((got - want)[:, band], axis=1) / np.linalg.norm(want[:, band], axis=1)
+        print(f"string {struck}, {low:.0f} to {high:.0f} Hz: {100.0 * off} % off")
+        assert np.all(off < within), (low, high, off)
 
 
 # --------------------------------------------------------------------------- the unisons

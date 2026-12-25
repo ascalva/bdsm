@@ -356,9 +356,14 @@
               },
               "board": {
                 "type": "object",
-                "description": "The analytic orthotropic board stand-in (ADR-0002 step I5, BoardStandinSpec). Every value is a placeholder until M10's FEM tables.",
+                "description": "The soundboard and its bridges (ADR-0002 step I5, BoardStandinSpec; ADR-0004). Every value is a placeholder until M10's FEM tables.",
                 "additionalProperties": false,
                 "properties": {
+                  "model": {
+                    "enum": ["standin", "full"],
+                    "default": "standin",
+                    "description": "standin: the simple board, its modes up to plate.max_freq_hz, elements and the FDN above them, 16 segments of bridge. full: ADR-0004's soundboard, computed once from the same plate and bridges: every mode up to 0.45 of the sample rate (at most 48 kHz), a place on the bridge for each string, no FDN. It renders about a hundred times as slowly."
+                  },
                   "plate": {
                     "type": "object",
                     "description": "OrthotropicPlateSpec: simply supported, ribs smeared into D_y and rho h, a shallow-shell crown term, modes up to max_freq_hz.",
