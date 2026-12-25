@@ -2393,7 +2393,7 @@ $\delta_0$. Folding it into the host's own product (exact algebra) is untried.
 
 ### 6.10 Landing-point ports (the cost study)
 
-**Amended 2026-12-23 by ADR-0016 and ADR-0013 (not built yet).** Dampers act on the modes of
+**Amended 2026-12-23 by ADR-0016 (built in M3) and ADR-0013 (not built yet).** Dampers act on the modes of
 their strings alone, and retunes keep the host's matrix. So a pedal ramp costs nothing at
 the host, at any number of rows, and the figures below for a pedal ramp's tick and for the
 downdate fall away. What keeps this board from being played live is then its modes.

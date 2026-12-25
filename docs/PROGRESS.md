@@ -132,6 +132,9 @@ P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry 
 The quiet keys (a sub-stepped key that nothing touches takes a shorter step, bit for bit) and A4 (a piano that is not played
 goes to sleep, as a whole), merged as d4f9d0e (PR #53; their entries below): the whole piano takes half the time it took, four
 threads compute it faster than it is heard but for the strike of a loud chord, and a piano that nobody plays costs nothing.
+ADR-0016's step, from `m3/a-touch-in-its-string` (its entry below): what a hammer or a damper does is worked out with its string alone, and the
+bridge after it. The strike of a loud chord takes half the time on four threads, a pedal movement a third on one, and the top octave
+comes closer to a real string's.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
 half, the piano from Python and `pmrender` with its first renders (its entry below), merged as 5b92c23
@@ -163,12 +166,12 @@ jobs in those runs never started ("not acquired by Runner", GitHub's macOS capac
 Windows job since open question 24.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
-active contacts (ADR-0001 5.4 unchanged), for accuracy; ADR-0016 (accepted on 2026-12-23) then takes
-away at its source what ties the keys together within a sample, so that each key is solved by itself
-and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later is a data change.
+active contacts (ADR-0001 5.4 unchanged), for accuracy; ADR-0016 (accepted on 2026-12-23, its step built
+the day after) takes away at its source what ties the keys together within a sample, so that each key is
+solved by itself and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later is a data change.
 
 **ADR-0013 to ADR-0016 accepted on 2026-12-23, and DESIGN.md amended with their text** (the entry
-below): ADR-0016's step comes in M3, before P4; ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
+below): ADR-0016's step is built (an entry of its own below); ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
 and M9.
 
 **ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
@@ -993,6 +996,73 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### ADR-0016's step: a touch stays in its string — merged from `m3/a-touch-in-its-string`
+
+What a hammer or a damper does to a string is now worked out with that string alone, and the bridge after it. Until now a small
+part of every push, 0.1% as a rule and 7% on C8, reached the bridge in the very sample in which it happened, long before a wave
+could have carried it there. That tied every hammer and every damper to every other one. Now each string has one partial more
+than one hears. It dies within two milliseconds, and its weight at the hammer and at the damper is the number that takes the
+leftover away. The files to read: `core/include/pm/resonators/cb_string.hpp`, "The added partial", and
+`core/include/pm/junctions/substep.hpp`, "A lever per sub-step".
+
+**What follows from it.**
+
+- A damper changes its string alone. The bridge's matrix stands still while the pedal moves (tested bit for bit over 600 control ticks).
+- A key in small steps runs once in a sample. It used to guess how the bridge moves, solve, and run again, 2.2 times on average.
+- Every other hammer is solved by itself, three strings at most. They used to be one system for the whole chord.
+
+Touches close to a string's end cannot be treated so. The plan tests each point and solves the others with the bridge, as before.
+No hammer and no damper of the piano is among them, at 44.1 to 96 kHz and with every string tuned up to 300 cents up or down. (Some highest strings at 22 kHz
+and below have no room for the partial and go without it.)
+
+**What one hears** (every key alone on the whole piano, held for 1.5 s and let go, `main` 2f04c02 against the new step, each with its own table of small steps):
+
+| Keys, fortissimo | Worst octave band moves by: half the keys less than | at most | Peak force less by at most |
+| --- | --- | --- | --- |
+| A0 to B5 | 0.001 dB | 0.20 | 0.1% |
+| C6 to B6 | 0.05 | 0.65 | 1.0% |
+| C7 to C8 | 0.6 | 2.7, and A#7 6.9 | 2.4%, and A#7 6.5% |
+
+In the top octave that is a step towards the real string. Against a computation at 384 kHz with every partial up to 100 kHz all 26
+strikes from C7 up (3 and 6 m/s, real unisons, the modal board) come closer. The worst band of the median note is off by 1.6 dB instead of 1.9 at 3 m/s and by
+1.2 instead of 2.0 at 6 m/s. A#7 was the farthest off, 5.8 dB; it is off by 2.4 now, also because the new table gives it two small steps where it had one.
+From C4 to B5 nothing changes, and of the 24 strikes from C6 to B6 22 come closer. The one that moves away by more than 0.1 dB is G6 at 6 m/s (0.8 dB in a band
+that lies 40 dB below its loudest: two small steps now, three before).
+
+On the 69 damped keys the sound falls as before once the damper lands, at 44.1 and at 48 kHz: within 0.02 dB over the first 0.3 s, and no partial rings on longer.
+
+**The table of small steps** is measured again with the new step: 42 keys at 48 kHz (41 before) with 91 steps between them (93 before), 43 at 44.1 kHz, 10 at 88.2 and 7 at 96.
+
+**What it costs and saves** (M2 Pro in use, the Steinway B's strings with the felts from before question 33, double, 48 kHz; old and new in turns, the fastest of four or five rounds; microseconds a sample,
+which lasts 20.8):
+
+| | Before | Now |
+| --- | --- | --- |
+| One thread: at rest, awake | 35.0 | 36.1 |
+| every key ringing under the pedal | 35.0 | 35.6 |
+| the first 8 ms of a fortissimo chord of eight keys, C2 to E5 | 42.1 | 40.2 |
+| the ten highest keys struck fortissimo, their first 2.7 ms (the chord alone) | 25.9 | 14.7 |
+| Four threads: ten keys ringing | 16.6 | 16.8 |
+| ten keys struck fortissimo together, ten times a second: the samples of the strike | 72 | 35 |
+| the slowest 5 blocks in 100 | 46.7 | 27.9 |
+
+A pedal movement costs 23.4 µs per control tick before and 7.5 now (`BM_DamperRelease`). The strings themselves take 2 to 3% more, for
+the added partial. So the blocks of a loud chord still take longer than they last on four threads, 1.3 times as long now, where it was 2.2.
+(`bench_piano`, `BM_TopChordFF/10/1`; four threads: `bench/pm_threads` with the piano of `m3/piano-jobs`.)
+
+**Tests.** `test_local_touch.cpp` holds what ADR-0016 calls L1, L2 and L5: the share left is at most 3e-16 of a push; a second pass with the bridge's
+true motion changes no force by more than 2.4e-13 of the largest; each force obeys its law at the motion that all of them make
+together. The energy's balance is T3's, unchanged. The joint step and its passes keep their tests, on strings without the added partial
+(`StringKeySpec::added_partial`), and T21's scenes now have both kinds. Held against the step as PR 50 froze it, the eight of 42
+scenes whose strings have no added partial, and no damped key in small steps, keep every bit. The two with damped keys in small steps differ by rounding,
+since the lever now stands inside the sum over the steps. In the other 32 every string has one partial more, and nothing can be compared; T21's reference is
+frozen again. ctest 1068 of 1068, those with threads included; pytest 990 passed, 5 skipped; the single-precision build 1063, the real-time checks 1053.
+
+**Decided on the way** (dated sentence in ADR-0016): a damper's weight on the added partial may go up to 3, where a hammer's may go
+to 1.5, since nothing rests on a damper.
+
+**Not in it yet**: the second dashpot for the dampers' long felts; the hammers of keys without small steps on the threads that have their
+strings (they are solved one after the other on the thread that solves the bridge).
 ### CI: a pull request of documents alone runs two jobs (2026-12-23, your decision of that day) — on `m3/p1-4`
 
 On 23 December five pull requests of ADRs waited in GitHub's queue with sixteen Linux jobs each, in front of those with

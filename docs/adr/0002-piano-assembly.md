@@ -543,9 +543,10 @@ updates, decreases included, agree with a rebuild to $2.3\cdot10^{-15}$, smalles
 denominator 0.495 (`verify-energy/r2/b3`). A full refresh follows topology or table changes,
 or every 64 updates. The active contact blocks of ADR-0001 3.5 are then refreshed once.
 
-**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (not built yet).** While a plan runs
+**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (the last built in M3).** While a plan runs
 nothing changes $Z_s$ any more: a damper acts on the modes of its string alone, also at a
-note-on, and a retune leaves $Z_s$ as it is. The updates above go out with ADR-0016's step.
+note-on, and a retune leaves $Z_s$ as it is. The updates above stay for strings without the
+added partial.
 
 ### 3.8 Interactions
 
@@ -1057,7 +1058,7 @@ $f_s \ge 35.6$ kHz). Everything else runs at $T$, including each string's bounda
 $(u_b, v_b)$, so ADR-0001 3.4's $v_b = wf_h$ and $u_b = wx_h$ hold at every host node. No new
 state is created, so no parasitic interface mode can appear.
 
-**Amended 2026-12-23 by ADR-0016 (not built yet).** Each string gets one more partial, which
+**Amended 2026-12-23 by ADR-0016 (built in M3).** Each string gets one more partial, which
 dies within 2 ms and has a weight of its own at every point that is touched, and the lever
 $\psi$ may differ from sub-step to sub-step, with the same mean. Together they keep a touch
 inside its string for the host step in which it acts.
@@ -1151,7 +1152,7 @@ $Z^{(4)}$ = 1.0012 kg/s, $\Gamma = -0.8313$ kg/s, $\kappa$ = +0.0270 (`multirate
 
 ### 6.5 Contacts and the pass solve
 
-**Amended 2026-12-23 by ADR-0016 (not built yet).** With the levers of that ADR the contacts
+**Amended 2026-12-23 by ADR-0016 (built in M3).** With the levers of that ADR the contacts
 of hammers and dampers do not depend on $\hat v$: one pass solves them, before the host. The
 scheme below stays for touches close to the bridge.
 
@@ -1215,7 +1216,7 @@ sub-steps are run again at it, two runs being the least, and the last run is the
 
 ### 6.6 Idle path
 
-**Amended 2026-12-23 by ADR-0016 (not built yet).** An engaged dashpot then changes the map
+**Amended 2026-12-23 by ADR-0016 (built in M3).** An engaged dashpot then changes the map
 of its own string only. $Z^{(K)}$, and with it what the bridge feels of the string, stays
 that of the string without its damper.
 
@@ -1420,7 +1421,7 @@ first found closable at that extra solve adds one more. Such a sample is judged 
 tolerance like any other, and `substep_max_solves()` reports the extra solve. Only constructed
 edge cases reach it.)
 
-**Amended 2026-12-23 by ADR-0016 (not built yet):** see the note of that date in ADR-0001,
+**Amended 2026-12-23 by ADR-0016 (built in M3):** see the note of that date in ADR-0001,
 section 1. One pass serves hammers and dampers; the quoted text goes on to hold for contacts
 near a boundary.
 

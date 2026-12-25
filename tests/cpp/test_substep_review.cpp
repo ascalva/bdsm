@@ -22,6 +22,9 @@
 //   - A run that starts the step starts at the extrapolated flow 2 vhat(n-1) - vhat(n-2).
 //   - A rerun starts its contact solves at the previous run's forces (6.5 item 5's warm starts).
 //   - A contact's committed rate (ContactState::rate) is the committed motion's.
+// The step reviewed here is the one that solves a touch together with the bridge, in several runs where it
+// has to: the keys' strings carry no added partial (StringKeySpec::added_partial, ADR-0016), but for the
+// cases on what a contact books, which are run on both.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -31,6 +34,7 @@
 #include <random>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
@@ -47,7 +51,8 @@ struct Chord {
 };
 
 template <class T>
-Chord<T> make_chord(const pm::KeyChordSpec& cs) {
+Chord<T> make_chord(pm::KeyChordSpec cs) {
+  for (int k = 0; k < cs.keys; ++k) cs.key[k].added_partial = false;
   Chord<T> c;
   c.arena = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
   c.chord = std::make_unique<pm::KeyChord<T>>();
@@ -216,6 +221,7 @@ template <class T>
 Residuals key_residuals(int note, int K) {
   pm::StringKeySpec s = pm::default_piano_key(note, 48000.0);
   s.substeps = K;
+  s.added_partial = false;
   pm::HeapArena arena(pm::StringKey<T>::required_bytes(s));
   auto key = std::make_unique<pm::StringKey<T>>();
   REQUIRE(key->init(arena, s) == pm::Status::ok);
@@ -317,6 +323,7 @@ TEST_CASE("Sub-stepping review: randomized fast-thrown clusters on one segment",
     for (int k = 0; k < 6; ++k) {
       cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
       cs.key[k].substeps = ks[k];
+      cs.key[k].added_partial = false;
       cs.key[k].hammer.felt_lambda_s_m = 1.0;
       cs.segment[k] = 14;
     }
@@ -694,10 +701,11 @@ struct Key {
 };
 
 template <class T>
-Key<T> make_key(int note, double fs, int unison, int substeps) {
+Key<T> make_key(int note, double fs, int unison, int substeps, bool added = false) {
   pm::StringKeySpec s = pm::default_piano_key(note, fs);
   s.unison = unison;
   s.substeps = substeps;
+  s.added_partial = added;
   Key<T> k;
   k.arena = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(s));
   k.key = std::make_unique<pm::StringKey<T>>();
@@ -729,7 +737,9 @@ double geometric_compression(const pm::StringKey<T>& key, int c) {
 // boundary's psi T vhat. Those increments must add up to the geometry they stand for: the hammer's
 // position against the strings' port displacements with their boundary's u_b. In double, every
 // host step of strikes, a restrike in contact and the strings ringing after the hammer is caught
-// (the idle path), at K = 2, 3, 5 and 8, 48 and 96 kHz, unison 1 and 3: the drift from the
+// (the idle path), at K = 2, 3, 5 and 8, 48 and 96 kHz, unison 1 and 3, without the added partial and
+// with it (whose levers move the compression by psi's share over the step, not in each sub-step): the
+// drift from the
 // geometry stays within 1e-12 of the largest compression, from each strike to the catch. The idle
 // path without psi T vhat drifted by the boundary's motion, and the idle map or a rerun's restore
 // that moves the hammer wrongly by its velocity; no other test sees the hammer's position, which
@@ -742,9 +752,9 @@ TEST_CASE("Sub-stepping verification: contact compressions follow the hammer and
   long rerun_checked = 0;
   for (int note : {96, 108}) {
     for (int unison : {1, 3}) {
-      for (int K : {2, 3, 5, 8}) {
+      for (int K : {2, 3, 5, 8, -2, -3, -5, -8}) {  // -K: K sub-steps, with the added partial
         for (double fs : {48000.0, 96000.0}) {
-          Key<double> k = make_key<double>(note, fs, unison, K);
+          Key<double> k = make_key<double>(note, fs, unison, std::abs(K), K < 0);
           const pm::Cluster<double>& fc = k.key->contact_cluster();
           const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
           double off[pm::StringKeySpec::kMaxUnison] = {};
@@ -1043,14 +1053,15 @@ namespace {
 // The scenes of the rerun and telemetry tests below: C7, A7 and C8, unison 1 and 3, K = 1, 2, 4
 // and 8, 48 and 96 kHz, an ff strike, another ff strike after the hammer is caught and one at
 // velocity 40 inside that contact, 2400 host steps each, in double; f(key, group, fast cluster,
-// caught) after every step (caught: the backcheck reset the hammer in that step).
+// caught) after every step (caught: the backcheck reset the hammer in that step). The strings carry the
+// added partial if `added` says so.
 template <class F>
-void rerun_scenes(F&& f) {
+void rerun_scenes(bool added, F&& f) {
   for (int note : {96, 105, 108}) {
     for (int K : {1, 2, 4, 8}) {
       for (int unison : {1, 3}) {
         for (double fs : {48000.0, 96000.0}) {
-          Key<double> k = make_key<double>(note, fs, unison, K);
+          Key<double> k = make_key<double>(note, fs, unison, K, added);
           const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
           const pm::Cluster<double>& fc = k.key->contact_cluster();
           float y = 0.0f;
@@ -1084,8 +1095,8 @@ TEST_CASE("Sub-stepping verification: a rerun starts its contact solves at the p
   long rerun_steps = 0;
   long contacts = 0;
   long iterations = 0;
-  rerun_scenes([&](const pm::StringKey<double>& key, const pm::SubstepGroup<double>& g,
-                   const pm::Cluster<double>& fc, bool) {
+  rerun_scenes(false, [&](const pm::StringKey<double>& key, const pm::SubstepGroup<double>& g,
+                          const pm::Cluster<double>& fc, bool) {
     if (!g.last_active() || g.last_runs() < 2) return;
     ++rerun_steps;
     for (int c = 0; c < key.spec().unison; ++c) {
@@ -1111,14 +1122,17 @@ TEST_CASE("Sub-stepping verification: a rerun starts its contact solves at the p
 // string term, coeff (psi vhat + the modes' port flow), to 1e-12 of the sum of those terms'
 // magnitudes (measured 7.7e-15), except in a step whose backcheck catches the hammer (its states
 // set after the step). Without psi in R the committed rate was off by coeff psi (vhat - vrun), up to
-// 4.3e-3 of that sum.
+// 4.3e-3 of that sum. On strings with the added partial too: a run ends with its last sub-step's lever in the
+// rate, and the commit puts psi there (without that, off by up to 4.7e-2).
 TEST_CASE("Sub-stepping verification: a contact's committed rate is the committed motion's",
           "[substep][review][verify]") {
+  const bool added = GENERATE(false, true);
+  INFO("added partial " << added);
   long checked = 0;
   long run_steps = 0;
   double worst = 0.0;
-  rerun_scenes([&](const pm::StringKey<double>& key, const pm::SubstepGroup<double>& g,
-                   const pm::Cluster<double>& fc, bool caught) {
+  rerun_scenes(added, [&](const pm::StringKey<double>& key, const pm::SubstepGroup<double>& g,
+                          const pm::Cluster<double>& fc, bool caught) {
     if (caught) return;
     run_steps += g.last_active() ? 1 : 0;
     for (int c = 0; c < key.spec().unison; ++c) {
