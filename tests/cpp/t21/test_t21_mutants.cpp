@@ -56,21 +56,21 @@
 
 namespace {
 
-using pm::t21::Audits;
-using pm::t21::CandidateSpec;
-using pm::t21::Length;
-using pm::t21::Policy;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::SceneEntry;
-using pm::t21::Segmentation;
+using bdsm::t21::Audits;
+using bdsm::t21::CandidateSpec;
+using bdsm::t21::Length;
+using bdsm::t21::Policy;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::SceneEntry;
+using bdsm::t21::Segmentation;
 
 /// The library's scene called `name`, in double (the test fails if there is none).
 const SceneEntry<double>& entry(std::string_view name) {
-  for (const SceneEntry<double>& e : pm::t21::library<double>())
+  for (const SceneEntry<double>& e : bdsm::t21::library<double>())
     if (name == e.name) return e;
   FAIL("no scene " << name);
-  return pm::t21::library<double>().front();
+  return bdsm::t21::library<double>().front();
 }
 
 /// One run: scene at its TSan cut (the mutants' checks stay short), double, a candidate of `policy` at
@@ -91,22 +91,22 @@ RunReport run(const char* scene, Policy policy, int p, bool ftz, Audits audits, 
   cfg.ftz = ftz;
   cfg.segmentation = Segmentation{0, true};
   cfg.audits = audits;
-  pm::t21::StepperFactory<double> cand = pm::t21::candidate_of(e, Length::tsan, 1, c, nullptr);
+  bdsm::t21::StepperFactory<double> cand = bdsm::t21::candidate_of(e, Length::tsan, 1, c, nullptr);
   if (delay_inside >= 0.0) {
     // The hooked spin policy with long delays inside units and nothing else: a late unit, a stale read.
-    cand = [&e, c, delay_inside]() -> std::unique_ptr<pm::t21::Stepper<double>> {
-      using W = pmtest::pool::HookedSpinWait;
-      using Pool = pmtest::pool::TestPool<W>;
+    cand = [&e, c, delay_inside]() -> std::unique_ptr<bdsm::t21::Stepper<double>> {
+      using W = bdsmtest::pool::HookedSpinWait;
+      using Pool = bdsmtest::pool::TestPool<W>;
       typename Pool::Options o;
       o.workers = c.participants - 1;
       o.controls.seed = c.seed;
       o.controls.delay_inside = delay_inside;
       o.controls.delay_spins = 20000;
-      return std::make_unique<pm::t21::JobStepper<double, Pool, W>>(e.build(Length::tsan, 1),
-                                                                    std::make_unique<Pool>(o), c, nullptr);
+      return std::make_unique<bdsm::t21::JobStepper<double, Pool, W>>(e.build(Length::tsan, 1),
+                                                                      std::make_unique<Pool>(o), c, nullptr);
     };
   }
-  const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(e, Length::tsan, 1), cand, cfg);
+  const RunReport r = bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(e, Length::tsan, 1), cand, cfg);
   std::printf("[t21-mut] %s\n", r.summary().c_str());
   return r;
 }
@@ -137,7 +137,7 @@ void skip_under_asan() {
 
 /// The participant counts of the threaded checks: 2 and min(4, the cores) under a spinning policy.
 std::vector<int> threaded_ps() {
-  const int top = std::min(4, pmtest::pool::max_spin_p());
+  const int top = std::min(4, bdsmtest::pool::max_spin_p());
   std::vector<int> ps;
   if (top >= 2) ps.push_back(2);
   if (top > 2) ps.push_back(top);

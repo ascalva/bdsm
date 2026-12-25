@@ -16,67 +16,67 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/case_bank.hpp"
-#include "pm/assemblies/case_noise.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano.hpp"
-#include "pm/assemblies/piano_spec.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/control/control_layer.hpp"
-#include "pm/control/control_spec.hpp"
-#include "pm/engine/piano_params.hpp"
-#include "pm/engine/stub_piano.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/output/safety_limiter.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/case_bank.hpp"
+#include "bdsm/assemblies/case_noise.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/control/control_layer.hpp"
+#include "bdsm/control/control_spec.hpp"
+#include "bdsm/engine/piano_params.hpp"
+#include "bdsm/engine/stub_piano.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/output/safety_limiter.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
 #include "control_util.hpp"
 #include "rt_probe.hpp"
 #include "test_util.hpp"
 
 // T5's hook is rt_probe.cpp's (linked in): one hook for every test binary and every participant.
-using pmtest::rt::g_allocs;
-using pmtest::rt::g_watch;
+using bdsmtest::rt::g_allocs;
+using bdsmtest::rt::g_watch;
 
 TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]") {
   const double fs = 48000.0;
   // A representative cluster: a two-port board hosting two CB strings, a hammer with a
   // contact on both, a plate joined rigidly to board port 1 and by a spring-damper to
   // board port 0 (a linear junction on the strings' host port).
-  pmtest::OwnedBank<pm::sample_t> board(8, 2, fs), hammer(1, 1, fs), plate(6, 1, fs);
+  bdsmtest::OwnedBank<bdsm::sample_t> board(8, 2, fs), hammer(1, 1, fs), plate(6, 1, fs);
   for (int n = 0; n < 8; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == bdsm::Status::ok);
     board.bank.set_mode(n, c);
     board.bank.set_weight(0, n, 1.0);
     board.bank.set_weight(1, n, std::cos(0.9 * n));
   }
   for (int n = 0; n < 6; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(300.0 * (n + 1), 10.0, 0.05, fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(300.0 * (n + 1), 10.0, 0.05, fs, c) == bdsm::Status::ok);
     plate.bank.set_mode(n, c);
     plate.bank.set_weight(0, n, 1.0);
   }
-  pm::ModeCoeffs hc;
-  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  bdsm::ModeCoeffs hc;
+  REQUIRE(bdsm::design_rigid_body(0.008, fs, hc) == bdsm::Status::ok);
   hammer.bank.set_mode(0, hc);
   hammer.bank.set_weight(0, 0, 1.0);
-  pm::StringPhysics sp;
-  sp.tension_n = pm::string_tension_for_f0(sp, 261.6);
-  pmtest::OwnedString<pm::sample_t> sv(pm::string_mode_count(sp, fs), 1, fs),
-      sh(pm::string_mode_count(sp, fs), 1, fs);
+  bdsm::StringPhysics sp;
+  sp.tension_n = bdsm::string_tension_for_f0(sp, 261.6);
+  bdsmtest::OwnedString<bdsm::sample_t> sv(bdsm::string_mode_count(sp, fs), 1, fs),
+      sh(bdsm::string_mode_count(sp, fs), 1, fs);
   const double pos[1] = {0.125};
-  REQUIRE(pm::configure_cb_string(sv.str, sp, pos) == pm::Status::ok);
-  REQUIRE(pm::configure_cb_string(sh.str, sp, pos) == pm::Status::ok);
+  REQUIRE(bdsm::configure_cb_string(sv.str, sp, pos) == bdsm::Status::ok);
+  REQUIRE(bdsm::configure_cb_string(sh.str, sp, pos) == bdsm::Status::ok);
 
-  pmtest::OwnedCluster<pm::sample_t> oc(
+  bdsmtest::OwnedCluster<bdsm::sample_t> oc(
       {.banks = 3, .strings = 2, .ports = 6, .junctions = 2, .contacts = 1, .terms = 12, .host_ports = 4},
       fs);
   auto& cl = oc.cluster;
@@ -84,14 +84,14 @@ TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]")
   const int s0 = cl.add_string(&sv.str, ib, 0, 1.0), s1 = cl.add_string(&sh.str, ib, 0, std::sqrt(0.1));
   const int ph = cl.bank_port(ih, 0), pv = cl.string_port(s0, 0), pz = cl.string_port(s1, 0);
   const int pb0 = cl.bank_port(ib, 0), pb1 = cl.bank_port(ib, 1), pp0 = cl.bank_port(ip, 0);
-  const pm::Term contact[3] = {{ph, 1.0}, {pv, -0.9986}, {pz, -0.0526}};
-  REQUIRE(cl.add_contact(contact, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
-  const pm::Term rigid[2] = {{pb1, 1.0}, {pp0, -1.0}};
+  const bdsm::Term contact[3] = {{ph, 1.0}, {pv, -0.9986}, {pz, -0.0526}};
+  REQUIRE(cl.add_contact(contact, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
+  const bdsm::Term rigid[2] = {{pb1, 1.0}, {pp0, -1.0}};
   REQUIRE(cl.add_rigid(rigid) >= 0);
-  const pm::Term spring[2] = {{pb0, 1.0}, {pp0, -1.0}};
+  const bdsm::Term spring[2] = {{pb0, 1.0}, {pp0, -1.0}};
   const int js = cl.add_spring_damper(spring, 2.0e4, 5.0);
   REQUIRE(js >= 0);
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   hammer.bank.set_state(0, 0.0, 3.0);  // hammer flying at 3 m/s, touching the string
 
   g_allocs = 0;
@@ -114,10 +114,10 @@ namespace {
 // A commit hook for the host update service: string s swaps between two precomputed mode sets
 // (a loss-only damper) and is re-prepared.
 struct ToggleModes {
-  pm::CBString<pm::sample_t>* str[2] = {nullptr, nullptr};
-  pm::ModeCoeffs sets[2][2][128];  // [string][state][mode]
+  bdsm::CBString<bdsm::sample_t>* str[2] = {nullptr, nullptr};
+  bdsm::ModeCoeffs sets[2][2][128];  // [string][state][mode]
   int state[2] = {0, 0};
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* t = static_cast<ToggleModes*>(ctx);
     t->state[s] = 1 - t->state[s];
     for (int n = 0; n < t->str[s]->bank().modes(); ++n)
@@ -133,60 +133,60 @@ struct ToggleModes {
 // hammer in contact (stale contact rows evaluated on demand and stored when they can close).
 TEST_CASE("T5 no allocation in the host update service", "[rt][T5][A2]") {
   const double fs = 48000.0;
-  pmtest::OwnedBank<pm::sample_t> board(12, 3, fs), hammer(1, 1, fs), plate(6, 1, fs);
+  bdsmtest::OwnedBank<bdsm::sample_t> board(12, 3, fs), hammer(1, 1, fs), plate(6, 1, fs);
   for (int n = 0; n < 12; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == bdsm::Status::ok);
     board.bank.set_mode(n, c);
     for (int p = 0; p < 3; ++p) board.bank.set_weight(p, n, std::cos(0.9 * n + 1.3 * p));
   }
   for (int n = 0; n < 6; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(300.0 * (n + 1), 10.0, 0.05, fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(300.0 * (n + 1), 10.0, 0.05, fs, c) == bdsm::Status::ok);
     plate.bank.set_mode(n, c);
     plate.bank.set_weight(0, n, 1.0);
   }
-  pm::ModeCoeffs hc;
-  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  bdsm::ModeCoeffs hc;
+  REQUIRE(bdsm::design_rigid_body(0.008, fs, hc) == bdsm::Status::ok);
   hammer.bank.set_mode(0, hc);
   hammer.bank.set_weight(0, 0, 1.0);
-  pm::StringPhysics sp;
+  bdsm::StringPhysics sp;
   sp.max_modes = 64;
-  sp.tension_n = pm::string_tension_for_f0(sp, 261.6);
-  const int modes = pm::string_mode_count(sp, fs);
+  sp.tension_n = bdsm::string_tension_for_f0(sp, 261.6);
+  const int modes = bdsm::string_mode_count(sp, fs);
   REQUIRE(modes <= 128);
-  pmtest::OwnedString<pm::sample_t> s0(modes, 1, fs), s1(modes, 1, fs);
+  bdsmtest::OwnedString<bdsm::sample_t> s0(modes, 1, fs), s1(modes, 1, fs);
   const double pos[1] = {0.125};
-  REQUIRE(pm::configure_cb_string(s0.str, sp, pos) == pm::Status::ok);
-  REQUIRE(pm::configure_cb_string(s1.str, sp, pos) == pm::Status::ok);
+  REQUIRE(bdsm::configure_cb_string(s0.str, sp, pos) == bdsm::Status::ok);
+  REQUIRE(bdsm::configure_cb_string(s1.str, sp, pos) == bdsm::Status::ok);
   auto toggle = std::make_unique<ToggleModes>();
   toggle->str[0] = &s0.str;
   toggle->str[1] = &s1.str;
-  const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
+  const double m = 0.5 * bdsm::string_mu(sp) * sp.length_m;
   for (int s = 0; s < 2; ++s)
     for (int n = 0; n < modes; ++n) {
-      pm::ModeCoeffs& c0 = toggle->sets[s][0][n];
-      REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n + 1), pm::string_mode_decay(sp, n + 1), m,
-                                       fs, c0) == pm::Status::ok);
-      REQUIRE(pm::design_bilinear_mode(c0.mass, c0.damping + 0.5 * c0.mass, c0.stiffness, fs,
-                                       toggle->sets[s][1][n]) == pm::Status::ok);
+      bdsm::ModeCoeffs& c0 = toggle->sets[s][0][n];
+      REQUIRE(bdsm::design_resonant_mode(bdsm::string_mode_freq(sp, n + 1),
+                                         bdsm::string_mode_decay(sp, n + 1), m, fs, c0) == bdsm::Status::ok);
+      REQUIRE(bdsm::design_bilinear_mode(c0.mass, c0.damping + 0.5 * c0.mass, c0.stiffness, fs,
+                                         toggle->sets[s][1][n]) == bdsm::Status::ok);
     }
-  pmtest::OwnedCluster<pm::sample_t> oc(
+  bdsmtest::OwnedCluster<bdsm::sample_t> oc(
       {.banks = 3, .strings = 2, .ports = 4, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 3}, fs);
   auto& cl = oc.cluster;
   const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank), ip = cl.add_bank(&plate.bank);
   REQUIRE(cl.add_string(&s0.str, ib, 0, 1.0) == 0);
   REQUIRE(cl.add_string(&s1.str, ib, 1, 0.7) == 1);
-  const pm::Term contact[2] = {{cl.bank_port(ih, 0), 1.0}, {cl.string_port(0, 0), -1.0}};
-  REQUIRE(cl.add_contact(contact, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
-  const pm::Term spring[2] = {{cl.bank_port(ib, 2), 1.0}, {cl.bank_port(ip, 0), -1.0}};
+  const bdsm::Term contact[2] = {{cl.bank_port(ih, 0), 1.0}, {cl.string_port(0, 0), -1.0}};
+  REQUIRE(cl.add_contact(contact, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
+  const bdsm::Term spring[2] = {{cl.bank_port(ib, 2), 1.0}, {cl.bank_port(ip, 0), -1.0}};
   REQUIRE(cl.add_spring_damper(spring, 2.0e4, 5.0) >= 0);
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   cl.set_string_commit_hook(&ToggleModes::commit, toggle.get());
   cl.set_contact_compression(0, -2e-4);
 
-  const pm::HostUpdateMethod paths[] = {pm::HostUpdateMethod::automatic, pm::HostUpdateMethod::rank_one,
-                                        pm::HostUpdateMethod::woodbury, pm::HostUpdateMethod::rebuild};
+  const bdsm::HostUpdateMethod paths[] = {bdsm::HostUpdateMethod::automatic, bdsm::HostUpdateMethod::rank_one,
+                                          bdsm::HostUpdateMethod::woodbury, bdsm::HostUpdateMethod::rebuild};
   g_allocs = 0;
   g_watch = true;
   int updates = 0;
@@ -199,7 +199,7 @@ TEST_CASE("T5 no allocation in the host update service", "[rt][T5][A2]") {
     if (k % 1000 == 500) {  // a lift at an event sample
       (void)cl.stage_string_update(0);
       (void)cl.stage_string_update(1);
-      REQUIRE(cl.apply_host_updates<true>() == pm::Status::ok);
+      REQUIRE(cl.apply_host_updates<true>() == bdsm::Status::ok);
     }
     const std::int64_t before = cl.last_host_update().sample;
     if (k % 1000 == 0)
@@ -221,54 +221,54 @@ TEST_CASE("T5 no allocation in the host update service", "[rt][T5][A2]") {
 // contact, external string efforts and audited steps.
 TEST_CASE("T5 no allocation in the StringLayout run kernels", "[rt][T5][layout]") {
   const double fs = 48000.0;
-  pmtest::OwnedBank<pm::sample_t> board(8, 2, fs), hammer(1, 1, fs);
+  bdsmtest::OwnedBank<bdsm::sample_t> board(8, 2, fs), hammer(1, 1, fs);
   for (int n = 0; n < 8; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == bdsm::Status::ok);
     board.bank.set_mode(n, c);
     board.bank.set_weight(0, n, 1.0);
     board.bank.set_weight(1, n, std::cos(0.9 * n));
   }
-  pm::ModeCoeffs hc;
-  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  bdsm::ModeCoeffs hc;
+  REQUIRE(bdsm::design_rigid_body(0.008, fs, hc) == bdsm::Status::ok);
   hammer.bank.set_mode(0, hc);
   hammer.bank.set_weight(0, 0, 1.0);
   constexpr int kStrings = 6;
-  pm::StringPhysics sp[kStrings];
-  pm::StringLayout<pm::sample_t>::Capacity lcap{kStrings, 0, 3};
+  bdsm::StringPhysics sp[kStrings];
+  bdsm::StringLayout<bdsm::sample_t>::Capacity lcap{kStrings, 0, 3};
   for (int i = 0; i < kStrings; ++i) {
-    sp[i].tension_n = pm::string_tension_for_f0(sp[i], 110.0 * (1.0 + 0.3 * i));
-    lcap.modes += pm::string_mode_count(sp[i], fs);
+    sp[i].tension_n = bdsm::string_tension_for_f0(sp[i], 110.0 * (1.0 + 0.3 * i));
+    lcap.modes += bdsm::string_mode_count(sp[i], fs);
   }
-  pm::HeapArena larena(pm::StringLayout<pm::sample_t>::required_bytes(lcap));
-  pm::StringLayout<pm::sample_t> layout;
-  REQUIRE(layout.init(larena, lcap) == pm::Status::ok);
-  pm::CBString<pm::sample_t> strings[kStrings];
+  bdsm::HeapArena larena(bdsm::StringLayout<bdsm::sample_t>::required_bytes(lcap));
+  bdsm::StringLayout<bdsm::sample_t> layout;
+  REQUIRE(layout.init(larena, lcap) == bdsm::Status::ok);
+  bdsm::CBString<bdsm::sample_t> strings[kStrings];
   for (int i = 0; i < kStrings; ++i) {
     const int interior = i < 3 ? 1 : 2;
-    REQUIRE(strings[i].init(layout, pm::string_mode_count(sp[i], fs), interior, fs) == pm::Status::ok);
+    REQUIRE(strings[i].init(layout, bdsm::string_mode_count(sp[i], fs), interior, fs) == bdsm::Status::ok);
     const double pos[2] = {0.125, 0.37};
-    REQUIRE(pm::configure_cb_string(strings[i], sp[i], std::span<const double>(pos, interior)) ==
-            pm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(strings[i], sp[i], std::span<const double>(pos, interior)) ==
+            bdsm::Status::ok);
   }
-  pmtest::OwnedCluster<pm::sample_t> oc({.banks = 2,
-                                         .strings = kStrings,
-                                         .ports = 4,
-                                         .junctions = 0,
-                                         .contacts = 2,
-                                         .terms = 8,
-                                         .host_ports = 2},
-                                        fs);
+  bdsmtest::OwnedCluster<bdsm::sample_t> oc({.banks = 2,
+                                             .strings = kStrings,
+                                             .ports = 4,
+                                             .junctions = 0,
+                                             .contacts = 2,
+                                             .terms = 8,
+                                             .host_ports = 2},
+                                            fs);
   auto& cl = oc.cluster;
   const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank);
   for (int i = 0; i < kStrings; ++i)
     REQUIRE(cl.add_string(&strings[i], ib, i % 2, i % 2 == 0 ? 1.0 : 0.3) == i);
   const int ph = cl.bank_port(ih, 0);
   for (const int s : {0, 4}) {
-    const pm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
-    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) >= 0);
+    const bdsm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
+    REQUIRE(cl.add_contact(row, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) >= 0);
   }
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   REQUIRE(cl.string_runs() == 2);  // the one-port strings fused, the two-port ones in two passes
   hammer.bank.set_state(0, 0.0, 3.0);
 
@@ -292,11 +292,11 @@ TEST_CASE("T5 no allocation in the StringLayout run kernels", "[rt][T5][layout]"
 // the key allocates (HeapArena) and is not watched.
 TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt][T5]") {
   const double fs = 48000.0;
-  pm::StringKeySpec spec = pm::default_piano_key(60, fs);
+  bdsm::StringKeySpec spec = bdsm::default_piano_key(60, fs);
   spec.unison = 3;  // three contacts: the multi-contact sweep runs
-  pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
-  REQUIRE(key->init(arena, spec) == pm::Status::ok);
+  bdsm::HeapArena arena(bdsm::StringKey<bdsm::sample_t>::required_bytes(spec));
+  auto key = std::make_unique<bdsm::StringKey<bdsm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == bdsm::Status::ok);
 
   constexpr int kBlock = 48;
   constexpr float kUnwritten = std::numeric_limits<float>::quiet_NaN();
@@ -321,15 +321,15 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
       if (std::isnan(energy[k]) || (audited && std::isnan(balance_error[k]))) return false;
     return true;
   };
-  const pm::KeyTelemetry tel{.force = force,
-                             .compression = compression,
-                             .hammer_velocity = hammer_velocity,
-                             .iterations = iterations,
-                             .board_velocity = board_velocity,
-                             .bridge_force = bridge_force,
-                             .pickup = pickup,
-                             .energy = energy,
-                             .balance_error = balance_error};
+  const bdsm::KeyTelemetry tel{.force = force,
+                               .compression = compression,
+                               .hammer_velocity = hammer_velocity,
+                               .iterations = iterations,
+                               .board_velocity = board_velocity,
+                               .bridge_force = bridge_force,
+                               .pickup = pickup,
+                               .energy = energy,
+                               .balance_error = balance_error};
   const int blocks = static_cast<int>(fs) / kBlock;  // 1 s
 
   g_allocs = 0;
@@ -363,28 +363,28 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
 // on one two-axis bridge whose passes re-solve the host-rate contacts.
 TEST_CASE("T5 no allocation in sub-stepped keys and chords", "[rt][T5][substep]") {
   const double fs = 48000.0;
-  pm::StringKeySpec spec = pm::default_piano_key(96, fs);
+  bdsm::StringKeySpec spec = bdsm::default_piano_key(96, fs);
   spec.unison = 3;
   spec.substeps = 4;
-  pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
-  REQUIRE(key->init(arena, spec) == pm::Status::ok);
-  pm::KeyChordSpec cs;
+  bdsm::HeapArena arena(bdsm::StringKey<bdsm::sample_t>::required_bytes(spec));
+  auto key = std::make_unique<bdsm::StringKey<bdsm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == bdsm::Status::ok);
+  bdsm::KeyChordSpec cs;
   cs.fs = fs;
   cs.keys = 3;
   const int notes[3] = {84, 96, 103};
   for (int k = 0; k < 3; ++k) {
-    cs.key[k] = pm::default_piano_key(notes[k], fs);
+    cs.key[k] = bdsm::default_piano_key(notes[k], fs);
     cs.key[k].substeps = k == 0 ? 0 : 3;
     cs.key[k].added_partial = false;  // so that there are passes
     cs.segment[k] = 14;               // one segment: the passes re-solve the host-rate key's contacts
   }
-  pm::HeapArena chord_arena(pm::KeyChord<pm::sample_t>::required_bytes(cs));
-  auto chord = std::make_unique<pm::KeyChord<pm::sample_t>>();
-  REQUIRE(chord->init(chord_arena, cs) == pm::Status::ok);
+  bdsm::HeapArena chord_arena(bdsm::KeyChord<bdsm::sample_t>::required_bytes(cs));
+  auto chord = std::make_unique<bdsm::KeyChord<bdsm::sample_t>>();
+  REQUIRE(chord->init(chord_arena, cs) == bdsm::Status::ok);
   float out[48];
   float force[48];
-  const pm::KeyTelemetry tel{.force = force};
+  const bdsm::KeyTelemetry tel{.force = force};
   g_allocs = 0;
   g_watch = true;
   key->strike_velocity(127.0);
@@ -419,13 +419,13 @@ TEST_CASE("T5 no allocation in damped sub-stepped keys: the coupled map, runs an
           "[rt][T5][substep]") {
   const double fs = 48000.0;
   for (int K : {0, 2, 4}) {
-    pm::StringKeySpec spec = pm::default_piano_key(60, fs);
+    bdsm::StringKeySpec spec = bdsm::default_piano_key(60, fs);
     spec.unison = 3;
     spec.substeps = K;
-    spec.damper = pm::default_piano_damper(60);
-    pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
-    auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
-    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    spec.damper = bdsm::default_piano_damper(60);
+    bdsm::HeapArena arena(bdsm::StringKey<bdsm::sample_t>::required_bytes(spec));
+    auto key = std::make_unique<bdsm::StringKey<bdsm::sample_t>>();
+    REQUIRE(key->init(arena, spec) == bdsm::Status::ok);
     float out[16];
     g_allocs = 0;
     g_watch = true;
@@ -435,8 +435,8 @@ TEST_CASE("T5 no allocation in damped sub-stepped keys: the coupled map, runs an
         (void)key->damper().lift_now(0);
         key->strike_velocity(127.0);
       }
-      if (b == 12) key->strike_velocity(90.0);      // a restrike in contact
-      if (n >= 192 && n % pm::kControlPeriod == 0)  // a ramp through the contact's end, then half-pedal
+      if (b == 12) key->strike_velocity(90.0);        // a restrike in contact
+      if (n >= 192 && n % bdsm::kControlPeriod == 0)  // a ramp through the contact's end, then half-pedal
         (void)key->damper().set_engagement(
             0, n < 2000 ? std::min(1.0, (n - 192) / 1200.0) : 0.4 + 0.1 * (b % 3));
       if (b == 400) (void)key->damper().lift_now(0);  // off the tick grid
@@ -473,8 +473,8 @@ TEST_CASE("T5 no allocation in damped sub-stepped keys: the coupled map, runs an
 // evaluations count in 5.4's bound.
 TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the law-evaluation bound",
           "[rt][T5][substep]") {
-  using T = pm::sample_t;
-  constexpr int kMaxPasses = pm::SubstepGroup<T>::kMaxPasses;
+  using T = bdsm::sample_t;
+  constexpr int kMaxPasses = bdsm::SubstepGroup<T>::kMaxPasses;
   const auto b54 = [](int contacts) -> std::uint64_t {
     return contacts <= 0 ? 0U : (contacts == 1 ? 29U : 139U * static_cast<std::uint64_t>(contacts) + 448U);
   };
@@ -486,8 +486,8 @@ TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the
     double worst_share = 0.0;  // the step's evaluations / 6.10's worst case
     std::uint64_t worst_step = 0;
   } t;
-  const auto run_scene = [&](pm::KeyChord<T>& ch, int steps, const auto& events) {
-    const pm::KeyChordSpec& cs = ch.spec();
+  const auto run_scene = [&](bdsm::KeyChord<T>& ch, int steps, const auto& events) {
+    const bdsm::KeyChordSpec& cs = ch.spec();
     int host_contacts = 0;
     std::uint64_t worst_case = 0;  // P_max (B(C_h) + sum K_g (B(C_g) + C_g))
     for (int k = 0; k < cs.keys; ++k)
@@ -500,7 +500,7 @@ TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the
                       (b54(cs.key[k].unison) + static_cast<std::uint64_t>(cs.key[k].unison));
     }
     worst_case *= kMaxPasses;
-    std::uint64_t fast0[pm::KeyChordSpec::kMaxKeys] = {};
+    std::uint64_t fast0[bdsm::KeyChordSpec::kMaxKeys] = {};
     float y = 0.0f;
     for (int n = 0; n < steps; ++n) {
       events(ch, n);
@@ -514,7 +514,7 @@ TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the
       for (int k = 0; k < cs.keys; ++k) {
         const int K = cs.key[k].substeps;
         if (K == 0) continue;
-        const pm::SubstepGroup<T>& g = ch.group(k);
+        const bdsm::SubstepGroup<T>& g = ch.group(k);
         const std::uint64_t fast = ch.contact_cluster(k).contact_law_evaluations() - fast0[k];
         total += fast;
         t.breaches += fast > static_cast<std::uint64_t>(g.last_runs() * K) * b54(cs.key[k].unison) ? 1 : 0;
@@ -533,17 +533,17 @@ TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the
     }
   };
   // The arenas and the keys are built before the watch; nothing inside it may allocate.
-  std::unique_ptr<pm::HeapArena> arenas[3];
-  std::unique_ptr<pm::KeyChord<T>> chords[3];
+  std::unique_ptr<bdsm::HeapArena> arenas[3];
+  std::unique_ptr<bdsm::KeyChord<T>> chords[3];
   for (int i = 0; i < 3; ++i) {
-    pm::KeyChordSpec cs;
+    bdsm::KeyChordSpec cs;
     cs.fs = i == 1 ? 96000.0 : 48000.0;
     if (i < 2) {
       const int notes[8] = {108, 107, 105, 102, 100, 97, 93, 91};
       const int ks[8] = {3, 5, 4, 2, 8, 2, 0, 0};
       cs.keys = 8;
       for (int k = 0; k < 8; ++k) {
-        cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+        cs.key[k] = bdsm::default_piano_key(notes[k], cs.fs);
         cs.key[k].substeps = ks[k];
         cs.key[k].added_partial = false;  // so that there are passes: the worst case is theirs
         cs.key[k].hammer.felt_lambda_s_m = 1.0;
@@ -552,21 +552,21 @@ TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the
     } else {
       cs.keys = 10;
       for (int k = 0; k < 10; ++k) {
-        cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
-        const int K = pm::substep_count(108 - k, cs.fs);
+        cs.key[k] = bdsm::default_piano_key(108 - k, cs.fs);
+        const int K = bdsm::substep_count(108 - k, cs.fs);
         cs.key[k].substeps = K >= 2 ? K : 0;
       }
     }
-    arenas[i] = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
-    chords[i] = std::make_unique<pm::KeyChord<T>>();
-    REQUIRE(chords[i]->init(*arenas[i], cs) == pm::Status::ok);
+    arenas[i] = std::make_unique<bdsm::HeapArena>(bdsm::KeyChord<T>::required_bytes(cs));
+    chords[i] = std::make_unique<bdsm::KeyChord<T>>();
+    REQUIRE(chords[i]->init(*arenas[i], cs) == bdsm::Status::ok);
   }
   std::uint32_t lcg = 3;  // a portable generator: no allocation, the same draws everywhere
   const auto u = [&lcg]() {
     lcg = lcg * 1664525U + 1013904223U;
     return static_cast<double>(lcg >> 8) * 0x1.0p-24;
   };
-  const auto restrikes = [&u](pm::KeyChord<T>& ch, int n) {
+  const auto restrikes = [&u](bdsm::KeyChord<T>& ch, int n) {
     if (n % 7 != 0) return;
     const int k = static_cast<int>(u() * 8.0) % 8;
     if (u() < 0.5) {
@@ -576,7 +576,7 @@ TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the
         ch.contact_cluster(k).set_contact_compression(ch.contact_id(k, i), (u() - 0.7) * 2e-4);
     }
   };
-  const auto top_chord = [](pm::KeyChord<T>& ch, int n) {
+  const auto top_chord = [](bdsm::KeyChord<T>& ch, int n) {
     if (n % 1152 == 0)
       for (int k = 0; k < ch.spec().keys; ++k) (void)ch.strike_velocity(k, 127.0);
   };
@@ -603,26 +603,26 @@ TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the
 TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, setters", "[rt][T5][control]") {
   constexpr int kBlock = 128;
   constexpr std::int64_t kTotal = 48000;
-  pm::ControlSpec spec = pm::piano_control_spec();
+  bdsm::ControlSpec spec = bdsm::piano_control_spec();
   spec.pre_roll_samples = 32;
-  auto layer = std::make_unique<pm::ControlLayer>();
-  REQUIRE(layer->configure(spec, 48000.0) == pm::Status::ok);
-  pm::ControlSpec flood_spec = pm::piano_control_spec();
-  flood_spec.pre_roll_samples = pm::ControlSpec::kMaxPreRollSamples;
-  auto flood = std::make_unique<pm::ControlLayer>();
-  REQUIRE(flood->configure(flood_spec, 48000.0) == pm::Status::ok);
-  pmtest::Recorder rec(1 << 14);
-  pmtest::Recorder flood_rec(1 << 12);
+  auto layer = std::make_unique<bdsm::ControlLayer>();
+  REQUIRE(layer->configure(spec, 48000.0) == bdsm::Status::ok);
+  bdsm::ControlSpec flood_spec = bdsm::piano_control_spec();
+  flood_spec.pre_roll_samples = bdsm::ControlSpec::kMaxPreRollSamples;
+  auto flood = std::make_unique<bdsm::ControlLayer>();
+  REQUIRE(flood->configure(flood_spec, 48000.0) == bdsm::Status::ok);
+  bdsmtest::Recorder rec(1 << 14);
+  bdsmtest::Recorder flood_rec(1 << 12);
 
   // Pre-split the stream into blocks.
-  const std::vector<pmtest::TimedEvent> stream = pmtest::random_stream(5, kTotal);
-  std::vector<std::vector<pm::TimedMidi>> blocks(static_cast<std::size_t>(kTotal / kBlock));
-  for (const pmtest::TimedEvent& e : stream) {
-    pm::TimedMidi m = e.msg;
+  const std::vector<bdsmtest::TimedEvent> stream = bdsmtest::random_stream(5, kTotal);
+  std::vector<std::vector<bdsm::TimedMidi>> blocks(static_cast<std::size_t>(kTotal / kBlock));
+  for (const bdsmtest::TimedEvent& e : stream) {
+    bdsm::TimedMidi m = e.msg;
     m.offset = static_cast<std::int32_t>(e.time % kBlock);
     blocks[static_cast<std::size_t>(e.time / kBlock)].push_back(m);
   }
-  std::vector<pm::TimedMidi> notes(300);  // overflows the 256-event pre-roll queue
+  std::vector<bdsm::TimedMidi> notes(300);  // overflows the 256-event pre-roll queue
   for (int i = 0; i < 300; ++i) {
     notes[i].offset = i;
     notes[i].size = 3;
@@ -630,16 +630,16 @@ TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, sette
     notes[i].bytes[1] = static_cast<std::uint8_t>(21 + i % 88);
     notes[i].bytes[2] = 100;
   }
-  pm::ControlParams params = layer->params();
+  bdsm::ControlParams params = layer->params();
   params.touch.gamma = 1.5;
-  params.sostenuto_mode = pm::SostenutoMode::keys_down;
+  params.sostenuto_mode = bdsm::SostenutoMode::keys_down;
 
   g_allocs = 0;
   g_watch = true;
   for (std::size_t b = 0; b < blocks.size(); ++b) {
     if (b == blocks.size() / 2) {
       (void)layer->set_params(params);
-      (void)layer->set_pedal_curve(0, pm::LiftCurve{0.4, 0.2}, 0.005);
+      (void)layer->set_pedal_curve(0, bdsm::LiftCurve{0.4, 0.2}, 0.005);
     }
     rec.block_start = layer->now();
     layer->process(blocks[b].data(), static_cast<int>(blocks[b].size()), kBlock, rec);
@@ -649,7 +649,7 @@ TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, sette
   rec.rendered_to = 0;
   layer->process(blocks[0].data(), static_cast<int>(blocks[0].size()), kBlock, rec);
   flood->process(notes.data(), static_cast<int>(notes.size()), 512, flood_rec);
-  flood->process(nullptr, 0, pm::ControlSpec::kMaxPreRollSamples, flood_rec);
+  flood->process(nullptr, 0, bdsm::ControlSpec::kMaxPreRollSamples, flood_rec);
   g_watch = false;
 
   CHECK(g_allocs.load() == 0);
@@ -657,39 +657,39 @@ TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, sette
   CHECK_FALSE(rec.render_gap);
   CHECK(rec.n_throws > 100);
   CHECK(rec.n_releases > 100);
-  CHECK(rec.n_frames == kTotal / pm::kControlPeriod + kBlock / pm::kControlPeriod);
+  CHECK(rec.n_frames == kTotal / bdsm::kControlPeriod + kBlock / bdsm::kControlPeriod);
   CHECK(flood->overflow_count() == 1);
   CHECK(flood_rec.n_throws == 300);
 }
 
 TEST_CASE("T5 no allocation in board_standin_generate (a control-rate regeneration)", "[rt][T5][board]") {
-  pm::BoardStandinSpec spec = pm::default_board_standin();
-  pm::HeapArena arena(pm::board_standin_bytes(spec));
-  pm::BoardStandin d;
-  REQUIRE(pm::board_standin_alloc(spec, arena, d) == pm::Status::ok);
+  bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
+  bdsm::HeapArena arena(bdsm::board_standin_bytes(spec));
+  bdsm::BoardStandin d;
+  REQUIRE(bdsm::board_standin_alloc(spec, arena, d) == bdsm::Status::ok);
   g_allocs = 0;
   g_watch = true;
-  const pm::Status first = pm::board_standin_generate(spec, d);
+  const bdsm::Status first = bdsm::board_standin_generate(spec, d);
   spec.plate.loss_factor = 0.03;  // a morph step: same modes, new decays
   spec.bridges.rocking_scale = 0.8;
-  const pm::Status second = pm::board_standin_generate(spec, d);
+  const bdsm::Status second = bdsm::board_standin_generate(spec, d);
   g_watch = false;
-  CHECK(first == pm::Status::ok);
-  CHECK(second == pm::Status::ok);
+  CHECK(first == bdsm::Status::ok);
+  CHECK(second == bdsm::Status::ok);
   CHECK(g_allocs.load() == 0);
 }
 
 TEST_CASE("T5 no allocation in the case noise: events, impacts, joint solves, sleep, audit",
           "[rt][T5][case]") {
-  const pm::CaseNoiseSpec spec;
-  pm::HeapArena arena(pm::CaseNoise<pm::sample_t>::required_bytes(spec));
-  auto cn = std::make_unique<pm::CaseNoise<pm::sample_t>>();
-  REQUIRE(cn->init(arena, spec) == pm::Status::ok);
+  const bdsm::CaseNoiseSpec spec;
+  bdsm::HeapArena arena(bdsm::CaseNoise<bdsm::sample_t>::required_bytes(spec));
+  auto cn = std::make_unique<bdsm::CaseNoise<bdsm::sample_t>>();
+  REQUIRE(cn->init(arena, spec) == bdsm::Status::ok);
   constexpr int kBlock = 64;
   std::vector<float> m0(kBlock), m1(kBlock), force(kBlock);
   std::vector<double> energy(kBlock), balance(kBlock);
   float* mics[2] = {m0.data(), m1.data()};
-  pm::CaseTelemetry tel;
+  bdsm::CaseTelemetry tel;
   tel.force = force.data();
   tel.energy = energy.data();
   tel.balance_error = balance.data();
@@ -728,37 +728,38 @@ TEST_CASE("T5 no allocation in the case noise: events, impacts, joint solves, sl
 TEST_CASE("T5 no allocation in the high-band FDN and its drive high-pass", "[rt][T5][fdn]") {
   const double fs = 48000.0;
   for (const int lines : {16, 32}) {
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.lines = lines;
     p.length_spread = lines == 32 ? 0.5 : 0.3;  // 32 primes near n fs / 32 need the wider spread
-    const int cap = pm::FdnTail<pm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
-    pm::HeapArena arena(pm::FdnTail<pm::sample_t>::required_bytes(cap) +
-                        pm::HighBandDrive<pm::sample_t>::required_bytes(lines));
-    auto fdn = std::make_unique<pm::FdnTail<pm::sample_t>>();
-    REQUIRE(fdn->init(arena, cap, fs) == pm::Status::ok);
-    pm::HighBandDrive<pm::sample_t> hp;  // the bridge's high-pass, the one on the path
+    const int cap = bdsm::FdnTail<bdsm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
+    bdsm::HeapArena arena(bdsm::FdnTail<bdsm::sample_t>::required_bytes(cap) +
+                          bdsm::HighBandDrive<bdsm::sample_t>::required_bytes(lines));
+    auto fdn = std::make_unique<bdsm::FdnTail<bdsm::sample_t>>();
+    REQUIRE(fdn->init(arena, cap, fs) == bdsm::Status::ok);
+    bdsm::HighBandDrive<bdsm::sample_t> hp;  // the bridge's high-pass, the one on the path
     constexpr int kBlock = 128;
-    std::vector<pm::sample_t> drive(static_cast<std::size_t>(kBlock) * lines), out0(kBlock), out1(kBlock);
+    std::vector<bdsm::sample_t> drive(static_cast<std::size_t>(kBlock) * lines), out0(kBlock), out1(kBlock);
 
     g_allocs = 0;
     g_watch = true;
-    const pm::Status configured = fdn->configure(p);
-    const pm::Status hp_configured = hp.init(arena, lines, p.board.modal_cutoff_hz, fs);
+    const bdsm::Status configured = fdn->configure(p);
+    const bdsm::Status hp_configured = hp.init(arena, lines, p.board.modal_cutoff_hz, fs);
     g_watch = false;
     CHECK(g_allocs.load() == 0);
-    REQUIRE(configured == pm::Status::ok);
-    REQUIRE(hp_configured == pm::Status::ok);
+    REQUIRE(configured == bdsm::Status::ok);
+    REQUIRE(hp_configured == bdsm::Status::ok);
     CHECK(fdn->lines() == lines);
 
     g_allocs = 0;
     g_watch = true;
-    pm::FdnAudit audit;
+    bdsm::FdnAudit audit;
     double energy = 0.0;
     for (int b = 0; b < 200; ++b) {
       for (int n = 0; n < kBlock; ++n) {
-        double u[pm::fdn::kMaxLines];
+        double u[bdsm::fdn::kMaxLines];
         for (int i = 0; i < lines; ++i) u[i] = 1e-3 * std::sin(0.37 * (b * kBlock + n) + 1.3 * i);
-        pm::FrameDriveSink<pm::sample_t> sink{drive.data() + static_cast<std::ptrdiff_t>(n) * lines, lines};
+        bdsm::FrameDriveSink<bdsm::sample_t> sink{drive.data() + static_cast<std::ptrdiff_t>(n) * lines,
+                                                  lines};
         hp.push(std::span<const double>(u, static_cast<std::size_t>(lines)), sink);
       }
       if (b % 4 == 0)
@@ -767,7 +768,7 @@ TEST_CASE("T5 no allocation in the high-band FDN and its drive high-pass", "[rt]
         fdn->process(nullptr, out0.data(), nullptr, kBlock);
       else
         fdn->process(drive.data(), out0.data(), out1.data(), kBlock);
-      pm::sample_t m[2];
+      bdsm::sample_t m[2];
       fdn->step(drive.data(), m);
       if (b % 50 == 0) energy += fdn->energy();
     }
@@ -783,18 +784,18 @@ TEST_CASE("T5 no allocation in the high-band FDN and its drive high-pass", "[rt]
 TEST_CASE("T5 no allocation in the wired two-axis key: stand-in, 32 elements, FDN, mics, audit",
           "[rt][T5][wire]") {
   const double fs = 48000.0;
-  pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
-  pm::HeapArena arena(pm::BridgeKey<pm::sample_t>::required_bytes(spec) +
-                      pm::FdnDriveBuffer::required_bytes(32, 64));
-  auto key = std::make_unique<pm::BridgeKey<pm::sample_t>>();
-  REQUIRE(key->init(arena, spec) == pm::Status::ok);
+  bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, fs);
+  bdsm::HeapArena arena(bdsm::BridgeKey<bdsm::sample_t>::required_bytes(spec) +
+                        bdsm::FdnDriveBuffer::required_bytes(32, 64));
+  auto key = std::make_unique<bdsm::BridgeKey<bdsm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == bdsm::Status::ok);
   REQUIRE(key->tail().ready());
-  pm::FdnDriveBuffer buf;
-  REQUIRE(buf.init(arena, 32, 64) == pm::Status::ok);
+  bdsm::FdnDriveBuffer buf;
+  REQUIRE(buf.init(arena, 32, 64) == bdsm::Status::ok);
   constexpr int kBlock = 64;
   std::vector<float> l(kBlock), r(kBlock), rad0(kBlock), fdn1(kBlock), vol(kBlock);
   std::vector<double> bal(kBlock), energy(kBlock);
-  pm::BridgeKeyTelemetry tel;
+  bdsm::BridgeKeyTelemetry tel;
   tel.drive = &buf;
   tel.radiation[0] = rad0.data();
   tel.fdn[1] = fdn1.data();
@@ -827,20 +828,20 @@ TEST_CASE("T5 no allocation in the wired two-axis key: stand-in, 32 elements, FD
 // that 88 do.
 TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals, audit, clear, reset, sleep",
           "[rt][T5][piano]") {
-  auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(48000.0));
-  for (int k = 0; k < pm::PianoSpec::kKeys; ++k) {
-    const int note = pm::PianoSpec::kLowestNote + k;
+  auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(48000.0));
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) {
+    const int note = bdsm::PianoSpec::kLowestNote + k;
     spec->keys[k].present = note == 36 || note == 60 || note == 64 || note == 100;
   }
   spec->pickups = true;
-  pm::HeapArena arena(pm::Piano<pm::sample_t>::required_bytes(*spec));
-  auto piano = std::make_unique<pm::Piano<pm::sample_t>>();
-  REQUIRE(piano->init(arena, *spec) == pm::Status::ok);
+  bdsm::HeapArena arena(bdsm::Piano<bdsm::sample_t>::required_bytes(*spec));
+  auto piano = std::make_unique<bdsm::Piano<bdsm::sample_t>>();
+  REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
 
   constexpr int kBlock = 480;
   std::vector<float> l(kBlock), r(kBlock);
   std::vector<std::vector<double>> columns(13, std::vector<double>(kBlock));
-  pm::PianoTelemetry tel;
+  bdsm::PianoTelemetry tel;
   tel.energy = columns[0].data();
   tel.balance_error = columns[1].data();
   for (int j = 0; j < 2; ++j) {
@@ -864,10 +865,10 @@ TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals
       {{7, 0x90, 60, 127}, {200, 0xB0, 120, 0}},
       {{0, 0x90, 64, 80}},
   };
-  std::vector<std::vector<pm::TimedMidi>> events(script.size());
+  std::vector<std::vector<bdsm::TimedMidi>> events(script.size());
   for (std::size_t b = 0; b < script.size(); ++b)
     for (const std::array<int, 4>& e : script[b]) {
-      pm::TimedMidi m;
+      bdsm::TimedMidi m;
       m.offset = e[0];
       m.size = 3;
       for (std::size_t i = 0; i < 3; ++i) m.bytes[i] = static_cast<std::uint8_t>(e[i + 1]);
@@ -925,12 +926,12 @@ TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
 // The engine facade on the plugin's audio path: parameter changes by index and by ID at
 // offsets, MIDI with offsets (in and out of order, past the block end, malformed, overflowing
 // the queue), the sidechain in place, on one channel and absent, a null output, empty blocks
-// and blocks longer than max_block, reset. Under the rtsan preset every PM_NONBLOCKING facade
+// and blocks longer than max_block, reset. Under the rtsan preset every BDSM_NONBLOCKING facade
 // and stub function also runs under RealtimeSanitizer.
 TEST_CASE("T5 no allocation in the engine facade: set_param, push_midi, process, reset", "[rt][T5]") {
-  namespace pp = pm::engine::piano::param;
-  auto eng = std::make_unique<pm::engine::StubPiano>();
-  REQUIRE(eng->prepare(48000.0, 256) == pm::Status::ok);
+  namespace pp = bdsm::engine::piano::param;
+  auto eng = std::make_unique<bdsm::engine::StubPiano>();
+  REQUIRE(eng->prepare(48000.0, 256) == bdsm::Status::ok);
   constexpr int kBlock = 256;
   std::array<float, 4 * kBlock> l{};
   std::array<float, 4 * kBlock> r{};
@@ -952,7 +953,7 @@ TEST_CASE("T5 no allocation in the engine facade: set_param, push_midi, process,
     (void)eng->push_midi(pedal, 3, 5000);
     (void)eng->push_midi(sysex, 3, 0);
     if (b % 50 == 0) {
-      for (int i = 0; i < pm::engine::Engine::kMaxEventsPerBlock + 1; ++i)
+      for (int i = 0; i < bdsm::engine::Engine::kMaxEventsPerBlock + 1; ++i)
         (void)eng->push_midi(on, 3, i % kBlock);
     }
     for (int i = 0; i < n; ++i) l[static_cast<std::size_t>(i)] = r[static_cast<std::size_t>(i)] = 0.01f;
@@ -983,15 +984,15 @@ TEST_CASE("T5 no allocation in the engine facade: set_param, push_midi, process,
 // limiter alone on blocks with overs, inf and NaN. Under the rtsan preset both also run under
 // RealtimeSanitizer.
 TEST_CASE("T5 no allocation in the safety limiter and the facade's output stage", "[rt][T5][I8]") {
-  namespace pp = pm::engine::piano::param;
-  auto eng = std::make_unique<pm::engine::StubPiano>();
-  REQUIRE(eng->prepare(48000.0, 128) == pm::Status::ok);
+  namespace pp = bdsm::engine::piano::param;
+  auto eng = std::make_unique<bdsm::engine::StubPiano>();
+  REQUIRE(eng->prepare(48000.0, 128) == bdsm::Status::ok);
   (void)eng->set_param(pp::output_gain_db, 12.0f);
   for (int key = 40; key < 70; ++key) {
     const std::uint8_t on[3] = {0x90, static_cast<std::uint8_t>(key), 127};
     (void)eng->push_midi(on, 3, key % 128);
   }
-  pm::output::SafetyLimiter lim;
+  bdsm::output::SafetyLimiter lim;
   constexpr int kBlock = 128;
   std::array<float, kBlock> l{};
   std::array<float, kBlock> r{};

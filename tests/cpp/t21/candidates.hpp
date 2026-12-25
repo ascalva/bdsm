@@ -49,8 +49,8 @@
 //                                           observer showing each sample and calling T21's
 //
 // The observer calls cross into the records (virtual, not annotated nonblocking), from hooks the
-// job's driver calls inside PM_NONBLOCKING code: the hooks' bodies sit inside the pools' escape
-// (PM_POOLS_ESCAPE_BEGIN/END, which turns -Wfunction-effects off for them only). The records'
+// job's driver calls inside BDSM_NONBLOCKING code: the hooks' bodies sit inside the pools' escape
+// (BDSM_POOLS_ESCAPE_BEGIN/END, which turns -Wfunction-effects off for them only). The records'
 // fill and compare allocate nothing (test_t21_reference.cpp's "filling, comparing and hashing
 // allocate nothing"), so RealtimeSanitizer has nothing to report there either.
 //
@@ -77,12 +77,12 @@
 #include <utility>
 #include <vector>
 
-#include "pm/assemblies/assembly_process.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/pools/park_wait.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/assemblies/assembly_process.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/pools/park_wait.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "job_fixture.hpp"
 #include "t21/driver.hpp"
@@ -91,7 +91,7 @@
 #include "timed_policies.hpp"
 #include "watchdog.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 // ===========================================================================================================
 // What a candidate runs on, and what a run covered
@@ -174,7 +174,7 @@ struct CandidateSpec {
   int participants = 1;
   bool redraw_maps = true;
   std::uint64_t seed = 1;
-  pmtest::pool::Serialize serialize = pmtest::pool::Serialize::none;  ///< the elastic policies' workers
+  bdsmtest::pool::Serialize serialize = bdsmtest::pool::Serialize::none;  ///< the elastic policies' workers
   /// The elastic policies: the straggler's chance per worker and job (below 0: all_controls').
   double straggle = -1.0;
   bool drop_workers = false;  ///< the pools: every worker sits every job out (absent participants)
@@ -246,23 +246,23 @@ struct SceneJobHooks {
 
   // The observer's members fill and compare records (virtual, unannotated) and the scene's
   // after_step is virtual: the pools' escape, for these bodies only. They allocate nothing.
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// H0: sample s's begin, T3's energies on an audited sample.
   template <bool Audit>
-  void at_sample_begin(int s) noexcept PM_NONBLOCKING {
+  void at_sample_begin(int s) noexcept BDSM_NONBLOCKING {
     obs->begin_sample(first + s, Audit);
   }
   /// After the sample's commit and tick: the scene's own work after its cluster's step.
   template <bool Audit>
-  void after_tail(int /*s*/) noexcept PM_NONBLOCKING {
+  void after_tail(int /*s*/) noexcept BDSM_NONBLOCKING {
     scene->after_step(Audit);
   }
   /// H7: sample s's end, every record.
   template <bool Audit>
-  void at_sample_end(int s) noexcept PM_NONBLOCKING {
+  void at_sample_end(int s) noexcept BDSM_NONBLOCKING {
     obs->end_sample(first + s, Audit);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 };
 
 /// An assembly scene's observer of a process() call (assembly_process.hpp's interface): the T21
@@ -276,17 +276,17 @@ struct AssemblyJobObserver {
   std::int64_t first = 0;      ///< the call's first sample in the run
 
   // As SceneJobHooks: virtual calls into the scene and the observer, the escape for these bodies.
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// Sample k's begin (before its step, its host update included), T3's energies if audited.
-  void begin_sample(int k, bool audited) noexcept PM_NONBLOCKING { obs->begin_sample(first + k, audited); }
+  void begin_sample(int k, bool audited) noexcept BDSM_NONBLOCKING { obs->begin_sample(first + k, audited); }
   /// Sample k has stepped, its outputs to come (after the job, where they trail the cluster).
-  void stepped(int k, bool audited) noexcept PM_NONBLOCKING { obs->stepped(first + k, audited); }
+  void stepped(int k, bool audited) noexcept BDSM_NONBLOCKING { obs->stepped(first + k, audited); }
   /// Sample k's end: shown where Parts reads it (its doubles y too), then every record.
-  void end_sample(int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
+  void end_sample(int k, bool audited, std::span<const double> y) noexcept BDSM_NONBLOCKING {
     scene->show(k, audited, y);
     obs->end_sample(first + k, audited);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 };
 
 // ===========================================================================================================
@@ -418,11 +418,11 @@ class MapDraws {
 
 /// Jobs an executor has run, for the check that every step_block ran exactly one job.
 [[nodiscard]] inline std::uint64_t jobs_run(const rt::SerialExecutor& ex) noexcept { return ex.generation(); }
-[[nodiscard]] inline std::uint64_t jobs_run(const pmtest::job::LoneExecutor& ex) noexcept {
+[[nodiscard]] inline std::uint64_t jobs_run(const bdsmtest::job::LoneExecutor& ex) noexcept {
   return ex.jobs();
 }
 template <class W>
-[[nodiscard]] std::uint64_t jobs_run(const pmtest::pool::TestPool<W>& ex) noexcept {
+[[nodiscard]] std::uint64_t jobs_run(const bdsmtest::pool::TestPool<W>& ex) noexcept {
   return ex.completed();
 }
 
@@ -432,7 +432,7 @@ template <class Exec>
 void add_pool_counts(const Exec& ex, int p, JobCoverage& cov) noexcept {
   if constexpr (requires { ex.counts(0); }) {
     for (int w = 1; w < p; ++w) {
-      const pmtest::pool::Counts& c = ex.counts(w);
+      const bdsmtest::pool::Counts& c = ex.counts(w);
       cov.worker_jobs += static_cast<std::int64_t>(c.jobs.load(std::memory_order_relaxed));
       cov.worker_units += static_cast<std::int64_t>(c.units.load(std::memory_order_relaxed));
       cov.straggles += static_cast<std::int64_t>(c.straggles.load(std::memory_order_relaxed));
@@ -579,7 +579,7 @@ class JobStepper final : public Stepper<T> {
   /// The executor (a test reads its counts, or dumps it).
   [[nodiscard]] Exec& executor() noexcept { return *ex_; }
   /// Guards the candidate's jobs with a watchdog (ticked after each job), which dumps the executor.
-  void watch(std::unique_ptr<pmtest::Watchdog> wd) noexcept { watchdog_ = std::move(wd); }
+  void watch(std::unique_ptr<bdsmtest::Watchdog> wd) noexcept { watchdog_ = std::move(wd); }
 
  private:
   // The job through the cluster (a cluster scene) or the assembly's process().
@@ -649,11 +649,11 @@ class JobStepper final : public Stepper<T> {
 
   // Declared first, destroyed last: the scene's cluster quiesces it as it goes.
   std::unique_ptr<Exec> ex_;
-  SceneJobHooks<T> hooks_;                      ///< a cluster scene's hooks, bound with the cluster
-  AssemblyJobObserver<T> adapters_[2];          ///< an assembly scene's observers of its calls, in turn
-  std::size_t at_adapter_ = 0;                  ///< the last call's
-  std::unique_ptr<pmtest::Watchdog> watchdog_;  ///< a pool's watchdog (null for the serial executors)
-  std::unique_ptr<Scene<T>> scene_;             // its clusters go before the executor and the hooks
+  SceneJobHooks<T> hooks_;                        ///< a cluster scene's hooks, bound with the cluster
+  AssemblyJobObserver<T> adapters_[2];            ///< an assembly scene's observers of its calls, in turn
+  std::size_t at_adapter_ = 0;                    ///< the last call's
+  std::unique_ptr<bdsmtest::Watchdog> watchdog_;  ///< a pool's watchdog (null for the serial executors)
+  std::unique_ptr<Scene<T>> scene_;               // its clusters go before the executor and the hooks
   CandidateSpec spec_;             ///< the policy, P, the seed, the maps' redraw, the elastic options
   JobCoverage* coverage_;          ///< the case's coverage, which the destructor adds to (nullable)
   JobCoverage cov_;                ///< this run's coverage
@@ -684,13 +684,13 @@ using SceneFactory = std::function<std::unique_ptr<Scene<T>>()>;
 /// every seeded control on (seeded from spec.seed, with spec's serialization and straggler).
 template <class R, class Make>
 R with_executor(const CandidateSpec& spec, Make&& make) {
-  using pmtest::pool::TestPool;
+  using bdsmtest::pool::TestPool;
   const int p = std::max(spec.participants, 1);
   const auto pool = [&]<class W>(std::type_identity<W>) -> R {
     typename TestPool<W>::Options o;
     o.workers = p - 1;
     if (elastic(spec.policy)) {
-      o.controls = pmtest::pool::all_controls(spec.seed * 7919 + 3, spec.serialize);
+      o.controls = bdsmtest::pool::all_controls(spec.seed * 7919 + 3, spec.serialize);
       if (spec.straggle >= 0.0) o.controls.straggle = spec.straggle;
     }
     if (spec.drop_workers) o.controls.skip_job = 1.0;
@@ -705,21 +705,21 @@ R with_executor(const CandidateSpec& spec, Make&& make) {
       return make.template operator()<rt::SerialExecutor, rt::SpinWait>(
           std::make_unique<rt::SerialExecutor>());
     case Policy::lone:
-      return make.template operator()<pmtest::job::LoneExecutor, rt::SpinWait>(
-          std::make_unique<pmtest::job::LoneExecutor>(p));
+      return make.template operator()<bdsmtest::job::LoneExecutor, rt::SpinWait>(
+          std::make_unique<bdsmtest::job::LoneExecutor>(p));
     case Policy::spin:
       return pool(std::type_identity<rt::SpinWait>{});
     case Policy::hooked_spin:
     case Policy::elastic:
-      return pool(std::type_identity<pmtest::pool::HookedSpinWait>{});
+      return pool(std::type_identity<bdsmtest::pool::HookedSpinWait>{});
     case Policy::park:
       return pool(std::type_identity<pools::ParkWait<>>{});
     case Policy::hooked_park:
-      return pool(std::type_identity<pmtest::pool::HookedParkWait>{});
+      return pool(std::type_identity<bdsmtest::pool::HookedParkWait>{});
     case Policy::timed_spin:
-      return pool(std::type_identity<pmtest::pool::PoolTimedSpin>{});
+      return pool(std::type_identity<bdsmtest::pool::PoolTimedSpin>{});
     case Policy::elastic_timed:
-      return pool(std::type_identity<pmtest::pool::HookedTimedSpin>{});
+      return pool(std::type_identity<bdsmtest::pool::HookedTimedSpin>{});
   }
   return R{};
 }
@@ -737,7 +737,7 @@ StepperFactory<T> candidate_of(SceneFactory<T> build, CandidateSpec spec, JobCov
         spec, [&]<class Exec, class Wait>(std::unique_ptr<Exec> ex) -> std::unique_ptr<Stepper<T>> {
           auto s = std::make_unique<JobStepper<T, Exec, Wait>>(build(), std::move(ex), spec, coverage);
           if constexpr (DumpsState<Exec>)
-            s->watch(std::make_unique<pmtest::Watchdog>(
+            s->watch(std::make_unique<bdsmtest::Watchdog>(
                 "T21 Leg A candidate", [p = s.get()](std::FILE* f) { p->executor().dump(f); }));
           return s;
         });
@@ -752,4 +752,4 @@ StepperFactory<T> candidate_of(const SceneEntry<T>& e, Length length, std::uint6
   return candidate_of<T>([&e, length, seed] { return e.build(length, seed); }, spec, coverage);
 }
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

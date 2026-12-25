@@ -14,7 +14,7 @@
 //            (tests/cpp/CMakeLists.txt), each under the watchdog where anything spins; static: this file
 //            compiles under -Werror=function-effects, so the pool calls it makes from nonblocking functions
 //            (a block function, job functions, the observer's hooks) must be nonblocking.
-// SEE:       pools/include/pm/pools/block_pool.hpp (the pool); tests/cpp/block_pool_fixture.hpp (the hold
+// SEE:       pools/include/bdsm/pools/block_pool.hpp (the pool); tests/cpp/block_pool_fixture.hpp (the hold
 //            points, the observer, the straggler, the lifecycle fuzz); tests/cpp/job_fixture.hpp and
 //            job_check.hpp (the synthetic job, its twin, the shared misuse, nesting and wrap checks); the P6
 //            plan's P6.1 "Level 0", "Tests" and "Mutants" (artifacts/m3/p6/P6-plan.md, gitignored).
@@ -71,12 +71,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/fork_guard.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/fork_guard.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "job_check.hpp"
@@ -86,36 +86,36 @@
 
 namespace {
 
-using pm::Status;
-using pm::pools::BlockKind;
-using pm::pools::BlockPool;
-using pm::pools::BlockStats;
-using pm::pools::OfflinePool;
-using pm::pools::PoolTiming;
-using pm::pools::ThreadClass;
-using pm::pools::WorkerCounts;
-using pm::pools::WorkerPhase;
-using pm::pools::WorkerSetup;
-using pm::rt::SpinWait;
-using pmtest::block_pool::ArrivalProbe;
-using pmtest::block_pool::cores;
-using pmtest::block_pool::Deadline;
-using pmtest::block_pool::env_int;
-using pmtest::block_pool::ExpectedFacts;
-using pmtest::block_pool::guard;
-using pmtest::block_pool::HoldInFn;
-using pmtest::block_pool::kSlow;
-using pmtest::block_pool::kTsan;
-using pmtest::block_pool::max_p;
-using pmtest::block_pool::max_spin_p;
-using pmtest::block_pool::OnExit;
-using pmtest::block_pool::Recorder;
-using pmtest::block_pool::TestHolds;
-using pmtest::block_pool::TimeBound;
-using pmtest::block_pool::wait_until;
-using pmtest::job::Shape;
-using pmtest::job::SynthJob;
-using pmtest::job::Twin;
+using bdsm::Status;
+using bdsm::pools::BlockKind;
+using bdsm::pools::BlockPool;
+using bdsm::pools::BlockStats;
+using bdsm::pools::OfflinePool;
+using bdsm::pools::PoolTiming;
+using bdsm::pools::ThreadClass;
+using bdsm::pools::WorkerCounts;
+using bdsm::pools::WorkerPhase;
+using bdsm::pools::WorkerSetup;
+using bdsm::rt::SpinWait;
+using bdsmtest::block_pool::ArrivalProbe;
+using bdsmtest::block_pool::cores;
+using bdsmtest::block_pool::Deadline;
+using bdsmtest::block_pool::env_int;
+using bdsmtest::block_pool::ExpectedFacts;
+using bdsmtest::block_pool::guard;
+using bdsmtest::block_pool::HoldInFn;
+using bdsmtest::block_pool::kSlow;
+using bdsmtest::block_pool::kTsan;
+using bdsmtest::block_pool::max_p;
+using bdsmtest::block_pool::max_spin_p;
+using bdsmtest::block_pool::OnExit;
+using bdsmtest::block_pool::Recorder;
+using bdsmtest::block_pool::TestHolds;
+using bdsmtest::block_pool::TimeBound;
+using bdsmtest::block_pool::wait_until;
+using bdsmtest::job::Shape;
+using bdsmtest::job::SynthJob;
+using bdsmtest::job::Twin;
 
 /// The spin pool of these tests.
 using SpinPool = BlockPool<SpinWait>;
@@ -178,7 +178,7 @@ void job_and_twin(SynthJob& job, Twin& twin, std::mt19937_64& rng, int cap) {
 /// nonblocking. Returns how many of the three calls succeeded (end_block counts as one).
 template <class Pool>
 int nonblocking_block(Pool& pool, SynthJob& job, std::uint64_t id, int block_p, int n,
-                      int cap) noexcept PM_NONBLOCKING {
+                      int cap) noexcept BDSM_NONBLOCKING {
   int ok = pool.begin_block(id, block_p) == Status::ok ? 1 : 0;
   ok += job.run(n, cap) == Status::ok ? 1 : 0;
   pool.end_block();
@@ -192,8 +192,8 @@ int nonblocking_block(Pool& pool, SynthJob& job, std::uint64_t id, int block_p, 
 /// What a drive accumulated: per participant, the units its blocks' statistics reported (UnitCount), and
 /// the blocks, rests, early parks and rejoins.
 struct Totals {
-  std::array<std::uint64_t, pm::rt::JobPlan::kMaxParticipants> units{};  ///< by participant
-  std::uint64_t blocks = 0;                                              ///< blocks run
+  std::array<std::uint64_t, bdsm::rt::JobPlan::kMaxParticipants> units{};  ///< by participant
+  std::uint64_t blocks = 0;                                                ///< blocks run
   std::uint64_t rested = 0;       ///< workers that sat a block out to rest (last_block().rested)
   std::uint64_t early_parks = 0;  ///< the workers' leaves on the spin cap (worker_counts, before the stop)
   std::uint64_t rejoins = 0;      ///< their rejoins through run()'s second wake (parking pools)
@@ -223,7 +223,7 @@ struct Drive {
 /// statistics are checked and their units added up; with busy_s, every block run from the test lasts at
 /// least that long. Returns the jobs run.
 template <class Pool>
-int drive(Pool& pool, SynthJob& job, Twin& twin, const Drive& d, pmtest::Watchdog& wd, Totals& totals) {
+int drive(Pool& pool, SynthJob& job, Twin& twin, const Drive& d, bdsmtest::Watchdog& wd, Totals& totals) {
   std::mt19937_64 rng(d.seed);
   auto draw = [&rng](int n) { return 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
   auto covered = [&] {
@@ -271,7 +271,7 @@ int drive(Pool& pool, SynthJob& job, Twin& twin, const Drive& d, pmtest::Watchdo
         }
         wd.tick();
       }
-      if (d.busy_s > 0.0) pmtest::block_pool::busy_for(d.busy_s);
+      if (d.busy_s > 0.0) bdsmtest::block_pool::busy_for(d.busy_s);
       pool.end_block();
     }
     // The block's statistics: its facts as begun, and its workers' records consistent with them.
@@ -320,7 +320,7 @@ Totals check_identity(const char* what, int p, const Drive& d, const PoolTiming&
   Totals totals;
   int jobs = 0;
   {
-    pmtest::Watchdog wd = guard(what, pool, &job);
+    bdsmtest::Watchdog wd = guard(what, pool, &job);
     jobs = drive(pool, job, twin, d, wd, totals);
     for (int w = 1; w < p; ++w) {
       const WorkerCounts c = pool.worker_counts(w);
@@ -373,7 +373,7 @@ void check_g1(const char* what, Pool& pool) {
   Deadline deadline;
   ArrivalProbe g;
   g.deadline = &deadline;
-  pmtest::Watchdog wd = guard(what, pool);
+  bdsmtest::Watchdog wd = guard(what, pool);
   std::uint64_t block = 0;
   for (int round = 0; round < 3; ++round) {
     for (int c = 1; c <= top; ++c) {
@@ -382,7 +382,7 @@ void check_g1(const char* what, Pool& pool) {
       g.wait_for_workers = true;
       REQUIRE(pool.begin_block(block++, top) == Status::ok);
       g.epoch = deadline.arm(kG1LimitS);
-      REQUIRE(pool.run(pm::rt::Job{&pmtest::block_pool::arrival_job, &g}, c) == Status::ok);
+      REQUIRE(pool.run(bdsm::rt::Job{&bdsmtest::block_pool::arrival_job, &g}, c) == Status::ok);
       const std::uint64_t gen = pool.published();
       pool.end_block();
       pool.quiesce();  // every worker out of the job: its records are final
@@ -406,7 +406,7 @@ void check_g1(const char* what, Pool& pool) {
   g.clear();
   g.wait_for_workers = false;
   REQUIRE(pool.begin_block(block++, 1) == Status::ok);
-  REQUIRE(pool.run(pm::rt::Job{&pmtest::block_pool::arrival_job, &g}, top) == Status::ok);
+  REQUIRE(pool.run(bdsm::rt::Job{&bdsmtest::block_pool::arrival_job, &g}, top) == Status::ok);
   pool.end_block();
   pool.quiesce();
   REQUIRE(g.cap[0].load(std::memory_order_relaxed) == top);
@@ -423,31 +423,31 @@ void check_g1(const char* what, Pool& pool) {
 // The timing a pool resolves (resolved_timing): zeros, negatives and NaN take the defaults, a spin pool's
 // and a parking pool's spin caps differ, and every value is clamped into its documented range.
 TEST_CASE("block pool: the timing resolved: defaults by kind, clamps, NaN", "[pool][block_pool]") {
-  using pm::pools::resolved_timing;
+  using bdsm::pools::resolved_timing;
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const PoolTiming spin = resolved_timing(PoolTiming{}, false);
-  CHECK(spin.spin_cap_s == pm::pools::kSpinPoolSpinCapS);
-  CHECK(spin.rest_after_s == pm::pools::kRestAfterS);
-  CHECK(spin.rest_min_s == pm::pools::kRestMinS);
-  CHECK(resolved_timing(PoolTiming{}, true).spin_cap_s == pm::pools::kParkingSpinCapS);
+  CHECK(spin.spin_cap_s == bdsm::pools::kSpinPoolSpinCapS);
+  CHECK(spin.rest_after_s == bdsm::pools::kRestAfterS);
+  CHECK(spin.rest_min_s == bdsm::pools::kRestMinS);
+  CHECK(resolved_timing(PoolTiming{}, true).spin_cap_s == bdsm::pools::kParkingSpinCapS);
   const PoolTiming bad = resolved_timing(PoolTiming{nan, -1.0, nan}, true);
-  CHECK(bad.spin_cap_s == pm::pools::kParkingSpinCapS);
-  CHECK(bad.rest_after_s == pm::pools::kRestAfterS);
-  CHECK(bad.rest_min_s == pm::pools::kRestMinS);
+  CHECK(bad.spin_cap_s == bdsm::pools::kParkingSpinCapS);
+  CHECK(bad.rest_after_s == bdsm::pools::kRestAfterS);
+  CHECK(bad.rest_min_s == bdsm::pools::kRestMinS);
   const PoolTiming high = resolved_timing(PoolTiming{1e9, 1e9, 1e9}, false);
-  CHECK(high.spin_cap_s == pm::pools::kMaxTimingS);
-  CHECK(high.rest_after_s == pm::pools::kMaxTimingS);
-  CHECK(high.rest_min_s == pm::pools::kMaxTimingS);  // at most rest_after
+  CHECK(high.spin_cap_s == bdsm::pools::kMaxTimingS);
+  CHECK(high.rest_after_s == bdsm::pools::kMaxTimingS);
+  CHECK(high.rest_min_s == bdsm::pools::kMaxTimingS);  // at most rest_after
   const PoolTiming low = resolved_timing(PoolTiming{1e-12, 1e-12, 0.5}, false);
-  CHECK(low.spin_cap_s == pm::pools::kMinSpinCapS);
-  CHECK(low.rest_after_s == pm::pools::kMinRestAfterS);
-  CHECK(low.rest_min_s == pm::pools::kMinRestAfterS);  // clamped below rest_after
+  CHECK(low.spin_cap_s == bdsm::pools::kMinSpinCapS);
+  CHECK(low.rest_after_s == bdsm::pools::kMinRestAfterS);
+  CHECK(low.rest_min_s == bdsm::pools::kMinRestAfterS);  // clamped below rest_after
   CHECK(resolved_timing(PoolTiming{0.01, 0.2, 0.0}, false).rest_min_s == 0.0);
   // A pool keeps what it resolved; its maximum is clamped into 1 .. 64.
   CHECK(OfflinePool(4, PoolTiming{nan, 0.5, 1e-3}).timing().rest_after_s == 0.5);
   CHECK(OfflinePool(0).max_participants() == 1);
   CHECK(OfflinePool(-3).max_participants() == 1);
-  CHECK(SpinPool(1000).max_participants() == pm::rt::JobPlan::kMaxParticipants);
+  CHECK(SpinPool(1000).max_participants() == bdsm::rt::JobPlan::kMaxParticipants);
 }
 
 // start() and stop() as documented: every refusal makes nothing; the workers are reported, in the class
@@ -462,7 +462,7 @@ TEST_CASE("block pool: start and stop, refused as documented, restarted; a stopp
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<OfflinePool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard("start and stop", pool, &job);
+  bdsmtest::Watchdog wd = guard("start and stop", pool, &job);
   const WorkerSetup setup{};
   // 1. Refused, making nothing.
   CHECK(pool.workers() == 0);
@@ -536,7 +536,7 @@ double start_stop_cycles(const char* what, int p, int cycles, std::uint64_t seed
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(seed);
   std::uint64_t block = 0;
   const auto t0 = std::chrono::steady_clock::now();
@@ -566,11 +566,11 @@ double start_stop_cycles(const char* what, int p, int cycles, std::uint64_t seed
 
 // Claim: start() and stop() survive 1,000 cycles with blocks between them, on both pools: every start
 // reports its workers, every stop joins them, every job keeps the twin's bits. Method: start_stop_cycles
-// at P = min(4, the spin pool's range) and 4 (PM_P6_CYCLES cycles, 1,000 by default); the time per
+// at P = min(4, the spin pool's range) and 4 (BDSM_P6_CYCLES cycles, 1,000 by default); the time per
 // cycle is reported, not judged.
 TEST_CASE("block pool: 1,000 start-stop cycles with blocks between them, on both pools",
           "[pool][block_pool][lifecycle][tsan]") {
-  const int cycles = env_int("PM_P6_CYCLES", 1000);
+  const int cycles = env_int("BDSM_P6_CYCLES", 1000);
   const int spin_p = std::min(4, max_spin_p());
   if (spin_p >= 2) {
     const double s = start_stop_cycles<SpinPool>("start-stop cycles, BlockPool<SpinWait>", spin_p, cycles,
@@ -588,16 +588,16 @@ TEST_CASE("block pool: 1,000 start-stop cycles with blocks between them, on both
 // (counts and setups refused among them), stop (inside blocks too), blocks, jobs, caps, raw and nested
 // runs, misuse from inside a job, quiesce, rebinding and the front end's stamps; every status the
 // documented one, no hang (the watchdog), every job that runs its twin's bits, every block's statistics
-// consistent. Method: PM_P6_FUZZ_SEEDS seeds (3) of PM_P6_FUZZ_STEPS steps (2,000; 600 under
+// consistent. Method: BDSM_P6_FUZZ_SEEDS seeds (3) of BDSM_P6_FUZZ_STEPS steps (2,000; 600 under
 // ThreadSanitizer) on each pool, every operation covered.
 TEST_CASE(
     "block pool: the lifecycle fuzz from one caller on both pools: refusals as documented, no hang, "
     "the twin's bits",
     "[pool][block_pool][lifecycle][fuzz][tsan]") {
-  const int seeds = env_int("PM_P6_FUZZ_SEEDS", 3);
-  const int steps = env_int("PM_P6_FUZZ_STEPS", kTsan ? 600 : 2000);
-  pmtest::block_pool::FuzzCounts all;
-  auto add = [&all](const pmtest::block_pool::FuzzCounts& n) {
+  const int seeds = env_int("BDSM_P6_FUZZ_SEEDS", 3);
+  const int steps = env_int("BDSM_P6_FUZZ_STEPS", kTsan ? 600 : 2000);
+  bdsmtest::block_pool::FuzzCounts all;
+  auto add = [&all](const bdsmtest::block_pool::FuzzCounts& n) {
     all.starts += n.starts;
     all.starts_refused += n.starts_refused;
     all.stops += n.stops;
@@ -620,10 +620,10 @@ TEST_CASE(
   for (int s = 0; s < seeds; ++s) {
     INFO("fuzz seed " << s);
     const int spin_max = std::min(4, max_spin_p());
-    add(pmtest::block_pool::lifecycle_fuzz<SpinPool>("lifecycle fuzz, BlockPool<SpinWait>", 900U + s, steps,
-                                                     spin_max, spin_timing()));
-    add(pmtest::block_pool::lifecycle_fuzz<OfflinePool>("lifecycle fuzz, OfflinePool", 950U + s, steps, 4,
-                                                        PoolTiming{}));
+    add(bdsmtest::block_pool::lifecycle_fuzz<SpinPool>("lifecycle fuzz, BlockPool<SpinWait>", 900U + s, steps,
+                                                       spin_max, spin_timing()));
+    add(bdsmtest::block_pool::lifecycle_fuzz<OfflinePool>("lifecycle fuzz, OfflinePool", 950U + s, steps, 4,
+                                                          PoolTiming{}));
   }
   WARN("lifecycle fuzz: starts " << all.starts << " (refused " << all.starts_refused << "), stops "
                                  << all.stops << ", blocks " << all.begins << " (refused "
@@ -677,7 +677,7 @@ TEST_CASE(
     "block pool: SynthJob's serial twin's bits through BlockPool<SpinWait> at every P up to the cores and "
     "OfflinePool at every P, above the cores too; early parks, second wakes and rests keep them",
     "[pool][block_pool][identity][tsan]") {
-  const int jobs = env_int("PM_P3_JOBS", kTsan ? 150 : 300);
+  const int jobs = env_int("BDSM_P3_JOBS", kTsan ? 150 : 300);
   for (int p = 1; p <= max_spin_p(); ++p) {
     Drive d;
     d.participants = p;
@@ -772,22 +772,23 @@ TEST_CASE("block pool: every participant's JobCall carries the cap run() was giv
 TEST_CASE(
     "block pool: the protocol's misuse fuzz through both pools: refusals as documented, the twin's bits",
     "[pool][block_pool][fuzz][tsan]") {
-  const int seeds = env_int("PM_PROTOCOL_FUZZ_SEEDS", 2);
-  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", kTsan ? 300 : 600);
+  const int seeds = env_int("BDSM_PROTOCOL_FUZZ_SEEDS", 2);
+  const int steps = env_int("BDSM_PROTOCOL_FUZZ_STEPS", kTsan ? 300 : 600);
   for (int s = 0; s < seeds; ++s) {
     INFO("fuzz seed " << s);
     {
       SpinPool pool(4, spin_timing());
       REQUIRE(pool.start(WorkerSetup{}, std::min(3, max_spin_p() - 1)) == Status::ok);
-      pmtest::Watchdog wd = guard("misuse fuzz, BlockPool<SpinWait>", pool);
-      pmtest::job::misuse_fuzz<SpinWait>(pool, 1810U + static_cast<unsigned>(s), steps, [&wd] { wd.tick(); });
+      bdsmtest::Watchdog wd = guard("misuse fuzz, BlockPool<SpinWait>", pool);
+      bdsmtest::job::misuse_fuzz<SpinWait>(pool, 1810U + static_cast<unsigned>(s), steps,
+                                           [&wd] { wd.tick(); });
     }
     {
       OfflinePool pool(4);
       REQUIRE(pool.start(WorkerSetup{}, 3) == Status::ok);
-      pmtest::Watchdog wd = guard("misuse fuzz, OfflinePool", pool);
-      pmtest::job::misuse_fuzz<OfflinePool::Wait>(pool, 1830U + static_cast<unsigned>(s), steps,
-                                                  [&wd] { wd.tick(); });
+      bdsmtest::Watchdog wd = guard("misuse fuzz, OfflinePool", pool);
+      bdsmtest::job::misuse_fuzz<OfflinePool::Wait>(pool, 1830U + static_cast<unsigned>(s), steps,
+                                                    [&wd] { wd.tick(); });
     }
   }
 }
@@ -801,15 +802,15 @@ TEST_CASE("block pool: R12 through the plan at P = 1 and 2 on both pools: refuse
     if (p <= max_spin_p()) {
       SpinPool pool(p, spin_timing());
       REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
-      pmtest::Watchdog wd = guard("R12 through the plan, BlockPool<SpinWait>", pool);
-      pmtest::job::nested_run_check<SpinWait>(pool, p, 1600U + static_cast<unsigned>(p), 24,
-                                              [&wd] { wd.tick(); });
+      bdsmtest::Watchdog wd = guard("R12 through the plan, BlockPool<SpinWait>", pool);
+      bdsmtest::job::nested_run_check<SpinWait>(pool, p, 1600U + static_cast<unsigned>(p), 24,
+                                                [&wd] { wd.tick(); });
     }
     OfflinePool pool(p);
     REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
-    pmtest::Watchdog wd = guard("R12 through the plan, OfflinePool", pool);
-    pmtest::job::nested_run_check<OfflinePool::Wait>(pool, p, 1620U + static_cast<unsigned>(p), 24,
-                                                     [&wd] { wd.tick(); });
+    bdsmtest::Watchdog wd = guard("R12 through the plan, OfflinePool", pool);
+    bdsmtest::job::nested_run_check<OfflinePool::Wait>(pool, p, 1620U + static_cast<unsigned>(p), 24,
+                                                       [&wd] { wd.tick(); });
   }
 }
 
@@ -822,17 +823,17 @@ TEST_CASE("block pool: the counts across their 2^32 wrap through both pools: the
     INFO("BlockPool<SpinWait>, P = " << p);
     SpinPool pool(p, spin_timing());
     REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
-    pmtest::Watchdog wd = guard("the counts across their wrap, BlockPool<SpinWait>", pool);
-    pmtest::job::wrap_check<SpinWait>(pool, p, 1800U + static_cast<unsigned>(p), 60, [&wd] { wd.tick(); });
+    bdsmtest::Watchdog wd = guard("the counts across their wrap, BlockPool<SpinWait>", pool);
+    bdsmtest::job::wrap_check<SpinWait>(pool, p, 1800U + static_cast<unsigned>(p), 60, [&wd] { wd.tick(); });
   }
   for (const int p : {2, std::min(4, max_p())}) {
     if (p < 2) continue;
     INFO("OfflinePool, P = " << p);
     OfflinePool pool(p);
     REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
-    pmtest::Watchdog wd = guard("the counts across their wrap, OfflinePool", pool);
-    pmtest::job::wrap_check<OfflinePool::Wait>(pool, p, 1850U + static_cast<unsigned>(p), 60,
-                                               [&wd] { wd.tick(); });
+    bdsmtest::Watchdog wd = guard("the counts across their wrap, OfflinePool", pool);
+    bdsmtest::job::wrap_check<OfflinePool::Wait>(pool, p, 1850U + static_cast<unsigned>(p), 60,
+                                                 [&wd] { wd.tick(); });
   }
 }
 
@@ -864,7 +865,7 @@ void check_d6b(const char* what) {
   }};
   h.before_count_at[1].arm();
   REQUIRE(pool.start(WorkerSetup{}, 1) == Status::ok);
-  pmtest::Watchdog wd = guard(what, pool);
+  bdsmtest::Watchdog wd = guard(what, pool);
   // 1. The worker held before it counts itself: no sleeper.
   REQUIRE(wait_until([&h] { return h.before_count_at[1].is_holding(); }, kJoinBoundS * kSlow));
   REQUIRE(pool.sleepers() == 0);
@@ -911,7 +912,7 @@ void check_worker_half(const char* what) {
   OnExit release_all{[&h] { h.after_count_at[1].release(); }};
   h.after_count_at[1].arm();
   REQUIRE(pool.start(WorkerSetup{}, 1) == Status::ok);
-  pmtest::Watchdog wd = guard(what, pool);
+  bdsmtest::Watchdog wd = guard(what, pool);
   // 1. The worker held after it counted itself.
   REQUIRE(wait_until([&h] { return h.after_count_at[1].is_holding(); }, kJoinBoundS * kSlow));
   REQUIRE(pool.sleepers() == 1);
@@ -947,7 +948,7 @@ void check_d6a(const char* what) {
   h.before_count_at[1].arm();
   h.before_count_at[2].arm();
   REQUIRE(pool.start(WorkerSetup{}, 2) == Status::ok);
-  pmtest::Watchdog wd = guard(what, pool);
+  bdsmtest::Watchdog wd = guard(what, pool);
   const double bound = kJoinBoundS * kSlow;
   // Block 0: nothing sleeps.
   REQUIRE(wait_until([&h] { return h.before_count_at[1].is_holding() && h.before_count_at[2].is_holding(); },
@@ -964,7 +965,7 @@ void check_d6a(const char* what) {
   CHECK(pool.last_block().joined == 2);
   wd.tick();
   // Block 1: both asleep: one wake.
-  REQUIRE(wait_until([&pool] { return pmtest::block_pool::all_parked(pool, 2); }, bound));
+  REQUIRE(wait_until([&pool] { return bdsmtest::block_pool::all_parked(pool, 2); }, bound));
   std::this_thread::sleep_for(std::chrono::duration<double>(kSettleS * kSlow));
   REQUIRE(pool.begin_block(1, 3) == Status::ok);
   CHECK(rec->wakes(1) == 1);
@@ -974,7 +975,7 @@ void check_d6a(const char* what) {
   CHECK(pool.last_block().wakes == 1);
   wd.tick();
   // Block 2: a block of one, both asleep: no word change, no wake.
-  REQUIRE(wait_until([&pool] { return pmtest::block_pool::all_parked(pool, 2); }, bound));
+  REQUIRE(wait_until([&pool] { return bdsmtest::block_pool::all_parked(pool, 2); }, bound));
   std::this_thread::sleep_for(std::chrono::duration<double>(kSettleS * kSlow));
   REQUIRE(pool.begin_block(2, 1) == Status::ok);
   pool.end_block();
@@ -1029,7 +1030,7 @@ namespace {
 /// (the rule's N, 100 ms), plus 50 ms for the block in which it notices and a rest retried. A margin, not
 /// a measurement: the rule itself rests a worker once rest_after of wall time has passed, and its
 /// processor time is at most that (the case reports the longest measured).
-constexpr double kStretchLimitS = 2.0 * pm::pools::kRestAfterS + 0.05;
+constexpr double kStretchLimitS = 2.0 * bdsm::pools::kRestAfterS + 0.05;
 
 /// The rest rule in `seconds` of back-to-back blocks on a pool of `p` (the default timing): each block a
 /// synthetic job with its twin check and at least 500 us of the caller's own work (so a worker that rests
@@ -1053,7 +1054,7 @@ void check_rest_back_to_back(const char* what, int p, double seconds) {
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(4242U + static_cast<unsigned>(p));
   // 1. Back to back.
   rec->begin_window();
@@ -1064,7 +1065,7 @@ void check_rest_back_to_back(const char* what, int p, double seconds) {
     const auto b0 = std::chrono::steady_clock::now();
     REQUIRE(pool.begin_block(block, p) == Status::ok);
     job_and_twin(job, twin, rng, p);
-    pmtest::block_pool::busy_for(
+    bdsmtest::block_pool::busy_for(
         500e-6 - std::chrono::duration<double>(std::chrono::steady_clock::now() - b0).count());
     pool.end_block();
     rested += static_cast<std::uint64_t>(pool.last_block().rested);
@@ -1092,7 +1093,7 @@ void check_rest_back_to_back(const char* what, int p, double seconds) {
   // 3. Per worker.
   const auto limit_ns = static_cast<std::int64_t>(kStretchLimitS * 1e9);
   for (int w = 1; w < p; ++w) {
-    const pmtest::block_pool::RestTrack& r = rec->rest(w);
+    const bdsmtest::block_pool::RestTrack& r = rec->rest(w);
     const WorkerCounts c = pool.worker_counts(w);
     const std::int64_t stretch = r.max_stretch_cpu.load();
     const std::int64_t switchless = r.max_switchless_cpu.load();
@@ -1149,7 +1150,7 @@ void check_rest_idle(const char* what, int p, int blocks) {
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(4343U + static_cast<unsigned>(p));
   int late = 0;       // blocks a worker had not joined within 50 ms (a loaded machine)
   int unsettled = 0;  // blocks after which a worker had not parked within 50 ms
@@ -1170,7 +1171,7 @@ void check_rest_idle(const char* what, int p, int blocks) {
     pool.end_block();
     // Idle time: until every worker has parked (bounded: a worker descheduled past the idle time on a
     // loaded machine finds the next block open and rightly joins it without a park), then 2 ms.
-    if (!wait_until([&pool, p] { return pmtest::block_pool::all_parked(pool, p - 1); }, 0.05 * kSlow)) {
+    if (!wait_until([&pool, p] { return bdsmtest::block_pool::all_parked(pool, p - 1); }, 0.05 * kSlow)) {
       ++unsettled;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1180,7 +1181,8 @@ void check_rest_idle(const char* what, int p, int blocks) {
     WARN(what << ": of " << blocks << " blocks, " << late << " with a worker not in within 50 ms, "
               << unsettled << " with one not parked within 50 ms after it");
   }
-  CHECK(wait_until([&pool, p] { return pmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
+  CHECK(
+      wait_until([&pool, p] { return bdsmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
   pool.stop();
   for (int w = 1; w < p; ++w) {
     const WorkerCounts c = pool.worker_counts(w);
@@ -1203,7 +1205,7 @@ void check_rest_idle(const char* what, int p, int blocks) {
 
 /// A job that does nothing: the short blocks' job (check_rest_short), so that a block lasts the caller's
 /// own work and still publishes one job for its workers to take.
-void nop_job(const pm::rt::JobCall& /*call*/) noexcept PM_NONBLOCKING {}
+void nop_job(const bdsm::rt::JobCall& /*call*/) noexcept BDSM_NONBLOCKING {}
 
 /// check_rest_short's bounds, as shares of the workers' blocks (each block's workers admitted, summed
 /// over the run). Margins, not measurements. Measured on 2026-12-21 (2 s per pool at P = 4, the 1-minute
@@ -1240,7 +1242,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   INFO(what << " at P = " << p << ", blocks of " << 1e6 * block_s << " us back to back");
   Pool pool(p);  // the default timing: the rule's rest_after and rest_min as documented
   REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
-  pmtest::Watchdog wd = guard(what, pool);
+  bdsmtest::Watchdog wd = guard(what, pool);
   // begin_block's time on the caller, in a histogram of 50 ns bins up to 20 us (the last bin holds the
   // rest), so the loop allocates nothing and asserts nothing per block.
   constexpr std::size_t kBins = 400;
@@ -1253,7 +1255,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   std::uint64_t absent = 0;
   std::uint64_t with_rest = 0;
   std::uint64_t notified = 0;
-  const long switches0 = pmtest::block_pool::process_switches();
+  const long switches0 = bdsmtest::block_pool::process_switches();
   const auto t0 = std::chrono::steady_clock::now();
   const auto block =
       std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(block_s));
@@ -1261,8 +1263,8 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
     const auto b0 = std::chrono::steady_clock::now();
     if (pool.begin_block(blocks, p) != Status::ok) ++refused;
     const auto b1 = std::chrono::steady_clock::now();
-    if (pool.run(pm::rt::Job{&nop_job, nullptr}, p) != Status::ok) ++refused;
-    while (std::chrono::steady_clock::now() - b0 < block) pm::rt::cpu_relax();
+    if (pool.run(bdsm::rt::Job{&nop_job, nullptr}, p) != Status::ok) ++refused;
+    while (std::chrono::steady_clock::now() - b0 < block) bdsm::rt::cpu_relax();
     pool.end_block();
     const BlockStats& s = pool.last_block();
     admitted += static_cast<std::uint64_t>(s.admitted);
@@ -1276,7 +1278,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
     ++blocks;
     wd.tick();
   }
-  const long switches1 = pmtest::block_pool::process_switches();
+  const long switches1 = bdsmtest::block_pool::process_switches();
   pool.stop();
   std::uint64_t rests = 0;
   std::uint64_t retries = 0;
@@ -1307,7 +1309,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
 #if defined(__linux__)
     CHECK(c.slept >= c.rests);  // every rest that blocked slept (the futex said so)
 #endif
-    CHECK(static_cast<double>(c.rests) <= seconds / pm::pools::kRestAfterS + 2.0);
+    CHECK(static_cast<double>(c.rests) <= seconds / bdsm::pools::kRestAfterS + 2.0);
     rests += c.rests;
     retries += c.rest_retries;
   }
@@ -1350,7 +1352,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
 // (the rest rule, ADR-0003 5.2's P6 note, item (i)), on both pools, by the pool's measure of a park that
 // blocked; on Linux by the kernel's voluntary switches too (some, and their longest gap within the same
 // bound: since P6.2 a park there blocks only if the futex says it slept). Method: check_rest_back_to_back
-// for 3 s at P = min(4, the spin range) (PM_P6_REST_MS). The bound is a margin; the measured stretches are
+// for 3 s at P = min(4, the spin range) (BDSM_P6_REST_MS). The bound is a margin; the measured stretches are
 // reported.
 TEST_CASE(
     "block pool: the rest rule, back to back: each worker blocks at least every rest_after of its "
@@ -1358,7 +1360,7 @@ TEST_CASE(
     "[pool][block_pool][rest][W4][tsan]") {
   const int p = std::min(4, max_spin_p());
   if (p < 2) SKIP("one core: no worker can run beside the caller");
-  const double seconds = static_cast<double>(env_int("PM_P6_REST_MS", 3000)) / 1000.0;
+  const double seconds = static_cast<double>(env_int("BDSM_P6_REST_MS", 3000)) / 1000.0;
   check_rest_back_to_back<SpinPool>("the rest rule, BlockPool<SpinWait>", p, seconds);
   check_rest_back_to_back<OfflinePool>("the rest rule, OfflinePool", p, seconds);
 }
@@ -1382,14 +1384,14 @@ TEST_CASE(
 // fill the cores (CI's runners): it loses its core often enough that its parks block. There a worker with
 // none is reported, and the shares below hold (Linux was exempt too until P6.2 made its rule exact). Method:
 // check_rest_short, 20 us blocks (shorter than that old rest_min, longer than the 4 us libc++ polls before
-// its wait sleeps) for PM_P6_SHORT_MS (2,000) ms per pool at P = min(4, the spin range).
+// its wait sleeps) for BDSM_P6_SHORT_MS (2,000) ms per pool at P = min(4, the spin range).
 TEST_CASE(
     "block pool: the rest rule, back to back in blocks shorter than 100 us: one rest per worker per "
     "rest_after, each blocking, on both pools",
     "[pool][block_pool][rest][tsan]") {
   const int p = std::min(4, max_spin_p());
   if (p < 2) SKIP("one core: no worker can run beside the caller");
-  const double seconds = static_cast<double>(env_int("PM_P6_SHORT_MS", 2000)) / 1000.0;
+  const double seconds = static_cast<double>(env_int("BDSM_P6_SHORT_MS", 2000)) / 1000.0;
   check_rest_short<SpinPool>("short blocks, BlockPool<SpinWait>", p, seconds, 20e-6);
   check_rest_short<OfflinePool>("short blocks, OfflinePool", p, seconds, 20e-6);
 }
@@ -1421,7 +1423,7 @@ void check_per_block(const char* what, int p, int blocks, std::uint64_t seed, co
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(seed);
   const unsigned wake_limit = Pool::kParking ? 2U : 1U;
   int full_wakes = 0;  // blocks whose wakes reached the limit
@@ -1461,7 +1463,8 @@ void check_per_block(const char* what, int p, int blocks, std::uint64_t seed, co
     if (rng() % 3 == 0) std::this_thread::sleep_for(std::chrono::microseconds(300));
     wd.tick();
   }
-  CHECK(wait_until([&pool, p] { return pmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
+  CHECK(
+      wait_until([&pool, p] { return bdsmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
   pool.stop();
   int over = 0;
   int two_parks = 0;
@@ -1548,17 +1551,17 @@ TEST_CASE(
     Deadline deadline;
     ArrivalProbe a;
     a.deadline = &deadline;
-    pmtest::Watchdog wd = guard("the rejoin, the offline pool with hold points", pool);
+    bdsmtest::Watchdog wd = guard("the rejoin, the offline pool with hold points", pool);
     auto arrivals = [&] {  // a job of every participant; the workers that arrived
       a.clear();
       a.wait_for_workers = true;
       a.epoch = deadline.arm(limit_s);
-      REQUIRE(pool.run(pm::rt::Job{&pmtest::block_pool::arrival_job, &a}, p) == Status::ok);
+      REQUIRE(pool.run(bdsm::rt::Job{&bdsmtest::block_pool::arrival_job, &a}, p) == Status::ok);
       return a.arrived.load();
     };
     auto all_early = [&pool, p] {
       return pool.early_parked() == static_cast<std::uint32_t>(p - 1) &&
-             pmtest::block_pool::all_parked(pool, p - 1);
+             bdsmtest::block_pool::all_parked(pool, p - 1);
     };
     bool held = false;  // the workers are held in the previous block's early park
     for (std::uint64_t round = 0; round < 3; ++round) {
@@ -1603,7 +1606,8 @@ TEST_CASE(
       const int wakes = was_held ? 1 : 2;
       CHECK(pool.last_block().wakes == wakes);
       CHECK(rec->wakes(round) == static_cast<unsigned>(wakes));
-      if (!held) CHECK(wait_until([&pool, p] { return pmtest::block_pool::all_parked(pool, p - 1); }, bound));
+      if (!held)
+        CHECK(wait_until([&pool, p] { return bdsmtest::block_pool::all_parked(pool, p - 1); }, bound));
       for (int w = 1; w < p; ++w) {
         INFO("worker " << w);
         // Its parks noted in the block: the early one, and after the rejoin the next (a held one never
@@ -1627,18 +1631,19 @@ TEST_CASE(
   Deadline deadline;
   ArrivalProbe a;
   a.deadline = &deadline;
-  pmtest::Watchdog wd = guard("no rejoin, BlockPool<SpinWait>", pool);
+  bdsmtest::Watchdog wd = guard("no rejoin, BlockPool<SpinWait>", pool);
   REQUIRE(pool.begin_block(0, p) == Status::ok);
   a.clear();
   a.wait_for_workers = true;
   a.epoch = deadline.arm(limit_s);
-  REQUIRE(pool.run(pm::rt::Job{&pmtest::block_pool::arrival_job, &a}, p) == Status::ok);
+  REQUIRE(pool.run(bdsm::rt::Job{&bdsmtest::block_pool::arrival_job, &a}, p) == Status::ok);
   CHECK(a.arrived.load() == p - 1);
-  CHECK(wait_until([&pool, p] { return pmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
+  CHECK(
+      wait_until([&pool, p] { return bdsmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
   // Job 2: no wake; nobody joins it.
   a.clear();
   a.wait_for_workers = false;
-  REQUIRE(pool.run(pm::rt::Job{&pmtest::block_pool::arrival_job, &a}, p) == Status::ok);
+  REQUIRE(pool.run(bdsm::rt::Job{&bdsmtest::block_pool::arrival_job, &a}, p) == Status::ok);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   pool.end_block();
   pool.quiesce();
@@ -1668,22 +1673,22 @@ TEST_CASE(
     "block pool: quiesce() with a straggler held between a job's descriptor and its first claim "
     "(ParkWait<StragglerHooks>): a retired job is never entered",
     "[pool][block_pool][quiesce][W3][tsan]") {
-  using Pool = BlockPool<pmtest::block_pool::StragglerWait>;
+  using Pool = BlockPool<bdsmtest::block_pool::StragglerWait>;
   const int p = 3;
-  pmtest::block_pool::StragglerControl& c = pmtest::block_pool::g_straggler;
+  bdsmtest::block_pool::StragglerControl& c = bdsmtest::block_pool::g_straggler;
   Pool pool(p, no_rest());
   REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
   const Shape shape{3, true, true, p};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
-  REQUIRE(job.bind<pmtest::block_pool::StragglerWait>(pool) == Status::ok);
+  REQUIRE(job.bind<bdsmtest::block_pool::StragglerWait>(pool) == Status::ok);
   Twin twin(shape);
   // After the job: its plan's destructor waits for a worker held inside it.
   OnExit release_all{[&] {
     c.hold.release();
     c.participant.store(0);
   }};
-  pmtest::Watchdog wd = guard("quiesce with a straggler", pool, &job);
+  bdsmtest::Watchdog wd = guard("quiesce with a straggler", pool, &job);
   std::mt19937_64 rng(5150);
   const double bound = kJoinBoundS * kSlow;
   std::uint64_t block = 0;
@@ -1761,12 +1766,12 @@ struct HandedBlock {
 };
 
 /// Runs block `b` on the calling thread (no Catch2 assertion: it records).
-void run_handed(pm::rt::Executor& pool, SynthJob& job, Twin& twin, HandedBlock& hb, std::uint64_t b) {
+void run_handed(bdsm::rt::Executor& pool, SynthJob& job, Twin& twin, HandedBlock& hb, std::uint64_t b) {
   bool ok = pool.begin_block(b, hb.participants) == Status::ok;
   for (int j = 0; j < hb.jobs; ++j) {
     const auto i = static_cast<std::size_t>(j);
     ok = job.run(hb.length[i], hb.cap[i]) == Status::ok && ok;
-    ok = pmtest::block_pool::twin_run(twin, hb.length[i]) && ok;
+    ok = bdsmtest::block_pool::twin_run(twin, hb.length[i]) && ok;
   }
   pool.end_block();
   hb.calls_ok = ok;
@@ -1789,7 +1794,7 @@ void check_handover(const char* what, int p, int blocks, std::uint64_t seed, con
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   constexpr int kFresh = 60;
   std::mt19937_64 rng(seed);
   int tick = 0;  // the samples into the current control period, as the job will see them
@@ -1799,11 +1804,11 @@ void check_handover(const char* what, int p, int blocks, std::uint64_t seed, con
     hb.participants = rng() % 5 == 0 ? 1 : p;
     hb.jobs = 1 + static_cast<int>(rng() % 3);
     for (int j = 0; j < hb.jobs; ++j) {
-      const int left = pm::kControlPeriod - tick;
+      const int left = bdsm::kControlPeriod - tick;
       const int n = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(left));
       hb.length[static_cast<std::size_t>(j)] = n;
       hb.cap[static_cast<std::size_t>(j)] = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(p));
-      tick = (tick + n) % pm::kControlPeriod;
+      tick = (tick + n) % bdsm::kControlPeriod;
     }
     return hb;
   };
@@ -1900,7 +1905,7 @@ int dead_pool_child(Pool& pool, SynthJob& job, Twin& twin, bool block_open, int 
   auto one_job = [&](int cap) {
     const int n = 1 + (k++ * 7) % job.left_in_tick();
     if (job.run(n, cap) != Status::ok) return 1;
-    if (!pmtest::block_pool::twin_run(twin, n)) return 2;
+    if (!bdsmtest::block_pool::twin_run(twin, n)) return 2;
     if (job.digest() != twin.job.digest()) return 3;
     return 0;
   };
@@ -1943,7 +1948,7 @@ constexpr const char* kChildCodes =
 /// joins at least one), every job the twin's.
 template <class Pool>
 void parent_after_fork(Pool& pool, SynthJob& job, Twin& twin, int p, std::uint64_t& block,
-                       std::mt19937_64& rng, pmtest::Watchdog& wd) {
+                       std::mt19937_64& rng, bdsmtest::Watchdog& wd) {
   CHECK_FALSE(pool.dead());
   std::array<std::uint64_t, 16> joins{};
   for (int w = 1; w < p; ++w) joins[static_cast<std::size_t>(w)] = pool.worker_counts(w).joins;
@@ -1981,7 +1986,7 @@ void parent_after_fork(Pool& pool, SynthJob& job, Twin& twin, int p, std::uint64
 template <class Pool>
 void check_forks(const char* what, int p, const PoolTiming& timing) {
   INFO(what << " at P = " << p);
-  REQUIRE(pm::pools::install_fork_guard() == Status::ok);
+  REQUIRE(bdsm::pools::install_fork_guard() == Status::ok);
   const double limit_s = 30.0 * kSlow;
   HoldInFn hold;
   Pool pool(p, no_rest(timing));  // a worker held in fn for long would otherwise rest at its next block
@@ -1992,7 +1997,7 @@ void check_forks(const char* what, int p, const PoolTiming& timing) {
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
   OnExit release_all{[&hold] { hold.hold.release(); }};  // after the job, as the straggler's
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(7300U + static_cast<unsigned>(p));
   std::uint64_t block = 0;
   for (int k = 0; k < 10; ++k) {
@@ -2003,10 +2008,10 @@ void check_forks(const char* what, int p, const PoolTiming& timing) {
   {
     // 1. From a quiet pool: every worker parked between blocks.
     INFO("a quiet pool");
-    REQUIRE(
-        wait_until([&pool, p] { return pmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
+    REQUIRE(wait_until([&pool, p] { return bdsmtest::block_pool::all_parked(pool, p - 1); },
+                       kJoinBoundS * kSlow));
     const int code =
-        pmtest::block_pool::in_child([&] { return dead_pool_child(pool, job, twin, false, p); }, limit_s);
+        bdsmtest::block_pool::in_child([&] { return dead_pool_child(pool, job, twin, false, p); }, limit_s);
     INFO(kChildCodes);
     CHECK(code == 0);
     parent_after_fork(pool, job, twin, p, block, rng, wd);
@@ -2016,7 +2021,7 @@ void check_forks(const char* what, int p, const PoolTiming& timing) {
     INFO("a worker held inside fn");
     hold.hold.arm();
     REQUIRE(pool.begin_block(block++, p) == Status::ok);
-    REQUIRE(pool.run(pm::rt::Job{&pmtest::block_pool::hold_job, &hold}, 2) == Status::ok);
+    REQUIRE(pool.run(bdsm::rt::Job{&bdsmtest::block_pool::hold_job, &hold}, 2) == Status::ok);
     // The block stays open until worker 1 is inside fn: a worker takes no job once its block has ended.
     const bool inside =
         wait_until([&] { return hold.hold.is_holding() && pool.inside(1) != 0; }, kJoinBoundS * kSlow);
@@ -2024,7 +2029,7 @@ void check_forks(const char* what, int p, const PoolTiming& timing) {
     int code = -5;
     if (inside)
       code =
-          pmtest::block_pool::in_child([&] { return dead_pool_child(pool, job, twin, false, p); }, limit_s);
+          bdsmtest::block_pool::in_child([&] { return dead_pool_child(pool, job, twin, false, p); }, limit_s);
     hold.hold.release();
     REQUIRE(inside);
     INFO(kChildCodes);
@@ -2039,7 +2044,7 @@ void check_forks(const char* what, int p, const PoolTiming& timing) {
     REQUIRE(pool.begin_block(block++, p) == Status::ok);
     job_and_twin(job, twin, rng, p);
     const int code =
-        pmtest::block_pool::in_child([&] { return dead_pool_child(pool, job, twin, true, p); }, limit_s);
+        bdsmtest::block_pool::in_child([&] { return dead_pool_child(pool, job, twin, true, p); }, limit_s);
     INFO(kChildCodes);
     CHECK(code == 0);
     job_and_twin(job, twin, rng, p);  // the parent's block goes on
@@ -2089,7 +2094,7 @@ void check_stats_sequence(const char* what) {
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(8800);
   const double bound = kJoinBoundS * kSlow;
   // Block 0: worker 1 held as its region opens; worker 2 joins.
@@ -2114,7 +2119,7 @@ void check_stats_sequence(const char* what) {
   CHECK(pool.record(1).seq.load() == s0.seq);  // its record is block 0's still
   // Released: it leaves block 0's loop (the word has moved), and joins block 2.
   rec->region_hold(1).release();
-  REQUIRE(wait_until([&pool] { return pmtest::block_pool::all_parked(pool, 2); }, bound));
+  REQUIRE(wait_until([&pool] { return bdsmtest::block_pool::all_parked(pool, 2); }, bound));
   REQUIRE(pool.begin_block(2, 3) == Status::ok);
   REQUIRE(wait_until([&pool] { return pool.worker_counts(1).joins >= 2 && pool.worker_counts(2).joins >= 3; },
                      bound));
@@ -2147,7 +2152,7 @@ void check_facts(const char* what, int p, int blocks, const PoolTiming& timing) 
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(9900U + static_cast<unsigned>(p));
   std::uint32_t seq = 0;
   auto covered = [&rec, p] {
@@ -2161,13 +2166,13 @@ void check_facts(const char* what, int p, int blocks, const PoolTiming& timing) 
     const auto id = static_cast<std::uint64_t>(b);
     const int block_p = rng() % 4 == 0 ? 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(p)) : p;
     const bool stamped = rng() % 3 != 0;
-    const pm::pools::BlockTiming stamps{rng() | 1U, rng() | 1U};
+    const bdsm::pools::BlockTiming stamps{rng() | 1U, rng() | 1U};
     ExpectedFacts& e = expected[static_cast<std::size_t>(b)];
     e.participants = block_p;
     e.admitted = block_p > 1 ? std::min(block_p - 1, p - 1) : 0;
     e.base = pool.published();
     e.seq = block_p > 1 ? ++seq : 0;
-    e.timing = stamped ? stamps : pm::pools::BlockTiming{};
+    e.timing = stamped ? stamps : bdsm::pools::BlockTiming{};
     e.set = true;  // before begin_block: the word's release orders it for the workers
     if (stamped) pool.set_block_timing(stamps);
     REQUIRE(pool.begin_block(id, block_p) == Status::ok);
@@ -2185,7 +2190,8 @@ void check_facts(const char* what, int p, int blocks, const PoolTiming& timing) 
     if (rng() % 2 == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));
     wd.tick();
   }
-  CHECK(wait_until([&pool, p] { return pmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
+  CHECK(
+      wait_until([&pool, p] { return bdsmtest::block_pool::all_parked(pool, p - 1); }, kJoinBoundS * kSlow));
   pool.stop();
   for (int w = 1; w < p; ++w) {
     INFO("worker " << w << ": " << rec->total_regions(w) << " regions, " << rec->stamped_regions(w)
@@ -2205,8 +2211,8 @@ void check_facts(const char* what, int p, int blocks, const PoolTiming& timing) 
 template <class Pool>
 void check_no_allocation(const char* what, int p, int blocks, const PoolTiming& timing) {
   INFO(what << " at P = " << p);
-  using pmtest::rt::g_allocs;
-  using pmtest::rt::g_watch;
+  using bdsmtest::rt::g_allocs;
+  using bdsmtest::rt::g_watch;
   Recorder::Options options;
   options.watch_allocations = true;
   auto rec = std::make_unique<Recorder>(options);
@@ -2219,12 +2225,12 @@ void check_no_allocation(const char* what, int p, int blocks, const PoolTiming& 
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(1300U + static_cast<unsigned>(p));
   const long base = g_allocs.load();
   for (int b = 0; b < blocks; ++b) {
     const int block_p = rng() % 5 == 0 ? 1 : p;
-    const pm::pools::BlockTiming stamps{rng() | 1U, rng() | 1U};
+    const bdsm::pools::BlockTiming stamps{rng() | 1U, rng() | 1U};
     Status begun = Status::not_ready;
     g_watch = true;
     pool.set_block_timing(stamps);
@@ -2298,7 +2304,7 @@ TEST_CASE(
 TEST_CASE(
     "block pool: two blocks in a row never share a slot of the block's facts, across the seq's wrap too",
     "[pool][block_pool][facts]") {
-  namespace bw = pm::pools::block_word;
+  namespace bw = bdsm::pools::block_word;
   for (const std::uint32_t s :
        {0U, 1U, 2U, 3U, bw::kMaxSeq - 3U, bw::kMaxSeq - 2U, bw::kMaxSeq - 1U, bw::kMaxSeq}) {
     const std::uint32_t next = bw::next_seq(s);
@@ -2318,7 +2324,7 @@ TEST_CASE(
 // (ThreadSanitizer on Linux) nothing is counted and the case is skipped.
 TEST_CASE("block pool: no allocation after start on any thread, the caller's calls through stop() included",
           "[pool][block_pool][alloc][tsan]") {
-  if (!pmtest::rt::Probe::counts_allocations()) SKIP("T5's allocation hook is not linked in this build");
+  if (!bdsmtest::rt::Probe::counts_allocations()) SKIP("T5's allocation hook is not linked in this build");
   const int spin_p = std::min(4, max_spin_p());
   if (spin_p >= 2)
     check_no_allocation<SpinPool>("no allocation, BlockPool<SpinWait>", spin_p, 300, spin_timing());

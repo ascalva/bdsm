@@ -1,5 +1,5 @@
 """Top-octave sub-stepping (ADR-0002 section 6, step A6) from Python: the selection table's data
-is current (a re-measurement of e(K) matches it), the selection rule agrees with pmcore's, the
+is current (a re-measurement of e(K) matches it), the selection rule agrees with bdsmcore's, the
 scene field, and PROGRESS's contact-aliasing measurement (M2) reproduced and fixed."""
 
 from __future__ import annotations
@@ -12,10 +12,10 @@ from typing import Any
 import numpy as np
 import pytest
 
-pmcore = pytest.importorskip("pmcore")
+bdsmcore = pytest.importorskip("bdsmcore")
 
-from pmtools.analysis import substep_table as st  # noqa: E402
-from pmtools.render import ladders  # noqa: E402
+from bdsmtools.analysis import substep_table as st  # noqa: E402
+from bdsmtools.render import ladders  # noqa: E402
 
 
 def test_band_error_uses_bands_within_40_db_of_the_loudest() -> None:
@@ -24,13 +24,13 @@ def test_band_error_uses_bands_within_40_db_of_the_loudest() -> None:
     assert st.band_error_db(lv, ref) == pytest.approx(0.5)
 
 
-def test_select_matches_pmcore_at_every_key_and_rate() -> None:
+def test_select_matches_bdsmcore_at_every_key_and_rate() -> None:
     for fs in st.RATES:
         for note in st.NOTES:
-            errors = [pmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
+            errors = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
             stored = [None if math.isnan(e) else e for e in errors]
             for tol in (0.5, 1.0, 2.0):
-                assert st.select(stored, tol) == pmcore.substep_count(note, float(fs), tol), (
+                assert st.select(stored, tol) == bdsmcore.substep_count(note, float(fs), tol), (
                     fs,
                     note,
                     tol,
@@ -49,14 +49,14 @@ def test_the_table_is_current() -> None:
     stale with the review fixes' float acceptance (e492d81): 7 rows moved by 0.010-0.031 dB, all
     in the top octave (C8 at 88.2 kHz the most), which the earlier check of C7 and C8 at 48 kHz
     (e(1) and the selected K) did not see. The stored table was measured in float, the default
-    until the switch to double (80610cb); the default pmcore, double since, re-measures every row
+    until the switch to double (80610cb); the default bdsmcore, double since, re-measures every row
     of it (MIDI 21-108, the four rates) within 0.00053 dB, and selects the same K at every key and
     rate for e_tol 0.25, 0.5, 1 and 2 dB. About 90 s of renders, run in parallel processes."""
     measured = st.measure(st.RATES, TOP_OCTAVE, jobs=os.cpu_count() or 1)
     worst = 0.0
     for fs in st.RATES:
         for note in TOP_OCTAVE:
-            stored = [pmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
+            stored = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
             got = measured[fs][note]
             assert [e is None for e in got] == [math.isnan(e) for e in stored], (fs, note)
             for k, (e, s) in enumerate(zip(got, stored, strict=True), start=1):
@@ -75,12 +75,14 @@ def test_the_generated_table_is_formatted_wherever_it_is_written(tmp_path: Path)
     table: dict[int, dict[int, list[float | None]]] = {}
     for fs in st.RATES:
         for note in st.NOTES:
-            row = [pmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
+            row = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
             table.setdefault(fs, {})[note] = [None if math.isnan(e) else e for e in row]
     out = tmp_path / "substep_table_data.cpp"
     out.write_text(st.cpp_source(table, st.FLOOR_DB))
     st.clang_format(out)
-    assert out.read_text() == (st.REPO / "core/src/substep_table_data.cpp").read_text()
+    assert (
+        out.read_text() == (st.REPO / "core/src/assemblies/data/substep_table_data.cpp").read_text()
+    )
 
 
 def test_scene_substeps_reach_the_key() -> None:

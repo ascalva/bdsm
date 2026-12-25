@@ -1,5 +1,5 @@
 {
- "about": "T6: five wound strings with bare ends, by transfer matrices in 340 digits. Written by python -m pmtools.analysis.rod, whose file says what each number is. Of each partial: freq_hz, pull_kg, mass_kg.",
+ "about": "T6: five wound strings with bare ends, by transfer matrices in 340 digits. Written by python -m bdsmtools.analysis.rod, whose file says what each number is. Of each partial: freq_hz, pull_kg, mass_kg.",
  "strings": [
   {
    "note": 21,

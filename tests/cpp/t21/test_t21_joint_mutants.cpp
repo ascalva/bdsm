@@ -39,22 +39,22 @@
 
 namespace {
 
-using pm::t21::Audits;
-using pm::t21::CandidateSpec;
-using pm::t21::Echo;
-using pm::t21::JointCoverage;
-using pm::t21::JointReport;
-using pm::t21::JointScene;
-using pm::t21::Length;
-using pm::t21::Policy;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::Segmentation;
+using bdsm::t21::Audits;
+using bdsm::t21::CandidateSpec;
+using bdsm::t21::Echo;
+using bdsm::t21::JointCoverage;
+using bdsm::t21::JointReport;
+using bdsm::t21::JointScene;
+using bdsm::t21::Length;
+using bdsm::t21::Policy;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::Segmentation;
 
 /// One run of joint scene `name` in double with candidate c, its jobs cut to `block` samples at most (0: the
 /// driver's own draws): the reports printed, the coverage added to cov.
 JointReport run(const char* name, Length length, const CandidateSpec& c, int block, JointCoverage& cov) {
-  const JointScene* const s = pm::t21::joint_scene(name);
+  const JointScene* const s = bdsm::t21::joint_scene(name);
   if (s == nullptr) FAIL("no joint scene " << name);
   RunConfig cfg;
   cfg.length = length;
@@ -63,10 +63,10 @@ JointReport run(const char* name, Length length, const CandidateSpec& c, int blo
   cfg.ftz = false;
   cfg.segmentation = Segmentation{block, true};
   cfg.audits = Audits::drawn;
-  const JointReport r = pm::t21::run_joint<double>(*s, length, 1, c, cfg, &cov);
+  const JointReport r = bdsm::t21::run_joint<double>(*s, length, 1, c, cfg, &cov);
   if (!r.ok)
     std::printf("[t21-mut] scene=%s P=%d policy=%s: FAILED; %s\n", name, c.participants,
-                pm::t21::policy_name(c.policy), r.failure.c_str());
+                bdsm::t21::policy_name(c.policy), r.failure.c_str());
   for (const RunReport& l : r.lanes) std::printf("[t21-mut] %s\n", l.summary().c_str());
   std::fflush(stdout);
   return r;
@@ -90,13 +90,14 @@ constexpr bool kAddressSanitizer =
 void skip_without(int cores) {
   if (kAddressSanitizer)
     SKIP("AddressSanitizer: test_t21_joint's cases run this code; the mutants run in dev and tsan");
-  if (pmtest::pool::max_spin_p() < cores) SKIP("fewer than " << cores << " cores for spinning participants");
+  if (bdsmtest::pool::max_spin_p() < cores)
+    SKIP("fewer than " << cores << " cores for spinning participants");
 }
 
 /// The participant counts of the threaded checks: 2 and min(4, the cores).
 std::vector<int> threaded_ps() {
   std::vector<int> ps = {2};
-  if (const int top = std::min(4, pmtest::pool::max_spin_p()); top > 2) ps.push_back(top);
+  if (const int top = std::min(4, bdsmtest::pool::max_spin_p()); top > 2) ps.push_back(top);
   return ps;
 }
 

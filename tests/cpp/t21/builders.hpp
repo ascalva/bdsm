@@ -25,22 +25,22 @@
 #include <span>
 #include <vector>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/high_band_tail.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/high_band_tail.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// Sets x.max_participants = p where x has that member (a Cluster's Capacity, an assembly's spec,
 /// from the P3 plan's P3.3 on: the job path's participant bound), and does nothing where it has none
@@ -427,4 +427,4 @@ struct PianoScaleWired {
   }
 };
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

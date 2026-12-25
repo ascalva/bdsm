@@ -1,5 +1,5 @@
 {
-  "schema": "pm-scene/1",
+  "schema": "bdsm-scene/1",
   "name": "string_key_a0",
   "description": "M2: A0, single string (two polarizations) with hammer on one bridge segment of the lumped board, struck at MIDI velocity 100.",
   "assembly": { "type": "string_key", "note": 21, "unison": 1 },

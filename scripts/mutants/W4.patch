@@ -1,5 +1,5 @@
---- a/pools/include/pm/pools/block_pool.hpp
-+++ b/pools/include/pm/pools/block_pool.hpp
+--- a/pools/include/bdsm/pools/block_pool.hpp
++++ b/pools/include/bdsm/pools/block_pool.hpp
 @@ -1650,7 +1650,7 @@
          }
          // 6. The rest rule (the overview): it has not blocked for rest_after, so it sits this block out,

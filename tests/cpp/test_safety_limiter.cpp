@@ -1,4 +1,4 @@
-// I8: the safety limiter (pm/output/safety_limiter.hpp; DESIGN.md L282-L283, ADR-0002 question
+// I8: the safety limiter (bdsm/output/safety_limiter.hpp; DESIGN.md L282-L283, ADR-0002 question
 // 9 (a), spec map B22). The identity at and below the knee, bit for bit; monotonic, odd and
 // never louder than its input; finite and within the ceiling for every input, inf and NaN
 // included; continuous in value, slope and curvature at the knee and smooth above it; the
@@ -16,13 +16,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/output/safety_limiter.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/output/safety_limiter.hpp"
 
 namespace {
 
-using pm::output::LimiterConfig;
-using pm::output::SafetyLimiter;
+using bdsm::output::LimiterConfig;
+using bdsm::output::SafetyLimiter;
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
 
@@ -326,7 +326,7 @@ TEST_CASE("I8 the knee and the ceiling are parameters: bad values are refused, g
         LimiterConfig{-1.0, nan}, LimiterConfig{-inf, 0.0}, LimiterConfig{-1.0, inf},
         LimiterConfig{-61.0, 0.0}, LimiterConfig{-1e-9, 0.0}}) {  // a knee that rounds onto the ceiling
     INFO("knee " << bad.knee_dbfs << " dBFS, ceiling " << bad.ceiling_dbfs << " dBFS");
-    CHECK(lim.configure(bad) == pm::Status::invalid_argument);
+    CHECK(lim.configure(bad) == bdsm::Status::invalid_argument);
     CHECK(lim.knee() == default_knee);
     CHECK(lim.ceiling() == 1.0F);
     CHECK(lim.config().knee_dbfs == -1.0);
@@ -337,7 +337,7 @@ TEST_CASE("I8 the knee and the ceiling are parameters: bad values are refused, g
   for (const LimiterConfig good :
        {LimiterConfig{-0.5, -0.1}, LimiterConfig{-6.0, 0.0}, LimiterConfig{-60.0, -50.0}}) {
     INFO("knee " << good.knee_dbfs << " dBFS, ceiling " << good.ceiling_dbfs << " dBFS");
-    REQUIRE(lim.configure(good) == pm::Status::ok);
+    REQUIRE(lim.configure(good) == bdsm::Status::ok);
     CHECK(lim.config().knee_dbfs == good.knee_dbfs);
     CHECK(lim.knee() == static_cast<float>(dbfs(good.knee_dbfs)));
     const double c = dbfs(good.ceiling_dbfs);
@@ -364,7 +364,7 @@ TEST_CASE("I8 the knee and the ceiling are parameters: bad values are refused, g
     CHECK(std::fabs((lim.curve(k + h) - lim.curve(k)) / h - 1.0) <= 1e-6);
   }
 
-  REQUIRE(lim.configure(LimiterConfig{}) == pm::Status::ok);
+  REQUIRE(lim.configure(LimiterConfig{}) == bdsm::Status::ok);
   CHECK(lim.knee() == default_knee);
   CHECK(lim.ceiling() == 1.0F);
 }

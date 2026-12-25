@@ -1,5 +1,5 @@
 #pragma once
-// Test fixtures for the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; the P3 plan, P3.2):
+// Test fixtures for the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; the P3 plan, P3.2):
 // - SpinHarness: a minimal threaded Executor, the caller and N workers that spin between jobs on
 //   JobSlots (no parking, no blocks of their own), for the API tier's tests. The full test pool
 //   (parking between blocks, the probe, the seeded controls) is TestPool's.
@@ -19,7 +19,7 @@
 //   that hands a job on under another kind.
 // - NestedRun: a call to the plan's run() from inside one of its jobs (R12), made by the main
 //   cluster's step.
-// - pm::rt::JobPlanTestAccess, the seam job.hpp declares: a plan's completion counts seeded and read
+// - bdsm::rt::JobPlanTestAccess, the seam job.hpp declares: a plan's completion counts seeded and read
 //   (their 2^32 wrap), and its protocol words printed in a watchdog's report.
 #include <algorithm>
 #include <array>
@@ -34,21 +34,21 @@
 #include <thread>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pmtest::job {
+namespace bdsmtest::job {
 
 // ---- SpinHarness ---------------------------------------------------------------------------------
 
 /// The caller and `workers` threads. Each worker spins on the job slots and calls fn for every job
 /// whose cap includes it (it may miss jobs published while it was busy: an absent participant). It
 /// records its floating-point control before and after each fn (R9's restore).
-class SpinHarness final : public pm::rt::Executor {
+class SpinHarness final : public bdsm::rt::Executor {
  public:
   struct Options {
     int workers = 1;
@@ -72,24 +72,25 @@ class SpinHarness final : public pm::rt::Executor {
   SpinHarness(const SpinHarness&) = delete;
   SpinHarness& operator=(const SpinHarness&) = delete;
 
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return workers_ + 1; }
-  [[nodiscard]] pm::Status begin_block(std::uint64_t /*block_id*/,
-                                       int participants) noexcept PM_NONBLOCKING override {
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return workers_ + 1; }
+  [[nodiscard]] bdsm::Status begin_block(std::uint64_t /*block_id*/,
+                                         int participants) noexcept BDSM_NONBLOCKING override {
     return gate_.begin(participants, workers_ + 1);
   }
-  void end_block() noexcept PM_NONBLOCKING override {
+  void end_block() noexcept BDSM_NONBLOCKING override {
     if (!running_) gate_.end();
   }
-  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
-    const pm::Status s = gate_.admit(job, participants, workers_ + 1);
-    if (s != pm::Status::ok) return s;
-    if (running_) return pm::Status::not_ready;  // R12
+  [[nodiscard]] bdsm::Status run(const bdsm::rt::Job& job,
+                                 int participants) noexcept BDSM_NONBLOCKING override {
+    const bdsm::Status s = gate_.admit(job, participants, workers_ + 1);
+    if (s != bdsm::Status::ok) return s;
+    if (running_) return bdsm::Status::not_ready;  // R12
     const std::uint64_t g = slots_.publish(job, participants, wait_ctx_);
-    if (g == 0) return pm::Status::not_ready;  // the generations are spent
+    if (g == 0) return bdsm::Status::not_ready;  // the generations are spent
     running_ = true;
-    job.fn(pm::rt::JobCall{job.ctx, wait_ctx_, g, job.fp_control, 0, participants, job.kind});
+    job.fn(bdsm::rt::JobCall{job.ctx, wait_ctx_, g, job.fp_control, 0, participants, job.kind});
     running_ = false;
-    return pm::Status::ok;
+    return bdsm::Status::ok;
   }
   /// Waits until every worker has finished the latest published job (left fn, or skipped it). The
   /// acquire loads give the caller every worker's accesses inside fn (TSan sees the edge). With
@@ -98,7 +99,7 @@ class SpinHarness final : public pm::rt::Executor {
     if (!quiesce_waits_) return;
     const std::uint64_t target = slots_.generation();
     for (int w = 0; w < workers_; ++w) {
-      while (done_[w].generation.load(std::memory_order_acquire) < target) pm::rt::cpu_relax();
+      while (done_[w].generation.load(std::memory_order_acquire) < target) bdsm::rt::cpu_relax();
     }
   }
 
@@ -124,7 +125,7 @@ class SpinHarness final : public pm::rt::Executor {
   }
 
  private:
-  struct alignas(pm::rt::kSharingGranule) Done {
+  struct alignas(bdsm::rt::kSharingGranule) Done {
     std::atomic<std::uint64_t> generation{0};
     std::atomic<std::uint64_t> entered{0};
     std::atomic<bool> fp_restored{true};
@@ -137,27 +138,27 @@ class SpinHarness final : public pm::rt::Executor {
     // unit's arithmetic sets the inexact flag, which a job that needed no write leaves set (job.hpp
     // compares and restores the control state only), so both sides are read without the flags:
     // fp_control_copy(). On arm64 the flags are in FPSR, apart, and the mask is 0.
-    const std::uint64_t own_fp = pm::rt::fp_control_copy();
-    pm::rt::PublishedJob d;
+    const std::uint64_t own_fp = bdsm::rt::fp_control_copy();
+    bdsm::rt::PublishedJob d;
     while (!stop_.load(std::memory_order_acquire)) {
       if (slots_.read(d) && d.generation > done) {
         if (participant < d.participants && d.fn != nullptr) {
           me.entered.store(me.entered.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
           d.fn(d.call(participant));
-          if (pm::rt::fp_control_copy() != own_fp) me.fp_restored.store(false, std::memory_order_relaxed);
+          if (bdsm::rt::fp_control_copy() != own_fp) me.fp_restored.store(false, std::memory_order_relaxed);
         }
         done = d.generation;
         me.generation.store(done, std::memory_order_release);
       } else {
-        pm::rt::cpu_relax();
+        bdsm::rt::cpu_relax();
       }
     }
   }
 
   const int workers_;
   void* const wait_ctx_;
-  pm::rt::JobSlots slots_;
-  pm::rt::BlockGate gate_;
+  bdsm::rt::JobSlots slots_;
+  bdsm::rt::BlockGate gate_;
   std::unique_ptr<Done[]> done_;
   std::vector<std::thread> threads_;
   std::atomic<bool> stop_{false};
@@ -175,26 +176,27 @@ class SpinHarness final : public pm::rt::Executor {
 /// can see whether a quiesce came before anything was carved from it; and at_quiesce's function, called at
 /// each, lets a test read what a call has changed by then. One thread: no worker is ever inside fn, so its
 /// quiesce has nothing to wait for.
-class LoneExecutor final : public pm::rt::Executor {
+class LoneExecutor final : public bdsm::rt::Executor {
  public:
   explicit LoneExecutor(int max) noexcept : max_(max) {}
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return max_; }
-  [[nodiscard]] pm::Status begin_block(std::uint64_t /*block_id*/,
-                                       int participants) noexcept PM_NONBLOCKING override {
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return max_; }
+  [[nodiscard]] bdsm::Status begin_block(std::uint64_t /*block_id*/,
+                                         int participants) noexcept BDSM_NONBLOCKING override {
     return gate_.begin(participants, max_);
   }
-  void end_block() noexcept PM_NONBLOCKING override {
+  void end_block() noexcept BDSM_NONBLOCKING override {
     if (!running_) gate_.end();
   }
-  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
-    const pm::Status s = gate_.admit(job, participants, max_);
-    if (s != pm::Status::ok) return s;
-    if (running_) return pm::Status::not_ready;  // R12
+  [[nodiscard]] bdsm::Status run(const bdsm::rt::Job& job,
+                                 int participants) noexcept BDSM_NONBLOCKING override {
+    const bdsm::Status s = gate_.admit(job, participants, max_);
+    if (s != bdsm::Status::ok) return s;
+    if (running_) return bdsm::Status::not_ready;  // R12
     ++generation_;
     running_ = true;
-    job.fn(pm::rt::JobCall{job.ctx, nullptr, generation_, job.fp_control, 0, participants, job.kind});
+    job.fn(bdsm::rt::JobCall{job.ctx, nullptr, generation_, job.fp_control, 0, participants, job.kind});
     running_ = false;
-    return pm::Status::ok;
+    return bdsm::Status::ok;
   }
   void quiesce() noexcept override {
     if (watched_ != nullptr && used_n_ < kUsedRecords) used_[used_n_++] = watched_->used();
@@ -207,7 +209,7 @@ class LoneExecutor final : public pm::rt::Executor {
   [[nodiscard]] std::uint64_t jobs() const noexcept { return generation_; }
   /// From here on, each quiesce() records `arena`'s used bytes (Arena::used()), the first 16 kept;
   /// the records so far are dropped. nullptr: none recorded (the records kept until the next watch).
-  void watch(const pm::Arena* arena) noexcept {
+  void watch(const bdsm::Arena* arena) noexcept {
     watched_ = arena;
     if (arena != nullptr) used_n_ = 0;
   }
@@ -224,11 +226,11 @@ class LoneExecutor final : public pm::rt::Executor {
  private:
   static constexpr int kUsedRecords = 16;  ///< the quiesce() calls a watch records
   const int max_;
-  pm::rt::BlockGate gate_;
+  bdsm::rt::BlockGate gate_;
   std::uint64_t generation_ = 0;
   int quiesces_ = 0;
   bool running_ = false;
-  const pm::Arena* watched_ = nullptr;            ///< the arena watch() names, or none
+  const bdsm::Arena* watched_ = nullptr;          ///< the arena watch() names, or none
   std::size_t used_[kUsedRecords] = {};           ///< its used bytes at each recorded quiesce()
   int used_n_ = 0;                                ///< the quiesce() calls recorded
   void (*at_quiesce_)(void*) noexcept = nullptr;  ///< at_quiesce()'s function, or none
@@ -248,13 +250,13 @@ class TickJob {
 
   /// The job of number `number` (its units' values depend on it) on `ex` with `participants` at most, its
   /// descriptor saying `kind`. Inside a block of ex's.
-  pm::Status run(pm::rt::Executor& ex, int number, int participants,
-                 pm::rt::JobKind kind = pm::rt::JobKind::tick) noexcept PM_NONBLOCKING {
+  bdsm::Status run(bdsm::rt::Executor& ex, int number, int participants,
+                   bdsm::rt::JobKind kind = bdsm::rt::JobKind::tick) noexcept BDSM_NONBLOCKING {
     number_ = number;
-    return ex.run(pm::rt::Job{&TickJob::fn, this, kind, pm::rt::fp_control_copy()}, participants);
+    return ex.run(bdsm::rt::Job{&TickJob::fn, this, kind, bdsm::rt::fp_control_copy()}, participants);
   }
   /// Unit u's value in job `number`.
-  [[nodiscard]] static double value(int number, int u) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static double value(int number, int u) noexcept BDSM_NONBLOCKING {
     return 1.0 / (3.0 + number) + 0.1 * u;
   }
   /// The fold of job `number`: its units' values added in unit order.
@@ -277,68 +279,69 @@ class TickJob {
 
  private:
   /// The job function (rt::JobFn): the class comment.
-  static void fn(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+  static void fn(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
     TickJob& t = *static_cast<TickJob*>(call.ctx);
-    if (call.kind != pm::rt::JobKind::tick) {
+    if (call.kind != bdsm::rt::JobKind::tick) {
       t.refused_.fetch_add(1, std::memory_order_relaxed);
       return;
     }
-    const pm::rt::Ticket ticket = pm::rt::make_ticket(call.generation, 0, 0);
+    const bdsm::rt::Ticket ticket = bdsm::rt::make_ticket(call.generation, 0, 0);
     for (std::size_t u = 0; u < static_cast<std::size_t>(kUnits); ++u) {
-      if (!pm::rt::try_claim(t.claims_[u], ticket)) continue;
+      if (!bdsm::rt::try_claim(t.claims_[u], ticket)) continue;
       t.values_[u] = value(t.number_, static_cast<int>(u));
       ++t.runs_[u];
-      pm::rt::advance(t.counts_[static_cast<std::size_t>(call.participant)]);
+      bdsm::rt::advance(t.counts_[static_cast<std::size_t>(call.participant)]);
     }
     if (call.participant != 0) return;
     // Every unit is claimed: wait for the counts of this job's participants, then fold.
     t.done_ += static_cast<std::uint32_t>(kUnits);
     for (;;) {
       std::uint32_t n = 0;
-      for (const pm::rt::CountWord& w : t.counts_) n += w.count.load(std::memory_order_acquire);
+      for (const bdsm::rt::CountWord& w : t.counts_) n += w.count.load(std::memory_order_acquire);
       if (n == t.done_) break;
-      pm::rt::cpu_relax();
+      bdsm::rt::cpu_relax();
     }
     t.result_ = 0.0;
     for (const double v : t.values_) t.result_ += v;
   }
 
-  std::array<pm::rt::TicketWord, kUnits>
-      claims_{};                                ///< per unit, its claim (a ticket of the job's generation)
-  std::array<pm::rt::CountWord, 16> counts_{};  ///< per participant (the test pool's most: max_p())
-  std::array<double, kUnits> values_{};         ///< the running job's values, each its claimer's
-  std::array<std::uint64_t, kUnits> runs_{};    ///< runs()
-  std::atomic<std::uint64_t> refused_{0};       ///< refused()
-  std::uint32_t done_ = 0;                      ///< units over every job so far, participant 0's
-  int number_ = 0;                              ///< the running job's, written before it is published
-  double result_ = 0.0;                         ///< result()
+  std::array<bdsm::rt::TicketWord, kUnits>
+      claims_{};                                  ///< per unit, its claim (a ticket of the job's generation)
+  std::array<bdsm::rt::CountWord, 16> counts_{};  ///< per participant (the test pool's most: max_p())
+  std::array<double, kUnits> values_{};           ///< the running job's values, each its claimer's
+  std::array<std::uint64_t, kUnits> runs_{};      ///< runs()
+  std::atomic<std::uint64_t> refused_{0};         ///< refused()
+  std::uint32_t done_ = 0;                        ///< units over every job so far, participant 0's
+  int number_ = 0;                                ///< the running job's, written before it is published
+  double result_ = 0.0;                           ///< result()
 };
 
 /// `inner` with the kind of every job it is handed replaced while `as` is set: a descriptor whose kind is
 /// not its function's.
-class KindSwap final : public pm::rt::Executor {
+class KindSwap final : public bdsm::rt::Executor {
  public:
   /// Around `inner`, which outlives it; no kind replaced.
-  explicit KindSwap(pm::rt::Executor& inner) noexcept : inner_(inner) {}
-  std::optional<pm::rt::JobKind> as;  ///< the kind written into each job, if any
+  explicit KindSwap(bdsm::rt::Executor& inner) noexcept : inner_(inner) {}
+  std::optional<bdsm::rt::JobKind> as;  ///< the kind written into each job, if any
   // Executor's members: the inner one's, run() with the kind replaced.
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override {
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override {
     return inner_.max_participants();
   }
-  [[nodiscard]] pm::Status begin_block(std::uint64_t block_id,
-                                       int participants) noexcept PM_NONBLOCKING override {
+  [[nodiscard]] bdsm::Status begin_block(std::uint64_t block_id,
+                                         int participants) noexcept BDSM_NONBLOCKING override {
     return inner_.begin_block(block_id, participants);
   }
-  void end_block() noexcept PM_NONBLOCKING override { inner_.end_block(); }
-  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
-    pm::rt::Job j = job;
+  void end_block() noexcept BDSM_NONBLOCKING override { inner_.end_block(); }
+  [[nodiscard]] bdsm::Status run(const bdsm::rt::Job& job,
+                                 int participants) noexcept BDSM_NONBLOCKING override {
+    bdsm::rt::Job j = job;
     if (as) j.kind = *as;
     return inner_.run(j, participants);
   }
   void quiesce() noexcept override { inner_.quiesce(); }
 
  private:
-  pm::rt::Executor& inner_;  ///< the executor that runs the jobs
+  bdsm::rt::Executor& inner_;  ///< the executor that runs the jobs
 };
 
 // ---- HoldWait --------------------------------------------------------------------------------------
@@ -356,25 +359,25 @@ struct HoldWait {
   static constexpr bool kSerial = false;
   static constexpr bool kRealtime = false;
   explicit HoldWait(void* wait_ctx) noexcept : ctl_(static_cast<HoldControl*>(wait_ctx)) {}
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept {
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept {
     if (ctl_ != nullptr && at.participant != 0 && ctl_->armed.exchange(false, std::memory_order_acq_rel)) {
       ctl_->held.store(true, std::memory_order_release);
-      while (!ctl_->release.load(std::memory_order_acquire)) pm::rt::cpu_relax();
+      while (!ctl_->release.load(std::memory_order_acquire)) bdsm::rt::cpu_relax();
     }
-    return pm::rt::ClaimAdvice::claim;
+    return bdsm::rt::ClaimAdvice::claim;
   }
-  void unit_boundary(const pm::rt::SwitchPoint& /*at*/) noexcept {}
+  void unit_boundary(const bdsm::rt::SwitchPoint& /*at*/) noexcept {}
   template <class Done>
-  void wait_for(const pm::rt::SwitchPoint& /*at*/, Done&& done, pm::rt::Progress& /*progress*/) noexcept {
-    while (!done()) pm::rt::cpu_relax();
+  void wait_for(const bdsm::rt::SwitchPoint& /*at*/, Done&& done, bdsm::rt::Progress& /*progress*/) noexcept {
+    while (!done()) bdsm::rt::cpu_relax();
   }
-  void signal(pm::rt::Progress& /*progress*/) noexcept {}
-  void relax() noexcept { pm::rt::cpu_relax(); }
+  void signal(bdsm::rt::Progress& /*progress*/) noexcept {}
+  void relax() noexcept { bdsm::rt::cpu_relax(); }
 
  private:
   HoldControl* ctl_;
 };
-static_assert(pm::rt::WaitPolicy<HoldWait>);
+static_assert(bdsm::rt::WaitPolicy<HoldWait>);
 
 // ---- The synthetic job -----------------------------------------------------------------------------
 
@@ -389,7 +392,7 @@ class SynthCluster {
   static constexpr int kSampleUnits = 3;
   static constexpr int kMaxPasses = 3;
   static constexpr int kMaxPhases = 3 + kMaxPasses;
-  static constexpr int kRing = pm::kControlPeriod;
+  static constexpr int kRing = bdsm::kControlPeriod;
 
   /// `scale` multiplies the state and the step's offset (1: the values as they were; a subnormal
   /// scale keeps the cluster's values in the subnormal range). `ran`: per participant, the units
@@ -414,18 +417,18 @@ class SynthCluster {
       pass_units_.push_back({static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u + 1)});
     for (int u = 0; u < kSampleUnits; ++u)
       sample_units_.push_back({static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u + 1)});
-    tables_[0] = {pm::rt::ClaimScope::phase, row_units_};
-    tables_[1] = {pm::rt::ClaimScope::phase, pass_units_};
-    tables_[2] = {pm::rt::ClaimScope::sample, sample_units_};
-    phases_[kRows] = {0, &SynthCluster::rows, this, pm::rt::PhaseRole::claims};
-    phases_[kPass] = {1, &SynthCluster::pass, this, pm::rt::PhaseRole::claims};
-    phases_[kOpen] = {2, &SynthCluster::open, this, pm::rt::PhaseRole::claims};
-    phases_[kContinue] = {2, &SynthCluster::cont, this, pm::rt::PhaseRole::continues};
+    tables_[0] = {bdsm::rt::ClaimScope::phase, row_units_};
+    tables_[1] = {bdsm::rt::ClaimScope::phase, pass_units_};
+    tables_[2] = {bdsm::rt::ClaimScope::sample, sample_units_};
+    phases_[kRows] = {0, &SynthCluster::rows, this, bdsm::rt::PhaseRole::claims};
+    phases_[kPass] = {1, &SynthCluster::pass, this, bdsm::rt::PhaseRole::claims};
+    phases_[kOpen] = {2, &SynthCluster::open, this, bdsm::rt::PhaseRole::claims};
+    phases_[kContinue] = {2, &SynthCluster::cont, this, bdsm::rt::PhaseRole::continues};
   }
   SynthCluster(const SynthCluster&) = delete;
   SynthCluster& operator=(const SynthCluster&) = delete;
 
-  [[nodiscard]] pm::rt::ClusterSpec spec() noexcept {
+  [[nodiscard]] bdsm::rt::ClusterSpec spec() noexcept {
     return {&SynthCluster::step, this, static_cast<std::uint32_t>(rows_), kMaxPhases, tables_, phases_};
   }
   [[nodiscard]] int index() const noexcept { return index_; }
@@ -435,7 +438,7 @@ class SynthCluster {
   void set_overrun(bool overrun) noexcept { overrun_ = overrun; }
   /// Called by the driver's step as each stage starts, before its work, with (sample, stage,
   /// participant): the tests' hook for a call from inside a job (NestedRun). Null: none.
-  using StepHook = void (*)(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+  using StepHook = void (*)(void* ctx, int sample, int stage, int participant) noexcept BDSM_NONBLOCKING;
   void set_hook(StepHook hook, void* ctx) noexcept {
     hook_ = hook;
     hook_ctx_ = ctx;
@@ -484,7 +487,7 @@ class SynthCluster {
     for (int i = 0; i < n; ++i) s += a[i];
     return s;
   }
-  static int step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING {
+  static int step(void* ctx, int sample, int stage, int participant) noexcept BDSM_NONBLOCKING {
     auto& c = *static_cast<SynthCluster*>(ctx);
     if (c.hook_ != nullptr) c.hook_(c.hook_ctx_, sample, stage, participant);
     double* x = c.x_.data();
@@ -519,12 +522,12 @@ class SynthCluster {
     }
     c.ring_[sample] = fold(x, c.rows_) + fold(v, c.rows_) * 0.5 + fold(c.y_.data(), kSampleUnits) * 0.25 +
                       fold(c.z_.data(), kSampleUnits) * 0.125 + fold(c.w_.data(), kPassUnits) * 0.0625;
-    return pm::rt::kSampleEnd;
+    return bdsm::rt::kSampleEnd;
   }
-  static void rows(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+  static void rows(void* ctx, std::uint32_t u, int participant) noexcept BDSM_NONBLOCKING {
     auto& c = *static_cast<SynthCluster*>(ctx);
     if (participant == 0 && c.gate_ != nullptr) {
-      while (!c.gate_->load(std::memory_order_acquire)) pm::rt::cpu_relax();
+      while (!c.gate_->load(std::memory_order_acquire)) bdsm::rt::cpu_relax();
     }
     double* x = c.x_.data();
     double* v = c.v_.data();
@@ -535,26 +538,26 @@ class SynthCluster {
   // Unit i of the row, pass, open and continue tables, in that order: who ran it, and flushing?
   void mark(std::size_t i, int participant) noexcept {
     who_.data()[i] = participant;
-    flushed_.data()[i] = pm::DenormalGuard::active() ? 1 : 0;
+    flushed_.data()[i] = bdsm::DenormalGuard::active() ? 1 : 0;
     count(participant);
   }
   // Each participant's element is written on its own thread only.
   void count(int participant) noexcept {
     if (ran_ != nullptr) ++ran_[participant];
   }
-  static void pass(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+  static void pass(void* ctx, std::uint32_t u, int participant) noexcept BDSM_NONBLOCKING {
     auto& c = *static_cast<SynthCluster*>(ctx);
     c.w_[u] = c.w_[u] * 0.75 + c.d_ * (u + 1) * 1e-3;
     c.mark(static_cast<std::size_t>(c.rows_) + u, participant);
   }
-  static void open(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+  static void open(void* ctx, std::uint32_t u, int participant) noexcept BDSM_NONBLOCKING {
     auto& c = *static_cast<SynthCluster*>(ctx);
     c.y_[u] = c.b_ * (u + 1) + c.z_[u] * 0.25;
     c.opener_.data()[u] = participant;
     if (participant != 0) ++c.opened_by_workers_[u];
     c.mark(static_cast<std::size_t>(c.rows_ + kPassUnits) + u, participant);
   }
-  static void cont(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+  static void cont(void* ctx, std::uint32_t u, int participant) noexcept BDSM_NONBLOCKING {
     auto& c = *static_cast<SynthCluster*>(ctx);
     c.z_[u] = c.y_[u] * 0.5 + c.c_ * 1e-2 * (u + 1);
     if (c.opener_.data()[u] != participant) ++c.violations_[u];  // per unit: its holder's alone
@@ -582,14 +585,14 @@ class SynthCluster {
   bool overrun_ = false;
   StepHook hook_ = nullptr;
   void* hook_ctx_ = nullptr;
-  std::vector<pm::rt::UnitSpec> row_units_, pass_units_, sample_units_;
-  pm::rt::TableSpec tables_[3];
-  pm::rt::PhaseSpec phases_[4];
+  std::vector<bdsm::rt::UnitSpec> row_units_, pass_units_, sample_units_;
+  bdsm::rt::TableSpec tables_[3];
+  bdsm::rt::PhaseSpec phases_[4];
 };
 
 /// The job's output, which participant 0 mixes the sub-block units' outputs into in plan order.
 struct Mix {
-  std::array<double, pm::kControlPeriod> out{};
+  std::array<double, bdsm::kControlPeriod> out{};
 };
 
 /// A trailing unit: reads its cluster's captures in sample order.
@@ -597,11 +600,11 @@ struct Trailer {
   const SynthCluster* cluster = nullptr;
   Mix* mixed = nullptr;
   double state = 0.0;
-  std::array<double, pm::kControlPeriod> out{};
+  std::array<double, bdsm::kControlPeriod> out{};
   int last_participant = -1;
   std::int64_t by_workers = 0;  ///< samples read on a worker
   std::int64_t* ran = nullptr;  ///< per participant, samples read (SynthJob's counts)
-  static void run(void* ctx, int sample, int participant) noexcept PM_NONBLOCKING {
+  static void run(void* ctx, int sample, int participant) noexcept BDSM_NONBLOCKING {
     auto& t = *static_cast<Trailer*>(ctx);
     t.state = t.state * 0.5 + t.cluster->capture(sample);
     t.out[static_cast<std::size_t>(sample)] = t.state;
@@ -609,7 +612,7 @@ struct Trailer {
     if (participant != 0) ++t.by_workers;
     if (t.ran != nullptr) ++t.ran[participant];
   }
-  static void mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void mix(void* ctx, int samples, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& t = *static_cast<Trailer*>(ctx);
     for (int i = 0; i < samples; ++i) {
       t.mixed->out[static_cast<std::size_t>(i)] += t.out[static_cast<std::size_t>(i)];
@@ -621,11 +624,11 @@ struct Trailer {
 struct Voice {
   Mix* mixed = nullptr;
   double phase = 0.0;
-  std::array<double, pm::kControlPeriod> out{};
+  std::array<double, bdsm::kControlPeriod> out{};
   int last_participant = -1;
   std::int64_t by_workers = 0;  ///< jobs stepped on a worker
   std::int64_t* ran = nullptr;  ///< per participant, jobs stepped (SynthJob's counts)
-  static void run(void* ctx, int samples, int participant) noexcept PM_NONBLOCKING {
+  static void run(void* ctx, int samples, int participant) noexcept BDSM_NONBLOCKING {
     auto& v = *static_cast<Voice*>(ctx);
     for (int i = 0; i < samples; ++i) {
       v.phase = v.phase * 0.999 + 0.01;
@@ -635,7 +638,7 @@ struct Voice {
     if (participant != 0) ++v.by_workers;
     if (v.ran != nullptr) ++v.ran[participant];
   }
-  static void mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void mix(void* ctx, int samples, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& v = *static_cast<Voice*>(ctx);
     for (int i = 0; i < samples; ++i) {
       v.mixed->out[static_cast<std::size_t>(i)] += v.out[static_cast<std::size_t>(i)] * 0.5;
@@ -671,45 +674,45 @@ class SynthJob {
     for (auto& c : clusters_) cluster_specs_.push_back(c->spec());
     for (int c = 1; c < shape.clusters; ++c) {
       subblocks_.push_back(
-          {pm::rt::SubBlockKind::driver, static_cast<std::uint32_t>(c), nullptr, nullptr, nullptr});
+          {bdsm::rt::SubBlockKind::driver, static_cast<std::uint32_t>(c), nullptr, nullptr, nullptr});
       if (shape.trailing) {
-        subblocks_.push_back({pm::rt::SubBlockKind::trailing, static_cast<std::uint32_t>(c), nullptr,
+        subblocks_.push_back({bdsm::rt::SubBlockKind::trailing, static_cast<std::uint32_t>(c), nullptr,
                               &Trailer::run, trailers_[static_cast<std::size_t>(c)].get(), &Trailer::mix});
       }
     }
     if (shape.voice) {
-      subblocks_.push_back({pm::rt::SubBlockKind::plain, 0, &Voice::run, nullptr, &voice_, &Voice::mix});
+      subblocks_.push_back({bdsm::rt::SubBlockKind::plain, 0, &Voice::run, nullptr, &voice_, &Voice::mix});
     }
     if (shape.trailing) {
       subblocks_.push_back(
-          {pm::rt::SubBlockKind::trailing, 0, nullptr, &Trailer::run, trailers_[0].get(), &Trailer::mix});
+          {bdsm::rt::SubBlockKind::trailing, 0, nullptr, &Trailer::run, trailers_[0].get(), &Trailer::mix});
     }
     spec_ = {shape.max_participants, cluster_specs_, subblocks_};
-    arena_ = std::make_unique<pm::HeapArena>(pm::rt::JobPlan::required_bytes(spec_));
+    arena_ = std::make_unique<bdsm::HeapArena>(bdsm::rt::JobPlan::required_bytes(spec_));
   }
   SynthJob(const SynthJob&) = delete;
   SynthJob& operator=(const SynthJob&) = delete;
 
-  pm::Status init() { return plan_.init(*arena_, spec_); }
+  bdsm::Status init() { return plan_.init(*arena_, spec_); }
   /// The plan built with the sub-block units in `order`, a permutation of spec().subblocks (the claim
   /// order's checks), instead of the job's own order. The arena fits either: it depends on the counts.
-  pm::Status init(std::span<const pm::rt::SubBlockSpec> order) {
-    return plan_.init(*arena_, pm::rt::JobSpec{shape_.max_participants, cluster_specs_, order});
+  bdsm::Status init(std::span<const bdsm::rt::SubBlockSpec> order) {
+    return plan_.init(*arena_, bdsm::rt::JobSpec{shape_.max_participants, cluster_specs_, order});
   }
   template <class Wait>
-  pm::Status bind(pm::rt::Executor& e) {
+  bdsm::Status bind(bdsm::rt::Executor& e) {
     return plan_.bind<Wait>(e);
   }
   /// One job of n samples at this job's sample time (advanced when the job ran: ok). Nonblocking, as
   /// the plan's run is: a block function (the RealtimeSanitizer check's) calls it.
-  pm::Status run(int n, int participants) noexcept PM_NONBLOCKING {
-    const pm::Status s = plan_.run(n, participants, sample_time_);
-    if (s == pm::Status::ok) sample_time_ += static_cast<std::uint64_t>(n);
+  bdsm::Status run(int n, int participants) noexcept BDSM_NONBLOCKING {
+    const bdsm::Status s = plan_.run(n, participants, sample_time_);
+    if (s == bdsm::Status::ok) sample_time_ += static_cast<std::uint64_t>(n);
     return s;
   }
   /// The samples left before the next control tick.
   [[nodiscard]] int left_in_tick() const noexcept {
-    return pm::kControlPeriod - static_cast<int>(sample_time_ % pm::kControlPeriod);
+    return bdsm::kControlPeriod - static_cast<int>(sample_time_ % bdsm::kControlPeriod);
   }
 
   [[nodiscard]] std::vector<std::uint64_t> digest() const {
@@ -726,9 +729,9 @@ class SynthJob {
     return out;
   }
 
-  pm::rt::JobPlan& plan() noexcept { return plan_; }
+  bdsm::rt::JobPlan& plan() noexcept { return plan_; }
   const Shape& shape() const noexcept { return shape_; }
-  const pm::rt::JobSpec& spec() const noexcept { return spec_; }
+  const bdsm::rt::JobSpec& spec() const noexcept { return spec_; }
   SynthCluster& cluster(int c) noexcept { return *clusters_[static_cast<std::size_t>(c)]; }
   Trailer& trailer(int c) noexcept { return *trailers_[static_cast<std::size_t>(c)]; }
   Voice& voice() noexcept { return voice_; }
@@ -761,16 +764,16 @@ class SynthJob {
 
  private:
   Shape shape_;
-  std::array<std::int64_t, pm::rt::JobPlan::kMaxParticipants> ran_{};  // units_run()
+  std::array<std::int64_t, bdsm::rt::JobPlan::kMaxParticipants> ran_{};  // units_run()
   std::vector<std::unique_ptr<SynthCluster>> clusters_;
   std::vector<std::unique_ptr<Trailer>> trailers_;
   Voice voice_;
   Mix mixed_;
-  std::vector<pm::rt::ClusterSpec> cluster_specs_;
-  std::vector<pm::rt::SubBlockSpec> subblocks_;
-  pm::rt::JobSpec spec_;
-  std::unique_ptr<pm::HeapArena> arena_;
-  pm::rt::JobPlan plan_;
+  std::vector<bdsm::rt::ClusterSpec> cluster_specs_;
+  std::vector<bdsm::rt::SubBlockSpec> subblocks_;
+  bdsm::rt::JobSpec spec_;
+  std::unique_ptr<bdsm::HeapArena> arena_;
+  bdsm::rt::JobPlan plan_;
   std::uint64_t sample_time_ = 0;
 };
 
@@ -783,7 +786,7 @@ class SynthJob {
 /// the call, so a fault recorded before the call must survive it. `call` false makes no call: the
 /// twin's side, which ends its overrun at the same sample.
 struct NestedRun {
-  pm::rt::JobPlan* plan = nullptr;
+  bdsm::rt::JobPlan* plan = nullptr;
   SynthCluster* main = nullptr;
   const SynthJob* job = nullptr;
   int at_sample = 1;
@@ -793,7 +796,7 @@ struct NestedRun {
   bool call = true;
   bool clear_overrun = false;
   int calls = 0;
-  pm::Status status = pm::Status::ok;
+  bdsm::Status status = bdsm::Status::ok;
 
   void attach(SynthJob& j) noexcept {
     plan = &j.plan();
@@ -801,7 +804,7 @@ struct NestedRun {
     job = &j;
     main->set_hook(&NestedRun::hook, this);
   }
-  static void hook(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING {
+  static void hook(void* ctx, int sample, int stage, int participant) noexcept BDSM_NONBLOCKING {
     auto& n = *static_cast<NestedRun*>(ctx);
     if (!n.armed || participant != 0 || sample != n.at_sample || stage != 0) return;
     n.armed = false;
@@ -812,11 +815,11 @@ struct NestedRun {
   }
 };
 
-}  // namespace pmtest::job
+}  // namespace bdsmtest::job
 
 // ---- The seam job.hpp declares ---------------------------------------------------------------------
 
-namespace pm::rt {
+namespace bdsm::rt {
 
 /// Tests' access to a JobPlan's protocol words (job.hpp declares it; defined here, for tests only).
 struct JobPlanTestAccess {
@@ -895,17 +898,17 @@ struct JobPlanTestAccess {
   }
 };
 
-}  // namespace pm::rt
+}  // namespace bdsm::rt
 
-inline void pmtest::job::SynthJob::dump(std::FILE* f) const { pm::rt::JobPlanTestAccess::dump(plan_, f); }
-inline void pmtest::job::SynthJob::seed_counts(std::uint32_t counts, std::uint32_t subblock) noexcept {
-  pm::rt::JobPlanTestAccess::seed_counts(plan_, counts, subblock);
+inline void bdsmtest::job::SynthJob::dump(std::FILE* f) const { bdsm::rt::JobPlanTestAccess::dump(plan_, f); }
+inline void bdsmtest::job::SynthJob::seed_counts(std::uint32_t counts, std::uint32_t subblock) noexcept {
+  bdsm::rt::JobPlanTestAccess::seed_counts(plan_, counts, subblock);
 }
-inline bool pmtest::job::SynthJob::wrapped(int p, std::uint32_t counts,
-                                           std::uint32_t subblock) const noexcept {
-  if (pm::rt::JobPlanTestAccess::subblock_count(plan_, p) < subblock) return true;
+inline bool bdsmtest::job::SynthJob::wrapped(int p, std::uint32_t counts,
+                                             std::uint32_t subblock) const noexcept {
+  if (bdsm::rt::JobPlanTestAccess::subblock_count(plan_, p) < subblock) return true;
   for (std::size_t c = 0; c < clusters_.size(); ++c) {
-    if (pm::rt::JobPlanTestAccess::count(plan_, static_cast<std::uint32_t>(c), p) < counts) return true;
+    if (bdsm::rt::JobPlanTestAccess::count(plan_, static_cast<std::uint32_t>(c), p) < counts) return true;
   }
   return false;
 }

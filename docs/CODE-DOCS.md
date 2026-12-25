@@ -1,6 +1,6 @@
 # Code documentation
 
-How PM Engine's code is documented. The goal: you can open any file, read it top to bottom, and
+How BDSM's code is documented. The goal: you can open any file, read it top to bottom, and
 understand what it models, what each part does, why it is written the way it is, and what must not
 change. The model is the user's mind palace project: a header block on every file, an overview that
 teaches, section banners, a doc on every type, field and function, and a "why" comment at every
@@ -9,7 +9,7 @@ step a reader could not work out alone.
 The user, 2026-12-19: "i expect code docs like in mind palace, so that i can read through and
 clearly understand what happens in the code".
 
-The worked example is core/include/pm/resonators/modal_bank.hpp: read it beside this page.
+The worked example is core/include/bdsm/resonators/modal_bank.hpp: read it beside this page.
 
 ## 1. Every file opens with a header block
 
@@ -26,10 +26,10 @@ C++ (the title line, `// -- Area / Name: summary ---`, runs to the column limit,
 //            parts push on it (efforts e) and read its velocity (flows f).
 // INVARIANT: the state is physical, (q, v) per mode, never filter memories; f+ = flow_free + Y0 e
 //            exactly (an identity of the update; in floating point, to rounding); the per-sample
-//            functions never allocate, lock or call the system (PM_NONBLOCKING).
+//            functions never allocate, lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  structural (the dynamic state is the q and v columns); test: test_modal_bank.cpp (the
 //            port contract, the per-step energy balance in double, sleep), test_simd.cpp (the
-//            kernels, bit for bit); static: PM_NONBLOCKING, by -Werror=function-effects in the tests
+//            kernels, bit for bit); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests
 //            wherever the compiler has it (clang 20+); and at run time CI's rtsan job.
 // SEE:       ADR-0001 1, 2, 8 (the formulation); mode_design.hpp (the coefficients);
 //            mode_kernels.hpp (the loops); cluster.hpp (who calls it, and when).
@@ -86,7 +86,7 @@ A major section, its rules to the column limit:
 
 ```cpp
 // ===========================================================================================================
-// Per sample: the audio path (no allocation, no locks, PM_NONBLOCKING)
+// Per sample: the audio path (no allocation, no locks, BDSM_NONBLOCKING)
 // ===========================================================================================================
 ```
 

@@ -58,17 +58,17 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/membership.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/work_interval.hpp"
-#include "pm/pools/workgroup_ring.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/membership.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/work_interval.hpp"
+#include "bdsm/pools/workgroup_ring.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "job_fixture.hpp"
@@ -79,62 +79,62 @@
 
 namespace {
 
-using pm::Status;
-using pm::pools::BlockInfo;
-using pm::pools::BlockTiming;
-using pm::pools::GroupsReport;
-using pm::pools::OsGroupTraits;
-using pm::pools::OsIntervalTraits;
-using pm::pools::PrivateInterval;
-using pm::pools::RingAsk;
-using pm::pools::RingOut;
-using pm::pools::RingTarget;
-using pm::pools::TimedSpin;
-using pm::pools::Workgroup;
-using pm::pools::WorkgroupRing;
-using pmtest::block_pool::env_int;
-using pmtest::block_pool::guard;
-using pmtest::block_pool::kSlow;
-using pmtest::block_pool::kTsan;
-using pmtest::block_pool::wait_until;
-using pmtest::job::Shape;
-using pmtest::job::SynthJob;
-using pmtest::job::Twin;
-using pmtest::rt_pool::kBoundS;
-using pmtest::rt_pool::realtime_setup;
-using pmtest::rt_pool::rt_caller;
-using pmtest::rt_pool::rt_participants;
-using pmtest::rt_pool::rt_timing;
-using pmtest::rt_pool::RtPool;
-using pmtest::rt_pool::RtTestPool;
-using pmtest::workgroups::ActAs;
-using pmtest::workgroups::Call;
-using pmtest::workgroups::CallLog;
-using pmtest::workgroups::FakeDispatch;
-using pmtest::workgroups::FakeGroup;
-using pmtest::workgroups::FakeGroupTraits;
-using pmtest::workgroups::FakeIntervalTraits;
-using pmtest::workgroups::FakeThread;
-using pmtest::workgroups::LoggedGroupTraits;
-using pmtest::workgroups::LoggedIntervalTraits;
-using pmtest::workgroups::mark_audio_thread;
-using pmtest::workgroups::MovedCounter;
-using pmtest::workgroups::Odds;
-using pmtest::workgroups::Rule;
-using pmtest::workgroups::What;
-using pmtest::workgroups::WorkerMarks;
+using bdsm::Status;
+using bdsm::pools::BlockInfo;
+using bdsm::pools::BlockTiming;
+using bdsm::pools::GroupsReport;
+using bdsm::pools::OsGroupTraits;
+using bdsm::pools::OsIntervalTraits;
+using bdsm::pools::PrivateInterval;
+using bdsm::pools::RingAsk;
+using bdsm::pools::RingOut;
+using bdsm::pools::RingTarget;
+using bdsm::pools::TimedSpin;
+using bdsm::pools::Workgroup;
+using bdsm::pools::WorkgroupRing;
+using bdsmtest::block_pool::env_int;
+using bdsmtest::block_pool::guard;
+using bdsmtest::block_pool::kSlow;
+using bdsmtest::block_pool::kTsan;
+using bdsmtest::block_pool::wait_until;
+using bdsmtest::job::Shape;
+using bdsmtest::job::SynthJob;
+using bdsmtest::job::Twin;
+using bdsmtest::rt_pool::kBoundS;
+using bdsmtest::rt_pool::realtime_setup;
+using bdsmtest::rt_pool::rt_caller;
+using bdsmtest::rt_pool::rt_participants;
+using bdsmtest::rt_pool::rt_timing;
+using bdsmtest::rt_pool::RtPool;
+using bdsmtest::rt_pool::RtTestPool;
+using bdsmtest::workgroups::ActAs;
+using bdsmtest::workgroups::Call;
+using bdsmtest::workgroups::CallLog;
+using bdsmtest::workgroups::FakeDispatch;
+using bdsmtest::workgroups::FakeGroup;
+using bdsmtest::workgroups::FakeGroupTraits;
+using bdsmtest::workgroups::FakeIntervalTraits;
+using bdsmtest::workgroups::FakeThread;
+using bdsmtest::workgroups::LoggedGroupTraits;
+using bdsmtest::workgroups::LoggedIntervalTraits;
+using bdsmtest::workgroups::mark_audio_thread;
+using bdsmtest::workgroups::MovedCounter;
+using bdsmtest::workgroups::Odds;
+using bdsmtest::workgroups::Rule;
+using bdsmtest::workgroups::What;
+using bdsmtest::workgroups::WorkerMarks;
 
 // The production code on two worlds: the pretend libdispatch, and the system's own calls. In both every join,
 // leave, start and finish is noted, and the ring's clock can be moved.
-using FakeGroups = pm::pools::Membership<LoggedGroupTraits<FakeGroupTraits>,
-                                         LoggedIntervalTraits<FakeIntervalTraits>, MovedCounter>;
-using OsGroups = pm::pools::Membership<LoggedGroupTraits<OsGroupTraits>,
-                                       LoggedIntervalTraits<OsIntervalTraits>, MovedCounter>;
+using FakeGroups = bdsm::pools::Membership<LoggedGroupTraits<FakeGroupTraits>,
+                                           LoggedIntervalTraits<FakeIntervalTraits>, MovedCounter>;
+using OsGroups = bdsm::pools::Membership<LoggedGroupTraits<OsGroupTraits>,
+                                         LoggedIntervalTraits<OsIntervalTraits>, MovedCounter>;
 
 // A parking pool takes no workgroups: its workers are not real time (block_pool.hpp's set_groups).
 template <class Pool>
-concept TakesGroups = requires(Pool& p, pm::pools::WorkerGroups* g) { p.set_groups(g); };
-static_assert(TakesGroups<RtPool> && !TakesGroups<pm::pools::OfflinePool>);
+concept TakesGroups = requires(Pool& p, bdsm::pools::WorkerGroups* g) { p.set_groups(g); };
+static_assert(TakesGroups<RtPool> && !TakesGroups<bdsm::pools::OfflinePool>);
 
 /// FakeDispatch::breaches() when no rule was broken (compared, so that a failure prints them).
 const std::string no_breach;
@@ -143,13 +143,13 @@ const std::string no_breach;
 constexpr double kPeriodS = 128.0 / 48000.0;
 
 /// mach_absolute_time ticks in `seconds`.
-std::uint64_t ticks(double seconds) { return pm::pools::mach_ticks(seconds, pm::pools::mach_timebase()); }
+std::uint64_t ticks(double seconds) { return bdsm::pools::mach_ticks(seconds, bdsm::pools::mach_timebase()); }
 
 /// A real-time thread of the test's own, joined at its end: `fn` runs on it once its time constraint is set.
 template <class Fn>
 void on_realtime_thread(Fn&& fn) {
   std::thread t([&fn] {
-    const Status s = pm::pools::declare_own_time_constraint(pm::pools::pending_time_constraint(kPeriodS));
+    const Status s = bdsm::pools::declare_own_time_constraint(bdsm::pools::pending_time_constraint(kPeriodS));
     if (s == Status::ok) fn();
     CHECK(s == Status::ok);
   });
@@ -189,7 +189,7 @@ struct Rig {
   /// Lets go of any worker a failed case left held, or the pool's stop would wait for it for ever.
   ~Rig() {
     if constexpr (requires { pool.holds().before_count_at; }) {
-      for (pmtest::block_pool::HoldPoint& h : pool.holds().before_count_at) h.release();
+      for (bdsmtest::block_pool::HoldPoint& h : pool.holds().before_count_at) h.release();
     }
   }
   Rig(const Rig&) = delete;
@@ -197,7 +197,7 @@ struct Rig {
 
   /// A prepare and a start, as a front end's prepareToPlay: every worker real time, its class given.
   void start(int workers) {
-    REQUIRE(groups.prepare("pm tests") == Status::ok);
+    REQUIRE(groups.prepare("bdsm tests") == Status::ok);
     start_pool(workers);
   }
   /// The pool's start alone: its workgroups as the last prepare, and what came since, left them.
@@ -218,12 +218,12 @@ struct Rig {
     REQUIRE(pool.begin_block(id++, cap) == Status::ok);
     const std::uint64_t ready = pool.ready_mask();
     bool all = true;
-    const pmtest::block_pool::TimeBound on(kBoundS * kSlow);
+    const bdsmtest::block_pool::TimeBound on(kBoundS * kSlow);
     for (int w = 1; w < cap; ++w) {
       if ((ready >> static_cast<unsigned>(w) & 1U) == 0) continue;
       std::uint64_t& n = joins[static_cast<std::size_t>(w)];
       ++n;
-      while (pool.worker_counts(w).joins < n && on.left()) pm::rt::cpu_relax();
+      while (pool.worker_counts(w).joins < n && on.left()) bdsm::rt::cpu_relax();
       if (pool.worker_counts(w).joins < n) {
         n = pool.worker_counts(w).joins;  // late, and counted: not waited for again
         all = false;
@@ -239,7 +239,8 @@ struct Rig {
   }
   /// Every worker is parked again: its last block's calls are made and noted.
   bool settled() {
-    return wait_until([&] { return pmtest::block_pool::all_parked(pool, pool.workers()); }, kBoundS * kSlow);
+    return wait_until([&] { return bdsmtest::block_pool::all_parked(pool, pool.workers()); },
+                      kBoundS * kSlow);
   }
   /// The calls noted so far of one kind, in order.
   std::vector<Call> calls(What what) const {
@@ -331,7 +332,7 @@ bool all_in(const Groups& groups, int n, Workgroup where) {
 TEST_CASE("private interval: what the system allows, and what it refuses", "[workgroups][platform][tsan]") {
   OsIntervalTraits os;
   const auto before = std::chrono::steady_clock::now();
-  const os_workgroup_interval_t interval = OsIntervalTraits::create("pm tests: the platform");
+  const os_workgroup_interval_t interval = OsIntervalTraits::create("bdsm tests: the platform");
   const double made_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count();
   REQUIRE(interval != nullptr);
@@ -351,7 +352,8 @@ TEST_CASE("private interval: what the system allows, and what it refuses", "[wor
   std::atomic<bool> go{false};  // the test's: set before the join whatever happened, so that the worker ends
   std::array<int, 14> got{};
   std::thread worker([&] {
-    if (pm::pools::declare_own_time_constraint(pm::pools::pending_time_constraint(kPeriodS)) != Status::ok) {
+    if (bdsm::pools::declare_own_time_constraint(bdsm::pools::pending_time_constraint(kPeriodS)) !=
+        Status::ok) {
       stage.store(-1);
       return;
     }
@@ -389,8 +391,8 @@ TEST_CASE("private interval: what the system allows, and what it refuses", "[wor
   const bool waiting = wait_until([&] { return stage.load() != 0; }, kBoundS * kSlow) && stage.load() == 1;
   CHECK(waiting);
   if (waiting) {
-    CHECK(pm::pools::declare_time_constraint(member.load(),
-                                             pm::pools::pending_time_constraint(kPeriodS / 2)) == Status::ok);
+    CHECK(bdsm::pools::declare_time_constraint(
+              member.load(), bdsm::pools::pending_time_constraint(kPeriodS / 2)) == Status::ok);
   }
   go.store(true);
   worker.join();
@@ -425,10 +427,10 @@ TEST_CASE("the fakes keep libdispatch's rules", "[workgroups][fakes]") {
   FakeThread a, b, audio, worker;
   audio.audio = true;
   FakeThread* token = nullptr;
-  std::array<long, pmtest::workgroups::kRules> seen{};
+  std::array<long, bdsmtest::workgroups::kRules> seen{};
   // Rule r was broken once more since the last call, and no other was.
   auto only = [&](Rule r) {
-    std::array<long, pmtest::workgroups::kRules> now{};
+    std::array<long, bdsmtest::workgroups::kRules> now{};
     bool right = true;
     for (std::size_t i = 0; i < now.size(); ++i) {
       now[i] = world.broken(static_cast<Rule>(i));
@@ -582,13 +584,13 @@ TEST_CASE("private interval: one start and one finish per block, from the driver
   CHECK(rig.groups.interval().driver() == 1);
   CHECK(rig.groups.interval().width() >= 1);
   CHECK(rig.groups.wants_stamps());
-  pmtest::Watchdog wd = guard("the private interval", rig.pool);
+  bdsmtest::Watchdog wd = guard("the private interval", rig.pool);
   int late = 0, shared = 0;
   for (int b = 0; b < 240; ++b) {
     const int cap = b % 5 == 4 ? 1 : p;
     if (cap > 1) ++shared;
     if (b == 120) {
-      REQUIRE(rig.pool.apply_caller_class(pmtest::block_pool::realtime_caller(kPeriodS / 2, 1)) ==
+      REQUIRE(rig.pool.apply_caller_class(bdsmtest::block_pool::realtime_caller(kPeriodS / 2, 1)) ==
               Status::ok);
     }
     if (!rig.block(cap, mach_absolute_time())) ++late;
@@ -644,7 +646,7 @@ TEST_CASE("private interval: the driver is the lowest worker whose join succeede
     rig.start(workers);
     CHECK(rig.groups.interval().driver() == lowest);
     CHECK(rig.groups.wants_stamps() == (lowest != 0));
-    pmtest::Watchdog wd = guard("W11's case", rig.pool);
+    bdsmtest::Watchdog wd = guard("W11's case", rig.pool);
     int late = 0;
     for (int b = 0; b < 12; ++b) {
       if (!rig.block(p, world.now())) ++late;
@@ -674,9 +676,9 @@ TEST_CASE("private interval: only a worker whose real-time class was accepted jo
   if (p < 3) SKIP("fewer than 3 participants: a worker that fails and one that does not");
   FakeDispatch world;
   Rig<FakeGroups, RtTestPool> rig(p, FakeGroupTraits{&world}, FakeIntervalTraits{&world});
-  const pmtest::Watchdog wd = guard("only real-time workers join", rig.pool);
+  const bdsmtest::Watchdog wd = guard("only real-time workers join", rig.pool);
   rig.pool.holds().fault_at[1].store(true);
-  REQUIRE(rig.groups.prepare("pm tests") == Status::ok);
+  REQUIRE(rig.groups.prepare("bdsm tests") == Status::ok);
   REQUIRE(rig.pool.start(realtime_setup(), 2) == Status::ok);
   CHECK(rig.pool.class_failed() == 1);
   CHECK(rig.groups.place(1) == Workgroup::none);
@@ -686,8 +688,8 @@ TEST_CASE("private interval: only a worker whose real-time class was accepted jo
   rig.pool.stop();
   rig.pool.holds().clear_faults();
   rig.log.clear();
-  REQUIRE(rig.groups.prepare("pm tests") == Status::ok);
-  REQUIRE(rig.pool.start(pm::pools::WorkerSetup{}, 2) == Status::ok);
+  REQUIRE(rig.groups.prepare("bdsm tests") == Status::ok);
+  REQUIRE(rig.pool.start(bdsm::pools::WorkerSetup{}, 2) == Status::ok);
   for (int b = 0; b < 20; ++b) CHECK(rig.block(3, world.now()));
   REQUIRE(rig.settled());
   CHECK(all_in(rig.groups, 2, Workgroup::none));
@@ -713,7 +715,7 @@ TEST_CASE("private interval: a failed call is followed by the finish that closes
   FakeDispatch world;
   FakeRig rig(2, world);
   rig.start(1);
-  pmtest::Watchdog wd = guard("an interval's errors", rig.pool);
+  bdsmtest::Watchdog wd = guard("an interval's errors", rig.pool);
   // Each block's calls, in order: a start as its error (0: none), a finish as 100 + its error.
   std::vector<std::vector<int>> per_block;
   for (int b = 0; b < 10; ++b) {
@@ -761,7 +763,7 @@ TEST_CASE("private interval: eight failed blocks in a row take every worker out 
   FakeDispatch world;
   FakeRig rig(p, world);
   rig.start(p - 1);
-  pmtest::Watchdog wd = guard("eight failed blocks", rig.pool);
+  bdsmtest::Watchdog wd = guard("eight failed blocks", rig.pool);
   // A block at a time: a failure injected for one block is taken by that block's start.
   auto blocks = [&](int n) {
     for (int b = 0; b < n; ++b) {
@@ -821,7 +823,7 @@ TEST_CASE("private interval: every teardown order, a thousand times, breaks no r
   int open_at_stop = 0;  // stops of the second kind that found the interval started
   {
     FakeRig rig(p, world);
-    pmtest::Watchdog wd = guard("the teardown orders", rig.pool);
+    bdsmtest::Watchdog wd = guard("the teardown orders", rig.pool);
     for (int c = 0; c < 4 * cycles; ++c) {
       const auto order = static_cast<std::size_t>(c % 4);
       INFO("cycle " << c << ", order " << order);
@@ -835,7 +837,7 @@ TEST_CASE("private interval: every teardown order, a thousand times, breaks no r
           break;
         case 1: {  // inside a block, everyone in it, the interval started
           REQUIRE(rig.open(p, world.now()));
-          const pm::pools::IntervalCounts now = rig.groups.report().interval;
+          const bdsm::pools::IntervalCounts now = rig.groups.report().interval;
           if (now.started > now.finished) ++open_at_stop;
           rig.pool.stop();
           rig.pool.end_block();
@@ -845,7 +847,7 @@ TEST_CASE("private interval: every teardown order, a thousand times, breaks no r
           rig.pool.set_block_timing(BlockTiming{world.now(), world.now() + ticks(kPeriodS)});
           REQUIRE(rig.pool.begin_block(1'000'000U + static_cast<unsigned>(c), p) == Status::ok);
           const unsigned spins = rng() % 2000;
-          for (unsigned i = 0; i < spins; ++i) pm::rt::cpu_relax();
+          for (unsigned i = 0; i < spins; ++i) bdsm::rt::cpu_relax();
           rig.pool.stop();
           rig.pool.end_block();
           break;
@@ -884,7 +886,7 @@ TEST_CASE("private interval: one that nothing could finish is abandoned, never r
   INFO("the finishes refused with " << refusal);
   FakeDispatch world;
   FakeRig rig(2, world);
-  const pmtest::Watchdog wd = guard("an interval nothing could finish", rig.pool);
+  const bdsmtest::Watchdog wd = guard("an interval nothing could finish", rig.pool);
   rig.start(1);
   REQUIRE(rig.block(2, world.now()));
   REQUIRE(rig.settled());
@@ -927,7 +929,7 @@ TEST_CASE("private interval: no start fails when the clock is not the counter (W
     world.set_clock_offset(offset_s < 0.0 ? -offset : offset);
     FakeRig rig(2, world);
     rig.start(1);
-    pmtest::Watchdog wd = guard("W16's case", rig.pool);
+    bdsmtest::Watchdog wd = guard("W16's case", rig.pool);
     for (int b = 0; b < 40; ++b) {
       REQUIRE(rig.block(2, world.now()));
       wd.tick();
@@ -977,20 +979,20 @@ struct RingSteps {
   int in_use() const { return ring.counts().in_use; }
 };
 
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 /// Worker 1 follows the ring as Membership does (leave, then join the slot named, if one is), with `between`
 /// run after it has read the word and before it leaves or joins: where the audio thread and the message
 /// thread may do anything. An escape of the tests: `between` may do what a worker may not.
 template <class Between>
 void follow(RingSteps& s, Between&& between) {
   const ActAs as(s.worker);
-  s.ring.sync_self(1, [&](const RingTarget& to) noexcept PM_NONBLOCKING {
+  s.ring.sync_self(1, [&](const RingTarget& to) noexcept BDSM_NONBLOCKING {
     between();
     s.ring.leave_self(1);
     if (to.ask == RingAsk::group) (void)s.ring.join_self(1, to.slot);
   });
 }
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 
 }  // namespace
 
@@ -1035,7 +1037,7 @@ TEST_CASE("workgroup ring: deliveries, repeats, null, and who releases (W15's ca
   CHECK(a->ours.load() == 2);
   CHECK(s.reclaim() == 2);
   CHECK(a->ours.load() == 1);
-  const pm::pools::RingCounts c = s.ring.counts();
+  const bdsm::pools::RingCounts c = s.ring.counts();
   CHECK(c.changes == 6);
   CHECK(c.repeats == 3);
   CHECK(c.dropped == 0);
@@ -1173,7 +1175,7 @@ TEST_CASE("membership: the interval, a workgroup, null, another, the stop, with 
   {
     FakeRig rig(p, world);
     rig.start(n);
-    pmtest::Watchdog wd = guard("the membership's life", rig.pool);
+    bdsmtest::Watchdog wd = guard("the membership's life", rig.pool);
     auto blocks = [&](int cap, int count) {
       for (int b = 0; b < count; ++b) {
         REQUIRE(rig.block(cap, world.now()));
@@ -1250,7 +1252,7 @@ TEST_CASE("membership: across a restart, and after the ring gave up", "[workgrou
   std::vector<FakeGroup*> g;
   for (int i = 0; i < 24; ++i) g.push_back(world.host_create());
   FakeRig rig(p, world);
-  pmtest::Watchdog wd = guard("restarts", rig.pool);
+  bdsmtest::Watchdog wd = guard("restarts", rig.pool);
   auto blocks = [&](int count) {
     for (int b = 0; b < count; ++b) {
       REQUIRE(rig.block(p, world.now()));
@@ -1332,12 +1334,12 @@ TEST_CASE("membership: a host that changes workgroups at every block ends in the
   FakeGroup* a = world.host_create();
   FakeGroup* b = world.host_create();
   FakeRig rig(p, world);
-  pmtest::Watchdog wd = guard("a workgroup before every block", rig.pool);
+  bdsmtest::Watchdog wd = guard("a workgroup before every block", rig.pool);
   MovedCounter::pass(1.0);
   rig.start(n);
   int in_host = 0;  // blocks in the host's workgroups
   int since = 0;    // blocks since the ring gave up
-  const pmtest::block_pool::TimeBound on(5.0 * kBoundS * kSlow);
+  const bdsmtest::block_pool::TimeBound on(5.0 * kBoundS * kSlow);
   while (since < 20 && on.left()) {
     if (since == 10) MovedCounter::pass(1.0);  // from here on the rate alone would let every change through
     deliver(rig.groups, (in_host + since) % 2 == 0 ? a : b);
@@ -1381,7 +1383,7 @@ TEST_CASE("membership: a join that fails is counted, and tried again only when t
   FakeGroup* gone = world.host_create();
   FakeRig rig(3, world);
   rig.start(2);
-  pmtest::Watchdog wd = guard("failed joins", rig.pool);
+  bdsmtest::Watchdog wd = guard("failed joins", rig.pool);
   auto blocks = [&](int count) {
     for (int b = 0; b < count; ++b) REQUIRE(rig.block(3, world.now()));
     REQUIRE(rig.settled());
@@ -1435,7 +1437,7 @@ TEST_CASE("membership: an interval without a driver is given up, or never used",
   FakeGroup* a = world.host_create();
   FakeGroup* b = world.host_create();
   FakeRig rig(3, world);
-  pmtest::Watchdog wd = guard("an interval without a driver", rig.pool);
+  bdsmtest::Watchdog wd = guard("an interval without a driver", rig.pool);
   // The ring moves, a second after the last time, and `count` blocks follow.
   auto then = [&](FakeGroup* g, int count) {
     MovedCounter::pass(1.0);
@@ -1504,10 +1506,10 @@ TEST_CASE("membership: blocks outside the interval are counted: unstamped, and m
   if (rt_participants(2) < 2) SKIP("one core: no worker can run beside the caller");
   const int p = std::max(rt_participants(3), 2);
   FakeDispatch world;
-  pm::pools::ProcessBudget budget(1);  // it outlives the pool
+  bdsm::pools::ProcessBudget budget(1);  // it outlives the pool
   Rig<FakeGroups, RtTestPool> rig(p, FakeGroupTraits{&world}, FakeIntervalTraits{&world});
   rig.start(1);
-  pmtest::Watchdog wd = guard("missed blocks", rig.pool);
+  bdsmtest::Watchdog wd = guard("missed blocks", rig.pool);
   for (int b = 0; b < 6; ++b) REQUIRE(rig.block(2, world.now()));
   for (int b = 0; b < 3; ++b) {  // a front end that gives none
     REQUIRE(rig.pool.begin_block(rig.id++, 2) == Status::ok);
@@ -1590,10 +1592,10 @@ DeviceRun device_changes(int p, int blocks, std::uint64_t seed) {
   constexpr std::size_t kGroups = 64;
   std::vector<os_workgroup_interval_t> made;
   for (std::size_t i = 0; i < kGroups; ++i) {
-    made.push_back(AudioWorkIntervalCreate("pm tests: a device", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr));
+    made.push_back(AudioWorkIntervalCreate("bdsm tests: a device", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr));
     REQUIRE(made.back() != nullptr);
   }
-  const os_workgroup_interval_t host = OsIntervalTraits::create("pm tests: the host");
+  const os_workgroup_interval_t host = OsIntervalTraits::create("bdsm tests: the host");
   REQUIRE(host != nullptr);
   std::atomic<std::size_t> delivered{0};  // workgroups 0 .. delivered - 1 are the ring's alone to keep
   std::atomic<bool> done{false};
@@ -1605,14 +1607,14 @@ DeviceRun device_changes(int p, int blocks, std::uint64_t seed) {
     REQUIRE(job.init() == Status::ok);
     REQUIRE(job.bind<TimedSpin>(rig.pool) == Status::ok);
     Twin twin(shape);
-    pmtest::Watchdog wd = guard("device changes", rig.pool, &job);
+    bdsmtest::Watchdog wd = guard("device changes", rig.pool, &job);
     std::vector<int> lengths;
     lengths.reserve(static_cast<std::size_t>(blocks) * 3);
     std::vector<decltype(job.digest())> digests;
     digests.reserve(static_cast<std::size_t>(blocks));
     std::thread audio([&] {
       mark_audio_thread();
-      (void)pm::pools::declare_own_time_constraint(pm::pools::pending_time_constraint(kPeriodS));
+      (void)bdsm::pools::declare_own_time_constraint(bdsm::pools::pending_time_constraint(kPeriodS));
       os_workgroup_join_token_s token{};
       const bool in_host = OsIntervalTraits::join(host, token) == 0;
       if (!in_host) ++out.refused;
@@ -1713,7 +1715,7 @@ int g_heap_calls = 0;       ///< its calls of the heap
 /// process at the first one it sees.
 template <class F>
 int heap_calls(F&& f) {
-  [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
   g_heap_thread = pthread_self();
   g_heap_calls = 0;
   malloc_logger = [](std::uint32_t, std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t,
@@ -1729,7 +1731,7 @@ int heap_calls(F&& f) {
 /// begins anew.
 void forget_methods(os_workgroup_t g) {
   static int serial = 0;
-  const std::string name = "pm_test_nothing_" + std::to_string(serial++);
+  const std::string name = "bdsm_test_nothing_" + std::to_string(serial++);
   REQUIRE(class_addMethod(object_getClass(reinterpret_cast<id>(g)), sel_registerName(name.c_str()),
                           reinterpret_cast<IMP>(+[](id, SEL) {}), "v@:"));
 }
@@ -1743,11 +1745,11 @@ void forget_methods(os_workgroup_t g) {
 // it, and with it. A system that needs no such call, or a sanitizer's heap that hides it, gives a warning.
 TEST_CASE("workgroup ring: after a prepare the first reference takes nothing from the heap",
           "[workgroups][ring][first]") {
-  const os_workgroup_interval_t interval = OsIntervalTraits::create("pm tests: a device");
+  const os_workgroup_interval_t interval = OsIntervalTraits::create("bdsm tests: a device");
   REQUIRE(interval != nullptr);
   const std::array<os_workgroup_t, 3> kinds{
-      interval, os_workgroup_parallel_create("pm tests: a parallel one", nullptr),
-      os_workgroup_create_with_workgroup("pm tests: one made from another", interval)};
+      interval, os_workgroup_parallel_create("bdsm tests: a parallel one", nullptr),
+      os_workgroup_create_with_workgroup("bdsm tests: one made from another", interval)};
   for (const os_workgroup_t g : kinds) {
     REQUIRE(g != nullptr);
     INFO(object_getClassName(reinterpret_cast<id>(g)));
@@ -1777,7 +1779,7 @@ TEST_CASE("workgroup ring: a real workgroup is freed by reclaim(), never under p
   WorkgroupRing<OsGroupTraits, MovedCounter> ring{OsGroupTraits{}};
   ring.reopen();  // as at a prepare: else the first retain goes to the heap, and the report may name that
   for (int i = 0; i < 2; ++i) {
-    const os_workgroup_interval_t g = OsIntervalTraits::create("pm tests: a device");
+    const os_workgroup_interval_t g = OsIntervalTraits::create("bdsm tests: a device");
     REQUIRE(g != nullptr);
     MovedCounter::pass(1.0);
     ring.push(g);
@@ -1833,10 +1835,10 @@ TEST_CASE("membership: a cancelled workgroup counts as a failed join",
   const int p = rt_participants(3);
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   OsRig rig(p);
-  const pmtest::Watchdog wd = guard("a cancelled workgroup", rig.pool);
+  const bdsmtest::Watchdog wd = guard("a cancelled workgroup", rig.pool);
   rig.start(p - 1);
   const os_workgroup_interval_t gone =
-      AudioWorkIntervalCreate("pm tests: gone", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+      AudioWorkIntervalCreate("bdsm tests: gone", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
   REQUIRE(gone != nullptr);
   os_workgroup_cancel(gone);
   for (int b = 0; b < 3; ++b) CHECK(rig.block(p, mach_absolute_time()));
@@ -1868,14 +1870,14 @@ TEST_CASE("membership: a full ring of real workgroups sends the workers back to 
   const int p = rt_participants(3);
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   OsRig rig(p);
-  const pmtest::Watchdog wd = guard("a full ring of real workgroups", rig.pool);
+  const bdsmtest::Watchdog wd = guard("a full ring of real workgroups", rig.pool);
   rig.start(p - 1);
   auto blocks = [&](int count) {
     for (int b = 0; b < count; ++b) CHECK(rig.block(p, mach_absolute_time()));
     REQUIRE(rig.settled());
   };
   auto push_new = [&] {
-    const os_workgroup_interval_t g = OsIntervalTraits::create("pm tests: a device");
+    const os_workgroup_interval_t g = OsIntervalTraits::create("bdsm tests: a device");
     REQUIRE(g != nullptr);
     MovedCounter::pass(1.0);
     rig.groups.push(g);
@@ -1965,7 +1967,7 @@ MovingRun moving_identity(int p, std::uint64_t seed) {
     WorkerMarks marks(seed);
     FakeGroups groups(LoggedGroupTraits<FakeGroupTraits>{FakeGroupTraits{&world}, nullptr},
                       LoggedIntervalTraits<FakeIntervalTraits>{FakeIntervalTraits{&world}, nullptr});
-    pm::pools::PoolTiming timing = rt_timing(true);
+    bdsm::pools::PoolTiming timing = rt_timing(true);
     timing.rest_after_s = 5e-3;
     timing.rest_min_s = 1e-3;
     RtPool pool(p, timing);
@@ -1973,7 +1975,7 @@ MovingRun moving_identity(int p, std::uint64_t seed) {
     REQUIRE(pool.set_groups(&groups) == Status::ok);
     auto prepare = [&] {
       ++out.prepares;
-      REQUIRE(groups.prepare("pm tests") == Status::ok);
+      REQUIRE(groups.prepare("bdsm tests") == Status::ok);
       REQUIRE(pool.start(realtime_setup(kPeriodS), p - 1) == Status::ok);
       if (p > 1) REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
     };
@@ -1983,7 +1985,7 @@ MovingRun moving_identity(int p, std::uint64_t seed) {
     REQUIRE(job.init() == Status::ok);
     REQUIRE(job.bind<TimedSpin>(pool) == Status::ok);
     Twin twin(shape);
-    pmtest::Watchdog wd = guard("identity with the membership moving", pool, &job);
+    bdsmtest::Watchdog wd = guard("identity with the membership moving", pool, &job);
     Reclaimer message(groups, std::chrono::microseconds(50));
     std::mt19937_64 rng(seed);
     auto draw = [&rng](int k) { return static_cast<int>(rng() % static_cast<std::uint64_t>(k)); };
@@ -1992,7 +1994,7 @@ MovingRun moving_identity(int p, std::uint64_t seed) {
       so_far.add(groups.report(), true);
       return so_far.all_seen(p);
     };
-    const pmtest::block_pool::TimeBound on(5.0 * kBoundS * kSlow);
+    const bdsmtest::block_pool::TimeBound on(5.0 * kBoundS * kSlow);
     for (int b = 0; b < 400 || (!seen() && on.left()); ++b) {
       if (groups.interval().out()) {
         out.add(groups.report(), false);
@@ -2071,7 +2073,7 @@ TEST_CASE("workgroups: the twin's bits at every P with the membership moving and
 // workgroups around the pool: twice and more, the windows judged as the pool's own case judges them.
 TEST_CASE("workgroups: the probe from block one, the named calls outside every region",
           "[workgroups][probe][rt][tsan]") {
-  using pmtest::rt::Probe;
+  using bdsmtest::rt::Probe;
   const int top = rt_participants(4);
   if (top < 2) SKIP("one core: no worker can run beside the caller");
   std::vector<int> ps{2};
@@ -2084,20 +2086,20 @@ TEST_CASE("workgroups: the probe from block one, the named calls outside every r
       std::unique_ptr<WorkerMarks> marks;
       OsGroups groups(LoggedGroupTraits<OsGroupTraits>{OsGroupTraits{}, &log},
                       LoggedIntervalTraits<OsIntervalTraits>{OsIntervalTraits{}, &log});
-      pmtest::rt_pool::RtHooks hooks;
-      hooks.observer = [&](pm::pools::PoolObserver* probes) -> pm::pools::PoolObserver* {
+      bdsmtest::rt_pool::RtHooks hooks;
+      hooks.observer = [&](bdsm::pools::PoolObserver* probes) -> bdsm::pools::PoolObserver* {
         marks = std::make_unique<WorkerMarks>(1, probes);
         return marks.get();
       };
       hooks.before_start = [&](RtPool& pool) {
-        REQUIRE(groups.prepare("pm tests: the probe") == Status::ok);
+        REQUIRE(groups.prepare("bdsm tests: the probe") == Status::ok);
         REQUIRE(pool.set_groups(&groups) == Status::ok);
       };
       hooks.before_block = [&](RtPool& pool) {
         const std::uint64_t now = mach_absolute_time();
         if (groups.wants_stamps()) pool.set_block_timing(BlockTiming{now, now + ticks(kPeriodS)});
       };
-      const pmtest::rt_pool::RtRun run = pmtest::rt_pool::run_rt_instance(p, hooks);
+      const bdsmtest::rt_pool::RtRun run = bdsmtest::rt_pool::run_rt_instance(p, hooks);
       CHECK(groups.release() == Status::ok);
       CHECK(run.refused == 0);
       CHECK(run.late == 0);
@@ -2115,7 +2117,7 @@ TEST_CASE("workgroups: the probe from block one, the named calls outside every r
       CHECK(made[static_cast<std::size_t>(What::start)] == run.blocks);
       CHECK(made[static_cast<std::size_t>(What::finish)] == run.blocks);
       for (int q = 0; q < p; ++q) {
-        const pmtest::rt::ThreadCounts& c = run.threads[static_cast<std::size_t>(q)];
+        const bdsmtest::rt::ThreadCounts& c = run.threads[static_cast<std::size_t>(q)];
         INFO(run.text[static_cast<std::size_t>(q)]);
         CHECK(c.attached);
         if (Probe::counts_allocations()) CHECK((c.allocations == 0 && c.frees == 0));
@@ -2124,8 +2126,8 @@ TEST_CASE("workgroups: the probe from block one, the named calls outside every r
       }
       return run;
     };
-    const pmtest::rt_pool::RtRuns all = pmtest::rt_pool::run_rt_instances(instance);
-    const pmtest::rt::WindowCounts &first = all.runs[0].window, &fresh = all.fresh().window;
+    const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_rt_instances(instance);
+    const bdsmtest::rt::WindowCounts &first = all.runs[0].window, &fresh = all.fresh().window;
     if (Probe::exact_syscalls()) CHECK_FALSE(all.calls_recur);
     if (Probe::exact_faults()) CHECK_FALSE(all.faults_recur);
     std::printf(
@@ -2165,7 +2167,7 @@ LifeCounts random_life(std::uint64_t seed, int steps, int p) {
   {
     FakeRig rig(p, world, seed);
     FakeGroups& groups = rig.groups;
-    pmtest::Watchdog wd = guard("a random life", rig.pool);
+    bdsmtest::Watchdog wd = guard("a random life", rig.pool);
     std::optional<Reclaimer<FakeGroups>> message;
     if (seed % 2 == 0) message.emplace(groups, std::chrono::microseconds(20));
     world.set_odds(Odds{draw(3) * 60, draw(3) * 60, draw(3) * 200});  // finishes fail up to 2 in 5
@@ -2175,7 +2177,7 @@ LifeCounts random_life(std::uint64_t seed, int steps, int p) {
       const int op = draw(100);
       if (op < 6) {  // a prepare and a start; refused while the workers run
         const Status want = running ? Status::not_ready : Status::ok;
-        REQUIRE(groups.prepare("pm tests") == want);
+        REQUIRE(groups.prepare("bdsm tests") == want);
         ++n.prepares;
         if (running) {
           ++n.refused;
@@ -2207,7 +2209,7 @@ LifeCounts random_life(std::uint64_t seed, int steps, int p) {
           REQUIRE(rig.pool.begin_block(rig.id++, 1 + draw(p)) == Status::ok);
           open = true;
           ++n.blocks;
-          for (int k = draw(600); k > 0; --k) pm::rt::cpu_relax();
+          for (int k = draw(600); k > 0; --k) bdsm::rt::cpu_relax();
         }
       } else if (op < 85) {  // a delivery: a new workgroup, one of the host's, the current one, or null
         // One in 60 is twenty new ones, a second apart or all at once: the ring fills, or is hurried.
@@ -2271,13 +2273,13 @@ LifeCounts random_life(std::uint64_t seed, int steps, int p) {
 // random order, with calls failing at random and, on every other seed, a message thread reclaiming all the
 // while, break none of libdispatch's rules or the pools' own, are refused only where the headers say so, and
 // end with no member and no reference of ours but the intervals abandoned on purpose. Method:
-// PM_P6_FUZZ_SEEDS seeds (24) of PM_P6_FUZZ_STEPS steps (2,000; 500 under ThreadSanitizer) at P = min(4,
+// BDSM_P6_FUZZ_SEEDS seeds (24) of BDSM_P6_FUZZ_STEPS steps (2,000; 500 under ThreadSanitizer) at P = min(4,
 // cores - 1).
 TEST_CASE("workgroups: a random life, with calls failing at random, breaks no rule",
           "[workgroups][lifecycle][fuzz][tsan]") {
-  const int seeds = env_int("PM_P6_FUZZ_SEEDS", 24);
-  const int steps = env_int("PM_P6_FUZZ_STEPS", kTsan ? 500 : 2000);
-  const int p = std::min(4, std::max(2, pmtest::block_pool::max_spin_p() - 1));
+  const int seeds = env_int("BDSM_P6_FUZZ_SEEDS", 24);
+  const int steps = env_int("BDSM_P6_FUZZ_STEPS", kTsan ? 500 : 2000);
+  const int p = std::min(4, std::max(2, bdsmtest::block_pool::max_spin_p() - 1));
   LifeCounts all;
   for (int s = 0; s < seeds; ++s) {
     const LifeCounts n = random_life(6300U + static_cast<std::uint64_t>(s), steps, p);
@@ -2332,17 +2334,17 @@ TEST_CASE("workgroup ring: an audio thread, its workers and a message thread, al
   {
     FakeRig rig(p, world);
     rig.start(p - 1);
-    pmtest::Watchdog wd = guard("the ring at full speed", rig.pool);
+    bdsmtest::Watchdog wd = guard("the ring at full speed", rig.pool);
     Reclaimer timer(rig.groups, std::chrono::microseconds(0));
     Reclaimer preparer(rig.groups, std::chrono::microseconds(0));
     std::thread audio([&] {
       mark_audio_thread();
-      const pm::rt::Job nop{[](const pm::rt::JobCall&) noexcept PM_NONBLOCKING {}, nullptr};
+      const bdsm::rt::Job nop{[](const bdsm::rt::JobCall&) noexcept BDSM_NONBLOCKING {}, nullptr};
       auto short_of_it = [&] {
         return delivered <= static_cast<std::uint64_t>(FakeGroups::Ring::kSlots) ||
                rig.groups.ring().counts().joins == 0;
       };
-      const pmtest::block_pool::TimeBound on(5.0 * kBoundS * kSlow);
+      const bdsmtest::block_pool::TimeBound on(5.0 * kBoundS * kSlow);
       for (int b = 0; b < blocks || (short_of_it() && on.left()); ++b) {
         if (b >= blocks) std::this_thread::sleep_for(std::chrono::microseconds(100));  // the others' turn
         if (b % 2 == 0 && rig.groups.ring().counts().in_use < FakeGroups::Ring::kSlots) {
@@ -2351,7 +2353,7 @@ TEST_CASE("workgroup ring: an audio thread, its workers and a message thread, al
         }
         (void)rig.pool.begin_block(static_cast<std::uint64_t>(b), p);
         (void)rig.pool.run(nop, p);
-        for (int i = 0; i < 200; ++i) pm::rt::cpu_relax();
+        for (int i = 0; i < 200; ++i) bdsm::rt::cpu_relax();
         rig.pool.end_block();
         ++ran;
         wd.tick();
@@ -2384,14 +2386,14 @@ namespace {
 
 /// The processors the workers' blocks ran on, read as each region opens (pthread_cpu_number_np: no system
 /// call), and passed on to the marks.
-class CpuNotes final : public pm::pools::PoolObserver {
+class CpuNotes final : public bdsm::pools::PoolObserver {
  public:
   static constexpr std::size_t kCpus = 64;  ///< processors counted
   void attach(int /*w*/) noexcept override {}
-  void region_open(int /*w*/, const BlockInfo& /*b*/) noexcept PM_NONBLOCKING override { note(); }
-  void region_close(int /*w*/, const BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {}
-  void note_park(int /*w*/, std::uint64_t /*id*/) noexcept PM_NONBLOCKING override {}
-  void note_wake(std::uint64_t /*id*/) noexcept PM_NONBLOCKING override {}
+  void region_open(int /*w*/, const BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override { note(); }
+  void region_close(int /*w*/, const BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override {}
+  void note_park(int /*w*/, std::uint64_t /*id*/) noexcept BDSM_NONBLOCKING override {}
+  void note_wake(std::uint64_t /*id*/) noexcept BDSM_NONBLOCKING override {}
   /// "cpu 4: 120, cpu 5: 118, ...": worker blocks by processor.
   [[nodiscard]] std::string text() const {
     std::string s;
@@ -2403,13 +2405,13 @@ class CpuNotes final : public pm::pools::PoolObserver {
   }
 
  private:
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The calling worker's processor, counted (the call carries no annotation).
-  void note() noexcept PM_NONBLOCKING {
+  void note() noexcept BDSM_NONBLOCKING {
     std::size_t cpu = 0;
     if (pthread_cpu_number_np(&cpu) == 0 && cpu < kCpus) on_[cpu].fetch_add(1, std::memory_order_relaxed);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
   std::array<std::atomic<long>, kCpus> on_{};  ///< worker blocks, by processor
 };
 
@@ -2426,20 +2428,20 @@ TEST_CASE("workgroups: where the workers ran, in the interval and in none (repor
   for (const bool grouped : {true, false}) {
     CpuNotes notes;
     WorkerMarks marks(1, &notes);
-    pm::pools::Membership<> groups;  // the production workgroups, nothing noted
+    bdsm::pools::Membership<> groups;  // the production workgroups, nothing noted
     RtPool pool(p, rt_timing());
     pool.set_observer(&marks);
     if (grouped) {
-      REQUIRE(groups.prepare("pm tests: placement") == Status::ok);
+      REQUIRE(groups.prepare("bdsm tests: placement") == Status::ok);
       REQUIRE(pool.set_groups(&groups) == Status::ok);
     }
     REQUIRE(pool.start(realtime_setup(kPeriodS), p - 1) == Status::ok);
     REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
-    pmtest::Watchdog wd = guard("placement", pool);
+    bdsmtest::Watchdog wd = guard("placement", pool);
     double last_join_s = 0.0;
     int joined = 0;
     on_realtime_thread([&] {
-      const pm::rt::Job nop{[](const pm::rt::JobCall&) noexcept PM_NONBLOCKING {}, nullptr};
+      const bdsm::rt::Job nop{[](const bdsm::rt::JobCall&) noexcept BDSM_NONBLOCKING {}, nullptr};
       std::uint64_t due = mach_absolute_time();
       for (int b = 0; b < 300; ++b) {
         due += ticks(kPeriodS);
@@ -2448,7 +2450,7 @@ TEST_CASE("workgroups: where the workers ran, in the interval and in none (repor
         if (groups.wants_stamps()) pool.set_block_timing(BlockTiming{now, now + ticks(kPeriodS)});
         (void)pool.begin_block(static_cast<std::uint64_t>(b), p);
         (void)pool.run(nop, p);
-        pmtest::rt_pool::busy_counter(200e-6, pm::pools::counter_info().hz);
+        bdsmtest::rt_pool::busy_counter(200e-6, bdsm::pools::counter_info().hz);
         pool.end_block();
         if (pool.last_block().joined == p - 1) {
           last_join_s += pool.last_block().last_join_s;

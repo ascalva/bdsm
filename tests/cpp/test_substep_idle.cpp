@@ -1,4 +1,4 @@
-// The A6 group's idle passes over a group string's modes (core/include/pm/junctions/
+// The A6 group's idle passes over a group string's modes (core/include/bdsm/junctions/
 // substep_idle.hpp; P5b's follow-up, docs/PROGRESS.md): fused_idle (an engaged dashpot's, written
 // with the SIMD layer) and lifted_idle (a lifted string's).
 //   - On blocks laid out as StringLayout's (four or eight modes per block, at the layout's stride
@@ -36,30 +36,30 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/substep_idle.hpp"
-#include "pm/resonators/mode_column.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/mode_kernels.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/substep_idle.hpp"
+#include "bdsm/resonators/mode_column.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "legacy_substep_idle.hpp"
 
 namespace {
 
-namespace sd = pm::substep_detail;
-namespace legacy = pm::legacy_idle;
-namespace kernels = pm::kernels;
+namespace sd = bdsm::substep_detail;
+namespace legacy = bdsm::legacy_idle;
+namespace kernels = bdsm::kernels;
 
-constexpr int kMaxPorts = pm::SubstepString<double>::kMaxPorts;
-static_assert(kMaxPorts == legacy::kMaxPorts && pm::SubstepString<double>::kMaxSteps == legacy::kMaxSteps);
+constexpr int kMaxPorts = bdsm::SubstepString<double>::kMaxPorts;
+static_assert(kMaxPorts == legacy::kMaxPorts && bdsm::SubstepString<double>::kMaxSteps == legacy::kMaxSteps);
 
 template <class T>
 using Bits = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
@@ -153,7 +153,7 @@ struct Case {
   double dv = 0.0;
   std::vector<T> blocks;  // q, v and the weights in blocks
 
-  pm::ModeOffsets offsets() const {
+  bdsm::ModeOffsets offsets() const {
     unsigned shift = 0;
     while ((std::size_t{1} << (shift + 1)) <= chunk) ++shift;
     return {stride - chunk, shift};
@@ -210,7 +210,7 @@ struct Case {
     const std::size_t nb = N / chunk + 1;
     blocks.resize(nb * stride + chunk);
     for (std::size_t i = 0; i < blocks.size(); ++i) blocks[i] = sentinel(i);
-    const pm::ModeOffsets o = offsets();
+    const bdsm::ModeOffsets o = offsets();
     for (std::size_t i = 0; i < N; ++i) {
       column(0)[o(i)] = q[i];
       column(1)[o(i)] = v[i];
@@ -225,7 +225,7 @@ struct Out {
   std::vector<T> q, v;
   double e2 = 0.0, e2j = 0.0, x = 0.0;
   double dy[kMaxPorts] = {};
-  double p[pm::SubstepString<double>::kMaxSteps] = {};
+  double p[bdsm::SubstepString<double>::kMaxSteps] = {};
 };
 
 /// The first difference between two passes' outputs (a NaN as a NaN), or "".
@@ -429,7 +429,7 @@ Out<T> run(Case<T> cs, bool engaged, bool blocked, Pass pass, long& untouched) {
     go(kernels::Contig{});
   out.q.resize(cs.N);
   out.v.resize(cs.N);
-  const pm::ModeOffsets o = cs.offsets();
+  const bdsm::ModeOffsets o = cs.offsets();
   std::vector<char> mode_element(cs.blocks.size(), 0);
   for (std::size_t i = 0; i < cs.N; ++i) {
     const std::size_t iq = o(i);
@@ -553,7 +553,7 @@ TEST_CASE("Idle passes: blocked columns give the contiguous bits, and the frozen
     check_type<float>(false);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_type<double>(true);
     check_type<float>(true);
   }
@@ -618,22 +618,22 @@ constexpr double kFs = 48000.0;
 template <class T>
 struct LayoutGroup {
   static constexpr int kStrings = 2;
-  pm::StringKeySpec spec;
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::HeapArena> sarena;
-  pm::ModalBank<T> board;
-  pm::StringLayout<T> layout;
-  pm::CBString<T> str[kStrings];
-  pm::Cluster<T> host;
-  pm::Cluster<T> fast;
-  pm::SubstepGroup<T> group;
+  bdsm::StringKeySpec spec;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::HeapArena> sarena;
+  bdsm::ModalBank<T> board;
+  bdsm::StringLayout<T> layout;
+  bdsm::CBString<T> str[kStrings];
+  bdsm::Cluster<T> host;
+  bdsm::Cluster<T> fast;
+  bdsm::SubstepGroup<T> group;
 
   LayoutGroup(int P, int N, int K, bool engaged, bool use_layout) {
-    spec = pm::default_piano_key(60, kFs);
+    spec = bdsm::default_piano_key(60, kFs);
     spec.substeps = K;
-    spec.damper = pm::default_piano_damper(60);
+    spec.damper = bdsm::default_piano_damper(60);
     const int total = kStrings * N;
-    typename pm::Cluster<T>::Capacity hc;
+    typename bdsm::Cluster<T>::Capacity hc;
     hc.banks = 1;
     hc.strings = kStrings;
     hc.ports = 0;
@@ -642,7 +642,7 @@ struct LayoutGroup {
     hc.terms = 0;
     hc.host_ports = 1;
     hc.substep_groups = 1;
-    typename pm::Cluster<T>::Capacity fc;
+    typename bdsm::Cluster<T>::Capacity fc;
     fc.banks = 1;
     fc.strings = kStrings;
     fc.ports = 1;
@@ -650,59 +650,59 @@ struct LayoutGroup {
     fc.contacts = 0;
     fc.terms = 0;
     fc.host_ports = 0;
-    std::size_t bytes = pm::ModalBank<T>::required_bytes(1, 1) + 2 * pm::Cluster<T>::required_bytes(hc) +
-                        pm::Cluster<T>::required_bytes(fc) +
-                        pm::SubstepGroup<T>::required_bytes(total, K, total) + 32 * pm::Arena::kAlign;
-    for (int k = 0; k < kStrings; ++k) bytes += pm::CBString<T>::required_bytes(N, P);
-    arena = std::make_unique<pm::HeapArena>(bytes);
-    pm::ModeCoeffs bc;
-    REQUIRE(board.init(*arena, 1, 1, kFs) == pm::Status::ok);
-    REQUIRE(pm::design_physical_mode(spec.board.mass_kg, spec.board.resistance_kg_s, spec.board.stiffness_n_m,
-                                     kFs, bc) == pm::Status::ok);
+    std::size_t bytes = bdsm::ModalBank<T>::required_bytes(1, 1) + 2 * bdsm::Cluster<T>::required_bytes(hc) +
+                        bdsm::Cluster<T>::required_bytes(fc) +
+                        bdsm::SubstepGroup<T>::required_bytes(total, K, total) + 32 * bdsm::Arena::kAlign;
+    for (int k = 0; k < kStrings; ++k) bytes += bdsm::CBString<T>::required_bytes(N, P);
+    arena = std::make_unique<bdsm::HeapArena>(bytes);
+    bdsm::ModeCoeffs bc;
+    REQUIRE(board.init(*arena, 1, 1, kFs) == bdsm::Status::ok);
+    REQUIRE(bdsm::design_physical_mode(spec.board.mass_kg, spec.board.resistance_kg_s,
+                                       spec.board.stiffness_n_m, kFs, bc) == bdsm::Status::ok);
     board.set_mode(0, bc);
     board.set_weight(0, 0, 1.0);
     board.prepare();
     if (use_layout) {
-      const typename pm::StringLayout<T>::Capacity lc{kStrings, total, P + 1};
-      sarena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc));
-      REQUIRE(layout.init(*sarena, lc) == pm::Status::ok);
+      const typename bdsm::StringLayout<T>::Capacity lc{kStrings, total, P + 1};
+      sarena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(lc));
+      REQUIRE(layout.init(*sarena, lc) == bdsm::Status::ok);
     }
     // the interior ports: the strike point, the pickup, the damper (the last), as many as P
     const double all[3] = {spec.hammer.strike_position, spec.pickup_position, spec.damper.position};
     double pos[3] = {};
     for (int t = 0; t < P; ++t) pos[t] = all[3 - P + t];
     for (int k = 0; k < kStrings; ++k) {
-      const pm::StringPhysics sp = pm::StringKey<T>::polarized(spec, 0, k);
+      const bdsm::StringPhysics sp = bdsm::StringKey<T>::polarized(spec, 0, k);
       if (use_layout)
-        REQUIRE(str[k].init(layout, N, P, K * kFs) == pm::Status::ok);
+        REQUIRE(str[k].init(layout, N, P, K * kFs) == bdsm::Status::ok);
       else
-        REQUIRE(str[k].init(*arena, N, P, K * kFs) == pm::Status::ok);
-      REQUIRE(pm::configure_cb_string(
-                  str[k], sp, std::span<const double>(pos, static_cast<std::size_t>(P))) == pm::Status::ok);
+        REQUIRE(str[k].init(*arena, N, P, K * kFs) == bdsm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(
+                  str[k], sp, std::span<const double>(pos, static_cast<std::size_t>(P))) == bdsm::Status::ok);
       if (P > 0) {
         const double c_full =
-            pm::damper_c_for_t60(sp, spec.damper.position, spec.damper.width_m, spec.damper.t60_s);
-        REQUIRE(pm::configure_damper(str[k], sp, P - 1, spec.damper, c_full) == pm::Status::ok);
-        if (!engaged) REQUIRE(str[k].set_dashpot(0.0) == pm::Status::ok);
+            bdsm::damper_c_for_t60(sp, spec.damper.position, spec.damper.width_m, spec.damper.t60_s);
+        REQUIRE(bdsm::configure_damper(str[k], sp, P - 1, spec.damper, c_full) == bdsm::Status::ok);
+        if (!engaged) REQUIRE(str[k].set_dashpot(0.0) == bdsm::Status::ok);
       }
       CHECK(layout.holds(str[k]) == use_layout);
     }
-    REQUIRE(host.init(*arena, hc, kFs) == pm::Status::ok);
+    REQUIRE(host.init(*arena, hc, kFs) == bdsm::Status::ok);
     REQUIRE(host.add_bank(&board) == 0);
-    REQUIRE(fast.init(*arena, fc, K * kFs) == pm::Status::ok);
-    REQUIRE(group.init(*arena, &fast, K, total, total) == pm::Status::ok);
+    REQUIRE(fast.init(*arena, fc, K * kFs) == bdsm::Status::ok);
+    REQUIRE(group.init(*arena, &fast, K, total, total) == bdsm::Status::ok);
     const int gi = host.add_substep_group(&group);
     REQUIRE(gi >= 0);
     for (int k = 0; k < kStrings; ++k)
       REQUIRE(host.add_substep_string(gi, fast.add_string(&str[k]), 0, 0, k == 0 ? 1.0 : 0.5) >= 0);
-    REQUIRE(host.prepare() == pm::Status::ok);
+    REQUIRE(host.prepare() == bdsm::Status::ok);
   }
 
   /// Every mode's state, every string's flows, the board's state and the last audit's sums.
   std::vector<double> snapshot() const {
     std::vector<double> out;
-    for (const pm::CBString<T>& s : str) {
-      const pm::ModalBank<T>& b = s.bank();
+    for (const bdsm::CBString<T>& s : str) {
+      const bdsm::ModalBank<T>& b = s.bank();
       for (int n = 0; n < b.modes(); ++n) {
         out.push_back(b.position(n));
         out.push_back(b.velocity(n));
@@ -714,7 +714,7 @@ struct LayoutGroup {
     }
     out.push_back(board.position(0));
     out.push_back(board.velocity(0));
-    const pm::ClusterAudit& a = host.last_audit();
+    const bdsm::ClusterAudit& a = host.last_audit();
     out.push_back(a.dissipated);
     out.push_back(a.damper_dissipated);
     return out;
@@ -833,7 +833,7 @@ TEST_CASE("Idle passes: A6 groups of StringLayout segments step as arena strings
     check_group_type<float>(false);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_group_type<double>(true);
     check_group_type<float>(true);
   }

@@ -1,5 +1,5 @@
---- a/core/include/pm/junctions/cluster_live.hpp
-+++ b/core/include/pm/junctions/cluster_live.hpp
+--- a/core/include/bdsm/junctions/cluster_live.hpp
++++ b/core/include/bdsm/junctions/cluster_live.hpp
 @@ -975,7 +975,7 @@
          }
          const double dd = 0.5 * T_ * (cs.state.rate + rate1);

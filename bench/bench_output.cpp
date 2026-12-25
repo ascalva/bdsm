@@ -1,4 +1,4 @@
-// Output stage: the safety limiter (pm/output/safety_limiter.hpp). One iteration is one stereo
+// Output stage: the safety limiter (bdsm/output/safety_limiter.hpp). One iteration is one stereo
 // 128-sample block, copied in from fixed source blocks (as the instrument renders a new block)
 // and limited in place one channel at a time, as the engine facade does: out of line, with the
 // block length a run-time value and the statistics kept. The two 512-byte copies are part of
@@ -14,15 +14,17 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/config.hpp"
-#include "pm/output/safety_limiter.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/output/safety_limiter.hpp"
 
 namespace {
 // The facade calls the limiter out of line with a run-time length. Inlined into the loop with
 // a constant 128, the compiler unrolls the scan instead of vectorizing it, and with fixed
 // sources and unread statistics it may hoist or drop work: the wrapper, the escaped sources
 // and the escaped limiter prevent all three.
-PM_NOINLINE void limit_block(pm::output::SafetyLimiter& lim, float* x, int n) noexcept { lim.process(x, n); }
+BDSM_NOINLINE void limit_block(bdsm::output::SafetyLimiter& lim, float* x, int n) noexcept {
+  lim.process(x, n);
+}
 }  // namespace
 
 static void BM_SafetyLimiter(benchmark::State& state) {
@@ -49,7 +51,7 @@ static void BM_SafetyLimiter(benchmark::State& state) {
       src_r[ui] = static_cast<float>(-sign * std::pow(10.0, level_db(rng) / 20.0));
     }
   }
-  pm::output::SafetyLimiter lim;
+  bdsm::output::SafetyLimiter lim;
   std::array<float, kBlock> l{};
   std::array<float, kBlock> r{};
   int n = kBlock;

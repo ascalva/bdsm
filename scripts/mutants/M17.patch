@@ -1,7 +1,7 @@
---- a/core/include/pm/resonators/modal_bank.hpp
-+++ b/core/include/pm/resonators/modal_bank.hpp
+--- a/core/include/bdsm/resonators/modal_bank.hpp
++++ b/core/include/bdsm/resonators/modal_bank.hpp
 @@ -1926,6 +1926,17 @@
-   void dot_ports(const T* PM_RESTRICT x, int a0, int a1, double* out) const noexcept PM_NONBLOCKING {
+   void dot_ports(const T* BDSM_RESTRICT x, int a0, int a1, double* out) const noexcept BDSM_NONBLOCKING {
      constexpr int kBlock = kernels::kDotBlockPorts;
      const auto N = static_cast<std::size_t>(n_);
 +    if (const std::size_t half = N / 2 / 64 * 64; half > 0) {  // M17: each port's chain in two, then added

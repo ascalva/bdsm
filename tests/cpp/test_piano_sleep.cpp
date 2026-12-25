@@ -30,13 +30,13 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/piano.hpp"
-#include "pm/assemblies/piano_sleep.hpp"
-#include "pm/assemblies/piano_spec.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/piano.hpp"
+#include "bdsm/assemblies/piano_sleep.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/rt/arena.hpp"
 
 namespace {
 
@@ -64,15 +64,15 @@ std::vector<At> later(std::vector<At> script, std::int64_t by) {
   return script;
 }
 
-int index_of(int note) { return note - pm::PianoSpec::kLowestNote; }
+int index_of(int note) { return note - bdsm::PianoSpec::kLowestNote; }
 
 /// The default piano with these notes only, silent from `level_dbfs` down. C4 takes two sub-steps a sample,
 /// whatever the selection table says for it: which keys do moves with the board and the strings.
-std::unique_ptr<pm::PianoSpec> piano_of(std::initializer_list<int> notes, double level_dbfs) {
-  auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
-  for (int k = 0; k < pm::PianoSpec::kKeys; ++k)
+std::unique_ptr<bdsm::PianoSpec> piano_of(std::initializer_list<int> notes, double level_dbfs) {
+  auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
     spec->keys[k].present =
-        std::find(notes.begin(), notes.end(), pm::PianoSpec::kLowestNote + k) != notes.end();
+        std::find(notes.begin(), notes.end(), bdsm::PianoSpec::kLowestNote + k) != notes.end();
   spec->keys[index_of(60)].key.substeps = 2;
   spec->sleep_bound_dbfs = level_dbfs;
   return spec;
@@ -83,27 +83,27 @@ std::unique_ptr<pm::PianoSpec> piano_of(std::initializer_list<int> notes, double
 /// float would hide a difference in the last bits.
 template <class T>
 struct Rig {
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::Piano<T>> piano = std::make_unique<pm::Piano<T>>();
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::Piano<T>> piano = std::make_unique<bdsm::Piano<T>>();
   std::vector<float> out[2];
   std::vector<double> exact[4];
 
-  explicit Rig(const pm::PianoSpec& spec) {
-    arena = std::make_unique<pm::HeapArena>(pm::Piano<T>::required_bytes(spec));
-    REQUIRE(piano->init(*arena, spec) == pm::Status::ok);
+  explicit Rig(const bdsm::PianoSpec& spec) {
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::Piano<T>::required_bytes(spec));
+    REQUIRE(piano->init(*arena, spec) == bdsm::Status::ok);
   }
-  pm::Piano<T>& operator*() { return *piano; }
-  pm::Piano<T>* operator->() { return piano.get(); }
+  bdsm::Piano<T>& operator*() { return *piano; }
+  bdsm::Piano<T>* operator->() { return piano.get(); }
 
   /// `n` samples in one call, with the events of `script` that fall in them. With telemetry of the caller's
   /// own, `exact` is not written.
   template <bool Audit = false>
-  void block(const std::vector<At>& script, int n, const pm::PianoTelemetry* tel = nullptr) {
+  void block(const std::vector<At>& script, int n, const bdsm::PianoTelemetry* tel = nullptr) {
     const std::int64_t start = piano->sample_time();
-    std::vector<pm::TimedMidi> events;
+    std::vector<bdsm::TimedMidi> events;
     for (const At& e : script)
       if (e.time >= start && e.time < start + n) {
-        pm::TimedMidi m;
+        bdsm::TimedMidi m;
         m.offset = static_cast<std::int32_t>(e.time - start);
         m.size = 3;
         std::copy(std::begin(e.bytes), std::end(e.bytes), std::begin(m.bytes));
@@ -111,7 +111,7 @@ struct Rig {
       }
     const std::size_t at = out[0].size();
     for (std::vector<float>& ch : out) ch.resize(at + static_cast<std::size_t>(n));
-    pm::PianoTelemetry mine;
+    bdsm::PianoTelemetry mine;
     if (tel == nullptr) {
       for (std::vector<double>& x : exact) x.resize(at + static_cast<std::size_t>(n));
       for (int mic = 0; mic < 2; ++mic) {
@@ -126,7 +126,7 @@ struct Rig {
   /// Blocks of one control period until it sleeps, or `limit` samples; whether it does. The last block began
   /// with the tick it fell asleep at.
   bool to_sleep(const std::vector<At>& script, std::int64_t limit) {
-    while (!piano->asleep() && piano->sample_time() < limit) block(script, pm::kControlPeriod);
+    while (!piano->asleep() && piano->sample_time() < limit) block(script, bdsm::kControlPeriod);
     return piano->asleep();
   }
   /// What it holds could still be heard.
@@ -182,14 +182,14 @@ constexpr std::int64_t kLongest = 20 * 48000;  ///< how long the cases wait for 
 TEST_CASE("the board's loudest state stays below its bound", "[piano][A4][bound]") {
   const auto spec = piano_of({60}, -110.0);
   Rig<double> rig(*spec);
-  const pm::BoardDescription d = rig->standin().description();
-  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d, 0));
-  pm::TwoAxisBridge<double> bridge;
-  REQUIRE(bridge.init(arena, d, kFs, {}) == pm::Status::ok);
+  const bdsm::BoardDescription d = rig->standin().description();
+  bdsm::HeapArena arena(bdsm::TwoAxisBridge<double>::required_bytes(d, 0));
+  bdsm::TwoAxisBridge<double> bridge;
+  REQUIRE(bridge.init(arena, d, kFs, {}) == bdsm::Status::ok);
   const auto n = static_cast<std::size_t>(d.modes);
   std::vector<double> v(n, 0.0);
   const std::vector<double> zero(n, 0.0);
-  double p[pm::kMaxBoardMics] = {};
+  double p[bdsm::kMaxBoardMics] = {};
   // The pressure after a step at `last` and one at `now`.
   const auto heard = [&](const std::vector<double>& last, const std::vector<double>& now, int mic) {
     bridge.reset_radiation();
@@ -212,7 +212,7 @@ TEST_CASE("the board's loudest state stays below its bound", "[piano][A4][bound]
       worst_last[i] = heard(v, zero, mic) / d.mass_kg[i];
       v[i] = 0.0;
     }
-    const double bound = pm::board_loudness(d, mic, kFs);
+    const double bound = bdsm::board_loudness(d, mic, kFs);
     const double reached = heard(one_joule(worst_last), one_joule(worst_now), mic);
     INFO("mic " << mic << ": bound " << bound << " Pa per sqrt(J), reached " << reached);
     CHECK(reached <= bound * (1.0 + 1e-12));
@@ -242,12 +242,12 @@ TEST_CASE("the board's loudest state stays below its bound", "[piano][A4][bound]
 TEST_CASE("the drive that fills the network best stays below its bound", "[piano][A4][bound]") {
   const auto spec = piano_of({60}, -110.0);
   Rig<double> rig(*spec);
-  auto& network = const_cast<pm::FdnTail<double>&>(rig->tail().network());  // the piano is not played here
+  auto& network = const_cast<bdsm::FdnTail<double>&>(rig->tail().network());  // the piano is not played here
   const int lines = network.lines();
   const std::size_t n = 9600;  // 0.2 s: 40 dB down even at the network's floor, some 200 where it is driven
   for (int mic = 0; mic < 2; ++mic) {
     std::vector<double> answer(n * static_cast<std::size_t>(lines));
-    double u[pm::fdn::kMaxLines] = {};
+    double u[bdsm::fdn::kMaxLines] = {};
     double tap[2] = {};
     double squares = 0.0;
     for (int i = 0; i < lines; ++i) {
@@ -270,8 +270,8 @@ TEST_CASE("the drive that fills the network best stays below its bound", "[piano
       }
       network.step(u, tap);
     }
-    const double stored = pm::network_loudness(network, mic, kFs);
-    const double bound = stored * std::sqrt(pm::network_build_up(network));
+    const double stored = bdsm::network_loudness(network, mic, kFs);
+    const double bound = stored * std::sqrt(bdsm::network_build_up(network));
     INFO("mic " << mic << ": " << tap[mic] << " sqrt(W) from " << joules << " J of drive; the bound " << bound
                 << ", from as much stored " << stored);
     CHECK(std::fabs(joules - 1.0) <= 1e-9);
@@ -291,21 +291,21 @@ TEST_CASE("the filter before the network gives back at most what it was given", 
   struct Sum final {
     double squares = 0.0;
     [[nodiscard]] int drive_channels() const noexcept { return 1; }
-    void add_drive(int /*channel*/, double y) noexcept PM_NONBLOCKING { squares += y * y; }
-    void end_drive_sample() noexcept PM_NONBLOCKING {}
+    void add_drive(int /*channel*/, double y) noexcept BDSM_NONBLOCKING { squares += y * y; }
+    void end_drive_sample() noexcept BDSM_NONBLOCKING {}
   };
   const auto spec = piano_of({60}, -110.0);
   const double corner = Rig<double>(*spec)->standin().description().band_edge_hz;
   REQUIRE(corner == 1500.0);
   for (const double fs : {44100.0, 48000.0, 96000.0}) {
-    pm::HeapArena arena(pm::HighBandDrive<double>::required_bytes(1));
-    pm::HighBandDrive<double> filter;
-    REQUIRE(filter.init(arena, 1, corner, fs) == pm::Status::ok);
-    const auto hold = static_cast<std::size_t>(pm::PianoSpec::kMinSleepHoldS * fs);
+    bdsm::HeapArena arena(bdsm::HighBandDrive<double>::required_bytes(1));
+    bdsm::HighBandDrive<double> filter;
+    REQUIRE(filter.init(arena, 1, corner, fs) == bdsm::Status::ok);
+    const auto hold = static_cast<std::size_t>(bdsm::PianoSpec::kMinSleepHoldS * fs);
     const std::size_t n = 4 * hold;
     // Its answer to an impulse, for the drive that fills it.
     std::vector<double> answer(n);
-    pm::FrameDriveSink<double> frame{nullptr, 1};
+    bdsm::FrameDriveSink<double> frame{nullptr, 1};
     for (std::size_t i = 0; i < n; ++i) {
       const double u[1] = {i == 0 ? 1.0 : 0.0};
       frame.out = &answer[i];
@@ -352,7 +352,7 @@ TEST_CASE("the filter before the network gives back at most what it was given", 
 // Claim: no number, no silence. Method: the bound asked with energies that are not finite, and a network
 // without losses, for which nothing is ever quiet for good: that piano does not sleep, at rest or not.
 TEST_CASE("what is not a number is not silent", "[piano][A4][bound]") {
-  pm::PianoLoudness l;
+  bdsm::PianoLoudness l;
   l.coupled[0] = l.coupled[1] = 100.0;
   l.network[0] = l.network[1] = 10.0;
   l.silence = 1e-3;
@@ -379,23 +379,23 @@ TEST_CASE("what is not a number is not silent", "[piano][A4][bound]") {
 // values one at a time.
 TEST_CASE("the piano's sleep is checked, and can be off", "[piano][A4]") {
   const auto spec = piano_of({60}, -20.0);
-  CHECK(pm::invalid_field(*spec) == nullptr);
+  CHECK(bdsm::invalid_field(*spec) == nullptr);
   for (const double level :
        {1.0, std::numeric_limits<double>::quiet_NaN(), -std::numeric_limits<double>::infinity()}) {
     spec->sleep_bound_dbfs = level;
-    REQUIRE(pm::invalid_field(*spec) != nullptr);
-    CHECK(std::string(pm::invalid_field(*spec)) == "sleep_bound_dbfs");
+    REQUIRE(bdsm::invalid_field(*spec) != nullptr);
+    CHECK(std::string(bdsm::invalid_field(*spec)) == "sleep_bound_dbfs");
   }
   spec->sleep_bound_dbfs = -20.0;
   for (const double hold : {-1.0, 0.0, 0.005, 61.0, std::numeric_limits<double>::quiet_NaN()}) {
     spec->sleep_hold_s = hold;
-    REQUIRE(pm::invalid_field(*spec) != nullptr);
-    CHECK(std::string(pm::invalid_field(*spec)) == "sleep_hold_s");
+    REQUIRE(bdsm::invalid_field(*spec) != nullptr);
+    CHECK(std::string(bdsm::invalid_field(*spec)) == "sleep_hold_s");
   }
   spec->sleep_hold_s = 0.05;
   Rig<double> sleeper(*spec);
   CHECK(sleeper.to_sleep({}, 24000));
-  CHECK(sleeper->sample_time() <= 2 * 2400 + 2 * pm::kControlPeriod);  // two looks, 50 ms apart
+  CHECK(sleeper->sample_time() <= 2 * 2400 + 2 * bdsm::kControlPeriod);  // two looks, 50 ms apart
   spec->sleep = false;
   Rig<double> awake(*spec);
   CHECK_FALSE(awake.to_sleep({}, 24000));
@@ -418,8 +418,8 @@ TEST_CASE("a piano that may sleep is never heard again", "[piano][A4]") {
   Rig<double> awake(*spec);
   const std::vector<At> script = chord();
   REQUIRE(sleeper.to_sleep(script, kLongest));
-  const auto asleep_at = static_cast<std::size_t>(sleeper->sample_time()) - pm::kControlPeriod;
-  while (awake->sample_time() < sleeper->sample_time()) awake.block(script, pm::kControlPeriod);
+  const auto asleep_at = static_cast<std::size_t>(sleeper->sample_time()) - bdsm::kControlPeriod;
+  while (awake->sample_time() < sleeper->sample_time()) awake.block(script, bdsm::kControlPeriod);
   CHECK_FALSE(awake.loud());
   double energy = awake->energy();
   bool rose = false;
@@ -446,15 +446,15 @@ TEST_CASE("a piano that may sleep is never heard again", "[piano][A4]") {
 TEST_CASE("a hammer in flight keeps the piano awake", "[piano][A4]") {
   const auto spec = piano_of({36, 72}, 0.0);
   spec->mic_gain_per_pa = 1e-9;
-  spec->sleep_hold_s = pm::PianoSpec::kMinSleepHoldS;
+  spec->sleep_hold_s = bdsm::PianoSpec::kMinSleepHoldS;
   Rig<double> rig(*spec);
   const std::vector<At> script = {on(1000, 36, 3), on(1010, 72, 30), on(6000, 72, 1)};
-  const int looks = 2 * static_cast<int>(pm::PianoSpec::kMinSleepHoldS * kFs / pm::kControlPeriod);
+  const int looks = 2 * static_cast<int>(bdsm::PianoSpec::kMinSleepHoldS * kFs / bdsm::kControlPeriod);
   int since_flight = 0;
   int slept = 0;
   bool good = true;
   while (rig->sample_time() < 12000) {
-    rig.block(script, pm::kControlPeriod);
+    rig.block(script, bdsm::kControlPeriod);
     const bool flies = rig->in_flight(index_of(36)) || rig->in_flight(index_of(72));
     since_flight = flies ? 0 : since_flight + 1;
     good = good && !(flies && rig->asleep()) && !(since_flight > looks + 1 && !rig->asleep());
@@ -481,7 +481,7 @@ TEST_CASE("the books close over a sleep", "[piano][A4][T3]") {
   CHECK(rig->tail().energy() == 0.0);
   CHECK(std::fabs(rig->books().expected_energy()) <= 1e-10 * rig->books().turnover());
   std::vector<double> energy(480, 1.0), error(480, 1.0), board(480, 1.0), fdn(480, 1.0), key(480, 1.0);
-  pm::PianoTelemetry tel;
+  bdsm::PianoTelemetry tel;
   tel.energy = energy.data();
   tel.balance_error = error.data();
   tel.board[0] = board.data();
@@ -518,11 +518,11 @@ TEMPLATE_TEST_CASE("asleep, a piano gives the bits of one at rest", "[piano][A4]
   const std::vector<At> script = chord();
   REQUIRE(sleeper.to_sleep(script, kLongest));
   REQUIRE(sleeper->case_noise().idle());
-  while (still->sample_time() + pm::kControlPeriod < sleeper->sample_time())
-    still.block(script, pm::kControlPeriod);
+  while (still->sample_time() + bdsm::kControlPeriod < sleeper->sample_time())
+    still.block(script, bdsm::kControlPeriod);
   REQUIRE(still->case_noise().idle());  // or the clear below would silence more than the strings
   still->clear();
-  still.block(script, pm::kControlPeriod);
+  still.block(script, bdsm::kControlPeriod);
 
   const std::int64_t t = sleeper->sample_time();
   std::vector<At> next = {cc(t + 700, 64, 127), cc(t + 4000, 64, 0), cc(t + 9000, 64, 100)};
@@ -576,12 +576,12 @@ TEST_CASE("a pedal that moves as the piano falls asleep keeps the bits", "[piano
     still.block(script, static_cast<int>(kSecondLook));
     REQUIRE_FALSE(sleeper->asleep());
     const std::uint64_t given = sleeper->dampers().commits();
-    sleeper.block(script, pm::kControlPeriod);
+    sleeper.block(script, bdsm::kControlPeriod);
     REQUIRE(sleeper->asleep());
     CHECK(sleeper->dampers().commits() > given);  // the dampers did move at this tick
     CHECK(sleeper->cluster().staged_strings() == 0);
     still->clear();
-    still.block(script, pm::kControlPeriod);
+    still.block(script, bdsm::kControlPeriod);
     sleeper.block(script, 9600);
     still.block(script, 9600);
     CHECK(first_difference(sleeper, still) == -1);
@@ -599,7 +599,7 @@ TEST_CASE("sleep does not depend on how the stream is split into blocks", "[pian
   std::vector<At> script = chord();
   const std::int64_t t = reference->sample_time();
   for (const At& e : later(chord(), t + 1234)) script.push_back(e);
-  while (reference->sample_time() < t + 12000) reference.block(script, pm::kControlPeriod);
+  while (reference->sample_time() < t + 12000) reference.block(script, bdsm::kControlPeriod);
   const std::int64_t end = reference->sample_time();
   for (const int size : {1, 7, 480, 0}) {
     INFO("blocks of " << size << " (0: drawn)");

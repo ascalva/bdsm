@@ -15,7 +15,7 @@
 // ENFORCED:  test: test_worker_pool.cpp (each choice at prepare, the caps block by block, the class pending,
 //            matched, wrong and changing, the prepare on a real-time thread, the test mode, the reports, a
 //            random life), under ThreadSanitizer and RealtimeSanitizer too; tests/plugin's pool cases (the
-//            same inside the processor); static: the audio thread's calls are PM_NONBLOCKING, by
+//            same inside the processor); static: the audio thread's calls are BDSM_NONBLOCKING, by
 //            -Werror=function-effects in those tests; convention: declared before the engine it serves.
 // SEE:       ADR-0003 5.4 to 5.6 and 5.2's P6 note (the rules built here); thread_settings.hpp (the
 //            preference, the test mode and plan_for); engine.hpp (set_participants, prepare's executor);
@@ -135,21 +135,21 @@
 #include <mach/mach_time.h>
 #endif
 
-#include "pm/config.hpp"
-#include "pm/engine/engine.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/caller_class.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/page_touch.hpp"
-#include "pm/pools/participation.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/topology.hpp"
-#include "pm/rt/executor.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/engine.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/caller_class.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/page_touch.hpp"
+#include "bdsm/pools/participation.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/topology.hpp"
+#include "bdsm/rt/executor.hpp"
 
 #include "thread_settings.hpp"
 
-namespace pm::plugin {
+namespace bdsm::plugin {
 
 /// The warm interval's period (the overview) [s]: 0 is off, as ADR-0003 5.5 has it. 0.08 would keep it warm.
 inline constexpr double kWarmEveryS = 0.0;
@@ -424,7 +424,7 @@ struct PoolReport {
 /// Appends `line` to the process's file in the folder `dir`, one write per line, so that instances share it.
 /// False if it could not. Off the audio thread.
 inline bool append_report(const std::string& dir, const std::string& line) {
-  const std::string path = dir + "/pm-pool-" + std::to_string(static_cast<long>(getpid())) + ".jsonl";
+  const std::string path = dir + "/bdsm-pool-" + std::to_string(static_cast<long>(getpid())) + ".jsonl";
   std::FILE* const f = std::fopen(path.c_str(), "a");
   if (f == nullptr) return false;
   const bool wrote = std::fwrite(line.data(), 1, line.size(), f) == line.size();
@@ -441,8 +441,8 @@ struct NoGroups {
   Status prepare(const char* /*name*/) noexcept { return Status::ok; }  ///< nothing
   Status release() noexcept { return Status::ok; }                      ///< nothing
   int reclaim() noexcept { return 0; }                                  ///< nothing
-  void push(const Group& /*group*/) noexcept PM_NONBLOCKING {}          ///< nothing
-  [[nodiscard]] bool wants_stamps() const noexcept PM_NONBLOCKING { return false; }  ///< never
+  void push(const Group& /*group*/) noexcept BDSM_NONBLOCKING {}        ///< nothing
+  [[nodiscard]] bool wants_stamps() const noexcept BDSM_NONBLOCKING { return false; }  ///< never
 };
 
 // ===========================================================================================================
@@ -451,11 +451,11 @@ struct NoGroups {
 
 /// What a host says when it prepares an instance.
 struct PrepareInfo {
-  double sample_rate_hz = 0.0;          ///< the stream's rate
-  int max_block = 0;                    ///< the longest block it means to send
-  bool offline = false;                 ///< it renders to a file: no deadline (isNonRealtime())
-  const void* image = nullptr;          ///< an address in the binary whose pages to read first; null: none
-  const char* name = "PM worker pool";  ///< the private interval's name, for macOS's own tools
+  double sample_rate_hz = 0.0;            ///< the stream's rate
+  int max_block = 0;                      ///< the longest block it means to send
+  bool offline = false;                   ///< it renders to a file: no deadline (isNonRealtime())
+  const void* image = nullptr;            ///< an address in the binary whose pages to read first; null: none
+  const char* name = "BDSM worker pool";  ///< the private interval's name, for macOS's own tools
 };
 
 /// An instance's threads (the overview). Groups: the workers' workgroups, Membership<...> on macOS, NoGroups
@@ -552,7 +552,7 @@ class WorkerPool {
   // -- The audio thread -------------------------------------------------------------------------------------
 
   /// The host's block of `n` samples begins; `offline_now`: isNonRealtime() as it is now.
-  void begin_block(int n, bool offline_now) noexcept PM_NONBLOCKING {
+  void begin_block(int n, bool offline_now) noexcept BDSM_NONBLOCKING {
     caller_.publish();
     if (n > 0) add(span_.host_blocks);
     period_s_ = n > 0 && rate_hz_ > 0.0 ? n / rate_hz_ : 0.0;
@@ -567,7 +567,7 @@ class WorkerPool {
 
   /// The next of the engine's blocks in it: what to ask the engine for (the overview's table), and the
   /// interval's stamps.
-  [[nodiscard]] Choice next() noexcept PM_NONBLOCKING {
+  [[nodiscard]] Choice next() noexcept BDSM_NONBLOCKING {
     const PoolKind active = active_.load(std::memory_order_acquire);
     if (active == PoolKind::none) return Choice{};
     const bool live = active == PoolKind::realtime;
@@ -588,7 +588,7 @@ class WorkerPool {
 
   /// That block of the engine is over: what it left goes to the rules and the report. `opened`: the engine's
   /// opened_blocks() after it.
-  void done(std::uint64_t opened) noexcept PM_NONBLOCKING {
+  void done(std::uint64_t opened) noexcept BDSM_NONBLOCKING {
     const PoolKind active = active_.load(std::memory_order_relaxed);
     if (active == PoolKind::none) return;
     const bool live = active == PoolKind::realtime;
@@ -601,7 +601,7 @@ class WorkerPool {
 
   /// The host's workgroup changed (macOS): the workers follow at the next block. On the audio thread, or on
   /// another while no audio runs.
-  void push(const Group& group) noexcept PM_NONBLOCKING { groups_.push(group); }
+  void push(const Group& group) noexcept BDSM_NONBLOCKING { groups_.push(group); }
 
   // -- The message thread -----------------------------------------------------------------------------------
 
@@ -702,45 +702,45 @@ class WorkerPool {
   }
 
   /// One writer, so a load and a store do for a count.
-  static void add(Count& c, std::uint64_t by = 1) noexcept PM_NONBLOCKING {
+  static void add(Count& c, std::uint64_t by = 1) noexcept BDSM_NONBLOCKING {
     c.store(c.load(std::memory_order_relaxed) + by, std::memory_order_relaxed);
   }
 
   /// The largest count worth asking for: worker w is participant w, so one more than the highest ready
   /// worker's number (a failed one below it leaves its place empty); 1 with none ready.
-  [[nodiscard]] static int reachable(std::uint64_t ready_mask) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static int reachable(std::uint64_t ready_mask) noexcept BDSM_NONBLOCKING {
     return std::max(1, static_cast<int>(std::bit_width(ready_mask)));
   }
 
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The clock of the interval's stamps, mach_absolute_time: a register and a page the kernel shares, no
   /// system call, but not annotated so (escape.hpp, the marks' second use). 0 elsewhere.
-  [[nodiscard]] static std::uint64_t abs_now() noexcept PM_NONBLOCKING {
+  [[nodiscard]] static std::uint64_t abs_now() noexcept BDSM_NONBLOCKING {
 #if defined(__APPLE__)
     return mach_absolute_time();
 #else
     return 0;
 #endif
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   /// The next block of the real-time pool begins at `start` and is due with the host's (the overview: the
   /// workers' workgroup).
-  void stamp(std::uint64_t start) noexcept PM_NONBLOCKING {
+  void stamp(std::uint64_t start) noexcept BDSM_NONBLOCKING {
     realtime_.set_block_timing(pools::BlockTiming{std::min(start, deadline_abs_), deadline_abs_});
   }
 
   /// The private interval has gone without a block that a worker joined for longer than the warm period, not
   /// too long after the last shared one; the rules leave a worker for it, and this block of the host's has
   /// woken nobody yet (the overview: a warm interval).
-  [[nodiscard]] bool cold() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool cold() const noexcept BDSM_NONBLOCKING {
     if (warm_ticks_ == 0 || cap_ == 1 || woke_ || !groups_.wants_stamps()) return false;
     const std::uint64_t now = pools::counter_now();
     return pools::ticks_between(last_joined_, now) > warm_ticks_ &&
            pools::ticks_between(last_shared_, now) < warm_for_ticks_;
   }
   /// A block with no work in it, for worker 1 to join: held open until it is in, or for kWarmHoldS.
-  void warm_up() noexcept PM_NONBLOCKING {
+  void warm_up() noexcept BDSM_NONBLOCKING {
     stamp(abs_now());
     if (realtime_.begin_block(kWarmBlock, 2) != Status::ok) return;
     const std::uint64_t from = pools::counter_now();
@@ -754,7 +754,7 @@ class WorkerPool {
   }
 
   /// The engine's block `b` is over: into the counts, and on the real-time pool to the rules.
-  void judge(const pools::BlockStats& b, bool live) noexcept PM_NONBLOCKING {
+  void judge(const pools::BlockStats& b, bool live) noexcept BDSM_NONBLOCKING {
     count(b);
     if (!live) return;  // the offline pool has no deadline and no budget, so none of the rules below
     if (b.participants > 1) last_shared_ = b.start;
@@ -770,7 +770,7 @@ class WorkerPool {
   }
 
   /// A block of the engine into the span's counts.
-  void count(const pools::BlockStats& b) noexcept PM_NONBLOCKING {
+  void count(const pools::BlockStats& b) noexcept BDSM_NONBLOCKING {
     add(span_.blocks);
     if (b.participants == plan_.participants) {
       add(span_.full);
@@ -999,4 +999,4 @@ class WorkerPool {
   Span span_;                         ///< the counts
 };
 
-}  // namespace pm::plugin
+}  // namespace bdsm::plugin

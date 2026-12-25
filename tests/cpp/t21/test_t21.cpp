@@ -57,7 +57,7 @@
 //   - the serial executor with SerialSync (the Cortex-M7's policy) and with SpinWait, and an executor
 //     of P participants whose workers never come (participant 0 claims every unit in each cap's
 //     map): no threads, so these cases run in parallel with the suite;
-//   - the test pool's threads at P = 1 .. PM_T21_MAX_P under each policy: SpinWait, the hooked spin
+//   - the test pool's threads at P = 1 .. BDSM_T21_MAX_P under each policy: SpinWait, the hooked spin
 //     policy and the real-time pool's TimedSpin up to the cores, the last two with every seeded control
 //     on too (late, absent and stopped workers, delays inside units, a perturbed claim order, the
 //     straggler), ParkWait and the hooked ParkWait at any P: these run alone (RUN_SERIAL, in the tsan
@@ -78,11 +78,11 @@
 // the maps were redrawn). P3's exit is a case of its own, hidden from the presets but its own: the whole
 // library at every P, policy, precision and FP mode, no draw deciding which of them meet.
 //
-// Sizes (driver.hpp's Sizes): PM_T21_SIZE (quick by default; the TSan cut under a sanitizer; full in
-// fuzz-full), PM_T21_SEEDS (2 quick, 8 full, 1 under a sanitizer), PM_T21_MAX_P (8; 4 under
-// ThreadSanitizer: scripts/ci_local.sh tsan sets 8 through PM_P3_MAX_P and PM_T21_MAX_P),
-// PM_T21_SCENE (one scene, for localizing: its runs keep the numbers they have in the whole case, so a run
-// that failed comes again as it was, and the pool's case adds the scene's other seeds), PM_T21_PART ("2/4":
+// Sizes (driver.hpp's Sizes): BDSM_T21_SIZE (quick by default; the TSan cut under a sanitizer; full in
+// fuzz-full), BDSM_T21_SEEDS (2 quick, 8 full, 1 under a sanitizer), BDSM_T21_MAX_P (8; 4 under
+// ThreadSanitizer: scripts/ci_local.sh tsan sets 8 through BDSM_P3_MAX_P and BDSM_T21_MAX_P),
+// BDSM_T21_SCENE (one scene, for localizing: its runs keep the numbers they have in the whole case, so a run
+// that failed comes again as it was, and the pool's case adds the scene's other seeds), BDSM_T21_PART ("2/4":
 // the second of four shares of the pool's runs or of the exit's matrix). Each run prints its report, one line
 // (the test log is the record): scene, length, precision, FP mode, P, policy, seed, segmentation, audits,
 // then the counts.
@@ -112,29 +112,29 @@
 
 namespace {
 
-using pm::t21::Audits;
-using pm::t21::CandidateSpec;
-using pm::t21::JobCoverage;
-using pm::t21::kSanitized;
-using pm::t21::Length;
-using pm::t21::Policy;
-using pm::t21::precision_name;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::SceneEntry;
-using pm::t21::Segmentation;
+using bdsm::t21::Audits;
+using bdsm::t21::CandidateSpec;
+using bdsm::t21::JobCoverage;
+using bdsm::t21::kSanitized;
+using bdsm::t21::Length;
+using bdsm::t21::Policy;
+using bdsm::t21::precision_name;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::SceneEntry;
+using bdsm::t21::Segmentation;
 
 /// ThreadSanitizer: P <= 4 by default (kSanitized: the cut lengths under any sanitizer).
-constexpr bool kTsan = pmtest::pool::kTsan;
+constexpr bool kTsan = bdsmtest::pool::kTsan;
 
 /// The check's sizes (driver.hpp's Sizes) from the environment, read once: lengths, seeds, P, scene.
-const pm::t21::Sizes& sizes() {
-  static const pm::t21::Sizes z = pm::t21::sizes_from_env(kSanitized, kTsan);
+const bdsm::t21::Sizes& sizes() {
+  static const bdsm::t21::Sizes z = bdsm::t21::sizes_from_env(kSanitized, kTsan);
   return z;
 }
 
 /// check_run with this file's tag.
-void check_run(const RunReport& r) { pm::t21::check_run("t21-job", r); }
+void check_run(const RunReport& r) { bdsm::t21::check_run("t21-job", r); }
 
 /// A run's FP mode, segmentation and audits, drawn from its scene's index i and its seed so that a
 /// scene meets both FP modes and several segmentations over its seeds, and the library all of them.
@@ -153,11 +153,11 @@ RunConfig config_of(const char* scene, std::size_t i, std::uint64_t seed, Length
   return cfg;
 }
 
-/// The scenes a case runs: PM_T21_SCENE's, or those of the library with index i % parts == part.
+/// The scenes a case runs: BDSM_T21_SCENE's, or those of the library with index i % parts == part.
 template <class T>
 std::vector<std::size_t> scenes_of(std::size_t part, std::size_t parts) {
   std::vector<std::size_t> out;
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   for (std::size_t i = 0; i < lib.size(); ++i) {
     if (sizes().scene.empty() ? i % parts == part : (sizes().scene == lib[i].name && part == 0))
       out.push_back(i);
@@ -195,26 +195,27 @@ CandidateSpec serial_candidate(std::uint64_t r, std::uint64_t seed) {
 /// Leg A through the serial executors on the library's part `part` of 4, every seed.
 template <class T>
 void serial_executors(std::size_t part) {
-  const pm::t21::Sizes& z = sizes();
+  const bdsm::t21::Sizes& z = sizes();
   INFO(z.error);
   REQUIRE(z.error.empty());
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   JobCoverage cov;
   int runs = 0;
-  bool policies[pm::t21::kPolicies] = {};
+  bool policies[bdsm::t21::kPolicies] = {};
   for (const std::size_t i : scenes_of<T>(part, 4)) {
     const SceneEntry<T>& e = lib[i];
     for (std::uint64_t seed = 1; seed <= static_cast<std::uint64_t>(z.seeds); ++seed) {
       const CandidateSpec c = serial_candidate(i + seed, seed);
       const RunConfig cfg = config_of(e.name, i, seed, z.length, precision_name<T>());
-      const RunReport r = pm::t21::run_lockstep<T>(pm::t21::reference_of(e, z.length, seed),
-                                                   pm::t21::candidate_of(e, z.length, seed, c, &cov), cfg);
+      const RunReport r =
+          bdsm::t21::run_lockstep<T>(bdsm::t21::reference_of(e, z.length, seed),
+                                     bdsm::t21::candidate_of(e, z.length, seed, c, &cov), cfg);
       check_run(r);
       policies[static_cast<int>(c.policy)] = true;
       ++runs;
     }
   }
-  INFO("PM_T21_SCENE=" << z.scene << " names no scene of the library");
+  INFO("BDSM_T21_SCENE=" << z.scene << " names no scene of the library");
   CHECK((runs > 0 || (!z.scene.empty() && part != 0)));
   if (runs >= 3) {  // every serial policy, jobs of one sample and audited ones (coverage)
     CHECK(policies[static_cast<int>(Policy::serial_sync)]);
@@ -222,7 +223,7 @@ void serial_executors(std::size_t part) {
     CHECK(policies[static_cast<int>(Policy::lone)]);
     CHECK(cov.audited_jobs > 0);
     CHECK(cov.audited_jobs < cov.jobs);
-    // The wired key's (the library's first, so in part 0) with its outputs trailing, unless PM_T21_SCENE
+    // The wired key's (the library's first, so in part 0) with its outputs trailing, unless BDSM_T21_SCENE
     // names one scene, which part 0 then holds alone.
     if (part == 0 && z.scene.empty()) CHECK(cov.deferred_jobs > 0);
   }
@@ -238,7 +239,7 @@ void serial_executors(std::size_t part) {
 }  // namespace
 
 // Claim: through the serial executor (SerialSync and SpinWait at P = 1) and an executor of P whose
-// workers never come (P = 2 .. PM_T21_MAX_P: every cap's preferred owners, run by participant 0), the
+// workers never come (P = 2 .. BDSM_T21_MAX_P: every cap's preferred owners, run by participant 0), the
 // job path gives the serial step's bits on every scene of T21's library, every sample and at the end,
 // in jobs of 1-32 samples, with the run's FP mode, segmentation and audits drawn from its seed. Method:
 // run_lockstep against the reference, the library in four parts (ctest runs them in parallel), every
@@ -275,17 +276,17 @@ namespace {
 // The test pool's threads
 // ---------------------------------------------------------------------------------------------------
 
-/// PM_T21_PART's part and parts, "2/4" for the second of four (0 and 1 when unset: all): the share of a long
-/// case one process runs, so that the nightly and the exit can split it. A value that does not parse fails
-/// the test.
+/// BDSM_T21_PART's part and parts, "2/4" for the second of four (0 and 1 when unset: all): the share of a
+/// long case one process runs, so that the nightly and the exit can split it. A value that does not parse
+/// fails the test.
 std::pair<std::size_t, std::size_t> part_from_env() {
-  const char* const v = std::getenv("PM_T21_PART");
+  const char* const v = std::getenv("BDSM_T21_PART");
   if (v == nullptr || *v == '\0') return {0, 1};
   unsigned part = 0;
   unsigned parts = 0;
   char rest = 0;
   const bool ok = std::sscanf(v, "%u/%u%c", &part, &parts, &rest) == 2 && part >= 1 && part <= parts;
-  INFO("PM_T21_PART=" << v);
+  INFO("BDSM_T21_PART=" << v);
   REQUIRE(ok);
   return {part - 1, parts};
 }
@@ -319,24 +320,24 @@ CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p, std
   // straggler and no late entry, which only the elastic controls make (PR #19's first CI run). So the first
   // draw of each spinning policy runs at the cores instead. The others keep their P under ParkWait: every P
   // comes at least twice in 16 runs.
-  if (r < 7 && pm::t21::spins(c.policy)) c.participants = std::min(c.participants, pmtest::pool::cores());
-  if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
+  if (r < 7 && bdsm::t21::spins(c.policy)) c.participants = std::min(c.participants, bdsmtest::pool::cores());
+  if (bdsm::t21::spins(c.policy) && c.participants > bdsmtest::pool::cores()) c.policy = Policy::park;
   // Under a sanitizer the runs are the TSan cut, so the one elastic run at the cores has a scene's
   // 20-odd jobs: in float about 26 first claims by its three workers at P = 4, where all_controls' 3%
   // per worker and job draws no straggle about one time in two (CI's 4 vCPUs drew none under ASan,
   // PR #21's first run; here, ASan with the cores capped at 4, 1, 1 and 0 holds in three runs, 6-7 at
   // 25%). The case requires one, so there each worker straggles at half its jobs instead (about 13
   // holds, none only if all 26 draws miss: 2^-26) and runs the other half under the other controls.
-  if (kSanitized && pm::t21::elastic(c.policy)) c.straggle = 0.5;
+  if (kSanitized && bdsm::t21::elastic(c.policy)) c.straggle = 0.5;
   return c;
 }
 
-/// The largest P of the pool's runs: PM_T21_MAX_P if set, else the threaded checks' (test_pool.hpp's
-/// max_p: PM_P3_MAX_P, which scripts/ci_local.sh tsan sets to 8; else 4 under ThreadSanitizer and 8
+/// The largest P of the pool's runs: BDSM_T21_MAX_P if set, else the threaded checks' (test_pool.hpp's
+/// max_p: BDSM_P3_MAX_P, which scripts/ci_local.sh tsan sets to 8; else 4 under ThreadSanitizer and 8
 /// elsewhere); under ThreadSanitizer, whose policies spin, never above the cores.
 int pool_max_p() {
-  const int p = std::getenv("PM_T21_MAX_P") != nullptr ? sizes().max_p : pmtest::pool::max_p();
-  return kTsan ? std::min(p, pmtest::pool::cores()) : p;
+  const int p = std::getenv("BDSM_T21_MAX_P") != nullptr ? sizes().max_p : bdsmtest::pool::max_p();
+  return kTsan ? std::min(p, bdsmtest::pool::cores()) : p;
 }
 
 /// Whether the pool's case of precision T runs scene i with `seed`. At the quick length with at most
@@ -356,28 +357,28 @@ bool pool_runs_scene(std::size_t i, std::uint64_t seed) {
 }
 
 /// Leg A through the test pool: every scene (pool_runs_scene's share of seeds and precisions), or with
-/// PM_T21_PART one scene in `parts`, all its seeds; under ThreadSanitizer every P of 1 .. pool_max_p() for
-/// each (the TSan cuts), else one run per scene and seed with P and the policy in turn. PM_T21_SCENE's scene
-/// runs every seed; the runs the whole case has too keep their numbers r there, and with them their P, policy
-/// and draws (another seed's run takes the number of the run after it).
+/// BDSM_T21_PART one scene in `parts`, all its seeds; under ThreadSanitizer every P of 1 .. pool_max_p() for
+/// each (the TSan cuts), else one run per scene and seed with P and the policy in turn. BDSM_T21_SCENE's
+/// scene runs every seed; the runs the whole case has too keep their numbers r there, and with them their P,
+/// policy and draws (another seed's run takes the number of the run after it).
 template <class T>
 void pool_runs() {
-  const pm::t21::Sizes& z = sizes();
+  const bdsm::t21::Sizes& z = sizes();
   INFO(z.error);
   REQUIRE(z.error.empty());
   const auto [part, parts] = part_from_env();
   const int max_p = pool_max_p();
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   JobCoverage cov;
   int runs = 0;
   std::uint64_t r = 0;
   std::vector<int> per_p(static_cast<std::size_t>(max_p) + 1, 0);
-  bool policies[pm::t21::kPolicies] = {};
+  bool policies[bdsm::t21::kPolicies] = {};
   for (std::size_t i = 0; i < lib.size(); ++i) {
     if (i % parts != part) continue;
     const SceneEntry<T>& e = lib[i];
     for (std::uint64_t seed = 1; seed <= static_cast<std::uint64_t>(z.seeds); ++seed) {
-      const bool in_whole = pool_runs_scene<T>(i, seed);  // the case has this run without PM_T21_SCENE too
+      const bool in_whole = pool_runs_scene<T>(i, seed);  // the case has this run without BDSM_T21_SCENE too
       const int per_scene = kTsan ? max_p : 1;
       const bool runs_here = z.scene.empty() ? in_whole : z.scene == e.name;
       for (int j = 0; j < per_scene && runs_here; ++j) {
@@ -388,8 +389,9 @@ void pool_runs() {
         // scene): two runs in three under flush-to-zero, where the workers' copy of the caller's FP
         // control matters; under ThreadSanitizer alternating with P.
         cfg.ftz = kTsan ? (i + static_cast<std::size_t>(j)) % 2 == 0 : r % 3 != 1;
-        const RunReport rep = pm::t21::run_lockstep<T>(
-            pm::t21::reference_of(e, z.length, seed), pm::t21::candidate_of(e, z.length, seed, c, &cov), cfg);
+        const RunReport rep =
+            bdsm::t21::run_lockstep<T>(bdsm::t21::reference_of(e, z.length, seed),
+                                       bdsm::t21::candidate_of(e, z.length, seed, c, &cov), cfg);
         INFO("run " << r << " of the case, the candidate's seed " << c.seed);
         check_run(rep);
         ++per_p[static_cast<std::size_t>(c.participants)];
@@ -440,7 +442,7 @@ void pool_runs() {
       CHECK(policies[static_cast<int>(Policy::elastic_timed)]);
       CHECK(policies[static_cast<int>(Policy::park)]);
       CHECK(policies[static_cast<int>(Policy::hooked_park)]);
-      if (std::min(max_p, pmtest::pool::cores()) > 1) {  // the elastic policy spins: on one core, at P = 1
+      if (std::min(max_p, bdsmtest::pool::cores()) > 1) {  // the elastic policy spins: on one core, at P = 1
         CHECK(cov.straggles > 0);
         CHECK(cov.lates > 0);
       }
@@ -453,7 +455,7 @@ void pool_runs() {
 
 }  // namespace
 
-// Claim: with the test pool's threads, P = 1 .. PM_T21_MAX_P (8; 4 under ThreadSanitizer, where every
+// Claim: with the test pool's threads, P = 1 .. BDSM_T21_MAX_P (8; 4 under ThreadSanitizer, where every
 // scene's TSan cut runs at every P of 1-4 under SpinWait, the hooked spin policy and TimedSpin), under every
 // policy (SpinWait, the hooked spin policy and TimedSpin up to the cores, the last two with every seeded
 // control on too, ParkWait and the hooked ParkWait), each job's cap drawn and the preferred owners redrawn
@@ -476,15 +478,15 @@ namespace {
 /// the elastic controls, seeds in turn.
 template <class T>
 void trailing_runs() {
-  const pm::t21::Sizes& z = sizes();
+  const bdsm::t21::Sizes& z = sizes();
   INFO(z.error);
   REQUIRE(z.error.empty());
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   std::size_t i = 0;
   while (i < lib.size() && std::string_view(lib[i].name) != "wired_key") ++i;
   REQUIRE(i < lib.size());
   const SceneEntry<T>& e = lib[i];
-  if (!z.scene.empty() && z.scene != e.name) SKIP("PM_T21_SCENE names another scene");
+  if (!z.scene.empty() && z.scene != e.name) SKIP("BDSM_T21_SCENE names another scene");
   const int max_p = pool_max_p();
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   JobCoverage cov;
@@ -498,12 +500,13 @@ void trailing_runs() {
         c.policy = j == 0 ? Policy::spin : p % 2 == 0 ? Policy::timed_spin : Policy::hooked_spin;
       else
         c.policy = j == 0 ? Policy::timed_spin : p % 2 == 0 ? Policy::elastic : Policy::hooked_park;
-      if (pm::t21::spins(c.policy) && p > pmtest::pool::cores()) c.policy = Policy::park;
+      if (bdsm::t21::spins(c.policy) && p > bdsmtest::pool::cores()) c.policy = Policy::park;
       const auto seed = static_cast<std::uint64_t>(1 + (p + j) % 2);
       RunConfig cfg =
           config_of(e.name, static_cast<std::size_t>(p + 7 * j), seed, z.length, precision_name<T>());
-      const RunReport rep = pm::t21::run_lockstep<T>(pm::t21::reference_of(e, z.length, seed),
-                                                     pm::t21::candidate_of(e, z.length, seed, c, &cov), cfg);
+      const RunReport rep =
+          bdsm::t21::run_lockstep<T>(bdsm::t21::reference_of(e, z.length, seed),
+                                     bdsm::t21::candidate_of(e, z.length, seed, c, &cov), cfg);
       check_run(rep);
       ++runs;
     }
@@ -527,10 +530,10 @@ constexpr const char* kFormScenes[] = {"typical_units", "typical_split", "typica
 template <class T>
 void form_runs() {
   if (kSanitized) SKIP("the pool's cases run these scenes too, under ThreadSanitizer at every P");
-  const pm::t21::Sizes& z = sizes();
+  const bdsm::t21::Sizes& z = sizes();
   INFO(z.error);
   REQUIRE(z.error.empty());
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   const int max_p = pool_max_p();
   JobCoverage cov;
   int runs = 0;
@@ -551,11 +554,11 @@ void form_runs() {
       constexpr Policy kPool[] = {Policy::spin, Policy::hooked_spin, Policy::elastic_timed,
                                   Policy::hooked_park};
       c.policy = kPool[(r / 2 + i) % 4];
-      if (pm::t21::spins(c.policy) && p > pmtest::pool::cores()) c.policy = Policy::park;
+      if (bdsm::t21::spins(c.policy) && p > bdsmtest::pool::cores()) c.policy = Policy::park;
       RunConfig cfg = config_of(e->name, r, seed, Length::tsan, precision_name<T>());
       cfg.ftz = (r / 2 + i / 2) % 2 == 0;
-      check_run(pm::t21::run_lockstep<T>(pm::t21::reference_of(*e, Length::tsan, seed),
-                                         pm::t21::candidate_of(*e, Length::tsan, seed, c, &cov), cfg));
+      check_run(bdsm::t21::run_lockstep<T>(bdsm::t21::reference_of(*e, Length::tsan, seed),
+                                           bdsm::t21::candidate_of(*e, Length::tsan, seed, c, &cov), cfg));
       ++runs;
     }
   }
@@ -580,18 +583,18 @@ namespace {
 /// .. pool_max_p(), under every policy of the pool, under IEEE and under flush-to-zero, a run each, its jobs
 /// plain and audited by turns, the first of either kind at a cap of all P participants (whole_first_jobs).
 /// A run's number n comes from its place in the matrix alone, and the rest from n: the schedule's seed (one
-/// of four), the cut into blocks and jobs, the candidate's draws. So neither PM_T21_SCENE nor PM_T21_PART (a
-/// share, one in `parts`, of the scene, P and policy triples, each under both FP modes) changes a run.
+/// of four), the cut into blocks and jobs, the candidate's draws. So neither BDSM_T21_SCENE nor BDSM_T21_PART
+/// (a share, one in `parts`, of the scene, P and policy triples, each under both FP modes) changes a run.
 /// With the whole library the matrix checks that it is one: at least eight participants, each with a core
 /// under the spinning policies (which would run ParkWait above the cores, a run the matrix has already),
 /// every run of the share done, each with both kinds of job at P, and every cap drawn.
 template <class T>
 void exit_matrix() {
-  const pm::t21::Sizes& z = sizes();
+  const bdsm::t21::Sizes& z = sizes();
   INFO(z.error);
   REQUIRE(z.error.empty());
   const auto [part, parts] = part_from_env();
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   const int max_p = pool_max_p();
   constexpr Policy kPool[] = {Policy::spin,       Policy::hooked_spin,   Policy::elastic,
                               Policy::timed_spin, Policy::elastic_timed, Policy::park,
@@ -606,7 +609,7 @@ void exit_matrix() {
     const int p = 1 + static_cast<int>(m % of_a_scene / std::size(kPool));
     const Policy policy = kPool[m % std::size(kPool)];
     for (const bool ftz : {false, true}) {
-      if (pm::t21::spins(policy) && p > pmtest::pool::cores()) {
+      if (bdsm::t21::spins(policy) && p > bdsmtest::pool::cores()) {
         ++skipped;
         continue;
       }
@@ -617,13 +620,13 @@ void exit_matrix() {
       c.participants = p;
       c.seed = 9000U + n;
       c.whole_first_jobs = true;
-      if (kSanitized && pm::t21::elastic(policy)) c.straggle = 0.5;  // pool_candidate
+      if (kSanitized && bdsm::t21::elastic(policy)) c.straggle = 0.5;  // pool_candidate
       RunConfig cfg = config_of(e.name, n, seed, Length::tsan, precision_name<T>());
       cfg.ftz = ftz;
       cfg.audits = Audits::alternate;
-      INFO("run " << n << " of the matrix; alone: PM_T21_SCENE=" << e.name);
-      check_run(pm::t21::run_lockstep<T>(pm::t21::reference_of(e, Length::tsan, seed),
-                                         pm::t21::candidate_of(e, Length::tsan, seed, c, &cov), cfg));
+      INFO("run " << n << " of the matrix; alone: BDSM_T21_SCENE=" << e.name);
+      check_run(bdsm::t21::run_lockstep<T>(bdsm::t21::reference_of(e, Length::tsan, seed),
+                                           bdsm::t21::candidate_of(e, Length::tsan, seed, c, &cov), cfg));
       ++runs;
     }
   }
@@ -663,9 +666,9 @@ void exit_matrix() {
 // combination of these is left to a draw; the caps of a run's later jobs, the maps, the events' seed and
 // the cut into blocks and jobs are drawn. Method: run_lockstep on each scene's TSan cut, a run per scene, P,
 // policy and FP mode (4,704 a precision), and the checks that every one of them ran (exit_matrix). It needs 8
-// cores for the policies that spin, and fails with fewer, or under a smaller PM_T21_MAX_P. Exact bits, no
-// tolerance. Hidden: ctest runs it in parts (PM_T21_PART) under the label exit-matrix, which no other preset
-// runs.
+// cores for the policies that spin, and fails with fewer, or under a smaller BDSM_T21_MAX_P. Exact bits, no
+// tolerance. Hidden: ctest runs it in parts (BDSM_T21_PART) under the label exit-matrix, which no other
+// preset runs.
 TEST_CASE("t21 exit: every scene, P, policy and FP mode, double", "[.exit][t21][leg-a]") {
   exit_matrix<double>();
 }
@@ -678,29 +681,29 @@ namespace {
 /// A candidate through the job path whose key is changed between two of its jobs: before the job that
 /// starts at sample `at`, `change` on the scene's BridgeKey.
 template <class T>
-class ChangedJobs final : public pm::t21::Stepper<T> {
+class ChangedJobs final : public bdsm::t21::Stepper<T> {
  public:
-  using Change = std::function<void(pm::BridgeKey<T>&)>;
-  ChangedJobs(std::unique_ptr<pm::t21::Stepper<T>> inner, std::int64_t at, Change change)
+  using Change = std::function<void(bdsm::BridgeKey<T>&)>;
+  ChangedJobs(std::unique_ptr<bdsm::t21::Stepper<T>> inner, std::int64_t at, Change change)
       : inner_(std::move(inner)), at_(at), change_(std::move(change)) {}
   [[nodiscard]] const char* policy() const noexcept override { return "serial+SerialSync, changed"; }
   [[nodiscard]] int participants() const noexcept override { return inner_->participants(); }
-  [[nodiscard]] const pm::t21::Scene<T>& scene() const noexcept override { return inner_->scene(); }
+  [[nodiscard]] const bdsm::t21::Scene<T>& scene() const noexcept override { return inner_->scene(); }
   [[nodiscard]] const char* error() const noexcept override { return inner_->error(); }
   [[nodiscard]] bool defers_outputs() const noexcept override { return inner_->defers_outputs(); }
   [[nodiscard]] std::int64_t position() const noexcept override { return inner_->position(); }
   [[nodiscard]] int max_job() const noexcept override { return inner_->max_job(); }
   void begin_block(int samples) noexcept override { inner_->begin_block(samples); }
   void end_block() noexcept override { inner_->end_block(); }
-  [[nodiscard]] bool step_block(int n, bool audit, pm::t21::Observer<T>& obs) noexcept override {
+  [[nodiscard]] bool step_block(int n, bool audit, bdsm::t21::Observer<T>& obs) noexcept override {
     if (inner_->position() == at_) change_(*inner_->scene().parts().bridge_keys[0]);
     return inner_->step_block(n, audit, obs);
   }
-  [[nodiscard]] const pm::t21::EventCounts& taken() const noexcept override { return inner_->taken(); }
-  [[nodiscard]] const pm::t21::EventCounts& refused() const noexcept override { return inner_->refused(); }
+  [[nodiscard]] const bdsm::t21::EventCounts& taken() const noexcept override { return inner_->taken(); }
+  [[nodiscard]] const bdsm::t21::EventCounts& refused() const noexcept override { return inner_->refused(); }
 
  private:
-  std::unique_ptr<pm::t21::Stepper<T>> inner_;
+  std::unique_ptr<bdsm::t21::Stepper<T>> inner_;
   std::int64_t at_;
   Change change_;
 };
@@ -720,42 +723,43 @@ class ChangedJobs final : public pm::t21::Stepper<T> {
 // job at sample 64 (the energy's before the audited one at 96; the hammer's, caught at 329, before the
 // audited one at 352; the restrike is at 400).
 TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its part", "[t21][leg-a]") {
-  const std::span<const SceneEntry<double>> lib = pm::t21::library<double>();
+  const std::span<const SceneEntry<double>> lib = bdsm::t21::library<double>();
   const SceneEntry<double>& e = lib.front();
   REQUIRE(std::string_view(e.name) == "wired_key");
   struct Case {
     const char* what;
-    std::function<void(pm::BridgeKey<double>&)> change;
+    std::function<void(bdsm::BridgeKey<double>&)> change;
     std::int64_t sample;     ///< the first difference's
     const char* name;        ///< how its quantity's name starts
     std::int64_t differing;  ///< samples that differ (0: not checked; -1: every one from `sample` on)
     std::int64_t at = 64;    ///< the first sample of the job the change comes before
   };
   const Case cases[] = {
-      {"nothing", [](pm::BridgeKey<double>&) {}, -1, "", 0},
+      {"nothing", [](bdsm::BridgeKey<double>&) {}, -1, "", 0},
       {"a string's mode, one ulp",
-       [](pm::BridgeKey<double>& k) {
-         pm::ModalBank<double>& b = k.string(0, 0).bank();
+       [](bdsm::BridgeKey<double>& k) {
+         bdsm::ModalBank<double>& b = k.string(0, 0).bank();
          b.set_state(0, std::nextafter(b.position(0), 1.0), b.velocity(0));
        },
        64, "bridge_key0.cluster", -1},
       {"a string's mode, before an audited job",
-       [](pm::BridgeKey<double>& k) {
-         pm::ModalBank<double>& b = k.string(0, 0).bank();
+       [](bdsm::BridgeKey<double>& k) {
+         bdsm::ModalBank<double>& b = k.string(0, 0).bank();
          b.set_state(0, 1.001 * b.position(0), b.velocity(0));
        },
        96, "bridge_key0.cluster.energy_before", -1, 96},
       {"a force on a string from the job's sixth sample",
-       [](pm::BridgeKey<double>& k) {
-         CHECK(k.cluster().stage_string_effort(5, 0, 0, 1e-3) == pm::Status::ok);
+       [](bdsm::BridgeKey<double>& k) {
+         CHECK(k.cluster().stage_string_effort(5, 0, 0, 1e-3) == bdsm::Status::ok);
        },
        69, "bridge_key0.cluster", -1},
       {"the caught hammer's place",
-       [](pm::BridgeKey<double>& k) { k.hammer().set_state(0, 1e-3, k.hammer().velocity(0)); }, 352,
+       [](bdsm::BridgeKey<double>& k) { k.hammer().set_state(0, 1e-3, k.hammer().velocity(0)); }, 352,
        "bridge_key0.cluster", 400 - 352, 352},
-      {"the FDN cleared", [](pm::BridgeKey<double>& k) { k.tail().clear(); }, 64, "outputs.", 0},
-      {"the mics' carry", [](pm::BridgeKey<double>& k) { k.bridge().reset_radiation(); }, 64, "outputs.", 1},
-      {"the balance's carried gross work", [](pm::BridgeKey<double>& k) { k.reset_balance_error(); }, 95,
+      {"the FDN cleared", [](bdsm::BridgeKey<double>& k) { k.tail().clear(); }, 64, "outputs.", 0},
+      {"the mics' carry", [](bdsm::BridgeKey<double>& k) { k.bridge().reset_radiation(); }, 64, "outputs.",
+       1},
+      {"the balance's carried gross work", [](bdsm::BridgeKey<double>& k) { k.reset_balance_error(); }, 95,
        "bridge_key0.prev_gross", 0},
   };
   for (const Case& c : cases) {
@@ -767,11 +771,11 @@ TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its
     cfg.segmentation = Segmentation{1024, false};
     cfg.audits = Audits::alternate;
     CandidateSpec spec;  // the serial executor with SerialSync
-    const RunReport r = pm::t21::run_lockstep<double>(
-        pm::t21::reference_of(e, Length::tsan, 1),
-        [&]() -> std::unique_ptr<pm::t21::Stepper<double>> {
+    const RunReport r = bdsm::t21::run_lockstep<double>(
+        bdsm::t21::reference_of(e, Length::tsan, 1),
+        [&]() -> std::unique_ptr<bdsm::t21::Stepper<double>> {
           return std::make_unique<ChangedJobs<double>>(
-              pm::t21::candidate_of(e, Length::tsan, 1, spec, nullptr)(), c.at, c.change);
+              bdsm::t21::candidate_of(e, Length::tsan, 1, spec, nullptr)(), c.at, c.change);
         },
         cfg);
     INFO(r.summary());
@@ -789,7 +793,7 @@ TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its
 }
 
 // Claim: the wired key's outputs, made by its jobs' trailing output unit behind the driver, are the
-// serial process()'s bits at every P of 2 .. PM_T21_MAX_P: both channels, every telemetry value, the
+// serial process()'s bits at every P of 2 .. BDSM_T21_MAX_P: both channels, every telemetry value, the
 // observed doubles, the FDN's and the radiation's state, the balance's running values, with the
 // cluster's own bits; no race (ThreadSanitizer, in the tsan label), no hang (the candidate's watchdog).
 // Method: run_lockstep on the library's wired_key, two policies per P. Exact bits, no tolerance.
@@ -803,10 +807,10 @@ TEST_CASE("t21 leg A: the wired key's outputs trail its cluster, every P, float"
 // Claim: strings as units of the jobs, and strings split into mode and port ranges on the paths that step
 // them (runs with their fused kernels, two and three bank ports, and with four; per bank on blocked columns
 // and on an arena string's own; the generic path; the port counts these leave are test_cluster_job.cpp's),
-// give the serial step's bits at every P of 1 .. PM_T21_MAX_P (this precision at every other one), each scene
-// but the chord's with efforts on its strings and rows, in audited and plain jobs, under both FP modes; a NaN
-// effort passes through. Method: run_lockstep on the TSan cut of each of kFormScenes, a policy per P. Exact
-// bits, no tolerance (a NaN as a NaN).
+// give the serial step's bits at every P of 1 .. BDSM_T21_MAX_P (this precision at every other one), each
+// scene but the chord's with efforts on its strings and rows, in audited and plain jobs, under both FP modes;
+// a NaN effort passes through. Method: run_lockstep on the TSan cut of each of kFormScenes, a policy per P.
+// Exact bits, no tolerance (a NaN as a NaN).
 TEST_CASE("t21 leg A: strings as units and split, every P, double", "[t21][leg-a][forms][tsan]") {
   form_runs<double>();
 }

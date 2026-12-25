@@ -15,11 +15,11 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/config.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 namespace {
 
@@ -34,19 +34,19 @@ benchmark::Counter core_share(const benchmark::State& state, double samples_per_
 // `lines` lines, through the bridge's HighBandDrive (the one high-pass on the path).
 template <class T>
 std::vector<T> drive_block(double fs, int lines) {
-  pm::HeapArena arena(pm::HighBandDrive<T>::required_bytes(lines));
-  pm::HighBandDrive<T> hp;
+  bdsm::HeapArena arena(bdsm::HighBandDrive<T>::required_bytes(lines));
+  bdsm::HighBandDrive<T> hp;
   (void)hp.init(arena, lines, 1500.0, fs);
   std::vector<T> d(static_cast<std::size_t>(kBlock) * static_cast<std::size_t>(lines));
   std::uint64_t s = 1;
   for (int n = 0; n < kBlock; ++n) {
-    double u[pm::fdn::kMaxLines];
+    double u[bdsm::fdn::kMaxLines];
     for (int i = 0; i < lines; ++i) {
       s = s * 6364136223846793005ULL + 1442695040888963407ULL;
       u[i] = static_cast<double>(
           static_cast<T>(std::sqrt(377.0) * 1e-3 * (static_cast<double>(s >> 11) * 0x1.0p-52 - 1.0)));
     }
-    pm::FrameDriveSink<T> sink{d.data() + static_cast<std::ptrdiff_t>(n) * lines, lines};
+    bdsm::FrameDriveSink<T> sink{d.data() + static_cast<std::ptrdiff_t>(n) * lines, lines};
     hp.push(std::span<const double>(u, static_cast<std::size_t>(lines)), sink);
   }
   return d;
@@ -54,21 +54,21 @@ std::vector<T> drive_block(double fs, int lines) {
 
 template <class T>
 void BM_FdnTail(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const auto fs = static_cast<double>(state.range(0));
-  pm::FdnTailParams p;
+  bdsm::FdnTailParams p;
   p.lossless = state.range(1) != 0;
   p.lines = static_cast<int>(state.range(2));
   if (p.lines ==
       32) {  // the bridge's network: the stand-in's n, BridgeKey's spread (bridge_key_fdn_defaults)
     p.board.modal_density_per_hz = 0.0611;
     p.length_spread = 0.5;
-    p.max_length_spread = pm::fdn::kMaxLengthSpread;  // 2933 samples at 48 kHz have no set at 0.5
+    p.max_length_spread = bdsm::fdn::kMaxLengthSpread;  // 2933 samples at 48 kHz have no set at 0.5
   }
-  const int cap = pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
-  pm::HeapArena arena(pm::FdnTail<T>::required_bytes(cap));
-  auto fdn = std::make_unique<pm::FdnTail<T>>();
-  if (fdn->init(arena, cap, fs) != pm::Status::ok || fdn->configure(p) != pm::Status::ok) {
+  const int cap = bdsm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
+  bdsm::HeapArena arena(bdsm::FdnTail<T>::required_bytes(cap));
+  auto fdn = std::make_unique<bdsm::FdnTail<T>>();
+  if (fdn->init(arena, cap, fs) != bdsm::Status::ok || fdn->configure(p) != bdsm::Status::ok) {
     state.SkipWithError("configure failed");
     return;
   }
@@ -87,7 +87,7 @@ void BM_FdnTail(benchmark::State& state) {
   state.counters["sections"] = fdn->sections();
   state.counters["total_delay"] = fdn->total_delay();
 }
-BENCHMARK(BM_FdnTail<pm::sample_t>)
+BENCHMARK(BM_FdnTail<bdsm::sample_t>)
     ->Args({48000, 0, 16})
     ->Args({48000, 1, 16})
     ->Args({96000, 0, 16})
@@ -97,10 +97,10 @@ BENCHMARK(BM_FdnTail<pm::sample_t>)
 
 void BM_FdnConfigure(benchmark::State& state) {
   const auto fs = static_cast<double>(state.range(0));
-  pm::FdnTailParams p;
-  const int cap = pm::FdnTail<pm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
-  pm::HeapArena arena(pm::FdnTail<pm::sample_t>::required_bytes(cap));
-  auto fdn = std::make_unique<pm::FdnTail<pm::sample_t>>();
+  bdsm::FdnTailParams p;
+  const int cap = bdsm::FdnTail<bdsm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
+  bdsm::HeapArena arena(bdsm::FdnTail<bdsm::sample_t>::required_bytes(cap));
+  auto fdn = std::make_unique<bdsm::FdnTail<bdsm::sample_t>>();
   (void)fdn->init(arena, cap, fs);
   for (auto _ : state) benchmark::DoNotOptimize(fdn->configure(p));
 }

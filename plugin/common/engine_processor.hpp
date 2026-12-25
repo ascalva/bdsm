@@ -1,9 +1,10 @@
 #pragma once
-// -- Plugin / Engine processor: the processor every PM plug-in is, between a host and an engine ------------
-// OBJECT:    EngineProcessor, a juce::AudioProcessor over an engine (pm/engine/engine.hpp) and the threads
-//            that run its jobs (worker_pool.hpp): the C++ half of the plug-in template (cmake/PmPlugin.cmake
-//            is the CMake half); PluginInfo, what a plug-in tells it about itself; Processor<EngineT>, the
-//            processor with its engine and its pool in it, which a plug-in instantiates.
+// -- Plugin / Engine processor: the processor every BDSM plug-in is, between a host and an engine ----------
+// OBJECT:    EngineProcessor, a juce::AudioProcessor over an engine (bdsm/engine/engine.hpp) and the threads
+//            that run its jobs (worker_pool.hpp): the C++ half of the plug-in template
+//            (cmake/BdsmPlugin.cmake is the CMake half); PluginInfo, what a plug-in tells it about itself;
+//            Processor<EngineT>, the processor with its engine and its pool in it, which a plug-in
+//            instantiates.
 // INVARIANT: it only translates: no plug-in code touches a sample; processBlock() allocates nothing, takes no
 //            lock and makes no system call but those of ADR-0003 5.8 (one wake of the workers per block of
 //            the engine; a render's pool may make a second); a loaded state only sets host parameters; the
@@ -78,24 +79,24 @@
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
 
-#include "pm/config.hpp"
-#include "pm/engine/engine.hpp"
-#include "pm/engine/params.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/engine.hpp"
+#include "bdsm/engine/params.hpp"
 
 #include "juce_workgroup_traits.hpp"
 #include "state.hpp"
 #include "thread_settings.hpp"
 #include "worker_pool.hpp"
 
-namespace pm::plugin {
+namespace bdsm::plugin {
 
 /// What a plugin target tells the processor about itself. Static data.
 struct PluginInfo {
-  std::string_view state_schema;  ///< the current state schema, e.g. "pm-piano-state/1"
+  std::string_view state_schema;  ///< the current state schema, e.g. "bdsm-piano-state/1"
   std::string_view scene;         ///< the built-in scene a state names
   bool sidechain = true;          ///< declare input bus 0, a stereo sidechain, disabled by default
-  /// The prefix of its environment variables: "PM_PIANO" for PM_PIANO_THREADS and the rest. Empty: it reads
-  /// none.
+  /// The prefix of its environment variables: "BDSM_PIANO" for BDSM_PIANO_THREADS and the rest. Empty: it
+  /// reads none.
   std::string_view environment = {};
   std::span<const StateMigration> migrations = {};  ///< older schemas to the current one
 };
@@ -150,7 +151,7 @@ class EngineProcessor : public juce::AudioProcessor {
 
   /// The host parameter of an engine parameter ID, or nullptr (a reserved or unknown ID).
   [[nodiscard]] juce::RangedAudioParameter* host_param(std::string_view id) const noexcept;
-  [[nodiscard]] const pm::engine::Engine& engine() const noexcept { return engine_; }
+  [[nodiscard]] const bdsm::engine::Engine& engine() const noexcept { return engine_; }
   [[nodiscard]] const PluginInfo& info() const noexcept { return info_; }
 
   // -- The threads ------------------------------------------------------------------------------------------
@@ -177,7 +178,7 @@ class EngineProcessor : public juce::AudioProcessor {
 
  protected:
   /// `engine_ref` and `pool_ref` must outlive the processor (Processor<EngineT> below arranges it).
-  EngineProcessor(pm::engine::Engine& engine_ref, PluginPool& pool_ref, const PluginInfo& plugin_info);
+  EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& pool_ref, const PluginInfo& plugin_info);
 
   /// Binds the concrete engine's jobs to the pool it was just prepared for. Only the concrete type can: a job
   /// is compiled for its pool's way of waiting, which the pool's own type names.
@@ -187,7 +188,7 @@ class EngineProcessor : public juce::AudioProcessor {
  private:
   /// A host parameter, the engine's entry it stands for, and what the engine was last told.
   struct HostParam {
-    const pm::engine::ParamSpec* spec = nullptr;
+    const bdsm::engine::ParamSpec* spec = nullptr;
     int index = -1;                               // into engine_.params()
     juce::RangedAudioParameter* param = nullptr;  // owned by juce::AudioProcessor
     juce::AudioParameterFloat* as_float = nullptr;
@@ -230,7 +231,7 @@ class EngineProcessor : public juce::AudioProcessor {
   /// The settings read live (the overview): what this look could not make sense of, for the log.
   std::string look_at_settings();
 
-  pm::engine::Engine& engine_;                                     ///< Processor<EngineT>'s engine
+  bdsm::engine::Engine& engine_;                                   ///< Processor<EngineT>'s engine
   PluginPool& pool_;                                               ///< and its pool
   std::optional<juce::File> settings_file_;                        ///< set_settings_file(); none: the user's
   std::shared_ptr<Watch> watch_ = std::make_shared<Watch>(*this);  ///< the timer
@@ -287,4 +288,4 @@ class Processor final : private PoolStorage, private EngineStorage<EngineT>, pub
   }
 };
 
-}  // namespace pm::plugin
+}  // namespace bdsm::plugin

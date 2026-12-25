@@ -20,7 +20,7 @@
        active_.store(PoolKind::none, std::memory_order_relaxed);
 @@ -554,6 +556,7 @@
    /// The host's block of `n` samples begins; `offline_now`: isNonRealtime() as it is now.
-   void begin_block(int n, bool offline_now) noexcept PM_NONBLOCKING {
+   void begin_block(int n, bool offline_now) noexcept BDSM_NONBLOCKING {
      caller_.publish();
 +    last_caller_.store(w17_me());  // W17
      if (n > 0) add(span_.host_blocks);
@@ -29,12 +29,12 @@
 @@ -713,6 +716,8 @@
    }
  
-   PM_POOLS_ESCAPE_BEGIN
+   BDSM_POOLS_ESCAPE_BEGIN
 +  /// W17: the calling thread
-+  [[nodiscard]] static std::thread::id w17_me() noexcept PM_NONBLOCKING { return std::this_thread::get_id(); }
++  [[nodiscard]] static std::thread::id w17_me() noexcept BDSM_NONBLOCKING { return std::this_thread::get_id(); }
    /// The clock of the interval's stamps, mach_absolute_time: a register and a page the kernel shares, no
    /// system call, but not annotated so (escape.hpp, the marks' second use). 0 elsewhere.
-   [[nodiscard]] static std::uint64_t abs_now() noexcept PM_NONBLOCKING {
+   [[nodiscard]] static std::uint64_t abs_now() noexcept BDSM_NONBLOCKING {
 @@ -976,6 +981,7 @@
    std::atomic<Allowed> allowed_{Allowed{}};       ///< the participants by the user's choice
    std::atomic<bool> mismatch_{false};             ///< it is not the one for this caller

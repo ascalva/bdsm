@@ -48,19 +48,19 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/assembly_process.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/assemblies/assembly_process.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "job_fixture.hpp"
 #include "t21/records.hpp"
@@ -76,18 +76,18 @@ namespace {
 /// Records of a and b (T21's records: every state the parts show) as of sample k, compared on bit
 /// patterns; an empty string when equal, else the first difference named in full.
 template <class T>
-std::string compare_records(const pm::t21::Recorder<T>& ra, const pm::t21::Recorder<T>& rb, std::int64_t k,
-                            bool audit) {
+std::string compare_records(const bdsm::t21::Recorder<T>& ra, const bdsm::t21::Recorder<T>& rb,
+                            std::int64_t k, bool audit) {
   std::vector<std::uint64_t> sa(ra.slot_words(), 0);
   std::vector<std::uint64_t> sb(rb.slot_words(), 0);
   ra.fill_begin(sa, k, audit);
   ra.fill_end(sa, k, audit);
   rb.fill_begin(sb, k, audit);
   rb.fill_end(sb, k, audit);
-  pm::t21::Comparison c;
-  pm::t21::compare_slot(ra, sa, sb, c);
+  bdsm::t21::Comparison c;
+  bdsm::t21::compare_slot(ra, sa, sb, c);
   if (c.structure_errors > 0) return std::string("records that do not line up: ") + c.structure;
-  if (c.differing_words > 0) return pm::t21::describe(c.first);
+  if (c.differing_words > 0) return bdsm::t21::describe(c.first);
   return {};
 }
 
@@ -118,19 +118,19 @@ struct NotingObserver {
     y = buf.data();
     used = 0;
   }
-  void note(const char* f) noexcept PM_NONBLOCKING {
+  void note(const char* f) noexcept BDSM_NONBLOCKING {
     if (fault == nullptr) fault = f;
   }
-  void begin_sample(int k, bool audited) noexcept PM_NONBLOCKING {
+  void begin_sample(int k, bool audited) noexcept BDSM_NONBLOCKING {
     if (k != begun || steps != begun || audited != audit) note("begin out of order");
     if (!deferred && ended != begun) note("begin before the last sample's end");
     ++begun;
   }
-  void stepped(int k, bool audited) noexcept PM_NONBLOCKING {
+  void stepped(int k, bool audited) noexcept BDSM_NONBLOCKING {
     if (k != steps || begun != steps + 1 || audited != audit) note("step out of order");
     ++steps;
   }
-  void end_sample(int k, bool audited, std::span<const double> v) noexcept PM_NONBLOCKING {
+  void end_sample(int k, bool audited, std::span<const double> v) noexcept BDSM_NONBLOCKING {
     if (k != ended || steps <= ended || steps != begun || audited != audit) note("end out of order");
     if (!deferred && steps != ended + 1) note("end after a later sample's step");
     if (steps - ended > most_behind) most_behind = steps - ended;
@@ -145,18 +145,18 @@ struct NotingObserver {
 };
 
 /// An observer without a stepped, which is optional, and five whose stepped process() would never call
-/// (pm::ObservesSteps), so that they are refused at compile time (pm::StepsAsDocumented): one that may throw,
-/// one that takes the sample alone, one that takes the outputs too, one that takes a pointer (which a literal
-/// 0 would pass for), and a private one.
+/// (bdsm::ObservesSteps), so that they are refused at compile time (bdsm::StepsAsDocumented): one that may
+/// throw, one that takes the sample alone, one that takes the outputs too, one that takes a pointer (which a
+/// literal 0 would pass for), and a private one.
 struct NoSteps {
-  void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
-  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept PM_NONBLOCKING {}
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept BDSM_NONBLOCKING {}
+  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept BDSM_NONBLOCKING {}
 };
 struct ThrowingSteps : NoSteps {
   void stepped(int /*k*/, bool /*audited*/) {}
 };
-static_assert(pm::ObservesSteps<NotingObserver> && pm::StepsAsDocumented<NotingObserver>);
-static_assert(!pm::ObservesSteps<NoSteps> && pm::StepsAsDocumented<NoSteps>);
+static_assert(bdsm::ObservesSteps<NotingObserver> && bdsm::StepsAsDocumented<NotingObserver>);
+static_assert(!bdsm::ObservesSteps<NoSteps> && bdsm::StepsAsDocumented<NoSteps>);
 struct SampleSteps : NoSteps {
   void stepped(int /*k*/) noexcept {}
 };
@@ -169,9 +169,9 @@ struct PointerSteps : NoSteps {
 class HiddenSteps : public NoSteps {
   void stepped(int /*k*/, bool /*audited*/) noexcept {}
 };
-static_assert(!pm::StepsAsDocumented<ThrowingSteps> && !pm::StepsAsDocumented<SampleSteps> &&
-              !pm::StepsAsDocumented<OutputSteps> && !pm::StepsAsDocumented<PointerSteps> &&
-              !pm::StepsAsDocumented<HiddenSteps>);
+static_assert(!bdsm::StepsAsDocumented<ThrowingSteps> && !bdsm::StepsAsDocumented<SampleSteps> &&
+              !bdsm::StepsAsDocumented<OutputSteps> && !bdsm::StepsAsDocumented<PointerSteps> &&
+              !bdsm::StepsAsDocumented<HiddenSteps>);
 
 /// Observers without a stepped, of shapes a lookup that derives from them could refuse, or draw a warning
 /// from: an interface (virtual functions, its destructor protected), one that only it may destroy (a private
@@ -180,8 +180,8 @@ static_assert(!pm::StepsAsDocumented<ThrowingSteps> && !pm::StepsAsDocumented<Sa
 /// beside a virtual destructor: refused.
 class SinkInterface {
  public:
-  virtual void begin_sample(int k, bool audited) noexcept PM_NONBLOCKING = 0;
-  virtual void end_sample(int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING = 0;
+  virtual void begin_sample(int k, bool audited) noexcept BDSM_NONBLOCKING = 0;
+  virtual void end_sample(int k, bool audited, std::span<const double> y) noexcept BDSM_NONBLOCKING = 0;
 
  protected:
   ~SinkInterface() = default;
@@ -198,7 +198,7 @@ union UnionSink {
 };
 class SinkWithSampleSteps : public SinkInterface {
  public:
-  virtual void stepped(int k) noexcept PM_NONBLOCKING = 0;
+  virtual void stepped(int k) noexcept BDSM_NONBLOCKING = 0;
 
  protected:
   ~SinkWithSampleSteps() = default;
@@ -207,11 +207,11 @@ struct FinalSink final : NoSteps {};
 struct VirtualThrowingSteps : ThrowingSteps {
   virtual ~VirtualThrowingSteps() = default;
 };
-static_assert(pm::StepsAsDocumented<SinkInterface> && pm::StepsAsDocumented<SelfOwnedSink> &&
-              pm::StepsAsDocumented<EndlessSink> && pm::StepsAsDocumented<UnionSink> &&
-              pm::StepsAsDocumented<FinalSink> && pm::StepsAsDocumented<const NoSteps>);
-static_assert(!pm::StepsAsDocumented<SinkWithSampleSteps> && !pm::StepsAsDocumented<const HiddenSteps> &&
-              !pm::StepsAsDocumented<VirtualThrowingSteps>);
+static_assert(bdsm::StepsAsDocumented<SinkInterface> && bdsm::StepsAsDocumented<SelfOwnedSink> &&
+              bdsm::StepsAsDocumented<EndlessSink> && bdsm::StepsAsDocumented<UnionSink> &&
+              bdsm::StepsAsDocumented<FinalSink> && bdsm::StepsAsDocumented<const NoSteps>);
+static_assert(!bdsm::StepsAsDocumented<SinkWithSampleSteps> && !bdsm::StepsAsDocumented<const HiddenSteps> &&
+              !bdsm::StepsAsDocumented<VirtualThrowingSteps>);
 
 /// The bits of x as float equal f's.
 bool same_float(double x, float f) {
@@ -261,7 +261,7 @@ struct Covered {
 template <class T, class Part>
 Covered observer_lockstep(Part& a, Part& b, Part& c, std::int64_t samples, int max_block,
                           std::uint64_t seed) {
-  const pm::t21::Recorder<T> ra(a.parts), rb(b.parts), rc(c.parts);
+  const bdsm::t21::Recorder<T> ra(a.parts), rb(b.parts), rc(c.parts);
   REQUIRE(ra.same_layouts(rb));
   REQUIRE(ra.same_layouts(rc));
   NotingObserver ob, oc;
@@ -286,11 +286,11 @@ Covered observer_lockstep(Part& a, Part& b, Part& c, std::int64_t samples, int m
     ob.start(audit, n);
     oc.start(audit, n);
     if (audit) {
-      a.template run<true>(n, true, static_cast<pm::NoSampleObserver*>(nullptr));
+      a.template run<true>(n, true, static_cast<bdsm::NoSampleObserver*>(nullptr));
       b.template run<true>(n, true, &ob);
       c.template run<true>(n, false, &oc);
     } else {
-      a.template run<false>(n, true, static_cast<pm::NoSampleObserver*>(nullptr));
+      a.template run<false>(n, true, static_cast<bdsm::NoSampleObserver*>(nullptr));
       b.template run<false>(n, true, &ob);
       c.template run<false>(n, false, &oc);
     }
@@ -343,26 +343,26 @@ struct ChordPart {
   static constexpr int kWidth = 1;     ///< the observer's values per sample: the output
   static constexpr int kChannels = 1;  ///< of which output channels
   int bound = 1;                       ///< the chord's participant bound (KeyChordSpec::max_participants)
-  pm::BoardRanges ranges{};            ///< its board's split in its jobs (KeyChordSpec::board_ranges)
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::KeyChord<T>> chord;
-  pm::t21::Parts<T> parts;
+  bdsm::BoardRanges ranges{};          ///< its board's split in its jobs (KeyChordSpec::board_ranges)
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::KeyChord<T>> chord;
+  bdsm::t21::Parts<T> parts;
   std::vector<float> out;
   void build(int max_block) {
-    pm::KeyChordSpec cs;
+    bdsm::KeyChordSpec cs;
     cs.max_participants = bound;
     cs.board_ranges = ranges;
     cs.keys = 3;
     const int notes[3] = {84, 96, 103};
     const int ks[3] = {0, 3, 2};
     for (int k = 0; k < 3; ++k) {
-      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k] = bdsm::default_piano_key(notes[k], cs.fs);
       cs.key[k].unison = 2;
       cs.key[k].substeps = ks[k];
     }
-    arena = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
-    chord = std::make_unique<pm::KeyChord<T>>();
-    REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::KeyChord<T>::required_bytes(cs));
+    chord = std::make_unique<bdsm::KeyChord<T>>();
+    REQUIRE(chord->init(*arena, cs) == bdsm::Status::ok);
     parts.chords = {chord.get()};
     size(max_block);
   }
@@ -386,9 +386,9 @@ struct ChordPart {
   }
   [[nodiscard]] float out_at(int k, int /*j*/) const { return out[static_cast<std::size_t>(k)]; }
   [[nodiscard]] int keys() const { return 3; }
-  [[nodiscard]] bool caught(int key) const { return pm::ClusterTestAccess::caught(*chord, key); }
+  [[nodiscard]] bool caught(int key) const { return bdsm::ClusterTestAccess::caught(*chord, key); }
   [[nodiscard]] double max_balance_error() const { return chord->max_balance_error(); }
-  pm::KeyChord<T>& assembly() { return *chord; }
+  bdsm::KeyChord<T>& assembly() { return *chord; }
 };
 
 /// A StringKey of MIDI `note` (default_piano_key, unison 3) at the host rate (K = 0) or sub-stepped at K,
@@ -405,23 +405,23 @@ struct StringKeyPart {
   int substeps = 0;
   bool damper = false;
   int bound = 1;  ///< the key's participant bound (StringKeySpec::max_participants)
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::StringKey<T>> key;
-  pm::t21::Parts<T> parts;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::StringKey<T>> key;
+  bdsm::t21::Parts<T> parts;
   std::vector<float> out, tf;  ///< the output and the float telemetry (kFloats buffers of out's length)
   std::vector<double> energy, balance;
   /// The telemetry the calls are handed, the two in turn, each pointing at its call's samples: a
   /// call's struct is not the last call's.
-  pm::KeyTelemetry tel[2];
+  bdsm::KeyTelemetry tel[2];
   int calls = 0;  ///< run() calls so far
   void build(int max_block) {
-    pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+    bdsm::StringKeySpec spec = bdsm::default_piano_key(note, 48000.0);
     spec.max_participants = bound;
     spec.substeps = substeps;
-    if (damper) spec.damper = pm::default_piano_damper(note);
-    arena = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(spec));
-    key = std::make_unique<pm::StringKey<T>>();
-    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    if (damper) spec.damper = bdsm::default_piano_damper(note);
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<T>::required_bytes(spec));
+    key = std::make_unique<bdsm::StringKey<T>>();
+    REQUIRE(key->init(*arena, spec) == bdsm::Status::ok);
     parts.string_keys = {key.get()};
     size(max_block);
   }
@@ -435,11 +435,11 @@ struct StringKeyPart {
   }
   void events(std::int64_t k) {
     const bool d = damper;
-    if ((k == 0 || k == 1920) && d) REQUIRE(key->damper().lift_now(0) == pm::Status::ok);
+    if ((k == 0 || k == 1920) && d) REQUIRE(key->damper().lift_now(0) == bdsm::Status::ok);
     if (k == 0) REQUIRE(key->strike_velocity(100.0));
     if (k == 1920) REQUIRE(key->strike_velocity(60.0));
     if (!d) return;
-    if (k >= 960 && k <= 1280 && (k - 960) % pm::kControlPeriod == 0) {
+    if (k >= 960 && k <= 1280 && (k - 960) % bdsm::kControlPeriod == 0) {
       const double x = static_cast<double>(k - 960) / 320.0;
       (void)key->damper().set_engagement(0, x * x * (3.0 - 2.0 * x));
     }
@@ -449,7 +449,7 @@ struct StringKeyPart {
   [[nodiscard]] bool event_at(std::int64_t k) const {
     if (k == 0 || k == 1920) return true;
     return damper &&
-           ((k >= 960 && k <= 1280 && (k - 960) % pm::kControlPeriod == 0) || k == 1600 || k == 2400);
+           ((k >= 960 && k <= 1280 && (k - 960) % bdsm::kControlPeriod == 0) || k == 1600 || k == 2400);
   }
   /// One process() call of n samples, observed by obs (nullable), writing from sample `at` of the
   /// buffers: with `buffers`, the output and (with `telemetry`) every telemetry output; without, none.
@@ -457,9 +457,9 @@ struct StringKeyPart {
   void run(int n, bool buffers, Obs* obs, int at = 0, bool telemetry = true) {
     const std::size_t m = out.size();
     float* f = tf.data() + at;
-    pm::KeyTelemetry& t = tel[calls++ % 2];
-    t = pm::KeyTelemetry{f,         f + m,     f + 2 * m,          f + 3 * m,          f + 4 * m,
-                         f + 5 * m, f + 6 * m, energy.data() + at, balance.data() + at};
+    bdsm::KeyTelemetry& t = tel[calls++ % 2];
+    t = bdsm::KeyTelemetry{f,         f + m,     f + 2 * m,          f + 3 * m,          f + 4 * m,
+                           f + 5 * m, f + 6 * m, energy.data() + at, balance.data() + at};
     if (buffers)
       key->template process<Audit>(out.data() + at, n, telemetry ? &t : nullptr, obs);
     else
@@ -477,9 +477,9 @@ struct StringKeyPart {
   }
   [[nodiscard]] float out_at(int k, int /*j*/) const { return out[static_cast<std::size_t>(k)]; }
   [[nodiscard]] int keys() const { return 1; }
-  [[nodiscard]] bool caught(int /*key*/) const { return pm::ClusterTestAccess::caught(*key); }
+  [[nodiscard]] bool caught(int /*key*/) const { return bdsm::ClusterTestAccess::caught(*key); }
   [[nodiscard]] double max_balance_error() const { return key->max_balance_error(); }
-  pm::StringKey<T>& assembly() { return *key; }
+  bdsm::StringKey<T>& assembly() { return *key; }
 };
 
 /// A BridgeKey of MIDI 60 (default_bridge_key: the board stand-in, its 32 high-band elements, the FDN
@@ -496,63 +496,63 @@ struct StringKeyPart {
 /// telemetry it records none (the job lockstep's calls, both twins alike).
 template <class T>
 struct BridgeKeyPart {
-  static constexpr int kWidth = pm::BridgeKey<T>::kObserved;
+  static constexpr int kWidth = bdsm::BridgeKey<T>::kObserved;
   static constexpr int kChannels = 2;
   static constexpr int kFloats = 8;   ///< vertical, horizontal, volume, force, radiation 0-1, fdn 0-1
   static constexpr int kDoubles = 4;  ///< energy, balance_error, high_band, fdn_energy
   static constexpr int kMaxDrive = 64;
   bool proxy = false;
-  bool bare = false;         ///< the proxy on a board without volume weights, without the FDN
-  bool given = false;        ///< on a board's description (as `bare`), not on the key's own stand-in
-  bool fdn = true;           ///< with the FDN tail (BridgeKeySpec::fdn), where not `bare`
-  bool elements = true;      ///< with the board's high-band elements (without them no FDN either)
-  int note = 60;             ///< the key's MIDI note
-  int substeps = 0;          ///< its sub-steps K (its key spec's): 0, at the host rate
-  int bound = 1;             ///< the key's participant bound (its key spec's max_participants)
-  pm::BoardRanges ranges{};  ///< its board's split in its jobs (BridgeKeySpec::board_ranges)
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::BridgeKey<T>> key;
-  pm::FdnDriveBuffer drive;
+  bool bare = false;           ///< the proxy on a board without volume weights, without the FDN
+  bool given = false;          ///< on a board's description (as `bare`), not on the key's own stand-in
+  bool fdn = true;             ///< with the FDN tail (BridgeKeySpec::fdn), where not `bare`
+  bool elements = true;        ///< with the board's high-band elements (without them no FDN either)
+  int note = 60;               ///< the key's MIDI note
+  int substeps = 0;            ///< its sub-steps K (its key spec's): 0, at the host rate
+  int bound = 1;               ///< the key's participant bound (its key spec's max_participants)
+  bdsm::BoardRanges ranges{};  ///< its board's split in its jobs (BridgeKeySpec::board_ranges)
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::BridgeKey<T>> key;
+  bdsm::FdnDriveBuffer drive;
   int channels = 0;
   int calls = 0;
-  pm::t21::Parts<T> parts;
+  bdsm::t21::Parts<T> parts;
   std::vector<float> out0, out1, tf, frames;  ///< the channels, the float telemetry, the drive frames
   std::vector<double> td;                     ///< the double telemetry
   /// The telemetry the calls are handed, the two in turn, each pointing at its call's samples: a
   /// call's struct is not the last call's.
-  pm::BridgeKeyTelemetry tel[2];
+  bdsm::BridgeKeyTelemetry tel[2];
   /// The key built, its drive buffer for calls of up to max_block samples, its buffers max_block
   /// samples long. A part built before is built again as it now stands: the same key, initialized again
   /// on its arena, reset, so that its new parts are carved over its last ones (the first build's arena
   /// has `room` bytes at least).
   void build(int max_block, std::size_t room = 0) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(note, 48000.0);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(note, 48000.0);
     spec.key.substeps = substeps;
     spec.key.max_participants = bound;
     spec.board_ranges = ranges;
-    if (proxy || bare) spec.output = pm::BridgeKeyOutput::volume_velocity;
+    if (proxy || bare) spec.output = bdsm::BridgeKeyOutput::volume_velocity;
     spec.fdn = fdn && !bare;
     spec.high_band = elements;
     const bool described = given || bare;
     // The stand-in, built here so that its description can lose its weights; init() copies what it keeps.
-    const pm::BoardStandinSpec ss = pm::default_board_standin();
-    pm::HeapArena board_arena(pm::StandinBoard::required_bytes(ss));
-    pm::StandinBoard board;
-    REQUIRE(board.init(board_arena, ss) == pm::Status::ok);
-    pm::BoardDescription d = board.description();
+    const bdsm::BoardStandinSpec ss = bdsm::default_board_standin();
+    bdsm::HeapArena board_arena(bdsm::StandinBoard::required_bytes(ss));
+    bdsm::StandinBoard board;
+    REQUIRE(board.init(board_arena, ss) == bdsm::Status::ok);
+    bdsm::BoardDescription d = board.description();
     if (bare) d.volume_m2 = {};
     const std::size_t bytes =
-        described ? pm::BridgeKey<T>::required_bytes(spec, d) : pm::BridgeKey<T>::required_bytes(spec);
+        described ? bdsm::BridgeKey<T>::required_bytes(spec, d) : bdsm::BridgeKey<T>::required_bytes(spec);
     REQUIRE(bytes > 0);
     if (key == nullptr) {
-      arena = std::make_unique<pm::HeapArena>(
-          std::max(room, bytes + pm::FdnDriveBuffer::required_bytes(kMaxDrive, max_block)));
-      key = std::make_unique<pm::BridgeKey<T>>();
+      arena = std::make_unique<bdsm::HeapArena>(
+          std::max(room, bytes + bdsm::FdnDriveBuffer::required_bytes(kMaxDrive, max_block)));
+      key = std::make_unique<bdsm::BridgeKey<T>>();
     } else {
       key->cluster().quiesce();  // before its arena is reset (Cluster::init); init() then unbinds it
       arena->reset();
     }
-    REQUIRE((described ? key->init(*arena, spec, d) : key->init(*arena, spec)) == pm::Status::ok);
+    REQUIRE((described ? key->init(*arena, spec, d) : key->init(*arena, spec)) == bdsm::Status::ok);
     REQUIRE(key->bridge().volume_velocity_available() == !bare);
     // The network and the stand-in this init() made, or none: a former init()'s dropped, so that no call on
     // them reaches the memory they lay in (energy() and clear() of a key at rest change nothing) or shows
@@ -569,7 +569,7 @@ struct BridgeKeyPart {
     channels = key->bridge().high_band_elements();
     REQUIRE((channels > 0) == elements);
     REQUIRE(channels <= kMaxDrive);
-    if (elements) REQUIRE(drive.init(*arena, channels, max_block) == pm::Status::ok);
+    if (elements) REQUIRE(drive.init(*arena, channels, max_block) == bdsm::Status::ok);
     parts.bridge_keys = {key.get()};
     size(max_block);
   }
@@ -595,8 +595,8 @@ struct BridgeKeyPart {
     const std::size_t m = out0.size();
     float* f = tf.data() + at;
     double* d = td.data() + at;
-    pm::BridgeKeyTelemetry& t = tel[calls % 2];
-    t = pm::BridgeKeyTelemetry{};
+    bdsm::BridgeKeyTelemetry& t = tel[calls % 2];
+    t = bdsm::BridgeKeyTelemetry{};
     t.vertical = f;
     t.horizontal = f + m;
     t.volume = f + 2 * m;
@@ -640,9 +640,9 @@ struct BridgeKeyPart {
     return (j == 0 ? out0 : out1)[static_cast<std::size_t>(k)];
   }
   [[nodiscard]] int keys() const { return 1; }
-  [[nodiscard]] bool caught(int /*key*/) const { return pm::ClusterTestAccess::caught(*key); }
+  [[nodiscard]] bool caught(int /*key*/) const { return bdsm::ClusterTestAccess::caught(*key); }
   [[nodiscard]] double max_balance_error() const { return key->max_balance_error(); }
-  pm::BridgeKey<T>& assembly() { return *key; }
+  bdsm::BridgeKey<T>& assembly() { return *key; }
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -675,9 +675,9 @@ struct JobCovered {
 /// last job status ok), its last job as its plan has it (no fault: a phase the protocol refused would run
 /// on the driver, with the same bits). `tick` feeds a watchdog.
 template <class T, class Part, class Tick>
-JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std::int64_t samples,
+JobCovered job_lockstep(Part& a, Part& b, bdsm::rt::Executor& ex, int max_cap, std::int64_t samples,
                         int max_block, std::uint64_t seed, Tick&& tick) {
-  const pm::t21::Recorder<T> ra(a.parts), rb(b.parts);
+  const bdsm::t21::Recorder<T> ra(a.parts), rb(b.parts);
   REQUIRE(ra.same_layouts(rb));
   REQUIRE(b.assembly().executor_bound());
   a.size(static_cast<int>(samples));
@@ -707,8 +707,8 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
     n = static_cast<int>(std::min<std::int64_t>(n, samples - k));
     const bool audit = (rng() & 1U) != 0;
     const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(max_cap));
-    REQUIRE(b.assembly().set_job_participants(cap) == pm::Status::ok);
-    const bool multi = n > pm::samples_to_tick(b.assembly().cluster().sample_time());
+    REQUIRE(b.assembly().set_job_participants(cap) == bdsm::Status::ok);
+    const bool multi = n > bdsm::samples_to_tick(b.assembly().cluster().sample_time());
     // What this call is handed (the comment above): where it writes, which observer, which buffers.
     const int at = static_cast<int>(k);
     const int pick = cov.calls % 3;                        // the observer handed on: 0, 1, or none (2)
@@ -720,7 +720,7 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
     }
     NotingObserver* const pa = pick < 2 ? &oa[pick] : nullptr;
     NotingObserver* const pb = pick < 2 ? &ob[pick] : nullptr;
-    REQUIRE(ex.begin_block(++block, cap) == pm::Status::ok);
+    REQUIRE(ex.begin_block(++block, cap) == bdsm::Status::ok);
     if (audit) {
       a.template run<true>(n, buffers, pa, at, telemetry);
       b.template run<true>(n, buffers, pb, at, telemetry);
@@ -731,8 +731,8 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
     ex.end_block();
     INFO("call at " << k << ", " << n << " samples, audit " << audit << ", cap " << cap << ", observer "
                     << pick << ", buffers " << buffers << ", telemetry " << telemetry);
-    REQUIRE(b.assembly().last_job_status() == pm::Status::ok);
-    REQUIRE(b.assembly().cluster().last_job_fault() == pm::Status::ok);
+    REQUIRE(b.assembly().last_job_status() == bdsm::Status::ok);
+    REQUIRE(b.assembly().cluster().last_job_fault() == bdsm::Status::ok);
     for (int i = 0; i < 2; ++i) {
       INFO("observer " << i);
       const int seen = i == pick ? n : 0;  // the one handed on sees the call's samples, the other none
@@ -769,7 +769,7 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
 /// calls, `throws` catches, and more than six calls (so that each thing job_lockstep varies per call
 /// varies); and a BridgeKey's outputs trailing its cluster exactly when its bound is above 1.
 template <class T, class Part, class Wait, class Make, class Tick>
-void job_run(pm::rt::Executor& ex, int max_cap, std::int64_t samples, std::uint64_t seed, int throws,
+void job_run(bdsm::rt::Executor& ex, int max_cap, std::int64_t samples, std::uint64_t seed, int throws,
              Make&& make, Tick&& tick) {
   Part a, b;
   a.bound = b.bound = 8;
@@ -778,10 +778,10 @@ void job_run(pm::rt::Executor& ex, int max_cap, std::int64_t samples, std::uint6
   a.build(97);
   b.build(97);
   CHECK_FALSE(outputs_deferred(std::as_const(b.assembly())));  // unbound
-  REQUIRE(b.assembly().template bind_executor<Wait>(ex) == pm::Status::ok);
+  REQUIRE(b.assembly().template bind_executor<Wait>(ex) == bdsm::Status::ok);
   constexpr bool kBridgeKey = std::is_same_v<Part, BridgeKeyPart<T>>;
   if constexpr (requires { b.ranges; }) {  // the board's split, as asked
-    const pm::ClusterPlan& p = b.assembly().cluster().job_plan();
+    const bdsm::ClusterPlan& p = b.assembly().cluster().job_plan();
     REQUIRE(p.mode_ranges() == (b.ranges.whole() ? 0 : b.ranges.modes));
     REQUIRE(p.port_ranges() == (b.ranges.whole() ? 0 : b.ranges.ports));
   }
@@ -885,8 +885,8 @@ TEMPLATE_TEST_CASE(
 // tolerance.
 TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits, serial executors",
                    "[assembly][job]", float, double) {
-  using pm::rt::SerialSync;
-  using pm::rt::SpinWait;
+  using bdsm::rt::SerialSync;
+  using bdsm::rt::SpinWait;
   const auto none = [] {};
   const auto chord = [](ChordPart<TestType>&) {};
   const auto split_chord = [](ChordPart<TestType>& p) { p.ranges = {5, 7}; };
@@ -916,9 +916,9 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
   };
   for (int mode = 0; mode < 3; ++mode) {
     INFO("mode " << mode);
-    pm::rt::SerialExecutor serial;  // before the parts, which quiesce it as they go
-    pmtest::job::LoneExecutor lone(8);
-    pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+    bdsm::rt::SerialExecutor serial;  // before the parts, which quiesce it as they go
+    bdsmtest::job::LoneExecutor lone(8);
+    bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
     const int cap = mode == 2 ? 8 : 1;
     const std::uint64_t seed = 900U + static_cast<std::uint64_t>(mode);
     if (mode == 0) {
@@ -952,11 +952,11 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
 // beside the caller, which runs the driver and the assemblies' hooks), the hooked spin policy and every
 // seeded control on (workers late, absent, delayed inside units and before claims, a perturbed claim
 // order, the straggler), and the caller under flush-to-zero (DenormalGuard) at odd P, which the workers
-// take from it: P = 2 .. pmtest::pool::max_spin_p() (8 at most, the twins' bound; 4 under ThreadSanitizer
-// unless PM_P3_MAX_P says more; never above the cores), a random cap per call; and the workers ran units. The
-// wired key, whose outputs trail its cluster, also, at P = 2 and 3, with every worker held until the caller
-// has left the job (caller_first: the caller takes the trailing unit itself, so it never waits on a worker
-// that has not come). The chord's board split 4 x 5 at even P, the wired key's at odd P. No race
+// take from it: P = 2 .. bdsmtest::pool::max_spin_p() (8 at most, the twins' bound; 4 under ThreadSanitizer
+// unless BDSM_P3_MAX_P says more; never above the cores), a random cap per call; and the workers ran units.
+// The wired key, whose outputs trail its cluster, also, at P = 2 and 3, with every worker held until the
+// caller has left the job (caller_first: the caller takes the trailing unit itself, so it never waits on a
+// worker that has not come). The chord's board split 4 x 5 at even P, the wired key's at odd P. No race
 // (ThreadSanitizer, in the tsan label), no hang (the watchdog). Method: job_lockstep() on the chord (1,600
 // samples: the three first throws caught, the restrikes at 1,500 and 1,530 still in flight), the
 // sub-stepped damped key (2,000: the first throw caught, the restrike at 1,920 in flight), the wired
@@ -965,23 +965,24 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
 TEMPLATE_TEST_CASE(
     "the assemblies through jobs give the serial process()'s bits with the test pool's threads",
     "[assembly][job][tsan]", float, double) {
-  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
   using W = typename Pool::Wait;
-  const int max_p = std::min(8, pmtest::pool::max_spin_p());
+  const int max_p = std::min(8, bdsmtest::pool::max_spin_p());
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   for (int P = 2; P <= max_p; ++P) {
     INFO("P " << P);
     typename Pool::Options o;
     o.workers = P - 1;
-    o.controls = pmtest::pool::all_controls(700U + static_cast<std::uint64_t>(P));
+    o.controls = bdsmtest::pool::all_controls(700U + static_cast<std::uint64_t>(P));
     Pool pool(o);  // before the parts: they quiesce it as they go
-    pmtest::Watchdog wd("the assemblies through jobs with threads", [&pool](std::FILE* f) { pool.dump(f); });
+    bdsmtest::Watchdog wd("the assemblies through jobs with threads",
+                          [&pool](std::FILE* f) { pool.dump(f); });
     const auto tick = [&wd] { wd.tick(); };
-    std::optional<pm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
+    std::optional<bdsm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
     if (P % 2 == 1) ftz.emplace();
     const std::uint64_t seed = 1000U + 100U * static_cast<std::uint64_t>(P);
-    const pm::BoardRanges whole{};
-    const pm::BoardRanges split{4, 5};
+    const bdsm::BoardRanges whole{};
+    const bdsm::BoardRanges split{4, 5};
     job_run<TestType, ChordPart<TestType>, W>(
         pool, P, 1600, seed, 3, [&](ChordPart<TestType>& p) { p.ranges = P % 2 == 0 ? split : whole; }, tick);
     job_run<TestType, StringKeyPart<TestType>, W>(
@@ -1005,10 +1006,10 @@ TEMPLATE_TEST_CASE(
     if (P <= 3) {
       typename Pool::Options of;
       of.workers = P - 1;
-      of.controls = pmtest::pool::all_controls(750U + static_cast<std::uint64_t>(P),
-                                               pmtest::pool::Serialize::caller_first);
+      of.controls = bdsmtest::pool::all_controls(750U + static_cast<std::uint64_t>(P),
+                                                 bdsmtest::pool::Serialize::caller_first);
       Pool first(of);
-      pmtest::Watchdog wf("the wired key, the caller first", [&first](std::FILE* f) { first.dump(f); });
+      bdsmtest::Watchdog wf("the wired key, the caller first", [&first](std::FILE* f) { first.dump(f); });
       job_run<TestType, BridgeKeyPart<TestType>, W>(
           first, P, 1500, seed + 30, 1, [](BridgeKeyPart<TestType>&) {}, [&wf] { wf.tick(); });
     }
@@ -1034,49 +1035,49 @@ TEMPLATE_TEST_CASE(
 TEMPLATE_TEST_CASE(
     "binding an assembly: refusals, unbinding, init(), a call outside a block, the participants",
     "[assembly][job][bind]", float, double) {
-  using pm::rt::SerialSync;
-  using pm::rt::SpinWait;
-  pm::rt::SerialExecutor serial;  // before the keys, which quiesce it as they go
-  pmtest::job::LoneExecutor lone(4);
-  pmtest::job::LoneExecutor big(9);
-  pm::NoSampleObserver* const none = nullptr;
+  using bdsm::rt::SerialSync;
+  using bdsm::rt::SpinWait;
+  bdsm::rt::SerialExecutor serial;  // before the keys, which quiesce it as they go
+  bdsmtest::job::LoneExecutor lone(4);
+  bdsmtest::job::LoneExecutor big(9);
+  bdsm::NoSampleObserver* const none = nullptr;
   // Not ready: a key never built.
   {
-    pm::StringKey<TestType> idle;
-    CHECK(idle.template bind_executor<SerialSync>(serial) == pm::Status::not_ready);
+    bdsm::StringKey<TestType> idle;
+    CHECK(idle.template bind_executor<SerialSync>(serial) == bdsm::Status::not_ready);
     CHECK_FALSE(idle.executor_bound());
-    CHECK(idle.set_job_participants(1) == pm::Status::not_ready);
+    CHECK(idle.set_job_participants(1) == bdsm::Status::not_ready);
   }
   StringKeyPart<TestType> a, b;
   a.bound = b.bound = 4;
   a.build(97);
   b.build(97);
   // Refusals: above the bound; SerialSync on four participants. Nothing bound.
-  CHECK(b.key->template bind_executor<SpinWait>(big) == pm::Status::invalid_argument);
-  CHECK(b.key->template bind_executor<SerialSync>(lone) == pm::Status::invalid_argument);
+  CHECK(b.key->template bind_executor<SpinWait>(big) == bdsm::Status::invalid_argument);
+  CHECK(b.key->template bind_executor<SerialSync>(lone) == bdsm::Status::invalid_argument);
   CHECK_FALSE(b.key->executor_bound());
-  CHECK(b.key->set_job_participants(1) == pm::Status::not_ready);
+  CHECK(b.key->set_job_participants(1) == bdsm::Status::not_ready);
   // The cap: bound to four participants, 1-4 taken, 0 and 5 refused, the cap unchanged.
-  REQUIRE(b.key->template bind_executor<SpinWait>(lone) == pm::Status::ok);
+  REQUIRE(b.key->template bind_executor<SpinWait>(lone) == bdsm::Status::ok);
   CHECK(b.key->executor_bound());
   CHECK(b.key->job_participants() == 4);
-  CHECK(b.key->set_job_participants(0) == pm::Status::invalid_argument);
-  CHECK(b.key->set_job_participants(5) == pm::Status::invalid_argument);
+  CHECK(b.key->set_job_participants(0) == bdsm::Status::invalid_argument);
+  CHECK(b.key->set_job_participants(5) == bdsm::Status::invalid_argument);
   CHECK(b.key->job_participants() == 4);
-  CHECK(b.key->set_job_participants(3) == pm::Status::ok);
+  CHECK(b.key->set_job_participants(3) == bdsm::Status::ok);
   CHECK(b.key->job_participants() == 3);
   // Bound again, to the serial executor with SerialSync: the cap becomes its one participant.
-  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == bdsm::Status::ok);
   CHECK(b.key->job_participants() == 1);
   std::int64_t k = 0;
   const auto step_both = [&](StringKeyPart<TestType>& x, StringKeyPart<TestType>& y, int n, bool in_block,
                              bool audit) {
-    const pm::t21::Recorder<TestType> rx(x.parts), ry(y.parts);
+    const bdsm::t21::Recorder<TestType> rx(x.parts), ry(y.parts);
     if (audit)
       x.template run<true>(n, true, none);
     else
       x.template run<false>(n, true, none);
-    if (in_block) REQUIRE(serial.begin_block(static_cast<std::uint64_t>(k) + 1, 1) == pm::Status::ok);
+    if (in_block) REQUIRE(serial.begin_block(static_cast<std::uint64_t>(k) + 1, 1) == bdsm::Status::ok);
     if (audit)
       y.template run<true>(n, true, none);
     else
@@ -1094,17 +1095,17 @@ TEMPLATE_TEST_CASE(
   std::uint64_t g = serial.generation();
   step_both(a, b, 75, true, true);
   CHECK(serial.generation() - g == 3);
-  CHECK(b.key->last_job_status() == pm::Status::ok);
+  CHECK(b.key->last_job_status() == bdsm::Status::ok);
   // Outside a block: the first job refused, the call serial, the bits the same.
   g = serial.generation();
   step_both(a, b, 40, false, false);
   CHECK(serial.generation() == g);
-  CHECK(b.key->last_job_status() == pm::Status::not_ready);
+  CHECK(b.key->last_job_status() == bdsm::Status::not_ready);
   // Inside a block again, from 115: jobs of 13 (to the tick at 128) and 7.
   g = serial.generation();
   step_both(a, b, 20, true, true);
   CHECK(serial.generation() - g == 2);
-  CHECK(b.key->last_job_status() == pm::Status::ok);
+  CHECK(b.key->last_job_status() == bdsm::Status::ok);
   // Unbound: serial.
   b.key->unbind_executor();
   CHECK_FALSE(b.key->executor_bound());
@@ -1113,14 +1114,14 @@ TEMPLATE_TEST_CASE(
   CHECK(serial.generation() == g);
   // init() unbinds (the arena reset first, after a quiesce: the key's parts carved again), and binding
   // again works.
-  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == bdsm::Status::ok);
   serial.quiesce();
   for (StringKeyPart<TestType>* x : {&a, &b}) {
     x->arena->reset();
-    REQUIRE(x->key->init(*x->arena, x->key->spec()) == pm::Status::ok);
+    REQUIRE(x->key->init(*x->arena, x->key->spec()) == bdsm::Status::ok);
   }
   CHECK_FALSE(b.key->executor_bound());
-  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == bdsm::Status::ok);
   k = 0;
   a.events(0);
   b.events(0);
@@ -1132,13 +1133,13 @@ TEMPLATE_TEST_CASE(
   ChordPart<TestType> c, d;
   c.build(97);
   d.build(97);
-  REQUIRE(d.chord->cluster().template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  REQUIRE(d.chord->cluster().template bind_executor<SerialSync>(serial) == bdsm::Status::ok);
   CHECK(d.chord->cluster().executor_bound());
   CHECK_FALSE(d.chord->executor_bound());
   c.events(0);
   d.events(0);
   c.template run<false>(64, true, none);
-  REQUIRE(serial.begin_block(8888, 1) == pm::Status::ok);
+  REQUIRE(serial.begin_block(8888, 1) == bdsm::Status::ok);
   g = serial.generation();
   d.template run<false>(64, true, none);
   serial.end_block();
@@ -1177,15 +1178,15 @@ void check_idle(A& a) {
   CHECK_FALSE(a.executor_bound());
   CHECK_FALSE(a.cluster().executor_bound());
   CHECK(a.job_participants() == 1);
-  CHECK(a.last_job_status() == pm::Status::ok);
+  CHECK(a.last_job_status() == bdsm::Status::ok);
   NotingObserver obs;
   obs.start(true, kSamples);
   std::vector<float> out(kSamples, 1.0f);
   one_call(a, out.data(), kSamples, obs);
   CHECK(std::all_of(out.begin(), out.end(), [](float x) { return same_float(0.0, x); }));
   CHECK(obs.begun + obs.steps + obs.ended == 0);
-  pmtest::job::LoneExecutor lone(1);
-  CHECK(a.template bind_executor<pm::rt::SpinWait>(lone) == pm::Status::not_ready);
+  bdsmtest::job::LoneExecutor lone(1);
+  CHECK(a.template bind_executor<bdsm::rt::SpinWait>(lone) == bdsm::Status::not_ready);
 }
 
 /// Which init() check_init_leaves asks for: one that builds the assembly, one refused before it touches
@@ -1200,20 +1201,20 @@ enum class Ask { good, refused, refused_on_its_board };
 /// it check_idle(), even once the arena it was carved from is gone; and an init() with room builds it again,
 /// and its outputs and energy have the first one's bits.
 template <class A, class Init, class Strike>
-void check_init_leaves(A& a, pmtest::job::LoneExecutor& lone, std::size_t bytes, bool generates, Init&& init,
-                       Strike&& strike) {
+void check_init_leaves(A& a, bdsmtest::job::LoneExecutor& lone, std::size_t bytes, bool generates,
+                       Init&& init, Strike&& strike) {
   constexpr int kSamples = 64;
-  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<bdsm::HeapArena> arena;
   const auto sound = [&] {
-    arena = std::make_unique<pm::HeapArena>(bytes);
-    REQUIRE(init(*arena, Ask::good) == pm::Status::ok);
-    REQUIRE(a.template bind_executor<pm::rt::SpinWait>(lone) == pm::Status::ok);
+    arena = std::make_unique<bdsm::HeapArena>(bytes);
+    REQUIRE(init(*arena, Ask::good) == bdsm::Status::ok);
+    REQUIRE(a.template bind_executor<bdsm::rt::SpinWait>(lone) == bdsm::Status::ok);
     REQUIRE(strike());
     std::vector<float> out(kSamples);
     NotingObserver obs;
     obs.start(true, kSamples);
     one_call(a, out.data(), kSamples, obs);  // the first job refused, the call serial
-    REQUIRE(a.last_job_status() == pm::Status::not_ready);
+    REQUIRE(a.last_job_status() == bdsm::Status::not_ready);
     return out;
   };
   check_idle(a);
@@ -1221,28 +1222,28 @@ void check_init_leaves(A& a, pmtest::job::LoneExecutor& lone, std::size_t bytes,
   const double e = a.energy(), fdn = fdn_energy_of(a);
   REQUIRE(e > 0.0);
   REQUIRE(fdn > 0.0);
-  pm::HeapArena tiny(256);
-  CHECK(init(tiny, Ask::refused) == pm::Status::invalid_argument);
+  bdsm::HeapArena tiny(256);
+  CHECK(init(tiny, Ask::refused) == bdsm::Status::invalid_argument);
   CHECK(tiny.used() == 0);
   CHECK(a.ready());
   CHECK(a.executor_bound());
   CHECK(a.job_participants() == 4);
-  CHECK(a.last_job_status() == pm::Status::not_ready);
+  CHECK(a.last_job_status() == bdsm::Status::not_ready);
   CHECK(a.energy() == e);
   CHECK(fdn_energy_of(a) == fdn);
   const std::size_t used = arena->used();
   for (const std::size_t room : {std::size_t{64}, used / 4, used / 2, used - used / 4, used - 1}) {
     INFO("an arena of " << room << " bytes for a build of " << used);
     if (!a.ready()) sound();
-    pm::HeapArena small(room);
-    CHECK(init(small, Ask::good) == pm::Status::out_of_memory);
+    bdsm::HeapArena small(room);
+    CHECK(init(small, Ask::good) == bdsm::Status::out_of_memory);
     arena.reset();
     check_idle(a);
   }
   if (generates) {
     sound();
-    pm::HeapArena other(bytes);
-    CHECK(init(other, Ask::refused_on_its_board) == pm::Status::invalid_argument);
+    bdsm::HeapArena other(bytes);
+    CHECK(init(other, Ask::refused_on_its_board) == bdsm::Status::invalid_argument);
     arena.reset();
     check_idle(a);
   }
@@ -1265,43 +1266,44 @@ void check_init_leaves(A& a, pmtest::job::LoneExecutor& lone, std::size_t bytes,
 // under AddressSanitizer a read of the arena that is gone fails the run.
 TEMPLATE_TEST_CASE("an init() that fails leaves an assembly idle, a refused one leaves it as it was",
                    "[assembly][job][init]", float, double) {
-  pmtest::job::LoneExecutor lone(4);  // before the assemblies, which quiesce it as they go
-  pm::HeapArena board_arena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
-  pm::StandinBoard board;  // the described overloads' board
-  REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
-  pm::BoardStandinSpec no_mics = pm::default_board_standin();  // a stand-in that validate() refuses
+  bdsmtest::job::LoneExecutor lone(4);  // before the assemblies, which quiesce it as they go
+  bdsm::HeapArena board_arena(bdsm::StandinBoard::required_bytes(bdsm::default_board_standin()));
+  bdsm::StandinBoard board;  // the described overloads' board
+  REQUIRE(board.init(board_arena, bdsm::default_board_standin()) == bdsm::Status::ok);
+  bdsm::BoardStandinSpec no_mics = bdsm::default_board_standin();  // a stand-in that validate() refuses
   no_mics.mic_count = 0;
-  pm::BoardStandinSpec no_modes = pm::default_board_standin();  // one it takes, its band below its first mode
+  bdsm::BoardStandinSpec no_modes =
+      bdsm::default_board_standin();  // one it takes, its band below its first mode
   no_modes.plate.max_freq_hz = 29.7;
-  REQUIRE(pm::validate(no_modes) == pm::Status::ok);
-  REQUIRE(pm::StandinBoard::required_bytes(no_modes) == 0);
+  REQUIRE(bdsm::validate(no_modes) == bdsm::Status::ok);
+  REQUIRE(bdsm::StandinBoard::required_bytes(no_modes) == 0);
   for (const int substeps : {0, 3}) {
     INFO("StringKey, " << substeps << " sub-steps");
-    pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
+    bdsm::StringKeySpec spec = bdsm::default_piano_key(60, 48000.0);
     spec.max_participants = 4;
     spec.substeps = substeps;
-    if (substeps > 0) spec.damper = pm::default_piano_damper(60);  // carved after the cluster, as its group
-    pm::StringKeySpec bad = spec;
+    if (substeps > 0) spec.damper = bdsm::default_piano_damper(60);  // carved after the cluster, as its group
+    bdsm::StringKeySpec bad = spec;
     bad.unison = 0;
-    auto key = std::make_unique<pm::StringKey<TestType>>();
+    auto key = std::make_unique<bdsm::StringKey<TestType>>();
     check_init_leaves(
-        *key, lone, pm::StringKey<TestType>::required_bytes(spec), false,
-        [&](pm::Arena& x, Ask ask) { return key->init(x, ask == Ask::good ? spec : bad); },
+        *key, lone, bdsm::StringKey<TestType>::required_bytes(spec), false,
+        [&](bdsm::Arena& x, Ask ask) { return key->init(x, ask == Ask::good ? spec : bad); },
         [&] { return key->strike_velocity(100.0); });
   }
   for (const bool described : {false, true}) {
     INFO("BridgeKey, init() on " << (described ? "a board's description" : "its stand-in"));
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, 48000.0);
     spec.key.max_participants = 4;
-    pm::BridgeKeySpec bad = spec;
+    bdsm::BridgeKeySpec bad = spec;
     bad.key.unison = 0;
-    auto key = std::make_unique<pm::BridgeKey<TestType>>();
+    auto key = std::make_unique<bdsm::BridgeKey<TestType>>();
     check_init_leaves(
-        *key, lone, pm::BridgeKey<TestType>::required_bytes(spec), !described,
-        [&](pm::Arena& x, Ask ask) {
+        *key, lone, bdsm::BridgeKey<TestType>::required_bytes(spec), !described,
+        [&](bdsm::Arena& x, Ask ask) {
           if (described) return key->init(x, ask == Ask::good ? spec : bad, board.description());
           if (ask == Ask::refused) {
-            CHECK(key->init(x, spec, no_modes) == pm::Status::invalid_argument);
+            CHECK(key->init(x, spec, no_modes) == bdsm::Status::invalid_argument);
             return key->init(x, spec, no_mics);
           }
           return key->init(x, ask == Ask::good ? spec : bad);
@@ -1310,20 +1312,20 @@ TEMPLATE_TEST_CASE("an init() that fails leaves an assembly idle, a refused one 
   }
   for (const bool described : {false, true}) {
     INFO("KeyChord, init() on " << (described ? "a board's description" : "its stand-in"));
-    pm::KeyChordSpec cs;
+    bdsm::KeyChordSpec cs;
     cs.keys = 1;
-    cs.key[0] = pm::default_piano_key(72, cs.fs);
+    cs.key[0] = bdsm::default_piano_key(72, cs.fs);
     cs.key[0].unison = 1;
     cs.max_participants = 4;
-    pm::KeyChordSpec bad = cs;
+    bdsm::KeyChordSpec bad = cs;
     bad.keys = 0;
-    auto chord = std::make_unique<pm::KeyChord<TestType>>();
+    auto chord = std::make_unique<bdsm::KeyChord<TestType>>();
     check_init_leaves(
-        *chord, lone, pm::KeyChord<TestType>::required_bytes(cs), !described,
-        [&](pm::Arena& x, Ask ask) {
+        *chord, lone, bdsm::KeyChord<TestType>::required_bytes(cs), !described,
+        [&](bdsm::Arena& x, Ask ask) {
           if (described) return chord->init(x, ask == Ask::good ? cs : bad, board.description());
           if (ask == Ask::refused) {
-            CHECK(chord->init(x, cs, no_modes) == pm::Status::invalid_argument);
+            CHECK(chord->init(x, cs, no_modes) == bdsm::Status::invalid_argument);
             return chord->init(x, cs, no_mics);
           }
           return chord->init(x, ask == Ask::good ? cs : bad);
@@ -1343,12 +1345,12 @@ TEMPLATE_TEST_CASE("a BridgeKey initialized again on its own stand-in's descript
   constexpr int kSamples = 400;
   for (const int note : {33, 60, 84}) {
     INFO("MIDI " << note);
-    const pm::BridgeKeySpec spec = pm::default_bridge_key(note, 48000.0);  // segment -1: the note's own
-    const std::size_t bytes = pm::BridgeKey<TestType>::required_bytes(spec);
-    pm::HeapArena first(bytes), second(bytes), third(bytes), other(bytes), tiny(256);
-    auto key = std::make_unique<pm::BridgeKey<TestType>>();
-    auto fresh = std::make_unique<pm::BridgeKey<TestType>>();
-    REQUIRE(fresh->init(other, spec) == pm::Status::ok);
+    const bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(note, 48000.0);  // segment -1: the note's own
+    const std::size_t bytes = bdsm::BridgeKey<TestType>::required_bytes(spec);
+    bdsm::HeapArena first(bytes), second(bytes), third(bytes), other(bytes), tiny(256);
+    auto key = std::make_unique<bdsm::BridgeKey<TestType>>();
+    auto fresh = std::make_unique<bdsm::BridgeKey<TestType>>();
+    REQUIRE(fresh->init(other, spec) == bdsm::Status::ok);
     REQUIRE(fresh->segment() > 0);  // so that a lost note map, which gives segment 0, shows
     std::vector<float> y(kSamples);
     REQUIRE(fresh->strike_velocity(100.0));
@@ -1362,13 +1364,13 @@ TEMPLATE_TEST_CASE("a BridgeKey initialized again on its own stand-in's descript
       key->process(x.data(), kSamples);
       CHECK(same_floats(x, y, x.size()));
     };
-    REQUIRE(key->init(first, spec) == pm::Status::ok);
+    REQUIRE(key->init(first, spec) == bdsm::Status::ok);
     // Its arrays lie in `first`, its note map in the key itself.
-    const pm::BoardDescription board = key->standin().description();
-    REQUIRE(key->init(second, spec, board) == pm::Status::ok);
+    const bdsm::BoardDescription board = key->standin().description();
+    REQUIRE(key->init(second, spec, board) == bdsm::Status::ok);
     stands_where_it_stood();
-    REQUIRE(key->init(tiny, spec, board) == pm::Status::out_of_memory);
-    REQUIRE(key->init(third, spec, board) == pm::Status::ok);
+    REQUIRE(key->init(tiny, spec, board) == bdsm::Status::out_of_memory);
+    REQUIRE(key->init(third, spec, board) == bdsm::Status::ok);
     stands_where_it_stood();
   }
 }
@@ -1400,9 +1402,9 @@ TEMPLATE_TEST_CASE("a BridgeKey initialized again runs by its new spec alone", "
       {1, true, true, true},    // the network on a board's description
       {2, false, true, false},  // the network off, all else a default key's
   };
-  constexpr std::size_t kRoom = std::size_t{8} << 20;            // bytes: more than any of these keys takes
-  pmtest::job::LoneExecutor one(1), two(2), three(3), eight(8);  // before the keys, which quiesce them
-  BridgeKeyPart<TestType> b;                                     // the key initialized again
+  constexpr std::size_t kRoom = std::size_t{8} << 20;              // bytes: more than any of these keys takes
+  bdsmtest::job::LoneExecutor one(1), two(2), three(3), eight(8);  // before the keys, which quiesce them
+  BridgeKeyPart<TestType> b;                                       // the key initialized again
   std::uint64_t seed = 7100;
   for (const Init& i : kInits) {
     INFO("bound " << i.bound << ", FDN " << i.fdn << ", elements " << i.elements << ", a board's description "
@@ -1416,8 +1418,8 @@ TEMPLATE_TEST_CASE("a BridgeKey initialized again runs by its new spec alone", "
       p->build(97, kRoom);
     }
     CHECK_FALSE(b.key->executor_bound());
-    pm::rt::Executor& ex = i.bound == 1 ? one : i.bound == 2 ? two : i.bound == 3 ? three : eight;
-    REQUIRE(b.key->template bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+    bdsm::rt::Executor& ex = i.bound == 1 ? one : i.bound == 2 ? two : i.bound == 3 ? three : eight;
+    REQUIRE(b.key->template bind_executor<bdsm::rt::SpinWait>(ex) == bdsm::Status::ok);
     REQUIRE(b.key->outputs_deferred() == (i.bound > 1));
     const JobCovered cov = job_lockstep<TestType>(a, b, ex, i.bound, 400, 97, ++seed, [] {});
     CHECK((cov.most_behind > 1) == (i.bound > 1));
@@ -1431,8 +1433,8 @@ namespace {
 /// high-pass and the FDN at rest; the cluster's boundary flows summed again. Between process() calls.
 template <class T>
 void scale_state(BridgeKeyPart<T>& p, double s) {
-  pm::BridgeKey<T>& k = *p.key;
-  const auto scale = [s](pm::ModalBank<T>& b) {
+  bdsm::BridgeKey<T>& k = *p.key;
+  const auto scale = [s](bdsm::ModalBank<T>& b) {
     for (int i = 0; i < b.modes(); ++i) b.set_state(i, s * b.position(i), s * b.velocity(i));
   };
   for (int i = 0; i < k.spec().key.unison; ++i)
@@ -1458,17 +1460,17 @@ void scale_state(BridgeKeyPart<T>& p, double s) {
 TEMPLATE_TEST_CASE("BridgeKey through jobs: an audited call's balance starts from the last one's gross work",
                    "[assembly][job][balance]", float, double) {
   constexpr int kFirst = 320, kSecond = 32;
-  pm::NoSampleObserver* const none = nullptr;
+  bdsm::NoSampleObserver* const none = nullptr;
   for (const int bound : {8, 1}) {
     INFO("bound " << bound);
-    pm::rt::SerialExecutor serial;  // before the keys
+    bdsm::rt::SerialExecutor serial;  // before the keys
     BridgeKeyPart<TestType> a, b, dropped;
     for (BridgeKeyPart<TestType>* p : {&a, &b, &dropped}) {
       p->bound = bound;
       p->build(kFirst + kSecond);
     }
-    REQUIRE(b.key->template bind_executor<pm::rt::SerialSync>(serial) == pm::Status::ok);
-    REQUIRE(serial.begin_block(1, 1) == pm::Status::ok);
+    REQUIRE(b.key->template bind_executor<bdsm::rt::SerialSync>(serial) == bdsm::Status::ok);
+    REQUIRE(serial.begin_block(1, 1) == bdsm::Status::ok);
     for (BridgeKeyPart<TestType>* p : {&a, &b, &dropped}) {
       p->events(0);
       p->template run<true>(kFirst, true, none);
@@ -1477,7 +1479,7 @@ TEMPLATE_TEST_CASE("BridgeKey through jobs: an audited call's balance starts fro
       p->template run<true>(kSecond, true, none, kFirst);
     }
     serial.end_block();
-    REQUIRE(b.key->last_job_status() == pm::Status::ok);
+    REQUIRE(b.key->last_job_status() == bdsm::Status::ok);
     REQUIRE(a.same_outputs(b, kFirst + kSecond));
     const auto error = [](const BridgeKeyPart<TestType>& p, int k) {  // balance_error: td's second array
       return p.td[p.out0.size() + static_cast<std::size_t>(k)];
@@ -1494,11 +1496,11 @@ namespace {
 /// host update fails at the next tick and the cluster is unprepared from that sample on.
 template <class T>
 struct BreakingHook {
-  pm::BridgeKey<T>* key = nullptr;
+  bdsm::BridgeKey<T>* key = nullptr;
   int commits = 0;
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<BreakingHook*>(ctx);
-    pm::CBString<T>& st = self->key->string(s / 2, s % 2);
+    bdsm::CBString<T>& st = self->key->string(s / 2, s % 2);
     st.set_boundary(1e-9 * st.boundary_mass(), st.boundary_stiffness());
     (void)st.prepare();
     ++self->commits;
@@ -1515,20 +1517,20 @@ namespace {
 /// job, and 1,200 samples more (the hammer thrown again at their start: the second lockstep's events
 /// start at its own 0). The failure and the coverage checked.
 template <class T, class Wait, class Tick>
-void unprepared_run(pm::rt::Executor& ex, int max_cap, std::uint64_t seed, Tick&& tick) {
+void unprepared_run(bdsm::rt::Executor& ex, int max_cap, std::uint64_t seed, Tick&& tick) {
   BridgeKeyPart<T> a, b;
   a.bound = b.bound = 8;
   a.build(97);
   b.build(97);
-  REQUIRE(b.key->template bind_executor<Wait>(ex) == pm::Status::ok);
+  REQUIRE(b.key->template bind_executor<Wait>(ex) == bdsm::Status::ok);
   REQUIRE(b.key->outputs_deferred());
   BreakingHook<T> ha{a.key.get()}, hb{b.key.get()};
   a.key->cluster().set_string_commit_hook(&BreakingHook<T>::commit, &ha);
   b.key->cluster().set_string_commit_hook(&BreakingHook<T>::commit, &hb);
   const JobCovered c0 = job_lockstep<T>(a, b, ex, max_cap, 700, 97, seed, tick);
   CHECK(c0.catches == 1);
-  REQUIRE(a.key->cluster().stage_string_update(0) == pm::Status::ok);
-  REQUIRE(b.key->cluster().stage_string_update(0) == pm::Status::ok);
+  REQUIRE(a.key->cluster().stage_string_update(0) == bdsm::Status::ok);
+  REQUIRE(b.key->cluster().stage_string_update(0) == bdsm::Status::ok);
   const JobCovered c1 = job_lockstep<T>(a, b, ex, max_cap, 1200, 97, seed + 10, tick);
   CHECK(ha.commits == 1);
   CHECK(hb.commits == 1);
@@ -1558,12 +1560,12 @@ TEMPLATE_TEST_CASE(
   const auto none = [] {};
   for (int mode = 0; mode < 3; ++mode) {
     INFO("mode " << mode);
-    pm::rt::SerialExecutor serial;  // before the keys
-    pmtest::job::LoneExecutor lone(8);
+    bdsm::rt::SerialExecutor serial;  // before the keys
+    bdsmtest::job::LoneExecutor lone(8);
     const auto seed = 61U + static_cast<std::uint64_t>(mode);
-    if (mode == 0) unprepared_run<TestType, pm::rt::SerialSync>(serial, 1, seed, none);
-    if (mode == 1) unprepared_run<TestType, pm::rt::SpinWait>(lone, 8, seed, none);
-    if (mode == 2) unprepared_run<TestType, pm::rt::SpinWait>(serial, 1, seed, none);
+    if (mode == 0) unprepared_run<TestType, bdsm::rt::SerialSync>(serial, 1, seed, none);
+    if (mode == 1) unprepared_run<TestType, bdsm::rt::SpinWait>(lone, 8, seed, none);
+    if (mode == 2) unprepared_run<TestType, bdsm::rt::SpinWait>(serial, 1, seed, none);
   }
 }
 
@@ -1573,17 +1575,17 @@ TEMPLATE_TEST_CASE(
 // unprepared_run().
 TEMPLATE_TEST_CASE("an assembly whose host update fails inside a job, with the test pool's threads",
                    "[assembly][job][unprepared][tsan]", float, double) {
-  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
-  const int max_p = std::min(3, pmtest::pool::max_spin_p());
+  using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
+  const int max_p = std::min(3, bdsmtest::pool::max_spin_p());
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   for (int P = 2; P <= max_p; ++P) {
     INFO("P " << P);
     typename Pool::Options o;
     o.workers = P - 1;
-    o.controls = pmtest::pool::all_controls(820U + static_cast<std::uint64_t>(P));
+    o.controls = bdsmtest::pool::all_controls(820U + static_cast<std::uint64_t>(P));
     Pool pool(o);  // before the keys
-    pmtest::Watchdog wd("an unprepared key through jobs with threads",
-                        [&pool](std::FILE* f) { pool.dump(f); });
+    bdsmtest::Watchdog wd("an unprepared key through jobs with threads",
+                          [&pool](std::FILE* f) { pool.dump(f); });
     unprepared_run<TestType, typename Pool::Wait>(pool, P, 90U + static_cast<std::uint64_t>(P),
                                                   [&wd] { wd.tick(); });
   }

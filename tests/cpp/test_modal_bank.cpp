@@ -15,14 +15,14 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/rt/arena.hpp"
 
 #include "approx_util.hpp"
 #include "test_util.hpp"
 
-using pmtest::kPi;
+using bdsmtest::kPi;
 
 namespace {
 
@@ -48,12 +48,12 @@ bool cholesky_in_place(std::vector<double>& a, int n) {
 
 // A bank of N lightly damped modes with P point ports (weights sin of distinct positions).
 template <class T>
-std::vector<pm::ModeCoeffs> configure_test_bank(pm::ModalBank<T>& bank, double fs) {
-  std::vector<pm::ModeCoeffs> coeffs;
+std::vector<bdsm::ModeCoeffs> configure_test_bank(bdsm::ModalBank<T>& bank, double fs) {
+  std::vector<bdsm::ModeCoeffs> coeffs;
   for (int n = 0; n < bank.modes(); ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(97.0 * (n + 1) * (1.0 + 0.003 * n), 2.0 + 1.5 * n, 0.01 * (1 + n % 3),
-                                     fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(97.0 * (n + 1) * (1.0 + 0.003 * n), 2.0 + 1.5 * n, 0.01 * (1 + n % 3),
+                                       fs, c) == bdsm::Status::ok);
     bank.set_mode(n, c);
     for (int p = 0; p < bank.ports(); ++p)
       bank.set_weight(p, n, std::sin((n + 1) * kPi * (0.07 + 0.83 * (p + 0.5) / bank.ports())));
@@ -70,13 +70,13 @@ template <class T>
 void check_port_contract(int P, int N, double tol) {
   const double fs = 48000.0;
   const double h = 0.5 / fs;
-  pmtest::OwnedBank<T> ob(N, P, fs);
-  const std::vector<pm::ModeCoeffs> coeffs = configure_test_bank(ob.bank, fs);
+  bdsmtest::OwnedBank<T> ob(N, P, fs);
+  const std::vector<bdsm::ModeCoeffs> coeffs = configure_test_bank(ob.bank, fs);
   for (int n = 0; n < N; ++n) ob.bank.set_state(n, 1e-4 * ((n % 5) - 2), 0.1 * (((n * 7) % 5) - 2));
   std::vector<double> ext(static_cast<std::size_t>(P)), eff(static_cast<std::size_t>(P));
   std::vector<double> dv(static_cast<std::size_t>(N)), ref_free(static_cast<std::size_t>(P)),
       ref_end(static_cast<std::size_t>(P));
-  double prev_end[pm::ModalBank<T>::kMaxPorts] = {};
+  double prev_end[bdsm::ModalBank<T>::kMaxPorts] = {};
   for (int step = 0; step < 24; ++step) {
     // Known efforts on every third port in the first steps, solved efforts on the odd
     // ports and the last one; some steps have neither (the HasE = false kernels).
@@ -104,18 +104,18 @@ void check_port_contract(int P, int N, double tol) {
       }
     }
     ob.bank.free_pass(ext.data());
-    double pred[pm::ModalBank<T>::kMaxPorts];
+    double pred[bdsm::ModalBank<T>::kMaxPorts];
     for (int p = 0; p < P; ++p) {
       if (step > 0) CHECK(ob.bank.flow_now(p) == prev_end[p]);
-      CHECK(ob.bank.flow_free(p) == pmtest::within(ref_free[static_cast<std::size_t>(p)], tol));
+      CHECK(ob.bank.flow_free(p) == bdsmtest::within(ref_free[static_cast<std::size_t>(p)], tol));
       pred[p] = ob.bank.flow_free(p);
       for (int q = 0; q < P; ++q) pred[p] += ob.bank.Y0(p, q) * eff[static_cast<std::size_t>(q)];
     }
     ob.bank.apply(eff.data());
     for (int p = 0; p < P; ++p) {
       INFO("P=" << P << " N=" << N << " step " << step << " port " << p);
-      CHECK(ob.bank.flow_end(p) == pmtest::within(ref_end[static_cast<std::size_t>(p)], tol));
-      CHECK(ob.bank.flow_end(p) == pmtest::within(pred[p], tol));
+      CHECK(ob.bank.flow_end(p) == bdsmtest::within(ref_end[static_cast<std::size_t>(p)], tol));
+      CHECK(ob.bank.flow_end(p) == bdsmtest::within(pred[p], tol));
       prev_end[p] = ob.bank.flow_end(p);
     }
   }
@@ -137,23 +137,23 @@ void check_port_contract(int P, int N, double tol) {
 // Run a bank at rest-or-decaying with control ticks every kControlPeriod steps; returns
 // the step after whose tick the bank fell asleep (-1 if it never did within max_steps).
 template <class T>
-int run_until_asleep(pm::ModalBank<T>& bank, int max_steps, int& below_at, double e_sleep) {
+int run_until_asleep(bdsm::ModalBank<T>& bank, int max_steps, int& below_at, double e_sleep) {
   below_at = -1;
   for (int k = 0; k < max_steps; ++k) {
     bank.free_pass(nullptr);
     bank.apply(nullptr);
     if (below_at < 0 && bank.energy() < e_sleep) below_at = k;
-    if ((k + 1) % pm::kControlPeriod == 0) bank.control_tick();
+    if ((k + 1) % bdsm::kControlPeriod == 0) bank.control_tick();
     if (bank.asleep()) return k;
   }
   return -1;
 }
 
 template <class T>
-void configure_sleep_bank(pm::ModalBank<T>& bank, double fs, double sigma) {
+void configure_sleep_bank(bdsm::ModalBank<T>& bank, double fs, double sigma) {
   for (int n = 0; n < bank.modes(); ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(200.0 * (n + 1), sigma, 0.01, fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(200.0 * (n + 1), sigma, 0.01, fs, c) == bdsm::Status::ok);
     bank.set_mode(n, c);
     for (int p = 0; p < bank.ports(); ++p) bank.set_weight(p, n, p == 0 ? 1.0 : std::sin(0.3 * (n + 1)));
   }
@@ -167,14 +167,14 @@ TEST_CASE("pole matching puts the discrete poles on the targets", "[mode][design
   const double T = 1.0 / fs;
   for (double f : {1.0, 27.5, 440.0, 5000.0, 0.3 * fs, 0.45 * fs, 0.499 * fs}) {
     for (double sigma : {0.0, 0.1, 5.0, 300.0}) {
-      pm::ModeCoeffs c;
-      REQUIRE(pm::design_resonant_mode(f, sigma, 0.01, fs, c) == pm::Status::ok);
-      const pm::PolePair pp = pm::discrete_poly(c, fs);
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_resonant_mode(f, sigma, 0.01, fs, c) == bdsm::Status::ok);
+      const bdsm::PolePair pp = bdsm::discrete_poly(c, fs);
       const double r = std::exp(-sigma * T);
       const double th = 2.0 * kPi * f * T;
       // a1 and a2 are of order 1; the worst errors measured over these cases: 1.3e-15 and 3.3e-16.
-      CHECK(pp.a1 == pmtest::within(-2.0 * r * std::cos(th), 1e-13));
-      CHECK(pp.a2 == pmtest::within(r * r, 1e-13));
+      CHECK(pp.a1 == bdsmtest::within(-2.0 * r * std::cos(th), 1e-13));
+      CHECK(pp.a2 == bdsmtest::within(r * r, 1e-13));
       CHECK(c.y0 > 0.0);
       CHECK(c.damping >= 0.0);
     }
@@ -184,31 +184,31 @@ TEST_CASE("pole matching puts the discrete poles on the targets", "[mode][design
 TEST_CASE("overdamped, physical and rigid-body modes match their poles", "[mode][design]") {
   const double fs = 48000.0;
   const double T = 1.0 / fs;
-  pm::ModeCoeffs c;
+  bdsm::ModeCoeffs c;
   // Overdamped mass-spring-damper: poles of m s^2 + c s + k.
   const double m = 0.02, cd = 500.0, k = 2e5;
-  REQUIRE(pm::design_physical_mode(m, cd, k, fs, c) == pm::Status::ok);
+  REQUIRE(bdsm::design_physical_mode(m, cd, k, fs, c) == bdsm::Status::ok);
   const double disc = std::sqrt(cd * cd - 4 * m * k);
   const double s1 = (-cd + disc) / (2 * m), s2 = (-cd - disc) / (2 * m);
-  pm::PolePair pp = pm::discrete_poly(c, fs);
+  bdsm::PolePair pp = bdsm::discrete_poly(c, fs);
   // Measured: 0 for a1, 1.1e-16 for a2.
-  CHECK(pp.a1 == pmtest::within(-(std::exp(s1 * T) + std::exp(s2 * T)), 1e-13));
-  CHECK(pp.a2 == pmtest::within(std::exp((s1 + s2) * T), 1e-13));
+  CHECK(pp.a1 == bdsmtest::within(-(std::exp(s1 * T) + std::exp(s2 * T)), 1e-13));
+  CHECK(pp.a2 == bdsmtest::within(std::exp((s1 + s2) * T), 1e-13));
   // Underdamped physical mode equals the resonant design.
-  pm::ModeCoeffs c2, c3;
-  REQUIRE(pm::design_physical_mode(0.01, 0.2, 4e4, fs, c2) == pm::Status::ok);
+  bdsm::ModeCoeffs c2, c3;
+  REQUIRE(bdsm::design_physical_mode(0.01, 0.2, 4e4, fs, c2) == bdsm::Status::ok);
   const double sigma = 0.2 / 0.02, wd = std::sqrt(4e4 / 0.01 - sigma * sigma);
-  REQUIRE(pm::design_resonant_mode(wd / (2 * kPi), sigma, 0.01, fs, c3) == pm::Status::ok);
+  REQUIRE(bdsm::design_resonant_mode(wd / (2 * kPi), sigma, 0.01, fs, c3) == bdsm::Status::ok);
   CHECK(c2.c_q == Catch::Approx(c3.c_q).epsilon(1e-12));
   CHECK(c2.c_v == Catch::Approx(c3.c_v).epsilon(1e-12));
   // Rigid body: v+ = v + (T/m) u.
-  REQUIRE(pm::design_rigid_body(0.008, fs, c) == pm::Status::ok);
+  REQUIRE(bdsm::design_rigid_body(0.008, fs, c) == bdsm::Status::ok);
   CHECK(c.c_v == 0.0);
   CHECK(c.c_q == 0.0);
   CHECK(c.y0 == Catch::Approx(T / 0.008).epsilon(1e-15));
   // Out of range.
-  CHECK(pm::design_resonant_mode(0.5 * fs, 0.0, 1.0, fs, c) == pm::Status::invalid_argument);
-  CHECK(pm::design_resonant_mode(100.0, -1.0, 1.0, fs, c) == pm::Status::invalid_argument);
+  CHECK(bdsm::design_resonant_mode(0.5 * fs, 0.0, 1.0, fs, c) == bdsm::Status::invalid_argument);
+  CHECK(bdsm::design_resonant_mode(100.0, -1.0, 1.0, fs, c) == bdsm::Status::invalid_argument);
 }
 
 // T1: free-decay frequency within 0.1 cent and T60 within 1% for modes up to 0.45 fs.
@@ -219,14 +219,14 @@ static void run_t1(double fs) {
   freqs.push_back(0.45 * fs);
   const std::vector<double> t60s = {0.05, 0.5, 5.0, 30.0, 60.0};
   const int n_modes = static_cast<int>(freqs.size() * t60s.size());
-  pmtest::OwnedBank<T> ob(n_modes, 1, fs);
-  std::vector<pm::ModeCoeffs> coeffs;
+  bdsmtest::OwnedBank<T> ob(n_modes, 1, fs);
+  std::vector<bdsm::ModeCoeffs> coeffs;
   std::vector<double> target_f, target_t60;
   int idx = 0;
   for (double t60 : t60s) {
     for (double f : freqs) {
-      pm::ModeCoeffs c;
-      REQUIRE(pm::design_resonant_mode(f, pm::decay_from_t60(t60), 1.0, fs, c) == pm::Status::ok);
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_resonant_mode(f, bdsm::decay_from_t60(t60), 1.0, fs, c) == bdsm::Status::ok);
       ob.bank.set_mode(idx, c);
       ob.bank.set_weight(0, idx, 1.0);
       coeffs.push_back(c);
@@ -237,7 +237,7 @@ static void run_t1(double fs) {
   }
   ob.bank.prepare();
   for (int n = 0; n < n_modes; ++n) ob.bank.set_state(n, 0.0, 1.0);
-  std::vector<pmtest::ModeTracker> trackers;
+  std::vector<bdsmtest::ModeTracker> trackers;
   for (const auto& c : coeffs) trackers.emplace_back(c, fs);
   // Two seconds, or until a fast mode has decayed 120 dB (it is then excluded).
   const int steps = static_cast<int>(2.0 * fs);
@@ -256,9 +256,9 @@ static void run_t1(double fs) {
   double worst_cents = 0.0, worst_t60 = 0.0;
   for (int n = 0; n < n_modes; ++n) {
     const auto m = trackers[static_cast<std::size_t>(n)].result();
-    const double ce = std::fabs(pmtest::cents(m.freq_hz, target_f[static_cast<std::size_t>(n)]));
+    const double ce = std::fabs(bdsmtest::cents(m.freq_hz, target_f[static_cast<std::size_t>(n)]));
     const double te =
-        std::fabs(pm::t60_from_decay(m.decay_per_s) / target_t60[static_cast<std::size_t>(n)] - 1.0);
+        std::fabs(bdsm::t60_from_decay(m.decay_per_s) / target_t60[static_cast<std::size_t>(n)] - 1.0);
     worst_cents = std::fmax(worst_cents, ce);
     worst_t60 = std::fmax(worst_t60, te);
     INFO("f=" << target_f[static_cast<std::size_t>(n)] << " T60=" << target_t60[static_cast<std::size_t>(n)]
@@ -285,7 +285,7 @@ TEST_CASE("port contract for 1 to 16 ports: flows match a reference, f+ = flow_f
           "[mode][port]") {
   const int P = GENERATE(1, 2, 3, 4, 5, 8, 13, 16);
   const int N = GENERATE(12, 37);
-  // Absolute tolerances (pmtest::within) on flows of up to 25 m/s here. The worst errors measured
+  // Absolute tolerances (bdsmtest::within) on flows of up to 25 m/s here. The worst errors measured
   // over these P and N on 2026-12-19: 7.1e-15 in double (2 ulps of the largest flow), so 1e-13 leaves
   // a factor of 14; 3.0e-6 in float (about 1.5 float ulps), so 1e-5 leaves a factor of 3.4.
   check_port_contract<double>(P, N, 1e-13);
@@ -296,11 +296,11 @@ TEST_CASE("bank energy balance is exact per step in double, 1 to 16 ports", "[mo
   const double fs = 48000.0;
   const int P = GENERATE(1, 2, 3, 4, 5, 8, 13, 16);
   const int N = 20;
-  pmtest::OwnedBank<double> ob(N, P, fs);
+  bdsmtest::OwnedBank<double> ob(N, P, fs);
   for (int n = 0; n < N; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(60.0 * (n + 1) * (1.0 + 0.01 * n), 0.5 + 3.0 * n, 0.003, fs, c) ==
-            pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(60.0 * (n + 1) * (1.0 + 0.01 * n), 0.5 + 3.0 * n, 0.003, fs, c) ==
+            bdsm::Status::ok);
     ob.bank.set_mode(n, c);
     for (int p = 0; p < P; ++p)
       ob.bank.set_weight(p, n, std::sin((n + 1) * kPi * (1.0 / 7.0 + 0.61 * p / P)));
@@ -333,14 +333,14 @@ TEST_CASE("bank energy balance is exact per step in double, 1 to 16 ports", "[mo
 TEST_CASE("ModalBank::required_bytes is exactly what init uses", "[mode][arena]") {
   for (int n : {1, 7, 16, 40, 97}) {
     for (int p : {1, 2, 5, 16}) {
-      pm::HeapArena arena(pm::ModalBank<float>::required_bytes(n, p));
-      pm::ModalBank<float> bank;
-      REQUIRE(bank.init(arena, n, p, 48000.0) == pm::Status::ok);
-      CHECK(arena.used() == pm::ModalBank<float>::required_bytes(n, p));
-      pm::HeapArena arena_d(pm::ModalBank<double>::required_bytes(n, p));
-      pm::ModalBank<double> bank_d;
-      REQUIRE(bank_d.init(arena_d, n, p, 48000.0) == pm::Status::ok);
-      CHECK(arena_d.used() == pm::ModalBank<double>::required_bytes(n, p));
+      bdsm::HeapArena arena(bdsm::ModalBank<float>::required_bytes(n, p));
+      bdsm::ModalBank<float> bank;
+      REQUIRE(bank.init(arena, n, p, 48000.0) == bdsm::Status::ok);
+      CHECK(arena.used() == bdsm::ModalBank<float>::required_bytes(n, p));
+      bdsm::HeapArena arena_d(bdsm::ModalBank<double>::required_bytes(n, p));
+      bdsm::ModalBank<double> bank_d;
+      REQUIRE(bank_d.init(arena_d, n, p, 48000.0) == bdsm::Status::ok);
+      CHECK(arena_d.used() == bdsm::ModalBank<double>::required_bytes(n, p));
     }
   }
 }
@@ -354,7 +354,7 @@ struct OwnedStorage {
   std::vector<T> modes;      // 9 + p mode arrays
   std::vector<double> rows;  // Y0 and the six port arrays
   std::uint8_t fresh = 1;
-  typename pm::ModalBank<T>::Storage s;
+  typename bdsm::ModalBank<T>::Storage s;
   OwnedStorage(int n, int p, int slack) {
     const auto nm = static_cast<std::size_t>(n + slack);
     const auto np = static_cast<std::size_t>(p + slack);
@@ -392,24 +392,24 @@ TEST_CASE("a bank on caller storage runs bit for bit as an arena bank; short sto
     for (const int p : {1, 3, 6}) {
       INFO(p << " ports");
       const int n = 13;
-      pmtest::OwnedBank<T> arena_bank(n, p, fs);
+      bdsmtest::OwnedBank<T> arena_bank(n, p, fs);
       OwnedStorage<T> st(n, p, 3);
-      pm::ModalBank<T> bound;
-      REQUIRE(bound.init(st.s, n, p, fs) == pm::Status::ok);
+      bdsm::ModalBank<T> bound;
+      REQUIRE(bound.init(st.s, n, p, fs) == bdsm::Status::ok);
       CHECK(st.fresh == 0);  // init touched it
       // init zeroed the storage it uses (an arena hands it out zeroed) and left the rest alone.
       CHECK(st.s.q[static_cast<std::size_t>(n - 1)] == T{0});
       CHECK(std::isnan(st.s.q[static_cast<std::size_t>(n)]));
       configure_test_bank(arena_bank.bank, fs);
       configure_test_bank(bound, fs);
-      for (pm::ModalBank<T>* b : {&arena_bank.bank, &bound}) b->set_state(3, 1e-5, -2e-3);
+      for (bdsm::ModalBank<T>* b : {&arena_bank.bank, &bound}) b->set_state(3, 1e-5, -2e-3);
       double ext[16] = {}, e[16] = {};
       bool same = true;
       for (int k = 0; k < 2000; ++k) {
         ext[0] = k == 10 ? 0.5 : 0.0;
         e[p - 1] = 1e-3 * std::sin(0.01 * k);
         st.fresh = 1;
-        for (pm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
+        for (bdsm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
           b->free_pass(ext);
           if (k % 3 == 0)
             b->template apply<true>(e);
@@ -431,16 +431,16 @@ TEST_CASE("a bank on caller storage runs bit for bit as an arena bank; short sto
   // A span shorter than the bank needs: refused, nothing touched, the bank uninitialized.
   OwnedStorage<double> st(8, 2, 0);
   st.s.w[1] = st.s.w[1].first(7);
-  pm::ModalBank<double> bank;
-  CHECK(bank.init(st.s, 8, 2, 48000.0) == pm::Status::invalid_argument);
+  bdsm::ModalBank<double> bank;
+  CHECK(bank.init(st.s, 8, 2, 48000.0) == bdsm::Status::invalid_argument);
   CHECK_FALSE(bank.initialized());
   CHECK(std::isnan(st.s.q[0]));
   CHECK(st.fresh == 1);
   st.s.w[1] = std::span<double>(st.modes).subspan(10 * 8, 8);
   st.s.flow_end = st.s.flow_end.first(1);
-  CHECK(bank.init(st.s, 8, 2, 48000.0) == pm::Status::invalid_argument);
+  CHECK(bank.init(st.s, 8, 2, 48000.0) == bdsm::Status::invalid_argument);
   st.s.flow_end = std::span<double>(st.rows).subspan(4 + 2 * 2, 2);
-  REQUIRE(bank.init(st.s, 8, 2, 48000.0) == pm::Status::ok);
+  REQUIRE(bank.init(st.s, 8, 2, 48000.0) == bdsm::Status::ok);
   CHECK(bank.initialized());
 }
 
@@ -454,8 +454,8 @@ TEST_CASE("the decay coefficients are stored negated and read back as set", "[mo
     const double fs = 48000.0;
     const int n = 5;
     OwnedStorage<T> st(n, 2, 0);
-    pm::ModalBank<T> bank;
-    REQUIRE(bank.init(st.s, n, 2, fs) == pm::Status::ok);
+    bdsm::ModalBank<T> bank;
+    REQUIRE(bank.init(st.s, n, 2, fs) == bdsm::Status::ok);
     for (int m = 0; m < n; ++m) {
       const auto k = static_cast<std::size_t>(m);
       CHECK((st.s.ncq[k] == T{0} && std::signbit(st.s.ncq[k])));
@@ -463,10 +463,10 @@ TEST_CASE("the decay coefficients are stored negated and read back as set", "[mo
       CHECK((bank.c_q(m) == 0.0 && !std::signbit(bank.c_q(m))));
       CHECK((bank.delta(m) == 0.0 && !std::signbit(bank.delta(m))));
     }
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(440.0, 3.0, 0.01, fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(440.0, 3.0, 0.01, fs, c) == bdsm::Status::ok);
     bank.set_mode(1, c);
-    pm::ModeCoeffs zero = c;
+    bdsm::ModeCoeffs zero = c;
     zero.c_q = 0.0;
     zero.delta = 0.0;
     bank.set_mode(2, zero);
@@ -493,9 +493,9 @@ struct BlockedStorage {
   std::vector<T> blocks, cold;
   std::vector<double> rows;
   std::uint8_t fresh = 1;
-  typename pm::ModalBank<T>::Storage s;
+  typename bdsm::ModalBank<T>::Storage s;
   BlockedStorage(int n, int p, std::size_t stride_)
-      : chunk(pm::ModalBank<T>::block_modes(p)), stride(stride_) {
+      : chunk(bdsm::ModalBank<T>::block_modes(p)), stride(stride_) {
     const auto nm = static_cast<std::size_t>(n);
     const auto np = static_cast<std::size_t>(p);
     const std::size_t nblocks = (nm + chunk - 1) / chunk;
@@ -543,19 +543,19 @@ TEST_CASE("a bank on caller storage in blocks runs bit for bit as an arena bank;
   auto run = [fs](auto tag) {
     using T = decltype(tag);
     INFO((sizeof(T) == 4 ? "float" : "double"));
-    for (int p = 1; p <= pm::ModalBank<T>::kMaxBlockPorts; ++p) {
-      const std::size_t chunk = pm::ModalBank<T>::block_modes(p);
+    for (int p = 1; p <= bdsm::ModalBank<T>::kMaxBlockPorts; ++p) {
+      const std::size_t chunk = bdsm::ModalBank<T>::block_modes(p);
       for (const int n : {1, 5, 13, 21}) {
         // StringLayout's block, and one with a gap of a chunk.
         for (const std::size_t stride : {chunk * (5 + p), chunk * (6 + p)}) {
           INFO(p << " ports, " << n << " modes, stride " << stride);
-          pmtest::OwnedBank<T> arena_bank(n, p, fs);
+          bdsmtest::OwnedBank<T> arena_bank(n, p, fs);
           BlockedStorage<T> st(n, p, stride);
-          pm::ModalBank<T> bound;
-          REQUIRE(bound.init(st.s, n, p, fs) == pm::Status::ok);
+          bdsm::ModalBank<T> bound;
+          REQUIRE(bound.init(st.s, n, p, fs) == bdsm::Status::ok);
           configure_test_bank(arena_bank.bank, fs);
           configure_test_bank(bound, fs);
-          for (pm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
+          for (bdsm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
             b->set_state(0, 1e-5, -2e-3);
             b->set_state(n - 1, 0.0, -0.0);  // a mode whose free increment is an exact zero
           }
@@ -564,7 +564,7 @@ TEST_CASE("a bank on caller storage in blocks runs bit for bit as an arena bank;
           for (int k = 0; k < 600; ++k) {
             ext[0] = k == 10 ? 0.5 : 0.0;
             e[p - 1] = k % 5 == 0 ? 0.0 : 1e-3 * std::sin(0.01 * k);
-            for (pm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
+            for (bdsm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
               b->free_pass(k % 7 == 0 ? nullptr : ext);
               if (k % 3 == 0)
                 b->template apply<true>(e);
@@ -595,27 +595,27 @@ TEST_CASE("a bank on caller storage in blocks runs bit for bit as an arena bank;
     {
       BlockedStorage<T> st(9, 4, 40);
       st.s.w[4] = st.s.w[3];
-      pm::ModalBank<T> bank;
-      CHECK(bank.init(st.s, 9, 5, fs) == pm::Status::invalid_argument);
+      bdsm::ModalBank<T> bank;
+      CHECK(bank.init(st.s, 9, 5, fs) == bdsm::Status::invalid_argument);
       CHECK(st.fresh == 1);
     }
     {
       BlockedStorage<T> st(9, 3, 40);
       st.s.block_stride = 3;
-      pm::ModalBank<T> bank;
-      CHECK(bank.init(st.s, 9, 3, fs) == pm::Status::invalid_argument);
+      bdsm::ModalBank<T> bank;
+      CHECK(bank.init(st.s, 9, 3, fs) == bdsm::Status::invalid_argument);
       CHECK_FALSE(bank.initialized());
       if constexpr (sizeof(std::size_t) == 8) {
-        st.s.block_stride = std::size_t{4} + pm::ModeColumn<T>::kMaxGap + 1;
-        CHECK(bank.init(st.s, 9, 3, fs) == pm::Status::invalid_argument);
+        st.s.block_stride = std::size_t{4} + bdsm::ModeColumn<T>::kMaxGap + 1;
+        CHECK(bank.init(st.s, 9, 3, fs) == bdsm::Status::invalid_argument);
       }
       st.s.block_stride = 40;
-      st.s.y0 = st.s.y0.first(pm::ModeColumn<T>::extent(9, 40, 4) - 1);
-      CHECK(bank.init(st.s, 9, 3, fs) == pm::Status::invalid_argument);
+      st.s.y0 = st.s.y0.first(bdsm::ModeColumn<T>::extent(9, 40, 4) - 1);
+      CHECK(bank.init(st.s, 9, 3, fs) == bdsm::Status::invalid_argument);
       CHECK(st.fresh == 1);
       CHECK(std::isnan(st.blocks[0]));
       st.s.y0 = std::span<T>(st.blocks).subspan(4 * 4);
-      REQUIRE(bank.init(st.s, 9, 3, fs) == pm::Status::ok);
+      REQUIRE(bank.init(st.s, 9, 3, fs) == bdsm::Status::ok);
       CHECK(st.blocks[0] == T{0});
     }
   };
@@ -633,26 +633,26 @@ TEST_CASE("sleep only after at least 50 ms of observed quiet, within one control
   auto run = [fs](auto tag) {
     using T = decltype(tag);
     INFO((sizeof(T) == 4 ? "float" : "double"));
-    pmtest::OwnedBank<T> ob(4, 1, fs);
+    bdsmtest::OwnedBank<T> ob(4, 1, fs);
     configure_sleep_bank(ob.bank, fs, 40.0);
     const double e_sleep = 1e-12;
-    REQUIRE(ob.bank.set_sleep(e_sleep) == pm::Status::ok);
-    const int hold_samples = ob.bank.sleep_hold_ticks() * pm::kControlPeriod;
-    CHECK(hold_samples >= 0.050 * fs);                      // the hold follows the bank's own fs
-    CHECK(hold_samples < 0.050 * fs + pm::kControlPeriod);  // and is no longer than needed
+    REQUIRE(ob.bank.set_sleep(e_sleep) == bdsm::Status::ok);
+    const int hold_samples = ob.bank.sleep_hold_ticks() * bdsm::kControlPeriod;
+    CHECK(hold_samples >= 0.050 * fs);                        // the hold follows the bank's own fs
+    CHECK(hold_samples < 0.050 * fs + bdsm::kControlPeriod);  // and is no longer than needed
     ob.bank.set_state(0, 0.0, 0.1);
     int below_at = -1;
     const int asleep_at = run_until_asleep(ob.bank, static_cast<int>(2.0 * fs), below_at, e_sleep);
     REQUIRE(below_at > 0);
     REQUIRE(asleep_at > below_at);
     // The first tick that saw the energy below the threshold.
-    const int first_quiet_tick = (below_at / pm::kControlPeriod + 1) * pm::kControlPeriod - 1;
+    const int first_quiet_tick = (below_at / bdsm::kControlPeriod + 1) * bdsm::kControlPeriod - 1;
     CHECK(asleep_at - first_quiet_tick == hold_samples);
     const double held_s = (asleep_at - below_at) / fs;
     INFO("fs " << fs << ": slept " << 1e3 * held_s << " ms after the energy fell below the threshold");
     CHECK(held_s >= 0.050);
-    CHECK(asleep_at - below_at < hold_samples + pm::kControlPeriod);
-    if (fs == 48000.0) CHECK(held_s < 0.050 + pm::kControlPeriod / fs);  // 50 ms is 75 periods here
+    CHECK(asleep_at - below_at < hold_samples + bdsm::kControlPeriod);
+    if (fs == 48000.0) CHECK(held_s < 0.050 + bdsm::kControlPeriod / fs);  // 50 ms is 75 periods here
     CHECK(ob.bank.last_audit().discarded > 0.0);
     CHECK(ob.bank.last_audit().discarded < e_sleep);
     // Asleep: zero flows and energy, Y0 unchanged.
@@ -677,11 +677,11 @@ TEST_CASE("a sleeping bank wakes on any nonzero effort and integrates it exactly
   const double fs = 48000.0;
   enum class Wake { ext_in_free_pass, solved_in_apply, ext_and_solved };
   const Wake how = GENERATE(Wake::ext_in_free_pass, Wake::solved_in_apply, Wake::ext_and_solved);
-  pmtest::OwnedBank<double> ob(4, 2, fs), twin(4, 2, fs);
+  bdsmtest::OwnedBank<double> ob(4, 2, fs), twin(4, 2, fs);
   configure_sleep_bank(ob.bank, fs, 40.0);
   configure_sleep_bank(twin.bank, fs, 40.0);
   const double e_sleep = 1e-12;
-  REQUIRE(ob.bank.set_sleep(e_sleep) == pm::Status::ok);
+  REQUIRE(ob.bank.set_sleep(e_sleep) == bdsm::Status::ok);
   ob.bank.set_state(0, 0.0, 1e-7);
   int below_at = -1;
   REQUIRE(run_until_asleep(ob.bank, 200000, below_at, e_sleep) > 0);
@@ -719,13 +719,13 @@ TEST_CASE("a sleeping bank wakes on any nonzero effort and integrates it exactly
 TEST_CASE("set_state wakes a sleeping bank, which then moves like an awake one", "[mode][sleep]") {
   const double fs = 48000.0;
   // A rigid-body hammer that fell asleep at rest, thrown at 3 m/s.
-  pmtest::OwnedBank<double> hammer(1, 1, fs);
-  pm::ModeCoeffs hc;
-  REQUIRE(pm::design_rigid_body(8e-3, fs, hc) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> hammer(1, 1, fs);
+  bdsm::ModeCoeffs hc;
+  REQUIRE(bdsm::design_rigid_body(8e-3, fs, hc) == bdsm::Status::ok);
   hammer.bank.set_mode(0, hc);
   hammer.bank.set_weight(0, 0, 1.0);
   hammer.bank.prepare();
-  REQUIRE(hammer.bank.set_sleep(1e-10) == pm::Status::ok);
+  REQUIRE(hammer.bank.set_sleep(1e-10) == bdsm::Status::ok);
   int below_at = -1;
   REQUIRE(run_until_asleep(hammer.bank, static_cast<int>(0.2 * fs), below_at, 1e-10) > 0);
   hammer.bank.set_state(0, 0.0, 3.0);
@@ -735,17 +735,17 @@ TEST_CASE("set_state wakes a sleeping bank, which then moves like an awake one",
   for (int k = 0; k < flight; ++k) {
     hammer.bank.free_pass(nullptr);
     hammer.bank.apply(nullptr);
-    if ((k + 1) % pm::kControlPeriod == 0) CHECK(hammer.bank.control_tick() == 0.0);  // 36 mJ: awake
+    if ((k + 1) % bdsm::kControlPeriod == 0) CHECK(hammer.bank.control_tick() == 0.0);  // 36 mJ: awake
   }
   CHECK_FALSE(hammer.bank.asleep());
   CHECK(hammer.bank.flow_end(0) == Catch::Approx(3.0).epsilon(1e-12));
   CHECK(hammer.bank.position(0) == Catch::Approx(3.0 * flight / fs).epsilon(1e-12));
   // A resonant bank asleep, given a state: it evolves bit for bit like an awake twin given
   // the same state.
-  pmtest::OwnedBank<double> ob(4, 2, fs), twin(4, 2, fs);
+  bdsmtest::OwnedBank<double> ob(4, 2, fs), twin(4, 2, fs);
   configure_sleep_bank(ob.bank, fs, 40.0);
   configure_sleep_bank(twin.bank, fs, 40.0);
-  REQUIRE(ob.bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(ob.bank.set_sleep(1e-12) == bdsm::Status::ok);
   REQUIRE(run_until_asleep(ob.bank, static_cast<int>(0.2 * fs), below_at, 1e-12) > 0);
   ob.bank.set_state(1, 2e-6, 0.03);
   twin.bank.set_state(1, 2e-6, 0.03);
@@ -759,7 +759,7 @@ TEST_CASE("set_state wakes a sleeping bank, which then moves like an awake one",
     ob.bank.apply(nullptr);
     twin.bank.apply(nullptr);
     for (int p = 0; p < 2; ++p) CHECK(ob.bank.flow_end(p) == twin.bank.flow_end(p));
-    if ((k + 1) % pm::kControlPeriod == 0) CHECK(ob.bank.control_tick() == 0.0);
+    if ((k + 1) % bdsm::kControlPeriod == 0) CHECK(ob.bank.control_tick() == 0.0);
   }
   CHECK_FALSE(ob.bank.asleep());
   CHECK(ob.bank.energy() == twin.bank.energy());
@@ -774,18 +774,18 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
   const double fs = 48000.0;
   const double T = 1.0 / fs;
   const double e_sleep = 1e-10;
-  auto make = [&](pmtest::OwnedBank<double>& ob, double sigma) {
+  auto make = [&](bdsmtest::OwnedBank<double>& ob, double sigma) {
     for (int n = 0; n < 6; ++n) {
-      pm::ModeCoeffs c;
-      REQUIRE(pm::design_resonant_mode(300.0 * (n + 1), sigma, 0.02, fs, c) == pm::Status::ok);
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_resonant_mode(300.0 * (n + 1), sigma, 0.02, fs, c) == bdsm::Status::ok);
       ob.bank.set_mode(n, c);
       ob.bank.set_weight(0, n, std::sin((n + 1) * kPi * 0.3));
       ob.bank.set_weight(1, n, 1e-3 * std::sin((n + 1) * kPi * 0.7));  // a weak port
     }
     ob.bank.prepare();
-    REQUIRE(ob.bank.set_sleep(e_sleep, 0.01) == pm::Status::ok);
+    REQUIRE(ob.bank.set_sleep(e_sleep, 0.01) == bdsm::Status::ok);
   };
-  pmtest::OwnedBank<double> a(6, 2, fs);
+  bdsmtest::OwnedBank<double> a(6, 2, fs);
   make(a, 2.0);
   for (int p = 0; p < 2; ++p) {
     const double expect = std::sqrt(2.0 * e_sleep / (T * a.bank.Y0(p, p)));
@@ -795,7 +795,7 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
   // One step of exactly the threshold effort from rest stores E_sleep, minus the step's
   // own dissipation (the stored fraction per mode is 1 - T Sigma / Delta <= 1).
   for (int p = 0; p < 2; ++p) {
-    pmtest::OwnedBank<double> fresh(6, 2, fs);
+    bdsmtest::OwnedBank<double> fresh(6, 2, fs);
     make(fresh, 2.0);
     double e[2] = {0.0, 0.0};
     e[p] = fresh.bank.quiet_effort(p);
@@ -813,7 +813,7 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
   // not only port 0 (sleep-cb D5).
   int slept[4] = {-1, -1, -1, -1};
   for (int which = 0; which < 4; ++which) {
-    pmtest::OwnedBank<double> ob(6, 2, fs);
+    bdsmtest::OwnedBank<double> ob(6, 2, fs);
     make(ob, 2000.0);
     const double thr0 = ob.bank.quiet_effort(0);
     const double thr1 = ob.bank.quiet_effort(1);
@@ -827,7 +827,7 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
       }
       ob.bank.free_pass(e);
       ob.bank.apply(nullptr);
-      if ((k + 1) % pm::kControlPeriod == 0) {
+      if ((k + 1) % bdsm::kControlPeriod == 0) {
         if (k == 95) CHECK(ob.bank.energy() < e_sleep);  // the energy test alone would pass
         ob.bank.control_tick();
       }
@@ -835,39 +835,39 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
     }
   }
   REQUIRE(slept[1] > 0);
-  CHECK(slept[0] == slept[1] + 3 * pm::kControlPeriod);  // hold restarted at the tick after the kick
+  CHECK(slept[0] == slept[1] + 3 * bdsm::kControlPeriod);  // hold restarted at the tick after the kick
   CHECK(slept[2] == slept[1]);
-  CHECK(slept[3] == slept[1] + 3 * pm::kControlPeriod);
+  CHECK(slept[3] == slept[1] + 3 * bdsm::kControlPeriod);
   // An explicit threshold overrides the default; a negative one restores it.
   const double def0 = a.bank.quiet_effort(0);
-  REQUIRE(a.bank.set_quiet_effort(0, 0.25 * def0) == pm::Status::ok);
+  REQUIRE(a.bank.set_quiet_effort(0, 0.25 * def0) == bdsm::Status::ok);
   CHECK(a.bank.quiet_effort(0) == 0.25 * def0);
-  REQUIRE(a.bank.set_sleep(4.0 * e_sleep, 0.01) == pm::Status::ok);  // override survives
+  REQUIRE(a.bank.set_sleep(4.0 * e_sleep, 0.01) == bdsm::Status::ok);  // override survives
   CHECK(a.bank.quiet_effort(0) == 0.25 * def0);
-  REQUIRE(a.bank.set_quiet_effort(0, -1.0) == pm::Status::ok);
+  REQUIRE(a.bank.set_quiet_effort(0, -1.0) == bdsm::Status::ok);
   CHECK(a.bank.quiet_effort(0) == Catch::Approx(2.0 * def0).epsilon(1e-14));
-  CHECK(a.bank.set_quiet_effort(2, 1.0) == pm::Status::invalid_argument);
-  CHECK(a.bank.set_quiet_effort(0, std::nan("")) == pm::Status::invalid_argument);
+  CHECK(a.bank.set_quiet_effort(2, 1.0) == bdsm::Status::invalid_argument);
+  CHECK(a.bank.set_quiet_effort(0, std::nan("")) == bdsm::Status::invalid_argument);
 }
 
 TEST_CASE("sleep settings: init resets them, bad arguments and a lock are refused", "[mode][sleep]") {
   const double fs = 96000.0;
-  auto arena = std::make_unique<pm::HeapArena>(pm::ModalBank<float>::required_bytes(4, 1));
-  pm::ModalBank<float> bank;
-  CHECK(bank.set_sleep(1e-12) == pm::Status::not_ready);  // before init: no fs, no ports
-  REQUIRE(bank.init(*arena, 4, 1, fs) == pm::Status::ok);
+  auto arena = std::make_unique<bdsm::HeapArena>(bdsm::ModalBank<float>::required_bytes(4, 1));
+  bdsm::ModalBank<float> bank;
+  CHECK(bank.set_sleep(1e-12) == bdsm::Status::not_ready);  // before init: no fs, no ports
+  REQUIRE(bank.init(*arena, 4, 1, fs) == bdsm::Status::ok);
   configure_sleep_bank(bank, fs, 40.0);
-  CHECK(bank.set_sleep(1e-12, -0.01) == pm::Status::invalid_argument);
-  CHECK(bank.set_sleep(std::nan(""), 0.05) == pm::Status::invalid_argument);
+  CHECK(bank.set_sleep(1e-12, -0.01) == bdsm::Status::invalid_argument);
+  CHECK(bank.set_sleep(std::nan(""), 0.05) == bdsm::Status::invalid_argument);
   CHECK_FALSE(bank.sleep_enabled());
-  REQUIRE(bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(bank.set_sleep(1e-12) == bdsm::Status::ok);
   CHECK(bank.sleep_hold_ticks() == 150);  // 50 ms at the bank's 96 kHz
   bank.set_state(0, 0.0, 1e-4);
   int below_at = -1;
   REQUIRE(run_until_asleep(bank, static_cast<int>(2.0 * fs), below_at, 1e-12) > 0);
   // Re-initializing makes a fresh bank: awake, sleep disabled, unlocked.
-  arena = std::make_unique<pm::HeapArena>(pm::ModalBank<float>::required_bytes(4, 1));
-  REQUIRE(bank.init(*arena, 4, 1, 48000.0) == pm::Status::ok);
+  arena = std::make_unique<bdsm::HeapArena>(bdsm::ModalBank<float>::required_bytes(4, 1));
+  REQUIRE(bank.init(*arena, 4, 1, 48000.0) == bdsm::Status::ok);
   CHECK_FALSE(bank.asleep());
   CHECK_FALSE(bank.sleep_enabled());
   CHECK_FALSE(bank.sleep_locked());
@@ -875,26 +875,26 @@ TEST_CASE("sleep settings: init resets them, bad arguments and a lock are refuse
   // A locked bank never sleeps, even with sleep enabled before the lock, and refuses to
   // enable it afterwards.
   configure_sleep_bank(bank, 48000.0, 40.0);
-  REQUIRE(bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(bank.set_sleep(1e-12) == bdsm::Status::ok);
   bank.set_sleep_locked(true);
   CHECK(bank.sleep_locked());
   for (int k = 0; k < 20000; ++k) {  // at rest: an unlocked bank would sleep after 50 ms
     bank.free_pass(nullptr);
     bank.apply(nullptr);
-    if ((k + 1) % pm::kControlPeriod == 0) CHECK(bank.control_tick() == 0.0);
+    if ((k + 1) % bdsm::kControlPeriod == 0) CHECK(bank.control_tick() == 0.0);
   }
   CHECK_FALSE(bank.asleep());
-  CHECK(bank.set_sleep(1e-12) == pm::Status::invalid_argument);
-  CHECK(bank.set_sleep(0.0) == pm::Status::ok);  // disabling is always allowed
+  CHECK(bank.set_sleep(1e-12) == bdsm::Status::invalid_argument);
+  CHECK(bank.set_sleep(0.0) == bdsm::Status::ok);  // disabling is always allowed
   CHECK_FALSE(bank.sleep_enabled());
   bank.set_sleep_locked(false);
-  CHECK(bank.set_sleep(1e-12) == pm::Status::ok);
+  CHECK(bank.set_sleep(1e-12) == bdsm::Status::ok);
   // Disabling sleep wakes a sleeping bank (its state is zero, so nothing changes), and so
   // does locking it.
   REQUIRE(run_until_asleep(bank, 20000, below_at, 1e-12) > 0);
-  REQUIRE(bank.set_sleep(0.0) == pm::Status::ok);
+  REQUIRE(bank.set_sleep(0.0) == bdsm::Status::ok);
   CHECK_FALSE(bank.asleep());
-  REQUIRE(bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(bank.set_sleep(1e-12) == bdsm::Status::ok);
   REQUIRE(run_until_asleep(bank, 20000, below_at, 1e-12) > 0);
   bank.set_sleep_locked(true);
   CHECK_FALSE(bank.asleep());
@@ -907,57 +907,57 @@ TEST_CASE("sleep settings: init resets them, bad arguments and a lock are refuse
 // first quiet tick. set_sleep now refuses holds above kMaxHoldS, and the conversion caps
 // at kMaxHoldTicks. Run under the asan preset, UBSan flags any remaining overflow.
 TEST_CASE("sleep hold: long holds are refused and the tick count never overflows", "[mode][sleep]") {
-  using Bank = pm::ModalBank<double>;
+  using Bank = bdsm::ModalBank<double>;
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> ob(4, 1, fs);
+  bdsmtest::OwnedBank<double> ob(4, 1, fs);
   REQUIRE(ob.bank.initialized());
   configure_sleep_bank(ob.bank, fs, 40.0);
   const double inf = std::numeric_limits<double>::infinity();
   for (const double hold : {1e9, 1.5e6, 1e300, std::nextafter(Bank::kMaxHoldS, inf), inf, std::nan("")}) {
     INFO("hold_s " << hold);
-    CHECK(ob.bank.set_sleep(1e-12, hold) == pm::Status::invalid_argument);
+    CHECK(ob.bank.set_sleep(1e-12, hold) == bdsm::Status::invalid_argument);
     CHECK_FALSE(ob.bank.sleep_enabled());  // a refused call changes nothing
     CHECK(ob.bank.sleep_hold() == Bank::kDefaultHoldS);
     CHECK(ob.bank.sleep_hold_ticks() == 75);
   }
   // The longest accepted hold is counted exactly: one hour is 5.4e6 control periods here.
-  REQUIRE(ob.bank.set_sleep(1e-12, Bank::kMaxHoldS) == pm::Status::ok);
+  REQUIRE(ob.bank.set_sleep(1e-12, Bank::kMaxHoldS) == bdsm::Status::ok);
   CHECK(ob.bank.sleep_hold_ticks() == 5400000);
   // Every accepted hold is exact below 19 MHz.
-  CHECK(std::ceil(Bank::kMaxHoldS * 19.0e6 / pm::kControlPeriod) < Bank::kMaxHoldTicks);
+  CHECK(std::ceil(Bank::kMaxHoldS * 19.0e6 / bdsm::kControlPeriod) < Bank::kMaxHoldTicks);
   // A refused hold on a bank with sleep enabled leaves its hold in place: it still sleeps
   // after 50 ms of quiet, not at its first quiet tick and not never.
-  REQUIRE(ob.bank.set_sleep(1e-12) == pm::Status::ok);
-  CHECK(ob.bank.set_sleep(1e-12, 1e9) == pm::Status::invalid_argument);
+  REQUIRE(ob.bank.set_sleep(1e-12) == bdsm::Status::ok);
+  CHECK(ob.bank.set_sleep(1e-12, 1e9) == bdsm::Status::invalid_argument);
   CHECK(ob.bank.sleep_enabled());
   ob.bank.set_state(0, 0.0, 0.1);
   int below_at = -1;
   const int asleep_at = run_until_asleep(ob.bank, static_cast<int>(2.0 * fs), below_at, 1e-12);
   REQUIRE(below_at > 0);
   CHECK(asleep_at - below_at >= 0.050 * fs);
-  CHECK(asleep_at - below_at < 0.050 * fs + 2 * pm::kControlPeriod);
+  CHECK(asleep_at - below_at < 0.050 * fs + 2 * bdsm::kControlPeriod);
 
   // A sample rate at which even the default hold exceeds the int range: init and
   // set_sleep cap the tick count. At rest every tick is quiet, and the capped hold keeps
   // the bank awake (with INT_MIN it slept at the first tick); a zero hold still sleeps at
   // the first quiet tick.
   const double huge_fs = 2e12;
-  pmtest::OwnedBank<double> huge(1, 1, huge_fs);
+  bdsmtest::OwnedBank<double> huge(1, 1, huge_fs);
   REQUIRE(huge.bank.initialized());
   CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
-  REQUIRE(huge.bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(huge.bank.set_sleep(1e-12) == bdsm::Status::ok);
   CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
-  REQUIRE(huge.bank.set_sleep(1e-12, Bank::kMaxHoldS) == pm::Status::ok);
+  REQUIRE(huge.bank.set_sleep(1e-12, Bank::kMaxHoldS) == bdsm::Status::ok);
   CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
-  for (int k = 0; k < 64 * pm::kControlPeriod; ++k) {
+  for (int k = 0; k < 64 * bdsm::kControlPeriod; ++k) {
     huge.bank.free_pass(nullptr);
     huge.bank.apply(nullptr);
-    if ((k + 1) % pm::kControlPeriod == 0) CHECK(huge.bank.control_tick() == 0.0);
+    if ((k + 1) % bdsm::kControlPeriod == 0) CHECK(huge.bank.control_tick() == 0.0);
   }
   CHECK_FALSE(huge.bank.asleep());
-  REQUIRE(huge.bank.set_sleep(1e-12, 0.0) == pm::Status::ok);
+  REQUIRE(huge.bank.set_sleep(1e-12, 0.0) == bdsm::Status::ok);
   CHECK(huge.bank.sleep_hold_ticks() == 0);
-  for (int k = 0; k < pm::kControlPeriod; ++k) {
+  for (int k = 0; k < bdsm::kControlPeriod; ++k) {
     huge.bank.free_pass(nullptr);
     huge.bank.apply(nullptr);
   }
@@ -973,14 +973,14 @@ TEST_CASE("a failed init leaves the bank uninitialized", "[mode][arena]") {
   for (int p : {1, 2, 5, 16}) {
     INFO(p << " ports");
     // One cache line short of what init needs: its last allocation fails.
-    pm::HeapArena small(pm::ModalBank<double>::required_bytes(8, p) - pm::Arena::kAlign);
-    pm::ModalBank<double> bank;
-    CHECK(bank.init(small, 8, p, 48000.0) == pm::Status::out_of_memory);
+    bdsm::HeapArena small(bdsm::ModalBank<double>::required_bytes(8, p) - bdsm::Arena::kAlign);
+    bdsm::ModalBank<double> bank;
+    CHECK(bank.init(small, 8, p, 48000.0) == bdsm::Status::out_of_memory);
     CHECK_FALSE(bank.initialized());
     CHECK(bank.ports() == 0);
     CHECK(bank.modes() == 0);
-    CHECK(bank.set_sleep(1e-9) == pm::Status::not_ready);
-    CHECK(bank.set_quiet_effort(0, 1.0) == pm::Status::not_ready);
+    CHECK(bank.set_sleep(1e-9) == bdsm::Status::not_ready);
+    CHECK(bank.set_quiet_effort(0, 1.0) == bdsm::Status::not_ready);
     CHECK_FALSE(bank.sleep_enabled());
     bank.prepare();  // nothing to prepare
     CHECK_FALSE(bank.prepared());
@@ -990,29 +990,29 @@ TEST_CASE("a failed init leaves the bank uninitialized", "[mode][arena]") {
     CHECK(bank.energy() == 0.0);
   }
   // A failed re-init forgets the earlier successful one, its sleep settings included ...
-  auto arena = std::make_unique<pm::HeapArena>(pm::ModalBank<float>::required_bytes(4, 2));
-  pm::ModalBank<float> bank;
-  REQUIRE(bank.init(*arena, 4, 2, 48000.0) == pm::Status::ok);
+  auto arena = std::make_unique<bdsm::HeapArena>(bdsm::ModalBank<float>::required_bytes(4, 2));
+  bdsm::ModalBank<float> bank;
+  REQUIRE(bank.init(*arena, 4, 2, 48000.0) == bdsm::Status::ok);
   CHECK(bank.initialized());
-  REQUIRE(bank.set_sleep(1e-9) == pm::Status::ok);
-  pm::HeapArena tiny(pm::Arena::kAlign);
-  CHECK(bank.init(tiny, 4, 2, 48000.0) == pm::Status::out_of_memory);
+  REQUIRE(bank.set_sleep(1e-9) == bdsm::Status::ok);
+  bdsm::HeapArena tiny(bdsm::Arena::kAlign);
+  CHECK(bank.init(tiny, 4, 2, 48000.0) == bdsm::Status::out_of_memory);
   CHECK_FALSE(bank.initialized());
   CHECK_FALSE(bank.sleep_enabled());
-  CHECK(bank.set_sleep(1e-9) == pm::Status::not_ready);
+  CHECK(bank.set_sleep(1e-9) == bdsm::Status::not_ready);
   // ... and so does an init with an invalid argument, which leaves the arena untouched.
   struct Bad {
     int modes, ports;
     double fs;
   };
   for (const Bad b :
-       {Bad{0, 2, 48000.0}, Bad{4, 0, 48000.0}, Bad{4, pm::ModalBank<float>::kMaxPorts + 1, 48000.0},
+       {Bad{0, 2, 48000.0}, Bad{4, 0, 48000.0}, Bad{4, bdsm::ModalBank<float>::kMaxPorts + 1, 48000.0},
         Bad{4, 2, -1.0}, Bad{4, 2, std::nan("")}, Bad{4, 2, std::numeric_limits<double>::infinity()}}) {
     INFO("modes " << b.modes << ", ports " << b.ports << ", fs " << b.fs);
     arena->reset();
-    REQUIRE(bank.init(*arena, 4, 2, 48000.0) == pm::Status::ok);
+    REQUIRE(bank.init(*arena, 4, 2, 48000.0) == bdsm::Status::ok);
     const std::size_t used = arena->used();
-    CHECK(bank.init(*arena, b.modes, b.ports, b.fs) == pm::Status::invalid_argument);
+    CHECK(bank.init(*arena, b.modes, b.ports, b.fs) == bdsm::Status::invalid_argument);
     CHECK_FALSE(bank.initialized());
     CHECK(bank.ports() == 0);
     CHECK(arena->used() == used);

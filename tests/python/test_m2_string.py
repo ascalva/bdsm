@@ -16,19 +16,19 @@ import json
 import numpy as np
 import pytest
 
-import pmcore
-from pmtools.analysis import features as F
-from pmtools.analysis import rod
+import bdsmcore
+from bdsmtools.analysis import features as F
+from bdsmtools.analysis import rod
 
 FS = 48000.0
 LADDER = (10, 30, 50, 70, 90, 110, 127)
 
 
 def make_key(note: int, *, attach: bool = True, double: bool = False, unison: int = 1):
-    spec = pmcore.default_piano_key(note, FS)
+    spec = bdsmcore.default_piano_key(note, FS)
     spec.unison = unison
     spec.attach_to_board = attach
-    return (pmcore.StringKeyD if double else pmcore.StringKey)(spec), spec
+    return (bdsmcore.StringKeyD if double else bdsmcore.StringKey)(spec), spec
 
 
 @pytest.mark.parametrize("note", [21, 60, 96])
@@ -73,7 +73,7 @@ def string_reference(s) -> tuple[float, float, float]:
 def even_string(note: int):
     """The key's string wound from pin to pin, its partials by the formula: what the texts of the
     loss law are written for. (The rods' losses: test_bare_ends.py.)"""
-    s = pmcore.default_piano_key(note, FS).strings[0]
+    s = bdsmcore.default_piano_key(note, FS).strings[0]
     s.rod = False
     s.bare_near_m = s.bare_bridge_m = s.winding_stiffens = 0.0
     assert s.valid
@@ -82,7 +82,7 @@ def even_string(note: int):
 
 def given_string(winding_mass_kg_m: float = 0.0):
     """Fixed inputs (the C4 geometry at 700 N), independent of the piano table."""
-    s = pmcore.StringPhysics()
+    s = bdsmcore.StringPhysics()
     s.length_m, s.core_diameter_m, s.density_kg_m3 = 0.62, 1.05e-3, 7850.0
     s.youngs_pa, s.tension_n, s.winding_mass_kg_m = 2.0e11, 700.0, winding_mass_kg_m
     return s
@@ -247,11 +247,11 @@ def test_t6_uncoupled_string_partials(note: int, seconds: float) -> None:
     with mu, f0 and B from string_reference, and the engine's own values equal to them; A0's, whose
     ends are bare, of those by transfer matrices. C7's time is short because its 6th partial falls
     by 60 dB in 0.43 s: over 2 s its neighbors drown it."""
-    spec = pmcore.default_piano_key(note, FS)
+    spec = bdsmcore.default_piano_key(note, FS)
     spec.unison = 1
     spec.attach_to_board = False
     spec.detune_cents = [0.0, 0.0, 0.0]  # string 0 plays its physics as given
-    key = pmcore.StringKey(spec)
+    key = bdsmcore.StringKey(spec)
     key.strike_velocity(80)
     r = key.render(int(seconds * FS), telemetry=True)
     s = spec.strings[0]
@@ -307,7 +307,7 @@ def test_double_decay_from_polarizations() -> None:
 
 
 def test_velocity_mapping_and_hammer_rebound() -> None:
-    spec = pmcore.default_piano_key(60, FS)
+    spec = bdsmcore.default_piano_key(60, FS)
     h = spec.hammer
     assert h.speed_for_velocity(0) == pytest.approx(h.v_min_mps)
     assert h.speed_for_velocity(127) == pytest.approx(h.v_max_mps)
@@ -319,13 +319,13 @@ def test_velocity_mapping_and_hammer_rebound() -> None:
     assert np.min(hv) < 0.0 or np.all(hv[-10:] == 0.0)  # rebounded (and possibly caught)
 
 
-def test_pmrender_string_key_with_midi(tmp_path) -> None:
-    """pmrender drives the key from MIDI note-ons (velocity) and writes telemetry."""
+def test_bdsmrender_string_key_with_midi(tmp_path) -> None:
+    """bdsmrender drives the key from MIDI note-ons (velocity) and writes telemetry."""
     import subprocess
     import sys
     from pathlib import Path
 
-    from pmtools.render import midi, wav
+    from bdsmtools.render import midi, wav
 
     repo = Path(__file__).resolve().parents[2]
     mid = tmp_path / "two.mid"
@@ -345,7 +345,7 @@ def test_pmrender_string_key_with_midi(tmp_path) -> None:
         [
             sys.executable,
             "-m",
-            "pmtools.render.cli",
+            "bdsmtools.render.cli",
             str(repo / "scenes" / "string_key_c4.json"),
             "--midi",
             str(mid),
@@ -361,10 +361,10 @@ def test_pmrender_string_key_with_midi(tmp_path) -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    # The note-72 key is not played, and pmrender says so; nothing else is warned about.
+    # The note-72 key is not played, and bdsmrender says so; nothing else is warned about.
     warnings = [line for line in proc.stderr.splitlines() if "warning" in line]
     assert warnings == [
-        "pmrender: warning: 1 note(s) for keys other than note 60 are dropped (notes 72): "
+        "bdsmrender: warning: 1 note(s) for keys other than note 60 are dropped (notes 72): "
         "a string_key scene plays only its assembly.note"
     ], proc.stderr
     y, fs = wav.read_wav(out)

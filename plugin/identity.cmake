@@ -10,12 +10,12 @@
 # No personal names or user identifiers: the bundle IDs sit under example.org, a domain
 # reserved for examples (RFC 2606).
 
-# --- Shared by every PM plugin ------------------------------------------------------------
-set(PM_PLUGIN_COMPANY_NAME "PM Engine")                   # PLACEHOLDER manufacturer name
-set(PM_PLUGIN_MANUFACTURER_CODE "Pmen")                   # PLACEHOLDER: first letter upper-case, rest lower-case (AU, GarageBand)
-set(PM_PLUGIN_BUNDLE_ID_PREFIX "org.example.pmengine")    # PLACEHOLDER reverse-DNS prefix
+# --- Shared by every BDSM plugin ----------------------------------------------------------
+set(BDSM_PLUGIN_COMPANY_NAME "BDSM")                   # PLACEHOLDER manufacturer name
+set(BDSM_PLUGIN_MANUFACTURER_CODE "Bdsm")                   # PLACEHOLDER: first letter upper-case, rest lower-case (AU, GarageBand)
+set(BDSM_PLUGIN_BUNDLE_ID_PREFIX "org.example.bdsm")    # PLACEHOLDER reverse-DNS prefix
 
-# --- PM Piano -------------------------------------------------------------------------------
-set(PM_PIANO_PRODUCT_NAME "PM Piano")                     # PLACEHOLDER plugin and file name
-set(PM_PIANO_PLUGIN_CODE "Pmpn")                          # PLACEHOLDER AU subtype: exactly one upper-case letter
-set(PM_PIANO_BUNDLE_ID "${PM_PLUGIN_BUNDLE_ID_PREFIX}.pmpiano")
+# --- BDSM Piano -----------------------------------------------------------------------------
+set(BDSM_PIANO_PRODUCT_NAME "BDSM Piano")                     # PLACEHOLDER plugin and file name
+set(BDSM_PIANO_PLUGIN_CODE "Bdpn")                          # PLACEHOLDER AU subtype: exactly one upper-case letter
+set(BDSM_PIANO_BUNDLE_ID "${BDSM_PLUGIN_BUNDLE_ID_PREFIX}.pmpiano")

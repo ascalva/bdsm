@@ -14,7 +14,7 @@
 #include <cstring>
 #include <new>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -33,26 +33,26 @@
 #endif
 
 #if defined(__SANITIZE_ADDRESS__)
-#define PM_PROBE_ASAN 1
+#define BDSM_PROBE_ASAN 1
 #endif
 #if defined(__SANITIZE_THREAD__)
-#define PM_PROBE_TSAN 1
+#define BDSM_PROBE_TSAN 1
 #endif
 #if defined(__has_feature)
-#if __has_feature(address_sanitizer) && !defined(PM_PROBE_ASAN)
-#define PM_PROBE_ASAN 1
+#if __has_feature(address_sanitizer) && !defined(BDSM_PROBE_ASAN)
+#define BDSM_PROBE_ASAN 1
 #endif
-#if __has_feature(thread_sanitizer) && !defined(PM_PROBE_TSAN)
-#define PM_PROBE_TSAN 1
+#if __has_feature(thread_sanitizer) && !defined(BDSM_PROBE_TSAN)
+#define BDSM_PROBE_TSAN 1
 #endif
 // Linux links TSan's runtime statically, with its own operator new and delete in the same object
 // as symbols it needs, so a replacement there is a duplicate definition: no hook, no allocation count.
-#if defined(PM_PROBE_TSAN) && defined(__linux__)
-#define PM_PROBE_NO_ALLOC_HOOK 1
+#if defined(BDSM_PROBE_TSAN) && defined(__linux__)
+#define BDSM_PROBE_NO_ALLOC_HOOK 1
 #endif
 #endif
 
-namespace pmtest::rt {
+namespace bdsmtest::rt {
 
 thread_local bool g_watch = false;
 std::atomic<long> g_allocs{0};
@@ -139,7 +139,7 @@ bool on_main_thread() noexcept {
 
 // RealtimeSanitizer creates a thread's context (its internal allocator) at the thread's first
 // nonblocking call: here, before the first region, not inside it.
-PM_NOINLINE void enter_nonblocking_once() noexcept PM_NONBLOCKING {}
+BDSM_NOINLINE void enter_nonblocking_once() noexcept BDSM_NONBLOCKING {}
 
 // 5.8: the stack a region will use is touched before the first region, as prepare() touches
 // every worker stack.
@@ -283,7 +283,7 @@ void supervise(Probe::State& s) noexcept {
 
 Probe::Probe(Options options) : s_(std::make_unique<State>()) {
   s_->opt = options;
-#if defined(PM_PROBE_TSAN)
+#if defined(BDSM_PROBE_TSAN)
   s_->opt.seccomp = false;
 #endif
 #if defined(__linux__)
@@ -551,7 +551,7 @@ bool Probe::measures_faults() const noexcept {
 }
 
 bool Probe::exact_syscalls() noexcept {
-#if defined(PM_PROBE_TSAN)
+#if defined(BDSM_PROBE_TSAN)
   return false;
 #else
   return true;
@@ -559,7 +559,7 @@ bool Probe::exact_syscalls() noexcept {
 }
 
 bool Probe::exact_faults() noexcept {
-#if defined(PM_PROBE_TSAN) || defined(PM_PROBE_ASAN)
+#if defined(BDSM_PROBE_TSAN) || defined(BDSM_PROBE_ASAN)
   return false;
 #else
   return true;
@@ -567,7 +567,7 @@ bool Probe::exact_faults() noexcept {
 }
 
 bool Probe::counts_allocations() noexcept {
-#if defined(PM_PROBE_NO_ALLOC_HOOK)
+#if defined(BDSM_PROBE_NO_ALLOC_HOOK)
   return false;
 #else
   return true;
@@ -600,23 +600,23 @@ std::string Probe::describe(int id) const {
   return text;
 }
 
-}  // namespace pmtest::rt
+}  // namespace bdsmtest::rt
 
-#if !defined(PM_PROBE_NO_ALLOC_HOOK)
+#if !defined(BDSM_PROBE_NO_ALLOC_HOOK)
 // T5's hook: the test binary's only replaceable allocation functions. Every form counts, so
 // over-aligned blocks (the arenas' path) and nothrow ones are seen too.
 namespace {
 void* allocate(std::size_t n) {
-  pmtest::rt::count_new();
+  bdsmtest::rt::count_new();
   if (void* p = std::malloc(n == 0 ? 1 : n)) return p;
   throw std::bad_alloc();
 }
 void* allocate(std::size_t n, const std::nothrow_t&) noexcept {
-  pmtest::rt::count_new();
+  bdsmtest::rt::count_new();
   return std::malloc(n == 0 ? 1 : n);
 }
 void* allocate(std::size_t n, std::align_val_t al, const std::nothrow_t&) noexcept {
-  pmtest::rt::count_new();
+  bdsmtest::rt::count_new();
   const std::size_t a = std::max(static_cast<std::size_t>(al), sizeof(void*));
   void* p = nullptr;
   return posix_memalign(&p, a, n == 0 ? a : n) == 0 ? p : nullptr;
@@ -626,7 +626,7 @@ void* allocate(std::size_t n, std::align_val_t al) {
   throw std::bad_alloc();
 }
 void release(void* p) noexcept {
-  pmtest::rt::count_delete(p);
+  bdsmtest::rt::count_delete(p);
   std::free(p);  // posix_memalign's blocks too
 }
 }  // namespace
@@ -655,4 +655,4 @@ void operator delete(void* p, std::size_t, std::align_val_t) noexcept { release(
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { release(p); }
 void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { release(p); }
 void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { release(p); }
-#endif  // !PM_PROBE_NO_ALLOC_HOOK
+#endif  // !BDSM_PROBE_NO_ALLOC_HOOK

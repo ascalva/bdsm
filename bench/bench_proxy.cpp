@@ -2,7 +2,7 @@
 // plan's P1.5 list: the single-threaded entries of bench/baseline.json that no other benchmark gives). The
 // scene is T21's (tests/cpp/t21/proxy.hpp: ProxyPiano): the piano's 472 detuned strings on the board
 // stand-in's two-axis bridge with its high-band elements, in host-row order (as the piano's builder, A5, is
-// to emit them, and as bench/pm_threads' loads stand), every damped string's dashpot engaged but the 8 held
+// to emit them, and as bench/bdsm_threads' loads stand), every damped string's dashpot engaged but the 8 held
 // keys', and hammers with felt contacts either on the 8 held keys (23 contacts) or on all 88 (236). One
 // iteration = one sample: the cluster's serial step, then the backcheck's catch.
 //
@@ -27,8 +27,8 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/config.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "t21/builders.hpp"
 #include "t21/proxy.hpp"
@@ -36,14 +36,14 @@
 
 namespace {
 
-using S = pm::sample_t;  // the audio path's sample type
-using Proxy = pm::t21::ProxyPiano<S>;
+using S = bdsm::sample_t;  // the audio path's sample type
+using Proxy = bdsm::t21::ProxyPiano<S>;
 
 /// The proxy with hammers on all 88 keys (h = 88) or the 8 held ones, its dampers on a pedal or not; null,
 /// with the benchmark's error set, where it did not build.
 std::unique_ptr<Proxy> make_proxy(benchmark::State& state, bool pedal) {
-  auto p = std::make_unique<Proxy>(state.range(0) == 88, true, 1, pm::t21::StringOptions{}, pedal,
-                                   pm::t21::StringOrder::by_row);
+  auto p = std::make_unique<Proxy>(state.range(0) == 88, true, 1, bdsm::t21::StringOptions{}, pedal,
+                                   bdsm::t21::StringOrder::by_row);
   if (p->ok) return p;
   state.SkipWithError("the proxy did not build");
   return nullptr;
@@ -70,7 +70,7 @@ bool all_caught(const Proxy& p) {
 }
 
 void BM_ProxyIdle(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const std::unique_ptr<Proxy> p = make_proxy(state, false);
   if (p == nullptr) return;
   for (auto _ : state) {
@@ -82,7 +82,7 @@ void BM_ProxyIdle(benchmark::State& state) {
 BENCHMARK(BM_ProxyIdle)->Arg(8)->Arg(88)->Unit(benchmark::kMicrosecond);
 
 void BM_ProxyChord(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const bool pedal = state.range(1) == 1;
   const std::unique_ptr<Proxy> p = make_proxy(state, pedal);
   if (p == nullptr) return;
@@ -95,9 +95,9 @@ void BM_ProxyChord(benchmark::State& state) {
   // The pedal's next tick of its way up, before the batch that starts at one.
   const auto raise = [&] {
     if (pedal && step_of_ramp < kRamp)
-      (void)pm::t21::pedal_to(p->drv, static_cast<double>(++step_of_ramp) / kRamp);
+      (void)bdsm::t21::pedal_to(p->drv, static_cast<double>(++step_of_ramp) / kRamp);
   };
-  while (state.KeepRunningBatch(pm::kControlPeriod)) {
+  while (state.KeepRunningBatch(bdsm::kControlPeriod)) {
     if (left == 0) {
       // Untimed: the last strike's ramp and catches, then the pedal down, the chord thrown, its flight, and
       // on to the first control tick with a contact closed.
@@ -105,17 +105,17 @@ void BM_ProxyChord(benchmark::State& state) {
       int waited = 0;
       while ((!all_caught(*p) || step_of_ramp < kRamp) && waited < kLimit) {
         raise();
-        for (int i = 0; i < pm::kControlPeriod; ++i, ++waited) sample(*p);
+        for (int i = 0; i < bdsm::kControlPeriod; ++i, ++waited) sample(*p);
       }
       const bool settled = waited < kLimit;
       if (pedal) {
-        (void)pm::t21::pedal_to(p->drv, 0.0);
+        (void)bdsm::t21::pedal_to(p->drv, 0.0);
         step_of_ramp = 0;
       }
-      for (const int note : pm::t21::kHeldKeys)
+      for (const int note : bdsm::t21::kHeldKeys)
         if (Proxy::Key* const k = p->key(note - Proxy::kFirstNote); k != nullptr)
           p->strike(*k, k->spec.speed_for_velocity(127.0));
-      for (waited = 0; waited < kLimit && (!in_contact(*p) || waited % pm::kControlPeriod != 0); ++waited)
+      for (waited = 0; waited < kLimit && (!in_contact(*p) || waited % bdsm::kControlPeriod != 0); ++waited)
         sample(*p);
       left = kBatches;
       state.ResumeTiming();
@@ -125,7 +125,7 @@ void BM_ProxyChord(benchmark::State& state) {
       }
     }
     raise();
-    for (int i = 0; i < pm::kControlPeriod; ++i) sample(*p);
+    for (int i = 0; i < bdsm::kControlPeriod; ++i) sample(*p);
     --left;
     ++batches;
     closed += in_contact(*p) ? 1 : 0;

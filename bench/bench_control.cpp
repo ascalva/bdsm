@@ -11,8 +11,8 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/control/control_layer.hpp"
-#include "pm/control/control_spec.hpp"
+#include "bdsm/control/control_layer.hpp"
+#include "bdsm/control/control_spec.hpp"
 
 namespace {
 
@@ -21,15 +21,15 @@ benchmark::Counter core_share(const benchmark::State& state, double samples_per_
                             benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
 }
 
-struct CountingSink : pm::ControlSink {
+struct CountingSink : bdsm::ControlSink {
   std::int64_t sum = 0;
-  void on_throw(const pm::HammerThrow& t) noexcept { sum += t.key; }
-  void on_release(const pm::KeyRelease& r) noexcept { sum += r.key; }
-  void on_tick(const pm::ControlFrame& f) noexcept { sum += f.changed.count(); }
+  void on_throw(const bdsm::HammerThrow& t) noexcept { sum += t.key; }
+  void on_release(const bdsm::KeyRelease& r) noexcept { sum += r.key; }
+  void on_tick(const bdsm::ControlFrame& f) noexcept { sum += f.changed.count(); }
 };
 
-pm::TimedMidi message(int offset, int b0, int b1, int b2) {
-  pm::TimedMidi m;
+bdsm::TimedMidi message(int offset, int b0, int b1, int b2) {
+  bdsm::TimedMidi m;
   m.offset = offset;
   m.size = 3;
   m.bytes[0] = static_cast<std::uint8_t>(b0);
@@ -41,13 +41,13 @@ pm::TimedMidi message(int offset, int b0, int b1, int b2) {
 void BM_ControlBlock(benchmark::State& state) {
   constexpr int kBlock = 128;
   const int events = static_cast<int>(state.range(0));
-  pm::ControlLayer layer;
-  (void)layer.configure(pm::piano_control_spec(), 48000.0);
+  bdsm::ControlLayer layer;
+  (void)layer.configure(bdsm::piano_control_spec(), 48000.0);
   // 64 blocks of events, cycled; keys walk the keyboard and are released 12 keys behind.
-  std::vector<std::vector<pm::TimedMidi>> blocks(64);
+  std::vector<std::vector<bdsm::TimedMidi>> blocks(64);
   int key = 0;
   int sweep = 0;
-  for (std::vector<pm::TimedMidi>& b : blocks) {
+  for (std::vector<bdsm::TimedMidi>& b : blocks) {
     for (int e = 0; e < events; ++e) {
       const int offset = e * kBlock / events;
       switch (e % 4) {
@@ -71,7 +71,7 @@ void BM_ControlBlock(benchmark::State& state) {
   CountingSink sink;
   std::size_t i = 0;
   for (auto _ : state) {
-    const std::vector<pm::TimedMidi>& b = blocks[i++ % blocks.size()];
+    const std::vector<bdsm::TimedMidi>& b = blocks[i++ % blocks.size()];
     layer.process(b.data(), static_cast<int>(b.size()), kBlock, sink);
   }
   benchmark::DoNotOptimize(sink.sum);

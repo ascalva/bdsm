@@ -1,5 +1,5 @@
---- a/core/src/stub_piano.cpp
-+++ b/core/src/stub_piano.cpp
+--- a/core/src/engine/stub_piano.cpp
++++ b/core/src/engine/stub_piano.cpp
 @@ -16,6 +16,7 @@
  
  #include <algorithm>
@@ -26,7 +26,7 @@
 +  w13_order[w13_finished.fetch_add(1) % kUnits].store(ctx);
  }
  
- void StubPiano::mix_run(void* ctx, int n, int /*participant*/) noexcept PM_NONBLOCKING {
+ void StubPiano::mix_run(void* ctx, int n, int /*participant*/) noexcept BDSM_NONBLOCKING {
 -  const KeyRun& run = *static_cast<const KeyRun*>(ctx);
 +  // W13: the unit that finished in this one's place
 +  const std::size_t place = static_cast<const KeyRun*>(ctx)->first / kKeysPerUnit;

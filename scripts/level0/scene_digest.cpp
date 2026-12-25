@@ -71,25 +71,25 @@
 #include <utility>
 #include <vector>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/high_band_tail.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/substep.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/high_band_tail.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/substep.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "t21/scene.hpp"
 #include "t21/scenes.hpp"
 
 namespace level0 {
 
-using pm::t21::Length;
+using bdsm::t21::Length;
 
 // ---- the digest ------------------------------------------------------------------------------------
 
@@ -248,7 +248,7 @@ struct Shape {
 };
 
 template <class T>
-Shape shape_of(const pm::Cluster<T>& c) {
+Shape shape_of(const bdsm::Cluster<T>& c) {
   const std::string s = c.describe();
   Shape sh;
   std::size_t pos = 0;
@@ -289,7 +289,7 @@ class Hasher {
   explicit Hasher(Digest& d) : d_(d) {}
 
   template <class T>
-  void bank(const pm::ModalBank<T>& b, const When& w) {
+  void bank(const bdsm::ModalBank<T>& b, const When& w) {
     if (!b.initialized()) {
       d_.label("uninitialized");
       d_.add_int(0);
@@ -315,7 +315,7 @@ class Hasher {
     d_.add(b.energy());
     if (w.audited) {
       d_.label("audit");
-      const pm::BankStepAudit& au = b.last_audit();
+      const bdsm::BankStepAudit& au = b.last_audit();
       d_.add(au.dissipated);
       d_.add(au.port_work);
       d_.add(au.ext_work);
@@ -366,7 +366,7 @@ class Hasher {
   }
 
   template <class T>
-  void string(const pm::CBString<T>& s, const When& w) {
+  void string(const bdsm::CBString<T>& s, const When& w) {
     if (!s.initialized()) {
       d_.label("uninitialized");
       d_.add_int(0);
@@ -397,7 +397,7 @@ class Hasher {
     d_.add(s.dashpot());
     d_.add(s.dashpot_gain());
     d_.add_bool(s.dashpot_engaged());
-    const pm::CBDashpot& dp = s.dashpot_state();
+    const bdsm::CBDashpot& dp = s.dashpot_state();
     d_.add_int(dp.port);
     d_.add(dp.c);
     d_.add(dp.g);
@@ -419,7 +419,7 @@ class Hasher {
   }
 
   template <class T>
-  void cluster(const pm::Cluster<T>& c, const When& w) {
+  void cluster(const bdsm::Cluster<T>& c, const When& w) {
     const Shape sh = shape(c);
     d_.label("time");
     d_.add_int(c.sample_time());
@@ -429,7 +429,7 @@ class Hasher {
     d_.add(c.energy());
     if (w.audited) {
       d_.label("audit");
-      const pm::ClusterAudit& au = c.last_audit();
+      const bdsm::ClusterAudit& au = c.last_audit();
       d_.add(au.dissipated);
       d_.add(au.ext_work);
       d_.add(au.constraint_work);
@@ -446,10 +446,10 @@ class Hasher {
     // A tree with the live set (ADR-0003 4.4) poses no problem for a contact that cannot close: the two
     // fields that describe it filled in as a solve over every contact leaves them, so that the trees' digests
     // are of the same values. No step reads them.
-    if constexpr (requires { const_cast<pm::Cluster<T>&>(c).complete_idle_contacts(); })
-      const_cast<pm::Cluster<T>&>(c).complete_idle_contacts();
+    if constexpr (requires { const_cast<bdsm::Cluster<T>&>(c).complete_idle_contacts(); })
+      const_cast<bdsm::Cluster<T>&>(c).complete_idle_contacts();
     for (int k = 0; k < c.contacts(); ++k) {
-      const pm::ContactState& cs = c.contact_state(k);
+      const bdsm::ContactState& cs = c.contact_state(k);
       d_.add(cs.force);
       d_.add(cs.compression);
       d_.add(cs.rate);
@@ -476,7 +476,7 @@ class Hasher {
     d_.add_int(c.host_updates());
     d_.add(c.host_min_pivot());
     d_.label("host_update");
-    const pm::HostUpdateReport& hu = c.last_host_update();
+    const bdsm::HostUpdateReport& hu = c.last_host_update();
     d_.add_int(hu.sample);
     d_.add_int(hu.strings);
     d_.add_int(hu.rows);
@@ -543,7 +543,7 @@ class Hasher {
     }
     d_.label("contact_laws");
     for (int k = 0; k < c.contacts(); ++k) {
-      const pm::ContactLaw& law = c.contact_law(k);
+      const bdsm::ContactLaw& law = c.contact_law(k);
       d_.add(law.k);
       d_.add(law.alpha);
       d_.add(law.c);
@@ -554,7 +554,7 @@ class Hasher {
   }
 
   template <class T>
-  void group(const pm::SubstepGroup<T>& g, const When& w) {
+  void group(const bdsm::SubstepGroup<T>& g, const When& w) {
     d_.label("state");
     d_.add_bool(g.initialized());
     if (!g.initialized()) return;
@@ -569,14 +569,14 @@ class Hasher {
     d_.add_bool(g.explicit_reference());
     // The group's own bounds (add_substep_group refuses more), so that a scene can never make the
     // digest read past its arrays.
-    const int K = std::min(g.substeps(), pm::SubstepString<T>::kMaxSteps);
-    for (int s = 0; s < g.strings() && s < pm::SubstepGroup<T>::kMaxStrings; ++s) {
+    const int K = std::min(g.substeps(), bdsm::SubstepString<T>::kMaxSteps);
+    for (int s = 0; s < g.strings() && s < bdsm::SubstepGroup<T>::kMaxStrings; ++s) {
       Scope ss(d_, "string", s);
       d_.label("held");
       d_.add(g.impedance(s));
       d_.add(g.gamma(s));
       d_.add_bool(g.dashpot_engaged(s));
-      const pm::SubstepString<T>& st = g.string(s);
+      const bdsm::SubstepString<T>& st = g.string(s);
       d_.add_int(st.fast);
       d_.add_int(st.outer);
       d_.add_int(st.modes);
@@ -613,7 +613,7 @@ class Hasher {
       d_.add(st.ydd);
       d_.add(st.xr0);
       d_.add(st.dterm);
-      for (int i = 0; i < pm::SubstepString<T>::kMaxPorts; ++i) {
+      for (int i = 0; i < bdsm::SubstepString<T>::kMaxPorts; ++i) {
         d_.add(st.W[i]);
         d_.add(st.R[i]);
         d_.add(st.G[i]);
@@ -657,14 +657,14 @@ class Hasher {
           span(*t);
       }
     }
-    const pm::Cluster<T>* fast = g.fast();
+    const bdsm::Cluster<T>* fast = g.fast();
     const int contacts = fast != nullptr ? fast->contacts() : 0;
-    for (int c = 0; c < contacts && c < pm::SubstepGroup<T>::kMaxContacts; ++c) {
+    for (int c = 0; c < contacts && c < bdsm::SubstepGroup<T>::kMaxContacts; ++c) {
       Scope sc(d_, "contact", c);
       d_.label("run");
       d_.add(g.mean_force(c));
       d_.add_int(g.contact_substeps(c));
-      const pm::SubstepContact& rc = g.run_contact(c);
+      const bdsm::SubstepContact& rc = g.run_contact(c);
       for (int j = 0; j < K; ++j) {
         d_.add(rc.F[j]);
         d_.add(rc.xs[j]);
@@ -678,7 +678,7 @@ class Hasher {
       d_.add(rc.F_prev2);
       d_.add(g.last_active() ? rc.rate0 : 0.0);  // the predicate's, which a quiet key does not ask
       d_.add_int(rc.n_str);
-      for (int t = 0; t < rc.n_str && t < pm::SubstepContact::kMaxTerms; ++t) {
+      for (int t = 0; t < rc.n_str && t < bdsm::SubstepContact::kMaxTerms; ++t) {
         d_.add_int(rc.str[t]);
         d_.add_int(rc.port[t]);
         d_.add(rc.coeff[t]);
@@ -690,7 +690,7 @@ class Hasher {
   }
 
   template <class T>
-  void bridge(const pm::TwoAxisBridge<T>& br, const When& w) {
+  void bridge(const bdsm::TwoAxisBridge<T>& br, const When& w) {
     d_.label("state");
     d_.add_bool(br.ready());
     if (!br.ready()) return;
@@ -713,7 +713,7 @@ class Hasher {
     d_.add_int(br.drive().channels());
     d_.add(br.drive().cutoff_hz());
     for (int e = 0; e < br.high_band_elements(); ++e) {
-      const pm::HighBandElement& el = br.high_band_element(e);
+      const bdsm::HighBandElement& el = br.high_band_element(e);
       d_.add_int(el.segment);
       d_.add(el.resistance_kg_s);
       d_.add(el.stiffness_n_m);
@@ -723,15 +723,15 @@ class Hasher {
   }
 
   template <class T>
-  void tail(const pm::HighBandTail<T>& t, const When& w) {
+  void tail(const bdsm::HighBandTail<T>& t, const When& w) {
     d_.label("state");
     d_.add_bool(t.ready());
     if (!t.ready()) return;
     d_.add(t.energy());
-    for (int m = 0; m < pm::fdn::kMics; ++m) d_.add(t.out(m));
+    for (int m = 0; m < bdsm::fdn::kMics; ++m) d_.add(t.out(m));
     if (w.audited) {
       d_.label("audit");
-      const pm::FdnAudit& au = t.last_audit();
+      const bdsm::FdnAudit& au = t.last_audit();
       d_.add(au.input);
       d_.add(au.coupling);
       d_.add(au.dissipated);
@@ -739,7 +739,7 @@ class Hasher {
     }
     if (!w.coefficients) return;
     d_.label("coefficients");
-    const pm::FdnTail<T>& net = t.network();
+    const bdsm::FdnTail<T>& net = t.network();
     d_.add_int(t.drive_channels());
     d_.add_int(net.lines());
     d_.add(net.feedback_scale());
@@ -750,12 +750,12 @@ class Hasher {
     d_.add(net.length_spread());
     for (int i = 0; i < net.lines(); ++i) {
       d_.add_int(net.line_length(i));
-      for (int m = 0; m < pm::fdn::kMics; ++m) d_.add(net.mic_tap(m, i));
+      for (int m = 0; m < bdsm::fdn::kMics; ++m) d_.add(net.mic_tap(m, i));
     }
   }
 
   template <class T>
-  void damper(const pm::DamperDriver<T>& dd, int strings) {
+  void damper(const bdsm::DamperDriver<T>& dd, int strings) {
     d_.label("dampers");
     d_.add_int(dd.dampers());
     for (int k = 0; k < dd.dampers(); ++k) d_.add(dd.engagement(k));
@@ -770,7 +770,7 @@ class Hasher {
   }
 
   template <class T>
-  void chord(const pm::KeyChord<T>& ch, const When& w) {
+  void chord(const bdsm::KeyChord<T>& ch, const When& w) {
     d_.label("state");
     d_.add_bool(ch.ready());
     if (!ch.ready()) return;
@@ -801,7 +801,7 @@ class Hasher {
   }
 
   template <class T>
-  void bridge_key(pm::BridgeKey<T>& key, const When& w) {
+  void bridge_key(bdsm::BridgeKey<T>& key, const When& w) {
     d_.label("state");
     d_.add_bool(key.ready());
     if (!key.ready()) return;
@@ -833,7 +833,7 @@ class Hasher {
       tail(std::as_const(key).tail(), w);
     }
     d_.label("ids");
-    for (int m = 0; m < pm::fdn::kMics; ++m) d_.add(key.fdn_gain(m));
+    for (int m = 0; m < bdsm::fdn::kMics; ++m) d_.add(key.fdn_gain(m));
     for (int u = 0; u < key.spec().key.unison; ++u) {
       d_.add_int(key.contact_id(u));
       for (int p = 0; p < 2; ++p) {
@@ -844,7 +844,7 @@ class Hasher {
   }
 
   template <class T>
-  void string_key(pm::StringKey<T>& key, const When& w) {
+  void string_key(bdsm::StringKey<T>& key, const When& w) {
     d_.label("state");
     d_.add_bool(key.ready());
     if (!key.ready()) return;
@@ -887,7 +887,7 @@ class Hasher {
   }
 
   template <class T>
-  void parts(const pm::t21::Parts<T>& p, const When& w) {
+  void parts(const bdsm::t21::Parts<T>& p, const When& w) {
     for (std::size_t i = 0; i < p.clusters.size(); ++i) {
       Scope s(d_, "cluster", static_cast<int>(i));
       cluster(*p.clusters[i], w);
@@ -942,7 +942,7 @@ class Hasher {
     for (const F x : s) d_.add(x);
   }
   template <class T>
-  Shape shape(const pm::Cluster<T>& c) {
+  Shape shape(const bdsm::Cluster<T>& c) {
     const auto it = shapes_.find(&c);
     if (it != shapes_.end()) return it->second;
     const Shape sh = shape_of(c);
@@ -977,17 +977,17 @@ struct Result {
 template <class T>
 struct Probe {
   std::int64_t at = -1;
-  void (*inject)(const pm::t21::Parts<T>&) = nullptr;
+  void (*inject)(const bdsm::t21::Parts<T>&) = nullptr;
   std::vector<std::uint64_t> nan1, raw, zero;
   std::vector<std::uint64_t> observed;
-  void (*after)(const pm::t21::Parts<T>&) = nullptr;
+  void (*after)(const bdsm::t21::Parts<T>&) = nullptr;
 };
 
 /// The observed doubles the scene shows after a sample (Parts::observed: an assembly's outputs before
 /// their cast, on a tree whose process() takes an observer) into d, under the label "observed", in
 /// Parts' order.
 template <class T>
-void hash_observed(Digest& d, const pm::t21::Parts<T>& p) {
+void hash_observed(Digest& d, const bdsm::t21::Parts<T>& p) {
   d.label("observed");
   for (const std::span<const double> o : p.observed)
     for (const double x : o) d.add(x);
@@ -996,11 +996,11 @@ void hash_observed(Digest& d, const pm::t21::Parts<T>& p) {
 /// Builds scene `e` at `length` and steps it serially (FTZ: under a DenormalGuard, the build not),
 /// hashing every sample. Odd samples are audited.
 template <class T>
-Result run(const pm::t21::SceneEntry<T>& e, Length length, std::uint64_t seed, bool ftz, Trace trace,
+Result run(const bdsm::t21::SceneEntry<T>& e, Length length, std::uint64_t seed, bool ftz, Trace trace,
            Probe<T>* probe = nullptr) {
   Result r;
   r.digest = Digest(trace);
-  std::unique_ptr<pm::t21::Scene<T>> scene = e.build(length, seed);
+  std::unique_ptr<bdsm::t21::Scene<T>> scene = e.build(length, seed);
   if (!scene) {
     r.error = "build";
     return r;
@@ -1009,13 +1009,13 @@ Result run(const pm::t21::SceneEntry<T>& e, Length length, std::uint64_t seed, b
     r.error = "name";
     return r;
   }
-  const std::span<const pm::t21::Event> events = scene->events();
+  const std::span<const bdsm::t21::Event> events = scene->events();
   for (std::size_t i = 1; i < events.size(); ++i)
     if (events[i].sample < events[i - 1].sample) {
       r.error = "events_out_of_order";
       return r;
     }
-  for (const pm::t21::Event& ev : events)
+  for (const bdsm::t21::Event& ev : events)
     if (ev.sample < 0 || ev.sample >= scene->samples()) {
       r.error = "event_outside";
       return r;
@@ -1031,8 +1031,8 @@ Result run(const pm::t21::SceneEntry<T>& e, Length length, std::uint64_t seed, b
     hash_observed(r.observed, scene->parts());
     r.observed.end_sample();
   };
-  std::unique_ptr<pm::DenormalGuard> guard;
-  if (ftz) guard = std::make_unique<pm::DenormalGuard>();
+  std::unique_ptr<bdsm::DenormalGuard> guard;
+  if (ftz) guard = std::make_unique<bdsm::DenormalGuard>();
   r.digest.begin_sample(-1);
   h.parts(scene->parts(), When{false, true});
   r.digest.end_sample();
@@ -1046,7 +1046,7 @@ Result run(const pm::t21::SceneEntry<T>& e, Length length, std::uint64_t seed, b
     const bool audited = k % 2 == 1;
     scene->step(audited);
     if (probe != nullptr && probe->at == k && probe->after != nullptr) probe->after(scene->parts());
-    h.parts(scene->parts(), When{audited, (k + 1) % pm::kControlPeriod == 0});
+    h.parts(scene->parts(), When{audited, (k + 1) % bdsm::kControlPeriod == 0});
     r.digest.end_sample();
     observe(k);
     if (probe != nullptr) {
@@ -1067,7 +1067,7 @@ Result run(const pm::t21::SceneEntry<T>& e, Length length, std::uint64_t seed, b
 }
 
 void print(const char* name, Length length, const char* precision, bool ftz, const Result& r) {
-  std::printf("SCENE %s %s %s %s ", name, pm::t21::length_name(length), precision, ftz ? "ftz" : "ieee");
+  std::printf("SCENE %s %s %s %s ", name, bdsm::t21::length_name(length), precision, ftz ? "ftz" : "ieee");
   if (!r.ok) {
     std::printf("error=%s\n", r.error.c_str());
   } else {
@@ -1140,7 +1140,7 @@ void self_test_values(const char* tn) {
   what = std::string(tn) + ": a subnormal is counted and differs from a zero, also under flush-to-zero";
   check(s.subnormals() == 1 && s.nan1() != pz.nan1() && s.zero() != pz.zero(), what.c_str());
   {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     const Digest sf = digest_with(sub), zf = digest_with(F(0)), nzf = digest_with(-F(0));
     check(sf.subnormals() == 1 && sf.nan1() == s.nan1() && sf.zero() == s.zero(), what.c_str());
     what = std::string(tn) + ": under flush-to-zero a zero's sign still tells";
@@ -1160,7 +1160,7 @@ void self_test_values(const char* tn) {
 
 template <class T>
 void self_test_library(const char* tn) {
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>()) {
     const Result a = run(e, Length::tsan, 1, false, Trace::none);
     std::string what = std::string(tn) + " " + e.name + ": builds and runs (" + a.error + ")";
     check(a.ok, what.c_str());
@@ -1178,8 +1178,8 @@ void self_test_library(const char* tn) {
               a.observed.raw() == b.observed.raw() && a.observed.values() == b.observed.values(),
           what.c_str());
     for (const Length l : {Length::quick, Length::full}) {
-      const std::unique_ptr<pm::t21::Scene<T>> s = e.build(l, 1);
-      what = std::string(tn) + " " + e.name + ": the " + pm::t21::length_name(l) + " length builds";
+      const std::unique_ptr<bdsm::t21::Scene<T>> s = e.build(l, 1);
+      what = std::string(tn) + " " + e.name + ": the " + bdsm::t21::length_name(l) + " length builds";
       check(s != nullptr && s->samples() > a.samples && s->events().size() >= a.events, what.c_str());
     }
   }
@@ -1200,11 +1200,11 @@ inline std::int64_t first_difference(const std::vector<std::uint64_t>& a,
 /// The hammer of a scene's one key (a BridgeKey's or a StringKey's), through its public accessor;
 /// nullptr for a scene without one key.
 template <class T>
-pm::ModalBank<T>* hammer_of(const pm::t21::Parts<T>& p) {
+bdsm::ModalBank<T>* hammer_of(const bdsm::t21::Parts<T>& p) {
   if (p.bridge_keys.size() == 1 && p.string_keys.empty()) return &p.bridge_keys.front()->hammer();
   // StringKey's hammer() is const only: its bank is the scene's own object.
   if (p.string_keys.size() == 1 && p.bridge_keys.empty())
-    return const_cast<pm::ModalBank<T>*>(&std::as_const(*p.string_keys.front()).hammer());
+    return const_cast<bdsm::ModalBank<T>*>(&std::as_const(*p.string_keys.front()).hammer());
   return nullptr;
 }
 
@@ -1218,15 +1218,15 @@ double one_ulp_up(double v) {
 }
 
 template <class T>
-void inject_ulp(const pm::t21::Parts<T>& p) {
-  if (pm::ModalBank<T>* h = hammer_of(p)) h->set_state(0, h->position(0), one_ulp_up<T>(h->velocity(0)));
+void inject_ulp(const bdsm::t21::Parts<T>& p) {
+  if (bdsm::ModalBank<T>* h = hammer_of(p)) h->set_state(0, h->position(0), one_ulp_up<T>(h->velocity(0)));
 }
 
 /// The damper of a damped key's scene lifted with +0 or -0: the sign stays in the driver's
 /// engagement and the strings' dashpot coefficients (CBString::set_dashpot takes -0), while every
 /// value stays the same (a hammer's state would not do: its step adds +0 to an injected -0).
 template <class T, bool Negative>
-void inject_lift(const pm::t21::Parts<T>& p) {
+void inject_lift(const bdsm::t21::Parts<T>& p) {
   (void)p.string_keys.front()->damper().set_engagement(0, Negative ? -0.0 : 0.0);
 }
 
@@ -1234,7 +1234,7 @@ void inject_lift(const pm::t21::Parts<T>& p) {
 /// hashing): a change in the doubles alone, every float output and every state as they were. The
 /// doubles are the scene's own array behind Parts' read-only view.
 template <class T>
-void inject_observed_ulp(const pm::t21::Parts<T>& p) {
+void inject_observed_ulp(const bdsm::t21::Parts<T>& p) {
   if (p.observed.empty() || p.observed.front().empty()) return;
   auto* y = const_cast<double*>(p.observed.front().data());
   y[0] = std::nextafter(y[0], std::numeric_limits<double>::infinity());
@@ -1242,26 +1242,26 @@ void inject_observed_ulp(const pm::t21::Parts<T>& p) {
 
 /// A quiet NaN with payload bit b (29 or more: a double's payload a float keeps).
 template <class T, int B>
-void inject_nan(const pm::t21::Parts<T>& p) {
-  if (pm::ModalBank<T>* h = hammer_of(p))
+void inject_nan(const bdsm::t21::Parts<T>& p) {
+  if (bdsm::ModalBank<T>* h = hammer_of(p))
     h->set_state(0, h->position(0), std::bit_cast<double>(0x7ff8000000000000ULL | (std::uint64_t{1} << B)));
 }
 
 /// The first sample after which the hammer of a one-key scene's TSan cut rests at +0 and +0
 /// (caught), and the sample of the cut's first strike after sample 0 (-1 for either if none).
 template <class T>
-std::pair<std::int64_t, std::int64_t> catch_and_restrike(const pm::t21::SceneEntry<T>& e) {
-  std::unique_ptr<pm::t21::Scene<T>> s = e.build(Length::tsan, 1);
+std::pair<std::int64_t, std::int64_t> catch_and_restrike(const bdsm::t21::SceneEntry<T>& e) {
+  std::unique_ptr<bdsm::t21::Scene<T>> s = e.build(Length::tsan, 1);
   if (!s || hammer_of(s->parts()) == nullptr) return {-1, -1};
   std::int64_t restrike = -1;
-  for (const pm::t21::Event& ev : s->events())
-    if (ev.kind == pm::t21::EventKind::strike && ev.sample > 0 && restrike < 0) restrike = ev.sample;
+  for (const bdsm::t21::Event& ev : s->events())
+    if (ev.kind == bdsm::t21::EventKind::strike && ev.sample > 0 && restrike < 0) restrike = ev.sample;
   std::size_t next = 0;
-  const std::span<const pm::t21::Event> ev = s->events();
+  const std::span<const bdsm::t21::Event> ev = s->events();
   for (std::int64_t k = 0; k < s->samples(); ++k) {
     for (; next < ev.size() && ev[next].sample == k; ++next) (void)s->apply(ev[next]);
     s->step(k % 2 == 1);
-    const pm::ModalBank<T>* h = hammer_of(s->parts());
+    const bdsm::ModalBank<T>* h = hammer_of(s->parts());
     if (h != nullptr && k > 0 && std::bit_cast<std::uint64_t>(h->position(0)) == 0 &&
         std::bit_cast<std::uint64_t>(h->velocity(0)) == 0)
       return {k, restrike};
@@ -1273,7 +1273,7 @@ template <class T>
 void self_test_injections(const char* tn) {
   // Every one-key scene's TSan cut catches the hammer before it restrikes (the cut holds every
   // event kind of its scene).
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>()) {
     const auto [caught, restrike] = catch_and_restrike(e);
     if (caught < 0 && restrike < 0) continue;  // not a one-key scene
     const std::string what = std::string(tn) + " " + e.name + ": the TSan cut catches the hammer (at " +
@@ -1282,8 +1282,8 @@ void self_test_injections(const char* tn) {
     check(caught > 0 && restrike > caught, what.c_str());
   }
 
-  const pm::t21::SceneEntry<T>* entry = nullptr;
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>())
+  const bdsm::t21::SceneEntry<T>* entry = nullptr;
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>())
     if (std::strcmp(e.name, "wired_key") == 0) entry = &e;
   std::string what = std::string(tn) + ": wired_key is in the library";
   check(entry != nullptr, what.c_str());
@@ -1318,8 +1318,8 @@ void self_test_injections(const char* tn) {
               first_difference(base.nan1, doubles.nan1) < 0 && first_difference(base.raw, doubles.raw) < 0 &&
               first_difference(base.zero, doubles.zero) < 0,
           what.c_str());
-    const pm::t21::SceneEntry<T>* typical = nullptr;
-    for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>())
+    const bdsm::t21::SceneEntry<T>* typical = nullptr;
+    for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>())
       if (std::strcmp(e.name, "typical") == 0) typical = &e;
     what = std::string(tn) + ": a cluster scene (typical) shows no observed doubles";
     check(typical != nullptr && !run(*typical, Length::tsan, 1, false, Trace::none).observing, what.c_str());
@@ -1349,8 +1349,8 @@ void self_test_injections(const char* tn) {
   // A zero's sign mid-run: damped_key_60_k2's damper, resting at sample 300 of the TSan cut (the ramp
   // ends at 288), lifted with +0 in one run and -0 in the other. nan1 and raw part at that sample;
   // the zero digest never does.
-  const pm::t21::SceneEntry<T>* damped = nullptr;
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>())
+  const bdsm::t21::SceneEntry<T>* damped = nullptr;
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>())
     if (std::strcmp(e.name, "damped_key_60_k2") == 0) damped = &e;
   what = std::string(tn) + ": damped_key_60_k2 is in the library";
   check(damped != nullptr, what.c_str());
@@ -1375,7 +1375,7 @@ int self_test() {
   self_test_injections<double>("double");
   self_test_injections<float>("float");
   // A cluster's shape from describe(): an empty one, then the library's.
-  pm::Cluster<double> empty;
+  bdsm::Cluster<double> empty;
   const Shape none = shape_of(empty);
   check(none.ports == 0 && none.junctions == 0 && none.strings == 0, "an empty cluster has no ports");
   self_test_library<double>("double");
@@ -1408,7 +1408,7 @@ int usage() {
 template <class T>
 int run_all(const Options& o, const char* precision, int& matched) {
   int failed = 0;
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>()) {
     if (!o.scene.empty() && o.scene != e.name) continue;
     for (const bool ftz : {false, true}) {
       if (!o.fp.empty() && o.fp != (ftz ? "ftz" : "ieee")) continue;
@@ -1430,7 +1430,7 @@ int main(int argc, char** argv) {
     const std::string_view a = argv[i];
     const bool more = i + 1 < argc;
     if (a == "--length" && more) {
-      if (!pm::t21::parse_length(argv[++i], o.length)) return usage();
+      if (!bdsm::t21::parse_length(argv[++i], o.length)) return usage();
     } else if (a == "--scene" && more) {
       o.scene = argv[++i];
     } else if (a == "--precision" && more) {
@@ -1459,7 +1459,7 @@ int main(int argc, char** argv) {
   }
   if (o.self_test) return self_test();
   if (o.list) {
-    for (const auto& e : pm::t21::library<double>()) std::printf("%s\n", e.name);
+    for (const auto& e : bdsm::t21::library<double>()) std::printf("%s\n", e.name);
     return 0;
   }
   if (o.trace != Trace::none && (o.scene.empty() || o.precision.empty() || o.fp.empty())) {

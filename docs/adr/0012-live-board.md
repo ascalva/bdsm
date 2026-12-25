@@ -2,7 +2,7 @@
 
 - Status: accepted (2026-12-23). You approved all six questions as recommended (section 14). This is a design; nothing
   in it is built yet.
-- Decides: a third soundboard for PM Piano, for live playing, between today's simplified board and the full board of
+- Decides: a third soundboard for BDSM Piano, for live playing, between today's simplified board and the full board of
   ADR-0004: what it computes, what it leaves out and how much that changes, what it costs, how you choose it, and when
   it is good enough. It also gives all three better placeholder data (question 6).
 - Rests on: ADR-0004 (the full board; its question 6, as amended on 2026-12-22, leaves room for "another board you
@@ -612,11 +612,11 @@ leaves the choice to you.
 **In a scene file**, one new key beside the plate's own (`assembly.board` in `scene.schema.json`):
 
 ```json
-{ "schema": "pm-scene/2", "assembly": { "type": "piano", "board": { "model": "live" } } }
+{ "schema": "bdsm-scene/2", "assembly": { "type": "piano", "board": { "model": "live" } } }
 ```
 
-`"model"` is `"simplified"`, `"live"` or `"full"`. Without the key, `pmrender` uses `"full"` once the full board
-exists. `pmrender --board live` overrides the file, so one scene can be rendered on all three.
+`"model"` is `"simplified"`, `"live"` or `"full"`. Without the key, `bdsmrender` uses `"full"` once the full board
+exists. `bdsmrender --board live` overrides the file, so one scene can be rendered on all three.
 
 ## 9. When it is good enough
 

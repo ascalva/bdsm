@@ -11,7 +11,7 @@
 // ENFORCED:  static: both are rt::WaitPolicy and TimedSpin's kRealtime is theirs; test: test_mutants.cpp
 //            (every protocol mutant that SpinWait's runs catch is caught under these too), T21's Leg A
 //            (t21/candidates.hpp's Policy::timed_spin and Policy::elastic_timed) and its real-time cases.
-// SEE:       pools/include/pm/pools/timed_spin.hpp (TimedSpin, WaitClock); test_pool.hpp (TestPool,
+// SEE:       pools/include/bdsm/pools/timed_spin.hpp (TimedSpin, WaitClock); test_pool.hpp (TestPool,
 //            TestHooks, HookedSpinWait); block_pool.hpp (the real-time pool, which owns its records).
 //
 // Why a policy of its own. A pool hands each participant's job a pointer, the wait context. The real-time
@@ -22,13 +22,13 @@
 #include <atomic>
 #include <cstdint>
 
-#include "pm/pools/park_wait.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/pools/park_wait.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "test_pool.hpp"
 
-namespace pmtest::pool {
+namespace bdsmtest::pool {
 
 /// The waits TimedWith's records have timed in this process, of every participant 0 and job so far. Relaxed:
 /// a count, added to as each job's policy ends, which orders nothing.
@@ -39,7 +39,7 @@ inline std::atomic<std::uint64_t> timed_waits{0};
 /// timed as the real-time pool times participant 0's (TimedSpin itself times that participant alone), with
 /// Hooks at the switch points as HookedSpin has them (NoWaitHooks: none). Its waits, counter reads and
 /// records are TimedSpin's own. Never copied: the timed spin points into it.
-template <pm::pools::WaitHooks Hooks>
+template <bdsm::pools::WaitHooks Hooks>
 class TimedWith {
  public:
   static constexpr bool kSerial = false;   ///< any number of participants
@@ -53,42 +53,42 @@ class TimedWith {
   TimedWith(const TimedWith&) = delete;
   TimedWith& operator=(const TimedWith&) = delete;
   /// The hooks' advice.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept {
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept {
     return hooks_.before_claim(at);
   }
   /// The hooks, then the timed spin's unit count.
-  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept {
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept {
     hooks_.unit_boundary(at);
     spin_.unit_boundary(at);
   }
   /// The timed spin's wait, between the hooks' marks.
   template <class Done>
-  void wait_for(const pm::rt::SwitchPoint& at, Done&& done, pm::rt::Progress& progress) noexcept {
+  void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done, bdsm::rt::Progress& progress) noexcept {
     hooks_.wait_begin(at);
     spin_.wait_for(at, done, progress);
     hooks_.wait_end(at);
   }
   /// The timed spin's (nothing).
-  void signal(pm::rt::Progress& progress) noexcept { spin_.signal(progress); }
+  void signal(bdsm::rt::Progress& progress) noexcept { spin_.signal(progress); }
   /// The timed spin's (a cpu_relax).
   void relax() noexcept { spin_.relax(); }
 
  private:
   /// `clock` with participant 0's waits timed, for TimedSpin's constructor.
-  static void* armed(pm::pools::WaitClock& clock) noexcept {
+  static void* armed(bdsm::pools::WaitClock& clock) noexcept {
     clock.timed = true;
     return &clock;
   }
-  Hooks hooks_;                 ///< the switch points' hooks (NoWaitHooks, or the test pool's)
-  pm::pools::WaitClock clock_;  ///< this participant's record in this job
-  pm::pools::TimedSpin spin_;   ///< the real-time pool's policy, on clock_
+  Hooks hooks_;                   ///< the switch points' hooks (NoWaitHooks, or the test pool's)
+  bdsm::pools::WaitClock clock_;  ///< this participant's record in this job
+  bdsm::pools::TimedSpin spin_;   ///< the real-time pool's policy, on clock_
 };
 
 /// TimedSpin alone: SpinWait's counterpart.
-using PoolTimedSpin = TimedWith<pm::pools::NoWaitHooks>;
+using PoolTimedSpin = TimedWith<bdsm::pools::NoWaitHooks>;
 /// TimedSpin with the test pool's hooks: HookedSpinWait's counterpart.
 using HookedTimedSpin = TimedWith<TestHooks>;
-static_assert(pm::rt::WaitPolicy<PoolTimedSpin> && pm::rt::WaitPolicy<HookedTimedSpin>);
-static_assert(PoolTimedSpin::kRealtime == pm::pools::TimedSpin::kRealtime);
+static_assert(bdsm::rt::WaitPolicy<PoolTimedSpin> && bdsm::rt::WaitPolicy<HookedTimedSpin>);
+static_assert(PoolTimedSpin::kRealtime == bdsm::pools::TimedSpin::kRealtime);
 
-}  // namespace pmtest::pool
+}  // namespace bdsmtest::pool

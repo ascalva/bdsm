@@ -54,22 +54,22 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/engine/engine.hpp"
-#include "pm/engine/piano_params.hpp"
-#include "pm/engine/stub_piano.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/caller_class.hpp"
-#include "pm/pools/page_touch.hpp"
-#include "pm/pools/park_wait.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/topology.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/engine.hpp"
+#include "bdsm/engine/piano_params.hpp"
+#include "bdsm/engine/stub_piano.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/caller_class.hpp"
+#include "bdsm/pools/page_touch.hpp"
+#include "bdsm/pools/park_wait.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/topology.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
 #if defined(__APPLE__)
-#include "pm/pools/membership.hpp"
+#include "bdsm/pools/membership.hpp"
 #endif
 
 #include "block_pool_fixture.hpp"
@@ -85,36 +85,36 @@
 
 namespace {
 
-using pm::Status;
-using pm::engine::Engine;
-using pm::engine::StubPiano;
-using pm::plugin::kMostThreads;
-using pm::plugin::parse_test_pool;
-using pm::plugin::parse_threads;
-using pm::plugin::parse_threads_read;
-using pm::plugin::plan_for;
-using pm::plugin::PoolKind;
-using pm::plugin::PoolPlan;
-using pm::plugin::PoolReport;
-using pm::plugin::PrepareInfo;
-using pm::plugin::resolve;
-using pm::plugin::SettingTexts;
-using pm::plugin::TestPool;
-using pm::plugin::ThreadPreference;
-using pm::plugin::ThreadSettings;
-using pm::pools::CallerClass;
-using pm::pools::ThreadClass;
-using pm::pools::Topology;
-using pmtest::block_pool::kSlow;
-using pmtest::block_pool::kTsan;
-using pmtest::block_pool::realtime_granted;
-using pmtest::block_pool::TimeBound;
-using pmtest::block_pool::wait_until;
-using pmtest::host::AudioThread;
-using pmtest::host::field;
-using pmtest::host::Folder;
-using pmtest::host::report_lines;
-using pmtest::rt_pool::kBoundS;
+using bdsm::Status;
+using bdsm::engine::Engine;
+using bdsm::engine::StubPiano;
+using bdsm::plugin::kMostThreads;
+using bdsm::plugin::parse_test_pool;
+using bdsm::plugin::parse_threads;
+using bdsm::plugin::parse_threads_read;
+using bdsm::plugin::plan_for;
+using bdsm::plugin::PoolKind;
+using bdsm::plugin::PoolPlan;
+using bdsm::plugin::PoolReport;
+using bdsm::plugin::PrepareInfo;
+using bdsm::plugin::resolve;
+using bdsm::plugin::SettingTexts;
+using bdsm::plugin::TestPool;
+using bdsm::plugin::ThreadPreference;
+using bdsm::plugin::ThreadSettings;
+using bdsm::pools::CallerClass;
+using bdsm::pools::ThreadClass;
+using bdsm::pools::Topology;
+using bdsmtest::block_pool::kSlow;
+using bdsmtest::block_pool::kTsan;
+using bdsmtest::block_pool::realtime_granted;
+using bdsmtest::block_pool::TimeBound;
+using bdsmtest::block_pool::wait_until;
+using bdsmtest::host::AudioThread;
+using bdsmtest::host::field;
+using bdsmtest::host::Folder;
+using bdsmtest::host::report_lines;
+using bdsmtest::rt_pool::kBoundS;
 using Mode = ThreadPreference::Mode;
 using Test = TestPool::Mode;
 
@@ -162,14 +162,14 @@ TEST_CASE("thread settings: what each text means", "[worker_pool][settings]") {
 // is passed over, and the latter named, with what could have stood there; with no source at all the
 // preference is automatic, read at a prepare only, and no test mode is on.
 TEST_CASE("thread settings: which source wins", "[worker_pool][settings]") {
-  const ThreadSettings none = resolve({}, {}, "PM_PIANO");
+  const ThreadSettings none = resolve({}, {}, "BDSM_PIANO");
   CHECK(none.threads == ThreadPreference{});
   CHECK(none.threads.mode == Mode::automatic);
   CHECK(none.test == TestPool{});
   CHECK_FALSE(none.live);
   CHECK((none.report_dir.empty() && none.complaint.empty()));
   const ThreadSettings both =
-      resolve({"3", "", "", "/env"}, {"off", "live", "offline:2", "/file"}, "PM_PIANO");
+      resolve({"3", "", "", "/env"}, {"off", "live", "offline:2", "/file"}, "BDSM_PIANO");
   CHECK(both.threads == ThreadPreference{Mode::count, 3});
   CHECK(both.live);
   CHECK(both.test == TestPool{Test::offline, 2});
@@ -181,19 +181,19 @@ TEST_CASE("thread settings: which source wins", "[worker_pool][settings]") {
   CHECK(resolve({"", "", "off", ""}, {"", "", "realtime:3", ""}, "").test ==
         TestPool{});  // it says something
   const ThreadSettings odd =
-      resolve({"many", "yes", "offline", ""}, {"2", "live", "realtime:9", "/file"}, "PM_PIANO");
+      resolve({"many", "yes", "offline", ""}, {"2", "live", "realtime:9", "/file"}, "BDSM_PIANO");
   CHECK(odd.threads == ThreadPreference{Mode::count, 2});  // the environment's was no setting
   CHECK(odd.live);                                         // nor was this
   CHECK(odd.test == TestPool{});                           // neither was
   CHECK(odd.report_dir == "/file");
   CHECK(odd.complaint ==
-        "PM_PIANO_THREADS \"many\" is passed over: it is none of auto, off, 2 to 8; "
-        "PM_PIANO_THREADS_READ \"yes\" is passed over: it is none of start, live; "
-        "PM_PIANO_TEST_POOL \"offline\" is passed over: it is none of offline:N, realtime:N, "
+        "BDSM_PIANO_THREADS \"many\" is passed over: it is none of auto, off, 2 to 8; "
+        "BDSM_PIANO_THREADS_READ \"yes\" is passed over: it is none of start, live; "
+        "BDSM_PIANO_TEST_POOL \"offline\" is passed over: it is none of offline:N, realtime:N, "
         "realtime-normal:N (N from 1 to 8), off; "
         "the settings' test_pool \"realtime:9\" is passed over: it is none of offline:N, realtime:N, "
         "realtime-normal:N (N from 1 to 8), off");
-  CHECK(resolve({}, {"on", "always", "", ""}, "PM_PIANO").complaint ==
+  CHECK(resolve({}, {"on", "always", "", ""}, "BDSM_PIANO").complaint ==
         "the settings' threads \"on\" is passed over: it is none of auto, off, 2 to 8; "
         "the settings' threads_read \"always\" is passed over: it is none of start, live");
 }
@@ -263,12 +263,12 @@ TEST_CASE("thread settings: the plan on each machine", "[worker_pool][settings]"
   }
   // Never more than the pools are built for, nor fewer than one, whatever the machine or the caller says.
   for (const bool offline : {false, true}) {
-    CHECK(plan_for(ThreadSettings{}, pm::pools::topology_from_cpus(64), offline).participants ==
+    CHECK(plan_for(ThreadSettings{}, bdsm::pools::topology_from_cpus(64), offline).participants ==
           kMostThreads);
     for (const int n : {0, 99}) {
       ThreadSettings s;
       s.test = {Test::offline, n};
-      const int p = plan_for(s, pm::pools::topology_from_cpus(64), offline).participants;
+      const int p = plan_for(s, bdsm::pools::topology_from_cpus(64), offline).participants;
       CHECK((p >= 1 && p <= kMostThreads));
     }
   }
@@ -285,11 +285,11 @@ constexpr CallerClass class_of(ThreadClass cls, std::uint32_t period, int policy
   return {cls, {period, 2, 3}, policy, priority};
 }
 constexpr CallerClass kOne = class_of(ThreadClass::realtime, 3, 1, 2);
-static_assert(pm::pools::same_class(kOne, kOne));
-static_assert(!pm::pools::same_class(kOne, class_of(ThreadClass::interactive, 3, 1, 2)));
-static_assert(!pm::pools::same_class(kOne, class_of(ThreadClass::realtime, 4, 1, 2)));
-static_assert(!pm::pools::same_class(kOne, class_of(ThreadClass::realtime, 3, 2, 2)));
-static_assert(!pm::pools::same_class(kOne, class_of(ThreadClass::realtime, 3, 1, 1)));
+static_assert(bdsm::pools::same_class(kOne, kOne));
+static_assert(!bdsm::pools::same_class(kOne, class_of(ThreadClass::interactive, 3, 1, 2)));
+static_assert(!bdsm::pools::same_class(kOne, class_of(ThreadClass::realtime, 4, 1, 2)));
+static_assert(!bdsm::pools::same_class(kOne, class_of(ThreadClass::realtime, 3, 2, 2)));
+static_assert(!bdsm::pools::same_class(kOne, class_of(ThreadClass::realtime, 3, 1, 1)));
 }  // namespace
 
 // Claim: read() gives no class before a thread has published; an ordinary thread's as interactive; a
@@ -297,7 +297,7 @@ static_assert(!pm::pools::same_class(kOne, class_of(ThreadClass::realtime, 3, 1,
 // the reset-on-fork flag that rtkit sets). A second thread that publishes takes the first one's place. On
 // Linux the name published is gettid()'s. Method: threads that live around the reads.
 TEST_CASE("caller class: read from outside while the thread lives", "[worker_pool][fifo][tsan]") {
-  pm::pools::CallerSlot slot;
+  bdsm::pools::CallerSlot slot;
   CHECK(slot.empty());
   CHECK_FALSE(slot.read().has_value());
   AudioThread ordinary(ThreadClass::interactive);
@@ -314,12 +314,12 @@ TEST_CASE("caller class: read from outside while the thread lives", "[worker_poo
     REQUIRE(r.has_value());
     CHECK(r->cls == ThreadClass::realtime);
 #if defined(__APPLE__)
-    CHECK(r->constraint.period == pm::pools::mach_ticks(256.0 / kFs, pm::pools::mach_timebase()));
+    CHECK(r->constraint.period == bdsm::pools::mach_ticks(256.0 / kFs, bdsm::pools::mach_timebase()));
 #elif defined(__linux__)
     CHECK((r->policy == SCHED_FIFO && r->priority == 2));
 #endif
-    CHECK_FALSE(pm::pools::same_class(*c, *r));
-    CHECK(pm::pools::same_class(*r, *slot.read()));
+    CHECK_FALSE(bdsm::pools::same_class(*c, *r));
+    CHECK(bdsm::pools::same_class(*r, *slot.read()));
 #if defined(__linux__)
     int set = -1;
     live.run([&set] {
@@ -339,8 +339,8 @@ TEST_CASE("caller class: read from outside while the thread lives", "[worker_poo
   CHECK(slot.empty());
   CHECK_FALSE(slot.read().has_value());
 #if defined(__linux__)
-  CHECK(pm::pools::own_thread_id() == static_cast<pid_t>(syscall(SYS_gettid)));
-  std::thread([&] { CHECK(pm::pools::own_thread_id() == static_cast<pid_t>(syscall(SYS_gettid))); }).join();
+  CHECK(bdsm::pools::own_thread_id() == static_cast<pid_t>(syscall(SYS_gettid)));
+  std::thread([&] { CHECK(bdsm::pools::own_thread_id() == static_cast<pid_t>(syscall(SYS_gettid))); }).join();
 #endif
 }
 
@@ -373,7 +373,7 @@ std::unique_ptr<AudioThread> end_caller(std::unique_ptr<AudioThread>& caller, Go
 TEST_CASE("caller class: none for a thread that has ended, whoever has its name now", "[worker_pool][tsan]") {
   for (const Gone how : kGone) {
     INFO(words(how));
-    pm::pools::CallerSlot slot;
+    bdsm::pools::CallerSlot slot;
     auto caller = std::make_unique<AudioThread>(ThreadClass::interactive);
     caller->run([&] { slot.publish(); });
     REQUIRE(slot.read().has_value());
@@ -388,7 +388,7 @@ TEST_CASE("caller class: none for a thread that has ended, whoever has its name 
 // Claim: read() leaves the count of the port's references as it was, so the calls of a session do not add up.
 // Method: 100 reads between two counts.
 TEST_CASE("caller class: a read keeps no reference to the thread's port", "[worker_pool]") {
-  pm::pools::CallerSlot slot;
+  bdsm::pools::CallerSlot slot;
   slot.publish();
   const auto references = [] {
     mach_port_urefs_t n = 0;
@@ -406,7 +406,7 @@ TEST_CASE("caller class: a read keeps no reference to the thread's port", "[work
 // once its name is free, ports made and dropped, 64 at a time, until one is given that name, as happens by
 // itself in a program that uses ports; and a read, which ends this program if it is wrong.
 TEST_CASE("caller class: an ended thread's port in other hands", "[worker_pool]") {
-  pm::pools::CallerSlot slot;
+  bdsm::pools::CallerSlot slot;
   AudioThread caller(ThreadClass::interactive);
   mach_port_t old = MACH_PORT_NULL;
   caller.run([&] {
@@ -468,8 +468,8 @@ TEST_CASE("page touch: every page a range reaches into, wherever it begins", "[w
   constexpr std::size_t kPage = 4096;
   alignas(kPage) static const std::array<std::uint8_t, 4 * kPage> memory{};
   const auto pages = [](std::size_t from, std::size_t size) {
-    pm::pools::TouchedPages t;
-    pm::pools::touch_range(memory.data() + from, size, kPage, t);
+    bdsm::pools::TouchedPages t;
+    bdsm::pools::touch_range(memory.data() + from, size, kPage, t);
     CHECK(t.bytes == size);
     return t.pages;
   };
@@ -485,9 +485,9 @@ TEST_CASE("page touch: every page a range reaches into, wherever it begins", "[w
   const std::size_t size = 64 * page_bytes();
   void* const fresh = mmap(nullptr, size, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
   REQUIRE(fresh != MAP_FAILED);
-  pm::pools::TouchedPages t;
+  bdsm::pools::TouchedPages t;
   const long before = faults_so_far();
-  pm::pools::touch_range(static_cast<const std::uint8_t*>(fresh), size, page_bytes(), t);
+  bdsm::pools::touch_range(static_cast<const std::uint8_t*>(fresh), size, page_bytes(), t);
   CHECK(faults_so_far() - before >= 64);
   CHECK(t.pages == 64);
   munmap(fresh, size);
@@ -498,8 +498,8 @@ TEST_CASE("page touch: every page a range reaches into, wherever it begins", "[w
 // and nothing else), page by page; and it reads nothing for an address no binary holds. Method: the sizes
 // against the loader's own.
 TEST_CASE("page touch: the binary's code and constants, page by page", "[worker_pool]") {
-  const pm::pools::TouchedPages t =
-      pm::pools::touch_image_pages(reinterpret_cast<const void*>(&in_this_binary));
+  const bdsm::pools::TouchedPages t =
+      bdsm::pools::touch_image_pages(reinterpret_cast<const void*>(&in_this_binary));
   CHECK(in_this_binary() == 7);
   CHECK(t.bytes > 100000);
   CHECK(t.pages >= t.bytes / page_bytes());
@@ -511,11 +511,11 @@ TEST_CASE("page touch: the binary's code and constants, page by page", "[worker_
   REQUIRE(getsegmentdata(&_mh_execute_header, "__DATA_CONST", &constants) != nullptr);
   CHECK(t.bytes == text + constants);
 #endif
-  const pm::pools::TouchedPages c_library = pm::pools::touch_image_pages(dlsym(RTLD_DEFAULT, "getpid"));
+  const bdsm::pools::TouchedPages c_library = bdsm::pools::touch_image_pages(dlsym(RTLD_DEFAULT, "getpid"));
   CHECK((c_library.pages > 0 && c_library.bytes != t.bytes));
   int on_the_stack = 0;
-  CHECK(pm::pools::touch_image_pages(&on_the_stack).pages == 0);
-  CHECK(pm::pools::touch_image_pages(nullptr).pages == 0);
+  CHECK(bdsm::pools::touch_image_pages(&on_the_stack).pages == 0);
+  CHECK(bdsm::pools::touch_image_pages(nullptr).pages == 0);
 }
 
 // ===========================================================================================================
@@ -525,17 +525,17 @@ TEST_CASE("page touch: the binary's code and constants, page by page", "[worker_
 namespace {
 
 #if defined(__APPLE__)
-using Groups = pm::pools::Membership<>;  // real workgroups
+using Groups = bdsm::pools::Membership<>;  // real workgroups
 #else
-using Groups = pm::plugin::NoGroups;
+using Groups = bdsm::plugin::NoGroups;
 #endif
 
 /// An instance without a host: what engine_processor.cpp makes of a WorkerPool and an engine. It keeps the
 /// events it was given and the samples it rendered, for same_as_serial().
-template <class EngineT = StubPiano, class GroupsT = Groups, class HoldsT = pm::pools::NoHolds>
+template <class EngineT = StubPiano, class GroupsT = Groups, class HoldsT = bdsm::pools::NoHolds>
 class Instance {
  public:
-  pm::plugin::WorkerPool<GroupsT, HoldsT> pool;  ///< before the engine, and gone after it
+  bdsm::plugin::WorkerPool<GroupsT, HoldsT> pool;  ///< before the engine, and gone after it
   std::unique_ptr<EngineT> engine = std::make_unique<EngineT>();
   ThreadSettings settings;         ///< what a prepare reads
   int reads = 0;                   ///< how often it did
@@ -550,7 +550,7 @@ class Instance {
     fs_ = fs;
     const auto here = reinterpret_cast<const void*>(&in_this_binary);
     in_full = pool.prepare(
-        PrepareInfo{fs, max_block, offline, here, "PM test"},
+        PrepareInfo{fs, max_block, offline, here, "BDSM test"},
         [this] {
           ++reads;
           return settings;
@@ -558,7 +558,7 @@ class Instance {
         [&](auto* p) {
           using Pool = std::remove_pointer_t<decltype(p)>;
           constexpr bool kLive =
-              std::is_same_v<Pool, typename pm::plugin::WorkerPool<GroupsT, HoldsT>::Realtime>;
+              std::is_same_v<Pool, typename bdsm::plugin::WorkerPool<GroupsT, HoldsT>::Realtime>;
           kind = p == nullptr ? PoolKind::none : kLive ? PoolKind::realtime : PoolKind::offline;
           while_bound = pool.next().count;
           if (engine->prepare(fs, max_block, p) != Status::ok) return false;
@@ -647,9 +647,9 @@ class Instance {
 
 /// A watchdog that prints the instance's report.
 template <class... T>
-pmtest::Watchdog watch(const char* what, const Instance<T...>& x) {
-  return pmtest::Watchdog(
-      what, [&x](std::FILE* f) { std::fputs(pm::plugin::json_line(x.pool.report()).c_str(), f); });
+bdsmtest::Watchdog watch(const char* what, const Instance<T...>& x) {
+  return bdsmtest::Watchdog(
+      what, [&x](std::FILE* f) { std::fputs(bdsm::plugin::json_line(x.pool.report()).c_str(), f); });
 }
 
 /// A preference of a count.
@@ -667,7 +667,7 @@ ThreadSettings test_mode(Test mode, int n) {
 
 /// The most participants a count gives here (plan_for), 1 if there is no pool.
 int most_here(bool offline = false) {
-  return plan_for(threads(kMostThreads), pm::pools::read_topology(), offline).participants;
+  return plan_for(threads(kMostThreads), bdsm::pools::read_topology(), offline).participants;
 }
 /// As many as `n`, if this machine gives them.
 int up_to(int n) { return std::min(n, most_here()); }
@@ -691,19 +691,19 @@ int settled(X& x, AudioThread& host, int count, int want, int n = 128) {
 
 /// Keeps worker 1 from coming back from a block, while `hold` is set and until `until`, a time on the
 /// counter (0: no time). Declared before the instance whose worker it holds, which it must outlive.
-struct Held final : pm::pools::PoolObserver {
+struct Held final : bdsm::pools::PoolObserver {
   std::atomic<bool> hold{false};
   std::atomic<std::uint64_t> until{0};
   void attach(int /*worker*/) noexcept override {}
-  void region_open(int /*worker*/, const pm::pools::BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {}
-  void region_close(int worker, const pm::pools::BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {
+  void region_open(int /*worker*/, const bdsm::pools::BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override {}
+  void region_close(int worker, const bdsm::pools::BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override {
     if (worker != 1) return;
-    while (hold.load() && (until.load() == 0 || pm::pools::counter_now() < until.load())) {
-      pm::rt::cpu_relax();
+    while (hold.load() && (until.load() == 0 || bdsm::pools::counter_now() < until.load())) {
+      bdsm::rt::cpu_relax();
     }
   }
-  void note_park(int /*worker*/, std::uint64_t /*block*/) noexcept PM_NONBLOCKING override {}
-  void note_wake(std::uint64_t /*block*/) noexcept PM_NONBLOCKING override {}
+  void note_park(int /*worker*/, std::uint64_t /*block*/) noexcept BDSM_NONBLOCKING override {}
+  void note_wake(std::uint64_t /*block*/) noexcept BDSM_NONBLOCKING override {}
 };
 /// Lets the worker go when a case ends, however it ends. Declared after the instance, whose end waits for it.
 struct LetGo {
@@ -722,21 +722,21 @@ struct LetGo {
 // constraint, clamped; Linux: its priority) and every block gets the count set, light ones too; a caller that
 // declares other values gives those to them at the next poll. The samples are the serial engine's throughout.
 // Method: a real-time thread as the host's. (On Linux CI runs this case where the class is granted, and
-// PM_P6_EXPECT_FIFO makes a refusal there a failure.)
+// BDSM_P6_EXPECT_FIFO makes a refusal there a failure.)
 TEST_CASE("worker pool: a live host's class goes to the workers, and then they work",
           "[worker_pool][realtime][fifo][tsan]") {
-  if (std::getenv("PM_P6_EXPECT_FIFO") != nullptr) REQUIRE(realtime_granted());
+  if (std::getenv("BDSM_P6_EXPECT_FIFO") != nullptr) REQUIRE(realtime_granted());
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
   const int p = up_to(3);
   if (p < 2) SKIP("too few performance cores for a pool");
   Instance<> x;
   x.settings = threads(p);
   AudioThread host(ThreadClass::realtime, 128.0 / kFs);
-  pmtest::Watchdog wd = watch("a live host", x);
+  bdsmtest::Watchdog wd = watch("a live host", x);
   x.prepare();
   REQUIRE(x.kind == PoolKind::realtime);
   PoolReport r = x.pool.report();
-  CHECK(r.pages == pm::pools::touch_image_pages(reinterpret_cast<const void*>(&in_this_binary)).pages);
+  CHECK(r.pages == bdsm::pools::touch_image_pages(reinterpret_cast<const void*>(&in_this_binary)).pages);
   CHECK(r.workers == p - 1);
   CHECK((r.pending && r.ready == 0 && !r.caller_seen));
   CHECK_FALSE(x.pool.poll());  // nobody has called yet
@@ -747,11 +747,11 @@ TEST_CASE("worker pool: a live host's class goes to the workers, and then they w
   CHECK(x.pool.poll());
   const auto given = [&](double period_s) {
     for (int w = 1; w < p; ++w) {
-      const CallerClass c = pm::pools::read_thread_class(x.pool.realtime().handle(w));
+      const CallerClass c = bdsm::pools::read_thread_class(x.pool.realtime().handle(w));
       if (c.cls != ThreadClass::realtime) return false;
 #if defined(__APPLE__)
-      const CallerClass caller = pmtest::block_pool::realtime_caller(period_s, 2);
-      if (!(c.constraint == pm::pools::clamp_time_constraint(caller.constraint))) return false;
+      const CallerClass caller = bdsmtest::block_pool::realtime_caller(period_s, 2);
+      if (!(c.constraint == bdsm::pools::clamp_time_constraint(caller.constraint))) return false;
 #else
       (void)period_s;
       if (c.priority != 2) return false;
@@ -784,7 +784,7 @@ TEST_CASE("worker pool: under auto a light block wakes nobody", "[worker_pool][r
   x.prepare();
   if (x.kind == PoolKind::none) SKIP("too few performance cores for a pool");
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("auto", x);
+  bdsmtest::Watchdog wd = watch("auto", x);
   host.run([&] { x.block(); });
   REQUIRE(x.pool.poll());
   int participants = 0;
@@ -814,7 +814,7 @@ TEST_CASE("worker pool: a choice read while it plays holds from the next block o
     x.offline = offline;
     x.settings = threads(p);
     AudioThread host(offline ? ThreadClass::interactive : ThreadClass::realtime);
-    pmtest::Watchdog wd = watch("a choice read live", x);
+    bdsmtest::Watchdog wd = watch("a choice read live", x);
     x.prepare();
     host.run([&] { x.block(); });
     REQUIRE(x.pool.poll());
@@ -841,7 +841,7 @@ TEST_CASE("worker pool: a choice read while it plays holds from the next block o
       CHECK(workers() == before);
     };
     const int most = most_here();
-    const int automatic = plan_for(ThreadSettings{}, pm::pools::read_topology(), offline).participants;
+    const int automatic = plan_for(ThreadSettings{}, bdsm::pools::read_topology(), offline).participants;
     after({Mode::off, 0}, 1, 1, 1);
     after({Mode::count, 2}, 2, 2, 2);
     after({Mode::automatic, 0}, 1, std::min(p, automatic), automatic);
@@ -864,7 +864,7 @@ TEST_CASE("worker pool: a choice read while it plays holds from the next block o
 // and a test mode keeps its own count whatever is chosen. Method: both, a choice of more in each.
 TEST_CASE("worker pool: a choice that needs a prepare, and one in a test mode", "[worker_pool][live][tsan]") {
   Instance<> x;
-  pmtest::Watchdog wd = watch("a choice that changes nothing", x);
+  bdsmtest::Watchdog wd = watch("a choice that changes nothing", x);
   x.settings = threads(1);
   x.prepare();
   REQUIRE(x.kind == PoolKind::none);
@@ -892,7 +892,7 @@ TEST_CASE("worker pool: the wrong caller runs alone, and the next prepare finds 
   if (p < 2) SKIP("too few performance cores for a pool");
   Instance<> x;
   x.settings = threads(p);
-  pmtest::Watchdog wd = watch("the wrong caller", x);
+  bdsmtest::Watchdog wd = watch("the wrong caller", x);
   int participants = 0;
   {
     AudioThread ordinary(ThreadClass::interactive);
@@ -942,7 +942,7 @@ TEST_CASE("worker pool: the wrong caller, then the right one", "[worker_pool][re
   x.settings = threads(2);
   AudioThread ordinary(ThreadClass::interactive);
   AudioThread live(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("two callers", x);
+  bdsmtest::Watchdog wd = watch("two callers", x);
   x.prepare();
   ordinary.run([&] { x.block(); });
   CHECK((x.pool.poll() && x.pool.poll()));
@@ -964,7 +964,7 @@ TEST_CASE("worker pool: the wrong caller, then the right one", "[worker_pool][re
 
 namespace {
 /// An instance whose workers' class calls a test makes fail.
-using Faulty = Instance<StubPiano, Groups, pmtest::block_pool::TestHolds>;
+using Faulty = Instance<StubPiano, Groups, bdsmtest::block_pool::TestHolds>;
 /// Has the calls of these workers fail, or no longer.
 void refuse(Faulty& x, const std::vector<int>& workers, bool fail) {
   for (const int w : workers) x.pool.realtime().holds().fault_at[static_cast<std::size_t>(w)] = fail;
@@ -988,7 +988,7 @@ TEST_CASE("worker pool: workers refused their class", "[worker_pool][realtime][t
     Faulty x;
     x.settings = threads(3);
     AudioThread host(ThreadClass::realtime);
-    pmtest::Watchdog wd = watch("refused workers", x);
+    bdsmtest::Watchdog wd = watch("refused workers", x);
     x.prepare();
     const PoolReport told = x.pool.report();
     refuse(x, row.refused, true);
@@ -996,11 +996,11 @@ TEST_CASE("worker pool: workers refused their class", "[worker_pool][realtime][t
     CHECK(x.pool.poll());
     CHECK(settled(x, host, 50, row.participants) == row.participants);
     const PoolReport r = x.pool.report();
-    INFO(pm::plugin::json_line(r));
+    INFO(bdsm::plugin::json_line(r));
     CHECK((r.ready == (all ? 0 : 1) && r.class_failed == static_cast<int>(row.refused.size())));
     CHECK((r.unmatched == all && !r.pending && r.short_grants == 0));
     for (const int w : row.refused) CHECK(r.worker[static_cast<std::size_t>(w)].joins == 0);
-    const std::string said = pm::plugin::news(told, r);
+    const std::string said = bdsm::plugin::news(told, r);
     CHECK((said.find("no real-time class") != std::string::npos) == all);
     CHECK(said.find("a worker was refused the caller's class") != std::string::npos);
     refuse(x, row.refused, false);
@@ -1024,7 +1024,7 @@ TEST_CASE("worker pool: no worker takes the real-time class", "[worker_pool][rea
   Faulty x;
   x.settings = threads(3);
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("no worker", x);
+  bdsmtest::Watchdog wd = watch("no worker", x);
   refuse(x, {1, 2}, true);
   const auto play = [&](int want) {
     x.prepare();
@@ -1036,7 +1036,7 @@ TEST_CASE("worker pool: no worker takes the real-time class", "[worker_pool][rea
   play(1);
   const PoolReport r = x.pool.report();
   CHECK((r.workers == 0 && r.unmatched && !r.serial));
-  CHECK(pm::plugin::news(PoolReport{}, r).find("no real-time class: one thread") != std::string::npos);
+  CHECK(bdsm::plugin::news(PoolReport{}, r).find("no real-time class: one thread") != std::string::npos);
   refuse(x, {1, 2}, false);
   play(3);
   refuse(x, {1, 2}, true);
@@ -1053,7 +1053,7 @@ TEST_CASE("worker pool: prepares and blocks in turn on one thread", "[worker_poo
   if (p < 2) SKIP("too few performance cores for a pool");
   Instance<> x;
   x.settings = threads(p);
-  pmtest::Watchdog wd = watch("one thread", x);
+  bdsmtest::Watchdog wd = watch("one thread", x);
   for (int round = 0; round < 6; ++round) {
     INFO("round " << round);
     x.prepare();
@@ -1080,12 +1080,12 @@ TEST_CASE("worker pool: a prepare on a real-time thread leaves the threads alone
   Instance<> x;
   x.settings = threads(p);
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("a prepare on a real-time thread", x);
+  bdsmtest::Watchdog wd = watch("a prepare on a real-time thread", x);
   x.prepare();
   CHECK(x.in_full);
   host.run([&] { x.block(); });
   REQUIRE(x.pool.poll());
-  const pm::pools::ThreadHandle first = x.pool.realtime().handle(1);
+  const bdsm::pools::ThreadHandle first = x.pool.realtime().handle(1);
   int participants = -1;
   host.run([&] {
     x.prepare();
@@ -1120,7 +1120,7 @@ TEST_CASE("worker pool: a test mode prepared on a real-time thread",
   Instance<> x;
   x.settings = test_mode(Test::offline, 2);
   AudioThread host(ThreadClass::realtime, 128.0 / kFs);
-  pmtest::Watchdog wd = watch("a test mode on a real-time thread", x);
+  bdsmtest::Watchdog wd = watch("a test mode on a real-time thread", x);
   x.prepare();
   host.run([&] { x.prepare(); });
   CHECK((x.in_full && x.kind == PoolKind::offline && x.reads == 2));
@@ -1129,7 +1129,7 @@ TEST_CASE("worker pool: a test mode prepared on a real-time thread",
   CHECK(x.same_as_serial());
   x.settings = test_mode(Test::realtime, 2);
   x.prepare(512);
-  const auto worker = [&] { return pm::pools::read_thread_class(x.pool.realtime().handle(1)); };
+  const auto worker = [&] { return bdsm::pools::read_thread_class(x.pool.realtime().handle(1)); };
   const CallerClass own = worker();
   CHECK(own.cls == ThreadClass::realtime);
   int participants = 0;
@@ -1137,7 +1137,7 @@ TEST_CASE("worker pool: a test mode prepared on a real-time thread",
   CHECK(participants == 2);
   CHECK(x.pool.poll());
   CHECK((x.pool.report().caller_realtime && !x.pool.report().mismatch));
-  CHECK(pm::pools::same_class(worker(), own));
+  CHECK(bdsm::pools::same_class(worker(), own));
   CHECK(x.same_as_serial());
 }
 
@@ -1155,7 +1155,7 @@ TEST_CASE("worker pool: a render to a file takes the offline pool", "[worker_poo
   Instance<> x;
   x.settings = threads(p);
   x.offline = true;
-  pmtest::Watchdog wd = watch("a render to a file", x);
+  bdsmtest::Watchdog wd = watch("a render to a file", x);
   x.prepare();
   REQUIRE(x.kind == PoolKind::offline);
   CHECK(x.pool.report().ready == p - 1);
@@ -1192,7 +1192,7 @@ TEST_CASE("worker pool: a bounce to a file does not cost a live host its pool",
            << (prepared ? ", prepared" : ", unprepared"));
       Instance<> x;
       x.settings = threads(p);
-      pmtest::Watchdog wd = watch("a bounce", x);
+      bdsmtest::Watchdog wd = watch("a bounce", x);
       const auto play = [&](int want) {  // live: a prepare, a block that shows who calls, a poll; the count
         x.offline = false;
         x.prepare();
@@ -1229,7 +1229,7 @@ TEST_CASE("worker pool: a live host that changes its device keeps its pool",
     INFO(words(how));
     Instance<> x;
     x.settings = threads(p);
-    pmtest::Watchdog wd = watch("a change of device", x);
+    bdsmtest::Watchdog wd = watch("a change of device", x);
     auto host = std::make_unique<AudioThread>(ThreadClass::realtime);
     x.prepare();
     host->run([&] { x.blocks(3); });
@@ -1253,7 +1253,7 @@ TEST_CASE("worker pool: a live host that changes its device keeps its pool",
 // has the engine in its hands the pool of the prepare before it is not asked for.
 TEST_CASE("worker pool: a released instance has no workers and still plays", "[worker_pool][tsan]") {
   Instance<> x;
-  pmtest::Watchdog wd = watch("a release", x);
+  bdsmtest::Watchdog wd = watch("a release", x);
   x.pool.release();
   x.settings = threads(1);
   x.prepare();
@@ -1261,7 +1261,7 @@ TEST_CASE("worker pool: a released instance has no workers and still plays", "[w
   CHECK(x.blocks(3) == 0);
   CHECK((x.pool.report().workers == 0 && x.pool.report().serial));
   for (const Test mode : {Test::offline, Test::realtime_normal}) {
-    INFO(pm::plugin::name_of(mode));
+    INFO(bdsm::plugin::name_of(mode));
     x.settings = test_mode(mode, 3);
     x.prepare();
     CHECK(x.blocks(5) == 3);
@@ -1285,7 +1285,7 @@ TEST_CASE("worker pool: a released instance has no workers and still plays", "[w
 // and the next prepare is like any other. Method: a sample rate of 0, before and after good ones.
 TEST_CASE("worker pool: an engine that refuses a prepare gets no pool", "[worker_pool][tsan]") {
   Instance<> x;
-  pmtest::Watchdog wd = watch("a refused prepare", x);
+  bdsmtest::Watchdog wd = watch("a refused prepare", x);
   for (const Test mode : {Test::offline, Test::realtime_normal}) {
     x.settings = test_mode(mode, 2);
     for (int round = 0; round < 2; ++round) {
@@ -1320,23 +1320,23 @@ TEST_CASE("worker pool: the test modes run every block at their count, and repor
   std::size_t lines = 0;
   for (const Test mode : modes) {
     for (const int n : {2, 3}) {
-      if (n > pmtest::rt_pool::rt_participants(8)) continue;
-      INFO(pm::plugin::name_of(mode) << ':' << n);
+      if (n > bdsmtest::rt_pool::rt_participants(8)) continue;
+      INFO(bdsm::plugin::name_of(mode) << ':' << n);
       Instance<> x;
       x.pool.set_format("a \"test\" format");
       x.settings = test_mode(mode, n);
       x.settings.report_dir = folder.path;
       x.offline = mode == Test::realtime;  // the opposite of what the pool is for
-      pmtest::Watchdog wd = watch("a test mode", x);
+      bdsmtest::Watchdog wd = watch("a test mode", x);
       x.prepare(4096);
-      pm::pools::ProcessBudget& budget = pm::pools::process_budget();
+      bdsm::pools::ProcessBudget& budget = bdsm::pools::process_budget();
       const int taken = budget.reserve(budget.total());
       const auto in_use = [&](auto&& f) {  // f(the pool in use)
         return mode == Test::offline ? f(x.pool.offline()) : f(x.pool.realtime());
       };
       for (int w = 1; w < n; ++w) {
         const CallerClass c =
-            in_use([&](auto& pool) { return pm::pools::read_thread_class(pool.handle(w)); });
+            in_use([&](auto& pool) { return bdsm::pools::read_thread_class(pool.handle(w)); });
         CHECK(c.cls == (mode == Test::realtime ? ThreadClass::realtime : ThreadClass::interactive));
       }
       bool all = true;
@@ -1361,7 +1361,7 @@ TEST_CASE("worker pool: the test modes run every block at their count, and repor
       x.offline = !x.offline;
       budget.release(taken);
       CHECK(wait_until(
-          [&] { return in_use([&](auto& pool) { return pmtest::block_pool::all_parked(pool, n - 1); }); },
+          [&] { return in_use([&](auto& pool) { return bdsmtest::block_pool::all_parked(pool, n - 1); }); },
           kBoundS * kSlow));
       const PoolReport r = x.pool.report();
       CHECK((r.ready == n - 1 && r.class_failed == 0 && !r.pending));
@@ -1379,8 +1379,8 @@ TEST_CASE("worker pool: the test modes run every block at their count, and repor
       REQUIRE(now.size() == ++lines);
       const std::string& line = now.back();
       INFO(line);
-      CHECK(line + "\n" == pm::plugin::json_line(r));
-      CHECK(line.find("\"mode\": \"" + std::string(pm::plugin::name_of(mode)) + "\"") != std::string::npos);
+      CHECK(line + "\n" == bdsm::plugin::json_line(r));
+      CHECK(line.find("\"mode\": \"" + std::string(bdsm::plugin::name_of(mode)) + "\"") != std::string::npos);
       CHECK(line.find("\"format\": \"a 'test' format\"") != std::string::npos);
       CHECK(line.find(std::string("\"pool\": \"") + (mode == Test::offline ? "offline" : "realtime") +
                       "\"") != std::string::npos);
@@ -1407,7 +1407,7 @@ TEST_CASE("worker pool: the test modes run every block at their count, and repor
   Instance<> x;
   x.settings = test_mode(Test::offline, 2);
   x.settings.report_dir = folder.path + "/not/there";
-  pmtest::Watchdog wd = watch("a folder that is not there", x);
+  bdsmtest::Watchdog wd = watch("a folder that is not there", x);
   x.prepare();
   CHECK(x.blocks(3) == 2);
   x.pool.release();
@@ -1422,7 +1422,7 @@ TEST_CASE("worker pool: the test modes run every block at their count, and repor
 TEST_CASE("worker pool: a line for each span between prepares", "[worker_pool][test_mode][tsan]") {
   const Folder folder;
   Instance<> x;
-  pmtest::Watchdog wd = watch("spans", x);
+  bdsmtest::Watchdog wd = watch("spans", x);
   struct Row {
     Test mode;
     int n;
@@ -1443,7 +1443,7 @@ TEST_CASE("worker pool: a line for each span between prepares", "[worker_pool][t
   REQUIRE(lines.size() == rows.size());
   for (std::size_t i = 0; i < rows.size(); ++i) {
     INFO(lines[i]);
-    CHECK(lines[i].find(std::string("\"mode\": \"") + pm::plugin::name_of(rows[i].mode) + "\"") !=
+    CHECK(lines[i].find(std::string("\"mode\": \"") + bdsm::plugin::name_of(rows[i].mode) + "\"") !=
           std::string::npos);
     CHECK((field(lines[i], "participants") == rows[i].n && field(lines[i], "ready") == rows[i].n - 1));
     CHECK((field(lines[i], "host_blocks") == field(lines[i], "blocks") &&
@@ -1460,7 +1460,7 @@ TEST_CASE("worker pool: a line for each span between prepares", "[worker_pool][t
 TEST_CASE("worker pool: a report in the middle of a release", "[worker_pool][report][tsan]") {
   Instance<> x;
   x.settings = test_mode(Test::offline, 3);
-  pmtest::Watchdog wd = watch("reports during releases", x);
+  bdsmtest::Watchdog wd = watch("reports during releases", x);
   std::atomic<bool> running{true};
   std::atomic<int> with{0};     // reports of two workers, both ready
   std::atomic<int> without{0};  // and of none
@@ -1493,14 +1493,14 @@ TEST_CASE("worker pool: a report in the middle of a release", "[worker_pool][rep
 // ones, some of them without worker 1; the records added up beside the report.
 TEST_CASE("worker pool: the report adds up the pool's records", "[worker_pool][report][tsan]") {
   for (const Test mode : {Test::offline, Test::realtime_normal}) {
-    INFO(pm::plugin::name_of(mode));
+    INFO(bdsm::plugin::name_of(mode));
     Held away;
     Instance<> x;
     const LetGo at_the_end{away};
     x.pool.realtime().set_observer(&away);
     x.pool.offline().set_observer(&away);
     x.settings = test_mode(mode, 3);
-    pmtest::Watchdog wd = watch("the records", x);
+    bdsmtest::Watchdog wd = watch("the records", x);
     x.prepare();
     std::uint64_t absent = 0;
     std::uint64_t rested = 0;
@@ -1509,7 +1509,7 @@ TEST_CASE("worker pool: the report adds up the pool's records", "[worker_pool][r
     std::array<std::uint64_t, 3> units{};
     std::vector<float> l(4096);
     std::vector<float> r(4096);
-    const auto add_up = [&](const pm::pools::BlockStats& s) {
+    const auto add_up = [&](const bdsm::pools::BlockStats& s) {
       absent += static_cast<std::uint64_t>(s.absent);
       rested += static_cast<std::uint64_t>(s.rested);
       wakes += static_cast<std::uint64_t>(s.wakes);
@@ -1517,7 +1517,7 @@ TEST_CASE("worker pool: the report adds up the pool's records", "[worker_pool][r
       for (std::size_t p = 0; p < units.size(); ++p) units[p] += s.units[p];
       return s.rested == 2;
     };
-    const auto last = [&]() -> const pm::pools::BlockStats& {
+    const auto last = [&]() -> const bdsm::pools::BlockStats& {
       return mode == Test::offline ? x.pool.offline().last_block() : x.pool.realtime().last_block();
     };
     // Nothing but blocks here: a worker that finds the next one open does not sleep, and must rest at last.
@@ -1540,18 +1540,18 @@ TEST_CASE("worker pool: the report adds up the pool's records", "[worker_pool][r
       return mode == Test::offline ? f(x.pool.offline()) : f(x.pool.realtime());
     };
     const auto parked = [&] {
-      return in_use([](auto& pool) { return pmtest::block_pool::all_parked(pool, 2); });
+      return in_use([](auto& pool) { return bdsmtest::block_pool::all_parked(pool, 2); });
     };
     CHECK(wait_until(parked, kPatienceS));  // the workers' own counts stand still from here
     const PoolReport now = x.pool.report();
-    INFO(pm::plugin::json_line(now));
+    INFO(bdsm::plugin::json_line(now));
     CHECK((now.absent == absent && now.rested == rested));
     CHECK((now.wakes == wakes && now.together == together));
     CHECK((absent > 0 && now.short_grants == 0));
     if (rested == 0) WARN("no worker rested: the machine left gaps to sleep in between the blocks");
     for (std::size_t p = 0; p < units.size(); ++p) CHECK(now.worker[p].units == units[p]);
     for (int w = 1; w < 3; ++w) {
-      const pm::pools::WorkerCounts c = in_use([w](auto& pool) { return pool.worker_counts(w); });
+      const bdsm::pools::WorkerCounts c = in_use([w](auto& pool) { return pool.worker_counts(w); });
       const PoolReport::Worker& one = now.worker[static_cast<std::size_t>(w)];
       CHECK(one.joins > 0);
       CHECK((one.joins == c.joins && one.jobs == c.jobs));
@@ -1564,7 +1564,7 @@ TEST_CASE("worker pool: the report adds up the pool's records", "[worker_pool][r
 TEST_CASE("thread reports: a line is JSON whatever the format's name", "[worker_pool][report]") {
   PoolReport r;
   r.format = "a \"b\" \\ \t\n\x01 \xC3\xA9";
-  const std::string line = pm::plugin::json_line(r);
+  const std::string line = bdsm::plugin::json_line(r);
   CHECK(line.rfind("{\"format\": \"a 'b' ' ??? ??\", \"mode\": \"none\", ", 0) == 0);
   CHECK(line.find("\"joins\": [0], \"jobs\": [0], \"units\": [0]") != std::string::npos);
   CHECK(line.back() == '\n');
@@ -1575,7 +1575,7 @@ TEST_CASE("thread reports: a line is JSON whatever the format's name", "[worker_
 // and under a test mode that nothing does; and nothing at all while only counts of blocks move. Method:
 // made-up reports, one after the other.
 TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
-  using pm::plugin::news;
+  using bdsm::plugin::news;
   const PoolReport none;
   PoolReport a;
   a.prepares = 1;
@@ -1671,9 +1671,9 @@ namespace {
 class HoldEngine final : public Engine {
  public:
   static constexpr int kUnits = 8;
-  HoldEngine() noexcept : Engine(pm::engine::piano::kParams) {}
-  template <pm::rt::WaitPolicy Wait>
-  Status bind_executor(pm::rt::Executor& executor) noexcept {
+  HoldEngine() noexcept : Engine(bdsm::engine::piano::kParams) {}
+  template <bdsm::rt::WaitPolicy Wait>
+  Status bind_executor(bdsm::rt::Executor& executor) noexcept {
     return plan_.bind<Wait>(executor);
   }
   std::atomic<double> unit_s{20e-6};    ///< a unit's length on the caller
@@ -1684,46 +1684,46 @@ class HoldEngine final : public Engine {
   struct Unit {
     HoldEngine* self = nullptr;
   };
-  static void run_unit(void* ctx, int /*n*/, int participant) noexcept PM_NONBLOCKING {
+  static void run_unit(void* ctx, int /*n*/, int participant) noexcept BDSM_NONBLOCKING {
     const HoldEngine& e = *static_cast<Unit*>(ctx)->self;
     if (e.light.load()) return;
-    pmtest::rt_pool::busy_counter((participant == 0 ? e.unit_s : e.worker_s).load(), e.hz_);
+    bdsmtest::rt_pool::busy_counter((participant == 0 ? e.unit_s : e.worker_s).load(), e.hz_);
   }
   Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override {
     plan_.reset();
     arena_.reset();
-    hz_ = pm::pools::counter_info().hz;
+    hz_ = bdsm::pools::counter_info().hz;
     if (executor() == nullptr) return Status::ok;
-    std::array<pm::rt::SubBlockSpec, kUnits> specs{};
+    std::array<bdsm::rt::SubBlockSpec, kUnits> specs{};
     for (std::size_t u = 0; u < specs.size(); ++u) {
       units_[u].self = this;
-      specs[u].kind = pm::rt::SubBlockKind::plain;
+      specs[u].kind = bdsm::rt::SubBlockKind::plain;
       specs[u].fn = &run_unit;
       specs[u].ctx = &units_[u];
     }
-    pm::rt::JobSpec spec;
+    bdsm::rt::JobSpec spec;
     spec.max_participants = executor()->max_participants();
     spec.subblocks = specs;
     return plan_.init(arena_, spec);
   }
-  void on_reset() noexcept PM_NONBLOCKING override {}
-  void on_midi(const pm::engine::MidiMessage& /*m*/) noexcept PM_NONBLOCKING override {}
-  void on_param(int /*index*/, float /*value*/) noexcept PM_NONBLOCKING override {}
+  void on_reset() noexcept BDSM_NONBLOCKING override {}
+  void on_midi(const bdsm::engine::MidiMessage& /*m*/) noexcept BDSM_NONBLOCKING override {}
+  void on_param(int /*index*/, float /*value*/) noexcept BDSM_NONBLOCKING override {}
   void render(const float* /*in_l*/, const float* /*in_r*/, float* out_l, float* out_r,
-              int n) noexcept PM_NONBLOCKING override {
+              int n) noexcept BDSM_NONBLOCKING override {
     if (plan_.bound()) (void)plan_.run(n, block_participants(), sample_time());
     std::fill(out_l, out_l + n, 0.0F);
     std::fill(out_r, out_r + n, 0.0F);
   }
-  [[nodiscard]] bool has_jobs() const noexcept PM_NONBLOCKING override { return plan_.bound(); }
-  int on_block_participants(int cap) noexcept PM_NONBLOCKING override { return light.load() ? 1 : cap; }
+  [[nodiscard]] bool has_jobs() const noexcept BDSM_NONBLOCKING override { return plan_.bound(); }
+  int on_block_participants(int cap) noexcept BDSM_NONBLOCKING override { return light.load() ? 1 : cap; }
 
   double hz_ = 0.0;                   ///< the counter's rate
   std::array<Unit, kUnits> units_{};  ///< the units' contexts
-  pm::StaticArena<pm::rt::JobPlan::required_bytes(
-      pm::rt::JobPlan::Shape{.subblocks = kUnits, .max_participants = pm::rt::JobPlan::kMaxParticipants})>
-      arena_;             ///< the plan's words
-  pm::rt::JobPlan plan_;  ///< the job; last, so that it goes first
+  bdsm::StaticArena<bdsm::rt::JobPlan::required_bytes(
+      bdsm::rt::JobPlan::Shape{.subblocks = kUnits, .max_participants = bdsm::rt::JobPlan::kMaxParticipants})>
+      arena_;               ///< the plan's words
+  bdsm::rt::JobPlan plan_;  ///< the job; last, so that it goes first
 };
 
 /// The host's thread does `again` until the report's `count` is no longer 0; false if that took too long.
@@ -1754,7 +1754,8 @@ bool until(Instance<HoldEngine>& x, AudioThread& host, Held& away, std::uint64_t
 // it; the units on the caller long enough that a worker gets one.
 TEST_CASE("worker pool: a stall lowers the count for a while, and in a test mode does not",
           "[worker_pool][realtime][tsan]") {
-  if (pm::pools::counter_info().source == pm::pools::CounterSource::none) SKIP("no counter: no timed waits");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none)
+    SKIP("no counter: no timed waits");
   const bool live = realtime_granted() && up_to(2) >= 2;
   for (const bool test : {false, true}) {
     if (!test && !live) continue;
@@ -1763,7 +1764,7 @@ TEST_CASE("worker pool: a stall lowers the count for a while, and in a test mode
     x.settings =
         test ? test_mode(realtime_granted() ? Test::realtime : Test::realtime_normal, 2) : threads(2);
     AudioThread host(live ? ThreadClass::realtime : ThreadClass::interactive);
-    pmtest::Watchdog wd = watch("a stall", x);
+    bdsmtest::Watchdog wd = watch("a stall", x);
     x.prepare(256);
     host.run([&] { x.block(256); });
     REQUIRE(x.pool.poll());
@@ -1799,13 +1800,13 @@ TEST_CASE("worker pool: a stall lowers the count for a while, and in a test mode
 TEST_CASE("worker pool: a late worker, an absent one, and its return", "[worker_pool][realtime][tsan]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
   if (up_to(2) < 2) SKIP("too few performance cores for a pool");
-  if (pm::pools::counter_info().source == pm::pools::CounterSource::none) SKIP("no counter: no stamps");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no stamps");
   Held away;
   Instance<HoldEngine> x;
   const LetGo at_the_end{away};
   x.settings = threads(2);
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("a late worker", x);
+  bdsmtest::Watchdog wd = watch("a late worker", x);
   x.pool.realtime().set_observer(&away);
   x.engine->unit_s = 100e-6;  // a block of eight is evidence: it lasts 400 us at least
   const auto one = [&] { x.block(32); };
@@ -1816,9 +1817,9 @@ TEST_CASE("worker pool: a late worker, an absent one, and its return", "[worker_
     wd.tick();
   };
   begin();
-  const double hz = pm::pools::counter_info().hz;
+  const double hz = bdsm::pools::counter_info().hz;
   const auto from_now = [hz](double seconds) {
-    return pm::pools::counter_now() + static_cast<std::uint64_t>(seconds * hz);
+    return bdsm::pools::counter_now() + static_cast<std::uint64_t>(seconds * hz);
   };
   away.hold = true;
   CHECK(until(x, host, away, &PoolReport::late, begin, [&] {
@@ -1844,13 +1845,13 @@ TEST_CASE("worker pool: a late worker, an absent one, and its return", "[worker_
 TEST_CASE("worker pool: a lowered count is no full one", "[worker_pool][realtime][tsan]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
   if (up_to(3) < 3) SKIP("too few performance cores for three participants");
-  if (pm::pools::counter_info().source == pm::pools::CounterSource::none) SKIP("no counter: no stamps");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no stamps");
   Held away;
   Instance<HoldEngine> x;
   const LetGo at_the_end{away};
   x.settings = threads(3);
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("a lowered count", x);
+  bdsmtest::Watchdog wd = watch("a lowered count", x);
   x.pool.realtime().set_observer(&away);
   x.engine->unit_s = 60e-6;
   const auto one = [&] { x.block(256); };
@@ -1877,7 +1878,7 @@ TEST_CASE("worker pool: a lowered count is no full one", "[worker_pool][realtime
 // and the offline pool's blocks reach neither rule, since a render has no deadline. Method: calls of 32
 // samples under a host's block of 4,096 (and of 256 offline), with a worker that is slow, or away.
 TEST_CASE("worker pool: the rules go by the host's block", "[worker_pool][tsan]") {
-  if (pm::pools::counter_info().source == pm::pools::CounterSource::none) SKIP("no counter: no stamps");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no stamps");
   // One call of the engine for 32 samples, in a host's block of n.
   const auto part_of = [](Instance<HoldEngine>& x, int n) {
     std::array<float, 32> l{};
@@ -1891,7 +1892,7 @@ TEST_CASE("worker pool: the rules go by the host's block", "[worker_pool][tsan]"
   {
     Instance<HoldEngine> x;
     x.settings = test_mode(Test::realtime_normal, 2);
-    pmtest::Watchdog wd = watch("a wait under a long block", x);
+    bdsmtest::Watchdog wd = watch("a wait under a long block", x);
     x.prepare(4096);
     x.engine->worker_s = 5e-3;
     double waited_s = 0.0;
@@ -1903,15 +1904,15 @@ TEST_CASE("worker pool: the rules go by the host's block", "[worker_pool][tsan]"
     }
     CHECK(waited_s >= 1e-3);
     // None, unless the machine itself took the worker's core away for as long as a stall of such a block.
-    CHECK((x.pool.report().stalls > 0) == (waited_s > pm::pools::StallDetector{}.threshold_s(4096 / kFs)));
+    CHECK((x.pool.report().stalls > 0) == (waited_s > bdsm::pools::StallDetector{}.threshold_s(4096 / kFs)));
   }
   for (const Test mode : {Test::realtime_normal, Test::offline}) {
-    INFO(pm::plugin::name_of(mode));
+    INFO(bdsm::plugin::name_of(mode));
     Held away;
     Instance<HoldEngine> x;
     const LetGo at_the_end{away};
     x.settings = test_mode(mode, 2);
-    pmtest::Watchdog wd = watch("a worker that is away", x);
+    bdsmtest::Watchdog wd = watch("a worker that is away", x);
     x.pool.realtime().set_observer(&away);
     x.pool.offline().set_observer(&away);
     x.engine->unit_s = 60e-6;
@@ -1920,7 +1921,7 @@ TEST_CASE("worker pool: the rules go by the host's block", "[worker_pool][tsan]"
     int slow = 0;  // blocks that a busy machine made long enough to be evidence
     for (int b = 0; b < 40; ++b) {
       part_of(x, mode == Test::offline ? 256 : 4096);
-      if (pm::pools::AdaptiveCap{}.evidence(x.pool.realtime().last_block(), 4096 / kFs)) ++slow;
+      if (bdsm::pools::AdaptiveCap{}.evidence(x.pool.realtime().last_block(), 4096 / kFs)) ++slow;
     }
     const PoolReport r = x.pool.report();
     CHECK(r.absent > 20);
@@ -1933,7 +1934,7 @@ TEST_CASE("worker pool: the rules go by the host's block", "[worker_pool][tsan]"
 TEST_CASE("worker pool: a prepare ends a hold and a lowered cap", "[worker_pool][realtime][tsan]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
   if (up_to(2) < 2) SKIP("too few performance cores for a pool");
-  if (pm::pools::counter_info().source == pm::pools::CounterSource::none) SKIP("no counter: no stamps");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no stamps");
   AudioThread host(ThreadClass::realtime);
   for (const bool stall : {true, false}) {
     INFO((stall ? "a hold" : "a lowered cap"));
@@ -1941,7 +1942,7 @@ TEST_CASE("worker pool: a prepare ends a hold and a lowered cap", "[worker_pool]
     Instance<HoldEngine> x;
     const LetGo at_the_end{away};
     x.settings = threads(2);
-    pmtest::Watchdog wd = watch("a prepare after a rule", x);
+    bdsmtest::Watchdog wd = watch("a prepare after a rule", x);
     x.pool.realtime().set_observer(&away);
     const auto one = [&] { x.block(256); };
     const auto begin = [&] {
@@ -1970,7 +1971,7 @@ TEST_CASE("worker pool: a prepare ends a hold and a lowered cap", "[worker_pool]
 TEST_CASE("worker pool: an offline block with two wakes", "[worker_pool][tsan]") {
   Instance<HoldEngine> x;
   x.settings = test_mode(Test::offline, 2);
-  pmtest::Watchdog wd = watch("two wakes", x);
+  bdsmtest::Watchdog wd = watch("two wakes", x);
   x.prepare(256);
   x.engine->unit_s = 4e-3;
   x.engine->worker_s = 0.0;
@@ -2000,7 +2001,7 @@ TEST_CASE("worker pool: two instances share the process's budget", "[worker_pool
   b.settings = threads(most);
   AudioThread host_a(ThreadClass::realtime);
   AudioThread host_b(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("two instances", b);
+  bdsmtest::Watchdog wd = watch("two instances", b);
   a.engine->unit_s = 4e-3;  // eight units: a's block lasts while b's run
   a.engine->worker_s = 4e-3;
   bool met = false;
@@ -2019,7 +2020,7 @@ TEST_CASE("worker pool: two instances share the process's budget", "[worker_pool
   }
   CHECK(met);
   CHECK(b.same_as_serial());
-  CHECK(pm::pools::process_budget().available() == pm::pools::process_budget().total());
+  CHECK(bdsm::pools::process_budget().available() == bdsm::pools::process_budget().total());
 }
 
 // ===========================================================================================================
@@ -2031,20 +2032,20 @@ TEST_CASE("worker pool: two instances share the process's budget", "[worker_pool
 namespace {
 
 /// The stamps each block's facts carried, as worker 1 read them.
-struct Stamps final : pm::pools::PoolObserver {
+struct Stamps final : bdsm::pools::PoolObserver {
   static constexpr std::size_t kMost = 4096;
-  std::array<pm::pools::BlockTiming, kMost> seen{};
+  std::array<bdsm::pools::BlockTiming, kMost> seen{};
   std::atomic<std::size_t> count{0};
   void attach(int /*participant*/) noexcept override {}
-  void region_open(int participant, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+  void region_open(int participant, const bdsm::pools::BlockInfo& b) noexcept BDSM_NONBLOCKING override {
     const std::size_t i = count.load();
     if (participant != 1 || i >= kMost) return;
     seen[i] = b.timing;
     count.store(i + 1);
   }
-  void region_close(int /*p*/, const pm::pools::BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {}
-  void note_park(int /*participant*/, std::uint64_t /*id*/) noexcept PM_NONBLOCKING override {}
-  void note_wake(std::uint64_t /*id*/) noexcept PM_NONBLOCKING override {}
+  void region_close(int /*p*/, const bdsm::pools::BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override {}
+  void note_park(int /*participant*/, std::uint64_t /*id*/) noexcept BDSM_NONBLOCKING override {}
+  void note_wake(std::uint64_t /*id*/) noexcept BDSM_NONBLOCKING override {}
 };
 
 }  // namespace
@@ -2063,12 +2064,12 @@ TEST_CASE("worker pool: each block's stamps drive the interval, and the host's w
   x.settings = threads(2);
   x.pool.realtime().set_observer(&stamps);
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("the stamps", x);
+  bdsmtest::Watchdog wd = watch("the stamps", x);
   x.prepare();
   host.run([&] { x.block(); });
   REQUIRE(x.pool.poll());
   CHECK(x.pool.report().groups.driver == 1);
-  const double per_s = 1e9 * pm::pools::mach_timebase().denom / pm::pools::mach_timebase().numer;
+  const double per_s = 1e9 * bdsm::pools::mach_timebase().denom / bdsm::pools::mach_timebase().numer;
   const auto length = static_cast<std::uint64_t>(480.0 / kFs * per_s);
   std::size_t checked = 0;
   const TimeBound on(kPatienceS);
@@ -2079,7 +2080,7 @@ TEST_CASE("worker pool: each block's stamps drive the interval, and the host's w
       std::uint64_t returned = 0;
       host.run([&] {
         // Worker 1 parked: it has written down every block before this one, and meets this one's start.
-        (void)wait_until([&] { return pmtest::block_pool::all_parked(x.pool.realtime(), 1); }, kBoundS);
+        (void)wait_until([&] { return bdsmtest::block_pool::all_parked(x.pool.realtime(), 1); }, kBoundS);
         before = stamps.count.load();
         called = mach_absolute_time();
         x.block(480, parts);
@@ -2088,7 +2089,7 @@ TEST_CASE("worker pool: each block's stamps drive the interval, and the host's w
       const std::size_t after = stamps.count.load();
       std::uint64_t last = 0;
       for (std::size_t i = before; i < after; ++i) {
-        const pm::pools::BlockTiming& t = stamps.seen[i];
+        const bdsm::pools::BlockTiming& t = stamps.seen[i];
         // A part that begins after the deadline is stamped with it (the next case).
         CHECK((t.start_abs >= called && t.start_abs <= returned));
         CHECK((t.start_abs > last || t.start_abs == t.deadline_abs));
@@ -2108,11 +2109,12 @@ TEST_CASE("worker pool: each block's stamps drive the interval, and the host's w
   CHECK(r.groups.started >= 30);
   CHECK(r.groups.failures + r.groups.unstamped + r.groups.join_failures == 0);
   // The host delivers a workgroup: a real one, of this test's own.
-  os_workgroup_interval_t own = AudioWorkIntervalCreate("PM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+  os_workgroup_interval_t own =
+      AudioWorkIntervalCreate("BDSM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
   REQUIRE(own != nullptr);
   // The worker moves at a block it wakes for, and on a busy machine it may sleep through several: so a block
   // at each look.
-  const auto moved = [&](int pm::plugin::WorkgroupReport::* to) {
+  const auto moved = [&](int bdsm::plugin::WorkgroupReport::* to) {
     return wait_until(
         [&] {
           host.run([&] { x.block(); });
@@ -2122,15 +2124,15 @@ TEST_CASE("worker pool: each block's stamps drive the interval, and the host's w
         kPatienceS);
   };
   host.run([&] { x.pool.push(own); });
-  CHECK(moved(&pm::plugin::WorkgroupReport::in_host));
+  CHECK(moved(&bdsm::plugin::WorkgroupReport::in_host));
   host.run([&] {
-    (void)wait_until([&] { return pmtest::block_pool::all_parked(x.pool.realtime(), 1); }, kBoundS);
+    (void)wait_until([&] { return bdsmtest::block_pool::all_parked(x.pool.realtime(), 1); }, kBoundS);
     stamps.count = 0;
     x.blocks(20);
   });
   for (std::size_t i = 0; i < stamps.count.load(); ++i) CHECK(stamps.seen[i].start_abs == 0);
   host.run([&] { x.pool.push(nullptr); });
-  CHECK(moved(&pm::plugin::WorkgroupReport::in_interval));
+  CHECK(moved(&bdsm::plugin::WorkgroupReport::in_interval));
   CHECK(x.pool.poll());
   r = x.pool.report();
   CHECK((r.groups.ring_changes == 2 && r.groups.ring_gave_up == 0 && r.groups.failures == 0));
@@ -2149,7 +2151,7 @@ TEST_CASE("worker pool: the parts of a block that is late already", "[worker_poo
     Instance<HoldEngine> x;
     x.settings = threads(2);
     AudioThread host(ThreadClass::realtime);
-    pmtest::Watchdog wd = watch("a late block's parts", x);
+    bdsmtest::Watchdog wd = watch("a late block's parts", x);
     x.prepare(256);
     host.run([&] { x.block(256); });
     REQUIRE(x.pool.poll());
@@ -2164,7 +2166,7 @@ TEST_CASE("worker pool: the parts of a block that is late already", "[worker_poo
     x.engine->unit_s = 20e-6;
     x.engine->worker_s = 20e-6;
     host.run([&] { x.blocks(20, 256); });
-    const pm::plugin::WorkgroupReport g = x.pool.report().groups;
+    const bdsm::plugin::WorkgroupReport g = x.pool.report().groups;
     CHECK((g.started > before && g.failures == 0));
     CHECK((g.in_interval == 1 && !g.interval_out));
   }
@@ -2176,10 +2178,11 @@ TEST_CASE("worker pool: the parts of a block that is late already", "[worker_poo
 TEST_CASE("worker pool: the workgroups it lets go of", "[worker_pool][workgroups][tsan]") {
   Instance<> x;
   x.settings = test_mode(Test::realtime, 2);
-  pmtest::Watchdog wd = watch("workgroups let go of", x);
+  bdsmtest::Watchdog wd = watch("workgroups let go of", x);
   x.prepare();
   CHECK(x.pool.groups().interval().created());
-  os_workgroup_interval_t own = AudioWorkIntervalCreate("PM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+  os_workgroup_interval_t own =
+      AudioWorkIntervalCreate("BDSM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
   REQUIRE(own != nullptr);
   const TimeBound on(kPatienceS);
   x.pool.push(own);
@@ -2200,16 +2203,18 @@ TEST_CASE("worker pool: the workgroups it lets go of", "[worker_pool][workgroups
 TEST_CASE("worker pool: the workers' own period", "[worker_pool][realtime][tsan]") {
   if (up_to(2) < 2) SKIP("too few performance cores for a pool");
   Instance<> x;
-  pmtest::Watchdog wd = watch("the workers' period", x);
-  const auto of_worker = [&] { return pm::pools::read_thread_class(x.pool.realtime().handle(1)).constraint; };
+  bdsmtest::Watchdog wd = watch("the workers' period", x);
+  const auto of_worker = [&] {
+    return bdsm::pools::read_thread_class(x.pool.realtime().handle(1)).constraint;
+  };
   for (const bool test : {false, true}) {
     x.settings = test ? test_mode(Test::realtime, 2) : threads(2);
     for (const int max_block : {64, 512, 48000 * 11}) {
       INFO((test ? "a test mode, " : "a live host, ") << max_block << " samples");
       x.prepare(max_block);
       REQUIRE(x.pool.report().workers == 1);
-      const double period_s = std::min(max_block / kFs, pm::pools::kMaxPeriodS);
-      CHECK(of_worker() == pm::pools::pending_time_constraint(period_s));
+      const double period_s = std::min(max_block / kFs, bdsm::pools::kMaxPeriodS);
+      CHECK(of_worker() == bdsm::pools::pending_time_constraint(period_s));
     }
   }
   x.settings = test_mode(Test::realtime_normal, 2);
@@ -2223,7 +2228,7 @@ namespace {
 
 /// Workgroups that hold nobody, and an interval that is recommended for two threads: every call WorkerPool
 /// makes on Membership (membership.hpp), and the pool's own on WorkerGroups.
-struct Narrow final : pm::pools::WorkerGroups {
+struct Narrow final : bdsm::pools::WorkerGroups {
   using Group = int;  ///< nothing a host could deliver
   struct Interval {
     [[nodiscard]] static int width() noexcept { return 2; }
@@ -2243,15 +2248,16 @@ struct Narrow final : pm::pools::WorkerGroups {
   static Status prepare(const char* /*name*/) noexcept { return Status::ok; }
   static Status release() noexcept { return Status::ok; }
   static int reclaim() noexcept { return 0; }
-  static void push(const Group& /*group*/) noexcept PM_NONBLOCKING {}
-  [[nodiscard]] static bool wants_stamps() noexcept PM_NONBLOCKING { return false; }
+  static void push(const Group& /*group*/) noexcept BDSM_NONBLOCKING {}
+  [[nodiscard]] static bool wants_stamps() noexcept BDSM_NONBLOCKING { return false; }
   [[nodiscard]] static Interval interval() noexcept { return {}; }
   [[nodiscard]] static Report report() noexcept { return {}; }
   void worker_started(int /*worker*/, bool /*realtime*/) noexcept override {}
   void workers_started(int /*workers*/) noexcept override {}
-  void block_entry(int /*worker*/, const pm::pools::BlockInfo& /*block*/,
-                   bool /*joins*/) noexcept PM_NONBLOCKING override {}
-  void block_exit(int /*worker*/, const pm::pools::BlockInfo& /*block*/) noexcept PM_NONBLOCKING override {}
+  void block_entry(int /*worker*/, const bdsm::pools::BlockInfo& /*block*/,
+                   bool /*joins*/) noexcept BDSM_NONBLOCKING override {}
+  void block_exit(int /*worker*/,
+                  const bdsm::pools::BlockInfo& /*block*/) noexcept BDSM_NONBLOCKING override {}
   void worker_stopping(int /*worker*/) noexcept override {}
 };
 
@@ -2268,7 +2274,7 @@ TEST_CASE("worker pool: the interval's width caps the count", "[worker_pool][rea
     Instance<StubPiano, Narrow> x;
     x.settings = test ? test_mode(Test::realtime, 3) : threads(3);
     AudioThread host(ThreadClass::realtime);
-    pmtest::Watchdog wd = watch("a narrow interval", x);
+    bdsmtest::Watchdog wd = watch("a narrow interval", x);
     x.prepare();
     host.run([&] { x.block(); });
     REQUIRE(x.pool.poll());
@@ -2288,14 +2294,14 @@ TEST_CASE("worker pool: the interval's width caps the count", "[worker_pool][rea
 // under any other only the two counts of what the host delivered. Method: made-up numbers, in each test mode.
 TEST_CASE("worker pool: the workgroups' numbers in the report", "[worker_pool][report][tsan]") {
   for (const Test mode : {Test::realtime, Test::offline, Test::realtime_normal}) {
-    INFO(pm::plugin::name_of(mode));
+    INFO(bdsm::plugin::name_of(mode));
     if (mode == Test::realtime && !realtime_granted()) continue;
     Instance<StubPiano, Narrow> x;
     x.settings = test_mode(mode, 2);
-    pmtest::Watchdog wd = watch("made-up numbers", x);
+    bdsmtest::Watchdog wd = watch("made-up numbers", x);
     x.prepare();
-    const pm::plugin::WorkgroupReport g = x.pool.report().groups;
-    pm::plugin::WorkgroupReport want;
+    const bdsm::plugin::WorkgroupReport g = x.pool.report().groups;
+    bdsm::plugin::WorkgroupReport want;
     if (mode == Test::realtime) {
       want.in_interval = 3;
       want.in_host = 4;
@@ -2327,7 +2333,7 @@ TEST_CASE("worker pool: the workgroups' numbers in the report", "[worker_pool][r
 // a real workgroup.
 TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
           "[worker_pool][realtime][tsan]") {
-  STATIC_REQUIRE(pm::plugin::kWarmEveryS == 0.0);
+  STATIC_REQUIRE(bdsm::plugin::kWarmEveryS == 0.0);
 #if !defined(__APPLE__)
   SKIP("the interval is macOS's");
 #else
@@ -2344,7 +2350,7 @@ TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
     Instance<HoldEngine> x;
     if (on) x.pool.set_warm(kEveryS, kForS);
     AudioThread host(ThreadClass::realtime);
-    pmtest::Watchdog wd = watch("a warm interval", x);
+    bdsmtest::Watchdog wd = watch("a warm interval", x);
     x.engine->unit_s = 50e-6;  // a loud block lasts long enough for its workers to come
     x.prepare();
     REQUIRE(x.kind == PoolKind::realtime);
@@ -2411,7 +2417,7 @@ TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
   x.pool.set_warm(kEveryS, kForS);
   x.engine->light = true;
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("a warm interval that is not wanted", x);
+  bdsmtest::Watchdog wd = watch("a warm interval that is not wanted", x);
   x.prepare();
   host.run([&] { x.block(); });
   REQUIRE(x.pool.poll());
@@ -2425,7 +2431,8 @@ TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
   PoolReport r = x.pool.report();
   CHECK((r.wakes > 0 && r.wakes <= r.host_blocks));
   x.settings = ThreadSettings{};  // automatic: a light block has no worker
-  os_workgroup_interval_t own = AudioWorkIntervalCreate("PM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+  os_workgroup_interval_t own =
+      AudioWorkIntervalCreate("BDSM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
   REQUIRE(own != nullptr);
   x.prepare();
   host.run([&] {
@@ -2457,7 +2464,7 @@ TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
 // live or to a file), releases and delivers workgroups (macOS), and the host's (a real-time one or an
 // ordinary one) plays.
 TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
-  const char* const env = std::getenv("PM_POOL_FUZZ_S");
+  const char* const env = std::getenv("BDSM_POOL_FUZZ_S");
   const double seconds = env != nullptr ? std::atof(env) : 2.0;
   const TimeBound on(seconds);
   std::mt19937 rng(20261222);
@@ -2467,10 +2474,10 @@ TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
   AudioThread ordinary(ThreadClass::interactive);
   std::unique_ptr<AudioThread> live;
   if (realtime_granted()) live = std::make_unique<AudioThread>(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("a random life", x);
+  bdsmtest::Watchdog wd = watch("a random life", x);
 #if defined(__APPLE__)
   std::array<os_workgroup_interval_t, 3> own{};
-  for (auto& g : own) g = AudioWorkIntervalCreate("PM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+  for (auto& g : own) g = AudioWorkIntervalCreate("BDSM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
   const auto deliver = [&](std::uint32_t a, std::uint32_t b) {
     x.pool.push(a % 3 == 0 ? nullptr : own[b % own.size()]);
   };
@@ -2482,7 +2489,7 @@ TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
     for (PoolReport told; running.load(); ++polls) {
       (void)x.pool.poll();
       const PoolReport now = x.pool.report();
-      (void)pm::plugin::news(told, now);
+      (void)bdsm::plugin::news(told, now);
       (void)x.pool.complaint();
       told = now;
       if (choices() % 8 == 0) {                         // last, so that a prepare may come right after it
@@ -2507,7 +2514,7 @@ TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
         x.settings = ThreadSettings{};
         break;
       case 2: {
-        const int n = 1 + draw(std::min(4, pmtest::rt_pool::rt_participants(4)));
+        const int n = 1 + draw(std::min(4, bdsmtest::rt_pool::rt_participants(4)));
         const Test mode = draw(2) == 0 ? Test::offline : Test::realtime_normal;
         x.settings = test_mode(live && draw(2) == 0 ? Test::realtime : mode, n);
         break;
@@ -2546,7 +2553,7 @@ TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
   message.join();
   REQUIRE(same);
   WARN(rounds << " rounds, " << shared << " blocks shared, " << polls.load() << " polls; "
-              << pm::plugin::json_line(x.pool.report()));
+              << bdsm::plugin::json_line(x.pool.report()));
   CHECK(shared > 0);
   x.pool.release();
 #if defined(__APPLE__)

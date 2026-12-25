@@ -99,7 +99,7 @@ layer reads everything that is specific to an instrument from a single descripti
 one instance, and a drum kit or an extended keyboard would be another. The job protocol of the parallel
 engine can hold several solver clusters in one job, a point to which we return in
 Section~\ref{sec:bey-parallel}. Every plugin of the family is to be made from one build template, from
-which PM Piano is made today. All three of these exist \built.
+which BDSM Piano is made today. All three of these exist \built.
 
 % ---------------------------------------------------------------------------------------------------
 \section{Resonator mode}
@@ -140,7 +140,7 @@ this chain that exists already \built. No part of the audio path is to use an FF
 either would add latency.
 
 The mode is to be available in two forms. The instrument plugins will take the sound at a sidechain
-input, and an audio effect, PM Resonator FX, will take stereo audio together with MIDI. PM Piano already
+input, and an audio effect, BDSM Resonator FX, will take stereo audio together with MIDI. BDSM Piano already
 declares an optional stereo sidechain bus, which is off by default, and can pass it through to the
 output, so that the routing of a plugin host can be heard before any physics is attached to it. Because
 plugin hosts differ in what they can route, the plan includes a check in Ableton Live, with the piano
@@ -155,10 +155,10 @@ damped strings.
 
 \begin{inthecode}
 The description that the control layer reads is \code{ControlSpec} in
-\file{core/include/pm/control/control_spec.hpp}, and the piano's is made by \code{piano_control_spec()}.
-The template for plugins is \file{cmake/PmPlugin.cmake}. The known efforts are the argument \code{ext}
-of the free pass in \file{core/include/pm/resonators/modal_bank.hpp}, and their work is booked in
-\file{core/include/pm/junctions/cluster.hpp}. The parameter of PM Piano that passes the sidechain bus to
+\file{core/include/bdsm/control/control_spec.hpp}, and the piano's is made by \code{piano_control_spec()}.
+The template for plugins is \file{cmake/BdsmPlugin.cmake}. The known efforts are the argument \code{ext}
+of the free pass in \file{core/include/bdsm/resonators/modal_bank.hpp}, and their work is booked in
+\file{core/include/bdsm/junctions/cluster.hpp}. The parameter of BDSM Piano that passes the sidechain bus to
 the output is \code{sidechain_monitor}.
 \end{inthecode}
 
@@ -366,7 +366,7 @@ $p$ [Pa] and the flow a volume flow $u$ [m$^3$/s], and the bore is described by 
 $Z_\text{in}(\omega) = P/U$. The plan is to compute this impedance in advance and to turn it into modes.
 A Python model of the bore, composed of transfer matrices for its cylinders and cones, its open and
 closed tone holes, the bell and the radiation, will give $Z_\text{in}(\omega)$ for each fingering. (The
-package for it, \file{tools/pmtools/impedance}, is reserved but still empty.) The method of \emph{vector
+package for it, \file{tools/bdsmtools/impedance}, is reserved but still empty.) The method of \emph{vector
 fitting} \cite{gustavsen1999}, together with a step that makes the result passive, then approximates the
 impedance by a rational function with 10--30 pairs of poles,
 \begin{equation}
@@ -490,7 +490,7 @@ nonlinear energy, a morph's parametric work \\
 11 & Per-string internal rates & A6's sub-stepped keys & other strings' rates (M8) \\
 12 & Scaling beyond one 4-core cluster & no assumption of one core cluster or 4 participants; 5--8
 measured & more than one core cluster by default \\
-13 & Offline & \code{pmrender}'s pool, no real-time cap, the same bits & tick work that overruns
+13 & Offline & \code{bdsmrender}'s pool, no real-time cap, the same bits & tick work that overruns
 its tick \\
 \bottomrule
 \end{tabularx}
@@ -530,9 +530,9 @@ scene with two clusters is to test this arrangement before there is an instrumen
 that the piano computes is changed by it.
 
 \begin{inthecode}
-The kind of a job is \code{JobKind} in \file{core/include/pm/rt/executor.hpp}. The scopes, the clusters
-of a job and their drivers are in \file{core/include/pm/rt/job.hpp}, and the plan of the piano's cluster
-is in \file{core/include/pm/junctions/job_plan.hpp}. The pool that \code{pmrender}, the offline
+The kind of a job is \code{JobKind} in \file{core/include/bdsm/rt/executor.hpp}. The scopes, the clusters
+of a job and their drivers are in \file{core/include/bdsm/rt/job.hpp}, and the plan of the piano's cluster
+is in \file{core/include/bdsm/junctions/job_plan.hpp}. The pool that \code{bdsmrender}, the offline
 renderer, will use is \code{OfflinePool} (Chapter~\ref{chap:pools}).
 \end{inthecode}
 
@@ -680,11 +680,11 @@ project does not intend to model its reverberation, which limits what can be exp
 position such as the pair in the room.
 
 \begin{inthecode}
-A microphone is a \code{VirtualMicSpec} of \file{core/include/pm/assemblies/board_standin.hpp}. At most
+A microphone is a \code{VirtualMicSpec} of \file{core/include/bdsm/assemblies/board_standin.hpp}. At most
 \code{kMaxMics} of them are possible, and the weights $g^{a}_{n}$ and $g^{v}_{n}$ are \code{rad_accel}
 and \code{rad_vel}. Of what the toolkit of Section~\ref{sec:bey-toolkit} would need, the Python module
-\code{pmcore} today exposes \code{StringKey}, \code{BridgeKey}, \code{CaseNoise} and the functions of
-the board stand-in. Scenes are written in the schemas \code{pm-scene/1} and \code{pm-scene/2} and name
+\code{bdsmcore} today exposes \code{StringKey}, \code{BridgeKey}, \code{CaseNoise} and the functions of
+the board stand-in. Scenes are written in the schemas \code{bdsm-scene/1} and \code{bdsm-scene/2} and name
 one of the assemblies \code{silence}, \code{string_key} and \code{piano} (Chapter~\ref{chap:using}). The
 class that accepts any combination of parts is \code{Cluster}.
 \end{inthecode}
@@ -707,10 +707,10 @@ rate, so any source of tuning can be attached without a change to the engine.
 \label{sec:bey-targets}
 
 The same core is to appear in several forms. Four plugins are planned from one template, each with a
-list of parameters that remains stable for automation. PM Piano exists, though today it plays a test
-signal in place of the piano (Chapter~\ref{chap:using}). PM Kit is to take MIDI, MPE and a sidechain,
-and to offer optional outputs for single drums and microphones beside its stereo pair. PM Winds will
-take the same inputs, and PM Resonator FX, the effect of Section~\ref{sec:bey-resonator}, stereo audio
+list of parameters that remains stable for automation. BDSM Piano exists, though today it plays a test
+signal in place of the piano (Chapter~\ref{chap:using}). BDSM Kit is to take MIDI, MPE and a sidechain,
+and to offer optional outputs for single drums and microphones beside its stereo pair. BDSM Winds will
+take the same inputs, and BDSM Resonator FX, the effect of Section~\ref{sec:bey-resonator}, stereo audio
 and MIDI. The output of both will be stereo. A version in the CLAP format is to come later. AAX, iOS
 with AUv3, and the distribution of plugins for Linux are not goals of the first version.
 
@@ -762,7 +762,7 @@ its own design will set, and M11 its budgets and a release checklist.
 
 The project is also open source. The core, the tools and the plugins are published under the GNU Affero
 General Public License, version 3 or later. The plugins use JUCE under its AGPLv3 option, so their
-binaries are distributed under the AGPLv3 with their source. The repository is public \cite{pmengine}.
+binaries are distributed under the AGPLv3 with their source. The repository is public \cite{bdsm}.
 
 % ---------------------------------------------------------------------------------------------------
 \section{Summary}
@@ -785,7 +785,7 @@ belongs to the piano.
 
 \begin{notes}
 The chapter follows DESIGN.md for what is planned and describes the code at commit 328b571 of 21
-December 2026~\cite{pmengine}. The number of modes at its beginning is from DESIGN.md's section on
+December 2026~\cite{bdsm}. The number of modes at its beginning is from DESIGN.md's section on
 performance, which still counts 300 modes for the board and the case, and the plan of one engine for
 several instruments from its product summary. That every assembly is only data on top of the core is
 said in the first paragraph of its numerical core contract. The milestones and their acceptance tests
@@ -794,7 +794,7 @@ Table~\ref{tab:bey-parts} is composed from its sections ``Piano assembly'', ``Pe
 ``Wind assembly''.
 
 Resonator mode is described in DESIGN.md under that name, and the remark on loud inputs is from its
-section ``Dynamics''. The limiter was built as step I8 of ADR-0002. The sidechain bus of PM Piano closes
+section ``Dynamics''. The limiter was built as step I8 of ADR-0002. The sidechain bus of BDSM Piano closes
 the gap B28 of the same ADR, and the check in Ableton Live is asked for at M3 and at M5. The resonators,
 contacts, exciters and playing rules of Section~\ref{sec:bey-drums} are from ``Percussion assembly'',
 which writes $T$ and $\sigma$ for the tension and the areal density of a membrane; the subscripts used

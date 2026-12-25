@@ -4,7 +4,7 @@
 #            its marks; a run that is missing, cut short or not as planned is named, and stands as
 #            a dash; nothing in a file, or its absence, ends the script.
 # ENFORCED:  this file, in `uv run pytest`.
-# SEE:       bench/night_tables.py; bench/night.sh; bench/pm_threads/main.cpp (the lines' form).
+# SEE:       bench/night_tables.py; bench/night.sh; bench/bdsm_threads/main.cpp (the lines' form).
 """The night can be had once, so its tables are tried on made-up lines first: that a number is the
 median of its rounds and stands under its own heading, that a wide range and two halves that
 disagree are marked, and that what the night did not give is said instead of printed as a zero."""
@@ -35,7 +35,7 @@ def tables(monkeypatch) -> Any:
 
 
 def run(what: str, p: int, us: float, **more: Any) -> dict:
-    """One line of pm_threads' part `what`: a load at P = p whose samples took `us`."""
+    """One line of bdsm_threads' part `what`: a load at P = p whose samples took `us`."""
     quantiles = [us, us, us, us, us, 10]
     return {
         "what": what,

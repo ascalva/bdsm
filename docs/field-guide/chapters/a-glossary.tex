@@ -396,21 +396,21 @@ anew in every sample: the free reaction $R_0$ and the free flows of its interior
 \item[Freeze, glue.] Two candidates of the \emph{fallback}. The freeze lets no contact be compressed
 any further, which leads to a linear complementarity problem (LCP); the glue holds every contact in
 its place (Chapter~\ref{chap:junctions}).
-\item[Front end.] A program through which the core is reached: the renderer \code{pmrender}, the
-Python module \code{pmcore}, the plugin PM Piano and the build for the Cortex-M7. The front ends own
+\item[Front end.] A program through which the core is reached: the renderer \code{bdsmrender}, the
+Python module \code{bdsmcore}, the plugin BDSM Piano and the build for the Cortex-M7. The front ends own
 the threads (Chapters~\ref{chap:pools} and \ref{chap:using}).
 \item[Full modal board.] The design of a soundboard that computes every mode up to $0.45\,\fs$, on
 an explicit bridge with a pair of ports for every string. It is to replace the board stand-in's
 segments, high-band elements and delay network \designed\ (Chapter~\ref{chap:board}).
 \item[Function effects.] An analysis of the clang compiler, which rejects in a function marked as
 nonblocking every allocation, every lock and every call that might block. The functions through
-which the audio path is entered carry the mark, in the core \code{PM_NONBLOCKING}, and so do most of
+which the audio path is entered carry the mark, in the core \code{BDSM_NONBLOCKING}, and so do most of
 those that run for every sample (Chapters~\ref{chap:pools} and \ref{chap:proving}).
 \item[Fused kernel, generic path.] A fused kernel advances the modes of a bank with one to four
 ports and forms the sums of its flows in the same pass. Banks with more ports, such as the
 soundboard, follow the generic path, which makes several passes (Chapter~\ref{chap:modes}).
 \item[Fused multiply-add.] The operation $ab + c$ computed with one rounding instead of two. The
-core writes it as \code{pm::fmadd}, so that the source and not the compiler decides how each
+core writes it as \code{bdsm::fmadd}, so that the source and not the compiler decides how each
 expression is rounded (Chapter~\ref{chap:modes}).
 \item[Fused step.] An \emph{apply} that also computes the next step's \emph{free increment} and its
 sums of the flows, so that a sample needs one pass over the modes instead of two. It exists for
@@ -770,7 +770,7 @@ guide never calls it \emph{host} alone, since that word is kept for the body on 
 \item[\texttt{pluginval}, \texttt{auval}.] Two programs that examine a plugin in place of the plugin
 hosts that will run it. The second is Apple's validator for Audio Units (Chapters~\ref{chap:proving}
 and \ref{chap:using}).
-\item[\texttt{pmcore}, \texttt{pmrender}, \texttt{pmtools}.] The module that opens the core to
+\item[\texttt{bdsmcore}, \texttt{bdsmrender}, \texttt{bdsmtools}.] The module that opens the core to
 Python, the program that renders a scene to a sound file, and the Python package that contains the
 renderer and the analysis tools (Chapter~\ref{chap:using}).
 \item[Point port, span port, segment port, mic port.] Kinds of port that differ in what their
@@ -1037,7 +1037,7 @@ their own sound nor their effect on the bridge can be heard. Each string will ha
 its own, and while it sleeps the \emph{rest model} will take its place. At present no string sleeps
 \designed\ (Chapters~\ref{chap:strings} and \ref{chap:piano}).
 \item[\texttt{StringKey}.] See \emph{M2 key}.
-\item[\texttt{StubPiano}.] The engine that stands behind the plugin PM Piano today: a quiet sine
+\item[\texttt{StubPiano}.] The engine that stands behind the plugin BDSM Piano today: a quiet sine
 tone for each key, with no physics, by which MIDI, parameters and audio buses can be checked in a
 plugin host (Chapter~\ref{chap:piano}).
 \item[Sub-block.] The piece of an audio block between two events or control ticks, 1 to 32 samples

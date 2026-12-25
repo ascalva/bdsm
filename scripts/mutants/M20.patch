@@ -1,5 +1,5 @@
---- a/core/include/pm/rt/job.hpp
-+++ b/core/include/pm/rt/job.hpp
+--- a/core/include/bdsm/rt/job.hpp
++++ b/core/include/bdsm/rt/job.hpp
 @@ -1383,9 +1383,10 @@
          // 7. Every unit of every phase opened so far, counted: sum()'s acquire loads give the driver
          //    every unit's writes (R7) before its next stage reads them. The difference is exact

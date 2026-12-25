@@ -10,7 +10,7 @@
 //
 // How it is shown. Per scene, from its seed: a reference built as T4 builds it, stepped serially; a candidate
 // built the same with the job path's asks (a participant bound, and with it split banks, strings as units and
-// split strings, drawn: JobAsks), stepped in jobs of 1-32 samples on the pool at a P of 2 .. PM_T21_MAX_P,
+// split strings, drawn: JobAsks), stepped in jobs of 1-32 samples on the pool at a P of 2 .. BDSM_T21_MAX_P,
 // each job at a cap of its own; run_lockstep compares every sample's records and the final states. The
 // policies come in turn (those of test_t21.cpp's pool cases), the FP mode, the segmentation and the audits
 // from the scene's number. The keys' known efforts on their fast clusters are staged through the host's input
@@ -23,12 +23,12 @@
 // distributions are its own): a case that has met none runs one scene more, the next that has them.
 // A seed whose topology prepare() refuses (T4's random rigid rows can be redundant) gives way to the next.
 //
-// Sizes. PM_T21_RANDOM_SCENES: scenes over the four cases (100; 30 under a sanitizer; 1,000 in fuzz-full);
+// Sizes. BDSM_T21_RANDOM_SCENES: scenes over the four cases (100; 30 under a sanitizer; 1,000 in fuzz-full);
 // half of them plain in double, a quarter plain in float, the rest with keys, in double and float at 3 to 2.
 // A scene runs 2,400 host steps (12,000 from 1,000 scenes up), a plain one 1,200 under a sanitizer.
-// PM_T21_MAX_P as in test_t21.cpp (8; 4 under ThreadSanitizer). A failure's report gives the settings that
-// run its scene alone, at its case's P and policy: PM_T21_RANDOM_SEED with PM_T21_RANDOM_SCENES, which sets
-// a scene's length, and PM_T21_MAX_P, which the P in turn come from.
+// BDSM_T21_MAX_P as in test_t21.cpp (8; 4 under ThreadSanitizer). A failure's report gives the settings that
+// run its scene alone, at its case's P and policy: BDSM_T21_RANDOM_SEED with BDSM_T21_RANDOM_SCENES, which
+// sets a scene's length, and BDSM_T21_MAX_P, which the P in turn come from.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -47,30 +47,32 @@
 
 namespace {
 
-using pm::t21::Audits;
-using pm::t21::CandidateSpec;
-using pm::t21::EventKind;
-using pm::t21::JobCoverage;
-using pm::t21::kSanitized;
-using pm::t21::Length;
-using pm::t21::Policy;
-using pm::t21::RandomCoverage;
-using pm::t21::RandomScene;
-using pm::t21::RandomSpec;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::Scene;
-using pm::t21::Segmentation;
-using pmtest::pool::kTsan;
+using bdsm::t21::Audits;
+using bdsm::t21::CandidateSpec;
+using bdsm::t21::EventKind;
+using bdsm::t21::JobCoverage;
+using bdsm::t21::kSanitized;
+using bdsm::t21::Length;
+using bdsm::t21::Policy;
+using bdsm::t21::RandomCoverage;
+using bdsm::t21::RandomScene;
+using bdsm::t21::RandomSpec;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::Scene;
+using bdsm::t21::Segmentation;
+using bdsmtest::pool::kTsan;
 
 /// Scenes over the four cases.
-int all_scenes() { return std::max(1, pmtest::pool::env_int("PM_T21_RANDOM_SCENES", kSanitized ? 30 : 100)); }
+int all_scenes() {
+  return std::max(1, bdsmtest::pool::env_int("BDSM_T21_RANDOM_SCENES", kSanitized ? 30 : 100));
+}
 
-/// The largest P of the runs: PM_T21_MAX_P if set, else the threaded checks'; under ThreadSanitizer, whose
+/// The largest P of the runs: BDSM_T21_MAX_P if set, else the threaded checks'; under ThreadSanitizer, whose
 /// policies spin, never above the cores.
 int random_max_p() {
-  const int p = std::clamp(pmtest::pool::env_int("PM_T21_MAX_P", pmtest::pool::max_p()), 1, 16);
-  return kTsan ? std::min(p, pmtest::pool::cores()) : p;
+  const int p = std::clamp(bdsmtest::pool::env_int("BDSM_T21_MAX_P", bdsmtest::pool::max_p()), 1, 16);
+  return kTsan ? std::min(p, bdsmtest::pool::cores()) : p;
 }
 
 /// Scene i's rate: 48 kHz, or, with keys, 44.1, 48 (twice as likely) or 96 kHz (T4's key_scene_rate).
@@ -92,8 +94,8 @@ CandidateSpec random_candidate(std::uint64_t i, std::uint64_t seed, int max_p) {
   constexpr Policy kSpins[] = {Policy::spin, Policy::elastic, Policy::hooked_spin, Policy::timed_spin};
   // The policies' turn slips by one after each round of them, so that it does not lock to the participants'.
   c.policy = kTsan ? kSpins[(i + i / 4) % 4] : kPool[(i + i / 7) % 7];
-  if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
-  if (kSanitized && pm::t21::elastic(c.policy)) c.straggle = 0.5;  // test_t21.cpp's pool_candidate
+  if (bdsm::t21::spins(c.policy) && c.participants > bdsmtest::pool::cores()) c.policy = Policy::park;
+  if (kSanitized && bdsm::t21::elastic(c.policy)) c.straggle = 0.5;  // test_t21.cpp's pool_candidate
   return c;
 }
 
@@ -115,7 +117,7 @@ RunConfig random_config(std::uint64_t i, std::uint64_t seed, bool keys, const ch
 /// banks of one plan and should (the file comment); then the case's coverage.
 template <class T>
 void random_runs(int count, std::uint64_t seed0, bool keys) {
-  const int one = pmtest::pool::env_int("PM_T21_RANDOM_SEED", -1);
+  const int one = bdsmtest::pool::env_int("BDSM_T21_RANDOM_SEED", -1);
   const int max_p = random_max_p();
   const bool nightly = all_scenes() >= 1000;
   JobCoverage jobs;
@@ -144,7 +146,7 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
       continue;
     }
     // 2. The candidate: the same scene with a job path and the plan's optional forms drawn.
-    spec.asks.participants = pm::t21::kSceneParticipants;
+    spec.asks.participants = bdsm::t21::kSceneParticipants;
     spec.asks.forms = i % 4 != 3;
     if (runs >= count) {  // the count is run: on to a scene that splits two banks
       RandomCoverage found;
@@ -152,15 +154,17 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
       if (found.plans_with_two_split_banks == 0) continue;
     }
     const CandidateSpec c = random_candidate(i, spec.seed, max_p);
-    const RunReport r = pm::t21::run_lockstep<T>(
-        [&reference]() -> std::unique_ptr<pm::t21::Stepper<T>> {
-          return std::make_unique<pm::t21::ReferenceStepper<T>>(std::move(reference));
+    const RunReport r = bdsm::t21::run_lockstep<T>(
+        [&reference]() -> std::unique_ptr<bdsm::t21::Stepper<T>> {
+          return std::make_unique<bdsm::t21::ReferenceStepper<T>>(std::move(reference));
         },
-        pm::t21::candidate_of<T>([&spec, &scenes] { return RandomScene<T>::build(spec, &scenes); }, c, &jobs),
-        random_config(i, i, keys, pm::t21::precision_name<T>()));
-    INFO("alone: PM_T21_RANDOM_SEED=" << i << " PM_T21_RANDOM_SCENES=" << all_scenes()
-                                      << " PM_T21_MAX_P=" << max_p << " (" << spec.samples << " samples)");
-    pm::t21::check_run("t21-random", r);
+        bdsm::t21::candidate_of<T>([&spec, &scenes] { return RandomScene<T>::build(spec, &scenes); }, c,
+                                   &jobs),
+        random_config(i, i, keys, bdsm::t21::precision_name<T>()));
+    INFO("alone: BDSM_T21_RANDOM_SEED=" << i << " BDSM_T21_RANDOM_SCENES=" << all_scenes()
+                                        << " BDSM_T21_MAX_P=" << max_p << " (" << spec.samples
+                                        << " samples)");
+    bdsm::t21::check_run("t21-random", r);
     fast_efforts += r.taken.of(EventKind::fast_bank_effort) + r.taken.of(EventKind::fast_string_effort);
     strikes += r.taken.of(EventKind::strike);
     ++runs;
@@ -174,7 +178,7 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
       "%lld samples, %d pieces on no row, %d elements, %d split banks (%d plans with two), %d strings as "
       "units, %d split, %d keys (%d damped) running for %lld samples, in %lld of them two or more as units, "
       "%lld samples with a missed solve, at most %d host solves (%lld samples over P_max)\n",
-      keys ? "T4 with keys" : "T4", pm::t21::precision_name<T>(), runs, scenes.refused,
+      keys ? "T4 with keys" : "T4", bdsm::t21::precision_name<T>(), runs, scenes.refused,
       static_cast<long long>(jobs.jobs), static_cast<long long>(jobs.audited_jobs),
       static_cast<long long>(jobs.samples), static_cast<long long>(jobs.staged),
       static_cast<long long>(fast_efforts), static_cast<long long>(strikes), jobs.caps, jobs.threaded_runs,
@@ -214,8 +218,8 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
 }  // namespace
 
 // Claim: T4's random clusters give the serial step's bits, every sample and at the end, through jobs of 1-32
-// samples on the test pool at each P of 2 .. PM_T21_MAX_P (8; 4 under ThreadSanitizer) by turns, whatever is
-// split in their plans, whatever policy the pool runs, each job at a cap of its own; no race
+// samples on the test pool at each P of 2 .. BDSM_T21_MAX_P (8; 4 under ThreadSanitizer) by turns, whatever
+// is split in their plans, whatever policy the pool runs, each job at a cap of its own; no race
 // (ThreadSanitizer, in the tsan label), no hang (the candidate's watchdog). Method: run_lockstep against the
 // scene stepped as T4 steps it. Exact bits, no tolerance.
 TEST_CASE("t21 random: T4's scenes through jobs on threads, double", "[t21][random][tsan]") {

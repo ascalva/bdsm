@@ -28,7 +28,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/junctions/cluster.hpp"
+#include "bdsm/junctions/cluster.hpp"
 
 #include "t21/random_scene.hpp"
 #include "t21/records.hpp"
@@ -37,15 +37,15 @@
 
 namespace {
 
-using pm::t21::Event;
-using pm::t21::EventKind;
-using pm::t21::Layout;
-using pm::t21::Quantity;
-using pm::t21::RandomScene;
-using pm::t21::RandomSpec;
-using pm::t21::Recorder;
-using pm::t21::Scene;
-using pm::t21::Word;
+using bdsm::t21::Event;
+using bdsm::t21::EventKind;
+using bdsm::t21::Layout;
+using bdsm::t21::Quantity;
+using bdsm::t21::RandomScene;
+using bdsm::t21::RandomSpec;
+using bdsm::t21::Recorder;
+using bdsm::t21::Scene;
+using bdsm::t21::Word;
 
 bool ends_in(std::string_view name, std::initializer_list<std::string_view> ends) {
   return std::any_of(ends.begin(), ends.end(), [name](std::string_view e) { return name.ends_with(e); });
@@ -73,7 +73,7 @@ bool of_a_run(std::string_view name) {
 }
 
 /// The number a word holds, for a report.
-std::string shown(Word w, std::uint64_t bits) { return pm::t21::word_text(w, bits); }
+std::string shown(Word w, std::uint64_t bits) { return bdsm::t21::word_text(w, bits); }
 
 /// Two words that stand for the same number: equal bits, or two zeros.
 bool same_number(Word w, std::uint64_t a, std::uint64_t b) {
@@ -97,7 +97,7 @@ class Compared {
     fill(a_, slot_a_, k, audited);
     fill(b_, slot_b_, k, audited);
     const Layout& l = a_.end_layout(audited);
-    const std::size_t base = pm::t21::kSlotHeader + a_.begin_layout().words;
+    const std::size_t base = bdsm::t21::kSlotHeader + a_.begin_layout().words;
     for (const Quantity& q : l.quantities) {
       if (kept(q.name) || (!ran && of_a_run(q.name))) continue;
       for (std::size_t i = 0; i < q.count; ++i) {
@@ -144,7 +144,7 @@ class Play {
 
 /// The contacts' distances of `from`, given to `to`.
 template <class T>
-void copy_distances(const pm::Cluster<T>& from, pm::Cluster<T>& to) {
+void copy_distances(const bdsm::Cluster<T>& from, bdsm::Cluster<T>& to) {
   for (int c = 0; c < from.contacts(); ++c) to.set_contact_compression(c, from.contact_state(c).compression);
 }
 
@@ -158,7 +158,7 @@ struct Met {
 
 /// Whether a felt is pressed, on the host or in a sub-stepped key.
 template <class T>
-bool pressed(const pm::Cluster<T>& c) {
+bool pressed(const bdsm::Cluster<T>& c) {
   for (int i = 0; i < c.contacts(); ++i)
     if (c.contact_state(i).active) return true;
   for (int g = 0; g < c.substep_groups(); ++g)
@@ -167,7 +167,7 @@ bool pressed(const pm::Cluster<T>& c) {
 }
 /// The runs of every group so far.
 template <class T>
-std::vector<std::uint64_t> runs_of(const pm::Cluster<T>& c) {
+std::vector<std::uint64_t> runs_of(const bdsm::Cluster<T>& c) {
   std::vector<std::uint64_t> r;
   for (int g = 0; g < c.substep_groups(); ++g)
     r.push_back(static_cast<std::uint64_t>(c.substep_group(g).runs()));
@@ -178,21 +178,21 @@ template <class T>
 void rested_beside_still(std::uint64_t seed, bool keys, Met& met) {
   RandomSpec spec;
   spec.seed = seed;
-  spec.samples = pm::t21::kSanitized ? 400 : 1200;
+  spec.samples = bdsm::t21::kSanitized ? 400 : 1200;
   spec.keys = keys;
   const auto played = RandomScene<T>::build(spec, nullptr);
   const auto still = RandomScene<T>::build(spec, nullptr);
   if (played == nullptr) return;  // a topology prepare() refuses
   INFO("seed " << seed << (keys ? ", with keys" : "") << (sizeof(T) == 4 ? ", float" : ", double"));
-  pm::Cluster<T>& a = *played->stepped_cluster();
-  pm::Cluster<T>& b = *still->stepped_cluster();
+  bdsm::Cluster<T>& a = *played->stepped_cluster();
+  bdsm::Cluster<T>& b = *still->stepped_cluster();
   Compared<T> compared(*played, *still);
   REQUIRE(compared.same_layouts());
   Play<T> play_a(*played), play_b(*still);
 
   // 1. Every contact open, or the scene would move by itself. Then one is played, and the other only keeps up
   //    with its dampers.
-  for (pm::Cluster<T>* const c : {&a, &b})
+  for (bdsm::Cluster<T>* const c : {&a, &b})
     for (int i = 0; i < c->contacts(); ++i)
       if (const double d = c->contact_state(i).compression; d > 0.0) c->set_contact_compression(i, -d);
   //    The rest comes in the middle of things: with a felt pressed, if there is one, in the second half.
@@ -210,22 +210,22 @@ void rested_beside_still(std::uint64_t seed, bool keys, Met& met) {
   // 2. The rest, with efforts waiting for a next step that must not get them, and the distances of the one
   //    that never moved.
   a.external_bank_effort(0, 0, 1.0);
-  if (pm::ClusterTestAccess::strings(a) > 0) a.external_string_effort(0, 0, 1.0);
+  if (bdsm::ClusterTestAccess::strings(a) > 0) a.external_string_effort(0, 0, 1.0);
   a.rest();
   copy_distances(b, a);
   met.scenes += 1;
   met.contacts += a.contacts();
-  met.junctions += pm::ClusterTestAccess::junctions(a);
+  met.junctions += bdsm::ClusterTestAccess::junctions(a);
   met.keys += a.substep_groups();
   for (int g = 0; g < a.substep_groups(); ++g)
-    copy_distances(*b.substep_group(g).fast(), const_cast<pm::Cluster<T>&>(*a.substep_group(g).fast()));
+    copy_distances(*b.substep_group(g).fast(), const_cast<bdsm::Cluster<T>&>(*a.substep_group(g).fast()));
   CHECK(a.energy() == 0.0);
   //    The contacts' admittances, some of them stored while the one was played, the other's formed here.
   int apart = 0;
   for (int c = 0; c < a.contacts(); ++c)
     for (int d = 0; d < a.contacts(); ++d) {
-      const double x = pm::ClusterTestAccess::contact_admittance(a, c, d);
-      const double y = pm::ClusterTestAccess::contact_admittance(b, c, d);
+      const double x = bdsm::ClusterTestAccess::contact_admittance(a, c, d);
+      const double y = bdsm::ClusterTestAccess::contact_admittance(b, c, d);
       apart +=
           same_number(Word::f64, std::bit_cast<std::uint64_t>(x), std::bit_cast<std::uint64_t>(y)) ? 0 : 1;
     }
@@ -257,7 +257,7 @@ void rested_beside_still(std::uint64_t seed, bool keys, Met& met) {
 
 TEST_CASE("a cluster set to rest steps on as one that never moved", "[cluster][rest]") {
   Met met;
-  const int n = pm::t21::kSanitized ? 4 : 24;
+  const int n = bdsm::t21::kSanitized ? 4 : 24;
   for (int i = 0; i < n; ++i) {
     rested_beside_still<double>(100 + static_cast<std::uint64_t>(i), i % 2 == 1, met);
     rested_beside_still<float>(500 + static_cast<std::uint64_t>(i), i % 2 == 1, met);

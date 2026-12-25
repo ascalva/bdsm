@@ -1,7 +1,7 @@
---- a/core/include/pm/junctions/cluster_quiet.hpp
-+++ b/core/include/pm/junctions/cluster_quiet.hpp
+--- a/core/include/bdsm/junctions/cluster_quiet.hpp
++++ b/core/include/bdsm/junctions/cluster_quiet.hpp
 @@ -766,7 +766,7 @@
- void Cluster<T>::quiet_floors(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+ void Cluster<T>::quiet_floors(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
    const Cluster<T>& f = *g.fast_;
    for (int c = 0; c < g.n_con_; ++c)
 -    if (!(f.contacts_[static_cast<std::size_t>(c)].d <= g.floor_[c])) g.quiet_wake_ = true;

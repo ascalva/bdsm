@@ -16,10 +16,10 @@
 
 #include <juce_audio_basics/native/juce_AudioWorkgroup_mac.h>
 
-namespace pm::plugin::test {
+namespace bdsm::plugin::test {
 
 juce::AudioWorkgroup juce_workgroup(void* workgroup) {
   return juce::makeRealAudioWorkgroup(static_cast<os_workgroup_t>(workgroup));
 }
 
-}  // namespace pm::plugin::test
+}  // namespace bdsm::plugin::test

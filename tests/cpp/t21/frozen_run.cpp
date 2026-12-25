@@ -22,17 +22,17 @@
 #include "t21/driver.hpp"
 #include "t21/scenes.hpp"
 
-#ifndef pm
+#ifndef bdsm
 #error "the frozen code must be built with the engine's namespace renamed (tests/reference/CMakeLists.txt)"
 #endif
-#ifdef PM_TODAYS_CORE_IN_REACH
+#ifdef BDSM_TODAYS_CORE_IN_REACH
 #error "today's core/include is on the frozen code's include path (tests/reference/CMakeLists.txt)"
 #endif
 
 namespace frozen {
 namespace {
 
-namespace t21 = pm_frozen::t21;
+namespace t21 = bdsm_frozen::t21;
 
 /// The names of records.hpp's Part.
 const char* name_of_part(t21::Part p) {

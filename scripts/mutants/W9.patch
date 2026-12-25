@@ -1,5 +1,5 @@
---- a/pools/include/pm/pools/block_pool.hpp
-+++ b/pools/include/pm/pools/block_pool.hpp
+--- a/pools/include/bdsm/pools/block_pool.hpp
++++ b/pools/include/bdsm/pools/block_pool.hpp
 @@ -1091,7 +1091,11 @@
      if (participants == 1 || forked_since(born_)) return Status::ok;
      // 3. Who is admitted (the overview): the ready workers this block's cap has a share for, as many as
