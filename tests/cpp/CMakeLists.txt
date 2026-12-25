@@ -245,14 +245,19 @@ endif()
 
 # The turns pool (turns.hpp), whose participants run one at a time in an order that a test chooses (ADR-0003
 # 7.4, "Deterministic interleaving"; the P1 plan, P1.4): its own checks, and the job protocol under it on the
-# synthetic job. No two of its threads run at once, so a case takes one core, like a test without threads. In
-# the tsan label too: ThreadSanitizer sees whether handing a turn over orders all that the threads share.
-# fuzz-full draws more orders.
+# synthetic job. No two of its threads run at once, so a case takes one core. It runs alone all the same: the
+# two large cases hand the turn over one and two million times, each time to a thread that has to wake, and
+# among tests that keep every core busy a woken thread waits for its time slice. On CI's runners the 5 seconds
+# of a case became 8 minutes that way, and under RealtimeSanitizer more than its 15 (2026-12-24). In the tsan
+# label too: ThreadSanitizer sees whether handing a turn over orders all that the threads share. fuzz-full
+# draws more orders, in the nightly's job for the threaded tests ("full_pool" in the name).
 pm_pools_test_executable(test_turns test_turns.cpp)
 target_link_libraries(test_turns PRIVATE pm_rt_probe)  # test_pool.hpp's shim
-catch_discover_tests(test_turns DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" TIMEOUT 900)
-add_test(NAME turns_full COMMAND test_turns "turns: many jobs in drawn orders\\, their serial bits")
-set_tests_properties(turns_full PROPERTIES ENVIRONMENT "PM_TURNS_SEEDS=400" LABELS "fuzz-full" TIMEOUT 7200)
+catch_discover_tests(test_turns DISCOVERY_MODE PRE_TEST
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+add_test(NAME turns_full_pool COMMAND test_turns "turns: many jobs in drawn orders\\, their serial bits")
+set_tests_properties(turns_full_pool PROPERTIES ENVIRONMENT "PM_TURNS_SEEDS=400"
+                     LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 
 # The protocol mutants (the P3 plan, P3.2; scripts/mutants). test_mutants.cpp's checks pass on the real
 # headers: the real build runs them, threaded, in the tsan label. Each mutant is a patch, checked as it is
@@ -698,15 +703,23 @@ target_link_libraries(test_cluster_rest PRIVATE pm_rt_probe)
 # resting hammers against one over everything, in lockstep, on T21's library and on random scenes made for it,
 # by the serial step and as jobs; and its certificates' bound on strings shaken as hard as it allows. The
 # threaded case in the tsan label, RUN_SERIAL, under the watchdog. fuzz-full runs 3000 of the random scenes of
-# each kind (PM_LIVE_SCENES).
+# each kind (PM_LIVE_SCENES). The scenes that rest for longer than a certificate lasts have 80 000 samples, where
+# the others have 3000, and take three quarters of the time: they are three tests, a thousand scenes each
+# (PM_LIVE_SEED, the first). In one test it all took 1 h 58 min of the two hours that its TIMEOUT gives (the
+# nightly of 2026-12-24).
 pm_pools_test_executable(test_live_set test_live_set.cpp)
 target_include_directories(test_live_set PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_live_set PRIVATE pm_rt_probe)
 catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 1200)
 catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-add_test(NAME live_set_full COMMAND test_live_set "[random]~[tsan]")
+add_test(NAME live_set_full COMMAND test_live_set "[random]~[rest]~[tsan]")
 set_tests_properties(live_set_full PROPERTIES ENVIRONMENT "PM_LIVE_SCENES=3000" LABELS "fuzz-full" TIMEOUT 7200)
+foreach(first 1 1001 2001)
+  add_test(NAME live_set_full_rest_${first} COMMAND test_live_set "[rest]")
+  set_tests_properties(live_set_full_rest_${first} PROPERTIES
+                       ENVIRONMENT "PM_LIVE_SCENES=1000;PM_LIVE_SEED=${first}" LABELS "fuzz-full" TIMEOUT 7200)
+endforeach()
 # T21 against the frozen reference (t21/test_t21_frozen.cpp, t21/frozen.hpp; tests/reference; the P1 plan,
 # P1.2): today's serial step and the frozen code's on every scene, sample by sample. Not under ThreadSanitizer
 # or RealtimeSanitizer: it has no threads, and the frozen code would be compiled there for nothing. fuzz-full
@@ -828,22 +841,26 @@ set_tests_properties(T4_threads_full_pool PROPERTIES ENVIRONMENT "PM_T21_RANDOM_
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 # The cluster's jobs in chosen orders (t21/test_t21_turns.cpp, turns.hpp; the P1 plan, P1.4): small clusters in
 # every order that takes the turn a few times, T21's scenes in orders drawn from seeds, at 2 to 8 participants.
-# One thread runs at a time, so a case takes one core. fuzz-full takes a second turn where the quick run takes
-# one, and draws 8 orders a scene.
+# One thread runs at a time, so a case takes one core, and in the default suite these run beside others: up to
+# 1.9 million turns a case, 30 to 110 s on CI's runners, 15 minutes if every turn had to wait for a time slice
+# (test_turns above). fuzz-full takes a second turn where the quick run takes one, and draws 8 orders a scene:
+# each of those alone, the drawn scenes in the nightly's four jobs of Leg A's pool parts, by their names.
 pm_pools_test_executable(test_t21_turns t21/test_t21_turns.cpp)
 target_include_directories(test_t21_turns PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_turns PRIVATE pm_rt_probe)
 catch_discover_tests(test_t21_turns DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1800)
-add_test(NAME T21_turns_full_every COMMAND test_t21_turns "[every]")
-set_tests_properties(T21_turns_full_every PROPERTIES ENVIRONMENT "PM_TURNS_FULL=1" LABELS "fuzz-full" TIMEOUT 7200)
-add_test(NAME T21_turns_full_joint COMMAND test_t21_turns "[joint]")
-set_tests_properties(T21_turns_full_joint PROPERTIES ENVIRONMENT "PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
+add_test(NAME T21_turns_full_pool_every COMMAND test_t21_turns "[every]")
+set_tests_properties(T21_turns_full_pool_every PROPERTIES ENVIRONMENT "PM_TURNS_FULL=1"
+                     LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+add_test(NAME T21_turns_full_pool_joint COMMAND test_t21_turns "[joint]")
+set_tests_properties(T21_turns_full_pool_joint PROPERTIES ENVIRONMENT "PM_T21_SEEDS=8"
+                     LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 foreach(prec double float)
   foreach(part 1 2)
-    add_test(NAME T21_turns_full_${prec}_${part}
+    add_test(NAME T21_turns_full_pool_${prec}_${part}
              COMMAND test_t21_turns "t21 turns: every scene in drawn orders\\, part ${part} of 2\\, ${prec}")
-    set_tests_properties(T21_turns_full_${prec}_${part} PROPERTIES
-                         ENVIRONMENT "PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
+    set_tests_properties(T21_turns_full_pool_${prec}_${part} PROPERTIES
+                         ENVIRONMENT "PM_T21_SEEDS=8" LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
   endforeach()
 endforeach()
 # The checks of P3.3's to P3.5's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's
