@@ -1,4 +1,4 @@
-# PM Engine: working rules for Claude Code
+# Bounded Dissipative Solver and Modeler (BDSM): working rules for Claude Code
 
 Source of truth: docs/DESIGN.md. Its decisions change only through an ADR in
 docs/adr/NNNN-title.md that I approve.
@@ -34,7 +34,7 @@ docs/adr/NNNN-title.md that I approve.
 ## Commands
 - Build: cmake --preset dev && cmake --build --preset dev
 - Test: ctest --preset dev && uv run pytest
-- Render: uv run pmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
+- Render: uv run bdsmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
 
 ## PROGRESS.md entries
 Milestone, status, tests with their numbers, benchmarks, open questions, renders to listen to.
