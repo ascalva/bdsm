@@ -229,16 +229,17 @@ class BlockString {
   /// Adds what the string will push on its row in each of the next B samples, if the row's speed stays as it
   /// is, to pushes [N] (w (P_free - P_now) / T). For a string's first block; later tail_head does it.
   void head(double* pushes) noexcept BDSM_NONBLOCKING {
-    block_pass<B, false, true>(table_.data(), chunks_, slow_, nullptr, pushes);
+    block_head<B>(table_.data(), chunks_, slow_, pushes);
   }
   /// Takes the row's B moves of the block that ends, the changes of its speed [m/s], into the state. For a
   /// string's last block.
   void tail(const double* moves) noexcept BDSM_NONBLOCKING {
-    block_pass<B, true, false>(table_.data(), chunks_, slow_, moves, nullptr);
+    block_tail<B>(table_.data(), chunks_, slow_, moves);
   }
-  /// tail(moves), then head(pushes), in one visit.
+  /// tail(moves), then head(pushes): the string's one visit between two blocks.
   void tail_head(const double* moves, double* pushes) noexcept BDSM_NONBLOCKING {
-    block_pass<B, true, true>(table_.data(), chunks_, slow_, moves, pushes);
+    tail(moves);
+    head(pushes);
   }
   /// The string's answers h(r), r = 1 .. B - 1 [N s/m], at index r (index 0 holds 0): what it pushes r
   /// samples after the row's speed has changed by one. block_answer sums them against a block's moves.
@@ -341,7 +342,7 @@ class BlockString {
   /// The chunks of the table, and how many of them, the first, go by differences.
   [[nodiscard]] int chunks() const noexcept { return chunks_; }
   [[nodiscard]] int slow_chunks() const noexcept { return slow_; }
-  /// The table (block_kernels.hpp's columns), for block_pass at another width.
+  /// The table (block_kernels.hpp's columns), for the kernels at another width.
   [[nodiscard]] std::span<double> table() noexcept { return table_; }
   /// What the table was made from.
   [[nodiscard]] const BlockSource& source() const noexcept { return source_; }
