@@ -50,15 +50,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "job_fixture.hpp"
 
-namespace pmtest::job {
+namespace bdsmtest::job {
 
 // ===========================================================================================================
 // The serial twin
@@ -68,17 +68,17 @@ namespace pmtest::job {
 /// P = 1, one block per job. A test gives it every job's length and every strike that the job under test
 /// gets.
 struct Twin {
-  pm::rt::SerialExecutor ex;  ///< before the job, whose plan quiesces it as it goes
-  SynthJob job;               ///< the serial copy
+  bdsm::rt::SerialExecutor ex;  ///< before the job, whose plan quiesces it as it goes
+  SynthJob job;                 ///< the serial copy
   /// A twin for jobs of `shape`, built and bound.
   explicit Twin(const Shape& shape) : job(shape) {
-    REQUIRE(job.init() == pm::Status::ok);
-    REQUIRE(job.bind<pm::rt::SerialSync>(ex) == pm::Status::ok);
+    REQUIRE(job.init() == bdsm::Status::ok);
+    REQUIRE(job.bind<bdsm::rt::SerialSync>(ex) == bdsm::Status::ok);
   }
   /// One job of n samples, in a block of its own.
   void run(int n) {
-    REQUIRE(ex.begin_block(1, 1) == pm::Status::ok);
-    REQUIRE(job.run(n, 1) == pm::Status::ok);
+    REQUIRE(ex.begin_block(1, 1) == bdsm::Status::ok);
+    REQUIRE(job.run(n, 1) == bdsm::Status::ok);
     ex.end_block();
   }
 };
@@ -98,10 +98,10 @@ struct Twin {
 /// `steps` calls, drawn from `seed`. In a hundred: 12 begin_block, 10 end_block, 48 run, 12 preference maps,
 /// 10 strikes, 4 rebindings and 4 re-inits. `ex` may have more or fewer participants than the job's 4.
 template <class Wait>
-void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::function<void()>& tick = {}) {
-  using pm::Status;
-  using pm::rt::ClusterSpec;
-  using pm::rt::JobSpec;
+void misuse_fuzz(bdsm::rt::Executor& ex, unsigned seed, int steps, const std::function<void()>& tick = {}) {
+  using bdsm::Status;
+  using bdsm::rt::ClusterSpec;
+  using bdsm::rt::JobSpec;
   const Shape shape{3, true, true, 4};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
@@ -233,7 +233,7 @@ void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::func
     } else {
       // A re-init with the broken spec: refused before anything is carved, so the plan stays ready. The arena
       // is this call's own.
-      REQUIRE(job.plan().init(*std::make_unique<pm::HeapArena>(1 << 16), broken_spec) ==
+      REQUIRE(job.plan().init(*std::make_unique<bdsm::HeapArena>(1 << 16), broken_spec) ==
               Status::invalid_argument);
       ++refusals;
       REQUIRE(job.plan().ready());
@@ -266,9 +266,9 @@ void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::func
 /// zero, the sum is the same and nothing shows. Once it is not, participant 0's last wait in the running job
 /// waits for a sum that has, as a rule, already gone by: the hang this check found at P = 2.
 template <class Wait>
-void nested_run_check(pm::rt::Executor& ex, int participants, unsigned seed, int nested,
+void nested_run_check(bdsm::rt::Executor& ex, int participants, unsigned seed, int nested,
                       const std::function<void()>& tick = {}) {
-  using pm::Status;
+  using bdsm::Status;
   const Shape shape{3, true, true, 4};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
@@ -364,9 +364,9 @@ inline constexpr int kWrapMoreJobs = 1000;
 /// cluster's first phase in the job, and expected the units its driver has opened since. The counts are never
 /// reset, so only differences mean anything.)
 template <class Wait>
-void wrap_check(pm::rt::Executor& ex, int participants, unsigned seed, int jobs,
+void wrap_check(bdsm::rt::Executor& ex, int participants, unsigned seed, int jobs,
                 const std::function<void()>& tick = {}) {
-  using pm::Status;
+  using bdsm::Status;
   const Shape shape{3, true, true, std::max(participants, 2)};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
@@ -408,4 +408,4 @@ void wrap_check(pm::rt::Executor& ex, int participants, unsigned seed, int jobs,
   CHECK(job.scope_violations() == 0);
 }
 
-}  // namespace pmtest::job
+}  // namespace bdsmtest::job

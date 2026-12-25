@@ -2,7 +2,7 @@
 \label{chap:reading}
 
 The usual way to make a computer sound like a piano is to record the notes of a real one and to play the
-recordings back. The PM Engine, the subject of this guide, plays no recordings. It describes a string by
+recordings back. The Bounded Dissipative Solver and Modeler (BDSM), the subject of this guide, plays no recordings. It describes a string by
 its length, its diameter, its tension and its stiffness, a soundboard by its wood, and a hammer by its mass
 and its felt, and from the laws of mechanics it computes how all these bodies move together when a key is
 struck. The sound follows from their motion, which is worked out sample by sample while the instrument is
@@ -34,7 +34,7 @@ In this first chapter we sketch the engine as a whole and say what the reader is
 then settle the language of the guide: its units and notation, the tags that separate what has
 been built from what has only been designed, and the names that the project gives to its documents, its
 steps and its tests. The text describes the engine as it stood on 21 December 2026, at commit 328b571 of
-its repository~\cite{pmengine}. By then the parts of a piano, among them its strings, hammers, dampers
+its repository~\cite{bdsm}. By then the parts of a piano, among them its strings, hammers, dampers
 and bridge and a simplified soundboard, had been built and tested, singly and in assemblies of up to
 sixteen keys. The complete instrument was still under construction, and the drums and winds existed only
 in plans and research.
@@ -81,7 +81,7 @@ such as finding the modes of a soundboard, belongs to the time before.
 The core of the engine, which does all this, is a C++20 library without dependencies. Around it there are
 tools written in Python, which render its sound to files and measure the result, and a plugin layer built
 with the JUCE framework, through which it is to be played inside a digital audio workstation. The first
-plugin is called PM Piano. The core can also share the work of each sample among several threads, and it
+plugin is called BDSM Piano. The core can also share the work of each sample among several threads, and it
 is arranged so that the result is then the same, to the last bit, as that of a single thread.
 
 A small number of decisions stands behind this picture, and Table~\ref{tab:eng-settled} in the next
@@ -407,7 +407,7 @@ into sections, every type, field and function has its own comment, and wherever 
 its reader the reason for it is given. Not every file has been brought to this standard. Those of the
 cluster, the strings, the test assemblies, the job protocol and the pools have been, and they are the best
 places to begin reading. The example that the standard itself recommends is
-\file{core/include/pm/resonators/modal_bank.hpp}.
+\file{core/include/bdsm/resonators/modal_bank.hpp}.
 
 \paragraph{The progress log.} What happened, and when, is recorded in \file{docs/PROGRESS.md}, with the
 newest entries first. An entry describes one milestone or one step, with its state, its tests and their
@@ -501,7 +501,7 @@ Part~\ref{part:parallel} belongs to the same milestone as the instrument of Part
 Milestone & Scope (shortened) & Definition of done & Status \\
 \midrule
 M0 Scaffold & repository, CMake presets, CI, sanitizer jobs, Cortex-M7 compile job, pybind11
-module, render skeleton, test frameworks & CI green; \code{pmrender} writes a silent WAV; ADR-0001
+module, render skeleton, test frameworks & CI green; \code{bdsmrender} writes a silent WAV; ADR-0001
 merged & done \\
 M1 Modal core & the modal bank, the port contract, rigid and spring-damper junctions, the
 Craig-Bampton port, energy audits, sleep and wake & T1, T2, T4, T5 & done \\
@@ -509,19 +509,19 @@ M2 Contact and first string & Hunt-Crossley contact, hammer, stiff string with t
 one bridge segment of a lumped board, telemetry, analysis tools & T3, T6, T7; T8 on one string &
 done \\
 M3 Piano v0 & 88 keys, dampers and pedals, explicit bridge on the analytic board stand-in, case
-noise, MIDI, PM Piano, the parallel cluster step, the SIMD layer, worker pools & T9, T18, the piano
+noise, MIDI, BDSM Piano, the parallel cluster step, the SIMD layer, worker pools & T9, T18, the piano
 part of T19, T21; tested in Live & in progress \\
 M4 Control & parameter tiers, control-rate recompute, plan compiler and swap, modulation, host
 parameters, tuning, string tension modulation & T10; tension automation in Live without clicks &
 planned \\
-M5 Resonator mode & injection modes, PM Resonator FX, input conditioning & T11; Live routing
+M5 Resonator mode & injection modes, BDSM Resonator FX, input conditioning & T11; Live routing
 verified & planned \\
 M6 Preparations & fixed, rattle, buzz, between-unison, damping patch & T12 & planned \\
 M7 Percussion v0 & membranes, cavities, sticks, snare wires, hi-hat, linear cymbal, kit air, mic
-matrix, PM Kit & T13, T14, T15 & planned \\
+matrix, BDSM Kit & T13, T14, T15 & planned \\
 M8 Cymbal spike & nonlinear modal core and high-frequency wash, judged blind against the fallback &
 T16, or an ADR keeps the fallback & planned \\
-M9 Winds & bores by vector fitting, reed, lip and jet exciters, breath, voice pool, organ, PM Winds
+M9 Winds & bores by vector fitting, reed, lip and jet exciters, breath, voice pool, organ, BDSM Winds
 & T17 & planned \\
 M10 Materials and calibration & FEM tables, lid and mic radiation, calibration, phantom partials &
 the targets its ADR sets & planned \\
@@ -553,7 +553,7 @@ tail, the case bank with the action impactors, the safety limiter & all built \\
 L & the contiguous-mode layout of the strings (ADR-0002 section 2) & built \\
 A1--A9 & M3's assembly steps (ADR-0002 section 8.4, in ADR-0003 section 9.1's order): A1 two-axis
 bridge, A2 host update service, A3 dampers, A4 string sleep, A5 piano builder, A6 top-octave
-sub-stepping, A7 bindings, \code{pmrender} and the M3 tests, A8 T19 and budgets, A9 the plugin on
+sub-stepping, A7 bindings, \code{bdsmrender} and the M3 tests, A8 T19 and budgets, A9 the plugin on
 the engine & A1, A2, A3, A6 built; the rest not \\
 P1--P6 & the parallel engine's steps (ADR-0003 section 9.1): P1 the exactness and measurement
 harness, P2 the serial path made smaller, P3 the executor and job protocol, P4 schedule S2, P5 the
@@ -618,7 +618,7 @@ rounded differently (Chapter~\ref{chap:exact}) \\
 S1, S2, S3 & ADR-0003's three schedules of a parallel sample \\
 L0, A, B, B$'$, O & ADR-0004's forms of the board's arithmetic. L0 is the way of splitting one large bank
 that keeps Level~0, and is not to be confused with Level~0 itself \\
-R1 to R12 & the rules of the job protocol (\file{core/include/pm/rt/job.hpp}) \\
+R1 to R12 & the rules of the job protocol (\file{core/include/bdsm/rt/job.hpp}) \\
 Mutants M1, M2, \dots{} and W1 to W6 & defects planted on purpose, which a named check must catch
 (\file{scripts/mutants/}). Mutant M3 has nothing to do with milestone M3 \\
 Leg A, Leg B & the two halves of the check of Level~0 (Chapter~\ref{chap:proving}) \\
@@ -649,7 +649,7 @@ progress log are cited by their title and date, commits by the first digits of t
 328b571, and pull requests by their number, such as PR~\#19.
 
 The code is cited by name. A file is given by its path from the root of the repository, such as
-\file{core/include/pm/rt/job.hpp}, a type or a function by its identifier, such as \code{ModalBank} or
+\file{core/include/bdsm/rt/job.hpp}, a type or a function by its identifier, such as \code{ModalBank} or
 \code{Cluster::prepare()}, and a test by its title in quotation marks with the file that contains it, such
 as ``bank energy balance is exact per step in double, 1 to 16 ports and 468'' in
 \file{tests/cpp/test_modal_bank.cpp}. We give no line numbers, since they go out of date with the next
@@ -660,7 +660,7 @@ file they come.
 \section{Summary}
 \label{sec:rd-summary}
 
-The PM Engine computes the sound of an instrument from the motion of its parts. Its resonators are banks
+BDSM computes the sound of an instrument from the motion of its parts. Its resonators are banks
 of modes, joined at ports through which they exchange efforts and flows, and all the forces between parts
 that are directly coupled are found together within each sample. The rest of the guide derives this model,
 assembles a piano from it, and shows how the work of a sample can be shared among several cores without
@@ -673,7 +673,7 @@ documents of the project, in which the decisions and the measurements have their
 
 \begin{notes}
 The aims of the engine are stated in DESIGN.md under ``Product summary'', which puts it into one sentence:
-one modal physics engine, whose C++ namespace is \code{pm}, drives instrument assemblies built from the
+one modal physics engine, whose C++ namespace is \code{bdsm}, drives instrument assemblies built from the
 same parts, namely resonators with ports, exciters, and junctions solved every sample. The number of
 string modes is from its section ``Strings''. The cost of the piano on one core is discussed, with its
 sources, in Section~\ref{sec:eng-budget-now}. Milestones M0 to M2 were reviewed and merged into
@@ -683,7 +683,7 @@ sources, in Section~\ref{sec:eng-budget-now}. Milestones M0 to M2 were reviewed 
 The convention on units is in DESIGN.md, ``Conventions''. The sources of what is said about precision are
 given in the notes to Chapter~\ref{chap:engine}.
 
-The notation is that of ADR-0001 and of \file{core/include/pm/resonators/modal_bank.hpp}. The mode
+The notation is that of ADR-0001 and of \file{core/include/bdsm/resonators/modal_bank.hpp}. The mode
 equation~\eqref{eq:rd-mode} is DESIGN.md's, and that the state of a mode is stored as $(q, \dot q)$ and
 never as the memories of a filter is a core rule of CLAUDE.md. The port contract is section 1 of ADR-0001,
 the mapped parameters $\Sigma_n$ and $\Omega_n$ of pole matching are introduced in its section 2.2, and

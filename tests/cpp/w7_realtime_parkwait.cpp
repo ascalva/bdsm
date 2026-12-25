@@ -1,5 +1,5 @@
 // -- Tests / The mutant W7: a real-time pool instantiated with a policy that parks must not compile ---------
-// OBJECT:    one instantiation of RealtimePool<ParkWait<>> (pools/include/pm/pools/block_pool.hpp), the
+// OBJECT:    one instantiation of RealtimePool<ParkWait<>> (pools/include/bdsm/pools/block_pool.hpp), the
 //            object w7_realtime_parkwait, outside `all`: the P6 plan's mutant W7, a negative compile check.
 // INVARIANT: this file never compiles: RealtimePool static_asserts that its policy is real time, and
 //            ParkWait parks (kRealtime false), so the static_assert fires with its message.
@@ -15,11 +15,11 @@
 // ParkWait cannot be written. A test that the static_assert exists and fires is a build of this file
 // that must fail, for that reason only.
 
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/park_wait.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/park_wait.hpp"
 
 /// The instantiation that must not compile.
 [[maybe_unused]] static int w7_max_participants() {
-  pm::pools::RealtimePool<pm::pools::ParkWait<>> pool(2);
+  bdsm::pools::RealtimePool<bdsm::pools::ParkWait<>> pool(2);
   return pool.max_participants();
 }

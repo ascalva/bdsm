@@ -1,5 +1,5 @@
 {
-  "schema": "pm-scene/1",
+  "schema": "bdsm-scene/1",
   "name": "silence",
   "description": "M0 smoke scene: no assembly output, one second of stereo silence.",
   "assembly": { "type": "silence" },

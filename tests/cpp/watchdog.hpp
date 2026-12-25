@@ -1,7 +1,7 @@
 #pragma once
 // -- Tests / Watchdog: a hung test ends in a report, not in a time limit ------------------------------------
 // OBJECT:    Watchdog, a thread beside a test that runs jobs on worker threads. The test ticks it after each
-//            job or step. When no tick has come for the timeout, the watchdog prints "PM watchdog: no
+//            job or step. When no tick has come for the timeout, the watchdog prints "BDSM watchdog: no
 //            progress" with the test's name, then the test's own dump of its state, and ends the process
 //            with status 3.
 // INVARIANT: it ends the process only after a whole timeout in which its thread saw no tick; a tick orders
@@ -15,7 +15,7 @@
 //            scripts/mutants (planted defects, some of which make a test hang); tests/cpp/CMakeLists.txt
 //            (ctest's TIMEOUTs).
 //
-// What can hang. A job (core/include/pm/rt/job.hpp) is work shared by several threads, which wait for one
+// What can hang. A job (core/include/bdsm/rt/job.hpp) is work shared by several threads, which wait for one
 // another's counts. Those waits have no time limit, because in a correct protocol every one of them ends. A
 // defect, or a mutant (a defect planted on purpose, to show that a test catches it), can leave a thread
 // waiting for a count that never comes, and then the test never returns.
@@ -34,7 +34,7 @@
 // joins it waits for ever as well. So the test cannot be made to fail and return: nothing after the hang
 // could run.
 //
-// The timeout. PM_P3_WATCHDOG_S, in seconds, if it is set; else 300 s under ThreadSanitizer, which slows
+// The timeout. BDSM_P3_WATCHDOG_S, in seconds, if it is set; else 300 s under ThreadSanitizer, which slows
 // every memory access, and 60 s elsewhere. The mutants' runs, some of which must hang, lower it:
 // scripts/mutants/run.sh to 10 s (a few rows name their own, 30 or 90 s), ctest's mutant_M6a_straggler to
 // 5 s.
@@ -53,18 +53,18 @@
 #include <thread>
 #include <utility>
 
-// PMTEST_WATCHDOG_TSAN is defined when this is built with ThreadSanitizer: clang answers __has_feature, GCC
+// BDSMTEST_WATCHDOG_TSAN is defined when this is built with ThreadSanitizer: clang answers __has_feature, GCC
 // defines __SANITIZE_THREAD__.
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
-#define PMTEST_WATCHDOG_TSAN 1
+#define BDSMTEST_WATCHDOG_TSAN 1
 #endif
 #endif
-#if defined(__SANITIZE_THREAD__) && !defined(PMTEST_WATCHDOG_TSAN)
-#define PMTEST_WATCHDOG_TSAN 1
+#if defined(__SANITIZE_THREAD__) && !defined(BDSMTEST_WATCHDOG_TSAN)
+#define BDSMTEST_WATCHDOG_TSAN 1
 #endif
 
-namespace pmtest {
+namespace bdsmtest {
 
 /// One watched test, or part of one: from its construction to its destruction, a stretch of `timeout_s`
 /// without a tick ends the process with a report. The test owns it, usually as a local variable, and any
@@ -98,16 +98,16 @@ class Watchdog {
   /// must not get an order between its threads from being watched.
   void tick() noexcept { beats_.fetch_add(1, std::memory_order_relaxed); }
 
-  /// The timeout [s] of a watchdog that is given none: PM_P3_WATCHDOG_S if it is set and not empty, else 300
-  /// under ThreadSanitizer and 60 elsewhere. A value that is not a number reads as 0, and the first poll
+  /// The timeout [s] of a watchdog that is given none: BDSM_P3_WATCHDOG_S if it is set and not empty, else
+  /// 300 under ThreadSanitizer and 60 elsewhere. A value that is not a number reads as 0, and the first poll
   /// without a tick then ends the test.
   static double default_timeout() {
-#if defined(PMTEST_WATCHDOG_TSAN)
+#if defined(BDSMTEST_WATCHDOG_TSAN)
     constexpr int kDefault = 300;
 #else
     constexpr int kDefault = 60;
 #endif
-    const char* v = std::getenv("PM_P3_WATCHDOG_S");
+    const char* v = std::getenv("BDSM_P3_WATCHDOG_S");
     return v != nullptr && *v != '\0' ? std::atoi(v) : kDefault;
   }
 
@@ -126,7 +126,7 @@ class Watchdog {
         since = Clock::now();
       } else if (std::chrono::duration<double>(Clock::now() - since).count() > timeout_) {
         // The first words are what scripts/mutants/run.sh looks for in a log.
-        std::fprintf(stderr, "PM watchdog: no progress for %.0f s in %s, after %llu steps: a hang\n",
+        std::fprintf(stderr, "BDSM watchdog: no progress for %.0f s in %s, after %llu steps: a hang\n",
                      timeout_, what_.c_str(), static_cast<unsigned long long>(now));
         dump_(stderr);
         std::fflush(nullptr);  // every stream: the test's own report so far (stdout is buffered in a file)
@@ -145,4 +145,4 @@ class Watchdog {
                                           ///< member above in place
 };
 
-}  // namespace pmtest
+}  // namespace bdsmtest

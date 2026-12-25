@@ -24,7 +24,7 @@
 Why. When something goes wrong with the plug-in's threads, nothing sounds wrong: every rule that
 protects the audio thread does so by letting it run alone, with the same samples. A validator would
 pass such a plug-in, and a run meant to test the threads would have tested nothing. So the plug-in
-counts what its threads did and, with PM_PIANO_POOL_REPORT naming a folder, writes a line per span
+counts what its threads did and, with BDSM_PIANO_POOL_REPORT naming a folder, writes a line per span
 (from one prepare to the next, or to the release). This script reads the lines and fails the run
 if the threads were not there.
 
@@ -272,7 +272,7 @@ def blocks_of(text: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     """The command line above."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("folder", type=Path, help="where PM_PIANO_POOL_REPORT pointed")
+    parser.add_argument("folder", type=Path, help="where BDSM_PIANO_POOL_REPORT pointed")
     parser.add_argument("--expect", action="append", required=True, metavar="FORMAT=MODE:N")
     parser.add_argument("--together", type=share_of, default=0.0, metavar="SHARE")
     parser.add_argument("--joins-from", type=blocks_of, default=JOINS_FROM, metavar="BLOCKS")

@@ -1,5 +1,5 @@
---- a/core/include/pm/rt/sync.hpp
-+++ b/core/include/pm/rt/sync.hpp
+--- a/core/include/bdsm/rt/sync.hpp
++++ b/core/include/bdsm/rt/sync.hpp
 @@ -235,7 +235,7 @@
  /// watchdog and ThreadSanitizer.
  [[nodiscard]] inline bool try_claim(TicketWord& w, Ticket t) noexcept {

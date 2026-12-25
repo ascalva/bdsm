@@ -1,6 +1,6 @@
---- a/pools/include/pm/pools/block_pool.hpp
-+++ b/pools/include/pm/pools/block_pool.hpp
-@@ -970,7 +970,7 @@
+--- a/pools/include/bdsm/pools/block_pool.hpp
++++ b/pools/include/bdsm/pools/block_pool.hpp
+@@ -971,7 +971,7 @@
    void stop() noexcept {
      const int running = workers_.load(std::memory_order_relaxed);
      ready_mask_.store(0, std::memory_order_relaxed);

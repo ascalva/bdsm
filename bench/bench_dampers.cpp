@@ -65,27 +65,27 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "t21/builders.hpp"
 
 namespace {
 
-using S = pm::sample_t;  ///< the audio path's sample type
+using S = bdsm::sample_t;  ///< the audio path's sample type
 
 // The scenes are built by the library of T21, the test that a scene's samples do not depend on the number of
 // threads (tests/cpp/t21/builders.hpp). The piano's strings are those of the test's scene "typical"; the 460
 // like strings of BM_DamperStrings are described here alone.
 
 /// One string of a scene: its physics, its damper, its row on the bridge, and whether its key is held.
-using Spec = pm::t21::DampedStringSpec;
+using Spec = bdsm::t21::DampedStringSpec;
 /// The strings in one memory layout, damped ones first, on a board; with the driver that moves the dampers.
-using Scene = pm::t21::DampedStrings<S>;
+using Scene = bdsm::t21::DampedStrings<S>;
 
 // -- The string kernel: 460 like strings --------------------------------------------------------------------
 
@@ -95,17 +95,17 @@ using Scene = pm::t21::DampedStrings<S>;
 /// arguments is what the strings' step costs more (for v = 3 the calls that give the forces are in it). Not
 /// timed: the building, and any change of a dashpot (BM_DamperRelease).
 void BM_DamperStrings(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const int v = static_cast<int>(state.range(0));
   std::vector<Spec> specs;
   for (int i = 0; i < 230; ++i) {
     for (int pol = 0; pol < 2; ++pol) {
       Spec s;
       s.sp.max_modes = 48;
-      s.sp.tension_n = pm::string_tension_for_f0(s.sp, 27.5 * std::pow(2.0, i / 30.0));
-      s.dk = pm::default_piano_damper(48);
+      s.sp.tension_n = bdsm::string_tension_for_f0(s.sp, 27.5 * std::pow(2.0, i / 30.0));
+      s.dk = bdsm::default_piano_damper(48);
       s.dk.has_damper = v == 1 || v == 2;  // without one the string gets no damper port
-      s.c_full = pm::damper_c_for_t60(s.sp, s.dk.position, s.dk.width_m, s.dk.t60_s);
+      s.c_full = bdsm::damper_c_for_t60(s.sp, s.dk.position, s.dk.width_m, s.dk.t60_s);
       s.row = i % 16;
       // Both directions stand on one row; the horizontal one feels a tenth of the row's admittance (w^2).
       s.w = pol == 0 ? 1.0 : std::sqrt(0.1);
@@ -151,8 +151,8 @@ BENCHMARK(BM_DamperStrings)->Arg(0)->Arg(1)->Arg(2)->Arg(3)->Unit(benchmark::kMi
 /// stay. The keys above F6 have no damper (114 strings). Not timed: hammers, and the coming and going of a
 /// damper.
 void BM_DamperTypical(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  std::vector<Spec> specs = pm::t21::piano_strings(true);
+  bdsm::DenormalGuard guard;
+  std::vector<Spec> specs = bdsm::t21::piano_strings(true);
   if (state.range(0) == 2)
     for (Spec& s : specs) s.held = true;  // the pedal down: every damper lifted, as if every key were held
   Scene sc(specs, 32, true, 0.0);
@@ -187,8 +187,8 @@ BENCHMARK(BM_DamperTypical)->Arg(0)->Arg(2)->Unit(benchmark::kMicrosecond);
 /// where the matrix has to follow is bench_host_updates.cpp's BM_PedalLift. Not timed: any sample; the
 /// strings do not step here.
 void BM_DamperRelease(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  Scene sc(pm::t21::piano_strings(true), 32, true, 1.0);  // 1.0: the held keys' dampers press too
+  bdsm::DenormalGuard guard;
+  Scene sc(bdsm::t21::piano_strings(true), 32, true, 1.0);  // 1.0: the held keys' dampers press too
   if (!sc.ok || !sc.cluster.prepared()) {
     state.SkipWithError("the scene did not build");
     return;

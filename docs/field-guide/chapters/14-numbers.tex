@@ -245,12 +245,12 @@ little as an absolute fact. A comparison of bits, by contrast, does not depend o
 \end{keyidea}
 
 \begin{inthecode}
-The suite is \code{pm_bench}, with its sources in \file{bench/}, for example \file{bench/bench_core.cpp},
+The suite is \code{bdsm_bench}, with its sources in \file{bench/}, for example \file{bench/bench_core.cpp},
 \file{bench/bench_dampers.cpp}, \file{bench/bench_substep.cpp} and \file{bench/bench_job.cpp}. The version
-and the sample type are written by \file{bench/bench_main.cpp} as \code{pm_version} and
-\code{pm_sample_type}. The derived quantities are checked by \file{bench/check_counters.py}, which ctest
+and the sample type are written by \file{bench/bench_main.cpp} as \code{bdsm_version} and
+\code{bdsm_sample_type}. The derived quantities are checked by \file{bench/check_counters.py}, which ctest
 runs as \code{bench_counters}. The comparison is \file{bench/compare.py}, called with
-\code{--threshold 0.15}, and the variable \code{PM_BENCH_STRICT=1} makes it strict. The benchmarks that no
+\code{--threshold 0.15}, and the variable \code{BDSM_BENCH_STRICT=1} makes it strict. The benchmarks that no
 baseline contains yet are those named \code{BM_Job*}.
 \end{inthecode}
 
@@ -298,7 +298,7 @@ its 108 runs of scenes, 106 differed for the first and 36 for the second.
 
 \begin{inthecode}
 The driver and the scenes of Leg A are in \file{tests/cpp/t21/}. Leg B is \file{scripts/level0/run.sh},
-called with a base commit and a folder to work in; its renders are made through \code{pmcore}. The mutants
+called with a base commit and a folder to work in; its renders are made through \code{bdsmcore}. The mutants
 are patches in \file{scripts/mutants/}.
 \end{inthecode}
 
@@ -336,7 +336,7 @@ been made yet, and the digests are to be committed when the piano has been assem
 occasion.
 
 \begin{inthecode}
-The features are computed in \file{tools/pmtools/analysis/features.py}, and the loudness with the package
+The features are computed in \file{tools/bdsmtools/analysis/features.py}, and the loudness with the package
 \code{pyloudnorm}, which also serves to normalize it. The full stability test is the ctest preset
 \code{fuzz-full}.
 \end{inthecode}
@@ -397,21 +397,21 @@ Command & What it produces \\
 counts \\
 \texttt{scripts/ci\_local.sh asan tsan} & CI jobs locally, each in its own build tree (any job
 names the script lists) \\
-\texttt{scripts/ci\_local.sh bench} & \code{pm_bench} in the release preset, and
-\code{compare.py} against \file{bench/baseline.json}; strict with \code{PM_BENCH_STRICT=1} \\
+\texttt{scripts/ci\_local.sh bench} & \code{bdsm_bench} in the release preset, and
+\code{compare.py} against \file{bench/baseline.json}; strict with \code{BDSM_BENCH_STRICT=1} \\
 \texttt{ctest -{}-preset fuzz-full} & T4 at 10\,000 scenes per precision and T21's Leg A at full
 length, on a release build \\
 \texttt{scripts/level0/run.sh BASE WORKDIR} & Leg B: the test, scene and render digests of the
 working tree against a base commit \\
 \texttt{scripts/mutants/run.sh} & the mutants' table: every mutant must be caught, every control
 must pass \\
-\texttt{uv run pmrender scenes/string\_key\_c4.json -{}-out artifacts/c4.wav -{}-telemetry
+\texttt{uv run bdsmrender scenes/string\_key\_c4.json -{}-out artifacts/c4.wav -{}-telemetry
 artifacts/c4.npz} & a render and its telemetry \\
-\texttt{uv run python -m pmtools.render.reference -{}-out artifacts/reference} & the reference
+\texttt{uv run python -m bdsmtools.render.reference -{}-out artifacts/reference} & the reference
 renders CI uploads \\
-\texttt{uv run python -m pmtools.render.ladders -{}-out artifacts/m2} & M2's listening set:
+\texttt{uv run python -m bdsmtools.render.ladders -{}-out artifacts/m2} & M2's listening set:
 velocity ladders, spectrograms and a feature table \\
-\file{build/<preset>/tests/cpp/pm_pool_facts} & the platform facts the pools rely on \\
+\file{build/<preset>/tests/cpp/bdsm_pool_facts} & the platform facts the pools rely on \\
 \bottomrule
 \end{tabularx}
 \caption{Commands and the numbers that they produce.}
@@ -420,9 +420,9 @@ velocity ladders, spectrograms and a feature table \\
 
 Written out in full, the benchmark job of the local CI script consists of four commands:
 \begin{lstlisting}[language=bash]
-cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF
-cmake --build build/bench --target pm_bench
-./build/bench/bench/pm_bench --benchmark_min_time=0.2s \
+cmake --preset release -B build/bench -DBDSM_BUILD_TESTS=OFF
+cmake --build build/bench --target bdsm_bench
+./build/bench/bench/bdsm_bench --benchmark_min_time=0.2s \
   --benchmark_out=build/bench.json --benchmark_out_format=json
 uv run --no-project python bench/compare.py bench/baseline.json \
   build/bench.json --threshold 0.15

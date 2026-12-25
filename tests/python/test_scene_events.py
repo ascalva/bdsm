@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pmtools.render import cli, engine, keyboard, midi
-from pmtools.render.keyboard import KEY_DOWN, KEY_UP, event_from_message, resolve, velocity14
-from pmtools.render.scene import SceneEvent, load_scene, scene_events
+from bdsmtools.render import cli, engine, keyboard, midi
+from bdsmtools.render.keyboard import KEY_DOWN, KEY_UP, event_from_message, resolve, velocity14
+from bdsmtools.render.scene import SceneEvent, load_scene, scene_events
 
 REPO = Path(__file__).resolve().parents[2]
-PIANO = {"schema": "pm-scene/2", "name": "p", "assembly": {"type": "piano"}}
+PIANO = {"schema": "bdsm-scene/2", "name": "p", "assembly": {"type": "piano"}}
 
 
 def _smf(tracks: list[bytes], fmt: int = 0, tpq: int = 480) -> bytes:
@@ -318,11 +318,11 @@ def test_notes_outside_the_keyboard_are_ignored_and_reported() -> None:
     assert engine.unplayed_notes(PIANO, events) == [events[0], events[1], events[3]]
 
 
-def test_pmrender_reports_notes_outside_the_keyboard(capsys) -> None:
+def test_bdsmrender_reports_notes_outside_the_keyboard(capsys) -> None:
     events = [_ev(0x90, 20, 90), _ev(0x90, 60, 90), _ev(0x90, 120, 90), _ev(0x90, 20, 0)]
     cli._warn_unplayed_notes(PIANO, events)
     assert capsys.readouterr().err.splitlines() == [
-        "pmrender: warning: 2 note(s) outside the keyboard are ignored (notes 20, 120): "
+        "bdsmrender: warning: 2 note(s) outside the keyboard are ignored (notes 20, 120): "
         "a piano plays notes 21-108"
     ]
 

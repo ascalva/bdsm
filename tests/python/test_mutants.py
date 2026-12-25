@@ -3,15 +3,15 @@ P3.2 to P3.5), the live set's (P2), the block pools' (the P6 plan, P6.1 to P6.3)
 facade's (P6.4).
 
 Each mutant is a patch the build applies to a copy of the file it changes
-(scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's pm_add_mutant): every hunk
+(scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's bdsm_add_mutant): every hunk
 exactly at the lines it names, no offset and no fuzz. The protocol's mutants (M) change the core:
-P3.2's the job protocol's headers (core/include/pm/rt/), P3.3's the cluster's job path and the code
-both paths call (core/include/pm/junctions/) and the protocol's join and floating-point copy, P3.4's
-also the banks' range form (core/include/pm/resonators/) and an assembly's trailing output unit
-(core/include/pm/assemblies/), P3.5's the strings' range form (core/include/pm/resonators/), P2's
-the live set (core/include/pm/junctions/cluster_live.hpp). Five of P3.2's are built a second time,
-against several real clusters in one job (P3.5). The block pools'
-(W, the P6 plan's P6.1 to P6.3) change pools/include/pm/pools/block_pool.hpp, from P6.2 on
+P3.2's the job protocol's headers (core/include/bdsm/rt/), P3.3's the cluster's job path and the
+code both paths call (core/include/bdsm/junctions/) and the protocol's join and floating-point copy,
+P3.4's also the banks' range form (core/include/bdsm/resonators/) and an assembly's trailing output
+unit (core/include/bdsm/assemblies/), P3.5's the strings' range form
+(core/include/bdsm/resonators/), P2's the live set (core/include/bdsm/junctions/cluster_live.hpp).
+Five of P3.2's are built a second time, against several real clusters in one job (P3.5). The block
+pools' (W, the P6 plan's P6.1 to P6.3) change pools/include/bdsm/pools/block_pool.hpp, from P6.2 on
 thread_class.hpp, and from P6.3 on the workgroups' headers (pools/workgroups, macOS only); the
 facade's and the stub piano's job's (W13 and W14, P6.4) the core's two sources of those names. Only
 M6a's binary is in the default build (its expected failure is in the tsan label), W8's in a Linux
@@ -73,18 +73,18 @@ CTEST_TOO = {"W15": "mutant_W15_free"}
 # piano's sources.
 ALLOWED = {
     "M": (
-        "core/include/pm/rt/",
-        "core/include/pm/junctions/",
-        "core/include/pm/resonators/",
-        "core/include/pm/assemblies/",
+        "core/include/bdsm/rt/",
+        "core/include/bdsm/junctions/",
+        "core/include/bdsm/resonators/",
+        "core/include/bdsm/assemblies/",
     ),
     "W": (
-        "pools/include/pm/pools/block_pool.hpp",
-        "pools/include/pm/pools/thread_class.hpp",
-        "pools/workgroups/include/pm/pools/work_interval.hpp",
-        "pools/workgroups/include/pm/pools/workgroup_ring.hpp",
-        "core/src/engine.cpp",
-        "core/src/stub_piano.cpp",
+        "pools/include/bdsm/pools/block_pool.hpp",
+        "pools/include/bdsm/pools/thread_class.hpp",
+        "pools/workgroups/include/bdsm/pools/work_interval.hpp",
+        "pools/workgroups/include/bdsm/pools/workgroup_ring.hpp",
+        "core/src/engine/engine.cpp",
+        "core/src/engine/stub_piano.cpp",
         "plugin/common/worker_pool.hpp",
     ),
 }
@@ -162,7 +162,7 @@ def test_patch1_applies_each_with_no_fuzz_as_apply_patch_does(patch: Path, tmp_p
 
 def test_a_patch_whose_lines_moved_or_changed_is_refused(tmp_path: Path) -> None:
     patch = MUTANTS / "M5.patch"
-    rel = "core/include/pm/rt/sync.hpp"
+    rel = "core/include/bdsm/rt/sync.hpp"
     tree = tmp_path / "tree"
     (tree / rel).parent.mkdir(parents=True)
     text = (REPO / rel).read_text()
@@ -182,7 +182,8 @@ def test_a_patch_whose_lines_moved_or_changed_is_refused(tmp_path: Path) -> None
     # A patch that changes nothing is no mutant.
     same = tmp_path / "same.patch"
     same.write_text(
-        "--- a/core/include/pm/rt/sync.hpp\n+++ b/core/include/pm/rt/sync.hpp\n@@ -1,1 +1,1 @@\n"
+        "--- a/core/include/bdsm/rt/sync.hpp\n+++ b/core/include/bdsm/rt/sync.hpp\n"
+        "@@ -1,1 +1,1 @@\n"
         f" {text.splitlines()[0]}\n"
     )
     (tree / rel).write_text(text)

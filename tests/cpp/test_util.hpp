@@ -53,13 +53,13 @@
 #include <memory>
 #include <vector>
 
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pmtest {
+namespace bdsmtest {
 
 constexpr double kPi = 3.14159265358979323846;  ///< pi, in double
 
@@ -78,12 +78,12 @@ inline double cents(double f, double ref) { return 1200.0 * std::log2(f / ref); 
 /// inert until the test sets them. init's status is dropped: sizes it refuses leave an uninitialized bank.
 template <class T>
 struct OwnedBank {
-  std::unique_ptr<pm::HeapArena> arena;  ///< the bank's memory, exactly required_bytes
-  pm::ModalBank<T> bank;                 ///< the bank
+  std::unique_ptr<bdsm::HeapArena> arena;  ///< the bank's memory, exactly required_bytes
+  bdsm::ModalBank<T> bank;                 ///< the bank
   /// A bank of `modes` modes and `ports` ports at `fs` [Hz], with room for `elements` one-port elements (the
   /// bridge's high band; none by default).
   OwnedBank(int modes, int ports, double fs, int elements = 0) {
-    arena = std::make_unique<pm::HeapArena>(pm::ModalBank<T>::required_bytes(modes, ports, elements));
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::ModalBank<T>::required_bytes(modes, ports, elements));
     (void)bank.init(*arena, modes, ports, fs, elements);
   }
 };
@@ -92,12 +92,12 @@ struct OwnedBank {
 /// status is dropped, as OwnedBank's is.
 template <class T>
 struct OwnedString {
-  std::unique_ptr<pm::HeapArena> arena;  ///< the string's memory, exactly required_bytes
-  pm::CBString<T> str;                   ///< the string
+  std::unique_ptr<bdsm::HeapArena> arena;  ///< the string's memory, exactly required_bytes
+  bdsm::CBString<T> str;                   ///< the string
   /// A string of `modes` modes at `fs` [Hz] with `interior` ports along it (where a hammer or a damper
   /// touches), besides the bridge end that every string has.
   OwnedString(int modes, int interior, double fs) {
-    arena = std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, interior));
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::CBString<T>::required_bytes(modes, interior));
     (void)str.init(*arena, modes, interior, fs);
   }
 };
@@ -107,15 +107,16 @@ struct OwnedString {
 /// uninitialized cluster); abort, not throw, so the header also builds without exceptions.
 template <class T>
 struct OwnedCluster {
-  std::unique_ptr<pm::HeapArena> arena;  ///< the cluster's memory, exactly required_bytes
-  pm::Cluster<T> cluster;                ///< the cluster; the banks and strings it joins are the test's own
+  std::unique_ptr<bdsm::HeapArena> arena;  ///< the cluster's memory, exactly required_bytes
+  bdsm::Cluster<T> cluster;                ///< the cluster; the banks and strings it joins are the test's own
   /// An empty cluster with room for `cap` (the most banks, strings, ports and joins it can take), at `fs`
   /// [Hz]. The test adds the parts, then calls prepare().
-  explicit OwnedCluster(const typename pm::Cluster<T>::Capacity& cap, double fs) {
-    arena = std::make_unique<pm::HeapArena>(pm::Cluster<T>::required_bytes(cap));
-    const pm::Status st = cluster.init(*arena, cap, fs);
-    if (st != pm::Status::ok) {
-      std::fprintf(stderr, "pmtest::OwnedCluster: Cluster::init returned status %d\n", static_cast<int>(st));
+  explicit OwnedCluster(const typename bdsm::Cluster<T>::Capacity& cap, double fs) {
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::Cluster<T>::required_bytes(cap));
+    const bdsm::Status st = cluster.init(*arena, cap, fs);
+    if (st != bdsm::Status::ok) {
+      std::fprintf(stderr, "bdsmtest::OwnedCluster: Cluster::init returned status %d\n",
+                   static_cast<int>(st));
       std::abort();
     }
   }
@@ -139,12 +140,12 @@ class ModeTracker {
  public:
   /// A tracker for the mode designed as `c`, in a bank at `fs` [Hz]. The eigenvector is the design's, in
   /// double; a float bank holds the same coefficients rounded.
-  ModeTracker(const pm::ModeCoeffs& c, double fs) : fs_(fs) {
+  ModeTracker(const bdsm::ModeCoeffs& c, double fs) : fs_(fs) {
     // The update matrix's first column, as discrete_poly (mode_design.cpp) writes it.
     const double h = 0.5 / fs;
     a11_ = 1.0 - h * c.c_q;
     a21_ = -c.c_q;
-    const pm::PolePair pp = pm::discrete_poly(c, fs);
+    const bdsm::PolePair pp = bdsm::discrete_poly(c, fs);
     // lambda = r e^{+i theta}: the root of z^2 + a1 z + a2 in the upper half plane. a1 = -2 r cos(theta) and
     // a2 = r^2, so the real part is -a1 / 2 and the imaginary part what is left of r^2. fmax keeps the root
     // real for two real poles, where a2 is below the square.
@@ -219,11 +220,11 @@ struct AuditRun {
   /// The error is relative to the step's energy scale: stored energy, input and dissipation, and the gross
   /// port work of this and the previous step (a rigid junction projects away the previous step's rounding
   /// residual; ADR-0001 section 7). `energy_floor` [J] keeps the scale above zero for a cluster at rest.
-  void step(pm::Cluster<T>& cl, double energy_floor) {
+  void step(bdsm::Cluster<T>& cl, double energy_floor) {
     const double e0 = cl.energy();
     cl.template step<true>();
     const double e1 = cl.energy();
-    const pm::ClusterAudit& au = cl.last_audit();
+    const bdsm::ClusterAudit& au = cl.last_audit();
     const double err = (e1 - e0) - (au.ext_work - au.dissipated);
     const double denom = std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated),
                                    std::fmax(std::fmax(au.gross_work, prev_gross), energy_floor));
@@ -238,4 +239,4 @@ struct AuditRun {
   }
 };
 
-}  // namespace pmtest
+}  // namespace bdsmtest

@@ -9,7 +9,7 @@ on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in pr
 collected on `milestone/m3` until 2026-12-19, when you had it merged into `main` (PR #8, merge
 commit 4def224); since then each sub-step is a short-lived branch from `main`, merged once CI is
 green (your words: "i don't like long living feature branches"). The repository,
-`ascalva/pm-engine` on GitHub, is public since 2026-12-05.
+`ascalva/bdsm` on GitHub, is public since 2026-12-05.
 
 ---
 
@@ -18,7 +18,7 @@ green (your words: "i don't like long living feature branches"). The repository,
 Branch `milestone/m3`, from `main` at f66ec78, until it merged into `main` on 2026-12-19 (PR #8);
 since then, short-lived branches from `main`. DESIGN.md scope: 88 keys with unisons,
 dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in with the
-strings coupled at their landing points, case noise, MIDI, the PM Piano plugin (VST3, AU,
+strings coupled at their landing points, case noise, MIDI, the BDSM Piano plugin (VST3, AU,
 Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), and
 worker pools for the plugin and the renderer. Done when T9, T18 and the piano part of T19
 pass, T21 passes, and the plugin is tested in Live (ADR-0003 9.4, Q2; ADR-0004, approved on
@@ -52,7 +52,7 @@ precision rows and CLAUDE.md's "Audio path" text settled with your OK of 2026-12
 precision chosen when it is measured and L523 "float64 arrays"; see its entry). ADR-0002 was
 accepted on 2026-12-05 (its section 11 has the answers; question 4 makes T9's damped half "at least
 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode
-layout, the control layer, the engine facade and PM Piano, the floating-point rules, the board
+layout, the control layer, the engine facade and BDSM Piano, the floating-point rules, the board
 stand-in (I5), the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band FDN tail
 (I6), the control-rate host update service (A2), the dampers (A3; physical dampers everywhere,
@@ -103,8 +103,8 @@ one check and CI's first run, which failed three of the pool's cases on CI's run
 real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P6.3, that pool's
 workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
 facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 4edf157 (PR #31). P6.5,
-the plug-in's worker pool: PM Piano plays the stub's keys on several threads (its entry below), merged as
-98f7e7d (PR #33). P6.6, pmcore's keys on threads and `pmrender --threads` (its entry below), merged as
+the plug-in's worker pool: BDSM Piano plays the stub's keys on several threads (its entry below), merged as
+98f7e7d (PR #33). P6.6, bdsmcore's keys on threads and `bdsmrender --threads` (its entry below), merged as
 8b2bc17 (PR #36). P6.7, the program for the pools' measurement night (its entry below), merged as
 886a4ca (PR #35); its second program, who takes which unit of a job (its entry below; PR #37), merged with
 P6.8. P6.8, the exit: the validators with the plug-in's threads on, the pools' random lives in the nightly, and
@@ -141,7 +141,7 @@ renders can use it (`"board": {"model": "full"}`), at two to three minutes for a
 With PR #74 the whole piano can also run through jobs, for the thread benchmark; nothing uses that path by default yet.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
-half, the piano from Python and `pmrender` with its first renders (its entry below), merged as 5b92c23
+half, the piano from Python and `bdsmrender` with its first renders (its entry below), merged as 5b92c23
 (PR #40). Its second half, T3, T6, T7 and T9 on the whole piano (its entry below), is built on `m3/a7-tests`
 (PR #41): all pass, T9 with 20 dB for C3's second partial, as decided on 2026-12-23. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
@@ -162,7 +162,7 @@ that jumped) is fixed, its fuzz's K = 1 item explained and settled, and its test
 eighth's (an attach of a string its list already held, and an attach that overwrote the entry of a
 string the fast cluster still held) are fixed, and its fuzz checks every sequence. `m3/substep` is
 up to date with `milestone/m3` at 49fbec3 (its first entry below): A6 runs in double by default, its
-benchmarks on `pm::sample_t` and its tests that hard-coded float in double and float; rtsan had not
+benchmarks on `bdsm::sample_t` and its tests that hard-coded float in double and float; rtsan had not
 run on that merge (no Homebrew LLVM then; with it reinstalled, 444/444 in the review's checks).
 Decided 2026-12-07: Windows is dropped (open question 24). GitHub CI was green on every job at
 0306050. From bd14aaf to ab035f8 only its two Windows jobs failed (open question 24); three macOS
@@ -188,6 +188,38 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The new name in the code too, and folders for the core's sources — on `rename/bdsm` (PR #80)
+
+The project is called Bounded Dissipative Solver and Modeler (BDSM) since 24 December (PR #71); until then it was PM Engine. ADR-0020 records
+the name. Now the code, the tools, the texts and the field guide have it too: namespace `bdsm`, `bdsmcore`, `bdsmtools` and `bdsmrender`
+for the three Python names, `BDSM_...` for macros and options. Nothing was renamed by hand that a script could do; the script is in the
+pull request's text. In this log the names have changed, and no date and no number.
+
+**Folders.** `core/src` has the folders of `core/include`: assemblies (with the two generated tables in `data/`), engine and resonators.
+
+**What no longer reads what it read:** scenes with `"schema": "pm-scene/2"`, saved states of the plug-in, and computed mode tables. A table
+is mended in place: its first eight bytes become `BDSMTAB` and a zero byte, its name ends in `.bdsmt`. Settings are looked for in the folder
+`BDSM`.
+
+**The frozen reference** of T21 is the same code as before. The script was run on the commit that it was frozen from, and the copy taken
+from there, so that the check still holds it against a commit.
+
+**The same bits.** T21's 42 scenes, in double and in single precision, each with and without flush-to-zero, give the same values as `main` before
+(8e55572): 168 runs, every public value hashed after every sample, and none differs. The nine reference takes are the same files, bit
+for bit, and the live step agrees with the frozen one.
+
+**Tests,** release preset: C++ 1151 of 1151, the comparison with the frozen reference and the mutants among them; Python 1052 passed, 5
+skipped, 1 deselected.
+
+**Benchmarks** (CPU time, medians, before and after in turns under the lock): nothing beyond the spread.
+
+| | Before | After |
+| --- | --- | --- |
+| one key on the bridge (`BM_BridgeKey`), 48 samples | 65 us | 68 us |
+| the piano at rest on the serial step, 32 samples | 1.23 ms | 1.22 ms |
+| the same with eight keys ringing | 1.21 ms | 1.19 ms |
+| the same, every step audited | 9.40 ms | 9.24 ms |
+
 ### CI: as many tests at once as the runner has cores (2026-12-24) — on `m3/ci-one-test-a-core`
 
 `main` at 9c98563 was red in one job. Under RealtimeSanitizer the live set's two runs over T21's library met their limit of
@@ -203,17 +235,17 @@ time it needs, and its limit counts the time on the clock.
 - Renders: none.
 ### The full board, part 2: the piano plays on it (ADR-0004, question 1) — on `m3/piano-full-board` (PR #78)
 
-`pmrender` can play a scene on the computed soundboard: every mode up to 21.6 kHz, and for each string a place of
+`bdsmrender` can play a scene on the computed soundboard: every mode up to 21.6 kHz, and for each string a place of
 its own on the bridge. In the scene it is one word, `"board": {"model": "full"}`. DESIGN.md wants that board as the default of
 offline renders. For now it is an option there and the simple board stays the default, because a second of sound takes minutes;
 that changes when the faster step comes (ADR-0004 5, ADR-0017).
 
 **What:**
-- *`Piano::init(arena, spec, strings, board)`* takes a `pm::FullBoard`. Only where a string stands differs from the simple
+- *`Piano::init(arena, spec, strings, board)`* takes a `bdsm::FullBoard`. Only where a string stands differs from the simple
   board: two bridge rows for each string instead of 32 in all, and the microphones are the table's. The high band and the network
   must be off, since the board has all of its modes itself; anything else that has no meaning there is refused by its name. The
   board and its table are read while the piano is built and not needed afterwards.
-- *`pmcore.FullBoard(table, fs)`* and `Piano(spec, board)`; `Piano.segment(note, unison)`, the place where a string stands.
+- *`bdsmcore.FullBoard(table, fs)`* and `Piano(spec, board)`; `Piano.segment(note, unison)`, the place where a string stands.
 - *Scenes*: `board.model`, `standin` or `full`. The table is computed from the scene's own plate, bridges, strings and
   microphones, once, into `tables/generated/` (not in git): about ten minutes and 13 GB of memory. A field that only the simple
   board has (its segments, the network's level) is an error beside `full`, not ignored.
@@ -271,7 +303,7 @@ two bounds, the foot held and the foot sliding, between which the decay times of
 "both rendered and reported" until the board's own stretching is in the table. It is now.
 
 **What:**
-- *`tools/pmtools/fem/sheet_functions.py`*: the board as a flat sheet of spruce with its ribs' section, glued to the rim all
+- *`tools/bdsmtools/fem/sheet_functions.py`*: the board as a flat sheet of spruce with its ribs' section, glued to the rim all
   round: its modes to 1.1 times the cap, and beside them the static answers of all the higher ones to pulls along the feet.
 - *`bridged_board.py`*: the foot goes with that sheet (`foot="glued"`, the default now; `held` and `sliding` stay, to compare),
   and it has the bridge's width: it moves with the mean of the surface under it and tilts with its mean slope. As a line it
@@ -343,12 +375,12 @@ long and at the pitch that the equations give it. The piano does not play on it 
 
 | File | What it is |
 | --- | --- |
-| `tools/pmtools/fem/plate_functions.py`, `bridge_beam.py`, `bridged_board.py`, `near_field.py` | the plate, thin or giving in shear; the bridge as a curved beam that bends, twists and shears; both together, their modes and the give at rest of every string's place; what the modes send to the microphones |
-| `tools/pmtools/fem/board_table.py`, `mode_table.py` | `python -m pmtools.fem.board_table DIR` makes the table, which knows no sample rate, and writes it: a `.pmt` file of named arrays in SI units, and beside it a JSON file with what each array means and what it was made from |
-| `core/include/pm/tables/mode_table.hpp` | the engine's view of such a file in memory |
-| `core/include/pm/la/symmetric_eigen.hpp` | the principal directions of a symmetric matrix, for the spring |
-| `core/include/pm/assemblies/full_board.hpp` | `pm::FullBoard`: the table at one sample rate, as the `BoardDescription` that a `TwoAxisBridge` is built from |
-| `core/include/pm/resonators/mode_design.hpp` | `ModeRole`: a mode that is driven far below its resonance has the right give at rest (ADR-0005 7.1, step 1) |
+| `tools/bdsmtools/fem/plate_functions.py`, `bridge_beam.py`, `bridged_board.py`, `near_field.py` | the plate, thin or giving in shear; the bridge as a curved beam that bends, twists and shears; both together, their modes and the give at rest of every string's place; what the modes send to the microphones |
+| `tools/bdsmtools/fem/board_table.py`, `mode_table.py` | `python -m bdsmtools.fem.board_table DIR` makes the table, which knows no sample rate, and writes it: a `.bdsmt` file of named arrays in SI units, and beside it a JSON file with what each array means and what it was made from |
+| `core/include/bdsm/tables/mode_table.hpp` | the engine's view of such a file in memory |
+| `core/include/bdsm/la/symmetric_eigen.hpp` | the principal directions of a symmetric matrix, for the spring |
+| `core/include/bdsm/assemblies/full_board.hpp` | `bdsm::FullBoard`: the table at one sample rate, as the `BoardDescription` that a `TwoAxisBridge` is built from |
+| `core/include/bdsm/resonators/mode_design.hpp` | `ModeRole`: a mode that is driven far below its resonance has the right give at rest (ADR-0005 7.1, step 1) |
 
 **What the engine works out itself, for its sample rate:** which modes it carries; how strongly each is driven and heard
 (ADR-0004's question 10); and the spring for everything above, taken apart into some 270 modes just below 0.45 fs that
@@ -440,7 +472,7 @@ builds that choice and the tests that can see it. No table uses it yet, so no ou
   that hold the poles keep their bits. For a mode at 16 kHz and 48 kHz, plain gives 0.366 of the compliance at rest.
 - *A board's roles*: `BoardDescription::role` (empty: every mode plain), read by `TwoAxisBridge::init`; `init_board_bank`
   takes the same list; `invalid_board_field` names it.
-- *`pmcore`*: `ModeRole`, and `design_resonant_mode(..., role)`.
+- *`bdsmcore`*: `ModeRole`, and `design_resonant_mode(..., role)`.
 - *The bound that a piano falls asleep by* (`piano_sleep.hpp`) counts a mode with the mass it is stepped with. A mode that is
   exact at rest has a smaller one than the table says, so the bound would have been too low; its test has such modes now.
 - *The comments that state the rule* (ADR-0005 8.5), in `mode_design.hpp`, `modal_bank.hpp` and `string_modes.hpp`.
@@ -483,7 +515,7 @@ soundboard's bank. A bank had at most 32, and the cluster kept every bank's forc
   bank's row was 32 b it is looked up now (`bank_row`).
 - *A part that is made anew with other ports is refused.* The cluster keeps how much room each bank's row has, and
   `prepare()`, a refresh of the hosts and a sub-stepped group ask again whether every part still fits.
-- *`TwoAxisBridge`* takes up to 512 places along the bridge; `pm::wide_ports(board)` says what its cluster has to ask for,
+- *`TwoAxisBridge`* takes up to 512 places along the bridge; `bdsm::wide_ports(board)` says what its cluster has to ask for,
   and `BridgeKey` and `KeyChord` do.
 - *Jobs, live set and sub-stepped keys* go by the same rows, so a wide board can be stepped by several threads as before.
 
@@ -585,7 +617,7 @@ three it is 4.6 and 6.9, and the levels fit both pianos less well. So the factor
 bridge in its modes, has to show it.
 
 **How it is held** (T6): every partial below 16 kHz of A0, C1, E1, C2 and E2, 826 in all, against a solution by another method,
-transfer matrices in 340 digits, started from the maker's numbers alone (`python -m pmtools.analysis.rod`, stored in
+transfer matrices in 340 digits, started from the maker's numbers alone (`python -m bdsmtools.analysis.rod`, stored in
 `tests/python/data/bare_ends.json`): within 1e-6 cent and 1e-8 of the pull, the digits stored (asked: 0.5 cent and 0.1%). The
 program behind ADR-0006's derivations, written before the engine's, gives the same: on its own table of these five strings (831
 partials, E2's core softened as the recording says) the two agree within 1e-8 cent, 5e-12 of mass and pull and 2e-8 of what
@@ -1125,7 +1157,7 @@ dae1fd9 (on the merged tree: ctest 350/350, pytest 536 passed and 2 skipped).
   contact (Q5); the bilinear design for overdamped physical elements built from M6 on, the M2
   lumped board keeping ADR-0001 2.3's design (Q6); tests by mobility and DESIGN.md's T22 (Q7).
 - **What lands when** (its 7.1): in M3, first the machinery, bit-identical (the static anchor in
-  the mass form, a per-mode role that defaults to plain, the `pmcore` bindings and the tests that
+  the mass form, a per-mode role that defaults to plain, the `bdsmcore` bindings and the tests that
   need no spring), then, with or after ADR-0004 Q5's spring, the spring's static correction with
   its check and projection (off by default) and the eigensolver; ADR-0004 Q10, with the code's
   factor, and Q9, each in its own commit; Q2 on the stand-in's landing-point ports once ADR-0004
@@ -1134,7 +1166,7 @@ dae1fd9 (on the merged tree: ctest 350/350, pytest 536 passed and 2 skipped).
   overdamped physical elements (M6-M7), cavity modes (M7, the air ADR), the longitudinal string
   modes and the plates' in-plane modes (M8, the nonlinear-core ADR), the hammer's port (the
   strings or hammer ADR), bores (M9) and the FEM tables (M10). Each activation is its own commit
-  with `pm_bench` numbers before and after, and re-baselines T20 and, from ADR-0003's A8 on, the
+  with `bdsm_bench` numbers before and after, and re-baselines T20 and, from ADR-0003's A8 on, the
   golden digests, alone in that commit (its 7.3). The code comments that state the rule change
   with the machinery.
 - **DESIGN.md amended** in the acceptance commit with the ADR's section 8: L71 (the settled
@@ -1142,7 +1174,7 @@ dae1fd9 (on the merged tree: ctest 350/350, pytest 536 passed and 2 skipped).
   discretization's first bullet, now seven lines: the warp in numbers, the two anchors and the
   ports each serves, the bilinear design's class, the spring, the default roles; every later line
   moved down by 6), L223 (the residual compliance plus the kept modes' static correction), L523
-  (each mode's role stored in the `.pmt` table, one byte per mode; the arrays stay float64) and
+  (each mode's role stored in the `.bdsmt` table, one byte per mode; the arrays stay float64) and
   T22 (Mode anchors) after T21, at L587 now (751 lines).
 - **Other ADRs amended** by notes, as its section 8 words them: ADR-0001 (the header, 2.2, 2.3
   twice, 3.2, 3.3, question 10 and section 10), ADR-0002 (1.2, 5.4), ADR-0003 7.3 (the golden
@@ -1267,7 +1299,7 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
     they made the Cortex-M7 build double too, which your decision did not name (the precision
     report left that target's precision a per-target choice and did not measure it, its 6).
     Both now keep it a per-target choice: "the Cortex-M7 build's precision is chosen for that
-    target when it is measured, double preferred for consistency". L523 (the `.pmt` tables'
+    target when it is measured, double preferred for consistency". L523 (the `.bdsmt` tables'
     arrays) reads "float64 arrays": one format and one content hash per table in every build.
     (Line numbers as at bd14aaf: in DESIGN.md as amended, L633 is L634 and L723 is L724.)
   - **CLAUDE.md**'s "Audio path" line takes the text you approved with Q3 (ADR-0003 9.4), and
@@ -1316,8 +1348,8 @@ What a hammer or a damper does to a string is now worked out with that string al
 part of every push, 0.1% as a rule and 7% on C8, reached the bridge in the very sample in which it happened, long before a wave
 could have carried it there. That tied every hammer and every damper to every other one. Now each string has one partial more
 than one hears. It dies within two milliseconds, and its weight at the hammer and at the damper is the number that takes the
-leftover away. The files to read: `core/include/pm/resonators/cb_string.hpp`, "The added partial", and
-`core/include/pm/junctions/substep.hpp`, "A lever per sub-step".
+leftover away. The files to read: `core/include/bdsm/resonators/cb_string.hpp`, "The added partial", and
+`core/include/bdsm/junctions/substep.hpp`, "A lever per sub-step".
 
 **What follows from it.**
 
@@ -1362,7 +1394,7 @@ which lasts 20.8):
 
 A pedal movement costs 23.4 µs per control tick before and 7.5 now (`BM_DamperRelease`). The strings themselves take 2 to 3% more, for
 the added partial. So the blocks of a loud chord still take longer than they last on four threads, 1.3 times as long now, where it was 2.2.
-(`bench_piano`, `BM_TopChordFF/10/1`; four threads: `bench/pm_threads` with the piano of `m3/piano-jobs`.)
+(`bench_piano`, `BM_TopChordFF/10/1`; four threads: `bench/bdsm_threads` with the piano of `m3/piano-jobs`.)
 
 **Tests.** `test_local_touch.cpp` holds what ADR-0016 calls L1, L2 and L5: the share left is at most 3e-16 of a push; a second pass with the bridge's
 true motion changes no force by more than 2.4e-13 of the largest; each force obeys its law at the motion that all of them make
@@ -1381,7 +1413,7 @@ strings (they are solved one after the other on the thread that solves the bridg
 
 What the real piano costs on 1 to 8 threads. Until now only stand-ins could say (P3.6's 14.3 us a sample at four threads
 is a scene without sub-stepped keys). Your order of 2026-12-22 puts P1.2 to P1.4 before the piano runs on the parallel
-step, so the job path is off by default and nobody plays on it: `pmrender` and the plug-in step serially. That the
+step, so the job path is off by default and nobody plays on it: `bdsmrender` and the plug-in step serially. That the
 benchmark, and only it, may already use it was decided on 2026-12-23 by the review session, as a minor change under
 your permission of that day; ADR-0003 9.1 has the line.
 
@@ -1389,7 +1421,7 @@ your permission of that day; ADR-0003 9.1 has the line.
 `PianoSpec::board_ranges`; `Piano::bind_executor<Wait>()`. A stretch of samples between two ticks or events then runs as
 one job of the cluster, in schedule S1. The piano's own work around a step stands in the job's hooks: the catches run on
 the thread that steps, and the network and the microphones in the job's trailing output unit, on what that thread
-copied. Each is the function that the serial loop calls. `pmrender`, `pmcore`, the scene format and the plug-in do not
+copied. Each is the function that the serial loop calls. `bdsmrender`, `bdsmcore`, the scene format and the plug-in do not
 know of it.
 
 **Tests** (`tests/cpp/test_piano_jobs.cpp`, 13 cases). Two pianos play one dense performance (loud chord, both pedals,
@@ -1416,7 +1448,7 @@ recordings and books, against the tree before (9f0bd14): the same digests. With 
 for the same bytes and takes the same at 44.1, 48, 88.2 and 96 kHz, in float and in double, with and without the network,
 the case and the pickups (5.41 MB at 48 kHz in double); the object itself is 192 bytes larger, for the binding.
 
-**The runner** (`bench/pm_threads`): `piano:rest`, `:ring` (eight keys struck once, every string free under the pedal),
+**The runner** (`bench/bdsm_threads`): `piano:rest`, `:ring` (eight keys struck once, every string free under the pedal),
 `:chord` (those eight at velocity 127, ten times a second), `:pedal` (61 dampers, all that no played key holds up, moving
 at every tick), `:all` (88 keys at once), and with `--midi FOLDER` T19's two performances, `:typical` and `:dense`;
 `piano_whole:` leaves the board in one piece. An attack, the block with a strike and the two behind it, has its own
@@ -1570,10 +1602,10 @@ platforms and compilers.
 - *The copy.* `scripts/freeze_reference.py freeze` copies the code of one commit of `main`, T21's scenes and driver and
   everything of the core that they need, 60 files byte for byte, into `tests/reference/`, with the commit and every
   file's SHA-256 in a manifest. pytest checks the sums, and CI's lint job fetches the commit and compares with that. The
-  build compiles the copies with the word `pm` replaced by `pm_frozen`, so both versions live in one program. In git they
+  build compiles the copies with the word `bdsm` replaced by `bdsm_frozen`, so both versions live in one program. In git they
   are files that are there already, so the repository does not grow.
 - *The comparison* (`test_t21_frozen`): all 42 scenes of T21's library, stepped by today's serial step and by the
-  frozen one in lockstep, in double and in float, each under flush-to-zero, as the plug-in and pmcore step, and under
+  frozen one in lockstep, in double and in float, each under flush-to-zero, as the plug-in and bdsmcore step, and under
   IEEE (at the short length), audited and plain jobs mixed. Every recorded word of every sample is compared, and the final
   states. The two sides meet by name: whatever the frozen step records must still be there today, or the run does not
   start and says what is missing.
@@ -1610,7 +1642,7 @@ stands in a commit by itself, and the next commit freezes from it.
 
 **Checked by** one adversarial reviewer with faults of its own planted in today's step. No changed bit of a recorded
 quantity got past, but three holes in the check did show, now closed: the floating-point mode above; a run that compared
-nothing passed (a misspelt `PM_T21_SCENE`, a list entry forgotten); and on a pull request a scene ran in one of the two
+nothing passed (a misspelt `BDSM_T21_SCENE`, a list entry forgotten); and on a pull request a scene ran in one of the two
 modes only, the wired key never in the plug-in's. The eight planted faults that had got past are caught now.
 
 **Tests:** ctest 1002 and pytest 924 passed, 5 skipped, on this Mac, without a warning; one of the 1002 had to be mended
@@ -1680,7 +1712,7 @@ the worst of them on several threads.
 | the sample of a loud chord's strike | -25% | -44% | -42% |
 | T19's performance: median block / longest | -5% / -10% | -13% / -27% | - |
 
-In `pm_bench`: 88 hammers, eight of them playing (`BM_ProxyChord/88/0`), 173 to 47 us; `BM_Piano/0` 2.21 to 2.08 ms for 32
+In `bdsm_bench`: 88 hammers, eight of them playing (`BM_ProxyChord/88/0`), 173 to 47 us; `BM_Piano/0` 2.21 to 2.08 ms for 32
 samples.
 
 **The two commits that P3.3 left to measure** cost nothing that 20 rounds in turn can show. 9256e23 (the plan's memory carved at
@@ -1791,7 +1823,7 @@ A piano that nobody plays was stepped all the same, at the full cost of its 468 
 Now it stops: once nothing it still holds can be heard any more, strings, board, network and hammers go to rest at once, and a
 sample costs nothing until the next note, which wakes the piano at its own sample. ADR-0002 section 3 had planned this string
 by string. Measured on the whole piano that saves nothing while anything is played (3.1's note), so the piano sleeps as a
-whole or not at all. The files to read: `core/include/pm/assemblies/piano_sleep.hpp` (when), and
+whole or not at all. The files to read: `core/include/bdsm/assemblies/piano_sleep.hpp` (when), and
 "Sleep" in `piano.hpp` (what happens then).
 
 **When.** Listening does not tell: two partials that beat can be silent together and come back. The energy does. An unplayed
@@ -1859,7 +1891,7 @@ leaves the ends of its strings standing a little off the board, and that energy 
 
 Tests, with the quiet keys and today's `main`: ctest 1030 of 1030, those with threads included, pytest 960 passed and 5 skipped.
 
-`pmrender`'s `sleep.enabled` now does what it says, and `Piano.asleep` and `books["slept"]` tell Python.
+`bdsmrender`'s `sleep.enabled` now does what it says, and `Piano.asleep` and `books["slept"]` tell Python.
 
 ### Quiet keys: a sub-stepped key that nothing touches takes a shorter step, bit for bit (ADR-0003 4.4) — merged as d4f9d0e (PR #53)
 
@@ -1868,7 +1900,7 @@ are at the strings. The rest of the time, which is nearly always, a key's string
 A6, and with the resting hammers gone (P2) that path was two thirds of the whole piano's time. A key is now *quiet* while
 a certificate shows that none of its contacts can close, and then takes the same path with everything left out that nobody
 reads. No bit changes, in the serial step or in the job path. The file to read is
-`core/include/pm/junctions/cluster_quiet.hpp`; the pass over the modes is `substep_quiet.hpp`.
+`core/include/bdsm/junctions/cluster_quiet.hpp`; the pass over the modes is `substep_quiet.hpp`.
 
 **What it does to the time** (the M2 Pro in use, a load of 22 to 63; the whole piano of A5, 468 strings, double, 48
 kHz, the data before PR 57, whose table has 39 sub-stepped keys instead of 48; the three builds' runs in turns, the fastest of
@@ -1887,10 +1919,10 @@ five rounds; microseconds a sample, which lasts 20.8):
 
 So on four threads the whole piano is computed faster than it is heard, for the first time. What does not fit yet is the
 strike of a loud chord: those blocks of 2.7 ms take 1.7 times as long as they last. (One thread: `BM_Piano`. Four threads:
-the engine session's piano in `bench/pm_threads`, on its branch `m3/piano-jobs`, merged into each of the three trees in a
+the engine session's piano in `bench/bdsm_threads`, on its branch `m3/piano-jobs`, merged into each of the three trees in a
 scratch copy; A5's piano on `main` has no job path yet.)
 
-In `pm_bench`, one key of C4 with its six strings, a sample: 1.42 → 0.67 µs with the damper lifted, 0.77 → 0.52 with the
+In `bdsm_bench`, one key of C4 with its six strings, a sample: 1.42 → 0.67 µs with the damper lifted, 0.77 → 0.52 with the
 damper down (`BM_SubstepIdleLayout/0/0` and `/0/1`, the path it had, against `BM_SubstepQuietLayout`). `BM_JobChord` 1118
 → 688, `BM_SubsteppedKey/2/0` 18.5 → 10.2, `BM_DampedSubsteppedKey/60/4/0` 59.8 → 37.1. Keys that are being struck and
 keys at the host rate stay within the spread of a busy machine (10%), `BM_TopChordFF` and `BM_ProxyChord` among them.
@@ -2206,7 +2238,7 @@ your permission of that day: "i give you permission to approve all minor changes
 damper that stops C3 in 0.1 s; with such a damper the piano gives 31.4 dB (28.4 in all). The table approved with
 question 3 stops C3 in 0.26 s, and question 4 says that the thresholds "are re-measured with the damper of Q3 at step
 A7". So partial 2 is asked for 20 dB like the whole string: `DESIGN.md`'s T9, a note at ADR-0002's question 4, and
-`tools/pmtools/analysis/t9.py` say so. **T9 passes**, the first of M3's own tests to do so on the whole piano.
+`tools/bdsmtools/analysis/t9.py` say so. **T9 passes**, the first of M3's own tests to do so on the whole piano.
 
 **Tests:** `tests/python/test_piano_physics.py`, 12 cases; T3's five seconds are marked slow (71 s here). The full
 run: ctest 973 of 973 (one skipped), pytest 916 passed, 5 skipped.
@@ -2219,14 +2251,14 @@ Most of a piano's hammers rest most of the time, and the step looked at every on
 through the *live set*: the hammers that move, and those whose felt a string could reach. A hammer at rest leaves with
 its contacts while a bound shows that none of them can close, and comes back by itself, at a step's start or in the
 middle of a solve. Its contacts' compressions go on being integrated (3.4), and no bit of the step changes, in the
-serial step or in the job path. The file to read is `core/include/pm/junctions/cluster_live.hpp`: its overview has
+serial step or in the job path. The file to read is `core/include/bdsm/junctions/cluster_live.hpp`: its overview has
 what is skipped and why the bits stay, the bound with its proof, and what brings a key back. Branch `m3/p2`, on `main`
 at f335858.
 
 **What it does to the time** (the M2 Pro in use, a load of 17 to 22; double, 48 kHz; before is P3.6's head 6ea817d,
 the two builds' runs interleaved; microseconds a sample, medians of 5 rounds; a sample lasts 20.8):
 
-| Load (`bench/pm_threads`) | One thread | Four threads |
+| Load (`bench/bdsm_threads`) | One thread | Four threads |
 | --- | --- | --- |
 | 468 strings, 88 hammers at rest | 42.6 → 34.7 | 26.1 → 16.1 |
 | the same with 8 hammers | 34.4 → 33.5 | 15.1 → 14.4 |
@@ -2236,7 +2268,7 @@ the two builds' runs interleaved; microseconds a sample, medians of 5 rounds; a 
 
 So 88 hammers cost what the struck ones cost. The worst block of the chord with 88 hammers on four threads goes from
 808% of its period to 149%, against 135% with its own 8; blocks over their period, from every one to 9 in 100. In
-`pm_bench`: `BM_ProxyIdle/88` 43.6 → 34.5 and `/8` 34.3 → 33.2; `BM_ProxyChord/88/0` 177.7 → 46.8, `/8/0` 43.9 → 45.4
+`bdsm_bench`: `BM_ProxyIdle/88` 43.6 → 34.5 and `/8` 34.3 → 33.2; `BM_ProxyChord/88/0` 177.7 → 46.8, `/8/0` 43.9 → 45.4
 and `/8/1` 44.6 → 46.7 (the 3 to 5% there are the bounds of hammers caught while the bridge still shakes, about one a
 sample); `BM_PedalLift/1` 11.2 → 8.7 and `BM_StrikeMove/1` 3.10 → 0.86, whose contacts' rows are now made when a loop
 asks for them. The rest of the table stays within its spread. (The table is of the code before the last two rounds'
@@ -2306,15 +2338,15 @@ test).
 hammers, is most of the whole piano's time. That step can be made smaller exactly, too, by the same bound: next, on a
 branch of its own.
 
-### A7, first half: the piano from Python and `pmrender`, and its first renders (ADR-0002 8.4) — merged as 5b92c23 (PR #40)
+### A7, first half: the piano from Python and `bdsmrender`, and its first renders (ADR-0002 8.4) — merged as 5b92c23 (PR #40)
 
-`uv run pmrender scenes/piano.json --midi piece.mid --out piece.wav` plays a MIDI file on all 88 keys. Built on A5.
+`uv run bdsmrender scenes/piano.json --midi piece.mid --out piece.wav` plays a MIDI file on all 88 keys. Built on A5.
 Tier: API, validation written with the code, a fuzz test and one check. The commits: 09d9413, the bindings, the
 renderer and the takes; 221489a, refusals in the scene's words and the fuzz tests; 36712b4, what the check found; and
 this entry.
 
-**What** (`bindings/python/piano.cpp`, `tools/pmtools/render/`, `scenes/`):
-- *`pmcore.PianoF`, `PianoD`* (`Piano` is the audio path's) and *`PianoSpec`*, edited in place from
+**What** (`bindings/python/piano.cpp`, `tools/bdsmtools/render/`, `scenes/`):
+- *`bdsmcore.PianoF`, `PianoD`* (`Piano` is the audio path's) and *`PianoSpec`*, edited in place from
   `default_piano_spec`. `render(n, events)` takes MIDI messages with their offsets and gives the two channels after
   the limiter; asked for them, also the energy balance of every step, what board, network and case each give, and one
   key's force, compression and energy. A spec the piano cannot be built from raises `ValueError` with the field and
@@ -2404,7 +2436,7 @@ The parts existed one by one; this step joins them. It begins ahead of string sl
 every string awake. Tier: physics, adversarial rounds. The commits: 3a0eb33, the piano and its tests; 3f37407, what
 the check's first round found; a7cc57b, what the second did; and this entry.
 
-**What** (`core/include/pm/assemblies/piano*.hpp`, `core/src/piano*.cpp`):
+**What** (`core/include/bdsm/assemblies/piano*.hpp`, `core/src/piano*.cpp`):
 - *`Piano<T>`*: 88 hammers, 234 strings in two polarizations, 69 dampers, the two-axis bridge on the stand-in board,
   its high band and network, the case and the control layer, as one coupled step a sample. The strings stand in the
   order of their bridge rows (ADR-0003 4.2). At 48 kHz 40 keys step at the host rate and 48 in sub-steps.
@@ -2502,7 +2534,7 @@ together. What is open when it lands, the numbers of CI's first runs and of the 
 closing entry.
 
 **The validators with threads on** (`scripts/validate_threads.sh`, a step of CI's `plugins` jobs). pluginval and auval
-run on PM Piano in its test mode, where every block is opened for exactly N threads, and after each run
+run on BDSM Piano in its test mode, where every block is opened for exactly N threads, and after each run
 `scripts/check_pool_report.py` reads the plug-in's own report: every block at N, every worker ready and in its class,
 joining blocks and running units, and no line from an instance that did not see the mode. The rules that protect the
 audio thread let it play alone with the same samples, so without the report a plug-in whose threads never started
@@ -2524,7 +2556,7 @@ plug-in's own in a host, against 24 lives and a few seconds in each run of the t
 time without asking, the workgroups', the real-time pool's and the plug-in's run in `macos-pools` and `plugins`. The
 lives are the same every night. What a night adds is other timing of the threads, not other orders of calls.
 
-**The night script has an end now.** `PM_MEASURE_UNTIL=06:25 scripts/measure_pools.sh short` stops at that time, since
+**The night script has an end now.** `BDSM_MEASURE_UNTIL=06:25 scripts/measure_pools.sh short` stops at that time, since
 the pools' session runs last in the measurement night. The run that is going then is stopped, and keeps what it had
 measured; the log names it and those left out. Shown on stand-ins for the programs.
 
@@ -2541,14 +2573,14 @@ lines of it could not be written; both fail now.
 | The host's workgroup (AU's ring) and the private interval with its driver (VST3) | P6.3, P6.5 | A device change with the last reference to a workgroup (mutant W15), clocks that disagree, 24 random lives on a libdispatch that checks every call. The Standalone's own device changes are for you to make by hand, Live is A9's |
 | MMCSS on Windows | | Dropped with Windows (2026-12-07) |
 | Linux | P6.2, P6.5 | CI plays the real-time pool under `SCHED_FIFO`, with the limit raised. Where the system refuses that class, the audio thread plays the block alone. CI's other jobs run the pool with ordinary workers, which only the test mode allows |
-| pmrender and pmcore, with no real-time cap and the same bits | P6.6 | `threads=` on pmcore's keys and `pmrender --threads`: every array and every file the same bytes at 2, 4 and 8 threads as at one, and 45,345 arrays of random keys at 2 to 16 |
+| bdsmrender and bdsmcore, with no real-time cap and the same bits | P6.6 | `threads=` on bdsmcore's keys and `bdsmrender --threads`: every array and every file the same bytes at 2, 4 and 8 threads as at one, and 45,345 arrays of random keys at 2 to 16 |
 | The scheduling-class rule: workers in their caller's class, or none | P6.2, P6.5 | The real-time pool's workers join nothing until the caller's class is known and theirs; a render's thread is never taken for a live one (mutant W17). A render's own pool has ordinary workers from its first block |
 | `prepare(…, Executor*)` | P6.4 | The stub's keys as jobs have the serial render's bits at 1 to 8 participants, by a test that sees what the rounding drops |
 | The wake exception and its checks | P6.1 to P6.5 | A probe counts what the block's threads ask of the system: at most one wake a block on the caller, one park on each worker, the workgroups' calls outside the regions |
 | Threads on demand | P6.4, P6.5 | A block with nothing to share wakes nobody, and `auto` lets the instrument say how many a block needs. The cost model for the piano is A8's |
 | A budget of threads for the whole process (the plan) | P6.1, P6.5 | Three threads asking at once never hold more than its total, and two instances of the plug-in share it |
 | The stall detector and the adaptive cap | P6.2, P6.5 | They fire on a held worker and not on slow work. **Open:** how often they fire with nothing wrong, from the pools' night (P6.7) |
-| `pthread_atfork` | P6.1, P6.6 | Forks from a quiet pool, inside a job and inside a block: the child plays alone and never waits. `pmcore` installs the handler: a child forked while threads render refuses the keys in use and renders the others, with the same bits |
+| `pthread_atfork` | P6.1, P6.6 | Forks from a quiet pool, inside a job and inside a block: the child plays alone and never waits. `bdsmcore` installs the handler: a child forked while threads render refuses the keys in use and renders the others, with the same bits |
 | Affinity-first claims measured on a quiet machine | P6.7 | **Open:** P3's night, whose script runs P6.7's second program last |
 | Exit: the validators with threads on in a virtual machine with 3 processors | here | Above |
 | Exit: `plugins-rtsan` with the real-time pool | P6.5 | Above |
@@ -2577,7 +2609,7 @@ up. For that freedom a unit is claimed before it runs, and the claims cost time.
 a quiet machine, and names a static gang, in which nobody helps and nobody claims, as a possible fast path if it is
 too high.
 
-**What** (`bench/pm_pools/pm_pools_claims.cpp`; `scripts/measure_pools.sh claims`): the typical piano scene (468
+**What** (`bench/bdsm_pools/bdsm_pools_claims.cpp`; `scripts/measure_pools.sh claims`): the typical piano scene (468
 strings, 308 with their dampers on; the board whole and split 4 by 4) on P6.7's live host, at 2 to 8 participants, and
 at one for the scale, with the units given out in three ways:
 - *affinity*, as the engine has it;
@@ -2622,7 +2654,7 @@ blocks:
 
 From 5 participants on, some of them run in the other cluster of cores, and no way is faster there than at 4.
 
-**In P3's night** its script runs this last (`PM_NIGHT_LAST="scripts/measure_pools.sh claims"`): twelve rounds of the
+**In P3's night** its script runs this last (`BDSM_NIGHT_LAST="scripts/measure_pools.sh claims"`): twelve rounds of the
 44 configurations, about 65 minutes. It takes no lock and changes no setting.
 
 **A test of P6.5's mended.** "caller class: an ended thread's port in other hands" failed once in PR 35's CI: the port
@@ -2631,7 +2663,7 @@ name that it waits for did not come in 30 seconds. The system hands out the name
 the 64, the name lay under them for good. So it went in 5 of 600 runs here, each in a process of its own, and with the
 wait in none of 2,000. The code it tests is as it was.
 
-**Tests:** ctest 937 of 937 (`pm_pools_claims_smoke` is new), pytest 719 passed and 2 skipped (M2 Pro, dev, under the
+**Tests:** ctest 937 of 937 (`bdsm_pools_claims_smoke` is new), pytest 719 passed and 2 skipped (M2 Pro, dev, under the
 lock).
 
 - Renders: none.
@@ -2642,12 +2674,12 @@ P6's measurement sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7 and 
 from 98f7e7d. Report-only: a program and a script, no change to the engine or the pools. The numbers of record come
 from the night that you pick; the ones below are dry runs', taken while the machine worked.
 
-**What** (`bench/pm_pools/`, `scripts/measure_pools.sh`):
+**What** (`bench/bdsm_pools/`, `scripts/measure_pools.sh`):
 - *A live host* (`live_host.hpp`): a real-time thread that sleeps until each period begins, in a workgroup interval of
   its own, as a DAW's does; the pool's workers in the host's workgroup, in the pool's private interval or in none. A
   block computes a load shaped like the typical piano scene (1.06 cores, a tenth of it serial, a job every 32
   samples), or StubPiano's 88 keys.
-- *`pm_pools_live`* has four measurements: `wake` (what a block pays for its workers, at 32 to 1,024 samples, 1, 3 and
+- *`bdsm_pools_live`* has four measurements: `wake` (what a block pays for its workers, at 32 to 1,024 samples, 1, 3 and
   7 workers, each kind of workgroup: the wake, the first and the last worker in, the processor time of everyone, the
   cores they ran on, how long they spin after the last job); `stall` (how often the stall detector and the adaptive
   cap act with nothing wrong, quiet and beside 4, 8 and 12 busy threads); `priority` (the workers' current priority
@@ -2655,7 +2687,7 @@ from the night that you pick; the ones below are dry runs', taken while the mach
   without an empty block every 80 ms that keeps the interval warm, and what that costs an idle instance), for the
   piano's load, for twice as much of it (a block of about 1.9 ms on 4 threads, as long as the piano's may be) and for
   the stub's keys. ctest runs a moment of each.
-- *The night's script* runs these and the pools' short benches (`pm_pool_bench`: a wait's cost, the rest rule's) one
+- *The night's script* runs these and the pools' short benches (`bdsm_pool_bench`: a wait's cost, the rest rule's) one
   after another, each to a log and a CSV file with the machine's state beside it: `full` takes about 7.1 hours,
   `short` about 2.3 hours, `dry` 3 and a half minutes. It changes no setting of the Mac, does not start on battery,
   stops a run that takes far too long, and goes on after one that fails; what a run had measured by then is kept.
@@ -2704,7 +2736,7 @@ left open, and it does so whether the silence lasted 0.15 or 8 s. The slow block
 thread's own core ran slowly: at 51-71% of its full speed in all ten of the heavier load. The night takes 20 rounds of
 it.
 
-**Tests:** ctest 936 of 936 (`pm_pools_live_smoke` is new and takes 14 s), pytest 719 passed and 2 skipped (M2 Pro,
+**Tests:** ctest 936 of 936 (`bdsm_pools_live_smoke` is new and takes 14 s), pytest 719 passed and 2 skipped (M2 Pro,
 dev, under the lock).
 
 **Not in the program:** `wfe` against `isb` (optional in the plan: left out); a `.noindex` build folder (not used, so
@@ -2745,13 +2777,13 @@ Eleven planted defects are caught, nine in the cap's case 10 times of 10. ctest 
 about 100 ("real-time priority 97", which CI only reports; it passed four times when run again); pytest 904 passed, 5 skipped. Open: a
 machine that gives background work no core for seconds can still outlast a bounded wait; Linux and ThreadSanitizer have run in CI only.
 
-### P6.6: pmcore's keys on threads, `pmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 8b2bc17 (PR #36)
+### P6.6: bdsmcore's keys on threads, `bdsmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 8b2bc17 (PR #36)
 
 P6's step for Python (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.6), cut from P3.6's branch, whose keys it binds.
 Tier: API, validation written with the code and one check. No code of the core or of the pools changes. The commits:
 f8c4d9e, the code and its tests; c5a5fd8, what the check found; and this entry.
 
-**What** (`bindings/python/`, `tools/pmtools/render/`):
+**What** (`bindings/python/`, `tools/bdsmtools/render/`):
 - *`threads=` on `StringKey` and `BridgeKey`*, float and double, 1 by default. A render's work is shared among the
   thread that calls it and N - 1 of the key's own. Each key has a pool of its own (`OfflinePool`, `key_pool.hpp`),
   since Python renders separate keys on threads of its own and a pool has one caller at a time. The workers sleep
@@ -2759,7 +2791,7 @@ f8c4d9e, the code and its tests; c5a5fd8, what the check found; and this entry.
 - *A render in blocks.* The executor's contract wants a block around the jobs, and a render has none of its own, so
   `render()` makes blocks of 1,024 samples. The calling thread's quality of service is raised to its workers' for the
   length of the call.
-- *`pmrender --threads N`*, 1 by default until the piano (A7; decision 6(a)). `pmcore.performance_cluster_cores()`
+- *`bdsmrender --threads N`*, 1 by default until the piano (A7; decision 6(a)). `bdsmcore.performance_cluster_cores()`
   reads the count that default will become.
 - *Forks.* The fork guard is installed as the module is imported. In a child of `fork()`, a key made before it
   renders on its caller alone, with the same bits, and a key made there has threads of its own. The keys' and the
@@ -2774,7 +2806,7 @@ Python fork tests run on Linux alone in CI, as the plan has it, and by hand here
 
 **Level 0:** every array of every render, compared as bytes, at 2, 4 and 8 threads against one: the four key types at
 the host rate and with 4 sub-steps, audited and not, renders of 0 to 1,500 samples around the block's length with
-strikes between them. The units of work add up to the same number at every count. `pmrender`'s WAV and telemetry are
+strikes between them. The units of work add up to the same number at every count. `bdsmrender`'s WAV and telemetry are
 the same files at `--threads` 1, 2, 4 and 8. A forked child's renders are the parent's.
 
 **The check** (one reviewer, on f8c4d9e): 45,345 arrays of 897 random keys at 2 to 16 threads equal to one thread's, a
@@ -2817,12 +2849,12 @@ renders an idle one of each.
 **Open questions and what to watch:**
 - *One atomic word does not lend priority.* A thread that waits for a key held by a thread of a lower class does not
   raise it, as macOS's mutex would. A threaded render raises itself; a render on one thread does not.
-- *`pmrender`'s default count* is A7's, with the first piano to measure it on.
+- *`bdsmrender`'s default count* is A7's, with the first piano to measure it on.
 - Renders: none (P6.6 adds no sound).
 
 ### P6.5: the plug-in's worker pool (ADR-0003 5.4 to 5.6, 5.8; P6's plan) — merged as 98f7e7d (PR #33)
 
-P6's sixth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.5), from 4edf157. The API tier. PM Piano's
+P6's sixth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.5), from 4edf157. The API tier. BDSM Piano's
 instrument is still the stub, so what runs on the threads is its 88 keys; the piano comes at A9.
 
 The commits:
@@ -2831,8 +2863,8 @@ The commits:
   174eb86: the setting read while an instance plays, if the user says so; a0672db and 3911aef: four tests that asked
   too much of a busy machine (below), and the threads' numbers printed in CI; and this entry.
 
-**What a user gets.** PM Piano plays on several threads if its work needs them. How many is one setting per user, not
-per project: the `threads` entry of `PM Piano.settings` (README, "Plugins"): `auto` (the default), `off`, or 2 to 8.
+**What a user gets.** BDSM Piano plays on several threads if its work needs them. How many is one setting per user, not
+per project: the `threads` entry of `BDSM Piano.settings` (README, "Plugins"): `auto` (the default), `off`, or 2 to 8.
 The plug-in reads the file when the host prepares it and never writes it; the editor that will set it comes with M11.
 Whether a change counts while it plays is a setting too (your decision of 2026-12-22: "do both and that could be a
 macro/config setting, whether thread number should be read live or the start"): `threads_read = start`, the default,
@@ -2857,7 +2889,7 @@ hold from the next block on, and more than that from the next prepare.
 - *The report.* All of these rules lower a block's participants in silence, so all of it is counted, said in the log
   when something acted, and written as one line of JSON per prepare-to-release span if a folder is set.
   `scripts/check_pool_report.py` reads the lines and fails a run whose threads were not at work.
-- *The test mode* (`PM_PIANO_TEST_POOL=offline:N`, `realtime:N` or `realtime-normal:N`): every block at exactly N, the
+- *The test mode* (`BDSM_PIANO_TEST_POOL=offline:N`, `realtime:N` or `realtime-normal:N`): every block at exactly N, the
   rules only counting. The shipped binary has it, so CI validates what ships.
 
 **Level 0:** the plug-in's output with workers is the serial engine's, bit for bit, in every mode, at every count the
@@ -2991,7 +3023,7 @@ stub) and with A9 (on the piano).
 The commits:
 - 223d439: the facade; cc256f6: StubPiano's job, with its tests, two mutants, the benchmark and CI; and this entry.
 
-**What** (`core/include/pm/engine/`, `core/src/`):
+**What** (`core/include/bdsm/engine/`, `core/src/`):
 - *The facade takes an executor.* `prepare(rate, max_block, &executor)`; with none, as before, everything runs on the
   calling thread. Each `process()` is one block on it, opened before the block's events and closed before the limiter,
   which shares nothing. A block with nothing to share opens none, so it wakes nobody.
@@ -3092,7 +3124,7 @@ with Linux's look given to this Mac's pool, and a random pause before each block
 P6's fourth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.3), from 4b84e11 with `main` merged in at
 0cc7d17 (PR #26). The API tier: validation written with the code, a random life on a pretend libdispatch and
 one check, a workflow of three agents, its findings fixed in one batch. No core file changes and there is no
-JUCE. The new code is a target of its own, `pm::pools_workgroups`, which links AudioToolbox; pmcore links no
+JUCE. The new code is a target of its own, `bdsm::pools_workgroups`, which links AudioToolbox; bdsmcore links no
 framework, and a test reads that from its load commands.
 
 The commits:
@@ -3159,7 +3191,7 @@ The commits:
   the render context changes.
 - *W15 under RealtimeSanitizer* runs on the ring alone: with workers running jobs, libdispatch ends the mutant's
   process first, at a worker's leave.
-- *That pmcore loads no framework* is read from the module's file, not from a running process: uv's Python loads
+- *That bdsmcore loads no framework* is read from the module's file, not from a running process: uv's Python loads
   AudioToolbox itself.
 
 **The check's findings** (2026-12-22, on 1dc61d5: two reviewers, one of the code and one of its evidence, then one
@@ -3262,7 +3294,7 @@ The 12 controls pass. P6.3's own four, all on the pretend libdispatch:
   own, `mutant_W15_free`);
 - W16, the interval's start stamped with the duration counter.
 
-**Report-only numbers** (`pm_workgroup_bench`, the release build at 59a1a62; 7 rounds under the lock, the 1-minute load
+**Report-only numbers** (`bdsm_workgroup_bench`, the release build at 59a1a62; 7 rounds under the lock, the 1-minute load
 5.0-6.0 at the rounds' starts; `artifacts/m3/p6/p6-3/logs/bench.log`), medians in us with the 99th percentile in
 parentheses:
 - *The calls alone,* on a real-time thread:
@@ -3336,7 +3368,7 @@ The commits:
 - 7266937: the priority test's control in sanitizer builds; e5ed9a7: two faults of the bench (below);
 - c13ac25: the tests' run-on loops bounded by time, after CI's eighth run (below); and this entry.
 
-**What** (`pools/`, header-only, `pm::pools`):
+**What** (`pools/`, header-only, `bdsm::pools`):
 - *`timed_spin.hpp`:* `counter_now()` (arm64's CNTVCT_EL0; an invariant TSC on x86-64, its rate
   measured once per process over 10 ms; a spin count where neither is usable, reported) and
   `TimedSpin`: SpinWait's spin, with participant 0's waits on claimed units timed once they outlast 64
@@ -3516,7 +3548,7 @@ bits are the twin's.
 - W7 and W8 are ctest's: W7 does not compile (`mutant_W7_compile`, in every ctest run) and
   RealtimeSanitizer stops W8 (`mutant_W8_wake`, CI's Linux rtsan job).
 
-**Report-only numbers** (`pm_pool_bench`, the release build at e5ed9a7; 7 interleaved rounds under the
+**Report-only numbers** (`bdsm_pool_bench`, the release build at e5ed9a7; 7 interleaved rounds under the
 lock, the 1-minute load 3.8-4.9 at the rounds' starts; `artifacts/m3/p6/p6-2/logs/ev2-bench.log`):
 - *A wait's cost* on one thread, medians in ns, with minima in parentheses:
 
@@ -3727,13 +3759,13 @@ The commits:
 - f602899: `escape.hpp`, the escapes' marks moved out of `park_wait.hpp` byte for byte;
 - b21e787, a671fb7, 3e4a14e: `topology.hpp`, `fork_guard.hpp` and `thread_class.hpp`, with
   `test_pool_platform.cpp`;
-- 64fc16b: `pm_pool_facts` and the "Pool facts" step in CI's pool jobs and `ci_local.sh`;
+- 64fc16b: `bdsm_pool_facts` and the "Pool facts" step in CI's pool jobs and `ci_local.sh`;
 - b23a489, 71f696c, 6377a56: fixes from builder 1's own review;
 - 16f698d: `block_pool.hpp` (`BlockPool<Wait, Holds>`, `OfflinePool`), its header check and the first
   four cases; 053b7bb: comments;
 - 9f4e5ab: a defect the tests found in the pool, fixed (below, for review);
 - 1415781: `test_block_pool.cpp`'s 22 cases on both pools, with `block_pool_fixture.hpp`;
-- a0086c0 and ef93b02: the mutants W1-W6 as checked patches; 65c168c: `pm_pool_bench`; e2d3bf0:
+- a0086c0 and ef93b02: the mutants W1-W6 as checked patches; 65c168c: `bdsm_pool_bench`; e2d3bf0:
   CI's notes;
 - c30f697: this entry, before the check;
 - the check's findings, fixed in one batch (below): 7d00ba5 (the write-up, comments only), afea784
@@ -3746,7 +3778,7 @@ wait, run time and 1-minute load beside its output), `mutants.md` and `bench/`. 
 differs only by 37afb15's two comment lines; P6.1 adds no job arithmetic. In all +7,666 lines in 28
 files before this entry (the plan: about 6,500); +7,902 in the same 28 files with the check's fixes.
 
-**What** (`pools/`, header-only, `pm::pools`; the plan's interface names where it has them):
+**What** (`pools/`, header-only, `bdsm::pools`; the plan's interface names where it has them):
 - *`block_pool.hpp`:* `BlockPool<Wait, Holds>`, an `rt::Executor` with the test pool's mechanics and
   none of its controls, and `OfflinePool = BlockPool<ParkWait<UnitCount>>`.
   - The block word `(seq << 2) | (rejoin << 1) | open` (seq 1 .. 2^30 - 2, never 0; the largest even,
@@ -3774,7 +3806,7 @@ files before this entry (the plan: about 6,500); +7,902 in the same 28 files wit
   touch, `ScopedInteractiveQos`. *`topology.hpp`*: the tiers by index, each key with its fallback;
   Linux's affinity count. *`fork_guard.hpp`*: `pthread_atfork` once; the child only increments an
   epoch. *`escape.hpp`*.
-- *Tools:* `pm_pool_facts` (the platform facts P6 reads from CI's logs) and `pm_pool_bench` (the
+- *Tools:* `bdsm_pool_facts` (the platform facts P6 reads from CI's logs) and `bdsm_pool_bench` (the
   report-only numbers below), each with a smoke run in ctest.
 - *Departures from the plan's interface*, for code review: `install_fork_guard()` returns a `Status`;
   `WorkerSetup` has no `period_s` yet (P6.2's); the pool's constructor takes a `PoolTiming` (spin cap,
@@ -3842,7 +3874,7 @@ real headers' checks) pass in both builds. Two throwaway mutants of the pool's o
 too, not kept as patches: 9f4e5ab reversed (R1: the rejoin case, no worker in the second job) and
 `end_block` without its seq check (S1: the statistics' sequence, the late worker counted).
 
-**Report-only numbers** (`pm_pool_bench`, the release build at e2d3bf0; 7 interleaved rounds under the
+**Report-only numbers** (`bdsm_pool_bench`, the release build at e2d3bf0; 7 interleaved rounds under the
 lock, the 1-minute load 6.96-7.58 at the rounds' starts; `artifacts/m3/p6/p6-1/bench/summary.md`).
 Medians, with minima in parentheses, in microseconds, for W = 1, 3 and 7 workers:
 
@@ -3862,7 +3894,7 @@ the job. Back to back, 19 rests per worker in each 2 s (one per `rest_after` and
 one blocking, 0.475% of the workers' blocks. Nothing was left untimed: every worker parked in time and
 entered every job.
 
-**Facts measured here** (`pm_pool_facts` and builder 1's checks; M2 Pro, macOS 27.0.1): 2 tiers, 8
+**Facts measured here** (`bdsm_pool_facts` and builder 1's checks; M2 Pro, macOS 27.0.1): 2 tiers, 8
 performance cores in clusters of 4, 12 CPUs, from sysctl; the commpage's user-timebase mode 3 (Apple's
 counter `S3_4_C15_C10_6`); `cntvct_el0` and `cntfrq_el0` readable (24 MHz), and `mach_absolute_time`
 minus `cntvct_el0` equals the commpage's offset; a time-constrained thread reads QoS 0 and is refused a
@@ -4048,7 +4080,7 @@ checks held, and the spin pool's workers rested.
   any edit to `block_pool.hpp` above their lines (`artifacts/m3/p6/p6-1/make_w_patches.py` regenerates
   them).
 - *Not added:* the lifecycle fuzz at full length in the nightly fuzz-full job (the plan's CI table has
-  it for P6 as a whole; `PM_P6_FUZZ_SEEDS` and `PM_P6_FUZZ_STEPS` set its length); R1 and S1 as patches
+  it for P6 as a whole; `BDSM_P6_FUZZ_SEEDS` and `BDSM_P6_FUZZ_STEPS` set its length); R1 and S1 as patches
   (the plan's W numbers from W7 on are P6.2's and later).
 - *The facts step's first CI logs* (PR #20's first run) answer the plan's "Facts P6.1's first CI run
   reads", for P6.2 to read before it fixes the counter and the Linux FIFO path. Among them:
@@ -4068,10 +4100,10 @@ the minimum (ADR-0003 5.6; your answer to its question 6(b), 2026-12-07): the po
 built for its SDK's macOS 27 (`minos 27.0` from Apple clang 21, Homebrew clang 23 and GCC 16
 alike), and a call to an API newer than macOS 11 went unnoticed. 6e50893:
 - `CMakeLists.txt`: `CMAKE_OSX_DEPLOYMENT_TARGET` 11.0, set before `project()` as a cache entry, so
-  that the core, the tests, the benchmarks, pmcore and the plugins build alike. A `-D` value is
+  that the core, the tests, the benchmarks, bdsmcore and the plugins build alike. A `-D` value is
   kept; an empty one, which CMake left in every tree configured before, is replaced, so an existing
   build tree takes 11.0 at its next configure (and rebuilds everything once).
-- `pyproject.toml`: the same value as a scikit-build-core define, so that pmcore's wheel is tagged
+- `pyproject.toml`: the same value as a scikit-build-core define, so that bdsmcore's wheel is tagged
   `macosx_11_0_arm64` (scikit-build-core reads the target from its defines or the environment,
   never from `CMakeLists.txt`; the wheel was tagged `macosx_27_0_arm64`).
 - No preset, CI job or script set a target, so none changed. Linux and the Cortex-M7 build ignore
@@ -4082,8 +4114,8 @@ The commit message has the details and numbers; the logs, JSON and tables are in
 
 | Check | Result |
 | --- | --- |
-| `scripts/ci_local.sh`'s default jobs, and embedded, plugins and plugins-rtsan, with `PM_CMAKE_ARGS=-DPM_WERROR=ON` | No availability error, and 0 compiler warnings on macOS. ctest: apple (dev) 560/560, release 560/560, float 558/558, rtsan 559/559, gcc 560/560 (in each, one test skips by design outside Debug), asan 557/557, tsan 41/41 (two skip by design). lint: clang-format and ruff clean; clang-tidy 23's 228 style findings are the base's, line for line. python: pytest 612 passed, 2 skipped (no test is marked slow: the whole suite), the reference renders; python-float: sample type float, 612 passed, 2 skipped. plugins: 19/19 plugin-layer tests, pluginval at strictness 8 on the VST3 passed; plugins-rtsan (Homebrew clang 23 for C and C++): 19/19. embedded in CI's form, without -Werror (with it, the base and this tree stop on the same 9 errors): its 33 GCC warnings, the three ELFs' text, data and bss and the `nm` checks are the base's |
-| The binaries | `minos 11.0` (sdk 27.0): the tests, `pm_bench`, pmcore (both precisions), the VST3, the AU and the Standalone. The core's 14 release objects equal the base's byte for byte but one byte each, LC_BUILD_VERSION's minos (27 to 11). Outside the core, libc++'s headers instantiate the iostream classes and `bad_function_call`'s vtable in the binary (the system's libc++ has them from macOS 12.3 and 15.4: `pm_bench` +7.1 KB), and the linker writes classic dyld info where it wrote chained fixups |
+| `scripts/ci_local.sh`'s default jobs, and embedded, plugins and plugins-rtsan, with `BDSM_CMAKE_ARGS=-DBDSM_WERROR=ON` | No availability error, and 0 compiler warnings on macOS. ctest: apple (dev) 560/560, release 560/560, float 558/558, rtsan 559/559, gcc 560/560 (in each, one test skips by design outside Debug), asan 557/557, tsan 41/41 (two skip by design). lint: clang-format and ruff clean; clang-tidy 23's 228 style findings are the base's, line for line. python: pytest 612 passed, 2 skipped (no test is marked slow: the whole suite), the reference renders; python-float: sample type float, 612 passed, 2 skipped. plugins: 19/19 plugin-layer tests, pluginval at strictness 8 on the VST3 passed; plugins-rtsan (Homebrew clang 23 for C and C++): 19/19. embedded in CI's form, without -Werror (with it, the base and this tree stop on the same 9 errors): its 33 GCC warnings, the three ELFs' text, data and bss and the `nm` checks are the base's |
+| The binaries | `minos 11.0` (sdk 27.0): the tests, `bdsm_bench`, bdsmcore (both precisions), the VST3, the AU and the Standalone. The core's 14 release objects equal the base's byte for byte but one byte each, LC_BUILD_VERSION's minos (27 to 11). Outside the core, libc++'s headers instantiate the iostream classes and `bad_function_call`'s vtable in the binary (the system's libc++ has them from macOS 12.3 and 15.4: `bdsm_bench` +7.1 KB), and the linker writes classic dyld info where it wrote chained fixups |
 | Leg B (`scripts/level0/run.sh eaa8e8e`; the base's trees `minos 27.0`, the work tree's 11.0) | tests: 558 in common in double and in float, 0 digests differ, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes in each tree. One status differs, in float: `mutant_M6a_straggler`, the planted protocol defect that must fail, ended in its watchdog (status 3) in the base and in its failed REQUIRE (Catch2's 42) in the work tree; it ends either way in both trees (160 runs: 42 in 6 of 80 base runs, 8 of 80 work runs). Scenes (quick): 108 runs per tree, 14,675,589,760 values, 0 differ both ways. Renders: 17, 0 differ |
 | A/B (read-tests.md 5.1, report-only): `BM_EngineStub` /0, /10, /88 and `BM_DamperTypical` /0, /2, 10 interleaved rounds of 3 x 0.5 s, release, double | head/base, min 0.991-1.006 (geomean 0.996), median 0.997-1.005 (geomean 1.003); the 1-minute load 4.72-7.34 over the 20 runs (median 5.40), each round's in the commit message. The whole suite once per binary: 215 compared with `bench/baseline.json`, none above +15%; its five largest single-run differences, in 6 interleaved rounds: min 0.987-1.015, median 0.983-1.003 |
 
@@ -4194,7 +4226,7 @@ declaration in five classes.
     compared again by hash.
   - A failure names scene, length, precision, FTZ or IEEE, P, policy, seed, segmentation and
     audits, then the sample, quantity, index and both values in hex.
-  - Sizes come from `PM_T21_SIZE`, `PM_T21_MAX_P`, `PM_T21_SEEDS` and `PM_T21_SCENE`. A value that
+  - Sizes come from `BDSM_T21_SIZE`, `BDSM_T21_MAX_P`, `BDSM_T21_SEEDS` and `BDSM_T21_SCENE`. A value that
     does not parse is an error the test reports.
 
 **Level 0** (nothing in the audio path changes, so this shows the harness, not a change):
@@ -4205,7 +4237,7 @@ declaration in five classes.
 | Leg B, scenes only, all 27 scenes, against 2de9fec (builder 2) | the TSan cut and quick: 108 runs per tree, 14.7 G values hashed at quick, 0 differ base against itself and base against the branch |
 | Leg B's own mutant (2de9fec's `Cluster::energy()` summing strings before banks) | all 48 scene runs differ; `localize` names sample 2, `string_key0.fast.energy[0]`, …5129 against …5128 |
 | Leg A, the reference driven twice (`test_t21_reference`, default ctest) | 216 runs (27 scenes, double and float, 2 seeds of which the second under flush-to-zero, the quick length and the TSan cut): 488,576 samples and 15.9 G recorded words compared (7.6 G before every mode was recorded every sample), 0 differ, not even in NaN bits; final states 0 differ |
-| Leg A at full length (`PM_T21_SIZE=full PM_T21_SEEDS=2`, by hand) | 216 runs (full and TSan cut), 0 differ per sample and at the end; 2.69 M samples in the full runs, 82.9 G words; 170 s at 4 ctest jobs (158 s before every mode was recorded), the longest run `proxy_88_chord` in double, 29 s |
+| Leg A at full length (`BDSM_T21_SIZE=full BDSM_T21_SEEDS=2`, by hand) | 216 runs (full and TSan cut), 0 differ per sample and at the end; 2.69 M samples in the full runs, 82.9 G words; 170 s at 4 ctest jobs (158 s before every mode was recorded), the longest run `proxy_88_chord` in double, 29 s |
 | Leg A, injected changes (wired_key's and damped_key_60_k2's cuts, double and float) | one ulp in `f_end[0]` after sample 100's step: caught at 100 as `bridge_key0.cluster.f_end[0]`, that sample only. A contact force's zero sign at 380: caught at 380, that sample only. One ulp in the hammer's velocity before sample 24's step: caught at 24 (in double first in `phi[0]`; in float already in T3's energy before the step), then 488 samples, and 115 (double) and 119 (float) final states. A caught hammer's velocity set to -0 at 380: caught at 380, that sample only (the next step adds +0). A damper lifted with -0 against +0 at 300: caught at 300. NaNs of payload bits 29 and 30 in the hammer's velocity at 200 and in `f_end[0]` at 250: listed apart (312 samples and 3 final states, then 1 sample), and the runs pass. A group's snapshot one ulp up at 300, and after the last step (671): caught there (and the latter in the final hashes too). A mode changed in a candidate's last `end_block`: every sample agrees, the final hashes fail the run |
 | Leg A, a mode changed in place (the check's finding, fixed in c5b41b1; double and float) | One ulp in q, written in place after sample 100's step (no `set_state`, so nothing else recorded differs at 100), plain audits. Before the fix, in double: wired_key's string 0 mode 9, typical's mode 6 and damped_key_60_k2's mode 10 passed; wired_key's 20 and 43 were first reported at 110 (`f_end[1]`) and 248 (`phi[1]`); typical's board mode 5 at 101. Now each is caught at 100 and named, as `bridge_key0.cluster.string0.bank.q[9]` say. The check's scan, every mode of string 0 of wired_key (44), typical (96) and damped_key_60_k2 (44) and of typical's board (300), plain and drawn audits: 1,936 runs, each caught at 100 and named as the mode (before, in double and plain: 16, 38 and 15 never reported, 11, 7 and 6 later). Under flush-to-zero: a zero mode state's sign flipped (subnormal, all 6 zeros at 100), and a float mode set to a subnormal of bits 3 against 5, which a step reads as 0, both caught at 100, the latter only because a mode is read in T's own bits (read through the double accessor, it passes: FPCR.FZ flushes the conversion) |
 
@@ -4302,7 +4334,7 @@ c5b41b1 changes tests only.
     reference and the candidate. The 88-hammer proxy's record is 71,338 words (571 KB) a sample and
     its buffer 18.3 MB, so P3.3's matrix (P = 1-8, three policies, seeds) will need subsets for the
     default ctest.
-  - `PM_T21_MAX_P` parses, but nothing uses it until P3.2.
+  - `BDSM_T21_MAX_P` parses, but nothing uses it until P3.2.
 - *Numbers the plan and `read-tests.md` will take:*
   - The pedal ramp updates 26 rows (308 strings), not 30 of 32.
   - Some TSan cuts are longer than 3.4's table, so that each restrikes after its last catch:
@@ -4323,7 +4355,7 @@ c5b41b1 changes tests only.
 
 ### The dense solver's own tests, and three repairs in the analysis tools (left by documentation pass 2) — on `m3/p1-5` (PR #43)
 
-`core/include/pm/la/dense.hpp` solves the small linear systems of the engine: the bridge with its strings, rigid joints, several felt contacts at
+`core/include/bdsm/la/dense.hpp` solves the small linear systems of the engine: the bridge with its strings, rigid joints, several felt contacts at
 once. Until now only the tests of those parts held it. **`tests/cpp/test_dense.cpp`**, 7 cases:
 - *exact*: Cholesky and LU on systems multiplied out from factors of whole numbers and quarters, up to 12 unknowns: every operation is exact, so
   the factors, the row exchanges and the solutions must come back to the last bit;
@@ -4385,10 +4417,10 @@ to `main` meanwhile and took resting hammers out of the step, so `bench_proxy.cp
 ### Documentation pass 2: the control layer, the parameter tables, the solver, the limiter, the SIMD layer, the plugin's state, and the analysis and FEM tools, to `docs/CODE-DOCS.md` — on `docs/older-files` (PR #39)
 
 The older files that the plan's sessions do not have in hand this week, comments only:
-- `core/include/pm/control/`: `midi.hpp`, `curves.hpp`, `control_spec.hpp`, `control_layer.hpp`;
-- `core/include/pm/engine/`: `params.hpp`, `piano_params.hpp`; `la/dense.hpp`; `output/safety_limiter.hpp`; `simd/simd.hpp`;
+- `core/include/bdsm/control/`: `midi.hpp`, `curves.hpp`, `control_spec.hpp`, `control_layer.hpp`;
+- `core/include/bdsm/engine/`: `params.hpp`, `piano_params.hpp`; `la/dense.hpp`; `output/safety_limiter.hpp`; `simd/simd.hpp`;
 - `plugin/common/state.hpp` and `.cpp`;
-- `tools/pmtools/` without `render/`: `analysis/` (`features.py`, `plots.py`, `t9.py`, `substep_table.py`), `fem/` (`board_standin.py`,
+- `tools/bdsmtools/` without `render/`: `analysis/` (`features.py`, `plots.py`, `t9.py`, `substep_table.py`), `fem/` (`board_standin.py`,
   `standin_tables.py`) and the packages' `__init__.py`;
 - `tests/cpp/approx_util.hpp`, whose header block clang-format had run together, and two comments in the board stand-in's tests.
 
@@ -4408,7 +4440,7 @@ computing the numbers again. They found about 100 to change, and all are in.
   twice); `substep_table.py`: no key takes its sub-steps from the table yet, and the table's test measures the top octave alone.
 - `approx_util.hpp`: `within()` holds to the rounding of its own sums.
 
-**A defect found by it, fixed in a commit of its own**: `pmtools.analysis.t9` took energies without strings, shape (0, samples), for silence, so
+**A defect found by it, fixed in a commit of its own**: `bdsmtools.analysis.t9` took energies without strings, shape (0, samples), for silence, so
 T9's damped half would have passed on them. They are refused now, and a test holds it.
 
 **The tests' coverage loops** (asked for by the pools' session after PR #33's first CI run). The threaded cases run the jobs they plan, and then
@@ -4426,11 +4458,11 @@ clean; ctest 945 of 945, pytest 749 passed, 5 skipped. The five tests also ran a
 - `board_standin.py`: `high_band_resistance()` is called by nothing (`build_board` repeats the formula); a bridge without a key raises an
   IndexError, and one with a single key on one segment gives NaN, where the C++ `validate()` refuses both; `Modes.freq_hz` is the undamped
   frequency where the engine takes it for the damped one (0.087 cent).
-- `pmcore.cpp`, `substep.hpp` and `substep_table.hpp` call the sub-step table's bands octaves; the last two are 8 to 12 and 12 to 16 kHz.
+- `bdsmcore.cpp`, `substep.hpp` and `substep_table.hpp` call the sub-step table's bands octaves; the last two are 8 to 12 and 12 to 16 kHz.
 - `plugin/piano/piano_plugin.cpp`: its header block, run together by clang-format as `approx_util.hpp`'s was (told the pools' session).
 
 **Left without the standard's header**: `assemblies/`, `core/src/`'s files of the board stand-in, the case bank, the dampers, the tables and the
-synthetic board, `tools/pmtools/render/` (the piano's session has them in hand), `version.hpp` and `.cpp`.
+synthetic board, `tools/bdsmtools/render/` (the piano's session has them in hand), `version.hpp` and `.cpp`.
 
 ### Documentation pass 1: the core files P3.3 builds on, to `docs/CODE-DOCS.md` — merged as eaa8e8e (PR #14)
 
@@ -4474,7 +4506,7 @@ in the commit messages).
 - `rt/`: `SpscQueue`'s indices are aligned to 64, not `kSharingGranule` (128: false sharing on
   Apple silicon), and it has no concurrent test; `config.hpp`'s `real_t` is unused.
 - Dead helpers: `fdn::fwht16`, `kernels::reduce_lanes`, `ModalBank::add_efforts`;
-  `PM_LANES_AS_LOOP` is defined in a core header for a test's use. `FdnTail::validate` can return
+  `BDSM_LANES_AS_LOOP` is defined in a core header for a test's use. `FdnTail::validate` can return
   ok where `capacity_for` returns 0 (n fs from 1e8); `line_lengths` uses a literal for
   `kMaxLengthSpread`.
 - Tests: `SpinHarness` and the test pool's order sections run `SpinWait` at 4 participants on any
@@ -4526,7 +4558,7 @@ parent: 0 digests differ (55f1638's one status difference, a flake of a coverage
 table below). Today's `step()` and everything it calls are unchanged.
 
 **What:**
-- *The interface* (`core/include/pm/rt/executor.hpp`, the note's names where it has them):
+- *The interface* (`core/include/bdsm/rt/executor.hpp`, the note's names where it has them):
   `JobKind`, `JobCall` (context, the policy's state, generation, `fp_control`, participant, cap,
   kind), `JobFn` (nonblocking), `Job`; `Executor` (`max_participants`, `begin_block(block_id, P)`,
   `end_block`, `run(job, P)`, `quiesce`; a protected non-virtual destructor). `BlockGate` holds the
@@ -4548,7 +4580,7 @@ table below). Today's `step()` and everything it calls are unchanged.
   the code keeps it; `run` refuses a call from inside one of the plan's own jobs (R12) before it
   writes anything (3ab8b42). `JobPlanTestAccess`, declared and befriended for tests only (as
   `ClusterTestAccess` is), seeds and reads the counts and prints the protocol's words.
-- *`ParkWait`* (`pools/include/pm/pools/park_wait.hpp`, the header-only target `pm::pools`): spins,
+- *`ParkWait`* (`pools/include/bdsm/pools/park_wait.hpp`, the header-only target `bdsm::pools`): spins,
   then parks on the progress word under the sleeper count, both relaxed, the lost wake ruled out by
   seq_cst fences; its park and wake are its two named escapes; `kRealtime` false.
 - *The test pool* (`tests/cpp/test_pool.hpp`): `TestPool<Wait>`, workers parked on a 32-bit block
@@ -4643,16 +4675,16 @@ data-dependent pass count) through `SerialExecutor` with `SerialSync` on a stati
 atomic-wait or 64-bit atomic library symbol. The Arm GNU Toolchain 14.3.Rel1 (GCC 14.3.1) is on this
 Mac, unpacked in `~/opt` but not on the path, which the builders missed (9fb2b76's and 86f601c's
 messages say there is none). The check built the M7 with it, and `ci_local.sh embedded` now finds it
-(19d5ef8): the three ELFs link and each passes the nm check, `pm_firmware_job.elf` 67 symbols (text
-8,484, data 2,516, bss 16,644), `pm_firmware_control.elf` 75, `pm_firmware_smoke.elf` 255. A scratch
+(19d5ef8): the three ELFs link and each passes the nm check, `bdsm_firmware_job.elf` 67 symbols (text
+8,484, data 2,516, bss 16,644), `bdsm_firmware_control.elf` 75, `bdsm_firmware_smoke.elf` 255. A scratch
 file with a `std::atomic<uint64_t>` fails the M7 link (undefined `__atomic_compare_exchange_8`,
 `__atomic_load_8`, `__atomic_store_8`), and the nm check names all three in its object (the check's
 control). CI's embedded-m7 job, Ubuntu's GCC 13.2, is still to come. On the host:
-- the host builds the same file with `PM_EMBEDDED` for it alone (`embedded_job_host`, every build)
+- the host builds the same file with `BDSM_EMBEDDED` for it alone (`embedded_job_host`, every build)
   and runs it: 256 jobs, each the bits of its units run directly in `SerialSync`'s order;
 - its symbols pass the M7's check (33 in dev, 32 with GCC 16); `test_pool`'s binary, which uses
   threads and atomic waits, fails it;
-- its LLVM IR (`-DPM_EMBEDDED=1 -O2`): 0 64-bit atomic operations, 3 32-bit (the preference maps),
+- its LLVM IR (`-DBDSM_EMBEDDED=1 -O2`): 0 64-bit atomic operations, 3 32-bit (the preference maps),
   no fence.
 
 **Tests** at 86f601c:
@@ -4716,7 +4748,7 @@ TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run;
   the wrap tests (8d17abf). (3) `bind`'s zeroing for a fresh executor was never exercised: the
   fresh-executor tests (8fa732d). (4) test_protocol's hangs had no watchdog and, outside the tsan
   label, no `TIMEOUT`: both now (d7fd2fe), and its planted D10 and D8 end in the watchdog's report
-  (in 10 s with `PM_P3_WATCHDOG_S=10`; 60 s by default, 300 s under TSan).
+  (in 10 s with `BDSM_P3_WATCHDOG_S=10`; 60 s by default, 300 s under TSan).
 - *Write-up.* (1) This Mac has the Arm GNU Toolchain: the M7 compile and nm check run here (above).
   (2) The allocator claim was wider than measured: narrowed (Benchmarks), and test_rt's check
   tightened. (3) ADR-0003's protocol note: a "(below)" that pointed nowhere is dropped, and the park
@@ -4842,7 +4874,7 @@ output doubles on all 12 assembly scenes, both precisions and FP modes. `KeyChor
 balance error Leg B sees only through its running maximum (`max_balance_error()`).
 
 **What:**
-- *The plan and its memory* (`core/include/pm/junctions/job_plan.hpp`, new; 9256e23). `Capacity`
+- *The plan and its memory* (`core/include/bdsm/junctions/job_plan.hpp`, new; 9256e23). `Capacity`
   gains the job path's fields: `max_participants` (the participant bound, 0-64, 1 by default; 0
   carves nothing), `input_log` (-1: (banks + strings + groups x `SubstepGroup::kMaxBanks`) x 32
   entries), `mode_ranges` and `port_ranges` (room for P3.4's and P3.5's ranges, 0 by default) and
@@ -4952,7 +4984,7 @@ the first call's buffers), which passed every check before 189c153 and 4352108.
 | T21's scene library before and after 42de8c8 (Leg B's scene digest, the same core) | 108 scene runs each, 0 differ; the new library on f53a70a's core (no bound, no observer) compiles and gives the same 108 digests |
 | Leg A, the serial executors (`SerialSync` and `SpinWait` at P = 1; an executor of P whose workers never come, P = 2-8), quick, 2 seeds | every scene of the library, both precisions, the three policies in turn: per precision 54 runs, 84,736 jobs (42,464 audited), 215,424 samples, 7,631 efforts staged, the maps redrawn 2,242 times; 0 differences per sample and at the end; 8 cases of 13-17 s in ctest, in parallel with the suite |
 | Leg A, the test pool's threads (dev), quick | one run per scene (P = 1-8 and the five policies in turn; its seed and precision drawn from its index): double 14 runs, float 13; every cap 1-8; every threaded run with a worker in a job (the check asks for half of them: 9294cfc); 720,762 and 598,368 units run by workers, 380 and 144 straggler holds with 0 units after one, 2,944 and 1,262 late entries, 809 and 315 jobs sat out, about 41,000 and 40,000 parks inside jobs; 0 differences; 14 and 15 s |
-| Leg A under ThreadSanitizer, the TSan cuts | every scene's cut at every P of 1-4 (`PM_P3_MAX_P=4`, CI's) under `SpinWait` and the hooked spin policy, each scene in one precision: 56 runs in double and 52 in float, 81 threaded runs each with a worker in a job, 178,035 worker units; 0 differences, 0 reports, 340 s. At P = 1-8 (`ci_local.sh tsan`): the double case 374 s and the float 319 s, 0 reports |
+| Leg A under ThreadSanitizer, the TSan cuts | every scene's cut at every P of 1-4 (`BDSM_P3_MAX_P=4`, CI's) under `SpinWait` and the hooked spin policy, each scene in one precision: 56 runs in double and 52 in float, 81 threaded runs each with a worker in a job, 178,035 worker units; 0 differences, 0 reports, 340 s. At P = 1-8 (`ci_local.sh tsan`): the double case 374 s and the float 319 s, 0 reports |
 | The job path on `PlanScene` and a `KeyChord`'s sub-stepped keys (`test_cluster_job.cpp`; since round 2 a junction on a row of strings, and the chord built failing too; since round 3 the plate's three junctions on three solver ports of its one port) | the serial step's bits, compared by T21's records after every job of random length, cap and Audit, through the serial executors and the test pool at P = 2-8 (every seeded control); under TSan 5,482-25,518 worker units per P and scene, 0 reports |
 | The assemblies through jobs (`test_assembly_process.cpp`) | the serial `process()`'s bits (records, outputs, telemetry and the observed doubles) for calls of 1-97 samples across ticks, a cap per call (since round 3 each call writing somewhere new, with one of two observers or none); the test pool at P = 2-8: 1,976-15,092 worker units per P, 0 TSan reports |
 
@@ -5028,11 +5060,11 @@ applied in a shared clone; 117 and 121 s); M15 and M16 change job-only code, so 
 runs it, was not run on them (its test digests would fail on T21's test, Leg A's result).
 
 **The M7** (748fca7): `ci_local.sh embedded` (Arm GNU Toolchain 14.3.1, in `~/opt`) links the three
-ELFs; `pm_firmware_smoke.elf` passes the nm check with 404 symbols (312 before), none of pthread,
+ELFs; `bdsm_firmware_smoke.elf` passes the nm check with 404 symbols (312 before), none of pthread,
 `std::thread`, atomic wait or a 64-bit atomic; text 822,428 bytes (571,060 before: +251,368, the
 cluster's job path instantiated for float with `SerialSync`, both Audits), data 25,804, bss 66,268.
 The smoke built for the host exits 0 after 2,000 jobs. At 9294cfc `ci_local.sh embedded` passes
-again: the three ELFs link, and `pm_firmware_smoke.elf` passes the nm check with the same 404
+again: the three ELFs link, and `bdsm_firmware_smoke.elf` passes the nm check with the same 404
 symbols and text.
 
 **Tests** at 9294cfc (dd4b4e2 and this entry change no code):
@@ -5285,7 +5317,7 @@ all fixed in one commit:
     implementation, and GCC calls glibc's fmin there, which picks between two zeros by their order.
     Why GCC handed the two copies their operands differently is not confirmed: a minimal copy on
     Compiler Explorer keeps the source's order.
-  - The fix: `pm::min_num` (`fp.hpp`) decides the sign in the source. It returns -0 if either value
+  - The fix: `bdsm::min_num` (`fp.hpp`) decides the sign in the source. It returns -0 if either value
     is -0 (IEEE 754-2019's minimumNumber, AArch64's FMINNM), else std::fmin. It is symmetric, so no
     reordering of its operands changes a bit, and arm64's results are std::fmin's.
   - It replaces std::fmin at the least contact work's five sites: step(), the job path's tail, and
@@ -5338,7 +5370,7 @@ job's bits matched the twin's and every child's checks passed.
   preempted) can wait out a scheduler's time slice while the caller runs the blocks alone. The case
   ran alone in ctest (RUN_SERIAL); the whole case, its 400 blocks, both pools and six forks, took
   0.14 s.
-- Reproduced here at P = 3 (`PM_P3_MAX_P=3`) with copies of the case run at once on the 12 cores:
+- Reproduced here at P = 3 (`BDSM_P3_MAX_P=3`) with copies of the case run at once on the 12 cores:
   the count failed 42 of 850 runs (6, 8, 8 and 12 copies), in all three forks and both pools.
 - The fix: after a fork the parent runs at least twenty blocks, and then more until every worker has
   joined one or `kJoinBoundS` (2 s, x `kSlow`) has passed, as the file's other join bounds do. A
@@ -5623,7 +5655,7 @@ now. Fixed in one batch, 1ec1760:
 | A known effort staged on a sub-stepped group's fast cluster was replayed without another look, though a `prepare()` that failed may have given the group back since and its client initialized the fast cluster smaller: a write past its rows (P3.3's) | `replay_input` looks for the row again, and drops the effort where the group is no longer held or the row is gone | "a staged effort whose fast row is gone by its sample is dropped", both ways, the fast cluster's arena compared byte by byte; it fails without either half of the check |
 | On a 32-bit `std::size_t` a capacity of 2^29 doubles of scratch or more per participant was accepted, its bytes wrapped to a few granules (P3.3's; the Cortex-M7 alone) | `scratch_granules` counts in doubles per granule | a `static_assert` in the M7's smoke image, which the old count fails to compile |
 | A test's hook read a `thread_local` inside a job, whose first use on a macOS thread allocates: the rtsan job failed (my own run saw it too) | it compares thread ids | the rtsan job (above) |
-| Leg A failed falsely when `PM_T21_SCENE` named any scene but the wired key and there were 3 seeds or more | the check runs on the whole library only | `PM_T21_SCENE=typical PM_T21_SEEDS=3` passes |
+| Leg A failed falsely when `BDSM_T21_SCENE` named any scene but the wired key and there were 3 seeds or more | the check runs on the whole library only | `BDSM_T21_SCENE=typical BDSM_T21_SEEDS=3` passes |
 | Eleven gaps in the checks: a split board beside groups (up to twelve phases a sample); whether the new phases open at all; a job's fault, asked of the assemblies; samples of more than P_max host solves; an element at v = -0; several elements on one port in the free pass; the protocol's block filled to its last unit; a job between a split asked and its `prepare()`; the captured words after a rebinding; participant bounds of 2 and 3; the balance's carry into an audited job | the cases and scenes named in this entry; `KeyChordSpec` and `BridgeKeySpec` take `board_ranges`, so that a split board beside groups runs through the assemblies too | each reviewer's mutant caught by the test meant for it |
 
 The write-up's findings and the nits are fixed in the same batch: false or stale sentences in comments,
@@ -5656,7 +5688,7 @@ fix. Fixed in one batch, ea2142e:
 | A `KeyChord` that is not `ready()` stepped what its last `init()` had left, or crashed where there was none; the three assemblies' `energy()` and `fdn_energy()` read the last arena after a failed `init()` (older than this step, on `main` too) | silence, and 0; an `init()` refused before it builds anything changes nothing, one whose spec is refused on the stand-in's generated board leaves the assembly idle and unbound | "an init() that fails leaves an assembly idle, a refused one leaves it as it was", each overload |
 | A gap in the checks: a job that knew the last host solve only at the P_max-th itself, not after it | `LateTwin`'s thrown keys let go at random, one of them missing there with runs to spare | the reviewer's mutant, caught |
 | Nits: no check that a worker, not only the caller, ran units of each of this step's phases | the workers' units counted by phase kind | the reviewer's mutant, caught |
-| Nits, false failures of P3.3's threaded tests: T21's pool cases where the largest P is 1 or a multiple of 3, the job tests above 8 participants | P steps by 1 where the largest is a multiple of 3, and at P = 1 no worker is asked for; the job tests' cases stop at 8, the bound their clusters are built with | `PM_T21_MAX_P` at 1 to 7, 10 and 13, the wired key's cases at 3 (at 1 they skip: no worker), the job tests with `PM_P3_MAX_P` at 2 and 9, the assemblies' at 9: all pass |
+| Nits, false failures of P3.3's threaded tests: T21's pool cases where the largest P is 1 or a multiple of 3, the job tests above 8 participants | P steps by 1 where the largest is a multiple of 3, and at P = 1 no worker is asked for; the job tests' cases stop at 8, the bound their clusters are built with | `BDSM_T21_MAX_P` at 1 to 7, 10 and 13, the wired key's cases at 3 (at 1 they skip: no worker), the job tests with `BDSM_P3_MAX_P` at 2 and 9, the assemblies' at 9: all pass |
 
 The rest in the same batch: hooks and observers that name an optional member in any form but the
 documented one do not compile (how far that check can see: round 3's table, below); an `init()` forgets
@@ -5728,7 +5760,7 @@ adversarial for the strings' forms and the scenes, at most three rounds; the API
 clusters. The commits, each with its details and numbers in its message:
 - 0ac4b1e: strings as units, and a string's mode and port ranges, in a cluster's jobs;
 - cdd6cee: jobs of two kinds in one block;
-- 40e5103: `pm::MultiClusterJob`, and the assemblies' way into it;
+- 40e5103: `bdsm::MultiClusterJob`, and the assemblies' way into it;
 - 2c34709: T21's joint scenes, and the protocol's mutants on them;
 - 9fa6642: T21's scenes whose strings are units or split; M23 and M24;
 - 157caa4: benchmarks of the forms at P = 1 and 4;
@@ -5749,7 +5781,7 @@ clusters. The commits, each with its details and numbers in its message:
   per-bank string of one to four bank ports through the fused kernels' range form, one of five or more
   through the generic one a board takes. Its string-wide work, the hybrid terms and the efforts' row, is in
   its row's folds. The piano's default plan stays the row form, without a phase more.
-- *Several clusters in one job* (5.2 as amended on 2026-12-14). `pm::MultiClusterJob<T>`
+- *Several clusters in one job* (5.2 as amended on 2026-12-14). `bdsm::MultiClusterJob<T>`
   (`junctions/multi_cluster_job.hpp`) lists clusters that share nothing: stepped per sample, the first by the
   caller and each other one by whoever claims its driver, or whole, by one participant, through its serial
   step or a unit of its owner's; with the trailing units of their hooks and further ones. Each cluster keeps
@@ -6067,7 +6099,7 @@ IEEE subnormals and flush-to-zero, float and double, one to four ports):
 | Leg B, 4471081 against 8bbe50c (round 2: comments only) | tests: 565 in common, 0 digests differ in double and in float, the base against itself 0; both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (22 min). `docs_check.py` finds the same code in both changed headers |
 | Leg B, 01a275c against c2526a7 (round 3: comments only) | tests: 565 in common, 0 digests differ in double and in float (the two range cases' digests equal: every set 86,080 kernel passes, random 14,496), the base against itself 0; both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (23 min). `docs_check.py` finds the same code in the changed header |
 | A/B (the whole kernels' 16 benchmarks; release, double) | 80e7169: binaries byte-identical, ratios min 0.993-1.007, median 0.980-1.011; f816d43: binaries byte-identical, ratios min 0.991-1.004, median 0.972-1.028 (load 3.0-4.2); 828f357: binaries byte-identical, ratios min 0.993-1.005, median 0.983-1.028 (load 2.6-3.8). 4 interleaved rounds each, 3 repetitions of 0.3 s; the noise floor |
-| A/B, 056973d against 737c72c (round 1; the whole kernels' 16 benchmarks and `BM_StringRanges`) | the 14 objects of `libpm_core.a` byte-identical; in `pm_bench` only `BM_StringRanges`' four instantiations and the layout's `segment_apply_ports` and `segment_apply_modes` differ in their instructions. 3 interleaved rounds in one hold of the lock, 3 repetitions of 0.3 s: the 16 whole-kernel benchmarks' ratios min 0.986-1.002, median 0.959-1.047; the 22 `BM_StringRanges` min 0.994-1.011, median 0.961-1.060 (load 4.5-11.4); the noise floor. A first A/B read `pm_bench` byte-identical: its head build kept the base's `bench_core.cpp.o` (checked out in the same second as that object was written; make's timestamps are whole seconds). These builds touch the changed files two seconds after each checkout; builder 2's A/B binaries, rebuilt so, are byte-identical (`fix-r1/ab-b2-recheck/`) |
+| A/B, 056973d against 737c72c (round 1; the whole kernels' 16 benchmarks and `BM_StringRanges`) | the 14 objects of `libbdsm_core.a` byte-identical; in `bdsm_bench` only `BM_StringRanges`' four instantiations and the layout's `segment_apply_ports` and `segment_apply_modes` differ in their instructions. 3 interleaved rounds in one hold of the lock, 3 repetitions of 0.3 s: the 16 whole-kernel benchmarks' ratios min 0.986-1.002, median 0.959-1.047; the 22 `BM_StringRanges` min 0.994-1.011, median 0.961-1.060 (load 4.5-11.4); the noise floor. A first A/B read `bdsm_bench` byte-identical: its head build kept the base's `bench_core.cpp.o` (checked out in the same second as that object was written; make's timestamps are whole seconds). These builds touch the changed files two seconds after each checkout; builder 2's A/B binaries, rebuilt so, are byte-identical (`fix-r1/ab-b2-recheck/`) |
 
 **Tests:** before each commit, the dev preset's ctest (567 tests: 566 passed, 1 skipped, the
 debug-only test) and `uv run pytest` (612 passed, 2 skipped). On this tree's code,
@@ -6078,7 +6110,7 @@ passed (it first stopped on `BM_StringRanges`' one-port instantiation, `-Warray-
 the three firmware ELFs build, and the nm check finds no pthread, `std::thread`, atomic wait or
 64-bit atomic in any; lint: clang-format clean, clang-tidy warnings only (Homebrew LLVM's
 `modernize-use-integer-sign-comparison` on two new loops of the idiom it flags on 13 existing ones).
-The scalar backend (`PM_SIMD_LEVEL=scalar`): `test_string_ranges` and `test_mode_ranges` pass.
+The scalar backend (`BDSM_SIMD_LEVEL=scalar`): `test_string_ranges` and `test_mode_ranges` pass.
 x86-64: both compile clean at SSE2 and at AVX2 with FMA (`-Werror`), not run here.
 `test_string_ranges` takes 1.3 s in the dev build and 74 s under ASan and UBSan; `test_mode_ranges`
 0.4 s and 27 s. Round 1's fixes: before each commit the same (ctest 567: 566 passed, 1 skipped;
@@ -6195,7 +6227,7 @@ tail.
   twins should compile alike, 4 of the 32 range twins differ (`free_mode_range`'s blocked bank
   against the contiguous one: one port, double 23 vector instructions against 39 and float 24
   against 34, and both types with four ports), and 27 of the 80 older twins (the whole kernels' and
-  idle's). No CI job builds the guard at `PM_SIMD_LEVEL=avx2` with a toolchain that fuses (Linux
+  idle's). No CI job builds the guard at `BDSM_SIMD_LEVEL=avx2` with a toolchain that fuses (Linux
   clang does not, and Intel Macs are dropped), so no check runs there; GCC on x86-64 was not
   checked. Left for you: whether the guard should require its twins at AVX2.
 - *The tests' files* (builder 1's point): `test_mode_ranges.cpp` and `test_string_ranges.cpp`, not
@@ -6272,7 +6304,7 @@ defect (in the tests) and two in the write-up, fixed in one batch, the code defe
 on its mutants first (`notes-fix-r2.md`, `fix-r2/`):
 - *Without fast FMA the tests checked no -0 on three sum paths and missed M23 in the free pass*
   (code: tests). The round built both test files unfused on arm64 (`<cmath>`, then fp.hpp's
-  fast-FMA macros undefined: kFastFma false, SSE2's arithmetic on NEON's widths; libpm_core holds no
+  fast-FMA macros undefined: kFastFma false, SSE2's arithmetic on NEON's widths; libbdsm_core holds no
   kernel, bank or layout symbol). The constructed lanes of -0 need a fused multiply-add, and round
   1's lanes that flush to -0 reached only the end flows of a padded segment's own modes, so K4a,
   K4b, K4c and M23 in the free pass survived both files there, in both sections: the arithmetic of
@@ -6364,7 +6396,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   passed, 2 skipped); `test_string_ranges` natively, on the unfused emulation, with GCC 16 fused and
   unfused and on the scalar backend, and compiled for x86-64 at SSE2 and at AVX2 with FMA
   (`-Werror`); round 3's nine mutants against the file before and after each fix, natively, and
-  against the final file on the unfused emulation; `pm_bench`'s list of range benchmarks before and
+  against the final file on the unfused emulation; `bdsm_bench`'s list of range benchmarks before and
   after c2526a7; 01a275c's Leg B (the table); on the final code `scripts/ci_local.sh`'s gcc,
   release, float, asan and lint jobs, all passed (the tests paragraph).
 
@@ -6377,8 +6409,8 @@ before P4 (P3's plan, question 7); the night was that of 23 December, and its nu
 it holds the part P3 needs; section 3's phase table in float beside double and the per-string board stay with P1.5. Tier: validation written
 with the code, one check. No line of the core or the pools changes.
 
-**What** (`bench/night.sh`, `bench/night_tables.py`, `bench/pm_threads/phases.hpp`, `bench/bench_board.cpp`):
-- *The session* runs unattended: every `pm_bench` entry, 5 repetitions, for `bench/baseline.json`; the two commits that P3.3 left to measure,
+**What** (`bench/night.sh`, `bench/night_tables.py`, `bench/bdsm_threads/phases.hpp`, `bench/bench_board.cpp`):
+- *The session* runs unattended: every `bdsm_bench` entry, 5 repetitions, for `bench/baseline.json`; the two commits that P3.3 left to measure,
   each against its parent; and the threaded runner's parts (scaling at P = 1-8, the worst blocks, the joins, the phases, the plan's estimates,
   scaling in float), in interleaved rounds. All of it runs twice, so that a drift over the night shows between the halves. Last comes S1's
   claiming, `scripts/measure_pools.sh claims` (P6.7's second program).
@@ -6412,7 +6444,7 @@ changes. The commits, each with its details in its message:
 - 6519936: T21's policies, its calls' buffers, two scenes and the exit's matrix;
 - 380d8a1: T4 under threads;
 - a1fdf3a: the configuration fuzz with its hosts in jobs on threads;
-- 1f3f78e, 48e996b, 1303371: the threaded runner, and the piano proxy in `pm_bench`;
+- 1f3f78e, 48e996b, 1303371: the threaded runner, and the piano proxy in `bdsm_bench`;
 - a7dc0e7, 8eb1702: the nightly in six jobs, ASan's in three, and the times they take;
 - de00867: a bound cluster's `prepare()` shown to quiesce first;
 - 5b5168f: what a check of these tests found, below;
@@ -6442,13 +6474,13 @@ changes. The commits, each with its details in its message:
   in both precisions, each run with a plain and an audited job that all P may take part in. No draw decides which
   of these meet, and the matrix checks that none is missing (`ctest --preset exit-matrix`, half an hour;
   `ci_local.sh exit-matrix`).
-- *The threaded runner* (7.5), `bench/pm_threads`, report only, in four parts: a sample's time and every thread's
+- *The threaded runner* (7.5), `bench/bdsm_threads`, report only, in four parts: a sample's time and every thread's
   CPU at P = 1-8 beside the serial step in the same rounds; the worst of many blocks at 4 and 8; a nearly empty
   cluster's joins, with the wake and the last worker's arrival; the plan's cost estimates against its units'
   measured times. It runs what a plug-in runs: a real-time caller asleep between blocks in an interval of its own,
   `RealtimePool<TimedSpin>` with its workers in the pool's private workgroup, in the caller's or in none, a new
   pool for every run. Each run records the load and the group of cores each thread ran each block on.
-- *The piano proxy in `pm_bench`*, P1.5's single-threaded list for the baseline: `BM_ProxyIdle/8` and `/88` (23 and
+- *The piano proxy in `bdsm_bench`*, P1.5's single-threaded list for the baseline: `BM_ProxyIdle/8` and `/88` (23 and
   234 contacts at rest), `BM_ProxyChord/8/0`, `/8/1` and `/88/0` (the ff chord's contact samples, `/1` during a
   pedal release).
 
@@ -6646,7 +6678,7 @@ Evidence in `artifacts/m3/p5-idle/` (`notes.md`, `asm/`, `profile/`, `level0/`, 
 - `simd::narrow` (0f8f2a4): two vectors' double lanes rounded to float, `widen_lo` and `widen_hi`'s
   inverse, on NEON, x86 (SSE2, AVX2) and the reference, so that a kernel in double stores the
   float configuration's states through the layer.
-- `core/include/pm/junctions/substep_idle.hpp`, the idle commit's passes, out of
+- `core/include/bdsm/junctions/substep_idle.hpp`, the idle commit's passes, out of
   `cluster_substep.hpp`. `fused_idle` is written with the SIMD layer: a chunk's four lanes are two
   vectors of two doubles, the partial sums stay in registers, the efforts' loops are unrolled where
   K is known (K <= 4; GCC 16 had kept three or four as a loop); each lane makes the scalar code's
@@ -6814,7 +6846,7 @@ in its own build tree, 2 393 s; `ci-final/`). The first run, at 07e8125, passed 
 | asan (LLVM 23, ASan + UBSan, Debug; T4 at 300 scenes) | pass: ctest 477/477 in 1 054 s, no sanitizer report |
 | rtsan (LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 478/478, 0 warnings; `simd_guard` 384/384 |
 | tsan (LLVM 23, the tsan label) | pass: 11/11 in 536 s |
-| float (the float preset, PM_FLOAT) | pass: ctest 478/478; `simd_guard` 384/384 |
+| float (the float preset, BDSM_FLOAT) | pass: ctest 478/478; `simd_guard` 384/384 |
 | gcc (GCC 16, -Werror) | pass: ctest 480/480, 0 warnings; `simd_guard` 384/384 |
 | lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 unique warnings, P5b's set (the five of the moved idle code now in `substep_idle.hpp`) |
 | release (the release preset, -Werror; Apple clang 21 -O3) | pass: ctest 480/480, 0 warnings; `simd_guard` 384/384 |
@@ -7112,7 +7144,7 @@ first time, so nothing needed fixing.
 | asan (LLVM 23, ASan + UBSan, Debug; T4 at 300 scenes) | pass: ctest 474/474 in 1 014 s, no sanitizer report |
 | rtsan (LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 475/475, 0 warnings |
 | tsan (LLVM 23, the tsan label) | pass: 11/11 in 543 s (T4_fuzz_tsan 529 s; the planted race as its expected failure) |
-| float (the float preset, PM_FLOAT) | pass: ctest 475/475 |
+| float (the float preset, BDSM_FLOAT) | pass: ctest 475/475 |
 | gcc (GCC 16, -Werror) | pass: ctest 477/477, 0 warnings |
 | lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 unique warnings (checks newer than CI's clang-tidy 18, none an error) are builder 2's set after 50adb12 (`d3/logs/lint-tidy2.log`) |
 | release (the release preset, -Werror; Apple clang 21 -O3) | pass: ctest 477/477, 0 warnings |
@@ -7153,7 +7185,7 @@ and `core/` has no `__LINE__`, `__COUNTER__` or `source_location`), so no benchm
 
 - **The strided per-string accessors** (6.3: both block layouts break "a layout string is a
   `ModalBank` view", `CBString::init(StringLayout&)`). `ModeColumn<T>`
-  (`core/include/pm/resonators/mode_column.hpp`) is a column pointer with its chunk addressing, 16
+  (`core/include/bdsm/resonators/mode_column.hpp`) is a column pointer with its chunk addressing, 16
   bytes like the `std::span` it replaces: mode n at `data()[n + (n / chunk) gap]`, a chunk of 4 or 8
   modes, the gap 0 for an arena bank's contiguous column. Every per-mode access of a bank's columns
   in ModalBank, `cluster_substep.hpp` and `bridge.hpp` goes through it, and `data()` is left to the
@@ -7247,18 +7279,18 @@ above. `scripts/level0/run.sh e1d1bd1`: every ctest test (459 in common; `fuzz-f
 the presets do) in its own process, built with the digest hook in double and in the float
 configuration, each test's exit status and the digest of every kernel pass it makes (StringLayout's
 runs, ModalBank's fused and generic passes: q, v and dv mode by mode, the flows), the base run
-twice; then pmcore without the hook and every reference scene rendered. Every check
+twice; then bdsmcore without the hook and every reference scene rendered. Every check
 compares a NaN as a NaN and every other bit exactly, signed zeros included, and counts NaN-bit-only
 differences apart. IEEE subnormals and flush-to-zero both: the suite's flush-to-zero sections
-(`test_string_layout`, `test_simd`, `test_dampers_layout` and others) and the renders, which pmcore
+(`test_string_layout`, `test_simd`, `test_dampers_layout` and others) and the renders, which bdsmcore
 runs under `DenormalGuard`. This entry's runs are in `artifacts/m3/p5b/b4/level0/`, the builders' in
 `b2/level0/` and `b3/level0/`, the harnesses in `b3/pad/`.)
 
 | Build | At | Result |
 | --- | --- | --- |
 | Apple clang 21 at -O2 (RelWithDebInfo: the dev and RelWithDebInfo presets), the reference | 51fac48 | 459 tests identical in double and in float, 0 differing in NaN bits alone; 253 of them run string kernels or board passes: 761 413 804 kernel passes hashed in double and 752 501 174 in float, as many in each tree; e1d1bd1 against itself identical; the 11 added tests pass |
-| The renders (pmcore Release, under flush-to-zero) | 51fac48 | 17 records identical: 12 renders (`string_key` A0, C4 and C7 and C4 with T19's typical and dense MIDI files, in double and float; silence with both files) and `piano.json`'s four "cannot render a piano yet" |
-| Apple clang 21 at -O3 (Release: the release preset, pmcore) | 51fac48 | the same: 459 identical in double and float, 0 in NaN bits alone, the same pass counts |
+| The renders (bdsmcore Release, under flush-to-zero) | 51fac48 | 17 records identical: 12 renders (`string_key` A0, C4 and C7 and C4 with T19's typical and dense MIDI files, in double and float; silence with both files) and `piano.json`'s four "cannot render a piano yet" |
+| Apple clang 21 at -O3 (Release: the release preset, bdsmcore) | 51fac48 | the same: 459 identical in double and float, 0 in NaN bits alone, the same pass counts |
 | LLVM clang 23.1.7 at -O2 (the rtsan job's compiler) | eb7320f (builder 3; the later commits change tests and the guard only) | 459 identical in double and float, 0 in NaN bits alone |
 | x86-64 at the SSE2 floor (Apple clang 21, `CMAKE_OSX_ARCHITECTURES=x86_64`, tests under Rosetta) | 51fac48 (builder 3); dd2816f (the verification) | 459 with every value identical, double and float; one test differs in raw NaN bits (`test_string_layout`'s "a non-finite effort leaves no trace in a layout string's padding", since 9caa24d: which NaN survives an addition follows the operand order the compiler picks, P5a's second finding), Level 0 by 2.1's NaN note. Scenes built to reach NaNs show far more of it: in the verification's harness (below), 718 of its 1 200 StringLayout scenes with an infinite effort half-way (and 1e300 seven steps on) differ in raw NaN bits alone, at -O2 and at -O3 alike: 577 of 600 in float, 141 of 600 in double, on the per-bank path (366) and the runs (352), with IEEE subnormals and under flush-to-zero. Each is identical with a NaN as one value, and the arm64 builds differ in none of them (GCC 16, not a reference build: 145, in float). Level 0 by the same note |
 | Kernels, directly | 51fac48 | blocked against contiguous kernels (`test_simd [blocks]`; the contiguous ones are e1d1bd1's code, held to its frozen kernels by P5a's case), the dot blocks against e1d1bd1's frozen ones (`[dot]`), a run one chunk short with the zero against the full padding (`[padding]`): every bit on Apple clang 21 at -O2 and -O3 and LLVM 23 at -O2, and at clang -O0 (the asan job) |
@@ -7347,7 +7379,7 @@ the first time, so nothing needed fixing)
 | asan (LLVM 23, ASan + UBSan, Debug; T4 at 300 scenes) | pass: ctest 469/469 in 1 072 s, no sanitizer report; `test_simd`'s new cases at -O0 with no sign-only run |
 | rtsan (LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 470/470, 0 warnings; `test_simd` every sign and `simd_guard` 216/216 at LLVM 23 -O2 |
 | tsan (LLVM 23, the tsan label) | pass: 11/11 in 568 s (T4_fuzz_tsan 553 s; the planted race as its expected failure) |
-| float (the float preset, PM_FLOAT) | pass: ctest 470/470 |
+| float (the float preset, BDSM_FLOAT) | pass: ctest 470/470 |
 | gcc (GCC 16, -Werror) | pass: ctest 472/472, 0 warnings |
 | lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 warnings (checks newer than CI's clang-tidy 18; none is an error) are e1d1bd1's, file by file and check by check (the same command run at e1d1bd1) |
 | universal (arm64 + x86_64, Release, -Werror; every test binary again under Rosetta) | pass: ctest 479/479 (arm64), `simd_guard` 432/432 (216 per slice, x86_64 at SSE2 and arm64), all 37 test binaries under Rosetta (`test_simd` at SSE2, `test_simd_avx2` at AVX2 with FMA) |
@@ -7389,7 +7421,7 @@ run kernels called directly with lane sums that underflow or flush to -0; the ty
 pedal events; A6 groups of layout strings) confirmed Level 0. Apple clang 21 at -O2: 64 819 scenes,
 at -O3 33 388, LLVM 23 at -O2 33 388, identical in raw bits; x86-64 at the SSE2 floor under
 Rosetta, 23 681 at -O2 and 23 041 at -O3, identical with a NaN as one value (its NaN bits: the x86
-row above). The renders (pmcore Release, under `DenormalGuard`; double and float): 48 `string_key`
+row above). The renders (bdsmcore Release, under `DenormalGuard`; double and float): 48 `string_key`
 renders, twelve keys with A6's top octave at K = 1-8 and two new MIDI files, 624 audio and
 telemetry digests, and 32 `BridgeKey` runs (the two-axis board's 32-port generic path, the volume
 velocity, the mics, the high band, the FDN), 1 264 digests, all identical. Its mutants were caught:
@@ -7400,7 +7432,7 @@ only). The disassembly agrees with the reasons for leaving those forms out: e1d1
 does with the same floating-point instruction counts for one to four ports; with x = +0 and v =
 -0, -(fma(c_q, x, d_k v)) is -0 and fma(-c_q, x, -d_k v) is +0. Every per-bank accessor on layout
 strings, KeyTelemetry and the BridgeKey telemetry match e1d1bd1; the state round trip is exact in
-all 9 600 layout lines of both trees, (+0, -0) states included; T3's records are identical; pmcore
+all 9 600 layout lines of both trees, (+0, -0) states included; T3's records are identical; bdsmcore
 exposes no ModalBank, CBString, StringLayout or `set_state` (question 5). On arm64 the run kernels'
 inner mode loops (`apply_run<1-4>`, `free_run<3, 4>`, double and float) are vector with no
 vector or floating-point stack access, LLVM 23's spill in `apply_run<2>` is gone, and
@@ -7456,7 +7488,7 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    and the padding harness show it). **Decided** (decision 1): the negated columns approved as
    Level 1, signed zeros only, with plain four-slot padding (question 12), which drops the zero;
    the 4-mode blocks dropped (question 13). Merged in fc5f69d.
-5. **The bindings' state round trip** (6.3's list). pmcore exposes keys (`StringKey`, `BridgeKey`,
+5. **The bindings' state round trip** (6.3's list). bdsmcore exposes keys (`StringKey`, `BridgeKey`,
    `KeyChord`), whose strings are arena strings, and no per-mode state, so no binding reaches a
    layout string. A C++ round trip through the same accessors stands in (`test_string_layout
    [accessors]`). Exposing layout strings or mode state to Python would be new API, for the toolkit
@@ -7558,7 +7590,7 @@ signs of exact zeros change, which ADR-0003 2.1 counts as Level 1.
   consequences:
   - `test_simd` holds every kernel, at the backend's width and at width 1, to a frozen copy of the
     scalar kernels with the negated columns (`negated_mode_kernels.hpp`), bit for bit, in every
-    build: `PM_TEST_EXACT_SIGNS` and its CMake detection are gone. Against the legacy kernels it
+    build: `BDSM_TEST_EXACT_SIGNS` and its CMake detection are gone. Against the legacy kernels it
     requires every value and counts the runs that differ in a zero's sign alone.
   - The run path and the per-bank path agree bit for bit from states with negative zeros
     (question 6): the round trip's 1 000 sign differences in 1 000 steps, double and float, are
@@ -7639,9 +7671,9 @@ did. Across compilers the suite's inputs differ (libstdc++'s random distribution
 compared with itself; the kernels' agreement across every build is `test_simd`'s, exact against
 the same frozen kernels in each.
 
-**Renders and scenes.** pmcore (Release, under `DenormalGuard`) renders every reference scene alike
+**Renders and scenes.** bdsmcore (Release, under `DenormalGuard`) renders every reference scene alike
 at `m3/p5b` and at each of the three commits: 17 records (12 renders, `piano.json`'s four "cannot
-render a piano yet" and pmcore's own), the output and every telemetry array, identical in every
+render a piano yet" and bdsmcore's own), the output and every telemetry array, identical in every
 bit. The verification harness of 2026-12-12 (above), compiled unchanged against
 each tree but for its value digest, which now tells a zero by its bits, ran at Apple clang 21
 -O2 (`verify/digests2/`). Of 43 699 scenes (T4, StringKeys, layout scenes, banks, the typical
@@ -7695,14 +7727,14 @@ both changed binaries pass under ASan and UBSan, no report. `core/` changes comm
 dev build every binary but the two tests keeps its machine code byte for byte (`otool -t`).
 
 **Round 2** (at 30760be; `artifacts/m3/p5b/verify-neg-r2/`, its notes.md): 204 000 scene
-comparisons of its own on seven builds, 84 pmcore renders and `scripts/level0/run.sh`: no value
+comparisons of its own on seven builds, 84 bdsmcore renders and `scripts/level0/run.sh`: no value
 differs, the head's zero signs are the same on Apple clang 21 -O2 and -O3 and LLVM 23, no hot
 loop gains a spill on Apple clang, the benchmarks reproduce. No code defect; two wording defects
 in the two paragraphs above, fixed in text alone (`artifacts/m3/p5b/fix-neg-r2/`): the first
 bullet gave the head's pattern as `m3/p5b`'s (the new case, transplanted to c204201, fails there
 in exactly the four extra cases, 10 of 20 per type, fused), and the runs gave
 `test_string_layout` an AVX2 run it has no target for. It passes in a build at
-`PM_SIMD_LEVEL=avx2` (x86-64, Rosetta: 83 477 assertions, the new case's 16 of 40 included), as
+`BDSM_SIMD_LEVEL=avx2` (x86-64, Rosetta: 83 477 assertions, the new case's 16 of 40 included), as
 `test_simd` does (485). Not measured: round 2's loop tables show vector loops' stack traffic
 moving both ways from `m3/p5b` at x86-64's SSE2 floor (17 functions up, 55 down) and under GCC 16
 (18 up, 36 down), which bears on questions 11 to 13.
@@ -7784,21 +7816,21 @@ included, the NaNs a scene holds after a non-finite effort change their sign bit
 scenes, every finite value and every zero's sign unchanged (the two findings below, from the
 verifications).
 
-- **The layer** (`core/include/pm/simd/simd.hpp`, 6.2). Types: `simd::ref<T, W>`, the scalar
+- **The layer** (`core/include/bdsm/simd/simd.hpp`, 6.2). Types: `simd::ref<T, W>`, the scalar
   reference (W lanes in an array, every operation lane by lane in T; the Cortex-M7's backend and
-  `PM_SIMD_LEVEL=scalar`'s); NEON `f64x2`, `f32x4`; x86-64 `f64x2`, `f32x4` (SSE2, x86-64's floor;
+  `BDSM_SIMD_LEVEL=scalar`'s); NEON `f64x2`, `f32x4`; x86-64 `f64x2`, `f32x4` (SSE2, x86-64's floor;
   question 1) and, built for AVX2, `f64x4`, `f32x8`. `vec<T, W>` is the native type where the
   backend has one, else the reference. Operations: load, store, broadcast, zero, add, sub, mul,
   neg, fmadd, bit_clear, abs, widen_lo, widen_hi and reduce_tree, the fixed pairwise tree over the
   lanes in lane order, ((x0 + x1) + (x2 + x3)) + ((x4 + x5) + (x6 + x7)), which each backend makes
-  with its pairwise adds. `fmadd` is `pm::fmadd`'s rule from its one constant `kFastFma<T>`: the
+  with its pairwise adds. `fmadd` is `bdsm::fmadd`'s rule from its one constant `kFastFma<T>`: the
   fused instruction where it holds, a rounded product and a rounded sum where it does not; the
-  reference's `fmadd` is `pm::fmadd`. One level per build (2.5): the CMake cache variable
-  `PM_SIMD_LEVEL`, PUBLIC on `pm_core`: `native` (the default: NEON on arm64, SSE2 on x86-64,
+  reference's `fmadd` is `bdsm::fmadd`. One level per build (2.5): the CMake cache variable
+  `BDSM_SIMD_LEVEL`, PUBLIC on `bdsm_core`: `native` (the default: NEON on arm64, SSE2 on x86-64,
   scalar elsewhere), `scalar`, or `avx2` (`-mavx2 -mfma` on the build's x86-64 targets, the x86_64
   slice of a universal build; with no x86-64 target the level stops at configure,
-  `cmake/PmSimdLevel.cmake`). No runtime dispatch.
-- **The string kernels** (`core/include/pm/resonators/mode_kernels.hpp`): `free_modes`,
+  `cmake/BdsmSimdLevel.cmake`). No runtime dispatch.
+- **The string kernels** (`core/include/bdsm/resonators/mode_kernels.hpp`): `free_modes`,
   `apply_modes` (and its out-of-line audited form) and `step_modes`, written once with the layer.
   A chunk of L lanes (8 for one or two ports, 4 above, as before) is L / W vectors of the backend's
   width W (NEON: 2 doubles or 4 floats; AVX2: 4 or 8; scalar: 1), lane l in lane l % W of vector
@@ -7839,7 +7871,7 @@ verifications).
   linked), so every x86 CI job (macos-x86_64, linux-clang, linux-gcc; locally the universal job's
   x86_64 slice under Rosetta, which runs AVX2 and FMA though its CPUID does not advertise them)
   checks the AVX2 backend against the scalar reference and the frozen scalar kernels, whatever
-  the build's level. CI does not build the whole suite at `PM_SIMD_LEVEL=avx2` (question 4).
+  the build's level. CI does not build the whole suite at `BDSM_SIMD_LEVEL=avx2` (question 4).
 
 **Level 0: the evidence** (`scripts/level0/`: `kernel_digest.patch` adds a hook at the kernels'
 call sites in StringLayout and ModalBank, which read the same at aa0e92b and now; `digests.py` runs
@@ -7850,10 +7882,10 @@ held.
 
 | Check | Scope | Result |
 | --- | --- | --- |
-| Every test scene | `run.sh aa0e92b`: every ctest test (444; `fuzz-full` left out, as the presets do) in its own process, built with the hook (each kernel pass's written state and flows hashed, a NaN as one value, signed zeros apart; since the second verification also every bit, the raw sum), in double and in the float configuration (`PM_FLOAT`) | double: 236 tests run string kernels, 506 205 444 passes, all 444 digests identical; float: 506 888 962 passes, all 444 identical; aa0e92b against itself identical (deterministic). Run again with the raw sums (`level0-nan/`): the same, and in raw bits one test differs, in its NaNs only, in double and in float (`test_string_layout`'s non-finite case; the second finding below) |
-| Every render scene | `run.sh`'s renders: pmcore without the hook (Release), every scene in `scenes/` in double and float, the MIDI scenes with T19's typical and dense files; SHA-256 of the output and of every telemetry array | 16 renders identical (string_key A0, C4 and C7, the last an A6 sub-stepped key; C4 with both MIDI files; silence); `piano.json` raises the same "cannot render a piano yet" in both |
+| Every test scene | `run.sh aa0e92b`: every ctest test (444; `fuzz-full` left out, as the presets do) in its own process, built with the hook (each kernel pass's written state and flows hashed, a NaN as one value, signed zeros apart; since the second verification also every bit, the raw sum), in double and in the float configuration (`BDSM_FLOAT`) | double: 236 tests run string kernels, 506 205 444 passes, all 444 digests identical; float: 506 888 962 passes, all 444 identical; aa0e92b against itself identical (deterministic). Run again with the raw sums (`level0-nan/`): the same, and in raw bits one test differs, in its NaNs only, in double and in float (`test_string_layout`'s non-finite case; the second finding below) |
+| Every render scene | `run.sh`'s renders: bdsmcore without the hook (Release), every scene in `scenes/` in double and float, the MIDI scenes with T19's typical and dense files; SHA-256 of the output and of every telemetry array | 16 renders identical (string_key A0, C4 and C7, the last an A6 sub-stepped key; C4 with both MIDI files; silence); `piano.json` raises the same "cannot render a piano yet" in both |
 | Kernels against the frozen scalar kernels | `test_simd`: each kernel against `tests/cpp/legacy_mode_kernels.hpp` (aa0e92b's kernels, namespace renamed) and against its own width-1 instantiation: every port count, effort combination, tail (N 0-27, 37, 48, 95-97; padded 0-6 and 12 chunks) and pass count, audited and not, 6 steps each, on random state, then subnormal and signed-zero state, then the same under flush-to-zero | 18 924 runs per type and setting, 0 differ (Apple clang 21 -O2 and -O3; AVX2 with FMA under Rosetta) |
-| AVX2 against scalar, every test scene | x86-64 under Rosetta, the macOS SDK fusing (`kFastFma` true): the whole suite with the hook at `PM_SIMD_LEVEL=avx2` against the same source at `scalar` with `-mavx2 -mfma` | 449 tests each in double and float (505 341 346 and 506 025 072 passes): every digest and exit status identical |
+| AVX2 against scalar, every test scene | x86-64 under Rosetta, the macOS SDK fusing (`kFastFma` true): the whole suite with the hook at `BDSM_SIMD_LEVEL=avx2` against the same source at `scalar` with `-mavx2 -mfma` | 449 tests each in double and float (505 341 346 and 506 025 072 passes): every digest and exit status identical |
 | Mutants | changes to the layer and the kernels: each tree reordered (f64x2, f32x4), an unfused multiply-add, a tail lane shifted, negation as 0 - x, the passes' lanes interleaved | all six fail `test_simd` (a seventh was equivalent: `a + b + (c + d)` is the same tree) |
 
 **A finding: the sign of an exactly zero increment depends on the build** (`artifacts/p5a/probes/`;
@@ -7871,7 +7903,7 @@ and the two trees agree exactly where they vectorize and fold alike:
 
 | Build | aa0e92b against `m3/p5a` (a NaN as a NaN) |
 | --- | --- |
-| Apple clang 21 at -O2 and -O3 (RelWithDebInfo, Release: every shipped binary, pmcore) | identical (every digest above, and the verifications'): aa0e92b's loops were vectorized where the layer writes vectors, and the scalar tails fold in both |
+| Apple clang 21 at -O2 and -O3 (RelWithDebInfo, Release: every shipped binary, bdsmcore) | identical (every digest above, and the verifications'): aa0e92b's loops were vectorized where the layer writes vectors, and the scalar tails fold in both |
 | LLVM clang 23 at -O2 (the rtsan job) | identical (the second verification's digests); `test_simd`: every bit, no run differs in sign |
 | GCC 16 at -O3 | identical (the verification's digests); `test_simd`: no run differs in sign |
 | GCC 16 at -O0 | `test_simd`: no run differs in sign, double and float (GCC negates IEEE in scalar and vector code); no scene digests |
@@ -7899,7 +7931,7 @@ makes the compiler and the flags part of the platform, so merging P5a is a Level
 zeros on those builds, which you approved on 2026-12-12: question 2 (a). `test_simd` requires every bit where
 nothing fuses (x86-64 without FMA) and where the build is one shown to vectorize and fold both
 kernels alike: clang at -O2 and -O3 (Apple clang 21, LLVM clang 23) in Release and RelWithDebInfo.
-No macro tells clang's -O1 from -O2, so `tests/cpp/CMakeLists.txt` defines `PM_TEST_EXACT_SIGNS` for
+No macro tells clang's -O1 from -O2, so `tests/cpp/CMakeLists.txt` defines `BDSM_TEST_EXACT_SIGNS` for
 those configurations alone (the last -O option of their flags -O2 or -O3, AppleClang 21 or Clang 23
 or later), and the test excludes -Os and -Oz itself. Elsewhere it requires every value, counting the
 runs that differ only in such a sign and warning. For LLVM 23 the agreement is shown at the test's
@@ -7986,14 +8018,14 @@ runs below 4.2; real time min / median, and the after/before ratio within each r
 
 | Test | Result |
 | --- | --- |
-| `test_simd` (new, 4 cases) | the backend is the build's level (NEON: widths 2 and 4; the pass counts); every native operation against the reference on 20 000 argument sets per type and width, IEEE and flush-to-zero: 0 differences (load/store, broadcast, zero, add, sub, mul, neg, fmadd, bit_clear, abs, widen, the tree over 1, 2 and 4 vectors); fmadd fused exactly where `kFastFma` says (a probe whose two roundings differ), the fused and unfused forms each checked; the tree's order on 4, 8 and 16 lanes of each type that a sequential, a reversed and a strided sum add differently; the kernels: 18 924 runs per type and setting, 0 differ (every sign where `PM_TEST_EXACT_SIGNS` holds: the dev, float, rtsan and universal builds, 119 assertions in dev; elsewhere every value, the sign-only runs counted: at -O1 and -Os, 113 assertions and four warnings) |
+| `test_simd` (new, 4 cases) | the backend is the build's level (NEON: widths 2 and 4; the pass counts); every native operation against the reference on 20 000 argument sets per type and width, IEEE and flush-to-zero: 0 differences (load/store, broadcast, zero, add, sub, mul, neg, fmadd, bit_clear, abs, widen, the tree over 1, 2 and 4 vectors); fmadd fused exactly where `kFastFma` says (a probe whose two roundings differ), the fused and unfused forms each checked; the tree's order on 4, 8 and 16 lanes of each type that a sequential, a reversed and a strided sum add differently; the kernels: 18 924 runs per type and setting, 0 differ (every sign where `BDSM_TEST_EXACT_SIGNS` holds: the dev, float, rtsan and universal builds, 119 assertions in dev; elsewhere every value, the sign-only runs counted: at -O1 and -Os, 113 assertions and four warnings) |
 | `test_simd_avx2` (x86-64) | the universal job's x86_64 slice under Rosetta: backend avx2 with FMA, the same checks, 18 924 kernel runs per type and setting, 0 differ in value or sign |
 | `simd_guard` (new) | 76/76 kernels on NEON (Apple clang 21 at -O2; LLVM 23 under rtsan) and on x86-64 AVX2 (Rosetta); the universal job checks both slices, 152/152 (x86_64 at SSE2, arm64 NEON) |
-| `simd_level_flags` (new, `cmake -P tests/cpp/check_simd_level.cmake`) | `pm_avx2_flags` on nine configurations: no x86-64 target (an arm64 Mac with no architectures set, its arm64 slice only, Linux aarch64, the Cortex-M7) gives no flags, so `PM_SIMD_LEVEL=avx2` stops at configure; x86-64 only (an Intel Mac, an arm64 Mac's x86_64 slice, Linux x86_64) the plain flags; a universal build option groups for its x86_64 slice. Against the old rule it failed three. Configured for real: avx2 on this Mac stops at configure (it compiled -mavx2 for arm64 before); avx2 with `CMAKE_OSX_ARCHITECTURES` x86_64 and with arm64;x86_64, and the native universal build's `test_simd_avx2`, get the flags they had |
+| `simd_level_flags` (new, `cmake -P tests/cpp/check_simd_level.cmake`) | `bdsm_avx2_flags` on nine configurations: no x86-64 target (an arm64 Mac with no architectures set, its arm64 slice only, Linux aarch64, the Cortex-M7) gives no flags, so `BDSM_SIMD_LEVEL=avx2` stops at configure; x86-64 only (an Intel Mac, an arm64 Mac's x86_64 slice, Linux x86_64) the plain flags; a universal build option groups for its x86_64 slice. Against the old rule it failed three. Configured for real: avx2 on this Mac stops at configure (it compiled -mavx2 for arm64 before); avx2 with `CMAKE_OSX_ARCHITECTURES` x86_64 and with arm64;x86_64, and the native universal build's `test_simd_avx2`, get the flags they had |
 | ctest (dev) | 452/452 (446 at aa0e92b, + `test_simd`'s 4 cases, `simd_guard` and `simd_level_flags`) |
 | pytest | 548 passed, 2 skipped (543 at aa0e92b, + `test_level0.py`'s 5 cases) |
 | `test_level0.py` (new) | `scripts/level0/digests.py compare`: a difference in the raw sum alone is listed as NaN bits only and passes, and fails with `--nan-bits`; a difference of a sum or an exit status fails; identical records pass every bit; a digest written without a raw sum compares its sum; a key in one file only fails, a key the second file adds passing only with `--allow-added` (run.sh's base against the working tree), both listed. The first four failed against the comparison before the second verification's fix, the fifth against f66f04e's |
-| The whole suite at x86-64 AVX2 with FMA (Rosetta, `PM_SIMD_LEVEL=avx2`) | 442/449: the 7 failures (test_bridge 4, test_wire 2, test_high_band 1; 11 assertions: `invalid_board_field` reports `w_vertical`, `segment_of_note`, refused inits) are aa0e92b's too, built the same way, and the AVX2 and scalar backends' alike (question 3) |
+| The whole suite at x86-64 AVX2 with FMA (Rosetta, `BDSM_SIMD_LEVEL=avx2`) | 442/449: the 7 failures (test_bridge 4, test_wire 2, test_high_band 1; 11 assertions: `invalid_board_field` reports `w_vertical`, `segment_of_note`, refused inits) are aa0e92b's too, built the same way, and the AVX2 and scalar backends' alike (question 3) |
 | ASan + UBSan (LLVM 23, the asan preset) on test_simd, test_string_layout, test_dampers_layout, test_modal_bank, test_cluster, test_substep | pass, no sanitizer report (the verification round's sanitizer job) |
 
 **Local CI** (`scripts/ci_local.sh asan rtsan float gcc lint universal`, at 12dee48 and again at
@@ -8006,11 +8038,11 @@ cabf52a, each job in its own build tree; `tsan` and `-j` are not at this base, q
 | asan again, with the verification fixes of 2026-12-12 | pass: ctest 449/449 in 895 s (448 and `simd_level_flags`), no sanitizer report |
 | asan again, with the second verification's fixes (comments, `scripts/level0`, `test_level0.py`) | pass: ctest 449/449 in 977 s, no sanitizer report (`artifacts/p5a/level0-nan/ci-asan.log`) |
 | rtsan (Homebrew LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 449/449; test_simd every bit at -O2 (LLVM 23 shown to vectorize and fold both kernels alike); simd_guard |
-| float (the float preset, PM_FLOAT) | pass: ctest 449/449 |
+| float (the float preset, BDSM_FLOAT) | pass: ctest 449/449 |
 | gcc (Homebrew GCC 16, -Werror) | pass: ctest 451/451; test_simd value for value |
 | lint (clang-format, ruff, clang-tidy 23) | pass at 12dee48, 141d50b and 97b4be3 (97b4be3 removes the five notes clang-tidy 23 gave the new headers) |
 | universal (arm64 + x86_64, Release, -Werror; every test binary again under Rosetta) | failed at 12dee48: CMake de-duplicated test_simd_avx2's repeated `-Xarch_x86_64` (fixed in 141d50b); pass at 141d50b: ctest 455/455 (arm64), all 35 test binaries under Rosetta (x86_64: test_simd at SSE2 without FMA, every bit; test_simd_avx2 at AVX2 with FMA, every bit), simd_guard 152/152 |
-| all six again at cabf52a, with the third verification's fixes (0faa181's gate; 1ba08e8, after it, changes a comment only) | pass. asan: ctest 449/449 in 895 s, no sanitizer report; test_simd at -O0 counted, 480 and 744 sign-only runs in double. rtsan: 450/450; test_simd every sign (`PM_TEST_EXACT_SIGNS`: LLVM 23 at -O2); simd_guard. float: 450/450, test_simd every sign. gcc: 452/452; test_simd counted (216, 228, 360 and 396). lint: clang-format, ruff, clang-tidy 23 (no note on the P5a headers). universal: ctest 456/456 and all 35 test binaries under Rosetta (test_simd and test_simd_avx2 at -O3, every sign) |
+| all six again at cabf52a, with the third verification's fixes (0faa181's gate; 1ba08e8, after it, changes a comment only) | pass. asan: ctest 449/449 in 895 s, no sanitizer report; test_simd at -O0 counted, 480 and 744 sign-only runs in double. rtsan: 450/450; test_simd every sign (`BDSM_TEST_EXACT_SIGNS`: LLVM 23 at -O2); simd_guard. float: 450/450, test_simd every sign. gcc: 452/452; test_simd counted (216, 228, 360 and 396). lint: clang-format, ruff, clang-tidy 23 (no note on the P5a headers). universal: ctest 456/456 and all 35 test binaries under Rosetta (test_simd and test_simd_avx2 at -O3, every sign) |
 | not run here | tsan (P1.1a's), apple (the dev preset's ctest ran before every commit: 449/449 at 4b1877f, then 451/451, 452/452 at cabf52a), python and python-float (pytest before every commit: 543 passed, 2 skipped, 548 at cabf52a; the renders' digests above), bench (the measurements above), embedded-m7 (no arm-none-eabi-gcc; the scalar backend compiles with GCC 16 and Apple clang), plugins, fuzz-full |
 
 **Verification** (the policy of 2026-12-08: physics and numerics on used paths, adversarial
@@ -8040,8 +8072,8 @@ deferred question 2; now scoped above, and question 2 is a decision before the m
 variant that still spills (question 8); the float benchmarks' sentence (corrected above); the
 mechanism as this entry and the kernels' comments told it, clang folding vector code alike (it does
 not in these loops; corrected here, in `mode_kernels.hpp` and in `test_simd.cpp`); and
-`PM_SIMD_LEVEL=avx2` on an arm64 Mac without `CMAKE_OSX_ARCHITECTURES`, or on Linux aarch64, which
-configured and then failed to compile on `-mavx2`. Fixed: `cmake/PmSimdLevel.cmake` finds the
+`BDSM_SIMD_LEVEL=avx2` on an arm64 Mac without `CMAKE_OSX_ARCHITECTURES`, or on Linux aarch64, which
+configured and then failed to compile on `-mavx2`. Fixed: `cmake/BdsmSimdLevel.cmake` finds the
 build's x86-64 targets, an Apple build's `CMAKE_OSX_ARCHITECTURES` or else
 `CMAKE_SYSTEM_PROCESSOR`, for the core's level and for `test_simd_avx2` alike, so the level stops
 at configure there; the new ctest `simd_level_flags` (`cmake -P`) checks nine configurations, three
@@ -8052,7 +8084,7 @@ independent of `scripts/level0` and of the first, hashing every state after ever
 as raw bits, 6 350 digests per Apple clang build: T4 on new seeds, with and without sub-stepped
 keys; random StringLayout and per-bank scenes, some with injected signed-zero, subnormal and tiny
 states, some with an infinite effort; 1 344 A6 StringKey runs; 96 damped StringLayout runs; each
-with IEEE subnormals and under flush-to-zero; and 136 pmcore renders, 1 434 arrays) confirmed Level
+with IEEE subnormals and under flush-to-zero; and 136 bdsmcore renders, 1 434 arrays) confirmed Level
 0 for every finite value and every zero's sign in Apple clang 21's -O3 and -O2 builds, double and
 float, and in every render; LLVM 23 at -O2 and GCC 16 at -O3 likewise; x86-64 at the SSE2 floor 2
 985 of 3 052 digests identical, the rest NaN bits only; the scalar backend against NEON 6 350 of 6
@@ -8063,14 +8095,14 @@ source form pins them: the finding and the scope above; `simd.hpp`'s "Bits", `mo
 `test_simd.cpp`'s comparison now say a NaN's sign bit, not only its payload, is the compiler's
 (comments only); `scripts/level0` counts them with its raw sums; question 2 asked you (decided:
 (c)). It also
-checked, finding nothing to change: the layer, 115.7 M checks per build against `pm::fmadd`, the
+checked, finding nothing to change: the layer, 115.7 M checks per build against `bdsm::fmadd`, the
 rule written out and its own pairwise tree, 0 failures (NEON with Apple clang 21 at -O0, -O2 and
 -O3, GCC 16 and LLVM 23 at -O2; the scalar backend; x86-64 at SSE2 and at AVX2 with FMA, under
 Rosetta); the hot loops' assembly (`apply_run<3>` all-vector in double and float; question 8's spill
 confirmed); the benchmarks, five interleaved rounds within noise of the table above (DamperTypical/0
 x0.745 [0.717-0.749]), where the float BridgeKey/1's range above 1 did not reproduce (x0.984
 [0.965-0.993]); and f1d8d87's own claims (comment-only changes in `mode_kernels.hpp` and
-`test_simd.cpp`; `PM_SIMD_LEVEL=avx2` stops at configure on this Mac and builds `pm_core` with
+`test_simd.cpp`; `BDSM_SIMD_LEVEL=avx2` stops at configure on this Mac and builds `bdsm_core` with
 `-mavx2 -mfma` for x86_64).
 
 **The third verification of 2026-12-12** (at f66f04e; `artifacts/p5a/verify-r3/` in its worktree
@@ -8083,16 +8115,16 @@ restrikes and half-pedal at 44.1, 48 and 96 kHz; 1 040 random StringLayout scene
 signed-zero and subnormal states, and 450 more with runs of every port count; the typical scene with
 pedal events; 6 720 direct ModalBank passes. All identical but 33 of the 50 scenes with an infinite
 effort, in NaN bits only (the second finding). Also identical: LLVM 23 at -O2 (6 048 digests);
-x86-64 under Rosetta, but for NaN bits (SSE2 2 097 and AVX2 with FMA 2 094 of 2 104); 64 pmcore
+x86-64 under Rosetta, but for NaN bits (SSE2 2 097 and AVX2 with FMA 2 094 of 2 104); 64 bdsmcore
 renders on variations the level-0 script did not use (44.1 and 96 kHz, the hq path, substeps 2, 3
 and 6, unison 3 detuned, five new MIDI files, silence; double and float). Clang -O0, its positive
-control, differed in zero signs only in 144 of 1 222. The layer probe (fmadd against `pm::fmadd`
+control, differed in zero signs only in 144 of 1 222. The layer probe (fmadd against `bdsm::fmadd`
 where fused and unfused differ, the tree against a hand-written one) found nothing on any backend or
 compiler; the assembly and the benchmarks matched this entry (DamperTypical/0 x0.730 [0.705-0.749];
 question 8's spill). Its defect: clang at -O1 and -Os change exact zeros' signs (the table above),
 which `test_simd` did not allow in any optimized Apple clang 21 or LLVM 23 build and which this
 entry and question 2 left out (no preset, job or shipped binary is built so). Fixed in 0faa181, the
-test's gate (`PM_TEST_EXACT_SIGNS`) and the comments ("clang at -O2 and -O3"); checked in the dev
+test's gate (`BDSM_TEST_EXACT_SIGNS`) and the comments ("clang at -O2 and -O3"); checked in the dev
 preset (every sign) and in `test_simd` builds at -O1 (Apple clang 21 and LLVM 23) and at -Os, which
 pass with their sign-only runs counted, and fail at -O1 as the review saw with the definition
 forced. It noted that LLVM 23's agreement at -O2 belongs to the call sites (now said in the gate's
@@ -8166,7 +8198,7 @@ was missing from one file; fixed in cabf52a (`test_level0.py`'s fifth case faile
    at them in that step, or before it as their own fix.
 4. **CI at the AVX2 level.** CI checks the AVX2 backend against the scalar reference in every x86
    job (`test_simd_avx2`), which is 6.2's requirement; no job builds the whole suite at
-   `PM_SIMD_LEVEL=avx2`, because with FMA it changes x86 results (Q9's Level-1 step) and fails
+   `BDSM_SIMD_LEVEL=avx2`, because with FMA it changes x86 results (Q9's Level-1 step) and fails
    item 3's tests. Locally the whole suite at that level gave the scalar backend's digests.
 5. **The guard's tools.** The instruction-count guard runs objdump and nm through python3 under
    ctest; Debug builds and machines without them skip it with a configure message. A benchmark
@@ -8286,7 +8318,7 @@ plugin test's comment with this entry (below).
   the block's noise: block one of the ff chord took 2.15-2.40 ms in a process's first instance
   against 2.16-2.27 ms in a fresh one (3 runs of a variant without audited blocks, 7 faults).
 
-- **ThreadSanitizer**: the `tsan` preset (`PM_SANITIZE=thread`, RelWithDebInfo, its test preset
+- **ThreadSanitizer**: the `tsan` preset (`BDSM_SANITIZE=thread`, RelWithDebInfo, its test preset
   running only the `tsan` label), `scripts/ci_local.sh tsan` (Homebrew LLVM 23.1.7, -Werror; in
   the default list) and a CI job `tsan` (clang 18 on ubuntu-24.04, -Werror) that prints
   `vm.mmap_rnd_bits` and lowers it to 28 when higher, as TSan's shadow layout needs. The label:
@@ -8456,7 +8488,7 @@ e2bf362's bit for bit (Level 0). No protected contract changes; no dependency.
     work -3.2e-16, no unconverged step, no Newton failure, at most 4 runs and 4 host solves over
     730,088 running key-steps; 1000 in float (132 s): the bound holds (worst 1.4e-5 of it), 262
     Newton failures in 694,905 running key-steps (reported).
-  - Under ASan and UBSan (the asan preset's build, Homebrew clang 23.1.7, PM_FUZZ_SCENES=300): 30
+  - Under ASan and UBSan (the asan preset's build, Homebrew clang 23.1.7, BDSM_FUZZ_SCENES=300): 30
     double scenes (balance 1.3e-14, no failure) and 3 float, every check passing, no sanitizer
     report (134 s).
   - Found on the way (a limit, not a defect; for you): the first version put the keys' strings
@@ -8562,11 +8594,11 @@ double (open question 23; the switch 80610cb, with its test conversions 8bb3aa1 
 conversions d79230c), CI without Windows (05af404, ac776bb; open question 24), the outputs'
 decision (open question 25), and ADR-0003, ADR-0004 and ADR-0005 accepted with DESIGN.md and
 ADR-0001 to ADR-0004 amended. The merge brings no algorithm into the core: its core changes are
-`config.hpp` (`sample_t` double unless `PM_FLOAT`), the `PM_FLOAT` define in core/CMakeLists.txt
+`config.hpp` (`sample_t` double unless `BDSM_FLOAT`), the `BDSM_FLOAT` define in core/CMakeLists.txt
 and comments in engine.hpp and version.hpp, so each type's step is A6's as it was (Level 0 below),
 and the default build now runs A6 in double. Then the switch's rules on
 A6's own additions, as the switch's entry asked ("its float-hard-coded benchmarks move to
-`pm::sample_t` and its tests run in double"). No protected contract changes: the port and junction
+`bdsm::sample_t` and its tests run in double"). No protected contract changes: the port and junction
 contract, the mode discretization, the contact laws and the plugin targets are untouched; no
 dependency.
 
@@ -8576,15 +8608,15 @@ dependency.
   checked by meaning: ci.yml and ci_local.sh (A6's fuzz-full line beside the renamed `float` and
   `python-float` jobs, no Windows job), tests/cpp/CMakeLists.txt (A6's five test executables and
   `substep_config_fuzz_full` after `T4_fuzz_quick`), core/CMakeLists.txt (A6's two table sources
-  beside the `PM_FLOAT` define), pmcore.cpp (A6's spec fields and `substep_count` /
+  beside the `BDSM_FLOAT` define), bdsmcore.cpp (A6's spec fields and `substep_count` /
   `substep_error_db` beside the F and D classes), engine.py and both schema copies (`substeps`
   beside the precision default "double"), ADR-0001 (A6's section 1 paragraph beside ADR-0005's
   notes), test_realtime.cpp and test_string_key.cpp (A6's cases beside 8bb3aa1's conversions).
-- **Benchmarks on `pm::sample_t`** (bench_substep.cpp): BM_SubsteppedKey, BM_TopChordFF and
-  BM_DampedSubsteppedKey build `StringKey<pm::sample_t>` and `KeyChord<pm::sample_t>`; float stays
+- **Benchmarks on `bdsm::sample_t`** (bench_substep.cpp): BM_SubsteppedKey, BM_TopChordFF and
+  BM_DampedSubsteppedKey build `StringKey<bdsm::sample_t>` and `KeyChord<bdsm::sample_t>`; float stays
   in the keys' output buffers, the host's format, as d79230c left it. Their names never carried a
   type, so check_counters.py (which checks none of them) and compare.py need nothing; the comments
-  drop `<float>`. bench_dampers' scene is d79230c's (`pm::sample_t`).
+  drop `<float>`. bench_dampers' scene is d79230c's (`bdsm::sample_t`).
 - **Tests that hard-coded float** (tests/cpp/test_substep.cpp; an audit of every float
   instantiation in A6's five test files): four ran the audio path in float only. Each runs double
   and float now, as 8bb3aa1 did: the idle path (no run while no contact can close, the counts
@@ -8601,7 +8633,7 @@ dependency.
   beside a double twin: the float rounding checks (the collapsed map in float against explicit
   sub-steps, the one-source twins `twins<float>` and `twins_other_commit<float>`, 5.4's acceptance
   with its float cases, the solve cap in float, where the cap decides). Every other A6 test ran
-  double already (explicitly) or `pm::sample_t` (T5's). test_realtime's law-evaluation bound now
+  double already (explicitly) or `bdsm::sample_t` (T5's). test_realtime's law-evaluation bound now
   says what double does: its scenes reach the solve cap there too (4748 of 19,520 steps with P_max
   host solves, 9692 group steps with P_max runs; no Newton failure), and in float 3385 and 5436,
   with 383 Newton failures in the clusters.
@@ -8610,15 +8642,15 @@ dependency.
   measurement; 116 s; `artifacts/m3/substep/merge-49fbec3/table_double.json`): every stored e(K)
   within 0.00053 dB (C8 at 44.1 kHz, e(1)), no row over the
   test's 0.01 dB, and the same K at every key and rate for e_tol 0.25, 0.5, 1 and 2 dB. So the
-  table stays as it is. test_the_table_is_current now runs on the double pmcore (its docstring
-  said "a pmcore built with PM_DOUBLE").
+  table stays as it is. test_the_table_is_current now runs on the double bdsmcore (its docstring
+  said "a bdsmcore built with BDSM_DOUBLE").
 - **Float-tolerance options**: round 2's A, B and C (above) are moot in the default build (open
   question 23): in double the chords and clusters of the suite and of test_realtime meet 5.4's
   tolerance with no Newton failure (only the three tests that cap the inner solve on purpose, a
   testing aid, count them). The float configuration keeps B, as built.
 - **Tests** (Apple clang 21 unless named; `scripts/ci_local.sh` with -j 6): ctest dev (double)
   440/440 in 61 s (440/440 on the merge before A6's conversions too); the float preset
-  (`ci_local.sh float`) 438/438; `UV_OFFLINE=1 uv run pytest -q` 543 passed and 2 skipped, pmcore
+  (`ci_local.sh float`) 438/438; `UV_OFFLINE=1 uv run pytest -q` 543 passed and 2 skipped, bdsmcore
   reporting double (A6's seven Python tests pass on it); `ci_local.sh` asan PASS (438/438 in
   912 s, T4 at 300 scenes; Apple clang 21 with ASan and UBSan, Debug, through
   `LLVM_PREFIX=/usr`: Homebrew's LLVM is no longer installed here, so the job's Homebrew clang was
@@ -8808,9 +8840,9 @@ work is e6a1d6b (the fixes, the tests, the fuzz, the documentation) and this ent
 
 Commands: `cmake --preset dev && cmake --build --preset dev && ctest --preset dev`; the same with
 the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract "[list]"`;
-`build/dev/tests/cpp/test_substep_fuzz "*regression seeds"`; `PM_SUBSTEP_FUZZ_SEQUENCES=20000
-build/asan/tests/cpp/test_substep_fuzz` (a failure prints its seed; `PM_SUBSTEP_FUZZ_SEED=<seed>
-PM_SUBSTEP_FUZZ_SEQUENCES=1 PM_SUBSTEP_FUZZ_TRACE=1` reruns it, in the case `*numbered anew` for a
+`build/dev/tests/cpp/test_substep_fuzz "*regression seeds"`; `BDSM_SUBSTEP_FUZZ_SEQUENCES=20000
+build/asan/tests/cpp/test_substep_fuzz` (a failure prints its seed; `BDSM_SUBSTEP_FUZZ_SEED=<seed>
+BDSM_SUBSTEP_FUZZ_SEQUENCES=1 BDSM_SUBSTEP_FUZZ_TRACE=1` reruns it, in the case `*numbered anew` for a
 renumbered sequence).
 
 ### A6 and the dampers on sub-stepped keys, verification fixes, round 7: an entry knows its cluster, a string keeps its held state — merged as 5e552aa
@@ -8864,7 +8896,7 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
   attaches must refuse (the verification's X1 model, made strict). A model of the held states,
   recorded when a list is emptied, checks every attach: the string's own held state, or rest for a
   string new to the group (while the group has had at most kMaxStrings strings and no list held one
-  twice). Twins built fresh take the group's held states (pm::SubstepTestAccess, a friend the fuzz
+  twice). Twins built fresh take the group's held states (bdsm::SubstepTestAccess, a friend the fuzz
   defines); the host-rate K = 1 twin is built only where every held flow is on its record (vhat =
   v_b, so that its strings at rest are the host-rate key's). New test case `the regression seeds`
   runs 15 sequences in every ctest: the 11 takeovers (2063329, 2210993, 2244995, 2371159, 2541753,
@@ -8942,8 +8974,8 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
 Commands: `cmake --preset dev && cmake --build --preset dev && ctest --preset dev`; the same with
 the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract "[list]"`;
 `build/dev/tests/cpp/test_substep_fuzz "*regression seeds"`;
-`PM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
-seed; `PM_SUBSTEP_FUZZ_SEED=<seed> PM_SUBSTEP_FUZZ_SEQUENCES=1 PM_SUBSTEP_FUZZ_TRACE=1` reruns it).
+`BDSM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
+seed; `BDSM_SUBSTEP_FUZZ_SEED=<seed> BDSM_SUBSTEP_FUZZ_SEQUENCES=1 BDSM_SUBSTEP_FUZZ_TRACE=1` reruns it).
 
 ### A6 and the dampers on sub-stepped keys, verification fixes, round 6: the string lists of shared groups, and a configuration fuzz — merged as 5e552aa
 
@@ -9020,7 +9052,7 @@ bit for bit 63c51c1's (the Level 0 digests below): no new renders, no benchmarks
   own add_substep_group refused (the group keeps its list, both keys render on bit for bit), where
   it had asserted the old behaviour.
 - **The fuzz** (new tests/cpp/test_substep_fuzz.cpp; the discovered test runs 150 sequences,
-  PM_SUBSTEP_FUZZ_SEQUENCES and PM_SUBSTEP_FUZZ_SEED set the count and first seed, and fuzz-full's
+  BDSM_SUBSTEP_FUZZ_SEQUENCES and BDSM_SUBSTEP_FUZZ_SEED set the count and first seed, and fuzz-full's
   `substep_config_fuzz_full` runs 20,000). Each sequence: two or three host clusters (two lumped
   boards, a host-rate string) and one to three sets (a StringKey fast side: rigid hammer, unison 1-3,
   felt contacts, C6 to E7, dampers or not, K = 1, 2 or 4) with their groups, then 90 random calls:
@@ -9077,8 +9109,8 @@ bit for bit 63c51c1's (the Level 0 digests below): no new renders, no benchmarks
 
 Commands: `cmake --preset dev && cmake --build --preset dev && ctest --preset dev`; the same with
 the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract "[list]"`;
-`PM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
-seed; `PM_SUBSTEP_FUZZ_SEED=<seed> PM_SUBSTEP_FUZZ_SEQUENCES=1 PM_SUBSTEP_FUZZ_TRACE=1` reruns it).
+`BDSM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
+seed; `BDSM_SUBSTEP_FUZZ_SEED=<seed> BDSM_SUBSTEP_FUZZ_SEQUENCES=1 BDSM_SUBSTEP_FUZZ_TRACE=1` reruns it).
 
 ### A6 and the dampers on sub-stepped keys, verification fixes, round 5: sync_boundaries() on a group the cluster does not hold — merged as 5e552aa
 
@@ -9286,7 +9318,7 @@ no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) an
   (1fbc4fa's 416 and 414 and the three new cases); pytest 542 passed and 2 skipped (`UV_OFFLINE=1 uv
   run pytest -q`, the extension rebuilt from this tree); the four sub-stepping test binaries in the
   asan preset (address and undefined, Homebrew clang 23.1.6; no sanitizer report) and with GCC 16.2
-  (`-DPM_WERROR=ON`, no warning), and test_substep_contract in the rtsan preset (`-DPM_WERROR=ON`,
+  (`-DBDSM_WERROR=ON`, no warning), and test_substep_contract in the rtsan preset (`-DBDSM_WERROR=ON`,
   no warning); clang-format clean on the changed files, and clang-tidy on the headers' translation
   unit flags none of the changed lines. Not run: the full asan, rtsan and gcc suites, the apple,
   universal and python-double jobs, GitHub CI.
@@ -9519,8 +9551,8 @@ entry.
   542 passed and 2 skipped (`UV_OFFLINE=1 uv run pytest -q`, the extension rebuilt from this tree);
   the four CI jobs' full suites through `scripts/ci_local.sh asan rtsan double gcc` at -j 6 (21
   minutes, the mutants running beside them): asan (address and undefined, Homebrew clang 23.1.6)
-  414/414, rtsan (Homebrew clang, `-DPM_WERROR=ON`, every target built) 414/414, double 414/414, GCC
-  16.2 (`-DPM_WERROR=ON`, every target built, no warning) 416/416 with the two bench tests (the
+  414/414, rtsan (Homebrew clang, `-DBDSM_WERROR=ON`, every target built) 414/414, double 414/414, GCC
+  16.2 (`-DBDSM_WERROR=ON`, every target built, no warning) 416/416 with the two bench tests (the
   fuzz-full label excluded, as the script does). The tables test's sixth retune kind came after the
   asan job had built its tests, so asan ran again on this tree alone: 414/414 (12 minutes). The pinned clang-format
   23.1.5 is clean on the changed files; clang-tidy (Homebrew LLVM, the lint job's all-headers unit)
@@ -9660,8 +9692,8 @@ renders. The work is 3a28d3b (the fix, its tests and the documentation) and this
   instead of the whole suites: asan (address and undefined) passes test_substep_dampers,
   test_substep, test_substep_review, test_string_key, test_realtime, test_dampers,
   test_dampers_review_r4 and test_host_updates; Homebrew clang's rtsan builds every target with
-  `-DPM_WERROR=ON` and passes test_substep_dampers, test_realtime, test_substep, test_dampers_rt and
-  test_string_key; GCC 16 builds every target with `-DPM_WERROR=ON`, no warning, and passes the
+  `-DBDSM_WERROR=ON` and passes test_substep_dampers, test_realtime, test_substep, test_dampers_rt and
+  test_string_key; GCC 16 builds every target with `-DBDSM_WERROR=ON`, no warning, and passes the
   asan list.
 - **Open:**
   1. (Closed by round 3 above: every configuration call on a held fast cluster refuses, and the
@@ -9734,7 +9766,7 @@ the benchmark's modes) and this entry.
     records with the view off, and substep_dash_commit then commits exactly those records, so they
     are the committed view's (no second build; a mutant that turns the view on before that
     prepare() reads the records of the previous prepare() and fails 7 cases).
-  - Yc and string_y are always inlined (PM_ALWAYS_INLINE). With string_y, clang stopped inlining Yc
+  - Yc and string_y are always inlined (BDSM_ALWAYS_INLINE). With string_y, clang stopped inlining Yc
     (ecac3f4's binary has no Yc symbol; the first build of this fix had one), and every contact
     entry a host update refreshes paid calls: a key's commit cost 8% more at the host rate, 24% at
     K = 2 (184 to 199 ns, 309 to 382 ns). Inlined again, the host-rate commits are within 3% of
@@ -9829,9 +9861,9 @@ the benchmark's modes) and this entry.
   32-sample tick per key, 0.1% for the 30 damped sub-stepped keys of a pedal event. Before the
   inlining fix (above) the same commits cost 8% more at the host rate and 24% more at K = 2.
 - **Commands** (on this commit): ctest 400/400 in the dev preset and 398/398 in the double preset;
-  pytest 542 passed and 2 skipped; GCC 16 with `-DPM_WERROR=ON` builds with no warning and passes
+  pytest 542 passed and 2 skipped; GCC 16 with `-DBDSM_WERROR=ON` builds with no warning and passes
   400/400 (the fuzz-full label excluded, as ci_local.sh does); Homebrew clang's rtsan
-  (`-DPM_WERROR=ON`) 398/398 and asan (address and undefined) 398/398; the pinned clang-format
+  (`-DBDSM_WERROR=ON`) 398/398 and asan (address and undefined) 398/398; the pinned clang-format
   23.1.5 is clean; clang-tidy (Homebrew LLVM 23, the lint job's command on the all-headers unit)
   reports nothing on the changed lines.
 - **Open:**
@@ -9923,9 +9955,9 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
 - **Tests** (`test_substep_dampers`, 14 cases; one case in `test_realtime`; the rest of the suite
   unchanged): ctest 393/393 in the dev preset and 391/391 in the double preset; pytest 542 passed
   and 2 skipped; the pinned clang-format is clean; clang-tidy (Homebrew LLVM, the lint job's
-  command) reports nothing on the changed lines. GCC 16 with `-DPM_WERROR=ON` builds and passes
+  command) reports nothing on the changed lines. GCC 16 with `-DBDSM_WERROR=ON` builds and passes
   test_substep_dampers, test_substep, test_substep_review, test_realtime, test_dampers,
-  test_dampers_review_r4 and test_string_key; Homebrew clang's rtsan (`-DPM_WERROR=ON`)
+  test_dampers_review_r4 and test_string_key; Homebrew clang's rtsan (`-DBDSM_WERROR=ON`)
   test_substep_dampers, test_realtime, test_substep and test_dampers_rt; asan (address and
   undefined) test_substep_dampers.
 
@@ -10137,13 +10169,13 @@ decision of the review fixes, is measured for three options at the end of this e
 - **The selection table** (3db8953). A fresh measurement from the shipped code moved 7 of 352 rows
   by more than 0.01 dB (0.010-0.031 dB, all in the top octave: G7, G#7, A7 at 48 kHz, B7 and C8 at
   88.2 and 96 kHz): the review fixes' float acceptance (e492d81) changed the sub-stepped renders, the
-  K = 16 references included. Regenerated (`uv run python -m pmtools.analysis.substep_table`, 1 min
+  K = 16 references included. Regenerated (`uv run python -m bdsmtools.analysis.substep_table`, 1 min
   40 s with 6 jobs); it equals the verification's own regeneration row for row. At e_tol 1 dB no
   key's K changes at any rate; at 0.5 dB A7 at 48 kHz takes K = 5 (the stale table: 6; e(5) =
   0.4999 dB). `test_the_table_is_current` now re-measures the top octave (C7-C8) at all four rates,
   every stored e(K) (468 renders, about 90 s of CPU, 15 s on 12 cores), within 0.01 dB: it fails on
   the stale table (G7 at 48 kHz, e(1) 7.084 against 7.095 dB) and passes now; the old check (C7 and
-  C8 at 48 kHz) passed on both. A pmcore built with PM_DOUBLE re-measures these rows within 0.0005 dB.
+  C8 at 48 kHz) passed on both. A bdsmcore built with BDSM_DOUBLE re-measures these rows within 0.0005 dB.
 - **The generator's clang-format call.** It ran clang-format's default style lookup, which starts
   from the output file's directory: a table written outside the repository (`--out` in a scratch
   directory) came out in the fallback style. It now names the repository's `.clang-format`; a test
@@ -10386,7 +10418,7 @@ benchmark; ADR-0001 and ADR-0002 are unchanged.
   cap, breached nothing and took at most 4 solves. The least-work scenes, in double, counted the
   same on both.
   Full suite: ctest dev 348/348; pytest 542 passed, 2 skipped. At e53304b the double (346/346),
-  rtsan (Homebrew clang, -DPM_WERROR=ON, 346/346), gcc-16 (-DPM_WERROR=ON, 348/348) and asan
+  rtsan (Homebrew clang, -DBDSM_WERROR=ON, 346/346), gcc-16 (-DBDSM_WERROR=ON, 348/348) and asan
   (ASan + UBSan, 346/346 in 926 s) jobs pass; under ASan the solve-cap cases take 21 and 38 s.
 - **Open:**
   1. The bound the solve-cap tests check allows fix 3's exception, a contact first found closable
@@ -10471,8 +10503,8 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
   probes (`test_substep_probes`, `test_substep_probes2`) pass, except the one that needs a failing
   step in defect 2's cluster, which now has none.
   Full suite: ctest dev 345/345; pytest 542 passed, 2 skipped. At e492d81 the double (342/342),
-  rtsan (Homebrew clang, -DPM_WERROR=ON, 342/342), asan (ASan + UBSan, 342/342 in 1174 s) and
-  gcc-16 (-DPM_WERROR=ON, 344/344) jobs pass; the fifth case passes in each of them too (22 s
+  rtsan (Homebrew clang, -DBDSM_WERROR=ON, 342/342), asan (ASan + UBSan, 342/342 in 1174 s) and
+  gcc-16 (-DBDSM_WERROR=ON, 344/344) jobs pass; the fifth case passes in each of them too (22 s
   under ASan).
 - **Benchmarks** (release, M2 Pro; 6358b7c against this branch, 5 interleaved rounds, min /
   median):
@@ -10590,11 +10622,11 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
     now spans its hammer port too.
   - **The selection table** (6.7): `assemblies/substep_table.hpp`, `substep_count(note, fs, e_tol,
     k_max)` over e(K), K = 1..8, per key and table rate, in the generated `substep_table_data.cpp`;
-    `uv run python -m pmtools.analysis.substep_table` regenerates it (3-4 min with 6 jobs). e(K):
+    `uv run python -m bdsmtools.analysis.substep_table` regenerates it (3-4 min with 6 jobs). e(K):
     the worst band (250 Hz-16 kHz, within 40 dB of the loudest) of an ff strike of the M3 key
     (BridgeKey on the stand-in, the mics) at K against K = 16 at the same rate; a key with
     e(1) <= 0.05 dB stores e(1) alone. Off-table rates keep the nearest rate's sub-step rate.
-  - Bindings and scenes: `HammerSpec.width_m`, `StringKeySpec.substeps`, `pmcore.substep_count`,
+  - Bindings and scenes: `HammerSpec.width_m`, `StringKeySpec.substeps`, `bdsmcore.substep_count`,
     `substep_error_db`; the scene's `string_key` assembly takes `substeps`; `ladders.take` and
     `aliasing_comparison` take sub-steps and a hammer width.
 - **The selection at e_tol = 1 dB** (K per key; host rate elsewhere):
@@ -10715,9 +10747,9 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
 
 ### The audio path in double: the switch (open question 23) — merged as 80610cb
 
-Branch `m3/double` from fbf823b: d79230c (the benchmarks on `pm::sample_t`), 41713ad (double
-the default, `PM_FLOAT` the float configuration), 6ded160 (pmcore's float and double classes,
-pmrender's precision), 30b5d43 (the measured ASan time and fallback shares, comments) and this
+Branch `m3/double` from fbf823b: d79230c (the benchmarks on `bdsm::sample_t`), 41713ad (double
+the default, `BDSM_FLOAT` the float configuration), 6ded160 (bdsmcore's float and double classes,
+bdsmrender's precision), 30b5d43 (the measured ASan time and fallback shares, comments) and this
 entry (0c49039); then the verification's findings on 0c49039: a79051e (T4's checks follow the
 count, not the type), 8bb3aa1 (the tests that hard-coded float run in double too), 96f5187
 (BM_ContactFallback's fallback shares, measured again) and this entry's update. Open question
@@ -10729,20 +10761,20 @@ the old `double` preset built: no core code changed.
 
 Merged into `milestone/m3` as 80610cb. Its code is c938620's, since `milestone/m3` had changed
 only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest 536 passed and
-2 skipped; pmcore reports double.
+2 skipped; bdsmcore reports double.
 
-- **Build** (41713ad). `pm::sample_t` is double unless the CMake option `PM_FLOAT` is ON
-  (`core/include/pm/config.hpp`; the option defines `PM_FLOAT=1` on `pm_core`). `PM_DOUBLE` is
+- **Build** (41713ad). `bdsm::sample_t` is double unless the CMake option `BDSM_FLOAT` is ON
+  (`core/include/bdsm/config.hpp`; the option defines `BDSM_FLOAT=1` on `bdsm_core`). `BDSM_DOUBLE` is
   gone. A tree configured before the switch keeps it in its cache, and CMake drops it there with
   a status line, so the main checkout's `build/dev` reconfigures as double; an old command line
-  that passes `-DPM_DOUBLE=ON` builds double anyway (CMake warns that the variable is unused).
+  that passes `-DBDSM_DOUBLE=ON` builds double anyway (CMake warns that the variable is unused).
   Presets: `dev`, `release` and every other preset build double; the `double` preset is now
-  `float` (`PM_FLOAT=ON`, benchmarks off as before). `pmcore.sample_type()` reports "double" by
+  `float` (`BDSM_FLOAT=ON`, benchmarks off as before). `bdsmcore.sample_type()` reports "double" by
   default. README says so.
 - **CI** (41713ad). `.github/workflows/ci.yml`: `double-audits` became `float` (the float
-  preset's ctest) and `python-double` became `python-float` (pmcore with `PM_FLOAT` in
+  preset's ctest) and `python-double` became `python-float` (bdsmcore with `BDSM_FLOAT` in
   `build/venv-float`, checked to report "float", then `pytest -m "not slow"`); the `python` job
-  now checks that the default pmcore reports "double". `scripts/ci_local.sh`: the jobs `float`
+  now checks that the default bdsmcore reports "double". `scripts/ci_local.sh`: the jobs `float`
   and `python-float` replace `double` and `python-double`, in the default list too, and `python`
   makes the same check. Every other job builds the default, double.
 - **Tests that assumed float** (41713ad, a79051e, 8bb3aa1).
@@ -10751,24 +10783,24 @@ only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest
   - T4 gave its full count to float, "the float audio path", and a tenth to double. The full
     count (1000; 300 under ASan; 10 000 of each in fuzz-full, as before) now goes to the audio
     path's type and a tenth to the other: double 1000 and float 100 by default, the reverse in
-    the float configuration. `PM_FUZZ_FLOAT_SCENES` joins `PM_FUZZ_DOUBLE_SCENES` as an
+    the float configuration. `BDSM_FUZZ_FLOAT_SCENES` joins `BDSM_FUZZ_DOUBLE_SCENES` as an
     override, and the float case is "T4 stability fuzz, float".
   - T4's checks followed the type, not the count (the verification's first two findings). The
     float case's `rejected < n / 5`, written for 1000 scenes, failed `0 < 0` for any
-    `PM_FUZZ_SCENES` from 1 to 49 once float had the tenth (4 scenes or fewer); and the coverage
+    `BDSM_FUZZ_SCENES` from 1 to 49 once float had the tenth (4 scenes or fewer); and the coverage
     checks (banks of more than 4 ports, the generic kernels; of more than 16, the wide banks;
     one-port elements) ran only in the float case, so under the asan preset's 300 scenes they
     ran nowhere: float had 30, and double, the audio path, never had them. Since a79051e both
     cases make the same checks (`check_t4`: at most a fifth of the topologies refused,
     `rejected <= n / 5`; the coverage checks from 50 scenes run up), and the ctest entry
-    `T4_fuzz_quick` runs T4 with `PM_FUZZ_SCENES=10` (double 10 scenes, float 1), which failed at
+    `T4_fuzz_quick` runs T4 with `BDSM_FUZZ_SCENES=10` (double 10 scenes, float 1), which failed at
     0c49039.
   - T1 ran double at 48 kHz only; it runs double at 44.1, 48 and 96 kHz, like float.
   - Tests that hard-coded float (8bb3aa1; the verification's third finding). 41713ad moved none
     of them off float (d79230c had moved the benchmarks), so they went on checking only the
     float configuration's type. The verification named five, and an audit of every float-only
     instantiation in tests/cpp found the rest. Each runs double now, beside float (T5's case
-    noise on `pm::sample_t`, like every other T5 case): T5's case noise; the block-size
+    noise on `bdsm::sample_t`, like every other T5 case): T5's case noise; the block-size
     invariance of BridgeKey (tested nowhere in double before), FdnTail (16 lines, and the 32-line
     case's blocks and seeds) and CaseNoise; the 50 ms sleep hold at 44.1, 48 and 96 kHz; the A0
     and C4 rendered-pitch bands of the board's flattening; the StringLayout's segment alignment
@@ -10785,15 +10817,15 @@ only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest
     arithmetic).
   - No golden digests are committed (T20 is not built, and the suites compare runs with each
     other, never with stored digests or renders), so none was re-baselined. No tolerance needed
-    a change: the old `double` preset already ran every test on `pm::sample_t` in double, and
+    a change: the old `double` preset already ran every test on `bdsm::sample_t` in double, and
     the tests 8bb3aa1 moved pass in double as written. (This entry said the old preset ran the
     whole suite in double; the tests that hard-coded float stayed float there.)
-- **pmcore and pmrender** (6ded160). A double pmcore bound no float key, so a string_key
+- **bdsmcore and bdsmrender** (6ded160). A double bdsmcore bound no float key, so a string_key
   scene's `"precision": "float"` rendered in double through `StringKey`. Every build now binds
   the float and the double classes, `StringKeyF`/`StringKeyD`, `BridgeKeyF`/`BridgeKeyD` and
   `CaseNoiseF`/`CaseNoiseD`; `StringKey`, `BridgeKey` and `CaseNoise` are second names of the
-  audio path's (the D classes by default). pmrender maps "float" to `StringKeyF` and "double" to
-  `StringKeyD`; a scene without a precision renders in pmcore's type, as before. The piano
+  audio path's (the D classes by default). bdsmrender maps "float" to `StringKeyF` and "double" to
+  `StringKeyD`; a scene without a precision renders in bdsmcore's type, as before. The piano
   scene's precision defaults to "double" (it said "float"; `piano_scene.py` and both schema
   copies). The Python tests that ran "the audio path and double" (`KEYS`, the bridge-key loops,
   the strike-limit case) run float and double now, so the default pytest still covers float.
@@ -10806,11 +10838,11 @@ only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest
   works on those samples in place, its curve in double. Nothing is converted, allocated or
   locked on the way; engine.hpp now says so, and an instrument on the core's banks (A5's piano)
   writes its `sample_t` mics into the same buffers the same way.
-- **Benchmarks** (d79230c). The float-hard-coded benchmarks run on `pm::sample_t`: the study's
+- **Benchmarks** (d79230c). The float-hard-coded benchmarks run on `bdsm::sample_t`: the study's
   `bench_sample_t.diff`, and what it did not cover or predates (bench_dampers' scene, changed in
   4f43a83; bench_host_updates; BM_FdnConfigure; BM_SimdDot). The `<double>` twins of BoardBank,
   CaseBank, CaseImpact, ModalBank and FdnTail went, since with double the default they timed
-  `<pm::sample_t>` twice (124 benchmarks, from 131). Float stays explicit only at the host
+  `<bdsm::sample_t>` twice (124 benchmarks, from 131). Float stays explicit only at the host
   boundary: BM_EngineStub and BM_SafetyLimiter (the facade's float buffers) and the keys' and the
   case bank's float output buffers. check_counters.py follows the names. BM_ContactFallback
   takes the fallback on 1903 of each 2000-step episode in double (0.9515; Apple clang 21 and
@@ -10818,8 +10850,8 @@ only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest
   (0.7455) on x86_64 without FMA: all above the check's 0.5 (96f5187). This entry and 41713ad's
   message said 1.0 in float, and check_counters.py's note 1.0 and 0.996 without FMA: figures
   already stale at d79230c, the float default. compare.py no longer compares two files whose
-  contexts name different sample types (pm_bench's `pm_sample_type`): the names say
-  `pm::sample_t`, not the type.
+  contexts name different sample types (bdsm_bench's `bdsm_sample_type`): the names say
+  `bdsm::sample_t`, not the type.
 
 **Benchmarks: float default against double default** (release preset; before d79230c, after
 41713ad, the same 124 benchmarks; 8 interleaved rounds of the key ones at 1-minute load
@@ -10850,7 +10882,7 @@ load 5.9-42.5)
   Faster in double: the 32-line FDN at 48 kHz (x0.68-0.95) and the high-band drive (x0.86). The
   string kernels written for double are what bring the typical scene to the study's
   x1.69-1.72; they are not in this branch.
-- Float against double on the reference scenes (pmrender, `"precision"` set each way):
+- Float against double on the reference scenes (bdsmrender, `"precision"` set each way):
   string_key_a0, c4 and c7 differ by 5.1e-6, 6.2e-6 and 2.3e-6 of the peak, RMS -98, -102 and
   -98 dB relative to the signal.
 - **Baseline: not committed.** No `bench/baseline.json` existed before this branch (open question
@@ -10865,7 +10897,7 @@ load 5.9-42.5)
 | --- | --- |
 | T4, double (the audio path), 1000 scenes | 991 run (9 redundant rigid topologies rejected), 0 non-finite, 0 energy-bound violations, worst excess 7.8e-6 of the bound, per-step balance 8.7e-14 on converged steps, contact passivity -3.3e-16, 0 unconverged steps and 0 Newton failures in 17.5 M active contact steps; since a79051e the coverage checks too (banks up to 32 ports, 3212 one-port elements on 1284 banks): 10 assertions, 7 before |
 | T4, float, 100 scenes | 0 rejected, 0 non-finite, 0 violations, worst excess 1.3e-5 of the bound, 2.1 M active contact steps, banks up to 32 ports |
-| T4 at short counts (`PM_FUZZ_SCENES`; `T4_fuzz_quick` runs 10) | 1, 10, 20, 40, 49 and 50 pass (a79051e); at 0c49039 all but 50 failed the float case's `0 < 0`. At 300, the asan preset's count, the double case makes the coverage checks: 298 scenes, banks up to 32 ports, 924 one-port elements on 367 banks |
+| T4 at short counts (`BDSM_FUZZ_SCENES`; `T4_fuzz_quick` runs 10) | 1, 10, 20, 40, 49 and 50 pass (a79051e); at 0c49039 all but 50 failed the float case's `0 < 0`. At 300, the asan preset's count, the double case makes the coverage checks: 298 scenes, banks up to 32 ports, 924 one-port elements on 367 banks |
 | The tests moved off float (8bb3aa1), double and float | pass as written, e.g. block-size invariance bit for bit: the key 46 assertions (23 before), FdnTail 56 (28), CaseNoise 42 (21), the 32-line case 8255 (4131); random scenes: double 120 scenes, 13 646 assertions (40, 4515 before) |
 | T1 at 44.1 / 48 / 96 kHz | double: worst 3.3e-9 / 4.3e-9 / 6.7e-9 cent, T60 error 3.1e-9 / 1.4e-9 / 1.2e-8 %; float: 5.1e-4 / 3.5e-4 / 4.9e-4 cent, 0.046 / 0.027 / 0.062 % (0.1 cent, 1%) |
 | ctest at d79230c (float default, the benchmarks moved) | 349/349 |
@@ -10881,10 +10913,10 @@ C++ of 41713ad; 30b5d43 changes comments only), other workflows running (load 5-
 | asan (Homebrew clang 23, ASan + UBSan, Debug; T4 300 double and 30 float scenes) | pass: ctest 347/347 in 896 s, 837 of them in T4's double case |
 | rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 347/347, T5 included (its case noise ran `CaseNoise<float>` until 8bb3aa1; `-Wfunction-effects` and the RTSan runtime covered `CaseNoise<double>` through test_case_noise) |
 | float (the float preset) | pass: ctest 347/347 |
-| python (default pmcore) | pass: sample type double; pytest 536 passed, 2 skipped (by design on Python 3.12); reference renders |
-| python-float (pmcore with `PM_FLOAT`) | pass: sample type float; pytest 536 passed, 2 skipped |
+| python (default bdsmcore) | pass: sample type double; pytest 536 passed, 2 skipped (by design on Python 3.12); reference renders |
+| python-float (bdsmcore with `BDSM_FLOAT`) | pass: sample type float; pytest 536 passed, 2 skipped |
 | lint (clang-format, ruff, clang-tidy 23) | pass: the same 183 clang-tidy style warnings as at fbf823b (checks newer than CI's clang-tidy 18), 0 errors |
-| universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 349/349 (arm64); all 28 test binaries pass under Rosetta, where x86_64 has no FMA (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13); bench_counters passes on an x86_64 pm_bench too |
+| universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 349/349 (arm64); all 28 test binaries pass under Rosetta, where x86_64 has no FMA (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13); bench_counters passes on an x86_64 bdsm_bench too |
 | bench | pass, comparing nothing (no baseline: above) |
 | not run here | embedded-m7 (no arm-none-eabi-gcc), plugins and plugins-rtsan (no plugin file changed, and the plugin layer uses no `sample_t`), fuzz-full |
 
@@ -10898,7 +10930,7 @@ suite running beside them, load 12-42):
 | asan (Homebrew clang 23, ASan + UBSan, Debug) | pass: ctest 348/348 in 1265 s; T4's double case 298 scenes with the coverage checks (10 assertions, 7 before) in 1262 s under the load, `T4_fuzz_quick` 26 s, T5's case noise in double |
 | rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 348/348, T5's case noise in double |
 | universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 350/350 (arm64); all 28 test binaries under Rosetta, without FMA, the moved tests' double halves included (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13) |
-| python (default pmcore) | pass: pytest 536 passed, 2 skipped, before each commit (no Python or binding change) |
+| python (default bdsmcore) | pass: pytest 536 passed, 2 skipped, before each commit (no Python or binding change) |
 | lint | clang-format and ruff pass; clang-tidy not rerun (it reads core/src only, unchanged) |
 | not run here | python-float (no Python or binding change), embedded-m7, plugins, plugins-rtsan, fuzz-full, as above |
 
@@ -10925,23 +10957,23 @@ suite running beside them, load 12-42):
   decided here. Its core builds with `sample_t` double now, which nothing in the firmware uses.
 - A6 (`m3/substep`, in its final fixes) is not on this branch. Its float-tolerance options are
   moot for the default build (open question 23) and apply to the float configuration only. When
-  it merges, its float-hard-coded benchmarks move to `pm::sample_t` and its tests run in double.
+  it merges, its float-hard-coded benchmarks move to `bdsm::sample_t` and its tests run in double.
 - From the verification of 0c49039, not defects and not settled here:
   - The hosted sanitizers job (ubuntu-24.04, x86-64 without FMA, Debug ASan) now spends its T4
     time on 300 double scenes: 837-929 s here under load, against about 8 minutes for the whole
     T4 when the 300 were float. Its 60-minute timeout probably holds; GitHub has not timed it.
-  - windows-msvc had never compiled the double instantiations of the tests on `pm::sample_t`.
+  - windows-msvc had never compiled the double instantiations of the tests on `bdsm::sample_t`.
     Moot since open question 24: Windows went to the backlog, with the C4244 that had failed
     that job since bd14aaf. CI's linux-gcc uses g++-14 (g++-16 here).
-  - The edge stays float: PM Piano offers hosts no double-precision processing (the facade's
-    I/O is float), the keys and the case write float outputs, and pmrender rounds the double
+  - The edge stays float: BDSM Piano offers hosts no double-precision processing (the facade's
+    I/O is float), the keys and the case write float outputs, and bdsmrender rounds the double
     key's output to float32 before its float64 post-processing (`--hq` decimation): about
     -150 dB, far below float against double's -98 dB. Decided as open question 25: the outputs
     go double with A5, A7 and A9.
-  - The double kernels' cliff: ModalBank<pm::sample_t>/96/3 and /96/4 cost x3.3-3.8 in double
+  - The double kernels' cliff: ModalBank<bdsm::sample_t>/96/3 and /96/4 cost x3.3-3.8 in double
     against x1.7 for /96/2 (the study's spilled partial sums), /4096/2 x3.0: the double kernels
     of ADR-0003's SIMD layer should look there first.
-  - The fuzz trace helper (`PM_FUZZ_SEED`, hidden) still traces float unless `PM_FUZZ_DOUBLE`
+  - The fuzz trace helper (`BDSM_FUZZ_SEED`, hidden) still traces float unless `BDSM_FUZZ_DOUBLE`
     is set.
 
 ### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — merged as fc9d172
@@ -11168,18 +11200,18 @@ bea088b's at a626849.
   535 passed and 2 skipped; the pinned clang-format is clean; clang-tidy (Homebrew LLVM, the lint
   job's command) reports nothing on the changed lines. With `scripts/ci_local.sh`'s settings on the
   12 damper, layout, cluster and host-update test executables: asan (address and undefined, Homebrew
-  clang) and rtsan (Homebrew clang, `-DPM_WERROR=ON`) pass with no report, and GCC 16 builds the
-  whole tree with `-DPM_WERROR=ON` and passes them. test_dampers_layout takes 2.0 s in the dev
+  clang) and rtsan (Homebrew clang, `-DBDSM_WERROR=ON`) pass with no report, and GCC 16 builds the
+  whole tree with `-DBDSM_WERROR=ON` and passes them. test_dampers_layout takes 2.0 s in the dev
   preset (0.4 s before) and 198 s under asan. At a626849: ctest 346/346 in the dev preset and
   344/344 in the double preset; asan and rtsan (the same settings) pass the whole suite, 344/344
-  each, with no report; GCC 16 with `-DPM_WERROR=ON` builds and passes test_dampers_review_r4,
+  each, with no report; GCC 16 with `-DBDSM_WERROR=ON` builds and passes test_dampers_review_r4,
   test_dampers, test_cluster and test_host_updates; pytest 535 passed and 2 skipped; the pinned
   clang-format is clean. At 0a80790: ctest 349/349 in the dev preset and 347/347 in the double
   preset; asan and rtsan (the same settings) pass the 12 damper, layout, cluster and host-update
   test executables with no report (test_dampers_layout 207 s under asan); pytest 535 passed and 2
   skipped; the pinned clang-format is clean. At 838a2c0: ctest 349/349 in the dev preset and
   347/347 in the double preset; test_dampers_review_r4 builds with GCC 16 and with Homebrew clang's
-  rtsan, both `-DPM_WERROR=ON`, and passes there and under asan (address and undefined) with no
+  rtsan, both `-DBDSM_WERROR=ON`, and passes there and under asan (address and undefined) with no
   report; pytest 535 passed and 2 skipped; the pinned clang-format is clean. At 4545a9f (comments
   only): ctest 349/349 in the dev preset; pytest 535 passed and 2 skipped.
 - **Benchmarks** (release, M2 Pro, 10 interleaved rounds of d86da9d and 393d17b, load 3.5-4.3;
@@ -11312,7 +11344,7 @@ plugin, which the 70% budget (Q2) has to hold as well.
     is now unsettled until each of its strings has taken its c (the hook sets applied = target),
     and an equal frame stages the others again (staging is idempotent).
   - A fused one-pass kernel for three-port strings (8bdf4f3): four-lane chunks keep their lane
-    loop a loop under clang (`PM_LANES_AS_LOOP` in `mode_kernels.hpp`, a loop pragma; no effect on
+    loop a loop under clang (`BDSM_LANES_AS_LOOP` in `mode_kernels.hpp`, a loop pragma; no effect on
     other compilers), so each operation is one four-lane vector, and `StringLayout::kFused<P>` is
     P <= 3. The eight-lane loops are left as they were (the hint would keep their partial sums in
     memory), so each kernel holds its chunk loop twice, identical but for the hint; the arithmetic
@@ -11436,7 +11468,7 @@ plugin, which the 70% budget (Q2) has to hold as well.
   3060 (25 violations). With the fix it passes; with only `RunSlot::ports`' old alignment put back
   it fails on line 1005 alone; a lowered count, a clean file left in the table and a listed file
   dropped from it each fail. dev ctest 273/273; pytest 530 passed and 2 skipped; double 271/271;
-  rtsan (Homebrew clang 23.1.6, `-DPM_WERROR=ON`, no warning) 271/271; asan (Homebrew clang
+  rtsan (Homebrew clang 23.1.6, `-DBDSM_WERROR=ON`, no warning) 271/271; asan (Homebrew clang
   23.1.6, ASan + UBSan, T4 at 300 scenes) 271/271 in 725 s. ruff check and ruff format --check
   pass. CI's clang-format step now reports 63 violations, all in the table's four files.
 - **Benchmarks:** none; no DSP change (the object code above is unchanged).
@@ -11453,27 +11485,27 @@ plugin, which the 70% budget (Q2) has to hold as well.
 
 - **Defect** (from the A3 verification): `tests/cpp/test_dampers.cpp` did not compile with `-Werror`
   under clang 20 or later. Its `MiniPiano` is a `ControlSink`, so its callbacks run inside
-  `ControlLayer::process` (PM_NONBLOCKING), but `render()` appended to two `std::vector`s (the
+  `ControlLayer::process` (BDSM_NONBLOCKING), but `render()` appended to two `std::vector`s (the
   board's output per sample, c per tick) and `on_throw()` to a third (`lift_times`, never read).
   `-Wfunction-effects` reported 6 diagnostics (`render` and `on_throw`, float and double, at
   `control_layer.hpp` lines 173, 201 and 438), so every `-Werror` build of the tests stopped at this
-  file with `test_dampers_NOT_BUILT`: CI's rtsan job (clang 20, `-DPM_WERROR=ON`) and
+  file with `test_dampers_NOT_BUILT`: CI's rtsan job (clang 20, `-DBDSM_WERROR=ON`) and
   `scripts/ci_local.sh` rtsan and apple. A3's runs (dev, double, asan) had no `-Werror` and printed
   them as warnings. The core damper code was not at fault (test_dampers_rt passes under
   RealtimeSanitizer).
-- **Fix** (6d97456, `test_dampers.cpp`): the three callbacks are PM_NONBLOCKING and write into
+- **Fix** (6d97456, `test_dampers.cpp`): the three callbacks are BDSM_NONBLOCKING and write into
   `Trace`s, storage sized up front ($2^{18}$ samples, 5.46 s at 48 kHz, and one entry per tick) and
-  written through a raw pointer, as `pmtest::Recorder` does; a write past the end sets a flag, and
+  written through a raw pointer, as `bdsmtest::Recorder` does; a write past the end sets a flag, and
   `play()` requires that none was set. `lift_times` is gone.
 - **Regression guard** (6d97456, `tests/cpp/CMakeLists.txt`): every test in `tests/cpp` compiles with
-  `-Werror=function-effects` where the compiler has the flag, whatever `PM_WERROR` says, so a plain
+  `-Werror=function-effects` where the compiler has the flag, whatever `BDSM_WERROR` says, so a plain
   dev build stops, as CI's rtsan job would, at a sink, hook or callback that a test hands to
-  PM_NONBLOCKING code and that is not nonblocking. Nothing changes for the core, the benchmarks, the
+  BDSM_NONBLOCKING code and that is not nonblocking. Nothing changes for the core, the benchmarks, the
   bindings or the plugin, nor for GCC, MSVC or clang before 20.
 - **Tests:** with the guard alone, at fd40de0, `cmake --build --preset dev` fails on the 6 errors and
   `ctest --preset dev` reports `test_dampers_NOT_BUILT` (262 of 263 pass). With the fix: dev 273/273
-  and pytest 529 passed and 2 skipped; rtsan (Homebrew clang 23, `-DPM_WERROR=ON`, a fresh tree)
-  271/271; apple (the dev preset with `-DPM_WERROR=ON`, Apple clang 21, a fresh tree) 273/273; asan
+  and pytest 529 passed and 2 skipped; rtsan (Homebrew clang 23, `-DBDSM_WERROR=ON`, a fresh tree)
+  271/271; apple (the dev preset with `-DBDSM_WERROR=ON`, Apple clang 21, a fresh tree) 273/273; asan
   (Homebrew clang 23, ASan + UBSan, T4 at 300 scenes, a fresh tree) 271/271 in 760 s; double
   271/271. Each of these builds compiled all 22 test sources under the guard without a warning,
   and Homebrew GCC 16 compiles `test_dampers.cpp` at -O2 with the project's warnings and `-Werror`
@@ -11482,7 +11514,7 @@ plugin, which the 70% budget (Q2) has to hold as well.
   as in the entry below.
 - **Benchmarks:** none; no DSP change.
 - **Open:** the guard makes one warning an error in plain dev builds of the tests. Say if you would
-  rather keep `-Wfunction-effects` under `PM_WERROR` only (then revert the guard, keep the fix).
+  rather keep `-Wfunction-effects` under `BDSM_WERROR` only (then revert the guard, keep the fix).
 
 ### Dampers in the cluster (ADR-0002 step A3) — merged as 1c1b5e9
 
@@ -11517,7 +11549,7 @@ switched; the options are listed under Open.
     books $Tc\bar f_d^2$ as `ClusterAudit::damper_dissipated` (part of `dissipated`), refuses a solver
     port on a dashpot's port at `prepare()`, and dispatches each layout run on whether it holds an
     engaged dashpot, so runs without one read no dashpot state.
-  - The damper wiring as data (`assemblies/dampers.hpp`, `src/dampers.cpp`): the placeholder table
+  - The damper wiring as data (`assemblies/dampers.hpp`, `src/assemblies/dampers.cpp`): the placeholder table
     (`DamperKeySpec`, `default_piano_damper`: position 0.12 L at A0 to 0.14 L at F6, felt width
     0.015 m, damped $T_{60}$ 0.5 s at A0 to 0.1 s at F6, no damper from F#6), `damper_c_for_t60` (c
     such that partial 1's per-mode reading decays at $\ln 1000/T_{60}$, the review's formula with the
@@ -11748,7 +11780,7 @@ energy-consistent (a +50% $Z_s$ breaks T3 at $6.45\cdot10^{-8}$), so dampers go 
 hook; and `BM_PedalLift` disables the 64-update refresh, while under the default rule a
 30-row pedal event at $H = 32$ refactors the block every third event (about 38 µs).
 
-- **Built** (`core/include/pm/junctions/cluster.hpp`, new `host_update.hpp`):
+- **Built** (`core/include/bdsm/junctions/cluster.hpp`, new `host_update.hpp`):
   - The service (3.7). `set_string_impedance(s, Z)` stages a new $Z_s$ (A3's dampers);
     `stage_string_update(s)` stages a change of the string's constants made by a commit hook
     at the update (`set_string_commit_hook`; the hook re-prepares the string, then $Z_s$ is
@@ -11901,7 +11933,7 @@ stand-in. Each finding got a test that failed first, then the fix. No engine cod
   The aftersound is the horizontal-like mode on all 11. The first-order pair gives the
   aftersound's louder tilt right on every key but 35 and 74, though not its size: on these 11
   it is up to 0.9 dB off (40, 83).
-- **Tests** (ctest 275/275 with `-DPM_WERROR=ON`, pytest 534 passed and 2 skipped; the asan,
+- **Tests** (ctest 275/275 with `-DBDSM_WERROR=ON`, pytest 534 passed and 2 skipped; the asan,
   rtsan and double jobs 273/273 each, rtsan with `-Werror`; clang-format clean):
   - Written first, against the documented rule. MIDI 63 in the engine case failed (sign
     −1 == 1, and 1.71 dB from the pair against a 1.5 dB tolerance), and the rule's premise
@@ -12032,7 +12064,7 @@ the mutants that stand for its regressions), then the fix.
   `"fdn_calibration"` wherever the network is built, `required_bytes` is 0 and `init`
   refuses; with the network off the calibration is unused, as before. `high_band_mic_gain`
   picks its band with the same test, its gains unchanged to the bit.
-- **Fixed: the mics' level** (`bridge_key.hpp`, pmcore). The mics' pressure [Pa] went out
+- **Fixed: the mics' level** (`bridge_key.hpp`, bdsmcore). The mics' pressure [Pa] went out
   through `StringKeySpec::output_gain` (4.0, M2's calibration for a board velocity in m/s): an
   ff C4 (velocity 127, unison 3) peaked at +14.88 dBFS, C4 unison 3 at velocity 90 at
   +8.6 dBFS. The mics output has its own placeholder gain, `BridgeKeySpec::mic_gain_per_pa` =
@@ -12041,14 +12073,14 @@ the mutants that stand for its regressions), then the fix.
   0.36 is a placeholder until then. At ff every key alone stays below full scale (median
   −6.0 dBFS; the loudest F1 at −0.77, C7 −8.2); chords go over, which A5's calibration and the
   safety limiter (I8) are for. The volume-velocity proxy keeps `output_gain`, unchanged to the
-  bit. `invalid_field` names `"mic_gain_per_pa"` beyond $10^6$ or NaN. pmcore:
+  bit. `invalid_field` names `"mic_gain_per_pa"` beyond $10^6$ or NaN. bdsmcore:
   `BridgeKey(..., mic_gain_per_pa=0.36)` and the `mic_gain_per_pa` property.
 - **The proxy skips `radiate()`** unless the call records the mics' radiation. `radiate()`
   carries the previous step's velocities, so after skipped samples
   `TwoAxisBridge::prime_radiation()` sets the carry `radiate()` would have held (the same sum
   over the same velocities, to the bit) before the first recorded step. The mics output is
   unchanged.
-- **Tests** (ctest 274/274 with `-DPM_WERROR=ON`, pytest 534 passed and 2 skipped; the asan,
+- **Tests** (ctest 274/274 with `-DBDSM_WERROR=ON`, pytest 534 passed and 2 skipped; the asan,
   rtsan and double jobs 272/272, gcc 274/274, rtsan and gcc with `-Werror`; clang-format and
   ruff clean, no new clang-tidy warning. The engine case below takes 2.6 s in dev and 381 s
   under asan):
@@ -12133,7 +12165,7 @@ lines at spread 0.5, which has no set of 32 distinct primes summing to the stand
 $n f_s$ below 25.4 kHz (nor at some rates up to 25.5 kHz), and `BridgeKey::invalid_field`
 never asked the network. At 22.05 and 24 kHz ($n f_s$ = 3566 and 3881 samples) the default
 spec passed `invalid_field`, `required_bytes` sized it and `init` returned `invalid_argument`
-from `FdnTail::configure`, so pmcore raised RuntimeError instead of ValueError. The same held
+from `FdnTail::configure`, so bdsmcore raised RuntimeError instead of ValueError. The same held
 for any `fdn_params` the network refuses (spread 0.95 at 48 kHz among them). It regressed on
 this branch: at efb37e1 the key had no network. The tests below failed first, then the fix.
 
@@ -12156,7 +12188,7 @@ this branch: at efb37e1 the key had no network. The tests below failed first, th
     44.1, 48 and 96 kHz). On the stand-in 22.05 kHz takes 0.58 and 24 kHz 0.55. Over every
     total 2704-4119 (seeds 1-3) the widest spread taken is 0.75, and above the first spread
     with a set every wider one has one too.
-  - **pmcore**: the ValueError for `"fdn"` gives $f_s$ and $n f_s$ and says `fdn=False`
+  - **bdsmcore**: the ValueError for `"fdn"` gives $f_s$ and $n f_s$ and says `fdn=False`
     builds the key; `BridgeKey.fdn_length_spread` reports the spread.
   - `bridge_key_fdn_defaults()`'s comment said 0.5 covers every total above 4114 (a sweep in
     steps of 7). Checking every total from 2000 to 20000 shows 4119 still fails, so it now
@@ -12237,7 +12269,7 @@ Three confirmed defects in the wiring step below. Each got a test that failed fi
 third, on the mutants that stand for its regressions), then the fix.
 
 - **Fixed:**
-  - **`BridgeKey.fdn_gain` crashed Python** (`bindings/python/pmcore.cpp`): the property built
+  - **`BridgeKey.fdn_gain` crashed Python** (`bindings/python/bdsmcore.cpp`): the property built
     its tuple inside `locked()`, which releases the GIL, so reading it segfaulted for
     `BridgeKey` and `BridgeKeyD` on either board. The locked lambda now returns a
     `std::pair<double, double>`; the tuple is built after, with the GIL held, and `locked()`
@@ -12246,7 +12278,7 @@ third, on the mutants that stand for its regressions), then the fix.
     with `mics == 0` (the synthetic board) the default output, the two mics, heard nothing:
     both channels were exact zeros while the 32-line FDN ran. `invalid_field` now names
     `"output"` for the mics on such a board, so `required_bytes` is 0 and `init` refuses; the
-    volume proxy still builds there. pmcore's ValueError says to pass `output="volume"`. The
+    volume proxy still builds there. bdsmcore's ValueError says to pass `output="volume"`. The
     two tests that built a synthetic-board key with the default output read only the segment's
     velocities; they now ask for the proxy.
   - **No test pinned the output path's level**: seven mutants of `radiate()` and
@@ -12254,7 +12286,7 @@ third, on the mutants that stand for its regressions), then the fix.
     (mass-controlled) radiation is about as loud as the network, so the summed spectrum stays
     within the continuity test's 6 dB whatever the network's level. Three new `[wire][output]`
     cases and a two-sided check now pin it. No engine code changed for this one.
-- **Tests** (ctest 261/261 with `-DPM_WERROR=ON`, pytest 532 passed and 2 skipped; the asan,
+- **Tests** (ctest 261/261 with `-DBDSM_WERROR=ON`, pytest 532 passed and 2 skipped; the asan,
   rtsan and double jobs 259/259, gcc 261/261, rtsan and gcc with `-Werror`):
   - `test_fdn_gain_is_built_with_the_gil` reads the property in a child process. Before the
     fix the child died with SIGSEGV (−11). Now it gives (2.280695, 2.453294) Pa/$\sqrt{\text{W}}$
@@ -12319,7 +12351,7 @@ A key now runs on the board stand-in, its high band rings through one 32-line FD
 heard at two virtual mics.
 
 - **Built:**
-  - **One frame** (`core/include/pm/assemblies/board_frame.hpp`, stated once): $x$ along the
+  - **One frame** (`core/include/bdsm/assemblies/board_frame.hpp`, stated once): $x$ along the
     strings, $y$ from A0 toward C8, $\hat z = \hat x\times\hat y$ away from the strings;
     vertical along $+\hat z$, horizontal along $\hat h_k = \hat z\times\hat s_k$; the cap at
     $\zeta = -\ell$ moves by $+\ell\nabla w$; the hammer pushes the string along
@@ -12456,12 +12488,12 @@ heard at two virtual mics.
     host); one matrix-vector product per sample ($M = I - MY\,Z$; same algebra, new rounding,
     which the rewritten pin test holds); rank-one row updates at control rate, with a full
     rebuild every 64 updates or when a denominator drops below $10^{-3}$.
-  - The two-axis bridge (`core/include/pm/assemblies/bridge.hpp`): `BoardDescription`, the
+  - The two-axis bridge (`core/include/bdsm/assemblies/bridge.hpp`): `BoardDescription`, the
     general board interface that the stand-in, and the FEM tables at M10, fill; ports
     [$v$ | $h$] per segment; the signed hammer tilt `hammer_tilt_rad` (odd to the bit; M2
     bit-identical for $h \ge 0$). A placeholder `SyntheticBoard` (the draft's 182 modes)
     stands in until the board stand-in is wired in. At the merge the stand-in's own type was
-    renamed `pm::BoardStandin`, since both branches had defined `pm::BoardDescription`.
+    renamed `bdsm::BoardStandin`, since both branches had defined `bdsm::BoardDescription`.
   - The high band (5.2-5.6): Kelvin-Voigt elements as one-port elements in `ModalBank`
     (bilinear design; $R$, $k_c$, $m_c$ realized to $4.4\cdot10^{-16}$), $R_v = 4M/n$,
     $R_h = R_v/\kappa_{hb}$, $k_c = 2\pi f_N R$, $m_c$ sized at the warped 16 kHz. Their
@@ -12520,13 +12552,13 @@ heard at two virtual mics.
 The analytic orthotropic board (gaps B16-B18, B22; ADR-0002 4.2, 5.1, 5.3), generated in C++
 at plan time with a Python reference. Every value is a placeholder until M10.
 
-- **Code.** `core/include/pm/resonators/orthotropic_plate.hpp` (simply supported
+- **Code.** `core/include/bdsm/resonators/orthotropic_plate.hpp` (simply supported
   orthotropic plate: modes, exact line averages of the shapes and slopes, far-field factors,
-  the general modal density) and `core/include/pm/assemblies/board_standin.hpp` (the board
+  the general modal density) and `core/include/bdsm/assemblies/board_standin.hpp` (the board
   description: bridges and segments, 32 port weights, $R$ per segment and axis, two virtual
   mics, FDN inputs $n$, $\eta$, $f_N$; `init_board_bank` configures a `ModalBank`).
-  `board_standin_generate` allocates nothing. Python: `tools/pmtools/fem/board_standin.py`
-  (reference), `standin_tables.py` (the ADR's tables), `pmcore.board_standin`.
+  `board_standin_generate` allocates nothing. Python: `tools/bdsmtools/fem/board_standin.py`
+  (reference), `standin_tables.py` (the ADR's tables), `bdsmcore.board_standin`.
 - **Tuning (B18).** The draft's 1.9 x 1.3 m plate had 182 modes below 1.5 kHz. Since
   $R = 4M/n$ does not depend on the area and $M = nR/4$, 200-300 modes at the ADR's
   $R \approx 380$ kg/s need a 13.6-20 kg board; the area was enlarged (2.1 x 1.45 m, ribs
@@ -12555,7 +12587,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   $\mathrm{Re}\,Y \cdot R$ = 1.00 (bridge region), 0.94 (whole plate); segment ports
   1.04-1.43x the M2 board's band mean (1.88e-3 s/kg, 100-1400 Hz); $\mathrm{Re}\,Y_H$ PSD at
   60 frequencies; radiation within 0.58 dB of a numerical Rayleigh integral at 60 m on every
-  mode within 60 dB of the strongest; `pmcore.BoardStandinSpec.mics` edits in place and
+  mode within 60 dB of the strongest; `bdsmcore.BoardStandinSpec.mics` edits in place and
   keeps its count.
 - **Benchmarks** (M2 Pro, release): `BM_BoardStandinGenerate` 176 us (0.26 of a 32-sample
   control tick; 637 us before the separable trig factors), `BM_BoardStandinPlateModes`
@@ -12581,7 +12613,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   says which way its $w$ points. The comments now agree that the default mics ($z > 0$) are
   under the board. (2) `validate()` rejects a layout that leaves a segment without a key
   (`first_treble_note` 23 or 107 did: segments with `first_note` −1 and no strings, and an
-  `IndexError` in the Python tables). (3) `pmcore.BoardStandinSpec.mics` returned copies of
+  `IndexError` in the Python tables). (3) `bdsmcore.BoardStandinSpec.mics` returned copies of
   all 4 slots, so a read-modify-write turned 2 mics into 4 and `spec.mics[0].z_m = -2.5` was
   lost; it now returns views of the `mic_count` mics in use. (4) Commit `0cbec18`'s message
   quotes "pytest 309 passed + 2 skipped" and the `BM_BoardStandinGenerate` and
@@ -12606,9 +12638,9 @@ at plan time with a Python reference. Every value is a placeholder until M10.
 
 ### Safety limiter (ADR-0002 step I8) — merged as adb5b74
 
-- **Built:** `pm::output::SafetyLimiter` (`core/include/pm/output/safety_limiter.hpp`;
+- **Built:** `bdsm::output::SafetyLimiter` (`core/include/bdsm/output/safety_limiter.hpp`;
   DESIGN.md L282-L283, ADR-0002 question 9 (a), spec map B22). `Engine::process()` runs it on
-  both outputs once the instrument has rendered the block, so PM Piano and every render
+  both outputs once the instrument has rendered the block, so BDSM Piano and every render
   through the facade get it, and the plugin still does no DSP. At or below the knee
   (−1 dBFS) it is the identity, bit for bit: the sample is not written. Above it
   $y = \operatorname{sign}(x)\,(k + w\,u/\sqrt{1+u^2})$, $u = (|x|-k)/w$, $w = c - k$: the
@@ -12654,7 +12686,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   the in-place sidechain. `test_realtime`: T5, no allocation with the facade's limiter
   engaged and on inf and NaN. `ctest --preset dev` 173/173; pytest 301 passed, 2 skipped;
   GCC 16 with `-Werror` 173/173. ASan with UBSan (Debug), RealtimeSanitizer (Homebrew LLVM
-  23, `-Werror`) and the PM_DOUBLE build pass `test_safety_limiter`, `test_engine` and T5.
+  23, `-Werror`) and the BDSM_DOUBLE build pass `test_safety_limiter`, `test_engine` and T5.
 - **Cost** (release, per 128-sample block): BM_SafetyLimiter (stereo, two 512-byte copies
   included) 34 ns with nothing over the knee, 367 ns for a +3 dBFS sine (56% over), 550 ns
   with every sample over. BM_EngineStub 0.732 / 5.68 / 42.70 µs before the limiter and
@@ -12662,22 +12694,22 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   with code placement alone). The first wiring cost about 0.1 µs more: a running peak kept
   the scan scalar, and its benchmark had let the compiler drop that peak. Fixed in 4a1116e.
 - **Open:**
-  - pmrender reaches the facade at step A7; until then its string-key renders stay
+  - bdsmrender reaches the facade at step A7; until then its string-key renders stay
     unlimited float32, which analysis wants.
-  - Neither PM Piano nor pmrender reports the statistics yet (A7, A9).
+  - Neither BDSM Piano nor bdsmrender reports the statistics yet (A7, A9).
   - NaN becomes silence at the output only: a NaN inside the instrument stays until a reset
     or the energy monitor (DESIGN.md L281, not yet built).
   - The ceiling bounds sample peaks. Inter-sample peaks can pass 0 dBFS after
     reconstruction; a ceiling below 0 dBFS would leave a margin, as a value change.
   - Above the knee, an output can differ by one float step between targets with and without
-    FMA (`pm::fmadd`); at and below the knee it is the input on every target.
+    FMA (`bdsm::fmadd`); at and below the knee it is the input on every target.
 - **Renders:** none. The stub's sines are not a piano; the ff chords of step A7 are the
   listening check.
 
 ### Case bank and action impactors (ADR-0002 step I7) — merged as bba6862
 
 - **Built** (B20; DESIGN.md L227-L230 and L447; no rim coupling, question 7):
-  - `core/include/pm/assemblies/case_bank.hpp`, `core/src/case_bank.cpp`: a placeholder case
+  - `core/include/bdsm/assemblies/case_bank.hpp`, `core/src/assemblies/case_bank.cpp`: a placeholder case
     description generated at plan time (arena, no allocation), as the board stand-in's is. 64
     modes log-spaced over 80 Hz-4 kHz (83-3844 Hz after the seeded jitter, each inside its own
     log step), $\eta$ from 0.02 to 0.05 with $\log f$ (T60 1.31 s at 83 Hz to 11.5 ms at
@@ -12688,7 +12720,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
     stand-in's two default mics (2.99 and 2.82 m from the case's acoustic centre, under the
     keyboard). splitmix64 from a seed: renders are deterministic. `init_case_bank` adds one
     port per mic whose flow difference over a step is the mic's pressure.
-  - `core/include/pm/assemblies/case_noise.hpp`, `CaseNoise<T>`: rigid impactors on
+  - `core/include/bdsm/assemblies/case_noise.hpp`, `CaseNoise<T>`: rigid impactors on
     Hunt-Crossley felts (`contact.hpp`'s law and scalar Newton) against a point of the case,
     two keybed or rail ports interpolated by the key's place, or the lyre:
     - key bottoming: key + wippen + finger at the key front, 60 g, at the hammer's throw speed
@@ -12724,8 +12756,8 @@ at plan time with a Python reference. Every value is a placeholder until M10.
     $\|g_m\|\sqrt E$. `output_scale_fs_per_pa` (placeholder 1 FS/Pa) is the largest gain the
     output path may apply; A5 sets it from its mic and case-level gains. Asleep with nothing
     in flight, `process()` writes zeros and nothing else (10.5 ns per 64 samples).
-  - Bindings (`bindings/python/case_noise.cpp`): `pmcore.case_bank()`, `pmcore.CaseNoise` and
-    `CaseNoiseD`. `tools/pmtools/render/case_demo.py` renders the listening scene below.
+  - Bindings (`bindings/python/case_noise.cpp`): `bdsmcore.case_bank()`, `bdsmcore.CaseNoise` and
+    `CaseNoiseD`. `tools/bdsmtools/render/case_demo.py` renders the listening scene below.
 - **Tests:** `test_case_noise` (13 cases, 4151 assertions): the description (log steps,
   $\eta$, decay, orders, shape and radiation bounds), determinism, validation (a case per rule),
   sizing; `init_case_bank`'s weights, mic ports and symmetric $Y_0$; the sleep bound in free
@@ -12779,7 +12811,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   the case sleeps about 40 dB under the −110 dBFS it guarantees.
 - **Renders:** `artifacts/m3-case/case_impacts.wav` (stereo, the two mics, normalised to −6
   dBFS: 4.45 FS/Pa), `case_impacts_mic0.png`, `case_impacts_mic1.png`, `case_impacts.json`
-  (`uv run python -m pmtools.render.case_demo`): C4 key bottoms at velocities 20, 50, 80,
+  (`uv run python -m bdsmtools.render.case_demo`): C4 key bottoms at velocities 20, 50, 80,
   110, 127; a six-key chord at velocity 100 with its hammers' returns 20 ms later; hammer
   returns at 0.5, 1.5 and 3 m/s; damper pedal press and release; una corda press and
   release. Books over the render: 0.436 J injected, 0.236 J in the felts, 0.170 J caught,
@@ -12843,8 +12875,8 @@ at plan time with a Python reference. Every value is a placeholder until M10.
 The board's diffuse field above its modal bank as a standalone resonator (ADR-0002 5.5, 5.7,
 8.3 B21; tests 9.3 item 4). The bridge's high-band elements feed it at step A1.
 
-- **Code.** `pm::FdnTail<T>` and `pm::FdnDriveHighpass<T>`
-  (`core/include/pm/resonators/fdn_tail.hpp`, `core/src/fdn_tail.cpp`). Sixteen delay lines,
+- **Code.** `bdsm::FdnTail<T>` and `bdsm::FdnDriveHighpass<T>`
+  (`core/include/bdsm/resonators/fdn_tail.hpp`, `core/src/resonators/fdn_tail.cpp`). Sixteen delay lines,
   distinct primes around $nf_s/16$ whose sum is $nf_s$ to 2 samples (6326 at 48 kHz and
   12654 at 96 kHz for the stand-in), 16 x 16 Hadamard feedback scaled by 1/4, one drive per
   line, two orthogonal unit-norm microphone taps. Per line a gain and $K$ first-order shelf
@@ -12931,7 +12963,7 @@ The board's diffuse field above its modal bank as a standalone resonator (ADR-00
 
 ### Contiguous-mode layout (question 10) — done, merged as d423ea6
 
-`StringLayout<T>` (`core/include/pm/resonators/string_layout.hpp`) stores many
+`StringLayout<T>` (`core/include/bdsm/resonators/string_layout.hpp`) stores many
 Craig-Bampton strings' modes in one struct-of-arrays store, each string a segment padded
 to a multiple of 8 (segments start on 32-byte boundaries). The Cluster groups consecutive
 strings with one port count into runs and advances them without per-bank calls: strings
@@ -12939,8 +12971,8 @@ with one or two ports take one fused pass per sample (this step's apply and the 
 step's free increment, whose sums are reused unless the bank changed), three or four ports
 take two passes. The host elimination runs column by column. No compiler contracts
 floating-point operations on its own (`-ffp-contract=off` on every GCC-compatible compiler;
-MSVC does not contract), and the multiply-adds that fuse are explicit (`pm::fmadd`,
-`core/include/pm/fp.hpp`: fused where the target has fast FMA), so equal expressions round
+MSVC does not contract), and the multiply-adds that fuse are explicit (`bdsm::fmadd`,
+`core/include/bdsm/fp.hpp`: fused where the target has fast FMA), so equal expressions round
 equally wherever they are inlined, on every compiler.
 `ModalBank::kMaxPorts` is 32 for the two-axis bridge.
 
@@ -12979,7 +13011,7 @@ ADR-0002 Q2.
 
 ### Control layer — done, merged as 8dba018
 
-`core/include/pm/control/`: a MIDI 1.0 decoder (note on and off with 14-bit release
+`core/include/bdsm/control/`: a MIDI 1.0 decoder (note on and off with 14-bit release
 velocity, the CC88 high-resolution velocity prefix, CC120/121/123, omni with a channel
 mask), the touch, release and half-pedal curves, a data-driven pedal and damper map
 (dampers up to F6, CC64 half-pedal, CC66 sostenuto, CC67 una corda latched at the throw),
@@ -12991,15 +13023,15 @@ pre-roll of 1-31 samples could strike before the damper lifted) fixed in 479e06d
 re-review was clean (11 of 11 mutants killed; asan, rtsan, gcc). Cost: BM_ControlBlock
 1.07-4.04 us per 128-sample block (0.04-0.15% of a core). No renders change.
 
-### Engine facade and PM Piano plugin — done, merged as cab701f
+### Engine facade and BDSM Piano plugin — done, merged as cab701f
 
-- **Engine facade** (`core/include/pm/engine/`, no JUCE): prepare, raw MIDI 1.0 and
+- **Engine facade** (`core/include/bdsm/engine/`, no JUCE): prepare, raw MIDI 1.0 and
   parameter changes queued with their sample offsets, process with an optional stereo
   sidechain, and a parameter table with stable IDs (version 1: 14 exposed, 6 reserved for
   M4; the list is spec map B26's proposal, pending ADR-0002). Control ticks run on the
   absolute sample count; output is bit-identical for any block split. Behind it a stub
   instrument (a quiet sine per held key) until the piano exists.
-- **PM Piano** on JUCE 9.0.6: VST3, AU and Standalone with the generic editor, an optional
+- **BDSM Piano** on JUCE 9.0.6: VST3, AU and Standalone with the generic editor, an optional
   sidechain bus (off by default), JSON state v1. Names, AU codes and bundle ID are
   placeholders in `plugin/identity.cmake`. The build never installs a plugin.
 - **CI:** a `plugins` job on macOS (pluginval and auval on an AU installed on the runner),
@@ -13025,14 +13057,14 @@ optimizer may keep fused or split: the loop vectorizer turns an fmuladd reductio
 product and an in-order sum, unfused, so one expression could round two ways in two callers.
 Turning contraction off alone cost 21-27% (BM_PianoScaleCluster<float>/230/48 15.8 -> 19.2 us).
 
-- **Fix:** `pm::fmadd` (`core/include/pm/fp.hpp`) is `std::fma` where `<cmath>` reports fast
+- **Fix:** `bdsm::fmadd` (`core/include/bdsm/fp.hpp`) is `std::fma` where `<cmath>` reports fast
   FMA for the type (`FP_FAST_FMAF`, `FP_FAST_FMA`: arm64, x86-64 built for FMA) and
   `a * b + c` elsewhere (x86-64 without FMA, MSVC). 153 multiply-adds in 14 core files use it,
   each where Apple clang 21 contracted (with contraction on, no `llvm.fmuladd` is left in the
   core's -O0 IR): the mode kernels 42, ModalBank 14, simd 2, the Cluster 44 (host elimination,
   junction and contact solves), CBString 13, the contact law 8, the dense solves 7, StringKey
   1, and 22 in coefficient design, string modes, tables, control curves and the stub piano.
-  `pm_fp_rules` gives `-ffp-contract=off` to every GCC-compatible compiler (clang-cl through
+  `bdsm_fp_rules` gives `-ffp-contract=off` to every GCC-compatible compiler (clang-cl through
   `/clang:`); MSVC's `/fp:precise` has not contracted since Visual Studio 2022.
 - **Output against 98f9b10** (Apple clang 21, release): the audio of string_key_a0, _c4, _c7,
   _c4 `--hq` and _c4 with a MIDI file is bit-identical, and so is their telemetry except c4's
@@ -13084,16 +13116,16 @@ segment system, the host-block rebuild service, dampers, sleep, then the piano b
 
 ### Python side of the piano (ADR-0002 step I4) — merged as 85db871
 
-Python only (`tools/pmtools`, `scenes/`, `tests/python`); nothing needs the engine's piano,
+Python only (`tools/bdsmtools`, `scenes/`, `tests/python`); nothing needs the engine's piano,
 which steps A5 and A7 build and bind.
 
-- **Scene versions.** `pm-scene/1` (silence, string_key) is frozen: its scenes validate and
-  render as before. `pm-scene/2` adds the piano assembly, `control` events and a `channel`
+- **Scene versions.** `bdsm-scene/1` (silence, string_key) is frozen: its scenes validate and
+  render as before. `bdsm-scene/2` adds the piano assembly, `control` events and a `channel`
   (0-15) on events. Control events need a piano; a piano's note events name their note and
   take no strike or `speed_mps` (a hammer speed has no MIDI message). The schema's `schema`
   property became an enum of the two versions, so `test_scene.py` checks that enum instead
   of a const: the one edit to an existing test.
-- **Piano assembly** (`tools/pmtools/render/piano_scene.py`, `scenes/piano.json`): keys
+- **Piano assembly** (`tools/bdsmtools/render/piano_scene.py`, `scenes/piano.json`): keys
   (unison `"table"` or 1-3, string and hammer overrides, per-key overrides keyed by note),
   touch, dampers (keys up to 89 damped by default, strength, release ramp), pedals (sustain
   with bite, width and smoothing; sostenuto with mode, catch lift and release velocity; una
@@ -13104,7 +13136,7 @@ which steps A5 and A7 build and bind.
   default and names the field of a cross-field error (segments over 16, margin, string
   direction, Poisson product, case ranges). The defaults are tested against the core's:
   `curves.hpp`, `control_spec.hpp`, `midi.hpp` and `piano_params.hpp` (read by regex) and
-  `BoardStandinSpec` through pmcore.
+  `BoardStandinSpec` through bdsmcore.
 - **MIDI on the render path** (B11, B24, B25). `read_midi` reports a note-on of velocity 0
   as a release at 64 (it reported 0) and drops the CC88 prefix that note-on consumed without
   effect, so its events decode as the file's own messages do. `scene_events` passes control
@@ -13115,15 +13147,15 @@ which steps A5 and A7 build and bind.
   releases, 14-bit (release) velocities with CC88, CC120/121/122, CC123-127 releasing at 64;
   `message()` gives the MIDI bytes the A7 renderer will push to the facade. string_key and
   silence scenes ignore control events (filtered before the length and warnings, skipped
-  before the key advances). `pmrender` refuses a piano scene with exit 2 until A7.
-- **T19 files** (`tools/pmtools/render/t19.py`; `python -m pmtools.render.t19 --out DIR`):
+  before the key advances). `bdsmrender` refuses a piano scene with exit 2 until A7.
+- **T19 files** (`tools/bdsmtools/render/t19.py`; `python -m bdsmtools.render.t19 --out DIR`):
   integer ticks (1920/s) from a SplitMix64 stream, so a seed gives the same bytes anywhere.
   *typical* 239 notes in 29.7 s (8.0/s) over 36-84, velocities 40-90, held 0.1-0.5 s, CC64
   1.5 s down and 0.5 s up, release velocity 64; *dense* 190 ff notes (19.4/s) over 21-108
   held 50-200 ms plus 10-note ff chords at 1, 3, 5, 7 and 9 s, CC64 down throughout. No key
   is struck while down. Committed as `tests/python/data/t19_{typical,dense}.mid` (2260 and
   1964 bytes); the tests regenerate them byte for byte.
-- **T9 helpers** (`tools/pmtools/analysis/t9.py`): key energy summed over strings at the
+- **T9 helpers** (`tools/bdsmtools/analysis/t9.py`): key energy summed over strings at the
   sample 200 ms after C4's contact onset; held half within 40 dB; damped half as amended by
   question 4 (C3 at least 20 dB, its partial 2 at least 30 dB, below the held run's).
 - **Checks.** String_key and silence renders at 75ee2b0 and now are bit-identical in audio,
@@ -13149,10 +13181,10 @@ which steps A5 and A7 build and bind.
 - **Renders:** none: no piano to render yet.
 - **Open questions:**
   1. The case and FDN blocks name ADR-0002's placeholders before steps I6 and I7 merge.
-     Adding fields keeps pm-scene/2 scenes valid; renaming or removing one needs
-     pm-scene/3 or a migration, so A5 should settle them.
+     Adding fields keeps bdsm-scene/2 scenes valid; renaming or removing one needs
+     bdsm-scene/3 or a migration, so A5 should settle them.
   2. A piano scene cannot express T9's silent key-down (a damper lift without a throw);
-     T9 runs through pmcore (9.6). A scene event for it would be new in A7.
+     T9 runs through bdsmcore (9.6). A scene event for it would be new in A7.
   3. Events at one time now apply in the given order, as the facade applies a sample's
      events in push order. A file that puts a repeated note's note-on before the previous
      note-off at the same tick releases the new note at once, as a host sending the file in
@@ -13165,7 +13197,7 @@ which steps A5 and A7 build and bind.
   6. `json.loads` keeps the last of two equal names in an object, so a scene file naming
      `"60"` twice under `overrides` (or any field twice, in either version) keeps the second
      without a word. `load_scene` could refuse repeated names (`object_pairs_hook`); not
-     done here, as it changes pm-scene/1 too.
+     done here, as it changes bdsm-scene/1 too.
 
 ---
 
@@ -13179,7 +13211,7 @@ which steps A5 and A7 build and bind.
    - M0's definition of done says "ADR-0001 merged". It is committed on this branch and
      waits for your approval.
 2. Listen. Files are under `artifacts/m2/`; regenerate them with
-   `uv run python -m pmtools.render.ladders --out artifacts/m2`.
+   `uv run python -m bdsmtools.render.ladders --out artifacts/m2`.
    - `ladder_C4.wav`, `ladder_A0.wav`, `ladder_C7.wav`: velocities 10, 30, 50, 70, 90, 110
      and 127, one fresh key per take (no dampers yet), at raw levels.
    - `ladder_C4_normalized.wav`: the C4 ladder loudness-normalized to the same LUFS, so
@@ -13257,7 +13289,7 @@ Not changed:
 | T4 | Float impulse-step exemption capped at 100 FLT_EPSILON S. | A 2% external-work mutant used to pass float T4; it now fails with 735 violations. |
 | Bank and topology | Hold ticks are capped before the int conversion, and set_sleep refuses holds above one hour. A failed init leaves banks and strings uninitialized. Tests pin the host rule, a failed re-prepare, set_state waking, per-port thresholds and m_n > 0. | UBSan clean at fs = 2e12. 66 of 66 mutants caught. |
 | Piano key | Spec bounds: fs <= 1e7 Hz, hammer speeds <= 100 m/s, board mass >= 1e-6 kg, admittance factor <= 10, \|output_gain\| <= 1e6; strike() refuses throws above 100 m/s. Docs say the isolated string is tuned and the rendered key is not; a regression test pins the rendered pitch on the board. | Spec fuzz, non-finite renders per 3000 specs: 27 -> 0. Rendered A0 -6.65 cents at the pickup. |
-| Python | Integers past the double range, and coupling fields other than the five real ones, are scene errors. Usage errors exit 2. A non-finite render exits 1 and writes nothing. Thread tests run under a watchdog. strike returns the core's bool. | pytest 134 -> 207, in float and in a PM_DOUBLE build. |
+| Python | Integers past the double range, and coupling fields other than the five real ones, are scene errors. Usage errors exit 2. A non-finite render exits 1 and writes nothing. Thread tests run under a watchdog. strike returns the core's bool. | pytest 134 -> 207, in float and in a BDSM_DOUBLE build. |
 | CI and build | A python-double job; timeouts. compare.py reads aggregate-only files and never passes by comparing nothing (with its own test). MSVC: /wd4577 and no /EHsc override on the core. The C4459 fix in string_modes.hpp. The T5 telemetry check covers every sample of every block. | GitHub Actions on 3f9d5ee: 14 of 14 jobs green, windows-msvc included. |
 
 **Round 3: verification of the round-2 fixes.**
@@ -13280,7 +13312,7 @@ Not changed:
     - A failed Cluster::init looked initialized.
     - A test's root check sat at the rounding floor.
     - No test caught energy-creating mutants of the freeze.
-  - 5 nits: docstrings, the ADR's "2^C", a test that could not fail, and pmrender
+  - 5 nits: docstrings, the ADR's "2^C", a test that could not fail, and bdsmrender
     tracebacks.
 - Two agents fixed them in parallel worktrees: the contact solver, and everything else.
 
@@ -13294,7 +13326,7 @@ Not changed:
 | Failure counting | A lone contact's step is judged by the joint residual, the rule that already applied with several contacts. | Rounding-limited release steps on damped felt no longer count as failures (open question 6). |
 | Velocity map | speed_for_velocity returns exactly v_min at velocity 0 and v_max at 127, and clamps between them. | v_min 0.3, v_max 100: velocity 127 gave 100.00000000000001 m/s and was refused; it now gives 100 m/s. |
 | Init failures | A failed Cluster::init or SpscQueue::init leaves nothing that looks usable. Arena::alloc refuses sizes whose byte count overflows. | Cluster: SIGSEGV -> refused. SpscQueue push after a failed re-init: SIGSEGV -> false. |
-| Python tools | A MIDI variable-length quantity past 4 bytes, a scene nested too deeply, and an output pmrender cannot write are exit-2 usage errors, checked before rendering. A scene's speed_mps has maximum 100. | pmrender end-to-end matrix: 54 cases, 0 tracebacks. pytest 207 -> 238. |
+| Python tools | A MIDI variable-length quantity past 4 bytes, a scene nested too deeply, and an output bdsmrender cannot write are exit-2 usage errors, checked before rendering. A scene's speed_mps has maximum 100. | bdsmrender end-to-end matrix: 54 cases, 0 tracebacks. pytest 207 -> 238. |
 
 Not changed, documented in ADR 5.4:
 - A converged lone scalar solve can leave a joint residual above the tolerance, and that
@@ -13331,7 +13363,7 @@ Not changed, documented in ADR 5.4:
     against 10 at ee3eba7, and no shipped path reaches it. After round 4: 7.
   - Minor: the key enters the fallback in rare runs at 11.025 kHz and at felt lambda >= 2.3
     s/m (8 of 80 000 and 23 of 40 000); untested retry and fallback branches; Cluster
-    capacities that overflow 32-bit sizes; pmrender's cleanup could delete files it did not
+    capacities that overflow 32-bit sizes; bdsmrender's cleanup could delete files it did not
     create; MIDI lengths past the end were accepted; two tests failed under Python 3.14;
     --midi dropped other notes silently; no junction benchmark; doc statements that held on
     one code generation only.
@@ -13347,9 +13379,9 @@ Not changed, documented in ADR 5.4:
 | Cluster capacities | Capacities whose storage a 32-bit size_t cannot count, and more than 32 767 banks or strings, are refused. | A 65 537-port cluster on a 32-bit target used to pass init and write 5.8 MB past its block in prepare(). |
 | ADR-0001 | 5.4 and section 9 restated: per-contact numbers on four toolchains, scene 497's real energy on x86_64, the float-bank and converged-step floors, the lone-contact gap, the tolerance trade-off and the large-C timings, each scoped to what was measured. Q15: only clang-format is a pinned wheel. | Every number in the ADR names its tree and toolchain. |
 | Tests that pass on one code generation only | The review-fuzz-scene passivity test adds each contact's rounding floor, 16 eps A (\|free_increment\| + \|half_T_b F\|)(\|F\| + \|F_el\| + \|Phi\|), where A is the row's amplification. The unregularized LCP-cycling check accepts -2 or a solution within 8 pivots. | Passes on Apple clang, gcc 16, clang 23 (ASan, RTSan) and x86_64; before, 4 of 11 local CI jobs failed. All 19 earlier contact mutants still fail test_contact. |
-| pmrender outputs | Every output goes to a temporary file beside its destination, and all of them are moved into place only once all are written. A failure leaves no partial file and never removes a file this run did not create: a symlinked `--out` is followed and kept, and `/dev/null` is written in place. Two outputs that are one file, and `.pgf` spectrograms (they need TeX), are usage errors before the render. Spectrogram titles are plain text. | The verifier's output attacks: 0 tracebacks and no file lost, where a180f21 removed a symlink and a user file, left a 20 kB partial WAV and raised on `/dev/null`. 36 mutants caught. |
+| bdsmrender outputs | Every output goes to a temporary file beside its destination, and all of them are moved into place only once all are written. A failure leaves no partial file and never removes a file this run did not create: a symlinked `--out` is followed and kept, and `/dev/null` is written in place. Two outputs that are one file, and `.pgf` spectrograms (they need TeX), are usage errors before the render. Spectrogram titles are plain text. | The verifier's output attacks: 0 tracebacks and no file lost, where a180f21 removed a symlink and a user file, left a 20 kB partial WAV and raised on `/dev/null`. 36 mutants caught. |
 | MIDI and scenes | A meta, sysex or track length past its track or the file is a MidiError. write_midi refuses non-finite times. The deep-nesting tests use 1e6 levels; Python 3.14 parses 5e4. | pytest passes under Python 3.12 and 3.14 (3.14 failed 2 tests before). |
-| `--midi` and one key | pmrender reports the notes a scene does not play on stderr; an M2 scene plays only `assembly.note`. `scenes/string_key_c4_midi.json` has no scripted strike, for MIDI renders. | A file with notes 62, 64, 67 used to render the scene's own strike silently. |
+| `--midi` and one key | bdsmrender reports the notes a scene does not play on stderr; an M2 scene plays only `assembly.note`. `scenes/string_key_c4_midi.json` has no scripted strike, for MIDI renders. | A file with notes 62, 64, 67 used to render the scene's own strike silently. |
 | Feature files | A loudness below the R128 gate is `null` in `features.json` (was `-Infinity`, not valid JSON). | `artifacts/m2` regenerated: 25 of 25 WAVs byte-identical; only C7 v10's loudness changed. |
 | Benchmarks | BM_JunctionCluster (a 300-mode board joined to 4 bridge banks by 16 rigid or spring-damper rows), BM_JunctionPrepare, and BM_ContactFallback (8 walls on a 0.14 mg body at 96 kHz). bench_counters checks their counters and that the fallback benchmark keeps taking the fallback. | See the M2 benchmark table. |
 | CI and build | Read-only token permissions. The five third-party actions are pinned by commit SHA, each checked against its tag. clang 20 for RTSan comes from apt.llvm.org's repository with a pinned key, not a script piped into `sudo bash`. The hash-pinned Catch2 and Google Benchmark always win over installed packages. `ci_local.sh --help`. | actionlint clean. The RTSan install was tested in an ubuntu:24.04 container. |
@@ -13360,7 +13392,7 @@ Not changed, documented in ADR 5.4:
 
 **Built**
 
-- `core/include/pm/junctions/contact.hpp`: Hunt-Crossley contact in discrete-gradient
+- `core/include/bdsm/junctions/contact.hpp`: Hunt-Crossley contact in discrete-gradient
   form, with the no-adhesion clamp. Contacts run inside the cluster solve (ADR-0001 5.4).
   - The scalar Newton classifies the root's side of x = 0.
   - Two step variables: F when soft, log of the end compression when the elastic slope
@@ -13369,7 +13401,7 @@ Not changed, documented in ADR 5.4:
     extrapolated warm start.
   - A joint Newton for several active contacts. When it fails, a checked fallback takes
     the first passive candidate among Gauss-Seidel sweeps, the freeze and glue-all.
-- `core/include/pm/assemblies/string_key.hpp`: one key.
+- `core/include/bdsm/assemblies/string_key.hpp`: one key.
   - 1-3 unison stiff strings. Each has a vertical and a horizontal Craig-Bampton
     polarization on one bridge segment of a lumped board (one overdamped mode).
   - A rigid-body hammer with felt on both polarizations (direction tan θ = 0.05/0.95),
@@ -13378,20 +13410,20 @@ Not changed, documented in ADR 5.4:
   - Spec validation with physical bounds (StringKey::invalid_field).
   - Telemetry taps: force, compression, hammer velocity, Newton iterations, board
     velocity, bridge force, string pickup, energy, and the per-step audit.
-- `core/src/piano_tables.cpp`: placeholder per-key defaults.
+- `core/src/assemblies/piano_tables.cpp`: placeholder per-key defaults.
   - String scaling, with each isolated string's first partial equal-tempered
     (A4 = 440 Hz).
   - Wound bass from F#2 down.
   - Hammer mass 11 g to 4.5 g, felt exponent 2.2 to 3.5, felt force at 1 mm.
 - `bindings/python`: `StringKey` (float) and `StringKeyD` (double), spec structs and
   `default_piano_key`. Calls on one key are serialized; spec errors raise ValueError.
-- `tools/pmtools/analysis/features.py`:
+- `tools/bdsmtools/analysis/features.py`:
   - contact intervals and duration
   - stiff-string partials
   - heterodyne phase-slope partial frequency, decay and amplitude
   - spectral centroid
   - EBU R128 loudness (pyloudnorm) and normalization
-- `pmrender` renders `string_key` scenes (`scenes/string_key_{a0,c4,c7}.json`, and
+- `bdsmrender` renders `string_key` scenes (`scenes/string_key_{a0,c4,c7}.json`, and
   `string_key_c4_midi.json` without a scripted strike).
   - `--midi` extends the render to cover the file. An M2 scene plays one key; notes for
     other keys are reported on stderr.
@@ -13399,7 +13431,7 @@ Not changed, documented in ADR 5.4:
   - `--hq` renders at 2x internally with linear-phase decimation.
   - Exit 2 on a usage or scene error, exit 1 on a non-finite render. Outputs are written
     to temporary files and moved into place only once all are written.
-- `tools/pmtools/render/ladders.py`: the listening renders below.
+- `tools/bdsmtools/render/ladders.py`: the listening renders below.
 
 **Tests** (ctest 104/104; pytest 282 passed and 2 skipped on Python 3.12, 284 passed on 3.14)
 
@@ -13521,19 +13553,19 @@ before the reviews)
 
 - CMake presets `dev`, `release`, `double`, `asan`, `rtsan`, `macos-universal` and
   `embedded-m7`. The header check compiles with `-fno-exceptions -fno-rtti`.
-  `-Wfunction-effects` checks PM_NONBLOCKING code under clang.
+  `-Wfunction-effects` checks BDSM_NONBLOCKING code under clang.
 - `.github/workflows/ci.yml`:
   - lint: clang-format, ruff, clang-tidy
   - build-test matrix: macOS universal and x86_64, Windows MSVC (Ninja + cl), Linux clang
     and gcc
   - ASan/UBSan, RTSan (clang 20 from apt.llvm.org, -Werror), double audits
   - Cortex-M7 compile and size report
-  - Python tests and reference renders, float and PM_DOUBLE
+  - Python tests and reference renders, float and BDSM_DOUBLE
   - benchmarks (report-only on hosted runners) with counter and compare checks
   - nightly 10k fuzz
-- uv environment on Python 3.12; scikit-build-core + pybind11 module `pmcore`. Catch2
+- uv environment on Python 3.12; scikit-build-core + pybind11 module `bdsmcore`. Catch2
   3.16.1 and Google Benchmark 1.10.0 come by FetchContent with pinned hashes.
-- `pmrender scenes/silence.json --out artifacts/silence.wav` writes one second of stereo
+- `bdsmrender scenes/silence.json --out artifacts/silence.wav` writes one second of stereo
   silence (tested).
 
 ---
@@ -13549,10 +13581,10 @@ before the reviews)
 | gcc (Homebrew gcc 16, -Werror) | pass: ctest 104/104 |
 | asan (Homebrew clang 23, ASan + UBSan, Debug; T4 at 300 scenes) | pass: ctest 102/102 in 506 s |
 | rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 102/102, T5 included |
-| double (PM_DOUBLE=ON) | pass: ctest 102/102 |
+| double (BDSM_DOUBLE=ON) | pass: ctest 102/102 |
 | universal (arm64 + x86_64, -Werror; x86_64 tests under Rosetta) | pass: ctest 104/104 (arm64); all 7 test binaries pass under Rosetta, where x86_64 has no FMA |
 | python (pytest, reference renders) | pass: pytest 282 passed, 2 skipped (the 2 skip by design on Python 3.12) |
-| python-double (pmcore with PM_DOUBLE) | pass: sample type double, pytest 282 passed, 2 skipped |
+| python-double (bdsmcore with BDSM_DOUBLE) | pass: sample type double, pytest 282 passed, 2 skipped |
 | bench (release benchmarks, report only) | pass |
 | fuzz-full (T4, 10 000 float and 10 000 double scenes) | pass in 726 s. Float: 9 902 scenes (98 rejected), 0 non-finite, 0 energy violations, worst excess 2.3e-2 of the bound, 182.5 M active contact steps, 19 counted Newton failures (71 before round 3, 756 before round 2). Double: 9 928 scenes, worst 1.2e-2 of the bound, per-step balance 6.9e-13 on converged steps, contact passivity -6.0e-16 on every step, 0 unconverged steps in 185.0 M (92 before round 3, 1 660 before round 2) |
 | embedded-m7 | not run here (no arm-none-eabi-gcc); passes in GitHub Actions with the real toolchain |
@@ -13734,7 +13766,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
 17. **Embedded cycle budget.** The 40-mode key runs at 1.0% of an M2 Pro core. A 480 MHz
     Cortex-M7 has to be measured on hardware (DESIGN.md target: 50%).
 18. **Benchmark gate (DESIGN.md T19).** CI only reports, because no bench/baseline.json is
-    committed and PM_BENCH_STRICT is unset. Which machine should the baseline come from?
+    committed and BDSM_BENCH_STRICT is unset. Which machine should the baseline come from?
     And should strict mode run on a dedicated runner? Until then "CI flags regressions
     above 15%" is not met; changing that text needs an ADR. Note: bench_counters requires
     BM_ContactFallback to keep taking the fallback (fallback_share >= 0.5). A solver change
@@ -13753,7 +13785,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       outside 0-127 it still extrapolates, so strike_velocity(1000) is refused
     - a Cluster refuses more than 32 767 banks or strings, and capacities whose storage
       size_t cannot count
-    - pmrender: a symlinked output is followed and kept, a broken link anywhere in an
+    - bdsmrender: a symlinked output is followed and kept, a broken link anywhere in an
       output path is refused, two outputs that are one file (or differ only in case) are
       refused, `.pgf` spectrograms are refused, and dropped MIDI notes are a warning with
       exit 0
@@ -13770,7 +13802,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
     generic under the piano (modal resonators, effort-flow ports, exact junction solves, energy
     audits), so it can become a general instrument-physics engine and simulation tool: the core
     in C++, instruments built and studied from Python. Missing today: a generic construction
-    API in pmcore (resonators from geometry or mode tables, any coupling between ports,
+    API in bdsmcore (resonators from geometry or mode tables, any coupling between ports,
     exciters, dampers and mics; validate, compile, run, inspect) and a graph format beyond the
     fixed scene types, which M4's plan compiler was meant to provide. The user asked to note it
     and write the ADR (a stated toolkit goal and the Python construction API) once the piano
@@ -13788,7 +13820,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       built to run in real time. The optimization work (the parallel engine, SIMD, kernels,
       exact algebraic reductions) goes on alongside the physics; it is never deferred. The
       accurate model is not simplified to fit. A part that doesn't fit yet renders offline
-      (pmrender) while that work continues.
+      (bdsmrender) while that work continues.
     - **Since 2026-12-22** the plugin keeps the simplified board for live playing until the full
       board, or another board you approve, runs live (ADR-0004 question 6, amended).
     - In practice: the body's and the air's tables (finite elements, boundary elements, the
@@ -13818,12 +13850,12 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       compiling and tested as a non-default option. The benchmark baseline is re-measured in
       double, and the string kernels are written for double in ADR-0003's SIMD layer. A6's
       float-tolerance options are moot: in double its contacts converge with no failures.
-    - **Decided (2026-12-07): the Cortex-M7 and the `.pmt` tables** (ADR-0003 9.4 and 13).
+    - **Decided (2026-12-07): the Cortex-M7 and the `.bdsmt` tables** (ADR-0003 9.4 and 13).
       The user: "doubles could be nice for consistency, but I'm also ok with per target until
       measured, and float64 is a goos consistent format everywhere, I'll take your
       recommendations". The Cortex-M7 build's precision is chosen for that target when it is
       measured (open question 17), double preferred for consistency; DESIGN.md L77 and L633
-      say so. The `.pmt` mode tables store float64 arrays (L523): one format and one content
+      say so. The `.bdsmt` mode tables store float64 arrays (L523): one format and one content
       hash per table in every build, the float configuration reading the same files, and no
       float32 values reaching the double path's coupling weights. The DESIGN.md lines named
       above carry ADR-0003 9.4's text as approved.
@@ -13846,7 +13878,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       at `tests/cpp/test_dampers_layout.cpp:240-241`, a double passed to the float
       instantiation's `T`, in a test from the dampers' cleanup (fc9d172). It stays unfixed, as
       asked. Ninja stopped there, so MSVC has never compiled the double instantiations of the
-      tests on `pm::sample_t` either.
+      tests on `bdsm::sample_t` either.
     - Kept as they are, untested: the MSVC branches in CMake and in the code, and
       `scripts/pluginval.sh`'s Windows download.
     - DESIGN.md names Windows in L588 (M0's CI matrix, as built), L599 (M11's "Windows real-time
@@ -13862,15 +13894,15 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
 
 25. **The audio path's edge (decided 2026-12-07).** Since the switch (80610cb) the engine
     computes in double, but its outputs are float: the keys and the case write float buffers,
-    pmcore returns float32 arrays, pmrender rounds a key's output to float32 before its float64
-    `--hq` decimation, and the facade, the safety limiter and PM Piano's I/O are float (PM Piano
+    bdsmcore returns float32 arrays, bdsmrender rounds a key's output to float32 before its float64
+    `--hq` decimation, and the facade, the safety limiter and BDSM Piano's I/O are float (BDSM Piano
     offers hosts no double-precision processing). The difference is about -150 dB.
     - Proposal: the outputs are part of the path. The keys', the case's and the mics' outputs
-      in double, pmcore's arrays float64, pmrender in float64 until it writes the file, the
+      in double, bdsmcore's arrays float64, bdsmrender in float64 until it writes the file, the
       limiter in double; one rounding where the audio leaves the engine (a host's float buffer,
-      or the file's sample format); and PM Piano accepts double buffers from hosts that offer
+      or the file's sample format); and BDSM Piano accepts double buffers from hosts that offer
       them. It lands with the steps that build those parts: A5's piano writes double outputs
-      from the start, A7 moves the keys' and the case's outputs with pmcore and pmrender, and
+      from the start, A7 moves the keys' and the case's outputs with bdsmcore and bdsmrender, and
       A9 the facade and the plugin.
     - **Decided:** the proposal. The user: "I’ll go with a, your recommendation".
 
@@ -13902,7 +13934,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
     - x86-64 stays as far as Linux needs it: CI's Linux jobs, the SSE2 and AVX2 backends, and
       ADR-0003's Q9 for Linux builds. Local verification no longer runs x86-64 code under Rosetta.
     - Kept as they are, untested on Macs: CMake's handling of a universal build's x86_64 slice
-      (`cmake/PmSimdLevel.cmake`, `tests/cpp/CMakeLists.txt`) and `check_simd_guard.py`'s
+      (`cmake/BdsmSimdLevel.cmake`, `tests/cpp/CMakeLists.txt`) and `check_simd_guard.py`'s
       slices.
     - Moot for Macs: P5b's question 10 (its Intel Mac estimate). At the SSE2 floor only Linux
       x86-64 builds remain, where its proposal (a) holds.
@@ -14011,7 +14043,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       in the checks and the write-up are fixed, one batch each (the entry's round sections).
       Then its PR: CI failed in five ways. One was a bit: under GCC one audit value, the least
       contact work, had another sign of zero in step() than in the job path (fixed with
-      `pm::min_num`). The others were Apple clang 17's function effects, T21's coverage on 4-vCPU
+      `bdsm::min_num`). The others were Apple clang 17's function effects, T21's coverage on 4-vCPU
       runners, the ASan build out of memory, and P6.1's fork case on the 3-vCPU macOS runner (the
       entry's "CI's first run" and "CI at 5279a3f").
       Merged into `main` as 224bb9d (PR #19) once CI passed (16 checks; plugins (macos) re-run
@@ -14075,10 +14107,10 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       DESIGN.md L547, L570 (T5) and L731 as approved (each Before matched the file at its line) and
       CLAUDE.md's "Audio path" line, which the plan proposed for you to apply, applied in the same
       commit on your "yes to all"; 1.4, 5.1, 5.3, 5.6, 5.8 and 9.4 point to the note.
-    - **Q5:** (a)-(d) and (e)(i): the preference in a JUCE `PropertiesFile`, `PM_PIANO_THREADS`, the
-      test mode `PM_PIANO_TEST_POOL`; a count is a ceiling the stall detector and the adaptive cap
+    - **Q5:** (a)-(d) and (e)(i): the preference in a JUCE `PropertiesFile`, `BDSM_PIANO_THREADS`, the
+      test mode `BDSM_PIANO_TEST_POOL`; a count is a ceiling the stall detector and the adaptive cap
       may lower.
-    - **Q6:** the plugin and pmcore as described, and (a): `pmrender --threads` in P6, default 1
+    - **Q6:** the plugin and bdsmcore as described, and (a): `bdsmrender --threads` in P6, default 1
       until A7.
     - **Q7:** (a): the plugin's `prepare` touches its code and constant pages; the tests count
       faults from the first instance.
@@ -14152,13 +14184,13 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       are the first job of an instrument, with the serial render's bits at every P from 1 to 8. Its one check,
       two reviewers, found no defect in the code and 17 holes in the tests, all closed. PR #31.
     - **P6.5 built on 2026-12-22** on `m3/p6-5` (its entry under M3, above; 415c3e6 to this entry): every
-      instance of PM Piano has a pool of its own, the real-time one for a live host and the offline one for a render,
+      instance of BDSM Piano has a pool of its own, the real-time one for a live host and the offline one for a render,
       and plays its blocks on as many threads as the user's one setting, the machine and the rules allow, with the
       serial engine's bits. Its one check, four reviewers, found defects in the code this time (threads that never
       came back after a render or a device change, two ways to end a host's process), all fixed. The setting
       is read at a prepare or while it plays, as a second setting says (your decision). PR #33.
-    - **P6.6 built on 2026-12-22**, merged as 8b2bc17 (its entry under M3, above): `threads=` on pmcore's keys and
-      `pmrender --threads`, 1 by default until A7, the same bytes at every count. Its one check found two defects,
+    - **P6.6 built on 2026-12-22**, merged as 8b2bc17 (its entry under M3, above): `threads=` on bdsmcore's keys and
+      `bdsmrender --threads`, 1 by default until A7, the same bytes at every count. Its one check found two defects,
       both fixed: a child of `fork()` that could get a key half rendered (`main` had it too), and a render of more than
       2,147,482,624 samples that never ended. PR #36.
     - **P6.7's program built on 2026-12-22**, merged as 886a4ca (its entry under M3, above): the pools under a live host,

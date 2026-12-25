@@ -11,26 +11,26 @@ import math
 import numpy as np
 import pytest
 
-import pmcore
-from pmtools.fem import board_standin as bs
-from pmtools.fem import standin_tables
+import bdsmcore
+from bdsmtools.fem import board_standin as bs
+from bdsmtools.fem import standin_tables
 
 
 @pytest.fixture(scope="module")
 def cpp():
-    return pmcore.board_standin(pmcore.default_board_standin())
+    return bdsmcore.board_standin(bdsmcore.default_board_standin())
 
 
 @pytest.fixture(scope="module")
 def ref():
-    spec = pmcore.default_board_standin()
+    spec = bdsmcore.default_board_standin()
     lengths = np.array(spec.bridges.key_length_m)
     unisons = np.array(spec.bridges.key_strings)
     return bs.build_board(lengths=lengths, unisons=unisons)
 
 
 def test_python_defaults_match_the_cpp_spec():
-    spec = pmcore.default_board_standin()
+    spec = bdsmcore.default_board_standin()
     p, br = spec.plate, spec.bridges
     rp, rb = bs.PlateSpec(), bs.BridgeSpec()
     for name in (
@@ -63,13 +63,13 @@ def test_spec_mics_edit_in_place_and_keep_their_count():
     """BoardStandinSpec.mics holds the mic_count mics in use. An edit through it changes the
     spec, a read-modify-write keeps the count, assigning a list sets the mics and the count,
     and an item assignment raises instead of being lost."""
-    spec = pmcore.default_board_standin()
+    spec = bdsmcore.default_board_standin()
     assert spec.mic_count == 2 and len(spec.mics) == 2
-    base = pmcore.board_standin(spec)
+    base = bdsmcore.board_standin(spec)
     modes = len(base["freq_hz"])
     spec.mics[0].z_m = -2.5  # mirrored over the board: the same field with the opposite sign
     assert spec.mics[0].z_m == -2.5
-    over = pmcore.board_standin(spec)
+    over = bdsmcore.board_standin(spec)
     np.testing.assert_array_equal(over["rad_accel"][0], -base["rad_accel"][0])
     np.testing.assert_array_equal(over["rad_accel"][1], base["rad_accel"][1])
     m = spec.mics
@@ -77,18 +77,18 @@ def test_spec_mics_edit_in_place_and_keep_their_count():
     spec.mics = m
     assert spec.mic_count == 2
     assert (spec.mics[0].z_m, spec.mics[1].dx_m) == (-2.5, 0.10)
-    assert pmcore.board_standin(spec)["rad_accel"].shape == (2, modes)
+    assert bdsmcore.board_standin(spec)["rad_accel"].shape == (2, modes)
     with pytest.raises(TypeError):
-        spec.mics[0] = pmcore.VirtualMicSpec(0.0, 0.0, 1.0)
-    spec.mics = [pmcore.VirtualMicSpec(0.0, 0.2, 3.0)]
+        spec.mics[0] = bdsmcore.VirtualMicSpec(0.0, 0.0, 1.0)
+    spec.mics = [bdsmcore.VirtualMicSpec(0.0, 0.2, 3.0)]
     assert spec.mic_count == 1 and len(spec.mics) == 1
-    assert pmcore.board_standin(spec)["rad_accel"].shape == (1, modes)
-    spec.mics = [*spec.mics, pmcore.VirtualMicSpec(0.1, 0.0, -2.0)]
+    assert bdsmcore.board_standin(spec)["rad_accel"].shape == (1, modes)
+    spec.mics = [*spec.mics, bdsmcore.VirtualMicSpec(0.1, 0.0, -2.0)]
     assert [(v.dx_m, v.dy_m, v.z_m) for v in spec.mics] == [(0.0, 0.2, 3.0), (0.1, 0.0, -2.0)]
     with pytest.raises(ValueError):
         spec.mics = []
     # A mic taken from a temporary spec keeps that spec alive.
-    mic = pmcore.default_board_standin().mics[1]
+    mic = bdsmcore.default_board_standin().mics[1]
     assert (mic.dx_m, mic.dy_m, mic.z_m) == (0.05, 0.45, 2.5)
 
 
@@ -113,7 +113,7 @@ def test_cpp_matches_the_python_reference(cpp, ref):
     pts = bs.landing_points(
         ref.spec.plate,
         ref.spec.bridges,
-        np.array(pmcore.default_board_standin().bridges.key_length_m),
+        np.array(bdsmcore.default_board_standin().bridges.key_length_m),
     )
     np.testing.assert_allclose(cpp["landing_x_m"], pts[:, 0], atol=1e-14)
     np.testing.assert_allclose(cpp["landing_y_m"], pts[:, 1], atol=1e-14)
@@ -186,7 +186,7 @@ def test_layouts_that_leave_a_segment_without_a_key_are_rejected():
     (first_treble_note 23: 2 bass keys on 6 segments; 107: 2 treble keys on 10). The C++
     validate() and the Python reference reject the same layouts, so the tables never see an
     empty segment, and every layout both accept gives every segment at least one key."""
-    base = pmcore.default_board_standin()
+    base = bdsmcore.default_board_standin()
     lengths = np.array(base.bridges.key_length_m)
     unisons = np.array(base.bridges.key_strings)
     plate = bs.PlateSpec()
@@ -199,11 +199,11 @@ def test_layouts_that_leave_a_segment_without_a_key_are_rejected():
         br = dataclasses.replace(bs.BridgeSpec(), first_treble_note=ftn, bass_segments=1)
         with pytest.raises(ValueError, match="fewer than two keys"):
             bs.build_board(spec=bs.BoardSpec(bridges=br), lengths=lengths, unisons=unisons)
-        spec = pmcore.default_board_standin()
+        spec = bdsmcore.default_board_standin()
         spec.bridges.first_treble_note = ftn
         spec.bridges.bass_segments = 1
         with pytest.raises(RuntimeError):
-            pmcore.board_standin(spec)
+            bdsmcore.board_standin(spec)
     accepted = rejected = 0
     for bass in (1, 4, 6, 10, 15):
         for ftn in range(bs.LOWEST_NOTE + 2, bs.HIGHEST_NOTE):
@@ -215,12 +215,12 @@ def test_layouts_that_leave_a_segment_without_a_key_are_rejected():
                 segs, _ = bs.segments(plate, br, lengths, unisons)
             except ValueError:
                 segs = None
-            spec = pmcore.default_board_standin()
+            spec = bdsmcore.default_board_standin()
             spec.bridges.first_treble_note = ftn
             spec.bridges.bass_segments = bass
             spec.bridges.treble_segments = 16 - bass
             try:
-                cpp_segs = pmcore.board_standin(spec)["segments"]
+                cpp_segs = bdsmcore.board_standin(spec)["segments"]
             except RuntimeError:
                 cpp_segs = None
             assert (segs is None) == (cpp_segs is None), (bass, ftn)
@@ -245,7 +245,7 @@ def test_mode_count_lowest_mode_and_density(cpp, ref):
     # ADR-0002 9.3.2: n f_N predicts the modes between f_N and 2 f_N within 5% (89 vs 91.7).
     p = ref.spec.plate
     above = bs.plate_modes(p, 2 * p.max_freq_hz).count - n
-    assert above == pmcore.plate_mode_count(pmcore.default_board_standin().plate, 3000.0) - n
+    assert above == bdsmcore.plate_mode_count(bdsmcore.default_board_standin().plate, 3000.0) - n
     assert abs(above / (cpp["modal_density_per_hz"] * p.max_freq_hz) - 1) <= 0.05
     # The FDN's total delay n fs (ADR-0002 5.7) at 48 kHz.
     assert 2900 < cpp["modal_density_per_hz"] * 48000 < 2970
@@ -321,7 +321,7 @@ def _rayleigh(cpp, mic, r_scale: float, panels: int = 48, order: int = 6):
     """Numerical Rayleigh integral rho_0/(2 pi) int int phi e^(-i k R) / R dA per mode at the
     mic direction scaled to distance r_scale, returned as the far-field-normalized G
     (p e^(i k r) at the same distance, the delay from the plate centre removed)."""
-    spec = pmcore.default_board_standin()
+    spec = bdsmcore.default_board_standin()
     a, b = spec.plate.length_x_m, spec.plate.width_y_m
     xg, wg = np.polynomial.legendre.leggauss(order)
 
@@ -354,7 +354,7 @@ def test_radiation_weights_match_a_numerical_rayleigh_integral(cpp):
     term k rho^2 / 2r), so the complex value is checked at 200 m (measured 0.14 relative, which
     a wrong sign on the quadrature part would make about 2). At the mics' own 2.56 m the far
     field is an approximation: median 1.0-1.9 dB, worst 19 dB on weak modes (PROGRESS.md)."""
-    spec = pmcore.default_board_standin()
+    spec = bdsmcore.default_board_standin()
     om = 2 * np.pi * cpp["freq_hz"]
     for m in range(spec.mic_count):
         g = cpp["rad_accel"][m] - 1j * cpp["rad_vel"][m] / om  # G = Re G + i Im G

@@ -7,7 +7,7 @@
 //            than real time and what will make it fast (the parallel step) is still to come. Every case but
 //            the last has the piano's sleep off: what is timed is the step.
 // ENFORCED:  by nothing here; the piano's correctness is test_piano.cpp's.
-// SEE:       piano.hpp; pm_threads/loads.hpp (PianoLoad: the piano on several threads); bench_core.cpp
+// SEE:       piano.hpp; bdsm_threads/loads.hpp (PianoLoad: the piano on several threads); bench_core.cpp
 //            (BM_BridgeKey, one key); bench_dampers.cpp (BM_DamperTypical, the strings and the board alone);
 //            substep_table.hpp (the selection rule);
 //            docs/PROGRESS.md (the measured numbers).
@@ -38,24 +38,24 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/piano.hpp"
-#include "pm/assemblies/piano_spec.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/config.hpp"
-#include "pm/control/midi.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/piano.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/control/midi.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 namespace {
 
 constexpr double kFs = 48000.0;
-constexpr int kBlock = pm::kControlPeriod;  ///< samples per iteration
-constexpr int kStrikeBlocks = 750;          ///< blocks between two strikes of the chord: 0.5 s
-constexpr int kFirstBlocks = 12;            ///< the blocks of a chord's first 8 ms
+constexpr int kBlock = bdsm::kControlPeriod;  ///< samples per iteration
+constexpr int kStrikeBlocks = 750;            ///< blocks between two strikes of the chord: 0.5 s
+constexpr int kFirstBlocks = 12;              ///< the blocks of a chord's first 8 ms
 
 /// A MIDI message at the block's first sample.
-pm::TimedMidi message(int status, int data1, int data2) {
-  pm::TimedMidi m;
+bdsm::TimedMidi message(int status, int data1, int data2) {
+  bdsm::TimedMidi m;
   m.size = 3;
   m.bytes[0] = static_cast<std::uint8_t>(status);
   m.bytes[1] = static_cast<std::uint8_t>(data1);
@@ -67,32 +67,32 @@ pm::TimedMidi message(int status, int data1, int data2) {
 /// null, and the benchmark skipped, where it did not build.
 template <class T>
 struct Instrument {
-  std::unique_ptr<pm::PianoSpec> spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::Piano<T>> piano;
+  std::unique_ptr<bdsm::PianoSpec> spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::Piano<T>> piano;
   int substepped = 0;
   float out0[kBlock] = {};
   float out1[kBlock] = {};
 
   explicit Instrument(benchmark::State& state, double tolerance_db = 0.0, bool sleep = false) {
     spec->sleep = sleep;
-    for (int k = 0; k < pm::Piano<T>::kKeys; ++k) {
+    for (int k = 0; k < bdsm::Piano<T>::kKeys; ++k) {
       int& substeps = spec->keys[k].key.substeps;
       if (tolerance_db > 0.0) {  // one step a sample is the host's rate, which a spec writes as 0
-        const int steps = pm::substep_count(pm::kSubstepTableFirstNote + k, kFs, tolerance_db);
+        const int steps = bdsm::substep_count(bdsm::kSubstepTableFirstNote + k, kFs, tolerance_db);
         substeps = steps > 1 ? steps : 0;
       }
       substepped += substeps > 0 ? 1 : 0;
     }
-    arena = std::make_unique<pm::HeapArena>(pm::Piano<T>::required_bytes(*spec));
-    piano = std::make_unique<pm::Piano<T>>();
-    if (piano->init(*arena, *spec) == pm::Status::ok) return;
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::Piano<T>::required_bytes(*spec));
+    piano = std::make_unique<bdsm::Piano<T>>();
+    if (piano->init(*arena, *spec) == bdsm::Status::ok) return;
     state.SkipWithError("the piano did not build");
     piano.reset();
   }
   /// One block, the messages at its first sample.
   template <bool Audit = false>
-  void block(const pm::TimedMidi* events = nullptr, int count = 0) {
+  void block(const bdsm::TimedMidi* events = nullptr, int count = 0) {
     piano->template process<Audit>(events, count, out0, out1, kBlock);
     benchmark::DoNotOptimize(out0[kBlock - 1] + out1[kBlock - 1]);
   }
@@ -112,7 +112,7 @@ struct Instrument {
 /// under the pedal.
 struct Chord {
   static constexpr int kMessages = 9;
-  pm::TimedMidi messages[kMessages] = {message(0xB0, 64, 127)};
+  bdsm::TimedMidi messages[kMessages] = {message(0xB0, 64, 127)};
   explicit Chord(int velocity) {
     constexpr int kNotes[8] = {36, 43, 52, 55, 60, 67, 72, 76};
     for (int i = 0; i < 8; ++i) messages[i + 1] = message(0x90, kNotes[i], velocity);
@@ -145,7 +145,7 @@ void time_strikes(benchmark::State& state, Instrument<T>& p) {
 
 template <class T>
 void BM_Piano(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   Instrument<T> p(state, 0.0, state.range(0) == 5);
   if (p.piano == nullptr) return;
   switch (state.range(0)) {
@@ -153,10 +153,10 @@ void BM_Piano(benchmark::State& state) {
       time_blocks<true>(state, p, true);
       return;
     case 3: {  // every key, a block apart
-      const pm::TimedMidi pedal = message(0xB0, 64, 127);
+      const bdsm::TimedMidi pedal = message(0xB0, 64, 127);
       p.block(&pedal, 1);
-      for (int k = 0; k < pm::Piano<T>::kKeys; ++k) {
-        const pm::TimedMidi on = message(0x90, pm::kSubstepTableFirstNote + k, 100);
+      for (int k = 0; k < bdsm::Piano<T>::kKeys; ++k) {
+        const bdsm::TimedMidi on = message(0x90, bdsm::kSubstepTableFirstNote + k, 100);
         p.block(&on, 1);
       }
       for (int b = 0; b < kStrikeBlocks / 2; ++b) p.block();
@@ -175,11 +175,11 @@ void BM_Piano(benchmark::State& state) {
       time_blocks<false>(state, p, state.range(0) == 1);
   }
 }
-BENCHMARK(BM_Piano<pm::sample_t>)->DenseRange(0, 5)->MinTime(2.0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_Piano<bdsm::sample_t>)->DenseRange(0, 5)->MinTime(2.0)->Unit(benchmark::kMicrosecond);
 
 void BM_PianoTolerance(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  Instrument<pm::sample_t> p(state, 0.1 * static_cast<double>(state.range(0)));
+  bdsm::DenormalGuard guard;
+  Instrument<bdsm::sample_t> p(state, 0.1 * static_cast<double>(state.range(0)));
   if (p.piano == nullptr) return;
   if (state.range(1) == 4)
     time_strikes(state, p);

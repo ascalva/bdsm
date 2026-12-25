@@ -1,5 +1,5 @@
-# -- Tests / Mode table: the .pmt file, what comes back from it and what is refused ----------------
-# OBJECT:    pmtools.fem.mode_table: the binary layout, its JSON description, and the refusals.
+# -- Tests / Mode table: the .bdsmt file, what comes back from it and what is refused --------------
+# OBJECT:    bdsmtools.fem.mode_table: the binary layout, its JSON description, and the refusals.
 # INVARIANT: what is read is bit for bit what was written; no damaged file is read as a table.
 # ENFORCED:  test: this file.
 # SEE:       mode_table.py (the layout, byte by byte); tests/cpp/test_mode_table.cpp (the engine's
@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pmtools.fem import mode_table as mt
+from bdsmtools.fem import mode_table as mt
 
 
 def a_table() -> mt.ModeTable:
@@ -33,8 +33,8 @@ def a_table() -> mt.ModeTable:
 def test_what_is_read_is_what_was_written(tmp_path):
     """Every bit, every name in its order, the meanings and the recipe."""
     t = a_table()
-    digest = mt.write(tmp_path / "deep" / "x.pmt", t)
-    back = mt.read(tmp_path / "deep" / "x.pmt")
+    digest = mt.write(tmp_path / "deep" / "x.bdsmt", t)
+    back = mt.read(tmp_path / "deep" / "x.bdsmt")
     assert list(back.arrays) == list(t.arrays)
     for name, a in t.arrays.items():
         assert back[name].dtype == a.dtype and back[name].shape == a.shape
@@ -47,7 +47,7 @@ def test_what_is_read_is_what_was_written(tmp_path):
 def test_a_write_that_is_stopped_leaves_no_table(tmp_path, monkeypatch):
     """Stopped in the middle of either file, nothing stands under the table's name and nothing else
     is left lying about; a table that was there before stays whole."""
-    path, whole = tmp_path / "x.pmt", Path.write_bytes
+    path, whole = tmp_path / "x.bdsmt", Path.write_bytes
 
     def stopped_at(suffix):
         def write_bytes(self, data):
@@ -58,7 +58,7 @@ def test_a_write_that_is_stopped_leaves_no_table(tmp_path, monkeypatch):
 
         return write_bytes
 
-    for suffix in (".pmt", ".json"):
+    for suffix in (".bdsmt", ".json"):
         monkeypatch.setattr(Path, "write_bytes", stopped_at(suffix))
         with pytest.raises(KeyboardInterrupt):
             mt.write(path, a_table())
@@ -66,7 +66,7 @@ def test_a_write_that_is_stopped_leaves_no_table(tmp_path, monkeypatch):
     monkeypatch.undo()
     mt.write(path, a_table())
     before = path.read_bytes()
-    monkeypatch.setattr(Path, "write_bytes", stopped_at(".pmt"))
+    monkeypatch.setattr(Path, "write_bytes", stopped_at(".bdsmt"))
     other = a_table()
     other.arrays["mode.freq_hz"][0] = 1.0
     with pytest.raises(KeyboardInterrupt):
@@ -78,7 +78,7 @@ def test_the_layout_is_the_documented_one():
     """The header and one directory entry, field by field at the offsets that the overview gives: a
     reader in another language goes by those."""
     raw = mt.to_bytes(a_table().arrays)
-    assert raw[:8] == b"PMTABLE\0"
+    assert raw[:8] == b"BDSMTAB\0"
     assert struct.unpack_from("<IIQQ", raw, 8) == (1, 3, len(raw), 0)
     second = 32 + 96  # port.weight
     assert raw[second : second + 48].rstrip(b"\0") == b"port.weight"
@@ -93,7 +93,7 @@ def test_the_layout_is_the_documented_one():
 def test_the_c_plus_plus_tests_sample_is_the_writers():
     """The file that tests/cpp/test_mode_table.cpp reads is what this writer makes of a_table(), bit
     for bit: so the C++ reader is tested on the writer's own work, and stays so."""
-    sample = Path(__file__).parents[1] / "cpp" / "data" / "mode_table_sample.pmt"
+    sample = Path(__file__).parents[1] / "cpp" / "data" / "mode_table_sample.bdsmt"
     assert sample.read_bytes() == mt.to_bytes(a_table().arrays)
 
 
@@ -135,7 +135,7 @@ def test_damaged_files_are_refused(tmp_path):
         with pytest.raises(mt.TableError):
             mt.from_bytes(broken)
 
-    path = tmp_path / "x.pmt"
+    path = tmp_path / "x.bdsmt"
     mt.write(path, a_table())
     path.write_bytes(changed(len(raw) - 1, b"\x07"))
     with pytest.raises(mt.TableError, match="another table"):
@@ -157,4 +157,4 @@ def test_what_the_layout_cannot_hold_is_refused(tmp_path):
         with pytest.raises(mt.TableError):
             mt.to_bytes({name: a})
     with pytest.raises(mt.TableError, match="do not agree"):
-        mt.write(tmp_path / "x.pmt", mt.ModeTable({"a": good}, {"b": ("1", "nothing")}))
+        mt.write(tmp_path / "x.bdsmt", mt.ModeTable({"a": good}, {"b": ("1", "nothing")}))

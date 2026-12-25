@@ -29,13 +29,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
 #include "eig_util.hpp"
 #include "spruce_fixture.hpp"
@@ -47,16 +47,16 @@ constexpr double kFs = 48000.0;
 
 /// The table's damper of `note`, also where the piano has none (F#6 up), so that every key of the
 /// tests carries one.
-pm::DamperKeySpec damper_of(int note) {
-  pm::DamperKeySpec d = pm::default_piano_damper(note);
+bdsm::DamperKeySpec damper_of(int note) {
+  bdsm::DamperKeySpec d = bdsm::default_piano_damper(note);
   d.has_damper = true;
   return d;
 }
 
 /// The M2 key of `note` at kFs with the table's damper on every string, at the host rate (K = 0) or
 /// sub-stepped.
-pm::StringKeySpec damped_spec(int note, int unison, int K, double fs = kFs) {
-  pm::StringKeySpec s = pm::default_piano_key(note, fs);
+bdsm::StringKeySpec damped_spec(int note, int unison, int K, double fs = kFs) {
+  bdsm::StringKeySpec s = bdsm::default_piano_key(note, fs);
   s.unison = unison;
   s.substeps = K;
   s.damper = damper_of(note);
@@ -65,16 +65,16 @@ pm::StringKeySpec damped_spec(int note, int unison, int K, double fs = kFs) {
 
 template <class T>
 struct Key {
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::StringKey<T>> key;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::StringKey<T>> key;
 };
 
 template <class T>
-Key<T> make_key(const pm::StringKeySpec& spec) {
+Key<T> make_key(const bdsm::StringKeySpec& spec) {
   Key<T> k;
-  k.arena = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(spec));
-  k.key = std::make_unique<pm::StringKey<T>>();
-  REQUIRE(k.key->init(*k.arena, spec) == pm::Status::ok);
+  k.arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<T>::required_bytes(spec));
+  k.key = std::make_unique<bdsm::StringKey<T>>();
+  REQUIRE(k.key->init(*k.arena, spec) == bdsm::Status::ok);
   return k;
 }
 
@@ -115,20 +115,20 @@ const Scene kScenes[] = {
 
 /// One host step of a scene at sample n (its events first), the key's engagement tracked in eng.
 template <class T, bool Audit>
-void scene_step(pm::StringKey<T>& key, const Scene& sc, int n, double& eng) {
+void scene_step(bdsm::StringKey<T>& key, const Scene& sc, int n, double& eng) {
   const double fs = key.spec().fs;
   if (n == sc.strike_at || n == sc.restrike_at) {
     if (sc.lift_at_strike) {
-      REQUIRE(key.damper().lift_now(0) == pm::Status::ok);
+      REQUIRE(key.damper().lift_now(0) == bdsm::Status::ok);
       eng = 0.0;
     }
     REQUIRE(key.strike_velocity(n == sc.strike_at ? sc.velocity : 0.8 * sc.velocity));
   }
   if (n == sc.lift_again_at) {
-    REQUIRE(key.damper().lift_now(0) == pm::Status::ok);
+    REQUIRE(key.damper().lift_now(0) == bdsm::Status::ok);
     eng = 0.0;
   }
-  if (n % pm::kControlPeriod == 0 && sc.release_at >= 0 && n >= sc.release_at &&
+  if (n % bdsm::kControlPeriod == 0 && sc.release_at >= 0 && n >= sc.release_at &&
       (sc.lift_again_at < 0 || n < sc.lift_again_at || n > sc.lift_again_at + 400)) {
     double e = smoothstep((n - sc.release_at) / (sc.ramp_s * fs));
     if (sc.half >= 0.0 && n > sc.lift_again_at + 400) e = sc.half;
@@ -153,11 +153,11 @@ double peak_rel(const std::vector<double>& a, const std::vector<double>& b) {
 
 /// The fast strings' states, energy-weighted (sqrt(k) q, sqrt(m) v per mode), in double.
 template <class T>
-void states_of(const pm::StringKey<T>& key, std::vector<double>& x) {
+void states_of(const bdsm::StringKey<T>& key, std::vector<double>& x) {
   x.clear();
   for (int i = 0; i < key.spec().unison; ++i)
     for (int pol = 0; pol < 2; ++pol) {
-      const pm::ModalBank<T>& b = key.string(i, pol).bank();
+      const bdsm::ModalBank<T>& b = key.string(i, pol).bank();
       for (int n = 0; n < b.modes(); ++n) {
         x.push_back(static_cast<double>(b.position(n)) * std::sqrt(b.stiffness(n)));
         x.push_back(static_cast<double>(b.velocity(n)) * std::sqrt(b.mass(n)));
@@ -178,7 +178,7 @@ TEST_CASE("Damped sub-stepping: K = 1 is the host-rate damped key", "[substep][d
     for (int unison : {1, 3}) {
       Key<double> a = make_key<double>(damped_spec(note, unison, 0));
       Key<double> b = make_key<double>(damped_spec(note, unison, 1));
-      const pm::SubstepGroup<double>& g = b.key->cluster().substep_group(0);
+      const bdsm::SubstepGroup<double>& g = b.key->cluster().substep_group(0);
       for (int s = 0; s < 2 * unison; ++s) {
         const double z = a.key->string(s / 2, s % 2).Z();
         INFO("note " << note << " string " << s << " Z' " << z << " Z^(1) " << g.impedance(s));
@@ -199,7 +199,7 @@ TEST_CASE("Damped sub-stepping: K = 1 is the host-rate damped key", "[substep][d
           va.push_back(x.key->board().flow_end(0));
           vb.push_back(y.key->board().flow_end(0));
           if (n % 97 == 0) {  // Z^(1) follows each commit's Z'
-            const pm::SubstepGroup<double>& gy = y.key->cluster().substep_group(0);
+            const bdsm::SubstepGroup<double>& gy = y.key->cluster().substep_group(0);
             for (int s = 0; s < 2 * unison; ++s) {
               const double z = x.key->string(s / 2, s % 2).Z();
               zworst = std::max(zworst, std::fabs(gy.impedance(s) - z) / z);
@@ -245,14 +245,14 @@ TEST_CASE("Damped sub-stepping: T3 across engagement changes, in contact and idl
             damper += k.key->cluster().last_audit().damper_dissipated;
             CHECK(k.key->cluster().last_audit().damper_dissipated >= 0.0);
           }
-          const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+          const bdsm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
           INFO("note " << note << " K " << K << " unison " << unison << " scene " << sc.name << ": balance "
                        << k.key->max_balance_error() << ", " << g.active_steps() << " active and "
                        << g.idle_steps() << " idle steps, " << g.commits() << " commits, damper dissipation "
                        << damper);
           CHECK(k.key->max_balance_error() < 1e-11);
           CHECK(k.key->newton_failures() == 0);
-          CHECK(g.max_runs() <= pm::SubstepGroup<double>::kMaxPasses);
+          CHECK(g.max_runs() <= bdsm::SubstepGroup<double>::kMaxPasses);
           CHECK(g.active_steps() > 0);
           CHECK(g.idle_steps() > 0);
           CHECK(damper > 0.0);
@@ -277,13 +277,13 @@ TEST_CASE("Damped sub-stepping: T3 with engagement changes at every phase of the
   int configs = 0;
   for (int note : {60, 89}) {
     for (int K : {2, 3}) {
-      for (int phase = 0; phase < pm::kControlPeriod; phase += 3) {
+      for (int phase = 0; phase < bdsm::kControlPeriod; phase += 3) {
         for (int ticks = 1; ticks <= 4; ++ticks) {
           Scene sc{"phase", phase, 127.0, ticks % 2 == 0, phase + 1, 0.002 * ticks, 800};
           Key<double> k = make_key<double>(damped_spec(note, 3, K));
           double eng = 1.0;
           for (int n = 0; n < sc.length; ++n) scene_step<double, true>(*k.key, sc, n, eng);
-          const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+          const bdsm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
           INFO("note " << note << " K " << K << " strike at " << phase << ", ramp " << ticks
                        << " ticks: balance " << k.key->max_balance_error() << ", " << g.commits()
                        << " commits");
@@ -311,14 +311,14 @@ TEST_CASE("Damped sub-stepping: the slow equation holds at the committed motion"
   for (int K : {1, 2, 4}) {
     for (const Scene& sc : kScenes) {
       Key<double> k = make_key<double>(damped_spec(60, 3, K));
-      const pm::Cluster<double>& cl = k.key->cluster();
-      const pm::SubstepGroup<double>& g = cl.substep_group(0);
+      const bdsm::Cluster<double>& cl = k.key->cluster();
+      const bdsm::SubstepGroup<double>& g = cl.substep_group(0);
       const double T = 1.0 / kFs;
       const int ns = g.strings();
       std::vector<double> x_prev(static_cast<std::size_t>(ns)), u0(static_cast<std::size_t>(ns)),
           v0(static_cast<std::size_t>(ns));
       auto beta_flow = [&](int s) {
-        const pm::CBString<double>& str = k.key->string(s / 2, s % 2);
+        const bdsm::CBString<double>& str = k.key->string(s / 2, s % 2);
         return str.bank().flow_end(str.beta_port());
       };
       for (int s = 0; s < ns; ++s) x_prev[static_cast<std::size_t>(s)] = beta_flow(s);
@@ -334,8 +334,8 @@ TEST_CASE("Damped sub-stepping: the slow equation holds at the committed motion"
         }
         scene_step<double, false>(*k.key, sc, n, eng);
         for (int s = 0; s < ns; ++s) {
-          const pm::SubstepString<double>& st = g.string(s);
-          const pm::CBBoundary& sb = st.slow;
+          const bdsm::SubstepString<double>& st = g.string(s);
+          const bdsm::CBBoundary& sb = st.slow;
           const auto su = static_cast<std::size_t>(s);
           const double delta = sb.v_b - v0[su];
           const double x_end = beta_flow(s);
@@ -387,7 +387,7 @@ struct Agreement {
 /// Key a (the collapsed coupled map: the default) against key r (the explicit fast-rate
 /// reference, or another build) over a scene, in lockstep.
 template <class T, class R>
-Agreement lockstep(pm::StringKey<T>& a, pm::StringKey<R>& r, const Scene& sc) {
+Agreement lockstep(bdsm::StringKey<T>& a, bdsm::StringKey<R>& r, const Scene& sc) {
   Agreement out;
   double ea = 1.0;
   double er = 1.0;
@@ -499,18 +499,18 @@ namespace {
 /// string has two solver ports and the cluster's admittance has entries between them.
 template <class T>
 struct Rig {
-  pm::StringKeySpec spec;
+  bdsm::StringKeySpec spec;
   bool with_hammer = true;
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::ModalBank<T> board;
-  pm::ModalBank<T> hammer;
-  std::unique_ptr<pm::HeapArena> sarena;  // the layout's store (use_layout)
-  pm::StringLayout<T> layout;
-  pm::CBString<T> str[6];
-  pm::Cluster<T> host;
-  pm::Cluster<T> fast;
-  pm::SubstepGroup<T> group;
-  pm::DamperDriver<T> drv;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::ModalBank<T> board;
+  bdsm::ModalBank<T> hammer;
+  std::unique_ptr<bdsm::HeapArena> sarena;  // the layout's store (use_layout)
+  bdsm::StringLayout<T> layout;
+  bdsm::CBString<T> str[6];
+  bdsm::Cluster<T> host;
+  bdsm::Cluster<T> fast;
+  bdsm::SubstepGroup<T> group;
+  bdsm::DamperDriver<T> drv;
   int outer[6] = {-1, -1, -1, -1, -1, -1};
   int sport[6] = {-1, -1, -1, -1, -1, -1};  // the solver port on string k's hammer port (cc())
   int pport[6] = {-1, -1, -1, -1, -1, -1};  // ... on its pickup port (cc(); pickup_ports)
@@ -518,7 +518,7 @@ struct Rig {
   double c_full[6] = {};
   double prev_gross = 0.0;
 
-  explicit Rig(const pm::StringKeySpec& s, bool hammer_on = true, bool warp_at_host = false,
+  explicit Rig(const bdsm::StringKeySpec& s, bool hammer_on = true, bool warp_at_host = false,
                bool use_layout = false, bool pickup_ports = false)
       : spec(s), with_hammer(hammer_on) {
     const int K = s.substeps;
@@ -527,8 +527,8 @@ struct Rig {
     const int ns = 2 * s.unison;
     int total = 0;
     for (int k = 0; k < ns; ++k)
-      total += pm::string_mode_count(pm::StringKey<T>::polarized(s, k / 2, k % 2), fs);
-    typename pm::Cluster<T>::Capacity hc;
+      total += bdsm::string_mode_count(bdsm::StringKey<T>::polarized(s, k / 2, k % 2), fs);
+    typename bdsm::Cluster<T>::Capacity hc;
     hc.banks = K > 0 ? 1 : 2;
     hc.strings = ns;
     const int sports = pickup_ports ? 2 * ns : ns;  // the strings' solver ports
@@ -538,7 +538,7 @@ struct Rig {
     hc.terms = K > 0 ? 0 : 3 * s.unison;
     hc.host_ports = 1;
     hc.substep_groups = K > 0 ? 1 : 0;
-    typename pm::Cluster<T>::Capacity fc;
+    typename bdsm::Cluster<T>::Capacity fc;
     fc.banks = 1;
     fc.strings = ns;
     fc.ports = 1 + sports;
@@ -546,69 +546,69 @@ struct Rig {
     fc.contacts = s.unison;
     fc.terms = 3 * s.unison;
     fc.host_ports = 0;
-    std::size_t bytes = 2 * pm::ModalBank<T>::required_bytes(1, 1) + pm::Cluster<T>::required_bytes(hc) +
-                        pm::DamperDriver<T>::required_bytes(ns, 1) + 32 * pm::Arena::kAlign;
+    std::size_t bytes = 2 * bdsm::ModalBank<T>::required_bytes(1, 1) + bdsm::Cluster<T>::required_bytes(hc) +
+                        bdsm::DamperDriver<T>::required_bytes(ns, 1) + 32 * bdsm::Arena::kAlign;
     for (int k = 0; k < ns; ++k)
-      bytes += pm::CBString<T>::required_bytes(
-          pm::string_mode_count(pm::StringKey<T>::polarized(s, k / 2, k % 2), fs), 3);
+      bytes += bdsm::CBString<T>::required_bytes(
+          bdsm::string_mode_count(bdsm::StringKey<T>::polarized(s, k / 2, k % 2), fs), 3);
     if (K > 0)
-      bytes += pm::Cluster<T>::required_bytes(fc) + pm::SubstepGroup<T>::required_bytes(total, K, total);
-    arena = std::make_unique<pm::HeapArena>(bytes);
-    pm::ModeCoeffs bc;
-    REQUIRE(board.init(*arena, 1, 1, fs) == pm::Status::ok);
-    REQUIRE(pm::design_physical_mode(s.board.mass_kg, s.board.resistance_kg_s, s.board.stiffness_n_m, fs,
-                                     bc) == pm::Status::ok);
+      bytes += bdsm::Cluster<T>::required_bytes(fc) + bdsm::SubstepGroup<T>::required_bytes(total, K, total);
+    arena = std::make_unique<bdsm::HeapArena>(bytes);
+    bdsm::ModeCoeffs bc;
+    REQUIRE(board.init(*arena, 1, 1, fs) == bdsm::Status::ok);
+    REQUIRE(bdsm::design_physical_mode(s.board.mass_kg, s.board.resistance_kg_s, s.board.stiffness_n_m, fs,
+                                       bc) == bdsm::Status::ok);
     board.set_mode(0, bc);
     board.set_weight(0, 0, 1.0);
     board.prepare();
-    pm::ModeCoeffs hmc;
-    REQUIRE(hammer.init(*arena, 1, 1, fsf) == pm::Status::ok);
-    REQUIRE(pm::design_rigid_body(s.hammer.mass_kg, fsf, hmc) == pm::Status::ok);
+    bdsm::ModeCoeffs hmc;
+    REQUIRE(hammer.init(*arena, 1, 1, fsf) == bdsm::Status::ok);
+    REQUIRE(bdsm::design_rigid_body(s.hammer.mass_kg, fsf, hmc) == bdsm::Status::ok);
     hammer.set_mode(0, hmc);
     hammer.set_weight(0, 0, 1.0);
     hammer.prepare();
     const double pos[3] = {s.hammer.strike_position, s.pickup_position, s.damper.position};
     if (use_layout) {
-      const typename pm::StringLayout<T>::Capacity lc{ns, total, 4};
-      sarena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc));
-      REQUIRE(layout.init(*sarena, lc) == pm::Status::ok);
+      const typename bdsm::StringLayout<T>::Capacity lc{ns, total, 4};
+      sarena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(lc));
+      REQUIRE(layout.init(*sarena, lc) == bdsm::Status::ok);
     }
     for (int k = 0; k < ns; ++k) {
-      const pm::StringPhysics sp = pm::StringKey<T>::polarized(s, k / 2, k % 2);
-      const int modes = pm::string_mode_count(sp, fs);
+      const bdsm::StringPhysics sp = bdsm::StringKey<T>::polarized(s, k / 2, k % 2);
+      const int modes = bdsm::string_mode_count(sp, fs);
       if (use_layout)
-        REQUIRE(str[k].init(layout, modes, 3, fsf) == pm::Status::ok);
+        REQUIRE(str[k].init(layout, modes, 3, fsf) == bdsm::Status::ok);
       else
-        REQUIRE(str[k].init(*arena, modes, 3, fsf) == pm::Status::ok);
-      REQUIRE(pm::configure_cb_string(str[k], sp, std::span<const double>(pos, 3), fs) == pm::Status::ok);
+        REQUIRE(str[k].init(*arena, modes, 3, fsf) == bdsm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(str[k], sp, std::span<const double>(pos, 3), fs) == bdsm::Status::ok);
       if (s.hammer.width_m > 0.0)
-        REQUIRE(pm::set_span_port(str[k], sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
-                pm::Status::ok);
-      c_full[k] = pm::damper_c_for_t60(sp, s.damper.position, s.damper.width_m, s.damper.t60_s);
-      pm::DamperKeySpec d = s.damper;
+        REQUIRE(bdsm::set_span_port(str[k], sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
+                bdsm::Status::ok);
+      c_full[k] = bdsm::damper_c_for_t60(sp, s.damper.position, s.damper.width_m, s.damper.t60_s);
+      bdsm::DamperKeySpec d = s.damper;
       if (warp_at_host) d.compensate_warping = false;
-      REQUIRE(pm::configure_damper(str[k], sp, 2, d, c_full[k]) == pm::Status::ok);
+      REQUIRE(bdsm::configure_damper(str[k], sp, 2, d, c_full[k]) == bdsm::Status::ok);
       if (warp_at_host) {  // the compensation's factor with the host step on the strings' bank
-        pm::ModalBank<T>& b = str[k].bank();
+        bdsm::ModalBank<T>& b = str[k].bank();
         for (int n = 0; n < b.modes(); ++n) {
           const double x = 0.5 / fs * std::sqrt(b.stiffness(n) / b.mass(n));
           b.set_weight(2, n, b.weight(2, n) * std::sqrt(x * x + 1.0));
         }
-        REQUIRE(str[k].prepare() == pm::Status::ok);
-        REQUIRE(str[k].set_dashpot(c_full[k]) == pm::Status::ok);
+        REQUIRE(str[k].prepare() == bdsm::Status::ok);
+        REQUIRE(str[k].set_dashpot(c_full[k]) == bdsm::Status::ok);
       }
     }
-    REQUIRE(host.init(*arena, hc, fs) == pm::Status::ok);
+    REQUIRE(host.init(*arena, hc, fs) == bdsm::Status::ok);
     REQUIRE(host.add_bank(&board) == 0);
     if (K > 0) {
-      REQUIRE(fast.init(*arena, fc, fsf) == pm::Status::ok);
-      REQUIRE(group.init(*arena, &fast, K, total, total) == pm::Status::ok);
+      REQUIRE(fast.init(*arena, fc, fsf) == bdsm::Status::ok);
+      REQUIRE(group.init(*arena, &fast, K, total, total) == bdsm::Status::ok);
     }
-    pm::Cluster<T>& c = cc();
+    bdsm::Cluster<T>& c = cc();
     const int ph = with_hammer ? c.bank_port(c.add_bank(&hammer), 0) : -1;
     const int gi = K > 0 ? host.add_substep_group(&group) : -1;
     const double wh = std::sqrt(s.horizontal_admittance_factor);
-    const double theta = pm::hammer_tilt_rad(s.hammer.horizontal_fraction);
+    const double theta = bdsm::hammer_tilt_rad(s.hammer.horizontal_fraction);
     for (int i = 0; i < s.unison; ++i) {
       int sv = -1;
       int sh = -1;
@@ -634,21 +634,21 @@ struct Rig {
         REQUIRE(pport[2 * i + 1] >= 0);
       }
       if (!with_hammer) continue;
-      const pm::Term row[3] = {
+      const bdsm::Term row[3] = {
           {ph, 1.0}, {sport[2 * i], -std::cos(theta)}, {sport[2 * i + 1], -std::sin(theta)}};
       con[i] = c.add_contact(row, s.hammer.felt_law());
       REQUIRE(con[i] >= 0);
     }
-    REQUIRE(drv.init(*arena, host, ns, 1) == pm::Status::ok);
-    for (int k = 0; k < ns; ++k) REQUIRE(drv.add_string(0, outer[k], &str[k], c_full[k]) == pm::Status::ok);
+    REQUIRE(drv.init(*arena, host, ns, 1) == bdsm::Status::ok);
+    for (int k = 0; k < ns; ++k) REQUIRE(drv.add_string(0, outer[k], &str[k], c_full[k]) == bdsm::Status::ok);
     drv.attach();
-    REQUIRE(host.prepare() == pm::Status::ok);
+    REQUIRE(host.prepare() == bdsm::Status::ok);
     if (with_hammer)
       for (int i = 0; i < s.unison; ++i) c.set_contact_compression(con[i], -s.hammer.catch_distance_m);
   }
 
   [[nodiscard]] int strings() const { return 2 * spec.unison; }
-  pm::Cluster<T>& cc() { return spec.substeps > 0 ? fast : host; }
+  bdsm::Cluster<T>& cc() { return spec.substeps > 0 ? fast : host; }
 
   /// Replace the driver's commit hook with one that sets each committed string's dashpot to
   /// target[k] (string k of the rig: per-string commits the one damper cannot make).
@@ -657,7 +657,7 @@ struct Rig {
     for (int k = 0; k < strings(); ++k) target[k] = str[k].dashpot();
     host.set_string_commit_hook(&Rig::commit, this);
   }
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<Rig*>(ctx);
     for (int k = 0; k < self->strings(); ++k)
       if (self->outer[k] == s) (void)self->str[k].set_dashpot(self->target[k]);
@@ -681,7 +681,7 @@ struct Rig {
     host.template step<Audit>();
     if constexpr (Audit) {
       const double e1 = host.energy();
-      const pm::ClusterAudit& au = host.last_audit();
+      const bdsm::ClusterAudit& au = host.last_audit();
       const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
       const double den =
           std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
@@ -696,7 +696,7 @@ struct Rig {
   [[nodiscard]] std::vector<double> snapshot() const {
     std::vector<double> x;
     for (int k = 0; k < strings(); ++k) {
-      const pm::ModalBank<T>& b = str[k].bank();
+      const bdsm::ModalBank<T>& b = str[k].bank();
       for (int n = 0; n < b.modes(); ++n) {
         x.push_back(static_cast<double>(b.position(n)));
         x.push_back(static_cast<double>(b.velocity(n)));
@@ -716,8 +716,9 @@ struct Rig {
 };
 
 template <class T>
-std::unique_ptr<Rig<T>> make_rig(const pm::StringKeySpec& s, bool hammer_on = true, bool warp_at_host = false,
-                                 bool use_layout = false, bool pickup_ports = false) {
+std::unique_ptr<Rig<T>> make_rig(const bdsm::StringKeySpec& s, bool hammer_on = true,
+                                 bool warp_at_host = false, bool use_layout = false,
+                                 bool pickup_ports = false) {
   return std::make_unique<Rig<T>>(s, hammer_on, warp_at_host, use_layout, pickup_ports);
 }
 
@@ -740,7 +741,7 @@ Roots continuous_roots(const std::vector<double>& m, double c, const std::vector
       A[(N + n) * n2 + N + j] = -(c * w[n] * w[j] + (n == j ? cn[n] : 0.0)) / m[n];
   }
   Roots s;
-  REQUIRE(pmtest::eigenvalues(A, static_cast<int>(n2), s));
+  REQUIRE(bdsmtest::eigenvalues(A, static_cast<int>(n2), s));
   return s;
 }
 
@@ -762,31 +763,31 @@ struct Decay {
 /// board's reset carries (Cluster::sync_boundaries), so a velocity v relative to the boundary at
 /// rest is stored as v - c_n vhat.
 Decay substep_decay(int note, int K, bool warp_at_host) {
-  pm::StringKeySpec s = damped_spec(note, 1, K);
+  bdsm::StringKeySpec s = damped_spec(note, 1, K);
   s.board.mass_kg = 1.0e6;  // near-rigid: the boundary stays at rest within 1e-9 of the motion
   s.board.stiffness_n_m = 1.0e12;
   Rig<double> r(s, false, warp_at_host);
-  const pm::StringPhysics sp = pm::StringKey<double>::polarized(s, 0, 0);
-  const pm::DamperKeySpec& dk = s.damper;
-  pm::ModalBank<double>& b = r.str[0].bank();
+  const bdsm::StringPhysics sp = bdsm::StringKey<double>::polarized(s, 0, 0);
+  const bdsm::DamperKeySpec& dk = s.damper;
+  bdsm::ModalBank<double>& b = r.str[0].bank();
   const int N = b.modes();
   const auto Nu = static_cast<std::size_t>(N);
   const double T = 1.0 / kFs;
   const double tau = T / K;
   const double h = 0.5 * dk.width_m / sp.length_m;
-  const pm::SpanSigns signs = pm::span_rms_signs(sp, dk.position, h);
+  const bdsm::SpanSigns signs = bdsm::span_rms_signs(sp, dk.position, h);
   std::vector<double> m(Nu), w(Nu), c_exact(Nu), k_exact(Nu), c_map(Nu), k_map(Nu), w_port(Nu);
   for (std::size_t n = 0; n < Nu; ++n) {
     const int p = static_cast<int>(n) + 1;
-    const pm::StringPartial part = pm::string_partial(sp, p);
+    const bdsm::StringPartial part = bdsm::string_partial(sp, p);
     m[n] = part.mass_kg;
-    w[n] = signs.of(p) * pm::span_rms_weight(part.wave, part.phase, dk.position, h);
+    w[n] = signs.of(p) * bdsm::span_rms_weight(part.wave, part.phase, dk.position, h);
     const double sig = part.decay_per_s;
-    const double om = 2.0 * pmtest::kPi * part.freq_hz;
+    const double om = 2.0 * bdsmtest::kPi * part.freq_hz;
     c_exact[n] = 2.0 * m[n] * sig;
     k_exact[n] = m[n] * (om * om + sig * sig);
-    pm::ModeCoeffs mc;  // the mapped mode at the sub-step rate, as the bank holds it
-    REQUIRE(pm::design_resonant_mode(part.freq_hz, sig, m[n], K * kFs, mc) == pm::Status::ok);
+    bdsm::ModeCoeffs mc;  // the mapped mode at the sub-step rate, as the bank holds it
+    REQUIRE(bdsm::design_resonant_mode(part.freq_hz, sig, m[n], K * kFs, mc) == bdsm::Status::ok);
     c_map[n] = mc.damping;
     k_map[n] = mc.stiffness;
     w_port[n] = b.weight(2, static_cast<int>(n));
@@ -797,14 +798,14 @@ Decay substep_decay(int note, int K, bool warp_at_host) {
     r.board.set_state(0, 0.0, 0.0);
     r.host.sync_boundaries();
     for (int k = 0; k < r.strings(); ++k) {
-      const pm::SubstepString<double>& st = r.group.string(k);
+      const bdsm::SubstepString<double>& st = r.group.string(k);
       REQUIRE(st.fast == k);
-      pm::ModalBank<double>& bk = r.str[k].bank();
+      bdsm::ModalBank<double>& bk = r.str[k].bank();
       for (int n = 0; n < bk.modes(); ++n) {
         const auto nu = static_cast<std::size_t>(n);
         const double q = k == 0 && j == nu ? 1.0 : 0.0;
         const double v = k == 0 && j == Nu + nu ? 1.0 : 0.0;
-        bk.set_state(n, q, pm::fmadd(-st.c[nu], st.vhat, v));
+        bk.set_state(n, q, bdsm::fmadd(-st.c[nu], st.vhat, v));
       }
     }
     r.host.step();
@@ -815,7 +816,7 @@ Decay substep_decay(int note, int K, bool warp_at_host) {
     }
   }
   Roots z;
-  REQUIRE(pmtest::eigenvalues(A, static_cast<int>(n2), z));
+  REQUIRE(bdsmtest::eigenvalues(A, static_cast<int>(n2), z));
   Decay e;
   e.modes = N;
   for (const auto& s_tau : continuous_roots(m, r.c_full[0], w_port, c_map, k_map)) {
@@ -836,7 +837,7 @@ Decay substep_decay(int note, int K, bool warp_at_host) {
     for (const auto& si : s_impl)
       if (std::abs(si - se) < std::abs(best - se)) best = si;
     const double t60 = std::fabs(se.real() / best.real() - 1.0);
-    const double cents = std::fabs(pmtest::cents(best.imag(), se.imag()));
+    const double cents = std::fabs(bdsmtest::cents(best.imag(), se.imag()));
     e.t60_all = std::max(e.t60_all, t60);
     e.cents_all = std::max(e.cents_all, cents);
     if (i < 12) {
@@ -892,13 +893,14 @@ namespace {
 /// string term the jump's, the constraint mode's and, while engaged, the dashpot's), with or
 /// without the dashpot's term.
 template <class T>
-double rate_bound(const pm::SubstepGroup<T>& g, int c, bool dash_term) {
-  const pm::SubstepContact& sc = g.run_contact(c);
+double rate_bound(const bdsm::SubstepGroup<T>& g, int c, bool dash_term) {
+  const bdsm::SubstepContact& sc = g.run_contact(c);
   double rate = sc.rate0;
   for (int t = 0; t < sc.n_str; ++t) {
-    const pm::SubstepString<T>& st = g.string(sc.str[t]);
-    rate = pm::fmadd(sc.w_jump[t], std::fabs(st.vhat - st.vhat_prev), pm::fmadd(sc.c_psi[t], st.vhat, rate));
-    if (dash_term && st.engaged) rate = pm::fmadd(sc.w_abs[t] * st.dterm, std::fabs(st.vhat), rate);
+    const bdsm::SubstepString<T>& st = g.string(sc.str[t]);
+    rate =
+        bdsm::fmadd(sc.w_jump[t], std::fabs(st.vhat - st.vhat_prev), bdsm::fmadd(sc.c_psi[t], st.vhat, rate));
+    if (dash_term && st.engaged) rate = bdsm::fmadd(sc.w_abs[t] * st.dterm, std::fabs(st.vhat), rate);
   }
   return rate;
 }
@@ -919,7 +921,7 @@ TEST_CASE("Damped sub-stepping: an engaged dashpot feeds the modes at most T c (
   for (int note : {43, 60, 89}) {
     for (int K : {2, 4}) {
       for (int ring : {0, 1}) {
-        pm::StringKeySpec s = damped_spec(note, 1, K);
+        bdsm::StringKeySpec s = damped_spec(note, 1, K);
         auto r = make_rig<double>(s, false);
         if (ring)  // the modes ringing (set directly; sync_boundaries takes them in)
           for (int k = 0; k < r->strings(); ++k)
@@ -928,8 +930,8 @@ TEST_CASE("Damped sub-stepping: an engaged dashpot feeds the modes at most T c (
         r->host.sync_boundaries();
         const double T = 1.0 / kFs;
         for (int n = 0; n < 2400; ++n) {
-          r->host.external_bank_effort(0, 0,
-                                       30.0 * std::sin(2.0 * pmtest::kPi * (60.0 + 400.0 * ring) * n / kFs));
+          r->host.external_bank_effort(
+              0, 0, 30.0 * std::sin(2.0 * bdsmtest::kPi * (60.0 + 400.0 * ring) * n / kFs));
           std::vector<std::vector<double>> q(6), v(6);
           for (int k = 0; k < r->strings(); ++k)
             for (int i = 0; i < r->str[k].bank().modes(); ++i) {
@@ -939,8 +941,8 @@ TEST_CASE("Damped sub-stepping: an engaged dashpot feeds the modes at most T c (
           r->step<false>();
           REQUIRE(r->group.last_runs() == 0);
           for (int k = 0; k < r->group.strings(); ++k) {
-            const pm::SubstepString<double>& st = r->group.string(k);
-            const pm::ModalBank<double>& b = r->str[st.fast].bank();
+            const bdsm::SubstepString<double>& st = r->group.string(k);
+            const bdsm::ModalBank<double>& b = r->str[st.fast].bank();
             const double dv = st.vhat - st.vhat_prev;
             double ej = 0.0;
             for (int i = 0; i < b.modes(); ++i) {
@@ -986,11 +988,11 @@ TEST_CASE("Damped sub-stepping: the can-close bound holds at every sub-step with
       for (double force : {1.0, 30.0}) {
         for (double fhz : {50.0, 2000.0}) {
           for (int ring : {0, 1}) {
-            pm::StringKeySpec s = damped_spec(note, 1, K);
+            bdsm::StringKeySpec s = damped_spec(note, 1, K);
             auto r = make_rig<double>(s);
             r->group.set_explicit_reference(true);
             if (ring) {  // a note: lifted, struck, then the damper down
-              REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+              REQUIRE(r->drv.lift_now(0) == bdsm::Status::ok);
               r->strike(3.0);
               for (int n = 0; n < 1200; ++n) r->step<false>();
               (void)r->drv.set_engagement(0, 1.0);
@@ -999,10 +1001,10 @@ TEST_CASE("Damped sub-stepping: the can-close bound holds at every sub-step with
             r->hammer.set_state(0, r->hammer.position(0), 0.0);
             const double tau = 1.0 / (K * kFs);
             for (int n = 0; n < 2400; ++n) {
-              r->host.external_bank_effort(0, 0, force * std::sin(2.0 * pmtest::kPi * fhz * n / kFs));
+              r->host.external_bank_effort(0, 0, force * std::sin(2.0 * bdsmtest::kPi * fhz * n / kFs));
               r->step<false>();
               for (int c = 0; c < s.unison; ++c) {
-                const pm::SubstepContact& sc = r->group.run_contact(c);
+                const bdsm::SubstepContact& sc = r->group.run_contact(c);
                 const double with = rate_bound(r->group, c, true);
                 const double without = rate_bound(r->group, c, false);
                 for (int i = 0; i < K; ++i) {
@@ -1043,7 +1045,7 @@ TEST_CASE("Damped sub-stepping: no closure is missed with a dashpot engaged",
             int missed = 0;
             double worst = 0.0;
             for (int n = 0; n < 960; ++n) {
-              r->host.external_bank_effort(0, 0, force * std::sin(2.0 * pmtest::kPi * fhz * n / kFs));
+              r->host.external_bank_effort(0, 0, force * std::sin(2.0 * bdsmtest::kPi * fhz * n / kFs));
               worst = std::max(worst, r->step<true>());
               const bool act = r->group.last_active();
               active += act ? 1 : 0;
@@ -1082,8 +1084,8 @@ TEST_CASE("Damped sub-stepping: a scene needs the can-close bound's dashpot term
   for (int note : {60, 84}) {
     for (double pos : {0.2, 0.3, 0.6, 0.7, 0.87}) {
       auto build = [note, pos] {
-        pm::StringKeySpec s = damped_spec(note, 1, 2);
-        const pm::StringKeySpec old = pmtest::old_piano_key(note, kFs);
+        bdsm::StringKeySpec s = damped_spec(note, 1, 2);
+        const bdsm::StringKeySpec old = bdsmtest::old_piano_key(note, kFs);
         s.strings[0] = old.strings[0];
         s.hammer = old.hammer;
         s.damper.position = pos;
@@ -1188,7 +1190,7 @@ TEST_CASE("Damped sub-stepping: the damper subtotal agrees with explicit sub-ste
       double peak = 0.0;
       double diff = 0.0;
       for (int n = 0; n < 960; ++n) {
-        const double f = 30.0 * std::sin(2.0 * pmtest::kPi * 2000.0 * n / kFs);
+        const double f = 30.0 * std::sin(2.0 * bdsmtest::kPi * 2000.0 * n / kFs);
         a->host.external_bank_effort(0, 0, f);
         r->host.external_bank_effort(0, 0, f);
         (void)a->step<true>();
@@ -1198,7 +1200,7 @@ TEST_CASE("Damped sub-stepping: the damper subtotal agrees with explicit sub-ste
         peak = std::max(peak, std::fabs(dr));
         diff = std::max(diff, std::fabs(da - dr));
         if (a->group.last_active()) {
-          const pm::SubstepString<double>& st = a->group.string(0);
+          const bdsm::SubstepString<double>& st = a->group.string(0);
           if (std::fabs(st.vhat - st.vrun) > 1e-3 * std::fabs(st.vhat)) ++moved;
         }
       }
@@ -1226,9 +1228,9 @@ TEST_CASE("Damped sub-stepping: the DamperDriver commits through the host cluste
     auto r = make_rig<double>(damped_spec(60, 3, K));
     // The same strings without a damper port.
     auto u = make_rig<double>(damped_spec(60, 3, K));
-    for (int k = 0; k < u->strings(); ++k) REQUIRE(u->str[k].set_dashpot_port(-1) == pm::Status::ok);
-    REQUIRE(u->host.prepare() == pm::Status::ok);
-    const pm::SubstepGroup<double>& gu = u->group;
+    for (int k = 0; k < u->strings(); ++k) REQUIRE(u->str[k].set_dashpot_port(-1) == bdsm::Status::ok);
+    REQUIRE(u->host.prepare() == bdsm::Status::ok);
+    const bdsm::SubstepGroup<double>& gu = u->group;
     const int ns = r->strings();
     double z_engaged[6];
     for (int k = 0; k < ns; ++k) {
@@ -1238,11 +1240,11 @@ TEST_CASE("Damped sub-stepping: the DamperDriver commits through the host cluste
       CHECK(z_engaged[k] != gu.impedance(k));
     }
     // A stage refused for a value, taken as a hook.
-    CHECK(r->host.set_string_impedance(r->outer[0], 1.0) == pm::Status::invalid_argument);
+    CHECK(r->host.set_string_impedance(r->outer[0], 1.0) == bdsm::Status::invalid_argument);
     // The note-on lift at a sample off the tick grid: applied at once.
     for (int n = 0; n < 45; ++n) r->step<false>();
     const std::uint64_t c0 = r->group.commits();
-    REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+    REQUIRE(r->drv.lift_now(0) == bdsm::Status::ok);
     CHECK(r->host.last_host_update().sample == 45);
     CHECK(r->group.commits() == c0 + static_cast<std::uint64_t>(ns));
     for (int k = 0; k < ns; ++k) {
@@ -1255,12 +1257,12 @@ TEST_CASE("Damped sub-stepping: the DamperDriver commits through the host cluste
     // A release ramp through the contact and after it, a frame per tick: c = e c_full at each tick.
     int ticks = 0;
     for (int n = 45; n < 2000; ++n) {
-      if (n % pm::kControlPeriod == 0 && n >= 64) {
+      if (n % bdsm::kControlPeriod == 0 && n >= 64) {
         const double e = smoothstep((n - 64) / (0.03 * kFs));
         (void)r->drv.set_engagement(0, e);
       }
       r->step<false>();
-      if ((n + 1) % pm::kControlPeriod == 1 && n >= 64) {  // the tick just applied
+      if ((n + 1) % bdsm::kControlPeriod == 1 && n >= 64) {  // the tick just applied
         const double e = r->drv.engagement(0);
         for (int k = 0; k < ns; ++k) {
           CHECK(r->str[k].dashpot() == e * r->c_full[k]);
@@ -1284,11 +1286,11 @@ TEST_CASE("Damped sub-stepping: the DamperDriver commits through the host cluste
 TEST_CASE("Damped sub-stepping: the driver blocks a sub-stepped string that cannot take its c",
           "[substep][dampers][driver]") {
   auto r = make_rig<double>(damped_spec(60, 1, 2));
-  REQUIRE(r->str[1].set_dashpot_port(-1) == pm::Status::ok);  // removed after add_string
+  REQUIRE(r->str[1].set_dashpot_port(-1) == bdsm::Status::ok);  // removed after add_string
   int updates = 0;
-  for (int n = 0; n < 40 * pm::kControlPeriod; ++n) {
-    if (n % pm::kControlPeriod == 0)
-      (void)r->drv.set_engagement(0, 0.5 + 0.25 * ((n / pm::kControlPeriod) % 2));
+  for (int n = 0; n < 40 * bdsm::kControlPeriod; ++n) {
+    if (n % bdsm::kControlPeriod == 0)
+      (void)r->drv.set_engagement(0, 0.5 + 0.25 * ((n / bdsm::kControlPeriod) % 2));
     const std::int64_t before = r->host.last_host_update().sample;
     r->step<false>();
     updates += r->host.last_host_update().sample != before ? 1 : 0;
@@ -1301,12 +1303,12 @@ TEST_CASE("Damped sub-stepping: the driver blocks a sub-stepped string that cann
   CHECK(r->str[0].dashpot() == r->drv.engagement(0) * r->c_full[0]);
   // The port back and the cluster prepared (its c is 0 now): the next change of the frame stages
   // it (the driver compares frames with the c it last applied: DamperDriver's open item).
-  REQUIRE(r->str[1].set_dashpot_port(2) == pm::Status::ok);
-  REQUIRE(r->host.prepare() == pm::Status::ok);
+  REQUIRE(r->str[1].set_dashpot_port(2) == bdsm::Status::ok);
+  REQUIRE(r->host.prepare() == bdsm::Status::ok);
   CHECK_FALSE(r->group.dashpot_engaged(1));
   REQUIRE(r->drv.engagement(0) == 0.75);
   (void)r->drv.set_engagement(0, 0.5);
-  for (int n = 0; n < pm::kControlPeriod; ++n) r->step<false>();
+  for (int n = 0; n < bdsm::kControlPeriod; ++n) r->step<false>();
   CHECK_FALSE(r->drv.blocked(r->outer[1]));
   CHECK(r->str[1].dashpot() == 0.5 * r->c_full[1]);
   CHECK(r->group.dashpot_engaged(1));
@@ -1329,7 +1331,7 @@ int twins(bool lifted_at_strike, double frame, Change change) {
   for (int n = 0; n < 600; ++n) {
     if (n == 90) {
       for (auto* r : {x.get(), y.get()}) {
-        if (lifted_at_strike) REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+        if (lifted_at_strike) REQUIRE(r->drv.lift_now(0) == bdsm::Status::ok);
         r->strike(4.0);
       }
     }
@@ -1346,7 +1348,7 @@ int twins(bool lifted_at_strike, double frame, Change change) {
 }
 
 /// Every field of a step's audit, for twins compared bit for bit.
-std::vector<double> audit_of(const pm::ClusterAudit& a) {
+std::vector<double> audit_of(const bdsm::ClusterAudit& a) {
   return {a.dissipated,
           a.ext_work,
           a.constraint_work,
@@ -1380,7 +1382,7 @@ TwinRun twins_other_commit(int note, int K, bool lifted_at_strike, int change_at
   for (int n = 0; n < 600; ++n) {
     if (n == 90) {
       for (auto* r : {x.get(), y.get()}) {
-        if (lifted_at_strike) REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+        if (lifted_at_strike) REQUIRE(r->drv.lift_now(0) == bdsm::Status::ok);
         r->strike(4.0);
       }
     }
@@ -1388,8 +1390,8 @@ TwinRun twins_other_commit(int note, int K, bool lifted_at_strike, int change_at
     if (n == commit_at) {
       for (auto* r : {x.get(), y.get()}) {
         const double c = r->str[2].dashpot();
-        REQUIRE(r->host.stage_string_update(r->outer[2]) == pm::Status::ok);
-        REQUIRE(r->host.apply_host_updates() == pm::Status::ok);
+        REQUIRE(r->host.stage_string_update(r->outer[2]) == bdsm::Status::ok);
+        REQUIRE(r->host.apply_host_updates() == bdsm::Status::ok);
         CHECK(r->host.last_host_update().strings == 1);
         CHECK(r->str[2].dashpot() == c);
       }
@@ -1417,27 +1419,28 @@ TEST_CASE("Damped sub-stepping: a dashpot changed outside the hook reaches the s
           "[substep][dampers][one-source]") {
   // Lifted at the strike, engaged outside the hook during the contact; both engage by the frame.
   CHECK(twins<double>(true, 1.0, [](Rig<double>& r) {
-          REQUIRE(r.str[1].set_dashpot(r.c_full[1]) == pm::Status::ok);
+          REQUIRE(r.str[1].set_dashpot(r.c_full[1]) == bdsm::Status::ok);
         }) == 0);
   CHECK(twins<float>(true, 1.0, [](Rig<float>& r) {
-          REQUIRE(r.str[1].set_dashpot(r.c_full[1]) == pm::Status::ok);
+          REQUIRE(r.str[1].set_dashpot(r.c_full[1]) == bdsm::Status::ok);
         }) == 0);
   // Engaged through the strike, lifted outside the hook; both lift by the frame.
   CHECK(twins<double>(false, 0.0,
-                      [](Rig<double>& r) { REQUIRE(r.str[1].set_dashpot(0.0) == pm::Status::ok); }) == 0);
+                      [](Rig<double>& r) { REQUIRE(r.str[1].set_dashpot(0.0) == bdsm::Status::ok); }) == 0);
   CHECK(twins<float>(false, 0.0,
-                     [](Rig<float>& r) { REQUIRE(r.str[1].set_dashpot(0.0) == pm::Status::ok); }) == 0);
+                     [](Rig<float>& r) { REQUIRE(r.str[1].set_dashpot(0.0) == bdsm::Status::ok); }) == 0);
   // Engaged, changed to half outside the hook; the frame commits half for every string.
   CHECK(twins<double>(false, 0.5, [](Rig<double>& r) {
-          REQUIRE(r.str[1].set_dashpot(0.5 * r.c_full[1]) == pm::Status::ok);
+          REQUIRE(r.str[1].set_dashpot(0.5 * r.c_full[1]) == bdsm::Status::ok);
         }) == 0);
   CHECK(twins<float>(false, 0.5, [](Rig<float>& r) {
-          REQUIRE(r.str[1].set_dashpot(0.5 * r.c_full[1]) == pm::Status::ok);
+          REQUIRE(r.str[1].set_dashpot(0.5 * r.c_full[1]) == bdsm::Status::ok);
         }) == 0);
   // Moved outside prepare() (onto the pickup port, c reset to 0): the committed record keeps its
   // port and c until prepare(); the frame (1.0, no change) commits nothing.
-  CHECK(twins<double>(false, 1.0,
-                      [](Rig<double>& r) { REQUIRE(r.str[1].set_dashpot_port(1) == pm::Status::ok); }) == 0);
+  CHECK(twins<double>(false, 1.0, [](Rig<double>& r) {
+          REQUIRE(r.str[1].set_dashpot_port(1) == bdsm::Status::ok);
+        }) == 0);
 }
 
 // The commit of a value (update_string_impedances, A2's compatible form for strings whose constants
@@ -1458,13 +1461,13 @@ TEST_CASE("Damped sub-stepping: a value commit takes a dashpot changed outside t
         y->strike(4.0);
       }
       if (n == 100) {
-        REQUIRE(x->str[1].set_dashpot(c_scale * x->c_full[1]) == pm::Status::ok);
+        REQUIRE(x->str[1].set_dashpot(c_scale * x->c_full[1]) == bdsm::Status::ok);
         const int list[1] = {x->outer[1]};
-        REQUIRE(x->host.update_string_impedances(list) == pm::Status::ok);
+        REQUIRE(x->host.update_string_impedances(list) == bdsm::Status::ok);
         CHECK(x->host.last_host_update().strings == 1);
         y->target[1] = c_scale * y->c_full[1];
-        REQUIRE(y->host.stage_string_update(y->outer[1]) == pm::Status::ok);
-        REQUIRE(y->host.apply_host_updates() == pm::Status::ok);
+        REQUIRE(y->host.stage_string_update(y->outer[1]) == bdsm::Status::ok);
+        REQUIRE(y->host.apply_host_updates() == bdsm::Status::ok);
         CHECK(x->group.dashpot_engaged(1) == (c_scale > 0.0));
       }
       x->step<false>();
@@ -1490,7 +1493,7 @@ TEST_CASE("Damped sub-stepping: a value commit takes a dashpot changed outside t
 // c: 705 of 800 steps differed and T3 reached 1e-5 (C4 K = 2: 9.1e-6; G2 K = 2: 1.07e-5).
 TEST_CASE("Damped sub-stepping: another string's commit does not take a dashpot changed outside the hook",
           "[substep][dampers][one-source]") {
-  auto halve = [](auto& r) { REQUIRE(r.str[0].set_dashpot(0.5 * r.c_full[0]) == pm::Status::ok); };
+  auto halve = [](auto& r) { REQUIRE(r.str[0].set_dashpot(0.5 * r.c_full[0]) == bdsm::Status::ok); };
   double worst = 0.0;
   for (int note : {43, 60, 84}) {
     for (int K : {2, 4}) {
@@ -1508,11 +1511,11 @@ TEST_CASE("Damped sub-stepping: another string's commit does not take a dashpot 
   CHECK(worst < 1e-11);
   // Lifted outside the hook, and engaged outside it after a lift at the strike (C4, K = 2).
   const TwinRun lift = twins_other_commit<double>(
-      60, 2, false, 93, 95, [](Rig<double>& r) { REQUIRE(r.str[0].set_dashpot(0.0) == pm::Status::ok); });
+      60, 2, false, 93, 95, [](Rig<double>& r) { REQUIRE(r.str[0].set_dashpot(0.0) == bdsm::Status::ok); });
   CHECK(lift.differ == 0);
   CHECK(lift.balance < 1e-11);
   const TwinRun engage = twins_other_commit<double>(60, 2, true, 93, 95, [](Rig<double>& r) {
-    REQUIRE(r.str[0].set_dashpot(r.c_full[0]) == pm::Status::ok);
+    REQUIRE(r.str[0].set_dashpot(r.c_full[0]) == bdsm::Status::ok);
   });
   CHECK(engage.differ == 0);
   CHECK(engage.balance < 1e-11);
@@ -1529,11 +1532,11 @@ TEST_CASE("Damped sub-stepping: a blocked string's committed dashpot holds in co
           "[substep][dampers][driver][one-source]") {
   for (int K : {2, 4}) {
     auto r = make_rig<double>(damped_spec(60, 3, K));
-    REQUIRE(r->str[0].set_dashpot_port(-1) == pm::Status::ok);  // removed after add_string
+    REQUIRE(r->str[0].set_dashpot_port(-1) == bdsm::Status::ok);  // removed after add_string
     double worst = 0.0;
     for (int n = 0; n < 1200; ++n) {
-      if (n % pm::kControlPeriod == 0)
-        (void)r->drv.set_engagement(0, 0.5 + 0.25 * ((n / pm::kControlPeriod) % 2));
+      if (n % bdsm::kControlPeriod == 0)
+        (void)r->drv.set_engagement(0, 0.5 + 0.25 * ((n / bdsm::kControlPeriod) % 2));
       if (n == 300) r->strike(4.0);
       worst = std::max(worst, r->step<true>());
     }
@@ -1569,12 +1572,12 @@ TEST_CASE("Damped sub-stepping: a dashpot moved outside prepare() and engaged ru
       y->strike(4.0);
     }
     if (n == 93) {
-      REQUIRE(x->str[1].set_dashpot_port(1) == pm::Status::ok);
+      REQUIRE(x->str[1].set_dashpot_port(1) == bdsm::Status::ok);
       x->target[1] = 0.5 * x->c_full[1];  // its commit engages it on the moved port
       y->target[1] = 0.0;
       for (auto* r : {x.get(), y.get()}) {
-        REQUIRE(r->host.stage_string_update(r->outer[1]) == pm::Status::ok);
-        REQUIRE(r->host.apply_host_updates() == pm::Status::ok);
+        REQUIRE(r->host.stage_string_update(r->outer[1]) == bdsm::Status::ok);
+        REQUIRE(r->host.apply_host_updates() == bdsm::Status::ok);
       }
       CHECK(x->str[1].dashpot_engaged());
       CHECK_FALSE(x->group.dashpot_engaged(1));
@@ -1616,12 +1619,12 @@ TEST_CASE("Damped sub-stepping: the fast cluster's admittance and G' follow the 
       }
     };
     own("prepare()");
-    REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+    REQUIRE(r->drv.lift_now(0) == bdsm::Status::ok);
     own("lifted");
     for (int n = 0; n < 640; ++n) {
-      if (n % pm::kControlPeriod == 0) (void)r->drv.set_engagement(0, smoothstep(n / 480.0));
+      if (n % bdsm::kControlPeriod == 0) (void)r->drv.set_engagement(0, smoothstep(n / 480.0));
       r->step<false>();
-      if (n % pm::kControlPeriod == 0) own("a commit of the ramp");
+      if (n % bdsm::kControlPeriod == 0) own("a commit of the ramp");
     }
     REQUIRE(r->drv.engagement(0) == 1.0);
     CHECK(checked == 6 * (2 + 20));
@@ -1630,14 +1633,14 @@ TEST_CASE("Damped sub-stepping: the fast cluster's admittance and G' follow the 
     const double y01 = r->str[0].Y(0, 1);
     double g0[3];
     for (int t = 0; t < 3; ++t) g0[t] = r->str[0].G(t);
-    REQUIRE(r->str[0].set_dashpot(0.5 * r->c_full[0]) == pm::Status::ok);
+    REQUIRE(r->str[0].set_dashpot(0.5 * r->c_full[0]) == bdsm::Status::ok);
     CHECK(r->str[0].Y(0, 0) != y0);
     CHECK(r->str[0].Y(0, 1) != y01);
     CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
     CHECK(r->fast.effective_admittance(r->sport[0], r->pport[0]) == y01);
     for (int t = 0; t < 3; ++t) CHECK(r->group.string(0).G[t] == g0[t]);
-    REQUIRE(r->host.stage_string_update(r->outer[2]) == pm::Status::ok);  // another string's commit
-    REQUIRE(r->host.apply_host_updates() == pm::Status::ok);
+    REQUIRE(r->host.stage_string_update(r->outer[2]) == bdsm::Status::ok);  // another string's commit
+    REQUIRE(r->host.apply_host_updates() == bdsm::Status::ok);
     CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
     CHECK(r->fast.effective_admittance(r->sport[0], r->pport[0]) == y01);
     for (int t = 0; t < 3; ++t) CHECK(r->group.string(0).G[t] == g0[t]);
@@ -1645,7 +1648,7 @@ TEST_CASE("Damped sub-stepping: the fast cluster's admittance and G' follow the 
     CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
     CHECK(r->fast.effective_admittance(r->sport[0], r->pport[0]) == y01);
     const int list[1] = {r->outer[0]};
-    REQUIRE(r->host.update_string_impedances(list) == pm::Status::ok);  // its own commit
+    REQUIRE(r->host.update_string_impedances(list) == bdsm::Status::ok);  // its own commit
     own("string 0's value commit");
     CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) != y0);
     CHECK(r->fast.effective_admittance(r->sport[0], r->pport[0]) != y01);
@@ -1668,7 +1671,7 @@ TEST_CASE("Damped sub-stepping: one source holds for fast strings in a StringLay
   CHECK(r->fast.string_runs() == 0);
   const TwinRun t = twins_other_commit<double>(
       60, 2, false, 93, 95,
-      [](Rig<double>& x) { REQUIRE(x.str[0].set_dashpot(0.5 * x.c_full[0]) == pm::Status::ok); }, true);
+      [](Rig<double>& x) { REQUIRE(x.str[0].set_dashpot(0.5 * x.c_full[0]) == bdsm::Status::ok); }, true);
   INFO(t.differ << " steps differ, balance " << t.balance);
   CHECK(t.differ == 0);
   CHECK(t.balance < 1e-11);
@@ -1687,16 +1690,16 @@ TEST_CASE("Damped sub-stepping: a group's fast cluster refuses its own prepare()
           "[substep][dampers][one-source]") {
   auto refused = [](bool halve) {
     return [halve](auto& r) {
-      if (halve) REQUIRE(r.str[0].set_dashpot(0.5 * r.c_full[0]) == pm::Status::ok);
+      if (halve) REQUIRE(r.str[0].set_dashpot(0.5 * r.c_full[0]) == bdsm::Status::ok);
       const int f0 = r.group.string(0).fast;
       const int list[2] = {f0, r.group.string(1).fast};
-      CHECK(r.fast.update_string_impedances(list) == pm::Status::invalid_argument);
-      CHECK(r.fast.update_string_impedances({}) == pm::Status::invalid_argument);  // whatever the list
-      CHECK(r.fast.set_string_impedance(f0, r.str[0].Z()) == pm::Status::invalid_argument);
-      CHECK(r.fast.stage_string_update(f0) == pm::Status::invalid_argument);
+      CHECK(r.fast.update_string_impedances(list) == bdsm::Status::invalid_argument);
+      CHECK(r.fast.update_string_impedances({}) == bdsm::Status::invalid_argument);  // whatever the list
+      CHECK(r.fast.set_string_impedance(f0, r.str[0].Z()) == bdsm::Status::invalid_argument);
+      CHECK(r.fast.stage_string_update(f0) == bdsm::Status::invalid_argument);
       CHECK(r.fast.staged_strings() == 0);
-      CHECK(r.fast.apply_host_updates() == pm::Status::ok);  // nothing staged: no commit
-      CHECK(r.fast.prepare() == pm::Status::invalid_argument);
+      CHECK(r.fast.apply_host_updates() == bdsm::Status::ok);  // nothing staged: no commit
+      CHECK(r.fast.prepare() == bdsm::Status::invalid_argument);
       CHECK(r.fast.prepared());
     };
   };
@@ -1719,9 +1722,9 @@ TEST_CASE("Damped sub-stepping: a group's fast cluster refuses its own prepare()
   // The host's prepare() prepares the fast cluster again, which then refuses its own again.
   auto r = make_rig<double>(damped_spec(60, 3, 2));
   for (int n = 0; n < 100; ++n) r->step<false>();
-  REQUIRE(r->host.prepare() == pm::Status::ok);
+  REQUIRE(r->host.prepare() == bdsm::Status::ok);
   CHECK(r->fast.prepared());
-  CHECK(r->fast.prepare() == pm::Status::invalid_argument);
+  CHECK(r->fast.prepare() == bdsm::Status::invalid_argument);
   CHECK(r->fast.prepared());
 }
 
@@ -1731,11 +1734,11 @@ TEST_CASE("Damped sub-stepping: a group's fast cluster refuses its own prepare()
 // host rate contact_cluster() is the key's own cluster, which takes a value commit.
 TEST_CASE("Damped sub-stepping: StringKey's contact_cluster() refuses its own prepare() and host updates",
           "[substep][dampers][one-source]") {
-  auto snapshot = [](const pm::StringKey<double>& k, float out) {
+  auto snapshot = [](const bdsm::StringKey<double>& k, float out) {
     std::vector<double> x;
     for (int i = 0; i < k.spec().unison; ++i)
       for (int p = 0; p < 2; ++p) {
-        const pm::ModalBank<double>& b = k.string(i, p).bank();
+        const bdsm::ModalBank<double>& b = k.string(i, p).bank();
         for (int n = 0; n < b.modes(); ++n) {
           x.push_back(b.position(n));
           x.push_back(b.velocity(n));
@@ -1750,7 +1753,7 @@ TEST_CASE("Damped sub-stepping: StringKey's contact_cluster() refuses its own pr
     return x;
   };
   for (const bool damped : {true, false}) {
-    pm::StringKeySpec s = damped_spec(60, 3, 2);
+    bdsm::StringKeySpec s = damped_spec(60, 3, 2);
     s.damper.has_damper = damped;
     Key<double> x = make_key<double>(s);
     Key<double> y = make_key<double>(s);
@@ -1761,12 +1764,12 @@ TEST_CASE("Damped sub-stepping: StringKey's contact_cluster() refuses its own pr
         REQUIRE(y.key->strike_velocity(110.0));
       }
       if (n == 93) {
-        pm::Cluster<double>& f = x.key->contact_cluster();
+        bdsm::Cluster<double>& f = x.key->contact_cluster();
         const int list[2] = {0, 1};
-        CHECK(f.update_string_impedances(list) == pm::Status::invalid_argument);
-        CHECK(f.set_string_impedance(0, x.key->string(0, 0).Z()) == pm::Status::invalid_argument);
-        CHECK(f.stage_string_update(0) == pm::Status::invalid_argument);
-        CHECK(f.prepare() == pm::Status::invalid_argument);
+        CHECK(f.update_string_impedances(list) == bdsm::Status::invalid_argument);
+        CHECK(f.set_string_impedance(0, x.key->string(0, 0).Z()) == bdsm::Status::invalid_argument);
+        CHECK(f.stage_string_update(0) == bdsm::Status::invalid_argument);
+        CHECK(f.prepare() == bdsm::Status::invalid_argument);
         CHECK(f.prepared());
       }
       float ox = 0.0f;
@@ -1783,7 +1786,7 @@ TEST_CASE("Damped sub-stepping: StringKey's contact_cluster() refuses its own pr
   }
   Key<double> h = make_key<double>(damped_spec(60, 3, 0));
   const int list[2] = {0, 1};
-  CHECK(h.key->contact_cluster().update_string_impedances(list) == pm::Status::ok);
+  CHECK(h.key->contact_cluster().update_string_impedances(list) == bdsm::Status::ok);
   CHECK(h.key->cluster().last_host_update().strings == 2);
 }
 
@@ -1804,7 +1807,7 @@ TEST_CASE("Damped sub-stepping: layout strings take the idle path bit for bit as
     auto y = make_rig<T>(damped_spec(note, 3, K), false, false, true);
     for (Rig<T>* r : {x.get(), y.get()}) {
       for (int k = 0; k < r->strings(); ++k) CHECK(r->layout.holds(r->str[k]) == (r == y.get()));
-      if (lifted) REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+      if (lifted) REQUIRE(r->drv.lift_now(0) == bdsm::Status::ok);
       for (int k = 0; k < r->strings(); ++k)
         for (int n = 0; n < r->str[k].bank().modes(); ++n)
           r->str[k].bank().set_state(n, 1e-5 / (n + 1), 1e-2 * std::cos(n));
@@ -1813,7 +1816,7 @@ TEST_CASE("Damped sub-stepping: layout strings take the idle path bit for bit as
     long differ = 0;
     for (int n = 0; n < 400; ++n) {
       for (Rig<T>* r : {x.get(), y.get()}) {
-        r->host.external_bank_effort(0, 0, 30.0 * std::sin(2.0 * pmtest::kPi * 460.0 * n / kFs));
+        r->host.external_bank_effort(0, 0, 30.0 * std::sin(2.0 * bdsmtest::kPi * 460.0 * n / kFs));
         r->template step<false>();
       }
       const auto state = [](const Rig<T>& r) {

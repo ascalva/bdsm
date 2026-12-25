@@ -29,7 +29,7 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 VALIDATOR = """#!{python}
 import json, os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
-mode, n = os.environ["PM_PIANO_TEST_POOL"].split(":")
+mode, n = os.environ["BDSM_PIANO_TEST_POOL"].split(":")
 n = int(n)
 with open(os.environ["CALLS"], "a") as calls:
     print(name, mode, n, *sys.argv[1:], file=calls)
@@ -51,8 +51,8 @@ if behaviour != "is quiet":
         line["realtime_workers"] = n - 1
     if behaviour == "plays alone":
         line |= {{"full": 0}}
-    folder = pathlib.Path(os.environ["PM_PIANO_POOL_REPORT"])
-    (folder / f"pm-pool-{{os.getpid()}}.jsonl").write_text(json.dumps(line) + "\\n")
+    folder = pathlib.Path(os.environ["BDSM_PIANO_POOL_REPORT"])
+    (folder / f"bdsm-pool-{{os.getpid()}}.jsonl").write_text(json.dumps(line) + "\\n")
 """
 
 
@@ -80,7 +80,7 @@ class Runner:
         executable(tools / "uname", f"#!/bin/sh\necho {system}\n")
         executable(tools / "plutil", "#!/bin/sh\necho code\n")
         executable(tools / "xvfb-run", '#!/bin/sh\necho xvfb-run >> "$CALLS"\nshift\nexec "$@"\n')
-        self.vst3, self.au = folder / "PM Piano.vst3", folder / "PM Piano.component"
+        self.vst3, self.au = folder / "BDSM Piano.vst3", folder / "BDSM Piano.component"
         self.vst3.mkdir()
         self.au.mkdir()
 

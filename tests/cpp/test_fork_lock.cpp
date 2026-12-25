@@ -1,4 +1,4 @@
-// -- Tests / pmcore's ForkLock: one holder at a time, and what a fork leaves of it --------------------------
+// -- Tests / bdsmcore's ForkLock: one holder at a time, and what a fork leaves of it ------------------------
 // OBJECT:    the tests in C++ of bindings/python/fork_lock.hpp, which needs no Python: the lock among
 // threads,
 //            and the lock and its gate while the process forks.
@@ -8,7 +8,7 @@
 // ENFORCED:  test (these); in the tsan label, RUN_SERIAL, with a TIMEOUT (tests/cpp/CMakeLists.txt), which
 // ends
 //            a waiter that is never woken.
-// SEE:       bindings/python/fork_lock.hpp; tests/python/test_pmcore_bindings.py (the keys and the case
+// SEE:       bindings/python/fork_lock.hpp; tests/python/test_bdsmcore_bindings.py (the keys and the case
 // behind
 //            the same lock: "fork_during", "fork_often"); test_pool_platform.cpp (the fork guard).
 //
@@ -38,20 +38,20 @@
 // A sanitizer's own memory makes a fork of this process ten to a hundred times as long: fewer of them.
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define PMTEST_FORK_LOCK_SANITIZED 1
+#define BDSMTEST_FORK_LOCK_SANITIZED 1
 #endif
 #endif
-#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(PMTEST_FORK_LOCK_SANITIZED)
-#define PMTEST_FORK_LOCK_SANITIZED 1
+#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(BDSMTEST_FORK_LOCK_SANITIZED)
+#define BDSMTEST_FORK_LOCK_SANITIZED 1
 #endif
 
-using pmcore::ForkGate;
-using pmcore::ForkHold;
-using pmcore::ForkLock;
+using bdsmcore::ForkGate;
+using bdsmcore::ForkHold;
+using bdsmcore::ForkLock;
 
 namespace {
 
-#if defined(PMTEST_FORK_LOCK_SANITIZED)
+#if defined(BDSMTEST_FORK_LOCK_SANITIZED)
 constexpr int kForks = 8;     ///< per run of fork_among
 constexpr int kPages = 1000;  ///< the mappings
 #else
@@ -166,7 +166,7 @@ void fork_among(int holders, int forkers, int forks, Children& ends) {
 // Method: threads add to a plain number under it, for so short a time that they mostly meet; a waiter that is
 // forgotten hangs the case.
 TEST_CASE("fork lock: one holder at a time, and no waiter forgotten", "[fork_lock][tsan]") {
-  REQUIRE(pm::pools::install_fork_guard() == pm::Status::ok);
+  REQUIRE(bdsm::pools::install_fork_guard() == bdsm::Status::ok);
   REQUIRE(ForkGate::install());
   REQUIRE(ForkGate::install());  // a second call registers nothing more
   constexpr int kThreads = 4, kEach = 20000;
@@ -188,7 +188,7 @@ TEST_CASE("fork lock: one holder at a time, and no waiter forgotten", "[fork_loc
 // holder left, all of it. Method: fork_among with one holder, with more, and with two threads that fork at
 // once; and, among enough forks, some children of each kind, so that both ends of the claim were met.
 TEST_CASE("fork lock: a child finds it held, or free with everything written under it", "[fork_lock][tsan]") {
-  REQUIRE(pm::pools::install_fork_guard() == pm::Status::ok);
+  REQUIRE(bdsm::pools::install_fork_guard() == bdsm::Status::ok);
   REQUIRE(ForkGate::install());
   Children ends;
   fork_among(1, 1, kForks, ends);

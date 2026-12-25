@@ -28,24 +28,24 @@ uv sync && uv run pytest
 ```
 
 The audio path computes in double. Other presets: `release`, `float` (the float
-configuration, `PM_FLOAT`: float in the audio path, kept compiling and tested), `asan`,
+configuration, `BDSM_FLOAT`: float in the audio path, kept compiling and tested), `asan`,
 `rtsan` (needs upstream clang 20 or newer, for example
 `CXX=/opt/homebrew/opt/llvm/bin/clang++`), `tsan`, `embedded-m7`
 (needs `arm-none-eabi-gcc`), and `plugins` and `plugins-rtsan` (below).
 
 ## Plugins
 
-PM Piano builds as VST3, AU (macOS) and Standalone with JUCE 9.0.6, which CMake fetches
-when it configures, pinned by SHA-256 (`cmake/PmDependencies.cmake`). Only the `plugins`
-presets turn on `PM_BUILD_PLUGINS`; the core never includes JUCE.
+BDSM Piano builds as VST3, AU (macOS) and Standalone with JUCE 9.0.6, which CMake fetches
+when it configures, pinned by SHA-256 (`cmake/BdsmDependencies.cmake`). Only the `plugins`
+presets turn on `BDSM_BUILD_PLUGINS`; the core never includes JUCE.
 
 ```bash
 cmake --preset plugins && cmake --build --preset plugins
 ctest --preset plugins          # the plugin-layer tests (tests/plugin)
-scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3"
+scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3"
 ```
 
-- The bundles stay in `build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/`
+- The bundles stay in `build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/`
   (`VST3/`, `AU/`, `Standalone/`). The build never copies a plugin into a system plug-in
   folder: to try one in a host, add that folder to the host's search paths.
 - `scripts/pluginval.sh` gets pluginval v1.0.4 for this OS (macOS, Linux or Windows) into
@@ -54,17 +54,17 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
   `--skip-gui-tests`). CI's `plugins` job runs it on the VST3 on macOS and on Linux (there
   under Xvfb), and fails unless pluginval ran and passed.
 - pluginval and auval find an AU only through the system's component registry, so CI's
-  `plugins` job installs the AU on its runner and runs `auval -v aumu Pmpn Pmen` and
+  `plugins` job installs the AU on its runner and runs `auval -v aumu Bdpn Bdsm` and
   pluginval on it. Locally only the VST3 is validated.
 - `scripts/validate_threads.sh build/thread-reports vst3 <the VST3>` runs pluginval again with
   the plugin's threads on: every block is opened for 2 threads, then for 3, and on a Mac once
   more for 2 real-time ones. After each run it reads the plugin's own report: did the threads do
   their part of the work? CI does the same, with the AU and auval too.
 - Threads: the plugin can share its work among several threads. How many is your setting, not
-  the project's: the `threads` entry of `PM Piano.settings`, which is `auto` (the default: as
+  the project's: the `threads` entry of `BDSM Piano.settings`, which is `auto` (the default: as
   many as this machine should give, and no more than each block needs), `off`, or a number
-  from 2 to 8. The file is in `~/Library/Application Support/PM Engine/` on macOS and in
-  `~/.config/PM Engine/` on Linux. Until the editor sets it, write it by hand:
+  from 2 to 8. The file is in `~/Library/Application Support/BDSM/` on macOS and in
+  `~/.config/BDSM/` on Linux. Until the editor sets it, write it by hand:
 
   ```xml
   <PROPERTIES><VALUE name="threads" val="off"/></PROPERTIES>
@@ -74,8 +74,8 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
   a change to count at once, add `<VALUE name="threads_read" val="live"/>` beside it: the
   plugin then also looks at the file twice a second while it plays. Fewer threads, or back
   up to as many as it had, apply from the next block on; more than that wait until the host
-  prepares it again. The environment variables `PM_PIANO_THREADS` and
-  `PM_PIANO_THREADS_READ` come before the file. The count changes how long a block takes,
+  prepares it again. The environment variables `BDSM_PIANO_THREADS` and
+  `BDSM_PIANO_THREADS_READ` come before the file. The count changes how long a block takes,
   never a sample of the sound.
 - RealtimeSanitizer: `plugins-rtsan` (upstream clang 20 or newer as both C and C++
   compiler, for example `CC=/opt/homebrew/opt/llvm/bin/clang
@@ -92,11 +92,11 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
 ## Render
 
 ```bash
-uv run pmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry artifacts/c4.npz
+uv run bdsmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry artifacts/c4.npz
 ```
 
 ```bash
-uv run pmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/c4_midi.wav --hq
+uv run bdsmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/c4_midi.wav --hq
 ```
 
 A string_key scene plays one key, its `assembly.note`: notes for other keys, from `--midi` or
@@ -104,14 +104,14 @@ scripted, are dropped and reported on stderr.
 `string_key_c4_midi.json` is the C4 key without scripted events, for MIDI renders; the
 other `string_key_*` scenes strike their key at 10 ms, with or without `--midi`.
 
-Scenes are versioned by their `schema` field. `pm-scene/1` (silence and string_key) is
-frozen. `pm-scene/2` adds the piano assembly (`scenes/piano.json`, every block optional with
+Scenes are versioned by their `schema` field. `bdsm-scene/1` (silence and string_key) is
+frozen. `bdsm-scene/2` adds the piano assembly (`scenes/piano.json`, every block optional with
 the defaults the schema states), `control` events (pedals, CC88, CC120-127, any controller)
 and event channels; `--midi` passes a file's control changes through, which string_key
 scenes ignore (they have no pedals). A piano plays notes 21-108 and reports the others:
 
 ```bash
-uv run pmrender scenes/piano.json --midi piece.mid --out artifacts/piece.wav
+uv run bdsmrender scenes/piano.json --midi piece.mid --out artifacts/piece.wav
 ```
 
 plays a MIDI file on all 88 keys, with the sustain, sostenuto and una corda pedals. It is slower
@@ -127,7 +127,7 @@ the bit at every N. A single key has too little work per sample to gain by it: i
 piano, whose step runs on one thread for now. Batch renders that run in several processes at
 once should leave it at 1.
 
-`pmrender` exits with 2 for a usage error: a bad argument, an output it cannot write, a
+`bdsmrender` exits with 2 for a usage error: a bad argument, an output it cannot write, a
 scene or MIDI file that cannot be read or is not valid, or a scene value the engine
 rejects (the message names the field). It exits with 1 when the render holds a NaN or inf
 sample (the message gives the time of the first one). Either way no output file is created
@@ -136,21 +136,21 @@ are written. An output that is a symbolic link is followed (the link stays), and
 `--out /dev/null` keeps only the telemetry or spectrogram.
 
 ```bash
-uv run python -m pmtools.render.reference --out artifacts/reference
+uv run python -m bdsmtools.render.reference --out artifacts/reference
 ```
 
 renders the reference scenes, as CI does. An installed wheel has no `scenes/` beside it:
 add `--scenes` with the repository's `scenes/` directory.
 
 ```bash
-uv run python -m pmtools.render.ladders --out artifacts/m2
+uv run python -m bdsmtools.render.ladders --out artifacts/m2
 ```
 
 writes the M2 listening set: velocity ladders on A0, C4 and C7, the loudness-normalized C4
 ladder, spectrograms and a feature table (see docs/PROGRESS.md).
 
 ```bash
-uv run python -m pmtools.render.piano_demo --out artifacts/m3/piano --jobs 4
+uv run python -m bdsmtools.render.piano_demo --out artifacts/m3/piano --jobs 4
 ```
 
 writes the piano's: single notes from A0 to C8, chords and pedals, fast repeated notes, two dense
@@ -161,14 +161,14 @@ listen for and what was measured.
 
 | Path | Contents |
 | --- | --- |
-| `core/` | dependency-free C++20 engine (`namespace pm`) |
+| `core/` | dependency-free C++20 engine (`namespace bdsm`) |
 | `pools/` | the worker pools that run the core's parallel jobs, header-only |
-| `bindings/python/` | pybind11 module `pmcore` |
-| `tools/pmtools/` | Python tools: render, analysis, fem, impedance, calibrate |
-| `scenes/` | reference JSON scenes; `scenes/schema/` holds a copy of the schema, whose source is `tools/pmtools/render/scene.schema.json` (it ships with the package) |
-| `plugin/` | JUCE plugins: the shared template in `plugin/common` (with `cmake/PmPlugin.cmake`), PM Piano in `plugin/piano` |
+| `bindings/python/` | pybind11 module `bdsmcore` |
+| `tools/bdsmtools/` | Python tools: render, analysis, fem, impedance, calibrate |
+| `scenes/` | reference JSON scenes; `scenes/schema/` holds a copy of the schema, whose source is `tools/bdsmtools/render/scene.schema.json` (it ships with the package) |
+| `plugin/` | JUCE plugins: the shared template in `plugin/common` (with `cmake/BdsmPlugin.cmake`), BDSM Piano in `plugin/piano` |
 | `tests/cpp`, `tests/python`, `tests/plugin` | Catch2 and pytest suites; the plugin-layer tests |
-| `bench/` | Google Benchmark; `bench/pm_threads` times the job path on one to eight threads, and `bench/night.sh` runs a night's session of both; `bench/pm_pools` measures the worker pools under a live host on a Mac, for hours if need be (`scripts/measure_pools.sh`) |
+| `bench/` | Google Benchmark; `bench/bdsm_threads` times the job path on one to eight threads, and `bench/night.sh` runs a night's session of both; `bench/bdsm_pools` measures the worker pools under a live host on a Mac, for hours if need be (`scripts/measure_pools.sh`) |
 | `docs/` | the design document, the ADRs, the progress log and the field guide (LaTeX and PDF) |
 | `artifacts/` | renders for listening (gitignored) |
 

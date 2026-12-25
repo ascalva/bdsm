@@ -19,7 +19,7 @@ tests that it has to pass.
 
 At the time of writing the parts exist, and each has been tested by itself. They have also been joined
 into single keys and into chords of up to sixteen keys. What does not exist yet is the builder that is
-to put all 88 keys on one board, and until it does the plugin, PM Piano, plays a substitute called
+to put all 88 keys on one board, and until it does the plugin, BDSM Piano, plays a substitute called
 StubPiano (Section~\ref{sec:pno-stub}). A few mechanisms, such as the sleep of silent strings, are
 designed but not built, and we say so where we come to them.
 
@@ -57,9 +57,9 @@ from keys and pedals to the positions of the dampers, which is part of the data 
 which damper, and how strongly each of them is damped when the felt rests on it.
 
 \begin{inthecode}
-The assemblies are in \file{core/include/pm/assemblies/}, and all they do is to wire data together.
-\code{DamperDriver} (\file{core/include/pm/assemblies/dampers.hpp}) is a list of pairs, each made of a
-string and its full damping coefficient. The map of the pedals is in \file{core/include/pm/control/}.
+The assemblies are in \file{core/include/bdsm/assemblies/}, and all they do is to wire data together.
+\code{DamperDriver} (\file{core/include/bdsm/assemblies/dampers.hpp}) is a list of pairs, each made of a
+string and its full damping coefficient. The map of the pedals is in \file{core/include/bdsm/control/}.
 The function \code{piano_control_spec()} returns the piano's, which is one \code{ControlSpec} among
 others that are possible, and nothing in the control layer branches on the piano.
 \end{inthecode}
@@ -136,7 +136,7 @@ String sleep & absolute rest behind a bridge gate & --- & \designed \\
 The keyboard & 88 keys on one board, wired to the control layer & --- (step A5) & \designed \\
 \bottomrule
 \end{tabularx}
-\caption{The parts of the piano. File names are under \texttt{core/include/pm/} or
+\caption{The parts of the piano. File names are under \texttt{core/include/bdsm/} or
 \texttt{core/src/}.}
 \label{tab:pno-parts}
 \end{table}
@@ -197,7 +197,7 @@ fundamental of A0 decays at a single rate, without the two stages that we expect
 
 \begin{inthecode}
 The key table is the function \code{default_piano_key(midi_note, fs)} in
-\file{core/src/piano_tables.cpp}. It returns a \code{StringKeySpec}, in which the physics of each
+\file{core/src/assemblies/piano_tables.cpp}. It returns a \code{StringKeySpec}, in which the physics of each
 string is a \code{StringPhysics} with the speaking length, the core diameter, the density, Young's
 modulus, the tension, the mass of the winding and the two loss coefficients. The table of the two-axis
 key is \code{default_bridge_key}.
@@ -269,12 +269,12 @@ that the control layer emits says whether the pedal was down. The effect on the 
 left to the builder of the full piano \designed.
 
 \begin{inthecode}
-The hammer, the throw and the catch are in \file{core/include/pm/assemblies/string_key.hpp}, as
+The hammer, the throw and the catch are in \file{core/include/bdsm/assemblies/string_key.hpp}, as
 \code{StringKey::strike(v)} and \code{StringKey::catch_hammer} with the distance
 \code{catch_distance_m}. The law of the felt is made by \code{ContactLaw::from_reference} from the
 reference force, the exponent and \code{HammerSpec::felt_lambda_s_m}, and the width is
 \code{HammerSpec::width_m}. The angle comes from \code{hammer_tilt_rad} in
-\file{core/include/pm/assemblies/board_frame.hpp}, which also defines the frame of the board. The limit
+\file{core/include/bdsm/assemblies/board_frame.hpp}, which also defines the frame of the board. The limit
 on C8's width is worked out in \file{piano_tables.cpp}. Each \code{HammerThrow} of the control layer
 carries the flag \code{una_corda}. The factor of the softer felt is already in the plugin's table of
 parameters, as \code{una_corda_felt_scale}, but nothing applies it yet.
@@ -353,7 +353,7 @@ Calibrating $c$ on the eigenvalues of the damped string is left to the calibrati
 The elimination is \code{CBString::set_dashpot}, and its derivation is given in the header comment of
 \file{cb_string.hpp}. The function \code{configure_damper} prepares the port of the felt, and
 \code{warp_compensate_port} applies the correction for the trapezoidal rule, which is on by default.
-The table is \code{default_piano_damper(note)} in \file{core/src/dampers.cpp}, and
+The table is \code{default_piano_damper(note)} in \file{core/src/assemblies/dampers.cpp}, and
 \code{damper_c_for_t60} computes the coefficient.
 \end{inthecode}
 
@@ -419,7 +419,7 @@ its first sample, and the note need not be delayed.
 \begin{inthecode}
 The driver is \code{DamperDriver<T>}, and its method for the immediate lift is
 \code{DamperDriver::lift_now}. The period of the control tick is \code{kControlPeriod}. The host update
-service is in \file{core/include/pm/junctions/cluster.hpp} and \file{host_update.hpp}. A cluster has a
+service is in \file{core/include/bdsm/junctions/cluster.hpp} and \file{host_update.hpp}. A cluster has a
 single commit hook, which the driver owns while it is attached. A second client, such as a tension that
 changes at control rate, will need a dispatcher.
 \end{inthecode}
@@ -689,7 +689,7 @@ the code is compiled.
 
 \begin{inthecode}
 The assemblies are the class templates \code{StringKey<T>} in
-\file{core/include/pm/assemblies/string_key.hpp}, \code{BridgeKey<T>} in \file{bridge_key.hpp} and
+\file{core/include/bdsm/assemblies/string_key.hpp}, \code{BridgeKey<T>} in \file{bridge_key.hpp} and
 \code{KeyChord<T>} in \file{key_chord.hpp}. The gain at the output of the first is \code{output_gain}. A
 specification is checked by \code{invalid_field(spec)}, which returns the name of the first bad field,
 such as ``unison'', ``hammer.felt'', ``strings'' or ``damper''. The strings are of the class
@@ -700,7 +700,7 @@ such as ``unison'', ``hammer.felt'', ``strings'' or ``damper''. The strings are 
 The three functions around the step are \code{sample_energy}, \code{catch_hammers} and
 \code{end_sample}, and the hooks that call them are \code{at_sample_begin}, \code{after_tail} and
 \code{at_sample_end}. How an assembly runs through jobs is described in
-\file{core/include/pm/assemblies/assembly_process.hpp}. The default observer is
+\file{core/include/bdsm/assemblies/assembly_process.hpp}. The default observer is
 \code{NoSampleObserver}.
 \end{inthecode}
 
@@ -914,13 +914,13 @@ little, and only in the band from 8 to 12~kHz, which lies about 31~dB below the 
 them, with $e(1) = 1.19$~dB and $e(2) = 0.26$~dB.
 
 \begin{inthecode}
-A sub-stepped key is a \code{SubstepGroup} (\file{core/include/pm/junctions/substep.hpp} and
+A sub-stepped key is a \code{SubstepGroup} (\file{core/include/bdsm/junctions/substep.hpp} and
 \file{cluster_substep.hpp}), whose fast side is a cluster of its own that runs at $K\fs$, so that the
 contact solver of Chapter~\ref{chap:junctions} works there without any change. While no contact can
 close, the $K$ sub-steps of a string are combined into one map of its modes. For a string with an
 engaged damper, which couples the modes to one another, this is the \emph{collapsed coupled map}, and
 it too is exact. The table of $K$ is in \file{substep_table.hpp} and is generated by
-\code{pmtools.analysis.substep_table}. The benchmark of the worst block, to which we now turn, is
+\code{bdsmtools.analysis.substep_table}. The benchmark of the worst block, to which we now turn, is
 \code{BM_TopChordFF}.
 \end{inthecode}
 
@@ -1064,7 +1064,7 @@ check is to measure the scenarios of the performance test against the budgets th
 The baseline is \file{bench/baseline.json}, with a description of the machine but not its name. It was
 first recorded in double precision on 11 December 2026, with 210 benchmarks and a spread between runs of
 less than 5\%, and again on 19 December, after the kernels had been written for double precision, with
-215. The comparison is \file{bench/compare.py}, whose strict mode is set by \code{PM_BENCH_STRICT=1}. The
+215. The comparison is \file{bench/compare.py}, whose strict mode is set by \code{BDSM_BENCH_STRICT=1}. The
 local script is \code{scripts/ci_local.sh}, with the job \code{bench}, and the check against the budgets
 is to be \file{bench/check_budgets.py}. A related script, \file{bench/check_counters.py}, exists already
 and keeps the names of the benchmarks stable.
@@ -1074,7 +1074,7 @@ and keeps the names of the benchmarks stable.
 \section{A substitute behind the plugin}
 \label{sec:pno-stub}
 
-PM Piano can be loaded into a plugin host today. It is built in three formats and passes its
+BDSM Piano can be loaded into a plugin host today. It is built in three formats and passes its
 validators, but there is no piano to put into it yet. In place of one it has a small engine called
 StubPiano, which plays a quiet sine tone for every key that sounds. It involves no physics and is not
 meant as an instrument. Its purpose is to show that MIDI, audio buses, parameters and state reach the
@@ -1089,7 +1089,7 @@ pedal was holding are released. CC123 releases every key, and CC120 silences eve
 produced by a rotating phasor with the components $c$ and $s$, which is multiplied in every sample by
 $g = 1.5 - 0.5(c^2 + s^2)$ to keep its magnitude at 1. Each key is mono, and both outputs carry the sum.
 
-Of the parameters of PM Piano, two have an effect. One is the output gain, which scales the output. The
+Of the parameters of BDSM Piano, two have an effect. One is the output gain, which scales the output. The
 other is a monitor for the \emph{sidechain}, a second audio input to which a plugin host can send the sound
 of another track. It adds this input to the output, so that the routing can be checked by ear in a plugin
 host although the plugin itself does no signal processing. Each of the two passes through a one-pole
@@ -1106,8 +1106,8 @@ step of the plan builds the piano, and a later one puts it behind the plugin and
 \designed.
 
 \begin{inthecode}
-StubPiano is in \file{core/include/pm/engine/stub_piano.hpp} and \file{core/src/stub_piano.cpp}.
-The line that names the engine is \code{using PianoEngine = pm::engine::StubPiano;}, in
+StubPiano is in \file{core/include/bdsm/engine/stub_piano.hpp} and \file{core/src/engine/stub_piano.cpp}.
+The line that names the engine is \code{using PianoEngine = bdsm::engine::StubPiano;}, in
 \file{plugin/piano/piano_plugin.hpp}. The two parameters are \code{output_gain_db} and
 \code{sidechain_monitor}.
 \end{inthecode}
@@ -1117,7 +1117,7 @@ The cases in \code{test_engine.cpp} are ``StubPiano plays A4 at 440 Hz and its p
 supported rate'', ``StubPiano: every key at every rate stays finite; keys at or above 0.45 fs stay
 silent'', ``StubPiano: sustain holds, releases fade to silence, CC120, CC121 and CC123'', ``B28
 StubPiano: output gain and the sidechain monitor, each change at its sample'' and ``StubPiano takes the
-whole PM Piano table, by index and by ID; values survive prepare''. The tests of the facade's timing
+whole BDSM Piano table, by index and by ID; values survive prepare''. The tests of the facade's timing
 rules, among them ``the output does not depend on how the stream is split into blocks'', also run on
 StubPiano. With the limiter behind it, it takes 0.749, 5.80 and 42.64~$\mu$s per block of 128
 samples with 0, 10 and 88 keys sounding (\code{BM_EngineStub}).
@@ -1242,7 +1242,7 @@ of one key. After it come M4 (``Control''), M5 (``Resonator mode''), M6 (``Prepa
 As the plan has stood since 7 December 2026, when ADR-0003 and ADR-0004 amended it, M3 asks for 88 keys
 with unisons, dampers and pedals, on an explicit bridge with the analytic orthotropic stand-in for the
 board, the strings being coupled at the points where they land. It also asks for case noise, for MIDI,
-and for the PM Piano plugin in the formats VST3, AU and Standalone with JUCE's generic editor, and for
+and for the BDSM Piano plugin in the formats VST3, AU and Standalone with JUCE's generic editor, and for
 the parallel step of the cluster, the SIMD layer in its scalar and NEON forms, and pools of worker
 threads for the plugin and the renderer. The milestone is complete when four of the acceptance tests
 pass, namely T9 (sympathetic resonance), T18 (plugin validation), the piano part of T19 (performance)
@@ -1262,7 +1262,7 @@ Figure~\ref{fig:pno-steps} shows their order.
 \toprule
 Step & What it builds & Merged & Status \\
 \midrule
-I1 & plugin scaffold: JUCE 9.0.6, PM Piano (VST3, AU, Standalone), generic editor, sidechain bus,
+I1 & plugin scaffold: JUCE 9.0.6, BDSM Piano (VST3, AU, Standalone), generic editor, sidechain bus,
 stable parameter IDs, JSON state v1, the engine facade over StubPiano & cab701f & \built \\
 I2 & control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una
 corda latch, absolute-sample scheduling & 8dba018 & \built \\
@@ -1281,7 +1281,7 @@ A3 & dampers in the cluster (then their cost work and cleanup) & 1c1b5e9 & \buil
 A4 & string sleep on the parallel step & --- & \designed \\
 A5 & piano builder: 88 keys, una corda, dampers, case, the live set, output & --- & \designed \\
 A6 & top-octave sub-stepping and its table; dampers on sub-stepped keys & 5e552aa & \built \\
-A7 & bindings and \texttt{pmrender} piano scenes; T9; T3, T5, T6, T7 on the piano; block-size
+A7 & bindings and \texttt{bdsmrender} piano scenes; T9; T3, T5, T6, T7 on the piano; block-size
 and thread-count invariance; renders & --- & \designed \\
 A8 & T19 in the budget form, with the full board; the strict gate & --- & \designed \\
 A9 & the plugin on the real engine and its pool; pluginval and auval; the Live checklist; review &
@@ -1392,7 +1392,7 @@ strings of C3 must be within 40~dB of the energy in the strings of C4. The test 
 damped. The energy of its strings must now lie at least 20~dB below that of the held run, and the
 energy of its second partial, which coincides with the fundamental of C4, at least 30~dB below. The
 strikes are made at velocities 112 and 127, in builds with single and with double precision, and
-through the Python bindings, \code{pmcore}, because MIDI has no message for a key that goes down in
+through the Python bindings, \code{bdsmcore}, because MIDI has no message for a key that goes down in
 silence.
 
 The helper functions are built, but the test itself needs the assembled piano, on which it is to run in
@@ -1488,7 +1488,7 @@ Physical dampers, warp-compensated; damper driver; host update service & \built 
 Two-axis bridge on the stand-in, high-band elements, FDN tail, two mics & \built \\
 Case bank and impactors, standalone & \built \\
 Top-octave sub-stepping with its selection table & \built \\
-Safety limiter; engine facade; StubPiano in PM Piano & \built \\
+Safety limiter; engine facade; StubPiano in BDSM Piano & \built \\
 Una corda's physics; the case wired to the keys; the 88-key builder & \designed{} (A5) \\
 String sleep & \designed{} (A4) \\
 Full modal board with a port pair per string & \designed{} (ADR-0004) \\
@@ -1504,7 +1504,7 @@ Damper-felt noise, 97 keys & \planned{} (``later'') \\
 
 \begin{notes}
 The state described in this chapter is that of the repository at commit 328b571 of 21 December
-2026~\cite{pmengine}. The commits of the steps named below are in Table~\ref{tab:pno-steps}.
+2026~\cite{bdsm}. The commits of the steps named below are in Table~\ref{tab:pno-steps}.
 
 \emph{The assembly and its parts} (Sections~\ref{sec:pno-assembly} and~\ref{sec:pno-parts}). The piano
 is specified in DESIGN.md, under ``Piano assembly'', with the rule: ``Every item below is scene data and
@@ -1512,7 +1512,7 @@ parameters, not piano-specific engine code.'' ADR-0002 compares the design docum
 milestone has to build and numbers the gaps between the two B1 to B37 (its section 8.3). Gap B15 settles
 how the rule is to be read, with the damper as a generic dashpot, a pedal map made of data, and
 assemblies that only wire data. The counts of Table~\ref{tab:pno-size} are those of
-\file{core/src/piano_tables.cpp} and of ADR-0002, section 1.1 (strings, contacts and ports) and gaps B1
+\file{core/src/assemblies/piano_tables.cpp} and of ADR-0002, section 1.1 (strings, contacts and ports) and gaps B1
 (18\,300 modes, where DESIGN.md says about 18.3k, and the 22 keys at the limit of 96) and B14 (the keys
 without dampers).
 
@@ -1589,9 +1589,9 @@ range kernels of P3.5, and P6.0 and P6.1, while P3.4 and P6.2 are in progress on
 
 The criterion of T9 is Q4, and its conditions and those of the piano's part of T19 are in ADR-0002,
 section 9.6. The preview of T9 is the case ``T9 preview on two strings: C3 held or damped, C4 struck'' of
-\file{test_dampers.cpp}, and its helper functions are in \file{tools/pmtools/analysis/t9.py} (step I4).
+\file{test_dampers.cpp}, and its helper functions are in \file{tools/bdsmtools/analysis/t9.py} (step I4).
 The CI jobs \code{plugins} and \code{plugins-rtsan} came with steps I1 and I3, and the recent local run
-is recorded with step P6.0. The MIDI files of T19 are generated by \file{tools/pmtools/render/t19.py} and
+is recorded with step P6.0. The MIDI files of T19 are generated by \file{tools/bdsmtools/render/t19.py} and
 committed as \file{tests/python/data/t19_typical.mid} and \file{t19_dense.mid}. The checklist for Ableton
 Live is ADR-0002's section 9.7, and ADR-0003, section 9.2, adds the items for several threads.
 \end{notes}

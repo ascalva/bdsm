@@ -19,23 +19,23 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "test_util.hpp"
 
 namespace {
 
-using Layout32 = pm::StringLayout<float>;
+using Layout32 = bdsm::StringLayout<float>;
 
-pm::StringPhysics string_at(double f0, int max_modes) {
-  pm::StringPhysics s;
+bdsm::StringPhysics string_at(double f0, int max_modes) {
+  bdsm::StringPhysics s;
   s.max_modes = max_modes;
-  s.tension_n = pm::string_tension_for_f0(s, f0);
+  s.tension_n = bdsm::string_tension_for_f0(s, f0);
   return s;
 }
 
@@ -61,7 +61,7 @@ enum class Storage { arena, layout, layout_per_bank };
 /// attachment weight, and which layout to carve it from (-1: an arena, whatever the policy).
 struct StringPlan {
   int interior = 1;
-  pm::StringPhysics physics;
+  bdsm::StringPhysics physics;
   int host = 0;
   int host_port = 0;
   double weight = 1.0;
@@ -73,51 +73,52 @@ struct StringPlan {
 template <class T>
 struct Scene {
   double fs = 48000.0;
-  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> banks;
-  std::vector<std::unique_ptr<pm::HeapArena>> arenas;
-  std::vector<std::unique_ptr<pm::StringLayout<T>>> layouts;
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
-  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<T>>> banks;
+  std::vector<std::unique_ptr<bdsm::HeapArena>> arenas;
+  std::vector<std::unique_ptr<bdsm::StringLayout<T>>> layouts;
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;
+  std::unique_ptr<bdsmtest::OwnedCluster<T>> oc;
   std::vector<int> contact_ids;
 
-  pm::Cluster<T>& cl() { return oc->cluster; }
+  bdsm::Cluster<T>& cl() { return oc->cluster; }
 
   /// Carve every string (layout ones in carve_order), then configure them.
   void build_strings(const std::vector<StringPlan>& plans, const std::vector<int>& carve_order,
                      Storage storage, int n_layouts) {
     const bool use_layouts = storage != Storage::arena;
     strings.clear();
-    for (std::size_t i = 0; i < plans.size(); ++i) strings.push_back(std::make_unique<pm::CBString<T>>());
+    for (std::size_t i = 0; i < plans.size(); ++i) strings.push_back(std::make_unique<bdsm::CBString<T>>());
     if (use_layouts) {
       for (int l = 0; l < n_layouts; ++l) {
-        typename pm::StringLayout<T>::Capacity cap{0, 0, pm::StringLayout<T>::kMaxPorts};
+        typename bdsm::StringLayout<T>::Capacity cap{0, 0, bdsm::StringLayout<T>::kMaxPorts};
         for (const StringPlan& p : plans)
           if (p.layout == l) {
             ++cap.strings;
-            cap.modes += pm::string_mode_count(p.physics, fs);
+            cap.modes += bdsm::string_mode_count(p.physics, fs);
           }
-        arenas.push_back(std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap)));
-        layouts.push_back(std::make_unique<pm::StringLayout<T>>());
-        REQUIRE(layouts.back()->init(*arenas.back(), cap) == pm::Status::ok);
+        arenas.push_back(std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(cap)));
+        layouts.push_back(std::make_unique<bdsm::StringLayout<T>>());
+        REQUIRE(layouts.back()->init(*arenas.back(), cap) == bdsm::Status::ok);
       }
     }
     for (const int i : carve_order) {
       const StringPlan& p = plans[static_cast<std::size_t>(i)];
-      const int modes = pm::string_mode_count(p.physics, fs);
-      pm::CBString<T>& s = *strings[static_cast<std::size_t>(i)];
+      const int modes = bdsm::string_mode_count(p.physics, fs);
+      bdsm::CBString<T>& s = *strings[static_cast<std::size_t>(i)];
       if (use_layouts && p.layout >= 0) {
         REQUIRE(s.init(*layouts[static_cast<std::size_t>(p.layout)], modes, p.interior, fs) ==
-                pm::Status::ok);
+                bdsm::Status::ok);
       } else {
-        arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, p.interior)));
-        REQUIRE(s.init(*arenas.back(), modes, p.interior, fs) == pm::Status::ok);
+        arenas.push_back(
+            std::make_unique<bdsm::HeapArena>(bdsm::CBString<T>::required_bytes(modes, p.interior)));
+        REQUIRE(s.init(*arenas.back(), modes, p.interior, fs) == bdsm::Status::ok);
       }
     }
     for (std::size_t i = 0; i < plans.size(); ++i) {
       std::vector<double> pos;
       for (int k = 0; k < plans[i].interior; ++k)
         pos.push_back(0.05 + 0.18 * k + 0.011 * static_cast<double>(i));
-      REQUIRE(pm::configure_cb_string(*strings[i], plans[i].physics, pos) == pm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(*strings[i], plans[i].physics, pos) == bdsm::Status::ok);
     }
   }
 
@@ -126,7 +127,7 @@ struct Scene {
   [[nodiscard]] std::vector<double> snapshot() const {
     std::vector<double> x;
     for (const auto& s : strings) {
-      const pm::ModalBank<T>& b = s->bank();
+      const bdsm::ModalBank<T>& b = s->bank();
       for (int n = 0; n < b.modes(); ++n) {
         x.push_back(b.position(n));
         x.push_back(b.velocity(n));
@@ -151,7 +152,7 @@ struct Scene {
       }
       for (int p = 0; p < ob->bank.ports(); ++p) x.push_back(ob->bank.flow_end(p));
     }
-    const pm::Cluster<T>& c = oc->cluster;
+    const bdsm::Cluster<T>& c = oc->cluster;
     for (int k = 0; k < c.contacts(); ++k) {
       x.push_back(c.contact_state(k).force);
       x.push_back(c.contact_state(k).compression);
@@ -161,7 +162,7 @@ struct Scene {
   }
 
   [[nodiscard]] std::vector<double> audit_snapshot() const {
-    const pm::ClusterAudit& a = oc->cluster.last_audit();
+    const bdsm::ClusterAudit& a = oc->cluster.last_audit();
     return {
         a.dissipated, a.ext_work,        a.constraint_work, a.contact_dissipated, a.contact_actual_dissipated,
         a.gross_work, a.prediction_error};
@@ -170,11 +171,11 @@ struct Scene {
 
 /// Resonant modes on every port of a bank.
 template <class T>
-void fill_bank(pm::ModalBank<T>& bank, double f1, double decay, double mass, double fs, double seed) {
+void fill_bank(bdsm::ModalBank<T>& bank, double f1, double decay, double mass, double fs, double seed) {
   for (int n = 0; n < bank.modes(); ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(f1 * (1.0 + 0.83 * n), decay * (1.0 + 0.1 * n), mass, fs, c) ==
-            pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(f1 * (1.0 + 0.83 * n), decay * (1.0 + 0.1 * n), mass, fs, c) ==
+            bdsm::Status::ok);
     bank.set_mode(n, c);
     for (int p = 0; p < bank.ports(); ++p) bank.set_weight(p, n, std::sin((n + 1) * (0.37 + seed) * (p + 1)));
   }
@@ -189,15 +190,15 @@ void fill_bank(pm::ModalBank<T>& bank, double f1, double decay, double mass, dou
 template <class T>
 void build_mixed(Scene<T>& sc, Storage storage) {
   const double fs = sc.fs;
-  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 6, fs));  // 0: board, 6 ports
-  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 2, fs));   // 1: bar, 2 ports
-  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(5, 1, fs));   // 2: plate
-  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));   // 3: hammer
+  sc.banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(12, 6, fs));  // 0: board, 6 ports
+  sc.banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(3, 2, fs));   // 1: bar, 2 ports
+  sc.banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(5, 1, fs));   // 2: plate
+  sc.banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(1, 1, fs));   // 3: hammer
   fill_bank(sc.banks[0]->bank, 55.0, 15.0, 0.4, fs, 0.0);
   fill_bank(sc.banks[1]->bank, 140.0, 8.0, 0.05, fs, 0.21);
   fill_bank(sc.banks[2]->bank, 310.0, 4.0, 0.02, fs, 0.47);
-  pm::ModeCoeffs hc;
-  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  bdsm::ModeCoeffs hc;
+  REQUIRE(bdsm::design_rigid_body(0.008, fs, hc) == bdsm::Status::ok);
   sc.banks[3]->bank.set_mode(0, hc);
   sc.banks[3]->bank.set_weight(0, 0, 1.0);
   sc.banks[3]->bank.prepare();
@@ -217,33 +218,33 @@ void build_mixed(Scene<T>& sc, Storage storage) {
   const std::vector<int> carve = {0, 1, 2, 3, 4, 5, 9, 11, 6, 7, 8, 10, 12};
   sc.build_strings(plans, carve, storage, 2);
 
-  typename pm::Cluster<T>::Capacity cap{
+  typename bdsm::Cluster<T>::Capacity cap{
       .banks = 4, .strings = 13, .ports = 16, .junctions = 2, .contacts = 4, .terms = 24, .host_ports = 8};
-  sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
-  pm::Cluster<T>& cl = sc.cl();
+  sc.oc = std::make_unique<bdsmtest::OwnedCluster<T>>(cap, fs);
+  bdsm::Cluster<T>& cl = sc.cl();
   if (storage == Storage::layout_per_bank) cl.set_string_runs(false);
   for (auto& b : sc.banks) REQUIRE(cl.add_bank(&b->bank) >= 0);
   for (std::size_t i = 0; i < plans.size(); ++i)
     REQUIRE(cl.add_string(sc.strings[i].get(), plans[i].host, plans[i].host_port, plans[i].weight) ==
             static_cast<int>(i));
   const int ph = cl.bank_port(3, 0);
-  const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  const bdsm::ContactLaw felt = bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
   for (const int s : {2, 3, 5}) {  // one hammer on three strings: the joint contact solve
-    const pm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
+    const bdsm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
     const int c = cl.add_contact(row, felt);
     REQUIRE(c >= 0);
     sc.contact_ids.push_back(c);
   }
   const int pp = cl.bank_port(2, 0);
-  const pm::Term plate_string[2] = {{pp, 1.0}, {cl.string_port(8, 0), -1.0}};
+  const bdsm::Term plate_string[2] = {{pp, 1.0}, {cl.string_port(8, 0), -1.0}};
   sc.contact_ids.push_back(
-      cl.add_contact(plate_string, pm::ContactLaw::from_reference(400.0, 1e-3, 2.0, 0.05)));
+      cl.add_contact(plate_string, bdsm::ContactLaw::from_reference(400.0, 1e-3, 2.0, 0.05)));
   REQUIRE(sc.contact_ids.back() >= 0);
-  const pm::Term rigid[2] = {{cl.bank_port(1, 1), 1.0}, {pp, -1.0}};
+  const bdsm::Term rigid[2] = {{cl.bank_port(1, 1), 1.0}, {pp, -1.0}};
   REQUIRE(cl.add_rigid(rigid) >= 0);
-  const pm::Term spring[2] = {{cl.bank_port(0, 5), 1.0}, {cl.string_port(5, 2), -1.0}};
+  const bdsm::Term spring[2] = {{cl.bank_port(0, 5), 1.0}, {cl.string_port(5, 2), -1.0}};
   REQUIRE(cl.add_spring_damper(spring, 3e4, 2.0) >= 0);
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   for (const int c : sc.contact_ids) cl.set_contact_compression(c, -2e-5);
   sc.banks[3]->bank.set_state(0, 0.0, 2.5);  // the hammer flies at the strings
 }
@@ -252,7 +253,7 @@ void build_mixed(Scene<T>& sc, Storage storage) {
 /// a restrike of the hammer, then the step (audited every 7th).
 template <class T>
 void drive_mixed(Scene<T>& sc, int k) {
-  pm::Cluster<T>& cl = sc.cl();
+  bdsm::Cluster<T>& cl = sc.cl();
   if (k % 997 == 3) cl.external_string_effort(0, 0, 0.3);
   if (k % 1301 == 50) cl.external_string_effort(5, 2, -0.2);
   if (k % 1777 == 9) cl.external_string_effort(7, 4, 0.05);  // the arena string's fifth port
@@ -264,12 +265,12 @@ void drive_mixed(Scene<T>& sc, int k) {
   if (k == 3001) sc.strings[1]->bank().set_state(2, 1e-7, -1e-3);
   if (k == 6002) {
     for (const int s : {0, 9}) {
-      pm::ModeCoeffs c;
-      REQUIRE(pm::design_resonant_mode(500.0 + 30.0 * s, 3.0, 0.002, sc.fs, c) == pm::Status::ok);
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_resonant_mode(500.0 + 30.0 * s, 3.0, 0.002, sc.fs, c) == bdsm::Status::ok);
       sc.strings[static_cast<std::size_t>(s)]->bank().set_mode(1, c);
-      REQUIRE(sc.strings[static_cast<std::size_t>(s)]->prepare() == pm::Status::ok);
+      REQUIRE(sc.strings[static_cast<std::size_t>(s)]->prepare() == bdsm::Status::ok);
     }
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
   }
   if (k % 7 == 0)
     cl.template step<true>();
@@ -286,7 +287,7 @@ void check_mixed_scene() {
   // The runs the cluster formed: {0, 1} (2 ports), {2, 3} (3), {4} (1), {5} (4: string 6 is
   // not on the next segment), {6} (4), {8} (2, the second layout), {9} (2), {11} (2), {12} (3);
   // strings 7 and 10 are arena strings.
-  pm::Cluster<T>& cr = runs.cl();
+  bdsm::Cluster<T>& cr = runs.cl();
   CHECK(cr.string_runs() == 9);
   CHECK(cr.string_run(0) == cr.string_run(1));
   CHECK(cr.string_run(2) == cr.string_run(3));
@@ -330,21 +331,21 @@ void check_mixed_scene() {
   CHECK(per_bank.cl().newton_failures() == runs.cl().newton_failures());
 }
 
-// The build's floating-point rules (pm/fp.hpp, pm_fp_rules), on which the bit-identity of the
+// The build's floating-point rules (bdsm/fp.hpp, bdsm_fp_rules), on which the bit-identity of the
 // run kernels and the per-bank path rests: no compiler contracts a multiply-add on its own, and
-// pm::fmadd fuses exactly where <cmath> reports fast hardware FMA for the type. The kernels
-// are instantiated in this translation unit, which links pm_core and so gets its rules. If a
+// bdsm::fmadd fuses exactly where <cmath> reports fast hardware FMA for the type. The kernels
+// are instantiated in this translation unit, which links bdsm_core and so gets its rules. If a
 // rule broke, the equivalence tests below could still pass with one compiler and fail with
 // another, as they did with contraction on: Apple clang 21 passed them, AppleClang 17 did not.
 #if defined(FP_FAST_FMAF)
-static_assert(pm::kFastFma<float>, "FP_FAST_FMAF is defined: fmadd<float> must be std::fma");
+static_assert(bdsm::kFastFma<float>, "FP_FAST_FMAF is defined: fmadd<float> must be std::fma");
 #else
-static_assert(!pm::kFastFma<float>, "FP_FAST_FMAF is not defined: fmadd<float> must not fuse");
+static_assert(!bdsm::kFastFma<float>, "FP_FAST_FMAF is not defined: fmadd<float> must not fuse");
 #endif
 #if defined(FP_FAST_FMA)
-static_assert(pm::kFastFma<double>, "FP_FAST_FMA is defined: fmadd<double> must be std::fma");
+static_assert(bdsm::kFastFma<double>, "FP_FAST_FMA is defined: fmadd<double> must be std::fma");
 #else
-static_assert(!pm::kFastFma<double>, "FP_FAST_FMA is not defined: fmadd<double> must not fuse");
+static_assert(!bdsm::kFastFma<double>, "FP_FAST_FMA is not defined: fmadd<double> must not fuse");
 #endif
 
 /// a = 1 + 2^-e with 2e > digits, so a * a - 1 = 2^(1-e) + 2^-2e is exact only when the
@@ -377,14 +378,14 @@ void check_fp_rules() {
   CHECK(expr == FmaProbe<T>::unfused());
   CHECK(acc == FmaProbe<T>::unfused());
   // fmadd fuses exactly where the target has fast FMA for T.
-  CHECK(pm::fmadd(p.a, p.a, p.c) == (pm::kFastFma<T> ? FmaProbe<T>::fused() : FmaProbe<T>::unfused()));
+  CHECK(bdsm::fmadd(p.a, p.a, p.c) == (bdsm::kFastFma<T> ? FmaProbe<T>::fused() : FmaProbe<T>::unfused()));
 }
 
 }  // namespace
 
 TEST_CASE("the build's floating-point rules: no implicit contraction, fmadd fused where FMA is fast",
           "[layout][fp]") {
-  INFO("fast FMA: float " << pm::kFastFma<float> << ", double " << pm::kFastFma<double>);
+  INFO("fast FMA: float " << bdsm::kFastFma<float> << ", double " << bdsm::kFastFma<double>);
   check_fp_rules<float>();
   check_fp_rules<double>();
 }
@@ -393,21 +394,21 @@ namespace {
 
 template <class T>
 void check_segments() {
-  using Layout = pm::StringLayout<T>;
+  using Layout = bdsm::StringLayout<T>;
   INFO((sizeof(T) == 4 ? "float" : "double"));
   const double fs = 48000.0;
   const int counts[] = {1, 7, 8, 9, 15, 16, 17, 48};
   typename Layout::Capacity cap{8, 0, 3};
   for (const int n : counts) cap.modes += n;
   const std::size_t bytes = Layout::required_bytes(cap);
-  pm::HeapArena arena(bytes);
+  bdsm::HeapArena arena(bytes);
   Layout layout;
-  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  REQUIRE(layout.init(arena, cap) == bdsm::Status::ok);
   CHECK(arena.used() == bytes);  // required_bytes is exact
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;
   for (const int n : counts) {
-    strings.push_back(std::make_unique<pm::CBString<T>>());
-    REQUIRE(strings.back()->init(layout, n, 2, fs) == pm::Status::ok);
+    strings.push_back(std::make_unique<bdsm::CBString<T>>());
+    REQUIRE(strings.back()->init(layout, n, 2, fs) == bdsm::Status::ok);
   }
   int expect_offset = 0;
   for (int g = 0; g < layout.strings(); ++g) {
@@ -423,7 +424,7 @@ void check_segments() {
     // Every segment's first block starts on a 64-byte boundary (Arena::kAlign), so every column
     // chunk of its blocks is aligned to its size (whole NEON and AVX2 vectors, no cache line
     // crossed), in float and double.
-    CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) % pm::Arena::kAlign == 0);
+    CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) % bdsm::Arena::kAlign == 0);
     CHECK(Layout::block_stride(3) == 4 * (5 + 3));
     CHECK(layout.segment_column(g, Layout::kQ).chunk_stride() == Layout::block_stride(3));
     // Its blocks follow the previous segment's, at most one alignment unit apart.
@@ -432,7 +433,7 @@ void check_segments() {
       const auto end = prev + static_cast<std::uintptr_t>(layout.segment_slots(g - 1) / 4) *
                                   Layout::block_stride(3) * sizeof(T);
       CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) >= end);
-      CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) < end + pm::Arena::kAlign);
+      CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) < end + bdsm::Arena::kAlign);
     }
     CHECK(strings[static_cast<std::size_t>(g)]->layout() == &layout);
     CHECK(strings[static_cast<std::size_t>(g)]->layout_segment() == g);
@@ -444,10 +445,10 @@ void check_segments() {
   // column of its blocks: +0 in q, v, y0 and its three ports' weights, and -0 in the negated
   // coefficients ndk and ncq, the negation of zero coefficients (mode_kernels.hpp, "Signs").
   for (std::size_t i = 0; i < strings.size(); ++i) {
-    const pm::StringPhysics sp = string_at(110.0, counts[i]);
-    REQUIRE(pm::string_mode_count(sp, fs) == counts[i]);
+    const bdsm::StringPhysics sp = string_at(110.0, counts[i]);
+    REQUIRE(bdsm::string_mode_count(sp, fs) == counts[i]);
     const double pos[2] = {0.125, 0.4};
-    REQUIRE(pm::configure_cb_string(*strings[i], sp, pos) == pm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(*strings[i], sp, pos) == bdsm::Status::ok);
     strings[i]->bank().set_state(0, 1e-3, -0.25);  // a state in the blocks
   }
   for (int g = 0; g < layout.strings(); ++g) {
@@ -463,7 +464,7 @@ void check_segments() {
   // A string's bank views its segment's blocks: mode n of each block column is the bank's.
   for (int g = 0; g < layout.strings(); ++g) {
     INFO("segment " << g);
-    const pm::ModalBank<T>& b = strings[static_cast<std::size_t>(g)]->bank();
+    const bdsm::ModalBank<T>& b = strings[static_cast<std::size_t>(g)]->bank();
     long nonzero = 0;
     for (int n = 0; n < b.modes(); ++n) {
       const auto k = static_cast<std::size_t>(n);
@@ -482,8 +483,8 @@ void check_segments() {
   }
 
   // Full: a ninth string, and refused inits consume nothing.
-  pm::CBString<T> extra;
-  CHECK(extra.init(layout, 1, 2, fs) == pm::Status::out_of_memory);
+  bdsm::CBString<T> extra;
+  CHECK(extra.init(layout, 1, 2, fs) == bdsm::Status::out_of_memory);
   CHECK_FALSE(extra.initialized());
   CHECK(extra.bank().ports() == 0);
   CHECK(layout.strings() == 8);
@@ -491,21 +492,21 @@ void check_segments() {
   // Each segment is padded to its kernels' chunk: 8 slots for one or two ports, 4 for three or
   // four; the next segment follows at once.
   typename Layout::Capacity mixed_cap{8, 8 * 9, 4};
-  pm::HeapArena mixed_arena(Layout::required_bytes(mixed_cap));
+  bdsm::HeapArena mixed_arena(Layout::required_bytes(mixed_cap));
   Layout mixed;
-  REQUIRE(mixed.init(mixed_arena, mixed_cap) == pm::Status::ok);
-  std::vector<std::unique_ptr<pm::CBString<T>>> mixed_strings;
+  REQUIRE(mixed.init(mixed_arena, mixed_cap) == bdsm::Status::ok);
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> mixed_strings;
   const int interior[] = {0, 2, 1, 3, 2, 0, 3, 1};
   const int expect_slots[] = {16, 12, 16, 12, 12, 16, 12, 16};
   int offset = 0;
   for (int i = 0; i < 8; ++i) {
-    mixed_strings.push_back(std::make_unique<pm::CBString<T>>());
-    REQUIRE(mixed_strings.back()->init(mixed, 9, interior[i], fs) == pm::Status::ok);
+    mixed_strings.push_back(std::make_unique<bdsm::CBString<T>>());
+    REQUIRE(mixed_strings.back()->init(mixed, 9, interior[i], fs) == bdsm::Status::ok);
     INFO("segment " << i << ", " << interior[i] + 1 << " ports");
     CHECK(mixed.segment_slots(i) == expect_slots[i]);
     CHECK(static_cast<std::size_t>(mixed.segment_slots(i)) % Layout::block_modes(interior[i] + 1) == 0);
     CHECK(mixed.segment_offset(i) == offset);
-    CHECK(reinterpret_cast<std::uintptr_t>(mixed.segment_q(i)) % pm::Arena::kAlign == 0);
+    CHECK(reinterpret_cast<std::uintptr_t>(mixed.segment_q(i)) % bdsm::Arena::kAlign == 0);
     offset += expect_slots[i];
   }
   CHECK(mixed.slots_used() == offset);
@@ -533,16 +534,16 @@ template <class T, int P>
 long check_padding_sums() {
   const int counts[] = {1, 3, 4, 5, 8, 9, 11, 12, 13, 16, 20, 23, 24, 28, 36, 44, 48};
   const int K = static_cast<int>(sizeof counts / sizeof counts[0]);
-  typename pm::StringLayout<T>::Capacity cap{K, 0, pm::StringLayout<T>::kMaxPorts};
+  typename bdsm::StringLayout<T>::Capacity cap{K, 0, bdsm::StringLayout<T>::kMaxPorts};
   for (const int n : counts) cap.modes += n;
-  pm::HeapArena arena(pm::StringLayout<T>::required_bytes(cap));
-  pm::StringLayout<T> layout;
-  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  bdsm::HeapArena arena(bdsm::StringLayout<T>::required_bytes(cap));
+  bdsm::StringLayout<T> layout;
+  REQUIRE(layout.init(arena, cap) == bdsm::Status::ok);
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;
   for (const int n : counts) {
-    strings.push_back(std::make_unique<pm::CBString<T>>());
-    REQUIRE(strings.back()->init(layout, n, P - 1, 48000.0) == pm::Status::ok);
-    pm::ModalBank<T>& b = strings.back()->bank();
+    strings.push_back(std::make_unique<bdsm::CBString<T>>());
+    REQUIRE(strings.back()->init(layout, n, P - 1, 48000.0) == bdsm::Status::ok);
+    bdsm::ModalBank<T>& b = strings.back()->bank();
     for (int m = 0; m < n; ++m) {
       for (int a = 0; a < P; ++a) b.set_weight(a, m, 0.5);
       b.set_state(m, 0.0, -1.5 * static_cast<double>(std::numeric_limits<T>::min()));
@@ -550,7 +551,7 @@ long check_padding_sums() {
   }
   long unpadded_negative = 0;
   std::vector<double> ext(static_cast<std::size_t>(K * 4)), eff(static_cast<std::size_t>(K * 4));
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   for (int step = 0; step < 8; ++step) {
     for (int i = 0; i < K * 4; ++i) {
       ext[static_cast<std::size_t>(i)] = (step & 1) != 0 ? 1e-3 * (1 + i % 3) : 0.0;
@@ -583,13 +584,13 @@ TEST_CASE("a segment's padding turns its flushed end flows +0, under flush-to-ze
   SECTION("double") {
     const long n[] = {check_padding_sums<double, 1>(), check_padding_sums<double, 2>(),
                       check_padding_sums<double, 3>(), check_padding_sums<double, 4>()};
-    if (pm::kFastFma<double>)
+    if (bdsm::kFastFma<double>)
       for (const long k : n) CHECK(k > 0);
   }
   SECTION("float") {
     const long n[] = {check_padding_sums<float, 1>(), check_padding_sums<float, 2>(),
                       check_padding_sums<float, 3>(), check_padding_sums<float, 4>()};
-    if (pm::kFastFma<float>)
+    if (bdsm::kFastFma<float>)
       for (const long k : n) CHECK(k > 0);
   }
 }
@@ -604,24 +605,24 @@ namespace {
 template <class T>
 double underflowed_beta_flow(int P, int modes, bool runs) {
   const double fs = 48000.0;
-  const typename pm::StringLayout<T>::Capacity cap{1, modes, pm::StringLayout<T>::kMaxPorts};
-  pm::HeapArena arena(pm::StringLayout<T>::required_bytes(cap));
-  pm::StringLayout<T> layout;
-  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
-  pm::CBString<T> s;
-  REQUIRE(s.init(layout, modes, P - 1, fs) == pm::Status::ok);
-  const pm::StringPhysics sp = string_at(110.0, modes);
-  REQUIRE(pm::string_mode_count(sp, fs) == modes);
+  const typename bdsm::StringLayout<T>::Capacity cap{1, modes, bdsm::StringLayout<T>::kMaxPorts};
+  bdsm::HeapArena arena(bdsm::StringLayout<T>::required_bytes(cap));
+  bdsm::StringLayout<T> layout;
+  REQUIRE(layout.init(arena, cap) == bdsm::Status::ok);
+  bdsm::CBString<T> s;
+  REQUIRE(s.init(layout, modes, P - 1, fs) == bdsm::Status::ok);
+  const bdsm::StringPhysics sp = string_at(110.0, modes);
+  REQUIRE(bdsm::string_mode_count(sp, fs) == modes);
   std::vector<double> pos;
   for (int k = 0; k < P - 1; ++k) pos.push_back(0.11 + 0.21 * k);
-  REQUIRE(pm::configure_cb_string(s, sp, pos) == pm::Status::ok);
-  pmtest::OwnedCluster<T> oc(
+  REQUIRE(bdsm::configure_cb_string(s, sp, pos) == bdsm::Status::ok);
+  bdsmtest::OwnedCluster<T> oc(
       {.banks = 1, .strings = 1, .ports = 8, .junctions = 1, .contacts = 1, .terms = 8, .host_ports = 4}, fs);
-  if (!runs) REQUIRE(oc.cluster.set_string_runs(false) == pm::Status::ok);
+  if (!runs) REQUIRE(oc.cluster.set_string_runs(false) == bdsm::Status::ok);
   REQUIRE(oc.cluster.add_string(&s, -1, 0, 1.0) == 0);
-  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
   REQUIRE(oc.cluster.string_runs() == (runs ? 1 : 0));
-  pm::ModalBank<T>& b = s.bank();
+  bdsm::ModalBank<T>& b = s.bank();
   const auto tiny = static_cast<double>(std::numeric_limits<T>::denorm_min());
   for (int n = 0; n < modes; ++n) {
     REQUIRE(std::fabs(b.weight(P - 1, n)) < 0.5);
@@ -644,18 +645,18 @@ double underflowed_beta_flow(int P, int modes, bool runs) {
 // rounds to -0 first and a lane of +0 stays +0: +0 on both paths.
 TEST_CASE("with IEEE subnormals a padded run turns an end flow of -0 from underflowed products +0",
           "[layout][padding]") {
-  REQUIRE_FALSE(pm::DenormalGuard::active());
+  REQUIRE_FALSE(bdsm::DenormalGuard::active());
   auto run = [](auto tag) {
     using T = decltype(tag);
     long differ = 0;
     for (int P = 1; P <= 4; ++P) {
-      const int L = static_cast<int>(pm::StringLayout<T>::block_modes(P));
+      const int L = static_cast<int>(bdsm::StringLayout<T>::block_modes(P));
       for (const int modes : {L - 1, L, L + 1, 2 * L, 2 * L + 3}) {
         const double per_bank = underflowed_beta_flow<T>(P, modes, false);
         const double run_path = underflowed_beta_flow<T>(P, modes, true);
         INFO((sizeof(T) == 4 ? "float" : "double")
              << ", " << P << " ports, " << modes << " modes: per bank " << per_bank << ", run " << run_path);
-        const bool whole_chunk = pm::kFastFma<T> && modes >= L;
+        const bool whole_chunk = bdsm::kFastFma<T> && modes >= L;
         CHECK(per_bank == 0.0);
         CHECK(run_path == 0.0);
         CHECK(std::signbit(per_bank) == whole_chunk);
@@ -664,7 +665,7 @@ TEST_CASE("with IEEE subnormals a padded run turns an end flow of -0 from underf
       }
     }
     // Every padded segment with a whole chunk: modes L + 1 and 2L + 3 at each port count.
-    CHECK(differ == (pm::kFastFma<T> ? 8 : 0));
+    CHECK(differ == (bdsm::kFastFma<T> ? 8 : 0));
   };
   run(double{});
   run(float{});
@@ -682,9 +683,9 @@ TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]
     INFO("strings " << c.strings << " modes " << c.modes << " ports " << c.ports);
     CHECK_FALSE(Layout32::capacity_fits(c));
     CHECK(Layout32::required_bytes(c) == std::numeric_limits<std::size_t>::max());
-    pm::HeapArena arena(1024);
+    bdsm::HeapArena arena(1024);
     Layout32 layout;
-    CHECK(layout.init(arena, c) == pm::Status::invalid_argument);
+    CHECK(layout.init(arena, c) == bdsm::Status::invalid_argument);
     CHECK_FALSE(layout.initialized());
     CHECK(arena.used() == 0);
   }
@@ -695,38 +696,38 @@ TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]
 
   // One alignment unit short: out_of_memory, and the layout stays uninitialized.
   const Layout32::Capacity cap{2, 20, 2};
-  pm::HeapArena small(Layout32::required_bytes(cap) - pm::Arena::kAlign);
+  bdsm::HeapArena small(Layout32::required_bytes(cap) - bdsm::Arena::kAlign);
   Layout32 layout;
-  CHECK(layout.init(small, cap) == pm::Status::out_of_memory);
+  CHECK(layout.init(small, cap) == bdsm::Status::out_of_memory);
   CHECK_FALSE(layout.initialized());
-  pm::CBString<float> s;
-  CHECK(s.init(layout, 4, 1, fs) == pm::Status::invalid_argument);  // not initialized
+  bdsm::CBString<float> s;
+  CHECK(s.init(layout, 4, 1, fs) == bdsm::Status::invalid_argument);  // not initialized
   CHECK_FALSE(s.initialized());
 
-  pm::HeapArena arena(Layout32::required_bytes(cap));
-  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  bdsm::HeapArena arena(Layout32::required_bytes(cap));
+  REQUIRE(layout.init(arena, cap) == bdsm::Status::ok);
   // Refused arguments consume no segment.
-  CHECK(s.init(layout, 0, 1, fs) == pm::Status::invalid_argument);            // no mode
-  CHECK(s.init(layout, 4, 2, fs) == pm::Status::invalid_argument);            // 3 ports > 2
-  CHECK(s.init(layout, 4, -1, fs) == pm::Status::invalid_argument);           // negative interior count
-  CHECK(s.init(layout, 4, 1, std::nan("")) == pm::Status::invalid_argument);  // no sample rate
-  CHECK(s.init(layout, 21, 1, fs) == pm::Status::out_of_memory);              // more modes than left
+  CHECK(s.init(layout, 0, 1, fs) == bdsm::Status::invalid_argument);            // no mode
+  CHECK(s.init(layout, 4, 2, fs) == bdsm::Status::invalid_argument);            // 3 ports > 2
+  CHECK(s.init(layout, 4, -1, fs) == bdsm::Status::invalid_argument);           // negative interior count
+  CHECK(s.init(layout, 4, 1, std::nan("")) == bdsm::Status::invalid_argument);  // no sample rate
+  CHECK(s.init(layout, 21, 1, fs) == bdsm::Status::out_of_memory);              // more modes than left
   CHECK(layout.strings() == 0);
-  REQUIRE(s.init(layout, 12, 1, fs) == pm::Status::ok);
-  pm::CBString<float> s2;
-  CHECK(s2.init(layout, 9, 1, fs) == pm::Status::out_of_memory);  // 12 + 9 > 20 modes
-  REQUIRE(s2.init(layout, 8, 0, fs) == pm::Status::ok);
-  pm::CBString<float> s3;
-  CHECK(s3.init(layout, 1, 0, fs) == pm::Status::out_of_memory);  // two strings already
+  REQUIRE(s.init(layout, 12, 1, fs) == bdsm::Status::ok);
+  bdsm::CBString<float> s2;
+  CHECK(s2.init(layout, 9, 1, fs) == bdsm::Status::out_of_memory);  // 12 + 9 > 20 modes
+  REQUIRE(s2.init(layout, 8, 0, fs) == bdsm::Status::ok);
+  bdsm::CBString<float> s3;
+  CHECK(s3.init(layout, 1, 0, fs) == bdsm::Status::out_of_memory);  // two strings already
   CHECK(layout.strings() == 2);
 
   // A string whose layout init failed is refused by a cluster, as one whose arena init failed.
-  pmtest::OwnedCluster<float> oc(
+  bdsmtest::OwnedCluster<float> oc(
       {.banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
   CHECK(oc.cluster.add_string(&s3) == -1);
   // A re-init from an arena leaves the layout: its string is then an arena string.
-  pm::HeapArena own(pm::CBString<float>::required_bytes(5, 1));
-  REQUIRE(s.init(own, 5, 1, fs) == pm::Status::ok);
+  bdsm::HeapArena own(bdsm::CBString<float>::required_bytes(5, 1));
+  REQUIRE(s.init(own, 5, 1, fs) == bdsm::Status::ok);
   CHECK(s.layout() == nullptr);
   CHECK(s.layout_segment() == -1);
 }
@@ -736,39 +737,39 @@ TEST_CASE("a string whose bank left its layout runs on the per-bank path", "[lay
     using T = decltype(tag);
     INFO((sizeof(T) == 4 ? "float" : "double"));
     const double fs = 48000.0;
-    const pm::StringPhysics sp = string_at(220.0, 20);
-    const int modes = pm::string_mode_count(sp, fs);
-    const typename pm::StringLayout<T>::Capacity cap{2, 2 * modes, 2};
-    pm::HeapArena arena(pm::StringLayout<T>::required_bytes(cap) +
-                        pm::ModalBank<T>::required_bytes(modes, 2));
-    pm::StringLayout<T> layout;
-    REQUIRE(layout.init(arena, cap) == pm::Status::ok);
-    pm::CBString<T> a, b;
-    for (pm::CBString<T>* s : {&a, &b}) {
-      REQUIRE(s->init(layout, modes, 1, fs) == pm::Status::ok);
+    const bdsm::StringPhysics sp = string_at(220.0, 20);
+    const int modes = bdsm::string_mode_count(sp, fs);
+    const typename bdsm::StringLayout<T>::Capacity cap{2, 2 * modes, 2};
+    bdsm::HeapArena arena(bdsm::StringLayout<T>::required_bytes(cap) +
+                          bdsm::ModalBank<T>::required_bytes(modes, 2));
+    bdsm::StringLayout<T> layout;
+    REQUIRE(layout.init(arena, cap) == bdsm::Status::ok);
+    bdsm::CBString<T> a, b;
+    for (bdsm::CBString<T>* s : {&a, &b}) {
+      REQUIRE(s->init(layout, modes, 1, fs) == bdsm::Status::ok);
       const double pos[1] = {0.125};
-      REQUIRE(pm::configure_cb_string(*s, sp, pos) == pm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(*s, sp, pos) == bdsm::Status::ok);
     }
-    pmtest::OwnedBank<T> host(4, 1, fs);
+    bdsmtest::OwnedBank<T> host(4, 1, fs);
     fill_bank(host.bank, 90.0, 5.0, 0.1, fs, 0.0);
-    pmtest::OwnedCluster<T> oc(
+    bdsmtest::OwnedCluster<T> oc(
         {.banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1},
         fs);
     REQUIRE(oc.cluster.add_bank(&host.bank) == 0);
     REQUIRE(oc.cluster.add_string(&a, 0, 0, 1.0) == 0);
     REQUIRE(oc.cluster.add_string(&b, 0, 0, 1.0) == 1);
-    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
     CHECK(layout.holds(a));
     CHECK(oc.cluster.string_runs() == 1);
     CHECK(oc.cluster.string_run(1) == 0);
     // b's bank is re-initialized directly from the arena: the layout no longer holds it, so the
     // next prepare() leaves it on the per-bank path instead of running its stale segment.
-    REQUIRE(b.bank().init(arena, modes, 2, fs) == pm::Status::ok);
+    REQUIRE(b.bank().init(arena, modes, 2, fs) == bdsm::Status::ok);
     const double pos[1] = {0.125};
-    REQUIRE(pm::configure_string_modes(b.bank(), sp, pos) == pm::Status::ok);
+    REQUIRE(bdsm::configure_string_modes(b.bank(), sp, pos) == bdsm::Status::ok);
     CHECK_FALSE(layout.holds(b));
     CHECK(layout.holds(a));
-    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
     CHECK(oc.cluster.string_run(0) == 0);
     CHECK(oc.cluster.string_run(1) == -1);
     oc.cluster.external_string_effort(1, 0, 0.5);
@@ -801,7 +802,7 @@ template <class T>
 std::vector<double> accessor_snapshot(const Scene<T>& sc) {
   std::vector<double> x;
   for (const auto& s : sc.strings) {
-    const pm::ModalBank<T>& b = s->bank();
+    const bdsm::ModalBank<T>& b = s->bank();
     x.push_back(b.modes());
     x.push_back(b.ports());
     for (int n = 0; n < b.modes(); ++n) {
@@ -896,7 +897,7 @@ bool write_pattern(ThreeScenes<T>& sc, bool edges) {
   bool read_back = true;
   sc.each([&read_back, edges](Scene<T>& s) {
     for (std::size_t i = 0; i < s.strings.size(); ++i) {
-      pm::ModalBank<T>& b = s.strings[i]->bank();
+      bdsm::ModalBank<T>& b = s.strings[i]->bank();
       const int si = static_cast<int>(i);
       for (int n = 0; n < b.modes(); ++n)
         b.set_state(n, pattern_state(si, n, 0, edges), pattern_state(si, n, 1, edges));
@@ -935,7 +936,7 @@ void check_round_trip() {
   bool unchanged = true;
   sc.each([&unchanged](Scene<T>& s) {
     for (const auto& str : s.strings) {
-      pm::ModalBank<T>& b = str->bank();
+      bdsm::ModalBank<T>& b = str->bank();
       const auto m = static_cast<std::size_t>(b.modes());
       std::vector<double> q(m);
       std::vector<double> v(m);
@@ -1002,13 +1003,13 @@ void check_round_trip() {
 template <class T>
 double check_t3() {
   ThreeScenes<T> sc;
-  pmtest::AuditRun<T> audit[3];
+  bdsmtest::AuditRun<T> audit[3];
   Scene<T>* scenes[3] = {&sc.arena, &sc.runs, &sc.per_bank};
   bool same_audit = true;
   for (int k = 0; k < 6000; ++k) {
     for (int i = 0; i < 3; ++i) {
       Scene<T>& s = *scenes[i];
-      pm::Cluster<T>& cl = s.cl();
+      bdsm::Cluster<T>& cl = s.cl();
       // drive_mixed's impulses, restrike and state set, every step audited (no retune).
       if (k % 997 == 3) cl.external_string_effort(0, 0, 0.3);
       if (k % 1301 == 50) cl.external_string_effort(5, 2, -0.2);
@@ -1071,7 +1072,7 @@ bool build_random(Scene<T>& sc, std::uint64_t seed, Storage storage,
   const double fs = sc.fs;
   const int n_banks = irand(1, 3);
   for (int b = 0; b < n_banks; ++b) {
-    sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(irand(1, 20), irand(1, 8), fs));
+    sc.banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(irand(1, 20), irand(1, 8), fs));
     fill_bank(sc.banks.back()->bank, 40.0 + 200.0 * uni(rng), 2.0 + 20.0 * uni(rng), 0.01 + uni(rng), fs,
               uni(rng));
   }
@@ -1092,15 +1093,15 @@ bool build_random(Scene<T>& sc, std::uint64_t seed, Storage storage,
   if (uni(rng) < 0.5) std::shuffle(carve.begin(), carve.end(), rng);
   sc.build_strings(plans, carve, storage, 2);
 
-  typename pm::Cluster<T>::Capacity cap{.banks = n_banks,
-                                        .strings = n_strings,
-                                        .ports = 40,
-                                        .junctions = 3,
-                                        .contacts = 3,
-                                        .terms = 12,
-                                        .host_ports = 24};
-  sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
-  pm::Cluster<T>& cl = sc.cl();
+  typename bdsm::Cluster<T>::Capacity cap{.banks = n_banks,
+                                          .strings = n_strings,
+                                          .ports = 40,
+                                          .junctions = 3,
+                                          .contacts = 3,
+                                          .terms = 12,
+                                          .host_ports = 24};
+  sc.oc = std::make_unique<bdsmtest::OwnedCluster<T>>(cap, fs);
+  bdsm::Cluster<T>& cl = sc.cl();
   if (storage == Storage::layout_per_bank) cl.set_string_runs(false);
   for (auto& b : sc.banks) cl.add_bank(&b->bank);
   for (int s = 0; s < n_strings; ++s) {
@@ -1122,7 +1123,7 @@ bool build_random(Scene<T>& sc, std::uint64_t seed, Storage storage,
       int b = pick();
       for (int tries = 0; b == a && tries < 8; ++tries) b = pick();
       if (a == b) break;
-      const pm::Term row[2] = {{a, 1.0}, {b, -(0.5 + uni(rng))}};
+      const bdsm::Term row[2] = {{a, 1.0}, {b, -(0.5 + uni(rng))}};
       if (uni(rng) < 0.3)
         cl.add_rigid(row);
       else
@@ -1133,14 +1134,14 @@ bool build_random(Scene<T>& sc, std::uint64_t seed, Storage storage,
       int b = pick();
       for (int tries = 0; b == a && tries < 8; ++tries) b = pick();
       if (a == b) break;
-      const pm::Term row[2] = {{a, 1.0}, {b, -1.0}};
+      const bdsm::Term row[2] = {{a, 1.0}, {b, -1.0}};
       const int id = cl.add_contact(
-          row, pm::ContactLaw::from_reference(50.0 + 500.0 * uni(rng), 1e-3, 1.5 + 2.0 * uni(rng),
-                                              uni(rng) < 0.3 ? 0.0 : 0.2 * uni(rng)));
+          row, bdsm::ContactLaw::from_reference(50.0 + 500.0 * uni(rng), 1e-3, 1.5 + 2.0 * uni(rng),
+                                                uni(rng) < 0.3 ? 0.0 : 0.2 * uni(rng)));
       if (id >= 0) cl.set_contact_compression(id, (uni(rng) - 0.7) * 1e-4);
     }
   }
-  if (cl.prepare() != pm::Status::ok) return false;
+  if (cl.prepare() != bdsm::Status::ok) return false;
   for (int i = irand(2, 6); i > 0; --i) {
     const bool to_string = uni(rng) < 0.6;
     const int owner = to_string ? irand(0, n_strings - 1) : irand(0, n_banks - 1);
@@ -1201,9 +1202,9 @@ void check_random_scenes(int scenes, int steps) {
 }  // namespace
 
 TEST_CASE("random scenes: the run kernels and the per-bank path agree bit for bit", "[layout][energy]") {
-  // 120 scenes in the audio path's type, pm::sample_t (double, or float in the float
+  // 120 scenes in the audio path's type, bdsm::sample_t (double, or float in the float
   // configuration), 40 in the other.
-  constexpr bool kDoublePath = std::is_same_v<pm::sample_t, double>;
+  constexpr bool kDoublePath = std::is_same_v<bdsm::sample_t, double>;
   SECTION("float") { check_random_scenes<float>(kDoublePath ? 40 : 120, 2000); }
   SECTION("double") { check_random_scenes<double>(kDoublePath ? 120 : 40, 2000); }
 }
@@ -1216,23 +1217,23 @@ template <class T>
 struct SkipRig {
   static constexpr int kStrings = 6;
   double fs = 48000.0;
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::StringLayout<T> layout;
-  pm::CBString<T> s[kStrings];
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::StringLayout<T> layout;
+  bdsm::CBString<T> s[kStrings];
   std::uint8_t asleep[kStrings] = {};
 
   SkipRig() {
-    typename pm::StringLayout<T>::Capacity cap{kStrings, 0, 3};
+    typename bdsm::StringLayout<T>::Capacity cap{kStrings, 0, 3};
     const int modes[kStrings] = {48, 9, 17, 1, 30, 8};
     for (const int m : modes) cap.modes += m;
-    arena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap));
-    REQUIRE(layout.init(*arena, cap) == pm::Status::ok);
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(cap));
+    REQUIRE(layout.init(*arena, cap) == bdsm::Status::ok);
     for (int i = 0; i < kStrings; ++i) {
-      REQUIRE(s[i].init(layout, modes[i], 2, fs) == pm::Status::ok);
-      const pm::StringPhysics sp = string_at(200.0 + 37.0 * i, modes[i]);
-      REQUIRE(pm::string_mode_count(sp, fs) == modes[i]);
+      REQUIRE(s[i].init(layout, modes[i], 2, fs) == bdsm::Status::ok);
+      const bdsm::StringPhysics sp = string_at(200.0 + 37.0 * i, modes[i]);
+      REQUIRE(bdsm::string_mode_count(sp, fs) == modes[i]);
       const double pos[2] = {0.12, 0.33};
-      REQUIRE(pm::configure_cb_string(s[i], sp, pos) == pm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(s[i], sp, pos) == bdsm::Status::ok);
       for (int n = 0; n < modes[i]; ++n)
         s[i].bank().set_state(n, 1e-6 * std::cos(n + i), 1e-3 * std::sin(n + 2 * i));
     }
@@ -1242,8 +1243,8 @@ struct SkipRig {
   /// stays enabled (disabling it would wake it), but no control tick runs afterwards, so no
   /// further sleep decision is taken.
   void sleep(int i) {
-    REQUIRE(s[i].bank().set_sleep(1e9, 0.0) == pm::Status::ok);
-    for (int k = 0; k < pm::kControlPeriod; ++k) {
+    REQUIRE(s[i].bank().set_sleep(1e9, 0.0) == bdsm::Status::ok);
+    for (int k = 0; k < bdsm::kControlPeriod; ++k) {
       s[i].bank().free_pass(nullptr);
       s[i].bank().apply(nullptr);
     }
@@ -1270,7 +1271,7 @@ struct SkipRig {
   }
   void step_runs(const double* ext, const double* e, const double* delta, bool mask, bool audit) {
     std::uint8_t* m = mask ? asleep : nullptr;
-    const auto delta_of = [delta](int i) noexcept PM_NONBLOCKING { return delta[i]; };
+    const auto delta_of = [delta](int i) noexcept BDSM_NONBLOCKING { return delta[i]; };
     if (audit) {
       layout.template free_run<3, true>(0, kStrings, ext, 2, m);
       layout.template apply_run<3, true>(0, kStrings, e, 2, delta_of, m);
@@ -1380,7 +1381,7 @@ enum class Hosts { all, even };
 template <class T>
 void build_board(Scene<T>& sc, Storage storage, int interior, Hosts hosts = Hosts::all) {
   const double fs = sc.fs;
-  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 4, fs));
+  sc.banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(12, 4, fs));
   fill_bank(sc.banks[0]->bank, 70.0, 12.0, 0.3, fs, 0.13);
   const int modes[4] = {13, 19, 21, 30};
   std::vector<StringPlan> plans;
@@ -1389,20 +1390,20 @@ void build_board(Scene<T>& sc, Storage storage, int interior, Hosts hosts = Host
                      s % 2 == 1 ? std::sqrt(0.1) : 1.0, 0});
   sc.build_strings(plans, {0, 1, 2, 3}, storage, 1);
   for (int s = 0; s < 4; ++s) REQUIRE(sc.strings[static_cast<std::size_t>(s)]->bank().modes() == modes[s]);
-  typename pm::Cluster<T>::Capacity cap{
+  typename bdsm::Cluster<T>::Capacity cap{
       .banks = 1, .strings = 4, .ports = 16, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 4};
-  sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
-  pm::Cluster<T>& cl = sc.cl();
+  sc.oc = std::make_unique<bdsmtest::OwnedCluster<T>>(cap, fs);
+  bdsm::Cluster<T>& cl = sc.cl();
   if (storage == Storage::layout_per_bank) cl.set_string_runs(false);
   REQUIRE(cl.add_bank(&sc.banks[0]->bank) == 0);
   for (int s = 0; s < 4; ++s) {
-    pm::CBString<T>* const str = sc.strings[static_cast<std::size_t>(s)].get();
+    bdsm::CBString<T>* const str = sc.strings[static_cast<std::size_t>(s)].get();
     if (hosts == Hosts::all || s % 2 == 0)
       REQUIRE(cl.add_string(str, 0, s, plans[static_cast<std::size_t>(s)].weight) == s);
     else
       REQUIRE(cl.add_string(str) == s);  // no host
   }
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
 }
 
 /// How a scene is brought back to rest: every bank cleared, or every mode set to rest one by
@@ -1411,10 +1412,10 @@ enum class Reset { clear, set_state };
 
 template <class T>
 void reset_scene(Scene<T>& sc, Reset how) {
-  std::vector<pm::ModalBank<T>*> banks;
+  std::vector<bdsm::ModalBank<T>*> banks;
   for (auto& b : sc.banks) banks.push_back(&b->bank);
   for (auto& s : sc.strings) banks.push_back(&s->bank());
-  for (pm::ModalBank<T>* b : banks) {
+  for (bdsm::ModalBank<T>* b : banks) {
     if (how == Reset::clear) {
       b->clear();
     } else {
@@ -1451,7 +1452,7 @@ void check_nonfinite(Hosts hosts, int interior, double bad, bool on_string, Rese
   bool went_nonfinite = false;
   for (int k = 0; k < reset_step + 250; ++k) {
     for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
-      pm::Cluster<T>& cl = sc->cl();
+      bdsm::Cluster<T>& cl = sc->cl();
       if (interior > 0 && k % 37 == 1) cl.external_string_effort(k % 4, 0, 0.3);
       if (k % 53 == 7) cl.external_bank_effort(0, k % 4, 0.05);
       if (k == bad_step) {
@@ -1541,10 +1542,10 @@ int check_flush(int interior, double scale, bool ftz) {
   build_board(per_bank, Storage::layout_per_bank, interior);
   bool subnormal = false;  // the scene starts with subnormal states in T
   for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
-    std::vector<pm::ModalBank<T>*> banks;
+    std::vector<bdsm::ModalBank<T>*> banks;
     for (auto& b : sc->banks) banks.push_back(&b->bank);
     for (auto& str : sc->strings) banks.push_back(&str->bank());
-    for (pm::ModalBank<T>* b : banks)
+    for (bdsm::ModalBank<T>* b : banks)
       for (int n = 0; n < b->modes(); ++n) {
         const double q = scale * (n + 1) * ((n % 3) - 1.0);
         b->set_state(n, q, -scale * 3.0 * (n + 2) * (n % 2 == 1 ? 1.0 : -1.0));
@@ -1555,15 +1556,15 @@ int check_flush(int interior, double scale, bool ftz) {
   long exact_diff = -1, sign_diff = -1;
   int sign_only_steps = 0;
   {
-    std::unique_ptr<pm::DenormalGuard> guard;
-    if (ftz) guard = std::make_unique<pm::DenormalGuard>();
-    if (pm::DenormalGuard::active() != ftz) {
+    std::unique_ptr<bdsm::DenormalGuard> guard;
+    if (ftz) guard = std::make_unique<bdsm::DenormalGuard>();
+    if (bdsm::DenormalGuard::active() != ftz) {
       WARN("flush-to-zero cannot be " << (ftz ? "set" : "cleared") << " on this target: scenario skipped");
       return 0;
     }
     for (int k = 0; k < 600; ++k) {
       for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
-        pm::Cluster<T>& cl = sc->cl();
+        bdsm::Cluster<T>& cl = sc->cl();
         if (interior > 0 && k % 41 == 3) cl.external_string_effort(k % 4, 0, scale * 10.0);
         if (k % 59 == 7) cl.external_bank_effort(0, k % 4, -scale * 5.0);
         cl.template step<false>();
@@ -1611,7 +1612,7 @@ namespace {
 
 /// Every mode's position and velocity and every port's free and end flows, as doubles.
 template <class T>
-std::vector<double> bank_snapshot(const pm::ModalBank<T>& b) {
+std::vector<double> bank_snapshot(const bdsm::ModalBank<T>& b) {
   std::vector<double> out;
   for (int k = 0; k < b.modes(); ++k) {
     out.push_back(b.position(k));
@@ -1640,26 +1641,26 @@ void check_bank_tails(bool ftz, long& compared, long& minus_zero, long& plus_zer
   const double fs = 48000.0;
   const T sub = std::numeric_limits<T>::denorm_min() * T(5);
   for (int P = 1; P <= 4; ++P) {
-    const int L = static_cast<int>(pm::ModalBank<T>::block_modes(P));
+    const int L = static_cast<int>(bdsm::ModalBank<T>::block_modes(P));
     for (int n = 1; n <= 3 * L; ++n) {
       INFO("ports " << P << ", modes " << n);
-      typename pm::StringLayout<T>::Capacity cap{1, n, 4};
-      pm::HeapArena la(pm::StringLayout<T>::required_bytes(cap));
-      pm::StringLayout<T> layout;
-      REQUIRE(layout.init(la, cap) == pm::Status::ok);
-      pm::CBString<T> blocked;
-      pm::CBString<T> arena_string;
-      pm::HeapArena aa(pm::CBString<T>::required_bytes(n, P - 1));
-      REQUIRE(blocked.init(layout, n, P - 1, fs) == pm::Status::ok);
-      REQUIRE(arena_string.init(aa, n, P - 1, fs) == pm::Status::ok);
-      const pm::StringPhysics sp = string_at(110.0, n);
-      REQUIRE(pm::string_mode_count(sp, fs) == n);
+      typename bdsm::StringLayout<T>::Capacity cap{1, n, 4};
+      bdsm::HeapArena la(bdsm::StringLayout<T>::required_bytes(cap));
+      bdsm::StringLayout<T> layout;
+      REQUIRE(layout.init(la, cap) == bdsm::Status::ok);
+      bdsm::CBString<T> blocked;
+      bdsm::CBString<T> arena_string;
+      bdsm::HeapArena aa(bdsm::CBString<T>::required_bytes(n, P - 1));
+      REQUIRE(blocked.init(layout, n, P - 1, fs) == bdsm::Status::ok);
+      REQUIRE(arena_string.init(aa, n, P - 1, fs) == bdsm::Status::ok);
+      const bdsm::StringPhysics sp = string_at(110.0, n);
+      REQUIRE(bdsm::string_mode_count(sp, fs) == n);
       std::vector<double> pos;
       for (int k = 0; k < P - 1; ++k) pos.push_back(0.11 + 0.21 * k);
-      REQUIRE(pm::configure_cb_string(blocked, sp, pos) == pm::Status::ok);
-      REQUIRE(pm::configure_cb_string(arena_string, sp, pos) == pm::Status::ok);
-      pm::ModalBank<T>& b = blocked.bank();
-      pm::ModalBank<T>& a = arena_string.bank();
+      REQUIRE(bdsm::configure_cb_string(blocked, sp, pos) == bdsm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(arena_string, sp, pos) == bdsm::Status::ok);
+      bdsm::ModalBank<T>& b = blocked.bank();
+      bdsm::ModalBank<T>& a = arena_string.bank();
       for (int step = 0; step < 8; ++step) {
         // The state: step 0 (+0, -0) in every mode; then every sign combination, small values and
         // subnormals by mode, shifted each step.
@@ -1714,7 +1715,7 @@ TEST_CASE("a layout string's own bank steps as an arena bank's at every tail len
     check_bank_tails<float>(false, compared, minus_zero, plus_zero);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_bank_tails<double>(true, compared, minus_zero, plus_zero);
     check_bank_tails<float>(true, compared, minus_zero, plus_zero);
   }
@@ -1774,23 +1775,23 @@ void check_blocked_forms(bool ftz, long& compared, long& differ) {
   const double huge = 0.5 * static_cast<double>(std::numeric_limits<T>::max());
   std::mt19937_64 rng(0x5b10c3dull + sizeof(T) + (ftz ? 1u : 0u));
   for (int P = 1; P <= 4; ++P) {
-    const std::size_t L = pm::ModalBank<T>::block_modes(P);
+    const std::size_t L = bdsm::ModalBank<T>::block_modes(P);
     for (int n = 1; n <= 24; ++n) {
       INFO("ports " << P << ", modes " << n);
-      typename pm::StringLayout<T>::Capacity cap{1, n, 4};
-      pm::HeapArena la(pm::StringLayout<T>::required_bytes(cap));
-      pm::StringLayout<T> layout;
-      REQUIRE(layout.init(la, cap) == pm::Status::ok);
-      pm::CBString<T> blocked;
-      pm::CBString<T> arena_string;
-      pm::HeapArena aa(pm::CBString<T>::required_bytes(n, P - 1));
-      REQUIRE(blocked.init(layout, n, P - 1, fs) == pm::Status::ok);
-      REQUIRE(arena_string.init(aa, n, P - 1, fs) == pm::Status::ok);
-      pm::ModalBank<T>& b = blocked.bank();
-      pm::ModalBank<T>& a = arena_string.bank();
+      typename bdsm::StringLayout<T>::Capacity cap{1, n, 4};
+      bdsm::HeapArena la(bdsm::StringLayout<T>::required_bytes(cap));
+      bdsm::StringLayout<T> layout;
+      REQUIRE(layout.init(la, cap) == bdsm::Status::ok);
+      bdsm::CBString<T> blocked;
+      bdsm::CBString<T> arena_string;
+      bdsm::HeapArena aa(bdsm::CBString<T>::required_bytes(n, P - 1));
+      REQUIRE(blocked.init(layout, n, P - 1, fs) == bdsm::Status::ok);
+      REQUIRE(arena_string.init(aa, n, P - 1, fs) == bdsm::Status::ok);
+      bdsm::ModalBank<T>& b = blocked.bank();
+      bdsm::ModalBank<T>& a = arena_string.bank();
       for (int trial = 0; trial < 3; ++trial) {
         for (int k = 0; k < n; ++k) {
-          pm::ModeCoeffs c;
+          bdsm::ModeCoeffs c;
           c.y0 = special_value(rng, tiny, huge);
           c.mass = 1.0 + k;
           c.stiffness = 1e3 * (k + 1);
@@ -1838,20 +1839,20 @@ void check_blocked_forms(bool ftz, long& compared, long& differ) {
             in_blocks = in_blocks && i0 == next && i0 % L == 0 && i0 < i1 && i1 - i0 <= L;
             next = i1;
             for (std::size_t i = i0; i < i1; ++i)
-              s_runs = pm::fmadd(b.position(static_cast<int>(i), acc), b.velocity(static_cast<int>(i), acc),
-                                 s_runs);
+              s_runs = bdsm::fmadd(b.position(static_cast<int>(i), acc), b.velocity(static_cast<int>(i), acc),
+                                   s_runs);
           });
           b.with_modes([&](auto acc) {
             for (std::size_t i = 0; i < M; ++i)
-              s_any = pm::fmadd(b.position(static_cast<int>(i), acc), b.velocity(static_cast<int>(i), acc),
-                                s_any);
+              s_any = bdsm::fmadd(b.position(static_cast<int>(i), acc), b.velocity(static_cast<int>(i), acc),
+                                  s_any);
           });
           int arena_runs = 0;
           a.with_mode_runs(M, [&](auto acc, std::size_t i0, std::size_t i1) {
             arena_runs += i0 == 0 && i1 == M ? 1 : 100;
             for (std::size_t i = i0; i < i1; ++i)
-              s_arena = pm::fmadd(a.position(static_cast<int>(i), acc), a.velocity(static_cast<int>(i), acc),
-                                  s_arena);
+              s_arena = bdsm::fmadd(a.position(static_cast<int>(i), acc),
+                                    a.velocity(static_cast<int>(i), acc), s_arena);
           });
           differ += in_blocks && next == M && arena_runs == 1 && same_value_bits(s_runs, s_any) &&
                             same_value_bits(s_runs, s_arena)
@@ -1876,7 +1877,7 @@ TEST_CASE(
     check_blocked_forms<float>(false, compared, differ);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_blocked_forms<double>(true, compared, differ);
     check_blocked_forms<float>(true, compared, differ);
   }

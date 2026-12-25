@@ -23,17 +23,17 @@
 
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
-#define PMTEST_COVERAGE_TSAN 1
+#define BDSMTEST_COVERAGE_TSAN 1
 #endif
 #endif
-#if defined(__SANITIZE_THREAD__) && !defined(PMTEST_COVERAGE_TSAN)
-#define PMTEST_COVERAGE_TSAN 1
+#if defined(__SANITIZE_THREAD__) && !defined(BDSMTEST_COVERAGE_TSAN)
+#define BDSMTEST_COVERAGE_TSAN 1
 #endif
 
-namespace pmtest {
+namespace bdsmtest {
 
 /// The least time a loop goes on for its coverage before it gives up [s].
-#if defined(PMTEST_COVERAGE_TSAN)
+#if defined(BDSMTEST_COVERAGE_TSAN)
 inline constexpr double kCoverageS = 10.0;
 #else
 inline constexpr double kCoverageS = 2.0;
@@ -62,4 +62,4 @@ class CoverageLoop {
   Clock::time_point until_;  ///< the loop goes on until then at least
 };
 
-}  // namespace pmtest
+}  // namespace bdsmtest

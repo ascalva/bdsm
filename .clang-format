@@ -15,7 +15,7 @@ IncludeCategories:
     Priority: 2
   - Regex: '^<.*>'
     Priority: 1
-  - Regex: '^"pm/'
+  - Regex: '^"bdsm/'
     Priority: 3
   - Regex: '.*'
     Priority: 4

@@ -42,7 +42,7 @@ def test_pluginval_sh_checks_a_pinned_sha256_on_every_ci_os(tmp_path: Path, unam
     download.mkdir(parents=True)
     archive = download / f"pluginval_{SYSTEMS[uname]}.zip"
     archive.write_bytes(b"not the pinned archive")
-    plugin = tmp_path / "PM Piano.vst3"
+    plugin = tmp_path / "BDSM Piano.vst3"
     plugin.mkdir()
 
     env = dict(os.environ)

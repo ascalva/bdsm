@@ -5,19 +5,19 @@
 # INVARIANT: every round renders every configuration once, in an order drawn anew, on a key of its
 #            own, and the table gives the rounds' lowest and median; it judges nothing and exits 0.
 # ENFORCED:  review: its numbers are report only (PROGRESS.md's P6.6 entry holds the first).
-# SEE:       bindings/python/key_pool.hpp (a key's pool), pools/include/pm/pools/park_wait.hpp
-#            (ParkWait); bench/pm_threads (the plug-in's real-time pool, whole scenes); ADR-0003 5.3
-#            and 5.7.
+# SEE:       bindings/python/key_pool.hpp (a key's pool), pools/include/bdsm/pools/park_wait.hpp
+#            (ParkWait); bench/bdsm_threads (the plug-in's real-time pool, whole scenes); ADR-0003
+#            5.3 and 5.7.
 """What `threads=` costs and gives a render of one key, report only.
 
     uv run python bench/render_threads.py [--rounds 5] [--seconds 5] [--threads 1,2,4,8]
 
-A render through pmcore runs on an offline pool, whose threads spin for a while on each wait and
+A render through bdsmcore runs on an offline pool, whose threads spin for a while on each wait and
 then park (ParkWait): the cost of a wait that parks, and of a wake, is what a real-time pool never
 pays. One string key has half a microsecond to two of work per sample, about what the joins of a
 sample cost, so its render gets slower with more threads. The table says by how much, and the key on
 the two-axis bridge, with the board's modes beside its own (about 2 microseconds), how far a larger
-load gets. A whole piano is measured once pmrender has one (ADR-0002 step A7).
+load gets. A whole piano is measured once bdsmrender has one (ADR-0002 step A7).
 
 The scenes: the string-key scenes' three keys (A0, C4, C7, one string each as in `scenes/`), a
 three-string C4 at the host rate and with 4 sub-steps, and the same key on the bridge with its board
@@ -41,7 +41,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import pmcore
+import bdsmcore
 
 FS = 48000.0
 
@@ -50,10 +50,10 @@ def _string_key(note: int, unison: int, substeps: int = 0) -> Callable[[int], An
     """A maker of string keys by their threads."""
 
     def make(threads: int) -> Any:
-        spec = pmcore.default_piano_key(note, FS)
+        spec = bdsmcore.default_piano_key(note, FS)
         spec.unison = unison
         spec.substeps = substeps
-        return pmcore.StringKey(spec, threads=threads)
+        return bdsmcore.StringKey(spec, threads=threads)
 
     return make
 
@@ -62,9 +62,9 @@ def _bridge_key(note: int, substeps: int = 0) -> Callable[[int], Any]:
     """A maker of keys on the two-axis bridge by their threads."""
 
     def make(threads: int) -> Any:
-        spec = pmcore.default_bridge_key(note, FS)
+        spec = bdsmcore.default_bridge_key(note, FS)
         spec.substeps = substeps
-        return pmcore.BridgeKey(spec, threads=threads)
+        return bdsmcore.BridgeKey(spec, threads=threads)
 
     return make
 
@@ -120,7 +120,7 @@ def main() -> None:
             results[name, n].append(_measure(SCENES[name], n, int(args.seconds * FS)))
         load.append(os.getloadavg()[0])
     print(
-        f"{args.rounds} rounds of {args.seconds:g} s of audio, {pmcore.sample_type()}; "
+        f"{args.rounds} rounds of {args.seconds:g} s of audio, {bdsmcore.sample_type()}; "
         f"1-minute load {min(load):.1f} to {max(load):.1f}; the lowest round / the median round\n"
     )
     print(

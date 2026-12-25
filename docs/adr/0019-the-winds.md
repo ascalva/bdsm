@@ -500,7 +500,7 @@ smoothed over 1 to 2 ms; the two changes to T17; the speed of sound as the tunin
 | DESIGN.md, voice pool, and percussion's "use the voice pool ... so nothing is recomputed" | "Retune by scaling a dimensionless mode table" | a table for each note; the pool comes after M9 |
 | DESIGN.md, mode discretization | | add: a mode of a tube carries relaxations for the walls' friction and heat; they are passive and take part in the step |
 | DESIGN.md, budgets | 8 voices 15% of a core | 8 clarinets some 100% on two threads; a loud trombone 32 to 49%, a loud horn 47 to 72% (estimates); set after step 4 |
-| DESIGN.md, M9 row and T17 | transfer-matrix bores and vector fitting, reed, lip and jet exciters, breath control, legato, voice pool, organ, brass spike, PM Winds target; T17 passes | the order of section 9, with the French horn; T17 with its two changes and W1 to W14; oboe and bassoon, organ and pool after M9 |
+| DESIGN.md, M9 row and T17 | transfer-matrix bores and vector fitting, reed, lip and jet exciters, breath control, legato, voice pool, organ, brass spike, BDSM Winds target; T17 passes | the order of section 9, with the French horn; T17 with its two changes and W1 to W14; oboe and bassoon, organ and pool after M9 |
 | DESIGN.md, M11 row | "threading ... for the kit and winds" | winds on several threads, one voice to a thread, come in M9 |
 | DESIGN.md, risks, "Brass brassiness" | M9 spike with two candidates | loud air along the tube, checked by W10 |
 

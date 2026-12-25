@@ -14,9 +14,9 @@
 //            the test that a scene's samples do not depend on the number of threads (tests/cpp/t21).
 // SEE:       cluster_job.hpp (a job, phase by phase); job_plan.hpp (how a cluster is cut into units);
 //            rt/executor.hpp and rt/sync.hpp (who runs a job, and the words the threads share);
-//            assembly_process.hpp (an assembly's work around its jobs); bench/pm_threads (the same jobs on a
-//            real-time pool: what more threads gain); ADR-0003 4.3 and 15.4; docs/PROGRESS.md, the entries of
-//            steps P3.3 (the job), P3.4 (the board's ranges) and P3.5 (the strings as units), for the
+//            assembly_process.hpp (an assembly's work around its jobs); bench/bdsm_threads (the same jobs on
+//            a real-time pool: what more threads gain); ADR-0003 4.3 and 15.4; docs/PROGRESS.md, the entries
+//            of steps P3.3 (the job), P3.4 (the board's ranges) and P3.5 (the strings as units), for the
 //            numbers.
 //
 // What a job is. ADR-0003 shares the work of a sample out to several threads, the participants. A job here is
@@ -94,25 +94,25 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "t21/builders.hpp"
 #include "t21/scenes.hpp"
 
 namespace {
 
-using S = pm::sample_t;  ///< the audio path's sample type
+using S = bdsm::sample_t;  ///< the audio path's sample type
 
 // ===========================================================================================================
 // Two clusters of piano size
@@ -124,24 +124,24 @@ using S = pm::sample_t;  ///< the audio path's sample type
 /// end_block(), for which an executor takes its participants in, as for a plug-in's block of audio. ex must
 /// outlive the binding, so the callers declare it before the scene: a cluster quiesces its executor when it
 /// goes, which is to wait until no thread is inside a job. A refusal ends the entry with an error.
-void run_mode(benchmark::State& state, pm::Cluster<S>& c, pm::rt::SerialExecutor& ex) {
+void run_mode(benchmark::State& state, bdsm::Cluster<S>& c, bdsm::rt::SerialExecutor& ex) {
   const auto m = state.range(1);
-  if (m == 1 && c.bind_executor<pm::rt::SerialSync>(ex) != pm::Status::ok) {
+  if (m == 1 && c.bind_executor<bdsm::rt::SerialSync>(ex) != bdsm::Status::ok) {
     state.SkipWithError("binding SerialSync was refused");
     return;
   }
-  if (m == 2 && c.bind_executor<pm::rt::SpinWait>(ex) != pm::Status::ok) {
+  if (m == 2 && c.bind_executor<bdsm::rt::SpinWait>(ex) != bdsm::Status::ok) {
     state.SkipWithError("binding SpinWait was refused");
     return;
   }
-  while (c.sample_time() % pm::kControlPeriod != 0) c.step<false>();  // a job starts at a tick
+  while (c.sample_time() % bdsm::kControlPeriod != 0) c.step<false>();  // a job starts at a tick
   std::uint64_t block = 0;
-  while (state.KeepRunningBatch(pm::kControlPeriod)) {
+  while (state.KeepRunningBatch(bdsm::kControlPeriod)) {
     if (m == 0) {
-      for (int i = 0; i < pm::kControlPeriod; ++i) c.step<false>();
+      for (int i = 0; i < bdsm::kControlPeriod; ++i) c.step<false>();
     } else {
       (void)ex.begin_block(++block, 1);  // one participant: the caller
-      if (c.run_job<false>(pm::kControlPeriod, 1) != pm::Status::ok) {
+      if (c.run_job<false>(bdsm::kControlPeriod, 1) != bdsm::Status::ok) {
         state.SkipWithError("a job was refused");
         break;
       }
@@ -157,11 +157,11 @@ void run_mode(benchmark::State& state, pm::Cluster<S>& c, pm::rt::SerialExecutor
 /// both 0 it is BM_DamperTypical/0's step (bench_dampers.cpp). There are no hammers, so no contact is solved.
 /// Not timed: the building and the binding.
 void BM_JobTypical(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  pm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
-  pm::t21::DampedStrings<S> sc(
-      pm::t21::piano_strings(true), 32, true, 0.0,
-      state.range(0) == 1 ? pm::t21::StringOrder::by_row : pm::t21::StringOrder::source);
+  bdsm::DenormalGuard guard;
+  bdsm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
+  bdsm::t21::DampedStrings<S> sc(
+      bdsm::t21::piano_strings(true), 32, true, 0.0,
+      state.range(0) == 1 ? bdsm::t21::StringOrder::by_row : bdsm::t21::StringOrder::source);
   if (!sc.ok || !sc.cluster.prepared()) {
     state.SkipWithError("the scene did not build");
     return;
@@ -176,10 +176,10 @@ BENCHMARK(BM_JobTypical)->ArgsProduct({{0, 1}, {0, 1, 2}})->Unit(benchmark::kMic
 /// of bench_core.cpp's BM_PianoScaleTwoAxisWired/230/48/1; the scene builds that entry's reverberant tail and
 /// microphones too, but nothing runs them here.
 void BM_JobWired(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  pm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
-  pm::t21::PianoScaleWired<S> w(
-      230, 48, true, state.range(0) == 1 ? pm::t21::StringOrder::by_row : pm::t21::StringOrder::source);
+  bdsm::DenormalGuard guard;
+  bdsm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
+  bdsm::t21::PianoScaleWired<S> w(
+      230, 48, true, state.range(0) == 1 ? bdsm::t21::StringOrder::by_row : bdsm::t21::StringOrder::source);
   if (!w.ok || !w.cluster.prepared()) {
     state.SkipWithError("the scene did not build");
     return;
@@ -192,13 +192,14 @@ BENCHMARK(BM_JobWired)->ArgsProduct({{0, 1}, {0, 1, 2}})->Unit(benchmark::kMicro
 /// BM_JobWired in the scene's own order with the board cut: r = range(0) ranges of its modes and r of its
 /// ports. The board's two passes are then 2 r units each, any participant's to take, and a sample has three
 /// phases more. One thread runs every unit, so against BM_JobWired/0/m this is what the cut costs; what it
-/// gains needs more threads (bench/pm_threads' load wired_rows_ranges). On 2026-12-21 a sample took 33.1 us
+/// gains needs more threads (bench/bdsm_threads' load wired_rows_ranges). On 2026-12-21 a sample took 33.1 us
 /// uncut, 33.8 with r = 2, 34.5 with r = 8 and 40.8 with r = 32 (m = 1; docs/PROGRESS.md, step P3.4's entry).
 void BM_JobWiredRanges(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  pm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
+  bdsm::DenormalGuard guard;
+  bdsm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
   const auto r = static_cast<int>(state.range(0));
-  pm::t21::PianoScaleWired<S> w(230, 48, true, pm::t21::StringOrder::source, 1, pm::t21::BoardSplit{r, r});
+  bdsm::t21::PianoScaleWired<S> w(230, 48, true, bdsm::t21::StringOrder::source, 1,
+                                  bdsm::t21::BoardSplit{r, r});
   // A plan may cut less than it was asked to, and then the entry's name would be wrong.
   if (!w.ok || !w.cluster.prepared() || w.cluster.job_plan().port_ranges() != r) {
     state.SkipWithError("the scene did not build split");
@@ -222,13 +223,13 @@ BENCHMARK(BM_JobWiredRanges)->ArgsProduct({{2, 8, 32}, {1, 2}})->Unit(benchmark:
 /// benchmark's error set, when the binding is refused. ex must outlive the binding: the callers declare it
 /// before the key.
 template <class Key>
-bool bind_mode(benchmark::State& state, Key& key, pm::rt::SerialExecutor& ex) {
+bool bind_mode(benchmark::State& state, Key& key, bdsm::rt::SerialExecutor& ex) {
   const auto m = state.range(0);
-  if (m == 1 && key.template bind_executor<pm::rt::SerialSync>(ex) != pm::Status::ok) {
+  if (m == 1 && key.template bind_executor<bdsm::rt::SerialSync>(ex) != bdsm::Status::ok) {
     state.SkipWithError("binding SerialSync was refused");
     return false;
   }
-  if (m == 2 && key.template bind_executor<pm::rt::SpinWait>(ex) != pm::Status::ok) {
+  if (m == 2 && key.template bind_executor<bdsm::rt::SpinWait>(ex) != bdsm::Status::ok) {
     state.SkipWithError("binding SpinWait was refused");
     return false;
   }
@@ -239,7 +240,7 @@ bool bind_mode(benchmark::State& state, Key& key, pm::rt::SerialExecutor& ex) {
 /// plug-in opens one for each block of audio. False, with the benchmark's error set, when a job was refused:
 /// process() would then have stepped the rest serially, and the time would be the wrong path's.
 template <class Key, class Render>
-bool block(benchmark::State& state, Key& key, pm::rt::SerialExecutor& ex, std::uint64_t& id,
+bool block(benchmark::State& state, Key& key, bdsm::rt::SerialExecutor& ex, std::uint64_t& id,
            Render&& render) {
   if (!key.executor_bound()) {
     render();
@@ -248,7 +249,7 @@ bool block(benchmark::State& state, Key& key, pm::rt::SerialExecutor& ex, std::u
   (void)ex.begin_block(++id, 1);
   render();
   ex.end_block();
-  if (key.last_job_status() != pm::Status::ok) {
+  if (key.last_job_status() != bdsm::Status::ok) {
     state.SkipWithError("a job was refused");
     return false;
   }
@@ -259,13 +260,13 @@ bool block(benchmark::State& state, Key& key, pm::rt::SerialExecutor& ex, std::u
 /// BM_StringKey/3/0 in bench_core.cpp, struck at velocity 100 every half second. 48 samples are two jobs, cut
 /// at the control tick between them. The strikes' contacts are in the time, and a small part of it.
 void BM_JobStringKey(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  pm::rt::SerialExecutor ex;  // before the key, which quiesces it at its end
-  pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
+  bdsm::DenormalGuard guard;
+  bdsm::rt::SerialExecutor ex;  // before the key, which quiesces it at its end
+  bdsm::StringKeySpec spec = bdsm::default_piano_key(60, 48000.0);
   spec.unison = 3;
-  pm::HeapArena arena(pm::StringKey<S>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<S>>();
-  if (key->init(arena, spec) != pm::Status::ok) {
+  bdsm::HeapArena arena(bdsm::StringKey<S>::required_bytes(spec));
+  auto key = std::make_unique<bdsm::StringKey<S>>();
+  if (key->init(arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("the key did not build");
     return;
   }
@@ -290,13 +291,13 @@ BENCHMARK(BM_JobStringKey)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond
 /// driver: at the end of each sample the driver copies what they read into a ring, and whoever claims the
 /// unit makes the outputs from the copies.
 void bridge_key_blocks(benchmark::State& state, int bound) {
-  pm::DenormalGuard guard;
-  pm::rt::SerialExecutor ex;  // before the key, which quiesces it at its end
-  pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+  bdsm::DenormalGuard guard;
+  bdsm::rt::SerialExecutor ex;  // before the key, which quiesces it at its end
+  bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, 48000.0);
   spec.key.max_participants = bound;
-  pm::HeapArena arena(pm::BridgeKey<S>::required_bytes(spec));
-  auto key = std::make_unique<pm::BridgeKey<S>>();
-  if (key->init(arena, spec) != pm::Status::ok) {
+  bdsm::HeapArena arena(bdsm::BridgeKey<S>::required_bytes(spec));
+  auto key = std::make_unique<bdsm::BridgeKey<S>>();
+  if (key->init(arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("the key did not build");
     return;
   }
@@ -328,21 +329,21 @@ BENCHMARK(BM_JobBridgeKeyTrailing)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond
 /// on the average over struck and quiet blocks. A block is four jobs. Each sub-stepped key is a unit of its
 /// own in three more kinds of phase: its start, its runs of sub-steps, and its commit.
 void BM_JobChord(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  pm::rt::SerialExecutor ex;  // before the chord, which quiesces it at its end
+  bdsm::DenormalGuard guard;
+  bdsm::rt::SerialExecutor ex;  // before the chord, which quiesces it at its end
   constexpr int kKeys = 10;
   constexpr int kBlock = 128;
-  pm::KeyChordSpec cs;
+  bdsm::KeyChordSpec cs;
   cs.fs = 48000.0;
   cs.keys = kKeys;
   for (int k = 0; k < kKeys; ++k) {
-    cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
-    cs.key[k].substeps = pm::substep_count(108 - k, cs.fs);
+    cs.key[k] = bdsm::default_piano_key(108 - k, cs.fs);
+    cs.key[k].substeps = bdsm::substep_count(108 - k, cs.fs);
     if (cs.key[k].substeps < 2) cs.key[k].substeps = 0;  // one sub-step: the host's rate itself
   }
-  pm::HeapArena arena(pm::KeyChord<S>::required_bytes(cs));
-  auto chord = std::make_unique<pm::KeyChord<S>>();
-  if (chord->init(arena, cs) != pm::Status::ok) {
+  bdsm::HeapArena arena(bdsm::KeyChord<S>::required_bytes(cs));
+  auto chord = std::make_unique<bdsm::KeyChord<S>>();
+  if (chord->init(arena, cs) != bdsm::Status::ok) {
     state.SkipWithError("the chord did not build");
     return;
   }
@@ -369,7 +370,7 @@ BENCHMARK(BM_JobChord)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
 // long enough for its claim, and for the phases that come with it in every sample: two more for strings as
 // units, three for ranges. These entries put the forms side by side, in jobs of 32 samples under SpinWait,
 // with one participant and with four. They are report only: how the engine's own pool does is
-// bench/pm_threads' to say.
+// bench/bdsm_threads' to say.
 
 /// The participants of one benchmark: the caller alone for P = 1; above, the caller and the P - 1 threads of
 /// a pool, which it owns. The pool's threads are ordinary ones, not real-time (its default setup), and wait
@@ -381,7 +382,7 @@ class Team {
     if (participants < 2) return;
     pool_ = std::make_unique<Pool>(participants);
     ok_ = static_cast<int>(std::thread::hardware_concurrency()) >= participants &&
-          pool_->start(pm::pools::WorkerSetup{}, participants - 1) == pm::Status::ok;
+          pool_->start(bdsm::pools::WorkerSetup{}, participants - 1) == bdsm::Status::ok;
   }
   /// Whether the participants are there. If not, the entry is skipped, not failed: a machine with fewer cores
   /// than participants has nothing to say here.
@@ -390,32 +391,33 @@ class Team {
     return ok_;
   }
   /// What a cluster binds to: the pool, or the caller alone.
-  pm::rt::Executor& executor() {
+  bdsm::rt::Executor& executor() {
     if (pool_ != nullptr) return *pool_;
     return serial_;
   }
 
  private:
-  using Pool = pm::pools::BlockPool<pm::rt::SpinWait>;  ///< threads that spin within a block, park between
-  pm::rt::SerialExecutor serial_;                       ///< the caller alone, for one participant
-  std::unique_ptr<Pool> pool_;                          ///< the pool, for more; else null
-  bool ok_ = true;                                      ///< enough cores, and the pool's threads started
+  using Pool =
+      bdsm::pools::BlockPool<bdsm::rt::SpinWait>;  ///< threads that spin within a block, park between
+  bdsm::rt::SerialExecutor serial_;                ///< the caller alone, for one participant
+  std::unique_ptr<Pool> pool_;                     ///< the pool, for more; else null
+  bool ok_ = true;                                 ///< enough cores, and the pool's threads started
 };
 
 /// Step cluster c in jobs of 32 samples with all of the team's participants, for the benchmark's iterations,
 /// a sample each. The whole run is one executor block, so no thread of the pool parks between two jobs: a
 /// plug-in's threads park between its blocks of audio, and what it costs to wake them is not in these times.
-void run_jobs(benchmark::State& state, pm::Cluster<S>& c, Team& team) {
-  pm::rt::Executor& ex = team.executor();
+void run_jobs(benchmark::State& state, bdsm::Cluster<S>& c, Team& team) {
+  bdsm::rt::Executor& ex = team.executor();
   const int p = ex.max_participants();
-  if (c.bind_executor<pm::rt::SpinWait>(ex) != pm::Status::ok) {
+  if (c.bind_executor<bdsm::rt::SpinWait>(ex) != bdsm::Status::ok) {
     state.SkipWithError("the binding was refused");
     return;
   }
-  while (c.sample_time() % pm::kControlPeriod != 0) c.step<false>();  // a job starts at a tick
+  while (c.sample_time() % bdsm::kControlPeriod != 0) c.step<false>();  // a job starts at a tick
   (void)ex.begin_block(1, p);
-  while (state.KeepRunningBatch(pm::kControlPeriod)) {
-    if (c.run_job<false>(pm::kControlPeriod, p) != pm::Status::ok) {
+  while (state.KeepRunningBatch(bdsm::kControlPeriod)) {
+    if (c.run_job<false>(bdsm::kControlPeriod, p) != bdsm::Status::ok) {
       state.SkipWithError("a job was refused");
       break;
     }
@@ -430,15 +432,16 @@ void run_jobs(benchmark::State& state, pm::Cluster<S>& c, Team& team) {
 /// sample instead of three; 2, every string is cut into up to 2 ranges of modes and 2 of ports (six phases).
 /// range(1) = P participants.
 void BM_JobTypicalForms(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const auto p = static_cast<int>(state.range(1));
   Team team(p);
   if (!team.ready(state)) return;
-  pm::t21::StringOptions o;
+  bdsm::t21::StringOptions o;
   o.units = state.range(0) == 1;
   if (state.range(0) == 2) o.mode_ranges = o.port_ranges = 2;
-  pm::t21::DampedStrings<S> sc(pm::t21::piano_strings(true), 32, true, 0.0, pm::t21::StringOrder::by_row, p,
-                               {}, pm::t21::DampedStrings<S>::kBoardModes, o);
+  bdsm::t21::DampedStrings<S> sc(bdsm::t21::piano_strings(true), 32, true, 0.0,
+                                 bdsm::t21::StringOrder::by_row, p, {},
+                                 bdsm::t21::DampedStrings<S>::kBoardModes, o);
   // The plan must have taken the form asked for: otherwise the time would be the rows' under another name.
   if (!sc.ok || !sc.cluster.prepared() || (sc.cluster.job_plan().string_units() > 0) != o.units ||
       (sc.cluster.job_plan().string_port_ranges() > 0) != o.split()) {
@@ -454,46 +457,46 @@ BENCHMARK(BM_JobTypicalForms)->ArgsProduct({{0, 1, 2}, {1, 4}})->Unit(benchmark:
 /// per string. range(1) = P. A whole assembly, so its hooks and its contacts are in the time. Each string has
 /// its modes in arrays of its own, where the piano's host-rate strings lie side by side in one layout.
 void BM_JobChordForms(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const auto p = static_cast<int>(state.range(1));
   Team team(p);
   if (!team.ready(state)) return;
   constexpr int kNotes[] = {36, 43, 48, 52, 55, 60, 64, 67, 72, 76};
-  pm::KeyChordSpec cs;
+  bdsm::KeyChordSpec cs;
   cs.fs = 48000.0;
   cs.keys = 10;
   cs.max_participants = p;
   cs.string_units = state.range(0) == 1;
   for (int k = 0; k < cs.keys; ++k) {
-    cs.key[k] = pm::default_piano_key(kNotes[k], cs.fs);
+    cs.key[k] = bdsm::default_piano_key(kNotes[k], cs.fs);
     cs.key[k].substeps = 0;
     cs.key[k].unison = 3;
   }
-  pm::HeapArena arena(pm::KeyChord<S>::required_bytes(cs));
-  auto chord = std::make_unique<pm::KeyChord<S>>();
-  if (chord->init(arena, cs) != pm::Status::ok ||
+  bdsm::HeapArena arena(bdsm::KeyChord<S>::required_bytes(cs));
+  auto chord = std::make_unique<bdsm::KeyChord<S>>();
+  if (chord->init(arena, cs) != bdsm::Status::ok ||
       (chord->cluster().job_plan().string_units() > 0) != cs.string_units) {
     state.SkipWithError("the chord did not build in its form");
     return;
   }
-  pm::rt::Executor& ex = team.executor();
-  if (chord->bind_executor<pm::rt::SpinWait>(ex) != pm::Status::ok) {
+  bdsm::rt::Executor& ex = team.executor();
+  if (chord->bind_executor<bdsm::rt::SpinWait>(ex) != bdsm::Status::ok) {
     state.SkipWithError("the binding was refused");
     return;
   }
-  float out[pm::kControlPeriod];
+  float out[bdsm::kControlPeriod];
   std::int64_t n = 0;
   (void)ex.begin_block(1, p);
-  while (state.KeepRunningBatch(pm::kControlPeriod)) {
-    if (n % 24000 < pm::kControlPeriod)  // the batch that begins each half second
+  while (state.KeepRunningBatch(bdsm::kControlPeriod)) {
+    if (n % 24000 < bdsm::kControlPeriod)  // the batch that begins each half second
       for (int k = 0; k < cs.keys; ++k) chord->strike_velocity(k, 100.0);
-    chord->process(out, pm::kControlPeriod);
-    if (chord->last_job_status() != pm::Status::ok) {
+    chord->process(out, bdsm::kControlPeriod);
+    if (chord->last_job_status() != bdsm::Status::ok) {
       state.SkipWithError("a job was refused");
       break;
     }
-    n += pm::kControlPeriod;
-    benchmark::DoNotOptimize(out[pm::kControlPeriod - 1]);
+    n += bdsm::kControlPeriod;
+    benchmark::DoNotOptimize(out[bdsm::kControlPeriod - 1]);
   }
   ex.end_block();
   chord->unbind_executor();
@@ -506,17 +509,17 @@ BENCHMARK(BM_JobChordForms)->ArgsProduct({{0, 1}, {1, 4}})->Unit(benchmark::kMic
 /// ports, not more modes.) range(0) = r: each string in up to r ranges of modes and at most 3 of ports; 1:
 /// rows. range(1) = P.
 void BM_JobLongStrings(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const auto p = static_cast<int>(state.range(1));
   Team team(p);
   if (!team.ready(state)) return;
-  using pm::t21::TypicalVariant;
-  pm::t21::StringOptions o = pm::t21::typical_options(TypicalVariant::split_long);
+  using bdsm::t21::TypicalVariant;
+  bdsm::t21::StringOptions o = bdsm::t21::typical_options(TypicalVariant::split_long);
   o.mode_ranges = static_cast<int>(state.range(0));
   o.port_ranges = std::min(o.mode_ranges, 3);
-  pm::t21::DampedStrings<S> sc(pm::t21::typical_strings(TypicalVariant::split_long), 32, true, 0.0,
-                               pm::t21::StringOrder::source, p, {}, pm::t21::DampedStrings<S>::kBoardModes,
-                               o);
+  bdsm::t21::DampedStrings<S> sc(bdsm::t21::typical_strings(TypicalVariant::split_long), 32, true, 0.0,
+                                 bdsm::t21::StringOrder::source, p, {},
+                                 bdsm::t21::DampedStrings<S>::kBoardModes, o);
   // The plan must have cut the strings where it was asked to, and only there.
   if (!sc.ok || !sc.cluster.prepared() || (sc.cluster.job_plan().string_mode_ranges() > 0) != o.split()) {
     state.SkipWithError("the scene did not build split");

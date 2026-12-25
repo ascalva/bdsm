@@ -7,46 +7,46 @@ cmake_minimum_required(VERSION 3.25)
 # binaries then load on no older macOS, and a call to an API newer than the minimum goes unnoticed,
 # where at 11.0 it warns (-Wunguarded-availability-new; an error under -Werror). Set before
 # project(), as a cache entry (CMake's documented means), so that every target of every build tree
-# is built alike: the core, the tests, the benchmarks, pmcore and the plugins. A value given with -D
+# is built alike: the core, the tests, the benchmarks, bdsmcore and the plugins. A value given with -D
 # is kept; an empty one is replaced, since CMake left the entry empty in every tree configured
 # before this default. The MACOSX_DEPLOYMENT_TARGET environment variable is not read.
-# pyproject.toml repeats the value for pmcore's wheel tag. Other platforms ignore it.
+# pyproject.toml repeats the value for bdsmcore's wheel tag. Other platforms ignore it.
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING
       "Oldest macOS the binaries run on (ADR-0003 5.6: 11.0; empty means 11.0)" FORCE)
 endif()
 
-project(pm_engine VERSION 0.1.0 DESCRIPTION "Physical-modeling instrument engine" LANGUAGES CXX)
+project(bdsm_engine VERSION 0.1.0 DESCRIPTION "Physical-modeling instrument engine" LANGUAGES CXX)
 
-option(PM_BUILD_TESTS "Build the Catch2 test suite" ON)
-option(PM_BUILD_BENCH "Build the Google Benchmark suite" ON)
-option(PM_BUILD_PYTHON "Build the pmcore Python module" OFF)
-option(PM_FLOAT "Use float in the audio path: the non-default float configuration (the default is double)" OFF)
-option(PM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
-option(PM_WERROR "Treat warnings as errors" OFF)
-option(PM_BUILD_PLUGINS "Build the JUCE plugins (PM Piano) and, with PM_BUILD_TESTS, their tests; fetches JUCE" OFF)
-set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined', 'realtime' or 'thread'")
-# The SIMD layer's instruction-set level (core/include/pm/simd/simd.hpp; ADR-0003 2.5 and 6.2):
+option(BDSM_BUILD_TESTS "Build the Catch2 test suite" ON)
+option(BDSM_BUILD_BENCH "Build the Google Benchmark suite" ON)
+option(BDSM_BUILD_PYTHON "Build the bdsmcore Python module" OFF)
+option(BDSM_FLOAT "Use float in the audio path: the non-default float configuration (the default is double)" OFF)
+option(BDSM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
+option(BDSM_WERROR "Treat warnings as errors" OFF)
+option(BDSM_BUILD_PLUGINS "Build the JUCE plugins (BDSM Piano) and, with BDSM_BUILD_TESTS, their tests; fetches JUCE" OFF)
+set(BDSM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined', 'realtime' or 'thread'")
+# The SIMD layer's instruction-set level (core/include/bdsm/simd/simd.hpp; ADR-0003 2.5 and 6.2):
 # one per build, chosen here, never at run time. native: the target's floor (NEON on arm64, SSE2
 # on x86-64, the scalar backend elsewhere); scalar: the scalar reference backend everywhere;
 # avx2: x86-64 with AVX2 and FMA (-mavx2 -mfma on every target of the build). CI checks the AVX2
 # backend against the scalar reference in every x86 job (tests/cpp: test_simd_avx2) without
 # building at this level: with FMA, GCC and the macOS SDK fuse x86's multiply-adds, which changes
 # x86 results once, ADR-0003 Q9's Level-1 step through the accuracy gate; M11 tunes AVX2.
-set(PM_SIMD_LEVEL "native" CACHE STRING "SIMD instruction-set level: native, scalar or avx2")
-set_property(CACHE PM_SIMD_LEVEL PROPERTY STRINGS native scalar avx2)
-if(NOT PM_SIMD_LEVEL MATCHES "^(native|scalar|avx2)$")
-  message(FATAL_ERROR "PM_SIMD_LEVEL is '${PM_SIMD_LEVEL}': native, scalar or avx2")
+set(BDSM_SIMD_LEVEL "native" CACHE STRING "SIMD instruction-set level: native, scalar or avx2")
+set_property(CACHE BDSM_SIMD_LEVEL PROPERTY STRINGS native scalar avx2)
+if(NOT BDSM_SIMD_LEVEL MATCHES "^(native|scalar|avx2)$")
+  message(FATAL_ERROR "BDSM_SIMD_LEVEL is '${BDSM_SIMD_LEVEL}': native, scalar or avx2")
 endif()
 
-# The audio path is double unless PM_FLOAT is ON (decided 2026-12-07; PROGRESS open question
-# 23). PM_DOUBLE, which selected double while float was the default, is gone: a tree
+# The audio path is double unless BDSM_FLOAT is ON (decided 2026-12-07; PROGRESS open question
+# 23). BDSM_DOUBLE, which selected double while float was the default, is gone: a tree
 # configured before the switch still holds it in its cache, and an old command line may pass
-# it. It is dropped either way, so the tree builds the default unless PM_FLOAT says otherwise.
-if(DEFINED CACHE{PM_DOUBLE})
-  message(STATUS "PM_DOUBLE is ignored and dropped from the cache: the audio path is double by "
-                 "default, and -DPM_FLOAT=ON selects float")
-  unset(PM_DOUBLE CACHE)
+# it. It is dropped either way, so the tree builds the default unless BDSM_FLOAT says otherwise.
+if(DEFINED CACHE{BDSM_DOUBLE})
+  message(STATUS "BDSM_DOUBLE is ignored and dropped from the cache: the audio path is double by "
+                 "default, and -DBDSM_FLOAT=ON selects float")
+  unset(BDSM_DOUBLE CACHE)
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -58,18 +58,18 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-include(PmCompilerOptions)
-include(PmSimdLevel)
+include(BdsmCompilerOptions)
+include(BdsmSimdLevel)
 
 # JUCE compiles C sources and requires the top-level project to enable C. Only the plugins
 # need it: the core, its tests and the Cortex-M7 build stay C++ only.
-if(PM_BUILD_PLUGINS AND NOT PM_EMBEDDED)
+if(BDSM_BUILD_PLUGINS AND NOT BDSM_EMBEDDED)
   enable_language(C)
 endif()
 
 add_subdirectory(core)
 
-if(PM_EMBEDDED)
+if(BDSM_EMBEDDED)
   add_subdirectory(tests/embedded)
   return()
 endif()
@@ -77,29 +77,29 @@ endif()
 # Header-only pool parts outside the core (ParkWait: atomic wait, which 5.1 keeps out of core/).
 add_subdirectory(pools)
 
-if(PM_BUILD_TESTS)
+if(BDSM_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests/cpp)
 endif()
 
-if(PM_BUILD_BENCH)
+if(BDSM_BUILD_BENCH)
   add_subdirectory(bench)
 endif()
 
-if(PM_BUILD_PYTHON)
-  # pmcore is a shared module, so the static core linked into it must be position-
+if(BDSM_BUILD_PYTHON)
+  # bdsmcore is a shared module, so the static core linked into it must be position-
   # independent. Nothing else needs PIC, and the Cortex-M7 firmware must not have it.
-  set_property(TARGET pm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
+  set_property(TARGET bdsm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
   add_subdirectory(bindings/python)
 endif()
 
 # The plugins (plugin/) are the only targets that use JUCE; the core never includes it.
 # VST3 and AU binaries are shared modules, so the static core linked into them must be
 # position-independent too (Linux; macOS and Windows code is anyway).
-if(PM_BUILD_PLUGINS)
-  set_property(TARGET pm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
+if(BDSM_BUILD_PLUGINS)
+  set_property(TARGET bdsm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
   add_subdirectory(plugin)
-  if(PM_BUILD_TESTS)
+  if(BDSM_BUILD_TESTS)
     add_subdirectory(tests/plugin)
   endif()
 endif()

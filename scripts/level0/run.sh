@@ -17,8 +17,8 @@
 #      dv mode by mode; of a layout segment its modes, and whether its padding is inert, so that
 #      trees that pad segments to different lengths compare), so the two trees' digests compare
 #      whichever patch each took. Then the test suite
-#      built with -DPM_KERNEL_DIGEST=1 in the double default and in the float configuration
-#      (PM_FLOAT), and every ctest test run in its own process (those ctest runs alone, RUN_SERIAL,
+#      built with -DBDSM_KERNEL_DIGEST=1 in the double default and in the float configuration
+#      (BDSM_FLOAT), and every ctest test run in its own process (those ctest runs alone, RUN_SERIAL,
 #      alone after the others): digests.py ctest records each test's exit status and the digest of
 #      every string-kernel pass it made;
 #   2. Leg B's scene digest (scene_digest.cpp, P3.1) built without the hook against each tree's
@@ -30,7 +30,7 @@
 #      cast) as a digest of their own, where the tree's process() takes one (P3.3 on): compared
 #      where both trees' records carry it, listed where one does; where the trees differ,
 #      digests.py localize names the first value that differs;
-#   3. pmcore built without the hook (uv sync, each tree its own environment) and every reference
+#   3. bdsmcore built without the hook (uv sync, each tree its own environment) and every reference
 #      scene rendered in double and in float, the MIDI scenes with tests/python/data's T19 files:
 #      digests.py render records the SHA-256 of each output and telemetry array;
 #   4. every pair compared (digests.py compare); the base is run twice for the test digests and the
@@ -54,7 +54,7 @@
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 (pre-fetched Catch2 sources, for offline builds);
 # LEVEL0_BUILD_TYPE (the tests' CMAKE_BUILD_TYPE, RelWithDebInfo by default: Release for -O3);
 # LEVEL0_CMAKE_ARGS (more configure arguments, split at spaces: CMAKE_CXX_COMPILER for another
-# compiler); LEVEL0_RENDERS=0 (no pmcore or renders: for builds other than the reference's);
+# compiler); LEVEL0_RENDERS=0 (no bdsmcore or renders: for builds other than the reference's);
 # LEVEL0_TESTS=0 (no test digests: the scene digests and renders alone, no patch applied, so that a
 # base older than both patches' call sites compares too); LEVEL0_SCENES=0 (no scene digests);
 # LEVEL0_SCENE_LENGTH (the scenes' length: quick, the default, tsan or full);
@@ -119,8 +119,8 @@ if [ "${LEVEL0_TESTS:-1}" = 1 ]; then
       [ "$c" = float ] && fl=ON
       b="$WORK/build-$t-$c"
       echo "=== build $t ($c)"
-      cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DPM_BUILD_TESTS=ON -DPM_BUILD_BENCH=OFF \
-        -DPM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DPM_KERNEL_DIGEST=1 ${CFG[@]+"${CFG[@]}"} > "$WORK/out/config-$t-$c.log" 2>&1 &&
+      cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DBDSM_BUILD_TESTS=ON -DBDSM_BUILD_BENCH=OFF \
+        -DBDSM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DBDSM_KERNEL_DIGEST=1 ${CFG[@]+"${CFG[@]}"} > "$WORK/out/config-$t-$c.log" 2>&1 &&
         cmake --build "$b" -j "$JOBS" > "$WORK/out/build-$t-$c.log" 2>&1 || { echo "build failed: $WORK/out/build-$t-$c.log"; exit 1; }
       python3 "$SCRIPTS/digests.py" ctest --build "$b" --out "$WORK/out/ctest-$t-$c.json" -j "$JOBS" ||
         { echo "digests.py ctest failed: $b"; exit 1; }
@@ -174,7 +174,7 @@ if [ "${LEVEL0_RENDERS:-1}" = 0 ]; then
 fi
 MIDI=(--midi "$REPO/tests/python/data/t19_typical.mid" --midi "$REPO/tests/python/data/t19_dense.mid")
 for t in base work; do
-  echo "=== pmcore and renders: $t"
+  echo "=== bdsmcore and renders: $t"
   (cd "$WORK/$t-render" && uv sync > "$WORK/out/uv-$t.log" 2>&1 &&
     uv run --no-sync python "$SCRIPTS/digests.py" render --scenes "$REPO/scenes" "${MIDI[@]}" \
       --out "$WORK/out/render-$t.json" > "$WORK/out/render-$t.log" 2>&1) || { echo "render failed: $WORK/out/render-$t.log"; status=1; }

@@ -1,4 +1,4 @@
-# Physical Modeling Engine — Design & Claude Code Brief
+# Bounded Dissipative Solver and Modeler (BDSM) — Design & Claude Code Brief
 
 Nov 29, 2026 · @Alberto Serrano-Calva
 
@@ -43,7 +43,7 @@ Then wait for my review.
 
 ## Product summary
 
-One modal physics engine (`pm`) drives three instrument assemblies and an effect, all built from the same parts: resonators with ports, exciters, and junctions solved every sample. Nothing is sample playback; every sound is computed from physical parameters.
+One modal physics engine (`bdsm`) drives three instrument assemblies and an effect, all built from the same parts: resonators with ports, exciters, and junctions solved every sample. Nothing is sample playback; every sound is computed from physical parameters.
 
 **Goals**
 
@@ -83,7 +83,7 @@ Heavy physics runs offline or on a background thread; the audio thread only runs
 
 ```text
 Off the audio thread
-  Python tools (FEM, bore impedance, calibration -> .pmt tables)
+  Python tools (FEM, bore impedance, calibration -> .bdsmt tables)
     -> Scene graph (JSON: assembly, objects, params; tables referenced by hash)
     -> Compiler (background: flat arrays, junction matrices, atomic swap)
        == plan swap ==>
@@ -518,10 +518,10 @@ Four plugin targets share one core and one plugin template, so each keeps a stab
 
 | Target | Type | Inputs | Outputs |
 | --- | --- | --- | --- |
-| PM Piano | instrument | MIDI, stereo sidechain | stereo, and four optional stereo outputs for the microphone pairs |
-| PM Kit | instrument | MIDI and MPE, sidechain | stereo, optional per-drum and per-mic outs |
-| PM Winds | instrument | MIDI and MPE, sidechain | stereo |
-| PM Resonator FX | audio effect | stereo audio plus MIDI | stereo |
+| BDSM Piano | instrument | MIDI, stereo sidechain | stereo, and four optional stereo outputs for the microphone pairs |
+| BDSM Kit | instrument | MIDI and MPE, sidechain | stereo, optional per-drum and per-mic outs |
+| BDSM Winds | instrument | MIDI and MPE, sidechain | stereo |
+| BDSM Resonator FX | audio effect | stereo audio plus MIDI | stereo |
 
 - JUCE 9 through CMake, pinned (9.0.6 at M3: FetchContent with a URL hash; `FETCHCONTENT_SOURCE_DIR_JUCE` for offline builds). Formats: VST3, AU on macOS, Standalone. CLAP later through clap-juce-extensions, or native JUCE support if it exists by then. No AAX.
 - JUCE is used under its AGPLv3 option. The project is AGPL-3.0-or-later (LICENSE), so plugin binaries are distributed under the AGPLv3 with their source.
@@ -536,18 +536,18 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 
 **Tools**
 
-- Environment: uv, Python 3.12, scikit-build-core with pybind11 for the `pmcore` module.
+- Environment: uv, Python 3.12, scikit-build-core with pybind11 for the `bdsmcore` module.
 - `tools/body`: the piano's body by finite elements of our own: layers of orthotropic wood, polynomials of fifth or sixth degree, ribs and bridges as bodies, on the sparse solver of macOS or SciPy's (ADR-0010).
 - `tools/fem`: scikit-fem modal analysis of plates, membranes, bars and shells. Writes frequencies, damping, mode shapes sampled on port grids (for the piano board, at each string's cap point), and radiation weights.
 - `tools/air`: the air round the piano by boundary elements (lid, rim, floor) and straight lines above, and the builder of the microphones' filters, which also needs the board's mode shapes over its face (ADR-0007).
 - `tools/impedance`: from an instrument's drawing the modes of its bore with every opening shut, what the omitted modes leave between the ports and the walls' relaxations; and, as the check, transfer matrices for every fingering (ADR-0019).
 - `tools/calibrate`: partial tracking on reference recordings, fitting f0, B, per-partial decay and two-stage decay per note. Use permissively licensed sources (for example the Salamander Grand Piano, CC-BY) or your own recordings.
-- `tools/render`: `pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]`, plus spectrogram and partial plots.
+- `tools/render`: `bdsmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]`, plus spectrogram and partial plots.
 - `tools/analysis`: the feature extractors tests use: partial frequencies and cents error, T60 per partial, spectral centroid, loudness (EBU R128 via pyloudnorm), contact duration from telemetry, pitch glide.
 
 **Formats**
 
-- Mode tables: `.pmt` binary (magic, version, counts, physical units independent of sample rate; float64 arrays) with a JSON sidecar. Each mode's role (ADR-0005) is stored with its mode, one byte per mode, rate-free; the factor it selects is computed per rate at plan time. Content-hashed. Small tables are committed. Large ones are computed by a script in the repository, published with a release and found by the hash of their input (ADR-0010).
+- Mode tables: `.bdsmt` binary (magic, version, counts, physical units independent of sample rate; float64 arrays) with a JSON sidecar. Each mode's role (ADR-0005) is stored with its mode, one byte per mode, rate-free; the factor it selects is computed per rate at plan time. Content-hashed. Small tables are committed. Large ones are computed by a script in the repository, published with a release and found by the hash of their input (ADR-0010).
 - Scenes and presets: JSON validated by JSON Schema, referencing tables by hash.
 - Determinism: seeded RNG per instance; renders are bit-identical on the same platform (architecture, OS math library version, compiler and flags), for any thread count and any block size (ADR-0003).
 
@@ -567,10 +567,10 @@ The piano sets the budget: about 24.5k string modes plus 300 board and case mode
 
 **Rules**
 
-- No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except, outside the per-sample loop: one wake of parked workers per block on the audio thread for each group of workers (a second group only with the live board, ADR-0012), from one reviewed function; at most one park per block on each worker; and on macOS the workers' workgroup calls that ADR-0003 5.8 names (the private interval's start and finish by its driver, once each per block, and a workgroup join and leave at a worker's start, at a workgroup change and at its stop). Pools that are not real time (the offline bounce, pmrender, pmcore) may also park and wake within a block (ADR-0003 5.2). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread.
+- No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except, outside the per-sample loop: one wake of parked workers per block on the audio thread for each group of workers (a second group only with the live board, ADR-0012), from one reviewed function; at most one park per block on each worker; and on macOS the workers' workgroup calls that ADR-0003 5.8 names (the private interval's start and finish by its driver, once each per block, and a workgroup join and leave at a worker's start, at a workgroup change and at its stop). Pools that are not real time (the offline bounce, bdsmrender, bdsmcore) may also park and wake within a block (ADR-0003 5.2). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread.
 - Mark process functions `[[clang::nonblocking]]` and the job functions workers run; CI runs them under RealtimeSanitizer with parking workers, the wake exempted by name, and checks system calls per thread.
 - Struct-of-arrays layout, double, contiguous mode coefficients; skip sleeping resonators.
-- SIMD through a thin in-house wrapper (`core/simd/`) with scalar (reference and Cortex-M), NEON and AVX2 backends, chosen at compile time, one instruction-set level per build; its multiply-add follows `pm::fmadd`; lane order written in the source (ADR-0003). No third-party SIMD dependency in the core.
+- SIMD through a thin in-house wrapper (`core/simd/`) with scalar (reference and Cortex-M), NEON and AVX2 backends, chosen at compile time, one instruction-set level per build; its multiply-add follows `bdsm::fmadd`; lane order written in the source (ADR-0003). No third-party SIMD dependency in the core.
 - Flush denormals to zero on every platform and on every thread that runs audio work: participants load the audio thread's control register at each job and restore their own at its end.
 - Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, a large bank by ranges of its modes and of its ports, and one string's work by ranges of its modes where it needs it, every cross-string sum runs whole on one thread in plan order. The threads meet twice in a block of 16 samples, and within each sample only while hammers or loud strings are in play (ADR-0017). The coupling stays per sample with no delay, and the output is bit-identical for any thread count, one included (ADR-0003). On the live board the sums over strings run in eight groups fixed by the plan, added in one order, and a second group of threads advances the board's modes in blocks of four samples, one block ahead; the forces of the samples in between reach the shared points directly, so no coupling is delayed (ADR-0012). The Cortex-M7 build runs one thread.
 - HQ mode: 2x internal rate for offline bounces and contact-heavy scenes.
@@ -604,7 +604,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T16 | Cymbal | ff: energy above 5 kHz peaks 10-100 ms after the strike; pp: no delayed peak |
 | T17 | Reed | clarinet, low register, heard at the reed: even harmonics at least 10 dB below odd for harmonics 1-5; a clear oscillation threshold; pitch against breath as measured on real clarinets; and W1 to W14 of ADR-0019 section 10 |
 | T18 | Plugin validation | pluginval strictness 8 in CI (10 before release); auval on macOS |
-| T19 | Performance | benchmarks within the budgets; regressions above 15% fail the strict benchmark job on the reference machine (`scripts/ci_local.sh bench` with `PM_BENCH_STRICT=1`); hosted CI reports them |
+| T19 | Performance | benchmarks within the budgets; regressions above 15% fail the strict benchmark job on the reference machine (`scripts/ci_local.sh bench` with `BDSM_BENCH_STRICT=1`); hosted CI reports them |
 | T20 | Golden renders | feature vectors of reference scenes stay within tolerance across commits |
 | T21 | Thread-count invariance | renders, final states, audits and the double intermediates bit-identical to the serial step for 1, 2, 3, 4, 6 and 8 threads and random row assignments, on a scene list each piano step extends; blocks themselves are judged against the frozen per-sample step by ADR-0003's accuracy gate (ADR-0017); with the stretch force (ADR-0006): a loud chord, a loud key with small steps and a release are bit-identical at 1, 2, 3, 4, 6 and 8 threads and for blocks of 1 to 1,024 samples; with motion along the string (ADR-0009): a loud bass chord is bit-identical at 1 to 8 threads |
 | T22 | Mode anchors | per table and rate: static-anchored modes' poles bit-identical to pole matching and their static compliance within 1e-12 of the physical one; resonance-anchored modes, their weights scaled by sqrt(1 + (T Omega_n / 2)^2) with Omega_n the pole design's mapped frequency, with a peak conductance sigma T / tanh(sigma T) times the continuous mode's peak within 1e-9, every mode to 0.45 fs; synthetic elements' and overdamped physical elements' resistance, stiffness and mass within 1e-12 (T1's T60 holds on such an element's real poles with abs(s) T / 2 up to 0.17; it has no resonance for T1's frequency); the static compliance within 1e-12 at every port pair of each bank whose modes are all static-anchored or whose port spring carries the static correction (to the projection's reported residual where it binds), while banks whose ports are resonance-anchored or plain with no such spring are tested by their per-mode closed forms; against the same modal model, every entry (i, j) of a static-anchored bank's mobility matrix, driving points and transfers, within its closed-form bound at every drive frequency up to 0.45 fs (u = omega T / 2 for a drive at angular frequency omega), sum over modes of (1 - u/tan u + sigma_n T u (1/sin^2 x_n - 1/x_n^2)) times abs(w_in w_jn) times the modulus of the mode's continuous mobility per unit weight, plus (tan u/u - 1) omega abs(C_ij) for its spring's compliance C (verified on grids for loss factors 0-1.5, not proven), and every other bank's mobility per third-octave band within its measured threshold, its own discrete prediction above about 8 kHz at 48 kHz; longitudinal components' transfers within 1.01 times their inertia limit 1 - x_k^2 cos x_k / sin^2 x_k (x_k = omega_k T / 2 with T one step at the rate the component is designed at: 1/fs, or 1/(K fs) when sub-stepped at K), and on the nonlinear string (M4, ADR-0009), per key and band below 4 kHz, their force at the bridge without the Kirchhoff-Carrier term within 1 dB above its predicted complex error against a static-anchored reference at 4 times the components' design rate (2 times at a 96 kHz host), read at the host's sample instants, each component's inertia ratio x_k^2 cos x_k / sin^2 x_k at its design rate over the reference's carried through the reference's own per-component forces; time-stepped responses equal to the closed-form discrete mobility to 1e-9; every port spring positive semidefinite at plan time; Craig-Bampton components S > 1e-6 M_bb; T3 holds (ADR-0005); tables fitted together: the poles bit-identical, no level negative, the static part within 1e-6, the levels within 1.5 dB rms of the table up to its last resonance (ADR-0015); the stretch force's weights: a small constant tension moves each partial's pitch as it moves the string's, within 1e-9 of the shift (1e-5 with losses), after a control has moved it too (ADR-0006) |
@@ -627,17 +627,17 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 
 | Milestone | Scope | Definition of done |
 | --- | --- | --- |
-| M0 Scaffold | repo, CMake presets, CI matrix (macOS arm64 and x86\_64, Windows MSVC, Linux clang and gcc), formatting and linting, sanitizer and RealtimeSanitizer jobs, Cortex-M7 compile job, uv environment, empty pybind11 module, render CLI skeleton, Catch2, pytest and Google Benchmark wired | all CI jobs green; `pmrender` writes a silent WAV; ADR-0001 merged |
+| M0 Scaffold | repo, CMake presets, CI matrix (macOS arm64 and x86\_64, Windows MSVC, Linux clang and gcc), formatting and linting, sanitizer and RealtimeSanitizer jobs, Cortex-M7 compile job, uv environment, empty pybind11 module, render CLI skeleton, Catch2, pytest and Google Benchmark wired | all CI jobs green; `bdsmrender` writes a silent WAV; ADR-0001 merged |
 | M1 Modal core | ModalBank (pole-matched bilinear), Port (flow\_free, Y0, apply, energy), rigid and spring-damper junctions, Craig-Bampton boundary port, energy audit harness, sleep and wake | T1, T2, T4, T5 pass; modes per sample per core published in PROGRESS.md |
 | M2 Contact and first string | Hunt-Crossley contact (discrete gradient plus Newton), hammer exciter, stiff string with two polarizations, one bridge segment on a lumped board, telemetry taps, analysis tools | T3, T6, T7 pass, and T8 on a single string; velocity-ladder renders and spectrograms in artifacts/ |
-| M3 Piano v0 | 88 keys with unisons, dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in, the strings coupled at their landing points, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the strings in blocks of 16 samples (ADR-0017), the live board (ADR-0012), the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer, the hammers' curve (ADR-0011); beside it the concert grand with its computed soundboard (ADR-0010, step 1), for which M3 does not wait | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
+| M3 Piano v0 | 88 keys with unisons, dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in, the strings coupled at their landing points, case noise, MIDI, BDSM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the strings in blocks of 16 samples (ADR-0017), the live board (ADR-0012), the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer, the hammers' curve (ADR-0011); beside it the concert grand with its computed soundboard (ADR-0010, step 1), for which M3 does not wait | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
 | M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, the strings of ADR-0006, strings that move along themselves (ADR-0009); the microphone stage (ADR-0007): eight microphones, eight kinds, listed places, four lid states, the strings' own sound, four pair outputs; a board table for each lid state (ADR-0008); the hammers' voicing, the knock's timing (ADR-0011) | T10 and T31 pass; ADR-0006's, ADR-0009's and ADR-0011's tests pass; tension automation in Live without clicks |
 | M4b Free placement | the solver of the air in the builder: a mic anywhere, any lid angle, wide diaphragms (ADR-0007) | T31 passes for a new place and a new lid angle |
-| M5 Resonator mode | piano injection modes, PM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
+| M5 Resonator mode | piano injection modes, BDSM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
 | M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |
-| M7 Percussion v0 | membranes, air banks and the air joint (ADR-0008), tension modulation, sticks, beaters and hands, snare wires, hi-hat, linear cymbal fallback, kit air, mic matrix, PM Kit target, GM map, MPE | T13, T14, T15 pass |
+| M7 Percussion v0 | membranes, air banks and the air joint (ADR-0008), tension modulation, sticks, beaters and hands, snare wires, hi-hat, linear cymbal fallback, kit air, mic matrix, BDSM Kit target, GM map, MPE | T13, T14, T15 pass |
 | M8 Cymbal spike | nonlinear modal core and high-frequency wash, compared blind against the fallback | T16 passes, or an ADR keeps the fallback |
-| M9 Winds | in the order of ADR-0019 section 9: the bore with openings that move, a clarinet to the end, saxophone, French horn (valves, the hand in the bell, loud air), trombone and trumpet, flute and recorder; PM Winds target. After it: oboe and bassoon, the organ, the voice pool | T17 passes, with W1 to W14 |
+| M9 Winds | in the order of ADR-0019 section 9: the bore with openings that move, a clarinet to the end, saxophone, French horn (valves, the hand in the bell, loud air), trombone and trumpet, flute and recorder; BDSM Winds target. After it: oboe and bassoon, the organ, the voice pool | T17 passes, with W1 to W14 |
 | M10 Materials and calibration | FEM tables for the piano's rim, case and frame, for shells, cymbals and bars; the mics' filters for the FEM body and case; calibration pipeline; the shank's three bending modes; felt, mass, loss and memory fitted to recordings; one note with two touches (ADR-0011) | calibrated piano meets the targets its ADR sets |
 | M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
 
@@ -646,10 +646,10 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 The core never includes JUCE, so the same code builds into plugins, the Python module and eurorack firmware.
 
 ```text
-pm-engine/
+bdsm/
   CMakeLists.txt  CMakePresets.json
   core/                    dependency-free C++20
-    include/pm/
+    include/bdsm/
       simd/  rt/           SIMD wrapper; arena, SPSC queue, denormal guard
       resonators/          modal_bank, string, membrane, plate, bar, bore, cavity, fdn_tail
       exciters/            contact, hammer, mallet, hand, brush, friction, reed, lips, jet, audio_inject
@@ -659,10 +659,10 @@ pm-engine/
       output/              microphone stage and its FFT, radiation and mic matrix, safety limiter, energy monitor
       assemblies/          piano, kit, winds, organ scene builders
     src/
-  bindings/python/         pybind11 module pmcore
+  bindings/python/         pybind11 module bdsmcore
   tools/                   body, fem, air, impedance, calibrate, render, analysis (Python)
   plugin/                  JUCE targets: piano, kit, winds, resonator_fx
-  tables/                  small committed .pmt tables and metadata
+  tables/                  small committed .bdsmt tables and metadata
   scenes/                  reference JSON scenes for tests and renders
   tests/                   Catch2, pytest, golden features
   bench/                   Google Benchmark
@@ -672,7 +672,7 @@ pm-engine/
 
 **Conventions**
 
-- C++20, clang-format with the repo config, clang-tidy, namespace `pm`.
+- C++20, clang-format with the repo config, clang-tidy, namespace `bdsm`.
 - SI units with suffixes in names: `freq_hz`, `tension_n`, `mass_kg`, `pos_m`.
 - double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option; the Cortex-M7 build's precision is chosen for that target when it is measured, double preferred for consistency.
 - No virtual calls or `std::function` in per-sample loops; dispatch is resolved when the plan compiles.
@@ -758,7 +758,7 @@ A reading list compiled from memory, not looked up for this brief: check year an
 Claude Code reads this file at the start of every session; keep it short and let DESIGN.md carry the detail.
 
 ```markdown
-# PM Engine: working rules for Claude Code
+# Bounded Dissipative Solver and Modeler (BDSM): working rules for Claude Code
 
 Source of truth: docs/DESIGN.md. Its decisions change only through an ADR in
 docs/adr/NNNN-title.md that I approve.
@@ -787,7 +787,7 @@ docs/adr/NNNN-title.md that I approve.
 ## Commands
 - Build: cmake --preset dev && cmake --build --preset dev
 - Test: ctest --preset dev && uv run pytest
-- Render: uv run pmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
+- Render: uv run bdsmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
 
 ## PROGRESS.md entries
 Milestone, status, tests with their numbers, benchmarks, open questions, renders to listen to.

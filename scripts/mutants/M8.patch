@@ -1,13 +1,14 @@
---- a/core/include/pm/rt/job.hpp
-+++ b/core/include/pm/rt/job.hpp
-@@ -1556,7 +1556,9 @@
+--- a/core/include/bdsm/rt/job.hpp
++++ b/core/include/bdsm/rt/job.hpp
+@@ -1556,7 +1556,10 @@
    /// first. The mutant M8 (claims per sample of the main cluster instead of per job) hangs: the
    /// watchdog reports it.
    bool claim_subblock() noexcept {
 -    const Ticket t = subblock_ticket(g_);
 +    // M8: the sub-block scope dropped: a claim per sample of the main cluster
-+    const Ticket t = subblock_ticket(g_) +
-+                     make_ticket(0, ticket_instance(plan_.captured_[0].ticket.load(std::memory_order_relaxed)), 0);
++    const Ticket t =
++        subblock_ticket(g_) +
++        make_ticket(0, ticket_instance(plan_.captured_[0].ticket.load(std::memory_order_relaxed)), 0);
      for (std::uint32_t j = 0; j < plan_.subblocks_.size(); ++j) {
        TicketWord& w = plan_.claims_[plan_.units_.size() + j];
        if (w.ticket.load(std::memory_order_relaxed) >= t) continue;

@@ -35,18 +35,18 @@
 #include <span>
 #include <vector>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
 #include "test_util.hpp"
 
-namespace pmtest::t4 {
+namespace bdsmtest::t4 {
 
 // ===========================================================================================================
 // A scene's parts
@@ -56,15 +56,15 @@ namespace pmtest::t4 {
 /// without the board: the strings sit on the scene's host ports) built from the Cluster API.
 template <class T>
 struct FuzzKey {
-  pm::StringKeySpec spec;                   ///< the key's: its hammer, strings and damper
+  bdsm::StringKeySpec spec;                 ///< the key's: its hammer, strings and damper
   int K = 1;                                ///< sub-steps per host step
   int unison = 1;                           ///< strings struck, each in two polarizations
   bool damped = false;                      ///< it has the table's damper
-  std::unique_ptr<pm::HeapArena> arena;     ///< what the parts below are carved from
-  pm::ModalBank<T> hammer;                  ///< the fast cluster's bank 0: a rigid body
-  pm::CBString<T> str[6];                   ///< the strings, vertical and horizontal in turn
-  pm::Cluster<T> fast;                      ///< the fast cluster
-  pm::SubstepGroup<T> group;                ///< its group, the host's (index: the key's)
+  std::unique_ptr<bdsm::HeapArena> arena;   ///< what the parts below are carved from
+  bdsm::ModalBank<T> hammer;                ///< the fast cluster's bank 0: a rigid body
+  bdsm::CBString<T> str[6];                 ///< the strings, vertical and horizontal in turn
+  bdsm::Cluster<T> fast;                    ///< the fast cluster
+  bdsm::SubstepGroup<T> group;              ///< its group, the host's (index: the key's)
   int con[3] = {-1, -1, -1};                ///< the felt contact of each unison string
   int outer[6] = {-1, -1, -1, -1, -1, -1};  ///< the host's string index of each fast string
   int host_bank[6] = {};                    ///< ... its host bank there,
@@ -102,9 +102,9 @@ struct KeyEvent {
 /// build_scene() call draws from one seed; the parts of the cluster outlive it (declared before it).
 template <class T>
 struct Scene {
-  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> banks;      ///< the random banks
-  std::vector<std::unique_ptr<pmtest::OwnedString<T>>> strings;  ///< the host-rate strings
-  std::unique_ptr<pmtest::OwnedCluster<T>> oc;                   ///< the host cluster
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<T>>> banks;      ///< the random banks
+  std::vector<std::unique_ptr<bdsmtest::OwnedString<T>>> strings;  ///< the host-rate strings
+  std::unique_ptr<bdsmtest::OwnedCluster<T>> oc;                   ///< the host cluster
   /// One impulse: a known effort for one step.
   struct Input {
     int step;        ///< the step
@@ -115,11 +115,11 @@ struct Scene {
   };
   std::vector<Input> inputs;  ///< the impulses, as drawn (not in step order)
   // Sub-stepped keys (none in T4's plain scenes), their bridges and the driver of their dampers.
-  std::vector<std::unique_ptr<FuzzKey<T>>> keys;               ///< the keys
-  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> bridges;  ///< the driving points they sit on
-  std::unique_ptr<pm::HeapArena> driver_arena;                 ///< the damper driver's memory
-  std::unique_ptr<pm::DamperDriver<T>> driver;                 ///< the damped keys' dampers (null: none)
-  std::vector<KeyEvent> key_events;                            ///< the keys' events, in step order
+  std::vector<std::unique_ptr<FuzzKey<T>>> keys;                 ///< the keys
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<T>>> bridges;  ///< the driving points they sit on
+  std::unique_ptr<bdsm::HeapArena> driver_arena;                 ///< the damper driver's memory
+  std::unique_ptr<bdsm::DamperDriver<T>> driver;                 ///< the damped keys' dampers (null: none)
+  std::vector<KeyEvent> key_events;                              ///< the keys' events, in step order
 };
 
 /// What a scene's cluster is built with for its jobs (Cluster::bind_executor): how many participants may
@@ -155,11 +155,11 @@ inline constexpr int kMaxFuzzKeys = 3;       ///< sub-stepped keys per scene (T4
 /// and the group), at K sub-steps of the host rate fs. False if a part refuses.
 template <class T>
 bool build_key(FuzzKey<T>& k, int note, int K, int unison, bool damped, double lambda, double fs) {
-  k.spec = pm::default_piano_key(note, fs);
+  k.spec = bdsm::default_piano_key(note, fs);
   k.spec.unison = unison;
   k.spec.substeps = K;
   k.spec.hammer.felt_lambda_s_m = lambda;
-  k.spec.damper = pm::default_piano_damper(note);
+  k.spec.damper = bdsm::default_piano_damper(note);
   k.damped = damped && k.spec.damper.has_damper;
   if (!k.damped) k.spec.damper.has_damper = false;
   k.K = K;
@@ -169,8 +169,8 @@ bool build_key(FuzzKey<T>& k, int note, int K, int unison, bool damped, double l
   const int P = k.damped ? 3 : 2;
   int total = 0;
   for (int s = 0; s < ns; ++s)
-    total += pm::string_mode_count(pm::StringKey<T>::polarized(k.spec, s / 2, s % 2), fs);
-  typename pm::Cluster<T>::Capacity fc;
+    total += bdsm::string_mode_count(bdsm::StringKey<T>::polarized(k.spec, s / 2, s % 2), fs);
+  typename bdsm::Cluster<T>::Capacity fc;
   fc.banks = 1;
   fc.strings = ns;
   fc.ports = 1 + ns;
@@ -179,45 +179,45 @@ bool build_key(FuzzKey<T>& k, int note, int K, int unison, bool damped, double l
   fc.terms = 3 * unison;
   fc.host_ports = 0;
   fc.substep_groups = 0;
-  std::size_t bytes = pm::ModalBank<T>::required_bytes(1, 1) + pm::Cluster<T>::required_bytes(fc) +
-                      pm::SubstepGroup<T>::required_bytes(total, K, k.damped ? total : 0) +
-                      16 * pm::Arena::kAlign;
+  std::size_t bytes = bdsm::ModalBank<T>::required_bytes(1, 1) + bdsm::Cluster<T>::required_bytes(fc) +
+                      bdsm::SubstepGroup<T>::required_bytes(total, K, k.damped ? total : 0) +
+                      16 * bdsm::Arena::kAlign;
   for (int s = 0; s < ns; ++s)
-    bytes += pm::CBString<T>::required_bytes(
-        pm::string_mode_count(pm::StringKey<T>::polarized(k.spec, s / 2, s % 2), fs), P);
-  k.arena = std::make_unique<pm::HeapArena>(bytes);
-  pm::ModeCoeffs hc;
-  if (k.hammer.init(*k.arena, 1, 1, fsf) != pm::Status::ok) return false;
-  if (pm::design_rigid_body(k.spec.hammer.mass_kg, fsf, hc) != pm::Status::ok) return false;
+    bytes += bdsm::CBString<T>::required_bytes(
+        bdsm::string_mode_count(bdsm::StringKey<T>::polarized(k.spec, s / 2, s % 2), fs), P);
+  k.arena = std::make_unique<bdsm::HeapArena>(bytes);
+  bdsm::ModeCoeffs hc;
+  if (k.hammer.init(*k.arena, 1, 1, fsf) != bdsm::Status::ok) return false;
+  if (bdsm::design_rigid_body(k.spec.hammer.mass_kg, fsf, hc) != bdsm::Status::ok) return false;
   k.hammer.set_mode(0, hc);
   k.hammer.set_weight(0, 0, 1.0);
   k.hammer.prepare();
   const double pos[3] = {k.spec.hammer.strike_position, k.spec.pickup_position, k.spec.damper.position};
   for (int s = 0; s < ns; ++s) {
-    const pm::StringPhysics sp = pm::StringKey<T>::polarized(k.spec, s / 2, s % 2);
-    if (k.str[s].init(*k.arena, pm::string_mode_count(sp, fs), P, fsf) != pm::Status::ok) return false;
-    if (pm::configure_cb_string(k.str[s], sp, std::span<const double>(pos, static_cast<std::size_t>(P))) !=
-        pm::Status::ok)
+    const bdsm::StringPhysics sp = bdsm::StringKey<T>::polarized(k.spec, s / 2, s % 2);
+    if (k.str[s].init(*k.arena, bdsm::string_mode_count(sp, fs), P, fsf) != bdsm::Status::ok) return false;
+    if (bdsm::configure_cb_string(k.str[s], sp, std::span<const double>(pos, static_cast<std::size_t>(P))) !=
+        bdsm::Status::ok)
       return false;
-    if (k.spec.hammer.width_m > 0.0 && pm::set_span_port(k.str[s], sp, 0, k.spec.hammer.strike_position,
-                                                         k.spec.hammer.width_m) != pm::Status::ok)
+    if (k.spec.hammer.width_m > 0.0 && bdsm::set_span_port(k.str[s], sp, 0, k.spec.hammer.strike_position,
+                                                           k.spec.hammer.width_m) != bdsm::Status::ok)
       return false;
     if (!k.damped) continue;
     k.c_full[s] =
-        pm::damper_c_for_t60(sp, k.spec.damper.position, k.spec.damper.width_m, k.spec.damper.t60_s);
-    if (pm::configure_damper(k.str[s], sp, 2, k.spec.damper, k.c_full[s]) != pm::Status::ok) return false;
+        bdsm::damper_c_for_t60(sp, k.spec.damper.position, k.spec.damper.width_m, k.spec.damper.t60_s);
+    if (bdsm::configure_damper(k.str[s], sp, 2, k.spec.damper, k.c_full[s]) != bdsm::Status::ok) return false;
   }
-  if (k.fast.init(*k.arena, fc, fsf) != pm::Status::ok) return false;
-  if (k.group.init(*k.arena, &k.fast, K, total, k.damped ? total : 0) != pm::Status::ok) return false;
+  if (k.fast.init(*k.arena, fc, fsf) != bdsm::Status::ok) return false;
+  if (k.group.init(*k.arena, &k.fast, K, total, k.damped ? total : 0) != bdsm::Status::ok) return false;
   const int ph = k.fast.bank_port(k.fast.add_bank(&k.hammer), 0);
-  const double theta = pm::hammer_tilt_rad(k.spec.hammer.horizontal_fraction);
+  const double theta = bdsm::hammer_tilt_rad(k.spec.hammer.horizontal_fraction);
   for (int i = 0; i < unison; ++i) {
     const int sv = k.fast.add_string(&k.str[2 * i]);
     const int sh = k.fast.add_string(&k.str[2 * i + 1]);
     if (sv < 0 || sh < 0) return false;
-    const pm::Term row[3] = {{ph, 1.0},
-                             {k.fast.string_port(sv, 0), -std::cos(theta)},
-                             {k.fast.string_port(sh, 0), -std::sin(theta)}};
+    const bdsm::Term row[3] = {{ph, 1.0},
+                               {k.fast.string_port(sv, 0), -std::cos(theta)},
+                               {k.fast.string_port(sh, 0), -std::sin(theta)}};
     k.con[i] = k.fast.add_contact(row, k.spec.hammer.felt_law());
     if (k.con[i] < 0) return false;
   }
@@ -261,19 +261,19 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
     if (std::uniform_real_distribution<double>(0.0, 1.0)(erng) < 0.08)
       ports = eirand(kCommonFuzzPorts + 1, kMaxFuzzPorts);
     const int elements = eirand(0, 1) == 0 ? 0 : eirand(1, kMaxFuzzElements);
-    auto ob = std::make_unique<pmtest::OwnedBank<T>>(modes, ports, fs, elements);
+    auto ob = std::make_unique<bdsmtest::OwnedBank<T>>(modes, ports, fs, elements);
     for (int n = 0; n < modes; ++n) {
-      pm::ModeCoeffs c;
+      bdsm::ModeCoeffs c;
       const double mass = log_uniform(rng, 1e-4, 10.0);
-      pm::Status st;
+      bdsm::Status st;
       if (rigid) {
-        st = pm::design_rigid_body(mass, fs, c);
+        st = bdsm::design_rigid_body(mass, fs, c);
       } else {
         const double f = log_uniform(rng, 20.0, 0.45 * fs);
-        const double sigma = uni(rng) < 0.2 ? 0.0 : pm::decay_from_t60(log_uniform(rng, 0.02, 60.0));
-        st = pm::design_resonant_mode(f, sigma, mass, fs, c);
+        const double sigma = uni(rng) < 0.2 ? 0.0 : bdsm::decay_from_t60(log_uniform(rng, 0.02, 60.0));
+        st = bdsm::design_resonant_mode(f, sigma, mass, fs, c);
       }
-      if (st != pm::Status::ok) return false;
+      if (st != bdsm::Status::ok) return false;
       ob->bank.set_mode(n, c);
       for (int p = 0; p < ports; ++p) ob->bank.set_weight(p, n, 2.0 * uni(rng) - 1.0);
     }
@@ -283,9 +283,9 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
       const double R = log_uniform(erng, 1.0, 3000.0) * (eirand(0, 9) == 0 ? 0.0 : 1.0);
       const double k = log_uniform(erng, 1e3, 1e8) * (eirand(0, 9) == 0 ? 0.0 : 1.0);
       const double m = log_uniform(erng, 1e-4, 0.1);
-      pm::ModeCoeffs c;
-      if (pm::design_bilinear_mode(m, R, k, fs, c) != pm::Status::ok) return false;
-      if (ob->bank.set_element(i, eirand(0, ports - 1), c) != pm::Status::ok) return false;
+      bdsm::ModeCoeffs c;
+      if (bdsm::design_bilinear_mode(m, R, k, fs, c) != bdsm::Status::ok) return false;
+      if (ob->bank.set_element(i, eirand(0, ports - 1), c) != bdsm::Status::ok) return false;
     }
     ob->bank.prepare();
     sc.banks.push_back(std::move(ob));
@@ -293,19 +293,20 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
 
   const int n_strings = irand(0, kMaxFuzzStrings);
   for (int s = 0; s < n_strings; ++s) {
-    pm::StringPhysics sp;
+    bdsm::StringPhysics sp;
     sp.length_m = log_uniform(rng, 0.05, 2.0);
     sp.core_diameter_m = log_uniform(rng, 0.5e-3, 2e-3);
     sp.youngs_pa = uni(rng) < 0.3 ? 0.0 : 2e11;
     sp.b1 = uni(rng) < 0.2 ? 0.0 : log_uniform(rng, 0.05, 5.0);
     sp.b2 = uni(rng) < 0.2 ? 0.0 : log_uniform(rng, 1e-11, 1e-8);
     sp.max_modes = irand(4, 48);
-    sp.tension_n = pm::string_tension_for_f0(sp, log_uniform(rng, 27.5, 4000.0));
+    sp.tension_n = bdsm::string_tension_for_f0(sp, log_uniform(rng, 27.5, 4000.0));
     const int interior = irand(1, 2);
-    auto os = std::make_unique<pmtest::OwnedString<T>>(pm::string_mode_count(sp, fs), interior, fs);
+    auto os = std::make_unique<bdsmtest::OwnedString<T>>(bdsm::string_mode_count(sp, fs), interior, fs);
     double pos[2] = {0.02 + 0.96 * uni(rng), 0.02 + 0.96 * uni(rng)};
-    if (pm::configure_cb_string(
-            os->str, sp, std::span<const double>(pos, static_cast<std::size_t>(interior))) != pm::Status::ok)
+    if (bdsm::configure_cb_string(os->str, sp,
+                                  std::span<const double>(pos, static_cast<std::size_t>(interior))) !=
+        bdsm::Status::ok)
       return false;
     sc.strings.push_back(std::move(os));
   }
@@ -332,10 +333,10 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
         // A board's driving point: mass 5 g to 1 kg, resistance 50 to 5000 kg/s (the plate
         // impedance, about 400 kg/s, ADR-0001 question 6, within a factor of 10), stiffness 1e4 to
         // 1e7 N/m; two ports (the two polarizations' rows of a two-axis bridge, or one shared).
-        auto ob = std::make_unique<pmtest::OwnedBank<T>>(1, 2, fs);
-        pm::ModeCoeffs c;
-        if (pm::design_physical_mode(log_uniform(krng, 5e-3, 1.0), log_uniform(krng, 50.0, 5000.0),
-                                     log_uniform(krng, 1e4, 1e7), fs, c) != pm::Status::ok)
+        auto ob = std::make_unique<bdsmtest::OwnedBank<T>>(1, 2, fs);
+        bdsm::ModeCoeffs c;
+        if (bdsm::design_physical_mode(log_uniform(krng, 5e-3, 1.0), log_uniform(krng, 50.0, 5000.0),
+                                       log_uniform(krng, 1e4, 1e7), fs, c) != bdsm::Status::ok)
           return false;
         ob->bank.set_mode(0, c);
         ob->bank.set_weight(0, 0, 1.0);
@@ -351,22 +352,22 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
   // Room for every bank and string port as a solver port, and for each host's ports; and for the
   // bridges' ports and the junctions that join them to the random banks (two per bridge).
   constexpr int kPortRoom = kMaxFuzzBanks * kMaxFuzzPorts + 2 * kMaxFuzzStrings;
-  typename pm::Cluster<T>::Capacity cap{.banks = n_banks + n_bridges,
-                                        .strings = std::max(1, n_strings + key_strings),
-                                        .ports = kPortRoom + 4 * n_bridges,
-                                        .junctions = 6 + 2 * n_bridges,
-                                        .contacts = kMaxFuzzContacts,
-                                        .terms = 32 + 4 * n_bridges,
-                                        .host_ports = kPortRoom + 2 * n_bridges,
-                                        .substep_groups = static_cast<int>(sc.keys.size()),
-                                        .max_participants = job.participants};
+  typename bdsm::Cluster<T>::Capacity cap{.banks = n_banks + n_bridges,
+                                          .strings = std::max(1, n_strings + key_strings),
+                                          .ports = kPortRoom + 4 * n_bridges,
+                                          .junctions = 6 + 2 * n_bridges,
+                                          .contacts = kMaxFuzzContacts,
+                                          .terms = 32 + 4 * n_bridges,
+                                          .host_ports = kPortRoom + 2 * n_bridges,
+                                          .substep_groups = static_cast<int>(sc.keys.size()),
+                                          .max_participants = job.participants};
   if (job.forms) {  // room for every ask below
     cap.mode_ranges = 4 * (n_banks + n_bridges + n_strings);
     cap.port_ranges = 4 * (n_banks + n_bridges) + 3 * n_strings;
     cap.string_units = n_strings;
   }
-  sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
-  pm::Cluster<T>& cl = sc.oc->cluster;
+  sc.oc = std::make_unique<bdsmtest::OwnedCluster<T>>(cap, fs);
+  bdsm::Cluster<T>& cl = sc.oc->cluster;
   for (auto& b : sc.banks) cl.add_bank(&b->bank);
   for (auto& b : sc.bridges) cl.add_bank(&b->bank);  // banks n_banks on
   for (int s = 0; s < n_strings; ++s) {
@@ -413,7 +414,7 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
   if (!sports.empty()) {
     const int n_j = irand(0, 4);
     for (int j = 0; j < n_j; ++j) {
-      pm::Term row[2];
+      bdsm::Term row[2];
       int count = 1;
       row[0] = {pick(), uni(rng) < 0.5 ? 1.0 : 0.3 + 1.2 * uni(rng)};
       if (sports.size() > 1 && uni(rng) < 0.85) {
@@ -424,7 +425,7 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
           count = 2;
         }
       }
-      const std::span<const pm::Term> terms(row, static_cast<std::size_t>(count));
+      const std::span<const bdsm::Term> terms(row, static_cast<std::size_t>(count));
       if (uni(rng) < 0.3)
         cl.add_rigid(terms);
       else
@@ -437,8 +438,8 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
       int b2 = pick();
       for (int tries = 0; b2 == a && tries < 8; ++tries) b2 = pick();
       if (b2 == a) break;
-      const pm::Term row[2] = {{a, 1.0}, {b2, -1.0}};
-      const pm::ContactLaw law = pm::ContactLaw::from_reference(
+      const bdsm::Term row[2] = {{a, 1.0}, {b2, -1.0}};
+      const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(
           log_uniform(rng, 1.0, 2000.0), 1e-3, 1.5 + 2.0 * uni(rng), uni(rng) < 0.3 ? 0.0 : uni(rng));
       const int id = cl.add_contact(row, law);
       if (id >= 0) cl.set_contact_compression(id, (uni(rng) - 0.7) * 1e-3);
@@ -454,7 +455,7 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
     const int n_j = kirand(0, 2);
     for (int j = 0; j < n_j; ++j) {
       const int ob = kirand(0, n_banks - 1);
-      const pm::Term row[2] = {
+      const bdsm::Term row[2] = {
           {cl.bank_port(n_banks + b, kirand(0, 1)), 1.0},
           {cl.bank_port(ob, kirand(0, sc.banks[static_cast<std::size_t>(ob)]->bank.ports() - 1)),
            -(kuni(krng) < 0.5 ? 1.0 : 0.3 + 1.2 * kuni(krng))}};
@@ -471,15 +472,15 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
   for (const auto& k : sc.keys) n_dampers += k->damped ? 1 : 0;
   if (n_dampers > 0) {
     sc.driver_arena =
-        std::make_unique<pm::HeapArena>(pm::DamperDriver<T>::required_bytes(cap.strings, n_dampers));
-    sc.driver = std::make_unique<pm::DamperDriver<T>>();
-    if (sc.driver->init(*sc.driver_arena, cl, cap.strings, n_dampers) != pm::Status::ok) return false;
+        std::make_unique<bdsm::HeapArena>(bdsm::DamperDriver<T>::required_bytes(cap.strings, n_dampers));
+    sc.driver = std::make_unique<bdsm::DamperDriver<T>>();
+    if (sc.driver->init(*sc.driver_arena, cl, cap.strings, n_dampers) != bdsm::Status::ok) return false;
     int d = 0;
     for (auto& kp : sc.keys) {
       if (!kp->damped) continue;
       kp->damper = d++;
       for (int s = 0; s < kp->strings(); ++s)
-        if (sc.driver->add_string(kp->damper, kp->outer[s], &kp->str[s], kp->c_full[s]) != pm::Status::ok)
+        if (sc.driver->add_string(kp->damper, kp->outer[s], &kp->str[s], kp->c_full[s]) != bdsm::Status::ok)
           return false;
     }
     sc.driver->attach();
@@ -490,15 +491,15 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
     std::mt19937_64 frng(seed ^ 0xD1B54A32D192ED03ULL);
     auto firand = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(frng); };
     for (int b = 0; b < n_banks + n_bridges; ++b)
-      if (firand(0, 3) != 0 && cl.set_bank_ranges(b, firand(1, 4), firand(1, 4)) != pm::Status::ok)
+      if (firand(0, 3) != 0 && cl.set_bank_ranges(b, firand(1, 4), firand(1, 4)) != bdsm::Status::ok)
         return false;
     for (int s = 0; s < n_strings; ++s) {
       const int form = firand(0, 2);
-      if (form == 1 && cl.set_string_units(s, true) != pm::Status::ok) return false;
-      if (form == 2 && cl.set_string_ranges(s, firand(1, 4), firand(1, 3)) != pm::Status::ok) return false;
+      if (form == 1 && cl.set_string_units(s, true) != bdsm::Status::ok) return false;
+      if (form == 2 && cl.set_string_ranges(s, firand(1, 4), firand(1, 3)) != bdsm::Status::ok) return false;
     }
   }
-  if (cl.prepare() != pm::Status::ok) return false;
+  if (cl.prepare() != bdsm::Status::ok) return false;
   for (auto& kp : sc.keys)  // the hammers at rest, caught
     for (int i = 0; i < kp->unison; ++i)
       kp->fast.set_contact_compression(kp->con[i], -kp->spec.hammer.catch_distance_m);
@@ -533,7 +534,7 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
       e.key = ki;
       e.kind = KeyEvent::strike;
       e.step = j == 0 ? kirand(0, static_cast<int>(0.05 * fs)) : kirand(0, steps - 1);
-      e.value = log_uniform(krng, 0.3, pm::HammerSpec::kMaxSpeedMps);
+      e.value = log_uniform(krng, 0.3, bdsm::HammerSpec::kMaxSpeedMps);
       for (double& o : e.off) o = 2.0 * kuni(krng);
       if (k.damped && kuni(krng) < 0.6) {  // B5: the lift at the note-on sample, before the throw
         KeyEvent l = e;
@@ -544,7 +545,7 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
       if (kuni(krng) < 0.25) {  // a restrike 1-150 host samples later: often while in contact
         KeyEvent r = e;
         r.step = std::min(steps - 1, e.step + kirand(1, 150));
-        r.value = log_uniform(krng, 0.3, pm::HammerSpec::kMaxSpeedMps);
+        r.value = log_uniform(krng, 0.3, bdsm::HammerSpec::kMaxSpeedMps);
         for (double& o : r.off) o = 2.0 * kuni(krng);
         sc.key_events.push_back(r);
       }
@@ -554,7 +555,8 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
       const bool half = kuni(krng) < 0.25;
       const double target = half ? 0.2 + 0.6 * kuni(krng) : 1.0;
       const int ramp = std::max(1, static_cast<int>(log_uniform(krng, 0.005, 0.06) * fs));
-      for (int t = release; t <= release + ramp + pm::kControlPeriod && t < steps; t += pm::kControlPeriod) {
+      for (int t = release; t <= release + ramp + bdsm::kControlPeriod && t < steps;
+           t += bdsm::kControlPeriod) {
         const double x = std::clamp(static_cast<double>(t - release) / ramp, 0.0, 1.0);
         KeyEvent g;
         g.key = ki;
@@ -591,4 +593,4 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s,
   return true;
 }
 
-}  // namespace pmtest::t4
+}  // namespace bdsmtest::t4

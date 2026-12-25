@@ -1,6 +1,6 @@
 #pragma once
 // A frozen copy of the A6 idle commit's passes over a group string's modes as 947a227 ran them
-// (core/include/pm/junctions/cluster_substep.hpp there), the reference of test_substep_idle.cpp:
+// (core/include/bdsm/junctions/cluster_substep.hpp there), the reference of test_substep_idle.cpp:
 //   - fused_idle, an engaged dashpot's pass: scalar code written for the compiler's vectorizer,
 //     four lanes (mode 4i + l on lane l) combined as (a0 + a1) + (a2 + a3), on contiguous columns
 //     or on a StringLayout string's blocks (mode k of q, v and the weights at idle_at(addr, k));
@@ -8,17 +8,17 @@
 //     ModalBank::with_modes there), each sum one chain in mode order, its columns read through the
 //     same addressing (with_modes' strided form read mode k at the column's offsets(k), the same
 //     element).
-// Do not edit: the kernels that replaced it (pm/junctions/substep_idle.hpp, P5b's follow-up) must
+// Do not edit: the kernels that replaced it (bdsm/junctions/substep_idle.hpp, P5b's follow-up) must
 // give its bits.
 
 #include <cstddef>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/resonators/mode_column.hpp"
-#include "pm/resonators/mode_kernels.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/resonators/mode_column.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
 
-namespace pm::legacy_idle {
+namespace bdsm::legacy_idle {
 
 inline constexpr int kMaxPorts = 4;
 inline constexpr int kMaxSteps = 16;
@@ -40,7 +40,7 @@ struct LiftedSums {
 inline std::size_t idle_at(kernels::Contig, std::size_t k) noexcept { return k; }
 inline std::size_t idle_at(const ModeOffsets& o, std::size_t k) noexcept { return o(k); }
 
-#define PM_LEGACY_IDLE_MODE(k, kb, l)                                                            \
+#define BDSM_LEGACY_IDLE_MODE(k, kb, l)                                                          \
   {                                                                                              \
     const double q0 = static_cast<double>(q[kb]);                                                \
     const double vj = fmadd(-c[k], dv, static_cast<double>(v[kb])); /* the jump */               \
@@ -69,17 +69,18 @@ inline std::size_t idle_at(const ModeOffsets& o, std::size_t k) noexcept { retur
   }
 
 template <class T, int P, int KD, bool Audit, class A>
-void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT mass,
-                const T* PM_RESTRICT stiff, const T* const* PM_RESTRICT wp, const double* PM_RESTRICT c,
-                const double* PM_RESTRICT aqq, const double* PM_RESTRICT aqv, const double* PM_RESTRICT avq,
-                const double* PM_RESTRICT avv, const double* PM_RESTRICT fa, const double* PM_RESTRICT fb,
-                const double* PM_RESTRICT uq, const double* PM_RESTRICT uv, const double* PM_RESTRICT phq,
-                const double* PM_RESTRICT phv, double dv, const double* PM_RESTRICT e, IdleSums& out,
-                [[maybe_unused]] A addr) noexcept {
+void fused_idle(std::size_t N, int k_run, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v, const T* BDSM_RESTRICT mass,
+                const T* BDSM_RESTRICT stiff, const T* const* BDSM_RESTRICT wp, const double* BDSM_RESTRICT c,
+                const double* BDSM_RESTRICT aqq, const double* BDSM_RESTRICT aqv,
+                const double* BDSM_RESTRICT avq, const double* BDSM_RESTRICT avv,
+                const double* BDSM_RESTRICT fa, const double* BDSM_RESTRICT fb,
+                const double* BDSM_RESTRICT uq, const double* BDSM_RESTRICT uv,
+                const double* BDSM_RESTRICT phq, const double* BDSM_RESTRICT phv, double dv,
+                const double* BDSM_RESTRICT e, IdleSums& out, [[maybe_unused]] A addr) noexcept {
   constexpr int L = 4;
   constexpr int KM = KD > 0 ? KD : kMaxSteps;
   const int kd = KD > 0 ? KD : k_run;
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   for (int t = 0; t < P; ++t) w[t] = wp[t];
   double ed[KM];
   for (int j = 0; j < kd; ++j) ed[j] = e[j];
@@ -91,16 +92,16 @@ void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* PM_RESTRICT v, co
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
     const std::size_t ib = idle_at(addr, i);
-    PM_LANES_AS_LOOP
+    BDSM_LANES_AS_LOOP
     for (int l = 0; l < L; ++l) {
       const std::size_t k = i + static_cast<std::size_t>(l);
       const std::size_t kb = ib + static_cast<std::size_t>(l);
-      PM_LEGACY_IDLE_MODE(k, kb, l)
+      BDSM_LEGACY_IDLE_MODE(k, kb, l)
     }
   }
   for (int l = 0; i < N; ++i, ++l) {
     const std::size_t kb = idle_at(addr, i);
-    PM_LEGACY_IDLE_MODE(i, kb, l)
+    BDSM_LEGACY_IDLE_MODE(i, kb, l)
   }
   auto lanes = [](const double* a) noexcept { return (a[0] + a[1]) + (a[2] + a[3]); };
   out.e2 = lanes(ae);
@@ -109,7 +110,7 @@ void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* PM_RESTRICT v, co
   for (int t = 0; t < P; ++t) out.dy[t] = lanes(ady[t]);
   for (int j = 0; j < kd; ++j) out.p[j] = lanes(ap[j]);
 }
-#undef PM_LEGACY_IDLE_MODE
+#undef BDSM_LEGACY_IDLE_MODE
 
 /// The lifted loop: `ports` interior ports (0 to kMaxPorts), every sum a chain in mode order.
 template <class T, bool Audit, class A>
@@ -141,4 +142,4 @@ void lifted(std::size_t N, int ports, T* q, T* v, const T* mass, const T* stiff,
   for (int t = 0; t < ports; ++t) out.dy[t] = dy[t];
 }
 
-}  // namespace pm::legacy_idle
+}  // namespace bdsm::legacy_idle

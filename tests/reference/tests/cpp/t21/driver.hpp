@@ -49,9 +49,9 @@
 //     segmentation and audits, then the sample, part, quantity, index and both values in hex. NaN
 //     payload differences are listed apart and do not fail.
 //
-// Sizes come from the environment, as PM_FUZZ_SCENES does: PM_T21_SIZE (quick, tsan or full; the
-// TSan cut under a sanitizer), PM_T21_MAX_P (1-16; 4 under TSan, else 8), PM_T21_SEEDS (1-1000; 8
-// at full, 1 under a sanitizer, else 2) and PM_T21_SCENE (one scene, for localizing). A value that
+// Sizes come from the environment, as BDSM_FUZZ_SCENES does: BDSM_T21_SIZE (quick, tsan or full; the
+// TSan cut under a sanitizer), BDSM_T21_MAX_P (1-16; 4 under TSan, else 8), BDSM_T21_SEEDS (1-1000; 8
+// at full, 1 under a sanitizer, else 2) and BDSM_T21_SCENE (one scene, for localizing). A value that
 // does not parse is an error the test reports, never silently replaced.
 
 #include <algorithm>
@@ -72,14 +72,14 @@
 #include <utility>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "t21/census.hpp"
 #include "t21/records.hpp"
 #include "t21/scene.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// A job's samples at most, and the lockstep buffer's: a job never crosses a tick (4.8).
 inline constexpr int kMaxJob = kControlPeriod;
@@ -677,7 +677,7 @@ class RunMode {
  private:
   /// The control register of a thread that nobody has changed: to nearest, subnormals kept, no exception
   /// trapped.
-#if defined(PM_DENORMAL_X86)
+#if defined(BDSM_DENORMAL_X86)
   static constexpr std::uint64_t kIeee = 0x1F80;
 #else
   static constexpr std::uint64_t kIeee = 0;
@@ -1044,7 +1044,7 @@ struct Sizes {
   Length length = Length::quick;
   int max_p = 8;
   int seeds = 2;
-  std::string scene;  ///< one scene (PM_T21_SCENE), or every scene (empty)
+  std::string scene;  ///< one scene (BDSM_T21_SCENE), or every scene (empty)
   std::string error;  ///< the variables that did not parse, named (empty if none)
 };
 
@@ -1070,23 +1070,23 @@ namespace detail {
   const auto bad = [&z](const char* var, const char* value, const char* want) {
     z.error += std::string(z.error.empty() ? "" : "; ") + var + "=\"" + value + "\": " + want;
   };
-  if (size != nullptr && !parse_length(size, z.length)) bad("PM_T21_SIZE", size, "not quick, tsan or full");
+  if (size != nullptr && !parse_length(size, z.length)) bad("BDSM_T21_SIZE", size, "not quick, tsan or full");
   z.seeds = z.length == Length::full ? 8 : sanitized ? 1 : 2;
   if (max_p != nullptr && !detail::parse_int(max_p, 1, 16, z.max_p))
-    bad("PM_T21_MAX_P", max_p, "not an integer in 1-16");
+    bad("BDSM_T21_MAX_P", max_p, "not an integer in 1-16");
   if (seeds != nullptr && !detail::parse_int(seeds, 1, 1000, z.seeds))
-    bad("PM_T21_SEEDS", seeds, "not an integer in 1-1000");
+    bad("BDSM_T21_SEEDS", seeds, "not an integer in 1-1000");
   if (scene != nullptr) {
     z.scene = scene;
-    if (z.scene.empty()) bad("PM_T21_SCENE", scene, "empty");
+    if (z.scene.empty()) bad("BDSM_T21_SCENE", scene, "empty");
   }
   return z;
 }
 
 /// The sizes from the environment.
 [[nodiscard]] inline Sizes sizes_from_env(bool sanitized, bool tsan) {
-  return parse_sizes(std::getenv("PM_T21_SIZE"), std::getenv("PM_T21_MAX_P"), std::getenv("PM_T21_SEEDS"),
-                     std::getenv("PM_T21_SCENE"), sanitized, tsan);
+  return parse_sizes(std::getenv("BDSM_T21_SIZE"), std::getenv("BDSM_T21_MAX_P"),
+                     std::getenv("BDSM_T21_SEEDS"), std::getenv("BDSM_T21_SCENE"), sanitized, tsan);
 }
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

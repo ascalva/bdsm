@@ -1,5 +1,5 @@
 # -- Tests / Bridged board: the soundboard with its bridges, against answers known by other means --
-# OBJECT:    the generator of the full soundboard (pmtools.fem: plate_functions, sheet_functions,
+# OBJECT:    the generator of the full soundboard (bdsmtools.fem: plate_functions, sheet_functions,
 #            bridge_beam, bridged_board, near_field, board_table), part by part.
 # INVARIANT: every part is held against something that does not go through it: a closed form, a
 #            numerical integral or derivative, or a limit in which a simpler theory is exact.
@@ -23,12 +23,12 @@ import pytest
 from numpy.polynomial.legendre import leggauss
 from scipy.interpolate import BSpline
 
-from pmtools.fem import board_standin as bs
-from pmtools.fem import board_table, mode_table
-from pmtools.fem.bridge_beam import BridgeCurve, PinSpec, Section, scatter_m, sugar_maple
-from pmtools.fem.bridged_board import BridgedBoard, BridgedBoardSpec, Pins, bridge_curves
-from pmtools.fem.near_field import mic_weights
-from pmtools.fem.plate_functions import (
+from bdsmtools.fem import board_standin as bs
+from bdsmtools.fem import board_table, mode_table
+from bdsmtools.fem.bridge_beam import BridgeCurve, PinSpec, Section, scatter_m, sugar_maple
+from bdsmtools.fem.bridged_board import BridgedBoard, BridgedBoardSpec, Pins, bridge_curves
+from bdsmtools.fem.near_field import mic_weights
+from bdsmtools.fem.plate_functions import (
     PlateFunctions,
     SurfaceFields,
     ThicknessShear,
@@ -36,7 +36,7 @@ from pmtools.fem.plate_functions import (
     thick_rigidities,
     thin_functions,
 )
-from pmtools.fem.sheet_functions import Pulls, SheetFunctions, Stretch, sheet_rigidities
+from bdsmtools.fem.sheet_functions import Pulls, SheetFunctions, Stretch, sheet_rigidities
 
 # The wood's own moduli, fixed here so that the tests' numbers do not move with the board's data.
 PLATE = bs.PlateSpec(youngs_x_pa=11.0e9, youngs_y_pa=0.8e9, shear_xy_pa=0.7e9)
@@ -1124,7 +1124,7 @@ def test_a_small_board_table(tmp_path, monkeypatch, capsys):
     )
     command = [str(tmp_path), "--plate", "thin", "--foot", "sliding", "--cap-hz", "300"]
     assert board_table.main([*command, "--along"]) == 0
-    (path,) = tmp_path.glob("*.pmt")
+    (path,) = tmp_path.glob("*.bdsmt")
     t = mode_table.read(path)
     assert path.name.startswith("board-thin-sliding-0.3k-")
     assert t.recipe["board"]["foot"] == "sliding" and t.recipe["board"]["shear"] is None
@@ -1174,7 +1174,7 @@ def test_bridges_of_another_size(tmp_path, monkeypatch, capsys):
     default, large = (spec.board for spec in made)
     assert (large.bass, large.treble) == (Section(0.0315, 0.052), Section(0.0315, 0.038))
     assert dataclasses.replace(large, bass=default.bass, treble=default.treble) == default
-    assert len(list(tmp_path.glob("*.pmt"))) == 2
+    assert len(list(tmp_path.glob("*.bdsmt"))) == 2
     for wrong in ("32", "32x0", "32x50x1", "axb"):
         with pytest.raises(SystemExit):
             board_table.main([*command, "--bridges", wrong, "31.5x38"])
@@ -1202,7 +1202,7 @@ def test_another_pianos_strings(tmp_path, monkeypatch):
         out = tmp_path / "tables"
         command = [str(out), "--plate", "thin", "--foot", "sliding", "--cap-hz", "150"]
         assert board_table.main([*command, "--strings", str(file), "--treble-from", "41"]) == 0
-        (path,) = out.glob("*.pmt")
+        (path,) = out.glob("*.bdsmt")
         return mode_table.read(path)
 
     t = table_of(lines)

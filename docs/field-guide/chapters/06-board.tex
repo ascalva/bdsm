@@ -2,7 +2,7 @@
 % "Conditioning and safety"); ADR-0001 3.4, 5.2, 9 (questions 5, 6, 13); ADR-0002 sections 4, 5,
 % 8.3, 9.2, 9.3, 10, 11; ADR-0004 (all); ADR-0005 (its notes on the board); PROGRESS.md (I5, I6, I7,
 % I8, A1, the wiring 1b1c45e and its review rounds, the double switch 80610cb, P3.3); the code at
-% 328b571 (core/include/pm/assemblies, resonators, output; core/src; bindings/python; tools/pmtools/fem).
+% 328b571 (core/include/bdsm/assemblies, resonators, output; core/src; bindings/python; tools/bdsmtools/fem).
 \chapter{The bridge, the soundboard and radiation}
 \label{chap:board}
 
@@ -406,24 +406,24 @@ of its own (Section~\ref{sec:brd-full-bridge}).
 
 \begin{inthecode}
 The constants of the frame, \code{kCapZeta}, \code{kRockingSign} and \code{kHammerVertical}, are in
-\file{core/include/pm/assemblies/board_frame.hpp}, together with \code{hammer_tilt_rad()},
+\file{core/include/bdsm/assemblies/board_frame.hpp}, together with \code{hammer_tilt_rad()},
 \code{hammer_push()} and \code{high_band_resistance_kg_s()}. The bridge itself is in
-\file{core/include/pm/assemblies/bridge.hpp}. Its \code{BoardDescription} lists what a board must
+\file{core/include/bdsm/assemblies/bridge.hpp}. Its \code{BoardDescription} lists what a board must
 supply, namely its modes, the segment weights for both axes, the inputs of the high band and the weights
 of the microphones. \code{TwoAxisBridge} is the board bank with the ports $[v \mid h]$ and the functions
 \code{attach()}, \code{hammer_row()}, \code{radiate()} and \code{drive_fdn()}; the first of them
 attaches a string with two calls of \code{Cluster::add_string()}, one for each polarization.
 
-Two assemblies use the bridge. \code{BridgeKey}, in \file{core/include/pm/assemblies/bridge_key.hpp}, is
+Two assemblies use the bridge. \code{BridgeKey}, in \file{core/include/bdsm/assemblies/bridge_key.hpp}, is
 one key on its own board with a delay network and two microphones, and most of the results of this
 chapter were obtained with it. \code{KeyChord}, in \file{key_chord.hpp}, puts up to 16 keys on one
 shared board. Its output is the volume velocity, and it has no delay network. The builder that is to
 place all 88 keys on one board does not exist yet.
 
-The host block, its factor and its update service are in \file{core/include/pm/junctions/cluster.hpp},
+The host block, its factor and its update service are in \file{core/include/bdsm/junctions/cluster.hpp},
 where \code{Cluster::prepare()} refuses a host with a pivot below 1. The kernels for the rank-one and
 Woodbury updates, and the cost model that chooses between them, are in
-\file{core/include/pm/junctions/host_update.hpp} (Chapter~\ref{chap:junctions}).
+\file{core/include/bdsm/junctions/host_update.hpp} (Chapter~\ref{chap:junctions}).
 \end{inthecode}
 
 \begin{howchecked}
@@ -697,15 +697,15 @@ full modal board, whose modes will go up to $0.45\,\fs$, the factor would fall t
 0.024 at the top, and the compensation of Section~\ref{sec:brd-full-warp} will be needed.
 
 \begin{inthecode}
-The plate is in \file{core/include/pm/resonators/orthotropic_plate.hpp} and
-\file{core/src/orthotropic_plate.cpp}. Its default values are those of \code{OrthotropicPlateSpec}, its
+The plate is in \file{core/include/bdsm/resonators/orthotropic_plate.hpp} and
+\file{core/src/resonators/orthotropic_plate.cpp}. Its default values are those of \code{OrthotropicPlateSpec}, its
 stiffnesses come from \code{plate_rigidities()}, and \code{plate_modes()} enumerates the modes row by
 row and sorts them by frequency, $i$ and $j$. The formulas of this section are
 \code{plate_modal_density()}, \code{plate_bending_wavenumber()}, \code{plate_piece_average()} and
 \code{plate_far_field_1d()}.
 
-The board as a whole is in \file{core/include/pm/assemblies/board_standin.hpp} and
-\file{core/src/board_standin.cpp}, with \code{BoardStandinSpec}, \code{BridgeLayoutSpec} and
+The board as a whole is in \file{core/include/bdsm/assemblies/board_standin.hpp} and
+\file{core/src/assemblies/board_standin.cpp}, with \code{BoardStandinSpec}, \code{BridgeLayoutSpec} and
 \code{init_board_bank()}. \code{board_standin_generate()} allocates nothing: when the plan is made,
 \code{board_standin_bytes()} gives the size of an arena and \code{board_standin_alloc()} takes the
 board's storage from it. The generator obtains the phases of the line averages by angle addition from
@@ -713,19 +713,19 @@ sines and cosines computed once per index, with $4(i_\mathrm{max} + j_\mathrm{ma
 piece instead of 6 per mode. This reduced \code{BM_BoardStandinGenerate} from 637~\textmu s to
 176~\textmu s, a quarter of a 32-sample control tick at 48~kHz.
 
-\code{StandinBoard}, in \file{core/include/pm/assemblies/standin_board.hpp}, presents the generated
+\code{StandinBoard}, in \file{core/include/bdsm/assemblies/standin_board.hpp}, presents the generated
 board as the default \code{BoardDescription} of a \code{BridgeKey}, and \code{TwoAxisBridge::init()}
 builds the bank from it, calling \code{design_resonant_mode()} for each mode. A second board, the
-\code{SyntheticBoard} of \file{synthetic_board.hpp} and \file{core/src/synthetic_board.cpp}, keeps the
+\code{SyntheticBoard} of \file{synthetic_board.hpp} and \file{core/src/assemblies/synthetic_board.cpp}, keeps the
 geometry of the draft ($1.9\times1.3$~m, 182 modes, line averages from 9 points per segment) for the
 tests that compare the engine with the numbers of the design study.
 
-\file{tools/pmtools/fem/board_standin.py} is the Python reference. Most of it is the same arithmetic,
+\file{tools/bdsmtools/fem/board_standin.py} is the Python reference. Most of it is the same arithmetic,
 operation by operation, without fused multiply-adds. The modal density (by adaptive quadrature), the
 fourth root in the wavenumber and the line averages (from phases evaluated directly) use other methods
-and agree to about $10^{-12}$. \file{tools/pmtools/fem/standin_tables.py} computes the tables of the
-design study again on the present board (\texttt{uv run python -m pmtools.fem.standin\_tables}). The
-empty folder \file{tools/pmtools/impedance} is meant for the bores of wind instruments and not for the
+and agree to about $10^{-12}$. \file{tools/bdsmtools/fem/standin_tables.py} computes the tables of the
+design study again on the present board (\texttt{uv run python -m bdsmtools.fem.standin\_tables}). The
+empty folder \file{tools/bdsmtools/impedance} is meant for the bores of wind instruments and not for the
 board.
 \end{inthecode}
 
@@ -1033,10 +1033,10 @@ present output of the microphones therefore cannot serve as the reference in a c
 although the part of it that comes from the bank can.
 
 \begin{inthecode}
-An element is a \code{HighBandElement} of \file{core/include/pm/assemblies/bridge.hpp}. The function
+An element is a \code{HighBandElement} of \file{core/include/bdsm/assemblies/bridge.hpp}. The function
 \code{kelvin_voigt_element()} makes a single one and \code{default_high_band()} the whole set, the
 vertical elements first and then the horizontal ones, so that element $aK + k$ belongs to axis $a$ of
-segment $k$. The bank (\file{core/include/pm/resonators/modal_bank.hpp}) keeps them in a sparse list of
+segment $k$. The bank (\file{core/include/bdsm/resonators/modal_bank.hpp}) keeps them in a sparse list of
 elements with one port each. \code{ModalBank::set_element()} adds the $y_{0,E}$ of an element to
 $Y_0(g,g)$ and changes nothing else. The coefficients are computed by \code{design_bilinear_mode()}. At
 control rate \code{TwoAxisBridge::set_high_band_element()} replaces an element and returns the change of
@@ -1044,11 +1044,11 @@ its stored energy, which the caller books as parametric work. What the elements 
 cluster's audit as \code{high_band_dissipated}.
 
 \code{FdnDriveSink} and \code{HighBandDrive}, the filter bank of two prewarped bilinear biquads per
-element, are in \file{core/include/pm/assemblies/fdn_drive.hpp}. The network is \code{FdnTail} in
-\file{core/include/pm/resonators/fdn_tail.hpp} and \file{core/src/fdn_tail.cpp}, with
+element, are in \file{core/include/bdsm/assemblies/fdn_drive.hpp}. The network is \code{FdnTail} in
+\file{core/include/bdsm/resonators/fdn_tail.hpp} and \file{core/src/resonators/fdn_tail.cpp}, with
 \code{FdnTailParams}, \code{FdnAudit} and, in the namespace \code{fdn}, the design functions
 \code{line_lengths}, \code{fit_loss}, \code{choose_sections} and \code{fwht}.
-\file{core/include/pm/assemblies/high_band_tail.hpp} joins the two: \code{HighBandTail} makes the
+\file{core/include/bdsm/assemblies/high_band_tail.hpp} joins the two: \code{HighBandTail} makes the
 network the sink of the bridge's drives, and \code{HighBandCalibration} and \code{high_band_mic_gain()}
 contain the rule for the level. \code{BridgeKey::process<true>()} runs the combined audit. The chord
 assembly \code{KeyChord} has the elements but no network.
@@ -1282,7 +1282,7 @@ the bridge's cap itself, taken from the table, in place of the rigid lever of
 Equation~\ref{eq:brd-weights}. The
 glue line is to be computed with the membrane of the board, which makes the two bounds unnecessary.
 Until that is done the generator of the tables, which will be one of the Python tools in
-\file{tools/pmtools/fem}, is to write them for both bounds, and every render and test is to report both.
+\file{tools/bdsmtools/fem}, is to write them for both bounds, and every render and test is to report both.
 Before these tables can be used, the core must make the number of ports a quantity of the plan, since a
 bank holds at most 32 today (\code{ModalBank::kMaxPorts}). When the finite-element model of the board
 arrives, with the bridge meshed as a body of its own, it is to take the generator's place.
@@ -1493,16 +1493,16 @@ moved into the case. How loud the case should be against the strings is then to 
 Until that time its radiating area of 0.05~m$^2$ and the scale of its output are guesses.
 
 \begin{inthecode}
-The bank is in \file{core/include/pm/assemblies/case_bank.hpp} and \file{core/src/case_bank.cpp}:
+The bank is in \file{core/include/bdsm/assemblies/case_bank.hpp} and \file{core/src/assemblies/case_bank.cpp}:
 \code{CaseBankSpec} describes it, \code{case_bank_generate()} generates it when the plan is made, and
 \code{init_case_bank()} builds it, with the contact ports first and then one port for each microphone,
 whose flow change over a step, divided by $T$, is the pressure there. \code{case_sleep_energy()} returns
-the threshold for sleep. The impactors are in \file{core/include/pm/assemblies/case_noise.hpp}.
+the threshold for sleep. The impactors are in \file{core/include/bdsm/assemblies/case_noise.hpp}.
 \code{CaseNoise} has the events \code{key_bottom()}, \code{hammer_return()} and \code{pedal_impact()}
 and the function \code{process()}; each event carries its sample offset, so the output does not depend
 on how the audio is divided into blocks. In Python, \file{bindings/python/case_noise.cpp} provides
-\code{pmcore.case_bank()}, \code{CaseNoiseF} and \code{CaseNoiseD} (\code{pmcore} is the Python module
-of the engine), and \file{tools/pmtools/render/case_demo.py} renders a scene for listening.
+\code{bdsmcore.case_bank()}, \code{CaseNoiseF} and \code{CaseNoiseD} (\code{bdsmcore} is the Python module
+of the engine), and \file{tools/bdsmtools/render/case_demo.py} renders a scene for listening.
 \end{inthecode}
 
 \begin{howchecked}
@@ -1539,13 +1539,13 @@ p = \sum_n \Big(r_{a,n}\fs + \frac{r_{v,n}}{2}\Big)v_n^+ - \sum_n \Big(r_{a,n}\f
 The velocities at the end of one step are those at the start of the next, so both sums can be formed in
 one pass over the modes, and the second is carried over, to be subtracted in the next step:
 \begin{lstlisting}
-  void radiate(double* p) noexcept PM_NONBLOCKING {
+  void radiate(double* p) noexcept BDSM_NONBLOCKING {
     const auto n = static_cast<std::size_t>(board_.modes());
     for (int j = 0; j < mics_; ++j) {
       const double* now = mic_now_.data() + static_cast<std::size_t>(j) * n;
       const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
       double a = 0.0, b = 0.0;
-      board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      board_.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
         for (std::size_t i = 0; i < n; ++i) {
           const double v = board_.velocity(static_cast<int>(i), m);
           a = fmadd(now[i], v, a);
@@ -1562,7 +1562,7 @@ The gain of 0.36 full scale per pascal is a placeholder. With it a C4 struck at 
 strings of its unison, peaks at $-6.04$~dBFS. The level is to be calibrated when the whole piano is
 assembled. The delay $r/c$, which is 7.4--7.5~ms for the two microphones and common to the board and the
 network, is not applied by any code yet. \code{KeyChord} has no microphones and outputs the volume
-velocity of the board in their place, and the plugin PM Piano does not yet play any of this
+velocity of the board in their place, and the plugin BDSM Piano does not yet play any of this
 (Chapter~\ref{chap:piano}).
 
 \subsection{The safety limiter}
@@ -1583,7 +1583,7 @@ value, slope and curvature. Just above the knee it deviates from it by only $-h^
 - k$. The function $s$ rises strictly toward 1, so no input can exceed the ceiling. The code follows the
 formula directly:
 \begin{lstlisting}
-  [[nodiscard]] double curve(double a) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double curve(double a) const noexcept BDSM_NONBLOCKING {
     if (!(a > k_)) return a;
     const double v = a - k_;
     // k + w s(v / w) = k + w v / sqrt(v^2 + w^2); v^2 stays far from overflow for any float.
@@ -1627,7 +1627,7 @@ does not depend on the block split'' renders an ff chord of 24 keys at $+12$~dB,
 samples over the knee, in blocks of 1, 7, 32, 128 and 1024 samples and in random splits. ``T5 no
 allocation in the safety limiter and the facade's output stage'' is in \file{test_realtime.cpp}. A
 stereo block of 128 samples costs 34~ns with nothing over the knee and 550~ns with every sample over it
-(\code{BM_SafetyLimiter}). The limiter is in \file{core/include/pm/output/safety_limiter.hpp}, and
+(\code{BM_SafetyLimiter}). The limiter is in \file{core/include/bdsm/output/safety_limiter.hpp}, and
 \code{Engine::process()} calls it.
 \end{howchecked}
 
@@ -1727,7 +1727,7 @@ FEM tables, lid states, mic grid, air absorption & \planned & M10 (DESIGN.md) \\
 \end{center}
 
 \begin{notes}
-The chapter describes the code of \code{main} at commit 328b571 of 21 December 2026~\cite{pmengine}.
+The chapter describes the code of \code{main} at commit 328b571 of 21 December 2026~\cite{bdsm}.
 Most of it rests on ADR-0002, sections 4, 5 and 8, and on ADR-0004. The project's records name the parts
 by the steps of ADR-0002, section 8.4. Step I5 is the board stand-in (merged as 684b938), I6 the delay
 network (ea4be35), I7 the case bank with its impactors (bba6862) and I8 the safety limiter (adb5b74).

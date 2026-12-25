@@ -43,9 +43,9 @@
 //     also as the host-rate key (the fast sides attached to the host) to 1e-11 of the boards' and the
 //     compressions' peaks (at least 10 um/s and 1 um: end_k1), until a state is set on a fast string's bank;
 //     T3 holds at every step (1e-11).
-// PM_SUBSTEP_FUZZ_SEQUENCES sets the sequence count (default 150), PM_SUBSTEP_FUZZ_SEED the first
+// BDSM_SUBSTEP_FUZZ_SEQUENCES sets the sequence count (default 150), BDSM_SUBSTEP_FUZZ_SEED the first
 // seed (default 1): sequence i runs seed + i, so a failure's seed reruns it alone, and
-// PM_SUBSTEP_FUZZ_TRACE prints each call.
+// BDSM_SUBSTEP_FUZZ_TRACE prints each call.
 //
 // The threaded case (ADR-0003 7.4; the P3 plan, P3.6): the same sequences, the world's hosts stepping in
 // jobs on a test pool of 2 to 8 participants while its mirror and its twins step serially, so every
@@ -56,9 +56,9 @@
 // builds the plan again. Binding must succeed, and a bound host's prepare() return what the mirror's does:
 // no sequence makes the one topology a job refuses and step() takes, a part used twice. Jobs are one sample
 // long, since the sequence compares every step; each at a cap of its own; the known efforts of a bound host,
-// its fast clusters' among them, go through its input log. PM_SUBSTEP_FUZZ_SEQUENCES sets its count too
-// (default 100). A sequence's participants come from its seed and the largest count, PM_P3_MAX_P or the
-// default's, so a failure names them: it takes the same PM_P3_MAX_P to run again.
+// its fast clusters' among them, go through its input log. BDSM_SUBSTEP_FUZZ_SEQUENCES sets its count too
+// (default 100). A sequence's participants come from its seed and the largest count, BDSM_P3_MAX_P or the
+// default's, so a failure names them: it takes the same BDSM_P3_MAX_P to run again.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -74,12 +74,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
 #include "test_pool.hpp"
 #include "timed_policies.hpp"
@@ -87,7 +87,7 @@
 
 // A twin built fresh takes the held state of the group it copies: each string's held flow, its
 // predictor's previous flow and its host-rate record, which the string's attach carries (substep.hpp).
-namespace pm {
+namespace bdsm {
 struct SubstepTestAccess {
   static void copy_held(SubstepGroup<double>& to, const SubstepGroup<double>& from) noexcept {
     for (int k = 0; k < to.n_str_ && k < from.n_str_; ++k) {
@@ -102,15 +102,15 @@ struct SubstepTestAccess {
     }
   }
 };
-}  // namespace pm
+}  // namespace bdsm
 
 namespace {
 
-using Cl = pm::Cluster<double>;
-using Group = pm::SubstepGroup<double>;
-using Bank = pm::ModalBank<double>;
-using Str = pm::CBString<double>;
-using pm::Status;
+using Cl = bdsm::Cluster<double>;
+using Group = bdsm::SubstepGroup<double>;
+using Bank = bdsm::ModalBank<double>;
+using Str = bdsm::CBString<double>;
+using bdsm::Status;
 
 constexpr double kFs = 48000.0;
 constexpr int kHosts = 3;
@@ -179,7 +179,7 @@ Cl::Capacity fast_cap() {  // room for the spare parts
 struct Hook {
   Str* str[kSlots] = {};
   double c[kSlots] = {};
-  static void run(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void run(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* h = static_cast<Hook*>(ctx);
     if (s >= 0 && s < kSlots && h->str[s] != nullptr) (void)h->str[s]->set_dashpot(h->c[s]);
   }
@@ -191,11 +191,11 @@ struct Hook {
 struct World {
   int participants = 1;  ///< what its hosts' jobs may run with (host_cap)
   SetSpec spec[kSets];
-  pm::StringKeySpec key[kSets];
+  bdsm::StringKeySpec key[kSets];
   int nstr[kSets] = {};  // the unison's strings; fstr[i][nstr[i]] is the spare
   int total[kSets] = {};
   double c_full[kSets][kStrMax] = {};
-  std::unique_ptr<pm::HeapArena> comp;
+  std::unique_ptr<bdsm::HeapArena> comp;
   Bank board[kHosts][2];
   Str hstr[kHosts];
   Bank hammer[kSets];
@@ -204,15 +204,15 @@ struct World {
   Cl host[kHosts];
   Cl fast[kSets];
   Group group[kSets];
-  std::unique_ptr<pm::HeapArena> host_arena[kHosts], fast_arena[kSets], group_arena[kSets];
+  std::unique_ptr<bdsm::HeapArena> host_arena[kHosts], fast_arena[kSets], group_arena[kSets];
   Hook hook[kHosts];
   double pos[kSets][3] = {};
 
-  [[nodiscard]] pm::StringPhysics polar(int i, int k) const {
-    return pm::StringKey<double>::polarized(key[i], k / 2, k % 2);
+  [[nodiscard]] bdsm::StringPhysics polar(int i, int k) const {
+    return bdsm::StringKey<double>::polarized(key[i], k / 2, k % 2);
   }
-  [[nodiscard]] static pm::StringPhysics hpolar() {
-    return pm::StringKey<double>::polarized(pm::default_piano_key(100, kFs), 0, 0);
+  [[nodiscard]] static bdsm::StringPhysics hpolar() {
+    return bdsm::StringKey<double>::polarized(bdsm::default_piano_key(100, kFs), 0, 0);
   }
 
   /// The hosts leave their executor before their arenas go (members end in reverse order).
@@ -220,54 +220,54 @@ struct World {
     for (Cl& c : host) c.unbind_executor();
   }
   explicit World(const SetSpec (&s)[kSets], int job_participants = 1) : participants(job_participants) {
-    std::size_t bytes = 64 * pm::Arena::kAlign + (2 * kHosts + 2 * kSets) * Bank::required_bytes(1, 1);
+    std::size_t bytes = 64 * bdsm::Arena::kAlign + (2 * kHosts + 2 * kSets) * Bank::required_bytes(1, 1);
     int all_modes = 0;
     for (int i = 0; i < kSets; ++i) {
       spec[i] = s[i];
-      key[i] = pm::default_piano_key(s[i].note, kFs);
+      key[i] = bdsm::default_piano_key(s[i].note, kFs);
       key[i].unison = s[i].unison;
       key[i].substeps = s[i].K;
-      key[i].damper = pm::default_piano_damper(s[i].note);
+      key[i].damper = bdsm::default_piano_damper(s[i].note);
       key[i].damper.has_damper = true;  // also above F6, where the piano has none
       nstr[i] = 2 * s[i].unison;
       for (int k = 0; k <= nstr[i]; ++k) {
-        const int n = pm::string_mode_count(polar(i, k < nstr[i] ? k : 0), kFs);
+        const int n = bdsm::string_mode_count(polar(i, k < nstr[i] ? k : 0), kFs);
         bytes += Str::required_bytes(n, 3);
         all_modes += n;
         if (k < nstr[i]) total[i] += n;
       }
     }
-    bytes += kHosts * Str::required_bytes(pm::string_mode_count(hpolar(), kFs), 1);
-    comp = std::make_unique<pm::HeapArena>(bytes);
-    const pm::StringKeySpec k60 = pm::default_piano_key(60, kFs);
+    bytes += kHosts * Str::required_bytes(bdsm::string_mode_count(hpolar(), kFs), 1);
+    comp = std::make_unique<bdsm::HeapArena>(bytes);
+    const bdsm::StringKeySpec k60 = bdsm::default_piano_key(60, kFs);
     for (int h = 0; h < kHosts; ++h) {
       for (int j = 0; j < 2; ++j) {
-        pm::ModeCoeffs bc;
+        bdsm::ModeCoeffs bc;
         REQUIRE(board[h][j].init(*comp, 1, 1, kFs) == Status::ok);
-        REQUIRE(pm::design_physical_mode(k60.board.mass_kg * (1.0 + 0.5 * j + 0.25 * h),
-                                         k60.board.resistance_kg_s, k60.board.stiffness_n_m, kFs,
-                                         bc) == Status::ok);
+        REQUIRE(bdsm::design_physical_mode(k60.board.mass_kg * (1.0 + 0.5 * j + 0.25 * h),
+                                           k60.board.resistance_kg_s, k60.board.stiffness_n_m, kFs,
+                                           bc) == Status::ok);
         board[h][j].set_mode(0, bc);
         board[h][j].set_weight(0, 0, 1.0);
         board[h][j].prepare();
       }
       const double hp[1] = {0.37};
-      REQUIRE(hstr[h].init(*comp, pm::string_mode_count(hpolar(), kFs), 1, kFs) == Status::ok);
-      REQUIRE(pm::configure_cb_string(hstr[h], hpolar(), std::span<const double>(hp, 1)) == Status::ok);
-      host_arena[h] =
-          std::make_unique<pm::HeapArena>(Cl::required_bytes(host_cap(participants)) + 8 * pm::Arena::kAlign);
+      REQUIRE(hstr[h].init(*comp, bdsm::string_mode_count(hpolar(), kFs), 1, kFs) == Status::ok);
+      REQUIRE(bdsm::configure_cb_string(hstr[h], hpolar(), std::span<const double>(hp, 1)) == Status::ok);
+      host_arena[h] = std::make_unique<bdsm::HeapArena>(Cl::required_bytes(host_cap(participants)) +
+                                                        8 * bdsm::Arena::kAlign);
       host[h].set_string_commit_hook(&Hook::run, &hook[h]);
     }
     for (int i = 0; i < kSets; ++i) {
       const double fsf = s[i].K * kFs;
-      pm::ModeCoeffs mc;
+      bdsm::ModeCoeffs mc;
       REQUIRE(hammer[i].init(*comp, 1, 1, fsf) == Status::ok);
-      REQUIRE(pm::design_rigid_body(key[i].hammer.mass_kg, fsf, mc) == Status::ok);
+      REQUIRE(bdsm::design_rigid_body(key[i].hammer.mass_kg, fsf, mc) == Status::ok);
       hammer[i].set_mode(0, mc);
       hammer[i].set_weight(0, 0, 1.0);
       hammer[i].prepare();
       REQUIRE(soft[i].init(*comp, 1, 1, fsf) == Status::ok);
-      REQUIRE(pm::design_physical_mode(0.01, 0.1, 1e4, fsf, mc) == Status::ok);
+      REQUIRE(bdsm::design_physical_mode(0.01, 0.1, 1e4, fsf, mc) == Status::ok);
       soft[i].set_mode(0, mc);
       soft[i].set_weight(0, 0, 1.0);
       soft[i].prepare();
@@ -275,17 +275,18 @@ struct World {
       pos[i][1] = 0.53;
       pos[i][2] = s[i].damped ? key[i].damper.position : 0.71;
       for (int k = 0; k <= nstr[i]; ++k) {
-        const pm::StringPhysics sp = polar(i, k < nstr[i] ? k : 0);
-        REQUIRE(fstr[i][k].init(*comp, pm::string_mode_count(sp, kFs), 3, fsf) == Status::ok);
-        REQUIRE(pm::configure_cb_string(fstr[i][k], sp, std::span<const double>(pos[i], 3)) == Status::ok);
+        const bdsm::StringPhysics sp = polar(i, k < nstr[i] ? k : 0);
+        REQUIRE(fstr[i][k].init(*comp, bdsm::string_mode_count(sp, kFs), 3, fsf) == Status::ok);
+        REQUIRE(bdsm::configure_cb_string(fstr[i][k], sp, std::span<const double>(pos[i], 3)) == Status::ok);
         if (!s[i].damped) continue;
         c_full[i][k] =
-            pm::damper_c_for_t60(sp, key[i].damper.position, key[i].damper.width_m, key[i].damper.t60_s);
-        REQUIRE(pm::configure_damper(fstr[i][k], sp, 2, key[i].damper, c_full[i][k]) == Status::ok);
+            bdsm::damper_c_for_t60(sp, key[i].damper.position, key[i].damper.width_m, key[i].damper.t60_s);
+        REQUIRE(bdsm::configure_damper(fstr[i][k], sp, 2, key[i].damper, c_full[i][k]) == Status::ok);
       }
-      fast_arena[i] = std::make_unique<pm::HeapArena>(Cl::required_bytes(fast_cap()) + 8 * pm::Arena::kAlign);
-      group_arena[i] = std::make_unique<pm::HeapArena>(
-          Group::required_bytes(2 * all_modes, 4, 2 * all_modes) + 8 * pm::Arena::kAlign);
+      fast_arena[i] =
+          std::make_unique<bdsm::HeapArena>(Cl::required_bytes(fast_cap()) + 8 * bdsm::Arena::kAlign);
+      group_arena[i] = std::make_unique<bdsm::HeapArena>(
+          Group::required_bytes(2 * all_modes, 4, 2 * all_modes) + 8 * bdsm::Arena::kAlign);
     }
   }
 };
@@ -300,7 +301,7 @@ struct HOp {  // an accepted configuration call on a host
 struct FOp {  // an accepted configuration call on a fast cluster
   enum Kind : std::uint8_t { hammer, soft, string, attached, bport, sport, contact, rigid, group } k;
   int a = 0, b = 0;  // string: fstr index a; bport: bank a, port b; sport: string a, port b; group: set a
-  pm::Term t[3] = {};
+  bdsm::Term t[3] = {};
   int nt = 0;
 };
 struct HostM {
@@ -351,10 +352,10 @@ struct Stats {
 };
 
 /// The threaded case's pool: the hooked spin policy, whose switch points the seeded controls act at.
-using JobWait = pmtest::pool::HookedSpinWait;
-using JobPool = pmtest::pool::TestPool<JobWait>;
+using JobWait = bdsmtest::pool::HookedSpinWait;
+using JobPool = bdsmtest::pool::TestPool<JobWait>;
 
-std::vector<double> audit_of(const pm::ClusterAudit& a) {
+std::vector<double> audit_of(const bdsm::ClusterAudit& a) {
   return {a.dissipated,
           a.ext_work,
           a.constraint_work,
@@ -419,7 +420,7 @@ std::vector<double> config_of(const World& w) {
 }
 void put_records(std::vector<double>& v, const Group& g) {
   for (int k = 0; k < g.strings(); ++k) {
-    const pm::SubstepString<double>& st = g.string(k);
+    const bdsm::SubstepString<double>& st = g.string(k);
     v.insert(v.end(), {st.slow.u_b, st.slow.v_b, st.vhat, st.vhat_prev});
   }
 }
@@ -463,7 +464,7 @@ struct Fuzz {
   int max_participants = 1;
   Rng job_rng{0};
   std::uint64_t block = 0;
-  std::unique_ptr<pmtest::Watchdog> watchdog;
+  std::unique_ptr<bdsmtest::Watchdog> watchdog;
   std::unique_ptr<World> real, mirror;
   HostM hm[kHosts];
   FastM fm[kSets];
@@ -514,7 +515,7 @@ struct Fuzz {
   std::string note;  // why the last twin did not build
   int op = 0;
   const char* what = "";
-  bool trace = std::getenv("PM_SUBSTEP_FUZZ_TRACE") != nullptr;
+  bool trace = std::getenv("BDSM_SUBSTEP_FUZZ_TRACE") != nullptr;
 
   /// A sequence of seed s, its counts added to `stats`; numbered_anew: `renumber`; max_p above 1: the world's
   /// hosts step in jobs on a pool of 2 to max_p participants, by the seed (the threaded case).
@@ -529,11 +530,11 @@ struct Fuzz {
       job_rng.s = s * 0x9e3779b97f4a7c15ULL + 7;
       JobPool::Options o;
       o.workers = participants - 1;
-      o.controls = pmtest::pool::all_controls(s * 7919 + 3);
+      o.controls = bdsmtest::pool::all_controls(s * 7919 + 3);
       o.controls.straggle = 0.33;
       pool = std::make_unique<JobPool>(o);
-      watchdog = std::make_unique<pmtest::Watchdog>("the threaded configuration fuzz",
-                                                    [this](std::FILE* f) { pool->dump(f); });
+      watchdog = std::make_unique<bdsmtest::Watchdog>("the threaded configuration fuzz",
+                                                      [this](std::FILE* f) { pool->dump(f); });
     }
     for (SetSpec& p : spec) {
       static const int notes[] = {84, 89, 96, 100};
@@ -558,7 +559,7 @@ struct Fuzz {
   ~Fuzz() {
     if (pool == nullptr) return;
     pool->quiesce();
-    using pmtest::pool::Counts;
+    using bdsmtest::pool::Counts;
     st.worker_jobs += static_cast<long>(pool->workers_sum(&Counts::jobs));
     st.worker_units += static_cast<long>(pool->workers_sum(&Counts::units));
     st.straggles += static_cast<long>(pool->workers_sum(&Counts::straggles));
@@ -572,7 +573,7 @@ struct Fuzz {
       fail = "seed " + std::to_string(seed);
       if (pool != nullptr)
         fail += " at P = " + std::to_string(participants) +
-                " (PM_P3_MAX_P=" + std::to_string(max_participants) + ")";
+                " (BDSM_P3_MAX_P=" + std::to_string(max_participants) + ")";
       fail += ", call " + std::to_string(op) + " (" + what + "): " + msg;
     }
     return ok;
@@ -684,7 +685,7 @@ struct Fuzz {
     if (f <= -2) return hm[-2 - f].init ? hm[-2 - f].strings : 0;
     return 0;
   }
-  static void held_of(const pm::SubstepString<double>& e, double* v) {
+  static void held_of(const bdsm::SubstepString<double>& e, double* v) {
     const double x[6] = {e.vhat, e.vhat_prev, e.vrun, e.slow.u_b, e.slow.v_b, e.slow.v_b_now};
     std::memcpy(v, x, sizeof x);
   }
@@ -784,7 +785,7 @@ struct Fuzz {
     list[g].push_back(Entry{h, ++serial, key});
     if (key == nullptr) return;
     const Group& G = real->group[g];
-    const pm::SubstepString<double>& e = G.string(G.strings() - 1);
+    const bdsm::SubstepString<double>& e = G.string(G.strings() - 1);
     expect(e.key == key && e.by == &real->host[h], "an attached entry's string and cluster");
     std::vector<const Str*> keys;
     for (int j = 0; j < Group::kMaxStrings; ++j)
@@ -1084,7 +1085,7 @@ struct Fuzz {
       w.hook[h].c[s] = real->hook[h].c[s];
     }
     copy_states(w, h, sets, false);
-    for (int g : hm[h].groups) pm::SubstepTestAccess::copy_held(w.group[g], real->group[g]);
+    for (int g : hm[h].groups) bdsm::SubstepTestAccess::copy_held(w.group[g], real->group[g]);
     w.host[h].set_sample_time(real->host[h].sample_time());
     return w.host[h].prepare();
   }
@@ -1094,7 +1095,7 @@ struct Fuzz {
     int banks = 0, strings = 0, ports = 0, contacts = 0, junctions = 0, groups = 0;
     for (const FOp& o : fm[f].ops) {
       int r = -1, want = -1;
-      const std::span<const pm::Term> t(o.t, static_cast<std::size_t>(o.nt));
+      const std::span<const bdsm::Term> t(o.t, static_cast<std::size_t>(o.nt));
       switch (o.k) {
         case FOp::hammer:
           r = c.add_bank(&w.hammer[f]), want = banks++;
@@ -1226,10 +1227,10 @@ struct Fuzz {
             break;
           }
           case FOp::contact: {
-            pm::Term t[3];
+            bdsm::Term t[3];
             for (int i = 0; i < o.nt; ++i)
-              t[i] = pm::Term{port[static_cast<std::size_t>(o.t[i].port)], o.t[i].coeff};
-            const int ci = c.add_contact(std::span<const pm::Term>(t, static_cast<std::size_t>(o.nt)),
+              t[i] = bdsm::Term{port[static_cast<std::size_t>(o.t[i].port)], o.t[i].coeff};
+            const int ci = c.add_contact(std::span<const bdsm::Term>(t, static_cast<std::size_t>(o.nt)),
                                          k->key[f].hammer.felt_law());
             if (ci < 0) return;
             break;
@@ -1322,15 +1323,15 @@ struct Fuzz {
       pos[static_cast<std::size_t>(order[k])] = static_cast<int>(k);
     for (int k : order) fast_add(f, FOp{FOp::string, k});
     fast_add(f, FOp{FOp::bport, 0, 0});
-    const double th = pm::hammer_tilt_rad(real->key[f].hammer.horizontal_fraction);
+    const double th = bdsm::hammer_tilt_rad(real->key[f].hammer.horizontal_fraction);
     for (int i = 0; i < spec[f].unison; ++i) {
       const int pv = fm[f].ports;
       fast_add(f, FOp{FOp::sport, pos[static_cast<std::size_t>(2 * i)], 0});
       fast_add(f, FOp{FOp::sport, pos[static_cast<std::size_t>(2 * i + 1)], 0});
       FOp c{FOp::contact};
-      c.t[0] = pm::Term{0, 1.0};
-      c.t[1] = pm::Term{pv, -std::cos(th)};
-      c.t[2] = pm::Term{pv + 1, -std::sin(th)};
+      c.t[0] = bdsm::Term{0, 1.0};
+      c.t[1] = bdsm::Term{pv, -std::cos(th)};
+      c.t[2] = bdsm::Term{pv + 1, -std::sin(th)};
       c.nt = 3;
       fast_add(f, c);
     }
@@ -1344,7 +1345,7 @@ struct Fuzz {
     const bool owned = real->fast[f].owned_by_host();
     auto call = [&](World& w) {
       Cl& c = w.fast[f];
-      const std::span<const pm::Term> t(o.t, static_cast<std::size_t>(o.nt));
+      const std::span<const bdsm::Term> t(o.t, static_cast<std::size_t>(o.nt));
       switch (o.k) {
         case FOp::hammer:
           return c.add_bank(&w.hammer[f]);
@@ -1419,7 +1420,7 @@ struct Fuzz {
         return fast_add(f, FOp{FOp::attached, n});
       case 3: {
         FOp o{FOp::rigid};
-        o.t[0] = pm::Term{0, 1.0};
+        o.t[0] = bdsm::Term{0, 1.0};
         o.nt = 1;
         return fast_add(f, o);
       }
@@ -1427,7 +1428,7 @@ struct Fuzz {
         return fast_add(f, FOp{FOp::group, rng.below(nsets)});
       default: {
         FOp o{FOp::contact};
-        o.t[0] = pm::Term{0, 1.0};
+        o.t[0] = bdsm::Term{0, 1.0};
         o.nt = 1;
         return fast_add(f, o);
       }
@@ -1791,7 +1792,7 @@ struct Fuzz {
       for (int h = 0; h < kHosts; ++h) {
         if (!live[h]) continue;
         const double e1 = real->host[h].energy();
-        const pm::ClusterAudit& au = real->host[h].last_audit();
+        const bdsm::ClusterAudit& au = real->host[h].last_audit();
         const double err = (e1 - e0[h]) - (au.ext_work - au.dissipated + au.parametric_work);
         const double den = std::max(
             {e0[h], e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross[h], 1e-30});
@@ -2014,8 +2015,8 @@ struct Fuzz {
 
 /// Run the sequences of the given seeds (renumber: fast clusters numbered anew now and then; max_p above 1:
 /// the threaded case, a pool of 2 to max_p participants in turn), print the totals and return the failures
-/// (each failure's seed reruns it alone: PM_SUBSTEP_FUZZ_SEED with PM_SUBSTEP_FUZZ_SEQUENCES=1, with
-/// PM_SUBSTEP_FUZZ_RENUMBER=1 for the renumbered case's, and PM_P3_MAX_P as the failure of a threaded one
+/// (each failure's seed reruns it alone: BDSM_SUBSTEP_FUZZ_SEED with BDSM_SUBSTEP_FUZZ_SEQUENCES=1, with
+/// BDSM_SUBSTEP_FUZZ_RENUMBER=1 for the renumbered case's, and BDSM_P3_MAX_P as the failure of a threaded one
 /// gives it).
 std::vector<std::string> run_seeds(const std::vector<std::uint64_t>& seeds, Stats& st, bool renumber = false,
                                    int max_p = 1) {
@@ -2052,12 +2053,12 @@ std::vector<std::string> run_seeds(const std::vector<std::uint64_t>& seeds, Stat
 
 TEST_CASE("Sub-stepping configuration fuzz: shared groups, refusals and fresh twins",
           "[substep][fuzz][config]") {
-  const int count = env_int("PM_SUBSTEP_FUZZ_SEQUENCES", 150);
-  const auto first = static_cast<std::uint64_t>(env_int("PM_SUBSTEP_FUZZ_SEED", 1));
+  const int count = env_int("BDSM_SUBSTEP_FUZZ_SEQUENCES", 150);
+  const auto first = static_cast<std::uint64_t>(env_int("BDSM_SUBSTEP_FUZZ_SEED", 1));
   std::vector<std::uint64_t> seeds;
   for (int i = 0; i < count; ++i) seeds.push_back(first + static_cast<std::uint64_t>(i));
   Stats st;
-  CHECK(run_seeds(seeds, st, env_int("PM_SUBSTEP_FUZZ_RENUMBER", 0) != 0).empty());
+  CHECK(run_seeds(seeds, st, env_int("BDSM_SUBSTEP_FUZZ_RENUMBER", 0) != 0).empty());
   CHECK(st.twin_steps > 0);
   CHECK(st.prepare_ok > 0);
   CHECK(st.prepare_refused > 0);
@@ -2068,8 +2069,8 @@ TEST_CASE("Sub-stepping configuration fuzz: shared groups, refusals and fresh tw
 // before such a build names other strings by the same indices (prepare() refuses it), and an attach
 // after it may name a string the list holds already under its old index (refused).
 TEST_CASE("Sub-stepping configuration fuzz: fast clusters numbered anew", "[substep][fuzz][config]") {
-  const int count = env_int("PM_SUBSTEP_FUZZ_SEQUENCES", 100);
-  const auto first = static_cast<std::uint64_t>(env_int("PM_SUBSTEP_FUZZ_SEED", 1000001));
+  const int count = env_int("BDSM_SUBSTEP_FUZZ_SEQUENCES", 100);
+  const auto first = static_cast<std::uint64_t>(env_int("BDSM_SUBSTEP_FUZZ_SEED", 1000001));
   std::vector<std::uint64_t> seeds;
   for (int i = 0; i < count; ++i) seeds.push_back(first + static_cast<std::uint64_t>(i));
   Stats st;
@@ -2115,10 +2116,10 @@ TEST_CASE("Sub-stepping configuration fuzz: the regression seeds", "[substep][fu
 // of the first case from seeds of their own, a pool of 2 to max_spin_p participants by the seed. Exact bits.
 TEST_CASE("Sub-stepping configuration fuzz: the hosts stepped in jobs on threads",
           "[substep][fuzz][config][job][tsan]") {
-  const int max_p = pmtest::pool::max_spin_p();
+  const int max_p = bdsmtest::pool::max_spin_p();
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
-  const int count = env_int("PM_SUBSTEP_FUZZ_SEQUENCES", 100);
-  const auto first = static_cast<std::uint64_t>(env_int("PM_SUBSTEP_FUZZ_SEED", 3000001));
+  const int count = env_int("BDSM_SUBSTEP_FUZZ_SEQUENCES", 100);
+  const auto first = static_cast<std::uint64_t>(env_int("BDSM_SUBSTEP_FUZZ_SEED", 3000001));
   std::vector<std::uint64_t> seeds;
   for (int i = 0; i < count; ++i) seeds.push_back(first + static_cast<std::uint64_t>(i));
   Stats st;

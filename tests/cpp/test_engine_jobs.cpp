@@ -44,14 +44,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/engine/engine.hpp"
-#include "pm/engine/stub_piano.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/engine.hpp"
+#include "bdsm/engine/stub_piano.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "engine_fixture.hpp"
@@ -61,28 +61,28 @@
 
 namespace {
 
-using pm::Status;
-using pm::engine::Engine;
-using pm::engine::StubPiano;
-using pm::pools::OfflinePool;
-using pmtest::block_pool::all_parked;
-using pmtest::block_pool::guard;
-using pmtest::block_pool::kSlow;
-using pmtest::block_pool::kTsan;
-using pmtest::block_pool::TimeBound;
-using pmtest::block_pool::wait_until;
-using pmtest::engine::busy_score;
-using pmtest::engine::first_difference;
-using pmtest::engine::kFs;
-using pmtest::engine::play;
-using pmtest::engine::sidechain;
-using pmtest::engine::Stereo;
-using pmtest::engine::Timed;
-using pmtest::rt_pool::idle_before;
-using pmtest::rt_pool::kBoundS;
-using pmtest::rt_pool::rt_participants;
-using pmtest::rt_pool::rt_timing;
-using pmtest::rt_pool::RtPool;
+using bdsm::Status;
+using bdsm::engine::Engine;
+using bdsm::engine::StubPiano;
+using bdsm::pools::OfflinePool;
+using bdsmtest::block_pool::all_parked;
+using bdsmtest::block_pool::guard;
+using bdsmtest::block_pool::kSlow;
+using bdsmtest::block_pool::kTsan;
+using bdsmtest::block_pool::TimeBound;
+using bdsmtest::block_pool::wait_until;
+using bdsmtest::engine::busy_score;
+using bdsmtest::engine::first_difference;
+using bdsmtest::engine::kFs;
+using bdsmtest::engine::play;
+using bdsmtest::engine::sidechain;
+using bdsmtest::engine::Stereo;
+using bdsmtest::engine::Timed;
+using bdsmtest::rt_pool::idle_before;
+using bdsmtest::rt_pool::kBoundS;
+using bdsmtest::rt_pool::rt_participants;
+using bdsmtest::rt_pool::rt_timing;
+using bdsmtest::rt_pool::RtPool;
 
 /// The largest block of a stream.
 constexpr int kLargestBlock = 4096;
@@ -91,10 +91,10 @@ constexpr int kLargestBlock = 4096;
 /// real-time pool; interactive for the offline one.
 bool start(RtPool& pool, int workers) {
   bool realtime = false;
-  return pmtest::rt_pool::start_workers(pool, workers, realtime);
+  return bdsmtest::rt_pool::start_workers(pool, workers, realtime);
 }
 bool start(OfflinePool& pool, int workers) {
-  return pool.start(pm::pools::WorkerSetup{}, workers) == Status::ok && pool.ready_workers() == workers;
+  return pool.start(bdsm::pools::WorkerSetup{}, workers) == Status::ok && pool.ready_workers() == workers;
 }
 
 /// A stub piano with its job on `pool`: a prepare for it, and the job bound.
@@ -137,7 +137,7 @@ Met same_bits(Pool& pool, int p, int counts) {
   Met met;
   auto piano = std::make_unique<StubPiano>();
   prepare_on(*piano, pool);
-  pmtest::Watchdog wd = guard("the stub's job against its serial render", pool);
+  bdsmtest::Watchdog wd = guard("the stub's job against its serial render", pool);
   const TimeBound on(5.0 * kBoundS * kSlow);
   std::uint64_t seed = 6400U + static_cast<std::uint64_t>(p);
   do {
@@ -146,7 +146,7 @@ Met same_bits(Pool& pool, int p, int counts) {
     for (int n = p; n <= kLargestBlock; n += kTsan ? 8 * counts : counts) sizes.push_back(n);
     std::shuffle(sizes.begin(), sizes.end(), rng);
     const std::uint64_t total = std::accumulate(sizes.begin(), sizes.end(), std::uint64_t{0});
-    const pmtest::engine::NullTest take = pmtest::engine::null_test(seed, total);
+    const bdsmtest::engine::NullTest take = bdsmtest::engine::null_test(seed, total);
     std::size_t next = 0;
     const Stereo got = play(
         *piano, take.score, take.side, [&] { return sizes[next++]; },
@@ -155,7 +155,7 @@ Met same_bits(Pool& pool, int p, int counts) {
           piano->set_participants(count, rng() % 4 == 0 ? Engine::Count::at_most : Engine::Count::exactly);
         },
         [&](int /*n*/) {
-          const pm::pools::BlockStats& b = pool.last_block();
+          const bdsm::pools::BlockStats& b = pool.last_block();
           ++met.blocks;
           if (b.participants > 1) ++met.shared;
           for (std::size_t w = 1; w < static_cast<std::size_t>(p); ++w) met.worker_units += b.units[w];
@@ -197,7 +197,7 @@ TEST_CASE("engine jobs: the serial render's bits on the real-time pool",
 // Claim: and on the offline pool, whose participants park when they wait, at every count up to 8, more than
 // the cores included. Method: as above.
 TEST_CASE("engine jobs: the serial render's bits on the offline pool", "[engine_jobs][identity][W13][tsan]") {
-  const int counts = pmtest::block_pool::max_p();
+  const int counts = bdsmtest::block_pool::max_p();
   for (int p = 1; p <= counts; ++p) {
     OfflinePool pool(p);
     REQUIRE(start(pool, p - 1));
@@ -231,7 +231,7 @@ TEST_CASE("engine jobs: at a fixed count the blocks wake the workers, and none i
     auto piano = std::make_unique<StubPiano>();
     prepare_on(*piano, pool);
     piano->set_participants(p, Engine::Count::exactly);
-    pmtest::Watchdog wd = guard("one wake per block", pool);
+    bdsmtest::Watchdog wd = guard("one wake per block", pool);
     std::array<float, 128> l{};
     std::array<float, 128> r{};
     int wakes = 0;
@@ -241,7 +241,7 @@ TEST_CASE("engine jobs: at a fixed count the blocks wake the workers, and none i
       REQUIRE(wait_until([&] { return all_parked(pool, p - 1); }, kBoundS * kSlow));
       const std::uint64_t before = pool.last_block().id;
       piano->process(l.data(), r.data(), 128);
-      const pm::pools::BlockStats& s = pool.last_block();
+      const bdsm::pools::BlockStats& s = pool.last_block();
       if (b == 0 || s.id != before) {  // a block of its own
         wakes += s.wakes;
         most = std::max(most, s.wakes);
@@ -269,7 +269,7 @@ TEST_CASE("engine jobs: the choice of participants made on another thread", "[en
   REQUIRE(start(pool, 2));
   auto piano = std::make_unique<StubPiano>();
   prepare_on(*piano, pool);
-  pmtest::Watchdog wd = guard("the choice made on another thread", pool);
+  bdsmtest::Watchdog wd = guard("the choice made on another thread", pool);
   std::atomic<bool> playing{true};
   std::thread chooser([&] {
     for (int i = 0; playing.load(std::memory_order_relaxed); ++i) {
@@ -302,7 +302,7 @@ TEST_CASE("engine jobs: no worker is woken where there is nothing to share", "[e
   auto piano = std::make_unique<StubPiano>();
   REQUIRE(piano->prepare(kFs, 256, &pool) == Status::ok);
   piano->set_participants(p, Engine::Count::exactly);
-  pmtest::Watchdog wd = guard("nothing to share", pool);
+  bdsmtest::Watchdog wd = guard("nothing to share", pool);
   std::array<float, 256> l{};
   std::array<float, 256> r{};
   const auto blocks = [&] {
@@ -316,13 +316,13 @@ TEST_CASE("engine jobs: no worker is woken where there is nothing to share", "[e
   };
   blocks();
   CHECK(pool.published() == 0);  // not one job
-  REQUIRE(piano->bind_executor<pm::pools::TimedSpin>(pool) == Status::ok);
+  REQUIRE(piano->bind_executor<bdsm::pools::TimedSpin>(pool) == Status::ok);
   piano->set_participants(p);
   blocks();
   CHECK(pool.published() > 0);  // jobs, for the audio thread alone
   CHECK(pool.last_block().participants == 1);
   for (int w = 1; w < p; ++w) {
-    const pm::pools::WorkerCounts c = pool.worker_counts(w);
+    const bdsm::pools::WorkerCounts c = pool.worker_counts(w);
     CHECK(c.joins + c.declines + c.jobs == 0);
   }
   CHECK(piano->refused_blocks() == 0);
@@ -341,7 +341,7 @@ TEST_CASE("engine jobs: one engine on pools that come and go", "[engine_jobs][li
   std::mt19937 rng(5);
   // Each render under a watchdog of the pool it runs on, whose own count of jobs shows that they ran there.
   const auto render = [&](auto& pool) {
-    pmtest::Watchdog wd = guard("pools that come and go", pool);
+    bdsmtest::Watchdog wd = guard("pools that come and go", pool);
     const std::uint64_t before = pool.published();
     const Stereo out = play(
         *piano, score, side, [&] { return 1 + static_cast<int>(rng() % 700); },
@@ -372,32 +372,32 @@ TEST_CASE("engine jobs: one engine on pools that come and go", "[engine_jobs][li
 
 namespace {
 
-using pmtest::rt::Probe;
-using pmtest::rt::ThreadCounts;
-using pmtest::rt_pool::RtRun;
+using bdsmtest::rt::Probe;
+using bdsmtest::rt::ThreadCounts;
+using bdsmtest::rt_pool::RtRun;
 
 /// A pool as an engine sees it, with the probe's marks between: begin_block, once the pool has opened the
 /// block, waits until every worker has joined it (so that none is parking) and then opens the macOS window
 /// and the audio thread's region; end_block closes them before the pool closes the block. So the region
 /// spans the facade's sub-blocks: the events, the ticks, the instrument and its jobs. The marks are escapes
 /// of the tests (the probe reads clocks and counters), under RealtimeOff.
-class ProbedPool final : public pm::rt::Executor {
+class ProbedPool final : public bdsm::rt::Executor {
  public:
   ProbedPool(RtPool& pool, Probe& probe) noexcept : pool_(pool), probe_(probe) {}
 
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override {
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override {
     return pool_.max_participants();
   }
-  [[nodiscard]] Status begin_block(std::uint64_t id, int participants) noexcept PM_NONBLOCKING override {
+  [[nodiscard]] Status begin_block(std::uint64_t id, int participants) noexcept BDSM_NONBLOCKING override {
     const Status s = pool_.begin_block(id, participants);
     if (s == Status::ok) open(id, participants);
     return s;
   }
-  void end_block() noexcept PM_NONBLOCKING override {
+  void end_block() noexcept BDSM_NONBLOCKING override {
     close();
     pool_.end_block();
   }
-  [[nodiscard]] Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
+  [[nodiscard]] Status run(const bdsm::rt::Job& job, int participants) noexcept BDSM_NONBLOCKING override {
     return pool_.run(job, participants);
   }
   void quiesce() noexcept override { pool_.quiesce(); }
@@ -406,14 +406,14 @@ class ProbedPool final : public pm::rt::Executor {
   [[nodiscard]] int late() const noexcept { return late_; }
 
  private:
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The workers waited for, then the marks opened.
-  void open(std::uint64_t id, int participants) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  void open(std::uint64_t id, int participants) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     ++joined_;
     const TimeBound on(late_ == 0 ? 5.0 : 0.0);
     for (int w = 1; w < participants; ++w) {
-      while (pool_.worker_counts(w).joins < joined_ && on.left()) pm::rt::cpu_relax();
+      while (pool_.worker_counts(w).joins < joined_ && on.left()) bdsm::rt::cpu_relax();
       if (pool_.worker_counts(w).joins < joined_) ++late_;
     }
     id_ = static_cast<long>(id);
@@ -421,12 +421,12 @@ class ProbedPool final : public pm::rt::Executor {
     region_.emplace(id_);
   }
   /// The marks closed.
-  void close() noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  void close() noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     region_.reset();
     probe_.end_window(id_);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   RtPool& pool_;                         ///< the pool
   Probe& probe_;                         ///< the probe
@@ -456,10 +456,10 @@ RtRun probe_instance(int p) {
                                           static_cast<std::uint8_t>(21 + (b * 17 + i * 31) % 88), 100};
       (void)piano.push_midi(m.data(), 3, (b * 5 + i * 23) % kBlock);
     }
-    (void)piano.set_param(pmtest::engine::pp::output_gain_db, static_cast<float>(-(b % 12)), b % kBlock);
+    (void)piano.set_param(bdsmtest::engine::pp::output_gain_db, static_cast<float>(-(b % 12)), b % kBlock);
   };
   {
-    pmtest::rt_pool::ProbeObserver obs(probe);
+    bdsmtest::rt_pool::ProbeObserver obs(probe);
     RtPool pool(p, rt_timing());  // after the probe; joined before it ends
     pool.set_observer(&obs);
     REQUIRE(start(pool, p - 1));
@@ -467,7 +467,7 @@ RtRun probe_instance(int p) {
     ProbedPool probed(pool, probe);
     auto piano = std::make_unique<StubPiano>();
     REQUIRE(piano->prepare(kFs, kBlock, &probed) == Status::ok);
-    REQUIRE(piano->bind_executor<pm::pools::TimedSpin>(probed) == Status::ok);
+    REQUIRE(piano->bind_executor<bdsm::pools::TimedSpin>(probed) == Status::ok);
     piano->set_participants(p, Engine::Count::exactly);
     std::vector<std::int64_t> units(static_cast<std::size_t>(p), 0);
     std::atomic<int> blocks{0};
@@ -531,7 +531,8 @@ TEST_CASE("engine jobs: the probe from block one, over the facade's blocks",
   if (top > 2) ps.push_back(top);
   for (const int p : ps) {
     INFO("P = " << p);
-    const pmtest::rt_pool::RtRuns all = pmtest::rt_pool::run_rt_instances([p] { return probe_instance(p); });
+    const bdsmtest::rt_pool::RtRuns all =
+        bdsmtest::rt_pool::run_rt_instances([p] { return probe_instance(p); });
     const RtRun& fresh = all.fresh();
     for (const RtRun* run : {&all.runs[0], &fresh}) {
       const bool is_fresh = run == &fresh;

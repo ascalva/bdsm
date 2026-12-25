@@ -1,4 +1,4 @@
-// ModeColumn (pm/resonators/mode_column.hpp): the strided per-string accessor of ADR-0003 6.3.
+// ModeColumn (bdsm/resonators/mode_column.hpp): the strided per-string accessor of ADR-0003 6.3.
 // Its addressing on contiguous columns and on block strides (every mode at its own element, the
 // gaps untouched; RunModes, with_mode_runs' access, at the same elements), its extent, and
 // column_dot against simd::dot bit for bit on strided copies of the same values (signed zeros,
@@ -17,9 +17,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/resonators/mode_column.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/resonators/mode_column.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/simd/simd.hpp"
 
 namespace {
 
@@ -48,9 +48,9 @@ void check_addressing() {
     for (const std::size_t n :
          {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{4}, std::size_t{5}, std::size_t{8},
           std::size_t{13}, std::size_t{17}, std::size_t{40}}) {
-      const std::size_t ext = pm::ModeColumn<T>::extent(n, s, k);
+      const std::size_t ext = bdsm::ModeColumn<T>::extent(n, s, k);
       std::vector<T> buf(ext + 8, T(-7));
-      const pm::ModeColumn<T> c(buf.data(), s, k);
+      const bdsm::ModeColumn<T> c(buf.data(), s, k);
       CHECK(c.data() == buf.data());
       CHECK(c.chunk() == k);
       CHECK(c.chunk_stride() == s);
@@ -60,7 +60,7 @@ void check_addressing() {
       for (std::size_t m = 0; m < n; ++m) {
         CHECK(&c[m] == buf.data() + (m / k) * s + m % k);
         CHECK(c.offsets()(m) == (m / k) * s + m % k);
-        CHECK(&pm::RunModes{m / k * k}(c, m) == &c[m]);
+        CHECK(&bdsm::RunModes{m / k * k}(c, m) == &c[m]);
         c[m] = static_cast<T>(m + 1);
       }
       if (n > 0) CHECK(&c[n - 1] == buf.data() + ext - 1);
@@ -75,10 +75,10 @@ void check_addressing() {
   }
   // A contiguous column over a span.
   std::vector<T> v = {T(1), T(2), T(3), T(4), T(5), T(6)};
-  const pm::ModeColumn<T> c{std::span<T>(v)};
+  const bdsm::ModeColumn<T> c{std::span<T>(v)};
   CHECK(c.contiguous());
   for (std::size_t m = 0; m < v.size(); ++m) CHECK(&c[m] == &v[m]);
-  const pm::ModeColumn<T> empty;
+  const bdsm::ModeColumn<T> empty;
   CHECK(empty.data() == nullptr);
   CHECK(empty.contiguous());
 }
@@ -111,9 +111,9 @@ T special(std::mt19937_64& rng) {
 
 template <class T>
 void check_dot(bool ftz) {
-  std::unique_ptr<pm::DenormalGuard> guard;
-  if (ftz) guard = std::make_unique<pm::DenormalGuard>();
-  REQUIRE(pm::DenormalGuard::active() == ftz);
+  std::unique_ptr<bdsm::DenormalGuard> guard;
+  if (ftz) guard = std::make_unique<bdsm::DenormalGuard>();
+  REQUIRE(bdsm::DenormalGuard::active() == ftz);
   std::mt19937_64 rng(0x6d0dc01u + (ftz ? 1u : 0u) + sizeof(T));
   long runs = 0;
   long differ = 0;
@@ -125,17 +125,17 @@ void check_dot(bool ftz) {
       a[i] = special<T>(rng);
       b[i] = special<T>(rng);
     }
-    const T ref = pm::simd::dot(a.data(), b.data(), n);
+    const T ref = bdsm::simd::dot(a.data(), b.data(), n);
     // The same values in chunks of k at stride s, the gaps poisoned with NaN (a read of a gap
     // would show): a's and b's columns in every pair of shapes.
     std::vector<std::vector<T>> as;
     std::vector<std::vector<T>> bs;
     for (const auto [k, s] : kShapes) {
-      const std::size_t ext = pm::ModeColumn<T>::extent(n, s, k);
+      const std::size_t ext = bdsm::ModeColumn<T>::extent(n, s, k);
       as.emplace_back(ext, std::numeric_limits<T>::quiet_NaN());
       bs.emplace_back(ext, std::numeric_limits<T>::quiet_NaN());
-      const pm::ModeColumn<T> ca(as.back().data(), s, k);
-      const pm::ModeColumn<T> cb(bs.back().data(), s, k);
+      const bdsm::ModeColumn<T> ca(as.back().data(), s, k);
+      const bdsm::ModeColumn<T> cb(bs.back().data(), s, k);
       for (std::size_t i = 0; i < n; ++i) {
         ca[i] = a[i];
         cb[i] = b[i];
@@ -143,10 +143,10 @@ void check_dot(bool ftz) {
     }
     for (std::size_t x = 0; x < std::size(kShapes); ++x)
       for (std::size_t y = 0; y < std::size(kShapes); ++y) {
-        const pm::ModeColumn<T> ca(as[x].data(), kShapes[x].stride, kShapes[x].chunk);
-        const pm::ModeColumn<T> cb(bs[y].data(), kShapes[y].stride, kShapes[y].chunk);
+        const bdsm::ModeColumn<T> ca(as[x].data(), kShapes[x].stride, kShapes[x].chunk);
+        const bdsm::ModeColumn<T> cb(bs[y].data(), kShapes[y].stride, kShapes[y].chunk);
         ++runs;
-        if (!same(ref, pm::column_dot(ca, cb, n))) ++differ;
+        if (!same(ref, bdsm::column_dot(ca, cb, n))) ++differ;
       }
   }
   INFO((ftz ? "flush-to-zero" : "IEEE subnormals") << ": " << differ << " of " << runs << " differ");

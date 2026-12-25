@@ -34,7 +34,7 @@
 //
 // The mutants M25a, M25b and M25c (a contact that can close stays out of the step) and M26 (an idle contact's
 // compression frozen) are built from this file (tests/cpp/CMakeLists.txt): each must fail its cases. A longer
-// run, or one seed: PM_LIVE_SCENES and PM_LIVE_SEED (the nightly takes 3000 scenes of each kind).
+// run, or one seed: BDSM_LIVE_SCENES and BDSM_LIVE_SEED (the nightly takes 3000 scenes of each kind).
 
 #include <algorithm>
 #include <array>
@@ -57,15 +57,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/substep.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/substep.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "retune_util.hpp"
 #include "t21/builders.hpp"
@@ -78,17 +78,17 @@
 
 namespace {
 
-using pm::ClusterTestAccess;
-using pm::Status;
-using pm::t21::Event;
-using pm::t21::EventKind;
-using pm::t21::kSanitized;
-using pm::t21::Length;
-using pm::t21::precision_name;
-using pm::t21::ReferenceStepper;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::SceneEntry;
+using bdsm::ClusterTestAccess;
+using bdsm::Status;
+using bdsm::t21::Event;
+using bdsm::t21::EventKind;
+using bdsm::t21::kSanitized;
+using bdsm::t21::Length;
+using bdsm::t21::precision_name;
+using bdsm::t21::ReferenceStepper;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::SceneEntry;
 
 // ===========================================================================================================
 // T21's scenes, on against off
@@ -112,13 +112,13 @@ struct LiveStats {
 template <class T>
 class LiveStepper final : public ReferenceStepper<T> {
  public:
-  using Mode = typename pm::Cluster<T>::LiveSet;
-  using Check = typename pm::Cluster<T>::LiveCheck;
-  LiveStepper(std::unique_ptr<pm::t21::Scene<T>> scene, Mode mode, LiveStats* stats)
+  using Mode = typename bdsm::Cluster<T>::LiveSet;
+  using Check = typename bdsm::Cluster<T>::LiveCheck;
+  LiveStepper(std::unique_ptr<bdsm::t21::Scene<T>> scene, Mode mode, LiveStats* stats)
       : ReferenceStepper<T>(std::move(scene)), stats_(stats) {
     if (this->error() != nullptr) return;
-    for (const pm::Cluster<T>* c : pm::t21::top_clusters(this->scene().parts())) {
-      pm::Cluster<T>& m = ClusterTestAccess::mutable_cluster(*c);
+    for (const bdsm::Cluster<T>* c : bdsm::t21::top_clusters(this->scene().parts())) {
+      bdsm::Cluster<T>& m = ClusterTestAccess::mutable_cluster(*c);
       m.set_live_set(mode);
       m.set_live_check(Check::count);
       clusters_.push_back(c);
@@ -131,7 +131,7 @@ class LiveStepper final : public ReferenceStepper<T> {
     int keys = 0;
     int idle = 0;
     stats_->recalls = stats_->disagreements = 0;
-    for (const pm::Cluster<T>* c : clusters_) {
+    for (const bdsm::Cluster<T>* c : clusters_) {
       keys += c->live_set_keys();
       idle += c->idle_keys();
       stats_->recalls += c->live_recalls();
@@ -144,47 +144,47 @@ class LiveStepper final : public ReferenceStepper<T> {
   }
 
  private:
-  std::vector<const pm::Cluster<T>*> clusters_;
+  std::vector<const bdsm::Cluster<T>*> clusters_;
   LiveStats* stats_;
 };
 
 /// One scene of T21's library, the live set off as the reference and in `mode` as the candidate.
 template <class T>
-RunReport against_off(const SceneEntry<T>& e, Length length, std::uint64_t seed, pm::t21::Audits audits,
-                      typename pm::Cluster<T>::LiveSet mode, LiveStats& stats) {
-  using Mode = typename pm::Cluster<T>::LiveSet;
+RunReport against_off(const SceneEntry<T>& e, Length length, std::uint64_t seed, bdsm::t21::Audits audits,
+                      typename bdsm::Cluster<T>::LiveSet mode, LiveStats& stats) {
+  using Mode = typename bdsm::Cluster<T>::LiveSet;
   RunConfig cfg;
   cfg.scene = e.name;
   cfg.length = length;
   cfg.precision = precision_name<T>();
   cfg.seed = seed;
   cfg.ftz = seed % 2 == 0;
-  cfg.segmentation = pm::t21::Segmentation{32, false};
+  cfg.segmentation = bdsm::t21::Segmentation{32, false};
   cfg.audits = audits;
   const auto make = [&e, length, seed](Mode m, LiveStats* st) {
-    return [&e, length, seed, m, st]() -> std::unique_ptr<pm::t21::Stepper<T>> {
+    return [&e, length, seed, m, st]() -> std::unique_ptr<bdsm::t21::Stepper<T>> {
       return std::make_unique<LiveStepper<T>>(e.build(length, seed), m, st);
     };
   };
-  return pm::t21::run_lockstep<T>(make(Mode::off, nullptr), make(mode, &stats), cfg);
+  return bdsm::t21::run_lockstep<T>(make(Mode::off, nullptr), make(mode, &stats), cfg);
 }
 
 /// Every scene of T21's library, on against off, plain and audited: at the quick length, or under a sanitizer
 /// (CI's asan job is a debug build, more than 25 times slower) at the TSan cut, as T21's own checks.
 template <class T>
 void library_on_off() {
-  const pm::t21::Sizes z = pm::t21::sizes_from_env(kSanitized, false);
+  const bdsm::t21::Sizes z = bdsm::t21::sizes_from_env(kSanitized, false);
   REQUIRE(z.error.empty());
   int with_keys = 0;
-  for (const SceneEntry<T>& e : pm::t21::library<T>()) {
+  for (const SceneEntry<T>& e : bdsm::t21::library<T>()) {
     if (!z.scene.empty() && z.scene != e.name) continue;
     std::uint64_t seed = 1;
-    for (const auto audits : {pm::t21::Audits::plain, pm::t21::Audits::drawn}) {
+    for (const auto audits : {bdsm::t21::Audits::plain, bdsm::t21::Audits::drawn}) {
       LiveStats st;
-      const RunReport r = against_off<T>(e, z.length, seed++, audits, pm::Cluster<T>::LiveSet::on, st);
+      const RunReport r = against_off<T>(e, z.length, seed++, audits, bdsm::Cluster<T>::LiveSet::on, st);
       std::printf(
           "[live] %-22s %-6s %-9s keys %2d, most idle %2d, mean %6.2f, joined %llu, disagreements %llu: %s\n",
-          e.name, precision_name<T>(), pm::t21::audits_name(audits), st.keys, st.most_idle, st.mean_idle(),
+          e.name, precision_name<T>(), bdsm::t21::audits_name(audits), st.keys, st.most_idle, st.mean_idle(),
           static_cast<unsigned long long>(st.recalls), static_cast<unsigned long long>(st.disagreements),
           r.ok ? "the same bits" : r.summary().c_str());
       std::fflush(stdout);
@@ -192,7 +192,7 @@ void library_on_off() {
       CHECK(r.ok);
       CHECK(st.disagreements == 0);
       if (st.keys == 0) break;  // no key to leave out: one run shows the lists over everything
-      if (audits == pm::t21::Audits::plain) ++with_keys;
+      if (audits == bdsm::t21::Audits::plain) ++with_keys;
       CHECK(st.most_idle > 0);
     }
   }
@@ -203,7 +203,7 @@ void library_on_off() {
 // Random scenes made for the live set
 // ===========================================================================================================
 
-constexpr double kFs = pm::t21::kSceneFs;
+constexpr double kFs = bdsm::t21::kSceneFs;
 
 /// What a change to a scene between two samples does (HammerScene; the efforts, which a job takes inside, are
 /// T21's own events).
@@ -240,12 +240,12 @@ enum class Run : std::uint8_t { changes, rest, modes };
 
 /// The calling thread's subnormals flushed to zero, or kept.
 void flush_to_zero(bool on) noexcept {
-  static const std::uint64_t kept = pm::rt::read_fp_control();
+  static const std::uint64_t kept = bdsm::rt::read_fp_control();
   static const std::uint64_t flushed = [] {
-    const pm::DenormalGuard guard;
-    return pm::rt::read_fp_control();
+    const bdsm::DenormalGuard guard;
+    return bdsm::rt::read_fp_control();
   }();
-  pm::rt::write_fp_control(on ? flushed : kept);
+  bdsm::rt::write_fp_control(on ? flushed : kept);
 }
 
 /// What the random scenes met with the live set on, summed over the scenes.
@@ -286,13 +286,13 @@ struct Coverage {
 /// a backcheck catches them there after a strike. Everything is drawn from the seed, the run's changes too:
 /// of every kind (Change), on every key, whether it plays, rests or is idle.
 template <class T>
-class HammerScene final : public pm::t21::Scene<T> {
+class HammerScene final : public bdsm::t21::Scene<T> {
  public:
   /// One hammer and what stands on it.
   struct Key {
-    std::unique_ptr<pm::ModalBank<T>> hammer;
-    std::unique_ptr<pm::Cluster<T>> fast;        ///< a sub-stepped key's fast cluster, else null
-    std::unique_ptr<pm::SubstepGroup<T>> group;  ///< and its group
+    std::unique_ptr<bdsm::ModalBank<T>> hammer;
+    std::unique_ptr<bdsm::Cluster<T>> fast;        ///< a sub-stepped key's fast cluster, else null
+    std::unique_ptr<bdsm::SubstepGroup<T>> group;  ///< and its group
     int bank = -1;              ///< its hammer's index in the cluster that has it (sub-stepped: the fast one)
     std::vector<int> contacts;  ///< its contacts' indices there
     std::vector<int> strings;   ///< its strings' indices in the scene's cluster
@@ -304,8 +304,8 @@ class HammerScene final : public pm::t21::Scene<T> {
 
   /// The scene of `seed`, its cluster's live set in `mode` and its exact test counting, its run of kind
   /// `run`. `cov` (nullable) is added to as it steps. ok() tells whether everything could be built.
-  HammerScene(std::uint64_t seed, std::int64_t samples, typename pm::Cluster<T>::LiveSet mode, Coverage* cov,
-              Run run = Run::changes)
+  HammerScene(std::uint64_t seed, std::int64_t samples, typename bdsm::Cluster<T>::LiveSet mode,
+              Coverage* cov, Run run = Run::changes)
       : cov_(cov), run_(run), seed_(seed) {
     this->samples_ = samples;
     std::mt19937_64 rng(seed * 0x9E3779B97F4A7C15ULL + 11);
@@ -313,7 +313,7 @@ class HammerScene final : public pm::t21::Scene<T> {
     if (!ok_) return;
     schedule(rng, run);
     cluster_.set_live_set(mode);
-    cluster_.set_live_check(pm::Cluster<T>::LiveCheck::count);
+    cluster_.set_live_check(bdsm::Cluster<T>::LiveCheck::count);
     this->parts_.clusters = {&cluster_};
   }
 
@@ -327,7 +327,7 @@ class HammerScene final : public pm::t21::Scene<T> {
     note_event(e, kind);
     if (e.kind == EventKind::fast_bank_effort) {
       for (Key& key : keys_)
-        if (key.group && group_of(key) == pm::t21::fast_group(e.a))
+        if (key.group && group_of(key) == bdsm::t21::fast_group(e.a))
           key.fast->external_bank_effort(0, 0, e.value);
       return true;
     }
@@ -351,7 +351,7 @@ class HammerScene final : public pm::t21::Scene<T> {
       cluster_.template step<false>();
     after_step(audit);
   }
-  [[nodiscard]] pm::Cluster<T>* stepped_cluster() noexcept override { return &cluster_; }
+  [[nodiscard]] bdsm::Cluster<T>* stepped_cluster() noexcept override { return &cluster_; }
   [[nodiscard]] bool takes_effort(const Event& e) const noexcept override {
     // Asked once per effort by a job's candidate, in place of apply(): counted here for it.
     const Change kind = change_of(e);
@@ -386,10 +386,10 @@ class HammerScene final : public pm::t21::Scene<T> {
   }
 
   /// The cluster that has key's hammer and contacts.
-  [[nodiscard]] pm::Cluster<T>& of(const Key& key) noexcept {
+  [[nodiscard]] bdsm::Cluster<T>& of(const Key& key) noexcept {
     return key.fast != nullptr ? *key.fast : cluster_;
   }
-  [[nodiscard]] const pm::Cluster<T>& of(const Key& key) const noexcept {
+  [[nodiscard]] const bdsm::Cluster<T>& of(const Key& key) const noexcept {
     return key.fast != nullptr ? *key.fast : cluster_;
   }
 
@@ -440,12 +440,12 @@ class HammerScene final : public pm::t21::Scene<T> {
       n_strings += n;
       n_fast += q.substeps > 0 ? 1 : 0;
       if (q.substeps > 0) {
-        bytes += static_cast<std::size_t>(n) * pm::CBString<T>::required_bytes(q.modes, q.ports) +
-                 pm::StringLayout<T>::required_bytes({n, n * q.modes, 4}) +
-                 pm::Cluster<T>::required_bytes(fast_capacity(q.unison, q.pols)) +
-                 pm::SubstepGroup<T>::required_bytes(n * q.modes, q.substeps, n * q.modes);
+        bytes += static_cast<std::size_t>(n) * bdsm::CBString<T>::required_bytes(q.modes, q.ports) +
+                 bdsm::StringLayout<T>::required_bytes({n, n * q.modes, 4}) +
+                 bdsm::Cluster<T>::required_bytes(fast_capacity(q.unison, q.pols)) +
+                 bdsm::SubstepGroup<T>::required_bytes(n * q.modes, q.substeps, n * q.modes);
       } else if (q.hung == Hung::arena) {
-        bytes += static_cast<std::size_t>(n) * pm::CBString<T>::required_bytes(q.modes, q.ports);
+        bytes += static_cast<std::size_t>(n) * bdsm::CBString<T>::required_bytes(q.modes, q.ports);
       } else {
         layout_strings += n;
         layout_modes += n * q.modes;
@@ -453,28 +453,28 @@ class HammerScene final : public pm::t21::Scene<T> {
     }
     const bool stop_under = chance(0.2);
     const int links = chance(0.25) ? 2 : 0;
-    const typename pm::StringLayout<T>::Capacity lc{layout_strings, layout_modes, 4};
-    typename pm::Cluster<T>::Capacity cap{.banks = 1 + n_keys + links,
-                                          .strings = n_strings,
-                                          .ports = n_keys + n_strings + 1 + links,
-                                          .junctions = 0,
-                                          .contacts = 4 * n_keys + 1 + links + 1,
-                                          .terms = 12 * n_keys + 1 + 2 * links,
-                                          .host_ports = rows,
-                                          .substep_groups = n_fast};
-    pm::t21::set_participant_bound(cap, pm::t21::kSceneParticipants);
-    bytes += pm::ModalBank<T>::required_bytes(board_modes, rows) + pm::StringLayout<T>::required_bytes(lc) +
-             pm::Cluster<T>::required_bytes(cap) +
-             static_cast<std::size_t>(n_keys + links) * pm::ModalBank<T>::required_bytes(1, 1);
-    arena_ = std::make_unique<pm::HeapArena>(bytes);
+    const typename bdsm::StringLayout<T>::Capacity lc{layout_strings, layout_modes, 4};
+    typename bdsm::Cluster<T>::Capacity cap{.banks = 1 + n_keys + links,
+                                            .strings = n_strings,
+                                            .ports = n_keys + n_strings + 1 + links,
+                                            .junctions = 0,
+                                            .contacts = 4 * n_keys + 1 + links + 1,
+                                            .terms = 12 * n_keys + 1 + 2 * links,
+                                            .host_ports = rows,
+                                            .substep_groups = n_fast};
+    bdsm::t21::set_participant_bound(cap, bdsm::t21::kSceneParticipants);
+    bytes += bdsm::ModalBank<T>::required_bytes(board_modes, rows) +
+             bdsm::StringLayout<T>::required_bytes(lc) + bdsm::Cluster<T>::required_bytes(cap) +
+             static_cast<std::size_t>(n_keys + links) * bdsm::ModalBank<T>::required_bytes(1, 1);
+    arena_ = std::make_unique<bdsm::HeapArena>(bytes);
     if (board_.init(*arena_, board_modes, rows, kFs) != Status::ok ||
         (layout_strings > 0 && layout_.init(*arena_, lc) != Status::ok) ||
         cluster_.init(*arena_, cap, kFs) != Status::ok)
       return;
     // 2. The board: every mode has board_mass, its ports weights of both signs.
     for (int n = 0; n < board_modes; ++n) {
-      pm::ModeCoeffs c;
-      (void)pm::design_resonant_mode(log_uni(40.0, 6000.0), log_uni(2.0, 400.0), board_mass, kFs, c);
+      bdsm::ModeCoeffs c;
+      (void)bdsm::design_resonant_mode(log_uni(40.0, 6000.0), log_uni(2.0, 400.0), board_mass, kFs, c);
       board_.set_mode(n, c);
       for (int p = 0; p < rows; ++p) board_.set_weight(p, n, uni(-1.0, 1.0));
     }
@@ -490,8 +490,8 @@ class HammerScene final : public pm::t21::Scene<T> {
       if (key.hammer == nullptr) return;
       int gi = -1;
       if (K > 0) {
-        key.fast = std::make_unique<pm::Cluster<T>>();
-        key.group = std::make_unique<pm::SubstepGroup<T>>();
+        key.fast = std::make_unique<bdsm::Cluster<T>>();
+        key.group = std::make_unique<bdsm::SubstepGroup<T>>();
         const int n = q.unison * q.pols;
         if (key.fast->init(*arena_, fast_capacity(q.unison, q.pols), fs) != Status::ok ||
             key.group->init(*arena_, key.fast.get(), K, n * q.modes, n * q.modes) != Status::ok)
@@ -499,46 +499,46 @@ class HammerScene final : public pm::t21::Scene<T> {
         gi = cluster_.add_substep_group(key.group.get());
         if (gi < 0) return;
         if (q.hung != Hung::arena) {
-          fast_layouts_.push_back(std::make_unique<pm::StringLayout<T>>());
+          fast_layouts_.push_back(std::make_unique<bdsm::StringLayout<T>>());
           if (fast_layouts_.back()->init(*arena_, {n, n * q.modes, 4}) != Status::ok) return;
         }
         if (cov_ != nullptr) ++cov_->fast_keys;
       }
-      pm::Cluster<T>& cc = of(key);
+      bdsm::Cluster<T>& cc = of(key);
       key.bank = cc.add_bank(key.hammer.get());
       key.gap = log_uni(5e-5, 1e-2);
       if (K == 0 && q.hung != Hung::layout && cov_ != nullptr) ++cov_->ineligible;
       const int hammer_port = cc.bank_port(key.bank, 0);
-      const pm::ContactLaw law = pm::ContactLaw::from_reference(log_uni(5.0, 400.0), 1e-3, uni(1.6, 3.4),
-                                                                chance(0.3) ? 0.0 : log_uni(1e-3, 0.3));
+      const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(log_uni(5.0, 400.0), 1e-3, uni(1.6, 3.4),
+                                                                    chance(0.3) ? 0.0 : log_uni(1e-3, 0.3));
       int shared_port = -1;
       for (int u = 0; u < q.unison; ++u) {
-        pm::Term row[3] = {{hammer_port, 1.0}, {0, 0.0}, {0, 0.0}};
+        bdsm::Term row[3] = {{hammer_port, 1.0}, {0, 0.0}, {0, 0.0}};
         const double theta = q.pols == 2 ? uni(0.05, 0.6) : 0.0;
         const bool alike = K > 0 && chance(0.8);  // the second plane's constants are the first one's
-        pm::StringPhysics sp;
+        bdsm::StringPhysics sp;
         double at[3] = {};
         for (int pol = 0; pol < q.pols; ++pol) {
           if (pol == 0 || !alike) {
-            sp = pm::StringPhysics{};
+            sp = bdsm::StringPhysics{};
             sp.length_m = uni(0.1, 1.2);
             sp.core_diameter_m = uni(0.8e-3, 1.2e-3);
             sp.max_modes = q.modes;
             sp.b1 = log_uni(0.1, 4.0);
-            sp.tension_n = pm::string_tension_for_f0(sp, q.f0 * (1.0 + 2e-3 * (u + 0.3 * pol)));
+            sp.tension_n = bdsm::string_tension_for_f0(sp, q.f0 * (1.0 + 2e-3 * (u + 0.3 * pol)));
             at[0] = q.strike;
             at[1] = uni(0.05, 0.9);
             at[2] = uni(0.05, 0.9);
           }
-          const int modes = std::min(q.modes, pm::string_mode_count(sp, kFs));
-          auto str = std::make_unique<pm::CBString<T>>();
-          pm::StringLayout<T>* const layout = q.hung == Hung::arena ? nullptr
-                                              : K > 0               ? fast_layouts_.back().get()
-                                                                    : &layout_;
+          const int modes = std::min(q.modes, bdsm::string_mode_count(sp, kFs));
+          auto str = std::make_unique<bdsm::CBString<T>>();
+          bdsm::StringLayout<T>* const layout = q.hung == Hung::arena ? nullptr
+                                                : K > 0               ? fast_layouts_.back().get()
+                                                                      : &layout_;
           if (modes < 1 || (layout == nullptr ? str->init(*arena_, modes, q.ports, fs)
                                               : str->init(*layout, modes, q.ports, fs)) != Status::ok)
             return;
-          if (pm::configure_cb_string(
+          if (bdsm::configure_cb_string(
                   *str, sp, std::span<const double>(at, static_cast<std::size_t>(q.ports))) != Status::ok)
             return;
           const bool damped = q.ports > 1 && chance(0.7);
@@ -565,11 +565,11 @@ class HammerScene final : public pm::t21::Scene<T> {
           dashed_.push_back(damped);
           strings_.push_back(std::move(str));
         }
-        if (!add_contact(key, std::span<const pm::Term>(row, static_cast<std::size_t>(1 + q.pols)), law))
+        if (!add_contact(key, std::span<const bdsm::Term>(row, static_cast<std::size_t>(1 + q.pols)), law))
           return;
       }
       if (q.hung == Hung::shared) {  // a second felt on the first string: neither of its contacts may leave
-        const pm::Term row[2] = {{hammer_port, 1.0}, {shared_port, -1.0}};
+        const bdsm::Term row[2] = {{hammer_port, 1.0}, {shared_port, -1.0}};
         if (!add_contact(key, row, law)) return;
       }
       keys_.push_back(std::move(key));
@@ -577,8 +577,8 @@ class HammerScene final : public pm::t21::Scene<T> {
     // 4. The stop under the board's first port, and the chain wall - body - body - wall (test_contact.cpp's
     //    "a stiff three-contact chain").
     if (stop_under) {
-      const pm::Term row[1] = {{cluster_.bank_port(0, 0), 1.0}};
-      stop_ = cluster_.add_contact(row, pm::ContactLaw::from_reference(200.0, 1e-4, 1.5, 0.05));
+      const bdsm::Term row[1] = {{cluster_.bank_port(0, 0), 1.0}};
+      stop_ = cluster_.add_contact(row, bdsm::ContactLaw::from_reference(200.0, 1e-4, 1.5, 0.05));
       if (stop_ < 0) return;
     }
     for (int i = 0; i < links; ++i) {
@@ -589,14 +589,14 @@ class HammerScene final : public pm::t21::Scene<T> {
     }
     std::vector<int> chain;
     if (links > 0) {
-      const pm::Term rows3[4] = {
+      const bdsm::Term rows3[4] = {
           {link_ports_[0], -1.0}, {link_ports_[0], 1.0}, {link_ports_[1], -1.0}, {link_ports_[1], 1.0}};
-      chain.push_back(cluster_.add_contact(std::span<const pm::Term>(rows3, 1),
-                                           pm::ContactLaw::from_reference(2000.0, 1e-3, 1.5, 0.0)));
-      chain.push_back(cluster_.add_contact(std::span<const pm::Term>(rows3 + 1, 2),
-                                           pm::ContactLaw::from_reference(2000.0, 1e-3, 2.5, 0.0)));
-      chain.push_back(cluster_.add_contact(std::span<const pm::Term>(rows3 + 3, 1),
-                                           pm::ContactLaw::from_reference(1000.0, 1e-3, 3.5, 0.0)));
+      chain.push_back(cluster_.add_contact(std::span<const bdsm::Term>(rows3, 1),
+                                           bdsm::ContactLaw::from_reference(2000.0, 1e-3, 1.5, 0.0)));
+      chain.push_back(cluster_.add_contact(std::span<const bdsm::Term>(rows3 + 1, 2),
+                                           bdsm::ContactLaw::from_reference(2000.0, 1e-3, 2.5, 0.0)));
+      chain.push_back(cluster_.add_contact(std::span<const bdsm::Term>(rows3 + 3, 1),
+                                           bdsm::ContactLaw::from_reference(1000.0, 1e-3, 3.5, 0.0)));
       for (const int c : chain)
         if (c < 0) return;
     }
@@ -616,7 +616,7 @@ class HammerScene final : public pm::t21::Scene<T> {
   }
 
   /// A sub-stepped key's fast cluster: its hammer, its strings unattached, one contact per unison string.
-  static typename pm::Cluster<T>::Capacity fast_capacity(int unison, int pols) {
+  static typename bdsm::Cluster<T>::Capacity fast_capacity(int unison, int pols) {
     return {.banks = 1,
             .strings = unison * pols,
             .ports = 1 + unison * pols,
@@ -626,10 +626,10 @@ class HammerScene final : public pm::t21::Scene<T> {
   }
 
   /// A free body of `mass_kg` on one port at rate fs, ready to be added (null if it could not be made).
-  std::unique_ptr<pm::ModalBank<T>> rigid_body(double mass_kg, double fs = kFs) {
-    auto b = std::make_unique<pm::ModalBank<T>>();
-    pm::ModeCoeffs c;
-    if (pm::design_rigid_body(mass_kg, fs, c) != Status::ok || b->init(*arena_, 1, 1, fs) != Status::ok)
+  std::unique_ptr<bdsm::ModalBank<T>> rigid_body(double mass_kg, double fs = kFs) {
+    auto b = std::make_unique<bdsm::ModalBank<T>>();
+    bdsm::ModeCoeffs c;
+    if (bdsm::design_rigid_body(mass_kg, fs, c) != Status::ok || b->init(*arena_, 1, 1, fs) != Status::ok)
       return nullptr;
     b->set_mode(0, c);
     b->set_weight(0, 0, 1.0);
@@ -637,7 +637,7 @@ class HammerScene final : public pm::t21::Scene<T> {
     return b;
   }
 
-  bool add_contact(Key& key, std::span<const pm::Term> row, const pm::ContactLaw& law) {
+  bool add_contact(Key& key, std::span<const bdsm::Term> row, const bdsm::ContactLaw& law) {
     const int c = of(key).add_contact(row, law);
     if (c >= 0) key.contacts.push_back(c);
     return c >= 0;
@@ -717,7 +717,7 @@ class HammerScene final : public pm::t21::Scene<T> {
             const bool fast = key != nullptr && key->fast != nullptr;
             e.kind = fast ? EventKind::fast_bank_effort : EventKind::bank_effort;
             e.a = on == 0          ? 0
-                  : fast           ? pm::t21::fast_part(group_of(*key), 0)
+                  : fast           ? bdsm::t21::fast_part(group_of(*key), 0)
                   : key != nullptr ? key->bank
                                    : link_banks_[static_cast<std::size_t>(on - n_keys - 1)];
             e.b = on == 0 ? irand(0, board_.ports() - 1) : 0;
@@ -744,7 +744,7 @@ class HammerScene final : public pm::t21::Scene<T> {
   /// A change between two samples to key or string `at`; b picks a contact, a port or a mode, x is the
   /// kind's.
   void change(Change kind, int at, int b, double x) noexcept {
-    pm::CBString<T>& str = *strings_[static_cast<std::size_t>(at) % strings_.size()];
+    bdsm::CBString<T>& str = *strings_[static_cast<std::size_t>(at) % strings_.size()];
     const auto s = static_cast<int>(static_cast<std::size_t>(at) % strings_.size());
     const bool dashed = dashed_[static_cast<std::size_t>(s)];
     Key& key = keys_[static_cast<std::size_t>(at) % keys_.size()];
@@ -752,7 +752,7 @@ class HammerScene final : public pm::t21::Scene<T> {
     switch (kind) {
       case Change::strike: {  // as StringKey::strike throws it: the nearest string two samples away
         double nearest = -std::numeric_limits<double>::infinity();
-        pm::Cluster<T>& cc = of(key);
+        bdsm::Cluster<T>& cc = of(key);
         for (const int i : key.contacts) nearest = std::fmax(nearest, cc.contact_state(i).compression);
         for (const int i : key.contacts)
           cc.set_contact_compression(i, cc.contact_state(i).compression - nearest - 2.0 * x / kFs);
@@ -798,7 +798,7 @@ class HammerScene final : public pm::t21::Scene<T> {
         (void)cluster_.refresh_hosts();
         break;
       case Change::law:
-        (void)of(key).set_contact_law(c, pm::ContactLaw::from_reference(x, 1e-3, 2.0, 0.05));
+        (void)of(key).set_contact_law(c, bdsm::ContactLaw::from_reference(x, 1e-3, 2.0, 0.05));
         break;
       case Change::refresh:
         (void)cluster_.refresh_hosts();
@@ -830,7 +830,7 @@ class HammerScene final : public pm::t21::Scene<T> {
         for (std::size_t k = 0; k < keys_.size(); ++k) {
           const Key& key = keys_[k];
           const bool its = key.fast != nullptr ? e.kind == EventKind::fast_bank_effort &&
-                                                     pm::t21::fast_group(e.a) == group_of(key)
+                                                     bdsm::t21::fast_group(e.a) == group_of(key)
                                                : e.kind == EventKind::bank_effort && e.a == key.bank;
           idle = idle || (its && is_idle(static_cast<int>(k)));
         }
@@ -889,7 +889,7 @@ class HammerScene final : public pm::t21::Scene<T> {
       }
       key.was_live = live;
       for (const int c : key.contacts) {
-        const pm::ContactState& st = cluster_.contact_state(c);
+        const bdsm::ContactState& st = cluster_.contact_state(c);
         const bool force = st.force != 0.0;
         pressed = pressed || force;
         rest_pressed = rest_pressed || (force && key.caught);
@@ -929,9 +929,9 @@ class HammerScene final : public pm::t21::Scene<T> {
         if (i == s) return static_cast<int>(k);
     return 0;
   }
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto& me = *static_cast<HammerScene*>(ctx);
-    pm::CBString<T>& str = *me.strings_[static_cast<std::size_t>(s)];
+    bdsm::CBString<T>& str = *me.strings_[static_cast<std::size_t>(s)];
     me.tuning_[static_cast<std::size_t>(s)].next.set(str);
     (void)str.set_dashpot(me.c_next_[static_cast<std::size_t>(s)]);
   }
@@ -941,29 +941,29 @@ class HammerScene final : public pm::t21::Scene<T> {
   Run run_ = Run::changes;
   std::uint64_t seed_ = 0;
   std::uint64_t stepped_ = 0;  ///< samples stepped (Run::modes)
-  std::unique_ptr<pm::HeapArena> arena_;
-  pm::ModalBank<T> board_;
-  pm::StringLayout<T> layout_;
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings_;
+  std::unique_ptr<bdsm::HeapArena> arena_;
+  bdsm::ModalBank<T> board_;
+  bdsm::StringLayout<T> layout_;
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings_;
   /// A string's physics, and the tuning that its next commit sets.
   struct Tuning {
-    pm::StringPhysics sp;
-    pmtest::Retuned next;
+    bdsm::StringPhysics sp;
+    bdsmtest::Retuned next;
   };
-  std::vector<std::unique_ptr<pm::StringLayout<T>>> fast_layouts_;  ///< of sub-stepped keys in blocks
-  std::vector<Tuning> tuning_;                                      ///< per string
-  std::vector<bool> dashed_;                                        ///< per string: it has a dashpot port
+  std::vector<std::unique_ptr<bdsm::StringLayout<T>>> fast_layouts_;  ///< of sub-stepped keys in blocks
+  std::vector<Tuning> tuning_;                                        ///< per string
+  std::vector<bool> dashed_;                                          ///< per string: it has a dashpot port
   std::vector<double> c_next_;  ///< per string: the c its commit hook sets [kg/s]
   std::vector<Key> keys_;
-  std::vector<std::unique_ptr<pm::ModalBank<T>>> links_;  ///< the chain's bodies, if there is one
-  std::vector<int> link_banks_;                           ///< their indices in the cluster ...
-  std::vector<int> link_ports_;                           ///< ... and their solver ports
-  int stop_ = -1;                                         ///< the contact under the board, -1: none
-  std::uint64_t recalls_ = 0;                             ///< the cluster's counters after the last step
+  std::vector<std::unique_ptr<bdsm::ModalBank<T>>> links_;  ///< the chain's bodies, if there is one
+  std::vector<int> link_banks_;                             ///< their indices in the cluster ...
+  std::vector<int> link_ports_;                             ///< ... and their solver ports
+  int stop_ = -1;                                           ///< the contact under the board, -1: none
+  std::uint64_t recalls_ = 0;                               ///< the cluster's counters after the last step
   std::uint64_t failures_ = 0;
   std::uint64_t disagreements_ = 0;
-  int idle_before_ = 0;     ///< idle keys after the last step
-  pm::Cluster<T> cluster_;  // after its parts: it goes first
+  int idle_before_ = 0;       ///< idle keys after the last step
+  bdsm::Cluster<T> cluster_;  // after its parts: it goes first
 };
 
 /// An integer from the environment (from 1 up), or `unset`.
@@ -981,41 +981,42 @@ RunConfig hammers_config(std::uint64_t seed, const char* precision, Run run) {
   cfg.seed = seed;
   cfg.ftz = seed % 2 == 0 && run != Run::modes;
   cfg.holds_mode = run != Run::modes;
-  cfg.segmentation = pm::t21::Segmentation{seed % 5 == 0 ? 7 : 128, seed % 4 == 0};
-  cfg.audits = seed % 3 == 0 ? pm::t21::Audits::plain : pm::t21::Audits::drawn;
+  cfg.segmentation = bdsm::t21::Segmentation{seed % 5 == 0 ? 7 : 128, seed % 4 == 0};
+  cfg.audits = seed % 3 == 0 ? bdsm::t21::Audits::plain : bdsm::t21::Audits::drawn;
   return cfg;
 }
 
-/// `scenes` random scenes (PM_LIVE_SCENES, from seed PM_LIVE_SEED on, for a longer run or one scene), each
-/// stepped with the live set off as the reference, and in `mode` as the candidate: by the serial step, or as
-/// jobs under `spec`. Every run must give the same bits, with no contact left out that could have closed.
+/// `scenes` random scenes (BDSM_LIVE_SCENES, from seed BDSM_LIVE_SEED on, for a longer run or one scene),
+/// each stepped with the live set off as the reference, and in `mode` as the candidate: by the serial step,
+/// or as jobs under `spec`. Every run must give the same bits, with no contact left out that could have
+/// closed.
 template <class T>
-Coverage random_hammers(int scenes, std::int64_t samples, typename pm::Cluster<T>::LiveSet mode,
-                        const pm::t21::CandidateSpec* spec = nullptr, Run run = Run::changes) {
-  using Live = typename pm::Cluster<T>::LiveSet;
-  using Scene = pm::t21::Scene<T>;
+Coverage random_hammers(int scenes, std::int64_t samples, typename bdsm::Cluster<T>::LiveSet mode,
+                        const bdsm::t21::CandidateSpec* spec = nullptr, Run run = Run::changes) {
+  using Live = typename bdsm::Cluster<T>::LiveSet;
+  using Scene = bdsm::t21::Scene<T>;
   Coverage cov;
-  pm::t21::JobCoverage jobs;
+  bdsm::t21::JobCoverage jobs;
   int wrong = 0;
-  scenes = env_count("PM_LIVE_SCENES", scenes);
-  const auto first = static_cast<std::uint64_t>(env_count("PM_LIVE_SEED", 1));
+  scenes = env_count("BDSM_LIVE_SCENES", scenes);
+  const auto first = static_cast<std::uint64_t>(env_count("BDSM_LIVE_SEED", 1));
   for (std::uint64_t seed = first; seed < first + static_cast<std::uint64_t>(scenes); ++seed) {
     const auto scene = [seed, samples, run](Live m, Coverage* c) -> std::unique_ptr<Scene> {
       auto s = std::make_unique<HammerScene<T>>(seed, samples, m, c, run);
       return s->ok() ? std::move(s) : nullptr;
     };
-    const pm::t21::StepperFactory<T> off = [&scene]() -> std::unique_ptr<pm::t21::Stepper<T>> {
+    const bdsm::t21::StepperFactory<T> off = [&scene]() -> std::unique_ptr<bdsm::t21::Stepper<T>> {
       return std::make_unique<ReferenceStepper<T>>(scene(Live::off, nullptr));
     };
-    pm::t21::StepperFactory<T> on = [&scene, mode, &cov]() -> std::unique_ptr<pm::t21::Stepper<T>> {
+    bdsm::t21::StepperFactory<T> on = [&scene, mode, &cov]() -> std::unique_ptr<bdsm::t21::Stepper<T>> {
       return std::make_unique<LiveStepper<T>>(scene(mode, &cov), mode, nullptr);
     };
     if (spec != nullptr) {
-      pm::t21::CandidateSpec one = *spec;
+      bdsm::t21::CandidateSpec one = *spec;
       one.seed = seed;
-      on = pm::t21::candidate_of<T>([&scene, mode, &cov] { return scene(mode, &cov); }, one, &jobs);
+      on = bdsm::t21::candidate_of<T>([&scene, mode, &cov] { return scene(mode, &cov); }, one, &jobs);
     }
-    const RunReport r = pm::t21::run_lockstep<T>(off, on, hammers_config(seed, precision_name<T>(), run));
+    const RunReport r = bdsm::t21::run_lockstep<T>(off, on, hammers_config(seed, precision_name<T>(), run));
     flush_to_zero(false);  // where Run::modes may have left it
     if (r.ok) continue;
     if (++wrong <= 5) FAIL_CHECK(r.failure);
@@ -1060,13 +1061,13 @@ Coverage random_hammers(int scenes, std::int64_t samples, typename pm::Cluster<T
 /// between two steps does to the layout's marks (StringLayout::untouched, segment_fresh).
 template <class T>
 void marks_tell_changes() {
-  pm::HeapArena arena(std::size_t{1} << 18);
-  pm::ModalBank<T> body;
-  pm::StringLayout<T> layout;
-  pm::CBString<T> str[2];
-  pm::Cluster<T> cl;
-  pm::ModeCoeffs rigid;
-  REQUIRE(pm::design_rigid_body(1.0, kFs, rigid) == Status::ok);
+  bdsm::HeapArena arena(std::size_t{1} << 18);
+  bdsm::ModalBank<T> body;
+  bdsm::StringLayout<T> layout;
+  bdsm::CBString<T> str[2];
+  bdsm::Cluster<T> cl;
+  bdsm::ModeCoeffs rigid;
+  REQUIRE(bdsm::design_rigid_body(1.0, kFs, rigid) == Status::ok);
   REQUIRE(body.init(arena, 1, 1, kFs) == Status::ok);
   REQUIRE(layout.init(arena, {2, 16, 3}) == Status::ok);
   REQUIRE(cl.init(arena, {.banks = 1, .strings = 2, .ports = 1, .terms = 1, .host_ports = 1}, kFs) ==
@@ -1074,13 +1075,13 @@ void marks_tell_changes() {
   body.set_mode(0, rigid);
   body.set_weight(0, 0, 1.0);
   const int host = cl.add_bank(&body);
-  pm::StringPhysics sp;
+  bdsm::StringPhysics sp;
   sp.max_modes = 8;
-  sp.tension_n = pm::string_tension_for_f0(sp, 220.0);
-  for (pm::CBString<T>& s : str) {
+  sp.tension_n = bdsm::string_tension_for_f0(sp, 220.0);
+  for (bdsm::CBString<T>& s : str) {
     const double at[2] = {0.12, 0.3};
     REQUIRE(s.init(layout, 8, 2, kFs) == Status::ok);
-    REQUIRE(pm::configure_cb_string(s, sp, at) == Status::ok);
+    REQUIRE(bdsm::configure_cb_string(s, sp, at) == Status::ok);
     REQUIRE(s.set_dashpot_port(1) == Status::ok);
     REQUIRE(cl.add_string(&s, host, 0) >= 0);
     s.bank().set_state(0, 0.0, 0.1);
@@ -1088,9 +1089,9 @@ void marks_tell_changes() {
   REQUIRE(cl.prepare() == Status::ok);
   REQUIRE(cl.string_runs() == 1);
   CHECK_FALSE(layout.untouched(0, 2));  // no step yet
-  pm::CBString<T>& s = str[1];
-  pm::ModeCoeffs mode;
-  REQUIRE(pm::design_resonant_mode(300.0, 5.0, 1e-3, kFs, mode) == Status::ok);
+  bdsm::CBString<T>& s = str[1];
+  bdsm::ModeCoeffs mode;
+  REQUIRE(bdsm::design_resonant_mode(300.0, 5.0, 1e-3, kFs, mode) == Status::ok);
   const struct {
     const char* what;
     std::function<void()> change;
@@ -1162,13 +1163,13 @@ class KickedRest {
       return lo + (hi - lo) * std::uniform_real_distribution<double>(0.0, 1.0)(rng);
     };
     const auto log_uni = [&uni](double lo, double hi) { return lo * std::pow(hi / lo, uni(0.0, 1.0)); };
-    pm::StringPhysics sp;
+    bdsm::StringPhysics sp;
     sp.length_m = uni(0.1, 1.2);
     sp.core_diameter_m = uni(0.8e-3, 1.2e-3);
     sp.max_modes = std::uniform_int_distribution<int>(1, 32)(rng);
     sp.b1 = 1.0;
-    sp.tension_n = pm::string_tension_for_f0(sp, log_uni(60.0, 1800.0));
-    const int modes = std::min(sp.max_modes, pm::string_mode_count(sp, kFs));
+    sp.tension_n = bdsm::string_tension_for_f0(sp, log_uni(60.0, 1800.0));
+    const int modes = std::min(sp.max_modes, bdsm::string_mode_count(sp, kFs));
     const double at[1] = {uni(0.08, 0.3)};
     body_kg_ = log_uni(1e-3, 3e-3);
     bool ok = layout_.init(arena_, {1, modes, 4}) == Status::ok &&
@@ -1176,14 +1177,14 @@ class KickedRest {
                   arena_, {.banks = 3, .strings = 1, .ports = 4, .contacts = 2, .terms = 4, .host_ports = 1},
                   kFs) == Status::ok &&
               str_.init(layout_, modes, 1, kFs) == Status::ok &&
-              pm::configure_cb_string(str_, sp, at) == Status::ok;
+              bdsm::configure_cb_string(str_, sp, at) == Status::ok;
     const double gear = log_uni(10.0, 300.0);
     for (int n = 0; n < modes; ++n) str_.bank().set_weight(0, n, gear * str_.bank().weight(0, n));
     for (auto [bank, kg] :
-         {std::pair<pm::ModalBank<T>*, double>{&body_, body_kg_}, {&rest_, 0.008}, {&thrown_, 0.004}}) {
-      pm::ModeCoeffs c;
+         {std::pair<bdsm::ModalBank<T>*, double>{&body_, body_kg_}, {&rest_, 0.008}, {&thrown_, 0.004}}) {
+      bdsm::ModeCoeffs c;
       ok = ok && bank->init(arena_, 1, 1, kFs) == Status::ok &&
-           pm::design_rigid_body(kg, kFs, c) == Status::ok;
+           bdsm::design_rigid_body(kg, kFs, c) == Status::ok;
       if (!ok) return;
       bank->set_mode(0, c);
       bank->set_weight(0, 0, 1.0);
@@ -1193,11 +1194,11 @@ class KickedRest {
     const int rest = cluster_.add_bank(&rest_);
     const int thrown = cluster_.add_bank(&thrown_);
     const int s = cluster_.add_string(&str_, row, 0, 1.0);
-    const pm::Term on_string[2] = {{cluster_.bank_port(rest, 0), 1.0}, {cluster_.string_port(s, 0), -1.0}};
-    const pm::Term on_body[2] = {{cluster_.bank_port(thrown, 0), 1.0}, {cluster_.bank_port(row, 0), -1.0}};
+    const bdsm::Term on_string[2] = {{cluster_.bank_port(rest, 0), 1.0}, {cluster_.string_port(s, 0), -1.0}};
+    const bdsm::Term on_body[2] = {{cluster_.bank_port(thrown, 0), 1.0}, {cluster_.bank_port(row, 0), -1.0}};
     ok_ = ok &&
-          cluster_.add_contact(on_string, pm::ContactLaw::from_reference(200.0, 1e-4, 2.0, 0.01)) == 0 &&
-          cluster_.add_contact(on_body, pm::ContactLaw::from_reference(5000.0, 1e-4, 1.5, 0.0)) == 1 &&
+          cluster_.add_contact(on_string, bdsm::ContactLaw::from_reference(200.0, 1e-4, 2.0, 0.01)) == 0 &&
+          cluster_.add_contact(on_body, bdsm::ContactLaw::from_reference(5000.0, 1e-4, 1.5, 0.0)) == 1 &&
           cluster_.prepare() == Status::ok;
     parts_.clusters = {&cluster_};
   }
@@ -1205,11 +1206,11 @@ class KickedRest {
   KickedRest& operator=(const KickedRest&) = delete;
 
   [[nodiscard]] bool ok() const noexcept { return ok_; }
-  [[nodiscard]] pm::Cluster<T>& cluster() noexcept { return cluster_; }
-  [[nodiscard]] const pm::t21::Parts<T>& parts() const noexcept { return parts_; }
+  [[nodiscard]] bdsm::Cluster<T>& cluster() noexcept { return cluster_; }
+  [[nodiscard]] const bdsm::t21::Parts<T>& parts() const noexcept { return parts_; }
   /// Everything at rest, the hammer `gap` from the string, the other 1 m from the body.
   void hush(double gap) noexcept {
-    for (pm::ModalBank<T>* b : {&body_, &rest_, &thrown_}) b->set_state(0, 0.0, 0.0);
+    for (bdsm::ModalBank<T>* b : {&body_, &rest_, &thrown_}) b->set_state(0, 0.0, 0.0);
     for (int n = 0; n < str_.bank().modes(); ++n) str_.bank().set_state(n, 0.0, 0.0);
     cluster_.sync_boundaries();
     cluster_.set_contact_compression(0, -gap);
@@ -1229,12 +1230,12 @@ class KickedRest {
  private:
   bool ok_ = false;
   double body_kg_ = 0.0;
-  pm::HeapArena arena_{std::size_t{1} << 18};
-  pm::ModalBank<T> body_, rest_, thrown_;
-  pm::StringLayout<T> layout_;
-  pm::CBString<T> str_;
-  pm::Cluster<T> cluster_;
-  pm::t21::Parts<T> parts_;
+  bdsm::HeapArena arena_{std::size_t{1} << 18};
+  bdsm::ModalBank<T> body_, rest_, thrown_;
+  bdsm::StringLayout<T> layout_;
+  bdsm::CBString<T> str_;
+  bdsm::Cluster<T> cluster_;
+  bdsm::t21::Parts<T> parts_;
 };
 
 /// `scenes` of them, each hushed and kicked 40 times as `how` says, with the live set on against off.
@@ -1251,13 +1252,13 @@ KickCounts kicked_rests(Kick how, int scenes) {
       ++n.wrong;
       return n;
     }
-    off->cluster().set_live_set(pm::Cluster<T>::LiveSet::off);
-    on->cluster().set_live_check(pm::Cluster<T>::LiveCheck::count);
-    const pm::t21::Recorder<T> r_off(off->parts());
-    const pm::t21::Recorder<T> r_on(on->parts());
+    off->cluster().set_live_set(bdsm::Cluster<T>::LiveSet::off);
+    on->cluster().set_live_check(bdsm::Cluster<T>::LiveCheck::count);
+    const bdsm::t21::Recorder<T> r_off(off->parts());
+    const bdsm::t21::Recorder<T> r_on(on->parts());
     std::vector<std::uint64_t> a(r_off.slot_words(), 0);
     std::vector<std::uint64_t> b(r_off.slot_words(), 0);
-    pm::t21::Comparison cmp;
+    bdsm::t21::Comparison cmp;
     const auto uni = [&rng](double lo, double hi) {
       return lo + (hi - lo) * std::uniform_real_distribution<double>(0.0, 1.0)(rng);
     };
@@ -1269,7 +1270,8 @@ KickCounts kicked_rests(Kick how, int scenes) {
       on->cluster().template step<false>();
       r_off.fill_end(a, k, false);
       r_on.fill_end(b, k, false);
-      pm::t21::compare_slot(r_off, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), cmp);
+      bdsm::t21::compare_slot(r_off, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b),
+                              cmp);
       ++k;
       return off->cluster().contact_state(0).force != 0.0;
     };
@@ -1296,7 +1298,7 @@ KickCounts kicked_rests(Kick how, int scenes) {
     n.wrong += static_cast<std::int64_t>(cmp.differing_samples);
     if (n.first.empty())
       n.first = "seed " + std::to_string(seed) + ": " +
-                (cmp.structure != nullptr ? std::string(cmp.structure) : pm::t21::describe(cmp.first));
+                (cmp.structure != nullptr ? std::string(cmp.structure) : bdsm::t21::describe(cmp.first));
   }
   return n;
 }
@@ -1357,21 +1359,21 @@ BoundReach shake_string(std::uint64_t seed, int samples) {
   };
   const auto log_uni = [&uni](double lo, double hi) { return lo * std::pow(hi / lo, uni(0.0, 1.0)); };
   // 1. The parts.
-  pm::HeapArena arena(std::size_t{1} << 20);
-  pm::ModalBank<T> body;
-  pm::ModalBank<T> hammer;
-  pm::StringLayout<T> layout;
-  pm::CBString<T> str;
-  pm::Cluster<T> cl;
+  bdsm::HeapArena arena(std::size_t{1} << 20);
+  bdsm::ModalBank<T> body;
+  bdsm::ModalBank<T> hammer;
+  bdsm::StringLayout<T> layout;
+  bdsm::CBString<T> str;
+  bdsm::Cluster<T> cl;
   constexpr double kBody = 2.0;  // [kg]
   double c_next = 0.0;           // what the commit hook sets
-  pm::StringPhysics sp;
+  bdsm::StringPhysics sp;
   sp.length_m = uni(0.1, 1.2);
   sp.core_diameter_m = uni(0.8e-3, 1.2e-3);
   sp.max_modes = std::uniform_int_distribution<int>(1, 40)(rng);
   sp.b1 = log_uni(0.01, 4.0);
-  sp.tension_n = pm::string_tension_for_f0(sp, log_uni(30.0, 2000.0));
-  const int modes = std::min(sp.max_modes, pm::string_mode_count(sp, kFs));
+  sp.tension_n = bdsm::string_tension_for_f0(sp, log_uni(30.0, 2000.0));
+  const int modes = std::min(sp.max_modes, bdsm::string_mode_count(sp, kFs));
   const int ports = std::uniform_int_distribution<int>(1, 3)(rng);
   const double at[3] = {uni(0.05, 0.5), uni(0.05, 0.95), uni(0.05, 0.95)};
   const double w = uni(0.0, 1.0) < 0.5 ? 1.0 : uni(-1.0, 1.0);
@@ -1380,11 +1382,11 @@ BoundReach shake_string(std::uint64_t seed, int samples) {
             cl.init(arena, {.banks = 2, .strings = 1, .ports = 2, .contacts = 2, .terms = 4, .host_ports = 1},
                     kFs) == Status::ok &&
             str.init(layout, modes, ports, kFs) == Status::ok &&
-            pm::configure_cb_string(str, sp, std::span<const double>(at, static_cast<std::size_t>(ports))) ==
-                Status::ok;
-  for (auto [bank, kg] : {std::pair<pm::ModalBank<T>*, double>{&body, kBody}, {&hammer, 0.01}}) {
-    pm::ModeCoeffs c;
-    ok = ok && pm::design_rigid_body(kg, kFs, c) == Status::ok;
+            bdsm::configure_cb_string(
+                str, sp, std::span<const double>(at, static_cast<std::size_t>(ports))) == Status::ok;
+  for (auto [bank, kg] : {std::pair<bdsm::ModalBank<T>*, double>{&body, kBody}, {&hammer, 0.01}}) {
+    bdsm::ModeCoeffs c;
+    ok = ok && bdsm::design_rigid_body(kg, kFs, c) == Status::ok;
     bank->set_mode(0, c);
     bank->set_weight(0, 0, 1.0);
     bank->prepare();
@@ -1394,13 +1396,13 @@ BoundReach shake_string(std::uint64_t seed, int samples) {
   const int row = cl.add_bank(&body);
   const int ham = cl.add_bank(&hammer);
   const int si = cl.add_string(&str, row, 0, w);
-  const pm::Term terms[2] = {{cl.bank_port(ham, 0), 1.0}, {cl.string_port(si, 0), -1.0}};
-  const int c = cl.add_contact(terms, pm::ContactLaw::from_reference(100.0, 1e-3, 2.5, 0.0));
-  const auto commit = [](void* ctx, int) noexcept PM_NONBLOCKING {
-    auto* const p = static_cast<std::pair<pm::CBString<T>*, double*>*>(ctx);
+  const bdsm::Term terms[2] = {{cl.bank_port(ham, 0), 1.0}, {cl.string_port(si, 0), -1.0}};
+  const int c = cl.add_contact(terms, bdsm::ContactLaw::from_reference(100.0, 1e-3, 2.5, 0.0));
+  const auto commit = [](void* ctx, int) noexcept BDSM_NONBLOCKING {
+    auto* const p = static_cast<std::pair<bdsm::CBString<T>*, double*>*>(ctx);
     (void)p->first->set_dashpot(*p->second);
   };
-  std::pair<pm::CBString<T>*, double*> ctx{&str, &c_next};
+  std::pair<bdsm::CBString<T>*, double*> ctx{&str, &c_next};
   cl.set_string_commit_hook(commit, &ctx);
   ok = ok && si >= 0 && c >= 0 && cl.prepare() == Status::ok;
   if (!ok) {
@@ -1408,10 +1410,10 @@ BoundReach shake_string(std::uint64_t seed, int samples) {
     return out;
   }
   cl.set_contact_compression(c, -1.0);
-  cl.set_live_set(pm::Cluster<T>::LiveSet::on);
-  cl.set_live_check(pm::Cluster<T>::LiveCheck::count);
+  cl.set_live_set(bdsm::Cluster<T>::LiveSet::on);
+  cl.set_live_check(bdsm::Cluster<T>::LiveCheck::count);
   // 2. The bound's constants, from the modes: J, D and W.
-  const pm::ModalBank<T>& b = str.bank();
+  const bdsm::ModalBank<T>& b = str.bank();
   const int beta = str.interior_ports();
   double j2 = 0.0;
   double w2 = 0.0;
@@ -1529,30 +1531,31 @@ void bound_holds(int strings, int samples) {
 /// leaves within a few steps, unless something is wrong with it.
 template <class T>
 struct RestingKey {
-  pm::HeapArena arena{std::size_t{1} << 18};
-  pm::ModalBank<T> body, hammer;
-  pm::StringLayout<T> layout;
-  pm::CBString<T> str;
-  pm::Cluster<T> cl;
+  bdsm::HeapArena arena{std::size_t{1} << 18};
+  bdsm::ModalBank<T> body, hammer;
+  bdsm::StringLayout<T> layout;
+  bdsm::CBString<T> str;
+  bdsm::Cluster<T> cl;
   bool ok = false;
 
   /// `edit` changes the string before prepare(); fs_string is the rate it is made for [Hz], fs the others'.
-  explicit RestingKey(const std::function<void(pm::CBString<T>&)>& edit = {}, double fs_string = kFs,
+  explicit RestingKey(const std::function<void(bdsm::CBString<T>&)>& edit = {}, double fs_string = kFs,
                       double gap = 1e-3, double fs = kFs) {
     constexpr int kModes = 12;
-    pm::StringPhysics sp;
+    bdsm::StringPhysics sp;
     sp.length_m = 0.5;
     sp.max_modes = kModes;
-    sp.tension_n = pm::string_tension_for_f0(sp, 300.0);
+    sp.tension_n = bdsm::string_tension_for_f0(sp, 300.0);
     const double at[3] = {0.12, 0.3, 0.45};
     ok = layout.init(arena, {1, kModes, 4}) == Status::ok &&
          cl.init(arena, {.banks = 2, .strings = 1, .ports = 2, .contacts = 1, .terms = 2, .host_ports = 1},
                  fs) == Status::ok &&
          str.init(layout, kModes, 3, fs_string) == Status::ok &&
-         pm::configure_cb_string(str, sp, at) == Status::ok && str.set_dashpot_port(1) == Status::ok;
-    for (auto [bank, kg] : {std::pair<pm::ModalBank<T>*, double>{&body, 0.5}, {&hammer, 0.008}}) {
-      pm::ModeCoeffs c;
-      ok = ok && bank->init(arena, 1, 1, fs) == Status::ok && pm::design_rigid_body(kg, fs, c) == Status::ok;
+         bdsm::configure_cb_string(str, sp, at) == Status::ok && str.set_dashpot_port(1) == Status::ok;
+    for (auto [bank, kg] : {std::pair<bdsm::ModalBank<T>*, double>{&body, 0.5}, {&hammer, 0.008}}) {
+      bdsm::ModeCoeffs c;
+      ok =
+          ok && bank->init(arena, 1, 1, fs) == Status::ok && bdsm::design_rigid_body(kg, fs, c) == Status::ok;
       if (!ok) return;
       bank->set_mode(0, c);
       bank->set_weight(0, 0, 1.0);
@@ -1562,8 +1565,8 @@ struct RestingKey {
     const int row = cl.add_bank(&body);
     const int rest = cl.add_bank(&hammer);
     const int s = cl.add_string(&str, row, 0, 1.0);
-    const pm::Term terms[2] = {{cl.bank_port(rest, 0), 1.0}, {cl.string_port(s, 0), -1.0}};
-    ok = s >= 0 && cl.add_contact(terms, pm::ContactLaw::from_reference(100.0, 1e-3, 2.5, 0.0)) == 0 &&
+    const bdsm::Term terms[2] = {{cl.bank_port(rest, 0), 1.0}, {cl.string_port(s, 0), -1.0}};
+    ok = s >= 0 && cl.add_contact(terms, bdsm::ContactLaw::from_reference(100.0, 1e-3, 2.5, 0.0)) == 0 &&
          cl.prepare() == Status::ok;
     cl.set_contact_compression(0, -gap);
   }
@@ -1577,10 +1580,11 @@ struct RestingKey {
 /// Mode `n` of a string made one of `hz`, lossless, its stored c_q then `c_q` times what the design gives and
 /// its delta moved by `delta`.
 template <class T>
-std::function<void(pm::CBString<T>&)> one_mode(int n, double hz, double c_q, double delta, double fs = kFs) {
-  return [=](pm::CBString<T>& s) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(hz, 0.0, 1e-3, fs, c) == Status::ok);
+std::function<void(bdsm::CBString<T>&)> one_mode(int n, double hz, double c_q, double delta,
+                                                 double fs = kFs) {
+  return [=](bdsm::CBString<T>& s) {
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(hz, 0.0, 1e-3, fs, c) == Status::ok);
     c.c_q *= c_q;
     c.delta += delta;
     s.bank().set_mode(n, c);
@@ -1589,14 +1593,14 @@ std::function<void(pm::CBString<T>&)> one_mode(int n, double hz, double c_q, dou
 
 /// String `s` moves with no motion of its row, nor its dashpot with it: its contact hears the modes alone.
 template <class T>
-void deaf_to_its_row(pm::CBString<T>& s) {
+void deaf_to_its_row(bdsm::CBString<T>& s) {
   for (int n = 0; n < s.bank().modes(); ++n) s.bank().set_weight(s.beta_port(), n, 0.0);
   for (int i = 0; i < s.interior_ports(); ++i) s.set_psi(i, 0.0);
 }
 
 template <class T>
 void gets_no_certificate() {
-  using Str = pm::CBString<T>;
+  using Str = bdsm::CBString<T>;
   const double nyquist = 0.5 * kFs;
   const struct {
     const char* what;
@@ -1678,8 +1682,8 @@ void gets_no_certificate() {
       CHECK_FALSE(key.leaves());
       // And a weight that a mode of next to no mass makes count, whose square has one digit left.
       RestingKey<T> light([port](Str& s) {
-        pm::ModeCoeffs c;
-        REQUIRE(pm::design_resonant_mode(2000.0, 0.0, 1e-300, kFs, c) == Status::ok);
+        bdsm::ModeCoeffs c;
+        REQUIRE(bdsm::design_resonant_mode(2000.0, 0.0, 1e-300, kFs, c) == Status::ok);
         s.bank().set_mode(3, c);
         for (int p = 0; p <= s.beta_port(); ++p) s.bank().set_weight(p, 3, p == port ? 2.7e-162 : 0.0);
       });
@@ -1731,24 +1735,24 @@ TEST_CASE("live set: what the bound does not hold for gets no certificate", "[li
 /// the contacts' compressions itself and asks its own bound (cluster_substep.hpp).
 TEST_CASE("live set: a sub-stepped group's fast cluster has no key of its own", "[live][refusals]") {
   constexpr int kSub = 2;
-  pm::HeapArena arena(std::size_t{1} << 18);
-  pm::ModalBank<double> board, hammer, body;
-  pm::CBString<double> str;
-  pm::Cluster<double> host, fast;
-  pm::SubstepGroup<double> group;
-  pm::StringPhysics sp;
+  bdsm::HeapArena arena(std::size_t{1} << 18);
+  bdsm::ModalBank<double> board, hammer, body;
+  bdsm::CBString<double> str;
+  bdsm::Cluster<double> host, fast;
+  bdsm::SubstepGroup<double> group;
+  bdsm::StringPhysics sp;
   sp.length_m = 0.3;
   sp.max_modes = 8;
-  sp.tension_n = pm::string_tension_for_f0(sp, 900.0);
+  sp.tension_n = bdsm::string_tension_for_f0(sp, 900.0);
   const double at[1] = {0.12};
-  pm::ModeCoeffs c;
+  bdsm::ModeCoeffs c;
   REQUIRE(str.init(arena, 8, 1, kSub * kFs) == Status::ok);
-  REQUIRE(pm::configure_cb_string(str, sp, at) == Status::ok);
-  for (auto [bank, kg, fs] : {std::tuple<pm::ModalBank<double>*, double, double>{&board, 0.5, kFs},
+  REQUIRE(bdsm::configure_cb_string(str, sp, at) == Status::ok);
+  for (auto [bank, kg, fs] : {std::tuple<bdsm::ModalBank<double>*, double, double>{&board, 0.5, kFs},
                               {&hammer, 0.005, kSub * kFs},
                               {&body, 0.005, kSub * kFs}}) {
     REQUIRE(bank->init(arena, 1, 1, fs) == Status::ok);
-    REQUIRE(pm::design_rigid_body(kg, fs, c) == Status::ok);
+    REQUIRE(bdsm::design_rigid_body(kg, fs, c) == Status::ok);
     bank->set_mode(0, c);
     bank->set_weight(0, 0, 1.0);
     bank->prepare();
@@ -1758,10 +1762,10 @@ TEST_CASE("live set: a sub-stepped group's fast cluster has no key of its own", 
   const int h = fast.add_bank(&hammer);
   const int b = fast.add_bank(&body);
   const int s = fast.add_string(&str);
-  const pm::Term on_string[2] = {{fast.bank_port(h, 0), 1.0}, {fast.string_port(s, 0), -1.0}};
-  const pm::Term on_wall[1] = {{fast.bank_port(b, 0), 1.0}};
-  REQUIRE(fast.add_contact(on_string, pm::ContactLaw::from_reference(100.0, 1e-3, 2.5, 0.0)) == 0);
-  REQUIRE(fast.add_contact(on_wall, pm::ContactLaw::from_reference(1e6, 1e-3, 1.0, 0.0)) == 1);
+  const bdsm::Term on_string[2] = {{fast.bank_port(h, 0), 1.0}, {fast.string_port(s, 0), -1.0}};
+  const bdsm::Term on_wall[1] = {{fast.bank_port(b, 0), 1.0}};
+  REQUIRE(fast.add_contact(on_string, bdsm::ContactLaw::from_reference(100.0, 1e-3, 2.5, 0.0)) == 0);
+  REQUIRE(fast.add_contact(on_wall, bdsm::ContactLaw::from_reference(1e6, 1e-3, 1.0, 0.0)) == 1);
   REQUIRE(fast.prepare() == Status::ok);
   CHECK(fast.live_set_keys() == 1);  // the body before the wall, on its own
   REQUIRE(group.init(arena, &fast, kSub, str.bank().modes()) == Status::ok);
@@ -1790,7 +1794,7 @@ void creeps(std::initializer_list<double> speeds, std::initializer_list<double> 
       RestingKey<T> on;
       REQUIRE(off.ok);
       REQUIRE(on.ok);
-      off.cl.set_live_set(pm::Cluster<T>::LiveSet::off);
+      off.cl.set_live_set(bdsm::Cluster<T>::LiveSet::off);
       const auto same = [&] {
         off.cl.template step<false>();
         on.cl.template step<false>();
@@ -1831,13 +1835,13 @@ TEST_CASE("live set: what a flushing thread takes for zero is not one", "[live][
     RestingKey<double> off;
     RestingKey<double> on;
     REQUIRE((off.ok && on.ok));
-    off.cl.set_live_set(pm::Cluster<double>::LiveSet::off);
+    off.cl.set_live_set(bdsm::Cluster<double>::LiveSet::off);
     int wrong = 0;
     const auto step = [&] {
       off.cl.step<false>();
       on.cl.step<false>();
-      const pm::ContactState& a = off.cl.contact_state(0);
-      const pm::ContactState& b = on.cl.contact_state(0);
+      const bdsm::ContactState& a = off.cl.contact_state(0);
+      const bdsm::ContactState& b = on.cl.contact_state(0);
       const bool same = bits(off.hammer.external_effort(0)) == bits(on.hammer.external_effort(0)) &&
                         bits(A::contact_F_prev(off.cl, 0)) == bits(A::contact_F_prev(on.cl, 0)) &&
                         bits(A::contact_F_prev2(off.cl, 0)) == bits(A::contact_F_prev2(on.cl, 0)) &&
@@ -1855,7 +1859,7 @@ TEST_CASE("live set: what a flushing thread takes for zero is not one", "[live][
     } else {
       // The felt touches for one step, from 10 um deep to a millimeter away: enough room for a certificate.
       for (RestingKey<double>* k : {&off, &on}) {
-        REQUIRE(k->cl.set_contact_law(0, pm::ContactLaw::from_reference(3e-303, 1e-3, 2.5, 0.0)) ==
+        REQUIRE(k->cl.set_contact_law(0, bdsm::ContactLaw::from_reference(3e-303, 1e-3, 2.5, 0.0)) ==
                 Status::ok);
         k->cl.set_contact_compression(0, 1e-5);
         k->hammer.set_state(0, 0.0, -48.0);
@@ -1874,9 +1878,9 @@ TEST_CASE("live set: what a flushing thread takes for zero is not one", "[live][
 }
 TEST_CASE("live set: the floating-point mode may change between two steps", "[live][random][modes]") {
   const Coverage cov =
-      random_hammers<double>(30, 3000, pm::Cluster<double>::LiveSet::on, nullptr, Run::modes);
-  if (std::getenv("PM_LIVE_SCENES") == nullptr) CHECK(cov.left > 200);
-  (void)random_hammers<float>(30, 3000, pm::Cluster<float>::LiveSet::on, nullptr, Run::modes);
+      random_hammers<double>(30, 3000, bdsm::Cluster<double>::LiveSet::on, nullptr, Run::modes);
+  if (std::getenv("BDSM_LIVE_SCENES") == nullptr) CHECK(cov.left > 200);
+  (void)random_hammers<float>(30, 3000, bdsm::Cluster<float>::LiveSet::on, nullptr, Run::modes);
 }
 
 TEST_CASE("live set: the certificate bounds a string's motion", "[live][bound]") {
@@ -1890,8 +1894,8 @@ TEST_CASE("live set: the T21 library, on against off, double", "[live][library]"
 TEST_CASE("live set: the T21 library, on against off, float", "[live][library]") { library_on_off<float>(); }
 
 TEST_CASE("live set: random scenes, on against off, double", "[live][random]") {
-  const Coverage cov = random_hammers<double>(90, 3000, pm::Cluster<double>::LiveSet::on);
-  if (std::getenv("PM_LIVE_SCENES") != nullptr) return;
+  const Coverage cov = random_hammers<double>(90, 3000, bdsm::Cluster<double>::LiveSet::on);
+  if (std::getenv("BDSM_LIVE_SCENES") != nullptr) return;
   // Every way out of the set and back was taken, and every kind of change fell on an idle key's parts.
   CHECK(cov.left > 700);
   CHECK(cov.returned > 500);
@@ -1913,18 +1917,18 @@ TEST_CASE("live set: random scenes, on against off, double", "[live][random]") {
   }
 }
 TEST_CASE("live set: random scenes, on against off, float", "[live][random]") {
-  (void)random_hammers<float>(60, 3000, pm::Cluster<float>::LiveSet::on);
+  (void)random_hammers<float>(60, 3000, bdsm::Cluster<float>::LiveSet::on);
 }
 TEST_CASE("live set: random scenes, its bound beside the full solve", "[live][random][shadow]") {
-  const Coverage cov = random_hammers<double>(60, 3000, pm::Cluster<double>::LiveSet::shadow);
+  const Coverage cov = random_hammers<double>(60, 3000, bdsm::Cluster<double>::LiveSet::shadow);
   CHECK(cov.full_pressed == 0);
 }
 TEST_CASE("live set: random scenes, the job path on against the serial step off",
           "[live][random][job][tsan]") {
-  pm::t21::CandidateSpec spec;
-  spec.policy = pm::t21::Policy::park;
+  bdsm::t21::CandidateSpec spec;
+  spec.policy = bdsm::t21::Policy::park;
   spec.participants = 3;
-  (void)random_hammers<double>(40, 2000, pm::Cluster<double>::LiveSet::on, &spec);
+  (void)random_hammers<double>(40, 2000, bdsm::Cluster<double>::LiveSet::on, &spec);
 }
 
 TEST_CASE("live set: a layout string's marks tell every change since its last step", "[live][layout]") {
@@ -1940,14 +1944,14 @@ TEST_CASE("live set: a resting contact closed within one step is foreseen", "[li
 /// The scenes that two of the live set's mutants must fail (scripts/mutants: M25a and M26; the other two fail
 /// the kicks above; each binary is this file against its patched header). On the real headers they pass.
 TEST_CASE("live set: the scenes its mutants must fail", "[live][random][M25a][M26]") {
-  (void)random_hammers<double>(30, 3000, pm::Cluster<double>::LiveSet::on);
+  (void)random_hammers<double>(30, 3000, bdsm::Cluster<double>::LiveSet::on);
 }
 
 /// A certificate is good for 2^15 steps at most (its margin allows for that much rounding), and is renewed at
 /// half its age: at rest for longer, a key stays out.
 TEST_CASE("live set: a rest longer than a certificate lasts", "[live][random][rest]") {
-  const Coverage cov =
-      random_hammers<double>(kSanitized ? 1 : 4, 80000, pm::Cluster<double>::LiveSet::on, nullptr, Run::rest);
+  const Coverage cov = random_hammers<double>(kSanitized ? 1 : 4, 80000, bdsm::Cluster<double>::LiveSet::on,
+                                              nullptr, Run::rest);
   CHECK(cov.renewed > 0);
 }
 

@@ -30,14 +30,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/pools/thread_class.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/thread_class.hpp"
 
 #include "block_pool_fixture.hpp"
 
-namespace pmtest::host {
+namespace bdsmtest::host {
 
-using pm::pools::ThreadClass;
+using bdsm::pools::ThreadClass;
 
 /// A host's audio thread: it lives as long as this object, in the class asked for, and runs what run() hands
 /// it. Real time on macOS is a time constraint of `period_s`; on Linux SCHED_FIFO at priority 2 (where the
@@ -108,9 +108,9 @@ class AudioThread {
   /// On the thread: the real-time class.
   void become_realtime(double period_s) {
 #if defined(__APPLE__)
-    const pm::pools::CallerClass c = pmtest::block_pool::realtime_caller(period_s, 2);
-    realtime_ = pm::pools::declare_own_time_constraint(pm::pools::clamp_time_constraint(c.constraint)) ==
-                pm::Status::ok;
+    const bdsm::pools::CallerClass c = bdsmtest::block_pool::realtime_caller(period_s, 2);
+    realtime_ = bdsm::pools::declare_own_time_constraint(bdsm::pools::clamp_time_constraint(c.constraint)) ==
+                bdsm::Status::ok;
 #elif defined(__linux__)
     (void)period_s;
     sched_param param{};
@@ -130,7 +130,7 @@ class AudioThread {
 
 /// This process's file of reports in the folder `dir` (worker_pool.hpp's append_report).
 inline std::string report_path(const std::string& dir) {
-  return dir + "/pm-pool-" + std::to_string(static_cast<long>(getpid())) + ".jsonl";
+  return dir + "/bdsm-pool-" + std::to_string(static_cast<long>(getpid())) + ".jsonl";
 }
 
 /// Its lines, one per report.
@@ -153,7 +153,7 @@ class Folder {
  public:
   Folder() {
     const char* const tmp = std::getenv("TMPDIR");
-    path = std::string(tmp != nullptr ? tmp : "/tmp") + "/pm-pool-test-XXXXXX";
+    path = std::string(tmp != nullptr ? tmp : "/tmp") + "/bdsm-pool-test-XXXXXX";
     REQUIRE(mkdtemp(path.data()) != nullptr);
   }
   ~Folder() {
@@ -165,4 +165,4 @@ class Folder {
   std::string path;  ///< the folder
 };
 
-}  // namespace pmtest::host
+}  // namespace bdsmtest::host

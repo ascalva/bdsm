@@ -81,11 +81,11 @@
 #include <utility>
 #include <vector>
 
-#include "pm/junctions/substep.hpp"
+#include "bdsm/junctions/substep.hpp"
 
 #include "t21/scene.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// The seam Cluster, TwoAxisBridge, KeyChord, BridgeKey and StringKey befriend (cluster.hpp declares
 /// it; the P3 plan, P3.1): read access to a cluster's per-sample vectors and slots and to the
@@ -425,9 +425,9 @@ struct ClusterTestAccess {
   }
 };
 
-}  // namespace pm
+}  // namespace bdsm
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// How a recorded word reads: a double's bits, a float's bits (the low 32) or an integer.
 enum class Word : std::uint8_t { f64, f32, i64 };
@@ -1779,4 +1779,4 @@ inline std::string describe(const Difference& d) {
          word_text(d.word, d.reference) + ", candidate " + word_text(d.word, d.candidate);
 }
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

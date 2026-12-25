@@ -1,5 +1,5 @@
 # -- Tests / The piano's physics: DESIGN.md's T3, T6, T7 and T9 on the whole instrument, and more --
-# OBJECT:    the assembled piano (pmcore.Piano) measured as an instrument: its energy over five
+# OBJECT:    the assembled piano (bdsmcore.Piano) measured as an instrument: its energy over five
 #            seconds of playing, its strings' partials, its hammer's contact time, how a chord's
 #            partials beat, how long a damped string rings, a string that rings because another
 #            was struck, and a key on a computed board against the exact answer.
@@ -9,7 +9,7 @@
 #            shorter performance in tests/cpp/test_piano.cpp instead.
 # SEE:       docs/DESIGN.md (the tests' definitions); ADR-0002 9.6 (what they ask of the piano) and
 #            its question 4 (T9's damped half); tests/python/test_m2_string.py (the same for one
-#            key); pmtools/analysis/t9.py and features.py (the measurements).
+#            key); bdsmtools/analysis/t9.py and features.py (the measurements).
 """The acceptance tests of a single key, asked again of the whole piano (ADR-0002 step A7).
 
 A key that passes them alone could still fail them here: its strings could be built from the wrong
@@ -30,11 +30,11 @@ from typing import Any
 import numpy as np
 import pytest
 
-import pmcore
-from pmtools.analysis import features as F
-from pmtools.analysis import rod, t9
-from pmtools.fem import mode_table
-from pmtools.render.t19 import SplitMix64
+import bdsmcore
+from bdsmtools.analysis import features as F
+from bdsmtools.analysis import rod, t9
+from bdsmtools.fem import mode_table
+from bdsmtools.render.t19 import SplitMix64
 
 FS = 48000
 C3, C4 = 48, 60
@@ -97,7 +97,7 @@ def play(piano: Any, events: list[tuple[int, bytes]], frames: int, **options: An
 def test_t3_five_seconds_of_playing_keep_their_energy() -> None:
     """T3: every step's balance below 1e-9 of the energy in play, no contact solve that missed its
     tolerance, and the books of the whole performance closed."""
-    piano = pmcore.PianoD(pmcore.default_piano_spec(float(FS)))
+    piano = bdsmcore.PianoD(bdsmcore.default_piano_spec(float(FS)))
     play(piano, performance(5.0), 5 * FS, audit=True)
     books = piano.books
     assert books["max_step_error"] < 1e-9
@@ -132,14 +132,14 @@ def test_t6_every_string_is_tuned_as_its_physics_says() -> None:
     n f0 sqrt(1 + B n^2), with f0, B and the detune computed here. The 32 wound ones are rods with
     bare ends, which have no such formula: theirs lie the detune away from those of the string in
     tune, which test_bare_ends.py holds against a solution by another method."""
-    spec = pmcore.default_piano_spec(float(FS))
+    spec = bdsmcore.default_piano_spec(float(FS))
     worst = 0.0
     for i, key in enumerate(spec.keys):
         for u in range(key.key.unison):
             s, detune = key.key.strings[u], key.key.detune_cents[u]
             assert s.rod == (s.winding_mass_kg_m > 0.0)
             for polarization in (0, 1):
-                got = pmcore.piano_string(spec, 21 + i, u, polarization)["freq_hz"][:20]
+                got = bdsmcore.piano_string(spec, 21 + i, u, polarization)["freq_hz"][:20]
                 if s.rod:
                     want = np.array([s.mode_freq(n) for n in range(1, len(got) + 1)])
                     want *= 2.0 ** (detune / 1200.0)
@@ -157,7 +157,7 @@ def test_t6_an_uncoupled_string_of_the_piano_sounds_its_partials(note: int, seco
     20th, but for those at a node of the hammer or the pickup, which nothing excites or shows. The
     time is short enough for the shortest of them: C6's 11th falls by 60 dB in 0.6 s, and over 0.7 s
     its neighbors drown it (17 cents off there, a millionth of a cent in the 0.25 s used)."""
-    spec = pmcore.default_piano_spec(float(FS))
+    spec = bdsmcore.default_piano_spec(float(FS))
     for i, key in enumerate(spec.keys):
         key.present = 21 + i == note
     spec.pickups = True
@@ -167,11 +167,11 @@ def test_t6_an_uncoupled_string_of_the_piano_sounds_its_partials(note: int, seco
     key = spec.keys[note - 21].key
     key.unison = 1
     key.detune_cents = [0.0, 0.0, 0.0]
-    piano = pmcore.PianoD(spec)
+    piano = bdsmcore.PianoD(spec)
     frames = round(seconds * FS)
     x = piano.render(frames, [(0, note_on(note, 80))], watch=note)["pickup"]
     s = key.strings[0]
-    k = np.arange(1, min(20, pmcore.piano_string(spec, note)["modes_kept"]) + 1)
+    k = np.arange(1, min(20, bdsmcore.piano_string(spec, note)["modes_kept"]) + 1)
     places = np.array([key.hammer.strike_position, key.pickup_position])
     shapes = [np.sin(p.wave * places + p.phase) for p in (s.partial(int(n)) for n in k)]
     seen = np.min(np.abs(shapes), axis=1) > 0.05
@@ -191,10 +191,10 @@ def test_t6_an_uncoupled_string_of_the_piano_sounds_its_partials(note: int, seco
 
 def test_t7_c4s_contact_time_on_the_piano() -> None:
     """T7 with C4's three strings on the board: 1.5 to 5 ms, and shorter the harder it is struck."""
-    spec = pmcore.default_piano_spec(float(FS))
+    spec = bdsmcore.default_piano_spec(float(FS))
     durations = []
     for velocity in (10, 30, 50, 70, 90, 110, 127):
-        piano = pmcore.PianoD(spec)
+        piano = bdsmcore.PianoD(spec)
         r = piano.render(FS // 20, [(0, note_on(C4, velocity))], watch=C4)
         durations.append(1e3 * F.contact_duration(r["force"], FS))
     d = np.array(durations)
@@ -256,7 +256,7 @@ def exact_sound(spec: Any, struck: int, board: dict[str, np.ndarray], s: np.ndar
     blow = np.zeros_like(end)  # G E for E = 1 N
     for u in range(strings):
         for axis in (0, 1):
-            row, physics = pmcore.piano_string(spec, C4, u, axis), key.strings[u]
+            row, physics = bdsmcore.piano_string(spec, C4, u, axis), key.strings[u]
             n = np.arange(1, row["modes_kept"] + 1)
             f, sigma = row["freq_hz"][: len(n)], row["decay_per_s"][: len(n)]
             mu = physics.density_kg_m3 * np.pi * physics.core_diameter_m**2 / 4.0
@@ -295,7 +295,7 @@ def test_a_key_on_a_computed_board_sounds_as_the_exact_answer(struck: int) -> No
 
     The two are compared at s = s0 + i omega, not on the imaginary axis: with s0 = 12 / s the
     render's end, 1.4 s on, weighs e^-16, and nothing needs to have died away by then."""
-    spec = pmcore.default_piano_spec(float(FS))
+    spec = bdsmcore.default_piano_spec(float(FS))
     for i, k in enumerate(spec.keys):
         k.present = 21 + i == C4
     spec.high_band = spec.fdn = spec.case_noise = False
@@ -303,7 +303,7 @@ def test_a_key_on_a_computed_board_sounds_as_the_exact_answer(struck: int) -> No
     spec.keys[C4 - 21].hammer_gap_m = [0.0 if u == struck else 5.0e-3 for u in range(3)]
     spec.keys[C4 - 21].key.substeps = 1
     board = one_keys_board(3)
-    piano = pmcore.PianoD(spec, pmcore.FullBoard(mode_table.to_bytes(board), float(FS)))
+    piano = bdsmcore.PianoD(spec, bdsmcore.FullBoard(mode_table.to_bytes(board), float(FS)))
     n, s0 = 1 << 16, 12.0
     r = piano.render(n, [(0, note_on(C4, 76))], parts=True, watch=C4)
     assert 0.0 < np.max(r["compression"]) < 2.0e-3  # far less than the others' distance
@@ -330,18 +330,18 @@ def chord_swing(even_offsets: bool = False, even_steel: bool = False) -> F.Swing
     """How the partials of a loud chord beat between 0.7 and 8 kHz, at the first mic: its eight keys
     alone on the board, struck together at velocity 110 and held for three seconds. even_offsets:
     tuned +1, 0 and -1 cent on every key; even_steel: the three strings of a key equally stiff."""
-    spec = pmcore.default_piano_spec(float(FS))
+    spec = bdsmcore.default_piano_spec(float(FS))
     for i, key in enumerate(spec.keys):
         key.present = 21 + i in CHORD
         if even_steel:
-            key.key.strings = pmcore.default_piano_key(21 + i, float(FS)).strings
+            key.key.strings = bdsmcore.default_piano_key(21 + i, float(FS)).strings
         if even_offsets:
             key.key.detune_cents = [1.0, 0.0, -1.0]
-    lines = np.sort(np.concatenate([pmcore.piano_string(spec, n, 1)["freq_hz"] for n in CHORD]))
+    lines = np.sort(np.concatenate([bdsmcore.piano_string(spec, n, 1)["freq_hz"] for n in CHORD]))
     apart = np.diff(lines, prepend=-np.inf, append=np.inf)
     alone = (apart[:-1] > 40.0) & (apart[1:] > 40.0)
     lines = lines[alone & (lines > 700.0) & (lines < 8000.0)]
-    r = pmcore.PianoD(spec).render(3 * FS, [(0, note_on(n, 110)) for n in CHORD])
+    r = bdsmcore.PianoD(spec).render(3 * FS, [(0, note_on(n, 110)) for n in CHORD])
     return F.partial_swing(r["out"][0], FS, lines)
 
 
@@ -397,11 +397,11 @@ def test_no_partial_rings_on_under_its_damper() -> None:
     turns the string about the middle of the felt and hardly lifts it. So it matters that the
     engine's one dashpot takes each partial's root mean square over the felt. With the average
     instead, as it was until 2026-12-23, a partial would ring for more than 10 s on 25 keys."""
-    spec = pmcore.default_piano_spec(float(FS))
+    spec = bdsmcore.default_piano_spec(float(FS))
     ring, felt, average = [], [], []
     for note in range(21, 90):
         key = spec.keys[note - 21]
-        row = pmcore.piano_string(spec, note)
+        row = bdsmcore.piano_string(spec, note)
         s = key.key.strings[0]
         place, half = key.damper.position, 0.5 * key.damper.width_m / s.length_m
         shapes = [s.partial(n) for n in range(1, len(row["freq_hz"]) + 1)]
@@ -442,7 +442,7 @@ def partial_energies(piano: Any, note: int, unison: int, n: int) -> list[float]:
 def t9_run(cls: Any, velocity: int, hold: bool) -> t9.T9Run:
     """C4 struck on the whole piano, C3 held silently or left under its damper. The run is recorded
     at the one sample T9 reads: 200 ms after the hammer meets C4's strings."""
-    spec = pmcore.default_piano_spec(float(FS))
+    spec = bdsmcore.default_piano_spec(float(FS))
     piano = cls(spec)
     if hold:
         assert piano.hold_silently(C3)
@@ -462,7 +462,7 @@ def t9_run(cls: Any, velocity: int, hold: bool) -> t9.T9Run:
     return t9.T9Run(fs=FS, onset=onset, **columns)
 
 
-@pytest.mark.parametrize("cls", [pmcore.PianoF, pmcore.PianoD], ids=["float", "double"])
+@pytest.mark.parametrize("cls", [bdsmcore.PianoF, bdsmcore.PianoD], ids=["float", "double"])
 @pytest.mark.parametrize("velocity", [112, 127])
 def test_t9_sympathetic_resonance(cls: Any, velocity: int) -> None:
     """T9. Held, C3's strings take up energy to 11.0 dB below C4's own (the bound: 40). Damped, they

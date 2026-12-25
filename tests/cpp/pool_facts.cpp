@@ -1,5 +1,5 @@
-// -- Tests / pm_pool_facts: the platform facts the pools rely on, printed as log lines for CI ---------------
-// OBJECT:    pm_pool_facts, a small tool that prints, one "key: value" line each, the facts about the
+// -- Tests / bdsm_pool_facts: the platform facts the pools rely on, printed as log lines for CI -------------
+// OBJECT:    bdsm_pool_facts, a small tool that prints, one "key: value" line each, the facts about the
 //            machine, the OS and the compiler that the P6 plan's choices assume ("Facts P6.1's first
 //            CI run reads"): on macOS the core tiers, the virtual machine flag, the compiler's
 //            function-effect support, the user-timebase mode, whether the counter registers can be
@@ -16,7 +16,7 @@
 //            its output in their logs (.github/workflows/ci.yml, "Pool facts"), as does
 //            scripts/ci_local.sh; review: a fact is printed, never acted on.
 // SEE:       the P6 plan's "Is P6 ready for implementation?" (the facts listed per runner) and its
-//            risks (the two clocks, the 3-vCPU VM, Linux real time); pools/include/pm/pools/
+//            risks (the two clocks, the 3-vCPU VM, Linux real time); pools/include/bdsm/pools/
 //            {topology,thread_class}.hpp (whose readings it prints).
 //
 // Why a tool. Several of P6's choices rest on facts about CI's virtual machines that no document
@@ -64,9 +64,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "pm/config.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/topology.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/topology.hpp"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -160,8 +160,8 @@ struct ChildResult {
 // The compiler
 // ===========================================================================================================
 
-#define PM_FACTS_STR2(x) #x
-#define PM_FACTS_STR(x) PM_FACTS_STR2(x)
+#define BDSM_FACTS_STR2(x) #x
+#define BDSM_FACTS_STR(x) BDSM_FACTS_STR2(x)
 
 /// The compiler's identity and what it offers the pools: function effects (-Wfunction-effects and
 /// the nonblocking attribute), the sanitizers this build runs, the standard library.
@@ -194,7 +194,7 @@ void print_compiler() {
   fact_yes("compiler.has_cpp_attribute(clang::nonblocking)", false);
 #endif
 #endif
-  fact("compiler.PM_NONBLOCKING", "'" PM_FACTS_STR(PM_NONBLOCKING) "'");
+  fact("compiler.BDSM_NONBLOCKING", "'" BDSM_FACTS_STR(BDSM_NONBLOCKING) "'");
   // Each sanitizer once: clang answers __has_feature and also defines GCC's __SANITIZE_* macros.
   bool address = false, thread = false, realtime = false;
 #if defined(__has_feature)
@@ -240,7 +240,7 @@ void print_pool_readings() {
   if (uname(&u) == 0) {
     fact("os", std::string(u.sysname) + " " + u.release + " " + u.machine);
   }
-  const pm::pools::Topology t = pm::pools::read_topology();
+  const bdsm::pools::Topology t = bdsm::pools::read_topology();
   fact("topology.levels", t.levels);
   fact("topology.performance_cores", t.performance_cores);
   fact("topology.cluster_cores", t.cluster_cores);
@@ -249,22 +249,22 @@ void print_pool_readings() {
   fact("hardware_concurrency", static_cast<long long>(std::thread::hardware_concurrency()));
 
   struct Seen {
-    pm::pools::OwnClass own;
+    bdsm::pools::OwnClass own;
     bool in_class = false;
   } seen;
-  pm::pools::ThreadHandle thread{};
-  const pm::Status s = pm::pools::create_thread(
-      pm::pools::WorkerSetup{},
+  bdsm::pools::ThreadHandle thread{};
+  const bdsm::Status s = bdsm::pools::create_thread(
+      bdsm::pools::WorkerSetup{},
       [](void* arg) noexcept -> void* {
         auto& r = *static_cast<Seen*>(arg);
-        r.own = pm::pools::read_own_class();
-        r.in_class = pm::pools::own_class_is(pm::pools::ThreadClass::interactive);
+        r.own = bdsm::pools::read_own_class();
+        r.in_class = bdsm::pools::own_class_is(bdsm::pools::ThreadClass::interactive);
         return nullptr;
       },
       &seen, thread);
-  fact("thread_class.interactive.create", pm::to_string(s));
-  if (s == pm::Status::ok) {
-    pm::pools::join_thread(thread);
+  fact("thread_class.interactive.create", bdsm::to_string(s));
+  if (s == bdsm::Status::ok) {
+    bdsm::pools::join_thread(thread);
     fact_yes("thread_class.interactive.in_class", seen.in_class);
     char buf[160];
     std::snprintf(buf, sizeof buf, "qos 0x%x (relative %d), policy %d, priority %d, real time %s",
@@ -282,7 +282,7 @@ void print_pool_readings() {
 /// An integer sysctl as text, or "missing".
 std::string sysctl_text(const char* name) {
   long long v = 0;
-  return pm::pools::sysctl_integer(name, v) ? std::to_string(v) : std::string("missing");
+  return bdsm::pools::sysctl_integer(name, v) ? std::to_string(v) : std::string("missing");
 }
 /// A string sysctl, or "missing".
 std::string sysctl_string(const char* name) {
@@ -352,7 +352,7 @@ void print_macos() {
     fact(key, sysctl_text(key));
   }
   long long levels = 0;
-  if (pm::pools::sysctl_integer("hw.nperflevels", levels)) {
+  if (bdsm::pools::sysctl_integer("hw.nperflevels", levels)) {
     for (long long i = 0; i < levels && i < 8; ++i) {
       const std::string prefix = "hw.perflevel" + std::to_string(i) + ".";
       for (const char* field : {"physicalcpu", "logicalcpu", "cpusperl2", "cpusperl3", "l2cachesize"}) {
@@ -382,7 +382,7 @@ void print_macos() {
     const std::uint64_t counts = page.values.v[3];
     long long ncpu = 0, line = 0;
     const bool have =
-        pm::pools::sysctl_integer("hw.ncpu", ncpu) && pm::pools::sysctl_integer("hw.cachelinesize", line);
+        bdsm::pools::sysctl_integer("hw.ncpu", ncpu) && bdsm::pools::sysctl_integer("hw.cachelinesize", line);
     const bool layout = std::strncmp(signature, "commpage 64-bit", 15) == 0 && have &&
                         static_cast<long long>(counts & 0xFF) == ncpu &&
                         static_cast<long long>((counts >> 32) & 0xFFFF) == line;
@@ -584,10 +584,11 @@ void print_linux() {
 int main(int argc, char** argv) {
   const bool compiler_only = argc > 1 && std::strcmp(argv[1], "--compiler") == 0;
   if (argc > 1 && !compiler_only) {
-    std::fprintf(stderr, "usage: pm_pool_facts [--compiler]\n");
+    std::fprintf(stderr, "usage: bdsm_pool_facts [--compiler]\n");
     return 1;
   }
-  std::printf("pm_pool_facts: the platform facts the pools rely on (the P6 plan, P6.1); facts, not checks\n");
+  std::printf(
+      "bdsm_pool_facts: the platform facts the pools rely on (the P6 plan, P6.1); facts, not checks\n");
   print_compiler();
   if (compiler_only) return 0;
   print_pool_readings();

@@ -3,10 +3,12 @@
 // OBJECT:    a mode table written in memory (MadeTable), and a board given by its modes, all of them, from
 //            which such a table is made (Known).
 // INVARIANT: the bytes are mode_table.hpp's layout; a Known board's table has the modes below complete_to_hz
-//            and the give at rest of all of them, as tools/pmtools/fem/board_table.py writes a computed one.
+//            and the give at rest of all of them, as tools/bdsmtools/fem/board_table.py writes a computed
+//            one.
 // ENFORCED:  test: every table made here is opened by ModeTable::open, which takes no other layout
 //            (test_full_board.cpp, test_treble_gate.cpp).
-// SEE:       pm/tables/mode_table.hpp (the layout); pm/assemblies/full_board.hpp (the arrays a board needs);
+// SEE:       bdsm/tables/mode_table.hpp (the layout); bdsm/assemblies/full_board.hpp (the arrays a board
+// needs);
 //            test_mode_table.cpp (the reader, on a file from the Python writer).
 //
 // Why. A computed table has 9,000 modes that nobody knows from anywhere else. A test wants a board of which
@@ -26,7 +28,7 @@
 
 #include "test_util.hpp"
 
-namespace pmtest {
+namespace bdsmtest {
 
 /// A mode table laid out from arrays in memory: mode_table.hpp's layout, written.
 class MadeTable {
@@ -56,7 +58,7 @@ class MadeTable {
   [[nodiscard]] std::vector<std::byte> file() const {
     std::vector<std::byte> out(32 + 96 * arrays_.size());
     const auto set = [&](std::size_t at, auto value) { std::memcpy(out.data() + at, &value, sizeof(value)); };
-    std::memcpy(out.data(), "PMTABLE", 8);
+    std::memcpy(out.data(), "BDSMTAB", 8);
     set(8, std::uint32_t{1});
     set(12, static_cast<std::uint32_t>(arrays_.size()));
     for (std::size_t a = 0; a < arrays_.size(); ++a) {
@@ -154,4 +156,4 @@ struct Known {
   }
 };
 
-}  // namespace pmtest
+}  // namespace bdsmtest

@@ -1,10 +1,11 @@
 // -- Tests / FullBoard: a board from its table, at the engine's sample rate ---------------------------------
-// OBJECT:    the tests of pm/assemblies/full_board.hpp: which modes it carries, their level, the spring for
+// OBJECT:    the tests of bdsm/assemblies/full_board.hpp: which modes it carries, their level, the spring for
 //            the others, and the tables it refuses.
 // INVARIANT: every claim is about what a port does, held against the closed form of the continuous board that
 //            the table describes; the tables are made here, of boards small enough to know everything about.
 // ENFORCED:  by construction (each case names its comparison and where its tolerance comes from).
-// SEE:       pm/assemblies/full_board.hpp (the three steps); test_mode_roles.cpp (the static anchor on which
+// SEE:       bdsm/assemblies/full_board.hpp (the three steps); test_mode_roles.cpp (the static anchor on
+// which
 //            the spring's modes rest, and the energy balance of a bank that has them); test_mode_table.cpp
 //            (the file); tests/python/test_bridged_board.py (the board itself).
 //
@@ -37,24 +38,24 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/full_board.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/tables/mode_table.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/full_board.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/tables/mode_table.hpp"
 
 #include "made_table.hpp"
 #include "test_util.hpp"
 
 namespace {
 
-using pm::ModeRole;
-using pm::Status;
-using pmtest::Known;
-using pmtest::MadeTable;
+using bdsm::ModeRole;
+using bdsm::Status;
+using bdsmtest::Known;
+using bdsmtest::MadeTable;
 using Complex = std::complex<double>;
-constexpr double kPi = pmtest::kPi;
+constexpr double kPi = bdsmtest::kPi;
 
 /// A board of `modes` modes at random between 60 Hz and `top` Hz, loss factor 0.02, with random weights.
 Known random_board(int modes, double top, unsigned seed) {
@@ -82,23 +83,23 @@ Known random_board(int modes, double top, unsigned seed) {
 /// A table's board, and the bridge that the engine steps, built from it.
 struct Built {
   std::vector<std::byte> file;
-  pm::ModeTable table;
-  std::unique_ptr<pm::HeapArena> plan, arena;
-  pm::FullBoard board;
-  pm::TwoAxisBridge<double> bridge;
+  bdsm::ModeTable table;
+  std::unique_ptr<bdsm::HeapArena> plan, arena;
+  bdsm::FullBoard board;
+  bdsm::TwoAxisBridge<double> bridge;
   Status status = Status::not_ready;
 
   /// Without a level_to_hz: as init() makes a board that is told nothing about it.
   Built(const MadeTable& t, double fs, std::optional<double> level_to_hz = std::nullopt) : file(t.file()) {
     if (table.open(file) != Status::ok) return;
-    plan = std::make_unique<pm::HeapArena>(pm::FullBoard::required_bytes(table, fs));
+    plan = std::make_unique<bdsm::HeapArena>(bdsm::FullBoard::required_bytes(table, fs));
     status = level_to_hz ? board.init(*plan, table, fs, *level_to_hz) : board.init(*plan, table, fs);
     if (status != Status::ok) return;
-    const pm::BoardDescription d = board.description();
-    arena = std::make_unique<pm::HeapArena>(pm::TwoAxisBridge<double>::required_bytes(d));
+    const bdsm::BoardDescription d = board.description();
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::TwoAxisBridge<double>::required_bytes(d));
     status = bridge.init(*arena, d, fs);
   }
-  [[nodiscard]] const pm::ModalBank<double>& bank() const { return bridge.board(); }
+  [[nodiscard]] const bdsm::ModalBank<double>& bank() const { return bridge.board(); }
   /// What the engine's bank gives at rest between two ports [m/N], from its coefficients: a mode comes to
   /// rest where c_q q = y0 w e, so it gives y0 / c_q per unit of its own force.
   [[nodiscard]] double at_rest(int a, int b) const {
@@ -127,7 +128,7 @@ struct Built {
 // slowest mode has settled to 1.4e-5 of its way.
 TEST_CASE("full board: at rest every place gives what the table says", "[full_board]") {
   const double fs = GENERATE(44100.0, 48000.0, 96000.0);
-  const double level_to_hz = GENERATE(pm::FullBoard::kStringsEndHz, pm::FullBoard::kEveryMode);
+  const double level_to_hz = GENERATE(bdsm::FullBoard::kStringsEndHz, bdsm::FullBoard::kEveryMode);
   Known k = random_board(40, 21600.0, 5);
   const Known above = random_board(360, 60000.0 - 21600.0, 6);
   for (std::size_t n = 0; n < above.freq_hz.size(); ++n) {
@@ -143,7 +144,7 @@ TEST_CASE("full board: at rest every place gives what the table says", "[full_bo
   const std::vector<double> c = k.compliance();
   Built b(k.table(), fs, level_to_hz);
   REQUIRE(b.status == Status::ok);
-  const pm::FullBoard::Report& r = b.board.report();
+  const bdsm::FullBoard::Report& r = b.board.report();
   const double top = std::min(0.45 * fs, 21600.0);
   CHECK(r.carried == std::count_if(k.freq_hz.begin(), k.freq_hz.end(), [&](double f) { return f < top; }));
   CHECK(r.spring == 12);  // every direction of the 12 ports
@@ -165,7 +166,7 @@ TEST_CASE("full board: at rest every place gives what the table says", "[full_bo
   INFO("at " << fs << ": within " << worst << " of the table; without the spring " << carried_alone);
   CHECK(worst < 1e-14);         // measured: 6e-16
   CHECK(carried_alone > 0.05);  // so the spring has something to do: a tenth of the give is its
-  const pm::BoardDescription d = b.board.description();
+  const bdsm::BoardDescription d = b.board.description();
   REQUIRE(d.modes == r.carried + r.spring);
   for (int i = r.carried; i < d.modes; ++i) {
     const auto n = static_cast<std::size_t>(i), all = static_cast<std::size_t>(d.modes);
@@ -199,7 +200,7 @@ TEST_CASE("full board: a spring that would give energy is refused, and reported"
   const std::vector<double> c = k.compliance();
   Built b(k.table(), 48000.0);
   REQUIRE(b.status == Status::ok);
-  const pm::FullBoard::Report& r = b.board.report();
+  const bdsm::FullBoard::Report& r = b.board.report();
   CHECK(r.carried == 60);
   CHECK(r.spring == 0);
   CHECK(r.refused == 12);
@@ -230,7 +231,7 @@ TEST_CASE("full board: a give at rest that cannot be its modes' own is refused",
     t.numbers("port.compliance", p, p, c);
     Built b(t, 48000.0);
     INFO("with " << share << " of the give: " << b.board.report().static_error);
-    CHECK(pm::FullBoard::invalid_table_field(b.table) == nullptr);
+    CHECK(bdsm::FullBoard::invalid_table_field(b.table) == nullptr);
     CHECK(b.status == (share == 0.6 ? Status::ok : Status::invalid_argument));
     CHECK(b.board.ready() == (share == 0.6));
     if (share == 0.6) CHECK((b.board.report().static_error > 0.66 && b.board.report().static_error < 0.75));
@@ -278,7 +279,7 @@ TEST_CASE("full board: a mode has its own level at its resonance, at the port an
   // At the first microphone the velocity counts as much as the acceleration, at the second it is alone.
   k.mic_accel[0] = {1.0 / (2.0 * kPi * f)};
   k.mic_accel[1] = {0.0};
-  Built b(k.table(), kFs, level ? pm::FullBoard::kEveryMode : 1000.0);
+  Built b(k.table(), kFs, level ? bdsm::FullBoard::kEveryMode : 1000.0);
   REQUIRE(b.status == Status::ok);
   REQUIRE(b.board.report().spring == 0);
 
@@ -334,22 +335,22 @@ TEST_CASE("full board: strings, rows and keys", "[full_board]") {
   const Known k = random_board(50, 21000.0, 11);
   Built b(k.table(), 48000.0);
   REQUIRE(b.status == Status::ok);
-  const pm::BoardDescription d = b.board.description();
+  const bdsm::BoardDescription d = b.board.description();
   CHECK(d.segments == 6);
   CHECK(b.board.strings() == 6);
   CHECK((b.board.fs() == 48000.0 && d.fs_hz == 48000.0));
   REQUIRE(d.mics == 2);
   CHECK((b.board.mic_place_m(1)[0] == 1.0 && b.board.mic_place_m(1)[1] == 0.25));
   CHECK((b.board.mic_place_m(0)[0] == 0.0 && b.board.mic_place_m(0)[2] == 2.0));
-  CHECK(pm::invalid_board_field(d, 48000.0) == nullptr);
-  CHECK(pm::FullBoard::kStringsEndHz == pm::StringPhysics{}.max_freq_hz);
+  CHECK(bdsm::invalid_board_field(d, 48000.0) == nullptr);
+  CHECK(bdsm::FullBoard::kStringsEndHz == bdsm::StringPhysics{}.max_freq_hz);
   const auto all = static_cast<std::size_t>(d.modes);
   int at_rest = 0;
   for (std::size_t n = 0; n < 50; ++n) {
     CHECK(std::fabs(std::hypot(d.freq_hz[n], d.decay_per_s[n] / (2.0 * kPi)) - k.freq_hz[n]) <
           1e-14 * k.freq_hz[n]);
     const double g = d.w_vertical[n] / k.weight[0][n];  // the mode's factor, from the first string's row
-    if (k.freq_hz[n] < pm::FullBoard::kStringsEndHz) {
+    if (k.freq_hz[n] < bdsm::FullBoard::kStringsEndHz) {
       CHECK((g > 1.0 && d.role[n] == ModeRole::plain));
     } else {
       CHECK((g == 1.0 && d.role[n] == ModeRole::quasistatic));
@@ -367,10 +368,10 @@ TEST_CASE("full board: strings, rows and keys", "[full_board]") {
   CHECK((string(21, 0) == 0 && string(40, 0) == 1 && string(40, 1) == 2 && string(60, 2) == 5));
   CHECK((string(21, 1) == -1 && string(40, 2) == -1 && string(60, 3) == -1 && string(60, -1) == -1));
   CHECK((string(22, 0) == -1 && string(20, 0) == -1 && string(109, 0) == -1));
-  CHECK(pm::board_segment_of_note(d, 60) == 3);
+  CHECK(bdsm::board_segment_of_note(d, 60) == 3);
   // It is no simple board: there is no band above its modes for elements to stand for.
-  pm::HighBandElement e[64];
-  CHECK(pm::default_high_band(d, 48000.0, e) == 0);
+  bdsm::HighBandElement e[64];
+  CHECK(bdsm::default_high_band(d, 48000.0, e) == 0);
 }
 
 // Claim: a table may hold a third row for every string, its motion along itself, which the engine does not
@@ -396,7 +397,7 @@ TEST_CASE("full board: the strings' own direction in the table changes nothing",
   t.numbers("port.compliance", 18, 18, c);
   Built with(t, 48000.0), without(k.table(), 48000.0);
   REQUIRE((with.status == Status::ok && without.status == Status::ok));
-  const pm::BoardDescription d = with.board.description(), e = without.board.description();
+  const bdsm::BoardDescription d = with.board.description(), e = without.board.description();
   REQUIRE((d.modes == e.modes && d.segments == 6));
   const auto same = [](std::span<const double> x, std::span<const double> y) {
     return x.size() == y.size() && std::memcmp(x.data(), y.data(), x.size_bytes()) == 0;
@@ -419,7 +420,7 @@ TEST_CASE("full board: a mode that the table wants exact at rest", "[full_board]
   t.bytes("mode.role", role);
   Built b(t, 48000.0), plain(k.table(), 48000.0);
   REQUIRE((b.status == Status::ok && plain.status == Status::ok));
-  const pm::BoardDescription d = b.board.description(), was = plain.board.description();
+  const bdsm::BoardDescription d = b.board.description(), was = plain.board.description();
   const auto all = static_cast<std::size_t>(d.modes), before = static_cast<std::size_t>(was.modes);
   CHECK((d.role[at] == ModeRole::quasistatic && was.role[at] == ModeRole::plain));
   for (std::size_t n = 0; n < 50; ++n) {
@@ -443,11 +444,11 @@ TEST_CASE("full board: a board of one sample rate is refused at another", "[full
   const Known k = random_board(20, 19000.0, 2);
   Built b(k.table(), 44100.0);
   REQUIRE(b.status == Status::ok);
-  pm::BoardDescription d = b.board.description();
-  pm::HeapArena arena(2 * pm::TwoAxisBridge<double>::required_bytes(d));
-  pm::TwoAxisBridge<double> bridge;
-  CHECK(pm::invalid_board_field(d, 44100.0) == nullptr);
-  const char* const field = pm::invalid_board_field(d, 48000.0);
+  bdsm::BoardDescription d = b.board.description();
+  bdsm::HeapArena arena(2 * bdsm::TwoAxisBridge<double>::required_bytes(d));
+  bdsm::TwoAxisBridge<double> bridge;
+  CHECK(bdsm::invalid_board_field(d, 44100.0) == nullptr);
+  const char* const field = bdsm::invalid_board_field(d, 48000.0);
   REQUIRE(field != nullptr);
   CHECK(std::string(field) == "fs_hz");
   CHECK(bridge.init(arena, d, 48000.0) == Status::invalid_argument);
@@ -532,8 +533,8 @@ TEST_CASE("full board: a table that is no board's is refused by name", "[full_bo
     CHECK(b.status == Status::invalid_argument);
     CHECK_FALSE(b.board.ready());
     CHECK(b.board.description().modes == 0);
-    CHECK(pm::FullBoard::required_bytes(b.table, 48000.0) == 0);
-    const char* field = pm::FullBoard::invalid_table_field(b.table);
+    CHECK(bdsm::FullBoard::required_bytes(b.table, 48000.0) == 0);
+    const char* field = bdsm::FullBoard::invalid_table_field(b.table);
     REQUIRE(field != nullptr);
     CHECK(std::string(field) == name);
   }
@@ -546,18 +547,18 @@ TEST_CASE("full board: a table that is no board's is refused by name", "[full_bo
       INFO("at " << fs << " Hz, up to " << (whole ? 21600 : 21500));
       const Built at(whole ? good : lower, fs);
       const bool serves = fs > 0.0 && (whole || fs < 47750.0);
-      CHECK(pm::FullBoard::reaches(at.table, fs) == serves);
+      CHECK(bdsm::FullBoard::reaches(at.table, fs) == serves);
       CHECK(at.status == (serves ? Status::ok : Status::invalid_argument));
     }
   }
   // A rate at which not one mode fits, and a level that is no number.
   Built none(good, 100.0);
-  CHECK((none.status == Status::invalid_argument && pm::FullBoard::required_bytes(none.table, 100.0) == 0));
+  CHECK((none.status == Status::invalid_argument && bdsm::FullBoard::required_bytes(none.table, 100.0) == 0));
   CHECK(Built(good, 48000.0, nan).status == Status::invalid_argument);
   // An arena a little too small.
   Built b(good, 48000.0);
-  pm::HeapArena small(pm::FullBoard::required_bytes(b.table, 48000.0) / 2);
-  pm::FullBoard board;
+  bdsm::HeapArena small(bdsm::FullBoard::required_bytes(b.table, 48000.0) / 2);
+  bdsm::FullBoard board;
   CHECK(board.init(small, b.table, 48000.0) == Status::out_of_memory);
   CHECK_FALSE(board.ready());
 }

@@ -1,5 +1,5 @@
---- a/pools/workgroups/include/pm/pools/work_interval.hpp
-+++ b/pools/workgroups/include/pm/pools/work_interval.hpp
+--- a/pools/workgroups/include/bdsm/pools/work_interval.hpp
++++ b/pools/workgroups/include/bdsm/pools/work_interval.hpp
 @@ -329,10 +329,9 @@
      if (handle_ == Handle{}) return ENOENT;
      Member& me = members_[index(w)];

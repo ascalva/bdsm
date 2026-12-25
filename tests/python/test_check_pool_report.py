@@ -76,7 +76,7 @@ def run(folder: Path, *args: str, joins_from: int | None = 1) -> subprocess.Comp
     )
 
 
-def write(folder: Path, *lines: dict, name: str = "pm-pool-1.jsonl") -> Path:
+def write(folder: Path, *lines: dict, name: str = "bdsm-pool-1.jsonl") -> Path:
     (folder / name).write_text("".join(json.dumps(line) + "\n" for line in lines))
     return folder
 
@@ -84,7 +84,7 @@ def write(folder: Path, *lines: dict, name: str = "pm-pool-1.jsonl") -> Path:
 def test_a_run_with_its_threads_passes_over_several_files(tmp_path: Path) -> None:
     short = {"host_blocks": 1, "blocks": 1, "full": 1, "together": 0}
     write(tmp_path, GOOD, GOOD | short | {"joins": [0, 0, 0], "units": [22, 0, 0]})
-    write(tmp_path, GOOD | {"format": "AU"}, name="pm-pool-2.jsonl")
+    write(tmp_path, GOOD | {"format": "AU"}, name="bdsm-pool-2.jsonl")
     r = run(tmp_path, "--expect", "VST3=offline:3", "--expect", "AU=offline:3")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "2 spans (1 in which a worker ran nothing), 101 blocks" in r.stdout
@@ -148,7 +148,7 @@ def test_the_real_time_mode_fails_without_its_class_or_its_interval(
 def test_bad_spans_among_good_ones_fail_the_run(tmp_path: Path) -> None:
     r = run(write(tmp_path, GOOD, GOOD | {"full": 50}, GOOD), "--expect", "VST3=offline:3")
     assert r.returncode == 1
-    assert "span 2 of 3 (pm-pool-1.jsonl:2): 50 of 100 blocks" in r.stdout
+    assert "span 2 of 3 (bdsm-pool-1.jsonl:2): 50 of 100 blocks" in r.stdout
     r = run(write(tmp_path, GOOD, *[REFUSED] * 9), "--expect", "VST3=offline:3")
     assert r.returncode == 1
     assert r.stdout.count("it had no pool") == 3  # the first few, and how many more there are
@@ -190,13 +190,13 @@ def test_a_line_of_another_run_fails_the_folder(tmp_path: Path) -> None:
     assert r.returncode == 1
     assert "ok   VST3 offline:3" in r.stdout
     assert "9 of 10 spans are of a run that nobody expects, the first VST3 none:1" in r.stdout
-    assert "(pm-pool-1.jsonl:2)" in r.stdout
+    assert "(bdsm-pool-1.jsonl:2)" in r.stdout
 
 
 def test_a_line_that_was_not_written_fails_the_run(tmp_path: Path) -> None:
     r = run(write(tmp_path, GOOD, GOOD | {"lost_lines": 4}), "--expect", "VST3=offline:3")
     assert r.returncode == 1
-    assert "span 2 of 2 (pm-pool-1.jsonl:2): 4 lines before it could not be written" in r.stdout
+    assert "span 2 of 2 (bdsm-pool-1.jsonl:2): 4 lines before it could not be written" in r.stdout
 
 
 def test_a_floor_for_the_blocks_every_worker_joined(tmp_path: Path) -> None:
@@ -222,8 +222,8 @@ def test_an_empty_folder_and_bad_input_never_pass(tmp_path: Path) -> None:
         (lacking, "it lacks ready"),
         (json.dumps(GOOD | {"joins": [0, 90]}), "a participant's joins or units are missing"),
     ):
-        (tmp_path / "pm-pool-3.jsonl").write_text(text + "\n")
+        (tmp_path / "bdsm-pool-3.jsonl").write_text(text + "\n")
         r = run(tmp_path, "--expect", "VST3=offline:3")
         assert r.returncode == 2, text
-        assert "pm-pool-3.jsonl, line 1" in r.stderr
+        assert "bdsm-pool-3.jsonl, line 1" in r.stderr
         assert why in r.stderr
