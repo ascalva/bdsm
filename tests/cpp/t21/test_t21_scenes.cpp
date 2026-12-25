@@ -375,15 +375,15 @@ TEST_CASE("T21 library: the strings-form scenes' strings are units or split, on 
     bool contiguous;     ///< columns of their own (an arena string), not a layout's blocks
     int ranges_each[2];  ///< mode and port ranges asked for of each string
   };
-  for (const Want& w : {Want{"typical_units", R::unit, 472, 1, 2, 3, false, {0, 0}},
-                        Want{"typical_split", R::split, 472, 1, 2, 3, false, {2, 2}},
-                        Want{"typical_split_banks", R::split, 472, 0, 2, 3, false, {3, 2}},
-                        Want{"split_arena", R::split, 79, 0, 2, 3, true, {3, 3}},
+  for (const Want& w : {Want{"typical_units", R::unit, 472, 1, 2, 4, false, {0, 0}},
+                        Want{"typical_split", R::split, 472, 1, 2, 4, false, {2, 2}},
+                        Want{"typical_split_banks", R::split, 472, 0, 2, 4, false, {3, 2}},
+                        Want{"split_arena", R::split, 79, 0, 2, 4, true, {3, 3}},
                         Want{"split_ports4", R::split, 79, 1, 4, 4, false, {3, 3}},
                         Want{"split_long", R::split, 40, 0, 6, 8, true, {4, 3}},
-                        Want{"proxy_8_split", R::split, 472, 1, 2, 3, false, {2, 2}},
+                        Want{"proxy_8_split", R::split, 472, 1, 2, 4, false, {2, 2}},
                         Want{"subnormal_split", R::split, 10, 1, 2, 3, false, {2, 2}},
-                        Want{"typical", R::row, 472, 1, 2, 3, false, {0, 0}}}) {
+                        Want{"typical", R::row, 472, 1, 2, 4, false, {0, 0}}}) {
     INFO(w.scene);
     const auto s = make<double>(w.scene, Length::tsan);
     REQUIRE(s != nullptr);
@@ -532,7 +532,8 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   // chord's quick run strikes at 0 and 1,200 (335). Those are the data of that time. On 2026-12-23 the piano
   // got a stiffer board, strings that lose less, a strike point for every key and a Steinway B's strings. A
   // hammer that comes back then meets more of the last blow's motion and touches longer:
-  // 1,785 and 1,700, and 315 and 314 in the quick runs.
+  // 1,785 and 1,700, and 315 and 314 in the quick runs. Since 2026-12-25 the dampers rest on two points of
+  // their strings, and both detuned long runs have two contact samples fewer: 1,783.
   struct Fact {
     const char* scene;
     Length length;
@@ -540,8 +541,8 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   };
   const Fact facts[] = {{"proxy_8", Length::quick, 314},         {"proxy_8_detuned", Length::quick, 315},
                         {"proxy_8_efforts", Length::quick, 315}, {"proxy_88_chord", Length::quick, 316},
-                        {"proxy_8", Length::full, 1700},         {"proxy_8_detuned", Length::full, 1785},
-                        {"proxy_88_chord", Length::full, 1785}};
+                        {"proxy_8", Length::full, 1700},         {"proxy_8_detuned", Length::full, 1783},
+                        {"proxy_88_chord", Length::full, 1783}};
   const char* size = std::getenv("BDSM_T21_SIZE");
   const bool all = size != nullptr && std::string_view(size) == "full";
   for (const Fact& f : facts) {
