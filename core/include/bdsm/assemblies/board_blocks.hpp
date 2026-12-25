@@ -1,10 +1,9 @@
 #pragma once
 // -- Assemblies / BoardBlocks: a soundboard's modes, a block of samples at a time ---------------------------
-// OBJECT:    the modes of a soundboard, stepped B samples at a time while the bridge on it is solved sample
-// by
-//            sample: what the bridge's rows (its unknown motions) would do if nobody pushed, what pushes of
-//            earlier samples of the block add to that, the rows' speeds, the sound at the microphones, and
-//            the board's energy.
+// OBJECT:    the modes of a soundboard, stepped B samples at a time while the bridge on it is solved
+//            sample by sample: what the bridge's rows (its unknown motions) would do if nobody pushed, what
+//            pushes of earlier samples of the block add to that, the rows' speeds, the sound at the
+//            microphones, and the board's energy.
 // INVARIANT: the step is ModalBank's, the same equations for every sample, rounded in another order: from the
 //            same state and the same pushes the rows' speeds stay within rounding of the bank's. At a block's
 //            edge the state is each mode's place and speed. The numbers do not depend on which thread runs
@@ -39,8 +38,7 @@
 //   begin()                                       one thread, after all parts
 //   B times:      free_moves(a); solve; push(e)   one thread, sample by sample
 //
-// The model. In one sample of T seconds, with h = T / 2, a mode (q, v) under the force u goes
-// (modal_bank.hpp)
+// The model (modal_bank.hpp). In a sample of T seconds, h = T / 2, a mode (q, v) goes under the force u
 //
 //   dv = g x + y0 u,    v+ = v + dv,    q+ = q + h (v + v+),    x = (q, v),  g = (-c_q, -c_q h - delta)
 //
@@ -64,7 +62,8 @@
 //   two nearly equal numbers from each other. There d(m+1) = p d(m) - (T c_q) z(m), z(m+1) = z(m) + d(m+1),
 //   with 1 + p - t = T c_q, which is known exactly. The same in the tail. A chunk of eight modes goes this
 //   way if one of them is slow.
-// - A^B is applied in every block, so its rounding would add up. It is kept as a sum of two doubles.
+// - A^B is applied in every block, so its rounding would add up. It is kept as a sum of two doubles, and its
+//   products with the state are added up with what each rounding loses. So a block rounds the state once.
 // - Every table is made with 32 digits and rounded once.
 // - The rows' speeds are carried through the block from the forces, with the rounding of each addition kept
 //   and given back at the next one, and once a control tick (32 samples) they are made anew from the modes,
@@ -88,12 +87,12 @@
 // best. Measured on 2026-12-25 (Apple M2 Pro, one thread, ns a sample; bench_board_blocks.cpp):
 //
 //   board                               bank    blocks of 2     4      8     16   of 16, in the spine
-//   the piano's simplified one, N = 81   920            650    680    790   1060    690
-//   227 modes on the same rows          2260           1510   1430   1470   1670    710
-//   1,884 modes on 132 rows            96500              -  37000      -  42000  15000
+//   the piano's simplified one, N = 81   920            700    700    820   1090    700
+//   227 modes on the same rows          2350           1580   1500   1540   1760    750
+//   1,884 modes on 132 rows            96300              -  38600      -  46000  15700
 //
-// For the simplified board as it is, blocks of 4 on the spine's own thread cost that thread no more than
-// blocks of 16 whose parts others take. The block length is a template argument, so that a piano can choose.
+// For the simplified board as it is, blocks of 4 on the spine's own thread cost that thread as much as blocks
+// of 16 whose parts others take. The block length is a template argument, so that a piano can choose.
 //
 // Not here: the strings and the solution of the bridge (cluster.hpp; ADR-0017's step 5 brings its form for
 // blocks); blocks that run one block ahead on threads of their own, as ADR-0012's live board needs them;
@@ -240,6 +239,57 @@ void make_lags(std::span<const ModeCoeffs> modes, double T_s, const double* phi,
 using Vec = simd::vec<double, simd::chunk_width<double, kLane>()>;
 inline constexpr int kW = Vec::width;
 
+// -- Sums that keep their rounding --------------------------------------------------------------------------
+
+/// a + b = s + err, exactly (Knuth's two-sum; any sizes).
+template <class V>
+BDSM_ALWAYS_INLINE void two_sum(V a, V b, V& s, V& err) noexcept BDSM_NONBLOCKING {
+  s = simd::add(a, b);
+  const V bb = simd::sub(s, a);
+  err = simd::add(simd::sub(a, simd::sub(s, bb)), simd::sub(b, bb));
+}
+/// a * b = p + err, exactly: by the fused instruction, or by Dekker's halves where a build has none.
+template <class V>
+BDSM_ALWAYS_INLINE void two_product(V a, V b, V& p, V& err) noexcept BDSM_NONBLOCKING {
+  p = simd::mul(a, b);
+  if constexpr (kFastFma<double>) {
+    err = simd::fmadd(a, b, simd::neg(p));
+  } else {
+    const V split = V::broadcast(134217729.0);  // 2^27 + 1
+    const V ca = simd::mul(split, a), cb = simd::mul(split, b);
+    const V ah = simd::sub(ca, simd::sub(ca, a)), bh = simd::sub(cb, simd::sub(cb, b));
+    const V al = simd::sub(a, ah), bl = simd::sub(b, bh);
+    err = simd::sub(simd::mul(ah, bh), p);  // in this order every step is exact
+    err = simd::add(err, simd::mul(ah, bl));
+    err = simd::add(err, simd::mul(al, bh));
+    err = simd::add(err, simd::mul(al, bl));
+  }
+}
+/// (hi, lo) += (a, b), a sum of two doubles.
+inline void add_to(double& hi, double& lo, double a, double b) noexcept BDSM_NONBLOCKING {
+  using One = simd::ref<double, 1>;
+  One s, e;
+  two_sum(One::broadcast(hi), One::broadcast(a), s, e);
+  const double low = e.lane[0] + (lo + b);
+  hi = s.lane[0] + low;
+  lo = low - (hi - s.lane[0]);
+}
+/// (m + dm) x + (k + dk) y + z, where dm and dk are what the rounding of m and k left over. What the products
+/// and their sum lose is found and added to z, so the result is rounded once, at its own size. (dm x is less
+/// than half of the last digit of m x: added to that product after it has been rounded, it would be lost
+/// every time, and the map would be m again.)
+template <class V>
+BDSM_ALWAYS_INLINE V through(V m, V dm, V x, V k, V dk, V y, V z) noexcept BDSM_NONBLOCKING {
+  V p, pe, r, re, s, se;
+  two_product(m, x, p, pe);
+  two_product(k, y, r, re);
+  two_sum(p, r, s, se);
+  const V left = simd::fmadd(dm, x, simd::fmadd(dk, y, simd::add(se, simd::add(pe, re))));
+  return simd::add(s, simd::add(z, left));
+}
+
+// -- A part's work -----------------------------------------------------------------------------------------
+
 /// N of a part's modes from n0 on: the forces z[m kPart + n] = sum_r phi[r kPart + n] e[r B + m], each a
 /// chain over the rows in their order. M samples at a time: N M / kW sums side by side, as many as the units
 /// keep busy.
@@ -307,7 +357,7 @@ inline void hear(const double* phi, int width, int heard, const double* z,
 
 /// The tail for a chunk of modes: B samples of forces z into the state (columns c, both at the chunk's first
 /// mode). s(m) = z(m) + c1 s(m-1) + c2 s(m-2); by differences d(m) = z(m) + c1 s(m-1) + c2 d(m-1), s(m) =
-/// s(m-1) + d(m). Then A^B x with what its rounding left, and the last two sums' shares, small terms first.
+/// s(m-1) + d(m). Then the last two sums' shares, and A^B x with them.
 template <int B, bool Slow>
 inline void tail(double* BDSM_RESTRICT c, const double* BDSM_RESTRICT z) noexcept BDSM_NONBLOCKING {
   constexpr int J = kChunk / kW;
@@ -327,14 +377,12 @@ inline void tail(double* BDSM_RESTRICT c, const double* BDSM_RESTRICT z) noexcep
     }
   for (int j = 0; j < J; ++j) {
     const Vec q = col(kQ, j), v = col(kV, j);
-    Vec q1 = simd::fmadd(col(kB2q, j), b[j], simd::mul(col(kB1q, j), a[j]));
-    Vec v1 = simd::fmadd(col(kB2v, j), b[j], simd::mul(col(kB1v, j), a[j]));
-    q1 = simd::fmadd(col(kLqv, j), v, simd::fmadd(col(kLqq, j), q, q1));
-    v1 = simd::fmadd(col(kLvv, j), v, simd::fmadd(col(kLvq, j), q, v1));
-    q1 = simd::fmadd(col(kAqq, j), q, simd::fmadd(col(kAqv, j), v, q1));
-    v1 = simd::fmadd(col(kAvv, j), v, simd::fmadd(col(kAvq, j), q, v1));
-    simd::store(c + kQ * kPart + j * kW, q1);
-    simd::store(c + kV * kPart + j * kW, v1);
+    const Vec q1 = simd::fmadd(col(kB2q, j), b[j], simd::mul(col(kB1q, j), a[j]));
+    const Vec v1 = simd::fmadd(col(kB2v, j), b[j], simd::mul(col(kB1v, j), a[j]));
+    simd::store(c + kQ * kPart + j * kW,
+                through(col(kAqq, j), col(kLqq, j), q, col(kAqv, j), col(kLqv, j), v, q1));
+    simd::store(c + kV * kPart + j * kW,
+                through(col(kAvq, j), col(kLvq, j), q, col(kAvv, j), col(kLvv, j), v, v1));
   }
 }
 
@@ -362,41 +410,6 @@ inline void head(const double* BDSM_RESTRICT c, double* BDSM_RESTRICT z) noexcep
         b[j] = a[j], a[j] = x;
       simd::store(z + m * kPart + j * kW, a[j]);
     }
-}
-
-// -- Sums that keep their rounding --------------------------------------------------------------------------
-
-/// a + b = s + err, exactly (Knuth's two-sum; any sizes).
-template <class V>
-BDSM_ALWAYS_INLINE void two_sum(V a, V b, V& s, V& err) noexcept BDSM_NONBLOCKING {
-  s = simd::add(a, b);
-  const V bb = simd::sub(s, a);
-  err = simd::add(simd::sub(a, simd::sub(s, bb)), simd::sub(b, bb));
-}
-/// a * b = p + err, exactly: by the fused instruction, or by Dekker's halves where a build has none.
-template <class V>
-BDSM_ALWAYS_INLINE void two_product(V a, V b, V& p, V& err) noexcept BDSM_NONBLOCKING {
-  p = simd::mul(a, b);
-  if constexpr (kFastFma<double>) {
-    err = simd::fmadd(a, b, simd::neg(p));
-  } else {
-    const V split = V::broadcast(134217729.0);  // 2^27 + 1
-    const V ca = simd::mul(split, a), cb = simd::mul(split, b);
-    const V ah = simd::sub(ca, simd::sub(ca, a)), bh = simd::sub(cb, simd::sub(cb, b));
-    const V al = simd::sub(a, ah), bl = simd::sub(b, bh);
-    err = simd::sub(simd::mul(ah, bh), p);
-    err = simd::add(err, simd::add(simd::mul(ah, bl), simd::mul(al, bh)));
-    err = simd::add(err, simd::mul(al, bl));
-  }
-}
-/// (hi, lo) += (a, b), a sum of two doubles.
-inline void add_to(double& hi, double& lo, double a, double b) noexcept BDSM_NONBLOCKING {
-  using One = simd::ref<double, 1>;
-  One s, e;
-  two_sum(One::broadcast(hi), One::broadcast(a), s, e);
-  const double low = e.lane[0] + (lo + b);
-  hi = s.lane[0] + low;
-  lo = low - (hi - s.lane[0]);
 }
 
 /// A part's share of the rows' speeds, sum_n phi[i kPart + n] v[n], as a sum of two doubles, out[2 i] and
@@ -512,7 +525,7 @@ inline void square(const double* lag, const double* e, int m, int rows, int hear
 // ===========================================================================================================
 
 /// What a block did with the board's energy [J], the sums over its samples: BankStepAudit's for a block.
-struct BlockAudit {
+struct BoardBlockAudit {
   double port_work = 0.0;           ///< what the rows' forces put in, T sum e fbar
   double dissipated = 0.0;          ///< what modes and elements lost
   double element_dissipated = 0.0;  ///< the elements' part of that: what goes to the high band's tail
@@ -751,9 +764,9 @@ class BoardBlocks {
       for (int m = 0; m < B; ++m) free_[at(m * heard_ + i)] = x[m];
     }
     for (double& y : later_) y = 0.0;
-    // 2. Once a control tick, the speeds that are carried from the forces are made anew from the modes. What
-    // a
-    //    row was last said to do (flow_) stays, so that the correction is in its next move and is handed on.
+    // 2. Once a control tick, the speeds that are carried from the forces are made anew from the modes.
+    //    What a row was last said to do (flow_) stays, so that the correction is in its next move and is
+    //    handed on.
     if (block_ == 0) {
       correction_ = 0.0;
       for (int i = 0; i < heard_; ++i) {
@@ -887,7 +900,7 @@ class BoardBlocks {
   /// anew, the largest of the rows': the rounding of 32 samples, some 3e-16 of the largest speed.
   [[nodiscard]] double correction() const noexcept { return correction_; }
   /// The books of the last whole block whose part() or finish(), and every push, were audited.
-  [[nodiscard]] const BlockAudit& audit() const noexcept { return audit_; }
+  [[nodiscard]] const BoardBlockAudit& audit() const noexcept { return audit_; }
 
  private:
   static constexpr auto kB = static_cast<std::size_t>(B);
@@ -984,7 +997,7 @@ class BoardBlocks {
 
   /// The books of the block whose tail is done: the spine's sums and the parts', in the order of the parts.
   void close_books() noexcept BDSM_NONBLOCKING {
-    audit_ = BlockAudit{};
+    audit_ = BoardBlockAudit{};
     audit_.port_work = work_, audit_.gross_work = gross_;
     audit_.element_dissipated = audit_.dissipated = element_lost_;
     for (std::size_t p = 0; p < lost_.size(); ++p) {
@@ -1027,7 +1040,7 @@ class BoardBlocks {
   std::span<double> lost_, gap_;  ///< per part, audited: what its modes lost; the tail's distance
   double correction_ = 0.0;       ///< the last tick's largest step from the carried speeds to the modes'
   double work_ = 0.0, gross_ = 0.0, element_lost_ = 0.0;  ///< the block's books so far, audited
-  BlockAudit audit_;
+  BoardBlockAudit audit_;
 };
 
 }  // namespace bdsm

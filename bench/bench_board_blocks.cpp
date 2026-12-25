@@ -1,8 +1,7 @@
 // -- Benchmarks / BoardBlocks: a soundboard's modes in blocks, against the board that goes sample by sample -
-// OBJECT:    what a soundboard costs per sample on one thread: as the engine steps it today, the bank with
-// its
-//            microphones (BM_BoardBySample), and in blocks of 1 to 32 samples (BM_BoardInBlocks), whole and
-//            the part of it that only one thread can do (BM_BoardInBlocksSpine).
+// OBJECT:    what a soundboard costs per sample on one thread: as the engine steps it today, the bank
+//            with its microphones (BM_BoardBySample), and in blocks of 1 to 32 samples (BM_BoardInBlocks),
+//            whole and the part of it that only one thread can do (BM_BoardInBlocksSpine).
 // INVARIANT: one iteration is one control tick, 32 samples, at every block length. All forms of a board have
 //            the same modes, weights and forces, and give the same speeds and sound; the forces come from a
 //            table, and nobody solves for them.
@@ -17,10 +16,11 @@
 // board that goes sample by sample is all spine.
 //
 //   entry, arguments             one iteration  what it times
-//   BM_BoardBySample/b           32 samples     ModalBank's free_pass and apply, and the microphones' sums as
-//                                               TwoAxisBridge::radiate makes them
-//   BM_BoardInBlocks/b/B         32 samples     32 / B blocks: every part, begin, and B times free_moves and
-//   push BM_BoardInBlocksSpine/b/B    32 samples     the same without the parts
+//   BM_BoardBySample/b           32 samples     ModalBank's free_pass and apply, and the microphones' sums
+//                                               as TwoAxisBridge::radiate makes them
+//   BM_BoardInBlocks/b/B         32 samples     32 / B blocks: every part, begin, and B times free_moves
+//                                               and push
+//   BM_BoardInBlocksSpine/b/B    32 samples     the same without the parts
 //
 //   b    the board                                       modes  rows  elements
 //   0    the piano's simplified board as it is           81     32    32
