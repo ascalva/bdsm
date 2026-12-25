@@ -246,8 +246,8 @@ BDSM_ALWAYS_INLINE const double* head_chunks(const double* BDSM_RESTRICT c, int 
 /// A string's tail: the row's B moves of the block that ends [m/s] taken into the state.
 ///
 /// table: `chunks` chunks of columns (BlockColumn), the first `slow` of them by differences; 64-byte aligned.
-/// Out of line: a string is a few microseconds of work, a call nothing beside it. W is the vector width (a
-/// test asks for 1). Audio thread; one thread at a time per table.
+/// Out of line: a string is some tenths of a microsecond of work, a call a hundredth of that. W is the
+/// vector width (a test asks for 1). Audio thread; one thread at a time per table.
 template <int B, int W = simd::chunk_width<double, kBlockLanes>()>
 BDSM_NOINLINE void block_tail(double* BDSM_RESTRICT table, int chunks, int slow,
                               const double* BDSM_RESTRICT moves) noexcept BDSM_NONBLOCKING {
