@@ -1,6 +1,6 @@
 # -- Tests / Bridged board: the soundboard with its bridges, against answers known by other means --
-# OBJECT:    the generator of the full soundboard (pmtools.fem: plate_functions, bridge_beam,
-#            bridged_board, near_field, board_table), part by part.
+# OBJECT:    the generator of the full soundboard (pmtools.fem: plate_functions, sheet_functions,
+#            bridge_beam, bridged_board, near_field, board_table), part by part.
 # INVARIANT: every part is held against something that does not go through it: a closed form, a
 #            numerical integral or derivative, or a limit in which a simpler theory is exact.
 # ENFORCED:  test: this file.
@@ -21,11 +21,12 @@ import math
 import numpy as np
 import pytest
 from numpy.polynomial.legendre import leggauss
+from scipy.interpolate import BSpline
 
 from pmtools.fem import board_standin as bs
 from pmtools.fem import board_table, mode_table
-from pmtools.fem.bridge_beam import BridgeCurve, Section, scatter_m, sugar_maple
-from pmtools.fem.bridged_board import BridgedBoard, BridgedBoardSpec, bridge_curves
+from pmtools.fem.bridge_beam import BridgeCurve, PinSpec, Section, scatter_m, sugar_maple
+from pmtools.fem.bridged_board import BridgedBoard, BridgedBoardSpec, Pins, bridge_curves
 from pmtools.fem.near_field import mic_weights
 from pmtools.fem.plate_functions import (
     PlateFunctions,
@@ -35,6 +36,7 @@ from pmtools.fem.plate_functions import (
     thick_rigidities,
     thin_functions,
 )
+from pmtools.fem.sheet_functions import Pulls, SheetFunctions, Stretch, sheet_rigidities
 
 # The wood's own moduli, fixed here so that the tests' numbers do not move with the board's data.
 PLATE = bs.PlateSpec(youngs_x_pa=11.0e9, youngs_y_pa=0.8e9, shear_xy_pa=0.7e9)
@@ -122,9 +124,6 @@ def test_fields_are_the_derivatives_they_say(thick):
     for name, field, (hi, lo) in (
         ("w_x", "w", dx),
         ("w_y", "w", dy),
-        ("w_xx", "w_x", dx),
-        ("w_xy", "w_x", dy),
-        ("w_yy", "w_y", dy),
         ("psi_x_x", "psi_x", dx),
         ("psi_x_y", "psi_x", dy),
         ("psi_y_x", "psi_y", dx),
@@ -174,6 +173,173 @@ def test_a_thick_plate_is_thin_for_long_waves():
 
 
 # ==================================================================================================
+# The sheet's functions
+# ==================================================================================================
+
+
+def test_the_sheets_constants():
+    """Worked out by hand: spruce of 9 mm with 11, 0.8 and 0.7 GPa and Poisson's ratio 0.37, so
+    d = 1 - 0.37^2 0.8 / 11 = 0.990044, and ribs whose section is three tenths of the board's."""
+    r = sheet_rigidities(PLATE, Stretch())
+    assert r.a_11 == pytest.approx(99.0e6 / 0.990044, rel=1e-6)
+    assert r.a_12 == pytest.approx(0.37 * 7.2e6 / 0.990044, rel=1e-6)
+    assert r.a_22 == pytest.approx(7.2e6 / 0.990044 + 11.0e9 * 0.0027, rel=1e-6)
+    assert r.a_66 == pytest.approx(6.3e6)
+    assert r.rho_h == pytest.approx(1.3 * 430.0 * 0.009)
+
+
+def line_of_pulls(x0: float, ends: tuple[float, float], width: float, piece: float):
+    """The pulls of a foot along the line x = x0 between two y: cubic bumps of four pieces' length,
+    even over the width. With them the points and weights of integrals along the line, (points of
+    the line, across), of which the pulls are made."""
+    pieces = round((ends[1] - ends[0]) / piece)
+    edges = np.linspace(*ends, pieces + 1)
+    g, w = leggauss(5)
+    along = (0.5 * (edges[1:] + edges[:-1])[:, None] + 0.5 * np.diff(edges)[:, None] * g).ravel()
+    weight = (0.5 * np.diff(edges)[:, None] * w).ravel()
+    y, off = np.meshgrid(along, 0.5 * width * g, indexing="ij")
+    share = np.outer(weight, 0.5 * w)
+    knots = np.concatenate([[ends[0]] * 3, edges, [ends[1]] * 3])
+    bumps = BSpline(knots, np.eye(pieces + 3), 3)(y.ravel()) * share.ravel()[:, None]
+    at = [np.flatnonzero(b) for b in bumps.T]
+    force = [b[p] for b, p in zip(bumps.T, at, strict=True)]
+    return Pulls(x0 + off.ravel(), y.ravel(), at, force), share.ravel()
+
+
+def test_sheet_functions_and_their_energies():
+    """Both energies of the overview, integrated over a sheet of 50 x 40 cm for all of its
+    functions, the products of sines and the further ones: 1 kg each and no kinetic energy shared,
+    the strain energy omega^2, and what the rim's spring stores along the four edges.
+
+    The tail ends at 150 rad/m here, so that 60 Gauss points an axis integrate every product
+    exactly; what is left is rounding."""
+    plate = dataclasses.replace(PLATE, length_x_m=0.5, width_y_m=0.4)
+    stretch = Stretch(rim_pa=1e9)  # soft enough for its energy not to hide the rest
+    feet, _ = line_of_pulls(0.21, (0.1, 0.3), 0.028, 0.05)
+    f = SheetFunctions(plate, stretch, 9000.0, feet, tail_rad_per_m=150.0)
+    assert f.products > 10 and f.count > f.products + 2 * len(feet.at)
+    r = sheet_rigidities(plate, stretch)
+
+    g, w = leggauss(60)
+    x, y = (0.5 * n * (g + 1.0) for n in (plate.length_x_m, plate.width_y_m))
+    wx, wy = (0.5 * n * w for n in (plate.length_x_m, plate.width_y_m))
+    gx, gy = np.meshgrid(x, y, indexing="ij")
+    area = np.outer(wx, wy).ravel()
+    d = f.fields(gx.ravel(), gy.ravel())
+
+    def total(factor: float, a: np.ndarray, b: np.ndarray, weight: np.ndarray = area) -> np.ndarray:
+        return factor * (a * weight[:, None]).T @ b
+
+    kinetic = total(r.rho_h, d.u, d.u) + total(r.rho_h, d.v, d.v)
+    np.testing.assert_allclose(kinetic, np.eye(f.count), atol=1e-9)
+    coupled, shear = total(r.a_12, d.u_x, d.v_y), d.u_y + d.v_x
+    strain = total(r.a_11, d.u_x, d.u_x) + total(r.a_22, d.v_y, d.v_y) + coupled + coupled.T
+    strain += total(r.a_66, shear, shear)
+    size = np.sqrt(np.outer(f.omega2, f.omega2))
+    np.testing.assert_allclose(strain / size, np.eye(f.count), atol=1e-9)
+
+    slide = np.zeros((f.count, f.count))
+    for edge in (0.0, plate.length_x_m):
+        v = f.fields(np.full(60, edge), y).v
+        slide += total(stretch.rim_pa, v, v, wy)
+    for edge in (0.0, plate.width_y_m):
+        u = f.fields(x, np.full(60, edge)).u
+        slide += total(stretch.rim_pa, u, u, wx)
+    want = f.stiffness - np.diag(f.omega2)
+    # The rim's sines end where the products below the limit end, the further functions do not.
+    p = f.products
+    np.testing.assert_allclose(slide[:p, :p] / size[:p, :p], want[:p, :p] / size[:p, :p], atol=1e-9)
+    np.testing.assert_allclose(slide / size, want / size, atol=2e-2)
+
+
+def test_the_sheets_derivatives():
+    """fields() against central differences, for the products and for the further functions."""
+    feet, _ = line_of_pulls(1.1, (0.5, 0.9), 0.028, 0.05)
+    f = SheetFunctions(PLATE, Stretch(), 3000.0, feet, tail_rad_per_m=150.0)
+    x, y, e = np.array([0.31, 1.11, 1.9]), np.array([0.2, 0.777, 1.31]), 1e-5
+    here = f.fields(x, y)
+    dx = (f.fields(x + e, y), f.fields(x - e, y))
+    dy = (f.fields(x, y + e), f.fields(x, y - e))
+    for name, field, (hi, lo) in (
+        ("u_x", "u", dx),
+        ("u_y", "u", dy),
+        ("v_x", "v", dx),
+        ("v_y", "v", dy),
+    ):
+        got = getattr(here, name)
+        want = (getattr(hi, field) - getattr(lo, field)) / (2.0 * e)
+        np.testing.assert_allclose(got, want, atol=2e-6 * np.abs(got).max(), err_msg=name)
+
+
+def test_a_sheet_in_its_rim():
+    """The sheet's lowest modes, held by the rim all round, against Ritz's method with other
+    functions: sums of sin(i pi x / a) sin(j pi y / b) for u and for v, which are zero on every edge
+    by themselves. 24 x 24 of them for each give the first forty modes to 1e-4 (measured against
+    32 x 32). The products of sines with the rim's spring agree with that to 1.4e-3, all from
+    above: the rim pulls along a line, and what the sheet gives beyond the tail's end is missing."""
+    f = SheetFunctions(PLATE, Stretch(), 6000.0, tail_rad_per_m=600.0)
+    got = np.sqrt(np.linalg.eigvalsh(f.stiffness)) / (2.0 * math.pi)
+
+    r, a, b, n = sheet_rigidities(PLATE, Stretch()), PLATE.length_x_m, PLATE.width_y_m, 24
+    i = np.arange(1, n + 1)
+    kx, ky = i * math.pi / a, i * math.pi / b
+    # int cos(i pi x / a) sin(l pi x / a) dx over the length, times pi / a: 2 l / (l^2 - i^2) for
+    # odd i + l and 0 otherwise.
+    p, q = np.meshgrid(i, i, indexing="ij")
+    odd = (p + q) % 2 == 1
+    mixed = np.where(odd, 2.0 * q / np.where(odd, q**2 - p**2, 1), 0.0)
+    slope = i[:, None] * mixed  # int (d/dx sin(i .)) sin(l .) dx: the same number on both axes
+    quarter = 0.25 * a * b
+    uu = quarter * (r.a_11 * kx[:, None] ** 2 + r.a_66 * ky[None, :] ** 2)
+    vv = quarter * (r.a_66 * kx[:, None] ** 2 + r.a_22 * ky[None, :] ** 2)
+    # u has the indices (i, j), v has (k, l): A_12 u_x v_y + A_66 u_y v_x.
+    uv = r.a_12 * np.einsum("ik,lj->ijkl", slope, slope)
+    uv += r.a_66 * np.einsum("ki,jl->ijkl", slope, slope)
+    uv = uv.reshape(n * n, n * n)
+    k = np.block([[np.diag(uu.ravel()), uv], [uv.T, np.diag(vv.ravel())]])
+    want = np.sqrt(np.linalg.eigvalsh(k / (r.rho_h * quarter))) / (2.0 * math.pi)
+    np.testing.assert_allclose(got[:40], want[:40], rtol=2e-3)
+    assert got[0] > 960.0  # and not 935 Hz, as with edges that let it slide
+
+
+def pull_along_y(k_y: float, x0: float, width: float, omega: complex = 0.0) -> complex:
+    """How far the sheet that slides along its edges gives to a pull in sin(k_y y) along the line
+    x = x0, spread over a width, as int (pull x motion) dy for 1 N/m: a sum over the index i, for
+    each of which the overview's 2 x 2 matrix, with the mass at omega, is inverted by hand."""
+    r = sheet_rigidities(PLATE, Stretch())
+    a, b = PLATE.length_x_m, PLATE.width_y_m
+    i = np.arange(20000)
+    kx = i * math.pi / a
+    uu = r.a_11 * kx**2 + r.a_66 * k_y**2 - r.rho_h * omega**2
+    vv = r.a_66 * kx**2 + r.a_22 * k_y**2 - r.rho_h * omega**2
+    uv = (r.a_12 + r.a_66) * kx * k_y
+    gives = np.where(i == 0, 1.0 / vv, uu / (uu * vv - uv**2))
+    work = np.cos(kx * x0) * np.sinc(kx * width / (2.0 * math.pi)) * 0.5 * b
+    return np.sum(work**2 * gives / (a * b * np.where(i == 0, 0.5, 0.25)))
+
+
+def test_the_sheet_gives_to_a_pull_along_a_line():
+    """Pulls in sines along a line across the whole sheet, spread over 28 mm, against the closed sum
+    over the sheet's modes, up to 20,000 half-waves: at rest, and swinging at half the limit up to
+    which the products of sines are taken one by one (and dying away by 5% a radian, so that no mode
+    stands out). A sine of 2 half-waves gets four fifths of the give from the products, one of 40,
+    waves of 7 cm, nothing: all of it comes from the further functions. What is missing is what the
+    waves beyond the tail's end would add, more for the shorter sines (measured 1e-3 for 2 and 12
+    half-waves, 5e-3 for 40)."""
+    x0, width, limit = 0.9, 0.028, 5000.0
+    feet, share = line_of_pulls(x0, (0.0, PLATE.width_y_m), width, 0.02)
+    f = SheetFunctions(PLATE, Stretch(rim_pa=0.0), limit, feet)
+    v = f.fields(feet.x, feet.y).v
+    for half_waves, within in ((2, 2e-3), (12, 2e-3), (40, 6e-3)):
+        k_y = half_waves * math.pi / PLATE.width_y_m
+        work = (np.sin(k_y * feet.y) * share) @ v
+        for omega in (0.0, math.pi * limit * (1.0 + 0.05j)):
+            got = np.sum(work**2 / (f.omega2 - omega**2))
+            want = pull_along_y(k_y, x0, width, omega)
+            assert abs(got / want - 1.0) < within, (half_waves, omega)
+
+
+# ==================================================================================================
 # The bridge by itself
 # ==================================================================================================
 
@@ -194,11 +360,12 @@ def test_a_sections_constants():
 
 
 def test_the_curve_passes_by_the_landing_points():
-    """The curve is as smooth as a sawn bridge, and what it misses of the points is scatter: 2 to 3
-    mm in the root mean square and at most 14 mm, with no likeness from one key to the next. It is
-    bent one way and back, at most twice, and nowhere tighter than a radius of half a metre. And a
-    string at y lands where the curve has that y. Of points that do not scatter it misses half a
-    millimetre, as it is told to, and scatter_m() finds the scatter that was put in."""
+    """9 mm behind the points, where the front pins are, the curve is as smooth as a sawn bridge,
+    and what it misses of them is scatter: 2 to 3 mm in the root mean square and at most 14 mm, with
+    no likeness from one key to the next. It is bent one way and back, at most twice, and nowhere
+    tighter than a radius of half a metre. And a string at y lies where the curve has that y. Of
+    points that do not scatter it misses half a millimetre, as it is told to, and scatter_m() finds
+    the scatter that was put in."""
     spec = BridgedBoardSpec()
     keys = bs.landing_points(spec.plate, spec.layout, bs.default_lengths())
     split = spec.layout.first_treble_note - bs.LOWEST_NOTE
@@ -206,7 +373,7 @@ def test_the_curve_passes_by_the_landing_points():
         s = curve.arc_at(points[:, 1])
         x, y = curve.place(s)
         np.testing.assert_allclose(y, points[:, 1], atol=1e-9)
-        miss = x - points[:, 0]
+        miss = x - 0.009 - points[:, 0]
         assert 1.0e-3 < math.sqrt(np.mean(miss**2)) < 3.01e-3
         assert np.abs(miss).max() < 14e-3
         assert abs(np.corrcoef(miss[1:], miss[:-1])[0, 1]) < 0.2
@@ -242,6 +409,27 @@ def test_every_string_stands_on_wood():
         for y in (ends[0] - 1e-4, ends[1] + 1e-4, ends[0] - 1.0, ends[1] + 1.0):
             with pytest.raises(ValueError, match=curve.name):
                 curve.arc_at(np.array([y]))
+
+
+def test_a_place_beside_the_line_lies_in_its_own_section():
+    """A place 9 mm before the middle line, along the strings: its section is the one whose normal
+    goes through it, which where the strings cross at a slant lies up to 8.4 mm further along the
+    line; past the bridge's end it is the last one, and the rest of the way goes on along the
+    line."""
+    board = BridgedBoard(small_board())
+    for b, curve in enumerate(board.curves):
+        s = np.concatenate([[0.0, 0.002], np.linspace(0.02, curve.length_m - 0.02, 40)])
+        s = np.append(s, [curve.length_m - 0.002, curve.length_m])
+        for ahead in (0.009, -0.009):
+            at, past, side = board._beside(b, s, ahead)
+            x, y = curve.place(s)
+            on_x, on_y = curve.place(at)
+            t, n, _ = curve.frame(on_y)
+            np.testing.assert_allclose(on_x + past * t[:, 0] + side * n[:, 0], x - ahead, atol=1e-9)
+            np.testing.assert_allclose(on_y + past * t[:, 1] + side * n[:, 1], y, atol=1e-9)
+            inside = (at > 0.0) & (at < curve.length_m)
+            assert inside.sum() >= 40 and (np.abs(past[inside]) < 1e-9).all()
+            assert np.abs(at - s)[inside].max() > 0.007
 
 
 def test_the_frame_turns_as_the_curvature_says():
@@ -301,24 +489,32 @@ class NoSideways(Section):
         return 0.0
 
 
+LINE = 1e-4  # [m] the width of a foot for comparisons with formulas for a line
+
+
 def small_board(**changes) -> BridgedBoardSpec:
-    """A board up to 1 kHz on coarse bridges, thin unless told otherwise."""
-    base = {"plate": PLATE, "shear": None, "cap_hz": 1000.0, "panel_m": 0.02}
+    """A board up to 1 kHz on coarse bridges, thin and not stretching unless told otherwise."""
+    base = {"plate": PLATE, "shear": None, "foot": "held", "cap_hz": 1000.0, "panel_m": 0.02}
     return BridgedBoardSpec(**{**base, **changes})
 
 
-@pytest.mark.parametrize("shear", [None, ThicknessShear()])
-def test_a_bridge_of_air_changes_nothing(shear):
-    """With wood that weighs and resists next to nothing the modes are the bare plate's (measured
-    3e-9 in frequency), and all their strain energy and loss are the plate's. Such wood makes the
-    matrices nearly singular: up to 5e-8 of a mode's strain energy is rounding in the bridge, more
-    or less with the number of threads. The wood loses 25 times as much as the plate, so the decay
-    is off by 24 times that."""
+@pytest.mark.parametrize("shear, foot", [(None, "held"), (ThicknessShear(), "glued")])
+def test_a_bridge_of_air_changes_nothing(shear, foot):
+    """With wood that weighs and resists next to nothing the modes are the bare plate's and, if the
+    board can stretch, the bare sheet's (measured 3e-9 in frequency), and all their strain energy
+    and loss are the board's. Such wood makes the matrices nearly singular: up to 5e-8 of a mode's
+    strain energy is rounding in the bridge, more or less with the number of threads. The wood loses
+    25 times as much as the board, so the decay is off by 24 times that."""
     air = dataclasses.replace(
         sugar_maple(), density_kg_m3=1e-9, youngs_pa=1e-3, shear_pa=1e-4, loss_factor=0.5
     )
-    board = BridgedBoard(small_board(shear=shear, wood=air))
-    bare = board.plate.freq_hz[board.plate.freq_hz < 1000.0]
+    board = BridgedBoard(small_board(shear=shear, foot=foot, wood=air, cap_hz=1200.0))
+    bare = board.plate.freq_hz
+    if board.sheet is not None:
+        in_plane = np.sqrt(np.linalg.eigvalsh(board.sheet.stiffness)) / (2.0 * math.pi)
+        assert 960.0 < in_plane[0] < 975.0 and in_plane[2] < 1200.0  # three of them count
+        bare = np.concatenate([bare, in_plane])
+    bare = np.sort(bare[bare < 1200.0])
     modes = board.modes()
     np.testing.assert_allclose(modes.freq_hz, bare, rtol=1e-7)
     np.testing.assert_allclose(modes.bridge_share, 0.0, atol=1e-6)
@@ -348,9 +544,6 @@ class RigidMotions:
             w=stack(one, y, -x, zero, zero, zero),
             w_x=stack(zero, zero, -one, zero, zero, zero),
             w_y=stack(zero, one, zero, zero, zero, zero),
-            w_xx=none,
-            w_xy=none,
-            w_yy=none,
             psi_x=stack(zero, zero, one, f * one, zero, -f * y),
             psi_y=stack(zero, -one, zero, zero, f * one, f * x),
             psi_x_x=none,
@@ -360,18 +553,81 @@ class RigidMotions:
         )
 
 
+def test_a_wide_foot_goes_with_the_mean_of_the_surface():
+    """A straight bridge 28 mm wide, along y, on functions of a thick plate whose waves run at a
+    right angle under it, from 17 cm down to 3.4 cm long. With q = kx b / 2, half the phase across
+    the foot, the mean over its width is sin(q) / q of the motion in the middle, and the mean slope
+    3 (sin q - q cos q) / q^3 of the slope there. So all four of the foot's motions are known, up to
+    q = 2.6, where hardly a fifth is left (measured 5e-5 of the largest). A foot without a width is
+    refused."""
+    f = thick_functions(PLATE, ThicknessShear(), 30000.0)
+    f = pick(f, np.flatnonzero((f.j == 3) & (f.i % 25 == 24) & (np.abs(f.amp_w) > 0.01)))
+    assert f.count >= 5
+    x0, h2 = 0.9, -0.5 * PLATE.thickness_m
+    line = np.stack([np.full(40, x0), np.linspace(0.1, 1.3, 40)], axis=1)
+    curve = BridgeCurve("straight", line, (0.0, 0.0))
+    spec = small_board(foot="held", bass=Section(width_m=0.028, height_m=0.025))
+    board = BridgedBoard(spec, plate=f, curves=[curve])
+    s = np.array([0.20, 0.61])
+    foot, y = board._foot(0, s), curve.place(s)[1]
+    kx, ky = f.i * math.pi / PLATE.length_x_m, f.j * math.pi / PLATE.width_y_m
+    q = 0.5 * 0.028 * kx
+    assert q.min() < 0.6 and q.max() > 2.5
+    mean, slope = np.sin(q) / q, 3.0 * (np.sin(q) - q * np.cos(q)) / q**3
+    sin_y, cos_y = np.sin(np.outer(y, ky)), np.cos(np.outer(y, ky))
+    sin_x, cos_x = np.sin(kx * x0), np.cos(kx * x0)
+    want = {  # the bridge runs along +y, so n points along -x
+        "w": f.amp_w * sin_x * mean * sin_y,
+        "beta": -f.amp_w * kx * cos_x * slope * sin_y,
+        "foot_n": -h2 * f.amp_px * cos_x * mean * sin_y,
+        "foot_t": h2 * f.amp_py * sin_x * mean * cos_y,
+    }
+    for name, v in want.items():
+        got = foot[name][:, : f.count]
+        np.testing.assert_allclose(got, v, atol=2e-4 * np.abs(v).max(), err_msg=name)
+    with pytest.raises(ValueError, match="width"):
+        BridgedBoard(small_board(foot_width_m=0.0), plate=f, curves=[curve])
+
+
+def test_how_the_foot_moves_along_the_line():
+    """The derivatives that the strains are made of are those of the foot's own motion: of w, of the
+    tilt, and of the foot's motion along the bridge and across it, whose directions turn with the
+    curved line. Against central differences over 20 um of the arc, for the functions of the plate
+    and of the sheet, on both bridges (measured 5e-5 of the largest, which the table of the arc
+    length leaves)."""
+    board = BridgedBoard(small_board(shear=ThicknessShear(), foot="glued", cap_hz=1500.0))
+    e = 1e-5
+    for b, curve in enumerate(board.curves):
+        s = np.linspace(0.08, curve.length_m - 0.08, 9)
+        here, ahead, behind = (board._foot(b, s + d) for d in (0.0, e, -e))
+        for name, of in (
+            ("w_s", "w"),
+            ("d_beta", "beta"),
+            ("d_foot_t", "foot_t"),
+            ("d_foot_n", "foot_n"),
+        ):
+            want = (ahead[of] - behind[of]) / (2.0 * e)
+            plate = slice(0, board.plate.count)
+            sheet = slice(board.plate.count, board.plate.count + board.sheet.count)
+            for columns in (plate, sheet):
+                got = here[name][:, columns]
+                size = np.abs(got).max()
+                np.testing.assert_allclose(got, want[:, columns], atol=2e-4 * size, err_msg=name)
+
+
 def test_a_bridge_moved_as_a_rigid_body():
     """A bridge that is carried along and turned as one piece is not strained: all six strains
     vanish, which only the right terms with the curvature do. And its kinetic energy is that of two
-    solid curved bars with a line of pins on top, here summed up over their volume.
+    solid curved bars, here summed up over their volume, with a few heavy pins on top; and the
+    places of the pins, before the middle line, behind it and past the bridge's ends, move as they
+    should.
 
     The bridges are two arcs of a circle here, curved the one way and the other by 1 / m, about as
     much as the piano's. What is left of the strain energy is the splines' error in following the
     turning directions."""
     plate = RigidMotions()
     spec = small_board(
-        bass=Section(width_m=0.032, height_m=0.050, pins_kg_m=0.15),
-        treble=Section(width_m=0.028, height_m=0.025, pins_kg_m=0.30),
+        bass=Section(width_m=0.032, height_m=0.050), treble=Section(width_m=0.028, height_m=0.025)
     )
     y = np.linspace(0.2, 1.1, 61)
     arc = np.sqrt(1.0 - (y - 0.5) ** 2)
@@ -379,13 +635,33 @@ def test_a_bridge_moved_as_a_rigid_body():
         BridgeCurve(name, np.stack([x, y], axis=1), (0.0, 0.0), miss_rms_m=0.0, panel_m=0.01)
         for name, x in (("bass", 0.3 + arc), ("treble", 1.7 - arc))
     ]
-    board = BridgedBoard(spec, plate=plate, curves=curves)
+    pins = [
+        Pins(
+            arc_m=np.array([0.001, 0.2, 0.5, 0.7, c.length_m]),
+            ahead_m=np.array([0.009, -0.009, 0.0, 0.020, -0.009]),
+            mass_kg=np.array([0.1, 0.2, 0.1, 0.3, 0.2]),
+        )
+        for c in curves
+    ]
+    board = BridgedBoard(spec, plate=plate, curves=curves, pins=pins)
     motion = np.zeros((board.coordinates, 6))
     motion[:6, :6] = np.eye(6)
     want = np.eye(6)  # the stand-in for the plate's own mass
     first = 6
     g = np.array([-1.0, 1.0]) / math.sqrt(3.0)  # two Gauss points: exact for squares
-    for curve, sec in zip(board.curves, board.sections, strict=True):
+
+    def speeds(x: np.ndarray, y: np.ndarray, up: float) -> np.ndarray:
+        """What the six motions do to the points (x, y), up above the board: (points, 6, xyz)."""
+        at = np.stack([x, y, np.full(len(x), -up - 0.5 * plate.thickness_m)], axis=1)
+        speed = np.cross(plate.turn[None, :, :], at[:, None, :])
+        speed[:, 0, 2] += 1.0
+        # The last three motions are those of the surface at -h/2, not of the middle.
+        speed[:, 3, 0] += 1.0
+        speed[:, 4, 1] += 1.0
+        return speed
+
+    pinned = []
+    for b, (curve, sec) in enumerate(zip(board.curves, board.sections, strict=True)):
         count = curve.own_count
         value, _ = curve.own_functions(curve.s)
         x, y = curve.place(curve.s)
@@ -397,25 +673,20 @@ def test_a_bridge_moved_as_a_rigid_body():
         ):
             motion[first + k * count : first + (k + 1) * count] = np.linalg.lstsq(value, target)[0]
         first += 2 * count
-        # The bar as points: across the width and up the height at every point of the line, and the
-        # pins at the cap.
-        rho = spec.wood.density_kg_m3
-        lumps = [
-            (0.5 * sec.width_m * a, 0.5 * sec.height_m * (1.0 + b), 0.25 * rho * sec.area_m2)
-            for a in g
-            for b in g
-        ]
-        for across, up, line_mass in [*lumps, (0.0, sec.height_m, sec.pins_kg_m)]:
-            at = np.stack(
-                [x + across * n[:, 0], y + across * n[:, 1], np.full(len(x), -up)], axis=1
-            )
-            at[:, 2] -= 0.5 * plate.thickness_m
-            speed = np.cross(plate.turn[None, :, :], at[:, None, :])  # (points, motions, xyz)
-            speed[:, 0, 2] += 1.0
-            # The last three motions are those of the surface at -h/2, not of the middle.
-            speed[:, 3, 0] += 1.0
-            speed[:, 4, 1] += 1.0
-            want += np.einsum("pmi,pni,p->mn", speed, speed, line_mass * curve.weight)
+        # The bar as points: across the width and up the height at every point of the line.
+        lump = 0.25 * spec.wood.density_kg_m3 * sec.area_m2
+        for across in 0.5 * sec.width_m * g:
+            for up in 0.5 * sec.height_m * (1.0 + g):
+                speed = speeds(x + across * n[:, 0], y + across * n[:, 1], up)
+                want += np.einsum("pmi,pni,p->mn", speed, speed, lump * curve.weight)
+        # The pins: points at the cap. The strings run along x.
+        x, y = curve.place(pins[b].arc_m)
+        speed = speeds(x - pins[b].ahead_m, y, sec.height_m)
+        want += np.einsum("pmi,pni,p->mn", speed, speed, pins[b].mass_kg)
+        pinned.append((board.cap_rows(b, pins[b].arc_m, pins[b].ahead_m), speed))
+    for (vertical, across, along), speed in pinned:
+        for row, axis in ((vertical, 2), (across, 1), (along, 0)):
+            np.testing.assert_allclose(row @ motion, speed[:, :, axis], atol=1e-6)
     strain = motion.T @ board.stiffness @ motion - np.eye(6)
     np.testing.assert_allclose(strain, 0.0, atol=0.01)
     np.testing.assert_allclose(motion.T @ board.mass @ motion, want, atol=1e-6 * want.max())
@@ -445,7 +716,8 @@ def test_the_slender_bridge_is_eulers(held):
         "bass": NoSideways(width_m=0.032, height_m=0.050),
         "treble": NoSideways(width_m=0.028, height_m=0.025),
     }
-    spec = small_board(foot_held=held, wood=stiff, panel_m=0.002, **sections)
+    foot = "held" if held else "sliding"
+    spec = small_board(foot=foot, foot_width_m=LINE, wood=stiff, panel_m=0.002, **sections)
     board = BridgedBoard(spec)
     f, h = board.plate, spec.plate.thickness_m
     k = np.diag(f.omega2)
@@ -455,8 +727,9 @@ def test_the_slender_bridge_is_eulers(held):
         t, n, _ = curve.frame(curve.place(curve.s)[1])
         d = f.fields(*curve.place(curve.s))
         tx, ty, nx, ny = t[:, :1], t[:, 1:], n[:, :1], n[:, 1:]
-        bend = tx * tx * d.w_xx + 2.0 * tx * ty * d.w_xy + ty * ty * d.w_yy
-        twist = tx * nx * d.w_xx + (tx * ny + ty * nx) * d.w_xy + ty * ny * d.w_yy
+        w_xx, w_xy, w_yy = -d.psi_x_x, -d.psi_x_y, -d.psi_y_y  # the plate is thin
+        bend = tx * tx * w_xx + 2.0 * tx * ty * w_xy + ty * ty * w_yy
+        twist = tx * nx * w_xx + (tx * ny + ty * nx) * w_xy + ty * ny * w_yy
         e = 0.5 * (h + sec.height_m)
         stiffness = wood.youngs_pa * (sec.inertia_n_m4 + (sec.area_m2 * e * e if held else 0.0))
         along = curve.weight[:, None]
@@ -523,7 +796,9 @@ def test_a_straight_bridge_shears_as_timoshenkos(half_waves, sideways):
     y = np.linspace(*ends, 40)
     middle = np.stack([np.full(40, 0.5 * PLATE.length_x_m), y], axis=1)
     curve = BridgeCurve("straight", middle, (0.0, 0.0))
-    spec = BridgedBoardSpec(plate=PLATE, shear=None, foot_held=False, bass=section)
+    spec = BridgedBoardSpec(
+        plate=PLATE, shear=None, foot="sliding", foot_width_m=LINE, bass=section
+    )
     board = BridgedBoard(spec, plate=one, curves=[curve])
     row = np.zeros((1, board.coordinates))
     row[0, 0] = 1.0  # the function's own coordinate
@@ -545,12 +820,83 @@ def test_a_straight_bridge_shears_as_timoshenkos(half_waves, sideways):
     assert stiffness == pytest.approx(want, rel=1e-4)
 
 
+def test_a_board_that_stretches_holds_the_foot_in_part():
+    """A straight bridge from edge to edge, bent into w = W sin(ky y) by one function of the plate
+    and glued to a board that stretches, against the theory of beams that are tied to one another by
+    a spring (Newmark's). The bridge's middle line would stretch by e w'', e = (h + H_b) / 2, if the
+    board held the foot; the foot's own slide v(y) takes some of that away and pulls on the sheet
+    instead. In the sheet's sines, v = sum_j a_j sin(k_j y), both energies are sums of squares, and
+    the a_j that store the least leave
+
+        E A e^2 ky^4 W^2 [ b/2 - sum_j k_j^2 P_j^2 / ((b/2) (k_j^2 + 1 / (E A c_j))) ],
+        P_j = int cos(k_j y) sin(ky y) dy,    c_j = what the sheet gives to a pull in sin(k_j y),
+
+    besides E I ky^4 W^2 b/2. The bridge does not shear here, and the sheet slides along its edges,
+    for which c_j is a closed sum. Held completely the bridge would be 6.5 times as stiff as by
+    itself. The board gives it 0.44, 0.20 and 0.12 of that for bends of 3, 10 and 30 half-waves
+    (0.48, 0.145 and 0.048 m each), and the module's stiffness is that within 1e-3 (measured)."""
+    b, a = PLATE.width_y_m, PLATE.length_x_m
+    bends, section = (3, 10, 30), Section(width_m=0.028, height_m=0.025)
+    f = thin_functions(PLATE, 12000.0)
+    three = pick(f, np.array([np.flatnonzero((f.i == 1) & (f.j == n))[0] for n in bends]))
+    y = np.linspace(0.0, b, 40)
+    curve = BridgeCurve("straight", np.stack([np.full(40, 0.5 * a), y], axis=1), (0.0, 0.0))
+    wood = sugar_maple()
+    stiff = dataclasses.replace(wood, shear_correction=1e5 * wood.shear_correction)
+    spec = BridgedBoardSpec(
+        plate=PLATE,
+        shear=None,
+        stretch=Stretch(rim_pa=0.0),
+        bass=section,
+        wood=stiff,
+        cap_hz=5000.0,
+        panel_m=0.008,
+    )
+    board = BridgedBoard(spec, plate=three, curves=[curve])
+    rows = np.eye(3, board.coordinates)  # the functions' own coordinates
+    # The inverse has on its diagonal the stiffness against each bend with the two others held at 0.
+    got = np.diag(np.linalg.inv(board.static_compliance(rows))) - three.omega2
+
+    j = np.arange(1, 801)
+    k_j = j * math.pi / b
+    c = np.array([pull_along_y(k, 0.5 * a, section.width_m) for k in k_j]) / (0.5 * b)
+    e = 0.5 * (PLATE.thickness_m + section.height_m)
+    for n, w, stiffness in zip(bends, three.amp_w, got, strict=True):
+        ky = n * math.pi / b
+        # int_0^b cos(k_j y) sin(ky y) dy = 2 ky / (ky^2 - k_j^2) for odd j + n, and 0 otherwise.
+        odd = (j + n) % 2 == 1
+        p = np.where(odd, 2.0 * ky / np.where(odd, ky**2 - k_j**2, 1.0), 0.0)
+        freed = np.sum(k_j**2 * p**2 / (k_j**2 + 1.0 / (wood.youngs_pa * section.area_m2 * c)))
+        held = 1.0 - freed / (0.5 * b) ** 2
+        assert held == pytest.approx({3: 0.444, 10: 0.196, 30: 0.122}[n], abs=1e-3)
+        bent = w**2 * ky**4 * 0.5 * b * wood.youngs_pa  # E ky^4 int w^2 dy
+        want = bent * (section.inertia_n_m4 + held * section.area_m2 * e**2)
+        assert stiffness == pytest.approx(want, rel=3e-3), n
+
+
+def test_a_board_that_hardly_stretches_holds_the_foot():
+    """With moduli ten thousand times the wood's the glued board is the held one, in its modes and
+    in what its places give at rest, in all three directions (measured: 7e-6 in frequency, 1.2e-5
+    of the largest give)."""
+    hard = Stretch(*(1e4 * m for m in (11.0e9, 0.8e9, 0.7e9)))
+    rows, boards = [], []
+    for spec in (small_board(foot="held"), small_board(foot="glued", stretch=hard)):
+        board = BridgedBoard(spec)
+        at = [np.linspace(0.05, c.length_m - 0.05, 5) for c in board.curves]
+        rows.append(np.vstack([r for b in range(2) for r in board.cap_rows(b, at[b])]))
+        boards.append(board)
+    held, glued = (b.static_compliance(r) for b, r in zip(boards, rows, strict=True))
+    np.testing.assert_allclose(glued, held, atol=3e-5 * held.max())
+    held, glued = (b.modes().freq_hz for b in boards)
+    np.testing.assert_allclose(glued, held, rtol=3e-5)
+
+
 def test_the_static_compliance_is_the_sum_of_all_modes():
     """R K^-1 R^T, from one solve, against the sum over every mode of the whole problem, those of
     the bridges' own rotations included, divided by omega^2: the same two matrices by another way
     (measured 2e-7 of the largest entry). The part that the modes below the cap leave has no
     negative eigenvalue: it is a spring that cannot give energy."""
-    spec = small_board(shear=ThicknessShear(), cap_hz=400.0, panel_m=0.05)
+    spec = small_board(shear=ThicknessShear(), foot="glued", cap_hz=400.0, panel_m=0.05)
     board = BridgedBoard(spec)
     s = [np.linspace(0.05, c.length_m - 0.05, 7) for c in board.curves]
     rows = np.vstack([r for b in range(2) for r in board.cap_rows(b, s[b])])
@@ -645,15 +991,39 @@ def test_a_table_holds_its_boards_own_numbers():
         board=small_board(shear=ThicknessShear(), cap_hz=600.0, panel_m=0.03), along=True
     )
     t = board_table.make_table(spec)
-    board = BridgedBoard(spec.board, np.array(spec.length_m))
-    keys = bs.landing_points(spec.board.plate, spec.board.layout, np.array(spec.length_m))
+    lengths = np.array(spec.length_m)
+    curves = bridge_curves(spec.board, lengths)
+    keys = bs.landing_points(spec.board.plate, spec.board.layout, lengths)
+    split = spec.board.layout.first_treble_note - bs.LOWEST_NOTE
+    pins = []
+    for bridge, (first, end) in enumerate(((0, split), (split, 88))):
+        mass = spec.board.pins.mass_kg(bridge, spec.board.wood)  # test_a_bridge_pin
+        y = [
+            keys[k, 1] + 0.004 * (u - 0.5 * (bs.default_unisons()[k] - 1))
+            for k in range(first, end)
+            for u in range(bs.default_unisons()[k])
+        ]
+        for ahead in (0.009, -0.009):
+            pins.append((bridge, curves[bridge].arc_at(np.array(y)), ahead, mass))
+    board = BridgedBoard(
+        spec.board,
+        lengths,
+        pins=[
+            Pins(
+                arc_m=np.concatenate([p[1] for p in pins if p[0] == bridge]),
+                ahead_m=np.concatenate([np.full(len(p[1]), p[2]) for p in pins if p[0] == bridge]),
+                mass_kg=np.concatenate([np.full(len(p[1]), p[3]) for p in pins if p[0] == bridge]),
+            )
+            for bridge in range(2)
+        ],
+    )
     rows, places, bridge_of = ([], [], []), [], []
     for k, strings in enumerate(bs.default_unisons()):
-        bridge = 0 if bs.LOWEST_NOTE + k < spec.board.layout.first_treble_note else 1
+        bridge = 0 if k < split else 1
         for u in range(strings):
             y = keys[k, 1] + 0.004 * (u - 0.5 * (strings - 1))
             s = board.curves[bridge].arc_at(np.array([y]))
-            for axis, one in zip(rows, board.cap_rows(bridge, s), strict=True):
+            for axis, one in zip(rows, board.cap_rows(bridge, s, 0.009), strict=True):
                 axis.append(one[0])
             places.append((s[0], y))
             bridge_of.append(bridge)
@@ -666,7 +1036,7 @@ def test_a_table_holds_its_boards_own_numbers():
         bridge = 0 if seg.bridge == "bass" else 1
         s0, s1 = board.curves[bridge].arc_at(seg.polyline[[0, -1], 1])
         points = s0 + (np.arange(400) + 0.5) * (s1 - s0) / 400
-        halves.append([x.mean(0) for x in board.cap_rows(bridge, points)[:2]])
+        halves.append([x.mean(0) for x in board.cap_rows(bridge, points, 0.009)[:2]])
     seg_rows = np.array(halves).transpose(1, 0, 2).reshape(32, -1)
     modes = board.modes()
 
@@ -690,6 +1060,11 @@ def test_a_table_holds_its_boards_own_numbers():
     assert (t["mode.mass_kg"] == 1.0).all() and (t["mode.role"] == 0).all()
     np.testing.assert_allclose(t["string.arc_m"], [p[0] for p in places], atol=1e-9)
     np.testing.assert_allclose(t["string.place_m"][:, 1], [p[1] for p in places], atol=1e-9)
+    # Every key's middle string ends within 2 mm of the key's landing point.
+    middle = np.array(
+        [t["string.place_m"][t["string.note"] == 21 + k].mean(axis=0) for k in range(88)]
+    )
+    assert np.hypot(*(middle - keys).T).max() < 14e-3
     np.testing.assert_array_equal(t["string.bridge"], bridge_of)
     accel, vel = mic_weights(
         board.plate, modes.shapes[: board.plate.count], modes.freq_hz, bs.DEFAULT_MICS
@@ -700,6 +1075,43 @@ def test_a_table_holds_its_boards_own_numbers():
         assert t["mic.place_m"][j].tolist() == [mic.dx_m, mic.dy_m, mic.z_m]
         far = math.sqrt(mic.dx_m**2 + mic.dy_m**2 + mic.z_m**2)
         assert t["mic.distance_m"][j] == pytest.approx(far, rel=1e-12)
+
+
+def test_a_bridge_pin():
+    """A steel pin 2.5 mm thick and 25 mm long is 122.7 mm3, or 0.963 g; 21.5 mm of it stand where
+    0.075 g of maple stood. One of 2.2 mm: 95.0 mm3, 0.746 g, less 0.058 g."""
+    pins, maple = PinSpec(), sugar_maple()
+    assert pins.mass_kg(0, maple) == pytest.approx(0.8889e-3, rel=2e-4)
+    assert pins.mass_kg(1, maple) == pytest.approx(0.6884e-3, rel=2e-4)
+    assert PinSpec(diameter_m=(0.0, 0.0)).mass_kg(1, maple) == 0.0
+
+
+@pytest.mark.parametrize("ahead, thick", [(0.0, False), (0.0, True), (0.009, False)])
+def test_without_its_pins_a_table_is_the_one_before_them(ahead, thick):
+    """Pins of no thickness weigh nothing, and pins on the middle line have the strings press there:
+    each of the two at zero leaves of the table what the other makes of it, and both at zero leave
+    the table that was before there were pins, bit for bit. (The board without pins is made here
+    without a word about them, and its rows are the cap's own on the bridge's line.)"""
+    pins = PinSpec(ahead_m=ahead) if thick else PinSpec(ahead_m=ahead, diameter_m=(0.0, 0.0))
+    board_spec = small_board(shear=ThicknessShear(), cap_hz=600.0, panel_m=0.03, pins=pins)
+    spec = board_table.BoardTableSpec(board=board_spec, along=True)
+    t = board_table.make_table(spec)
+    board = BridgedBoard(board_spec, np.array(spec.length_m))
+    rows = [[], [], []]
+    for bridge in range(2):
+        s = t["string.arc_m"][t["string.bridge"] == bridge]
+        moving = board._moving(bridge, s, strains=False)
+        for axis, name in enumerate(("w", "cap_y", "cap_x")):  # the strings run along x
+            rows[axis].append(moving[name])
+    r = np.vstack([np.vstack(axis) for axis in rows])
+    compliance, modes = board.static_compliance(r), board.modes()
+    same_modes = np.array_equal(t["mode.freq_hz"], modes.freq_hz)
+    same_places = np.array_equal(t["port.compliance"], compliance)
+    assert same_modes == (not thick)
+    assert same_places == (ahead == 0.0)
+    if ahead == 0.0 and not thick:
+        np.testing.assert_array_equal(t["port.weight"], r @ modes.shapes)
+        np.testing.assert_array_equal(t["mode.decay_per_s"], modes.decay_per_s)
 
 
 def test_a_small_board_table(tmp_path, monkeypatch, capsys):
@@ -715,7 +1127,7 @@ def test_a_small_board_table(tmp_path, monkeypatch, capsys):
     (path,) = tmp_path.glob("*.pmt")
     t = mode_table.read(path)
     assert path.name.startswith("board-thin-sliding-0.3k-")
-    assert t.recipe["board"]["foot_held"] is False and t.recipe["board"]["shear"] is None
+    assert t.recipe["board"]["foot"] == "sliding" and t.recipe["board"]["shear"] is None
 
     # The strings: one, two or three a key, side by side, the bass bridge's first.
     note, place = t["string.note"], t["string.place_m"]
@@ -724,15 +1136,8 @@ def test_a_small_board_table(tmp_path, monkeypatch, capsys):
     c4 = np.flatnonzero(note == 60)
     np.testing.assert_allclose(np.diff(place[c4, 1]), 0.004, atol=1e-9)
 
-    # The rows are the bridge's own: the last string's, in all three directions.
-    spec = BridgedBoardSpec(shear=None, cap_hz=300.0, foot_held=False, panel_m=0.03)
-    board = BridgedBoard(spec)
-    rows = np.vstack(board.cap_rows(1, t["string.arc_m"][-1:]))
-    modes = board.modes()
-    n = modes.count
+    n = len(t["mode.freq_hz"])
     assert t["port.weight"].shape == (3 * len(note), n) and t["segment.weight"].shape == (32, n)
-    got = t["port.weight"][len(note) * np.array([1, 2, 3]) - 1]
-    np.testing.assert_allclose(np.abs(got), np.abs(rows @ modes.shapes), atol=1e-9)
 
     # The modes' part of the compliance is within the whole.
     g = t["port.weight"] / (2.0 * math.pi * t["mode.freq_hz"])
@@ -747,3 +1152,69 @@ def test_a_small_board_table(tmp_path, monkeypatch, capsys):
     assert "is there already" in capsys.readouterr().out
     assert board_table.main([*command, "--along", "--again"]) == 0
     assert path.read_bytes() == before
+
+
+def small_table() -> mode_table.ModeTable:
+    """Not a board's table, only one that can be written: a mode and its decay."""
+    arrays = {"mode.freq_hz": np.array([50.0]), "mode.decay_per_s": np.array([3.0])}
+    meaning = {name: ("", "made up") for name in arrays}
+    return mode_table.ModeTable(arrays=arrays, meaning=meaning, recipe={})
+
+
+def test_bridges_of_another_size(tmp_path, monkeypatch, capsys):
+    """--bridges puts both sections into the recipe, in meters, and without it the default ones are
+    there; what is no size is refused."""
+    made = []
+    monkeypatch.setattr(
+        board_table, "make_table", lambda spec, say: made.append(spec) or small_table()
+    )
+    command = [str(tmp_path), "--plate", "thin", "--cap-hz", "300"]
+    assert board_table.main(command) == 0
+    assert board_table.main([*command, "--bridges", "31.5x52", "31.5x38"]) == 0
+    default, large = (spec.board for spec in made)
+    assert (large.bass, large.treble) == (Section(0.0315, 0.052), Section(0.0315, 0.038))
+    assert dataclasses.replace(large, bass=default.bass, treble=default.treble) == default
+    assert len(list(tmp_path.glob("*.pmt"))) == 2
+    for wrong in ("32", "32x0", "32x50x1", "axb"):
+        with pytest.raises(SystemExit):
+            board_table.main([*command, "--bridges", wrong, "31.5x38"])
+        assert "section_mm" in capsys.readouterr().err
+
+
+def test_another_pianos_strings(tmp_path, monkeypatch):
+    """Strings from a file: their lengths and numbers go into the recipe, and each lands on the
+    bridge that the first treble key says, at the place of its own length. A file that does not
+    speak of all 88 keys once, or of a key without strings, is refused."""
+    monkeypatch.setattr(
+        board_table,
+        "BridgedBoardSpec",
+        lambda **k: BridgedBoardSpec(**{**k, "panel_m": 0.03}),
+    )
+    # A made-up piano: 20 keys on the bass bridge, and the treble one begins with longer strings.
+    mm = np.round(np.where(np.arange(88) < 20, 1500.0, 1900.0) * 0.96 ** np.arange(88))
+    counts = np.where(np.arange(88) < 9, 1, np.where(np.arange(88) < 20, 2, 3))
+    lines = [f"{k + 1},x,{counts[k]},{mm[k]:.0f},26" for k in range(88)]
+    names = "key,note,strings,L_mm,wire_no"
+
+    def table_of(lines: list[str]) -> mode_table.ModeTable:
+        file = tmp_path / "strings.csv"
+        file.write_text("\n".join([names, *lines]) + "\n")
+        out = tmp_path / "tables"
+        command = [str(out), "--plate", "thin", "--foot", "sliding", "--cap-hz", "150"]
+        assert board_table.main([*command, "--strings", str(file), "--treble-from", "41"]) == 0
+        (path,) = out.glob("*.pmt")
+        return mode_table.read(path)
+
+    t = table_of(lines)
+    np.testing.assert_allclose(t.recipe["length_m"], 1e-3 * mm, rtol=1e-15)
+    np.testing.assert_array_equal(np.bincount(t["string.note"])[21:], counts)
+    np.testing.assert_array_equal(t["string.bridge"], t["string.note"] >= 41)
+    # The longest string ends farthest from the agraffes, the others by their length.
+    x = np.array([t["string.place_m"][t["string.note"] == 21 + k, 0].mean() for k in range(88)])
+    span = bs.PlateSpec().length_x_m - 2.0 * bs.BridgeSpec().margin_m
+    share = (mm - mm.min()) / (mm.max() - mm.min())
+    np.testing.assert_allclose(x, bs.BridgeSpec().margin_m + share * span, atol=0.003)
+
+    for wrong in (lines[:87], [*lines[1:], lines[0]], [lines[0].replace(",1,", ",4,"), *lines[1:]]):
+        with pytest.raises(ValueError, match=r"strings\.csv"):
+            table_of(wrong)

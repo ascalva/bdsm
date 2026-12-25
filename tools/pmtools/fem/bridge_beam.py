@@ -121,13 +121,38 @@ def sugar_maple() -> Wood:
 
 
 @dataclass(frozen=True)
+class PinSpec:
+    """The bridge pins: two of steel for every string, driven into the cap. The string runs between
+    them, bent a little to one side by the front one and back by the rear one, and ends at the front
+    one. With ahead_m and diameter_m at zero it is as if there were none and the strings pressed on
+    the bridge's middle line.
+
+    A maker's sizes: numbers 6 to 10 are 2.0, 2.2, 2.5, 2.8 and 3.1 mm thick and 25 mm long
+    (Wessell, Nickel & Gross, technicians.wessellnickelandgross.com, "Bridge Pins"). Of 25 mm,
+    technicians leave 3 to 4 mm out of the wood. Which number stands on which bridge, and how far
+    apart a string's two pins are, are estimates."""
+
+    ahead_m: float = 0.009  # the front pin before the bridge's middle line, the rear one behind it
+    diameter_m: tuple[float, float] = (0.0025, 0.0022)  # bass bridge: number 8, treble: number 7
+    length_m: float = 0.025
+    out_m: float = 0.0035  # so much of it stands out of the wood
+    density_kg_m3: float = 7850.0  # steel's
+
+    def mass_kg(self, bridge: int, wood: Wood) -> float:
+        """What a pin on a bridge (0 bass, 1 treble) weighs more than the wood whose place it
+        takes."""
+        inside = wood.density_kg_m3 * (self.length_m - self.out_m)
+        area = 0.25 * math.pi * self.diameter_m[bridge] ** 2
+        return area * (self.density_kg_m3 * self.length_m - inside)
+
+
+@dataclass(frozen=True)
 class Section:
     """A bridge's rectangular cross-section. The strings lie on its top, the cap; its foot, the
     other face, is glued to the board."""
 
     width_m: float  # across the bridge
     height_m: float  # from the board's surface to the strings
-    pins_kg_m: float = 0.0  # the mass of the bridge pins, at the cap, per length of the bridge
 
     @property
     def area_m2(self) -> float:

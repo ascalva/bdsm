@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ import numpy as np
 import pytest
 
 import pmcore
+from pmtools.fem import board_table, mode_table
 from pmtools.render import cli
 from pmtools.render import piano as R
 from pmtools.render import piano_scene as P
@@ -584,6 +586,128 @@ EVENTS = [
     SceneEvent(0.060, "note_off", note=C4, velocity=64),
     SceneEvent(0.080, "note_on", note=C4, velocity=110),
 ]
+
+
+def made_up_board(modes: int = 40, seed: int = 3) -> mode_table.ModeTable:
+    """A table such as fem.board_table writes, of a board nobody has computed: some modes at random
+    up to 21.6 kHz, for the default piano's strings and two microphones."""
+    rng = np.random.default_rng(seed)
+    spec = pmcore.default_piano_spec(float(FS))
+    note = np.array([21 + k for k, key in enumerate(spec.keys) for _ in range(key.key.unison)])
+    unison = np.array([u for key in spec.keys for u in range(key.key.unison)])
+    f = np.sort(rng.uniform(50.0, 21600.0, modes))
+    weight = 0.3 * rng.standard_normal((2 * len(note), modes))
+    mics = np.array([[0.35, -0.40, 2.5], [0.05, 0.45, 2.5]])
+    arrays = {
+        "mode.complete_to_hz": np.array([21600.0]),
+        "mode.freq_hz": f,
+        "mode.decay_per_s": 0.02 * np.pi * f,
+        "mode.mass_kg": np.ones(modes),
+        "mode.role": np.zeros(modes, dtype=np.uint8),
+        "string.note": note.astype(np.uint8),
+        "string.unison": unison.astype(np.uint8),
+        "port.weight": weight,
+        "port.compliance": (weight / (2.0 * np.pi * f) ** 2) @ weight.T,
+        "mic.place_m": mics,
+        "mic.acceleration": 0.01 * rng.standard_normal((2, modes)),
+        "mic.velocity": 0.1 * rng.standard_normal((2, modes)),
+    }
+    compliance = arrays["port.compliance"]
+    arrays["port.compliance"] = 0.5 * (compliance + compliance.T)
+    meaning = {name: ("", "made up") for name in arrays}
+    return mode_table.ModeTable(arrays=arrays, meaning=meaning, recipe={"seed": seed})
+
+
+def test_a_piano_on_a_full_board(tmp_path: Path) -> None:
+    """FullBoard takes a table's bytes and says what became of them; a piano on it has a place for
+    each string and closes its energy books; what neither can be built from is refused by name."""
+    mode_table.write(tmp_path / "board.pmt", made_up_board())
+    raw = (tmp_path / "board.pmt").read_bytes()
+    board = pmcore.FullBoard(raw, 48000.0)
+    strings = sum(key.key.unison for key in pmcore.default_piano_spec(48000.0).keys)
+    assert (board.fs, board.strings, board.report["carried"]) == (48000.0, strings, 40)
+    with pytest.raises(ValueError, match="no mode table"):
+        pmcore.FullBoard(raw[:-8], 48000.0)
+    assert pmcore.FullBoard(raw, 96000.0).report["carried"] == 40
+    lower = made_up_board()
+    lower.arrays["mode.complete_to_hz"][0] = 21500.0
+    with pytest.raises(ValueError, match=r"up to 21500.* 96000.* up to 21600"):
+        pmcore.FullBoard(mode_table.to_bytes(lower.arrays), 96000.0)
+    other = made_up_board()
+    other.arrays["port.compliance"] *= 0.5
+    with pytest.raises(ValueError, match=r"port\.compliance is not what its modes give"):
+        pmcore.FullBoard(mode_table.to_bytes(other.arrays), 48000.0)
+
+    spec = pmcore.default_piano_spec(48000.0)
+    with pytest.raises(ValueError, match="high_band"):
+        pmcore.PianoD(spec, board)
+    spec.high_band = False
+    with pytest.raises(ValueError, match="fdn"):
+        pmcore.PianoD(spec, board)
+    spec.fdn = False
+    piano = pmcore.PianoD(spec, board)
+    places = {piano.segment(21 + k, u) for k in range(88) for u in range(spec.keys[k].key.unison)}
+    assert places == set(range(strings))
+    assert piano.segment(C4, 3) == -1
+    heard = piano.render(600, [(0, on(C4, 100))], audit=True)
+    assert np.max(np.abs(heard["out"])) > 0.0
+    assert np.max(heard["balance_error"]) < 1e-9
+    simple = pmcore.PianoD(spec)
+    assert simple.segment(C4, 0) == simple.segment(C4, 2)
+
+
+def test_a_scene_on_the_full_board(tmp_path: Path, monkeypatch, capsys) -> None:
+    """board.model "full" plays the scene on the table of its own plate and bridges: computed when
+    it is not there, taken when it is; another plate is another table. A render at another rate
+    plays on the same one."""
+    made: list[Any] = []
+
+    def compute(recipe: Any) -> mode_table.ModeTable:
+        made.append(recipe)
+        return made_up_board()
+
+    monkeypatch.setattr(R, "TABLES", tmp_path / "tables")
+    monkeypatch.setattr(board_table, "make_table", compute)
+    events = [SceneEvent(0.0, "note_on", C4, 90)]
+    assembly = {"type": "piano", "board": {"model": "full"}}
+    first, _ = R.render_piano({"assembly": assembly}, events, FS, 0.02, 2, 1)
+    assert "computing the full soundboard" in capsys.readouterr().err
+    spec = R.build_piano_spec(assembly, FS)
+    assert (spec.high_band, spec.fdn) == (False, False)
+    path = tmp_path / "tables" / R.full_board_recipe(spec).file_name()
+    assert path.exists() and path.with_suffix(".json").exists()
+    again, _ = R.render_piano({"assembly": assembly}, events, FS, 0.02, 2, 1)
+    assert capsys.readouterr().err == ""
+    assert len(made) == 1 and np.array_equal(first, again) and np.max(np.abs(first)) > 0.0
+    twice, _ = R.render_piano({"assembly": assembly}, events, 96000, 0.02, 2, 1)
+    assert len(made) == 1 and twice.shape == (1920, 2) and np.max(np.abs(twice)) > 0.0
+
+    piano = pmcore.PianoD(spec, pmcore.FullBoard(path.read_bytes(), float(FS)))
+    message = R._events_by_frame(events, FS, 960)
+    assert np.array_equal(piano.render(960, message)["out"].T, first)
+
+    thinner = {**assembly, "board": {"model": "full", "plate": {"thickness_m": 0.008}}}
+    recipe = R.full_board_recipe(R.build_piano_spec(thinner, FS))
+    assert recipe.board.plate.thickness_m == 0.008 and recipe.file_name() != path.name
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        ("board.plate.max_freq_hz", 2000.0),
+        ("board.bridges.treble_segments", 8),
+        ("board.bridges.rocking_scale", 0.5),
+        ("fdn.level_db", -3.0),
+        ("fdn.enabled", True),
+    ],
+)
+def test_the_full_board_refuses_what_only_the_simple_one_has(path: str, value: Any) -> None:
+    assembly = _assembly(path, value)
+    assembly.setdefault("board", {})["model"] = "full"
+    with pytest.raises(SceneError, match=re.escape(path)):
+        R.build_piano_spec(assembly, FS)
+    assembly["board"]["model"] = "standin"
+    R.build_piano_spec(assembly, FS)
 
 
 @pytest.mark.parametrize("precision,cls", [("double", "PianoD"), ("float", "PianoF")])

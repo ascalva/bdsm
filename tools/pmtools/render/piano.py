@@ -1,15 +1,17 @@
 # -- Render / Piano: a scene's piano, from its JSON to pmcore's spec to audio ----------------------
-# OBJECT:    build_piano_spec, the scene's piano assembly as a pmcore.PianoSpec; render_piano, the
-#            scene's MIDI played on it: engine.py's renderer for scenes of type "piano".
+# OBJECT:    build_piano_spec, the scene's piano assembly as a pmcore.PianoSpec; full_board, the
+#            computed soundboard of a scene that asks for one; render_piano, the scene's MIDI played
+#            on it: engine.py's renderer for scenes of type "piano".
 # INVARIANT: every field piano_scene.py defines reaches the spec, or is named in NOT_BUILT with what
 #            happens instead; nothing here computes sound; a value the engine refuses raises
 #            SceneError.
 # ENFORCED:  test: tests/python/test_piano.py's "test_every_scene_field_reaches_the_spec" (every
 #            field, changed, must change the spec or stand in NOT_BUILT),
-#            "test_the_default_scene_is_the_default_piano", "test_a_render_is_the_piano_played" and
-#            "test_a_scene_the_engine_refuses_names_the_field".
+#            "test_the_default_scene_is_the_default_piano", "test_a_render_is_the_piano_played",
+#            "test_a_scene_on_the_full_board" and "test_a_scene_the_engine_refuses_names_the_field".
 # SEE:       piano_scene.py (the fields, limits and defaults); keyboard.py (an event's MIDI bytes);
-#            bindings/python/piano.cpp (PianoSpec, Piano); ADR-0002 8.3 (what each field decides).
+#            bindings/python/piano.cpp (PianoSpec, Piano, FullBoard); fem/board_table.py (the full
+#            board's table); ADR-0002 8.3 (what each field decides).
 """A scene's piano: its JSON made a ``pmcore.PianoSpec``, and its MIDI rendered.
 
 The scene describes the instrument in the words of ADR-0002 (a pedal's bite, a case's level in
@@ -24,6 +26,12 @@ output; it sets how often the telemetry reads the stored energy and how soon Ctr
 
 A piano renders slower than real time on one core for now: 88 keys take about 75 us a sample on an
 M2 Pro at 48 kHz, 3.6 times the sample's own length.
+
+A scene whose ``board.model`` is ``"full"`` plays on ADR-0004's soundboard: the same plate and
+bridges, computed with every mode up to 21.6 kHz and a place for each string (:func:`full_board`).
+Its table is computed once, into :data:`TABLES`, which takes about ten minutes and 14 GB of memory,
+and serves every sample rate; after that such a render takes about a hundred times as long as a
+simple board's.
 """
 
 from __future__ import annotations
@@ -32,6 +40,8 @@ import re
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import fields
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -42,6 +52,9 @@ from .piano_scene import piano_config
 from .scene import SceneError, SceneEvent, frame_index
 
 STRETCH_S = 0.1  # one Piano.render call: about a third of a second of work
+
+#: Where the tables of computed boards lie, from the folder that a render is started in; not in git.
+TABLES = Path("tables/generated")
 
 #: Scene fields the engine has nothing for yet, and what a render does instead (none today).
 NOT_BUILT: dict[str, str] = {}
@@ -187,12 +200,60 @@ def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
     spec.hammer_return = case["hammer_return"]
     spec.pedal_lyre = case["pedal_lyre"]
 
+    if cfg["board"]["model"] == "full":  # it has those modes itself
+        spec.high_band = False
     spec.fdn = cfg["fdn"]["enabled"]
     spec.fdn_calibration.level_scale = _gain(cfg["fdn"]["level_db"])
     spec.fdn_params.seed = cfg["fdn"]["seed"]
     spec.output_gain = _gain(cfg["output_gain_db"])
     spec.sleep = cfg["sleep"]["enabled"]
     return spec
+
+
+def full_board_recipe(spec: Any) -> Any:
+    """The recipe (``fem.board_table.BoardTableSpec``) of the full board that a ``pmcore.PianoSpec``
+    describes: its plate, its bridges, its strings' lengths and numbers, its microphones."""
+    from pmtools.fem import board_table
+    from pmtools.fem.board_standin import BridgeSpec, MicSpec, PlateSpec
+    from pmtools.fem.bridged_board import BridgedBoardSpec
+
+    def same(kind: Any, of: Any, but: tuple[str, ...] = ()) -> dict[str, Any]:
+        return {f.name: getattr(of, f.name) for f in fields(kind) if f.name not in but}
+
+    board = spec.board
+    bridges = same(BridgeSpec, board.bridges, ("string_dir",))
+    direction = (board.bridges.string_dir_x, board.bridges.string_dir_y)
+    return board_table.BoardTableSpec(
+        board=BridgedBoardSpec(
+            plate=PlateSpec(**same(PlateSpec, board.plate)),
+            layout=BridgeSpec(**bridges, string_dir=direction),
+        ),
+        length_m=tuple(board.bridges.key_length_m),
+        strings=tuple(board.bridges.key_strings),
+        mics=tuple(MicSpec(m.dx_m, m.dy_m, m.z_m) for m in board.mics),
+        air_density_kg_m3=board.air_density_kg_m3,
+        sound_speed_m_s=board.sound_speed_m_s,
+    )
+
+
+def full_board(spec: Any, fs: int) -> Any:
+    """The ``pmcore.FullBoard`` that a ``pmcore.PianoSpec`` describes, at sample rate fs [Hz]. Its
+    table is taken from TABLES, or computed and put there first. One table serves every rate: its
+    modes end at 21.6 kHz, as far as the engine asks for them at any (full_board.hpp)."""
+    import pmcore
+    from pmtools.fem import board_table, mode_table
+
+    recipe = full_board_recipe(spec)
+    path = TABLES / recipe.file_name()
+    if not path.exists():
+        print(
+            f"pmrender: computing the full soundboard, once: about ten minutes and 14 GB of memory "
+            f"({path})",
+            file=sys.stderr,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mode_table.write(path, board_table.make_table(recipe))
+    return pmcore.FullBoard(path.read_bytes(), float(fs))
 
 
 def _events_by_frame(events: Sequence[SceneEvent], fs: int, frames: int) -> list[tuple[int, bytes]]:
@@ -275,8 +336,10 @@ def render_piano(
     assembly = scene["assembly"]
     precision = assembly.get("precision", "double")
     piano_class = {"float": pmcore.PianoF, "double": pmcore.PianoD}[precision]
+    full = assembly.get("board", {}).get("model") == "full"
     try:
-        piano = piano_class(build_piano_spec(assembly, fs))
+        spec = build_piano_spec(assembly, fs)
+        piano = piano_class(spec, full_board(spec, fs) if full else None)
     except (ValueError, RuntimeError) as e:  # a field out of range, or init failed
         if isinstance(e, SceneError):
             raise
