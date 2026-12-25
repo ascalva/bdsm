@@ -42,6 +42,8 @@ bdsm_add_test(test_rt test_rt.cpp)
 bdsm_add_test(test_dense test_dense.cpp)
 # The principal directions of a symmetric matrix (la/symmetric_eigen.hpp, header-only): the full board's spring.
 bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
+# Numbers with twice the digits (la/dd.hpp, header-only): the tables of strings that run in blocks.
+bdsm_add_test(test_dd test_dd.cpp)
 
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
@@ -528,6 +530,10 @@ endif()
 
 bdsm_add_test(test_modal_bank test_modal_bank.cpp)
 bdsm_add_test(test_damper_pair test_damper_pair.cpp)
+# Free strings that take 8 or 16 samples in one visit (resonators/block_tables.hpp, block_kernels.hpp; ADR-0017),
+# against the step in 32 digits, CBString and the whole piano.
+bdsm_add_test(test_block_strings test_block_strings.cpp)
+target_link_libraries(test_block_strings PRIVATE bdsm_rt_probe)  # T5's hook
 bdsm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.
@@ -713,6 +719,12 @@ set_tests_properties(scene_digest_self_test PROPERTIES LABELS "level0" TIMEOUT 3
 # cut's event kinds and phenomena against its scene's quick run, and the scenes' own facts.
 bdsm_add_test(test_t21_scenes t21/test_t21_scenes.cpp)
 target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# The accuracy gate (exact/gate.hpp; ADR-0003 2.1, P1.6; ADR-0017's step 1) and the exact step it judges by, the
+# coupled step in numbers of 32 digits (exact/exact_step.hpp, exact/dd.hpp). In the default run on a piano of
+# seven keys; the whole piano's runs are hidden: test_gate "[.gate]".
+bdsm_test_executable(test_gate test_gate.cpp)
+target_include_directories(test_gate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+catch_discover_tests(test_gate DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),

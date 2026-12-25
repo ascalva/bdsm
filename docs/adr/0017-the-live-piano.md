@@ -397,7 +397,8 @@ section 6 take 1 to 3 off. For music that is loud and pedalled throughout there 
 After the measurement night and ADR-0016's step. Until the gate has passed, blocks are an option of the plan that is
 off, so `main` stays playable at every step.
 
-1. **The gate itself:** the step with 32 digits (ADR-0003's P1.6), and ADR-0016's step frozen beside it (P1.2).
+1. **The gate itself:** the step with 32 digits (ADR-0003's P1.6; built 2026-12-25), and ADR-0016's step frozen beside
+   it (P1.2).
 2. **Tables and kernels**, one thread: free strings, resting dampers with two dashpots, the simplified board, the
    spine. Blocks of 8 and of 16 are timed, and one of them stays.
 3. **What moves:** the pedal's short sums, the tick grid, buffers that end inside a block, sleep, audits.
