@@ -205,23 +205,24 @@ read is `core/include/bdsm/assemblies/board_blocks.hpp`; `core/src/assemblies/bo
 **Is it the same board?** On the piano's own simplified board, over a second at 44.1, 48 and 96 kHz: the rows' speeds stay within
 3e-15 of their largest of the bank's, the sound at the microphones within 7e-14, and the elements' drives are the same bit for bit.
 Every block closes its energy balance to 3e-15. Held against the same step worked out with 32 digits (8 starts of 20 ms), the
-blocks' error is 0.40 of the bank's own at 8 and 16 samples, 0.50 at 4, 0.92 for single samples. The bits do not
+blocks' error is under 0.4 of the bank's own at 8 and 16 samples, 0.5 at 4 and 0.9 for single samples, with and without a fused
+multiply-add; and 0.3 of it for modes that ring on for a second, as a cymbal's would. On one kind of processor the bits do not
 depend on which thread takes which part, on the vectors or on the compiler (clang and GCC).
 
 **What it costs**, nanoseconds a sample on one thread (M2 Pro, `bench_board_blocks.cpp`), microphones and elements included:
 
 | Board | The bank, as today | Blocks of 2 | 4 | 8 | 16 | of 16, on the bridge's thread |
 | --- | --- | --- | --- | --- | --- | --- |
-| The piano's simplified board, 81 modes on 32 rows | 920 | 650 | 680 | 790 | 1060 | 690 |
-| 227 modes on the same rows | 2260 | 1510 | 1430 | 1470 | 1670 | 710 |
-| The live board's size (ADR-0012), 1,884 modes on 132 rows | 96500 | | 37000 | | 42000 | 15000 |
+| The piano's simplified board, 81 modes on 32 rows | 920 | 700 | 700 | 820 | 1090 | 700 |
+| 227 modes on the same rows | 2350 | 1580 | 1500 | 1540 | 1760 | 750 |
+| The live board's size (ADR-0012), 1,884 modes on 132 rows | 96300 | | 38600 | | 46000 | 15700 |
 
 **For step 5.** ADR-0017 counted with a simplified board of 227 modes. For such a board blocks win at every length up to 32, here as in
 its table (section 4). Since the stiffer plate the simplified board has 81, and then long blocks no longer pay: the sums between
 the rows are the larger part. In blocks of 4 on the bridge's own thread it costs that thread as much as blocks of 16 do whose
 other work is shared out. So the board can have shorter blocks than the strings, inside theirs.
 
-**Tests:** `test_board_blocks.cpp`, 24 cases. Of 15 planted defects 14 are found. The last one, a plain sum where the rows' speeds are
+**Tests:** `test_board_blocks.cpp`, 27 cases. Of 16 planted defects 15 are found. The last one, a plain sum where the rows' speeds are
 read anew with 32 digits, moves them by less than the rounding of the samples in between.
 
 **One thing is not as ADR-0017's Appendix A.4 says:** the speeds are read anew once in 32 samples, not at every block's start. What is

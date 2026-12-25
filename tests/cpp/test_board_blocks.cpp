@@ -41,9 +41,27 @@
 #include "bdsm/resonators/mode_design.hpp"
 #include "bdsm/rt/arena.hpp"
 
+// A build with a sanitizer (clang's spelling, then GCC's) takes some 70 times as long, and what it looks for
+// shows in the first blocks: there every run is a twentieth as long, and the largest board has fewer modes.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define BDSMTEST_BOARD_BLOCKS_SANITIZED 1
+#endif
+#endif
+#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && \
+    !defined(BDSMTEST_BOARD_BLOCKS_SANITIZED)
+#define BDSMTEST_BOARD_BLOCKS_SANITIZED 1
+#endif
+
 namespace {
 
-using bdsm::BlockAudit;
+#if defined(BDSMTEST_BOARD_BLOCKS_SANITIZED)
+constexpr int kShorter = 20;  ///< runs are this many times shorter than the claims say
+#else
+constexpr int kShorter = 1;
+#endif
+
+using bdsm::BoardBlockAudit;
 using bdsm::BoardBlocks;
 using bdsm::BridgeSource;
 using bdsm::ModeCoeffs;
@@ -78,8 +96,8 @@ struct SimpleBoard {
   }
 };
 
-/// A board of any size made up here, as BoardBlocks reads it and as a bank: modes from 40 Hz up, loss factor
-/// 0.02, random weights.
+/// A board of any size made up here, as BoardBlocks reads it and as a bank: modes from 40 Hz up, all with one
+/// loss factor (a soundboard's is some 0.02), random weights.
 struct MadeBoard {
   int n = 0, r = 0;
   double fs = 48000.0;
@@ -87,13 +105,14 @@ struct MadeBoard {
   std::vector<double> w, ra, rv;  ///< rows x modes; one microphone
   std::vector<RowElement> e;
 
-  MadeBoard(int modes, int rows, double top_hz, double rate, unsigned seed) : n(modes), r(rows), fs(rate) {
+  MadeBoard(int modes, int rows, double top_hz, double rate, unsigned seed, double loss = 0.02)
+      : n(modes), r(rows), fs(rate) {
     std::mt19937_64 rng(seed);
     std::normal_distribution<double> g;
     for (int i = 0; i < n; ++i) {
       const double f = 40.0 * std::pow(top_hz / 40.0, (i + 0.5) / n);
       ModeCoeffs m;
-      REQUIRE(bdsm::design_resonant_mode(f, 0.01 * kTwoPi * f, 2.0, fs, m) == Status::ok);
+      REQUIRE(bdsm::design_resonant_mode(f, 0.5 * loss * kTwoPi * f, 2.0, fs, m) == Status::ok);
       c.push_back(m);
       ra.push_back(1e-3 * g(rng)), rv.push_back(1e-2 * g(rng));
     }
@@ -111,6 +130,23 @@ struct MadeBoard {
   [[nodiscard]] RowElement element(int i) const { return e[static_cast<std::size_t>(i)]; }
 };
 static_assert(bdsm::BoardSource<MadeBoard>);
+
+/// The engine's bank of such a board, with the memory it lies in.
+struct MadeBank {
+  bdsm::HeapArena memory;
+  bdsm::ModalBank<double> bank;
+  explicit MadeBank(const MadeBoard& b)
+      : memory(bdsm::ModalBank<double>::required_bytes(b.n, b.r, b.elements())) {
+    REQUIRE(bank.init(memory, b.n, b.r, b.fs, b.elements()) == Status::ok);
+    for (int i = 0; i < b.n; ++i) {
+      bank.set_mode(i, b.mode(i));
+      for (int r = 0; r < b.r; ++r) bank.set_weight(r, i, b.weight(r, i));
+    }
+    for (int k = 0; k < b.elements(); ++k)
+      REQUIRE(bank.set_element(k, b.element(k).row, b.element(k).c) == Status::ok);
+    bank.prepare();
+  }
+};
 
 /// Blocks of B samples of board s, with the memory they lie in.
 template <int B>
@@ -220,7 +256,7 @@ Apart against_the_bank(double fs, double seconds) {
 TEMPLATE_TEST_CASE_SIG("board blocks: the bank's step, sample by sample", "[board_blocks]", ((int B), B), 1,
                        2, 4, 8, 16, 32) {
   const double fs = GENERATE(44100.0, 48000.0, 96000.0);
-  const Apart x = against_the_bank<B>(fs, 1.0);
+  const Apart x = against_the_bank<B>(fs, 1.0 / kShorter);
   CAPTURE(B, fs, x.still, x.flow, x.sound, x.drive);
   CHECK(x.still < 1e-15);
   CHECK(x.flow < 1e-14);
@@ -262,30 +298,22 @@ TEST_CASE("board blocks: a board of single precision", "[board_blocks]") {
 // a board made up of 300 modes to 12 kHz on 132 rows, the live board's number, against a bank of the same
 // modes.
 TEMPLATE_TEST_CASE_SIG("board blocks: a board of many rows", "[board_blocks]", ((int B), B), 1, 4, 16) {
-  MadeBoard made(300, 132, 12000.0, 48000.0, 3);
+  MadeBoard made(kShorter > 1 ? 44 : 300, 132, 12000.0, 48000.0, 3);
   for (const int row : {5, 131, 5}) {
     RowElement x;
     x.row = row;
     REQUIRE(bdsm::design_bilinear_mode(0.002, 90.0, 4e6, made.fs, x.c) == Status::ok);
     made.e.push_back(x);
   }
-  bdsm::HeapArena memory(bdsm::ModalBank<double>::required_bytes(made.n, made.r, 3));
-  bdsm::ModalBank<double> bank;
-  REQUIRE(bank.init(memory, made.n, made.r, made.fs, 3) == Status::ok);
-  for (int i = 0; i < made.n; ++i) {
-    bank.set_mode(i, made.mode(i));
-    for (int r = 0; r < made.r; ++r) bank.set_weight(r, i, made.weight(r, i));
-  }
-  for (int k = 0; k < 3; ++k)
-    REQUIRE(bank.set_element(k, made.element(k).row, made.element(k).c) == Status::ok);
-  bank.prepare();
+  MadeBank of(made);
+  bdsm::ModalBank<double>& bank = of.bank;
   stir(bank, 8);
   Blocks<B> blocks(made);
   blocks->load(bank);
   Forces forces(4, made.fs);
   std::vector<double> a(132), e(132);
   double worst = 0.0, most = 0.0;
-  for (int k = 0; k < 4800 / B; ++k) {
+  for (int k = 0; k < 4800 / kShorter / B; ++k) {
     blocks.begin();
     for (int m = 0; m < B; ++m) {
       forces.next(e);
@@ -307,7 +335,8 @@ TEMPLATE_TEST_CASE_SIG("board blocks: a board of many rows", "[board_blocks]", (
 // Against the exact step
 // ===========================================================================================================
 
-/// A sum of two doubles, some 32 digits: what the exact step is worked out in.
+/// A sum of two doubles, some 32 digits: what the exact step is worked out in. (Not la::Dd, which the
+/// blocks' tables are made with: a mistake there must not be made here too.)
 struct Two {
   double hi = 0.0, lo = 0.0;
 };
@@ -354,12 +383,14 @@ struct ExactBoard {
 // Claim (ADR-0017 LV1, for the board alone): the rows' speeds of the blocks are no further from the exact
 // step's than the bank's are, in the mean over starts at most 1.1 times as far. Method: the simplified board
 // without its elements, 8 random states with their own forces, 20 ms each; the error is the root of the sum
-// of squares over rows and samples. Measured: 0.92 times for single samples, 0.50 in blocks of 4, 0.40 of 8
-// and 16, 0.48 of 32.
+// of squares over rows and samples. Measured: 0.87 times for single samples, 0.47 in blocks of 4, 0.39 of 8,
+// 0.36 of 16, 0.46 of 32; where products and sums round apart (x86-64 without its fused instruction): 0.90,
+// 0.51, 0.38, 0.37 and 0.50. (With the products of A^B and the state rounded: there 1.29 and 0.72 for the
+// first two.)
 TEMPLATE_TEST_CASE_SIG("board blocks: nearer to the exact step than the bank", "[board_blocks]", ((int B), B),
                        1, 4, 8, 16, 32) {
   double ratio = 0.0;
-  constexpr int kStarts = 8;
+  constexpr int kStarts = kShorter > 1 ? 2 : 8;
   for (unsigned start = 0; start < kStarts; ++start) {
     const bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
     bdsm::HeapArena memory(bdsm::StandinBoard::required_bytes(spec));
@@ -399,6 +430,43 @@ TEMPLATE_TEST_CASE_SIG("board blocks: nearer to the exact step than the bank", "
   if (B > 1) CHECK(ratio < 0.8);
 }
 
+// Claim: the same for modes that ring on, as a cymbal's would. A soundboard's die within some hundred blocks,
+// and what is wrong in the last digit of the map over a block dies with them; here it would add up in every
+// block and leave the mode a little ahead or behind. Method: 40 modes with a loss factor of 1e-5 swing for a
+// second by themselves; the error is that of the last tenth. Measured: 0.92, 0.43 and 0.30 times the bank's
+// in blocks of 1, 4 and 16; where products and sums round apart 0.75, 0.34 and 0.24. (Without what the map's
+// rounding left over 33, 21 and 7. So too, where they round apart, if it is added to products that have been
+// rounded: 22, 10 and 4.)
+TEMPLATE_TEST_CASE_SIG("board blocks: modes that ring on", "[board_blocks]", ((int B), B), 1, 4, 16) {
+  const MadeBoard made(40, 3, 12000.0, 48000.0, 21, 1e-5);
+  MadeBank of(made);
+  stir(of.bank, 22);
+  ExactBoard exact(of.bank);
+  Blocks<B> blocks(made);
+  blocks->load(of.bank);
+  const double e[3] = {};
+  double a[3], of_blocks = 0.0, of_bank = 0.0;
+  constexpr int kSamples = 48000 / kShorter / 32 * 32;
+  for (int k = 0; k < kSamples / B; ++k) {
+    blocks.begin();
+    for (int m = 0; m < B; ++m) {
+      blocks->free_moves(a);
+      blocks->push(e);
+      of.bank.free_pass(nullptr);
+      of.bank.apply(e);
+      exact.step(e);
+      if (k * B < kSamples / 10 * 9) continue;
+      for (int i = 0; i < 3; ++i) {
+        const double x = exact.speed(i), y = blocks->flow(i) - x, z = of.bank.flow_end(i) - x;
+        of_blocks += y * y, of_bank += z * z;
+      }
+    }
+  }
+  const double ratio = std::sqrt(of_blocks / of_bank);
+  CAPTURE(B, ratio);
+  CHECK(ratio < 1.1);
+}
+
 // ===========================================================================================================
 // Energy, order, edges
 // ===========================================================================================================
@@ -419,12 +487,12 @@ TEMPLATE_TEST_CASE_SIG("board blocks: every block closes its energy balance", "[
   std::vector<double> a(32), b(32), e(32);
   double before = 0.0, worst = 0.0, gap = 0.0, element = 0.0, all = 0.0;
   bool same = true;
-  for (int k = 0; k <= 9600 / B; ++k) {
+  for (int k = 0; k <= 9600 / kShorter / B; ++k) {
     audited.template begin<true>();
     plain.begin();
     const double now = audited->energy();
     if (k > 0) {
-      const BlockAudit& u = audited->audit();
+      const BoardBlockAudit& u = audited->audit();
       const double off = now - before - (u.port_work - u.dissipated);
       worst = std::max(worst, std::fabs(off) / std::max(now, u.gross_work));
       gap = std::max(gap, std::sqrt(u.state_gap / now));
@@ -489,7 +557,7 @@ TEST_CASE("board blocks: the sum of a row's moves is its speed, and the modes'",
   std::vector<double> a(32), e(32);
   std::vector<Two> total(32);
   double most = 0.0, worst = 0.0, correction = 0.0;
-  for (int k = 0; k < 30000; ++k) {
+  for (int k = 0; k < 30000 / kShorter; ++k) {
     if (forces.t > 96000) forces.t = 0;  // struck again every two seconds
     blocks.begin();
     correction = std::max(correction, blocks->correction());
