@@ -366,16 +366,6 @@ class BlockDampedString : public BlockPartials {
 
   /// The short sums' vector width.
   static constexpr int kSumWide = kWide<kSumBlock>;
-  /// Which row a sum reads for point p and source q: of a table that is the same both ways, a row a pair;
-  static constexpr auto kPair = [](int p, int q) constexpr noexcept BDSM_NONBLOCKING {
-    return p < q ? touch_pair(p, q) : touch_pair(q, p);
-  };
-  /// of one with a row for each point and each of P sources;
-  template <int P>
-  static constexpr auto kSquare = [](int p, int q) constexpr noexcept BDSM_NONBLOCKING { return p * P + q; };
-  /// of one with a row a point, for the one source there is; and with a row a source, for the one result.
-  static constexpr auto kByPoint = [](int p, int /*q*/) constexpr noexcept BDSM_NONBLOCKING { return p; };
-  static constexpr auto kBySource = [](int /*p*/, int q) constexpr noexcept BDSM_NONBLOCKING { return q; };
 
   /// set_strength: the damper's answer G, the pulls E after a unit move of the row, the damped answers.
   template <int P>
@@ -393,10 +383,11 @@ class BlockDampedString : public BlockPartials {
           double heard[P] = {};  // of the pulls at each point, so that a processor need not wait
           for (int k = 0; k < r; ++k)
             for (int o = 0; o < P; ++o)
-              heard[o] = fmadd(sums_.heard.row(kPair(p, o))[r - 1 - k], near.row(o * P + q)[k], heard[o]);
+              heard[o] = fmadd(sums_.heard.row(RowByPair::of(p, o))[r - 1 - k],
+                               near.row(RowBySquare<P>::of(o, q))[k], heard[o]);
           double all = r == 0 && p == q ? 1.0 : 0.0;
           for (int o = 0; o < P; ++o) all += heard[o];
-          near.row(p * P + q)[r] = -(gain_[static_cast<std::size_t>(p)] * all);
+          near.row(RowBySquare<P>::of(p, q))[r] = -(gain_[static_cast<std::size_t>(p)] * all);
         }
     // 2. The others eight at a time, column by column (q): what the points hear of all pulls before the
     //    eight, and the pulls that answer it. G is the same both ways, so of the second column only the
@@ -404,18 +395,18 @@ class BlockDampedString : public BlockPartials {
     for (int q = 0; q < P; ++q) {
       alignas(kCacheLine) double g[P * kMostSteps];
       alignas(kCacheLine) double hears[P * kMostSteps];
-      for (int p = 0; p < P; ++p) std::copy_n(near.row(p * P + q), kN, g + p * kMostSteps);
+      for (int p = 0; p < P; ++p) std::copy_n(near.row(RowBySquare<P>::of(p, q)), kN, g + p * kMostSteps);
       for (int from = kN; from < F; from += kN) {
-        short_sums<P, P, kPair, kSumWide>(sums_.heard, 1, 1, g, kMostSteps, 1, from, hears, kMostSteps, from,
-                                          from + kN);
-        short_sums<P, P, kSquare<P>, kSumWide>(near, 0, 1, hears + from, kMostSteps, 1, kN, g + from,
-                                               kMostSteps, 0, kN);
+        short_sums<P, P, RowByPair, kSumWide>(sums_.heard, 1, 1, g, kMostSteps, 1, from, hears, kMostSteps,
+                                              from, from + kN);
+        short_sums<P, P, RowBySquare<P>, kSumWide>(near, 0, 1, hears + from, kMostSteps, 1, kN, g + from,
+                                                   kMostSteps, 0, kN);
       }
-      for (int p = q; p < P; ++p) std::copy_n(g + p * kMostSteps, F, gives_.row(kPair(p, q)));
+      for (int p = q; p < P; ++p) std::copy_n(g + p * kMostSteps, F, gives_.row(RowByPair::of(p, q)));
     }
     // 3. E = G U.
-    short_sums<P, P, kPair, kSumWide>(gives_, 0, 1, sums_.moved.row(0), sums_.moved.stride, 1, F,
-                                      back_.row(0), back_.stride, 0, F);
+    short_sums<P, P, RowByPair, kSumWide>(gives_, 0, 1, sums_.moved.row(0), sums_.moved.stride, 1, F,
+                                          back_.row(0), back_.stride, 0, F);
     // 4. What the row hears of it. E begins in the sample after the move, so its push in sample r - 1 is the
     //    answer at r.
     double push[B];
@@ -442,8 +433,8 @@ class BlockDampedString : public BlockPartials {
     }
     // 3. The felt.
     const int F = steps_ * B;
-    short_sums<P, P, kPair, kSumWide>(gives_, 0, 1, hears, kStride, 1, F, steady_.row(0), steady_.stride, 0,
-                                      F);
+    short_sums<P, P, RowByPair, kSumWide>(gives_, 0, 1, hears, kStride, 1, F, steady_.row(0), steady_.stride,
+                                          0, F);
     double push[B];
     pushes_of<P>(steady_, push);
     for (int m = 0; m < B; ++m) pushes[m] += push[m];
@@ -458,8 +449,8 @@ class BlockDampedString : public BlockPartials {
       const TimeRows mine{sums_.pushed.data.subspan(static_cast<std::size_t>(j) * sums_.pushed.stride),
                           sums_.pushed.stride * static_cast<std::size_t>(steps_)};
       double part[B];
-      short_sums<1, P, kBySource, kSumWide>(mine, 0, 1, pulls.row(0) + j, pulls.stride, steps_, B, part, B, 0,
-                                            B);
+      short_sums<1, P, RowBySource, kSumWide>(mine, 0, 1, pulls.row(0) + j, pulls.stride, steps_, B, part, B,
+                                              0, B);
       for (int m = 0; m < B; ++m) push[m] += part[m];
     }
   }
@@ -467,8 +458,8 @@ class BlockDampedString : public BlockPartials {
   template <int P>
   void add_moves(const double* moves) noexcept BDSM_NONBLOCKING {
     const int F = steps_ * B;
-    short_sums<P, 1, kByPoint, kSumWide>(back_, steps_, steps_, moves, 0, 1, B, pulls_.row(0), pulls_.stride,
-                                         0, F);
+    short_sums<P, 1, RowByPlace, kSumWide>(back_, steps_, steps_, moves, 0, 1, B, pulls_.row(0),
+                                           pulls_.stride, 0, F);
     for (int p = 0; p < P; ++p) {
       const double* const steady = steady_.row(p);
       double* const e = pulls_.row(p);
