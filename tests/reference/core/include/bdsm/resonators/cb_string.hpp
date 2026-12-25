@@ -178,6 +178,20 @@
 // per-step terms are dashpot_free (after the free pass) and dashpot_effort (before the apply), on the
 // port their caller names.
 //
+// A pair (ADR-0016, section 7: a long felt). A dashpot may have a second point, on port d + 1, with the same
+// c: the string then loses c (f_d^2 + f_e^2), e = d + 1. One point can take from every partial what a long
+// felt takes, but it also ties the partials together in a way that the felt does not; a second point that
+// takes what the mean motion under the felt leaves comes much closer (string_modes.hpp, set_loss_span_pair).
+// Only the sum of the two matters, so a pair may be turned: with a' = cos t a + sin t b and b' = cos t b -
+// sin t a for the ports' weights, and the same for their psi, a a^T + b b^T stays what it is. prepare() turns
+// it by the angle at which a force on one point does not move the other within the step, Y_de = 0
+// (turn_pair). Then each point is eliminated by itself, as above, and the two sets of terms add up:
+//
+//   Z' = Z + g_d G_d^2 + g_e G_e^2,     Y_ij' = Y_ij - g_d Y_id Y_dj - g_e Y_ie Y_ej,     and so on.
+//
+// In several small steps the two do meet, through the string's motion from one step to the next
+// (substep.hpp).
+//
 // Who runs the dashpot's terms. The string's own step (hybrid_free, apply) runs them while
 // dashpot_engaged(). A Cluster's step runs them as its one view of the dashpot says (Cluster's
 // StringSlot::dash_port: the port while engaged, else -1, as of the last prepare() or commit of the
@@ -237,6 +251,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 
 #include "bdsm/config.hpp"
@@ -270,17 +285,30 @@ struct CBBoundary {
   double v_b_now = 0.0;        ///< boundary velocity at the start of this step [m/s]
 };
 
-/// A string's dashpot (header comment): its port, coefficient and the terms of the current step.
-///
-/// One per string, beside its CBBoundary (in the string, or in a StringLayout's dashpot array). A
-/// Cluster's step reads it through its view of the dashpot (the DashSlot), every step.
-struct CBDashpot {
-  int port = -1;     ///< interior port d (-1: no dashpot)
-  double c = 0.0;    ///< damping [kg/s], >= 0
+/// One point of a string's dashpot, on interior port d: its coefficients and the terms of the current step.
+struct CBDashPoint {
   double g = 0.0;    ///< (c/2) / (1 + c Y_dd / 2); 0 while c = 0
   double G_d = 0.0;  ///< G of port d without the dashpot
   double f0 = 0.0;   ///< f_d at the start of this step (constraint mode included) [m/s]
   double s = 0.0;    ///< f_d + ftilde_d of this step (ftilde_d without the dashpot) [m/s]
+};
+/// A string's dashpot (header comment): its port and coefficient, its first point (the base), and for a pair
+/// the second one, on the next port.
+///
+/// One per string, beside its CBBoundary (in the string, or in a StringLayout's dashpot array). A
+/// Cluster's step reads it through its view of the dashpot (the DashSlot), every step.
+struct CBDashpot : CBDashPoint {
+  int port = -1;      ///< interior port d (-1: no dashpot)
+  bool pair = false;  ///< with a second point, on port d + 1 and with the same c
+  double c = 0.0;     ///< damping [kg/s], >= 0
+  CBDashPoint other;  ///< the second point of a pair (else all zero)
+
+  /// How many points it has: 1, or 2 for a pair (1 also without a port).
+  [[nodiscard]] int points() const noexcept { return pair ? 2 : 1; }
+  /// Point p, on port d + p; p < points().
+  [[nodiscard]] CBDashPoint& at(int p) noexcept { return p == 0 ? *this : other; }
+  /// Point p, read-only.
+  [[nodiscard]] const CBDashPoint& at(int p) const noexcept { return p == 0 ? *this : other; }
 };
 
 // Declared so that CBString can name them: StringLayout (init's second form and layout(); string_layout.hpp
@@ -506,9 +534,14 @@ class CBString {
     if (!initialized()) return Status::not_ready;
     settled_ = false;
     // 1. The added partial's weights at the interior ports, then the bank's Y0 (and its cached flows) from
-    //    its current modes and weights.
-    place_added_mode();
-    bank_.prepare();
+    //    its current modes and weights. For a pair again after a turn, whose angle Y0 gives: one turn is
+    //    enough, and the look after it finds nothing left. (A pair of which one point turns out not to keep
+    //    its touches takes one round more: turn_pair. The last round never turns, so the bank ends prepared.)
+    for (int pass = 0; pass < 4; ++pass) {
+      place_added_mode();
+      bank_.prepare();
+      if (dash_->port < 0 || !dash_->pair || pass == 3 || !turn_pair()) break;
+    }
     CBBoundary& bd = *bd_;
     const int b = beta_port();
     // 2. S from the stored masses and beta weights: the values the step will use.
@@ -542,13 +575,17 @@ class CBString {
   /// Put the dashpot on interior port d (-1: none), with c = 0. Configuration: call prepare()
   /// afterwards (a Cluster's prepare() does). A Cluster holding the string keeps its view of the
   /// dashpot until that prepare() or the string's next commit (its StringSlot::dash_port): the
-  /// terms stay on the port it synced, now with the record's zero coefficients. invalid_argument,
-  /// changing nothing, unless initialized() and -1 <= d < interior_ports().
-  Status set_dashpot_port(int d) noexcept {
-    if (!initialized() || d < -1 || d >= pi_) return Status::invalid_argument;
+  /// terms stay on the port it synced, now with the record's zero coefficients. With `pair` it has a second
+  /// point on port d + 1 (the overview's "A pair"), and prepare() may turn the two ports' weights and psi.
+  /// invalid_argument, changing nothing, unless initialized() and every port of it is an interior one (d -1:
+  /// none).
+  Status set_dashpot_port(int d, bool pair = false) noexcept {
+    if (!initialized() || d < -1 || d >= pi_ || (pair && (d < 0 || d + 1 >= pi_)))
+      return Status::invalid_argument;
     // A fresh record: c = g = G_d = 0 and no step terms, so the terms that still run add nothing.
     *dash_ = CBDashpot{};
     dash_->port = d;
+    dash_->pair = pair;
     settled_ = false;
     bank_.note_change();
     return Status::ok;
@@ -592,6 +629,12 @@ class CBString {
 
   /// The dashpot's interior port d (-1: none).
   [[nodiscard]] int dashpot_port() const noexcept { return dash_->port; }
+  /// How many points the dashpot has: 0 without one, 2 for a pair (on ports d and d + 1).
+  [[nodiscard]] int dashpot_points() const noexcept { return dash_->port >= 0 ? dash_->points() : 0; }
+  /// Whether interior port i is one of the dashpot's.
+  [[nodiscard]] bool dashpot_at(int i) const noexcept {
+    return dash_->port >= 0 && i >= dash_->port && i < dash_->port + dash_->points();
+  }
   /// The dashpot's coefficient c [kg/s] (0: lifted) and, below, its gain g = (c/2) / (1 + c Y_dd / 2).
   [[nodiscard]] double dashpot() const noexcept { return dash_->c; }
   /// The gain g = (c/2) / (1 + c Y_dd / 2) [kg/s], in [0, c/2] (Y_dd >= 0); 0 while c = 0.
@@ -606,11 +649,14 @@ class CBString {
   /// admittance entries read it, except on a sub-stepped group's fast cluster, which forms them
   /// from the group's committed record instead (Cluster::string_y).
   ///
-  /// [m/(N s)] between point ports. Evaluated on each call (two Y0 reads and a multiply-add), not stored.
+  /// [m/(N s)] between point ports. Evaluated on each call (per point two Y0 reads and a multiply-add), not
+  /// stored.
   [[nodiscard]] double Y(int i, int j) const noexcept {
-    const double y = bank_.Y0(i, j);
+    double y = bank_.Y0(i, j);
     if (!(dash_->g > 0.0)) return y;
-    return fmadd(-dash_->g * bank_.Y0(i, dash_->port), bank_.Y0(dash_->port, j), y);
+    for (int p = 0; p < dash_->points(); ++p)
+      y = fmadd(-dash_->at(p).g * bank_.Y0(i, dash_->port + p), bank_.Y0(dash_->port + p, j), y);
+    return y;
   }
 
   // =========================================================================================================
@@ -663,44 +709,57 @@ class CBString {
 
   /// The dashpot's free terms on its port d (0 <= d < pi), after hybrid_terms (engaged
   /// dashpots only): f0 = f_d, s = f0 + ftilde_d, R0' = R0 - g G_d s and ftilde_i' = ftilde_i -
-  /// g Y_di s for i != d. flow_now_d is the bank's start flow at d and y_d the bank's Y0 row d.
+  /// g Y_di s for the ports i that are none of its points; for a pair the same on port d + 1. flow_now is the
+  /// bank's row of start flows and y_d the bank's Y0 from its row d on (rows of pi + 1 entries).
   ///
-  /// Writes dp.f0 and dp.s (dashpot_effort and dashpot_dissipation read them) and moves bd.R0 and the
+  /// Writes each point's f0 and s (dashpot_effort and dashpot_dissipation read them) and moves bd.R0 and the
   /// other ports' ftilde; ftilde_d itself stays the undamped free flow.
   static void dashpot_free(CBBoundary& bd, CBDashpot& dp, int d, int pi, const double* psi, const double* y_d,
-                           double flow_now_d, double* ftilde) noexcept BDSM_NONBLOCKING {
-    // f_d at the step's start, the constraint mode's psi_d v_b included.
-    dp.f0 = fmadd(psi[d], bd.v_b_now, flow_now_d);
-    dp.s = dp.f0 + ftilde[d];
-    const double gs = dp.g * dp.s;
-    bd.R0 = fmadd(-gs, dp.G_d, bd.R0);
-    for (int i = 0; i < pi; ++i)
-      if (i != d) ftilde[i] = fmadd(-gs, y_d[i], ftilde[i]);
+                           const double* flow_now, double* ftilde) noexcept BDSM_NONBLOCKING {
+    const int points = dp.points();
+    for (int p = 0; p < points; ++p, y_d += pi + 1) {
+      CBDashPoint& at = dp.at(p);
+      // f_d at the step's start, the constraint mode's psi_d v_b included.
+      at.f0 = fmadd(psi[d + p], bd.v_b_now, flow_now[d + p]);
+      at.s = at.f0 + ftilde[d + p];
+      const double gs = at.g * at.s;
+      bd.R0 = fmadd(-gs, at.G_d, bd.R0);
+      for (int i = 0; i < pi; ++i)
+        if (i < d || i >= d + points) ftilde[i] = fmadd(-gs, y_d[i], ftilde[i]);
+    }
   }
 
-  /// The effort of the dashpot on port d for the solved interior efforts e_int (the other
-  /// ports'; e_int[d] is not read) and the boundary velocity change delta: e_d = -g (s +
-  /// sum_{j != d} Y_dj e_j - G_d delta).
+  /// The effort of the dashpot on port d for the solved interior efforts e_int (of the ports that are none of
+  /// its points) and the boundary velocity change delta, written into e_int at its points: e_d = -g (s +
+  /// sum_j Y_dj e_j - G_d delta), j over those other ports.
   ///
   /// [N]. Phase 4, before the apply and before the reaction (which takes e_d through Z', R0' and G'
-  /// alone). y_d is the bank's Y0 row d; e_int nullable.
-  static double dashpot_effort(const CBDashpot& dp, int d, int pi, const double* y_d, const double* e_int,
-                               double delta) noexcept BDSM_NONBLOCKING {
-    double a = fmadd(-dp.G_d, delta, dp.s);
-    if (e_int != nullptr)
+  /// alone). y_d is the bank's Y0 from its row d on, as in dashpot_free.
+  static void dashpot_effort(const CBDashpot& dp, int d, int pi, const double* y_d, double* e_int,
+                             double delta) noexcept BDSM_NONBLOCKING {
+    const int points = dp.points();
+    for (int p = 0; p < points; ++p, y_d += pi + 1) {
+      const CBDashPoint& at = dp.at(p);
+      double a = fmadd(-at.G_d, delta, at.s);
       for (int j = 0; j < pi; ++j)
-        if (j != d) a = fmadd(y_d[j], e_int[j], a);
-    return -dp.g * a;
+        if (j < d || j >= d + points) a = fmadd(y_d[j], e_int[j], a);
+      e_int[d + p] = -at.g * a;
+    }
   }
 
   /// The dashpot's dissipation over the step, T c fbar_d^2 >= 0, with fbar_d from its start
-  /// flow and the end flow f1 (constraint mode included).
+  /// flow and the end flow f1 (constraint mode included); for a pair plus the same of its second point, whose
+  /// end flow is f1_other.
   ///
   /// [J]; step_s is T [s], f1 [m/s] the end flow at d (CBString::flow_end(d)). The Cluster's audit
   /// books it (ClusterAudit::damper_dissipated, a part of its dissipated).
-  static double dashpot_dissipation(const CBDashpot& dp, double step_s, double f1) noexcept BDSM_NONBLOCKING {
+  static double dashpot_dissipation(const CBDashpot& dp, double step_s, double f1,
+                                    double f1_other = 0.0) noexcept BDSM_NONBLOCKING {
     const double fbar = 0.5 * (dp.f0 + f1);
-    return step_s * dp.c * fbar * fbar;
+    const double first = step_s * dp.c * fbar * fbar;
+    if (!dp.pair) return first;
+    const double other = 0.5 * (dp.other.f0 + f1_other);
+    return fmadd(step_s * dp.c * other, other, first);
   }
 
   /// Move the boundary to its end-of-step velocity (trapezoidal displacement).
@@ -732,11 +791,11 @@ class CBString {
   template <bool Audit = false>
   void apply(const double* interior_efforts, double delta) noexcept BDSM_NONBLOCKING {
     if (dashpot_engaged()) {
-      // The dashpot's effort joins a copy of the interior efforts, at its port.
+      // The dashpot's effort joins a copy of the interior efforts, at its points.
       double e[ModalBank<T>::kMaxPorts];
       for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
       const int d = dash_->port;
-      e[d] = dashpot_effort(*dash_, d, pi_, bank_.Y0_row(d), e, delta);
+      dashpot_effort(*dash_, d, pi_, bank_.Y0_row(d), e, delta);
       apply_modes<Audit>(e, delta);
     } else {
       apply_modes<Audit>(interior_efforts, delta);
@@ -864,7 +923,8 @@ class CBString {
     hybrid_terms(*bd_, pi_, psi_.data(), bank_.external_effort_row().data(), bank_.flow_free_row().data(),
                  bank_.flow_now_row().data(), ftilde_.data());
     if (d >= 0)
-      dashpot_free(*bd_, *dp, d, pi_, psi_.data(), bank_.Y0_row(d), bank_.flow_now(d), ftilde_.data());
+      dashpot_free(*bd_, *dp, d, pi_, psi_.data(), bank_.Y0_row(d), bank_.flow_now_row().data(),
+                   ftilde_.data());
   }
 
   /// Z and G of the hybrid relation from the prepared constants (prepare(), set_dashpot): the
@@ -884,24 +944,60 @@ class CBString {
     bd.Z = z;
     const int d = dash_->port;
     if (d < 0) return;
-    // 2. A dashpot port: keep its raw G_d in the record and zero it in the row, so that e_d enters Rbar
+    // 2. A dashpot's points: keep the raw G_d in the record and zero it in the row, so that e_d enters Rbar
     //    through Z', R0' and G' alone (its own term in reaction_of, G_d' e_d, is zero).
-    const auto du = static_cast<std::size_t>(d);
-    dash_->G_d = G_[du];
-    G_[du] = 0.0;
-    // 3. Lifted (c = 0): g = 0, and Z and the other G stay the undamped ones, bit for bit.
-    if (!(dash_->c > 0.0)) {
-      dash_->g = 0.0;
-      return;
+    const int points = dash_->points();
+    for (int p = 0; p < points; ++p) {
+      dash_->at(p).G_d = G_[static_cast<std::size_t>(d + p)];
+      G_[static_cast<std::size_t>(d + p)] = 0.0;
+      dash_->at(p).g = 0.0;
     }
-    // 4. Engaged: g, Z' = Z + g G_d^2 and G_i' = G_i - g G_d Y_di (the overview's elimination).
+    // 3. Lifted (c = 0): g = 0, and Z and the other G stay the undamped ones, bit for bit.
+    if (!(dash_->c > 0.0)) return;
+    // 4. Engaged: g, Z' = Z + g G_d^2 and G_i' = G_i - g G_d Y_di (the overview's elimination), point by
+    //    point: a pair's do not feel each other (turn_pair).
     const double hc = 0.5 * dash_->c;
-    dash_->g = hc / fmadd(hc, bank_.Y0(d, d), 1.0);
-    const double gG = dash_->g * dash_->G_d;
-    bd.Z = fmadd(gG, dash_->G_d, z);
-    for (int i = 0; i < pi_; ++i)
-      if (i != d)
-        G_[static_cast<std::size_t>(i)] = fmadd(-gG, bank_.Y0(d, i), G_[static_cast<std::size_t>(i)]);
+    for (int p = 0; p < points; ++p) {
+      CBDashPoint& at = dash_->at(p);
+      at.g = hc / fmadd(hc, bank_.Y0(d + p, d + p), 1.0);
+      const double gG = at.g * at.G_d;
+      bd.Z = fmadd(gG, at.G_d, bd.Z);
+      for (int i = 0; i < pi_; ++i)
+        if (!dashpot_at(i))
+          G_[static_cast<std::size_t>(i)] = fmadd(-gG, bank_.Y0(d + p, i), G_[static_cast<std::size_t>(i)]);
+    }
+  }
+
+  /// Turn a pair's two points into those that do not feel each other within a step (the overview's "A pair"):
+  /// the ports' weights and psi by the angle t, at most an eighth of a turn, at which Y0(d, d + 1) vanishes,
+  /// tan 2t = 2 Y_de / (Y_dd - Y_ee). The bank is prepared; the caller prepares it again if this returns
+  /// true, which says that something has changed. False where Y_de is already nothing but the weights'
+  /// rounding.
+  ///
+  /// Both points keep their touches or neither does. A mixture of one that keeps them and one that does not
+  /// would keep none, and turning would then change what each point's added partial is: so a pair with one
+  /// that fails the test is denied both, and turned as it then is. Plan time or a commit hook; O(modes).
+  bool turn_pair() noexcept {
+    const int d = dash_->port, e = d + 1;
+    if (keeps(d) != keeps(e)) {
+      denied_ |= 3U << static_cast<unsigned>(d);
+      return true;
+    }
+    const double a = bank_.Y0(d, d), b = bank_.Y0(e, e), x = bank_.Y0(d, e);
+    // (After a turn the weights' rounding, the added partial's most of all, leaves up to 7 epsilon.)
+    constexpr double kNone = 64.0 * static_cast<double>(std::numeric_limits<T>::epsilon());
+    if (!(std::fabs(x) > kNone * std::sqrt(a * b))) return false;  // (a NaN is prepare()'s to refuse)
+    const double t = 0.5 * std::atan2(a < b ? -2.0 * x : 2.0 * x, std::fabs(a - b));
+    const double c = std::cos(t), s = std::sin(t);
+    for (int n = 0; n < bank_.modes(); ++n) {
+      const double wd = bank_.weight(d, n), we = bank_.weight(e, n);
+      bank_.set_weight(d, n, fmadd(c, wd, s * we));
+      bank_.set_weight(e, n, fmadd(c, we, -s * wd));
+    }
+    const double pd = psi(d), pe = psi(e);
+    set_psi(d, fmadd(c, pd, s * pe));
+    set_psi(e, fmadd(c, pe, -s * pd));
+    return true;
   }
 
   // -- The added partial
@@ -964,7 +1060,7 @@ class CBString {
       double w = (psi(i) - mean_of_steps(own)) / mean_of_steps(unit);
       // 2. The test (written so that a NaN fails it).
       const bool ok = (denied_ >> static_cast<unsigned>(i) & 1U) == 0 &&
-                      std::fabs(w) <= (dash_->port == i ? loss_limit : kMaxAddedWeight);
+                      std::fabs(w) <= (dashpot_at(i) ? loss_limit : kMaxAddedWeight);
       if (!ok) w = 0.0;
       // (Not written when it is there already: a string prepared again has not been changed.)
       if (bank_.weight(i, last) != static_cast<double>(static_cast<T>(w))) bank_.set_weight(i, last, w);

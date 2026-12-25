@@ -195,7 +195,7 @@ namespace bdsm {
 // The idle passes keep their own limits (substep_idle.hpp stands alone, for simd_guard.cpp): they
 // must be a group string's.
 static_assert(substep_detail::kIdleMaxPorts == SubstepString<double>::kMaxPorts &&
-                  substep_detail::kIdleMaxSteps == SubstepString<double>::kMaxSteps,
+                  substep_detail::kIdleMaxSteps == SubstepString<double>::kMaxEfforts,
               "the idle passes' limits (substep_idle.hpp) are a group string's");
 
 // ===========================================================================================================
@@ -214,9 +214,10 @@ static_assert(substep_detail::kIdleMaxPorts == SubstepString<double>::kMaxPorts 
 ///     no other host owns it;
 ///   - the fast cluster is as add_substep_group describes it: at most kMaxContacts contacts with at
 ///     most kMaxTerms string terms each, at most kMaxBanks banks, each a rigid body (one mode, no
-///     one-port element, c_q = delta = 0), its strings unattached with at most kMaxPorts interior
-///     ports and as many as the group's list (at least one), at K times this cluster's rate (to
-///     1e-9 relative), every part initialized and stepped once (substep_shared); the group's tables
+///     one-port element, c_q = delta = 0) with at most kMaxBankPorts ports, its strings unattached
+///     with at most kMaxPorts interior ports and as many as the group's list (at least one), at K
+///     times this cluster's rate (to 1e-9 relative), every part initialized and stepped once
+///     (substep_shared); the group's tables
 ///     have room for its strings' modes (init()'s total_modes and dashpot_modes);
 ///   - this cluster's strings of the group are exactly the group's list: one slot per group string,
 ///     each slot's entry the one its add_substep_string made (the entry made by this cluster, its
@@ -258,6 +259,7 @@ Status Cluster<T>::substep_check() const noexcept {
       if (!bank.initialized()) return Status::not_ready;
       if (bank.modes() != 1 || bank.elements() != 0 || bank.c_q(0) != 0.0 || bank.delta(0) != 0.0)
         return Status::invalid_argument;
+      if (bank.ports() > kMaxBankPorts) return Status::invalid_argument;  // the group's rows (bank_ext_)
       if (substep_shared(gi, b, &bank, nullptr)) return Status::invalid_argument;
     }
     // 4. The strings: unattached, at most kMaxPorts interior ports, each stepped once; and room in
@@ -272,10 +274,11 @@ Status Cluster<T>::substep_check() const noexcept {
           substep_shared(gi, s, nullptr, fs.s))
         return Status::invalid_argument;
       const auto n = static_cast<std::size_t>(fs.s->bank().modes());
-      need += n * (10 + K) + (fs.s->dashpot_port() >= 0 ? 4 * n * K : 0);
+      need += n * (10 + K) + 4 * n * K * static_cast<std::size_t>(fs.s->dashpot_points());
       tneed += 2 * n;
     }
     if (need > g.block_.size() || tneed > g.tblock_.size()) return Status::invalid_argument;
+    if (!f.parts_fit()) return Status::invalid_argument;  // a part initialized anew, with other ports
     // 5. The contacts: at most kMaxTerms string terms (ports of kind 1) each.
     for (int c = 0; c < f.n_contacts_; ++c) {
       const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
@@ -461,15 +464,17 @@ Status Cluster<T>::substep_prepare() noexcept {
       const auto n = static_cast<std::size_t>(N);
       const auto nk = n * static_cast<std::size_t>(K);
       st.dport = str.dashpot_port();
+      st.points = st.dport >= 0 ? str.dashpot_points() : 1;
+      const auto nkq = nk * static_cast<std::size_t>(st.points);
       // More modes than init() was told, in all or on strings with a dashpot port (dashpot_modes):
       // substep_check() refused that already; the spans below must not pass the blocks.
-      if (off + n * static_cast<std::size_t>(10 + K) + (st.dport >= 0 ? 4 * nk : 0) > g.block_.size() ||
+      if (off + n * static_cast<std::size_t>(10 + K) + (st.dport >= 0 ? 4 * nkq : 0) > g.block_.size() ||
           toff + 2 * n > g.tblock_.size())
         return Status::invalid_argument;
       st.modes = N;
       st.ports = P;
       // The spans, in the order required_bytes counts them: ten per-mode columns, rho's K rows,
-      // and with a dashpot port Phi_j's and U_j's 4 K rows; the snapshot's q0 and v0 in T.
+      // and with a dashpot port Phi's and U's 4 K rows for each point; the snapshot's q0 and v0 in T.
       std::span<double>* const per_mode[] = {&st.c,  &st.aqq, &st.aqv, &st.avq, &st.avv,
                                              &st.fa, &st.fb,  &st.rq,  &st.rv,  &st.vscr};
       for (std::span<double>* a : per_mode) {
@@ -479,10 +484,10 @@ Status Cluster<T>::substep_prepare() noexcept {
       st.rho = g.block_.subspan(off, nk);
       off += nk;
       st.phq = st.phv = st.uq = st.uv = {};
-      if (st.dport >= 0) {  // the dashpot's idle tables: Phi_j and U_j, K rows of N each
+      if (st.dport >= 0) {  // the dashpot's idle tables: Phi and U, a row of N per effort each
         for (std::span<double>* a : {&st.phq, &st.phv, &st.uq, &st.uv}) {
-          *a = g.block_.subspan(off, nk);
-          off += nk;
+          *a = g.block_.subspan(off, nkq);
+          off += nkq;
         }
       }
       st.q0 = g.tblock_.subspan(toff, n);
@@ -669,7 +674,8 @@ Status Cluster<T>::substep_retune(SubstepGroup<T>& g, int k) noexcept BDSM_NONBL
 /// Phi_j = (A^T)^j a and U_j = A^(K-1-j) beta, with a_n = w_dn (A_vq, 1 + A_vv), beta_n = w_dn y0_n
 /// (h, 1) and A the one-sub-step map; summed over the modes in order, ell_m = a . A^m beta,
 /// pij_j = Phi_j . (0, -c) and kappa_j = (0, m c) . U_j; psi_d and Y0(d, d) of the fast bank, and its
-/// G row without the dashpot, G0_i = Y_beta,i / tau - psi_i (the committed G' row starts from it).
+/// G row without the dashpot, G0_i = Y_beta,i / tau - psi_i (the committed G' row starts from it). For a pair
+/// all of it per point, the efforts in the order sub-step by sub-step, and ell for every two of its points.
 /// substep_tables calls it (prepare(), and a retuning commit). O(N K): K applications of A per mode.
 template <class T>
 void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING {
@@ -678,51 +684,74 @@ void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept BDSM
   const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
   const ModalBank<T>& b = str.bank_;
   const int K = g.K_;
-  const auto du = static_cast<std::size_t>(st.dport);
+  const int Q = st.points;
+  constexpr int kPoints = SubstepString<T>::kMaxPoints;
   const auto n = static_cast<std::size_t>(st.modes);
   const auto h = static_cast<double>(b.half_T_);
-  // 1. The port's constants, and the G row without the dashpot (str.bd_->T is tau: the fast record's).
+  // 1. The port's constants, and the G row without the dashpot (str.bd_->T is tau: the fast record's). (A
+  //    pair's points both keep their touches or neither does: CBString::turn_pair.)
   st.psid = str.psi(st.dport);
   st.dash_kept = str.keeps(st.dport);
   st.psidm = 0.0;
+  for (double& x : st.psidp) x = 0.0;
   for (int j = 0; j < K; ++j) {
-    st.psidj[j] = st.psij[st.dport][j];
-    st.psidm = std::fmax(st.psidm, std::fabs(st.psidj[j]));
+    double whole = 0.0;  // sqrt(sum_p psi_pj^2)
+    for (int p = 0; p < Q; ++p) {
+      const double psi = st.psij[st.dport + p][j];
+      st.psidj[j * Q + p] = psi;
+      st.psidp[p] = std::fmax(st.psidp[p], std::fabs(psi));
+      whole = p == 0 ? std::fabs(psi) : std::sqrt(fmadd(whole, whole, psi * psi));
+    }
+    st.psidm = std::fmax(st.psidm, whole);
   }
   st.ydd = b.Y0(st.dport, st.dport);
+  st.ydd2 = Q > 1 ? b.Y0(st.dport + 1, st.dport + 1) : 0.0;
   for (int t = 0; t < st.ports; ++t) st.G0[t] = b.Y0(st.ports, t) / str.bd_->T - str.psi(t);
   // 2. Per mode, Phi_j forward from a and A^j beta forward from beta, j = 0, ..., K - 1, both by the
   //    one-sub-step map; the per-string sums ell, pij and kappa add mode by mode, in mode order.
-  for (int j = 0; j < SubstepString<T>::kMaxSteps; ++j) st.ell[j] = st.pij[j] = st.ku[j] = 0.0;
+  for (double& x : st.ell) x = 0.0;
+  for (int m = 0; m < SubstepString<T>::kMaxEfforts; ++m) st.pij[m] = st.ku[m] = 0.0;
   for (std::size_t i = 0; i < n; ++i) {
     const ModeMap A = mode_step_map(b.c_q(static_cast<int>(i)), b.delta(static_cast<int>(i)), h);
-    const auto w = static_cast<double>(b.w_[du][i]);
     const auto y0 = static_cast<double>(b.y0_[i]);
     const double mc = static_cast<double>(b.mass_[i]) * st.c[i];
-    const double aq = w * A.vq;
-    const double av = w * (1.0 + A.vv);
-    double pq = aq;  // Phi_j, from j = 0
-    double pv = av;
-    double bq = w * y0 * h;  // A^j beta, from j = 0
-    double bv = w * y0;
+    double aq[kPoints] = {}, av[kPoints] = {};  // a, per point
+    double pq[kPoints] = {}, pv[kPoints] = {};  // Phi_j, from j = 0
+    double bq[kPoints] = {}, bv[kPoints] = {};  // A^j beta, from j = 0
+    for (int p = 0; p < Q; ++p) {
+      const auto w = static_cast<double>(b.w_[static_cast<std::size_t>(st.dport + p)][i]);
+      pq[p] = aq[p] = w * A.vq;
+      pv[p] = av[p] = w * (1.0 + A.vv);
+      bq[p] = w * y0 * h;
+      bv[p] = w * y0;
+    }
     for (int j = 0; j < K; ++j) {
-      const std::size_t r = static_cast<std::size_t>(j) * n + i;
-      const std::size_t u = static_cast<std::size_t>(K - 1 - j) * n + i;  // A^j beta is U_(K-1-j)
-      st.phq[r] = pq;
-      st.phv[r] = pv;
-      st.uq[u] = bq;
-      st.uv[u] = bv;
-      st.pij[j] = fmadd(-st.c[i], pv, st.pij[j]);
-      st.ell[j] = fmadd(aq, bq, fmadd(av, bv, st.ell[j]));
-      st.ku[K - 1 - j] = fmadd(mc, bv, st.ku[K - 1 - j]);
-      const double pq1 = fmadd(A.qq, pq, A.vq * pv);  // A^T Phi_j
-      const double pv1 = fmadd(A.qv, pq, A.vv * pv);
-      const double bq1 = fmadd(A.qq, bq, A.qv * bv);  // A A^j beta
-      const double bv1 = fmadd(A.vq, bq, A.vv * bv);
-      pq = pq1;
-      pv = pv1;
-      bq = bq1;
-      bv = bv1;
+      for (int p = 0; p < Q; ++p) {
+        const int m = j * Q + p;
+        const int l = (K - 1 - j) * Q + p;  // A^j beta is U_(K-1-j)
+        const std::size_t r = static_cast<std::size_t>(m) * n + i;
+        const std::size_t u = static_cast<std::size_t>(l) * n + i;
+        st.phq[r] = pq[p];
+        st.phv[r] = pv[p];
+        st.uq[u] = bq[p];
+        st.uv[u] = bv[p];
+        st.pij[m] = fmadd(-st.c[i], pv[p], st.pij[m]);
+        for (int q = p; q < Q; ++q) {  // the points p and q, the same both ways: w_p w_q times the mode's own
+          double& ell = st.ell[(p + q) * SubstepString<T>::kMaxSteps + j];
+          ell = fmadd(aq[p], bq[q], fmadd(av[p], bv[q], ell));
+        }
+        st.ku[l] = fmadd(mc, bv[p], st.ku[l]);
+      }
+      for (int p = 0; p < Q; ++p) {
+        const double pq1 = fmadd(A.qq, pq[p], A.vq * pv[p]);  // A^T Phi_j
+        const double pv1 = fmadd(A.qv, pq[p], A.vv * pv[p]);
+        const double bq1 = fmadd(A.qq, bq[p], A.qv * bv[p]);  // A A^j beta
+        const double bv1 = fmadd(A.vq, bq[p], A.vv * bv[p]);
+        pq[p] = pq1;
+        pv[p] = pv1;
+        bq[p] = bq1;
+        bv[p] = bv1;
+      }
     }
   }
 }
@@ -751,19 +780,25 @@ void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept BDSM_NO
   //    built for; else all zero (lifted). Then the fast cluster's view on it.
   st.dash = CBDashpot{};
   st.dash.port = st.dport;
-  if (st.dport >= 0 && live.port == st.dport) {
+  st.dash.pair = st.points > 1;
+  if (st.dport >= 0 && live.port == st.dport && live.pair == st.dash.pair) {
     st.dash.c = live.c;
-    st.dash.g = live.g;
-    st.dash.G_d = live.G_d;
+    for (int p = 0; p < st.points; ++p) {
+      st.dash.at(p).g = live.at(p).g;
+      st.dash.at(p).G_d = live.at(p).G_d;
+    }
   }
   f.sync_dashpot_record(st.fast, st.dash);
   st.engaged = f.strings_[static_cast<std::size_t>(st.fast)].dash_port >= 0;
   if (st.dport >= 0) {  // the record's G' row, in CBString::eliminate_dashpot's arithmetic
     StringSlot& fs = f.strings_[static_cast<std::size_t>(st.fast)];
-    const double* yd = fs.s->bank_.Y0_row(st.dport);
-    const double gG = st.dash.g * st.dash.G_d;
-    for (int t = 0; t < st.ports; ++t) st.G[t] = st.engaged ? fmadd(-gG, yd[t], st.G0[t]) : st.G0[t];
-    st.G[st.dport] = 0.0;
+    for (int t = 0; t < st.ports; ++t) st.G[t] = st.G0[t];
+    for (int p = 0; p < st.points && st.engaged; ++p) {
+      const double* yd = fs.s->bank_.Y0_row(st.dport + p);
+      const double gG = st.dash.at(p).g * st.dash.at(p).G_d;
+      for (int t = 0; t < st.ports; ++t) st.G[t] = fmadd(-gG, yd[t], st.G[t]);
+    }
+    for (int p = 0; p < st.points; ++p) st.G[st.dport + p] = 0.0;
     fs.G = st.G;
   }
   // 2. The tables built from the old c are void: the active path's wait for the next run. (So is a relation
@@ -778,18 +813,17 @@ void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept BDSM_NO
   double xr = st.xr0;
   st.dterm = 0.0;
   if (st.engaged) {
-    const double gg = st.dash.g;
-    const double fl = fmadd(-gg, st.ydd, 1.0);  // fbar_d = s (1 - g Y_dd) / 2
     const double tau = f.T_;
     if (st.dash_kept)
-      for (int j = 0; j < g.K_; ++j) st.er[j] = st.rbd[j] = 0.0;
-    for (int j = 0; j < g.K_ && !st.dash_kept; ++j) {
-      double s = fmadd(2.0, st.psidj[j], st.pij[j]);
-      for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], st.er[i], s);
-      st.er[j] = -gg * s;
-      st.rbd[j] = 0.5 * s * fl;
-      xr = fmadd(fmadd(-tau, st.psidj[j], st.ku[j]), st.er[j], xr);
-    }
+      for (int m = 0; m < st.efforts(g.K_); ++m) st.er[m] = st.rbd[m] = 0.0;
+    else
+      SubstepString<T>::dash_efforts(
+          st.dash, g.K_, st.ell, SubstepString<T>::kMaxSteps, st.er,
+          [&st](int m) noexcept BDSM_NONBLOCKING { return fmadd(2.0, st.psidj[m], st.pij[m]); },
+          [&](int m, int p, double s) noexcept BDSM_NONBLOCKING {
+            st.rbd[m] = 0.5 * s * fmadd(-st.dash.at(p).g, st.ydd_at(p), 1.0);  // fbar_d = s (1 - g Y_dd) / 2
+            xr = fmadd(fmadd(-tau, st.psidj[m], st.ku[m]), st.er[m], xr);
+          });
     st.dterm = std::sqrt(0.5 * T_ * st.dash.c) * st.psidm;
     if (st.dterm > st.drag) g.quiet_wake_ = true;  // more than its certificate, if it has one, allowed for
   }
@@ -821,7 +855,7 @@ void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept BDSM_NONBL
   const double tau = b.T_;
   const auto h = static_cast<double>(b.half_T_);
   const bool eng = st.engaged;
-  const auto du = static_cast<std::size_t>(eng ? st.dport : 0);
+  const int Q = eng ? st.points : 0;
   double qd = 0.0;
   for (int t = 0; t < SubstepString<T>::kMaxPorts; ++t) {
     st.R[t] = 0.0;
@@ -832,14 +866,18 @@ void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept BDSM_NONBL
     const auto dn = static_cast<double>(b.diss_[i]);  // tau times the mapped damping (the audit's)
     // The response to a unit jump, sub-step by sub-step: displacement at each interior port, the
     // audit's dissipation weights, and its state after K sub-steps.
-    const double wy = eng ? static_cast<double>(b.w_[du][i]) * static_cast<double>(b.y0_[i]) : 0.0;
+    double wy[SubstepString<T>::kMaxPoints] = {};
+    for (int p = 0; p < Q; ++p)
+      wy[p] = static_cast<double>(b.w_[static_cast<std::size_t>(st.dport + p)][i]) *
+              static_cast<double>(b.y0_[i]);
     double rq = 0.0;
     double rv = -st.c[i];
     for (int j = 1; j <= K; ++j) {
       double rq1 = 0.0;
       double rv1 = 0.0;
-      if (eng) {  // the dashpot's effort e_r of this sub-step kicks every mode
-        const double u = wy * st.er[j - 1];
+      if (eng) {  // the dashpot's efforts e_r of this sub-step kick every mode
+        double u = wy[0] * st.er[(j - 1) * Q];
+        for (int p = 1; p < Q; ++p) u = fmadd(wy[p], st.er[(j - 1) * Q + p], u);
         rq1 = fmadd(h, u, fmadd(A.qq, rq, A.qv * rv));
         rv1 = fmadd(A.vq, rq, fmadd(A.vv, rv, u));
       } else {
@@ -871,7 +909,7 @@ void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept BDSM_NONBL
   }
   if (eng) {  // the dashpot's part of the response's dissipation
     const double tc = f.T_ * st.dash.c;
-    for (int j = 0; j < K; ++j) qd = fmadd(tc * st.rbd[j], st.rbd[j], qd);
+    for (int m = 0; m < K * Q; ++m) qd = fmadd(tc * st.rbd[m], st.rbd[m], qd);
   }
   st.qd = qd;
 }
@@ -986,7 +1024,7 @@ void Cluster<T>::substep_look(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   g.ext_ = false;
   bool banks = false;  // a known effort on a rigid body of the fast cluster
   for (int bi = 0; bi < f.n_banks_ && !banks; ++bi) {
-    const double* e = &f.bank_ext_[static_cast<std::size_t>(bi) * kMaxBankPorts];
+    const double* e = &f.bank_ext_[f.bank_row(bi)];
     for (int p = 0, np = f.banks_[static_cast<std::size_t>(bi)]->ports(); p < np; ++p)
       banks = banks || e[p] != 0.0;
   }
@@ -1019,7 +1057,7 @@ void Cluster<T>::substep_efforts(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   }
   f.string_ext_pending_ = false;  // every string of the fast cluster is the group's
   for (int bi = 0; bi < f.n_banks_; ++bi) {
-    double* x = &f.bank_ext_[static_cast<std::size_t>(bi) * kMaxBankPorts];
+    double* x = &f.bank_ext_[f.bank_row(bi)];
     for (int p = 0, np = f.banks_[static_cast<std::size_t>(bi)]->ports(); p < np; ++p) {
       g.bank_ext_[bi][p] = x[p];
       x[p] = 0.0;
@@ -1042,7 +1080,7 @@ void Cluster<T>::substep_load_efforts(SubstepGroup<T>& g) noexcept BDSM_NONBLOCK
   }
   f.string_ext_pending_ = true;
   for (int bi = 0; bi < f.n_banks_; ++bi) {
-    double* x = &f.bank_ext_[static_cast<std::size_t>(bi) * kMaxBankPorts];
+    double* x = &f.bank_ext_[f.bank_row(bi)];
     for (int p = 0, np = f.banks_[static_cast<std::size_t>(bi)]->ports(); p < np; ++p)
       x[p] = g.bank_ext_[bi][p];
   }
@@ -1142,7 +1180,7 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept BDSM_NONBLOC
         for (std::size_t i = 0; i < n; ++i)
           x = fmadd(st.fa[i], static_cast<double>(m(b.v_, i)),
                     fmadd(st.fb[i], static_cast<double>(m(b.q_, i)), x));
-        for (int j = 0; j < K; ++j) {
+        for (int j = 0; j < st.efforts(K); ++j) {
           const double* pq = &st.phq[static_cast<std::size_t>(j) * n];
           const double* pv = &st.phv[static_cast<std::size_t>(j) * n];
           double p = 0.0;
@@ -1154,15 +1192,15 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept BDSM_NONBLOC
       });
     }
     const double vref = st.vhat;
-    double e[SubstepString<T>::kMaxSteps];
-    double work = 0.0;  // sum_j psi_dj e_j
-    for (int j = 0; j < K; ++j) {
-      double s = fmadd(2.0 * st.psidj[j], vref, st.pj[j]);
-      for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], e[i], s);
-      e[j] = -st.dash.g * s;
-      x = fmadd(st.ku[j], e[j], x);
-      work = fmadd(st.psidj[j], e[j], work);
-    }
+    double e[SubstepString<T>::kMaxEfforts];
+    double work = 0.0;  // sum_j psi_dj e_j, over a pair's points too
+    SubstepString<T>::dash_efforts(
+        st.dash, K, st.ell, SubstepString<T>::kMaxSteps, e,
+        [&](int m) noexcept BDSM_NONBLOCKING { return fmadd(2.0 * st.psidj[m], vref, st.pj[m]); },
+        [&](int m, int, double) noexcept BDSM_NONBLOCKING {
+          x = fmadd(st.ku[m], e[m], x);
+          work = fmadd(st.psidj[m], e[m], work);
+        });
     substep_set_r0(st, x, work / K, vref);
   }
 }
@@ -1493,11 +1531,12 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept BD
             x = fmadd(rho[m], 0.5 * (st.vscr[m] + static_cast<double>(mm(b.v_, m))), x);
         });
         st.cross = x;
-        if (st.engaged) {  // the dashpot's T c fbar^2 as the fast cluster books it, and its cross term
-          const double fbar = 0.5 * (st.dash.f0 + str.flow_end(st.dport));
+        for (int p = 0; p < st.points && st.engaged; ++p) {
+          // The dashpot's T c fbar^2 as the fast cluster books it, point by point, and its cross term.
+          const double fbar = 0.5 * (st.dash.at(p).f0 + str.flow_end(st.dport + p));
           const double tc = f.T_ * st.dash.c;
           st.ddrun = fmadd(tc * fbar, fbar, st.ddrun);
-          st.dcross = fmadd(tc * fbar, st.rbd[i], st.dcross);
+          st.dcross = fmadd(tc * fbar, st.rbd[i * st.points + p], st.dcross);
         }
       }
     }
@@ -1730,22 +1769,22 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
       // An engaged dashpot (substep.hpp): its K efforts at the solved flow, the projections moved
       // by the jump (p_j + dv pij_j); then one pass over the modes (fused_idle). Its dissipation
       // tau c sum_j fbar_j^2, fbar_j = s_j (1 - g Y_dd) / 2.
-      double ed[SubstepString<T>::kMaxSteps];
-      double work = 0.0;  // sum_j psi_dj e_j
+      double ed[SubstepString<T>::kMaxEfforts];
+      double work = 0.0;  // sum_j psi_dj e_j, over a pair's points too
       [[maybe_unused]] double dd = 0.0;
-      const double gg = st.dash.g;
-      const double fl = fmadd(-gg, st.ydd, 1.0);
-      const double tc = f.T_ * st.dash.c;
-      for (int j = 0; j < K; ++j) {
-        double s = fmadd(2.0 * st.psidj[j], v[k], fmadd(dv, st.pij[j], st.pj[j]));
-        for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], ed[i], s);
-        ed[j] = -gg * s;
-        work = fmadd(st.psidj[j], ed[j], work);
-        if constexpr (Audit) {
-          const double fbar = 0.5 * s * fl;
-          dd = fmadd(tc * fbar, fbar, dd);
-        }
-      }
+      const int efforts = st.efforts(K);
+      SubstepString<T>::dash_efforts(
+          st.dash, K, st.ell, SubstepString<T>::kMaxSteps, ed,
+          [&](int m) noexcept BDSM_NONBLOCKING {
+            return fmadd(2.0 * st.psidj[m], v[k], fmadd(dv, st.pij[m], st.pj[m]));
+          },
+          [&](int m, [[maybe_unused]] int p, [[maybe_unused]] double s) noexcept BDSM_NONBLOCKING {
+            work = fmadd(st.psidj[m], ed[m], work);
+            if constexpr (Audit) {
+              const double fbar = 0.5 * s * fmadd(-st.dash.at(p).g, st.ydd_at(p), 1.0);
+              dd = fmadd(f.T_ * st.dash.c * fbar, fbar, dd);
+            }
+          });
       row.fa = st.fa.data();
       row.fb = st.fb.data();
       row.uq = st.uq.data();
@@ -1754,9 +1793,9 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
       row.phv = st.phv.data();
       substep_detail::IdleSums sums;
       if (b.contiguous_) [[likely]]
-        substep_detail::fused_idle_pk<T, Audit>(st.ports, K, row, dv, ed, sums);
+        substep_detail::fused_idle_pk<T, Audit>(st.ports, efforts, row, dv, ed, sums);
       else
-        substep_detail::fused_idle_pk<T, Audit>(st.ports, K, row, dv, ed, sums, b.q_.offsets());
+        substep_detail::fused_idle_pk<T, Audit>(st.ports, efforts, row, dv, ed, sums, b.q_.offsets());
       b.touch();
       b.recompute_flows();
       st.e_rel = 0.5 * sums.e2;
@@ -1771,7 +1810,7 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
       // relation's sums (substep_idle_relation).
       st.eacc = work;
       st.xnext = sums.x;
-      for (int j = 0; j < K; ++j) st.pj[j] = sums.p[j];
+      for (int m = 0; m < efforts; ++m) st.pj[m] = sums.p[m];
       st.cached = st.lanes = true;
       continue;
     }
@@ -1890,7 +1929,7 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
       if (st.engaged) {  // an engaged dashpot's: the run's and its cross term (qd holds the response's)
         const double tc = f.T_ * st.dash.c;
         double qdd = 0.0;
-        for (int j = 0; j < K; ++j) qdd = fmadd(tc * st.rbd[j], st.rbd[j], qdd);
+        for (int m = 0; m < st.efforts(K); ++m) qdd = fmadd(tc * st.rbd[m], st.rbd[m], qdd);
         diss += fmadd(2.0 * dv[k], st.dcross, st.ddrun);
         damper += fmadd(2.0 * dv[k], st.dcross, fmadd(dv[k] * dv[k], qdd, st.ddrun));
       }
