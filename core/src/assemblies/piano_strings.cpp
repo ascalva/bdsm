@@ -3,8 +3,8 @@
 //            checks, and the stiff string's numbers written into a row.
 // INVARIANT: PianoStringTable::init carves exactly required_bytes(); make_piano_string writes the expressions
 //            configure_string_modes, configure_cb_string, set_span_port and (for the damper)
-//            set_loss_span_port evaluate, operation for operation, so a string built from the row has their
-//            bits; nothing here allocates but init, from the arena.
+//            set_loss_span_pair or set_loss_span_port evaluate, operation for operation, so a string built
+//            from the row has their bits; nothing here allocates but init, from the arena.
 // ENFORCED:  test: test_piano.cpp's "a string built from its table row is the formulas' string, bit for bit"
 //            and "a string row that is not a string is refused".
 // SEE:       piano_strings.hpp (what each number is); string_modes.hpp (the formulas).
@@ -17,12 +17,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace bdsm {
 namespace {
 
 /// Arrays of a row (freq_hz to pickup), each as long as the string has partials.
-constexpr std::size_t kRowArrays = 7;
+constexpr std::size_t kRowArrays = 8;
 
 /// The partials unison string `unison` of `key` has below its own max_freq_hz, at most its max_modes, and no
 /// more than a piano at the table's highest rate could keep, and the first one beyond. What a lower rate
@@ -45,13 +46,16 @@ bool all_finite(std::span<const double> x) noexcept {
 
 // -- Checks -------------------------------------------------------------------------------------------------
 
+/// The first field that no string can have, by its name, or nullptr: the columns' lengths first, then every
+/// column, then the single numbers.
 const char* invalid_field(const PianoString& row) noexcept {
   const std::size_t n = row.freq_hz.size();
   if (n == 0) return "modes";
   for (const std::span<const double> x :
        {std::span<const double>(row.decay_per_s), std::span<const double>(row.mass_kg),
         std::span<const double>(row.boundary_kg), std::span<const double>(row.hammer),
-        std::span<const double>(row.damper), std::span<const double>(row.pickup)})
+        std::span<const double>(row.damper), std::span<const double>(row.damper_rest),
+        std::span<const double>(row.pickup)})
     if (x.size() != n) return "modes";
   double below = 0.0;
   for (const double f : row.freq_hz) {
@@ -64,17 +68,19 @@ const char* invalid_field(const PianoString& row) noexcept {
   if (!all_finite(row.boundary_kg)) return "boundary_kg";
   if (!all_finite(row.hammer)) return "hammer";
   if (!all_finite(row.damper)) return "damper";
+  if (!all_finite(row.damper_rest)) return "damper_rest";
   if (!all_finite(row.pickup)) return "pickup";
   if (!(row.boundary_mass_kg > 0.0) || !std::isfinite(row.boundary_mass_kg)) return "boundary_mass_kg";
   if (!(row.boundary_stiffness_n_m >= 0.0) || !std::isfinite(row.boundary_stiffness_n_m))
     return "boundary_stiffness_n_m";
-  for (const double psi : {row.hammer_psi, row.damper_psi, row.pickup_psi})
+  for (const double psi : {row.hammer_psi, row.damper_psi, row.damper_rest_psi, row.pickup_psi})
     if (!(psi >= 0.0 && psi <= 1.0)) return "psi";
   if (!(row.damper_full_kg_s >= 0.0) || !std::isfinite(row.damper_full_kg_s)) return "damper_full_kg_s";
   if (!(row.hammer_give_m_n > 0.0) || !std::isfinite(row.hammer_give_m_n)) return "hammer_give_m_n";
   return nullptr;
 }
 
+/// The partials below 0.45 fs, counted up the row; its last one stays out, the first beyond the string's own.
 int piano_string_modes(const PianoString& row, double fs_hz) noexcept {
   if (!(fs_hz > 0.0) || !std::isfinite(fs_hz)) return 0;
   // DESIGN.md keeps what lies below 0.45 fs, where the bank holds a partial to 0.1 cent and 1% of its T60.
@@ -86,6 +92,7 @@ int piano_string_modes(const PianoString& row, double fs_hz) noexcept {
 
 // -- The storage --------------------------------------------------------------------------------------------
 
+/// What init takes from the arena for the same keys: its two loops, counting.
 std::size_t PianoStringTable::required_bytes(const PianoSpec& spec) noexcept {
   std::size_t b = 0;
   for (const PianoKeySpec& k : spec.keys) {
@@ -98,6 +105,7 @@ std::size_t PianoStringTable::required_bytes(const PianoSpec& spec) noexcept {
   return b;
 }
 
+/// The columns of every row of every key that is there, zeroed; all rows empty again if they do not fit.
 Status PianoStringTable::init(Arena& arena, const PianoSpec& spec) noexcept {
   for (auto& key : row_)
     for (auto& unison : key)
@@ -112,7 +120,7 @@ Status PianoStringTable::init(Arena& arena, const PianoSpec& spec) noexcept {
         const auto n = static_cast<std::size_t>(partials(key, i, pol));
         PianoString& row = row_[k][i][pol];
         for (std::span<double>* x : {&row.freq_hz, &row.decay_per_s, &row.mass_kg, &row.boundary_kg,
-                                     &row.hammer, &row.damper, &row.pickup})
+                                     &row.hammer, &row.damper, &row.damper_rest, &row.pickup})
           *x = arena.alloc<double>(n);
       }
   }
@@ -125,6 +133,8 @@ Status PianoStringTable::init(Arena& arena, const PianoSpec& spec) noexcept {
 
 // -- The formulas -------------------------------------------------------------------------------------------
 
+/// One row: partial by partial the string's own numbers and its weight at each place, then what belongs to
+/// the string as a whole.
 void make_piano_string(const StringKeySpec& key, int unison, int polarization, double damper_strength,
                        PianoString& row) noexcept {
   const StringPhysics s = StringKey<double>::polarized(key, unison, polarization);
@@ -133,8 +143,10 @@ void make_piano_string(const StringKeySpec& key, int unison, int polarization, d
   // over it, a damper takes energy wherever it moves (string_modes.hpp has both weights).
   const double hammer_h = 0.5 * key.hammer.width_m / length;
   const double damper_h = 0.5 * key.damper.width_m / length;
-  const SpanSigns signs =
-      key.damper.has_damper ? span_rms_signs(s, key.damper.position, damper_h) : SpanSigns{};
+  const bool pair = key.damper.two_points;
+  const SpanSigns signs = !key.damper.has_damper ? SpanSigns{}
+                          : pair                 ? span_rest_signs(s, key.damper.position, damper_h)
+                                                 : span_rms_signs(s, key.damper.position, damper_h);
   for (int k = 0; k < row.modes(); ++k) {
     const auto i = static_cast<std::size_t>(k);
     const int n = k + 1;
@@ -144,9 +156,13 @@ void make_piano_string(const StringKeySpec& key, int unison, int polarization, d
     row.mass_kg[i] = p.mass_kg;
     row.boundary_kg[i] = p.boundary_kg;
     row.hammer[i] = span_averaged_weight(p.wave, p.phase, key.hammer.strike_position, hammer_h);
-    row.damper[i] = key.damper.has_damper
-                        ? signs.of(n) * span_rms_weight(p.wave, p.phase, key.damper.position, damper_h)
-                        : 0.0;
+    row.damper[i] = row.damper_rest[i] = 0.0;
+    if (key.damper.has_damper) {  // set_loss_span_pair's weights, or set_loss_span_port's
+      const double x = key.damper.position;
+      row.damper[i] = pair ? span_averaged_weight(p.wave, p.phase, x, damper_h)
+                           : signs.of(n) * span_rms_weight(p.wave, p.phase, x, damper_h);
+      if (pair) row.damper_rest[i] = signs.of(n) * span_rest_weight(p.wave, p.phase, x, damper_h);
+    }
     row.pickup[i] = std::sin(p.wave * key.pickup_position + p.phase);
   }
   row.boundary_mass_kg = string_end_mass_kg(s);
@@ -154,6 +170,7 @@ void make_piano_string(const StringKeySpec& key, int unison, int polarization, d
   row.hammer_psi = key.hammer.strike_position;
   row.hammer_give_m_n = string_give(s, key.hammer.strike_position, hammer_h);
   row.damper_psi = key.damper.has_damper ? key.damper.position : 0.0;
+  row.damper_rest_psi = key.damper.has_damper && pair ? damper_h / std::numbers::sqrt3 : 0.0;
   row.pickup_psi = key.pickup_position;
   row.damper_full_kg_s =
       key.damper.has_damper
@@ -161,6 +178,8 @@ void make_piano_string(const StringKeySpec& key, int unison, int polarization, d
           : 0.0;
 }
 
+/// Every row, and each one checked: a specification that gives no string is refused here, before any is
+/// built.
 Status make_piano_strings(const PianoSpec& spec, Arena& arena, PianoStringTable& table) noexcept {
   if (const Status st = table.init(arena, spec); st != Status::ok) return st;
   for (int k = 0; k < PianoStringTable::kKeys; ++k) {

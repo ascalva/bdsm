@@ -1,6 +1,5 @@
-// -- Tests / Damper pair: a damper's felt at two points of its string
-// ---------------------------------------- OBJECT:    a dashpot with two points (CBDashpot::pair, CBString),
-// the weights that a felt gives them
+// -- Tests / Damper pair: a felt that the string feels at two points -------------------------------------
+// OBJECT:    a dashpot with two points (CBDashpot::pair, CBString), the weights that a felt gives them
 //            (string_modes.hpp: set_loss_span_pair) and configure_damper's pair.
 // INVARIANT: what the overviews of cb_string.hpp ("A pair") and string_modes.hpp say of them.
 // ENFORCED:  test: this file, in the default test run.

@@ -2,8 +2,10 @@
 // Dampers (ADR-0002 Q3, B5, B8-B11, B14, B15): data and wiring, no damper physics of their own.
 //
 // The physics is the generic dashpot of CBString (cb_string.hpp): e_d = -c fbar_d on an interior
-// port whose weights are the mode shapes' root mean squares over the felt's length
-// (set_loss_span_port), eliminated inside the string's hybrid relation. This file only wires data to it:
+// port whose weights are the mode shapes' averages over the felt's length, and with the same c on a second
+// port that has what the averages leave (set_loss_span_pair; with DamperKeySpec::two_points false one port
+// with the root mean squares, set_loss_span_port), eliminated inside the string's hybrid relation. This file
+// only wires data to it:
 //   - the per-key table (DamperKeySpec, default_piano_damper: placeholders, every column a
 //     parameter): felt position 0.12-0.14 L, a felt 60 mm long in the bass and 48 to 34 mm above, a
 //     damped T60 from 0.5 s at A0 to 0.1 s at F6, and no damper from F#6 (MIDI 90-108, B14);
@@ -48,6 +50,9 @@ struct DamperKeySpec {
   /// this then gives them a port more. False: the one point, a little cheaper, which ties the partials
   /// together as a real felt does not.
   bool two_points = true;
+
+  /// The interior ports it takes on each string: 0 without a damper, else its points.
+  [[nodiscard]] constexpr int ports() const noexcept { return has_damper ? (two_points ? 2 : 1) : 0; }
 };
 
 /// The placeholder table: position from 0.12 L at A0 (21) to 0.14 L at F6 (89), linear in the
