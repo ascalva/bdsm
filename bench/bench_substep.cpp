@@ -18,22 +18,24 @@
 //            and key_chord.hpp (the keys timed here); ADR-0002 6; bench_job.cpp (BM_JobChord, the chord of
 //            BM_TopChordFF/10/1 cut into jobs).
 //
-// Why keys are sub-stepped. A felt hammer touches a high string for a millisecond or less: struck loudly, 34
-// samples at C7 and 23 at C8 (48 kHz; ADR-0002 6.1). One step per sample is too coarse for so short a
-// contact, and the strike's spectrum comes out wrong. So such a key runs its hammer, the modes of its strings
-// and its contacts in K equal sub-steps per sample, in a small cluster of its own at K times the rate, while
-// the soundboard, the other keys and the strings' ends on the bridge stay at the host's rate. A measured
-// table (substep_table.hpp) gives each key its K.
+// Why keys are sub-stepped. A felt hammer touches a high string for a millisecond or less: struck loudly, 26
+// samples at C7 and 15 at C8 (48 kHz; see also ADR-0002 6.1). One step per sample is too coarse for so short
+// a contact, and the strike's spectrum comes out wrong. So such a key runs its hammer, the modes of its
+// strings and its contacts in K equal sub-steps per sample, in a small cluster of its own at K times the
+// rate, while the soundboard, the other keys and the strings' ends on the bridge stay at the host's rate. A
+// measured table (substep_table.hpp) gives each key its K.
 //
 // Two kinds of samples. While no contact of the key is closed, or can close before the sample ends, the K
 // sub-steps of a mode are one fixed 2 x 2 map, applied once: the idle step. (A pressed damper couples the
 // modes, which adds K terms to the map.) A key that nothing touches is quiet: a bound found once shows for
 // many samples ahead that no contact can close, and its idle step leaves out the look for one, and whatever
 // nobody reads. That is the short path; its bits are the idle step's. Otherwise the K sub-steps are run one
-// by one, each with its contact solve, and run again, up to four times in all, until the contact forces fit
-// the motion that the bridge's solve then gives: the active step. An active step costs many times an idle
-// one, and a chord's keys are all active in the same samples. So the entries time the two apart, and the
-// chord by its worst block.
+// by one, each with its contact solve: the active step. Once is enough, since what the hammer and the damper
+// do in a sample does not depend on how the bridge moves in it (substep.hpp, "A lever per sub-step"). (Where
+// it does, close to a string's end or without the added partial, the K are run again, up to four times in
+// all, until the contact forces fit the motion that the bridge's solve then gives.) An active step costs many
+// times an idle one, and a chord's keys are all active in the same samples. So the entries time the two
+// apart, and the chord by its worst block.
 //
 //   entry, arguments                     one iteration             argument values
 //   BM_SubsteppedKey/K/mode              48 samples; in mode 1,    C7 with its three strings. K = 0 (the
@@ -65,7 +67,7 @@
 //   2     a loud throw against strings whose damper presses, and the 192 samples after it
 //   3     one damper update that commits "lifted", as a note-on's lift does, on strings that are lifted
 //         already
-//   4     one damper update that commits another pressed value, which moves the bridge's solve too
+//   4     one damper update that commits another pressed value
 //
 //   counter             what it says
 //   core_share_48k      BM_SubsteppedKey, mode 0: the share of one core the key needs in real time at 48 kHz
@@ -137,7 +139,7 @@ benchmark::Counter per_sample(const benchmark::State& state, double samples_per_
 /// keys of BM_DampedSubsteppedKey do ring.
 ///
 /// range(1) = 1: a throw at velocity 127 and the next 192 samples (4 ms): two samples of flight, the contact
-/// (34 samples at the host's rate with three strings: ADR-0002 6.1), then idle steps. Each window starts on
+/// (26 samples at the host's rate with three strings), then idle steps. Each window starts on
 /// strings that still ring from the one before. Not timed: the building.
 void BM_SubsteppedKey(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -179,13 +181,13 @@ constexpr int kChordBlock = 128;  ///< samples of the timed block: 2.667 ms
 /// samples, on the bridge of the soundboard of 81 modes with its high-band elements (KeyChord; no
 /// reverberant tail or microphones). range(1) = 0: every key at the host's rate, the cost without
 /// sub-stepping; 1: each key with the K the table gives it at 48 kHz for a tolerance of 1 dB (every octave
-/// band of the strike within 1 dB of the same strike in many more sub-steps), from C8 down 4, 5, 4, 4, then 3
-/// for the six others (the table of 2026-12-07).
+/// band of the strike within 1 dB of the same strike in many more sub-steps), from C8 down 2, 3, then 2 for
+/// seven keys, and 3 (the table of 2026-12-24).
 ///
 /// Timed: the strikes and that one block, by the entry's own clock, because it needs every block's time for
-/// the worst one. The hammers are back and caught inside it, some 115 samples after the throw. Not timed: the
-/// 8 blocks (21 ms) after it, in which the strings ring on. So the timed blocks are alike but not identical.
-/// n = 0 is the block of a silent chord of one key.
+/// the worst one. The hammers leave their strings well inside it and are caught just after it, some 145
+/// samples after the throw. Not timed: the 8 blocks (21 ms) after it, in which the strings ring on. So the
+/// timed blocks are alike but not identical. n = 0 is the block of a silent chord of one key.
 void BM_TopChordFF(benchmark::State& state) {
   pm::DenormalGuard guard;
   const int n = static_cast<int>(state.range(0));
@@ -212,8 +214,8 @@ void BM_TopChordFF(benchmark::State& state) {
   double worst_s = 0.0;
   std::clock_t worst_cpu = 0;
   std::uint64_t runs_max = 0;
-  // The runs of K sub-steps so far, over the keys that are sub-stepped. A sample in which a key is active
-  // takes one run or more.
+  // The runs of K sub-steps so far, over the keys that are sub-stepped: one for a sample in which a key is
+  // active.
   const auto runs = [&chord, &cs]() {
     std::uint64_t r = 0;
     for (int k = 0; k < cs.keys; ++k)
@@ -267,8 +269,8 @@ BENCHMARK(BM_TopChordFF)
 ///   matrix, built again, with those numbers of its tables that depend on c; the tables over the modes stay.
 ///   The bridge's own solve is left as it is.
 /// - 4: one damper update that commits a pressed c, 0.5 to 0.8 of the full value, another at each iteration.
-///   The strings' impedances change every time, so the bridge's row is corrected too, and a sub-stepped key
-///   also makes the K efforts of its unit response again (O(K^2)), which c = 0 leaves out.
+///   The strings take a new c every time, which mode 3's do not. The bridge's solve stays as it is here too:
+///   no damper of these keys changes its strings' impedance (cb_string.hpp, "The added partial").
 /// Modes 3 and 4 have no counter: the time printed is one update's.
 void BM_DampedSubsteppedKey(benchmark::State& state) {
   pm::DenormalGuard guard;
