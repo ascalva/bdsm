@@ -200,8 +200,8 @@ constexpr int quiet_ops(int S, int KD) {
   }
 
 // Each kernel in double (d) and float (f). StringLayout's runs: the fused step (one to three
-// ports, every external-effort and effort combination) and the free pass on padded segments,
-// the four-port apply; ModalBank's per-bank free and apply passes with the scalar tail.
+// ports, every external-effort and effort combination) and the free pass on padded segments;
+// ModalBank's per-bank free and apply passes with the scalar tail.
 #define BDSM_GUARD_TYPE(t, T)                                                                      \
   BDSM_GUARD_STEP(bdsm_guard_step_##t##_p1_x0_e0, T, 1, false, false)                                \
   BDSM_GUARD_STEP(bdsm_guard_step_##t##_p1_x0_e1, T, 1, false, true)                                 \
@@ -215,6 +215,10 @@ constexpr int quiet_ops(int S, int KD) {
   BDSM_GUARD_STEP(bdsm_guard_step_##t##_p3_x0_e1, T, 3, false, true)                                 \
   BDSM_GUARD_STEP(bdsm_guard_step_##t##_p3_x1_e0, T, 3, true, false)                                 \
   BDSM_GUARD_STEP(bdsm_guard_step_##t##_p3_x1_e1, T, 3, true, true)                                  \
+  BDSM_GUARD_STEP(bdsm_guard_step_##t##_p4_x0_e0, T, 4, false, false)                                \
+  BDSM_GUARD_STEP(bdsm_guard_step_##t##_p4_x0_e1, T, 4, false, true)                                 \
+  BDSM_GUARD_STEP(bdsm_guard_step_##t##_p4_x1_e0, T, 4, true, false)                                 \
+  BDSM_GUARD_STEP(bdsm_guard_step_##t##_p4_x1_e1, T, 4, true, true)                                  \
   BDSM_GUARD_FREE(bdsm_guard_free_pad_##t##_p1_e0, T, 1, false, false)                               \
   BDSM_GUARD_FREE(bdsm_guard_free_pad_##t##_p1_e1, T, 1, true, false)                                \
   BDSM_GUARD_FREE(bdsm_guard_free_pad_##t##_p2_e0, T, 2, false, false)                               \
@@ -223,8 +227,6 @@ constexpr int quiet_ops(int S, int KD) {
   BDSM_GUARD_FREE(bdsm_guard_free_pad_##t##_p3_e1, T, 3, true, false)                                \
   BDSM_GUARD_FREE(bdsm_guard_free_pad_##t##_p4_e0, T, 4, false, false)                               \
   BDSM_GUARD_FREE(bdsm_guard_free_pad_##t##_p4_e1, T, 4, true, false)                                \
-  BDSM_GUARD_APPLY(bdsm_guard_apply_pad_##t##_p4_e0, T, 4, false, false)                             \
-  BDSM_GUARD_APPLY(bdsm_guard_apply_pad_##t##_p4_e1, T, 4, true, false)                              \
   BDSM_GUARD_FREE(bdsm_guard_free_bank_##t##_p1_e0, T, 1, false, true)                               \
   BDSM_GUARD_FREE(bdsm_guard_free_bank_##t##_p1_e1, T, 1, true, true)                                \
   BDSM_GUARD_FREE(bdsm_guard_free_bank_##t##_p2_e0, T, 2, false, true)                               \
@@ -253,6 +255,10 @@ constexpr int quiet_ops(int S, int KD) {
   BDSM_GUARD_STEP_BLK(bdsm_guard_step_blk_##t##_p3_x0_e1, T, 3, false, true)                         \
   BDSM_GUARD_STEP_BLK(bdsm_guard_step_blk_##t##_p3_x1_e0, T, 3, true, false)                         \
   BDSM_GUARD_STEP_BLK(bdsm_guard_step_blk_##t##_p3_x1_e1, T, 3, true, true)                          \
+  BDSM_GUARD_STEP_BLK(bdsm_guard_step_blk_##t##_p4_x0_e0, T, 4, false, false)                        \
+  BDSM_GUARD_STEP_BLK(bdsm_guard_step_blk_##t##_p4_x0_e1, T, 4, false, true)                         \
+  BDSM_GUARD_STEP_BLK(bdsm_guard_step_blk_##t##_p4_x1_e0, T, 4, true, false)                         \
+  BDSM_GUARD_STEP_BLK(bdsm_guard_step_blk_##t##_p4_x1_e1, T, 4, true, true)                          \
   BDSM_GUARD_FREE_BLK(bdsm_guard_free_blkpad_##t##_p1_e0, T, 1, false)                               \
   BDSM_GUARD_FREE_BLK(bdsm_guard_free_blkpad_##t##_p1_e1, T, 1, true)                                \
   BDSM_GUARD_FREE_BLK(bdsm_guard_free_blkpad_##t##_p2_e0, T, 2, false)                               \
@@ -261,8 +267,6 @@ constexpr int quiet_ops(int S, int KD) {
   BDSM_GUARD_FREE_BLK(bdsm_guard_free_blkpad_##t##_p3_e1, T, 3, true)                                \
   BDSM_GUARD_FREE_BLK(bdsm_guard_free_blkpad_##t##_p4_e0, T, 4, false)                               \
   BDSM_GUARD_FREE_BLK(bdsm_guard_free_blkpad_##t##_p4_e1, T, 4, true)                                \
-  BDSM_GUARD_APPLY_BLK(bdsm_guard_apply_blkpad_##t##_p4_e0, T, 4, false)                             \
-  BDSM_GUARD_APPLY_BLK(bdsm_guard_apply_blkpad_##t##_p4_e1, T, 4, true)                              \
   BDSM_GUARD_FREE_ANY(bdsm_guard_free_blkbank_##t##_p1_e0, T, 1, false)                              \
   BDSM_GUARD_FREE_ANY(bdsm_guard_free_blkbank_##t##_p1_e1, T, 1, true)                               \
   BDSM_GUARD_FREE_ANY(bdsm_guard_free_blkbank_##t##_p2_e0, T, 2, false)                              \
@@ -423,24 +427,24 @@ constexpr int quiet_ops(int S, int KD) {
 #define BDSM_GUARD_PR_PK(F, kind, t, T)                                                                        \
   F(kind, t, T, 1, 1) F(kind, t, T, 2, 1) F(kind, t, T, 2, 2) F(kind, t, T, 3, 1) F(kind, t, T, 3, 2)        \
   F(kind, t, T, 3, 3) F(kind, t, T, 4, 1) F(kind, t, T, 4, 2) F(kind, t, T, 4, 3) F(kind, t, T, 4, 4)
-// What each caller runs: a padded segment, the free pass at every port count, the fused apply at one
-// to three ports and the two-pass apply at four; a bank's own modes (both addressings), the free
-// pass and the two-pass apply at every port count.
+// What each caller runs: a padded segment, the free pass and the fused apply at every port count; a bank's
+// own modes (both addressings), the free pass and the two-pass apply at every port count.
 #define BDSM_GUARD_RANGE_TYPE(t, T)                                                                            \
   BDSM_GUARD_MR_PE(BDSM_GUARD_MRFREE, blkpad, t, T)                                                              \
-  BDSM_GUARD_MRAPPLY(blkpad, t, T, 4, 0) BDSM_GUARD_MRAPPLY(blkpad, t, T, 4, 1)                                  \
   BDSM_GUARD_MRSTEP(blkpad, t, T, 1, 0, 0) BDSM_GUARD_MRSTEP(blkpad, t, T, 1, 0, 1)                              \
   BDSM_GUARD_MRSTEP(blkpad, t, T, 1, 1, 0) BDSM_GUARD_MRSTEP(blkpad, t, T, 1, 1, 1)                              \
   BDSM_GUARD_MRSTEP(blkpad, t, T, 2, 0, 0) BDSM_GUARD_MRSTEP(blkpad, t, T, 2, 0, 1)                              \
   BDSM_GUARD_MRSTEP(blkpad, t, T, 2, 1, 0) BDSM_GUARD_MRSTEP(blkpad, t, T, 2, 1, 1)                              \
   BDSM_GUARD_MRSTEP(blkpad, t, T, 3, 0, 0) BDSM_GUARD_MRSTEP(blkpad, t, T, 3, 0, 1)                              \
   BDSM_GUARD_MRSTEP(blkpad, t, T, 3, 1, 0) BDSM_GUARD_MRSTEP(blkpad, t, T, 3, 1, 1)                              \
+  BDSM_GUARD_MRSTEP(blkpad, t, T, 4, 0, 0) BDSM_GUARD_MRSTEP(blkpad, t, T, 4, 0, 1)                              \
+  BDSM_GUARD_MRSTEP(blkpad, t, T, 4, 1, 0) BDSM_GUARD_MRSTEP(blkpad, t, T, 4, 1, 1)                              \
   BDSM_GUARD_PR_PK(BDSM_GUARD_PRFREE, blkpad, t, T)                                                              \
-  BDSM_GUARD_PRAPPLY(blkpad, t, T, 4, 1) BDSM_GUARD_PRAPPLY(blkpad, t, T, 4, 2)                                  \
-  BDSM_GUARD_PRAPPLY(blkpad, t, T, 4, 3) BDSM_GUARD_PRAPPLY(blkpad, t, T, 4, 4)                                  \
   BDSM_GUARD_PRSTEP(blkpad, t, T, 1, 1) BDSM_GUARD_PRSTEP(blkpad, t, T, 2, 1)                                    \
   BDSM_GUARD_PRSTEP(blkpad, t, T, 2, 2) BDSM_GUARD_PRSTEP(blkpad, t, T, 3, 1)                                    \
   BDSM_GUARD_PRSTEP(blkpad, t, T, 3, 2) BDSM_GUARD_PRSTEP(blkpad, t, T, 3, 3)                                    \
+  BDSM_GUARD_PRSTEP(blkpad, t, T, 4, 1) BDSM_GUARD_PRSTEP(blkpad, t, T, 4, 2)                                    \
+  BDSM_GUARD_PRSTEP(blkpad, t, T, 4, 3) BDSM_GUARD_PRSTEP(blkpad, t, T, 4, 4)                                    \
   BDSM_GUARD_MR_PE(BDSM_GUARD_MRFREE, bank, t, T) BDSM_GUARD_MR_PE(BDSM_GUARD_MRAPPLY, bank, t, T)                   \
   BDSM_GUARD_PR_PK(BDSM_GUARD_PRFREE, bank, t, T) BDSM_GUARD_PR_PK(BDSM_GUARD_PRAPPLY, bank, t, T)                   \
   BDSM_GUARD_MR_PE(BDSM_GUARD_MRFREE, blkbank, t, T) BDSM_GUARD_MR_PE(BDSM_GUARD_MRAPPLY, blkbank, t, T)             \
@@ -479,7 +483,7 @@ namespace {
         (Tail) ? -1 : scalar_budget(P)                                                                       \
   }
 // The blocked kernels, with the same minima (step: StringLayout's runs; blkpad: its padded free
-// pass and four-port apply; blkbank: a layout string's own bank, with the tail).
+// pass; blkbank: a layout string's own bank, with the tail).
 #define BDSM_STEP_BLK_ENTRY(t, T, P, X, E)                            \
   Entry {                                                             \
     "bdsm_guard_step_blk_" #t "_p" #P "_x" #X "_e" #E,                \
@@ -506,11 +510,12 @@ namespace {
       BDSM_STEP_BLK_ENTRY(t, T, 2, 1, 0), BDSM_STEP_BLK_ENTRY(t, T, 2, 1, 1),                           \
       BDSM_STEP_BLK_ENTRY(t, T, 3, 0, 0), BDSM_STEP_BLK_ENTRY(t, T, 3, 0, 1),                           \
       BDSM_STEP_BLK_ENTRY(t, T, 3, 1, 0), BDSM_STEP_BLK_ENTRY(t, T, 3, 1, 1),                           \
+      BDSM_STEP_BLK_ENTRY(t, T, 4, 0, 0), BDSM_STEP_BLK_ENTRY(t, T, 4, 0, 1),                           \
+      BDSM_STEP_BLK_ENTRY(t, T, 4, 1, 0), BDSM_STEP_BLK_ENTRY(t, T, 4, 1, 1),                           \
       BDSM_FREE_BLK_ENTRY(blkpad, t, T, 1, 0, false), BDSM_FREE_BLK_ENTRY(blkpad, t, T, 1, 1, false),   \
       BDSM_FREE_BLK_ENTRY(blkpad, t, T, 2, 0, false), BDSM_FREE_BLK_ENTRY(blkpad, t, T, 2, 1, false),   \
       BDSM_FREE_BLK_ENTRY(blkpad, t, T, 3, 0, false), BDSM_FREE_BLK_ENTRY(blkpad, t, T, 3, 1, false),   \
       BDSM_FREE_BLK_ENTRY(blkpad, t, T, 4, 0, false), BDSM_FREE_BLK_ENTRY(blkpad, t, T, 4, 1, false),   \
-      BDSM_APPLY_BLK_ENTRY(blkpad, t, T, 4, 0, false), BDSM_APPLY_BLK_ENTRY(blkpad, t, T, 4, 1, false), \
       BDSM_FREE_BLK_ENTRY(blkbank, t, T, 1, 0, true), BDSM_FREE_BLK_ENTRY(blkbank, t, T, 1, 1, true),   \
       BDSM_FREE_BLK_ENTRY(blkbank, t, T, 2, 0, true), BDSM_FREE_BLK_ENTRY(blkbank, t, T, 2, 1, true),   \
       BDSM_FREE_BLK_ENTRY(blkbank, t, T, 3, 0, true), BDSM_FREE_BLK_ENTRY(blkbank, t, T, 3, 1, true),   \
@@ -524,19 +529,20 @@ namespace {
       BDSM_STEP_ENTRY(t, T, 1, 1, 1), BDSM_STEP_ENTRY(t, T, 2, 0, 0), BDSM_STEP_ENTRY(t, T, 2, 0, 1), \
       BDSM_STEP_ENTRY(t, T, 2, 1, 0), BDSM_STEP_ENTRY(t, T, 2, 1, 1), BDSM_STEP_ENTRY(t, T, 3, 0, 0), \
       BDSM_STEP_ENTRY(t, T, 3, 0, 1), BDSM_STEP_ENTRY(t, T, 3, 1, 0), BDSM_STEP_ENTRY(t, T, 3, 1, 1), \
-      BDSM_FREE_ENTRY(pad, t, T, 1, 0, false), BDSM_FREE_ENTRY(pad, t, T, 1, 1, false),               \
-      BDSM_FREE_ENTRY(pad, t, T, 2, 0, false), BDSM_FREE_ENTRY(pad, t, T, 2, 1, false),               \
-      BDSM_FREE_ENTRY(pad, t, T, 3, 0, false), BDSM_FREE_ENTRY(pad, t, T, 3, 1, false),               \
-      BDSM_FREE_ENTRY(pad, t, T, 4, 0, false), BDSM_FREE_ENTRY(pad, t, T, 4, 1, false),               \
-      BDSM_APPLY_ENTRY(pad, t, T, 4, 0, false), BDSM_APPLY_ENTRY(pad, t, T, 4, 1, false),             \
-      BDSM_FREE_ENTRY(bank, t, T, 1, 0, true), BDSM_FREE_ENTRY(bank, t, T, 1, 1, true),               \
-      BDSM_FREE_ENTRY(bank, t, T, 2, 0, true), BDSM_FREE_ENTRY(bank, t, T, 2, 1, true),               \
-      BDSM_FREE_ENTRY(bank, t, T, 3, 0, true), BDSM_FREE_ENTRY(bank, t, T, 3, 1, true),               \
-      BDSM_FREE_ENTRY(bank, t, T, 4, 0, true), BDSM_FREE_ENTRY(bank, t, T, 4, 1, true),               \
-      BDSM_APPLY_ENTRY(bank, t, T, 1, 0, true), BDSM_APPLY_ENTRY(bank, t, T, 1, 1, true),             \
-      BDSM_APPLY_ENTRY(bank, t, T, 2, 0, true), BDSM_APPLY_ENTRY(bank, t, T, 2, 1, true),             \
-      BDSM_APPLY_ENTRY(bank, t, T, 3, 0, true), BDSM_APPLY_ENTRY(bank, t, T, 3, 1, true),             \
-      BDSM_APPLY_ENTRY(bank, t, T, 4, 0, true), BDSM_APPLY_ENTRY(bank, t, T, 4, 1, true)
+      BDSM_STEP_ENTRY(t, T, 4, 0, 0), BDSM_STEP_ENTRY(t, T, 4, 0, 1), BDSM_STEP_ENTRY(t, T, 4, 1, 0), \
+      BDSM_STEP_ENTRY(t, T, 4, 1, 1), BDSM_FREE_ENTRY(pad, t, T, 1, 0, false),                        \
+      BDSM_FREE_ENTRY(pad, t, T, 1, 1, false), BDSM_FREE_ENTRY(pad, t, T, 2, 0, false),               \
+      BDSM_FREE_ENTRY(pad, t, T, 2, 1, false), BDSM_FREE_ENTRY(pad, t, T, 3, 0, false),               \
+      BDSM_FREE_ENTRY(pad, t, T, 3, 1, false), BDSM_FREE_ENTRY(pad, t, T, 4, 0, false),               \
+      BDSM_FREE_ENTRY(pad, t, T, 4, 1, false), BDSM_FREE_ENTRY(bank, t, T, 1, 0, true),               \
+      BDSM_FREE_ENTRY(bank, t, T, 1, 1, true), BDSM_FREE_ENTRY(bank, t, T, 2, 0, true),               \
+      BDSM_FREE_ENTRY(bank, t, T, 2, 1, true), BDSM_FREE_ENTRY(bank, t, T, 3, 0, true),               \
+      BDSM_FREE_ENTRY(bank, t, T, 3, 1, true), BDSM_FREE_ENTRY(bank, t, T, 4, 0, true),               \
+      BDSM_FREE_ENTRY(bank, t, T, 4, 1, true), BDSM_APPLY_ENTRY(bank, t, T, 1, 0, true),              \
+      BDSM_APPLY_ENTRY(bank, t, T, 1, 1, true), BDSM_APPLY_ENTRY(bank, t, T, 2, 0, true),             \
+      BDSM_APPLY_ENTRY(bank, t, T, 2, 1, true), BDSM_APPLY_ENTRY(bank, t, T, 3, 0, true),             \
+      BDSM_APPLY_ENTRY(bank, t, T, 3, 1, true), BDSM_APPLY_ENTRY(bank, t, T, 4, 0, true),             \
+      BDSM_APPLY_ENTRY(bank, t, T, 4, 1, true)
 
 // A dot block: one multiply-add per port and vector of its four lanes; it has the scalar tail.
 #define BDSM_DOT_ENTRY(t, T, B)                                                 \
@@ -623,19 +629,20 @@ namespace {
         chunk_vectors<T, P>() * port_range_ops(K, true), BDSM_RANGE_TAIL_##kind ? -1 : scalar_budget(2 * (K))},
 #define BDSM_RANGE_ENTRIES(t, T)                                                                             \
   BDSM_GUARD_MR_PE(BDSM_MRFREE_ENTRY, blkpad, t, T)                                                            \
-  BDSM_MRAPPLY_ENTRY(blkpad, t, T, 4, 0) BDSM_MRAPPLY_ENTRY(blkpad, t, T, 4, 1)                                \
   BDSM_MRSTEP_ENTRY(blkpad, t, T, 1, 0, 0) BDSM_MRSTEP_ENTRY(blkpad, t, T, 1, 0, 1)                            \
   BDSM_MRSTEP_ENTRY(blkpad, t, T, 1, 1, 0) BDSM_MRSTEP_ENTRY(blkpad, t, T, 1, 1, 1)                            \
   BDSM_MRSTEP_ENTRY(blkpad, t, T, 2, 0, 0) BDSM_MRSTEP_ENTRY(blkpad, t, T, 2, 0, 1)                            \
   BDSM_MRSTEP_ENTRY(blkpad, t, T, 2, 1, 0) BDSM_MRSTEP_ENTRY(blkpad, t, T, 2, 1, 1)                            \
   BDSM_MRSTEP_ENTRY(blkpad, t, T, 3, 0, 0) BDSM_MRSTEP_ENTRY(blkpad, t, T, 3, 0, 1)                            \
   BDSM_MRSTEP_ENTRY(blkpad, t, T, 3, 1, 0) BDSM_MRSTEP_ENTRY(blkpad, t, T, 3, 1, 1)                            \
+  BDSM_MRSTEP_ENTRY(blkpad, t, T, 4, 0, 0) BDSM_MRSTEP_ENTRY(blkpad, t, T, 4, 0, 1)                            \
+  BDSM_MRSTEP_ENTRY(blkpad, t, T, 4, 1, 0) BDSM_MRSTEP_ENTRY(blkpad, t, T, 4, 1, 1)                            \
   BDSM_GUARD_PR_PK(BDSM_PRFREE_ENTRY, blkpad, t, T)                                                            \
-  BDSM_PRAPPLY_ENTRY(blkpad, t, T, 4, 1) BDSM_PRAPPLY_ENTRY(blkpad, t, T, 4, 2)                                \
-  BDSM_PRAPPLY_ENTRY(blkpad, t, T, 4, 3) BDSM_PRAPPLY_ENTRY(blkpad, t, T, 4, 4)                                \
   BDSM_PRSTEP_ENTRY(blkpad, t, T, 1, 1) BDSM_PRSTEP_ENTRY(blkpad, t, T, 2, 1)                                  \
   BDSM_PRSTEP_ENTRY(blkpad, t, T, 2, 2) BDSM_PRSTEP_ENTRY(blkpad, t, T, 3, 1)                                  \
   BDSM_PRSTEP_ENTRY(blkpad, t, T, 3, 2) BDSM_PRSTEP_ENTRY(blkpad, t, T, 3, 3)                                  \
+  BDSM_PRSTEP_ENTRY(blkpad, t, T, 4, 1) BDSM_PRSTEP_ENTRY(blkpad, t, T, 4, 2)                                  \
+  BDSM_PRSTEP_ENTRY(blkpad, t, T, 4, 3) BDSM_PRSTEP_ENTRY(blkpad, t, T, 4, 4)                                  \
   BDSM_GUARD_MR_PE(BDSM_MRFREE_ENTRY, bank, t, T) BDSM_GUARD_MR_PE(BDSM_MRAPPLY_ENTRY, bank, t, T)                 \
   BDSM_GUARD_PR_PK(BDSM_PRFREE_ENTRY, bank, t, T) BDSM_GUARD_PR_PK(BDSM_PRAPPLY_ENTRY, bank, t, T)                 \
   BDSM_GUARD_MR_PE(BDSM_MRFREE_ENTRY, blkbank, t, T) BDSM_GUARD_MR_PE(BDSM_MRAPPLY_ENTRY, blkbank, t, T)           \
