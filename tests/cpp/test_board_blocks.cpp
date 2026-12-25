@@ -6,7 +6,7 @@
 //            listener meets, the rows' speeds and the sound.
 // ENFORCED:  by construction (each case names its bound, and what was measured on 2026-12-25 beside it).
 // SEE:       ADR-0017 3.2, 9 (LV1 to LV3) and A.3, A.4 (what blocks have to keep); board_blocks.hpp;
-//            test_modal_bank.cpp (the bank); test_bridge.cpp (the bridge).
+//            exact/dd.hpp (the 32 digits); test_modal_bank.cpp (the bank); test_bridge.cpp (the bridge).
 //
 // Why it matters. In exact arithmetic a board in blocks is the board. Nothing in its code looks like the
 // bank's, though: tables of powers and of answers stand where the bank has one line for each mode. A table
@@ -41,6 +41,8 @@
 #include "bdsm/resonators/mode_design.hpp"
 #include "bdsm/rt/arena.hpp"
 
+#include "exact/dd.hpp"
+
 // A build with a sanitizer (clang's spelling, then GCC's) takes some 70 times as long, and what it looks for
 // shows in the first blocks: there every run is a twentieth as long, and the largest board has fewer modes.
 #if defined(__has_feature)
@@ -67,6 +69,7 @@ using bdsm::BridgeSource;
 using bdsm::ModeCoeffs;
 using bdsm::RowElement;
 using bdsm::Status;
+using bdsmtest::exact::dd;  // not la::Dd, which the blocks' tables are made with: a mistake there must show
 constexpr double kTwoPi = 2.0 * std::numbers::pi;
 
 // ===========================================================================================================
@@ -335,47 +338,28 @@ TEMPLATE_TEST_CASE_SIG("board blocks: a board of many rows", "[board_blocks]", (
 // Against the exact step
 // ===========================================================================================================
 
-/// A sum of two doubles, some 32 digits: what the exact step is worked out in. (Not la::Dd, which the
-/// blocks' tables are made with: a mistake there must not be made here too.)
-struct Two {
-  double hi = 0.0, lo = 0.0;
-};
-Two sum(double a, double b) {
-  const double s = a + b, bb = s - a;
-  return {s, (a - (s - bb)) + (b - bb)};
-}
-Two operator+(Two a, Two b) {
-  const Two s = sum(a.hi, b.hi), t = sum(a.lo, b.lo);
-  const Two u = sum(s.hi, s.lo + t.hi);
-  return sum(u.hi, u.lo + t.lo);
-}
-Two operator*(Two a, double b) {
-  const double p = a.hi * b;
-  return sum(p, std::fma(a.hi, b, -p) + a.lo * b);
-}
-
-/// The bank's step for every mode in Two: v+ = v - c_q (q + h v) - delta v + y0 u, q+ = q + h (v + v+), from
-/// coefficients, weights and forces taken as exact. The rows' speeds, without elements.
+/// The bank's step for every mode in numbers of 32 digits: v+ = v - c_q (q + h v) - delta v + y0 u, q+ = q +
+/// h (v + v+), from coefficients, weights and forces taken as exact. The rows' speeds, without elements.
 struct ExactBoard {
   const bdsm::ModalBank<double>& bank;
   double h;
-  std::vector<Two> q, v;
+  std::vector<dd> q, v;
   explicit ExactBoard(const bdsm::ModalBank<double>& b) : bank(b), h(0.5 * b.step()) {
-    for (int n = 0; n < b.modes(); ++n) q.push_back({b.position(n), 0.0}), v.push_back({b.velocity(n), 0.0});
+    for (int n = 0; n < b.modes(); ++n) q.push_back(b.position(n)), v.push_back(b.velocity(n));
   }
   void step(std::span<const double> e) {
     for (std::size_t n = 0; n < q.size(); ++n) {
       const int i = static_cast<int>(n);
-      Two u;
-      for (std::size_t r = 0; r < e.size(); ++r) u = u + Two{bank.weight(static_cast<int>(r), i), 0.0} * e[r];
-      const Two v1 = v[n] + (q[n] + v[n] * h) * -bank.c_q(i) + v[n] * -bank.delta(i) + u * bank.y0(i);
+      dd u;
+      for (std::size_t r = 0; r < e.size(); ++r) u += dd(bank.weight(static_cast<int>(r), i)) * e[r];
+      const dd v1 = v[n] + (q[n] + v[n] * h) * -bank.c_q(i) + v[n] * -bank.delta(i) + u * bank.y0(i);
       q[n] = q[n] + (v[n] + v1) * h;
       v[n] = v1;
     }
   }
   [[nodiscard]] double speed(int r) const {
-    Two s;
-    for (std::size_t n = 0; n < v.size(); ++n) s = s + v[n] * bank.weight(r, static_cast<int>(n));
+    dd s;
+    for (std::size_t n = 0; n < v.size(); ++n) s += v[n] * bank.weight(r, static_cast<int>(n));
     return s.hi;
   }
 };
@@ -547,15 +531,15 @@ TEST_CASE("board blocks: the parts in any order and on any thread", "[board_bloc
 // rows, and the rows with the modes. Over ten seconds the sum of all moves of a row is its speed, and at
 // every control tick the speeds carried from the forces are found where the modes have them. Method: the
 // moves are summed with their rounding, so that the test adds none of its own. Measured, as shares of the
-// largest speed: 2.1e-16 and 2.5e-16. (A board that forgets at a tick what it last told the rows: 4.8e-15 for
-// the first. One that drops the rounding instead of carrying it: 5.6e-16 for the second. Speeds made anew by
-// plain sums, 3.4e-16, are too close to be told apart here.)
+// largest speed: 3.3e-16 and 2.3e-16. (A board that forgets at a tick what it last told the rows: 2.4e-15 for
+// the first. One that drops the rounding instead of carrying it: 6.0e-16 for the second. Speeds made anew by
+// plain sums, 2.6e-16, are too close to be told apart here.)
 TEST_CASE("board blocks: the sum of a row's moves is its speed, and the modes'", "[board_blocks]") {
   SimpleBoard<double> s(48000.0);
   Blocks<16> blocks(BridgeSource<double>(s.bridge, s.d));
   Forces forces(3, 48000.0);
   std::vector<double> a(32), e(32);
-  std::vector<Two> total(32);
+  std::vector<dd> total(32);
   double most = 0.0, worst = 0.0, correction = 0.0;
   for (int k = 0; k < 30000 / kShorter; ++k) {
     if (forces.t > 96000) forces.t = 0;  // struck again every two seconds
@@ -566,8 +550,8 @@ TEST_CASE("board blocks: the sum of a row's moves is its speed, and the modes'",
       blocks->free_moves(a.data());
       blocks->push(e.data());
       for (int i = 0; i < 32; ++i) {
-        Two& x = total[static_cast<std::size_t>(i)];
-        x = x + Two{blocks->move(i), 0.0};
+        dd& x = total[static_cast<std::size_t>(i)];
+        x += blocks->move(i);
         most = std::max(most, std::fabs(x.hi));
       }
     }
