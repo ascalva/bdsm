@@ -14,7 +14,8 @@
 //
 //   1. Whole numbers. Products and sums of integers below 2^53 have at most 106 bits. 128-bit integers know
 //      them exactly, and the pair must hold every bit.
-//   2. A constant with known digits. e = 1 + 1/1! + 1/2! + ... uses the sum and the quotient 28 times over, and
+//   2. A constant with known digits. e = 1 + 1/1! + 1/2! + ... uses the sum and the quotient 28 times over,
+//   and
 //      its first 32 digits are in every table.
 //   3. Identities: (a / b) b = a, (a + b) - a = b where 32 digits suffice and 16 do not.
 //   4. A power of a matrix against the product written out factor by factor, and against a rotation, whose
@@ -36,7 +37,8 @@ using bdsm::la::Dd2x2;
 constexpr double kU = 0x1p-53;             ///< the largest relative error of one rounding
 constexpr double kBound = 16.0 * kU * kU;  ///< the file's bound on one operation
 
-/// |a - b| as a double: the difference of two pairs is formed with its error, so it is good to its own digits.
+/// |a - b| as a double: the difference of two pairs is formed with its error, so it is good to its own
+/// digits.
 double distance(Dd a, Dd b) {
   const Dd d = a - b;
   return std::fabs(d.hi + d.lo);
@@ -47,8 +49,8 @@ bool normalized(Dd a) { return a.hi + a.lo == a.hi; }
 
 }  // namespace
 
-// Claim: two_sum and two_product lose nothing: the pair is the exact result. Method: random whole numbers of up
-// to 53 bits, whose sums and products a 128-bit integer holds exactly.
+// Claim: two_sum and two_product lose nothing: the pair is the exact result. Method: random whole numbers of
+// up to 53 bits, whose sums and products a 128-bit integer holds exactly.
 TEST_CASE("dd: the error of a sum and of a product is found exactly", "[dd]") {
   std::mt19937_64 rng(17);
   int inexact = 0;
@@ -87,8 +89,8 @@ TEST_CASE("dd: the series of e gives its 32 digits", "[dd]") {
   CHECK(distance(sum, e) < 28.0 * kBound * 2.72);  // one bound per term; the rest of the series is below it
 }
 
-// Claim: each operation stays within its bound, also where 16 digits would lose everything. Method: identities
-// on random numbers, and on two that differ in the 20th digit only.
+// Claim: each operation stays within its bound, also where 16 digits would lose everything. Method:
+// identities on random numbers, and on two that differ in the 20th digit only.
 TEST_CASE("dd: the operations undo each other to 32 digits", "[dd]") {
   std::mt19937_64 rng(3);
   std::uniform_real_distribution<double> u(0.5, 2.0);
@@ -107,8 +109,8 @@ TEST_CASE("dd: the operations undo each other to 32 digits", "[dd]") {
   CHECK(distance((near * near - Dd(1.0)) / Dd(1e-20), Dd(2.0)) < 1e-10);
 }
 
-// Claim: power(x, k) is x k times. Method: a map that is close to one of a partial's steps, multiplied out; and
-// a rotation by an eighth of a circle, whose eighth power is the identity and whose fourth is minus it.
+// Claim: power(x, k) is x k times. Method: a map that is close to one of a partial's steps, multiplied out;
+// and a rotation by an eighth of a circle, whose eighth power is the identity and whose fourth is minus it.
 TEST_CASE("dd: the power of a map is the map repeated", "[dd]") {
   Dd2x2 x;
   x.qq = 0.98, x.qv = 1e-5, x.vq = -3.9e3, x.vv = Dd(0.98) - Dd(1e-4);
