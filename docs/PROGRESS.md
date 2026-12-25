@@ -1209,6 +1209,93 @@ rows, as a time a sample and as a share of the period. `bench/night.sh` measures
 note finds it in jobs again, with the same bits.
 
 **Measured** in the night of 23 December, on the tree of before PR #57: P1.5's entry has the numbers (PR #62 and #70).
+### Pools: the first reference to a host's workgroup, off the heap (P6.3's ring; ADR-0003 5.6) — on `m3/p1-2` (PR #50)
+
+When the host's audio device changes, the audio thread takes a reference to the new workgroup and hands it to the
+workers. P6.3 said of that reference: "a retain, no heap". It is true of every one but the first. A retain is a message to
+an Objective-C object, and the first message that a class gets makes the runtime allocate a table for the class: one call of
+the heap, 0.5 us, under a lock, on the audio thread. There is a class for each kind of workgroup.
+
+- **Found** by the engine session, from a test that failed by chance: RealtimeSanitizer is to name the `free` of mutant W15,
+  and named this table's `realloc` instead. It sees that call only now and then, so the ring's own tests had passed.
+- **Now** the message thread does it. At every prepare it makes a workgroup of each kind, retains it and lets it go, a few
+  microseconds in all. The plug-in's ring does the same, through JUCE.
+- **The test** empties the classes' tables, as at a process's start, and counts the heap's calls under the first delivery:
+  one without a prepare, none after it, for all three kinds. W15's test prepares its ring, so that only the `free` is left
+  to name: it was named in 30 of 30 runs, before the change in one of four.
+- **What remains:** code that a program loads later can empty the tables again. Then the next device change takes one such
+  call, unless a prepare came between.
+
+### P1.2: the frozen reference: today's step beside one that does not change (ADR-0003 7.3, 7.4, 9.1; P1's plan) — on `m3/p1-2`
+
+The plan's `ReferenceCluster` (`artifacts/m3/p1/P1-plan.md`, its P1.2), on top of P2 (PR #42). Test code only: no change in
+the core, no `friend` added.
+
+**Why.** Two checks held the exact bits so far, and each has a gap. Leg A compares the job path with the serial step *of
+the same build*: a change that both take, in a kernel, the plan or the contact solve, passes it. Leg B compares two
+builds of two commits and sees such a change, but somebody has to run it by hand, on one machine. ADR-0003 7.3 asks for
+a third: the old step compiled into the test program itself, so that CI holds every commit to it, on each of its
+platforms and compilers.
+
+**What:**
+- *The copy.* `scripts/freeze_reference.py freeze` copies the code of one commit of `main`, T21's scenes and driver and
+  everything of the core that they need, 60 files byte for byte, into `tests/reference/`, with the commit and every
+  file's SHA-256 in a manifest. pytest checks the sums, and CI's lint job fetches the commit and compares with that. The
+  build compiles the copies with the word `pm` replaced by `pm_frozen`, so both versions live in one program. In git they
+  are files that are there already, so the repository does not grow.
+- *The comparison* (`test_t21_frozen`): all 42 scenes of T21's library, stepped by today's serial step and by the
+  frozen one in lockstep, in double and in float, each under flush-to-zero, as the plug-in and pmcore step, and under
+  IEEE (at the short length), audited and plain jobs mixed. Every recorded word of every sample is compared, and the final
+  states. The two sides meet by name: whatever the frozen step records must still be there today, or the run does not
+  start and says what is missing.
+- *Nothing is left out in silence.* A scene or a recorded quantity that is new since the freeze, or a quantity whose
+  meaning changed, fails the test until it is named in one of three lists; the next freeze empties them.
+- *The floating-point mode is held* (`driver.hpp`, so for Leg A too): both sides of a run step on one thread, so a step
+  that leaves flush-to-zero on would change the other side's arithmetic with its own, and their bits would agree. The
+  driver now looks at the control register after every job and fails the run of whoever changed it.
+- *The job path needs no runs of its own here*: Leg A asks the same records of it against the same serial step.
+
+**Result.** The copy is of f335858, from before P2, so this also checks P2 from outside: today's step with its live set
+against the step of before gives no difference on any scene. Nor do strings in another order make one: today's
+`typical_rows` against the frozen `typical`, string by string (eleven lists that follow the plan's own order left out).
+
+**Its teeth.** One bit changed in a solved effort, in a string's last mode or in the sign of a zero force is found at its
+sample, by name and place. The mutants M18 and M19 change a rounding in code that both of Leg A's sides call, so they
+pass there. Here they are found, by one last bit each: at sample 25 in an audit (`top_chord_ff_10`), and at sample 59 in
+an effort (`damped_key_43_k2`).
+
+**What it does not see.** No scene takes linear junctions between ports, a string's sleep, a host rate other than 48 kHz
+or the whole piano, and two states are in no record, the FDN's delay lines and the memory of the bridge's high-pass, which
+show only in what they pass on. The test's header says so.
+
+**What this replaces of the plan.** P3 has built its scene library, records, lockstep driver, injected changes and golden
+runs since, so about half of the step was there. One thing is different from the plan: the reference prepares its scenes
+with frozen code too, where the plan wanted today's prepared cluster cloned into it. So `prepare()`, the plan's build and
+the scenes' own builders are held to their bits as well, and nothing of the cluster has to be opened to a test. The price:
+an approved change of what `prepare()` computes freezes again.
+
+**When to freeze again.** When T21 or its records gain something: in a pull request of its own, from a merge into `main`.
+Each of those has passed the comparison with the old copy, so the old reference and the new agree on everything both have.
+Never to make a comparison pass. A change that is meant to alter bits (Level 1, the discretization, new default data)
+stands in a commit by itself, and the next commit freezes from it.
+
+**Checked by** one adversarial reviewer with faults of its own planted in today's step. No changed bit of a recorded
+quantity got past, but three holes in the check did show, now closed: the floating-point mode above; a run that compared
+nothing passed (a misspelt `PM_T21_SCENE`, a list entry forgotten); and on a pull request a scene ran in one of the two
+modes only, the wired key never in the plug-in's. The eight planted faults that had got past are caught now.
+
+**Tests:** ctest 1002 and pytest 924 passed, 5 skipped, on this Mac, without a warning; one of the 1002 had to be mended
+and was run again by itself: P2's case whose scenes set the floating-point mode themselves, which a run now has to say
+(`RunConfig::holds_mode`). CI's first run found two things that this Mac could not show, both in the tests and mended:
+three places where GCC 14 fears a null pointer, and a case that on x86-64 asked the old floating-point unit for its
+rounding mode, where the driver holds the register of the one that computes.
+
+**What it costs.** The eight cases take 10 to 17 s each on one core, about 110 s together; the nightly runs them at full
+length with two seeds. The build compiles the frozen core and the scenes once more, about a minute of one core. Not
+under ThreadSanitizer or RealtimeSanitizer: the test has no threads.
+
+- Renders: none.
+
 ### P1.5: the measurement night of 23 December 2026: the baseline re-taken, and what the job path costs and gives (ADR-0003 7.5) — on `m3/p1-5-night` (PR #62)
 
 The numbers of record for the engine as P3 and P2 leave it. The script, its tables and how it measures are the entry of PR #43

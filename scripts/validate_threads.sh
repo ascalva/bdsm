@@ -3,7 +3,8 @@
 # OBJECT:    runs pluginval (and, for an AU, auval) on PM Piano in its test mode, where every block is
 #            opened for exactly N threads, and after each run checks that the threads were there.
 # INVARIANT: a run counts only if the validator passed and scripts/check_pool_report.py found the
-#            threads at work; every run is made, and those that failed are named at the end.
+#            threads there and, if it had the 1,000 blocks that can tell, at work (auval's have 25);
+#            every run is made, and those that failed are named at the end.
 # ENFORCED:  test: tests/python/test_validate_threads.py (on a stand-in for the validators); run by CI's
 #            `plugins` job (macOS, Linux) and `scripts/ci_local.sh plugins`.
 # SEE:       plugin/common/thread_settings.hpp (the test mode and its environment variables);

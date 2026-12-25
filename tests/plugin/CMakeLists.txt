@@ -27,10 +27,11 @@ catch_discover_tests(test_plugin DISCOVERY_MODE PRE_TEST TEST_SPEC "[pool]"
                      PROPERTIES LABELS "plugin" RUN_SERIAL TRUE TIMEOUT 900)
 
 # A validator's run in small: the environment asks PM Piano for a pool and a report, a hidden case plays three
-# spans, and the checker of such runs (scripts/check_pool_report.py) reads what it wrote.
+# spans, and the checker of such runs (scripts/check_pool_report.py) reads what it wrote; its few blocks are full
+# of work, so the worker's joins are asked for all the same (--joins-from 1).
 find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
 add_test(NAME plugin_pool_report
-  COMMAND sh -c "rm -rf \"$1\" && mkdir -p \"$1\" && PM_PIANO_TEST_POOL=offline:2 PM_PIANO_POOL_REPORT=\"$1\" \"$2\" \"[.pool-report]\" && \"$3\" \"$4\" \"$1\" --expect any=offline:2"
+  COMMAND sh -c "rm -rf \"$1\" && mkdir -p \"$1\" && PM_PIANO_TEST_POOL=offline:2 PM_PIANO_POOL_REPORT=\"$1\" \"$2\" \"[.pool-report]\" && \"$3\" \"$4\" \"$1\" --expect any=offline:2 --joins-from 1"
           sh "${CMAKE_CURRENT_BINARY_DIR}/pool-report" "$<TARGET_FILE:test_plugin>"
           "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/check_pool_report.py")
 set_tests_properties(plugin_pool_report PROPERTIES LABELS "plugin" RUN_SERIAL TRUE TIMEOUT 300)
