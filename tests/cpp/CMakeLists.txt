@@ -182,7 +182,7 @@ catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # probe's case, whose counts are the whole process's); every case with a TIMEOUT.
 if(TARGET pm_pools_workgroups)
   pm_pools_test_executable(test_workgroups test_workgroups.cpp)
-  target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe)
+  target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe objc)  # objc: its [first] case
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
@@ -323,7 +323,7 @@ if(PM_PYTHON3)
   # P3.4's of the board's ranges, the sub-stepped groups' runs and the trailing output unit, and P3.5's of
   # a split string's units (the P3 plan, "Mutants"): each built from t21/test_t21_mutants.cpp, whose cases
   # pass on the real headers (test_t21_mutants below) and must fail for its mutant (M18 and M19 must pass:
-  # Leg B, scripts/level0, catches those). scripts/mutants/run.sh runs them.
+  # the frozen reference below and Leg B, scripts/level0, catch those). scripts/mutants/run.sh runs them.
   foreach(m M1 M2 M3 M4 M10 M11 M12a M12b M13 M15 M16 M17 M18 M19 M20 M21 M23 M24)
     pm_add_mutant(${m} t21/test_t21_mutants.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -394,7 +394,7 @@ if(PM_PYTHON3)
       pm_add_mutant(${m} test_workgroups.cpp)
     endforeach()
     foreach(m W11 W12 W15 W16)
-      target_link_libraries(mutant_${m} PRIVATE pm::pools_workgroups)
+      target_link_libraries(mutant_${m} PRIVATE pm::pools_workgroups objc)
     endforeach()
     if("realtime" IN_LIST PM_SANITIZE)
       add_test(NAME mutant_W15_free COMMAND mutant_W15 "[W15rt]")
@@ -708,6 +708,34 @@ catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 add_test(NAME live_set_full COMMAND test_live_set "[random]~[tsan]")
 set_tests_properties(live_set_full PROPERTIES ENVIRONMENT "PM_LIVE_SCENES=3000" LABELS "fuzz-full" TIMEOUT 7200)
+# T21 against the frozen reference (t21/test_t21_frozen.cpp, t21/frozen.hpp; tests/reference; the P1 plan,
+# P1.2): today's serial step and the frozen code's on every scene, sample by sample. Not under ThreadSanitizer
+# or RealtimeSanitizer: it has no threads, and the frozen code would be compiled there for nothing. fuzz-full
+# runs it at full length with two seeds.
+if(NOT PM_SANITIZE MATCHES "thread|realtime")
+  add_subdirectory(${PROJECT_SOURCE_DIR}/tests/reference ${PROJECT_BINARY_DIR}/tests/reference)
+  pm_test_executable(test_t21_frozen t21/test_t21_frozen.cpp)
+  target_include_directories(test_t21_frozen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(test_t21_frozen PRIVATE pm_frozen)
+  catch_discover_tests(test_t21_frozen DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1200)
+  # M18 and M19 change code that the serial step and the job path both call, so Leg A passes them. Here today's
+  # side has the mutant and the frozen side has not: the scenes must fail (scripts/mutants/run.sh).
+  if(PM_PYTHON3)
+    foreach(m M18 M19)
+      pm_add_mutant(${m} t21/test_t21_frozen.cpp SUFFIX _frozen)
+      target_include_directories(mutant_${m}_frozen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+      target_link_libraries(mutant_${m}_frozen PRIVATE pm_frozen)
+    endforeach()
+  endif()
+  foreach(prec double float)
+    foreach(part 1 2 3 4)
+      add_test(NAME T21_frozen_full_${prec}_${part} COMMAND test_t21_frozen
+               "t21 frozen: every scene against the frozen step\\, part ${part} of 4\\, ${prec}")
+      set_tests_properties(T21_frozen_full_${prec}_${part} PROPERTIES
+                           ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=2" LABELS "fuzz-full" TIMEOUT 7200)
+    endforeach()
+  endforeach()
+endif()
 # T21, Leg A (t21/test_t21.cpp; the P3 plan, P3.3): the cluster's job path (t21/candidates.hpp) against
 # the serial step on every scene of the library, every sample and at the end. The serial executors'
 # cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..

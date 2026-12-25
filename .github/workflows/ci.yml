@@ -81,8 +81,15 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install clang-tidy and ninja
         run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build clang-tidy-18
+      # tests/reference holds copies of files as they were (scripts/freeze_reference.py): never formatted anew.
       - name: clang-format (pinned wheel)
-        run: git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror
+        run: git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror
+      # The copies against the commit that they are of, which this checkout has not got: against their sums
+      # alone an edited copy could bring its own.
+      - name: the frozen reference is its commit's
+        run: |
+          git fetch --no-tags --depth=1 origin "$(python3 scripts/freeze_reference.py commit)"
+          python3 scripts/freeze_reference.py check --with-commit
       - name: ruff
         run: |
           uv run --only-group dev ruff check tools tests/python bench scripts
@@ -559,6 +566,7 @@ jobs:
   # (P3.6's run 51208480461):
   #   serial          the tests that make no threads: T4 with 10 000 float and 10 000 double scenes, and with
   #                   sub-stepped keys 1000 of each; the sub-stepping configuration fuzz with 20 000 sequences;
+  #                   T21's scenes at full length against the frozen reference (tests/reference), with 2 seeds;
   #                   T21's Leg A at full length with 8 seeds and its jobs of several clusters with one,
   #                   through the serial executors. The preset runs four at once (this runner's 4 vCPUs)
   #   pool-double-1   T21's Leg A through the test pool's threads, each scene with its 8 seeds at P = 1-8 (above

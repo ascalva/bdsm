@@ -9,7 +9,8 @@
 #   default: lint apple gcc asan rtsan tsan float release python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
-#   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
+#   lint       lint: clang-format (pinned wheel), tests/reference against its commit, ruff, clang-tidy
+#              (Homebrew LLVM, CI: 18)
 #   apple      build-test dev entries (linux-clang, linux-gcc): dev preset, -Werror
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
 #   asan       sanitizers
@@ -53,7 +54,8 @@
 #   bench      bench: release benchmarks and the baseline comparison (report only)
 #   fuzz-full  fuzz-full: the nightly's long tests, CI's six jobs in one: T4 with 10 000 scenes and, on the
 #              test pool's threads, 1000; the sub-stepping configuration fuzz with 20 000 sequences and, its
-#              hosts in jobs on threads, 5000; T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
+#              hosts in jobs on threads, 5000; T21's scenes at full length against the frozen reference with
+#              2 seeds (T21_frozen_full_*); T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
 #              its threaded cases in halves) and its joint scenes with one (T21_joint_full_*); the threaded
 #              ones (*_full_pool*) alone, the pools' random lives at length among them (lives_full_pool_*,
 #              about 10 minutes together), N of the others at once (the workflow's preset: 4)
@@ -153,7 +155,7 @@ mkdir -p build
 for job in "${JOBS[@]}"; do
   case "$job" in
     lint)
-      run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
+      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
     apple)
       run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
