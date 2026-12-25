@@ -1029,14 +1029,19 @@ namespace {
 /// The rest rule's bound on a worker's processor time between two parks that blocked: twice rest_after
 /// (the rule's N, 100 ms), plus 50 ms for the block in which it notices and a rest retried. A margin, not
 /// a measurement: the rule itself rests a worker once rest_after of wall time has passed, and its
-/// processor time is at most that (the case reports the longest measured).
-constexpr double kStretchLimitS = 2.0 * bdsm::pools::kRestAfterS + 0.05;
+/// processor time is at most that (the case reports the longest measured). In CI (the CI variable set) it
+/// is a second: a hosted machine is a guest whose cores can be taken from it, and what passes meanwhile
+/// counts there as processor time of the thread that was running (262 ms once on a Mac runner, whose other
+/// stretches were 100; PR #80, 2026-12-25). Without the rule the stretch is the whole run, three seconds.
+double stretch_limit_s() {
+  return std::getenv("CI") != nullptr ? 1.0 : 2.0 * bdsm::pools::kRestAfterS + 0.05;
+}
 
 /// The rest rule in `seconds` of back-to-back blocks on a pool of `p` (the default timing): each block a
 /// synthetic job with its twin check and at least 500 us of the caller's own work (so a worker that rests
 /// one block parks at least that long: its rest blocks), the next begin_block right after end_block. Then
 /// idle blocks, so that every worker closes its measurement. Per worker: parks that blocked, and the
-/// longest processor time between two (Recorder's measurement) within kStretchLimitS; on Linux the same
+/// longest processor time between two (Recorder's measurement) within stretch_limit_s; on Linux the same
 /// for its voluntary context switches, the kernel's own count of its sleeps (the pool's rule is exact
 /// there since P6.2: a rest blocks only if the futex says the worker slept); the spin pool's rest count
 /// at least 1 where the pool leaves a core free (macOS's measure: it has no per-thread switch count).
@@ -1091,7 +1096,7 @@ void check_rest_back_to_back(const char* what, int p, double seconds) {
   CHECK(all_closed());
   pool.stop();
   // 3. Per worker.
-  const auto limit_ns = static_cast<std::int64_t>(kStretchLimitS * 1e9);
+  const auto limit_ns = static_cast<std::int64_t>(stretch_limit_s() * 1e9);
   for (int w = 1; w < p; ++w) {
     const bdsmtest::block_pool::RestTrack& r = rec->rest(w);
     const WorkerCounts c = pool.worker_counts(w);

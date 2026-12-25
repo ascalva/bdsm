@@ -585,14 +585,16 @@ jobs:
           name: bench
           path: bench.json
 
-  # The nightly's long tests (labelled fuzz-full), in six jobs with a build each, so that none comes near its
-  # limit: 47 to 60 minutes a job, 11 to 16 of them the build, and 94 on a runner that was slower throughout
-  # (P3.6's run 51208480461):
-  #   serial          the tests that make no threads: T4 with 10 000 float and 10 000 double scenes, and with
-  #                   sub-stepped keys 1000 of each; the sub-stepping configuration fuzz with 20 000 sequences;
-  #                   T21's scenes at full length against the frozen reference (tests/reference), with 2 seeds;
+  # The nightly's long tests (labelled fuzz-full), in seven jobs with a build each, so that none comes near its
+  # limit: 64 to 102 minutes for the pools' five in the night to 2026-12-25, 18 to 25 of them the setup and the
+  # build, and runners differ by half in their speed. The tests that make no threads took 142 in one job then,
+  # of 180; they are two since, half of the work each:
+  #   serial-t21      T21's scenes at full length against the frozen reference (tests/reference), with 2 seeds;
   #                   T21's Leg A at full length with 8 seeds and its jobs of several clusters with one,
   #                   through the serial executors. The preset runs four at once (this runner's 4 vCPUs)
+  #   serial-rest     the others that make no threads, four at once too: T4 with 10 000 float and 10 000 double
+  #                   scenes, and with sub-stepped keys 1000 of each; the sub-stepping configuration fuzz with
+  #                   20 000 sequences; the live set's random scenes, 3000 of each kind
   #   pool-double-1   T21's Leg A through the test pool's threads, each scene with its 8 seeds at P = 1-8 (above
   #   pool-double-2   the vCPUs under ParkWait), in double and in float; half the library's 42 scenes a job
   #   pool-float-1    (BDSM_T21_PART). In each also half the scenes in 8 drawn orders (the turns pool)
@@ -610,7 +612,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: serial, tests: "-E full_pool" }
+          - { name: serial-t21, tests: "-R ^T21_ -E full_pool" }
+          - { name: serial-rest, tests: "-E '^T21_|full_pool'" }
           - { name: pool-double-1, tests: "-R full_pool_double_1" }
           - { name: pool-double-2, tests: "-R full_pool_double_2" }
           - { name: pool-float-1, tests: "-R full_pool_float_1" }

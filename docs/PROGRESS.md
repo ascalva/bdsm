@@ -188,6 +188,29 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The night to 25 December: the pools' long tests, and a check that asked too much of float — on `m3/nightly-finds`
+
+The nightly ran at 8e55572, for the first time with the pools' random lives at length, the full comparison with the frozen
+reference and the jobs in more chosen orders. All of these passed: 2000 lives of each pool and 300 s of a plug-in
+instance's (8 minutes together), 42 scenes at full length with 2 seeds in 8 parts (8 to 14 minutes each), 40 million turns
+of the protocol (3.5 minutes) and the scenes in 8 drawn orders (70 to 234 s a quarter).
+
+- **One test was red: T4 with sub-stepped keys in float.** T4 asks that no step's booked dissipation is negative, to 1e-12
+  of the step's energy, and one of 58 million steps had -1.6e-11 of it. That is rounding, no fault of the step. What free
+  modes lose is booked as the fall of their energy, a difference of two sums; the states are held in float, whose
+  rounding is 1.2e-7, and in that step next to nothing was lost. (The night before had passed; which of the week's
+  changes brought this step was not looked for.) In float the check now allows one rounding of the energy, still a
+  hundredth of what a string loses in a step; in double, the audio path, it stays at 1e-12, and there it held. Reproduced
+  here (seed 4054536815, step 5835, GCC's library, no fused multiply-add), and with the change the night's thousand scenes
+  pass.
+- **A hosted Mac failed the rest rule once** (PR #80): a worker of the block pool ran 262 ms of processor time without a
+  rest, where the check allows 250 and every other stretch was 100. A guest machine whose core is taken away counts that
+  time as the running thread's. In CI the check now allows a second. A pool that never rests has three seconds there and
+  still fails (mutant W4 with CI's variable set); on this Mac the limit stays.
+- **The nightly's tests without threads are two jobs now.** In one they took 142 minutes of the 180 that a job may take,
+  and runners differ by half in their speed.
+- Renders: none.
+
 ### The new name in the code too, and folders for the core's sources — on `rename/bdsm` (PR #80)
 
 The project is called Bounded Dissipative Solver and Modeler (BDSM) since 24 December (PR #71); until then it was PM Engine. ADR-0020 records

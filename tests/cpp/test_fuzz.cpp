@@ -120,6 +120,13 @@ struct EnergyBound {
   /// and tol = 1e-2 forgave real errors of about 1% of S_j on every impulse step (external
   /// work booked at 98% of the truth passed); its cap is 100 FLT_EPSILON, a rounding level.
   static constexpr double kImpulseCap = kFloat ? 100.0 * kEps : kTol;
+  /// How far below zero a step's booked dissipation may come out, per unit of the step's energy scale. What
+  /// free modes dissipate is booked as the fall of their energy (ADR-0001 2.3), so where next to nothing is
+  /// lost it is a difference of two nearly equal sums over states that are rounded to T. Float: one
+  /// rounding of that energy. (-1.6e-11 came out once in 58 million steps of sub-stepped keys, seed
+  /// 4054536815 with libstdc++'s distributions, the nightly of 2026-12-25.) A term booked with the wrong
+  /// sign is a hundred times larger and more: a string loses 1e-5 to 1e-3 of its energy in a step.
+  static constexpr double kBelowZero = kFloat ? kEps : 1e-12;
   /// The part of an impulse step's audit residual r = dE - (W - D) that the bound does not
   /// count as excess: the input work's own rounding, up to kImpulseCap times the step's energy
   /// scale. A larger residual is an error, not rounding, and stays in the excess.
@@ -284,8 +291,8 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
     if (impulse) input_rounding += EnergyBound<T>::impulse_rounding((ea - eb) - input, denom);
     worst_ratio = std::fmax(worst_ratio, EnergyBound<T>::ratio(ea, e0, w_in, gross_cum, input_rounding));
     // Every booked dissipation (bank damping, dampers, contact laws, sleep) is >= 0 by
-    // construction.
-    if (au.dissipated < -1e-12 * denom) ++st.negative_dissipation_steps;
+    // construction, up to rounding.
+    if (au.dissipated < -EnergyBound<T>::kBelowZero * denom) ++st.negative_dissipation_steps;
     st.worst_dissipation = std::fmin(st.worst_dissipation, au.dissipated / denom);
     bool all_converged = true;
     for (int c = 0; c < cl.contacts(); ++c) {
