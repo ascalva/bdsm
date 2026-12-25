@@ -135,6 +135,10 @@ threads compute it faster than it is heard but for the strike of a loud chord, a
 ADR-0016's step, from `m3/a-touch-in-its-string` (its entry below): what a hammer or a damper does is worked out with its string alone, and the
 bridge after it. The strike of a loud chord takes half the time on four threads, a pedal movement a third on one, and the top octave
 comes closer to a real string's.
+The full soundboard of ADR-0004 (its two parts, the ports, the modes' roles and the glue line, entries below), merged as 1f35580
+(PR #74) and 4d49e2c (PR #78): every mode up to 21.6 kHz, and for each of the 236 strings a place of its own on the bridge. Offline
+renders can use it (`"board": {"model": "full"}`), at two to three minutes for a second of sound; the simple board stays the default.
+With PR #74 the whole piano can also run through jobs, for the thread benchmark; nothing uses that path by default yet.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
 half, the piano from Python and `pmrender` with its first renders (its entry below), merged as 5b92c23
@@ -197,6 +201,316 @@ time it needs, and its limit counts the time on the clock.
   to 40 minutes, `scene_digest_self_test`'s (1080 s of 1500) to 50. In the logs of twelve of that day's jobs every other
   test stayed under two thirds of its limit, but for the turns' (PR #75, where they were set to run alone).
 - Renders: none.
+### The full board, part 2: the piano plays on it (ADR-0004, question 1) — on `m3/piano-full-board` (PR #78)
+
+`pmrender` can play a scene on the computed soundboard: every mode up to 21.6 kHz, and for each string a place of
+its own on the bridge. In the scene it is one word, `"board": {"model": "full"}`. DESIGN.md wants that board as the default of
+offline renders. For now it is an option there and the simple board stays the default, because a second of sound takes minutes;
+that changes when the faster step comes (ADR-0004 5, ADR-0017).
+
+**What:**
+- *`Piano::init(arena, spec, strings, board)`* takes a `pm::FullBoard`. Only where a string stands differs from the simple
+  board: two bridge rows for each string instead of 32 in all, and the microphones are the table's. The high band and the network
+  must be off, since the board has all of its modes itself; anything else that has no meaning there is refused by its name. The
+  board and its table are read while the piano is built and not needed afterwards.
+- *`pmcore.FullBoard(table, fs)`* and `Piano(spec, board)`; `Piano.segment(note, unison)`, the place where a string stands.
+- *Scenes*: `board.model`, `standin` or `full`. The table is computed from the scene's own plate, bridges, strings and
+  microphones, once, into `tables/generated/` (not in git): about ten minutes and 13 GB of memory. A field that only the simple
+  board has (its segments, the network's level) is an error beside `full`, not ignored.
+
+**Tests.** `test_piano_full_board.cpp`: a full board whose places have their segments' weights is the simple board again, and the
+piano on it plays the same bars within 3e-14 of the peak, so every string is in its place; its energy books and its own
+microphones; through jobs, the serial piano's bits; no allocation while it plays; what it refuses. In Python, a piano and a scene on a made-up table, what
+computes it and when, and the refusals. The simple board's piano is bit for bit what it was (Level 0: the 168 runs of T21's scenes and the 17 reference renders). Twelve planted defects,
+all found.
+
+**Against the exact answer** (`test_piano_physics.py`; on the computed table `artifacts/m3/full-board/first_piano/exact_key.py`,
+with its log and `check/mic_tails_all.py` in `final/`). After the blow everything is linear. So when the hammer strikes one string of a key and its force is known, what
+the microphones hear has an exact answer, worked out from the table and the strings' physics alone, with no time step in it.
+On the table of record (10,143 modes; the glue line's entry has its numbers) eight keys from A0 to C8 agree with it at both
+microphones within 0.5% up to 2 kHz and 1.4% up to 8 kHz. The one exception is C7 at the second microphone, with 1.3% and 1.8%.
+There the board's modes from 4 kHz up add up instead of cancelling, and far below its own resonance the engine makes such a mode
+a little too loud: that is the price of being exact at the resonance, which ADR-0004's question 10 names. Over all 88 keys and
+both microphones it comes to 0.1% at the median from 1 to 2 kHz and 3.3% at worst, 0.3% and 5.8% (0.5 dB) from 4 to 8 kHz.
+One known error of the step is taken out of these numbers: on a key with one step a sample the blow reaches the high partials too
+weakly, by 0.2 dB at 3 kHz, 0.5 at 5 and 2 at 10 kHz. ADR-0006 7 has the correction.
+
+**What it costs:** 2.8 ms a sample where the simple board takes 37 us, so a second of sound takes 2 to 3 minutes of one core.
+Reading the table for a sample rate takes 0.4 s, building the piano on it 1.6 s.
+
+**First numbers** (findings, nothing tuned), beside the simple board with the same piano, the one that is on `main` since PR
+#69, at the two microphones 2.5 m above the board: a fortissimo C4 peaks at 1.04 Pa (simple board 1.59), T19's dense file at
+8.12 (7.15; the limiter begins at 8.9). Four bars of the C major prelude are 2.6 LU softer. Octave by octave the full board
+gives 3 dB less from 250 Hz to 1 kHz, 1 dB more at 2 kHz, 5 dB more at 4 kHz and 11 dB more at 8 kHz, where the simple board has
+a network in the place of its modes; in the prelude that octave lies 36 dB and more under the loudest one on either board.
+
+Key against key (each struck alone at 2.2 m/s, the level of its first 250 ms against C4's): from G#1 to G#3 the simple board's
+keys are 5.4 dB louder than a recorded Steinway B's (University of Iowa Musical Instrument Samples), the full board's 3.8 dB. C3
+and C5 stand 4.6 and 3.3 dB over the keys a third away on the simple board; on the full one C3 stands 2 dB over them and C5 2 dB
+under. E2 stands out there instead, by 6 dB: its second partial falls on a mode of board and air at 165 Hz.
+
+Loud bass notes, six from A0 to B2 at 4.3 m/s, between 0.1 and 2 s: from 1.6 to 3.2 kHz they fall by 7.8 dB/s on the full board
+and 6.9 on the simple one, from 0.5 to 1.6 kHz by 6.2 and 6.3. (`artifacts/m3/full-board/takes/`: `bands.txt`, `balance.txt`,
+`a.log`)
+
+**Renders to listen to**, dry, simple board and full board at one gain: `artifacts/m3/full-board/takes/bach_simple.wav`,
+`bach_full.wav`, `c4_ff_*.wav`, `t19_dense_*.wav`.
+
+**Checked** on `main` of 24 December (ad59bb6, with ADR-0016's step, PR #76) and the full board of PR #74, for the glue line and
+this together: ctest 1,151 of 1,151, pytest 1,052 passed, 5 skipped and one left out as slow. The treble gate now asks strings with the partial that this
+step adds, as the piano has them: on the table of record they lose 0.992 to 1.008 of what is right to the board, and their pitch
+is right within 0.038 cent, at 44.1, 48 and 96 kHz. The levels, sounds and times above are from before that step; its own entry says how much it
+moves (no octave band of a key below C6 by more than 0.2 dB). Benchmarks with the simple board, before it too, medians of three rounds in
+turn: `BM_Piano/0`, 32 samples, 1.145 and 1.143 ms, over 35 benchmarks 1.01 times (0.96 to 1.05).
+
+### The glue line, the bridge's foot and its pins (ADR-0004, question 8, 4.6) — on `m3/board-membrane` (PR #78)
+
+When a bridge bends, its foot wants to get longer here and shorter there, and the board it is glued to has to follow or
+hold it back. That decides how stiff the bridge is, and with it how much of a string's energy the board takes. ADR-0004 had
+two bounds, the foot held and the foot sliding, between which the decay times of single partials moved 0.44 to 1.66 times;
+"both rendered and reported" until the board's own stretching is in the table. It is now.
+
+**What:**
+- *`tools/pmtools/fem/sheet_functions.py`*: the board as a flat sheet of spruce with its ribs' section, glued to the rim all
+  round: its modes to 1.1 times the cap, and beside them the static answers of all the higher ones to pulls along the feet.
+- *`bridged_board.py`*: the foot goes with that sheet (`foot="glued"`, the default now; `held` and `sliding` stay, to compare),
+  and it has the bridge's width: it moves with the mean of the surface under it and tilts with its mean slope. As a line it
+  met ever shorter waves that gave way to it, without end.
+- *The strings press at their front bridge pins*, 9 mm before the bridge's middle line, where its rocking adds to their motion,
+  and the pins have their weight, two for each string, counted from their size: steel of 2.5 by 25 mm in the bass and 2.2 by
+  25 mm in the treble, 0.9 and 0.7 g more than the maple whose place they take (`PinSpec`, with the source of each number).
+- *`board_table.py --foot glued|held|sliding`*, *`--strings FILE --treble-from NOTE`* for another piano's strings, and
+  *`--bridges BASS TREBLE`* for bridges of another size. The table's form is unchanged.
+
+The foot's width, the strings' place and the pins' weight were decided on the way, under the owner's permission of 2026-12-23;
+ADR-0004 4.6 has the dated notes. *Tried and not taken:* a concert grand's bridges, 31.5 x 38 and 31.5 x 52 mm instead of 28 x
+25 and 32 x 50. With them a string from F2 up loses 1.5 to 1.7 times less to the board from 1 to 8 kHz. They are nearer to the
+measured bridges of two concert grands, but this plate stands for a Steinway B, and both a board scaled to that size and the
+decays of two recorded pianos ask for the lower bridge from C4 up. The numbers are in ADR-0004 4.6. Its 4.7 says what the
+stiffer plate of ADR-0012 does to the figures of that ADR.
+
+**Checked** (`tests/python/test_bridged_board.py`, `test_mode_table.py`, 50 cases): the sheet in its rim against a sum of other
+functions, the first 40 modes within 0.14%; a pull along a line against closed forms, at rest and not, within 0.1% (0.5% for
+waves of 7 cm); a bridge on a board that stretches against the theory of two beams joined by a spring, within 0.1%; a wide foot
+against its closed form; the places of the pins, before the middle line, behind it and past the bridge's ends, moved as a
+rigid body moves them; and a board whose pins stand on the middle line and weigh nothing more than the wood, which is the board
+of before them, bit for bit in every array (18, on a small board computed by both). 52 planted defects of the glue line and
+19 of the foot and the pins, all found. Two independent
+readers: the one found the algebra and the code right, and named what was assumed and unsaid (the pins among it); the other
+found that no test held the foot's width under the bending plate, and corrected several figures.
+
+**What the glue line does** (conductance at the strings' places over the sliding foot's; median over the keys; the plate of
+2026-12-23, modes to 16 kHz, without the pins):
+
+| | 315 Hz | 800 Hz | 1 kHz | 1.26 kHz | 2 kHz | 3.2 kHz | 5 kHz | 8 kHz | 12.7 kHz |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| up and down, C5-C8: held | 0.59 | 0.79 | 0.89 | 0.73 | 0.77 | 0.84 | 0.93 | 1.02 | 1.07 |
+| **computed** | 0.91 | 0.82 | 0.95 | 0.93 | 0.96 | 0.98 | 1.01 | 1.03 | 1.05 |
+| across, C5-C8: held | 0.42 | 0.56 | 0.59 | 0.63 | 0.59 | 0.72 | 0.79 | 0.77 | 0.64 |
+| **computed** | 0.61 | 0.54 | 1.83 | 1.89 | 2.09 | 1.17 | 0.96 | 1.01 | 0.31 |
+| across, E2-B4: **computed** | 0.87 | 1.45 | 3.06 | 1.51 | 1.41 | 0.96 | 0.93 | 0.99 | 0.83 |
+
+Up and down the truth is close to the sliding foot, as ADR-0004's estimate said. Across, the board swings in its own plane
+from 0.8 to 2.5 kHz and takes up to three times as much as with either bound, so the aftersound is shorter there. The pins,
+on a board computed to 3 kHz: up and down the treble's conductance is 0.80 to 0.94 of what it was at 500 Hz and 0.85 to 0.88
+at 2 kHz; above, the place of the pins gives back what their weight takes.
+
+**Cost:** 28% more modes to 16 kHz (5,622 against 4,397).
+
+**The table of record** was computed on 24 December, with what follows in pull requests of its own: the Steinway B's 236 strings
+(PR #60) and the instrument's air with the lid open (ADR-0008). 10,143 modes up to 21.6 kHz, 4,444 of them from 16 kHz up; the
+lowest is at 34.6 Hz, 39.9 without the air. It took 10.6 minutes and 14 GB, and its file has 65 MB. On it the treble gate passes
+with room to spare: for C5 to C8, partials 1 to 3, at 48 kHz, the strings lose 0.995 to 1.010 of what the continuous equations say,
+and their pitch is right within 0.033 cent. The spring for all higher modes leaves at most 0.2% of a place's give at rest up and
+down and 2.1% across. (`artifacts/m3/full-board/final/`; a first one of that morning, whose bridges followed the scatter of the
+string lengths, lies beside it and is not to be used: its medians differ by 1 to 3%, single partials' losses by up to a tenth.)
+
+**Open:** how a real foot presses (evenly here; a rigid one presses harder at its edges and gives less), until a solid bridge
+(M10); the foot's slip through the panel's shear (estimated: up to a quarter more across from 2 to 8 kHz, 3 to 6% up and
+down in the top octaves); the ribs as a layer on one side of the board, which would couple stretching and bending.
+
+**Checked** together with the piano on the full board, whose entry has the tests' counts.
+
+### The full board, part 1: computed, read, and a treble string on it (ADR-0004; ADR-0005 7.1, steps 1 and 4) — on `m3/full-board` (PR #74)
+
+The simple soundboard has 81 modes up to 1.5 kHz and pushes the strings of a stretch of bridge together. ADR-0004's has
+the two bridges as beams glued to the plate, every mode up to 21.6 kHz, and a place of its own for each of
+the 236 strings. This part computes that board, reads it into the engine, and shows that a treble string on it rings as
+long and at the pitch that the equations give it. The piano does not play on it yet: a bank can have 472 ports since
+`m3/port-count`, on which this branch stands, and the piano's side comes next.
+
+**What:**
+
+| File | What it is |
+| --- | --- |
+| `tools/pmtools/fem/plate_functions.py`, `bridge_beam.py`, `bridged_board.py`, `near_field.py` | the plate, thin or giving in shear; the bridge as a curved beam that bends, twists and shears; both together, their modes and the give at rest of every string's place; what the modes send to the microphones |
+| `tools/pmtools/fem/board_table.py`, `mode_table.py` | `python -m pmtools.fem.board_table DIR` makes the table, which knows no sample rate, and writes it: a `.pmt` file of named arrays in SI units, and beside it a JSON file with what each array means and what it was made from |
+| `core/include/pm/tables/mode_table.hpp` | the engine's view of such a file in memory |
+| `core/include/pm/la/symmetric_eigen.hpp` | the principal directions of a symmetric matrix, for the spring |
+| `core/include/pm/assemblies/full_board.hpp` | `pm::FullBoard`: the table at one sample rate, as the `BoardDescription` that a `TwoAxisBridge` is built from |
+| `core/include/pm/resonators/mode_design.hpp` | `ModeRole`: a mode that is driven far below its resonance has the right give at rest (ADR-0005 7.1, step 1) |
+
+**What the engine works out itself, for its sample rate:** which modes it carries; how strongly each is driven and heard
+(ADR-0004's question 10); and the spring for everything above, taken apart into some 270 modes just below 0.45 fs that
+die away in 10 ms (question 5, with the two corrections of 2026-12-23).
+
+**The treble gate** (question 6; `tests/cpp/test_treble_gate.cpp`). String and board are solved as they stand, at complex
+frequencies, and the engine's side is read from the string's motion: C5, F#5, C6, C7 and C8, partials 1 to 3, along the
+board's normal and across, stepped with the bridge and in four small steps. The gate asks for the loss to the board
+within 5% and the pitch within 0.1 cent.
+
+| Board | Loss, engine over right, along the normal | Pitch |
+| --- | --- | --- |
+| Made-up boards, whole, all modes known (in every CI run) | 1.000 to 1.008 | within 0.012 cent |
+| The same with nothing above the engine's reach, so that the spring can take nothing back (in every CI run) | 0.998 to 1.017 | within 0.078 cent |
+| Computed, all 468 rows, the plate of 2026-12-23, the bridge's foot sliding | 1.000 to 1.046 | within 0.057 cent |
+| The same, the foot held | 1.000 to 1.024 | within 0.043 cent |
+| The table of record of 24 December, with what the next pull requests add (all 472 rows, the foot glued, the pins, the air), at 44.1, 48 and 96 kHz | 0.992 to 1.008 | within 0.039 cent |
+| All 18,300 partials of all strings, computed (the foot sliding) | 98 of 100 in every band 0.83 to 1.09, the least from 14 to 16 kHz | within 0.11 cent |
+
+The vibrations across the strings, which the gate does not judge, are at 0.988 to 1.027 and within 0.087 cent on the two
+computed boards. In all of them the bridge's foot is a line. On the softer plate of before (11 GPa along the grain) the gate
+fails: C8's third partial loses 5.7% too much at 44.1 kHz.
+
+The strings' own side of the coupling is at the engine's level for it (question 9, `bridge_end_level`, in since the piano's new
+data). At rest the worst of the 234 places gives 0.25% more than it should along the board's normal, and 4.3 to 8.4%
+across, at the top octave's places, which hardly give at all.
+
+**The generator against the study's own tables** (`artifacts/m3/full-board/`): the same modes as the live-board session's
+tables, 3,545 on the thin plate, 9,298 on the thick one and 7,835 on the stiffer one; pitch within 0.0003 cent,
+conductance at the bridge within 9e-5 along the normal and 9e-4 across, the microphones within 0.006 dB.
+
+**Decided on the way** (under the owner's permission of 2026-12-23, dated in the ADRs): the spring's two corrections (its
+instantaneous part, and modes instead of a spring that rings); its compliance from the table's own basis, not from the
+complete plate (ADR-0004 3.3).
+*Approved by the owner, 2026-12-23:* the modes above 16 kHz, where no string has a partial, are exact at rest instead of at
+their resonance (ADR-0004, question 10's amendment). With every mode at its level at resonance C8's third partial failed the
+gate, by 12% in loss and 0.114 cent, since the spring may only take back what leaves it passive; at rest its worst place would
+give 0.33% too much along the normal and 8 to 12% across.
+
+**Tests:** 33 in Python (`test_bridged_board.py`, `test_mode_table.py`), 23 cases in C++ (`test_symmetric_eigen.cpp`,
+`test_mode_table.cpp`, `test_full_board.cpp`, `test_treble_gate.cpp`), and T22, the modes' roles
+(`test_mode_roles.cpp`, 10 cases). 139 planted defects are found.
+
+**What came from outside.** On the piano's rows, 468 then, the eigenvalue iteration did not end for a board of few modes; its test
+asks for low rank now, up to 468 rows. Three independent readers went through the engine's side, the generator's maths, and
+the tests with the documents. The first found that a board made for one sample rate could be stepped at another without a
+word, and that a table whose compliance is not that of its modes was accepted. The second found the equations and the code
+right. The third planted defects of its own: eight in what the generator writes into the table went unseen, and five in the
+size checks that keep the engine's reads inside the file. The missing tests are in. One string really was off: G2's first
+one, 0.6 mm past the end of its bridge, was put on the end without a word; a string beside the wood is refused now. And all
+three found sentences and figures that were not true; they are mended. Then the Steinway B's strings came (PR #60), and the
+generator's own tests found one thing more: lengths measured on a piano scatter by 2 to 3 mm, and a bridge told to pass within
+half a millimetre of the strings' ends followed the scatter, to and fro 28 times and with radii down to 6 cm. It passes by them
+now as far as they scatter, which gives it a bridge's shape, and it goes 14 mm past the outermost string.
+
+**Checked** on `main` of 24 December (d4f9d0e: the quiet keys, the piano's final data), for the port count, the roles and this
+together: ctest 1,108 of 1,108, pytest 1,013 passed and 5 skipped. *Level 0:* the 168 runs of T21's scenes and the 17 reference renders have the same
+bits before the port count's step and after this one.
+
+**Benchmarks.** No code of the audio path changes. Before and after, medians of six rounds in turn on a busy Mac:
+`BM_JunctionCluster/16/300/48` 2.78 and 2.95 us, `BM_PianoScaleTwoAxis/230/48/1500` 33.3 and 34.1 us, `BM_Piano/0` 3.11 and 3.15 ms;
+over 40 benchmarks 1.02 times, where the rounds of one of them differ by a quarter.
+
+**What a table costs:** 7 to 13 minutes and 11 to 13 GB of memory for the thick plate; 50 to 59 MB on disk. The engine
+reads it and takes the spring apart in 0.7 s.
+
+**At every sample rate** (ADR-0004 question 5, amended by the owner on 2026-12-24): a computed board's modes end at 21.6 kHz, so
+one table serves 44.1, 48 and 96 kHz. On the table of record, at 96 kHz the strings of C5 to C8 lose 0.999 to 1.002 of what the
+continuous equations say, and their pitch is right within 0.004 cent; at 48 kHz 0.995 to 1.010 and 0.033, at 44.1 kHz 0.992 to
+1.012 and 0.039.
+
+**Open:** the width of the bridge's foot, which is a line in the model (ADR-0004, risks 1 and 17), and the glue line between
+its two bounds, until the board's stretching in its own plane is in the generator (question 8): both come with the next
+branch.
+The simple board's weights have none of question 10's factors, which is worth 1% of its conductance at 1.5 kHz, where its
+modes end.
+
+### ADR-0005 7.1, step 1, the half without the spring: a role and a level for each mode (T22) — on `m3/mode-anchors` (PR #74)
+
+The engine steps every mode with exact poles, so its frequency and its decay are right at any sample rate. How strongly
+it answers is exact at one frequency only, and ADR-0005 lets the mode's place in the instrument say which. This step
+builds that choice and the tests that can see it. No table uses it yet, so no output changes (Level 0).
+
+**What:**
+- *`ModeRole`* (`mode_design.hpp`). `plain`, the default, is what every mode has today: the modal mass as given.
+  `quasistatic` is for a mode driven far below its resonance, as a string's longitudinal modes will be, or a membrane's
+  behind a bridge. Such a mode answers as a spring, and gets the right one: its mass becomes k / Omega^2, so that the
+  compliance at rest is the physical 1/k. `design_resonant_mode` and `design_physical_mode` take a role; the coefficients
+  that hold the poles keep their bits. For a mode at 16 kHz and 48 kHz, plain gives 0.366 of the compliance at rest.
+- *A board's roles*: `BoardDescription::role` (empty: every mode plain), read by `TwoAxisBridge::init`; `init_board_bank`
+  takes the same list; `invalid_board_field` names it.
+- *`pmcore`*: `ModeRole`, and `design_resonant_mode(..., role)`.
+- *The bound that a piano falls asleep by* (`piano_sleep.hpp`) counts a mode with the mass it is stepped with. A mode that is
+  exact at rest has a smaller one than the table says, so the bound would have been too low; its test has such modes now.
+- *The comments that state the rule* (ADR-0005 8.5), in `mode_design.hpp`, `modal_bank.hpp` and `string_modes.hpp`.
+
+The third role of ADR-0005, resonance, is a factor on a port's weights that the dampers have already; it comes to a
+table with its first use there (ADR-0004 Q10).
+
+**Tests: T22** (`tests/cpp/test_mode_roles.cpp`, 10 cases; the limits are DESIGN.md's row T22 and ADR-0005 6). A wrong level
+shifts no pole and breaks no energy balance, so these compare how far a port moves for a given effort:
+
+| What | Limit | Measured |
+| --- | --- | --- |
+| compliance at rest of a quasistatic mode against 1/k | 1e-12 | 5.0e-16 |
+| peak conductance of a port with the resonance factor, against the continuous mode's times sigma T / tanh(sigma T) | 1e-9 | 2.4e-12 |
+| a quasistatic bank's mobility at every pair of ports, as a share of ADR-0005 3.4's bound | 1 | 0.968 |
+| a bank of mixed roles driven by noise, against its closed form | 1e-9 | 7.8e-14 |
+
+Also: an effort held at a port settles at the physical deflection (1e-12), where a plain bank stops short of it; a bank of
+mixed roles closes its energy balance at every step (1e-12); an overdamped element keeps its stiffness; a board without
+roles, or with every role plain, is the board as it was, bit for bit; a byte that is no role is refused. Four planted
+defects of the design, four caught.
+
+**Checked** together with the full board, whose entry has the tests' counts and Level 0.
+
+**Benchmarks**, plan time only, medians of six rounds in turn on a busy Mac: designing a board's modes (`BM_ModeDesigns/1`) 58.5 us
+before and 57.5 after, 68.7 with a role for each; the bridge's whole build (`BM_BridgeBuild/1`) 2.98 and 3.04 ms, 3.06 with roles.
+
+**What is left of step 1** waits for ADR-0004's residual spring: the spring's correction for the modes a table keeps, its
+projection and the eigensolver. ADR-0012, which is with you, corrects that spring's formula; this half has no spring.
+
+### Ports as a quantity of the plan: a bank with a place for every string (ADR-0004, question 1; its P-step for the core) — on `m3/port-count` (PR #74)
+
+ADR-0004 gives each of the piano's 236 strings a place of its own on the bridge, up and down and across: 472 ports on the
+soundboard's bank. A bank had at most 32, and the cluster kept every bank's forces in rows of 32.
+
+**What:**
+- *`ModalBank`* from an arena takes up to 1,024 ports. One with more than 32 is *wide*: the views of its weights' columns and
+  its override marks lie in the arena too. Banks in storage of the caller's own still end at 32, and nothing changes for them.
+- *`Cluster::Capacity::wide_ports`*: the ports of all wide banks together. Their rows stand behind the others'; where a
+  bank's row was 32 b it is looked up now (`bank_row`).
+- *A part that is made anew with other ports is refused.* The cluster keeps how much room each bank's row has, and
+  `prepare()`, a refresh of the hosts and a sub-stepped group ask again whether every part still fits.
+- *`TwoAxisBridge`* takes up to 512 places along the bridge; `pm::wide_ports(board)` says what its cluster has to ask for,
+  and `BridgeKey` and `KeyChord` do.
+- *Jobs, live set and sub-stepped keys* go by the same rows, so a wide board can be stepped by several threads as before.
+
+**Level 0**: the bits stay for every board of up to 32 ports. All 168 runs of T21's scenes (double and float, with subnormals and
+without, audited on odd samples) have the digests they had, over this step and the full board's together.
+
+**Tests:** `test_wide_board.cpp`, 9 cases: a place of its own with a shared place's weights gives the shared place's motion; 234
+places, 468 strings, and an energy balance that closes; no bank meets another's forces; ports that nothing stands on change
+no bit; a key and a chord sound as on a narrow board; room is asked for, and checked. In `test_modal_bank.cpp` the port contract,
+the energy balance, the storage and the quiet thresholds of wide banks, up to 468 ports; in `test_cluster_job.cpp` the job path's
+bits with wide boards. 40 planted defects are found.
+
+*An independent check* found the ordinary path right, and bit for bit the old one up to 32 ports, on scenes of its own. It
+found three ways to write or read past a row, all of one kind: a bank, a host or a string that is initialized again with more
+ports after the cluster has taken it. They are refused now. And four planted defects that no test saw; the tests are in.
+
+**Checked** together with the full board, whose entry has the tests' counts and Level 0.
+
+**Benchmarks**, before and after, medians of six rounds in turn on a busy Mac, where the rounds of one benchmark lie up to a
+quarter apart: `BM_JunctionCluster/16/300/48` 3.02 and 2.78 us, `BM_PianoScaleTwoAxis/230/48/1500` 31.8 and 33.3 us,
+`BM_BridgeKey/0` 174 and 168 us, `BM_Piano/0`, `/1` and `/2` 3.48, 3.27, 13.1 and 3.11, 3.57, 12.3 ms. Over all 40 that the change
+could touch 0.96 times: nothing that this measurement could see.
+
+**What it does not do:** a sample of the full board is slow. 10,000 modes times 472 ports are read twice a sample; ADR-0017's blocks
+are to change that, so there is no fast kernel here. A refresh of the hosts' matrix counts on at most 64 rank-one updates before
+it is built anew (`kHostRefreshUpdates`), a number chosen for the simplified board; for 472 rows it has not been measured. The
+piano on the full board comes next.
 
 ### The nine reference takes on the final data — on `m3/reference-takes` (PR #72)
 
@@ -1063,6 +1377,55 @@ to 1.5, since nothing rests on a damper.
 
 **Not in it yet**: the second dashpot for the dampers' long felts; the hammers of keys without small steps on the threads that have their
 strings (they are solved one after the other on the thread that solves the bridge).
+### The piano through jobs, for the thread benchmark only (ADR-0003 4.3, 9.1) — on `m3/piano-jobs` (PR #74)
+
+What the real piano costs on 1 to 8 threads. Until now only stand-ins could say (P3.6's 14.3 us a sample at four threads
+is a scene without sub-stepped keys). Your order of 2026-12-22 puts P1.2 to P1.4 before the piano runs on the parallel
+step, so the job path is off by default and nobody plays on it: `pmrender` and the plug-in step serially. That the
+benchmark, and only it, may already use it was decided on 2026-12-23 by the review session, as a minor change under
+your permission of that day; ADR-0003 9.1 has the line.
+
+**What.** `PianoSpec::max_participants` (0, the default: no job path, and no memory for one) and
+`PianoSpec::board_ranges`; `Piano::bind_executor<Wait>()`. A stretch of samples between two ticks or events then runs as
+one job of the cluster, in schedule S1. The piano's own work around a step stands in the job's hooks: the catches run on
+the thread that steps, and the network and the microphones in the job's trailing output unit, on what that thread
+copied. Each is the function that the serial loop calls. `pmrender`, `pmcore`, the scene format and the plug-in do not
+know of it.
+
+**Tests** (`tests/cpp/test_piano_jobs.cpp`, 13 cases). Two pianos play one dense performance (loud chord, both pedals,
+strikes on a hammer in flight, all sound off, a silent key) in calls of 1 to 97 samples; one has no job path and steps
+serially, the other runs through jobs. After every call their outputs, recordings, states and energy books are the same
+bits: on one thread through four executors, one of 64 participants among them, on 2 to 8 threads with every disturbance
+of the test pool, with waits that park, in float and in double, with the board whole and split; all 88 keys on four
+threads. No call allocates on any thread, or frees on a worker's. Also the refusals of a binding, a piano whose `init()`
+failed or refused its spec, an executor that refuses single jobs, the spec's bounds and its memory. Fifteen planted
+defects are caught, among them the microphones on the board as it is now instead of on the copies, the energy read
+before the catches, the network driven by the sample before, a call's second job writing where the first one did, and
+the output unit run from its last sample to its first.
+
+*An independent check* compared 5,488 outputs, recordings, states and books of 140 random scenes on one thread and 393
+of 10 scenes under ThreadSanitizer, and found no bit that differed and no race. It found one real defect: an `init()`
+that refused its spec left the piano not ready but still bound to its executor, which a worker late in the last job
+could outlive the arena with. Now every `init()` first lets go of the executor. And three small ones: the old cap
+survived such an `init()`; a job refused in the middle of a `process()` call was hidden by the call's next job; and the
+stepping thread wrote a value of each sample beside fields that the output unit was reading. All are fixed, each but the
+last with a test that fails without its fix.
+
+*The serial piano did not change.* A performance in double and in float, a bare piano and all 88 keys, hashed with their
+recordings and books, against the tree before (9f0bd14): the same digests. With `max_participants` 0 it asks its arena
+for the same bytes and takes the same at 44.1, 48, 88.2 and 96 kHz, in float and in double, with and without the network,
+the case and the pickups (5.41 MB at 48 kHz in double); the object itself is 192 bytes larger, for the binding.
+
+**The runner** (`bench/pm_threads`): `piano:rest`, `:ring` (eight keys struck once, every string free under the pedal),
+`:chord` (those eight at velocity 127, ten times a second), `:pedal` (61 dampers, all that no played key holds up, moving
+at every tick), `:all` (88 keys at once), and with `--midi FOLDER` T19's two performances, `:typical` and `:dense`;
+`piano_whole:` leaves the board in one piece. An attack, the block with a strike and the two behind it, has its own
+rows, as a time a sample and as a share of the period. `bench/night.sh` measures them in four parts of its own.
+
+*Asleep and awake* (with PR #53): the piano falls asleep through jobs at the sample at which it does without them, and the next
+note finds it in jobs again, with the same bits.
+
+**Measured** in the night of 23 December, on the tree of before PR #57: P1.5's entry has the numbers (PR #62 and #70).
 ### CI: a pull request of documents alone runs two jobs (2026-12-23, your decision of that day) — on `m3/p1-4`
 
 On 23 December five pull requests of ADRs waited in GitHub's queue with sixteen Linux jobs each, in front of those with
@@ -3980,6 +4343,44 @@ gave NaN; `build_board` takes the high band's resistance from `high_band_resista
 
 **Open**: `Modes.freq_hz` of `board_standin.py` is the undamped frequency where the engine takes it for the damped one (0.087 cent). Mending it
 changes the reference's numbers, so it waits for the full board.
+
+### Documentation pass 3: the benches and the job tests' fixtures, to `docs/CODE-DOCS.md` — on `docs/benches`, merged with the piano through jobs
+
+Comments only, in the files that say what the engine costs and in those that its parallel tests stand on:
+- `bench/`: `bench_core.cpp`, `bench_control.cpp`, `bench_output.cpp`, `bench_rt.cpp`, `bench_main.cpp`, `bench_case.cpp`, `bench_dampers.cpp`,
+  `bench_fdn.cpp`, `bench_host_updates.cpp`, `bench_job.cpp`, `bench_proxy.cpp`, `bench_substep.cpp`;
+- `tests/cpp/`: `job_fixture.hpp`, `cluster_job_fixture.hpp`, `job_check.hpp`, `test_pool.hpp`, `rt_probe.hpp`, `watchdog.hpp`, `test_util.hpp`.
+
+A bench's overview now says what one iteration is, what each argument chooses, what each counter means and what the time leaves out, so that a
+number in `bench/baseline.json` can be read without the code. A fixture's overview has the protocol's terms, the synthetic job's equations, and
+which mistakes show in it and which do not. Three writers; three independent readers then checked every statement, about 2,000 in all, against the
+code, the tests and the ADRs, and counted the scenes again. They found 72 to change, and all are in.
+
+**What the pass corrected** (old comments that were not true to the code):
+- `bench_core.cpp`: the two-axis board there has 182 modes, not 227 (those are the stand-in's); no matrix of effective admittances is rebuilt, since
+  none is stored; an iteration of `BM_StringKey` is a block of 48 samples, not one.
+- `bench_dampers.cpp`, `bench_substep.cpp`, `bench_host_updates.cpp`: a release changes 26 of the 32 rows, not 30; the entry for "strings in hammer contact"
+  times a known push, not a hammer; three strings of C7 are in contact for 34 samples, not 52; a strike-point move steps 37 strings, not 37 notes.
+- `bench_case.cpp`: the case stays awake for 2.7 million iterations, not for any number.
+- `test_pool.hpp`: which slot a block takes over; whose the escape marks are; what a worker that was held back can still read.
+- `cluster_job_fixture.hpp`: which units its scene does not have, and which states its snapshot leaves out.
+
+**For a later cleanup** (code, so not in this pass):
+- `BM_HostRank1` and `BM_HostUpdateCompat`: the stiffness drifts by 1% a visit instead of going up and down, because an even number of strings is
+  visited in odd strides (the second overflows after about 32 million iterations). The work timed is the same.
+- `HostScale` registers the hammer's port again for every contact, so 71 of its 230 contacts are refused, unnoticed, and "with contacts" means 159.
+- `BM_ModalBank/4096/2`: 2,498 of the 4,096 modes lie at 24 kHz or above, are refused, and stay inert. Several entries drop such a status.
+- `BM_HostKernelWoodbury` and `BM_HostKernelRankK` do not update the same number of rows; `BM_SubsteppedKey/0/0` times a key that was never struck;
+  `BM_DampedSubsteppedKey`'s third mode does not change a damper after its first iteration; no entry times the design of the bridge's own network.
+- `bench_job.cpp` compares only the port ranges of a plan; `bench/baseline.json` has no entry of `BM_Job*` or `BM_Proxy*`, so nothing gates them.
+- `TestPool`'s participants draw from one stream, each shifted by its number, not from streams of their own; `TickJob` counts at most 16
+  participants and checks no cap.
+- Outside these files: `sync.hpp`, `job.hpp` and `park_wait.hpp` still call the real-time pool one that is to be built; CI's bench job says that no
+  baseline is committed; field guide chapters 1, 11 and 12 are older than the code they describe.
+
+**Evidence**: `scripts/docs_check.py` gives OK for every file (no code token changed); clang-format and the docs' widths are clean. P2 came
+to `main` meanwhile and took resting hammers out of the step, so `bench_proxy.cpp` and `bench_host_updates.cpp` say that now: a look at each of the
+159 contacts is what they still cost an update.
 
 ### Documentation pass 2: the control layer, the parameter tables, the solver, the limiter, the SIMD layer, the plugin's state, and the analysis and FEM tools, to `docs/CODE-DOCS.md` — on `docs/older-files` (PR #39)
 
