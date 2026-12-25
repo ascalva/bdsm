@@ -662,6 +662,8 @@ pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 pm_add_test(test_piano test_piano.cpp)
+# The piano on the full board: every string at a place of its own, held against the segments.
+pm_add_test(test_piano_full_board test_piano_full_board.cpp)
 # The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
 # compared by T21's records (so the t21 headers), and the binding. The threaded cases run the test pool (pools/,
 # the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
