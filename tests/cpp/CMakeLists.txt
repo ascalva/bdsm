@@ -42,6 +42,8 @@ bdsm_add_test(test_rt test_rt.cpp)
 bdsm_add_test(test_dense test_dense.cpp)
 # The principal directions of a symmetric matrix (la/symmetric_eigen.hpp, header-only): the full board's spring.
 bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
+# Numbers with twice the digits (la/dd.hpp, header-only): the tables of strings that run in blocks.
+bdsm_add_test(test_dd test_dd.cpp)
 
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
