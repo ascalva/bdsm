@@ -188,48 +188,38 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The simplified board in blocks of samples (ADR-0017, step 3) — on `m3/block-board`
+### The accuracy gate, and the exact step that it judges by (ADR-0017, step 1; ADR-0003's P1.6) — on `m3/exact-step` (PR #85)
 
-The soundboard's modes can now run a block of samples at once, while the bridge that stands on them is solved sample by sample.
-Nothing uses it yet: the piano plays as before until ADR-0017's step 5 brings the strings and the bridge into blocks. The file to
-read is `core/include/bdsm/assemblies/board_blocks.hpp`; `core/src/assemblies/board_blocks.cpp` makes its tables.
+Before the strings go in blocks, a referee: is a faster form of the step at least as right as today's? Tests only
+(`tests/cpp/exact/`, `tests/cpp/test_gate.cpp`); the engine has not changed, so there is nothing to benchmark or to hear.
 
-**What:** `BoardBlocks<B>`, for blocks of 1, 2, 4, 8, 16 or 32 samples.
-- *The modes* go in parts of 32. A part takes in the forces of the block that has ended and runs a block ahead, and any thread can take it.
-- *The bridge's rows* hear what the modes do by themselves, and from tables what the pushes since the block began have caused. Their
-  speeds are carried from the forces with the rounding of every sum, and once a control tick they are read anew from the modes.
-- *The 32 high-band elements* go sample by sample, in the bank's own arithmetic. *A microphone* is two rows that nobody pushes.
-- *Energy:* every block's work and losses, and how far the state at its end is from the one that single samples give.
-- It reads a board through a small interface (`BoardSource`), so the live board of ADR-0012 can go through the same place.
+- **The exact step** (`exact_step.hpp`) is the piano's coupled step written a second time, from the equations of ADR-0001,
+  0002 and 0016, in numbers of 32 digits (`dd.hpp`). It takes over the piano's state at any moment and goes on beside it:
+  strings at the host's rate and in small steps, dampers that move, hammers with their felts, the board and what the
+  microphones hear of it. It agrees with the engine to 2e-15 to 1e-14 of the bridge's largest motion after 10 ms, and
+  1e-13 after ten seconds. Two things show that it is right and not only alike: its energy closes to 1e-18 in every
+  sample, and with all sums in the reverse order it differs by 1e-31. It costs 0.1 ms a sample for seven keys. Its
+  numbers are its own and not step 2's (`la/dd.hpp`), so that a fault in one of the two would show.
+- **The gate** (`gate.hpp`) is ADR-0015's rule: forty runs of a scene, each a little different; both forms start from the
+  same state; the ratio of their errors, for the bridge, the felts' forces, the microphones and the final state, over 1 ms,
+  20 ms and the whole run, may be 1.1 on average. Five scenes: ringing, held, struck, struck and let go at once, the pedal
+  moving. It says in words what fails and by how much.
+- **Tested both ways.** The engine against itself passes, every ratio 1.000. A step that is exact but for felts stiffer by
+  1e-12 fails: "the felts' forces over 1 ms, rms: 20.77 +- 4.76 times the engine's error, and 1.1 is the most. Of the
+  largest value it is 7.4e-14, the engine's 5.2e-15"; where no hammer strikes it passes. One whose pitches keep 48 bits of
+  53 is level with the engine over the first millisecond (1.1) and five times as far off over 20 ms, as an error must be
+  that goes the same way in every period.
+- **How large the engine's own errors are,** whole piano, 40 runs of 20 ms a scene, rms over the largest value, at 44.1 and
+  48 kHz: the bridge 1.1 to 1.7e-15, the felts' forces 1.5e-15, the microphones 0.8 to 1.3e-14, the final state 5 to
+  10e-16; at 96 kHz the bridge is three to two times nearer and the microphones twice as far. Every ratio of the engine to
+  itself is 1.000. One scene takes a minute of one core at 48 kHz, 1.5 at 96. Over ten calm seconds (seven keys) the
+  bridge's error grows to 5e-15.
+- **How to use it** (steps 5, 7 and 9 of ADR-0017): derive from `Candidate`, and put the new form in the place of the
+  `Twin` in the hidden cases, `test_gate "[.gate]"`.
+- Tests: `test_gate.cpp`, 11 cases and some 45 s of one core; two more, hidden, for the whole piano and for ten calm
+  seconds. ctest 1157 passed (one skipped), pytest 1053 passed (five skipped). Evidence: `artifacts/adr0017/out/gate_*.txt`.
+- Renders: none.
 
-**Is it the same board?** On the piano's own simplified board, over a second at 44.1, 48 and 96 kHz: the rows' speeds stay within
-3e-15 of their largest of the bank's, the sound at the microphones within 7e-14, and the elements' drives are the same bit for bit.
-Every block closes its energy balance to 3e-15. Held against the same step worked out with 32 digits (8 starts of 20 ms), the
-blocks' error is under 0.4 of the bank's own at 8 and 16 samples, 0.5 at 4 and 0.9 for single samples, with and without a fused
-multiply-add; and 0.3 of it for modes that ring on for a second, as a cymbal's would. On one kind of processor the bits do not
-depend on which thread takes which part, on the vectors or on the compiler (clang and GCC).
-
-**What it costs**, nanoseconds a sample on one thread (M2 Pro, `bench_board_blocks.cpp`), microphones and elements included:
-
-| Board | The bank, as today | Blocks of 2 | 4 | 8 | 16 | of 16, on the bridge's thread |
-| --- | --- | --- | --- | --- | --- | --- |
-| The piano's simplified board, 81 modes on 32 rows | 920 | 700 | 700 | 820 | 1090 | 700 |
-| 227 modes on the same rows | 2350 | 1580 | 1500 | 1540 | 1760 | 750 |
-| The live board's size (ADR-0012), 1,884 modes on 132 rows | 96300 | | 38600 | | 46000 | 15700 |
-
-**For step 5.** ADR-0017 counted with a simplified board of 227 modes. For such a board blocks win at every length up to 32, here as in
-its table (section 4). Since the stiffer plate the simplified board has 81, and then long blocks no longer pay: the sums between
-the rows are the larger part. In blocks of 4 on the bridge's own thread it costs that thread as much as blocks of 16 do whose
-other work is shared out. So the board can have shorter blocks than the strings, inside theirs.
-
-**Tests:** `test_board_blocks.cpp`, 27 cases. Of 16 planted defects 15 are found. The last one, a plain sum where the rows' speeds are
-read anew with 32 digits, moves them by less than the rounding of the samples in between.
-
-**One thing is not as ADR-0017's Appendix A.4 says:** the speeds are read anew once in 32 samples, not at every block's start. What is
-corrected then is 2.5e-16 of the largest speed.
-
-**Not in it yet:** the strings and the bridge's solution (step 5), blocks that run one block ahead on threads of their own (the live
-board), a change inside a block, sleep. Renders: none, nothing sounds different.
 ### Free strings in blocks: their tables and the two loops (ADR-0017, step 2) — on `m3/block-strings`
 
 A string that nothing touches feels only its end on the bridge, and its equations are linear. So it can run 8 or 16
