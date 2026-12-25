@@ -712,6 +712,12 @@ set_tests_properties(scene_digest_self_test PROPERTIES LABELS "level0" TIMEOUT 3
 # cut's event kinds and phenomena against its scene's quick run, and the scenes' own facts.
 bdsm_add_test(test_t21_scenes t21/test_t21_scenes.cpp)
 target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# The accuracy gate (exact/gate.hpp; ADR-0003 2.1, P1.6; ADR-0017's step 1) and the exact step it judges by, the
+# coupled step in numbers of 32 digits (exact/exact_step.hpp, exact/dd.hpp). In the default run on a piano of
+# seven keys; the whole piano's runs are hidden: test_gate "[.gate]".
+bdsm_test_executable(test_gate test_gate.cpp)
+target_include_directories(test_gate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+catch_discover_tests(test_gate DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),
