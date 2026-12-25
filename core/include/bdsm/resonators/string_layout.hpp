@@ -1211,17 +1211,18 @@ class StringLayout {
 
   /// The free terms of segment g's dashpot on port d (0 <= d < P - 1, the port free_run's caller
   /// names), after the segment's hybrid terms: what CBString::hybrid_free adds for an engaged
-  /// dashpot (CBString::dashpot_free), from the layout's rows (psi, ftilde, the start flow at d,
-  /// and the bank's Y0 row d, whose stride is the segment's port count P, as the bank's:
-  /// ModalBank::Y0_row) and the segment's dashpot record, whose c and port it does not read.
+  /// dashpot (CBString::dashpot_free), from the layout's rows (psi, ftilde, the start flows,
+  /// and the bank's Y0 from row d on, whose stride is the segment's port count P, as the bank's:
+  /// ModalBank::Y0_row) and the segment's dashpot record, whose c and port it does not read. (Whether it is a
+  /// pair the record says: only set_dashpot_port changes that, and leaves a record whose terms are zero.)
   template <int P>
   void dashpot_terms(std::size_t g, int d) noexcept BDSM_NONBLOCKING {
     const auto pw = static_cast<std::size_t>(pw_);
     const auto iw = static_cast<std::size_t>(iw_);
     const auto du = static_cast<std::size_t>(d);
     const double* const y_d = Y0_.data() + g * pw * pw + du * static_cast<std::size_t>(P);
-    CBString<T>::dashpot_free(bd_[g], dash_[g], d, P - 1, psi_.data() + g * iw, y_d, flow_now_[g * pw + du],
-                              ftilde_.data() + g * iw);
+    CBString<T>::dashpot_free(bd_[g], dash_[g], d, P - 1, psi_.data() + g * iw, y_d,
+                              flow_now_.data() + g * pw, ftilde_.data() + g * iw);
   }
 
   // -- A step with a non-finite effort ("Non-finite efforts" above) -----------------------------------------

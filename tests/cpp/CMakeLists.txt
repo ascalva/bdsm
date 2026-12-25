@@ -527,6 +527,7 @@ else()
 endif()
 
 bdsm_add_test(test_modal_bank test_modal_bank.cpp)
+bdsm_add_test(test_damper_pair test_damper_pair.cpp)
 bdsm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.

@@ -99,8 +99,9 @@
 //                                                       is at most 2 |psi_d vbar_b| / Y_dd for any c >= 0
 //
 // so y+ <= y + J |w Delta_h| + D |w fbar_h|, D = 2 sqrt(T / Y_dd) |psi_d|, whatever the damper does: a pedal
-// that moves c needs no new certificate. (A6's bound has sqrt(T c / 2) for the last factor, which is
-// smaller for a light damper and has to follow c.)
+// that moves c needs no new certificate. A pair's two points do not feel each other within a step
+// (cb_string.hpp), so their two energies add, and D is the root of the sum of the two squares. (A6's bound
+// has sqrt(T c / 2) for the last factor, which is smaller for a light damper and has to follow c.)
 //
 // One number for the rows. Rather than follow every string, the cluster keeps one sum over its steps,
 //
@@ -424,14 +425,17 @@ void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noex
   reach.known = true;
   reach.edits = b.edits_;
   reach.dash = ss.s->dash_->port;
-  // 1. The modes: the sums w^2 / m of the contact's port, of beta and of the dashpot's port, none of whose
+  // 1. The modes: the sums w^2 / m of the contact's port, of beta and of the dashpot's points, none of whose
   //    terms, nor the weights' squares, may be too small to count; the least mass or stiffness, and the sum
   //    of them all; the coefficients.
   constexpr double kNormal = std::numeric_limits<double>::min();
   constexpr double kDust =
       4.0 * static_cast<double>(kLiveSteps) * static_cast<double>(std::numeric_limits<T>::min());
-  double sum[3] = {0.0, 0.0, 0.0};
-  const std::size_t row[3] = {port, beta, reach.dash >= 0 ? static_cast<std::size_t>(reach.dash) : beta};
+  double sum[4] = {0.0, 0.0, 0.0, 0.0};
+  const int points = ss.s->dashpot_points();
+  const std::size_t first = points > 0 ? static_cast<std::size_t>(reach.dash) : beta;
+  const std::size_t row[4] = {port, beta, first, first + 1};
+  const int rows = points > 1 ? 4 : 3;
   const double step = 2.0 * static_cast<double>(b.half_T_);
   double least = std::numeric_limits<double>::infinity();
   double whole = 0.0;
@@ -439,7 +443,7 @@ void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noex
   b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
     for (std::size_t n = 0; n < static_cast<std::size_t>(b.n_); ++n) {
       const auto mass = static_cast<double>(m(b.mass_, n));
-      for (int i = 0; i < 3; ++i) {
+      for (int i = 0; i < rows; ++i) {
         const auto w = static_cast<double>(m(b.w_[row[i]], n));
         const double w2 = w * w;
         const double x = w2 / mass;
@@ -456,22 +460,26 @@ void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noex
   });
   reach.flow = std::sqrt(sum[0]);
   // 2. The most a mode's v or q, or a port's flow, is per unit of y; what the smallest numbers may add to y.
-  reach.most = std::fmax(1.0 / std::sqrt(least), std::sqrt(std::fmax(sum[0], std::fmax(sum[1], sum[2]))));
+  reach.most = std::fmax(1.0 / std::sqrt(least),
+                         std::sqrt(std::fmax(std::fmax(sum[0], sum[3]), std::fmax(sum[1], sum[2]))));
   reach.dust = kDust * std::sqrt(whole);
   // 3. The growth: beta's J, and with a dashpot port 2 sqrt(T / Y_dd) |psi_d| over the share that the row's
   //    speed has in the sum (none for a port that moves no mode). The dashpot's force is at most 2 / Y_dd
   //    times its port's flow W_d y; the row's motion drives less of it than what that motion adds to y does,
   //    since Y_dd <= T W_d^2.
   double grow = std::sqrt(sum[1]);
-  if (reach.dash >= 0) {
-    reach.psi_d = ss.s->psi(reach.dash);
-    if (sum[2] > 0.0) {
-      const double y_dd = b.Y0(reach.dash, reach.dash);
-      passive = passive && y_dd >= kNormal;
-      grow = std::fmax(grow, 2.0 * std::sqrt(T_ / y_dd) * std::fabs(reach.psi_d) / kLiveFlowShare);
-      reach.most = std::fmax(reach.most, 2.0 * std::sqrt(sum[2]) / y_dd);
-      reach.dust += kDust * static_cast<double>(b.n_) * std::sqrt(T_ / y_dd);
-    }
+  if (reach.dash >= 0) reach.psi_d = ss.s->psi(reach.dash);
+  double drag = 0.0;  // D, over the points so far
+  for (int p = 0; p < points; ++p) {
+    if (!(sum[2 + p] > 0.0)) continue;
+    const int d = reach.dash + p;
+    const double y_dd = b.Y0(d, d);
+    passive = passive && y_dd >= kNormal;
+    const double one = 2.0 * std::sqrt(T_ / y_dd) * std::fabs(ss.s->psi(d));
+    drag = drag > 0.0 ? std::sqrt(fmadd(drag, drag, one * one)) : one;
+    grow = std::fmax(grow, drag / kLiveFlowShare);
+    reach.most = std::fmax(reach.most, 2.0 * std::sqrt(sum[2 + p]) / y_dd);
+    reach.dust += kDust * static_cast<double>(b.n_) * std::sqrt(T_ / y_dd);
   }
   reach.grow = grow;
   reach.passive = passive && std::isfinite(reach.flow) && std::isfinite(grow);

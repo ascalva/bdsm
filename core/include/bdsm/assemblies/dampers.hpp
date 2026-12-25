@@ -43,6 +43,11 @@ struct DamperKeySpec {
   /// false, the felt's weights as they are, the upper partials of the treble decay up to 3 times
   /// too slowly).
   bool compensate_warping = true;
+  /// The felt is felt by the string at two points, its mean motion and what that leaves (set_loss_span_pair),
+  /// not at one that has the loss of both (set_loss_span_port). A key or piano that builds its strings from
+  /// this then gives them a port more. False: the one point, a little cheaper, which ties the partials
+  /// together as a real felt does not.
+  bool two_points = true;
 };
 
 /// The placeholder table: position from 0.12 L at A0 (21) to 0.14 L at F6 (89), linear in the
@@ -71,14 +76,25 @@ double damper_c_for_t60(const StringPhysics& s, double position, double width_m,
 /// Make interior port `port` of a configured string the damper felt of `spec`: its weights
 /// (set_loss_span_port, which re-prepares the string; scaled by warp_compensate_port when
 /// spec.compensate_warping), the dashpot on it, and its coefficient at
-/// c_full_kg_s (engaged, as ControlLayer::reset() leaves every damper). Before Cluster::prepare.
+/// c_full_kg_s (engaged, as ControlLayer::reset() leaves every damper). With `pair` ports `port` and `port` +
+/// 1 are the felt's two points (set_loss_span_pair); the caller says so, whose string has the ports, as
+/// spec.two_points asks. Before Cluster::prepare.
 /// invalid_argument for a spec without a damper, a port out of range or a span that does not
 /// fit; the string's prepare() status otherwise.
 template <class T>
 Status configure_damper(CBString<T>& str, const StringPhysics& s, int port, const DamperKeySpec& spec,
-                        double c_full_kg_s) noexcept {
+                        double c_full_kg_s, bool pair = false) noexcept {
   if (!spec.has_damper || !(c_full_kg_s >= 0.0) || !std::isfinite(c_full_kg_s))
     return Status::invalid_argument;
+  if (pair) {
+    if (Status st = set_loss_span_pair(str, s, port, spec.position, spec.width_m); st != Status::ok)
+      return st;
+    if (spec.compensate_warping)
+      for (int p = port; p < port + 2; ++p) warp_compensate_port(str.bank(), p);
+    if (Status st = str.set_dashpot_port(port, true); st != Status::ok) return st;
+    if (Status st = str.prepare(); st != Status::ok) return st;
+    return str.set_dashpot(c_full_kg_s);
+  }
   if (Status st = str.set_dashpot_port(port); st != Status::ok) return st;
   if (Status st = set_loss_span_port(str, s, port, spec.position, spec.width_m); st != Status::ok) {
     (void)str.set_dashpot_port(-1);
