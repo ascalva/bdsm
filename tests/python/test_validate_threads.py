@@ -43,6 +43,10 @@ if behaviour != "is quiet":
     line |= {{"format": "AU" if au else "VST3", "asked": n, "participants": n}}
     line |= {{"workers": n - 1, "ready": n - 1}}
     line |= {{"joins": [0] + [90] * (n - 1), "units": [1500] + [400] * (n - 1)}}
+    blocks = 25 if name == "auval" else 1200  # auval renders a few short ones, pluginval thousands
+    line |= {{"host_blocks": blocks, "blocks": blocks, "full": blocks, "together": blocks // 2}}
+    if behaviour == "has no worker" or (behaviour == "has none in auval" and name == "auval"):
+        line |= {{"together": 0, "joins": [0] * n, "units": [1500] + [0] * (n - 1)}}
     if mode == "realtime":
         line["realtime_workers"] = n - 1
     if behaviour == "plays alone":
@@ -151,6 +155,20 @@ def test_a_run_without_its_threads_fails_and_the_others_are_made(
     assert r.stdout.splitlines()[-1] == f"validate_threads: failed: {failed}"
     assert linux.made().count("xvfb-run") == 2
     assert ("the validator's own words" in r.stdout) == (behaviour == "fails")
+
+
+def test_a_short_run_may_miss_its_workers_and_a_long_one_may_not(tmp_path: Path) -> None:
+    mac = Runner(tmp_path, "Darwin")
+    both = (tmp_path / "reports", "vst3", mac.vst3, "au", mac.au)
+    r = mac.run(*both, behaviour="has none in auval")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("joins [0]") + r.stdout.count("joins [0, 0]") == 2  # printed all the same
+    assert r.stdout.count("under 1000 blocks, so not asked for its workers' joins") == 2
+    r = mac.run(*both, behaviour="has no worker")
+    assert r.returncode == 1, r.stdout + r.stderr
+    modes = ("offline:2", "offline:3", "realtime:2")
+    runs = [f"pluginval-{kind}-{mode}-threads" for kind in ("vst3", "au") for mode in modes]
+    assert r.stdout.splitlines()[-1] == f"validate_threads: failed: {' '.join(runs)}"
 
 
 def test_bad_arguments_are_refused(tmp_path: Path) -> None:
