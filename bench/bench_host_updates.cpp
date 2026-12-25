@@ -14,8 +14,8 @@
 //            cause one. That an updated matrix equals one made anew is test_host_updates.cpp's.
 // SEE:       host_update.hpp (the kernels, the three paths, and the cost model whose constants were fitted to
 //            these times); cluster.hpp (the service: apply_host_updates); ADR-0002 3.7 (its design and first
-//            measurements); bench_dampers.cpp (BM_DamperRelease, a pedal event with real dampers and the
-//            64-row rule on).
+//            measurements); bench_dampers.cpp (BM_DamperRelease, a pedal event on the piano's strings, which
+//            leaves the matrix as it is).
 //
 // Why there is something to update. The strings stand on the bridge's rows: a row is one direction, vertical
 // or horizontal, of one of its 16 segments. A string answers a push on its end with its impedance Z [kg/s],
@@ -23,8 +23,9 @@
 // keeps the admittance of the bridge with its strings on it, how every row answers a force on every other, as
 // one matrix, M Y_H, of H x H numbers for H rows: Y_H is the bare bridge's admittance at the rows, and M what
 // the strings' impedances make of it (host_update.hpp has the equations). It stays the same from sample to
-// sample. But a damper that comes down, or a change of tension, changes Z, and then the matrix must follow
-// before the next sample.
+// sample. But a change of tension changes Z, and so does a damper that comes down close to a string's end, or
+// on a string without the added partial (cb_string.hpp; the piano's strings have it, and none of its dampers
+// changes Z). Then the matrix must follow before the next sample.
 //
 // Three ways to follow a change on k rows, the "path" of BM_HostUpdateRows:
 //   - 1, Sherman-Morrison: k corrections one after another, each one pass over the matrix (O(H^2 k) in all);
@@ -57,8 +58,10 @@
 //   BM_StrikeMove<T>/contacts        one string, no row          contacts 0, 1
 //
 // 362 strings are those of the keys with a damper (MIDI 21 to 89: 181 strings in two directions), which a
-// pedal moves together; they stand on 30 of the 32 rows. T is the audio path's number type, pm::sample_t:
-// double unless the build defines PM_FLOAT=1; the matrix itself is always double.
+// pedal moves together; they stand on 30 of the 32 rows. The piano's own pedal no longer needs this service
+// (see above); its two entries keep their name and time a change of that size, whatever makes it. T is the
+// audio path's number type, pm::sample_t: double unless the build defines PM_FLOAT=1; the matrix itself is
+// always double.
 //
 //   counter            what it says
 //   rows               the rows whose impedance the last update changed; for BM_HostKernelWoodbury the rows
@@ -254,8 +257,8 @@ void BM_HostUpdateCompat(benchmark::State& state) {
   }
   if (!hs.cluster.prepared()) state.SkipWithError("an update failed");
 }
-/// A pedal event through the same call: K_bb of all 362 damped strings up by 1% in one iteration, back in the
-/// next, with the timer paused; then one call that takes them all in. range(0) = contacts.
+/// The pedal's 362 strings through the same call: K_bb of all 362 damped strings up by 1% in one iteration,
+/// back in the next, with the timer paused; then one call that takes them all in. range(0) = contacts.
 template <class T>
 void BM_PedalLiftCompat(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -429,10 +432,11 @@ BENCHMARK(BM_HostUpdateRows<pm::sample_t>)
     ->ArgsProduct({{32}, {1, 2, 4, 8, 16, 32}, {1, 2, 3}})
     ->Unit(benchmark::kMicrosecond);
 
-/// The sustain pedal: the impedances of all 362 damped strings change at one tick, up by 1% in one iteration
-/// and back in the next, handed over one by one and taken in by one apply_host_updates(). 30 rows change. No
-/// dampers move here: what they add is in bench_dampers.cpp's BM_DamperRelease, where a hook sets each
-/// string's dashpot. range(0) = contacts: with them every contact is looked at as well.
+/// As many strings as the sustain pedal moves: the impedances of all 362 damped ones change at one tick, up
+/// by 1% in one iteration and back in the next, handed over one by one and taken in by one
+/// apply_host_updates(). 30 rows change. No dampers move here: what they cost by themselves is
+/// bench_dampers.cpp's BM_DamperRelease, where a hook sets each string's dashpot. range(0) = contacts: with
+/// them every contact is looked at as well.
 template <class T>
 void BM_PedalLift(benchmark::State& state) {
   pm::DenormalGuard guard;

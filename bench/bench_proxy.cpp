@@ -26,15 +26,16 @@
 // reverberant tail, microphone or case, and every key steps at the host's rate, the treble's too: that is why
 // it is a proxy.
 //
-// What a contact costs. The contact forces of a sample depend on one another, since every string moves the
-// same bridge, so they are solved together. A contact that takes part costs the velocities at its three
-// points (the hammer, and the string in each direction), a test whether it can close within the sample, its
-// gap moved on and, once any hammer pushes, its place in the solve. A hammer that rests 1 cm below its
-// strings is out of all that, for as long as a bound on the strings' motion shows that its contacts cannot
-// close (the live set, cluster_live.hpp; ADR-0003 4.4). What is left for it is a short tail that keeps its
-// contacts' gaps, since the strings go on swinging above it. So /88 against /8 is what 80 hammers cost that
-// nobody plays: at rest in BM_ProxyIdle, and during a chord, although the same eight strike, in
-// BM_ProxyChord.
+// What a contact costs. The contacts of one hammer push the same mass, so their forces are solved together,
+// three at most. Another hammer's do not enter: a push stays in its string for the sample in which it acts,
+// and only then moves the bridge (cb_string.hpp, "The added partial"; ADR-0016). A contact that takes part
+// costs the velocities at its three points (the hammer, and the string in each direction), a test whether it
+// can close within the sample, its gap moved on and, once any hammer pushes, its place in the solve. A hammer
+// that rests 1 cm below its strings is out of all that, for as long as a bound on the strings' motion shows
+// that its contacts cannot close (the live set, cluster_live.hpp; ADR-0003 4.4). What is left for it is a
+// short tail that keeps its contacts' gaps, since the strings go on swinging above it. So /88 against /8 is
+// what 80 hammers cost that nobody plays: at rest in BM_ProxyIdle, and during a chord, although the same
+// eight strike, in BM_ProxyChord.
 //
 // Why the entries exist. ADR-0003 3.2 measured such a scene in float, undetuned and with the tail and the
 // microphones, with probes between the phases of a sample. These time the whole sample in double, the default
@@ -47,7 +48,9 @@
 //   BM_ProxyChord/8/0   one sample     the 8 held keys struck together at velocity 127; no other key has a
 //                                      hammer
 //   BM_ProxyChord/8/1   one sample     the same while the pedal comes up: the other keys' dampers go down a
-//                                      step at every control tick
+//                                      step at every control tick. On strings without the added partial:
+//                                      the chord's 23 contacts are one system, and the bridge's matrix
+//                                      follows every step of the dampers
 //   BM_ProxyChord/88/0  one sample     as /8/0, with a hammer on every key: 236 contacts, at most 23 of them
 //                                      closed; the 80 other hammers rest
 //
@@ -135,10 +138,11 @@ BENCHMARK(BM_ProxyIdle)->Arg(8)->Arg(88)->Unit(benchmark::kMicrosecond);
 /// dearest sample: the first samples cost most, and the hammers leave their strings one after another.
 ///
 /// With range(1) = 1 the pedal is down at the throw, which holds the other keys' dampers up. It comes up over
-/// 16 control ticks (11 ms), and at each of them the dampers press a sixteenth more, so the strings'
-/// impedances change and with them 30 of the bridge's 32 rows: four such updates lie in the timed samples.
-/// With 0 those dampers press all the time, so the difference between the two is what a pedal's release adds
-/// to a contact sample.
+/// 16 control ticks (11 ms), and at each of them the dampers press a sixteenth more. This scene's strings go
+/// without the added partial, so their impedances change and with them 30 of the bridge's 32 rows: four such
+/// updates lie in the timed samples. With 0 those dampers press all the time, on strings with the partial, as
+/// the piano's are. So the difference between the two is what a pedal's release adds to a contact sample
+/// where touches reach the bridge at once, the solve of all contacts together included.
 void BM_ProxyChord(benchmark::State& state) {
   pm::DenormalGuard guard;
   const bool pedal = state.range(1) == 1;
