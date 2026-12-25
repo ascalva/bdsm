@@ -1071,9 +1071,24 @@ once they are jobs of the same protocol; which faults to try on them is for thei
 49 of 49 (without pluginval and auval, which are CI's). The twelve mutants above ran before those merges, which change
 neither the protocol nor these tests. AppleClang and GCC 16 build both programs without a warning.
 
-**What it costs.** In a release build 16 s of one core for the protocol and 110 s for the cluster, which ctest spreads
-over the cores. The nightly's second turn: 331,496 orders in three minutes. The twelve mutants: nine minutes with
-their builds.
+**What it costs.** In a release build, on a free machine, 16 s of one core for the protocol and 110 s for the cluster,
+which ctest spreads over the cores. The nightly's second turn: 331,496 orders in three minutes. The twelve mutants: nine
+minutes with their builds.
+
+**What GitHub's first run showed** (PR #75), and what changed for it:
+- *A turn is dear on a busy machine.* Each one wakes a thread, and the protocol's two large cases take one and two
+  million turns. Alone, a turn costs two microseconds. With eight tests at once on a runner's four cores a woken thread
+  waits for its time slice, a quarter of a millisecond and more: 8 minutes a case instead of 5 seconds, and under
+  RealtimeSanitizer more than the 15 minutes that a case may take. The protocol's cases now run alone, and in the nightly
+  all of the turns' tests do. They moved there from the job of the tests without threads to those of the pools; where
+  they stood, the longest, with 40 million turns, would have met its limit of two hours in its first night.
+- *The gcc job was ended in the middle of its build* (exit code 143), most likely for want of memory. GCC takes 2.4 to
+  3.1 GB for each of T21's large tests, and the preset compiled eight files at once on a machine with 16 GB. It compiles
+  four at once now, as the address sanitizer's job has done since the same happened to it (PR #19).
+- *The nightly's longest test was two minutes from its limit.* That came to light while the turns' tests moved:
+  `live_set_full` took 1 h 58 min of its two hours in the night to 24 December, and from now on the frozen comparison's
+  eight long tests (PR #50) run beside it. Three quarters of it were one case, whose scenes are 27 times as long as the
+  others'. The same scenes are now three tests more.
 
 - Renders: none.
 ### Pools: the first reference to a host's workgroup, off the heap (P6.3's ring; ADR-0003 5.6) — on `m3/p1-2` (PR #50)

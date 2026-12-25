@@ -54,7 +54,9 @@
 // Threads, although one is enough at a time: so each participant has its own floating-point control, as in a
 // pool, and the job code is what runs in the plug-in, with nothing rewritten (ADR-0003 14). A turn is handed
 // over by a store and a wake. Whoever waits for one looks for a short while and then sleeps, so eight
-// participants need one core.
+// participants need one core. But they need it free: among programs that keep every core busy, a woken thread
+// waits for its time slice, and a turn that costs two microseconds alone costs a quarter of a millisecond and
+// more. A test of a million turns runs alone, therefore (RUN_SERIAL in tests/cpp/CMakeLists.txt).
 //
 // Not here: how long anything takes, for which these runs say nothing.
 

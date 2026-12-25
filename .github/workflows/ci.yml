@@ -130,8 +130,11 @@ jobs:
         run: |
           if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
           cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
+      # Four compile jobs, not the build preset's eight, as in the sanitizers' job and for its reason. GCC takes
+      # 2.4 to 3.1 GB for each of T21's large tests (GCC 16, 2026-12-24), and on this 16 GB runner a build of
+      # eight at once was ended in the middle of them (exit code 143, PR #75).
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
+        run: cmake --build --preset ${{ matrix.preset }} -j 4
       # The platform facts the P6 plan reads from this log (tests/cpp/pool_facts.cpp, the P6 plan's
       # P6.1): facts, not checks, so the step never fails the job (ctest's pool_facts_smoke runs the
       # tool). On macOS also the compiler facts of each installed Xcode 26 clang (function effects).
@@ -585,17 +588,17 @@ jobs:
   #                   sub-stepped keys 1000 of each; the sub-stepping configuration fuzz with 20 000 sequences;
   #                   T21's scenes at full length against the frozen reference (tests/reference), with 2 seeds;
   #                   T21's Leg A at full length with 8 seeds and its jobs of several clusters with one,
-  #                   through the serial executors; and the jobs in chosen orders (the turns pool: one thread
-  #                   at a time). The preset runs four at once (this runner's 4 vCPUs)
+  #                   through the serial executors. The preset runs four at once (this runner's 4 vCPUs)
   #   pool-double-1   T21's Leg A through the test pool's threads, each scene with its 8 seeds at P = 1-8 (above
   #   pool-double-2   the vCPUs under ParkWait), in double and in float; half the library's 42 scenes a job
-  #   pool-float-1    (PM_T21_PART)
+  #   pool-float-1    (PM_T21_PART). In each also half the scenes in 8 drawn orders (the turns pool)
   #   pool-float-2
   #   pool-rest       the other threaded ones, each alone (RUN_SERIAL): the jobs of several clusters, T4 under
-  #                   threads with 1000 scenes, the configuration fuzz with its hosts in jobs, and the pools'
-  #                   random lives at length (lives_full_pool_*, about 10 minutes; macos-pools runs them on
-  #                   macOS). Its filter takes every full_pool test the four do not, so none that is added
-  #                   falls between the jobs
+  #                   threads with 1000 scenes, the configuration fuzz with its hosts in jobs, small jobs in
+  #                   chosen orders (the turns pool, whose turns are quick only on a free machine), and the
+  #                   pools' random lives at length (lives_full_pool_*, about 10 minutes; macos-pools runs
+  #                   them on macOS). Its filter takes every full_pool test the four do not, so none that is
+  #                   added falls between the jobs
   fuzz-full:
     name: fuzz-full (${{ matrix.name }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

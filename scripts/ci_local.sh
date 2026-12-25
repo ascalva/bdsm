@@ -56,10 +56,10 @@
 #              test pool's threads, 1000; the sub-stepping configuration fuzz with 20 000 sequences and, its
 #              hosts in jobs on threads, 5000; T21's scenes at full length against the frozen reference with
 #              2 seeds (T21_frozen_full_*); T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
-#              its threaded cases in halves) and its joint scenes with one (T21_joint_full_*); jobs in more
-#              chosen orders (turns_full, T21_turns_full_*); the threaded ones (*_full_pool*) alone, the
-#              pools' random lives at length among them (lives_full_pool_*, about 10 minutes together), N of
-#              the others at once (the workflow's preset: 4)
+#              its threaded cases in halves) and its joint scenes with one (T21_joint_full_*); the threaded
+#              ones (*_full_pool*) alone, among them the pools' random lives at length (lives_full_pool_*,
+#              about 10 minutes together) and jobs in more chosen orders (turns_full_pool,
+#              T21_turns_full_pool_*); N of the others at once (the workflow's preset: 4)
 #   exit-matrix
 #              P3's exit (ADR-0003 9.1; the P3 plan, P3.6), in the dev build: every T21 scene's cut at every
 #              P = 1-8, under every wait policy, under flush-to-zero and IEEE, in double and in float, each
