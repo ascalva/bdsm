@@ -1,20 +1,17 @@
-// -- Resonators / block tables: the numbers of a string's block, with 32 digits, rounded once ---------------
-// OBJECT:    make_block_tables: from a bank's coefficients the columns that block_kernels.hpp reads, and the
-//            string's answers to the bridge's moves inside a block.
-// INVARIANT: every number is worked out in la::Dd and rounded to double once, at the end; places beyond the
-// last
-//            partial stay zero.
-// ENFORCED:  test: test_block_strings.cpp ("a block is the string's own step taken B times", "the tables are
-// the
-//            exact numbers rounded once"); structural (put() is the only way into the table).
+// -- Resonators / block tables: the numbers of a string's block, with 32 digits, rounded once -----------
+// OBJECT:    make_block_tables: from a bank's coefficients the columns that block_kernels.hpp reads, and
+//            the string's answers to the bridge's moves inside a block.
+// INVARIANT: every number is worked out in la::Dd and rounded to double once, at the end; places beyond
+//            the last partial stay zero.
+// ENFORCED:  test: test_block_strings.cpp ("a block is the string's own step taken B times", "the tables
+//            are the exact numbers rounded once"); structural (put() is the only way into the table).
 // SEE:       block_tables.hpp (the formulas and their derivation); block_kernels.hpp (the columns, and why
-// slow
-//            partials hold others); ADR-0017 A.1, A.3; la/dd.hpp.
+//            slow partials hold others); ADR-0017 A.1, A.3; la/dd.hpp.
 //
-// Per partial, in this order: the bank's small step as a 2 x 2 map, to the power K the sample's map A, what a
-// move of the end leaves in the state (b), what the state pushes (g); from these the recursion's two numbers,
-// the map over the block and its companions; and last the partial's part of the answers, by letting b run
-// through the block once.
+// Per partial, in this order: the bank's small step as a 2 x 2 map, to the power K the sample's map A, what
+// a move of the end leaves in the state (b), what the state pushes (g); from these the recursion's two
+// numbers, the map over the block and its companions; and last the partial's part of the answers, by
+// letting b run through the block once.
 
 #include "bdsm/resonators/block_tables.hpp"
 

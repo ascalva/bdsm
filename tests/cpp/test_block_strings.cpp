@@ -1,28 +1,28 @@
-// -- Tests / strings in blocks: a block against the string's own step, against 32 digits, and in the piano --
-// OBJECT:    the tests of block_tables.hpp and block_kernels.hpp: a free string that takes 8 or 16 samples in one
-//            visit, beside the same string sample by sample.
-// INVARIANT: the reference is never the code under test: ExactString steps the partials one by one with 32 digits
-//            from the bank's own coefficients, and the engine's strings step themselves.
-// ENFORCED:  by construction (ExactString shares only la::Dd with the tables' maker, which test_dd.cpp checks).
-// SEE:       block_tables.hpp, block_kernels.hpp (what is tested); ADR-0017 3.2 (how far blocks may differ from
-//            the engine: the bounds below), A.1, A.3; test_dd.cpp.
+// -- Tests / strings in blocks: against the string's own step, against 32 digits, and in the piano ------
+// OBJECT:    the tests of block_tables.hpp and block_kernels.hpp: a free string that takes 8 or 16 samples
+//            in one visit, beside the same string sample by sample.
+// INVARIANT: the reference is never the code under test: ExactString steps the partials one by one with 32
+//            digits from the bank's own coefficients, and the engine's strings step themselves.
+// ENFORCED:  by construction (ExactString shares only la::Dd with the tables' maker, and test_dd.cpp
+//            checks that).
+// SEE:       block_tables.hpp, block_kernels.hpp (what is tested); ADR-0017 3.2 (how far blocks may differ
+//            from the engine: the bounds below), A.1, A.3; test_dd.cpp.
 //
 // What could go wrong, and which case would show it.
 //
-//   the algebra of a block (a sign, a power, a column in the wrong place)   "a block is the string's own step"
-//   a small step's order, or the frame of a sub-stepped string's speeds     the same, at 2 to 5 small steps, and
-//                                                                           "the piano's strings in blocks"
-//   a number formed in double where 32 digits were meant                    "the tables are the exact numbers",
-//                                                                           "nearer to the exact step"
-//   a kernel whose sums depend on the vectors' width                        "the same bits at width 1"
-//   the energy, or the audit                                                "the energy is the engine's", "an
-//                                                                           audited block balances"
+//   the algebra of a block: a sign, a power, a wrong column      "a block is the string's own step"
+//   the order of small steps, or the frame of the speeds of a    the same, at up to 4 small steps, and
+//   sub-stepped key's string                                     "the piano's strings in blocks"
+//   a number formed in double where 32 digits were meant         "the tables are the exact numbers",
+//                                                                "nearer to the exact step"
+//   a sum whose order depends on the vectors' width              "the same bits at width 1"
+//   the energy, or the audit                                     "an audited block balances"
 //
-// How close is close enough. Blocks round differently from the engine's own step, so the two part in the last
-// digits, and drift. ADR-0017 3.2 gives the bounds: after a second every partial's place and speed within
-// 7e-12 of the largest; and, more to the point, no further from the exact step than the engine is. The second
-// is ADR-0003's accuracy gate, taken here on single strings whose bridge end moves as we say: the ratio of the
-// two errors, in the mean over 40 starts, at most 1.1.
+// How close is close enough. Blocks round differently from the engine's own step, so the two part in the
+// last digits, and drift. ADR-0017 3.2 gives the bounds: after a second every partial's place and speed
+// within 7e-12 of the largest; and, more to the point, no further from the exact step than the engine is.
+// The second is ADR-0003's accuracy gate, taken here on single strings whose bridge end moves as we say:
+// the ratio of the two errors, in the mean over 40 starts, at most 1.1.
 
 #include <algorithm>
 #include <array>
@@ -123,8 +123,8 @@ struct ExactString {
     q.assign(c_q.size(), Dd(0.0)), v.assign(c_q.size(), Dd(0.0));
     h = 0.5 * b.step();
   }
-  /// What the string pushes on its row in this sample if the row's speed stays: w (sum M v after - before) / T.
-  /// Then the sample, in which the row's speed changes by d.
+  /// What the string pushes on its row in this sample if the row's speed stays: w (sum M v after - before) /
+  /// T. Then the sample, in which the row's speed changes by d.
   Dd step(double d) {
     Dd push = 0.0;
     for (std::size_t n = 0; n < q.size(); ++n) {
@@ -190,7 +190,8 @@ void strike(std::mt19937_64& rng, const CBString<double>& s, std::vector<double>
 std::vector<double> bridge_moves(std::mt19937_64& rng, int samples) {
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   double f[4], a[4], p[4];
-  for (int i = 0; i < 4; ++i) f[i] = 100.0 * std::pow(60.0, 0.5 + 0.5 * u(rng)), a[i] = 1e-3 * u(rng), p[i] = 3.0 * u(rng);
+  for (int i = 0; i < 4; ++i)
+    f[i] = 100.0 * std::pow(60.0, 0.5 + 0.5 * u(rng)), a[i] = 1e-3 * u(rng), p[i] = 3.0 * u(rng);
   std::vector<double> d(static_cast<std::size_t>(samples));
   double before = 0.0;
   for (int m = 0; m < samples; ++m) {
@@ -252,9 +253,10 @@ std::vector<int> sample_notes() {
 
 // Claim: the head, the short sums and the tail together are the string's step taken B times. Method: strings
 // of a dozen keys, from the bottom to the top and from one small step a sample to the table's most, 24 blocks
-// from a struck state over a moving bridge: the push of every sample and the state at every block's end against
-// the step in 32 digits.
-TEMPLATE_TEST_CASE("strings in blocks: a block is the string's own step taken B times", "[blocks]", Eight, Sixteen) {
+// from a struck state over a moving bridge: the push of every sample and the state at every block's end
+// against the step in 32 digits.
+TEMPLATE_TEST_CASE("strings in blocks: a block is the string's own step taken B times", "[blocks]", Eight,
+                   Sixteen) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(5);
   int most_steps = 0, slow = 0, chunks = 0;
@@ -288,13 +290,17 @@ TEMPLATE_TEST_CASE("strings in blocks: a block is the string's own step taken B 
       std::fill(std::begin(pushes), std::end(pushes), 0.0);
       s.tail_head(moves, pushes);
       const double all = state_error(exact, [](int) { return 0.0; }, [](int) { return 0.0; });
-      worst_state = std::max(worst_state, state_error(exact, [&](int n) { return s.position(n); },
-                                                      [&](int n) { return s.velocity(n); }) / all);
+      worst_state = std::max(worst_state, state_error(
+                                              exact, [&](int n) { return s.position(n); },
+                                              [&](int n) { return s.velocity(n); }) /
+                                              all);
     }
     worst_push = std::max(worst_push, largest(off) / largest(want));
   }
-  std::printf("[blocks] B = %d against 32 digits, up to %d small steps: pushes off by %.1e of the largest, states by %.1e; %d of %d chunks by differences\n",
-              B, most_steps, worst_push, worst_state, slow, chunks);
+  std::printf(
+      "[blocks] B = %d against 32 digits, up to %d small steps: pushes off by %.1e of the largest, states by "
+      "%.1e; %d of %d chunks by differences\n",
+      B, most_steps, worst_push, worst_state, slow, chunks);
   CHECK(worst_push < 2e-14);
   CHECK(worst_state < 1e-14);
   CHECK(most_steps >= 3);
@@ -304,10 +310,10 @@ TEMPLATE_TEST_CASE("strings in blocks: a block is the string's own step taken B 
 
 // Claim (ADR-0003's accuracy gate, on single strings): blocks are no further from the exact step than the
 // engine's own string, over 1 ms, 20 ms and a tenth of a second. Method: strings at the host's rate, whose
-// CBString runs by itself over the same bridge; 40 starts; the errors of the pushes and of the last state, each
-// against 32 digits, and the mean of their ratio.
-TEMPLATE_TEST_CASE("strings in blocks: nearer to the exact step than the engine's string", "[blocks][gate]", Eight,
-                   Sixteen) {
+// CBString runs by itself over the same bridge; 40 starts; the errors of the pushes and of the last state,
+// each against 32 digits, and the mean of their ratio.
+TEMPLATE_TEST_CASE("strings in blocks: nearer to the exact step than the engine's string", "[blocks][gate]",
+                   Eight, Sixteen) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(11);
   const std::vector<int> notes = host_rate_notes();
@@ -342,31 +348,37 @@ TEMPLATE_TEST_CASE("strings in blocks: nearer to the exact step than the engine'
         const double e = (engine.bank().flow_free(beta) - engine.bank().flow_now(beta)) * kFs;
         engine.apply(nullptr, d[static_cast<std::size_t>(m)]);
         engine_off += std::pow((Dd(e) - y).hi, 2.0);
-        blocks_off +=
-            std::pow((Dd(pushes[in_block]) + Dd(block_answer(s.answers().data(), moves, in_block)) - y).hi, 2.0);
+        blocks_off += std::pow(
+            (Dd(pushes[in_block]) + Dd(block_answer(s.answers().data(), moves, in_block)) - y).hi, 2.0);
         if (in_block == B - 1) {
           std::fill(std::begin(pushes), std::end(pushes), 0.0);
           s.tail_head(moves, pushes);
         }
       }
       push_ratio += std::sqrt(blocks_off / engine_off);
-      state_ratio += state_error(exact, [&](int n) { return s.position(n); }, [&](int n) { return s.velocity(n); }) /
-                     state_error(exact, [&](int n) { return engine.bank().position(n); },
-                                 [&](int n) { return engine.bank().velocity(n); });
+      state_ratio += state_error(
+                         exact, [&](int n) { return s.position(n); }, [&](int n) { return s.velocity(n); }) /
+                     state_error(
+                         exact, [&](int n) { return engine.bank().position(n); },
+                         [&](int n) { return engine.bank().velocity(n); });
       ++runs;
     }
     push_ratio /= runs, state_ratio /= runs;
-    std::printf("[blocks] B = %d, %d samples, %d starts: error over the engine's %.2f in the pushes, %.2f in the state\n",
-                B, samples, runs, push_ratio, state_ratio);
+    std::printf(
+        "[blocks] B = %d, %d samples, %d starts: error over the engine's %.2f in the pushes, %.2f in the "
+        "state\n",
+        B, samples, runs, push_ratio, state_ratio);
     CHECK(push_ratio <= 1.1);
     CHECK(state_ratio <= 1.1);
   }
 }
 
-// Claim: the table's numbers are the exact ones rounded once, and the map over the block keeps what its rounding
-// lost. Method: the columns of every partial of a slow and of a sub-stepped string against the step in 32
-// digits, applied to a unit place, a unit speed and a unit move; the push's columns against the first two pushes.
-TEMPLATE_TEST_CASE("strings in blocks: the tables are the exact numbers rounded once", "[blocks]", Eight, Sixteen) {
+// Claim: the table's numbers are the exact ones rounded once, and the map over the block keeps what its
+// rounding lost. Method: the columns of every partial of a slow and of a sub-stepped string against the step
+// in 32 digits, applied to a unit place, a unit speed and a unit move; the push's columns against the first
+// two pushes.
+TEMPLATE_TEST_CASE("strings in blocks: the tables are the exact numbers rounded once", "[blocks]", Eight,
+                   Sixteen) {
   constexpr int B = TestType::B;
   for (const int note : {21, 60, 108}) {
     INFO("note " << note);
@@ -376,8 +388,8 @@ TEMPLATE_TEST_CASE("strings in blocks: the tables are the exact numbers rounded 
     const std::span<double> table = s.table();
     ExactString exact(key.string, key.steps, 1.0);
     const auto column = [&table](int c, int n) {
-      return table[static_cast<std::size_t>(n / bdsm::kBlockLanes * bdsm::kBlockChunk + c * bdsm::kBlockLanes +
-                                            n % bdsm::kBlockLanes)];
+      return table[static_cast<std::size_t>(n / bdsm::kBlockLanes * bdsm::kBlockChunk +
+                                            c * bdsm::kBlockLanes + n % bdsm::kBlockLanes)];
     };
     int wrong = 0, kept = 0;
     const auto pair = [&](int c, int rest, int n, Dd want) {
@@ -406,9 +418,9 @@ TEMPLATE_TEST_CASE("strings in blocks: the tables are the exact numbers rounded 
 // ===========================================================================================================
 
 // Claim (ADR-0017 3.2): in the whole piano every free string can go in blocks: after a second every partial's
-// place and speed lie within 7e-12 of the largest. Method: ten loud notes under the pedal; once the hammers are
-// away all 468 string polarizations are taken over, those of sub-stepped keys with them, and fed the motion of
-// their ends as the engine's bridge makes it, sample by sample.
+// place and speed lie within 7e-12 of the largest. Method: ten loud notes under the pedal; once the hammers
+// are away all 468 string polarizations are taken over, those of sub-stepped keys with them, and fed the
+// motion of their ends as the engine's bridge makes it, sample by sample.
 TEST_CASE("strings in blocks: the piano's strings in blocks stay with the engine's", "[blocks][piano]") {
   constexpr int B = 16;
   bdsm::PianoSpec spec = keys();
@@ -505,8 +517,10 @@ TEST_CASE("strings in blocks: the piano's strings in blocks stay with the engine
     }
     worst_q = std::max(worst_q, off_q / top_q), worst_v = std::max(worst_v, off_v / top_v);
   }
-  std::printf("[blocks] %zu strings of the piano, %d of them in small steps, %d samples: places off by %.1e of the largest, speeds by %.1e, energies by %.1e of their own\n",
-              all.size(), substepped, blocks * B, worst_q, worst_v, worst_energy);
+  std::printf(
+      "[blocks] %zu strings of the piano, %d of them in small steps, %d samples: places off by %.1e of the "
+      "largest, speeds by %.1e, energies by %.1e of their own\n",
+      all.size(), substepped, blocks * B, worst_q, worst_v, worst_energy);
   CHECK(worst_q < 7e-12);
   CHECK(worst_v < 7e-12);
   CHECK(worst_energy < 1e-9);
@@ -516,12 +530,12 @@ TEST_CASE("strings in blocks: the piano's strings in blocks stay with the engine
 // Energy
 // ===========================================================================================================
 
-// Claim: at a block's edge the energy is the engine's string's, and an audited block balances in every sample:
-// what the string gains is the bridge's work less what the partials lose (ADR-0001 3.2). Method: a dozen keys,
-// 40 blocks each; the balance relative to the step's scale; the sum of the losses positive; the state after
-// an audited tail the same bits as after a plain one, and the walked state within rounding of it.
-TEMPLATE_TEST_CASE("strings in blocks: an audited block balances and changes no bit", "[blocks][energy]", Eight,
-                   Sixteen) {
+// Claim: at a block's edge the energy is the engine's string's, and an audited block balances in every
+// sample: what the string gains is the bridge's work less what the partials lose (ADR-0001 3.2). Method: a
+// dozen keys, 40 blocks each; the balance relative to the step's scale; the sum of the losses positive; the
+// state after an audited tail the same bits as after a plain one, and the walked state within rounding of it.
+TEMPLATE_TEST_CASE("strings in blocks: an audited block balances and changes no bit", "[blocks][energy]",
+                   Eight, Sixteen) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(23);
   double worst = 0.0, worst_apart = 0.0, worst_push = 0.0;
@@ -555,9 +569,11 @@ TEMPLATE_TEST_CASE("strings in blocks: an audited block balances and changes no 
         const auto i = static_cast<std::size_t>(m);
         const double work = T * audit.reaction[i] * audit.end_speed[i];
         const double scale = audit.energy[i] + audit.energy[i + 1] + std::fabs(work) + audit.dissipated[i];
-        worst = std::max(worst, std::fabs(audit.energy[i + 1] - audit.energy[i] - work + audit.dissipated[i]) / scale);
+        worst = std::max(
+            worst, std::fabs(audit.energy[i + 1] - audit.energy[i] - work + audit.dissipated[i]) / scale);
         CHECK(audit.dissipated[i] > 0.0);
-        // The same force by the block's own way: the immediate answer, the end's spring, the head and the answers.
+        // The same force by the block's own way: the immediate answer, the end's spring, the head and the
+        // answers.
         const double delta = w * moves[m];
         const double force = z * delta + key.string.boundary_stiffness() * (u_b + 0.5 * T * v_b) +
                              (pushes[m] + block_answer(s.answers().data(), moves, m)) / w;
@@ -568,13 +584,16 @@ TEMPLATE_TEST_CASE("strings in blocks: an audited block balances and changes no 
       worst_apart = std::max(worst_apart, audit.apart);
       int differ = 0;
       for (int n = 0; n < s.partials(); ++n)
-        differ += s.position(n) == plain.string.position(n) && s.velocity(n) == plain.string.velocity(n) ? 0 : 1;
+        differ +=
+            s.position(n) == plain.string.position(n) && s.velocity(n) == plain.string.velocity(n) ? 0 : 1;
       CHECK(differ == 0);
     }
     worst_push = std::max(worst_push, off / most);
   }
-  std::printf("[blocks] B = %d audited: balance to %.1e, the walked state %.1e from the tail's, the force %.1e from the block's\n",
-              B, worst, worst_apart, worst_push);
+  std::printf(
+      "[blocks] B = %d audited: balance to %.1e, the walked state %.1e from the tail's, the force %.1e from "
+      "the block's\n",
+      B, worst, worst_apart, worst_push);
   CHECK(worst < 1e-13);
   CHECK(worst_apart < 1e-13);
   CHECK(worst_push < 1e-12);

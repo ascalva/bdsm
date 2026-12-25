@@ -1,25 +1,24 @@
-// -- Tests / dd: numbers with twice the digits, against results known to all of them -----------------------
-// OBJECT:    the tests of bdsm/la/dd.hpp: the errors of a sum and of a product, the four operations, and the
-//            powers of a 2 x 2 matrix.
+// -- Tests / dd: numbers with twice the digits, against results known to all of them -------------------
+// OBJECT:    the tests of bdsm/la/dd.hpp: the errors of a sum and of a product, the four operations, and
+//            the powers of a 2 x 2 matrix.
 // INVARIANT: every comparison is exact, or within 16 u^2 (u = 2^-53), the bound that the file states.
 // ENFORCED:  by construction (the exact cases compare with ==; kBound is that bound).
 // SEE:       bdsm/la/dd.hpp (what is tested).
 //
 // Why it matters. The tables of a string that runs a block of samples at a time are worked out in these
-// numbers and rounded once. An operation that quietly kept only 16 digits would not be wrong enough to hear,
-// or to fail a test of the strings: the tables would only be as rounded as before, and the reason for having
-// them gone.
+// numbers and rounded once. If an operation quietly kept only 16 digits, nothing would sound wrong and no
+// test of the strings would fail. The tables would only be as rounded as before, and the work for nothing.
 //
 // How it shows it.
 //
 //   1. Whole numbers. Products and sums of integers below 2^53 have at most 106 bits. 128-bit integers know
 //      them exactly, and the pair must hold every bit.
 //   2. A constant with known digits. e = 1 + 1/1! + 1/2! + ... uses the sum and the quotient 28 times over,
-//   and
-//      its first 32 digits are in every table.
+//      and its first 32 digits are in every table.
 //   3. Identities: (a / b) b = a, (a + b) - a = b where 32 digits suffice and 16 do not.
 //   4. A power of a matrix against the product written out factor by factor, and against a rotation, whose
-//      sixteenth power is known: a map that turns by an eighth of a circle is the identity after eight steps.
+//      sixteenth power is known: a map that turns by an eighth of a circle is the identity after eight
+//      steps.
 
 #include <cmath>
 #include <cstdint>
