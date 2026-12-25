@@ -20,6 +20,7 @@
 
 #include "pm/assemblies/substep_table.hpp"
 #include "pm/assemblies/unison_table.hpp"
+#include "pm/rt/job.hpp"
 
 namespace pm {
 
@@ -144,6 +145,13 @@ const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
   if (!gain_ok(spec.case_gain)) return "case_gain";
   if (!gain_ok(spec.mic_gain_per_pa)) return "mic_gain_per_pa";
   if (!gain_ok(spec.output_gain)) return "output_gain";
+
+  // 4. The threads.
+  if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
+    return "max_participants";
+  if (!spec.board_ranges.valid()) return "board_ranges";
+
+  // 5. The sleep.
   if (!(std::isfinite(spec.sleep_bound_dbfs) && spec.sleep_bound_dbfs <= 0.0)) return "sleep_bound_dbfs";
   if (!(spec.sleep_hold_s >= PianoSpec::kMinSleepHoldS && spec.sleep_hold_s <= PianoSpec::kMaxSleepHoldS))
     return "sleep_hold_s";

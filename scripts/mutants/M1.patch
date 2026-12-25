@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -5901,10 +5901,10 @@
+@@ -5985,10 +5985,10 @@
    /// bank's free pass or a split bank's mode range of it, a string's free pass and hybrid terms, or a split
    /// string's mode range of its free pass.
    template <bool Audit>
@@ -25,7 +25,7 @@
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
  // ===========================================================================================================
-@@ -575,6 +578,8 @@
+@@ -577,6 +580,8 @@
          // Every row's R0H from +0 (free_phase's zeroing): a unit stores its row's chain over it, and a
          // row no string hangs on (a junction's port) keeps +0.
          for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
@@ -34,7 +34,7 @@
          // No unit: no string, hence no host bank, nothing split and no phase; every step on the driver.
          if (c.plan_.units() == 0) {
            at = JobStep::solve;
-@@ -601,6 +606,8 @@
+@@ -603,6 +608,8 @@
          c.job_at_ = JobStep::solve;
          return static_cast<int>(JobPhase::free_folds);
        case JobStep::solve:
@@ -43,7 +43,7 @@
          c.job_solve();
          c.job_solves_ = 1;
          c.job_run_phases_ = 0;
-@@ -963,16 +970,16 @@
+@@ -965,16 +972,16 @@
  
  template <class T>
  template <JobPhase K>
@@ -63,7 +63,7 @@
    } else if constexpr (K == JobPhase::apply) {
      if (c.job_audit_)
        c.template unit_apply<true>(u);
-@@ -1061,13 +1068,13 @@
+@@ -1063,13 +1070,13 @@
  
  template <class T>
  template <bool Audit>
@@ -78,8 +78,8 @@
 +      row_free<Audit>(t.index, participant);
        break;
      case TaskKind::bank:  // a whole host bank, with its known efforts, as free_phase's step 1 runs it
-       banks_[i]->free_pass(&bank_ext_[i * kMaxBankPorts]);
-@@ -1094,14 +1101,17 @@
+       banks_[i]->free_pass(&bank_ext_[bank_row(t.index)]);
+@@ -1096,14 +1103,17 @@
  
  template <class T>
  template <bool Audit>
@@ -100,7 +100,7 @@
    for (const PlanPiece& pc : pieces) {
      const StringSlot* const slots = &strings_[static_cast<std::size_t>(pc.first)];
      // A run piece's segments, or a per-bank string's bank; a sub-stepped string's R0^(K) stands since
-@@ -1114,8 +1124,7 @@
+@@ -1116,8 +1126,7 @@
    }
    // The row's chain, stored once at its row as its strings name it now (a host update may renumber
    // rows: their strings stay together, so the unit's strings still share one row).

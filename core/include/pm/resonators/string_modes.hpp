@@ -608,8 +608,14 @@ Status set_loss_span_port(CBString<T>& str, const StringPhysics& s, int port, do
 /// for the diagonal of the loss, as the per-mode loss's Delta Sigma_n (1 + (T Omega_n / 2)^2) does
 /// (ADR-0002 Q3). Damped T60 errors of the placeholder damper table against the exact damped string
 /// fall from up to 173% (partials 1-12 of the top octave) to at most 0.24% (3.3% over every
-/// partial; test_dampers.cpp, [decay]). The port's flow then is no physical velocity: use it for a
-/// loss element only. Call prepare() afterwards (the string's prepare() for a CBString).
+/// partial; test_dampers.cpp, [decay]). Call prepare() afterwards (the string's prepare() for a CBString).
+///
+/// Use it where a force at the port drives the modes at their resonances (ADR-0005's resonance anchor: a loss
+/// element, a board's port; not a string's bridge end, whose coupling acts through an acceleration and wants
+/// x_n / sin x_n, bridge_end_level). The port's flow is then each mode's velocity scaled by
+/// sqrt(1 + (T Omega_n / 2)^2), 1 / cos x_n in the lossless limit: exact at the mode's resonance there (with
+/// loss, its peak conductance is sigma T / tanh(sigma T) times the continuous one), and (x_n / sin x_n)^2 too
+/// compliant far below it.
 ///
 /// The 173% is at C6 (the plain weights' worst, partials 1-12; measured 2026-12-23); the test is "the table
 /// keys' damped decay against the exact complex eigenvalues", which bounds the compensated errors at 0.25%

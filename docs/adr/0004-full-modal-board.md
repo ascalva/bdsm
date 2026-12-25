@@ -32,10 +32,12 @@
   revision 13 also records the precision decision. Q8's glue line waits for the core ADR's
   static anchor, now drafted as ADR-0005 (branch `adr/0005`, proposed), which needs your
   approval of its own before that work starts (Q8). Nothing here is built. It carries out
-  ADR-0002 question 6 as you decided it on 2026-12-06.
+  ADR-0002 question 6 as you decided it on 2026-12-06. (Built since 2026-12-23: the generator of the
+  board's tables, their reader in the engine, and the treble gate; PROGRESS.md.)
 - Date: 2026-12-07; accepted 2026-12-07; question 6 amended 2026-12-22 (the simplified board
   stays for live playing) and 2026-12-23 (ADR-0012's live board joins it; notes in 1.1, 1.2, 2,
-  4.6, 5.3, 6.10, 10, 11 and 12)
+  4.6, 5.3, 6.10, 10, 11 and 12); question 10 amended 2026-12-23 (the modes above 16 kHz are exact
+  at rest)
 - Amended on 2026-12-23 by ADR-0014 and ADR-0016: dated notes in 6.8 (a wood morph) and 6.10
   (dampers and the host's matrix). What they describe is not built yet.
 - Amended on 2026-12-24 by ADR-0010 (computed boards; not built yet): dated notes in 3.2, 4.6 and
@@ -245,7 +247,11 @@ stand-in, measured in the engine where it could run and by reference computation
   to 0.36 cents at a bare-board landing point). Q2 and Q5 together need a 96 kHz Mindlin table
   (34 763 modes) whose dense solve needs about 75-109 GB, more than this 32 GB machine has:
   carrying them out needs a solver that never forms the dense matrices (not built),
-  Craig-Bampton on the glue line, or a larger machine (6.8).
+  Craig-Bampton on the glue line, or a larger machine (6.8). **Amended 2026-12-24** (approved by
+  the owner that day, with ADR-0010's question 3): a computed board's modes end at 21.6 kHz at
+  every sample rate, so one table serves them all and the 96 kHz table is not needed. No string
+  has a partial above 16 kHz, and what the modes above 21.6 kHz give at rest is in the residual
+  compliance. At 96 kHz the treble gate then passes more closely than at 48.
 - **The bridge and its ports (Q1, Q8).** An explicit Timoshenko maple bridge, not the board, sets
   what a treble string sees above about 1 kHz: 0.16-0.24 (glue-line bound B) to 0.21-0.34
   (bound A) of $1/R$ at the landing points from 1 to 20 kHz, 4.8-6.2 (B) or 3.1-4.7 (A) times
@@ -296,12 +302,12 @@ You answered on 2026-12-07, "approve adr-0004": every question approved as recom
 | Q2 | Mindlin (thick-plate) modes for the stand-in's full set in M3 | Approve | Approved |
 | Q3 | L0 first; then A, B, B' and O one at a time where their measured gain holds, each landing only if it passes the accuracy gate | Approve | Approved |
 | Q4 | Near-field mic weights at plan time | Approve | Approved |
-| Q5 | Every mode to 0.45 fs at every rate, 96 kHz included, plus the residual compliance | Approve | Approved |
+| Q5 | Every mode to 0.45 fs at every rate, 96 kHz included, plus the residual compliance | Approve | Approved; amended 2026-12-24: a computed board's modes end at 21.6 kHz at every rate, and the residual compliance begins there |
 | Q6 | The old path kept only as a test reference until the modal path passes T3, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables | Approve | Approved; amended 2026-12-22: the simplified board stays for live playing (section 12, Q6) |
 | Q7 | DESIGN.md L537's working set reported per scene and rate, not a limit on the model | Approve | Approved; L537 amended at acceptance |
 | Q8 | The glue line computed with the board's membrane in M3; until then both bounds rendered and reported. It brings the core ADR's static anchor into M3 first, for its own approval | Approve | Approved. The core ADR is ADR-0005, drafted on branch `adr/0005` (proposed); the glue line's work waits for your approval of it |
 | Q9 | The strings' coupling weights scaled by $x_n/\sin x_n$ | Approve | Approved |
-| Q10 | The board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity) | Approve | Approved |
+| Q10 | The board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity) | Approve | Approved; amended 2026-12-23: the modes above 16 kHz exact at rest instead (section 12, Q10) |
 
 Settled by your decisions, not asked: the replacement itself, the elements and the FDN leaving
 the board's path, and offline rendering of what does not fit in real time yet while its
@@ -721,6 +727,20 @@ Cents, truncated board's error / error left with the static residual:
   the omitted modes (closed forms for the stand-in); at M10 the FEM's residual flexibility (its
   static solve minus the kept modes, standard in component mode synthesis). The weights it sums
   are the port model's: with Q1 each string's cap motion.
+- **Corrected 2026-12-23** (two errors of the paragraph above, found by ADR-0012 and approved by the
+  owner with it, 2026-12-23).
+  - *The instantaneous part*, for as long as the spring is stepped by the trapezoidal rule, is
+    $(4/T)C_\text{res}$, not $(2/T)C_\text{res}$. By that rule a force $f$ in one step gives a spring the
+    mean velocity $(2/T)C(f-s)$, with $s$ its force before the step. Twice the mean velocity is the
+    sum of the velocities at the step's start and end, so the end velocity takes $(4/T)C$ of the
+    force. $Y_H$ gives the flows at the step's end (ADR-0001 3.4), so this value belongs there. With
+    the other one the lossless spring would act as a damper.
+  - *Its ringing.* It hardly comes to rest: the string's end and the board are two masses with this
+    spring between them, and by the trapezoidal rule they swing on it just below half the sample
+    rate for seconds to hours (ADR-0012 3.6). About 300 modes just below $0.45f_s$ are to carry it
+    instead, one for each of its directions, with the spring's give and a decay time of 10 ms:
+    passive like every mode, and below 10 kHz within 0.004 cent and 1% in decay time of the ideal
+    spring for every partial.
 - **The bridge's table needs the complete plate.** Its Ritz model's own static flexibility is not
   enough: the plate basis stops at twice the cap (6898 functions to 43.2 kHz), and on the bare
   stand-in the plate modes between the cap and twice the cap hold only 51-53% of the residual
@@ -730,6 +750,27 @@ Cents, truncated board's error / error left with the static residual:
   beyond the basis in closed form, at the landing points and along the glue line; the bridge is
   coupled statically to that, and the kept coupled modes are subtracted. The same holds with
   Mindlin's basis (1.1-1.25 times the cap).
+- **Corrected 2026-12-23** (the paragraph above; found while the table's generator was built,
+  `tools/pmtools/fem/`; approved under the owner's permission of that day). The static solve is the
+  one of the table's own basis, not the complete plate's.
+  - *Why.* The spring is a difference: what everything gives at rest, less what the kept modes give.
+    Both must be of one model. A Ritz basis makes every mode a little too stiff, and the low modes
+    hold nearly all of the give. With more functions in the first term alone, the low modes' error is
+    left in the spring, and a spring acts at every frequency. On the bridge (thin plate, bound A,
+    modes to 21.6 kHz) the give of nine strings' places grows by 4-124 nm/N when the basis goes from
+    1 to 1.5 times the cap, and by 2-62 nm/N more at twice the cap, out of 3,300-9,700 nm/N
+    (`artifacts/m3/full-board/beyond_thin.log`); the spring itself is 0.3-0.9 nm/N along the board's
+    normal, 0.5-2.1 with Mindlin's plate (the computed tables). From one basis both terms have the
+    same error and it drops out.
+  - *What is missing then.* The functions beyond the basis, above the cap where they belong: about as
+    much again as the spring (47-49% of the residual on the bare stand-in), so about 0.05 cent at C8,
+    where 1 nm/N moves the pitch by 0.024 cent, and less below.
+  - *On Mindlin's plate the complete plate has no limit at all.* The bridge's twist follows the
+    slope of the surface, and a line couple $m$ per length turns a surface that gives in shear by
+    $m k_\text{max}/(\pi\kappa Gh)$ beside its bending: the more, the shorter the waves that are let in.
+    What ends that on a real board is the width of the foot (28-32 mm). In the table it is the end of
+    the basis at 1.1 times the cap, with waves of 12-29 mm (4.6). The foot with its width is open
+    (risks 1 and 17).
 - Q5, approved: every mode to 0.45 fs at every rate, 96 kHz included, plus this residual at
   every rate.
 
@@ -877,6 +918,13 @@ $\sigma T/\tanh\sigma T$ times the continuous one (1 + 2.7·10⁻⁴ at the cap 
 0.02), so the port flow, power and velocity below are the continuous ones at resonance within
 that factor; $1/\cos x_n$ misses it (ADR-0005 3.3). The acceleration weights' $x_n/\sin x_n$ is
 unchanged.
+
+**Amended 2026-12-23** (approved by the owner, 2026-12-23; the numbers are with question 10, section
+12). This holds for the modes below 16 kHz. A mode above that, where no string has a partial, is
+exact at rest at the ports instead: its weights are plain and its mass is
+$m_n\omega_n^2/\Omega_n^2$ (ADR-0005's static anchor), and its mic weights make up for what the ports
+lack, so that the mics hear it at its level at resonance too. What follows is said of the modes below
+16 kHz.
 
 Each mode's port flow, absorbed power and modal velocity are then the continuous ones at its
 resonance (derived). What it does at the three rates, and what happens without it
@@ -2807,8 +2855,9 @@ whether the lid uses it is the air ADR's question.
     morph must interpolate precomputed tables (DESIGN.md L225), not regenerate them, and land at
     plan-fixed ticks (6.8).
 15. **Truncation.** The static residual leaves up to 0.024 cents near the cap on the bare board
-    (3.3); at the bridge's landing points the pitch effect is unmeasured, the bridge's table needs
-    the plate's flexibility beyond its Ritz basis (about half of the residual), and at 468 rows
+    (3.3); at the bridge's landing points the pitch effect is unmeasured, the bridge's table leaves
+    out the plate's flexibility beyond its Ritz basis (about half of the residual, some 0.05 cent at
+    C8; corrected 2026-12-23, 3.3), and at 468 rows
     the term costs 9-18 µs per sample at 4 participants with the host strips' p50, 11-22 µs with
     their mean (6.9). One effect at a landing point is measured: the mode set changes the
     predicted decay of bound A's mixed C8 third-partial mode by 6% (modes to 21.6 kHz against
@@ -2877,7 +2926,7 @@ with them the ADR. Recorded as:
 | 7 | Approved: DESIGN.md L537's working set reported per scene and rate, not a limit on the model; L537 took Q7's text at acceptance |
 | 8 | Approved: the glue line computed with the board's membrane in M3; until then both bounds' tables rendered and reported. Its static anchor is the core ADR's, now drafted as ADR-0005 (branch `adr/0005`, proposed); that ADR changes the protected mode discretization, so it needs your approval of its own, and the glue line's work waits for it |
 | 9 | Approved: the strings' coupling weights scaled by $x_n/\sin x_n$ at plan time |
-| 10 | Approved: the board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity), on every table |
+| 10 | Approved: the board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity), on every table. Amended 2026-12-23: a mode above 16 kHz is exact at rest at the ports instead (question 10's amendment, below) |
 
 The same day you decided the audio path's precision, "the whole path in double" (PROGRESS.md
 open question 23). It is not one of this ADR's questions and changed none of them; 1.1, 1.4,
@@ -3085,7 +3134,7 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      residual comes from a static solve with the complete plate: the Ritz basis's part plus every
      plate mode beyond it in closed form (the basis's modes between the cap and twice the cap
      hold only 51-53% of the residual at C6-C8's landing points); at M10 from the FEM's static
-     solve.
+     solve. **Corrected 2026-12-23:** from the table's own basis alone (3.3).
    - Decision: approve (recommended), or say what to change. Truncation without the residual is
      in section 11.
    - Why it matters: your decision keeps the board's modes "up to the top of the audio band",
@@ -3243,7 +3292,8 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
    - **Amended by ADR-0005 Q2:** in ADR-0004's design the in-plane modes enter the coupled
      table, whose static part at the landing points ADR-0005 Q2's spring makes exact wherever
      its plan-time projection does not bind (the plan reports the residual); no mode of that
-     table takes the static anchor (ADR-0005 4.4). With ADR-0005 accepted, the glue line's work
+     table takes the static anchor (ADR-0005 4.4; since 2026-12-23 those above 16 kHz do, at
+     their ports: question 10's amendment). With ADR-0005 accepted, the glue line's work
      follows ADR-0005 7.1: the coupled table with the membrane, generated with its complete
      flexibility, ADR-0004 Q10 and ADR-0005 Q2 on it (step 5), once ADR-0004 Q5's residual
      spring and ADR-0004 Q1's landing-point ports exist (step 4).
@@ -3329,6 +3379,49 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
     - **Amended by ADR-0005 Q1:** the factor on port and mic-velocity weights is
       `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$, of which $1/\cos x_n$ is the
       lossless limit (4.2's note).
+    - **Amended 2026-12-23 (approved by the owner, 2026-12-23): the modes above 16 kHz are exact at
+      rest instead of at their resonance.** This is the hybrid that ADR-0005 kept as the fallback of
+      its question 2, to be brought back with numbers if the spring fell short on the bridge's
+      table. It does. Exact at resonance, thousands of modes each give a little too much below it,
+      together 1-4 nm/N at a string's place along the board's normal and 2-10 nm/N across, and the
+      spring can take back only what leaves it passive: of the 468 directions at 48 kHz 153 would
+      need a spring that gives energy. No string has a partial above 16 kHz when the plan is made
+      (their banks end there), so none is lost at those resonances.
+      - *Measured* on the whole board with all 468 rows (the plate of 2026-12-23, modes to
+        21.6 kHz, 44.1 and 48 kHz; C5, F#5, C6, C7 and C8, partials 1-3; question 6's gate: loss to
+        the board within 5%, pitch within 0.1 cent;
+        `tests/cpp/test_treble_gate.cpp`, `artifacts/m3/full-board/gate/`):
+
+        | The modes above 16 kHz | The bridge's foot slides: loss, pitch | The foot is held: loss, pitch |
+        | --- | --- | --- |
+        | exact at resonance, as approved | 0.991-1.119, 0.114 cent (C8's third partial fails) | 0.999-1.053, 0.086 cent (fails too) |
+        | exact at rest | 1.000-1.046, 0.057 cent | 1.000-1.024, 0.043 cent |
+
+        Over all 18,300 partials (computed, 44.1 and 48 kHz) the worst pitch error falls from 0.24
+        to 0.11 cent. In all these tables the bridge's foot is a line; the glue line as it is, and
+        the foot's width, have not been through the gate yet. And the gate does not pass on every
+        plate: on the softer one of before (11 GPa along the grain, the generator's default until the
+        piano's new data), its foot sliding, C8's third partial loses 5.7% too much at 44.1 kHz.
+      - *At rest* the worst of the strings' places gives, more than the table says:
+
+        | The modes above 16 kHz | Along the normal | Across, the foot slides, 48 / 44.1 kHz | Across, the foot held |
+        | --- | --- | --- | --- |
+        | exact at resonance, as approved | 0.33% | 8.2 / 8.5% | 11.7 / 12.2% |
+        | exact at rest | 0.25% | 4.3 / 5.2% | 6.7 / 8.4% |
+
+        They are places of the top octave, which give little across (30-125 nm/N at rest), so 5-9 nm/N
+        are much there. On the softer plate of before, the foot sliding, it was 3.3% and 1.9-2.2%.
+      - *What it costs:* partials close below the first such modes lose too little to the board. Of
+        the 990 from 14 to 16 kHz one in six more than 5%, one in a hundred 15-18%, the worst 21% (the
+        median 1%); before, none did. Over all 18,300 those more than 5% off, either way, rise from
+        39-81 to 171-215. And a string that is tuned far up without a new plan (ADR-0013 6.2 allows an
+        octave) gets partials above 16 kHz, which then lose $1-(\sin x_n/x_n)^2$ too little: 32% at
+        16 kHz and 51% at the cap, at 48 kHz. Nothing at run time.
+      - *At the mics* those modes keep their level at resonance: their mic weights make up for the
+        ports, by $(x_n/\sin x_n)^2$ in all on the velocity and $(x_n/\sin x_n)^3\cos x_n$ on the
+        acceleration, without loss. ADR-0005 4.3 had counted their softer sound against this form;
+        with the factor nothing of it is left (`pm/assemblies/full_board.hpp`,
+        `tests/cpp/test_full_board.cpp`).
     - **Amended 2026-12-23 by ADR-0007:** from M4 on the mics have no weights per mode. The port's factor
       stays.
 
@@ -3443,7 +3536,8 @@ static anchor; its content is yours to approve there, not here (Q8's answer).
 **Amended by ADR-0005 Q2:** in ADR-0004's design the in-plane modes enter the coupled table,
 whose static part at the landing points ADR-0005 Q2's spring makes exact wherever its plan-time
 projection does not bind (the plan reports the residual); no mode of that table takes the static
-anchor (ADR-0005 4.4). With ADR-0005 accepted, the glue line's work follows ADR-0005 7.1: the
+anchor (ADR-0005 4.4; since 2026-12-23 those above 16 kHz do, at their ports: question 10's
+amendment). With ADR-0005 accepted, the glue line's work follows ADR-0005 7.1: the
 coupled table with the membrane, generated with its complete flexibility, ADR-0004 Q10 and
 ADR-0005 Q2 on it (step 5), once ADR-0004 Q5's residual spring and ADR-0004 Q1's landing-point
 ports exist (step 4).

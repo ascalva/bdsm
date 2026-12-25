@@ -214,9 +214,10 @@ static_assert(substep_detail::kIdleMaxPorts == SubstepString<double>::kMaxPorts 
 ///     no other host owns it;
 ///   - the fast cluster is as add_substep_group describes it: at most kMaxContacts contacts with at
 ///     most kMaxTerms string terms each, at most kMaxBanks banks, each a rigid body (one mode, no
-///     one-port element, c_q = delta = 0), its strings unattached with at most kMaxPorts interior
-///     ports and as many as the group's list (at least one), at K times this cluster's rate (to
-///     1e-9 relative), every part initialized and stepped once (substep_shared); the group's tables
+///     one-port element, c_q = delta = 0) with at most kMaxBankPorts ports, its strings unattached
+///     with at most kMaxPorts interior ports and as many as the group's list (at least one), at K
+///     times this cluster's rate (to 1e-9 relative), every part initialized and stepped once
+///     (substep_shared); the group's tables
 ///     have room for its strings' modes (init()'s total_modes and dashpot_modes);
 ///   - this cluster's strings of the group are exactly the group's list: one slot per group string,
 ///     each slot's entry the one its add_substep_string made (the entry made by this cluster, its
@@ -258,6 +259,7 @@ Status Cluster<T>::substep_check() const noexcept {
       if (!bank.initialized()) return Status::not_ready;
       if (bank.modes() != 1 || bank.elements() != 0 || bank.c_q(0) != 0.0 || bank.delta(0) != 0.0)
         return Status::invalid_argument;
+      if (bank.ports() > kMaxBankPorts) return Status::invalid_argument;  // the group's rows (bank_ext_)
       if (substep_shared(gi, b, &bank, nullptr)) return Status::invalid_argument;
     }
     // 4. The strings: unattached, at most kMaxPorts interior ports, each stepped once; and room in
@@ -276,6 +278,7 @@ Status Cluster<T>::substep_check() const noexcept {
       tneed += 2 * n;
     }
     if (need > g.block_.size() || tneed > g.tblock_.size()) return Status::invalid_argument;
+    if (!f.parts_fit()) return Status::invalid_argument;  // a part initialized anew, with other ports
     // 5. The contacts: at most kMaxTerms string terms (ports of kind 1) each.
     for (int c = 0; c < f.n_contacts_; ++c) {
       const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
@@ -986,7 +989,7 @@ void Cluster<T>::substep_look(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   g.ext_ = false;
   bool banks = false;  // a known effort on a rigid body of the fast cluster
   for (int bi = 0; bi < f.n_banks_ && !banks; ++bi) {
-    const double* e = &f.bank_ext_[static_cast<std::size_t>(bi) * kMaxBankPorts];
+    const double* e = &f.bank_ext_[f.bank_row(bi)];
     for (int p = 0, np = f.banks_[static_cast<std::size_t>(bi)]->ports(); p < np; ++p)
       banks = banks || e[p] != 0.0;
   }
@@ -1019,7 +1022,7 @@ void Cluster<T>::substep_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   }
   f.string_ext_pending_ = false;  // every string of the fast cluster is the group's
   for (int bi = 0; bi < f.n_banks_; ++bi) {
-    double* x = &f.bank_ext_[static_cast<std::size_t>(bi) * kMaxBankPorts];
+    double* x = &f.bank_ext_[f.bank_row(bi)];
     for (int p = 0, np = f.banks_[static_cast<std::size_t>(bi)]->ports(); p < np; ++p) {
       g.bank_ext_[bi][p] = x[p];
       x[p] = 0.0;
@@ -1042,7 +1045,7 @@ void Cluster<T>::substep_load_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKIN
   }
   f.string_ext_pending_ = true;
   for (int bi = 0; bi < f.n_banks_; ++bi) {
-    double* x = &f.bank_ext_[static_cast<std::size_t>(bi) * kMaxBankPorts];
+    double* x = &f.bank_ext_[f.bank_row(bi)];
     for (int p = 0, np = f.banks_[static_cast<std::size_t>(bi)]->ports(); p < np; ++p)
       x[p] = g.bank_ext_[bi][p];
   }

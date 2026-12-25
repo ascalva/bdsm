@@ -772,9 +772,10 @@ struct PairTwin {
   pm::t21::Parts<T> parts;
   int coupled = 0;  ///< jobs that began with the spring between the boards carrying a force (coverage)
   /// The scene with participant bound `bound`, the boards split as asked, `bar` asked of the bar
-  /// (BoardPair::build).
+  /// (BoardPair::build), and the boards' ports (BoardPair::set_ports).
   void build(int bound, std::pair<int, int> a = {1, 1}, std::pair<int, int> b = {1, 1},
-             std::pair<int, int> bar = {1, 1}) {
+             std::pair<int, int> bar = {1, 1}, std::pair<int, int> ports = {5, 7}) {
+    sc.set_ports(ports.first, ports.second);
     sc.build(bound, a, b, bar);
     parts.clusters = {&sc.cl()};
     for (const auto& x : sc.banks) parts.banks.push_back(&x->bank);
@@ -1828,6 +1829,47 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with two boards sp
       CHECK(cov.audited > 5);
       CHECK(cov.audited < cov.jobs);
       CHECK(cov.efforts > 40);
+      CHECK(a.coupled > cov.jobs / 2);
+    }
+}
+
+// Claim: the same on wide boards, whose effort rows stand behind the other banks' (Cluster::bank_row) and
+// whose columns the bank finds through its arena: 40 and 70 ports, both wide; 32 and 33, the most that is not
+// wide and the least that is. Each is whole, split in two, or split into a range per port. Method: as above.
+TEMPLATE_TEST_CASE("the job path gives the serial step's bits with wide boards", "[cluster][job][wide]",
+                   float, double) {
+  using Split = std::pair<int, int>;
+  struct Asked {
+    Split ports, a, b;
+  };
+  const Asked runs[] = {{{40, 70}, {1, 1}, {1, 1}},
+                        {{40, 70}, {3, 2}, {4, 9}},
+                        {{40, 70}, {9, 40}, {1, 1}},
+                        {{32, 33}, {2, 3}, {2, 33}}};
+  unsigned run = 0;
+  for (const Asked& r : runs)
+    for (const bool workers : {false, true}) {
+      INFO("A of " << r.ports.first << " ports " << r.a.first << " x " << r.a.second << ", B of "
+                   << r.ports.second << " ports " << r.b.first << " x " << r.b.second << ", 8 participants "
+                   << workers);
+      SerialExecutor serial;
+      LoneExecutor lone(8);
+      PairTwin<TestType> a;
+      PairTwin<TestType> b;
+      a.build(8, {1, 1}, {1, 1}, {1, 1}, r.ports);
+      b.build(8, r.a, r.b, {1, 1}, r.ports);
+      using Pair = pmtest::plan::BoardPair<TestType>;
+      REQUIRE(b.cl().job_plan().bank(Pair::kA).role ==
+              (r.a == Split{1, 1} ? pm::BankRole::whole : pm::BankRole::split));
+      REQUIRE(b.cl().job_plan().bank(Pair::kB).role ==
+              (r.b == Split{1, 1} ? pm::BankRole::whole : pm::BankRole::split));
+      pm::rt::Executor& ex = workers ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bind<TestType, SpinWait>(b.cl(), ex);
+      const Covered cov =
+          lockstep<TestType>(a, b, ex, ex.max_participants(), 1000, 2300U + run++, 0.4, [] {});
+      CHECK(cov.jobs > 25);
+      CHECK(cov.audited > 3);
+      CHECK(cov.efforts > 200);
       CHECK(a.coupled > cov.jobs / 2);
     }
 }

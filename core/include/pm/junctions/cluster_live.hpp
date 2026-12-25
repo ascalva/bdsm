@@ -569,7 +569,7 @@ template <class T>
 bool Cluster<T>::live_effort_waits(const LiveKey& key) const noexcept PM_NONBLOCKING {
   // By its bits: a thread that flushes subnormals reads one as zero, and the bank records its effort.
   const auto some = [](double e) noexcept { return std::bit_cast<std::uint64_t>(e) != 0; };
-  if (some(bank_ext_[static_cast<std::size_t>(key.bank) * kMaxBankPorts])) return true;
+  if (some(bank_ext_[bank_row(key.bank)])) return true;
   if (!string_ext_pending_) return false;
   for (int i = key.first; i < key.first + key.count; ++i) {
     const LiveContact& lc = live_contacts_[static_cast<std::size_t>(i)];
@@ -611,7 +611,7 @@ template <class T>
 void Cluster<T>::live_leave(LiveKey& key) noexcept PM_NONBLOCKING {
   key.idle = true;
   ++n_idle_keys_;
-  bank_eff_[static_cast<std::size_t>(key.bank) * kMaxBankPorts] = 0.0;
+  bank_eff_[bank_row(key.bank)] = 0.0;
   for (int i = key.first; i < key.first + key.count; ++i) {
     const LiveContact& lc = live_contacts_[static_cast<std::size_t>(i)];
     for (int t = lc.first; t < lc.first + lc.count; ++t) {
@@ -672,7 +672,7 @@ void Cluster<T>::live_join(double motion, bool every) noexcept PM_NONBLOCKING {
     ++live_recalls_;
     joined = true;
     if (in_loops) continue;
-    key.hammer->free_pass(&bank_ext_[static_cast<std::size_t>(key.bank) * kMaxBankPorts]);
+    key.hammer->free_pass(&bank_ext_[bank_row(key.bank)]);
     for (int i = key.first; i < key.first + key.count; ++i) {
       const LiveContact& lc = live_contacts_[static_cast<std::size_t>(i)];
       for (int t = lc.first; t < lc.first + lc.count; ++t) {

@@ -41,10 +41,12 @@
 //            topology that uses a part twice; the serial step keeps accepting it"; test_cluster_job.cpp's
 //            "the job path gives the serial step's bits on PlanScene, serial executors", "the job path gives
 //            the serial step's bits with sub-stepped keys, serial executors" and "the job path gives the
-//            serial step's bits with the test pool's threads"; property: test_fuzz.cpp's "T4 stability fuzz,
-//            double with per-step balance and contact passivity"; static: PM_NONBLOCKING, by
-//            -Werror=function-effects in the tests wherever the compiler has it (clang 20+); and at run time
-//            CI's rtsan job (RealtimeSanitizer).
+//            serial step's bits with the test pool's threads"; test_wide_board.cpp's "wide board: 234
+//            places, 468 strings, and an energy balance that closes" and "wide board: every bank meets its
+//            own efforts only" (a bank with more ports than ModalBank::kMaxPorts); property:
+//            test_fuzz.cpp's "T4 stability fuzz, double with per-step balance and contact passivity";
+//            static: PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
+//            (clang 20+); and at run time CI's rtsan job (RealtimeSanitizer).
 // SEE:       ADR-0001 1, 3-8 (the port contract, the string's hybrid relation and its elimination,
 //            junctions, contacts, the schedule, audits, sleep); ADR-0002 3.6, 3.7 (parametric work,
 //            host updates), 4.5 (the host blocks), 6 (sub-stepping); ADR-0003 4.4 (the live set), 7.3 (the
@@ -645,8 +647,8 @@ class Cluster {
 
   /// The most of each kind of part a cluster holds: init carves its arrays for these counts
   /// (required_bytes), and each add_* call refuses past its count (-1). Every count >= 0 (but input_log's
-  /// -1); banks and strings at most kMaxOwners; the job path's limits with its fields, and capacity_fits
-  /// checks them all.
+  /// -1); banks and strings at most kMaxOwners, wide_ports at most kMaxWidePorts; the job path's limits with
+  /// its fields, and capacity_fits checks them all.
   struct Capacity {
     int banks = 4;           ///< banks (add_bank)
     int strings = 4;         ///< strings (add_string, add_substep_string)
@@ -656,6 +658,9 @@ class Cluster {
     int terms = 64;          ///< constraint-row entries over every junction and contact
     int host_ports = 16;     ///< host rows over every host (prepare(): build_hosts)
     int substep_groups = 0;  ///< sub-stepped components (add_substep_group, ADR-0002 6.2)
+    /// Ports of the wide banks, all of them together: those with more than kMaxBankPorts ports each, such as
+    /// a soundboard with a place for every string. 0: add_bank refuses a wide bank.
+    int wide_ports = 0;
     // The job path (job_plan.hpp, cluster_job.hpp; ADR-0003 4, 5): what init() carves for it. A
     // cluster keeps no arena after init(), so everything its job will need is sized here.
     /// The most participants a job of this cluster may run with: bind_executor refuses an executor
@@ -693,9 +698,22 @@ class Cluster {
     int participant_scratch = 16;
   };
 
-  /// Ports per bank at most (ModalBank::kMaxPorts): the stride of the per-bank and per-string effort
-  /// rows (bank_ext_, bank_eff_, str_ext_, str_eff_).
+  /// The ports for which every bank and every string has room in the effort rows (bank_ext_, bank_eff_,
+  /// str_ext_, str_eff_): a string's most (ModalBank::kMaxPorts), and a bank's unless it is a wide one, with
+  /// a row of its own length (Capacity::wide_ports, bank_row).
   static constexpr int kMaxBankPorts = ModalBank<T>::kMaxPorts;
+
+  /// The most that Capacity::wide_ports takes, a sanity limit: more than a thousand such soundboards.
+  static constexpr int kMaxWidePorts = 1 << 20;
+  /// Slots of bank_ext_, and of bank_eff_, for capacity c (counts >= 0 and at most their limits).
+  static constexpr std::size_t bank_slots(const Capacity& c) noexcept {
+    return static_cast<std::size_t>(c.banks) * kMaxBankPorts + static_cast<std::size_t>(c.wide_ports);
+  }
+  /// The ports that one bank of a cluster of capacity c can have, at most.
+  static constexpr std::size_t most_bank_ports(const Capacity& c) noexcept {
+    if (c.banks == 0) return 0;
+    return static_cast<std::size_t>(c.wide_ports > kMaxBankPorts ? c.wide_ports : kMaxBankPorts);
+  }
 
   /// The largest of four sizes (init sizes its scratch by the largest count).
   static constexpr std::size_t max4(std::size_t a, std::size_t b, std::size_t c, std::size_t d) noexcept {
@@ -710,7 +728,8 @@ class Cluster {
 
   /// Whether init takes capacity c on a target whose std::size_t holds at most size_max (a parameter, so
   /// that a 64-bit host can check a 32-bit target's bound): every count non-negative (input_log at least
-  /// -1, its default), banks and strings at most kMaxOwners, max_participants at most
+  /// -1, its default), banks and strings at most kMaxOwners, wide_ports at most kMaxWidePorts,
+  /// max_participants at most
   /// rt::JobPlan::kMaxParticipants, trailing_units at most 1, with a participant bound the plan's tables at
   /// most rt::JobPlan::kMaxEntries units each (Capacity::mode_ranges), and every element count of init's
   /// storage (products such as the scratch's max(ports, junctions, contacts, host_ports)^2 doubles, or the
@@ -813,8 +832,10 @@ class Cluster {
     terms_ = arena.alloc<Term>(static_cast<std::size_t>(cap.terms));
     hosts_ = arena.alloc<HostSlot>(B);
     host_port_list_ = arena.alloc<int>(H);
-    bank_ext_ = arena.alloc<double>(B * kMaxBankPorts);
-    bank_eff_ = arena.alloc<double>(B * kMaxBankPorts);
+    bank_row_ = arena.alloc<int>(B);
+    bank_room_ = arena.alloc<int>(B);
+    bank_ext_ = arena.alloc<double>(bank_slots(cap));
+    bank_eff_ = arena.alloc<double>(bank_slots(cap));
     str_ext_ = arena.alloc<double>(S * kMaxBankPorts);
     str_eff_ = arena.alloc<double>(S * kMaxBankPorts);
     A_ = arena.alloc<double>(J * J);
@@ -863,6 +884,8 @@ class Cluster {
     gport_ = arena.alloc<int>(P);
     scratch_ = arena.alloc<double>(mx * mx);
     iscratch_ = arena.alloc<int>(mx);
+    bport_z_ = arena.alloc<double>(most_bank_ports(cap));
+    bport_row_ = arena.alloc<int>(most_bank_ports(cap));
     // Host update service: member lists, staged changes, touched rows, Woodbury scratch, contact
     // row validity.
     hmem_ = arena.alloc<int>(S);
@@ -923,8 +946,9 @@ class Cluster {
 
   // -- Parts: banks, strings, solver ports, junctions, contacts ---------------------------------------------
 
-  /// Add a plain or host bank (a host once a string hangs on it). Returns its index, or -1 if full,
-  /// null, or not initialized() (never initialized, or its init failed), and on a group's fast cluster.
+  /// Add a plain or host bank (a host once a string hangs on it). Returns its index, or -1 if full (a wide
+  /// bank: with more ports than Capacity::wide_ports has left), null, or not initialized() (never
+  /// initialized, or its init failed), and on a group's fast cluster.
   /// Nothing here refuses a bank already added, or a string's own bank: the serial step would advance
   /// it twice, and an unbound cluster's prepare() checks only the groups' fast parts (substep_shared);
   /// a bound cluster's prepare() and bind_executor refuse such a topology (one part, one use: the
@@ -932,6 +956,16 @@ class Cluster {
   int add_bank(ModalBank<T>* bank) noexcept {
     if (owner_ != nullptr) return -1;  // a group's fast cluster (add_substep_group)
     if (n_banks_ >= cap_.banks || bank == nullptr || !bank->initialized()) return -1;
+    // Its effort rows: kMaxBankPorts slots, bank after bank, and behind them the wide banks', as they come.
+    int row = n_banks_ * kMaxBankPorts, room = kMaxBankPorts;
+    if (bank->ports() > kMaxBankPorts) {
+      if (bank->ports() > cap_.wide_ports - n_wide_ports_) return -1;
+      row = cap_.banks * kMaxBankPorts + n_wide_ports_;
+      room = bank->ports();
+      n_wide_ports_ += room;
+    }
+    bank_row_[static_cast<std::size_t>(n_banks_)] = row;
+    bank_room_[static_cast<std::size_t>(n_banks_)] = room;
     banks_[static_cast<std::size_t>(n_banks_)] = bank;
     prepared_ = false;
     return n_banks_++;
@@ -1199,6 +1233,10 @@ class Cluster {
   /// does not see: call prepare() before the next step. Returns:
   /// - not_ready if the cluster is not initialized(), or a bank or string is no longer initialized()
   ///   (re-initialized after it was added, and that init failed);
+  /// - invalid_argument for a part re-initialized with other ports that no longer fits what the cluster made
+  ///   for it (parts_fit), before anything changes: a bank with more ports than its effort rows have room for
+  ///   (add it to a cluster made anew), a string's bank whose ports are not the string's own, or a string or
+  ///   a solver port left on a port that is gone;
   /// - invalid_argument on a sub-stepped group's fast cluster, changing nothing, prepared() included: the
   ///   host cluster's prepare() prepares it (add_substep_group);
   /// - from the groups' check (substep_check), made before it changes anything: invalid_argument, with
@@ -1250,6 +1288,8 @@ class Cluster {
       if (!banks_[static_cast<std::size_t>(b)]->initialized()) return Status::not_ready;
     for (int s = 0; s < n_strings_; ++s)
       if (!strings_[static_cast<std::size_t>(s)].s->initialized()) return Status::not_ready;
+    //    And each still of a size that its rows and the parts on it were made for.
+    if (!parts_fit()) return Status::invalid_argument;
     //    A cluster with a driver, bound or in a job of several clusters, steps no part twice
     //    (cluster_job.hpp's "One part, one use"): refused here, before anything changes. The serial step of
     //    any other accepts it, as it always has.
@@ -1309,7 +1349,10 @@ class Cluster {
 
   /// Updates (changed rows) a host block takes between full builds of its factor (ADR-0002 3.7: a full
   /// refresh every 64 updates, against the drift of long update runs); a change that would pass them
-  /// refactors the block.
+  /// refactors the block. Meant for the simple board's 32 rows. On a board with a place for every string a
+  /// pedal moves more than 64 rows in one tick, so every such tick refactors, some ten times the work of the
+  /// updates; neither fits a tick there, and ADR-0004 6.10's way of sharing the tick among the participants
+  /// is to bring its own rule.
   static constexpr int kHostRefreshUpdates = 64;
   /// Smallest denominator 1 + dZ (M Y_H)_hh (or Woodbury pivot, the same number) an update
   /// takes; below it the block is refactored. It is >= 1 for an increase of Z, and >= Z'/Z for a
@@ -1501,8 +1544,8 @@ class Cluster {
   /// string is committed, so no dashpot view changes (StringSlot::dash_port): the strings' current Z, G
   /// and Y enter the blocks, but a dashpot engaged or lifted outside the commit hook still waits for the
   /// string's own commit (update_string_impedances) or prepare(). The service does this itself after a
-  /// host bank's table changed. Returns not_ready unless prepared(); a failure leaves the cluster
-  /// unprepared. Allocation-free.
+  /// host bank's table changed. Returns not_ready unless prepared(), and invalid_argument for a part that no
+  /// longer fits (prepare()'s list); a failure leaves the cluster unprepared. Allocation-free.
   Status refresh_hosts() noexcept {
     if (!prepared_) return Status::not_ready;
     prepared_ = false;
@@ -1662,9 +1705,9 @@ class Cluster {
   /// free phase folds it into the bank's free pass, the audit books its work (ext_work), and the apply
   /// phase clears it. On a sub-stepped group's fast cluster (its rigid bodies: add_substep_group) it acts
   /// in every sub-step of the host's next step, as external_string_effort's does. Indices are not checked
-  /// (0 <= port < the bank's ports()).
+  /// (0 <= port < the bank's ports(); a bank initialized anew with more ports needs a prepare() first).
   void external_bank_effort(int bank, int port, double e) noexcept PM_NONBLOCKING {
-    bank_ext_[static_cast<std::size_t>(bank) * kMaxBankPorts + static_cast<std::size_t>(port)] += e;
+    bank_ext_[bank_row(bank) + static_cast<std::size_t>(port)] += e;
     bank_ext_pending_ = true;  // the live set looks whether it is on a resting hammer
   }
   /// Known effort e for the next step on a string's interior port (summed if called twice), folded into
@@ -1939,8 +1982,9 @@ class Cluster {
   // Each staging call refuses, staging nothing: invalid_argument on a sub-stepped group's fast cluster
   // (its host stages for it) and on a cluster that a job of several steps whole (MultiClusterJob::add_whole:
   // no driver reads its log), for a sample outside 0 .. kControlPeriod - 1 or before the last staged
-  // input's, and for an index out of range (a bank, its port below the bank's ports(); a string, its
-  // port below the string's interior ports; a group); not_ready from inside a job (a hook: the running
+  // input's, and for an index out of range (a bank, its port below the bank's ports() and within the room
+  // of its row, which a bank initialized anew may have outgrown; a string, its port below the string's
+  // interior ports; a group); not_ready from inside a job (a hook: the running
   // job reads the log), and for a fast target, a group this cluster does not hold (add_substep_group's
   // "Holding."); out_of_memory when the log is full (or carved empty: Capacity::max_participants 0).
   // Real-time safe, O(1). Tests: test_cluster_job.cpp; on a cluster stepped whole, test_multi_cluster.cpp.
@@ -2293,7 +2337,8 @@ class Cluster {
   static constexpr ByteSum storage_bytes(const Capacity& c, std::size_t size_max) noexcept {
     ByteSum s{size_max, 0, size_max >= Arena::kAlign};
     if (c.banks < 0 || c.strings < 0 || c.ports < 0 || c.junctions < 0 || c.contacts < 0 || c.terms < 0 ||
-        c.host_ports < 0 || c.substep_groups < 0 || c.banks > kMaxOwners || c.strings > kMaxOwners) {
+        c.host_ports < 0 || c.substep_groups < 0 || c.wide_ports < 0 || c.banks > kMaxOwners ||
+        c.strings > kMaxOwners || c.wide_ports > kMaxWidePorts) {
       s.ok = false;
       return s;
     }
@@ -2326,16 +2371,17 @@ class Cluster {
     s.template add<Term>(static_cast<std::size_t>(c.terms));
     s.template add<HostSlot>(B);
     s.template add<int>(H);
-    s.template add<double>(B, bp, 2);  // bank ext, bank efforts
-    s.template add<double>(S, bp, 2);  // string ext, string efforts
-    s.template add<double>(J, J);      // A (factored)
-    s.template add<double>(C, J, 2);   // W, K
-    s.template add<double>(C, C);      // B
-    s.template add<double>(H, H, 2);   // Y_H, MY blocks
-    s.template add<double>(H, 1, 7);   // Z_H, host scratch, rhs, R0H, Delta0, Delta, ge
-    s.template add<double>(P, 1, 4);   // phi, f_start, f_end, e_S
-    s.template add<double>(J, 1, 3);   // lambda, rhs, frel
-    s.template add<double>(C, 1, 4);   // F, a, dd_free, scratch
+    s.template add<int>(B, 1, 2);                 // where each bank's rows start, and their room
+    s.template add<double>(bank_slots(c), 1, 2);  // bank ext, bank efforts
+    s.template add<double>(S, bp, 2);             // string ext, string efforts
+    s.template add<double>(J, J);                 // A (factored)
+    s.template add<double>(C, J, 2);              // W, K
+    s.template add<double>(C, C);                 // B
+    s.template add<double>(H, H, 2);              // Y_H, MY blocks
+    s.template add<double>(H, 1, 7);              // Z_H, host scratch, rhs, R0H, Delta0, Delta, ge
+    s.template add<double>(P, 1, 4);              // phi, f_start, f_end, e_S
+    s.template add<double>(J, 1, 3);              // lambda, rhs, frel
+    s.template add<double>(C, 1, 4);              // F, a, dd_free, scratch
     // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots,
     // and the flags of contacts live once this step.
     s.template add<double>(C, 1, 5);
@@ -2351,6 +2397,8 @@ class Cluster {
     s.template add<int>(P);
     s.template add<double>(mx, mx);  // prepare scratch
     s.template add<int>(mx);
+    s.template add<double>(most_bank_ports(c));  // build_hosts: a bank's ports, their Z and their rows
+    s.template add<int>(most_bank_ports(c));
     // Host update service: members and row offsets, staged Z, kind and list, touched rows, Woodbury
     // scratch (U, V, G, L, h; c, neg, dz, rows), contact row validity.
     s.template add<int>(S);
@@ -2720,6 +2768,32 @@ class Cluster {
     const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
     return fmadd(-ds.dash->g * ds.yd[i], ds.yd[j], y);
   }
+  /// Whether every part is still of a size that the cluster was put together for. A client may initialize a
+  /// bank or a string again after it was added, with other ports, and what reads or writes by port here (the
+  /// effort rows, build_hosts' scratch, the strings' own passes) would then run past an end: a bank's ports
+  /// must fit the room of its row; a string's bank must have one port for each of the string's interior ones
+  /// and beta's; and the port on which a string or a solver port stands must still be there.
+  [[nodiscard]] bool parts_fit() const noexcept PM_NONBLOCKING {
+    for (int b = 0; b < n_banks_; ++b)
+      if (banks_[static_cast<std::size_t>(b)]->ports() > bank_room_[static_cast<std::size_t>(b)])
+        return false;
+    for (int s = 0; s < n_strings_; ++s) {
+      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (ss.s->bank().ports() != ss.s->interior_ports() + 1) return false;
+      if (ss.host >= 0 && ss.host_port >= banks_[static_cast<std::size_t>(ss.host)]->ports()) return false;
+    }
+    for (int p = 0; p < n_ports_; ++p) {
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      const auto owner = static_cast<std::size_t>(ps.owner);
+      if (ps.port >= (ps.kind == 0 ? banks_[owner]->ports() : strings_[owner].s->interior_ports()))
+        return false;
+    }
+    return true;
+  }
+  /// Where bank b's row starts in bank_ext_ and in bank_eff_ (add_bank).
+  [[nodiscard]] std::size_t bank_row(int b) const noexcept PM_NONBLOCKING {
+    return static_cast<std::size_t>(bank_row_[static_cast<std::size_t>(b)]);
+  }
   /// The index of entry (a, b) of a host-row matrix (YH_, MY_): row-major, leading dimension
   /// Capacity::host_ports.
   [[nodiscard]] std::size_t hh(int a, int b) const noexcept {
@@ -2789,10 +2863,12 @@ class Cluster {
   /// bank that hosts a string, in [loaded | Z = 0] order (host_port_list_, ZH_, the slots' hidx), the
   /// member lists, Y_H and each block's M Y_H (factor_host); host_min_pivot_ from the factors. prepare(),
   /// refresh_hosts(), and a host update that changes a row's class or finds a host bank's table changed
-  /// (update_host_blocks) call it. out_of_memory for more rows than Capacity::host_ports; unstable for a
-  /// block whose factor fails or whose pivot check refuses.
+  /// (update_host_blocks) call it. invalid_argument, before anything changes, for a part that no longer fits
+  /// (parts_fit: the last two callers come here without a prepare()); out_of_memory for more rows than
+  /// Capacity::host_ports; unstable for a block whose factor fails or whose pivot check refuses.
   /// Allocation-free, O(rows^3) per block.
   Status build_hosts() noexcept PM_NONBLOCKING {
+    if (!parts_fit()) return Status::invalid_argument;
     n_hosts_ = 0;
     host_min_pivot_ = 0.0;  // no factor until the build succeeds (or a refused pivot: factor_host)
     int used = 0;
@@ -2804,27 +2880,30 @@ class Cluster {
       for (int s = 0; s < n_strings_; ++s)
         has_strings = has_strings || strings_[static_cast<std::size_t>(s)].host == b;
       if (!has_strings) continue;
-      // Per bank port: in use, its Z_H (w^2 Z summed in string order) and its row.
-      bool in_use[kMaxBankPorts] = {};
-      double z[kMaxBankPorts] = {};
-      int row[kMaxBankPorts];
+      // Per bank port: its Z_H (w^2 Z summed in string order), and its row, which is kUnused until a string
+      // or a solver port on it makes it kUsed, and then numbered below.
+      constexpr int kUnused = -1, kUsed = -2;
+      const int nb = banks_[static_cast<std::size_t>(b)]->ports();
+      const std::span<double> z = bport_z_.first(static_cast<std::size_t>(nb));
+      const std::span<int> row = bport_row_.first(static_cast<std::size_t>(nb));
+      for (double& x : z) x = 0.0;
+      for (int& r : row) r = kUnused;
       for (int s = 0; s < n_strings_; ++s) {
         const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
         if (ss.host != b) continue;
         const auto q = static_cast<std::size_t>(ss.host_port);
-        in_use[q] = true;
+        row[q] = kUsed;
         z[q] = fmadd(ss.w * ss.w, slot_z(ss), z[q]);
       }
       for (int p = 0; p < n_ports_; ++p) {
         const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
-        if (ps.kind == 0 && ps.owner == b) in_use[static_cast<std::size_t>(ps.port)] = true;
+        if (ps.kind == 0 && ps.owner == b) row[static_cast<std::size_t>(ps.port)] = kUsed;
       }
       HostSlot hs{b, used, 0, 0};
-      const int nb = banks_[static_cast<std::size_t>(b)]->ports();
       for (int pass = 0; pass < 2; ++pass) {  // loaded rows, then rows with Z = 0
         for (int q = 0; q < nb; ++q) {
           const auto qi = static_cast<std::size_t>(q);
-          if (!in_use[qi] || (z[qi] > 0.0) != (pass == 0)) continue;
+          if (row[qi] != kUsed || (z[qi] > 0.0) != (pass == 0)) continue;
           if (used >= cap_.host_ports) return Status::out_of_memory;
           host_port_list_[static_cast<std::size_t>(used)] = q;
           ZH_[static_cast<std::size_t>(used)] = z[qi];
@@ -3692,8 +3771,7 @@ class Cluster {
     ss.reaction = CBString<T>::reaction_of(*ss.bd, ss.pi, ss.G, e_int, delta);  // = ss.s->reaction(...)
     // The host port's effort: the solver's, then every string's -w Rbar in string order (bank_eff_).
     if (ss.hidx >= 0) {
-      double& eff = bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
-                              static_cast<std::size_t>(ss.host_port)];
+      double& eff = bank_eff_[bank_row(ss.host) + static_cast<std::size_t>(ss.host_port)];
       eff = fmadd(-ss.w, ss.reaction, eff);
     }
     ss.vb0 = ss.bd->v_b;
@@ -3795,8 +3873,7 @@ class Cluster {
   void free_phase() noexcept PM_NONBLOCKING {
     // 1. The banks' free passes, their known efforts folded in (not a resting hammer's outside the live set:
     //    the pass would write again what its rows hold).
-    for (const int b : lists_.banks)
-      banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+    for (const int b : lists_.banks) banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[bank_row(b)]);
     // 2. The strings' free passes and hybrid terms, in string order, each loading its host row.
     for (int g = 0; g < n_hport_; ++g) R0H_[static_cast<std::size_t>(g)] = 0.0;
     for (int s = 0; s < n_strings_;) {
@@ -4889,7 +4966,7 @@ class Cluster {
   /// bank or a port outside the live set keeps its +0.
   void scatter_efforts() noexcept PM_NONBLOCKING {
     for (const int b : lists_.banks) {
-      double* e = &bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts];
+      double* e = &bank_eff_[bank_row(b)];
       for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
     }
     for (int s = 0; s < n_strings_; ++s)
@@ -4899,8 +4976,7 @@ class Cluster {
       const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
       const double e = e_S_[static_cast<std::size_t>(p)];
       if (ps.kind == 0)
-        bank_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] +=
-            e;
+        bank_eff_[bank_row(ps.owner) + static_cast<std::size_t>(ps.port)] += e;
       else
         str_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] += e;
     }
@@ -4915,7 +4991,7 @@ class Cluster {
   /// X6). A bank outside the live set has none: an effort brings its key back at the step's start.
   void clear_known_efforts() noexcept PM_NONBLOCKING {
     for (const int b : lists_.banks) {
-      double* e = &bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts];
+      double* e = &bank_ext_[bank_row(b)];
       for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
     }
     bank_ext_pending_ = false;
@@ -5008,7 +5084,7 @@ class Cluster {
     //    flow_now + delta to rounding. (A resting hammer outside the live set would end where it is.)
     for (const int b : lists_.banks) {
       ModalBank<T>* bank = banks_[static_cast<std::size_t>(b)];
-      bank->template apply<Audit>(&bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+      bank->template apply<Audit>(&bank_eff_[bank_row(b)]);
       if constexpr (Audit) {
         dissipated += bank->last_audit().dissipated;
         ext_work += bank->last_audit().ext_work;
@@ -5112,8 +5188,8 @@ class Cluster {
 
   /// Zero of everything, an uninitialized cluster's capacity (every add_* then refuses).
   static constexpr Capacity no_capacity() noexcept {
-    static_assert(sizeof(Capacity) == 15 * sizeof(int), "a new field of Capacity needs its zero here");
-    return Capacity{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    static_assert(sizeof(Capacity) == 16 * sizeof(int), "a new field of Capacity needs its zero here");
+    return Capacity{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
   }
   /// The uninitialized state (init's starting point and its failure result): zero capacity, no
   /// components, no storage, nothing prepared, every counter at zero. Not reset: the testing aids'
@@ -5126,6 +5202,7 @@ class Cluster {
     cap_ = no_capacity();
     plan_.forget();
     n_banks_ = n_strings_ = n_ports_ = n_junctions_ = n_contacts_ = n_terms_ = 0;
+    n_wide_ports_ = 0;
     n_hosts_ = n_hport_ = 0;
     host_min_pivot_ = 0.0;
     n_pend_ = 0;
@@ -5179,12 +5256,13 @@ class Cluster {
         &hu_,       &YH_,       &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_,  &delta_, &ge_,
         &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,    &F_,     &a_c_,
         &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,   &cjac_,  &fz_M_,
-        &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_, &wb_};
+        &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_, &wb_,    &bport_z_};
     for (std::span<double>* s : doubles) *s = {};
-    std::span<int>* const ints[] = {&cidx_,        &cpiv_,        &clive_,          &fz_basic_,   &fz_rigid_,
-                                    &gport_,       &iscratch_,    &hmem_,           &hfirst_,     &wrow_,
-                                    &pend_list_,   &every_,       &live_banks_,     &live_ports_, &live_rows_,
-                                    &key_of_bank_, &key_of_port_, &key_of_contact_, &awake_,      &solo_};
+    std::span<int>* const ints[] = {
+        &cidx_,       &cpiv_,       &clive_,     &fz_basic_,    &fz_rigid_,    &gport_,
+        &iscratch_,   &hmem_,       &hfirst_,    &wrow_,        &pend_list_,   &every_,
+        &live_banks_, &live_ports_, &live_rows_, &key_of_bank_, &key_of_port_, &key_of_contact_,
+        &bank_row_,   &bank_room_,  &bport_row_, &awake_,       &solo_};
     for (std::span<int>* s : ints) *s = {};
     std::span<std::uint8_t>* const bytes[] = {&pend_kind_, &row_dirty_, &cvalid_};
     for (std::span<std::uint8_t>* s : bytes) *s = {};
@@ -5201,6 +5279,7 @@ class Cluster {
   /// Parts added: banks, strings, solver ports, junctions, contacts, and constraint-row entries
   /// (terms_[0, n_terms_)).
   int n_banks_ = 0, n_strings_ = 0, n_ports_ = 0, n_junctions_ = 0, n_contacts_ = 0, n_terms_ = 0;
+  int n_wide_ports_ = 0;  ///< ports of the wide banks added (Capacity::wide_ports)
   /// Host banks and host rows (build_hosts: prepare(), refresh_hosts(), a rebuild).
   int n_hosts_ = 0, n_hport_ = 0;
   int host_refresh_ = kHostRefreshUpdates;  ///< set_host_refresh_updates (a testing aid: not reset by init)
@@ -5280,9 +5359,12 @@ class Cluster {
   std::span<int> host_port_list_;      ///< per host row its bank port
 
   // -- Arena arrays: per-sample vectors and the solver blocks -----------------------------------------------
-  /// The effort rows, kMaxBankPorts slots per bank or string: the known efforts of the next step
-  /// (bank_ext_, str_ext_: interior ports) and the efforts the apply hands each part (bank_eff_, str_eff_).
+  /// The effort rows, kMaxBankPorts slots per string or bank, a wide bank's as many as it has ports: the
+  /// known efforts of the next step (bank_ext_, str_ext_: interior ports) and the efforts the apply hands
+  /// each part (bank_eff_, str_eff_).
   std::span<double> bank_ext_, bank_eff_, str_ext_, str_eff_;
+  std::span<int> bank_row_;   ///< per bank: where its row starts in bank_ext_ and in bank_eff_ (bank_row)
+  std::span<int> bank_room_;  ///< per bank: the slots of that row, kMaxBankPorts or a wide bank's ports
   /// The solver blocks: A_ (J x J, A's Cholesky factor in place), W_ (C x J), K_ (C x J: K transposed),
   /// Bc_ (C x C, the Schur complement B), and per host block Y_H (YH_) and M Y_H (MY_), H x H row-major
   /// with leading dimension host_ports (hh).
@@ -5318,6 +5400,8 @@ class Cluster {
   std::span<int> fz_basic_, fz_rigid_, gport_;
   std::span<double> scratch_;  ///< factor_host's Cholesky factor (sized max(P, J, C, H)^2)
   std::span<int> iscratch_;    ///< carved and counted by required_bytes, read by nothing
+  std::span<double> bport_z_;  ///< build_hosts: per port of the bank at hand, its Z_H
+  std::span<int> bport_row_;   ///< build_hosts: per port of the bank at hand, its host row, or none yet
   /// Host update service: the strings of each host row in string order (hmem_, row a's at
   /// [hfirst_[a], hfirst_[a + 1])); per string the staged list (pend_list_), Z and kind; per row the
   /// touched flag; the Woodbury scratch (wb_: U, V, G, L, h, H^2 each; c, neg, dZ, the new Z, H each) and

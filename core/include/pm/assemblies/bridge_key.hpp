@@ -163,7 +163,9 @@ struct BridgeKeySpec {
   int segment = -1;
   /// The board's high-band elements (ADR-0002 section 5): default_high_band with these rules
   /// on every segment (the description must then give M, n, f_N and kappa_hb), or none. The rules'
-  /// own scales are 1; default_bridge_key sets the stand-in's (standin_high_band_rules).
+  /// own scales are 1; default_bridge_key sets the stand-in's (standin_high_band_rules). The elements are
+  /// the simple board's, 64 at most, two for each of 32 places: a board that would need more has its own
+  /// modes up there, and is refused with them ("high_band").
   bool high_band = true;
   HighBandRules high_band_rules;
   /// The FDN tail the elements drive (ADR-0002 5.7), with the elements on (none without them):
@@ -328,7 +330,7 @@ class BridgeKey {
     for (int i = 0; i < spec.key.unison; ++i)
       for (int pol = 0; pol < 2; ++pol)
         b += CBString<T>::required_bytes(StringKey<T>::bank_modes(spec.key, i, pol), kInterior);
-    b += Cluster<T>::required_bytes(capacity(spec));
+    b += Cluster<T>::required_bytes(capacity(spec, board));
     if (spec.key.substeps > 0) {
       int modes = 0;
       for (int i = 0; i < spec.key.unison; ++i)
@@ -675,13 +677,14 @@ class BridgeKey {
             return s;
         modes += str.bank().modes();
       }
-    if (Status s = cluster_.init(arena, capacity(spec), fs); s != Status::ok) return s;
+    if (Status s = cluster_.init(arena, capacity(spec, board), fs); s != Status::ok) return s;
     // The trailing output unit's captures, with a participant to run it (the file comment).
     trailing_ = trails(spec);
     captures_ = Captures{};
     if (trailing_)
       if (Status s = captures_.init(arena, board.modes, ne); s != Status::ok) return s;
     ib_ = cluster_.add_bank(&board_.board());
+    if (ib_ < 0) return Status::out_of_memory;  // no string may hang on "no host" unseen; capacity() has room
     Cluster<T>& cc = K > 0 ? fast_ : cluster_;
     if (K > 0) {
       if (Status s = fast_.init(arena, fast_capacity(ks.unison), fs_fast); s != Status::ok) return s;
@@ -715,9 +718,9 @@ class BridgeKey {
     return Status::ok;
   }
 
-  /// The key's cluster: the board's bank (two host rows), its strings, and the hammer and contacts
+  /// The key's cluster: the bank of its board (two host rows), its strings, and the hammer and contacts
   /// at the host rate; the key's participant bound, the board's ranges and the trailing output unit.
-  static Cluster<T>::Capacity capacity(const BridgeKeySpec& spec) noexcept {
+  static Cluster<T>::Capacity capacity(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     const int unison = spec.key.unison;
     const bool substepped = spec.key.substeps > 0;
     typename Cluster<T>::Capacity cap;
@@ -728,6 +731,7 @@ class BridgeKey {
     cap.contacts = substepped ? 0 : unison;
     cap.terms = substepped ? 0 : 3 * unison;
     cap.host_ports = 2;
+    cap.wide_ports = wide_ports(board);
     cap.substep_groups = substepped ? 1 : 0;
     cap.max_participants = spec.key.max_participants;
     add_range_room(cap, spec.board_ranges);

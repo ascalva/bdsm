@@ -5,24 +5,28 @@
 #            and do not import pmcore, the engine's Python module.
 # ENFORCED:  structural (this file imports nothing); convention for the modules.
 # SEE:       docs/DESIGN.md, "Offline Python toolchain and data formats" (the plan); ADR-0004 (the
-#            full modal board, from a generator of its own until finite elements replace it);
-#            core/src/board_standin.cpp (the C++ side of today's board);
-#            tests/python/test_board_standin.py.
-"""Modes of vibrating bodies: an analytic soundboard now, FEM modal analysis to come (M10).
+#            full modal board, from the generator here until finite elements replace it);
+#            core/src/board_standin.cpp (the C++ side of the simple board);
+#            tests/python/test_board_standin.py, test_bridged_board.py and test_mode_table.py.
+"""Modes of vibrating bodies: two soundboards now, FEM modal analysis to come (M10).
 
-    board_standin.py    the soundboard the piano stands on today: a rectangular plate whose modes
-                        are known in closed form, with bridges and mics; the Python reference of
-                        the C++ generator
+    board_standin.py    the simple soundboard, on which the piano can be played live: a rectangular
+                        plate whose modes are known in closed form, with bridges and mics; the
+                        Python reference of the C++ generator
     standin_tables.py   the tables on which ADR-0002 rests the bridge, computed on that board
+
+    plate_functions.py  the same plate's modes, thin or thick, as building blocks for a board that
+                        has no closed form
+    bridge_beam.py      a bridge: its curve on the board, its wood, its section
+    bridged_board.py    the full soundboard (ADR-0004): plate and bridges together, their modes, and
+                        what every string's place on the bridge does
+    near_field.py       what the modes send to a microphone, near or far
+    board_table.py      the command that computes the full board and writes its table
+    mode_table.py       the table's file (.pmt), for this body and any other
 
 Not implemented yet: the finite elements (FEM), with the library scikit-fem, at milestone M10
 (materials and calibration). They are for plates, membranes, bars and shells whose modes have no
 closed form, above all a real soundboard, with its ribs and its bridge as bodies of their own. The
-body is cut into small elements, its modes are solved for, and their frequencies, damping, shapes at
-the points where other parts push, and radiation weights are written to mode tables (.pmt files) for
-the core to load.
-
-ADR-0004's full board is to come before that, and is not here yet either: a plate with an explicit
-bridge, a maple beam glued along the points where the strings land. Its generator goes into this
-package too (the ADR's question 1).
+body is cut into small elements, its modes are solved for, and what the engine needs of them goes
+into the same kind of table.
 """
