@@ -3,10 +3,10 @@
 // OBJECT:    Leg A's candidates (ADR-0003 7.3 and 7.4; the P3 plan, P3.3, "Level 0, shown (Leg A)"):
 //            steppers (driver.hpp's Stepper) that step a T21 scene's samples as jobs of the cluster's
 //            job path (cluster_job.hpp) on an executor (the serial executor, an executor whose workers
-//            never come, the test pool's threads under each wait policy), a job's cap drawn per job
-//            and the cluster's preferred owners redrawn at random ticks, with the T21 observer called
-//            at the hooks' places, so that run_lockstep compares every sample's records with the
-//            serial step's; and the coverage a run reports.
+//            never come, the test pool's threads under each wait policy, the turns pool's in an order
+//            drawn from a seed), a job's cap drawn per job and the cluster's preferred owners redrawn
+//            at random ticks, with the T21 observer called at the hooks' places, so that run_lockstep
+//            compares every sample's records with the serial step's; and the coverage a run reports.
 // INVARIANT: a candidate steps exactly the reference's samples with the reference's events: an
 //            event between jobs applied before its job, an external effort staged for its sample
 //            (the job adds it there), each counted taken or refused as Scene::apply would count it;
@@ -17,13 +17,14 @@
 //            (Stepper::defers_outputs), each sample's cluster at its step's end (stepped) and every
 //            end after the job's last sample, in order; a candidate allocates nothing per sample.
 // ENFORCED:  test: test_t21.cpp (every scene against the reference, at every P, policy, precision,
-//            FP mode, segmentation and audit pattern, coverage asserted), its mutants
-//            (scripts/mutants: each must make a run fail); structural (the executor's jobs counted
-//            before and after each step_block: one per call, or the candidate stops with its error).
+//            FP mode, segmentation and audit pattern, coverage asserted), test_t21_turns.cpp (the
+//            turns), its mutants (scripts/mutants: each must make a run fail); structural (the
+//            executor's jobs counted before and after each step_block: one per call, or the candidate
+//            stops with its error).
 // SEE:       driver.hpp (Stepper, run_lockstep), scene.hpp (the scenes' job seams), records.hpp (what
 //            is compared); cluster_job.hpp (run_job, the hooks, the staged inputs, the preferred owners);
 //            assemblies/assembly_process.hpp (an assembly's process() through jobs, its observer);
-//            test_pool.hpp (the test pool, its policies and seeded controls).
+//            test_pool.hpp (the test pool, its policies and seeded controls); turns.hpp (the turns pool).
 //
 // How a candidate steps a job. run_lockstep hands the reference and then the candidate the same job:
 // n samples from position(), all audited or all plain, never across a control tick or an event that
@@ -89,6 +90,7 @@
 #include "t21/scene.hpp"
 #include "test_pool.hpp"
 #include "timed_policies.hpp"
+#include "turns.hpp"
 #include "watchdog.hpp"
 
 namespace pm::t21 {
@@ -113,8 +115,10 @@ enum class Policy : std::uint8_t {
   timed_spin,     ///< the test pool, the real-time pool's TimedSpin (timed_policies.hpp: SpinWait with
                   ///< participant 0's waits timed)
   elastic_timed,  ///< TimedSpin with the test hooks and elastic's controls
+  turns,  ///< the turns pool: P threads that run one at a time, in an order drawn from the candidate's
+          ///< seed, on however few cores
 };
-inline constexpr int kPolicies = 10;
+inline constexpr int kPolicies = 11;
 
 [[nodiscard]] constexpr const char* policy_name(Policy p) noexcept {
   switch (p) {
@@ -138,11 +142,13 @@ inline constexpr int kPolicies = 10;
       return "pool+TimedSpin";
     case Policy::elastic_timed:
       return "pool+HookedTimedSpin+controls";
+    case Policy::turns:
+      return "turns";
   }
   return "?";
 }
 
-/// Whether a policy runs the test pool's threads.
+/// Whether a policy runs on several threads: the test pool's, or the turns pool's.
 [[nodiscard]] constexpr bool threaded(Policy p) noexcept {
   return p != Policy::serial_sync && p != Policy::serial_spin && p != Policy::lone;
 }
@@ -156,9 +162,10 @@ inline constexpr int kPolicies = 10;
 [[nodiscard]] constexpr bool elastic(Policy p) noexcept {
   return p == Policy::elastic || p == Policy::elastic_timed;
 }
-/// Whether a policy's switch points are hooked (the test pool's TestHooks: units counted per worker).
+/// Whether a policy counts the units that each worker runs: the test pool's with its TestHooks, and the
+/// turns.
 [[nodiscard]] constexpr bool hooked(Policy p) noexcept {
-  return p == Policy::hooked_spin || p == Policy::hooked_park || elastic(p);
+  return p == Policy::hooked_spin || p == Policy::hooked_park || p == Policy::turns || elastic(p);
 }
 
 /// A joint candidate's further trailing units (joint.hpp's EchoTrail), one per cluster stepped per sample:
@@ -197,7 +204,7 @@ struct JobCoverage {
   int whole_runs = 0;                  ///< runs with an audited and a plain job at a cap of all participants
   std::int64_t worker_jobs = 0;        ///< jobs the pool's workers entered (participants 1 ..)
   std::int64_t worker_units = 0;       ///< units the workers started (hooked policies)
-  std::int64_t straggles = 0;          ///< straggler holds (elastic)
+  std::int64_t straggles = 0;          ///< straggler holds (elastic); workers inside at a job's end (turns)
   std::int64_t straggler_units = 0;    ///< units a straggler started after its hold: must stay 0
   std::int64_t lates = 0;              ///< late entries (elastic)
   std::int64_t skips = 0;              ///< jobs a worker sat out (elastic)
@@ -425,6 +432,9 @@ template <class W>
 [[nodiscard]] std::uint64_t jobs_run(const pmtest::pool::TestPool<W>& ex) noexcept {
   return ex.completed();
 }
+[[nodiscard]] inline std::uint64_t jobs_run(const pmtest::turns::TurnPool& ex) noexcept {
+  return ex.generation();
+}
 
 /// The counts of a pool's workers 1 .. p - 1 added into cov, once it is quiesced; nothing for an executor
 /// without them.
@@ -442,6 +452,15 @@ void add_pool_counts(const Exec& ex, int p, JobCoverage& cov) noexcept {
       cov.parks += static_cast<std::int64_t>(c.parks.load(std::memory_order_relaxed));
     }
   }
+}
+/// The turns pool's.
+inline void add_pool_counts(const pmtest::turns::TurnPool& ex, int p, JobCoverage& cov) noexcept {
+  for (int w = 1; w < p; ++w) {
+    cov.worker_jobs += static_cast<std::int64_t>(ex.jobs(w));
+    cov.worker_units += static_cast<std::int64_t>(ex.units(w));
+  }
+  cov.straggles += static_cast<std::int64_t>(ex.stragglers());
+  cov.straggler_units += static_cast<std::int64_t>(ex.straggler_units());
 }
 
 // ===========================================================================================================
@@ -681,7 +700,8 @@ using SceneFactory = std::function<std::unique_ptr<Scene<T>>()>;
 
 /// Makes the executor of `spec`'s policy and participants and returns make.template operator()<Exec, Wait>(
 /// executor), Exec its type and Wait its wait policy: the pools with P - 1 workers, the elastic one with
-/// every seeded control on (seeded from spec.seed, with spec's serialization and straggler).
+/// every seeded control on (seeded from spec.seed, with spec's serialization and straggler), the turns pool
+/// with an order drawn from it.
 template <class R, class Make>
 R with_executor(const CandidateSpec& spec, Make&& make) {
   using pmtest::pool::TestPool;
@@ -720,6 +740,10 @@ R with_executor(const CandidateSpec& spec, Make&& make) {
       return pool(std::type_identity<pmtest::pool::PoolTimedSpin>{});
     case Policy::elastic_timed:
       return pool(std::type_identity<pmtest::pool::HookedTimedSpin>{});
+    case Policy::turns:
+      return make.template operator()<pmtest::turns::TurnPool, pmtest::turns::TurnWait>(
+          std::make_unique<pmtest::turns::TurnPool>(
+              p, std::make_unique<pmtest::turns::SeededOrder>(spec.seed * 7919 + 3)));
   }
   return R{};
 }
