@@ -42,6 +42,8 @@ bdsm_add_test(test_rt test_rt.cpp)
 bdsm_add_test(test_dense test_dense.cpp)
 # The principal directions of a symmetric matrix (la/symmetric_eigen.hpp, header-only): the full board's spring.
 bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
+# Numbers with twice the digits (la/dd.hpp, header-only): the tables of strings that run in blocks.
+bdsm_add_test(test_dd test_dd.cpp)
 
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
@@ -527,6 +529,10 @@ else()
 endif()
 
 bdsm_add_test(test_modal_bank test_modal_bank.cpp)
+# Free strings that take 8 or 16 samples in one visit (resonators/block_tables.hpp, block_kernels.hpp; ADR-0017),
+# against the step in 32 digits, CBString and the whole piano.
+bdsm_add_test(test_block_strings test_block_strings.cpp)
+target_link_libraries(test_block_strings PRIVATE bdsm_rt_probe)  # T5's hook
 bdsm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.

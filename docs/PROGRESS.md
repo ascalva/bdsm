@@ -229,6 +229,53 @@ corrected then is 2.5e-16 of the largest speed.
 
 **Not in it yet:** the strings and the bridge's solution (step 5), blocks that run one block ahead on threads of their own (the live
 board), a change inside a block, sleep. Renders: none, nothing sounds different.
+### Free strings in blocks: their tables and the two loops (ADR-0017, step 2) — on `m3/block-strings`
+
+A string that nothing touches feels only its end on the bridge, and its equations are linear. So it can run 8 or 16
+samples ahead by itself, and what the bridge does in the meantime is added afterwards, exactly. The head says what the
+string will push on the bridge in each of those samples, the tail takes the bridge's moves into the state, and a short sum
+joins the two within the block. A partial is then fetched from memory once in 16 samples instead of 16 times. **Nothing
+uses this yet, and the piano plays as before;** steps 4 and 5 of ADR-0017 will.
+
+**New files.**
+
+| File | What it holds |
+| --- | --- |
+| `la/dd.hpp` | numbers with 32 digits, as sums of two doubles |
+| `resonators/block_kernels.hpp` | the two loops, and the layout of the table they read |
+| `resonators/block_tables.hpp`, `.cpp` | `BlockString`: one string's table, its answers to the bridge, state, energy and audit |
+
+Every number of a table is worked out with 32 digits from the coefficients that the string has already, and rounded once.
+It works for the strings of sub-stepped keys too: their 2 to 4 small steps are one map over the sample.
+
+**Tests** (17 cases, 81,611 assertions). The limits are ADR-0017's; what was found is far inside them.
+
+| Question | Limit | Found |
+| --- | --- | --- |
+| a block against the string's own step in 32 digits: pushes, states | 2e-14, 1e-14 of the largest | 9.0e-16, 4.2e-16 |
+| the error after 1, 20 and 100 ms, as a multiple of the engine's own rounding error (mean of 40, 40 and 8 starts) | 1.1 | 0.25 to 0.44 |
+| all 472 string directions of the piano, for a second beside the engine: places, speeds | 7e-12 of the largest | 2.2e-13, 4.7e-13 |
+| their energies against the engine's | 1e-9 of their own | 2.0e-11 |
+| the balance of energy in every sample of an audited block | 1e-13 | 1.9e-15 |
+
+So a string in blocks is nearer to the exact step than today's string, by a factor of two to four. The vector width changes
+no bit, refused calls leave the table as it was, and the audio path allocates nothing.
+
+**Benchmarks** (`bench_blocks.cpp`, medians on one thread, under the lock, all partials ringing; ns for a partial and a
+sample):
+
+| | Today, sample by sample | Blocks of 8 | Blocks of 16 |
+| --- | --- | --- | --- |
+| one string (C2, 97 partials) | 0.958 | 0.357 | 0.378 |
+| the whole piano (20,276 partials) | 1.286 | 0.455 | 0.396 |
+| the whole piano, share of a core at 48 kHz | 1.25 | 0.44 | 0.39 |
+
+Three times faster for the whole piano. Every string runs at the host's rate here (a resting key with small steps has a
+somewhat cheaper pass today), and the bridge and the board are not in these numbers. One change against ADR-0017's prototype: tail and head are two loops, one after the other over a string, and not one loop with both. A chunk's head had
+to wait for its tail; now it does not, which saves 12% in blocks of 16.
+
+- Open questions: none.
+- Renders: none, since nothing sounds different.
 
 ### The night to 25 December: the pools' long tests, and a check that asked too much of float — on `m3/nightly-finds`
 
