@@ -72,8 +72,8 @@ psi_y = P_y sin(kx x).
 
 What the bridge needs
 ---------------------
-The bridge is glued along a line on the plate's surface. It feels how the surface moves, tilts and
-bends along that line: w and psi with their first derivatives, and the second derivatives of w.
+The bridge is glued to a strip of the plate's surface. It feels how the surface moves and leans
+there, and how that changes along the strip: w and psi with their first derivatives.
 PlateFunctions.fields() gives all of them, for every function at any points.
 """
 
@@ -165,9 +165,6 @@ class SurfaceFields:
     w: np.ndarray
     w_x: np.ndarray
     w_y: np.ndarray
-    w_xx: np.ndarray
-    w_xy: np.ndarray
-    w_yy: np.ndarray
     psi_x: np.ndarray
     psi_y: np.ndarray
     psi_x_x: np.ndarray  # d psi_x / dx
@@ -217,9 +214,6 @@ class PlateFunctions:
             w=w * ss,
             w_x=(w * kx) * cs,
             w_y=(w * ky) * sc,
-            w_xx=(-w * kx * kx) * ss,
-            w_xy=(w * kx * ky) * cc,
-            w_yy=(-w * ky * ky) * ss,
             psi_x=p_x * cs,
             psi_y=p_y * sc,
             psi_x_x=(-p_x * kx) * ss,

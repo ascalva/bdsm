@@ -37,7 +37,8 @@
 - Date: 2026-12-07; accepted 2026-12-07; question 6 amended 2026-12-22 (the simplified board
   stays for live playing) and 2026-12-23 (ADR-0012's live board joins it; notes in 1.1, 1.2, 2,
   4.6, 5.3, 6.10, 10, 11 and 12); question 10 amended 2026-12-23 (the modes above 16 kHz are exact
-  at rest)
+  at rest); question 8 built 2026-12-23, with the foot's width and the bridge pins (4.6); what the
+  stiffer plate changes is in 4.7
 - Amended on 2026-12-23 by ADR-0014 and ADR-0016: dated notes in 6.8 (a wood morph) and 6.10
   (dampers and the host's matrix). What they describe is not built yet.
 - Amended on 2026-12-24 by ADR-0010 (computed boards; not built yet): dated notes in 3.2, 4.6 and
@@ -305,7 +306,7 @@ You answered on 2026-12-07, "approve adr-0004": every question approved as recom
 | Q5 | Every mode to 0.45 fs at every rate, 96 kHz included, plus the residual compliance | Approve | Approved; amended 2026-12-24: a computed board's modes end at 21.6 kHz at every rate, and the residual compliance begins there |
 | Q6 | The old path kept only as a test reference until the modal path passes T3, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables | Approve | Approved; amended 2026-12-22: the simplified board stays for live playing (section 12, Q6) |
 | Q7 | DESIGN.md L537's working set reported per scene and rate, not a limit on the model | Approve | Approved; L537 amended at acceptance |
-| Q8 | The glue line computed with the board's membrane in M3; until then both bounds rendered and reported. It brings the core ADR's static anchor into M3 first, for its own approval | Approve | Approved. The core ADR is ADR-0005, drafted on branch `adr/0005` (proposed); the glue line's work waits for your approval of it |
+| Q8 | The glue line computed with the board's membrane in M3; until then both bounds rendered and reported. It brings the core ADR's static anchor into M3 first, for its own approval | Approve | Approved. The core ADR is ADR-0005, drafted on branch `adr/0005` (proposed); the glue line's work waits for your approval of it. (Accepted 2026-12-07; the glue line is built since 2026-12-23, 4.6) |
 | Q9 | The strings' coupling weights scaled by $x_n/\sin x_n$ | Approve | Approved |
 | Q10 | The board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity) | Approve | Approved; amended 2026-12-23: the modes above 16 kHz exact at rest instead (section 12, Q10) |
 
@@ -769,8 +770,8 @@ Cents, truncated board's error / error left with the static residual:
     slope of the surface, and a line couple $m$ per length turns a surface that gives in shear by
     $m k_\text{max}/(\pi\kappa Gh)$ beside its bending: the more, the shorter the waves that are let in.
     What ends that on a real board is the width of the foot (28-32 mm). In the table it is the end of
-    the basis at 1.1 times the cap, with waves of 12-29 mm (4.6). The foot with its width is open
-    (risks 1 and 17).
+    the basis at 1.1 times the cap, with waves of 12-29 mm (4.6). (Since the same day the foot has its
+    width in the table too, 4.6.)
 - Q5, approved: every mode to 0.45 fs at every rate, 96 kHz included, plus this residual at
   every rate.
 
@@ -1279,6 +1280,35 @@ both on scratch exports of 90f2b07, each with an `INDEX.txt`:
   33-64 mm), but Mindlin's modes near the top of the band have 26.5-28.5 mm (smeared) and
   11.6-12.6 mm (bare) (3.2; `fix2/out/derived2.txt`, 2.): about the foot's width or less. A
   meshed solid bridge at M10 removes this idealization.
+- **Amended 2026-12-23: the foot has its width** (approved under the owner's permission of that day).
+  It goes with the mean of the surface under it, 28 mm wide under the treble bridge and 32 mm under
+  the bass bridge, up and down and in the plane alike, and tilts with the surface's mean slope across
+  it (`tools/pmtools/fem/bridged_board.py`; five Gauss points across). So the glue presses evenly over
+  the width, which is the softest foot of that width: a rigid one presses harder at its edges.
+  - *Why.* A line has no limit: every shorter wave that the basis lets in adds to its give. On
+    Mindlin's plate the give at rest of F#1's place across the strings grows from 274 to 301 and
+    334 nm/N as the basis goes from 12 to 16 and 21.6 kHz; with the width from 252 to 264 and 270.
+    Not every place has settled as well: across, C4's still grows by 6% in the last step
+    (`artifacts/m3/full-board/glue/foot_conv.log`).
+  - *What it changes,* against the line, on the plate of 2026-12-23: along the normal 1-8% less
+    conductance from 1 kHz up; across, half for the bass at 800 Hz, up to 38% less for E2 to B4 at
+    2.5 kHz and 15% less for C5 to C8 at 4 kHz, where the bridges rock.
+- **Amended 2026-12-23: the strings press at their front pins, and the bridge pins have their weight**
+  (approved under the owner's permission of that day).
+  - *The place.* A string ends at the first of its two bridge pins, some 9 mm before the bridge's
+    middle line, and there the bridge's rocking adds to its motion up and down. For an endless bridge
+    on an endless plate, a model of its own (`artifacts/m3/full-board/glue/endless/`), the conductance
+    along the normal is there 1.06, 1.3, 1.4 and 1.5 times that on the middle line in the treble at 2,
+    4, 8 and 16 kHz, 1.04 to 1.2 times in the middle of the keyboard, and within 5% in the bass.
+  - *The weight.* Two steel pins for each string, counted from their size: 25 mm long, 2.5 mm thick on
+    the bass bridge and 2.2 mm on the treble bridge (numbers 8 and 7 of a maker's list; which stands
+    where is an estimate). Each weighs 0.9 and 0.7 g more than the maple in whose place it is: 0.08 and
+    0.19 kg per metre of bridge.
+  - *With both at zero* a table is, bit for bit, what it was without them
+    (`test_without_its_pins_a_table_is_the_one_before_them`).
+  - *Both together* on a board computed to 3 kHz (`glue/pins_effect_3000.txt`): along the normal the
+    treble's conductance is 0.80 to 0.94 of what it was at 500 Hz, 0.91 to 1.04 at 1 kHz and 0.85 to
+    0.88 at 2 kHz; the pins' weight takes away and the place gives, the more the higher.
 - **Timoshenko, not Euler-Bernoulli.** Maple's $E/(kG)$ is 13.5 and the section is 25 mm tall:
   Euler-Bernoulli's bending stiffness is 1.15, 1.32, 1.73, 2.9, 6.7 and 10.8 times the
   Timoshenko beam's at 1, 2, 4, 8, 16 and 21.6 kHz, where the bridge's wavelength is 5.3 cm
@@ -1293,6 +1323,44 @@ both on scratch exports of 90f2b07, each with an `INDEX.txt`:
   Ege, Boutillon and Rébillat give 3-4 cm high and 2.5-3.5 cm wide,
   https://ar5iv.arxiv.org/html/1212.2323), bass 32 × 50 mm. No pins in the modal runs (their
   0.3 kg/m, an estimate, enters only the sensitivity below).
+- **Tried 2026-12-23: a concert grand's bridges, 31.5 × 38 mm in the treble and 31.5 × 52 mm in the
+  bass. The plate keeps the sizes above** (decided under the owner's permission of 2026-12-23 for
+  minor changes). The other size is an option of the generator, `--bridges 31.5x52 31.5x38`, and
+  belongs to the concert grand's own computed board (ADR-0010).
+  - *Where that size comes from.* The width is measured, 31 to 32 mm (N. Plath, *From Workshop to
+    Concert Hall*, dissertation, Hamburg 2019, p. 23). The heights follow from the weight of both
+    bridges, 3.15 kg before their tops were planed (its Table 6.2): 42 and 57 mm, less 4 to 5 mm for
+    the planing, so 3 mm either way.
+  - *What it changes.* The bridge is harder to move from F2 up; on the bass bridge next to nothing
+    changes. 1 / mean Re $Y$ where the strings press, in kg/s, medians over the keys (modes to
+    9.5 kHz; with the 236 strings of a Steinway B: Bogucki, Włodarczyk, Nurowski, Archives of
+    Acoustics 50(3), 2025, https://doi.org/10.24425/aoa.2025.154818, CC BY 4.0):
+
+    | Keys | Treble bridge | 200-500 Hz | 500-1000 | 1000-2000 | 2000-3000 | 3000-5000 | 5000-8000 |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | F2 to B3 | 28 × 25 mm | 1,424 | 1,349 | 1,560 | 1,500 | 1,570 | 1,627 |
+    | | 31.5 × 38 mm | 1,890 | 1,986 | 2,413 | 2,469 | 2,564 | 2,588 |
+    | C4 to B5 | 28 × 25 mm | 1,663 | 1,536 | 1,549 | 1,508 | 1,574 | 1,621 |
+    | | 31.5 × 38 mm | 2,217 | 2,114 | 2,386 | 2,509 | 2,584 | 2,589 |
+
+  - *Why the lower bridge stays.* The plate stands for a Steinway B, a piano of 2.11 m, and what
+    speaks for the taller bridge was measured on concert grands. A ribbed board scaled to the smaller
+    piano with ADR-0010's programs has 1,690 kg/s from F2 to B3 and 1,570 from C4 to B5 between
+    200 Hz and 1 kHz, where the concert grand has 2,000 and 1,910. So from C4 up the lower bridge is
+    right within 6% and the taller one 35 to 41% too hard to move; below, the one is some 18% too
+    easy and the other 15% too hard. Above 1.5 kHz the decays of two recorded grands ask for about 1,500 from C3 to B5
+    (Steinway B, University of Iowa Musical Instrument Samples; Yamaha C5, Salamander Grand Piano V3,
+    Alexander Holm, CC BY 3.0), which is what the lower one has. And ADR-0012's plate was chosen by
+    ear with it.
+  - *What speaks for the taller one.* Against the bridges of two concert grands, measured as 1 /
+    mean level of $|Y|$ (Plath's in its rim, 200 Hz to 5 kHz; Conklin's, 200 Hz to 3 kHz), the lower
+    bridge is 5.8 dB too easy to move at F2, 7.1 at C6 and 6.9 at E2, the taller one 3.6, 4.2 and
+    6.8. At B3 they are 2.3 and 2.0 dB off. A smaller piano explains some 2 dB of that. The rest a
+    smooth plate with one stiffness cannot give at every place at once. At B3 from 3 to 5 kHz the
+    taller one is 4.8 dB too hard to move and the lower one right (0.7 dB): a real bridge gives way
+    again up there. Maple is not rigid across its height, and a real board has a thin panel between
+    its ribs; which of the two it is has not been tested.
+    (`artifacts/m3/full-board/glue/bridge_sizes.md`.)
 - **Checks.** A negligible bridge leaves the stand-in's modes unchanged to $2\cdot10^{-13}$; the
   Euler-Bernoulli limit matches direct line integrals to $1.3\cdot10^{-3}$ and
   $3.6\cdot10^{-3}$; the Timoshenko softening matches the infinite-beam formula to 0.4-0.6% at
@@ -1360,6 +1428,51 @@ does not carry. It brackets it:
   membrane, the bridge's free wavenumber).
 - Between the bounds' own tables single partials' $T_{60}$ move 0.44-1.66 times (A's renders
   against B's predictions, geometric-mean deviation ×1.38; `fix2/out/headline_unc.txt`).
+- **Built 2026-12-23: the glue line is computed** (Q8; `tools/pmtools/fem/sheet_functions.py` and
+  `bridged_board.py`; evidence in `artifacts/m3/full-board/glue/`).
+  - *The model.* The board also stretches and shears in its own plane, as a flat orthotropic sheet:
+    the wood's own moduli (Sitka spruce, 11 and 0.8 GPa, shear 0.7 GPa; not the plate's, which stand
+    for ribs and outline too), the ribs' section along them, the board's mass, all four edges held by
+    the rim. The bridge's foot goes with the sheet's motion and with the lean of the plate's normal.
+  - *The functions.* The sheet's own modes to 1.1 times the cap, and beside them the static answers
+    of all the higher ones (up to 400 rad/m) to 1 cm wide pulls along the feet and to the rim: a
+    foot that pulls below the resonances of short waves meets their springs, and without them the
+    sheet would be much too stiff. That makes 3,606 functions for 48 kHz's cap (2,838 modes, 768
+    answers) instead of the 1.3-2.2·10⁴ of Q8's estimate, and 14,119 in all with the plate's and the
+    bridges', so no reduction with the glue line as interface was needed.
+  - *Checked* against a sum of other functions (the first 40 modes of the sheet in its rim, within
+    0.14%), against closed forms (a pull along a line, at rest and not, within 0.1%, 0.5% for waves
+    of 7 cm) and against the theory of two beams joined by a spring (Newmark's: 0.1%). For bends of
+    3, 10 and 30 half waves the composite fraction is 0.44, 0.20 and 0.12: the bridge is 3.5, 2.1 and
+    1.7 times as stiff as by itself, where a held foot would make it 6.5 times as stiff.
+  - *What the strings see:* conductance at their places over bound A's, median over the keys (the
+    plate of 2026-12-23, modes to 16 kHz, the foot with its width in all three, the strings on the
+    middle line and no pins; `glue/sheet_bands.txt` has every third of an octave):
+
+    | | 315 Hz | 800 Hz | 1 kHz | 1.26 kHz | 1.6 kHz | 2 kHz | 2.5 kHz | 3.2 kHz | 5 kHz | 8 kHz | 12.7 kHz |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | along the normal, C5-C8: B | 0.59 | 0.79 | 0.89 | 0.73 | 0.72 | 0.77 | 0.83 | 0.84 | 0.93 | 1.02 | 1.07 |
+    | **computed** | 0.91 | 0.82 | 0.95 | 0.93 | 0.89 | 0.96 | 0.95 | 0.98 | 1.01 | 1.03 | 1.05 |
+    | across, C5-C8: B | 0.42 | 0.56 | 0.59 | 0.63 | 0.57 | 0.59 | 0.66 | 0.72 | 0.79 | 0.77 | 0.64 |
+    | **computed** | 0.61 | 0.54 | 1.83 | 1.89 | 1.26 | 2.09 | 1.29 | 1.17 | 0.96 | 1.01 | 0.31 |
+    | across, E2-B4: B | 0.81 | 0.93 | 0.94 | 0.94 | 0.96 | 0.96 | 0.99 | 0.98 | 0.99 | 0.98 | 0.89 |
+    | **computed** | 0.87 | 1.45 | 3.06 | 1.51 | 1.49 | 1.41 | 1.24 | 0.96 | 0.93 | 0.99 | 0.83 |
+
+    Along the normal the computed board is within 11% of A from 1.6 kHz up, as the estimate above
+    said, and between the bounds below. Across, it leaves both: three times A's at 1 kHz for E2 to B4,
+    1.3 to 2.1 times from 1 to 2.5 kHz for the treble, 1.7 times at 800 Hz for the bass. There the
+    board swings in its own plane, which neither bound can show, and takes more from the strings'
+    horizontal motion: to first order that dies away in two thirds to three quarters of the time
+    around 1 kHz and in 0.8 to 0.9 of it up to 2.8 kHz, so the aftersound is shorter. (For the motion
+    across, A and B are no bounds anyway: they differ in $EA$ alone, and in both the foot goes along
+    with the surface in its mass, in the shear and in the cap's motion.)
+  - *Not in it:* the panel under the bridge gives in shear through its thickness more than the plate
+    with its ribs smeared does, so the foot can slip a little. Estimated: 3-6% more conductance along
+    the normal in the top two octaves from 0.5 to 4 kHz, 5-27% more across from 2 to 8 kHz. And the
+    ribs sit on one side of the panel, which couples its bending with its stretching.
+  - *Cost.* 28% more modes to 16 kHz (5,622 against 4,397); nothing else at run time.
+  - The two bounds stay as options of the generator (`--foot held`, `--foot sliding`), to compare;
+    renders and tests use the computed board.
 - ADR-0002 4.2 (item 3) left the board's in-plane motion out of the horizontal port, with an
   infinite-plate bound of 1-10% of the vertical conductance at 0.1-1 kHz. With an explicit bridge
   the same membrane also decides how the bridge's foot is held.
@@ -1792,6 +1905,46 @@ acceptance.
 
 
 ---
+
+### 4.7 The plate of 2026-12-23 (dated note)
+
+ADR-0012 (question 6, accepted 2026-12-23) gives the stand-in's plate seven times the stiffnesses
+that this ADR was computed with, at the same weight; the shear of the panel stays. Every count,
+conductance and decay time of sections 1, 3, 4 and 6 that rests on the plate is the old one's, and
+stays as the record of how the questions were decided. What changes, from the generator's own tables
+(`tools/pmtools/fem/`, modes to 21.6 kHz, 4.6's definitions and 4.6's $R$ = 378.9 kg/s throughout;
+`artifacts/m3/full-board/old_plate/`; the first column repeats 4.6's bound A within 0.01; the last is
+4.6's study of the glue line, with modes to 16 kHz):
+
+| | thin plate, before, A | thick, before, A | **thick, now, A** | **now, B** | **now, computed (4.6)** |
+| --- | --- | --- | --- | --- | --- |
+| modes below 21.6 kHz | 3545 | 9298 | 7835 | 7815 | 5622 to 16 kHz, where A has 4397 |
+| of them from 16 kHz up | 937 | 3642 | 3392 | 3388 | - |
+| $R\,\mathrm{Re}\,Y$ along the normal, C5-C8, at 250 Hz | 0.45 | 0.45 | 0.34 | 0.38 | 0.43 |
+| ... at 1 kHz | 0.34 | 0.38 | 0.27 | 0.20 | 0.23 |
+| ... at 4 kHz | 0.24 | 0.26 | 0.26 | 0.24 | 0.24 |
+| ... at 16 kHz | 0.22 | 0.28 | 0.28 | 0.29 | - |
+| the same, E2-B4, at 250 Hz | 0.51 | 0.52 | 0.18 | 0.17 | 0.19 |
+| ... at 1 kHz | 0.33 | 0.34 | 0.27 | 0.22 | 0.25 |
+| the same, A0-D#2, at 250 Hz | 0.26 | 0.27 | 0.07 | 0.13 | 0.15 |
+| across the strings, C5-C8, at 1 kHz | 0.08 | 0.08 | 0.05 | 0.03 | 0.06 |
+| ... at 4 kHz | 0.22 | 0.26 | 0.25 | 0.19 | 0.18 |
+| the give at rest, C5-C8, along the normal, nm/N | 6,180 | 6,230 | 1,930 | 1,510 | 1,640 |
+| ... across | 146 | 150 | 66 | 38 | 49 |
+
+- *From 1 kHz up the treble stays as it was:* there the bridge decides, as 4.6 says. The plate counts
+  below: for the middle of the keyboard the conductance at 250 Hz is a third of the old one, for the
+  bass a quarter (half, with the glue line as it is computed), and their low partials ring that much
+  longer on the board.
+- *At rest the board gives a third of what it did*, while the modes' error of level far below their
+  resonance (question 10) is the same in nm/N: so the share that no spring can take back is about
+  three times as large, and question 10 was amended for it.
+- *The count is 16% lower* (7,835 for 9,298). The costs of sections 1.4, 4.6 and 6 that are proportional
+  to Mindlin's 9,265 modes fall by as much, and rise again by 28% below 16 kHz with the board's own
+  plane (4.6).
+- *The questions stand as answered.* Question 1 rests on the bridge and on the keys' own places;
+  question 2 on the plate theory, whose count is still more than twice the thin plate's; question 6's
+  gate is held on the new plate, and its numbers are with question 10; question 8 is answered in 4.6.
 
 ## 5. The board's arithmetic: one Level-0 form and the Level-1 options
 
@@ -2751,7 +2904,8 @@ whether the lid uses it is the air ADR's question.
 1. **The stand-in's high band is not a piano's.** A Kirchhoff plate until Q2's Mindlin modes
    land, smeared ribs (the bays take over at about 0.8-2 kHz), a placeholder bridge (4.6: its
    sizes, wood and pins placeholders, its glue line bracketed, its cross-section rigid, its foot
-   a line where Mindlin's top-band wavelengths are about the foot's width), simple supports,
+   a line where Mindlin's top-band wavelengths are about the foot's width; since 2026-12-23 the glue
+   line is computed, the foot has its width and the pins have their weight, 4.6), simple supports,
    dry modes (3.4: sharp by 20-75 cents
    in octave medians from 63 Hz to 2 kHz, 241 for the lowest mode; above coincidence the stand-in's
    computed radiation comes from its smeared ribs, and its in-air loss of 0.02 already includes
@@ -2766,7 +2920,8 @@ whether the lid uses it is the air ADR's question.
    waves between ribs, which smeared ribs cannot show; if the fall is real and resistive, the
    landing-point conductance there is several times the model's. The glue line moves single
    partials 0.44-1.66 times between its bounds, and below about 1-2 kHz neither bound is within
-   10% of the partial-composite estimate's conductance (Q8). M10's mesh and measured
+   10% of the partial-composite estimate's conductance (Q8; computed since 2026-12-23, 4.6). M10's
+   mesh and measured
    mobilities settle it (4.6).
 3. **The accurate counts cost several times more.** Mindlin with smeared ribs has 2.5-2.7 times
    the Kirchhoff count at 44.1-48 kHz and 5.0 times at 96 kHz; the bare plate, M10's upper
@@ -2924,7 +3079,7 @@ with them the ADR. Recorded as:
 | 5 | Approved: every mode to 0.45 fs at every rate, 96 kHz included, plus the omitted modes' residual compliance at every rate |
 | 6 | Approved: the old path kept only as a test reference until the modal path passes T3 on the bridge's table, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables. Amended 2026-12-22: the simplified board is not removed then; it stays for live playing (question 6's amendment, below). Amended 2026-12-23: ADR-0012's live board joins it |
 | 7 | Approved: DESIGN.md L537's working set reported per scene and rate, not a limit on the model; L537 took Q7's text at acceptance |
-| 8 | Approved: the glue line computed with the board's membrane in M3; until then both bounds' tables rendered and reported. Its static anchor is the core ADR's, now drafted as ADR-0005 (branch `adr/0005`, proposed); that ADR changes the protected mode discretization, so it needs your approval of its own, and the glue line's work waits for it |
+| 8 | Approved: the glue line computed with the board's membrane in M3; until then both bounds' tables rendered and reported. Its static anchor is the core ADR's, now drafted as ADR-0005 (branch `adr/0005`, proposed); that ADR changes the protected mode discretization, so it needs your approval of its own, and the glue line's work waits for it. (Accepted 2026-12-07; built 2026-12-23, 4.6) |
 | 9 | Approved: the strings' coupling weights scaled by $x_n/\sin x_n$ at plan time |
 | 10 | Approved: the board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity), on every table. Amended 2026-12-23: a mode above 16 kHz is exact at rest at the ports instead (question 10's amendment, below) |
 
@@ -3297,6 +3452,11 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      follows ADR-0005 7.1: the coupled table with the membrane, generated with its complete
      flexibility, ADR-0004 Q10 and ADR-0005 Q2 on it (step 5), once ADR-0004 Q5's residual
      spring and ADR-0004 Q1's landing-point ports exist (step 4).
+   - **Built 2026-12-23** (4.6): the membrane is in the generator, for the bending plate of Q2, and
+     the bridge's composite action is computed. Along the normal the strings' places are within
+     11% of bound A from 1.6 kHz up; across, the board's in-plane modes give up to three times what
+     either bound had, at 1 kHz (E2 to B4), and 1.3 to 2.1 times from 1 to 2.5 kHz in the treble.
+     Renders and tests no longer run on both bounds.
 
 9. **The strings' side of the string-board coupling.**
    - Proposal: at plan time each Craig-Bampton string mode's boundary-coupling weight $M_{qb,n}$
@@ -3510,7 +3670,7 @@ acceptance had put into DESIGN.md (`milestone/m3` at ab035f8), each target check
   double with it.
 - The bridge's section, wood and pins from a real instrument; the unison spacing (4 mm, an
   estimate); the front pin's offset, side bearing, notching and the cap's local compliance; the
-  foot's width (a solid bridge at M10).
+  foot's width (in the model since 2026-12-23, 4.6; how it presses: a solid bridge at M10).
 - The bass bridge rendered (its conductance is computed, 4.6), and its apron.
 - The per-key comparison's weak modes re-projected on the engine's discrete modes
   (`fix3/py/dcmodel.py`'s discrete eigenvectors) or analysed with A7's two-stage analysis, so

@@ -418,8 +418,14 @@ BRIDGES = Block(
     }
 )
 
+# "standin": the simple board, 81 modes up to 1.5 kHz and elements and the network above them, the
+# strings of a stretch of bridge on one segment. "full": ADR-0004's, computed beforehand from the
+# same plate and bridges: every mode up to 21.6 kHz, a place for each string.
+BOARD_MODELS = ("standin", "full")
+
 BOARD = Block(
     {
+        "model": Choice("standin", BOARD_MODELS),
         "plate": PLATE,
         "bridges": BRIDGES,
         "air_density_kg_m3": Number(1.204, exclusive_minimum=0),
@@ -595,12 +601,44 @@ def piano_config(assembly: dict[str, Any]) -> dict[str, Any]:
     check_piano_assembly(assembly)
     cfg = PIANO.resolve({k: v for k, v in assembly.items() if k != "type"})
     _check_across_fields(cfg)
+    if cfg["board"]["model"] == "full":
+        _check_full_board(assembly)
+        cfg["fdn"]["enabled"] = False  # the full board has those modes itself
     return {"type": "piano", **cfg}
 
 
 def piano_defaults() -> dict[str, Any]:
     """The default piano: piano_config of an assembly with no fields but its type."""
     return piano_config({"type": "piano"})
+
+
+#: What only the simple board has, by its path in the assembly: of no meaning for a full board.
+STANDIN_ONLY = (
+    ("board", "plate", "max_freq_hz"),
+    ("board", "bridges", "bass_segments"),
+    ("board", "bridges", "treble_segments"),
+    ("board", "bridges", "bass_lever_m"),
+    ("board", "bridges", "treble_lever_m"),
+    ("board", "bridges", "rocking_scale"),
+    ("fdn", "level_db"),
+    ("fdn", "seed"),
+)
+
+
+def _check_full_board(assembly: dict[str, Any]) -> None:
+    """Refuses, by its name, a field of the scene that a full board would leave without effect."""
+    for path in STANDIN_ONLY:
+        at: Any = assembly
+        for name in path:
+            at = at.get(name) if isinstance(at, dict) else None
+        if at is not None:
+            _fail(f"$.assembly.{'.'.join(path)}", "only the board model 'standin' has it")
+    if assembly.get("fdn", {}).get("enabled"):
+        _fail(
+            "$.assembly.fdn.enabled",
+            "must not be true with the board model 'full', which has the modes that the network "
+            "stands for itself",
+        )
 
 
 def _check_across_fields(cfg: dict[str, Any]) -> None:

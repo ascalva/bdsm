@@ -1,10 +1,11 @@
 #pragma once
 // -- Assemblies / Piano: all 88 keys on one soundboard, played by MIDI, heard by two mics -------------------
-// OBJECT:    one whole piano: every key's strings, hammer, felts and damper on the segments of one two-axis
-//            bridge, solved together every sample; the board's high band driving an FDN tail; the case struck
-//            by keys, hammers and pedals; the control layer that turns MIDI into throws, damper movements and
-//            pedals; two output channels; and the books of where the energy went. Stepped by the thread that
-//            calls it, or, where its spec asks for that, in jobs that several threads share.
+// OBJECT:    one whole piano: every key's strings, hammer, felts and damper on one two-axis bridge, on its
+//            segments or each string at a place of its own (the full board), solved together every sample;
+//            the board's high band driving an FDN tail; the case struck by keys, hammers and pedals; the
+//            control layer that turns MIDI into throws, damper movements and pedals; two output channels; and
+//            the books of where the energy went. Stepped by the thread that calls it, or, where its spec asks
+//            for that, in jobs that several threads share.
 // INVARIANT: with the same data and the same ports a key alone on the piano's board steps as a BridgeKey
 //            does, bit for bit until its second stroke and to rounding from then on (between strokes the
 //            hammer is held here, and its distances carry another rounding); the output does not depend on
@@ -17,15 +18,17 @@
 // ENFORCED:  test: test_piano.cpp's "one key of the piano is a BridgeKey, bit for bit", "the piano's bits do
 //            not depend on how the stream is split into blocks", "a performance closes its energy books step
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_piano_jobs.cpp
-//            (a performance through jobs against the serial one, bit for bit); test_piano_sleep.cpp (sleep);
+//            (a performance through jobs against the serial one, bit for bit); test_piano_full_board.cpp
+//            (every string at its own place, held against the segments); test_piano_sleep.cpp (sleep);
 //            test_realtime.cpp's "T5 no allocation in the piano: ..."; static: PM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it, and at run time CI's rtsan
 //            job.
 // SEE:       piano_spec.hpp (what it is built from); piano_strings.hpp (the strings' data); bridge_key.hpp
 //            (one key on this bridge, the model of the step below); cluster.hpp (the coupled step);
 //            control_layer.hpp, dampers.hpp, case_noise.hpp, high_band_tail.hpp (the parts it wires);
-//            piano_sleep.hpp (what may fall asleep); ADR-0002 3.1, 4, 6.7 and 8.3 (the decisions); ADR-0003
-//            4.2 (why the strings stand in row order).
+//            full_board.hpp (the board with a place for every string); piano_sleep.hpp (what may fall
+//            asleep); ADR-0002 3.1, 4, 6.7 and 8.3 (the decisions); ADR-0003 4.2 (why the strings stand in
+//            row order); ADR-0004 (the full board).
 //
 // The whole instrument is one coupled system. 88 hammers, 236 strings (each two polarizations, so 472
 // Craig-Bampton strings), 69 dampers and the board meet at the bridge: 16 segments with a vertical and a
@@ -76,6 +79,15 @@
 // are: left within reach, a bass string struck again and again in step with its own swing, which grows past
 // the centimetre, threw caught hammers off, 14 times in two seconds of C1 at velocity 127. Only hammers in
 // flight are looked at (in_flight_), so 88 keys at rest cost nothing here.
+//
+// Two boards. The simple one, the stand-in (standin_board.hpp), is made from the spec. It has 81 modes up to
+// 1.5 kHz, and elements and the network above them; the strings of a stretch of bridge push its segment
+// together, 16 of them. The full one (full_board.hpp) comes computed, from a table: every mode up to 21.6 kHz
+// or 0.45 of the sample rate, whichever is lower, and a segment for each string, so two rows for each: some
+// 470 with the default piano. It is given to init(), and the high band and the network are then off, since
+// nothing is left for them to stand for. All that changes here is where a string stands (place_of) and where
+// the microphones are (Ground). It takes about a hundred times the arithmetic of the simple one, for renders
+// that have the time.
 //
 // Why the strings stand in the order of their bridge rows. Cluster string s is not key order: all strings of
 // row v_0 come first, then v_1, ..., v_15, h_0, ..., h_15; inside a row the damped host-rate strings, the
@@ -167,6 +179,7 @@
 #include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/case_noise.hpp"
 #include "pm/assemblies/dampers.hpp"
+#include "pm/assemblies/full_board.hpp"
 #include "pm/assemblies/high_band_tail.hpp"
 #include "pm/assemblies/piano_sleep.hpp"
 #include "pm/assemblies/piano_spec.hpp"
@@ -286,22 +299,7 @@ class Piano {
   /// "fdn_calibration"), "case" for what CaseNoise refuses. Plan time.
   static const char* invalid_field(const PianoSpec& spec, const BoardDescription& board,
                                    int* key = nullptr) noexcept {
-    if (const char* f = pm::invalid_field(spec, key)) return f;
-    if (invalid_board_field(board, spec.fs) != nullptr) return "board";
-    if (board.mics < 1) return "mics";
-    int first = -1;
-    for (int k = 0; k < kKeys; ++k) {
-      if (!spec.keys[k].present) continue;
-      if (first < 0) first = k;
-      if (key != nullptr) *key = k;
-      if (const char* f = StringKey<T>::invalid_field(spec.keys[k].key)) return f;
-      const int seg = segment_of(spec, board, k);
-      if (seg < 0 || seg >= board.segments) return "segment";
-      if (key != nullptr) *key = -1;
-    }
-    if (const char* f = BridgeKey<T>::invalid_field(bridge_view(spec, first), board)) return f;
-    if (spec.case_noise && CaseNoise<T>::invalid_field(case_spec_of(spec)) != nullptr) return "case";
-    return nullptr;
+    return refused(spec, ground_of(spec, board), key);
   }
   /// The same on the spec's own board stand-in, which it generates for the check ("board" for one that cannot
   /// be); and "case_delay" for a mic that hears the case more than kMaxCaseDelayS after the board, which only
@@ -313,10 +311,21 @@ class Piano {
     HeapArena arena(bytes);
     StandinBoard board;
     if (board.init(arena, spec.board) != Status::ok) return "board";
-    if (const char* f = invalid_field(spec, board.description(), key)) return f;
-    if (spec.case_noise && delay_capacity(spec, case_spec_of(spec), board.standin()) == 0)
-      return "case_delay";
-    return nullptr;
+    const Ground g = ground_of(spec, board.description());
+    if (const char* f = refused(spec, g, key)) return f;
+    return case_too_late(spec, g) ? "case_delay" : nullptr;
+  }
+  /// The same on the full soundboard `board`: "board" for one that is not ready() or was made for another
+  /// sample rate, "high_band" or "fdn" for a spec that has them on (the board has all of its modes itself),
+  /// "segment" for a key that asks for a segment, or has a string for which the board has no place; the
+  /// others as above.
+  static const char* invalid_field(const PianoSpec& spec, const FullBoard& board,
+                                   int* key = nullptr) noexcept {
+    // As on the simple board. The description of a board that is not ready() is empty; a ready one's says
+    // which rate it is for, and has none of the numbers that a high band or a network is made from.
+    const Ground g = ground_of(board);
+    if (const char* f = refused(spec, g, key)) return f;
+    return case_too_late(spec, g) ? "case_delay" : nullptr;
   }
 
   /// Arena bytes init(arena, spec, strings) needs at most, or 0 for a spec invalid_field refuses or a table
@@ -327,30 +336,14 @@ class Piano {
     HeapArena arena(standin_bytes);
     StandinBoard standin;
     if (standin.init(arena, spec.board) != Status::ok) return 0;
-    const BoardDescription d = heard(standin.description());
-    if (invalid_field(spec, d) != nullptr) return 0;
-    HighBandElement e[kMaxElements];
-    const int ne = BridgeKey<T>::high_band_of(bridge_view(spec, first_key(spec)), d, e);
-    const Sizes z = sizes_of(spec, strings);
-    if (z.strings == 0) return 0;
-    std::size_t b = standin_bytes + TwoAxisBridge<T>::required_bytes(d, ne);
-    if (spec.fdn && ne > 0)
-      b += HighBandTail<T>::required_bytes(
-          BridgeKey<T>::network_params(bridge_view(spec, first_key(spec)), d).board.modal_density_per_hz,
-          spec.fs);
-    if (z.host_strings > 0) b += StringLayout<T>::required_bytes(layout_capacity(z));
-    b += z.fast_bytes;  // the sub-stepped keys' strings, fast clusters and groups
-    b += static_cast<std::size_t>(z.keys) * ModalBank<T>::required_bytes(1, 1);
-    b += Cluster<T>::required_bytes(capacity(spec, z, d));
-    if (spec.max_participants > 0) b += Captures::bytes_for(d.modes, ne);
-    b += DamperDriver<T>::required_bytes(z.strings, spec.control.num_dampers);
-    if (spec.case_noise) {
-      const CaseNoiseSpec cs = case_spec_of(spec);
-      const std::size_t delay = delay_capacity(spec, cs, standin.standin());
-      if (delay == 0) return 0;
-      b += CaseNoise<T>::required_bytes(cs) + kChannels * Arena::bytes_for<double>(delay);
-    }
-    return b + 16 * Arena::kAlign;
+    const std::size_t parts = bytes_on(spec, strings, ground_of(spec, standin.description()));
+    return parts > 0 ? standin_bytes + parts : 0;
+  }
+  /// The same for a piano on the full board `board`, which stays where it is (init(arena, spec, strings,
+  /// board)).
+  static std::size_t required_bytes(const PianoSpec& spec, const PianoStringTable& strings,
+                                    const FullBoard& board) noexcept {
+    return invalid_field(spec, board) == nullptr ? bytes_on(spec, strings, ground_of(board)) : 0;
   }
   /// The same with the strings' table make_piano_strings fills.
   static std::size_t required_bytes(const PianoSpec& spec) noexcept {
@@ -371,11 +364,18 @@ class Piano {
     give_up();
     if (StandinBoard::required_bytes(spec.board) == 0) return Status::invalid_argument;
     if (const Status s = standin_.init(arena, spec.board); s != Status::ok) return s;
-    const BoardDescription d = heard(standin_.description());
-    if (invalid_field(spec, d) != nullptr) return Status::invalid_argument;
-    if (const Status s = build(arena, spec, strings, d); s != Status::ok) return s;
-    ready_ = true;
-    return Status::ok;
+    return init_on(arena, spec, strings, ground_of(spec, standin_.description()));
+  }
+  /// The same on the full soundboard `board` in place of the spec's own: every string at its own place on the
+  /// bridge, every mode of the board, and its microphones. Of spec.board only the air counts then. The board
+  /// is read here and not needed afterwards, nor its table. invalid_argument for what
+  /// invalid_field(spec, board) names.
+  Status init(Arena& arena, const PianoSpec& spec, const PianoStringTable& strings,
+              const FullBoard& board) noexcept {
+    give_up();
+    standin_.drop();
+    if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
+    return init_on(arena, spec, strings, ground_of(board));
   }
   /// The same with the table of the stiff-string formulas, which lives in heap memory of its own for the
   /// length of the call.
@@ -551,8 +551,9 @@ class Piano {
   [[nodiscard]] bool substepped(int k) const noexcept PM_NONBLOCKING {
     return spec_.keys[k].key.substeps > 0;
   }
-  /// The bridge segment key k's strings land on.
-  [[nodiscard]] int segment(int k) const noexcept { return keys_[k].segment; }
+  /// The bridge segment on which unison string i of key k stands: on the stand-in the same for all of a key's
+  /// strings, on a full board its own.
+  [[nodiscard]] int segment(int k, int i = 0) const noexcept { return keys_[k].segment[i]; }
   /// The cluster index of string i of key k in a polarization (0 vertical, 1 horizontal): its place in the
   /// row order.
   [[nodiscard]] int string_index(int k, int i, int pol) const noexcept PM_NONBLOCKING {
@@ -578,6 +579,7 @@ class Piano {
   [[nodiscard]] const CaseNoise<T>& case_noise() const noexcept { return case_; }
   [[nodiscard]] const ControlLayer& control() const noexcept { return control_; }
   [[nodiscard]] const DamperDriver<T>& dampers() const noexcept { return dampers_; }
+  /// The simple board it stands on; not ready() for a piano on a full board.
   [[nodiscard]] const StandinBoard& standin() const noexcept { return standin_; }
   /// The FDN's calibrated gain at channel j's mic [Pa per sqrt(W)] (0 without the network).
   [[nodiscard]] double fdn_gain(int j) const noexcept { return fdn_gain_[j]; }
@@ -602,7 +604,7 @@ class Piano {
   /// One key's place in the piano: what the audio thread needs of it at a throw, a catch and a tick.
   struct Key {
     bool present = false;                         ///< the piano has it
-    int segment = 0;                              ///< the bridge segment of its strings
+    int segment[kMaxUnison] = {};                 ///< the bridge segment of each of its strings
     int string[kMaxUnison][kPolarizations] = {};  ///< its strings' cluster indices
     int contact[kMaxUnison] = {-1, -1, -1};       ///< its contacts, in contact_cluster()
     /// Moved out of reach (kAwayM): all while the hammer is held, the missed one while it flies una corda.
@@ -623,13 +625,92 @@ class Piano {
     std::size_t fast_bytes = 0;  ///< the arena bytes of the sub-stepped keys' own parts
   };
 
+  /// What the strings stand on, and who hears it: the spec's stand-in, or a full board.
+  struct Ground {
+    BoardDescription d;                  ///< the board as the channels hear it (heard())
+    const FullBoard* full = nullptr;     ///< a full board, with a place for every string; null: the stand-in
+    VirtualMicSpec mics[kMaxBoardMics];  ///< the microphones of d
+  };
+  static Ground ground_of(const PianoSpec& spec, const BoardDescription& standin) noexcept {
+    Ground g;
+    g.d = heard(standin);
+    for (int m = 0; m < g.d.mics && m < kMaxBoardMics; ++m) g.mics[m] = spec.board.mics[m];
+    return g;
+  }
+  static Ground ground_of(const FullBoard& board) noexcept {
+    Ground g;
+    g.d = heard(board.description());
+    g.full = &board;
+    for (int m = 0; m < g.d.mics && m < kMaxBoardMics; ++m) {
+      const double* const at = board.mic_place_m(m);
+      g.mics[m] = {at[0], at[1], at[2]};
+    }
+    return g;
+  }
+  /// The bridge segment on which string i of key k stands; -1: there is none.
+  static int place_of(const PianoSpec& spec, const Ground& g, int k, int i) noexcept {
+    const int asked = spec.keys[k].segment;
+    if (g.full != nullptr) return asked >= 0 ? -1 : g.full->string_of(kLowestNote + k, i);
+    return asked >= 0 ? asked : board_segment_of_note(g.d, kLowestNote + k);
+  }
+  /// invalid_field()'s part that is the same for every board.
+  static const char* refused(const PianoSpec& spec, const Ground& g, int* key) noexcept {
+    if (const char* f = pm::invalid_field(spec, key)) return f;
+    if (invalid_board_field(g.d, spec.fs) != nullptr) return "board";
+    if (g.d.mics < 1) return "mics";
+    int first = -1;
+    for (int k = 0; k < kKeys; ++k) {
+      if (!spec.keys[k].present) continue;
+      if (first < 0) first = k;
+      if (key != nullptr) *key = k;
+      if (const char* f = StringKey<T>::invalid_field(spec.keys[k].key)) return f;
+      for (int i = 0; i < spec.keys[k].key.unison; ++i) {
+        const int seg = place_of(spec, g, k, i);
+        if (seg < 0 || seg >= g.d.segments) return "segment";
+      }
+      if (key != nullptr) *key = -1;
+    }
+    if (const char* f = BridgeKey<T>::invalid_field(bridge_view(spec, first), g.d)) return f;
+    if (spec.case_noise && CaseNoise<T>::invalid_field(case_spec_of(spec, g)) != nullptr) return "case";
+    return nullptr;
+  }
+  /// Some microphone hears the case more than kMaxCaseDelayS after the board.
+  static bool case_too_late(const PianoSpec& spec, const Ground& g) noexcept {
+    return spec.case_noise && delay_capacity(spec, case_spec_of(spec, g)) == 0;
+  }
+  /// The arena bytes of everything but the stand-in's own arrays; 0 for what refused() refuses.
+  static std::size_t bytes_on(const PianoSpec& spec, const PianoStringTable& strings,
+                              const Ground& ground) noexcept {
+    const BoardDescription& d = ground.d;
+    if (refused(spec, ground, nullptr) != nullptr) return 0;
+    HighBandElement e[kMaxElements];
+    const int ne = BridgeKey<T>::high_band_of(bridge_view(spec, first_key(spec)), d, e);
+    const Sizes z = sizes_of(spec, strings);
+    if (z.strings == 0) return 0;
+    std::size_t b = TwoAxisBridge<T>::required_bytes(d, ne);
+    if (spec.fdn && ne > 0)
+      b += HighBandTail<T>::required_bytes(
+          BridgeKey<T>::network_params(bridge_view(spec, first_key(spec)), d).board.modal_density_per_hz,
+          spec.fs);
+    if (z.host_strings > 0) b += StringLayout<T>::required_bytes(layout_capacity(z));
+    b += z.fast_bytes;  // the sub-stepped keys' strings, fast clusters and groups
+    b += static_cast<std::size_t>(z.keys) * ModalBank<T>::required_bytes(1, 1);
+    b += Cluster<T>::required_bytes(capacity(spec, z, d));
+    if (spec.max_participants > 0) b += Captures::bytes_for(d.modes, ne);
+    b += DamperDriver<T>::required_bytes(z.strings, spec.control.num_dampers);
+    if (spec.case_noise) {
+      const CaseNoiseSpec cs = case_spec_of(spec, ground);
+      const std::size_t delay = delay_capacity(spec, cs);
+      if (delay == 0) return 0;
+      b += CaseNoise<T>::required_bytes(cs) + kChannels * Arena::bytes_for<double>(delay);
+    }
+    return b + 16 * Arena::kAlign;
+  }
+
   static int first_key(const PianoSpec& spec) noexcept {
     for (int k = 0; k < kKeys; ++k)
       if (spec.keys[k].present) return k;
     return 0;
-  }
-  static int segment_of(const PianoSpec& spec, const BoardDescription& d, int k) noexcept {
-    return spec.keys[k].segment >= 0 ? spec.keys[k].segment : board_segment_of_note(d, kLowestNote + k);
   }
   /// Key k as a BridgeKey with the piano's high band and network: whose checks, elements and network
   /// parameters are the piano's too. Without its damper, which a BridgeKey refuses.
@@ -648,11 +729,12 @@ class Piano {
   }
   /// The case as the builder makes it: the spec's, at the piano's rate, heard by the board's mics, asleep
   /// where the piano's own gains put it below the bound.
-  static CaseNoiseSpec case_spec_of(const PianoSpec& spec) noexcept {
+  static CaseNoiseSpec case_spec_of(const PianoSpec& spec, const Ground& g) noexcept {
     CaseNoiseSpec c = spec.case_spec;
     c.fs = spec.fs;
-    copy_board_mics(spec.board, c.bank);
-    if (c.bank.mic_count > kChannels) c.bank.mic_count = kChannels;
+    copy_board_mics(spec.board, c.bank);  // the air, and the stand-in's microphones
+    c.bank.mic_count = g.d.mics;
+    for (int m = 0; m < g.d.mics; ++m) c.bank.mics[m] = g.mics[m];
     const double scale = spec.case_gain * spec.mic_gain_per_pa * spec.output_gain;
     c.output_scale_fs_per_pa = scale > 0.0 ? scale : 1.0;
     return c;
@@ -672,22 +754,21 @@ class Piano {
   /// Samples the case's sound reaches mic m after the board's: the difference of their distances over the
   /// speed of sound, to the nearest sample; 0 for a mic nearer to the case (its sound is then late by that
   /// difference, since the board's is not delayed); -1 past kMaxCaseDelayS.
-  static int case_delay_of(const PianoSpec& spec, const CaseNoiseSpec& cs, const BoardStandin& board,
-                           int m) noexcept {
+  static int case_delay_of(const PianoSpec& spec, const CaseNoiseSpec& cs, int m) noexcept {
     const VirtualMicSpec& mic = cs.bank.mics[m];
     const double r_case = std::hypot(mic.dx_m - cs.bank.centre_dx_m, mic.dy_m - cs.bank.centre_dy_m,
                                      mic.z_m - cs.bank.centre_z_m);
-    const double late_s = (r_case - board.mic_distance_m[m]) / cs.bank.sound_speed_m_s;
+    const double r_board = std::sqrt(mic.dx_m * mic.dx_m + mic.dy_m * mic.dy_m + mic.z_m * mic.z_m);
+    const double late_s = (r_case - r_board) / cs.bank.sound_speed_m_s;
     if (!(late_s <= kMaxCaseDelayS)) return -1;
     const double samples = std::floor(late_s * spec.fs + 0.5);
     return samples > 0.0 ? static_cast<int>(samples) : 0;
   }
   /// The case delay lines' length: a power of two above the longest delay; 0 with one past kMaxCaseDelayS.
-  static std::size_t delay_capacity(const PianoSpec& spec, const CaseNoiseSpec& cs,
-                                    const BoardStandin& board) noexcept {
+  static std::size_t delay_capacity(const PianoSpec& spec, const CaseNoiseSpec& cs) noexcept {
     int longest = 0;
     for (int m = 0; m < cs.bank.mic_count; ++m) {
-      const int d = case_delay_of(spec, cs, board, m);
+      const int d = case_delay_of(spec, cs, m);
       if (d < 0) return 0;
       longest = d > longest ? d : longest;
     }
@@ -741,6 +822,7 @@ class Piano {
     c.contacts = z.host_strings / kPolarizations;  // one felt per unison string, over both polarizations
     c.terms = 3 * c.contacts;
     c.host_ports = kPolarizations * d.segments;
+    c.wide_ports = wide_ports(d);
     c.substep_groups = z.keys - z.host_keys;
     c.max_participants = spec.max_participants;
     add_range_room(c, spec.board_ranges);
@@ -775,9 +857,10 @@ class Piano {
       for (int seg = 0; seg < segments; ++seg)
         for (const RowPart part : {RowPart::damped, RowPart::undamped, RowPart::substepped})
           for (int k = 0; k < kKeys; ++k) {
-            if (!keys_[k].present || keys_[k].segment != seg || part_of(k) != part) continue;
+            if (!keys_[k].present || part_of(k) != part) continue;
             for (int i = 0; i < unison(k); ++i)
-              if (const Status s = visit(k, i, pol); s != Status::ok) return s;
+              if (keys_[k].segment[i] == seg)
+                if (const Status s = visit(k, i, pol); s != Status::ok) return s;
           }
     return Status::ok;
   }
@@ -790,10 +873,17 @@ class Piano {
     unbind_executor();
     jobs_ = AssemblyJobs{};
   }
-  /// Every part again, in the arena (init()). `d` is the board as the channels hear it (heard()), its arrays
-  /// in the same arena.
-  Status build(Arena& arena, const PianoSpec& spec, const PianoStringTable& table,
-               const BoardDescription& d) noexcept {
+  /// init()'s last part, on the board `g`: the checks, every part, ready().
+  Status init_on(Arena& arena, const PianoSpec& spec, const PianoStringTable& strings,
+                 const Ground& g) noexcept {
+    if (refused(spec, g, nullptr) != nullptr) return Status::invalid_argument;
+    if (const Status s = build(arena, spec, strings, g); s != Status::ok) return s;
+    ready_ = true;
+    return Status::ok;
+  }
+  /// Every part again, in the arena (init_on()).
+  Status build(Arena& arena, const PianoSpec& spec, const PianoStringTable& table, const Ground& g) noexcept {
+    const BoardDescription& d = g.d;
     spec_ = spec;
     books_ = PianoBooks{};
     prev_gross_ = 0.0;
@@ -816,7 +906,7 @@ class Piano {
         s != Status::ok)
       return s;
     tail_.drop();  // the network of an earlier init(), whose arena may be gone
-    for (double& g : fdn_gain_) g = 0.0;
+    for (double& gain : fdn_gain_) gain = 0.0;
     if (spec.fdn && ne > 0) {
       if (Status s = tail_.init(arena, ne, fs, BridgeKey<T>::network_params(view, d)); s != Status::ok)
         return s;
@@ -828,7 +918,8 @@ class Piano {
     // 2. Every string's place: its cluster index, in row order.
     for (int k = 0; k < kKeys; ++k) {
       keys_[k].present = spec.keys[k].present;
-      keys_[k].segment = segment_of(spec, d, k);
+      if (!keys_[k].present) continue;
+      for (int i = 0; i < unison(k); ++i) keys_[k].segment[i] = place_of(spec, g, k, i);
     }
     n_strings_ = 0;
     (void)in_row_order(d.segments, [&](int k, int i, int pol) {
@@ -851,6 +942,7 @@ class Piano {
     if (spec.max_participants > 0)
       if (Status s = captures_.init(arena, d.modes, ne); s != Status::ok) return s;
     board_bank_ = cluster_.add_bank(&board_.board());
+    if (board_bank_ < 0) return Status::out_of_memory;  // no room for its ports: capacity()'s wide_ports
     int hammer_bank[kKeys];
     int group[kKeys];
     for (int k = 0; k < kKeys; ++k)
@@ -883,7 +975,7 @@ class Piano {
     look_in_ = hold_ticks_ = ticks > 1.0 ? static_cast<int>(ticks) : 1;
 
     // 7. The case, and MIDI.
-    if (Status s = build_case(arena, spec); s != Status::ok) return s;
+    if (Status s = build_case(arena, spec, g); s != Status::ok) return s;
     return control_.configure(spec.control, fs);
   }
 
@@ -943,7 +1035,7 @@ class Piano {
   /// Hang string i of key k on its bridge row, weight 1: the vertical polarization on v_k, the horizontal on
   /// h_k (ADR-0002 4.3). The cluster numbers strings as they come, which is their place already.
   Status attach_string(int k, int i, int pol, int group) noexcept {
-    const int seg = keys_[k].segment;
+    const int seg = keys_[k].segment[i];
     const int port = pol == 0 ? board_.vertical_port(seg) : board_.horizontal_port(seg);
     const int place = keys_[k].string[i][pol];
     const int s = substepped(k)
@@ -997,7 +1089,7 @@ class Piano {
   }
 
   /// The case, where the spec has one, and the delay from it to each channel's mic.
-  Status build_case(Arena& arena, const PianoSpec& spec) noexcept {
+  Status build_case(Arena& arena, const PianoSpec& spec, const Ground& g) noexcept {
     case_.drop();  // the case of an earlier init(), whose arena may be gone
     has_case_ = spec.case_noise;
     delay_mask_ = delay_at_ = 0;
@@ -1006,13 +1098,13 @@ class Piano {
       case_delay_[j] = 0;
     }
     if (!has_case_) return Status::ok;
-    const CaseNoiseSpec cs = case_spec_of(spec);
-    const std::size_t length = delay_capacity(spec, cs, standin_.standin());
+    const CaseNoiseSpec cs = case_spec_of(spec, g);
+    const std::size_t length = delay_capacity(spec, cs);
     if (length == 0) return Status::invalid_argument;
     if (Status s = case_.init(arena, cs); s != Status::ok) return s;
     for (int j = 0; j < kChannels; ++j) {
       delay_[j] = arena.alloc<double>(length);
-      case_delay_[j] = case_delay_of(spec, cs, standin_.standin(), mic_of(j, cs.bank.mic_count));
+      case_delay_[j] = case_delay_of(spec, cs, mic_of(j, cs.bank.mic_count));
     }
     delay_mask_ = length - 1;
     return arena.failed() ? Status::out_of_memory : Status::ok;
@@ -1579,7 +1671,7 @@ class Piano {
   static constexpr double kPedalStop = 0.05;
 
   PianoSpec spec_;                    ///< what it was built from
-  StandinBoard standin_;              ///< the board's description
+  StandinBoard standin_;              ///< the simple board's description; not ready() on a full board
   TwoAxisBridge<T> board_;            ///< the board, its bridge, high band and mics
   HighBandTail<T> tail_;              ///< the FDN (ready() only with the network on)
   StringLayout<T> layout_;            ///< the host-rate strings' modes

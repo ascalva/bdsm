@@ -1,7 +1,8 @@
 // -- pmcore / Piano: the whole piano for Python, its spec field by field and its renders --------------------
 // OBJECT:    the bindings of piano_spec.hpp (PianoSpec with the control layer's, the case's and the high
-//            band's specs) and of piano.hpp (PianoF and PianoD; Piano is the audio path's), with the safety
-//            limiter on the rendered channels, as the engine facade runs it behind an instrument.
+//            band's specs), of full_board.hpp (FullBoard, a computed soundboard from its table's bytes) and
+//            of piano.hpp (PianoF and PianoD; Piano is the audio path's), with the safety limiter on the
+//            rendered channels, as the engine facade runs it behind an instrument.
 // INVARIANT: nothing here computes sound: a render is Piano::process and SafetyLimiter::process; a spec a
 //            piano cannot be built from raises ValueError with the field and the key's note, before anything
 //            is built; calls on one piano from several threads run one at a time, without the GIL
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
@@ -32,6 +34,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -40,12 +43,14 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "pm/assemblies/full_board.hpp"
 #include "pm/assemblies/piano_spec.hpp"
 #include "pm/assemblies/piano_strings.hpp"
 #include "pm/config.hpp"
 #include "pm/output/safety_limiter.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
+#include "pm/tables/mode_table.hpp"
 
 #include "fork_lock.hpp"
 
@@ -58,11 +63,51 @@ void check_status(pm::Status s, const char* what) {
   if (s != pm::Status::ok) throw std::runtime_error(std::string(what) + ": " + pm::to_string(s));
 }
 
-/// Throws std::invalid_argument (ValueError) naming the field a piano of sample type T refuses `spec` for.
+/// A soundboard computed beforehand (tools/pmtools/fem/board_table.py), at one sample rate, in memory of its
+/// own. A piano reads it while it is built and keeps nothing of it.
+class PyFullBoard {
+ public:
+  PyFullBoard(const py::bytes& table, double fs) {
+    const std::string_view file = table;
+    pm::ModeTable t;
+    if (t.open(std::as_bytes(std::span(file))) != pm::Status::ok)
+      throw std::invalid_argument("FullBoard: no mode table, or one that is not whole");
+    if (const char* f = pm::FullBoard::invalid_table_field(t))
+      throw std::invalid_argument(std::string("FullBoard: the table's ") + f + " is no soundboard's");
+    if (!pm::FullBoard::reaches(t, fs))
+      throw std::invalid_argument("FullBoard: the table has every mode up to " +
+                                  std::to_string(t.find("mode.complete_to_hz").number(0)) +
+                                  " Hz; a board at the sample rate " + std::to_string(fs) +
+                                  " Hz needs them up to " + std::to_string(pm::FullBoard::needed_to_hz(fs)));
+    pm::Status status = pm::Status::invalid_argument;
+    {
+      const py::gil_scoped_release release;  // about a second
+      if (const std::size_t bytes = pm::FullBoard::required_bytes(t, fs); bytes > 0) {
+        arena_ = std::make_unique<pm::HeapArena>(bytes);
+        status = board_.init(*arena_, t, fs);
+      }
+    }
+    if (status == pm::Status::invalid_argument)
+      throw std::invalid_argument(
+          "FullBoard: the table's port.compliance is not what its modes give at rest, or it has no mode that "
+          "can be stepped at " +
+          std::to_string(fs) + " Hz");
+    check_status(status, "FullBoard.init");
+  }
+  [[nodiscard]] const pm::FullBoard& board() const { return board_; }
+
+ private:
+  std::unique_ptr<pm::HeapArena> arena_;  ///< the board's memory, about 70 MB
+  pm::FullBoard board_;
+};
+
+/// Throws std::invalid_argument (ValueError) naming the field a piano of sample type T refuses `spec` for, on
+/// its own board or on `board` where there is one.
 template <class T>
-void check_spec(const pm::PianoSpec& spec) {
+void check_spec(const pm::PianoSpec& spec, const PyFullBoard* board = nullptr) {
   int key = -1;
-  const char* field = pm::Piano<T>::invalid_field(spec, &key);
+  const char* field = board != nullptr ? pm::Piano<T>::invalid_field(spec, board->board(), &key)
+                                       : pm::Piano<T>::invalid_field(spec, &key);
   if (field == nullptr) return;
   std::string where;
   if (key >= 0) where = " (note " + std::to_string(pm::PianoSpec::kLowestNote + key) + ")";
@@ -99,11 +144,21 @@ std::vector<pm::TimedMidi> read_events(const std::vector<std::pair<std::int64_t,
 template <class T>
 class PyPiano {
  public:
-  explicit PyPiano(const pm::PianoSpec& spec) {
-    check_spec<T>(spec);
-    arena_ = std::make_unique<pm::HeapArena>(pm::Piano<T>::required_bytes(spec));
+  /// On the spec's own board, or on `board`, which is not kept.
+  explicit PyPiano(const pm::PianoSpec& spec, const PyFullBoard* board) {
+    check_spec<T>(spec, board);
     piano_ = std::make_unique<pm::Piano<T>>();
-    check_status(piano_->init(*arena_, spec), "Piano.init");
+    if (board == nullptr) {
+      arena_ = std::make_unique<pm::HeapArena>(pm::Piano<T>::required_bytes(spec));
+      check_status(piano_->init(*arena_, spec), "Piano.init");
+      return;
+    }
+    const py::gil_scoped_release release;  // some seconds: a bridge row for each string, twice
+    pm::HeapArena strings_arena(pm::PianoStringTable::required_bytes(spec));
+    const auto strings = std::make_unique<pm::PianoStringTable>();
+    check_status(pm::make_piano_strings(spec, strings_arena, *strings), "make_piano_strings");
+    arena_ = std::make_unique<pm::HeapArena>(pm::Piano<T>::required_bytes(spec, *strings, board->board()));
+    check_status(piano_->init(*arena_, spec, *strings, board->board()), "Piano.init");
   }
 
   /// Render n samples (the .def below says what the arguments and the dict are).
@@ -287,10 +342,12 @@ void bind_piano_class(py::module_& m, const char* name) {
       "All 88 keys on one soundboard, played by MIDI and heard by two virtual mics (ADR-0002 step A5).\n"
       "Renders on the calling thread, slower than real time for now. Calls from several threads, and in a\n"
       "child of os.fork(), as StringKey's")
-      .def(py::init<const pm::PianoSpec&>(), py::arg("spec"),
-           "Build the piano of a PianoSpec. Raises ValueError naming the field, and the key's note where it "
-           "is a\n"
-           "key's, for a spec it cannot build, RuntimeError if the build fails")
+      .def(py::init<const pm::PianoSpec&, const PyFullBoard*>(), py::arg("spec"),
+           py::arg("board") = py::none(),
+           "Build the piano of a PianoSpec, on the spec's own simple board or on a FullBoard, which\n"
+           "needs spec.high_band and spec.fdn off and is not kept. Raises ValueError naming the field,\n"
+           "and the key's note where it is a key's, for a spec it cannot build, RuntimeError if the\n"
+           "build fails")
       .def("render", &P::render, py::arg("n"),
            py::arg("events") = std::vector<std::pair<std::int64_t, py::bytes>>{}, py::kw_only(),
            py::arg("audit") = false, py::arg("parts") = false, py::arg("watch") = -1,
@@ -345,6 +402,18 @@ void bind_piano_class(py::module_& m, const char* name) {
       .def_property_readonly(
           "strings", [](const P& p) { return p.query([](const C& x) { return x.strings(); }); },
           "The strings, each polarization counted")
+      .def(
+          "segment",
+          [](const P& p, int note, int unison) {
+            return p.query([note, unison](const C& x) {
+              const int k = x.key_of(note);
+              if (k < 0 || unison < 0 || unison >= x.spec().keys[k].key.unison) return -1;
+              return x.segment(k, unison);
+            });
+          },
+          py::arg("note"), py::arg("unison") = 0,
+          "The place on the bridge where a string of a key stands: its segment on the simple board, the\n"
+          "string's own place on a FullBoard; -1: no such string")
       .def_property_readonly(
           "case_delay",
           [](const P& p) {
@@ -589,6 +658,29 @@ py::dict string_row(const pm::PianoSpec& spec, int note, int unison, int polariz
 
 void bind_piano(py::module_& m) {
   bind_specs(m);
+  py::class_<PyFullBoard>(
+      m, "FullBoard",
+      "A soundboard with its bridges, computed beforehand (python -m pmtools.fem.board_table): a place for\n"
+      "each of the piano's strings, every mode up to 21.6 kHz or 0.45 of the sample rate, whichever is lower")
+      .def(py::init<const py::bytes&, double>(), py::arg("table"), py::arg("fs") = 48000.0,
+           "From a .pmt file's bytes, at sample rate fs. Raises ValueError for bytes that are no table\n"
+           "of a soundboard, and for a rate that the table's modes do not reach up to")
+      .def_property_readonly("fs", [](const PyFullBoard& b) { return b.board().fs(); })
+      .def_property_readonly("strings", [](const PyFullBoard& b) { return b.board().strings(); })
+      .def_property_readonly(
+          "report",
+          [](const PyFullBoard& b) {
+            const pm::FullBoard::Report& r = b.board().report();
+            py::dict d;
+            d["carried"] = r.carried;
+            d["spring"] = r.spring;
+            d["refused"] = r.refused;
+            d["static_error"] = r.static_error;
+            return d;
+          },
+          "What became of the table: carried (its modes, all below 0.45 fs), spring (the modes that\n"
+          "stand for those above), refused (directions left out because they would give energy),\n"
+          "static_error (how much too much the worst place gives at rest because of them, as a share)");
   m.def("piano_string", &string_row, py::arg("spec"), py::arg("note"), py::arg("unison") = 0,
         py::arg("polarization") = 0,
         "One string of a piano as data: the row of its string table (piano_strings.hpp) as a dict of arrays, "

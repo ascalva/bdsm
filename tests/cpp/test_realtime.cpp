@@ -21,6 +21,7 @@
 #include "pm/assemblies/case_bank.hpp"
 #include "pm/assemblies/case_noise.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
+#include "pm/assemblies/full_board.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano.hpp"
 #include "pm/assemblies/piano_spec.hpp"
@@ -36,8 +37,10 @@
 #include "pm/resonators/fdn_tail.hpp"
 #include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
+#include "pm/tables/mode_table.hpp"
 
 #include "control_util.hpp"
+#include "made_piano_board.hpp"
 #include "rt_probe.hpp"
 #include "test_util.hpp"
 
@@ -820,23 +823,24 @@ TEST_CASE("T5 no allocation in the wired two-axis key: stand-in, 32 elements, FD
   CHECK(key->fdn_energy() > 0.0);
 }
 
-// The whole piano's process, silent holds, clear and reset, over everything that takes a path of its own:
-// throws and restrikes at the host rate and sub-stepped, una corda, catches into the case, dampers falling
-// and lifted, all three pedals, all sound off, notes off the keyboard, falling asleep, a sleep and a wake,
-// with and without the audit and every telemetry array. Four keys (two of them sub-stepped) run every line
-// that 88 do.
-TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals, audit, clear, reset, sleep",
-          "[rt][T5][piano]") {
+namespace {
+
+/// The default piano with four keys, two of them sub-stepped, which run every line that 88 do.
+std::unique_ptr<pm::PianoSpec> four_keys() {
   auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(48000.0));
   for (int k = 0; k < pm::PianoSpec::kKeys; ++k) {
     const int note = pm::PianoSpec::kLowestNote + k;
     spec->keys[k].present = note == 36 || note == 60 || note == 64 || note == 100;
   }
   spec->pickups = true;
-  pm::HeapArena arena(pm::Piano<pm::sample_t>::required_bytes(*spec));
-  auto piano = std::make_unique<pm::Piano<pm::sample_t>>();
-  REQUIRE(piano->init(arena, *spec) == pm::Status::ok);
+  return spec;
+}
 
+/// Plays a four-key piano under the watch, over everything that takes a path of its own: throws and
+/// restrikes at the host rate and sub-stepped, una corda, catches into the case, dampers falling and lifted,
+/// all three pedals, all sound off, notes off the keyboard, silent holds, clear and reset, falling asleep, a
+/// sleep and a wake, with and without the audit and every telemetry array.
+void plays_without_allocating(pm::Piano<pm::sample_t>* piano) {
   constexpr int kBlock = 480;
   std::vector<float> l(kBlock), r(kBlock);
   std::vector<std::vector<double>> columns(13, std::vector<double>(kBlock));
@@ -905,6 +909,37 @@ TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals
   CHECK(piano->books().thrown > 0.0);
   CHECK(piano->books().caught > 0.0);
   CHECK(piano->solver_failures() == 0);
+}
+
+}  // namespace
+
+TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals, audit, clear, reset, sleep",
+          "[rt][T5][piano]") {
+  const auto spec = four_keys();
+  pm::HeapArena arena(pm::Piano<pm::sample_t>::required_bytes(*spec));
+  auto piano = std::make_unique<pm::Piano<pm::sample_t>>();
+  REQUIRE(piano->init(arena, *spec) == pm::Status::ok);
+  plays_without_allocating(piano.get());
+}
+
+// The same playing on a full board, where the bridge has a place for each string: other sizes, the same
+// lines.
+TEST_CASE("T5 no allocation in the piano on a full board", "[rt][T5][piano][full_board]") {
+  const auto spec = four_keys();
+  spec->high_band = spec->fdn = false;  // the board has those modes itself
+  const std::vector<std::byte> file = pmtest::some_piano_board(40).table().file();
+  pm::ModeTable table;
+  REQUIRE(table.open(file) == pm::Status::ok);
+  pm::HeapArena board_arena(pm::FullBoard::required_bytes(table, spec->fs));
+  pm::FullBoard board;
+  REQUIRE(board.init(board_arena, table, spec->fs) == pm::Status::ok);
+  pm::HeapArena strings_arena(pm::PianoStringTable::required_bytes(*spec));
+  auto strings = std::make_unique<pm::PianoStringTable>();
+  REQUIRE(pm::make_piano_strings(*spec, strings_arena, *strings) == pm::Status::ok);
+  pm::HeapArena arena(pm::Piano<pm::sample_t>::required_bytes(*spec, *strings, board));
+  auto piano = std::make_unique<pm::Piano<pm::sample_t>>();
+  REQUIRE(piano->init(arena, *spec, *strings, board) == pm::Status::ok);
+  plays_without_allocating(piano.get());
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
