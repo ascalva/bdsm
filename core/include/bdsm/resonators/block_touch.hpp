@@ -215,7 +215,7 @@ struct TouchSource {
 };
 
 /// Where the pair p <= q lies in TouchSums::heard.
-[[nodiscard]] constexpr int touch_pair(int p, int q) noexcept { return q * (q + 1) / 2 + p; }
+[[nodiscard]] constexpr int touch_pair(int p, int q) noexcept BDSM_NONBLOCKING { return q * (q + 1) / 2 + p; }
 
 /// Fills a table's coefficient columns (all but place and speed) and the short sums' rows from `source`, in
 /// 32 digits, each number rounded once. Returns how many of the chunks go by differences. Plan time;
@@ -230,16 +230,37 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
 /// Results that a short sum forms at once.
 inline constexpr int kSumBlock = 8;
 
+/// Which row a short sum reads for place p and source q. Of a table that is the same both ways, one row for
+/// each pair of places (touch_pair):
+struct RowByPair {
+  static constexpr int of(int p, int q) noexcept BDSM_NONBLOCKING {
+    return p < q ? touch_pair(p, q) : touch_pair(q, p);
+  }
+};
+/// of a table with a row for each place and each of Q sources, place by place:
+template <int Q>
+struct RowBySquare {
+  static constexpr int of(int p, int q) noexcept BDSM_NONBLOCKING { return p * Q + q; }
+};
+/// of one with a row for each place, for the one source that there is:
+struct RowByPlace {
+  static constexpr int of(int p, int /*q*/) noexcept BDSM_NONBLOCKING { return p; }
+};
+/// and of one with a row for each source, for the one place.
+struct RowBySource {
+  static constexpr int of(int /*p*/, int q) noexcept BDSM_NONBLOCKING { return q; }
+};
+
 /// What the inputs so far have caused: out_p[i] = sum_k sum_q a_pq[i - shift - lag k] in_q[k step] for the
 /// results i in [from, to) at P places, over the first `inputs` inputs of Q sources.
 ///
-/// a_pq is row Row(p, q) of `answers`; a row that stands for two pairs is fetched once. in: Q rows, in_stride
-/// apart; out: P rows, out_stride apart, overwritten. from and to are multiples of kSumBlock. Input k acts
-/// from i = shift + lag k on; for earlier results the row's leading zeros are read.
+/// a_pq is row Row::of(p, q) of `answers`; a row that stands for two pairs is fetched once. in: Q rows,
+/// in_stride apart; out: P rows, out_stride apart, overwritten. from and to are multiples of kSumBlock. Input
+/// k acts from i = shift + lag k on; for earlier results the row's leading zeros are read.
 ///
 /// Each result keeps one running sum per source, so that a processor need not wait for one product before it
 /// begins the next; the order of the additions is the same at every vector width. Audio thread.
-template <int P, int Q, auto Row, int W = simd::chunk_width<double, kSumBlock>()>
+template <int P, int Q, class Row, int W = simd::chunk_width<double, kSumBlock>()>
 void short_sums(const TimeRows& answers, int shift, int lag, const double* BDSM_RESTRICT in,
                 std::size_t in_stride, int step, int inputs, double* BDSM_RESTRICT out,
                 std::size_t out_stride, int from, int to) noexcept BDSM_NONBLOCKING {
@@ -266,7 +287,7 @@ void short_sums(const TimeRows& answers, int shift, int lag, const double* BDSM_
         BDSM_SIMD_UNROLL
         for (int n = 0; n < P * Q; ++n) {  // place n / Q, source n % Q
           V& y = sum[n / Q][n % Q][j];
-          y = simd::fmadd(V::load(answers.row(Row(n / Q, n % Q)) + r + j * W), x[n % Q], y);
+          y = simd::fmadd(V::load(answers.row(Row::of(n / Q, n % Q)) + r + j * W), x[n % Q], y);
         }
       }
     }
