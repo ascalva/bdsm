@@ -2747,6 +2747,18 @@ harness's own pool and work interval).
 are judged against both by the gate. The numbers of threads and the sizes of buffers are still
 compared bit for bit, against the serial step in blocks.
 
+**Built 2026-12-25: P1.6 (`tests/cpp/exact/`, `test_gate.cpp`; ADR-0017's step 1).** The reference
+is ADR-0016's step written a second time from its equations, in numbers of 32 digits, and not the
+engine's code built with another type. So it also tells whether the engine solves those equations.
+It takes the numbers that the plan's parts store as exact, and makes anew what the engine derives
+from them. In two things it goes further than the text above. It finds the felts' forces to the
+last digit, where 2.1 lets the reference stop at the engine's tolerance: what an iteration leaves
+then counts as an error of whoever leaves it. And its own error is not estimated from the series of
+the felt's law alone but measured on the whole motion, by adding everything up in the reverse
+order: $10^{-31}$ of it, against $10^{-16}$ to $10^{-13}$ for the engine. T3's balance is not among
+the gate's quantities; it stays a test of its own. The restarts at single samples, evidence that
+never decided anything, are not built.
+
 ### 7.4 New tests
 
 | Test | Requirement |
