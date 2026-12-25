@@ -58,11 +58,14 @@
 // its decay, so nothing has to be corrected afterwards. A comes from both runs at many times by least
 // squares. There is no noise but rounding.
 //
-// Most of the piano's keys step their strings several times a sample, for the hammer's sake, while the
+// Nearly half of the piano's keys step their strings several times a sample, for the hammer's sake, while the
 // strings' ends still move with the bridge once a sample (cluster_substep.hpp). Both ways are held against
-// the same numbers here. The level of the string's end (bridge_end_level) goes by the bridge's rate in both:
-// the error it takes back comes from the end's motion being known once a sample, and at K times the rate it
-// would be all but 1 and leave a loss that is 6% short at 6.6 kHz and 23% at 13.5 kHz (at 48 kHz).
+// the same numbers here. The engine's strings also have the piano's added partial (cb_string.hpp), which the
+// equations above do not have: it lies above all that is judged and dies within 2 ms, and that it changes
+// neither a loss nor a pitch is part of what the gate shows. The level of the string's end (bridge_end_level)
+// goes by the bridge's rate in both: the error it takes back comes from the end's motion being known once a
+// sample, and at K times the rate it would be all but 1 and leave a loss that is 6% short at 6.6 kHz and 23%
+// at 13.5 kHz (at 48 kHz).
 
 #include <algorithm>
 #include <array>
@@ -243,7 +246,7 @@ class Engine {
     arenas_.push_back(std::make_unique<pm::HeapArena>(pm::TwoAxisBridge<double>::required_bytes(d)));
     REQUIRE(bridge_.init(*arenas_.back(), d, fs) == Status::ok);
     const double at[1] = {0.12};  // where it is pushed: no node of the first three partials
-    const int modes = pm::string_mode_count(p, fs);
+    const int modes = pm::string_bank_modes(p, fs);  // with the added partial, as a piano's string
     const double fs_string = substeps > 0 ? substeps * fs : fs;
     for (pm::CBString<double>& s : string_) {
       arenas_.push_back(std::make_unique<pm::HeapArena>(pm::CBString<double>::required_bytes(modes, 1)));
@@ -519,8 +522,8 @@ Known one_place(const pm::ModeTable& t, std::size_t s) {
 // Method: made-up boards whose modes are all known, up to 160 kHz, with 15 places as close together as a
 // piano's, so that the spring has directions that it must leave out (full_board.hpp, step 3); the engine gets
 // the modes below 43.2 kHz and the give at rest of all (gate). With the modes above 16 kHz exact at rest the
-// losses found are 1.000 to 1.008 of the right ones and the pitches right to 0.012 cent; with every mode at
-// its level at resonance 1.000 to 1.009 and 0.030 cent (2026-12-23). The bounds are closer than the gate's.
+// losses found are 1.000 to 1.005 of the right ones and the pitches right to 0.012 cent; with every mode at
+// its level at resonance 1.000 to 1.010 and 0.030 cent (2026-12-24). The bounds are closer than the gate's.
 TEST_CASE("treble gate: loss to the board and pitch, on made-up boards", "[treble_gate]") {
   struct Case {
     double fs;
@@ -552,8 +555,8 @@ TEST_CASE("treble gate: loss to the board and pitch, on made-up boards", "[trebl
 // last partial that decide. A mode at its level at resonance gives a little too much far below it, and only
 // what the modes above the engine's reach give can be set off against that (full_board.hpp, step 3). Method:
 // the same boards without any such modes, so that every direction is refused. With the modes above 16 kHz
-// exact at rest the losses are 0.998 to 1.017 of the right ones and the pitches right to 0.063 cent at 48 kHz
-// and 0.078 at 44.1; with every mode at its level at resonance the pitch is 0.11 to 0.13 cent off, and the
+// exact at rest the losses are 0.998 to 1.016 of the right ones and the pitches right to 0.059 cent at 48 kHz
+// and 0.073 at 44.1; with every mode at its level at resonance the pitch is 0.11 to 0.12 cent off, and the
 // gate says so.
 TEST_CASE("treble gate: a board with nothing above the engine's reach", "[treble_gate]") {
   const double fs = GENERATE(44100.0, 48000.0);
