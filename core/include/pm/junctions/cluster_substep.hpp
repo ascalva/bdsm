@@ -120,6 +120,16 @@
 // predictor (the exact linear part plus the extrapolated contact remainder): that predictor is a
 // later step, gated on its own accuracy check (the A6 review's decision 4, docs/PROGRESS.md).
 //
+// One pass (SubstepGroup::one_pass; ADR-0016). On strings whose contacts and dampers keep their touches (the
+// piano's keys), what a contact point does in sub-step j is its free motion plus psi_ij vhat - S_ij (vhat -
+// vhat_old), with the lever psi_ij = S_ij: so psi_ij vhat_old, whatever the new vhat is. The contacts' forces
+// are then a function of the state at the step's start, and so is whether one can close. Such a group is
+// asked once, at the begin, at the flows of the last step, which are the ones that count. It runs once, held
+// at them too, so that no jump is taken. No snapshot is needed, since nothing is run again, and no law is
+// evaluated after the solve: the run is accepted. The commit superposes the solved flow as for any run. (A
+// quiet group that the solved flows end is asked at the pass, for the first time in the step: it may start
+// there.)
+//
 // The commit (substep_commit). vhat is the boundary's step-mean flow as the host moved it,
 // (v_b + v_b+) / 2: only there is the group's energy balance exact (substep.hpp, "Energy at host
 // nodes").
@@ -561,25 +571,46 @@ void Cluster<T>::substep_tables(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKI
   sb.k_bb = str.bd_->k_bb;
   sb.schur_mass = sb.m_bb - mc2;
   sb.residual_mass = sb.schur_mass;
-  // 3. The dashpot's c-independent tables, and what the tables were built from (substep_retuned).
+  // 3. The levers: psi per port, and what it is in each sub-step (ADR-0016).
+  st.shifts = false;
+  for (int t = 0; t < SubstepString<T>::kMaxPorts; ++t) {
+    st.psi[t] = t < P ? str.psi(t) : 0.0;
+    st.psi_off[t] = 0.0;
+    if (t >= P) continue;
+    str.levers(t, K, st.psij[t]);
+    for (int j = 0; j < K; ++j)
+      st.psi_off[t] = std::fmax(st.psi_off[t], std::fabs(st.psij[t][j] - st.psi[t]));
+    st.shifts = st.shifts || st.psi_off[t] > 0.0;
+  }
+  // 4. The dashpot's c-independent tables, and what the tables were built from (substep_retuned).
   if (st.dport >= 0) substep_dash_constants(g, k);
   st.coeffs = b.coeffs_;
-  for (int t = 0; t < SubstepString<T>::kMaxPorts; ++t) st.psi[t] = t < P ? str.psi(t) : 0.0;
 }
 
 /// The "can close" predicate's constants per string term of each contact (substep_can_close):
-/// w_abs = |coeff| W_i, w_jump = |coeff| W_i sqrt(sum m c^2) of its string and port, and c_psi =
-/// coeff psi_i. prepare() and a retune; O(contacts x terms).
+/// w_abs = |coeff| W_i, w_jump = |coeff| W_i sqrt(sum m c^2) of its string and port, c_psi = coeff psi_i,
+/// and c_off = |coeff| max_j |psi_ij - psi_i|. And whether the group runs in one pass
+/// (SubstepGroup::one_pass): every contact's string ports and every dashpot's port keep their touches, on
+/// strings whose added partial was placed for K steps. prepare() and a retune; O(contacts x terms).
 template <class T>
 void Cluster<T>::substep_bounds(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
+  g.keeps_ = true;
+  for (int k = 0; k < g.n_str_; ++k) {
+    const SubstepString<T>& st = g.str_[k];
+    const bool placed = f.strings_[static_cast<std::size_t>(st.fast)].s->added_steps() == g.K_;
+    g.keeps_ = g.keeps_ && placed && (st.dport < 0 || st.dash_kept);
+  }
   for (int c = 0; c < g.n_con_; ++c) {
     SubstepContact& sc = g.con_[c];
     for (int t = 0; t < sc.n_str; ++t) {
       const SubstepString<T>& st = g.str_[sc.str[t]];
+      const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+      g.keeps_ = g.keeps_ && str.keeps(sc.port[t]);
       sc.w_abs[t] = std::fabs(sc.coeff[t]) * st.W[sc.port[t]];
       sc.w_jump[t] = sc.w_abs[t] * std::sqrt(st.mc2);
-      sc.c_psi[t] = sc.coeff[t] * f.strings_[static_cast<std::size_t>(st.fast)].s->psi(sc.port[t]);
+      sc.c_psi[t] = sc.coeff[t] * str.psi(sc.port[t]);
+      sc.c_off[t] = std::fabs(sc.coeff[t]) * st.psi_off[sc.port[t]];
     }
   }
 }
@@ -652,6 +683,12 @@ void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept PM_N
   const auto h = static_cast<double>(b.half_T_);
   // 1. The port's constants, and the G row without the dashpot (str.bd_->T is tau: the fast record's).
   st.psid = str.psi(st.dport);
+  st.dash_kept = str.keeps(st.dport);
+  st.psidm = 0.0;
+  for (int j = 0; j < K; ++j) {
+    st.psidj[j] = st.psij[st.dport][j];
+    st.psidm = std::fmax(st.psidm, std::fabs(st.psidj[j]));
+  }
   st.ydd = b.Y0(st.dport, st.dport);
   for (int t = 0; t < st.ports; ++t) st.G0[t] = b.Y0(st.ports, t) / str.bd_->T - str.psi(t);
   // 2. Per mode, Phi_j forward from a and A^j beta forward from beta, j = 0, ..., K - 1, both by the
@@ -734,22 +771,26 @@ void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONB
   st.stale = true;
   st.cached = false;
   quiet_take_back(g);
-  // 3. Engaged: the unit response's efforts (a unit change of vhat: the jump through pij, and 2 psi_d
-  //    in each s), their mean flows at d, and x_r with their part; the predicate's term.
+  // 3. Engaged: the unit response's efforts (a unit change of vhat: the jump through pij, and 2 psi_dj
+  //    in each s), their mean flows at d, and x_r with their part; the predicate's term. At a port that keeps
+  //    its touches the two parts of s cancel (ADR-0016): the zero is written as one, so that the damper
+  //    leaves Z^(K), and with it the host's matrix, as it is, bit for bit.
   double xr = st.xr0;
   st.dterm = 0.0;
   if (st.engaged) {
     const double gg = st.dash.g;
     const double fl = fmadd(-gg, st.ydd, 1.0);  // fbar_d = s (1 - g Y_dd) / 2
     const double tau = f.T_;
-    for (int j = 0; j < g.K_; ++j) {
-      double s = fmadd(2.0, st.psid, st.pij[j]);
+    if (st.dash_kept)
+      for (int j = 0; j < g.K_; ++j) st.er[j] = st.rbd[j] = 0.0;
+    for (int j = 0; j < g.K_ && !st.dash_kept; ++j) {
+      double s = fmadd(2.0, st.psidj[j], st.pij[j]);
       for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], st.er[i], s);
       st.er[j] = -gg * s;
       st.rbd[j] = 0.5 * s * fl;
-      xr = fmadd(fmadd(-tau, st.psid, st.ku[j]), st.er[j], xr);
+      xr = fmadd(fmadd(-tau, st.psidj[j], st.ku[j]), st.er[j], xr);
     }
-    st.dterm = std::sqrt(0.5 * T_ * st.dash.c) * std::fabs(st.psid);
+    st.dterm = std::sqrt(0.5 * T_ * st.dash.c) * st.psidm;
     if (st.dterm > st.drag) g.quiet_wake_ = true;  // more than its certificate, if it has one, allowed for
   }
   // 4. Z^(K) into the slow record, at the host's T; the group's count of engaged strings.
@@ -818,11 +859,15 @@ void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept PM_NONBLOC
     for (int t = 0; t < P; ++t)
       st.R[t] = fmadd(static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]), rv, st.R[t]);
   }
-  // The constraint mode: a unit change of vhat moves port t's flow by psi_t, and its displacement by
-  // psi_t tau j after j sub-steps.
+  // The constraint mode: a unit change of vhat moves port t's flow by its lever, the last sub-step's at the
+  // end, and its displacement by tau times the sum of the levers of the j sub-steps so far.
   for (int t = 0; t < P; ++t) {
-    st.R[t] += str.psi(t);
-    for (int j = 1; j <= K; ++j) st.Y[t][j] = fmadd(str.psi(t), tau * j, st.Y[t][j]);
+    st.R[t] += st.psij[t][K - 1];
+    double sum = 0.0;
+    for (int j = 1; j <= K; ++j) {
+      sum += st.psij[t][j - 1];
+      st.Y[t][j] = fmadd(sum, tau, st.Y[t][j]);
+    }
   }
   if (eng) {  // the dashpot's part of the response's dissipation
     const double tc = f.T_ * st.dash.c;
@@ -1110,15 +1155,15 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
     }
     const double vref = st.vhat;
     double e[SubstepString<T>::kMaxSteps];
-    double esum = 0.0;
+    double work = 0.0;  // sum_j psi_dj e_j
     for (int j = 0; j < K; ++j) {
-      double s = fmadd(2.0 * st.psid, vref, st.pj[j]);
+      double s = fmadd(2.0 * st.psidj[j], vref, st.pj[j]);
       for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], e[i], s);
       e[j] = -st.dash.g * s;
       x = fmadd(st.ku[j], e[j], x);
-      esum += e[j];
+      work = fmadd(st.psidj[j], e[j], work);
     }
-    substep_set_r0(st, x, st.psid * esum / K, vref);
+    substep_set_r0(st, x, work / K, vref);
   }
 }
 
@@ -1165,13 +1210,12 @@ void Cluster<T>::substep_bound_base(SubstepGroup<T>& g) const noexcept PM_NONBLO
 /// Whether some contact of group g may close within the step at the held flows v (one per group
 /// string; the overview's predicate). True for a live contact (d > 0, or a force last step), and for
 /// one whose compression bound d + T (1 + 1e-6) max(rate, 0) reaches 0, with rate the step's bound:
-/// rate0 plus, per string term, w_jump |v - vhat| + c_psi v, and w_abs dterm |v| for a string whose
-/// dashpot runs. False: every contact's force is exactly zero in every sub-step, and the idle map is
+/// rate0 plus, per string term, w_jump |v - vhat| + c_psi v + c_off |v|, and w_abs dterm |v| for a string
+/// whose dashpot runs. False: every contact's force is exactly zero in every sub-step, and the idle map is
 /// exact. The 1e-6 margin covers the bound's own rounding. Per sample, O(contacts x terms). Tests:
-/// test_substep_dampers.cpp's "Damped sub-stepping: the can-close bound holds at every sub-step with
-/// a dashpot engaged" and "... a scene needs the can-close bound's dashpot term";
-/// test_substep_contract.cpp's "Sub-stepping contract: the predicate's dashpot term with mixed
-/// engagement".
+/// test_substep_dampers.cpp's "Damped sub-stepping: the can-close bound holds at every sub-step with a
+/// dashpot engaged" and "... a scene needs the can-close bound's dashpot term"; test_substep_contract.cpp's
+/// "Sub-stepping contract: the predicate's dashpot term with mixed engagement".
 template <class T>
 bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) const noexcept PM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
@@ -1186,6 +1230,8 @@ bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) co
       const int k = sc.str[t];
       const SubstepString<T>& st = g.str_[k];
       rate = fmadd(sc.w_jump[t], std::fabs(v[k] - st.vhat), fmadd(sc.c_psi[t], v[k], rate));
+      // A sub-step's lever may be larger than psi, which is the mean of them.
+      rate = fmadd(sc.c_off[t], std::fabs(v[k]), rate);
       // An engaged dashpot's work into the modes (the overview): sqrt(T c / 2) |psi_d vhat|.
       if (dash && st.engaged) rate = fmadd(sc.w_abs[t] * st.dterm, std::fabs(v[k]), rate);
     }
@@ -1340,8 +1386,11 @@ template <class T>
 template <bool Audit>
 void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
-  // 1. Every run starts from the step's start: snapshot it once, restore it for a rerun.
-  if (!g.snap_) {
+  // 1. Every run starts from the step's start: snapshot it once, restore it for a rerun. (A group that runs
+  //    in one pass has no rerun.)
+  if (g.one_pass()) {
+    g.fast_failures0_ = f.newton_failures_;
+  } else if (!g.snap_) {
     substep_snapshot(g);
     g.snap_ = true;
   } else {
@@ -1390,6 +1439,11 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
   double warm[SubstepGroup<T>::kMaxContacts] = {};
   for (int i = 0; i < K; ++i) {
     if (g.ext_) substep_load_efforts(g);  // the host step's known efforts, in every sub-step
+    // This sub-step's levers (ADR-0016), which the fast strings' own step reads as psi.
+    for (int k = 0; k < g.n_str_; ++k)
+      if (const SubstepString<T>& st = g.str_[k]; st.shifts)
+        for (int t = 0; t < st.ports; ++t)
+          f.strings_[static_cast<std::size_t>(st.fast)].s->psi_[static_cast<std::size_t>(t)] = st.psij[t][i];
     if constexpr (Audit) {
       for (int k = 0; k < g.n_str_; ++k) {
         SubstepString<T>& st = g.str_[k];
@@ -1453,6 +1507,10 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
       if (g.ext_) g.extw_ += f.audit_.ext_work;  // the known efforts' work at the run's motion
     }
   }
+  for (int k = 0; k < g.n_str_; ++k)  // the levers' means again, as the strings were given them
+    if (const SubstepString<T>& st = g.str_[k]; st.shifts)
+      for (int t = 0; t < st.ports; ++t)
+        f.strings_[static_cast<std::size_t>(st.fast)].s->psi_[static_cast<std::size_t>(t)] = st.psi[t];
   // 5. The next rerun's warm starts; whether this run's inner solve missed or fell back (the
   //    restore reset the count, so only this run's count); and each string's R0^(K) with this run's
   //    forces frozen: X = X_end - X_jumped, E = eacc / K, held at vrun.
@@ -1477,7 +1535,8 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
 /// a group with a known effort (the idle map takes none) and the explicit reference. Any other group
 /// loads the idle relation; the predicate is evaluated again at every host solve, where a group it finds
 /// closable starts with the solves that are left. The predicted flow is the extrapolation
-/// 2 vhat - vhat_prev of the last two steps' held flows. Per sample. Test: test_substep_review.cpp's
+/// 2 vhat - vhat_prev of the last two steps' held flows; for a group that runs in one pass it is the last
+/// step's, the only one its contacts feel. Per sample. Test: test_substep_review.cpp's
 /// "Sub-stepping review: host solves per step at most P_max".
 template <class T>
 template <bool Audit>
@@ -1502,8 +1561,9 @@ void Cluster<T>::substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING
     return;
   }
   substep_look(g);  // a state set directly since the last step; the known efforts (ext_)
-  double v[SubstepGroup<T>::kMaxStrings];  // the extrapolated flow 2 vhat - vhat_prev
-  for (int k = 0; k < g.n_str_; ++k) v[k] = fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
+  double v[SubstepGroup<T>::kMaxStrings];  // the extrapolated flow 2 vhat - vhat_prev, or vhat (one pass)
+  for (int k = 0; k < g.n_str_; ++k)
+    v[k] = g.one_pass() ? g.str_[k].vhat : fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
   substep_bound_base(g);
   // A live contact, one that can close, a known effort (the idle map takes none) and the
   // reference run the fast side.
@@ -1567,19 +1627,30 @@ void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING
 /// must run from them. An idle group starts if a contact can close there (the predicate, evaluated at
 /// every solve). A running one is judged there: accepted_ says whether its last run holds, and if it does
 /// not, the group runs again, unless no rerun can follow: at the P_max-th solve or later (last_solve), or
-/// after P_max runs of its own. A decision reads and writes its own group alone, and counts the
-/// judgment's law evaluations in this cluster: so a pass's decisions may all come before its runs, for
-/// the same decisions and counts, as a job makes them (cluster_job.hpp's job_judge). Per sample.
+/// after P_max runs of its own. A group that runs in one pass is not judged: its run holds at every flow; and
+/// an idle one is asked at the last step's flows, as its begin did (it can start here only if it was quiet
+/// then). A decision reads and writes its own group alone, and counts the judgment's law evaluations in this
+/// cluster: so a pass's decisions may all come before its runs, for the same decisions and counts, as a job
+/// makes them (cluster_job.hpp's job_judge). Per sample.
 template <class T>
 bool Cluster<T>::substep_judge(SubstepGroup<T>& g, const double* v, bool last_solve) noexcept PM_NONBLOCKING {
   // An idle group: the predicate at this solve's flow; closable, it starts here.
   if (!g.active_) {
+    double last[SubstepGroup<T>::kMaxStrings];
+    if (g.one_pass()) {  // the flows that its contacts feel in this step
+      for (int k = 0; k < g.n_str_; ++k) last[k] = g.str_[k].vhat;
+      v = last;
+    }
     if (!substep_can_close(g, v)) return false;
     g.active_ = true;
     return true;
   }
   // A running group: judged at this flow; missed with a rerun left, it runs again from it.
   for (int k = 0; k < g.n_str_; ++k) g.str_[k].vjudged = v[k];
+  if (g.one_pass()) {  // the flow does not reach its contacts
+    g.accepted_ = true;
+    return false;
+  }
   const bool final_run = last_solve || g.runs_ >= SubstepGroup<T>::kMaxPasses;  // no rerun can follow
   g.accepted_ = substep_accepted(g, v, final_run);
   return !g.accepted_ && !final_run;
@@ -1658,16 +1729,16 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
       // by the jump (p_j + dv pij_j); then one pass over the modes (fused_idle). Its dissipation
       // tau c sum_j fbar_j^2, fbar_j = s_j (1 - g Y_dd) / 2.
       double ed[SubstepString<T>::kMaxSteps];
-      double esum = 0.0;
+      double work = 0.0;  // sum_j psi_dj e_j
       [[maybe_unused]] double dd = 0.0;
       const double gg = st.dash.g;
       const double fl = fmadd(-gg, st.ydd, 1.0);
       const double tc = f.T_ * st.dash.c;
       for (int j = 0; j < K; ++j) {
-        double s = fmadd(2.0 * st.psid, v[k], fmadd(dv, st.pij[j], st.pj[j]));
+        double s = fmadd(2.0 * st.psidj[j], v[k], fmadd(dv, st.pij[j], st.pj[j]));
         for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], ed[i], s);
         ed[j] = -gg * s;
-        esum += ed[j];
+        work = fmadd(st.psidj[j], ed[j], work);
         if constexpr (Audit) {
           const double fbar = 0.5 * s * fl;
           dd = fmadd(tc * fbar, fbar, dd);
@@ -1688,15 +1759,15 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
       b.recompute_flows();
       st.e_rel = 0.5 * sums.e2;
       if constexpr (Audit) {
-        // The modes' energy change is -D_modal - D_dash - tau psi_d vhat sum_j e_j: the last term is
-        // work through the boundary, which the slow equation's -psi_d <e_d> carries.
-        diss += fmadd(-f.T_ * st.psid * v[k], esum, 0.5 * (sums.e2j - sums.e2));
+        // The modes' energy change is -D_modal - D_dash - tau vhat sum_j psi_dj e_j: the last term is
+        // work through the boundary, which the slow equation's mean of psi_dj e_j carries.
+        diss += fmadd(-f.T_ * v[k], work, 0.5 * (sums.e2j - sums.e2));
         damper += dd;
       }
       for (int t = 0; t < st.ports; ++t) dy[k][t] = fmadd(str.psi(t), T_ * v[k], sums.dy[t]);
       // The step's sum over sub-steps of psi_d e_d (telemetry, as a run's eacc), and the next idle
       // relation's sums (substep_idle_relation).
-      st.eacc = st.psid * esum;
+      st.eacc = work;
       st.xnext = sums.x;
       for (int j = 0; j < K; ++j) st.pj[j] = sums.p[j];
       st.cached = st.lanes = true;
@@ -1776,14 +1847,14 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
 /// the overview's "The commit"). Per string, with dv = v - vrun: (q, v) += dv (rq, rv) per mode (2
 /// multiply-adds in double, rounded to T; none at dv = 0, where the run is the committed motion),
 /// the flows from the new state and the predicate's energy. Per contact: the end compression
-/// d_K + sum_t coeff_t dv Y_t(K), the end rate (the run's last sub-step's) plus sum_t coeff_t dv R_t,
-/// and the step's telemetry (mean force, sub-steps in contact). Audited (the overview's "How a group
-/// books its energy"), into the group's books: the superposed trajectory's modal and dashpot
-/// dissipation (the run's, the cross term and the unit response's), the laws' dissipation and the
-/// actual contact work at the committed motion with their least, the known efforts' work and the run's
-/// gross work. Per sample; O(N + contacts x K x terms). Tests: test_substep_review.cpp's "Sub-stepping
-/// verification: a contact's committed rate is the committed motion's", "... the audit's gross work
-/// covers a running group's ports" and "Sub-stepping review: the audit's least contact work is over
+/// d_K + sum_t coeff_t dv Y_t(K), the end rate (the run's last sub-step's plus sum_t coeff_t dv R_t, with the
+/// string's own psi_i for that sub-step's lever), and the step's telemetry (mean force, sub-steps in
+/// contact). Audited (the overview's "How a group books its energy"), into the group's books: the superposed
+/// trajectory's modal and dashpot dissipation (the run's, the cross term and the unit response's), the laws'
+/// dissipation and the actual contact work at the committed motion with their least, the known efforts' work
+/// and the run's gross work. Per sample; O(N + contacts x K x terms). Tests: test_substep_review.cpp's
+/// "Sub-stepping verification: a contact's committed rate is the committed motion's", "... the audit's gross
+/// work covers a running group's ports" and "Sub-stepping review: the audit's least contact work is over
 /// every group".
 template <class T>
 template <bool Audit>
@@ -1835,8 +1906,12 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
     double roff = 0.0;
     for (int t = 0; t < sc.n_str; ++t) {
       const SubstepString<T>& st = g.str_[sc.str[t]];
-      off = fmadd(sc.coeff[t] * dv[sc.str[t]], st.Y[sc.port[t]][K], off);
-      roff = fmadd(sc.coeff[t] * dv[sc.str[t]], st.R[sc.port[t]], roff);
+      const int p = sc.port[t];
+      off = fmadd(sc.coeff[t] * dv[sc.str[t]], st.Y[p][K], off);
+      roff = fmadd(sc.coeff[t] * dv[sc.str[t]], st.R[p], roff);
+      // The run's rate is with the lever of its last sub-step; the rate that the state has at the step's end,
+      // and that the idle and the quiet paths and contact_state() form from it, is with psi.
+      if (st.shifts) roff = fmadd(sc.coeff[t] * v[sc.str[t]], st.psi[p] - st.psij[p][K - 1], roff);
     }
     cs.d = sc.d[K] + off;
     cs.state.compression = cs.d;

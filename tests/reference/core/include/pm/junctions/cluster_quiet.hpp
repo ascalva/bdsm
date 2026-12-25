@@ -321,7 +321,7 @@ bool Cluster<T>::quiet_certify(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
     const double jump = std::sqrt(st.mc2);
     drag[k] = st.dterm;  // the predicate's own term, for a damper stiffer than any
     if (st.dport >= 0 && st.ydd > 0.0)
-      drag[k] = std::fmax(drag[k], 2.0 * g.K_ * std::sqrt(f.T_ / st.ydd) * std::fabs(st.psid));
+      drag[k] = std::fmax(drag[k], 2.0 * g.K_ * std::sqrt(f.T_ / st.ydd) * st.psidm);
     const double most = w * kQuietRowSpeed;  // of a held flow, and of its change
     const double first = std::fabs(st.slow.v_b - st.vhat);
     const double repeated = std::fmax(std::fmax(most, std::fabs(st.vhat - st.vhat_prev)), first + 0.5 * most);
@@ -349,7 +349,7 @@ bool Cluster<T>::quiet_certify(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
     }
     for (int t = 0; t < sc.n_str; ++t) {
       const int k = sc.str[t];
-      rate += sc.w_abs[t] * y[k] + std::fabs(sc.c_psi[t]) * flow[k];
+      rate += sc.w_abs[t] * y[k] + (std::fabs(sc.c_psi[t]) + sc.c_off[t]) * flow[k];
       gain += sc.w_abs[t] * grow[k];
     }
     const double room = keep / (2.0 * kLiveMargin * T_) - rate;
@@ -593,22 +593,23 @@ void Cluster<T>::quiet_check(bool predicted) noexcept PM_NONBLOCKING {
 // Per sample: a quiet group's own step
 // ===========================================================================================================
 
-/// The K efforts of a quiet string's dashpot at the held flow v [m/s] into e, and their sum: e_j = -g (2
-/// psi_d v + s_j + sum_{i<j} ell_(j-1-i) e_i), where s_j is the state's projection (with the jump's part at a
-/// commit). In the arithmetic of the idle path (substep_idle_relation, substep_idle_commit). O(K^2).
+/// The K efforts of a quiet string's dashpot at the held flow v [m/s] into e, and sum_j psi_dj e_j: e_j = -g
+/// (2 psi_dj v + s_j + sum_{i<j} ell_(j-1-i) e_i), where s_j is the state's projection (with the jump's part
+/// at a commit) and psi_dj the port's lever in sub-step j. In the arithmetic of the idle path
+/// (substep_idle_relation, substep_idle_commit). O(K^2).
 template <class T>
 template <class Projection>
 double Cluster<T>::quiet_efforts(const SubstepString<T>& st, const double* head, int K, double v,
                                  Projection&& projection, double* e) noexcept PM_NONBLOCKING {
   const double g = st.dash.g;
-  double sum = 0.0;
+  double work = 0.0;
   for (int j = 0; j < K; ++j) {
-    double s = fmadd(2.0 * st.psid, v, projection(j));
+    double s = fmadd(2.0 * st.psidj[j], v, projection(j));
     for (int i = 0; i < j; ++i) s = fmadd(head[QuietHead::kEll + j - 1 - i], e[i], s);
     e[j] = -g * s;
-    sum += e[j];
+    work = fmadd(st.psidj[j], e[j], work);
   }
-  return sum;
+  return work;
 }
 
 /// Where a quiet step finds group g's parts: the pointers it follows and psi at the contacts' port, taken
@@ -644,11 +645,11 @@ void Cluster<T>::quiet_string_relation(SubstepString<T>& st, int K) const noexce
   }
   const double* const head = st.quiet;
   double e[substep_detail::kQuietMaxSteps];
-  const double esum =
+  const double work =
       quiet_efforts(st, head, K, st.vhat, [&st](int j) noexcept PM_NONBLOCKING { return st.pj[j]; }, e);
   double x = st.xnext;
   for (int j = 0; j < K; ++j) x = fmadd(head[QuietHead::kKu + j], e[j], x);
-  substep_set_r0(st, x, st.psid * esum / K, st.vhat);
+  substep_set_r0(st, x, work / K, st.vhat);
 }
 
 /// The begin of a quiet group's step, where its last commit has not formed the relations ahead (ahead_): the
@@ -695,7 +696,7 @@ void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
       row.blocks = first.quiet + QuietHead::kDoubles;
       row.h = first.fast_h;
       double flow[2];
-      double esum[2] = {};
+      double work[2] = {};  // sum_j psi_dj e_j per string
       for (int s = 0; s < strings; ++s) {
         const SubstepString<T>& st = g.str_[who[s]];
         row.q[s] = st.fast_q;
@@ -704,7 +705,7 @@ void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
         const double dv = flow[s] - st.vhat;
         row.dv[s] = dv;
         if (engaged)
-          esum[s] = quiet_efforts(
+          work[s] = quiet_efforts(
               st, head, K, flow[s],
               [&](int j) noexcept PM_NONBLOCKING { return fmadd(dv, head[QuietHead::kPij + j], st.pj[j]); },
               row.e[s]);
@@ -722,7 +723,7 @@ void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
         st.cached = true;
         st.lanes = engaged;
         if (engaged) {
-          st.eacc = st.psid * esum[s];
+          st.eacc = work[s];
           for (int j = 0; j < K; ++j) st.pj[j] = sums[s].p[j];
         }
         st.vhat_prev = st.vhat;

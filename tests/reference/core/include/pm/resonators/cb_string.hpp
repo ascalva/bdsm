@@ -32,10 +32,11 @@
 //            cluster processing";
 //            static: PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has
 //            it (clang 20+); and at run time CI's rtsan job.
+//            The added partial: test_local_touch.cpp (its header names the cases).
 // SEE:       ADR-0001 3 (the reduced model, the beta port, the hybrid relation, passivity, the host's
-//            solve); ADR-0002 Q3 (the dashpot); modal_bank.hpp (the fixed-interface modes);
-//            string_modes.hpp (the constants from a string's physics); cluster.hpp (the host's solve,
-//            which sets delta); string_layout.hpp (many strings in one store).
+//            solve); ADR-0002 Q3 (the dashpot); ADR-0016 (the added partial); modal_bank.hpp (the
+//            fixed-interface modes); string_modes.hpp (the constants from a string's physics); cluster.hpp
+//            (the host's solve, which sets delta); string_layout.hpp (many strings in one store).
 //
 // A Craig-Bampton component: fixed-interface modes plus one static constraint mode at a single boundary
 // degree of freedom, here a string's bridge end (ADR-0001 3).
@@ -197,6 +198,35 @@
 // apply_modes, and advance with the host's actual end-of-step velocity times w after the hosts' apply,
 // so that the string's copy of v_b cannot drift from its host's by rounding (cluster.hpp).
 //
+// The added partial (ADR-0016). A push e at interior port i reaches the end in the sample in which it acts by
+// G_i e: the partials, set moving, pull the end one way and the constraint mode hands it the share psi_i the
+// other way, and with a finite number of partials the two do not quite cancel. On the string itself they do,
+// until a wave has come along. So the bank's last mode may be the string's first left-out partial
+// (set_added_mode; string_modes.hpp says where it lies and why it is not heard), and prepare() gives it, port
+// by port, the weight that makes them cancel. In K steps per sample of what the end hangs on (1 for a string
+// at the host's rate, a sub-stepped key's K), let a_nj be the mean speed of partial n in step j after the
+// end's speed has jumped by one at the sample's start, c_n = M_qb,n / m_n the part of the jump it takes. Then
+//
+//   S_ij = sum_n w_i,n c_n a_nj                       what of the jump has reached port i in step j
+//   w_i,N+1 = (psi_i - mean_j S_ij without it) / (c_N+1 mean_j a_N+1,j)        so that mean_j S_ij = psi_i
+//
+// With one step that is G_i = 0, and it is stored as a zero: a dashpot at such a port, by the elimination
+// above, then leaves Z and every other G alone, whatever its c. With several the mean is zero and the steps
+// are not: the port's lever is S_ij in step j instead of psi_i (levers(); substep.hpp uses them), and its
+// mean is psi_i, so that a steady force hands the end the share it should. Either way the port *keeps its
+// touches*: what an effort there is and does within the sample depends on the string alone, not on what the
+// end does in that sample.
+//
+// Not every point can. Close to the end a wave does arrive within the sample, and the one added partial would
+// have to stand for all that are missing: its weight would be 5 to 30, and the string would give way there
+// under a finger like a softer one. So the plan tests each port: the weight is at most kMaxAddedWeight (at a
+// dashpot's port, which holds nothing up, kMaxAddedLossWeight times the factor its weights carry), and the
+// string gives way at most kMaxGive times as far as it should (limit_give, for who knows how far that is). A
+// port that fails gets the weight 0, and with it the G and the step it has without the added partial: it is
+// solved together with the end. (So does every port of a string whose end has no mass left for the added
+// partial: a high string at a low rate.) On the piano, at 44.1 kHz and above, every hammer and every damper
+// keeps its touches.
+//
 // Not here: how the host solves for delta and loads its ports (cluster.hpp; ADR-0001 3.4); the constants
 // from a string's physics (string_modes.hpp: configure_cb_string, set_span_port); many strings in one
 // store, stepped in one pass per phase (string_layout.hpp); a damper's c from its table and when it
@@ -286,6 +316,16 @@ class CBString {
   static constexpr int kMaxInterior = ModalBank<T>::kMaxPorts - 1;
   /// prepare() requires the mass matrix's Schur complement S > kSchurTolerance * M_bb.
   static constexpr double kSchurTolerance = 1e-6;
+  /// Most steps a string with an added partial takes in one sample of what its end hangs on.
+  static constexpr int kMaxSteps = 16;
+  /// The added partial's weight at a point that keeps its touches: at most this (a real partial's is at most
+  /// 1). Nearer to the bridge it would have to stand for all the partials that are missing there.
+  static constexpr double kMaxAddedWeight = 1.5;
+  /// The same limit at a dashpot's port. It is wider: the limit is there for how far the string gives way
+  /// under a push, and a dashpot holds nothing up.
+  static constexpr double kMaxAddedLossWeight = 3.0;
+  /// The most a string may give way at a point that keeps its touches, over what it should (limit_give).
+  static constexpr double kMaxGive = 1.1;
 
   /// An uninitialized string (initialized() false) until init.
   CBString() noexcept = default;
@@ -398,6 +438,58 @@ class CBString {
   /// psi at interior port i, as set.
   [[nodiscard]] double psi(int i) const noexcept { return psi_[static_cast<std::size_t>(i)]; }
 
+  /// The bank's last mode is the string's added partial, and the string takes `steps` steps (1 to kMaxSteps)
+  /// in one sample of what its end hangs on; 0, as after init: it has no such mode. The overview, "The added
+  /// partial": prepare() sets that mode's weights.
+  ///
+  /// invalid_argument, changing nothing, unless initialized(), for steps out of range, and for steps > 0 with
+  /// a bank of one mode. Call prepare() afterwards. Plan time.
+  Status set_added_mode(int steps) noexcept {
+    if (!initialized() || steps < 0 || steps > kMaxSteps || (steps > 0 && bank_.modes() < 2))
+      return Status::invalid_argument;
+    added_steps_ = steps;
+    denied_ = 0;
+    settled_ = false;
+    bank_.note_change();
+    return Status::ok;
+  }
+  /// How far the string gives way at interior port i under a steady push there, its end held [m/N]: sum_n
+  /// w_n^2 / k_n over the bank's modes, k_n the stiffnesses it steps with.
+  [[nodiscard]] double give(int i) const noexcept {
+    double g = 0.0;
+    for (int n = 0; n < bank_.modes(); ++n)
+      g = fmadd(bank_.weight(i, n) / bank_.stiffness(n), bank_.weight(i, n), g);
+    return g;
+  }
+  /// The second half of the test which ports keep their touches (place_added_mode has the first): one where
+  /// the string gives way more than `most` [m/N], kMaxGive times what the string itself does, does not keep
+  /// them; the string is then prepared again. On a prepared string, after its weights are set; the answer
+  /// stands until the next set_added_mode(). invalid_argument for a bad port, else prepare()'s status. Plan
+  /// time.
+  Status limit_give(int i, double most) noexcept {
+    if (!prepared() || i < 0 || i >= pi_) return Status::invalid_argument;
+    if (!keeps(i) || give(i) <= most) return Status::ok;
+    denied_ |= 1U << static_cast<unsigned>(i);
+    settled_ = false;
+    return prepare();
+  }
+  /// The steps of set_added_mode; 0 without an added partial.
+  [[nodiscard]] int added_steps() const noexcept { return added_steps_; }
+  /// Whether interior port i keeps its touches: an effort there passes nothing on to the end in the sample in
+  /// which it acts, and does not feel the end's motion of that sample. As of the last prepare().
+  [[nodiscard]] bool keeps(int i) const noexcept { return (keeps_ >> static_cast<unsigned>(i) & 1U) != 0; }
+  /// The lever of interior port i in each of the added_steps() steps that the string takes in a sample: by
+  /// how much of the end's speed the point moves in step j. psi(i) in every step, but at a port that keeps
+  /// its touches on a string of several steps: there the share S_j of a sudden motion of the end that has
+  /// arrived by step j, whose mean over the sample is psi(i). out: at least `count` entries, count at most
+  /// kMaxSteps (a string without the added partial has psi(i) in all of them). As of the last prepare(). Plan
+  /// time or a commit hook, O(modes * count).
+  void levers(int i, int count, double* out) const noexcept PM_NONBLOCKING {
+    const bool shares = keeps(i) && added_steps_ > 1 && count == added_steps_;
+    for (int j = 0; j < count; ++j) out[j] = shares ? 0.0 : psi(i);
+    if (shares) add_shares(i, 0, bank_.modes(), out);
+  }
+
   /// Recompute Y0 and the boundary constants. Returns Status::not_ready unless
   /// initialized(), and Status::unstable unless the Craig-Bampton matrices are passive
   /// (ADR-0001 3.3): every modal mass m_n > 0, the mass matrix positive definite, i.e. its
@@ -413,7 +505,9 @@ class CBString {
   Status prepare() noexcept {
     if (!initialized()) return Status::not_ready;
     settled_ = false;
-    // 1. The bank's Y0 (and its cached flows) from its current modes and weights.
+    // 1. The added partial's weights at the interior ports, then the bank's Y0 (and its cached flows) from
+    //    its current modes and weights.
+    place_added_mode();
     bank_.prepare();
     CBBoundary& bd = *bd_;
     const int b = beta_port();
@@ -782,7 +876,10 @@ class CBString {
     const int b = beta_port();
     // 1. The undamped relation: Z from the residual mass and K_bb, G from beta's Y0 row and psi.
     const double z = fmadd(0.25 * bd.k_bb, bd.T, bd.residual_mass / bd.T);
-    for (int i = 0; i < pi_; ++i) G_[static_cast<std::size_t>(i)] = bank_.Y0(b, i) / bd.T - psi(i);
+    //    A port that keeps its touches has G = 0, written as that: what the weight leaves is rounding, and
+    //    with a zero a dashpot there changes neither Z nor another port's G, whatever its c.
+    for (int i = 0; i < pi_; ++i)
+      G_[static_cast<std::size_t>(i)] = keeps(i) && added_steps_ == 1 ? 0.0 : bank_.Y0(b, i) / bd.T - psi(i);
     bd.Z = z;
     const int d = dash_->port;
     if (d < 0) return;
@@ -806,10 +903,80 @@ class CBString {
         G_[static_cast<std::size_t>(i)] = fmadd(-gG, bank_.Y0(d, i), G_[static_cast<std::size_t>(i)]);
   }
 
+  // -- The added partial
+  // --------------------------------------------------------------------------------------
+
+  /// out[j] += sum over modes n in [first, last) of w_n c_n a_nj, for the string's added_steps_ steps j: the
+  /// mean speed of interior port i in step j when the end is given a unit jump of speed at the sample's start
+  /// (c_n = M_qb,n / m_n the jump that partial n takes, a_nj what is left of it on the mean of step j). From
+  /// the coefficients as the bank stores them, so that the weights made of it cancel to rounding.
+  void add_shares(int i, int first, int last, double* out) const noexcept PM_NONBLOCKING {
+    for (int n = first; n < last; ++n) add_share(n, bank_.weight(i, n), out);
+  }
+  /// One mode's part of add_shares, for a weight w at the port.
+  void add_share(int n, double w, double* out) const noexcept PM_NONBLOCKING {
+    const double h = 0.5 * bd_->T;
+    const double wc = w * bank_.weight(beta_port(), n) / bank_.mass(n);
+    const double cq = bank_.c_q(n), delta = bank_.delta(n);
+    // The bank's step from (q, v) = (0, 1), its velocity's mean over the step.
+    double q = 0.0, v = 1.0;
+    for (int j = 0; j < added_steps_; ++j) {
+      const double next = v - cq * (q + h * v) - delta * v;
+      out[j] = fmadd(wc, 0.5 * (v + next), out[j]);
+      q += h * (v + next);
+      v = next;
+    }
+  }
+  /// The mean of the first added_steps_ entries of x.
+  [[nodiscard]] double mean_of_steps(const double* x) const noexcept PM_NONBLOCKING {
+    double s = 0.0;
+    for (int j = 0; j < added_steps_; ++j) s += x[j];
+    return s / added_steps_;
+  }
+
+  /// The added partial's weight at every interior port: the number that makes the port's share, the mean of
+  /// the S_j less psi, zero (the overview has the equation). A port where that number is too large lies too
+  /// close to the end, and so does one where the string then gives way too far (limit_give): it gets a weight
+  /// of 0 there, and the step it would have on a string without the added partial. Nothing without one. Plan
+  /// time (prepare()).
+  void place_added_mode() noexcept {
+    keeps_ = 0;
+    if (added_steps_ == 0) return;
+    const int last = bank_.modes() - 1;
+    // The end's mass has to carry the added partial's share of it as well. Where the string's own partials
+    // leave too little (a high string at a low rate, which keeps one or two), the added one does not touch
+    // the end, and then nothing else either: the string steps as if it had none.
+    double coupled = 0.0;
+    for (int n = 0; n <= last; ++n)
+      coupled += bank_.weight(beta_port(), n) * bank_.weight(beta_port(), n) / bank_.mass(n);
+    if (!(bd_->m_bb - coupled > kSchurTolerance * bd_->m_bb) && bank_.weight(beta_port(), last) != 0.0)
+      bank_.set_weight(beta_port(), last, 0.0);
+    // What a dashpot's port has its weights scaled by for the trapezoidal rule (string_modes.hpp,
+    // warp_compensate_port), at the added partial.
+    const double x = 0.5 * bd_->T * std::sqrt(bank_.stiffness(last) / bank_.mass(last));
+    const double loss_limit = kMaxAddedLossWeight * std::sqrt(fmadd(x, x, 1.0));
+    for (int i = 0; i < pi_; ++i) {
+      // 1. The shares of the string's own partials, and of the added one for a weight of 1.
+      double own[kMaxSteps] = {}, unit[kMaxSteps] = {};
+      add_shares(i, 0, last, own);
+      add_share(last, 1.0, unit);
+      double w = (psi(i) - mean_of_steps(own)) / mean_of_steps(unit);
+      // 2. The test (written so that a NaN fails it).
+      const bool ok = (denied_ >> static_cast<unsigned>(i) & 1U) == 0 &&
+                      std::fabs(w) <= (dash_->port == i ? loss_limit : kMaxAddedWeight);
+      if (!ok) w = 0.0;
+      // (Not written when it is there already: a string prepared again has not been changed.)
+      if (bank_.weight(i, last) != static_cast<double>(static_cast<T>(w))) bank_.set_weight(i, last, w);
+      if (ok) keeps_ |= 1U << static_cast<unsigned>(i);
+    }
+  }
+
   /// Back to the string's own (zeroed) record, with nothing carved: the start of every init.
   void reset_storage() noexcept {
     initialized_ = false;
     settled_ = false;
+    added_steps_ = 0;
+    keeps_ = denied_ = 0;
     own_dash_ = CBDashpot{};
     dash_ = &own_dash_;
     pi_ = 0;
@@ -840,6 +1007,9 @@ class CBString {
   bool initialized_ = false;  ///< init succeeded (initialized() also asks the bank)
   bool settled_ = false;      ///< prepare() succeeded, and no psi, M_bb, K_bb or dashpot port changed since
   int pi_ = 0;                ///< interior ports; beta's index
+  int added_steps_ = 0;       ///< set_added_mode(): the steps in a sample; 0: no added partial
+  std::uint32_t keeps_ = 0;   ///< bit i: interior port i keeps its touches (prepare())
+  std::uint32_t denied_ = 0;  ///< bit i: limit_give() found that it may not
   std::uint32_t settled_at_ = 0;       ///< the bank's count of coefficient changes at that prepare()
   CBBoundary own_;                     ///< the record of a string carved from an arena
   CBBoundary* bd_ = &own_;             ///< own_, or the record of a StringLayout segment

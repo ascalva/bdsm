@@ -116,26 +116,28 @@ M2_C7: dict[str, Any] = {
 def test_contact_aliasing_reproduced_and_fixed() -> None:
     """PROGRESS "Contact aliasing" (velocity 127, M2's string and its point hammer): C7 at
     48 kHz against 96 kHz decimated was +2.3 dB at 2-4 kHz, +8.2 dB at 8-12 kHz and -5.5 dB at
-    12-16 kHz (+8.1 and -5.6 since the strings lose by ADR-0006's law), contact 1.083 against
-    1.094 ms. With K = 2 sub-steps at 48 kHz (the 96 kHz contact: test_substep.cpp counts its 105
-    sub-steps) every band from 250 Hz to 16 kHz is within 0.6 dB of the 96 kHz render, and the
-    contact within one host sample."""
+    12-16 kHz (+8.4 and -5.5 since the strings lose by ADR-0006's law and have ADR-0016's added
+    partial), contact 1.083 against 1.104 ms. With K = 2 sub-steps at 48 kHz (the 96 kHz contact:
+    test_substep.cpp counts its sub-steps) every band from 250 Hz to 16 kHz is within 0.3 dB of
+    the 96 kHz render (0.24; 0.36 without the added partial), and the contact within one host
+    sample."""
     before = ladders.aliasing_comparison(96, 127, 48000, **M2_C7)
     bands = before["band_level_diff_db"]
     assert bands["2000-4000"] == pytest.approx(2.3, abs=0.05)
-    assert bands["8000-12000"] == pytest.approx(8.1, abs=0.05)
-    assert bands["12000-16000"] == pytest.approx(-5.6, abs=0.05)
+    assert bands["8000-12000"] == pytest.approx(8.4, abs=0.05)
+    assert bands["12000-16000"] == pytest.approx(-5.5, abs=0.05)
     assert before["contact_ms_1x"] == pytest.approx(1.083, abs=1e-3)
     after = ladders.aliasing_comparison(96, 127, 48000, substeps=2, **M2_C7)
-    assert max(abs(v) for v in after["band_level_diff_db"].values()) < 0.6
+    assert max(abs(v) for v in after["band_level_diff_db"].values()) < 0.3
     assert after["contact_ms_1x"] == pytest.approx(after["contact_ms_2x"], abs=1e3 / 48000)
 
 
 def test_contact_aliasing_against_a_4x_render() -> None:
     """ADR-0002 6.9 against a 192 kHz render (C7, M2's string and point hammer, the M2 board): the
-    worst band is 9.9 dB at 48 kHz and under 0.8 dB with K = 4 (the ADR's design measured 9.90 and
-    0.68 dB, on strings with the loss of that time). What the lumped board itself gets wrong at
-    each rate is taken out first (ladders.lumped_board_level)."""
+    worst band is 10.2 dB at 48 kHz and under 0.4 dB with K = 4 (0.30, and 0.43 without
+    ADR-0016's added partial; the ADR's design measured 9.90 and 0.68 dB, on strings with the
+    loss of that time). What the lumped board itself gets wrong at each rate is taken out first
+    (ladders.lumped_board_level)."""
     import itertools
 
     from scipy import signal
@@ -155,5 +157,5 @@ def test_contact_aliasing_against_a_4x_render() -> None:
     ref = bands(signal.resample_poly(x4, 1, 4), 192000.0)
     host, _ = ladders.take(96, 127, 0.5, 48000, **M2_C7)
     sub, _ = ladders.take(96, 127, 0.5, 48000, substeps=4, **M2_C7)
-    assert np.max(np.abs(bands(host) - ref)) == pytest.approx(9.9, abs=0.1)
-    assert np.max(np.abs(bands(sub) - ref)) < 0.8
+    assert np.max(np.abs(bands(host) - ref)) == pytest.approx(10.2, abs=0.1)
+    assert np.max(np.abs(bands(sub) - ref)) < 0.4

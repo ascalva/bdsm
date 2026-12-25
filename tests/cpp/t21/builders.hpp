@@ -170,8 +170,13 @@ struct DampedStringSpec {
   int row = 0;
   double w = 1.0;
   bool held = false;
-  int damper = -1;  ///< its key's damper (the control layer's index)
-  int note = 0;     ///< its key (0: none)
+  int damper = -1;     ///< its key's damper (the control layer's index)
+  int note = 0;        ///< its key (0: none)
+  bool added = false;  ///< with the added partial of ADR-0016, as the piano's strings have it
+  /// The modes of its bank.
+  [[nodiscard]] int modes() const noexcept {
+    return added ? string_bank_modes(sp, kSceneFs) : string_mode_count(sp, kSceneFs);
+  }
 };
 
 /// Strings of a scene in one StringLayout on a board of board_modes modes (300 by default), as a
@@ -220,7 +225,7 @@ struct DampedStrings {
     typename StringLayout<T>::Capacity lc{static_cast<int>(specs.size()), 0, 3};
     std::size_t bytes = ModalBank<T>::required_bytes(board_modes, rows);
     for (std::size_t i = 0; i < order.size(); ++i) {
-      const int m = string_mode_count(order[i]->sp, kSceneFs);
+      const int m = order[i]->modes();
       const int ports = interior(i, order[i]->dk.has_damper);
       ok = ok && ports <= kMostInterior;
       if (options.arena) {
@@ -254,7 +259,7 @@ struct DampedStrings {
     if (!options.runs) ok = cluster.set_string_runs(false) == Status::ok;
     for (const DampedStringSpec* s : order) {
       auto str = std::make_unique<CBString<T>>();
-      const int m = string_mode_count(s->sp, kSceneFs);
+      const int m = s->modes();
       const bool port = s->dk.has_damper;
       const int ports = interior(strings.size(), port);
       ok = ok && (options.arena ? str->init(*arena, m, ports, kSceneFs)
@@ -262,8 +267,8 @@ struct DampedStrings {
       double pos[kMostInterior] = {0.125, port ? s->dk.position : kFurtherPorts[0]};
       for (int p = 2; p < ports; ++p) pos[p] = kFurtherPorts[p - 1];
       ok = ok &&
-           configure_cb_string(*str, s->sp, std::span<const double>(pos, static_cast<std::size_t>(ports))) ==
-               Status::ok;
+           configure_cb_string(*str, s->sp, std::span<const double>(pos, static_cast<std::size_t>(ports)),
+                               s->added ? kSceneFs : 0.0) == Status::ok;
       const int idx = cluster.add_string(str.get(), 0, s->row, s->w);
       if (port) {
         const double e = s->held ? engagement_held : 1.0;
@@ -293,7 +298,8 @@ inline constexpr int kHeldKeys[8] = {36, 43, 48, 55, 60, 64, 67, 72};
 
 /// The piano's strings: 88 keys, the table's unisons, two polarizations (vertical on segment row,
 /// horizontal on 16 + row when two_axis, else on the vertical row with weight sqrt(0.1)), the 8
-/// keys of kHeldKeys held; damper d = note - 21 for a key with a damper.
+/// keys of kHeldKeys held; damper d = note - 21 for a key with a damper. With the added partial, as the piano
+/// has them.
 inline std::vector<DampedStringSpec> piano_strings(bool two_axis) {
   std::vector<DampedStringSpec> out;
   for (int note = 21; note <= 108; ++note) {
@@ -312,6 +318,7 @@ inline std::vector<DampedStringSpec> piano_strings(bool two_axis) {
         s.held = h;
         s.damper = dk.has_damper ? note - 21 : -1;
         s.note = note;
+        s.added = true;
         out.push_back(s);
       }
     }

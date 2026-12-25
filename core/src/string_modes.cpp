@@ -499,6 +499,27 @@ int string_mode_count(const StringPhysics& s, double fs) noexcept {
   return n;
 }
 
+/// The kept ones and one more.
+int string_bank_modes(const StringPhysics& s, double fs) noexcept {
+  const int n = string_mode_count(s, fs);
+  return n > 0 ? n + 1 : 0;
+}
+
+/// The series, its terms falling as 1 / n^2 and, where the bending rules, as 1 / n^4. Of a rod the flexible
+/// string's closed form: the mean over the felt, twice, of min(x, y) - x y; its bending takes 1 or 2% of that
+/// off, and its partials would cost a root each.
+double string_give(const StringPhysics& s, double x, double h) noexcept {
+  if (s.rod) return (x * (1.0 - x) - h / 3.0) * s.length_m / s.tension_n;
+  const double m_n = 0.5 * string_mu(s) * s.length_m;
+  double g = 0.0;
+  for (int n = 1; n <= 2000; ++n) {
+    const double w = span_averaged_weight(n, x, h);
+    const double omega = 2.0 * kPi * string_mode_freq(s, n);
+    g += w * w / (m_n * omega * omega);
+  }
+  return g;
+}
+
 // -- Tuning helpers: f_1^2 = (T + K) / (mu (2L)^2), solved for T or mu --------------------------------------
 
 /// T = mu c^2 [N], c = 2 L f0 the wave speed that puts the flexible string's fundamental at f0_hz.

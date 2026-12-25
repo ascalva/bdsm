@@ -1,7 +1,10 @@
 # ADR-0016: A touch stays in its string until the wave reaches the bridge
 
-- Status: accepted on 2026-12-23, the day it was proposed, with all three questions as recommended (section 9). Not
-  built yet; section 7 says when.
+- Status: accepted on 2026-12-23, the day it was proposed, with all three questions as recommended (section 9).
+  Built in M3 since 2026-12-24 (`docs/PROGRESS.md`): the added partial, the levers, the one run of a key in small
+  steps, and every other hammer solved by itself. One part of section 7 follows, the second dashpot for the dampers'
+  long felts. The hammers of keys without small steps are still solved one after the other on the thread that solves
+  the bridge; giving them to the threads that have their strings is part of the parallel engine's next step.
 - Decides: how the push of a hammer or a damper enters the computation of one sample: first its own string, then the
   bridge. The joint solution of all hammers (ADR-0002 Q11), the repeated passes of the keys that sub-step (ADR-0002
   6.5) and every change of the bridge's matrix by a damper fall away.
@@ -114,6 +117,13 @@ tuned up to 300 cents up or down, and with two finer corrections that are approv
 ADR-0005 Q5) it stays below 1.2. What counts as well is how far the string gives way at that point under a steady
 push. Today it gives up to 15% too little, because partials are missing. With the added one it gives between 13% too
 little and 6% too much in all these cases (`t0_share.txt`).
+
+**2026-12-24, at building: a damper's weight may go up to 3.** With the strings of the day before, six on two keys, G#5
+and C6, needed 1.5 to 1.9 at 44.1 kHz; the Steinway B's strings need 1.1 at most in their own tuning, and can need more
+in another. The limit of 1.5 is there for a point that something rests on: with a larger weight the string would give way
+too far under it. Nothing rests on a damper's port. A damper only takes speed, and what it takes from the partials that
+sound does not change. Checked on all 69 damped keys, those six strings' among them, at 48 kHz and in part at 44.1: in the
+first 0.3 s after the damper lands the sound falls as before, within 0.03 dB, and no partial rings on longer.
 
 It is more than a trick: the partials that are left out would take their part of the push, and the added one stands
 for them. That is why the top octaves come out better than today (section 4.2).
