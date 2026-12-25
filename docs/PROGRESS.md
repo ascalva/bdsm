@@ -223,7 +223,8 @@ depend on it, some hundred numbers a string, are made anew. When a damper leaves
 | their energies against the engine's | 1e-9 of their own | 2.6e-13 |
 | the balance of energy in every sample of an audited block, the felt's loss in it | 1e-13 | 1.7e-15 |
 
-The vector width changes no bit, refused calls change nothing, and the audio path allocates nothing.
+The vector width changes no bit, refused calls change nothing, and the audio path allocates nothing. ctest 1196 of 1196, pytest 1053 passed
+and 5 skipped.
 
 **Benchmarks** (`bench_blocks.cpp`, medians of seven on one thread, under the lock, every partial in motion: the 358 strings of the piano that have a
 damper, 19,550 partials, 138 of the strings in two or more small steps, every felt with two points):
