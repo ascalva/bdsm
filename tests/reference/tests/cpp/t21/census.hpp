@@ -24,13 +24,13 @@
 #include <utility>
 #include <vector>
 
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/substep.hpp"
-#include "pm/resonators/modal_bank.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/substep.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
 
 #include "t21/scene.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// A set of event kinds: bit k for EventKind k.
 [[nodiscard]] constexpr std::uint32_t kind_bit(EventKind k) noexcept {
@@ -268,4 +268,4 @@ Census<T> run_census(Scene<T>& s) {
   return c;
 }
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

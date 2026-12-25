@@ -23,23 +23,23 @@
 #include <span>
 #include <vector>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
 #include "t21/builders.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 template <class T>
 struct ProxyPiano {
@@ -270,4 +270,4 @@ struct ProxyPiano {
   }
 };
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

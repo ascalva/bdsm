@@ -40,25 +40,25 @@
 #include <string_view>
 #include <vector>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/high_band_tail.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/high_band_tail.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// The longest process() call an assembly scene's buffers hold: a job's samples at most (a job never
 /// crosses a control tick, so it runs at most kControlPeriod samples).
 inline constexpr int kCallSamples = kControlPeriod;
 
 /// The participant bound of every scene's top-level clusters and assemblies: the most participants
-/// a candidate's executor may have (PM_T21_MAX_P allows up to 16). builders.hpp's
+/// a candidate's executor may have (BDSM_T21_MAX_P allows up to 16). builders.hpp's
 /// set_participant_bound sets it.
 inline constexpr int kSceneParticipants = 16;
 
@@ -268,4 +268,4 @@ struct SceneEntry {
   std::unique_ptr<Scene<T>> (*build)(Length length, std::uint64_t seed);
 };
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

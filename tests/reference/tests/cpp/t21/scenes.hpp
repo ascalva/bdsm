@@ -81,30 +81,30 @@
 #include <span>
 #include <vector>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/substep.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/substep.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
 #include "t21/builders.hpp"
 #include "t21/proxy.hpp"
 #include "t21/scene.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// The event of a strike of key a at MIDI velocity v.
 [[nodiscard]] inline Event strike_at(std::int64_t sample, int key, double velocity) noexcept {
@@ -121,9 +121,9 @@ template <class S>
 struct ShowSample {
   S* scene = nullptr;  ///< the scene whose call it is
   /// Before sample k's step: nothing.
-  void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept BDSM_NONBLOCKING {}
   /// After sample k: shown, y its doubles before their cast.
-  void end_sample(int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
+  void end_sample(int k, bool audited, std::span<const double> y) noexcept BDSM_NONBLOCKING {
     scene->show_sample(k, audited, y);
   }
 };
@@ -1007,7 +1007,7 @@ class ProxyScene final : public Scene<T> {
   static constexpr int kTop[10] = {99, 100, 101, 102, 103, 104, 105, 106, 107, 108};
 
   /// by_row: the strings sorted by host row (keys8_pedal's always are; the library's others are not: the
-  /// runner of bench/pm_threads asks).
+  /// runner of bench/bdsm_threads asks).
   static std::unique_ptr<Scene<T>> build(ProxyVariant v, const char* name, Length length, std::uint64_t seed,
                                          bool by_row = false) {
     auto s = std::unique_ptr<ProxyScene>(new ProxyScene());
@@ -1547,7 +1547,7 @@ class RetuneScene final : public Scene<T> {
 
   // The commit hook: string s takes its pending retune (its modes and K_bb, designed by apply()),
   // re-prepared as every hook leaves it.
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<RetuneScene*>(ctx);
     const auto i = static_cast<std::size_t>(s);
     if (self->pending_.data()[i] == 0) return;
@@ -1903,4 +1903,4 @@ template <class T>
   return entries;
 }
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21
