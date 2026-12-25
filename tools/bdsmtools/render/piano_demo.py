@@ -455,8 +455,8 @@ def write_index(out: Path, names: Iterable[str]) -> Path:
     text = [
         "# The whole piano: listening renders",
         "",
-        "Written by `uv run python -m bdsmtools.render.piano_demo`. Each take has a `.mid` (what is",
-        "played), a `.wav` (48 kHz, 24 bit, stereo: the two virtual mics), a `.png` (its",
+        "Written by `uv run python -m bdsmtools.render.piano_demo`. Each take has a `.mid` (what",
+        "is played), a `.wav` (48 kHz, 24 bit, stereo: the two virtual mics), a `.png` (its",
         "spectrogram) and a `.json` (its numbers). Levels compare between takes of the same gain,",
         "the scene's `output_gain_db`.",
         "",

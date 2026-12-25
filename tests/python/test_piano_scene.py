@@ -241,7 +241,7 @@ def test_piano_config_checks_across_fields(where: str, value: dict, field: str) 
 def test_the_string_dir_tolerance_is_the_stand_ins() -> None:
     """A direction 1e-10 off unit passes, as in board_standin.cpp's validate()."""
     P.piano_config({"type": "piano", "board": {"bridges": {"string_dir": [1.0 + 1e-10, 0.0]}}})
-    text = (REPO / "core" / "src" / "board_standin.cpp").read_text()
+    text = (REPO / "core/src/assemblies/board_standin.cpp").read_text()
     assert "std::fabs(s2 - 1.0) <= 1.0e-9" in text and P.STRING_DIR_TOLERANCE == 1e-9
 
 

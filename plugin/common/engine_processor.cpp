@@ -270,9 +270,9 @@ juce::PropertiesFile::Options EngineProcessor::settings_options() {
   o.ignoreCaseOfKeyNames = true;
   o.storageFormat = juce::PropertiesFile::storeAsXML;
 #if JUCE_LINUX
-  o.folderName = juce::String(".config/") + JucePlugin_Manufacturer;
+  o.folderName = juce::String(".config/") + kSettingsFolder;
 #else
-  o.folderName = JucePlugin_Manufacturer;
+  o.folderName = kSettingsFolder;
 #endif
   return o;
 }

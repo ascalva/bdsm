@@ -1,6 +1,6 @@
 # Code documentation
 
-How BDSM's code is documented. The goal: you can open any file, read it top to bottom, and
+How the code of the Bounded Dissipative Solver and Modeler (BDSM) is documented. The goal: you can open any file, read it top to bottom, and
 understand what it models, what each part does, why it is written the way it is, and what must not
 change. The model is the user's mind palace project: a header block on every file, an overview that
 teaches, section banners, a doc on every type, field and function, and a "why" comment at every

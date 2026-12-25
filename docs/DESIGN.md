@@ -1,4 +1,4 @@
-# Physical Modeling Engine — Design & Claude Code Brief
+# Bounded Dissipative Solver and Modeler (BDSM) — Design & Claude Code Brief
 
 Nov 29, 2026 · @Alberto Serrano-Calva
 
@@ -758,7 +758,7 @@ A reading list compiled from memory, not looked up for this brief: check year an
 Claude Code reads this file at the start of every session; keep it short and let DESIGN.md carry the detail.
 
 ```markdown
-# BDSM: working rules for Claude Code
+# Bounded Dissipative Solver and Modeler (BDSM): working rules for Claude Code
 
 Source of truth: docs/DESIGN.md. Its decisions change only through an ADR in
 docs/adr/NNNN-title.md that I approve.
