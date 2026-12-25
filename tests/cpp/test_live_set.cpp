@@ -980,6 +980,7 @@ RunConfig hammers_config(std::uint64_t seed, const char* precision, Run run) {
   cfg.precision = precision;
   cfg.seed = seed;
   cfg.ftz = seed % 2 == 0 && run != Run::modes;
+  cfg.holds_mode = run != Run::modes;
   cfg.segmentation = pm::t21::Segmentation{seed % 5 == 0 ? 7 : 128, seed % 4 == 0};
   cfg.audits = seed % 3 == 0 ? pm::t21::Audits::plain : pm::t21::Audits::drawn;
   return cfg;
