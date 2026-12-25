@@ -43,25 +43,25 @@ defaults:
     shell: bash
 
 jobs:
-  # Whether a run needs the Mac jobs. GitHub has few Macs, and their jobs wait longest: on 2026-12-23 many waited
-  # 40 minutes and then got none. So a pull request that changes documents alone leaves them out: files under
-  # docs/, and Markdown files at the top. One other file, or any doubt (no merge commit of this very head, an
-  # empty list, an error in this job), and they run, as they do on every push to main and every night. The Linux
-  # jobs run always: they check the documents too.
+  # Whether a run needs the jobs that build or run code. A pull request that changes documents alone, files under
+  # docs/ and Markdown files at the top, leaves them out: it runs `lint` and `python`, and no Mac. No job reads a
+  # document, and on 2026-12-23 five such pull requests held eighty places in the queue of those with code. One
+  # other file, or any doubt (no merge commit of this very head, an empty list, an error in this job), and every
+  # job runs, as on every push to main and every night. The jobs that ask here begin once this one has ended.
   changes:
     runs-on: ubuntu-24.04
     outputs:
-      macs: ${{ steps.decide.outputs.macs }}
+      code: ${{ steps.decide.outputs.code }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 2 # a pull request's merge commit and its two parents
-      - name: Do the Mac jobs run?
+      - name: Does it change more than documents?
         id: decide
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          macs=true
+          code=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$(git rev-parse HEAD^2)" = "$HEAD_SHA" ]; then
             list="$RUNNER_TEMP/changed"
             git diff --no-renames --name-only HEAD^1 HEAD > "$list"
@@ -69,10 +69,10 @@ jobs:
             documents=$(grep -cE '^(docs/.+|[^/]+\.md)$' "$list" || true)
             echo "This pull request changes $files files, $documents of them documents:"
             cat "$list"
-            if [ "$files" -gt 0 ] && [ "$documents" = "$files" ]; then macs=false; fi
+            if [ "$files" -gt 0 ] && [ "$documents" = "$files" ]; then code=false; fi
           fi
-          echo "The Mac jobs run: $macs"
-          echo "macs=$macs" >> "$GITHUB_OUTPUT"
+          echo "The jobs that build or run code run: $code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
   lint:
     runs-on: ubuntu-24.04
@@ -103,6 +103,8 @@ jobs:
 
   build-test:
     name: build-test (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -128,8 +130,11 @@ jobs:
         run: |
           if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
           cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
+      # Four compile jobs, not the build preset's eight, as in the sanitizers' job and for its reason. GCC takes
+      # 2.4 to 3.1 GB for each of T21's large tests (GCC 16, 2026-12-24), and on this 16 GB runner a build of
+      # eight at once was ended in the middle of them (exit code 143, PR #75).
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
+        run: cmake --build --preset ${{ matrix.preset }} -j 4
       # The platform facts the P6 plan reads from this log (tests/cpp/pool_facts.cpp, the P6 plan's
       # P6.1): facts, not checks, so the step never fails the job (ctest's pool_facts_smoke runs the
       # tool). On macOS also the compiler facts of each installed Xcode 26 clang (function effects).
@@ -180,7 +185,7 @@ jobs:
   build-test-mac:
     name: build-test (${{ matrix.name }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.macs != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       matrix:
         include:
@@ -193,6 +198,8 @@ jobs:
 
   sanitizers:
     name: sanitizers (${{ matrix.shard }}/4)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     # Debug ASan, its tests split across four runners. A shard's time is its build, 12 to 20 minutes, and then
     # its tests' whole work over the runner's 4 vCPUs, with the threaded tests (RUN_SERIAL) alone after the
@@ -248,6 +255,8 @@ jobs:
           ctest --preset asan -j "$(nproc)" -I "$k,,4"
 
   rtsan:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -315,7 +324,7 @@ jobs:
   # so mutant W8 is the Linux job's. No JUCE here.
   macos-pools:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.macs != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -399,7 +408,8 @@ jobs:
   # T21's joint scenes at the same P, the claim order, the protocol's mutants' checks on them
   # (test_t21_joint, test_t21_joint_mutants) and the misuse fuzz with threads (test_multi_cluster); the
   # scenes whose strings are units or split, each at every P (test_t21); jobs of two kinds in one block
-  # (test_pool). The pools' (the P6 plan, P6.1), each with a
+  # (test_pool); and the protocol's jobs in chosen orders, a participant at a time (test_turns): whether
+  # handing a turn over orders all that the threads share. The pools' (the P6 plan, P6.1), each with a
   # TIMEOUT: the platform parts' threaded cases, the block pool's cases on both pools (RUN_SERIAL;
   # BlockPool<SpinWait> at P <= 4, OfflinePool in the identity case at P = 2 and 4), the real-time pool's
   # (P6.2: RealtimePool<TimedSpin> at P <= 4, its rules and the budget), the engine facade's with an
@@ -408,6 +418,8 @@ jobs:
   # and bench tools' smoke runs. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a runner's
   # kernel may exceed.
   tsan:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -439,6 +451,8 @@ jobs:
   # default (decided 2026-12-07), so every other job builds double; this one keeps float compiling
   # and passing the whole ctest suite.
   float:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -453,6 +467,8 @@ jobs:
       - run: ctest --preset float
 
   embedded-m7:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -513,7 +529,7 @@ jobs:
   python-mac:
     name: python (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.macs != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       matrix:
         os: [macos-15]
@@ -525,6 +541,8 @@ jobs:
   # and the fast pytest suite against it. Linux only; the python job covers the default (double)
   # build on both OSes.
   python-float:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -542,6 +560,8 @@ jobs:
       - run: uv run --no-sync pytest -m "not slow"
 
   bench:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -571,13 +591,14 @@ jobs:
   #                   through the serial executors. The preset runs four at once (this runner's 4 vCPUs)
   #   pool-double-1   T21's Leg A through the test pool's threads, each scene with its 8 seeds at P = 1-8 (above
   #   pool-double-2   the vCPUs under ParkWait), in double and in float; half the library's 42 scenes a job
-  #   pool-float-1    (PM_T21_PART)
+  #   pool-float-1    (PM_T21_PART). In each also half the scenes in 8 drawn orders (the turns pool)
   #   pool-float-2
   #   pool-rest       the other threaded ones, each alone (RUN_SERIAL): the jobs of several clusters, T4 under
-  #                   threads with 1000 scenes, the configuration fuzz with its hosts in jobs, and the pools'
-  #                   random lives at length (lives_full_pool_*, about 10 minutes; macos-pools runs them on
-  #                   macOS). Its filter takes every full_pool test the four do not, so none that is added
-  #                   falls between the jobs
+  #                   threads with 1000 scenes, the configuration fuzz with its hosts in jobs, small jobs in
+  #                   chosen orders (the turns pool, whose turns are quick only on a free machine), and the
+  #                   pools' random lives at length (lives_full_pool_*, about 10 minutes; macos-pools runs
+  #                   them on macOS). Its filter takes every full_pool test the four do not, so none that is
+  #                   added falls between the jobs
   fuzz-full:
     name: fuzz-full (${{ matrix.name }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -607,6 +628,8 @@ jobs:
   # its AGPLv3 option, like the project.
   plugins:
     name: plugins (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -722,7 +745,7 @@ jobs:
   plugins-mac:
     name: plugins (${{ matrix.name }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.macs != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       matrix:
         include:
@@ -737,6 +760,8 @@ jobs:
   # callback, and rtsan_canary checks that a violation there is reported. Sanitized builds
   # never build the plugin binaries (cmake/PmPlugin.cmake).
   plugins-rtsan:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
