@@ -1560,8 +1560,9 @@ short sums of its strings. The live set stays, and so does the placing of the ke
 
 ### 4.5 Contacts
 
-**Amended 2026-12-23 by ADR-0016 (not built yet).** Every key solves its own hammer and its
-own dampers with its strings, before the participants meet at the bridge. In 4.3's schedules
+**Amended 2026-12-23 by ADR-0016 (built in M3 but for the place: each hammer is solved by itself,
+those of the keys without small steps still one after the other on the solver's thread).** Every key
+solves its own hammer and its own dampers with its strings, before the participants meet at the bridge. In 4.3's schedules
 contacts and small steps then belong to the strings' phase; the joint solve on the solver's
 thread stays only for touches close to the bridge.
 
@@ -1613,7 +1614,7 @@ where it runs and what it scans, not what it computes.
 
 ### 4.6 Sub-stepped keys (ADR-0002 §6, built in A6)
 
-**Amended 2026-12-23 by ADR-0016 (not built yet).** A key that is being played is one unit:
+**Amended 2026-12-23 by ADR-0016 (built in M3 for the keys in small steps).** A key that is being played is one unit:
 its strings, its hammer, its small steps, run once. The passes described here stay in the
 code for touches close to the bridge, and their loop as the general means of requirement 5.
 
@@ -1689,7 +1690,7 @@ fixes).
   Later, if ticks dominate a worst block: the per-string parts of a tick (a damper's $Z_s$,
   $G$, $Y$) are items and can go to row owners; the rank-one updates stay serial.
 
-**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (not built yet).** Within a plan no
+**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (the last built in M3).** Within a plan no
 tick changes the host's matrix, so the host updates above fall away. New numbers for a
 string's modes are computed by the participant that owns the string, as units of a tick job
 that is due at its own tick.

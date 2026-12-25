@@ -164,10 +164,21 @@
 // bridge, whatever its own steps. The partial's own frequency and loss do not change, nor does what the end
 // does at rest, and the force that a blow sends to the bridge comes nearer to the string's as it is.
 //
+// The added partial (ADR-0016). A bank for a string on a bridge holds one mode more than the partials above:
+// the first one left out, number N + 1 (string_bank_modes). Nobody hears it, it dies by 60 dB in 2 ms. It is
+// there for what touches the string. With N partials a push at one point reaches the bridge's end a little in
+// the sample in which it happens (0.1% as a rule, 7% on C8), where on the string a wave would need several.
+// The added partial stands for the ones left out and takes that share away: its weight at every point that is
+// touched is the number that makes the share zero (CBString::prepare(), cb_string.hpp), not the sine there.
+// Its coupling to the bridge is the physical one. It lies at most at 0.42 of the bridge's rate, since near
+// half the rate a partial's mean speed over a sample goes to zero and it could cancel nothing. A string
+// without any loss gets it without one (tests that close an energy balance to rounding).
+//
 // Not here: the bank's update and each mode's coefficients (modal_bank.hpp, mode_design.hpp); the
-// Craig-Bampton component itself (cb_string.hpp); a damper's coefficient from its T60 and its wiring
-// (dampers.hpp: damper_c_for_t60, configure_damper); the keys' tables (piano_tables.hpp); the same scaling on
-// the board's side (ADR-0004's question 10); longitudinal modes (DESIGN.md: later).
+// Craig-Bampton component itself, and the added partial's weights (cb_string.hpp); a damper's coefficient
+// from its T60 and its wiring (dampers.hpp: damper_c_for_t60, configure_damper); the keys' tables
+// (piano_tables.hpp); the same scaling on the board's side (ADR-0004's question 10); longitudinal modes
+// (DESIGN.md: later).
 
 #include <cmath>
 #include <numbers>
@@ -281,6 +292,31 @@ double string_mode_decay(const StringPhysics& s, int n) noexcept;
 ///
 /// Test: "string_mode_count keeps no mode when the fundamental does not fit".
 int string_mode_count(const StringPhysics& s, double fs) noexcept;
+/// The modes a string's bank holds when its bridge is stepped at fs: the partials it keeps there
+/// (string_mode_count) and the added one (the overview, "The added partial"). 0 where it keeps none.
+int string_bank_modes(const StringPhysics& s, double fs) noexcept;
+
+/// A mode's pole: its frequency [Hz] and its decay rate [1/s].
+struct StringPole {
+  double freq_hz = 0.0;
+  double decay_per_s = 0.0;
+};
+/// How far the string gives way under a steady push of 1 N at x, spread over a felt of half length h (both as
+/// fractions of L), its ends held [m/N]: sum_n w_n^2 / (m_n omega_n^2) over the first 2,000 partials, w_n the
+/// shapes' averages over the felt. For a rod, a bass string that hardly bends stiffly, a flexible string's:
+/// (x (1 - x) - h / 3) L / T, whose first part is a point's. Plan time.
+double string_give(const StringPhysics& s, double x, double h) noexcept;
+
+/// The added partial's decay rate [1/s]: 60 dB in 2 ms, ln(1000) / 0.002.
+inline constexpr double kAddedDecay = 3453.8776394910684;
+/// Where the added partial lies at most, as a share of the bridge's rate.
+inline constexpr double kAddedMaxShare = 0.42;
+/// The added partial's pole, from the first partial that the string leaves out (its frequency and its own
+/// decay) and the bridge's rate [Hz]. Test: "the added partial lies above the string's own and dies within
+/// two milliseconds".
+inline StringPole string_added_pole(double freq_hz, double decay_per_s, double bridge_fs) noexcept {
+  return {std::fmin(freq_hz, kAddedMaxShare * bridge_fs), decay_per_s > 0.0 ? kAddedDecay : 0.0};
+}
 /// Tension that tunes the flexible string to f0_hz with the given geometry (its stiff first
 /// partial then sits at f0_hz sqrt(1 + B)).
 ///
@@ -327,26 +363,36 @@ bool string_span_wound(const StringPhysics& s, double x, double h) noexcept;
 /// is the partial's shape there (string_partial). Also invalid_argument for more positions than the bank has
 /// ports, a position on a rod's bare end, or a mass that is not positive. The other ports' weights are not
 /// touched; prepare() is not called (the caller's, or configure_cb_string's through the string's).
+/// With added_fs > 0, the rate of the string's bridge [Hz], the bank's last mode is the added partial.
 /// Plan time.
 template <class T>
-Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
-                              std::span<const double> positions) noexcept {
+Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s, std::span<const double> positions,
+                              double added_fs = 0.0) noexcept {
   const int n_modes = bank.modes();
   // 1. Refuse what the bank cannot take, before anything is written.
   if (static_cast<int>(positions.size()) > bank.ports()) return Status::invalid_argument;
   for (const double x : positions)
     if (!std::isfinite(x) || (s.rod && !string_span_wound(s, x, 0.0))) return Status::invalid_argument;
+  const auto partial = [&](int n) noexcept {  // partial n, the last one with the added partial's pole
+    StringPartial p = string_partial(s, n);
+    if (added_fs > 0.0 && n == n_modes) {
+      const StringPole a = string_added_pole(p.freq_hz, p.decay_per_s, added_fs);
+      p.freq_hz = a.freq_hz;
+      p.decay_per_s = a.decay_per_s;
+    }
+    return p;
+  };
   // 2. The check pass: every mode designs, or the first failure's status returns with nothing written.
   for (int k = 0; k < n_modes; ++k) {  // check pass: nothing is written until every mode designs
     ModeCoeffs c;
-    const StringPartial p = string_partial(s, k + 1);
+    const StringPartial p = partial(k + 1);
     if (const Status st = design_resonant_mode(p.freq_hz, p.decay_per_s, p.mass_kg, bank.fs(), c);
         st != Status::ok)
       return st;
   }
   // 3. The write pass: the same designs again (they succeed now), and the point weights.
   for (int k = 0; k < n_modes; ++k) {
-    const StringPartial p = string_partial(s, k + 1);
+    const StringPartial p = partial(k + 1);
     ModeCoeffs c;
     (void)design_resonant_mode(p.freq_hz, p.decay_per_s, p.mass_kg, bank.fs(), c);
     bank.set_mode(k, c);
@@ -380,28 +426,41 @@ inline double bridge_end_level(double freq_hz, double bridge_fs) noexcept {
 /// positions must hold exactly interior_ports() entries (else invalid_argument); psi_i = x_i. The
 /// constants are the overview's, written as those expressions (a test compares M_bb and K_bb with ==); each
 /// beta weight is M_qb,n times bridge_end_level at bridge_fs [Hz], the bridge's rate. The keys pass theirs.
-/// Without it the weights are the reduced model's own, for whoever wants that model alone.
+/// Without it the weights are the reduced model's own, for whoever wants that model alone. A bank of
+/// string_bank_modes(s, bridge_fs) modes takes the added partial as its last one, and the string is told so
+/// (CBString::set_added_mode, with the steps it takes in a sample of the bridge).
 /// Returns prepare()'s status (not_ready for a string that is not initialized). Plan time.
 template <class T>
 Status configure_cb_string(CBString<T>& str, const StringPhysics& s, std::span<const double> positions,
                            double bridge_fs = 0.0) noexcept {
   if (static_cast<int>(positions.size()) != str.interior_ports()) return Status::invalid_argument;
   ModalBank<T>& bank = str.bank();
+  const int kept = bridge_fs > 0.0 ? string_mode_count(s, bridge_fs) : 0;
+  const bool added = kept > 0 && bank.modes() == kept + 1;
   // 1. The fixed-interface modes and the interior point weights.
-  if (Status st = configure_string_modes(bank, s, positions); st != Status::ok) return st;
+  if (Status st = configure_string_modes(bank, s, positions, added ? bridge_fs : 0.0); st != Status::ok)
+    return st;
   // 2. Beta's weights M_qb,n = mu L (-1)^(n+1) / (n pi), or a rod's, signs alternating: the sign pattern
   //    decides how much of an interior force reaches the bridge within a step ("Craig-Bampton coupling G
   //    matches the analytic constraint-mode series" fails on a pattern of one sign). Each at its level for
   //    the bridge's rate.
   for (int k = 0; k < bank.modes(); ++k) {
     const StringPartial p = string_partial(s, k + 1);
-    bank.set_weight(str.beta_port(), k, p.boundary_kg * bridge_end_level(p.freq_hz, bridge_fs));
+    const double freq = added && k == kept ? string_added_pole(p.freq_hz, 0.0, bridge_fs).freq_hz : p.freq_hz;
+    bank.set_weight(str.beta_port(), k, p.boundary_kg * bridge_end_level(freq, bridge_fs));
   }
   // 3. M_bb = mu L / 3 (or a rod's), K_bb = T / L, and psi_i = x_i; then the string's prepare(), which checks
   //    them. A straight line has no slope that varies, so what the rod adds leaves K_bb and psi as they are.
   str.set_boundary(string_end_mass_kg(s), s.tension_n / s.length_m);
   for (std::size_t i = 0; i < positions.size(); ++i) str.set_psi(static_cast<int>(i), positions[i]);
-  return str.prepare();
+  if (Status st = str.set_added_mode(added ? static_cast<int>(std::lround(bank.fs() / bridge_fs)) : 0);
+      st != Status::ok)
+    return st;
+  Status st = str.prepare();
+  // 4. Which points keep their touches (CBString::limit_give).
+  for (std::size_t i = 0; added && st == Status::ok && i < positions.size(); ++i)
+    st = str.limit_give(static_cast<int>(i), CBString<T>::kMaxGive * string_give(s, positions[i], 0.0));
+  return st;
 }
 
 // ===========================================================================================================
@@ -474,11 +533,24 @@ struct SpanSigns {
 /// once. So the free signs are turned one after the other, each time the one that brings G nearest to zero,
 /// until none helps. G is then at most 0.35% on half of the piano's damped keys and 4% on any, at 44.1
 /// to 96 kHz (in a key that takes K sub-steps the cosine is the sub-step's, of pi f_n / (K fs)).
-/// (ADR-0016 will add a partial that takes the rest.)
+/// (The added partial takes the rest.)
 ///
 /// The signs are chosen at 48 kHz, whatever rate the string will be stepped at, so that a string's row of
 /// numbers does not depend on the rate; at 44.1 to 96 kHz they serve as well. Plan time.
 SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept;
+
+/// The refusals set_span_port and set_loss_span_port share, and h, half the felt's length as a fraction of L:
+/// invalid_argument for a bad port, a position or width that is not finite, a negative width (each bound
+/// written !(x >= 0), so a NaN fails it), or a span that reaches past either end, or off a rod's winding.
+template <class T>
+Status span_half(const CBString<T>& str, const StringPhysics& s, int port, double position, double width_m,
+                 double& h) noexcept {
+  if (port < 0 || port >= str.interior_ports() || !std::isfinite(position) || !(width_m >= 0.0) ||
+      !std::isfinite(width_m))
+    return Status::invalid_argument;
+  h = 0.5 * width_m / s.length_m;
+  return string_span_wound(s, position, h) ? Status::ok : Status::invalid_argument;
+}
 
 /// Put interior port `port` of a configured string on a contact of width_m [m] centred at `position` (a
 /// fraction of L) that pushes the string, a hammer's felt: its modal weights become the
@@ -493,21 +565,17 @@ SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noex
 template <class T>
 Status set_span_port(CBString<T>& str, const StringPhysics& s, int port, double position,
                      double width_m) noexcept {
-  // 1. Refuse, changing nothing: a bad port, a position or width that is not finite, a negative width
-  //    (each bound written !(x >= 0), so a NaN fails it), then a span reaching past either end.
-  if (port < 0 || port >= str.interior_ports() || !std::isfinite(position) || !(width_m >= 0.0) ||
-      !std::isfinite(width_m))
-    return Status::invalid_argument;
-  const double h = 0.5 * width_m / s.length_m;
-  if (!string_span_wound(s, position, h)) return Status::invalid_argument;
-  // 2. The span-averaged weights; psi, linear in x, averages to the centre.
+  double h = 0.0;
+  if (const Status st = span_half(str, s, port, position, width_m, h); st != Status::ok) return st;
+  // The span-averaged weights; psi, linear in x, averages to the centre.
   ModalBank<T>& bank = str.bank();
   for (int k = 0; k < bank.modes(); ++k) {
     const StringPartial p = string_partial(s, k + 1);
     bank.set_weight(port, k, span_averaged_weight(p.wave, p.phase, position, h));
   }
   str.set_psi(port, position);
-  return str.prepare();
+  if (const Status st = str.prepare(); st != Status::ok) return st;
+  return str.limit_give(port, CBString<T>::kMaxGive * string_give(s, position, h));
 }
 
 /// set_span_port for a loss that resists the string along the whole span, a damper's felt: the weights are
@@ -521,14 +589,15 @@ Status set_span_port(CBString<T>& str, const StringPhysics& s, int port, double 
 template <class T>
 Status set_loss_span_port(CBString<T>& str, const StringPhysics& s, int port, double position,
                           double width_m) noexcept {
-  if (const Status st = set_span_port(str, s, port, position, width_m); st != Status::ok) return st;
-  const double h = 0.5 * width_m / s.length_m;
+  double h = 0.0;
+  if (const Status st = span_half(str, s, port, position, width_m, h); st != Status::ok) return st;
   const SpanSigns signs = span_rms_signs(s, position, h);
   ModalBank<T>& bank = str.bank();
   for (int k = 0; k < bank.modes(); ++k) {
     const StringPartial p = string_partial(s, k + 1);
     bank.set_weight(port, k, signs.of(k + 1) * span_rms_weight(p.wave, p.phase, position, h));
   }
+  str.set_psi(port, position);
   return str.prepare();
 }
 

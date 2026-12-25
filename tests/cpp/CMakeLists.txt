@@ -527,6 +527,8 @@ else()
 endif()
 
 pm_add_test(test_modal_bank test_modal_bank.cpp)
+pm_add_test(test_local_touch test_local_touch.cpp)
+target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.
 pm_add_test(test_mode_roles test_mode_roles.cpp)
 pm_add_test(test_mode_column test_mode_column.cpp)

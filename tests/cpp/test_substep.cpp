@@ -453,11 +453,16 @@ TEST_CASE("Sub-stepping: a capped inner solve is counted and stays passive", "[s
 // The contact pulse against the same key at the single rate K fs (ADR-0002 9.4): the step-mean
 // force of each host step (the telemetry of a sub-stepped key) against the mean of the K samples
 // of the single-rate key within 1e-4 of the peak, and the contact's duration to a sub-step (6.8:
-// K = 2 reproduces the 96 kHz contact; PROGRESS "Contact aliasing": 1.094 ms).
+// K = 2 reproduces the 96 kHz contact; PROGRESS "Contact aliasing": 1.094 ms). The strings carry no added
+// partial: it lies where the bridge's rate allows (ADR-0016), 20 kHz here and 23 kHz at 96 kHz, and with it
+// the two forces differ by 0.8% (K = 2) and 1.1% (K = 4) of the peak: checked within 1.5%.
 TEST_CASE("Sub-stepping: the contact pulse matches the single rate at K fs", "[substep][pulse]") {
-  for (int K : {2, 4}) {
+  for (int K : {2, 4, -2, -4}) {  // -K: K sub-steps, with the added partial
+    const bool added = K < 0;
+    K = std::abs(K);
     pm::StringKeySpec fast = top_key(96, 48000.0 * K, 1, 0);
     pm::StringKeySpec sub = top_key(96, 48000.0, 1, K);
+    fast.added_partial = sub.added_partial = added;
     fast.hammer.width_m = sub.hammer.width_m = 0.0;  // M2's point contact
     Key<double> a = make_key<double>(fast);
     Key<double> b = make_key<double>(sub);
@@ -490,10 +495,10 @@ TEST_CASE("Sub-stepping: the contact pulse matches the single rate at K fs", "[s
       pk = std::max(pk, static_cast<double>(fb[n]));
       worst = std::max(worst, std::fabs(static_cast<double>(fb[n]) - mean));
     }
-    INFO("K " << K << " peak " << pk << " worst " << worst << " contact " << on_substeps
-              << " sub-steps against " << on_samples << " samples at K fs");
+    INFO("K " << K << " added partial " << added << " peak " << pk << " worst " << worst << " contact "
+              << on_substeps << " sub-steps against " << on_samples << " samples at K fs");
     CHECK(pk > 50.0);
-    CHECK(worst <= 1e-4 * pk);
+    CHECK(worst <= (added ? 1.5e-2 : 1e-4) * pk);
     CHECK(std::abs(on_substeps - on_samples) <= 1);
   }
 }
@@ -521,8 +526,9 @@ TEST_CASE("Sub-stepping: the selection rule over the measured table", "[substep]
       }
     }
   }
-  // At 48 kHz and 1 dB the top keys are sub-stepped (ADR-0002 6.7: A7 needed K = 5).
-  CHECK(pm::substep_count(105, 48000.0) >= 3);
+  // At 48 kHz and 1 dB the top keys are sub-stepped (ADR-0002 6.7: A7 needed K = 5; with ADR-0016's added
+  // partial and the felts of 2026-12-24 it needs 2).
+  CHECK(pm::substep_count(105, 48000.0) >= 2);
   CHECK(pm::substep_count(108, 48000.0) >= 2);
   // Outside the table: the nearest rate's sub-step rate is kept.
   CHECK(pm::substep_count(105, 24000.0) >= pm::substep_count(105, 48000.0));

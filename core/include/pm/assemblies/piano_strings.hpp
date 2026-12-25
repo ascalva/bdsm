@@ -54,6 +54,7 @@
 // Not here: how a retune at control rate will recompute a string's rows (milestone 4); what the numbers
 // should be for a real piano (the calibration of milestone 10).
 
+#include <cmath>
 #include <cstddef>
 #include <span>
 
@@ -79,6 +80,7 @@ struct PianoString {
   double damper_psi = 0.0;              ///< ... at the damper's felt
   double pickup_psi = 0.0;              ///< ... at the pickup
   double damper_full_kg_s = 0.0;        ///< the damper's c at rest on the string [kg/s]; 0 without a damper
+  double hammer_give_m_n = 0.0;         ///< how far the string gives way at the hammer per newton [m/N]
   std::span<double> freq_hz;            ///< f_n [Hz], strictly rising
   std::span<double> decay_per_s;        ///< sigma_n [1/s], >= 0
   std::span<double> mass_kg;            ///< m_n [kg], > 0
@@ -93,14 +95,21 @@ struct PianoString {
 
 /// The first thing that keeps `row` from being a string ("modes", "freq_hz", "decay_per_s", "mass_kg",
 /// "boundary_kg", "hammer", "damper", "pickup", "boundary_mass_kg", "boundary_stiffness_n_m", "psi",
-/// "damper_full_kg_s"), or null: no partial or spans of different lengths; a value that is not finite or out
-/// of the range its field gives. Whether the numbers make a passive string (its mass matrix positive
-/// definite) is CBString::prepare()'s check, when it is built. Plan time.
+/// "damper_full_kg_s", "hammer_give_m_n"), or null: no partial or spans of different lengths; a value that is
+/// not finite or out of the range its field gives. Whether the numbers make a passive string (its mass matrix
+/// positive definite) is CBString::prepare()'s check, when it is built. Plan time.
 [[nodiscard]] const char* invalid_field(const PianoString& row) noexcept;
 
 /// How many of the row's partials a piano at sample rate fs_hz keeps: those below 0.45 fs_hz, counted from
-/// the first (they rise). 0 for a rate that is not finite and positive. Plan time.
+/// the first (they rise), but for the row's last, which is there for a string that keeps all the others: a
+/// string's bank takes the first partial it leaves out as its added one (string_modes.hpp). 0 for a rate that
+/// is not finite and positive. Plan time.
 [[nodiscard]] int piano_string_modes(const PianoString& row, double fs_hz) noexcept;
+/// The modes of that string's bank: the partials it keeps and the added one; 0 where it keeps none.
+[[nodiscard]] inline int piano_bank_modes(const PianoString& row, double fs_hz) noexcept {
+  const int n = piano_string_modes(row, fs_hz);
+  return n > 0 ? n + 1 : 0;
+}
 
 /// The rows of a whole piano, one per key, unison string and polarization (0 vertical, 1 horizontal). It owns
 /// no memory: its rows view the arena init() carved them from, which must outlive the table's use. Plan time,
@@ -119,9 +128,10 @@ class PianoStringTable {
   static std::size_t required_bytes(const PianoSpec& spec) noexcept;
 
   /// Room for every string of the keys present in `spec`, each row as long as the formulas give it partials
-  /// (below the string's max_freq_hz and 0.45 kMaxFsHz, at most its max_modes), all zero. The rows of the
-  /// other strings are empty. out_of_memory for an arena too small, and invalid_argument for a spec without a
-  /// partial, leave the table empty.
+  /// (below the string's max_freq_hz and 0.45 kMaxFsHz, at most its max_modes) and one more, the first that
+  /// is left out at every rate (piano_string_modes), all zero. The rows of the other strings are empty.
+  /// out_of_memory for an arena too small, and invalid_argument for a spec without a partial, leave the table
+  /// empty.
   Status init(Arena& arena, const PianoSpec& spec) noexcept;
 
   /// The row of key `key` (0 .. 87), unison string `unison` (0 .. 2), polarization `polarization` (0, 1):
@@ -176,48 +186,55 @@ struct PianoStringPorts {
   }
 };
 
-/// Make `str` (initialized: its modes at most the row's, its interior ports ports.count, its rate the rate it
-/// will be stepped at) the string of `row`: every mode pole-matched at the string's rate
-/// (design_resonant_mode), the port weights, those at the bridge at their level for the rate bridge_fs [Hz]
-/// of the bridge (bridge_end_level), the boundary constants, and with a damper port the dashpot at rest on
-/// the string, its weights scaled for the trapezoidal rule where `compensate_warping` asks
-/// (warp_compensate_port says why). Then prepare(). Returns the first refusal: invalid_argument for a string
-/// or a row that does not fit or a mode that cannot be designed, unstable where the row's masses are no
-/// string's. A refusal leaves the string partly written: build it again. Plan time.
+/// Make `str` (initialized: one mode more than piano_string_modes keeps of the row at bridge_fs, its interior
+/// ports ports.count, its rate the rate it will be stepped at, a whole multiple of bridge_fs) the string of
+/// `row`: every mode pole-matched at the string's rate (design_resonant_mode), the last one the added partial
+/// (string_added_pole, CBString::set_added_mode), the port weights, those at the bridge at their level for
+/// the rate bridge_fs [Hz] of the bridge (bridge_end_level), the boundary constants, and with a damper port
+/// the dashpot at rest on the string, its weights scaled for the trapezoidal rule where `compensate_warping`
+/// asks (warp_compensate_port says why). Then prepare(). Returns the first refusal: invalid_argument for a
+/// string or a row that does not fit or a mode that cannot be designed, unstable where the row's masses are
+/// no string's. A refusal leaves the string partly written: build it again. Plan time.
 template <class T>
 Status configure_piano_string(CBString<T>& str, const PianoString& row, const PianoStringPorts& ports,
                               double bridge_fs, bool compensate_warping) noexcept {
   ModalBank<T>& bank = str.bank();
-  if (!str.initialized() || str.interior_ports() != ports.count || bank.modes() > row.modes())
+  const int kept = piano_string_modes(row, bridge_fs);
+  if (!str.initialized() || str.interior_ports() != ports.count || kept < 1 || bank.modes() != kept + 1)
     return Status::invalid_argument;
   // 1. The modes and what each does at every port. Partial k + 1 is mode k.
   const int beta = str.beta_port();
   for (int k = 0; k < bank.modes(); ++k) {
     const auto n = static_cast<std::size_t>(k);
     ModeCoeffs c;
-    if (const Status st =
-            design_resonant_mode(row.freq_hz[n], row.decay_per_s[n], row.mass_kg[n], bank.fs(), c);
+    const StringPole p = k < kept ? StringPole{row.freq_hz[n], row.decay_per_s[n]}
+                                  : string_added_pole(row.freq_hz[n], row.decay_per_s[n], bridge_fs);
+    if (const Status st = design_resonant_mode(p.freq_hz, p.decay_per_s, row.mass_kg[n], bank.fs(), c);
         st != Status::ok)
       return st;
     bank.set_mode(k, c);
     bank.set_weight(0, k, row.hammer[n]);
     if (ports.pickup >= 0) bank.set_weight(ports.pickup, k, row.pickup[n]);
     if (ports.damper >= 0) bank.set_weight(ports.damper, k, row.damper[n]);
-    bank.set_weight(beta, k, row.boundary_kg[n] * bridge_end_level(row.freq_hz[n], bridge_fs));
+    bank.set_weight(beta, k, row.boundary_kg[n] * bridge_end_level(p.freq_hz, bridge_fs));
   }
   // 2. The bridge end.
   str.set_boundary(row.boundary_mass_kg, row.boundary_stiffness_n_m);
   str.set_psi(0, row.hammer_psi);
   if (ports.pickup >= 0) str.set_psi(ports.pickup, row.pickup_psi);
   // 3. The damper: its port made the dashpot's before prepare(), its weights scaled from the modes as
-  // designed
-  //    at this string's step; its coefficient after prepare(), which the elimination needs.
+  //    designed at this string's step; its coefficient after prepare(), which the elimination needs.
   if (ports.damper >= 0) {
     str.set_psi(ports.damper, row.damper_psi);
     if (const Status st = str.set_dashpot_port(ports.damper); st != Status::ok) return st;
     if (compensate_warping) warp_compensate_port(bank, ports.damper);
   }
+  if (const Status st = str.set_added_mode(static_cast<int>(std::lround(bank.fs() / bridge_fs)));
+      st != Status::ok)
+    return st;
   if (const Status st = str.prepare(); st != Status::ok) return st;
+  if (const Status st = str.limit_give(0, CBString<T>::kMaxGive * row.hammer_give_m_n); st != Status::ok)
+    return st;
   return ports.damper >= 0 ? str.set_dashpot(row.damper_full_kg_s) : Status::ok;
 }
 

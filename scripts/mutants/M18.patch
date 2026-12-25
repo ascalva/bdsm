@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -4922,7 +4922,8 @@
+@@ -5025,7 +5025,8 @@
        dissipated += dd;
        damper += dd;
      }

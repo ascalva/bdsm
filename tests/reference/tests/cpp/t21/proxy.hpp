@@ -126,7 +126,12 @@ struct ProxyPiano {
       }
     }
     typename StringLayout<T>::Capacity lc{static_cast<int>(recs.size()), 0, 3};
-    for (const Rec& r : recs) lc.modes += string_mode_count(r.sp, kSceneFs);
+    // The piano's strings have the added partial. With a pedal they go without, so that its dampers change
+    // the bridge's matrix (ProxyVariant::keys8_pedal).
+    const auto modes_of = [pedal](const StringPhysics& sp) {
+      return pedal ? string_mode_count(sp, kSceneFs) : string_bank_modes(sp, kSceneFs);
+    };
+    for (const Rec& r : recs) lc.modes += modes_of(r.sp);
     typename Cluster<T>::Capacity cap{.banks = 1 + n_hammers,
                                       .strings = static_cast<int>(recs.size()),
                                       .ports = n_hammers + 2 * n_contacts,
@@ -182,11 +187,15 @@ struct ProxyPiano {
     std::vector<int> sidx(89 * 3 * 2, -1);
     for (const Rec& r : recs) {
       auto str = std::make_unique<CBString<T>>();
-      const int m = string_mode_count(r.sp, kSceneFs);
+      const int m = modes_of(r.sp);
       const bool port = r.dk.has_damper;
       if (str->init(layout, m, port ? 2 : 1, kSceneFs) != Status::ok) return;
       const double pos[2] = {r.strike, r.dk.position};
-      if (configure_cb_string(*str, r.sp, std::span<const double>(pos, port ? 2 : 1)) != Status::ok) return;
+      // The bridge's rate brings the added partial, and the level of the end weights that belongs to that
+      // rate (string_modes.hpp). The pedal's strings have neither.
+      if (configure_cb_string(*str, r.sp, std::span<const double>(pos, port ? 2 : 1),
+                              pedal ? 0.0 : kSceneFs) != Status::ok)
+        return;
       const int idx = cluster.add_string(str.get(), board_bank, port_of(r), 1.0);
       if (idx < 0) return;
       if (port) {
