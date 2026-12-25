@@ -376,7 +376,8 @@ TEST_CASE("T5 no allocation in sub-stepped keys and chords", "[rt][T5][substep]"
   for (int k = 0; k < 3; ++k) {
     cs.key[k] = pm::default_piano_key(notes[k], fs);
     cs.key[k].substeps = k == 0 ? 0 : 3;
-    cs.segment[k] = 14;  // one segment: the passes re-solve the host-rate key's contacts
+    cs.key[k].added_partial = false;  // so that there are passes
+    cs.segment[k] = 14;               // one segment: the passes re-solve the host-rate key's contacts
   }
   pm::HeapArena chord_arena(pm::KeyChord<pm::sample_t>::required_bytes(cs));
   auto chord = std::make_unique<pm::KeyChord<pm::sample_t>>();
@@ -544,6 +545,7 @@ TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the
       for (int k = 0; k < 8; ++k) {
         cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
         cs.key[k].substeps = ks[k];
+        cs.key[k].added_partial = false;  // so that there are passes: the worst case is theirs
         cs.key[k].hammer.felt_lambda_s_m = 1.0;
         cs.segment[k] = 14;
       }

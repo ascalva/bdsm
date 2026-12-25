@@ -25,10 +25,10 @@ namespace {
 constexpr std::size_t kRowArrays = 7;
 
 /// The partials unison string `unison` of `key` has below its own max_freq_hz, at most its max_modes, and no
-/// more than a piano at the table's highest rate could keep. What a lower rate leaves out of them is
-/// piano_string_modes' to say.
+/// more than a piano at the table's highest rate could keep, and the first one beyond. What a lower rate
+/// leaves out of them is piano_string_modes' to say.
 int partials(const StringKeySpec& key, int unison, int polarization) noexcept {
-  return string_mode_count(StringKey<double>::polarized(key, unison, polarization),
+  return string_bank_modes(StringKey<double>::polarized(key, unison, polarization),
                            PianoStringTable::kMaxFsHz);
 }
 
@@ -71,6 +71,7 @@ const char* invalid_field(const PianoString& row) noexcept {
   for (const double psi : {row.hammer_psi, row.damper_psi, row.pickup_psi})
     if (!(psi >= 0.0 && psi <= 1.0)) return "psi";
   if (!(row.damper_full_kg_s >= 0.0) || !std::isfinite(row.damper_full_kg_s)) return "damper_full_kg_s";
+  if (!(row.hammer_give_m_n > 0.0) || !std::isfinite(row.hammer_give_m_n)) return "hammer_give_m_n";
   return nullptr;
 }
 
@@ -79,7 +80,7 @@ int piano_string_modes(const PianoString& row, double fs_hz) noexcept {
   // DESIGN.md keeps what lies below 0.45 fs, where the bank holds a partial to 0.1 cent and 1% of its T60.
   const double limit = 0.45 * fs_hz;
   int n = 0;
-  while (n < row.modes() && row.freq_hz[static_cast<std::size_t>(n)] < limit) ++n;
+  while (n + 1 < row.modes() && row.freq_hz[static_cast<std::size_t>(n)] < limit) ++n;
   return n;
 }
 
@@ -151,6 +152,7 @@ void make_piano_string(const StringKeySpec& key, int unison, int polarization, d
   row.boundary_mass_kg = string_end_mass_kg(s);
   row.boundary_stiffness_n_m = s.tension_n / length;
   row.hammer_psi = key.hammer.strike_position;
+  row.hammer_give_m_n = string_give(s, key.hammer.strike_position, hammer_h);
   row.damper_psi = key.damper.has_damper ? key.damper.position : 0.0;
   row.pickup_psi = key.pickup_position;
   row.damper_full_kg_s =
