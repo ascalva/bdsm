@@ -119,7 +119,7 @@ class KeyChord {
       int modes = 0;
       for (int i = 0; i < ks.unison; ++i)
         for (int pol = 0; pol < 2; ++pol) {
-          const int n = string_mode_count(StringKey<T>::polarized(ks, i, pol), spec.fs);
+          const int n = StringKey<T>::bank_modes(ks, i, pol);
           b += CBString<T>::required_bytes(n, kInterior);
           modes += n;
         }
@@ -418,7 +418,8 @@ class KeyChord {
       for (int pol = 0; pol < 2; ++pol) {
         const StringPhysics sp = StringKey<T>::polarized(ks, i, pol);
         CBString<T>& str = strings_[k][2 * i + pol];
-        if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs_fast); s != Status::ok)
+        if (Status s = str.init(arena, StringKey<T>::bank_modes(ks, i, pol), kInterior, fs_fast);
+            s != Status::ok)
           return s;
         if (Status s = configure_cb_string(str, sp, pos, fs); s != Status::ok) return s;
         if (ks.hammer.width_m > 0.0)

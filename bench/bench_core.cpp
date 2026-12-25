@@ -664,13 +664,14 @@ BENCHMARK(BM_HighBandDrive<pm::sample_t>)->Arg(32);
 // ===========================================================================================================
 //
 // The steps above use a matrix worked out beforehand, M Y_H: how every row answers a force on every other
-// with the strings hanging on the bridge (cluster.hpp's overview). When a damper comes down on a string, the
-// string pushes back on its row with another impedance, and the matrix must follow before the next step: on
-// the audio thread, as a rule at a control tick, every 32nd sample. There are two ways to follow (ADR-0002
-// 3.7): correct the matrix for the row that changed (the Sherman-Morrison formula), or work it out again from
-// nothing. These two entries time one of each, on the scene of
-// BM_PianoScaleTwoAxis/230/48/1500; an iteration is one change, not a sample. bench_host_updates.cpp has
-// the rest: several rows at once, strings with contacts, a pedal that moves 362 strings.
+// with the strings hanging on the bridge (cluster.hpp's overview). When a string's tension changes, or a
+// damper comes down where the string does not keep what it does to itself (cb_string.hpp, "The added
+// partial"; the piano's strings do), the string pushes back on its row with another impedance, and the matrix
+// must follow before the next step: on the audio thread, as a rule at a control tick, every 32nd sample.
+// There are two ways to follow (ADR-0002 3.7): correct the matrix for the row that changed (the
+// Sherman-Morrison formula), or work it out again from nothing. These two entries time one of each, on the
+// scene of BM_PianoScaleTwoAxis/230/48/1500; an iteration is one change, not a sample. bench_host_updates.cpp
+// has the rest: several rows at once, strings with contacts, a pedal that moves 362 strings.
 
 /// One string's impedance changes and the matrix is corrected for its row: update_string_impedances stages
 /// the change, commits it, sums the impedances on that row again and makes one Sherman-Morrison update of the

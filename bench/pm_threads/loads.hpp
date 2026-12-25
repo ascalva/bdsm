@@ -373,8 +373,8 @@ struct PianoPlay {
   bool flutter = false;
   const char* file = nullptr;  ///< the performance's file name (PianoFiles), or null
 };
-/// BM_Piano's chord, two hands from C2 to E5: C2 G2 E3 G3 C4 G4 C5 E5. Its two outer keys step at the host
-/// rate, the six between them in sub-steps (substep_count at 48 kHz).
+/// BM_Piano's chord, two hands from C2 to E5: C2 G2 E3 G3 C4 G4 C5 E5. The two G run in sub-steps, the others
+/// at the host rate (substep_count at 48 kHz, the table of 2026-12-24).
 inline constexpr std::array<int, 8> kEightNotes{36, 43, 52, 55, 60, 67, 72, 76};
 /// Every key.
 inline constexpr std::array<int, pm::PianoSpec::kKeys> kEveryNote = [] {
