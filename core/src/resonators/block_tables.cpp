@@ -97,9 +97,8 @@ int make_block_tables(const BlockSource& s, std::span<double> table, std::span<d
     put(kMapVQ, AB.vq), put(kRestVQ, AB.vq.lo);
     put(kMapVV, AB.vv), put(kRestVV, AB.vv.lo);
 
-    // 5. What the tail's two running numbers leave: b s(B-1) + c s(B-2), with c = (A - t) b. By differences
-    // the
-    //    second is s(B-1) - s(B-2) instead, so that c joins b and enters once more with a minus.
+    // 5. What the tail's two running numbers leave: b s(B-1) + c s(B-2), with c = (A - t) b. By
+    //    differences the second is s(B-1) - s(B-2) instead, so c joins b and enters once more with a minus.
     const Dd cq = (A.qq - t) * bq + A.qv * bv;
     const Dd cv = A.vq * bq + (A.vv - t) * bv;
     put(kLastQ, by_differences ? bq + cq : bq), put(kBeforeQ, by_differences ? -cq : cq);
