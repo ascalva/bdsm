@@ -184,6 +184,20 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### CI: as many tests at once as the runner has cores (2026-12-24) — on `m3/ci-one-test-a-core`
+
+`main` at 9c98563 was red in one job. Under RealtimeSanitizer the live set's two runs over T21's library met their limit of
+20 minutes, with every line of their report good so far; on other runners they had taken 10 and 13. The test presets start
+eight tests at once, which suits the M2 Pro, and a runner has four cores (a Mac three). So each test took about twice the
+time it needs, and its limit counts the time on the clock.
+
+- **The change.** `build-test`, `rtsan`, `tsan` and `float` run one test per core, as the address sanitizer's job has
+  done from the start. The work is the same, so a job as a whole should take no longer.
+- **Two limits raised,** for tests that came near theirs even so: the live set's (892 s of 1200 under AddressSanitizer)
+  to 40 minutes, `scene_digest_self_test`'s (1080 s of 1500) to 50. In the logs of twelve of that day's jobs every other
+  test stayed under two thirds of its limit, but for the turns' (PR #75, where they were set to run alone).
+- Renders: none.
+
 ### The nine reference takes on the final data — on `m3/reference-takes` (PR #72)
 
 All changes of the piano's data are on `main` (PRs #57, #60 and #67 to #69), so the takes that it is judged by are rendered once

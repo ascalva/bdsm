@@ -677,12 +677,13 @@ catch_discover_tests(test_kernel_digest DISCOVERY_MODE PRE_TEST PROPERTIES LABEL
 # build compiles it, and its self-test: the hashing (a one-ulp change, a zero's sign, a NaN's payload,
 # flush-to-zero), the observed doubles (an assembly's outputs in double, a digest of their own) and
 # T21's scene library (t21/: every scene builds at every length, applies its TSan cut's events, and
-# gives one digest twice). scripts/level0/run.sh builds it against a base tree.
+# gives one digest twice). scripts/level0/run.sh builds it against a base tree. (Its TIMEOUT: 1080 s under
+# AddressSanitizer on one of CI's runners, 2026-12-24, and they differ by half in their speed.)
 add_executable(scene_digest ${PROJECT_SOURCE_DIR}/scripts/level0/scene_digest.cpp)
 target_include_directories(scene_digest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(scene_digest PRIVATE pm::core pm_warnings)
 add_test(NAME scene_digest_self_test COMMAND scene_digest --self-test)
-set_tests_properties(scene_digest_self_test PROPERTIES LABELS "level0")
+set_tests_properties(scene_digest_self_test PROPERTIES LABELS "level0" TIMEOUT 3000)
 # T21's scene library, its own test (t21/test_t21_scenes.cpp): every scene at every length, each TSan
 # cut's event kinds and phenomena against its scene's quick run, and the scenes' own facts.
 pm_add_test(test_t21_scenes t21/test_t21_scenes.cpp)
@@ -704,7 +705,8 @@ target_link_libraries(test_cluster_rest PRIVATE pm_rt_probe)
 # The live set (cluster_live.hpp; ADR-0003 4.4 and 7.4's "P2 on/off" and "Active lists"): a step without its
 # resting hammers against one over everything, in lockstep, on T21's library and on random scenes made for it,
 # by the serial step and as jobs; and its certificates' bound on strings shaken as hard as it allows. The
-# threaded case in the tsan label, RUN_SERIAL, under the watchdog. fuzz-full runs 3000 of the random scenes of
+# threaded case in the tsan label, RUN_SERIAL, under the watchdog. (The others' TIMEOUT: T21's library took 892 s
+# under AddressSanitizer on one of CI's runners, 2026-12-24.) fuzz-full runs 3000 of the random scenes of
 # each kind (PM_LIVE_SCENES). The scenes that rest for longer than a certificate lasts have 80 000 samples, where
 # the others have 3000, and take three quarters of the time: they are three tests, a thousand scenes each
 # (PM_LIVE_SEED, the first). In one test it all took 1 h 58 min of the two hours that its TIMEOUT gives (the
@@ -712,7 +714,7 @@ target_link_libraries(test_cluster_rest PRIVATE pm_rt_probe)
 pm_pools_test_executable(test_live_set test_live_set.cpp)
 target_include_directories(test_live_set PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_live_set PRIVATE pm_rt_probe)
-catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 1200)
+catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 2400)
 catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 add_test(NAME live_set_full COMMAND test_live_set "[random]~[rest]~[tsan]")
