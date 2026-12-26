@@ -1,6 +1,6 @@
 # -- Tests / Live board: the smaller table for live playing, against the full one it is made from --
-# OBJECT:    bdsmtools.fem.live_board: the curve through the points, the patterns of the shared rows
-#            and of the bands, each key's own modes above the split, what gives way at rest, the
+# OBJECT:    bdsmtools.fem.live_board: the curve through the points, the shared rows among them, the
+#            bands' patterns, each key's own modes above the split, what gives way at rest, the
 #            command.
 # INVARIANT: what the table says is read back from its arrays alone, as the engine will read them,
 #            and held against the full table.
@@ -21,6 +21,7 @@ import math
 import numpy as np
 import pytest
 from made_up_board import made_up_board
+from scipy.linalg import qr
 
 from bdsmtools.analysis import live_board_check as check
 from bdsmtools.fem import live_board as lb
@@ -170,22 +171,38 @@ def test_every_band_follows_the_strings_within_its_limit(full, live):
         assert max(missed) == pytest.approx(live["band.misfit"][b], abs=1e-9)
 
 
-def test_rows_and_patterns_keep_to_their_runs(live):
-    """A shared row moves the points of its own bridge and direction only, a band's pattern the rows
-    of its own only; a band's patterns are of length one and at right angles; and a row that moves
-    at 1 m/s moves its strings at about that, on average."""
+def test_a_good_choice_of_places():
+    """The chosen places say what all others do: the shapes come back from their values there, to
+    rounding, and no place follows a chosen one by more than 1.05. The pivoted factorization alone
+    is not enough for that: on these random shapes it leaves weights up to 1.3."""
+    rng = np.random.default_rng(8)
+    first_guess = []
+    for places, count in ((30, 12), (40, 25), (9, 9), (20, 1)):
+        shapes = rng.normal(size=(places, count))
+        chosen, weights = lb._choose(shapes)
+        assert len(chosen) == count and np.all(np.diff(chosen) > 0)
+        np.testing.assert_allclose(weights @ shapes[chosen], shapes, atol=1e-12)
+        np.testing.assert_array_equal(weights[chosen], np.eye(count))
+        assert np.abs(weights).max() <= 1.05
+        pivots = qr(shapes.T, mode="r", pivoting=True)[1][:count]
+        first_guess.append(np.abs(np.linalg.solve(shapes[pivots].T, shapes.T)).max())
+    assert max(first_guess) > 1.2
+
+
+def test_rows_are_points_and_patterns_belong_to_rows(live):
+    """A shared row stands for one point of the bridge, which moves with it one to one and with no
+    other row; the points between follow the rows of their own bridge and direction only, by weights
+    of 1.05 at most. The same holds for a band's patterns and the rows."""
     points, rows = run_of(live, "point"), run_of(live, "row")
-    assert np.all(np.diff(rows) >= 0)
-    assert not live["point.row_weight"][points[:, None] != rows].any()
-    of_string = 2 * np.repeat([0, 1], len(live["string.note"])) + np.tile(live["string.bridge"], 2)
-    at_strings = rows_at_strings(live)
-    for r, run in enumerate(rows):
-        assert 0.5 < math.sqrt((at_strings[of_string == run, r] ** 2).mean()) < 2.0
+    levels = [(live["point.row_weight"], live["row.point"], points, rows)]
     for b, counts in enumerate(live["band.patterns"]):
-        shape = live[f"band{b}.row_weight"]
         run = np.repeat(np.arange(4), counts)
-        assert shape.shape == (len(rows), len(run)) and not shape[rows[:, None] != run].any()
-        np.testing.assert_allclose(shape.T @ shape, np.eye(len(run)), atol=1e-12)
+        levels.append((live[f"band{b}.row_weight"], live[f"band{b}.pattern_row"], rows, run))
+    for weight, chosen, above, below in levels:
+        assert weight.shape == (len(above), len(below))
+        assert np.all(np.diff(chosen.astype(int)) > 0) and np.array_equal(above[chosen], below)
+        np.testing.assert_array_equal(weight[chosen], np.eye(len(below)))
+        assert not weight[above[:, None] != below].any() and np.abs(weight).max() <= 1.05
 
 
 def test_the_work_is_a_small_part_and_fills_the_loops(full, live):
@@ -199,39 +216,42 @@ def test_the_work_is_a_small_part_and_fills_the_loops(full, live):
     assert np.all(many % 12 == 0) and many[0] < many.max()
     modes, maps = lb.products(live)
     assert modes == (np.diff(live["band.first_mode"].astype(int)) * many).sum()
-    assert maps == sum((live[f"band{b}.row_weight"] != 0.0).sum() for b in range(len(many)))
+    weights = [live[f"band{b}.row_weight"] for b in range(len(many))]
+    assert maps == sum(((w != 0.0) & (w != 1.0)).sum() for w in weights)
     strings = len(full["string.note"])
     assert modes + maps < 0.1 * 2 * strings * len(full["mode.freq_hz"])
 
 
 def test_no_more_rows_and_patterns_than_needed(full):
-    """Before the filling up, one pattern fewer in any run of any band misses the band's limit. And
-    what the rows alone lose of each band, as a part of what they may lose, squared and summed over
-    the bands, is under one in every run (0.23 to 0.40 measured, the points' part included); with
-    the weakest row of a run gone it is over one (1.2 to 1.6)."""
+    """Before the filling up, one pattern fewer in any run of any band misses the band's limit, even
+    if the best shapes are taken that the rows can say. What the rows lose of each band, as a part
+    of what they may lose, squared and summed over the bands, is under one in every run (0.50 to
+    0.84 measured, the points' part included); with one row fewer it is over one, whichever they are
+    (2.3 to 3.8)."""
     spec = lb.LiveBoardSpec(rows_multiple=1, patterns_multiple=1)
     live = lb.make_live_table(full, spec)
     first = live["band.first_mode"].astype(int)
-    rows, of_row = rows_at_strings(live), run_of(live, "row")
+    strings = len(full["string.note"])
+    of_string = 2 * np.repeat([0, 1], strings) + np.tile(full["string.bridge"], 2)
+    of_row, rows = run_of(live, "row"), rows_at_strings(live)
     size = np.sqrt((full["port.weight"][:, first[-2] : first[-1]] ** 2).mean(axis=1, keepdims=True))
-    basis, _ = np.linalg.qr(rows / size)  # what the rows can say, in the strings' units
-    fewer = [np.arange(len(of_row)) != np.flatnonzero(of_row == j)[-1] for j in range(4)]
-    lost_by_rows, lost_by_fewer = np.zeros((2, 4))
-    for b, limit in enumerate(spec.misfit):
-        shape, weight = live[f"band{b}.row_weight"], live[f"band{b}.weight"]
-        run = np.repeat(np.arange(4), live["band.patterns"][b])
-        for j in range(4):
-            kept = np.arange(len(run)) != np.flatnonzero(run == j)[-1]
-            got = rows @ shape[:, kept] @ weight[:, kept].T
-            assert misses(full, live, b, got)[j] > limit
-        exact = full["port.weight"][:, first[b] : first[b + 1]] / size
-        best = np.array(misses(full, live, b, size * (basis @ (basis.T @ exact))))
-        lost_by_rows += (best / (spec.row_share * limit)) ** 2
-        for j, kept in enumerate(fewer):
-            q, _ = np.linalg.qr(rows[:, kept] / size)
-            one_less = misses(full, live, b, size * (q @ (q.T @ exact)))[j]
-            lost_by_fewer[j] += (one_less / (spec.row_share * limit)) ** 2
-    assert np.all(lost_by_rows <= 1.0) and np.all(lost_by_fewer > 1.0)
+    lost, lost_at_least = np.zeros((2, 4))
+    for j in range(4):
+        mine = of_string == j
+        basis, _ = np.linalg.qr((rows / size)[np.ix_(mine, of_row == j)])  # what the rows can say
+        parts = []
+        for b, limit in enumerate(spec.misfit):
+            exact = (full["port.weight"][:, first[b] : first[b + 1]] / size)[mine]
+            exact = exact / np.linalg.norm(exact)
+            said = np.linalg.svd(basis.T @ exact, compute_uv=False)
+            left_out = np.sqrt(np.maximum(0.0, 1.0 - np.cumsum(said**2)))
+            many = int(live["band.patterns"][b, j])
+            assert left_out[many - 1] <= limit < (left_out[many - 2] if many > 1 else 1.0)
+            lost[j] += (left_out[-1] / (spec.row_share * limit)) ** 2
+            parts.append(exact / (spec.row_share * limit))
+        shapes = np.linalg.svd(np.concatenate(parts, axis=1), compute_uv=False)
+        lost_at_least[j] = (shapes[basis.shape[1] - 1 :] ** 2).sum()
+    assert np.all(lost <= 1.0) and np.all(lost_at_least > 1.0)
 
 
 def test_the_masses_may_be_any(full, live):

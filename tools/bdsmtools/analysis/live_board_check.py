@@ -2,13 +2,15 @@
 # OBJECT:    ADR-0012's tests 1 to 4, computed from the two tables without rendering a note: how
 #            fast every partial of every string dies away and how it is tuned, how a key's strings
 #            die away together, how loud each string is at the microphones, and how much of it other
-#            strings pick up under the pedal; and the command that holds them against the limits.
+#            strings pick up under the pedal; besides these, how well any string hears any other;
+#            and the command that holds all of it against the limits.
 # INVARIANT: the live board is taken as the engine steps it at one sample rate, and read from its
 #            table alone; the full one as its table describes it, not stepped.
 # ENFORCED:  test: tests/python/test_live_board_check.py.
 # SEE:       ADR-0012 section 9 (the limits) and section 4 (what was measured on five tables);
 #            bdsmtools/fem/live_board.py (the table under test); ADR-0005 (how a mode is stepped).
-"""Holds a live soundboard's table against the full board's (ADR-0012, section 9, tests 1 to 4).
+"""Holds a live soundboard's table against the full board's (ADR-0012, section 9, tests 1 to 4, and
+the note at the end of its 3.2).
 
     uv run python -m bdsmtools.analysis.live_board_check FULL.bdsmt LIVE.bdsmt [--fs HZ]
 
@@ -61,8 +63,8 @@ off-diagonal terms. Their amplitudes c(t) follow
 
 at most six numbers, whose motions are found from the eigenvectors of A.
 
-The four tests
---------------
+The four tests, and one more
+----------------------------
 1, 2  One string at a time: the decay time and the pitch of every partial below 16 kHz.
 3     After a blow: all strings of a key are set going together, a twentieth of it sideways.
       Compared are the times until the energy in them has fallen by 20, 40 and 60 dB, and until the
@@ -71,8 +73,14 @@ The four tests
 4     The level of each string at each microphone in every third of an octave; and the halo: with
       the pedal down, one key is set going, and after a second the energy in all other keys'
       strings is compared.
+x     How well any string hears any other: the error of Y_ij for every two strings and directions,
+      as a part of sqrt(Re Y_ii Re Y_jj), at a dozen frequencies, for the modes that both boards
+      share. The other four look at a string and its own key, or at a sum over all others. A piano
+      whose strings no longer answer each other as they should can pass them, and one hears it. The
+      live board must be as good here as it was in the form in which it was accepted.
 
-A pair such as 1 / 5% means: the median of the errors within 1%, 95 of 100 within 5%.
+A pair such as 1 / 5% means: the median of the errors within 1%, 95 of 100 within 5%. A third
+number is the worst of all.
 """
 
 from __future__ import annotations
@@ -95,6 +103,11 @@ GIVE_DECAY_PER_S = math.log(1000.0) / 0.010  # they fall by 60 dB in 10 ms
 GIVE_MODES = 2  # for each key and direction
 BANDS_HZ = ((0.0, 2e3), (2e3, 5e3), (5e3, 8e3), (8e3, 1e4), (1e4, 1.6e4))
 TOP_KEYS = 63  # C6 to C8 are keys 63 to 87
+# Test x: the frequencies it looks at, and how large the errors may be [dB]: median, 95 of 100,
+# worst. The points on a curve, with which ADR-0012 was accepted, come to -49.7, -28.8 and 4.6 on
+# the full board's table of 25 December 2026.
+BETWEEN_HZ = np.array([60, 110, 220, 440, 880, 1500, 2500, 4000, 5500, 7000, 8500, 9900], float)
+BETWEEN_LIMIT_DB = (-49.0, -28.0, 5.0)
 
 
 # ==================================================================================================
@@ -498,6 +511,20 @@ def halo(
     return np.array(freq), np.array(more)
 
 
+def between_strings(full: Board, live: Board, shared: int, freq_hz: np.ndarray) -> np.ndarray:
+    """Test x: the error of the mobility between every two rows, as a part of what each of the two
+    has by itself: (frequencies, rows, rows).
+
+    Only the first `shared` modes count, those that both boards have, and each answers as on the
+    full board, so that nothing is compared but how the strings are tied to them."""
+    out = []
+    for answer in full.answer(2.0 * math.pi * freq_hz)[:, :shared]:
+        y, got = ((b.weight[:, :shared] * answer) @ b.weight[:, :shared].T for b in (full, live))
+        alone = np.sqrt(np.diag(y).real)
+        out.append(np.abs(got - y) / np.outer(alone, alone))
+    return np.array(out)
+
+
 # ==================================================================================================
 # The limits
 # ==================================================================================================
@@ -509,7 +536,7 @@ class Verdict:
 
     what: str
     unit: str
-    measured: tuple[float, ...]  # median and 95th percentile, or one number
+    measured: tuple[float, ...]  # one number; median and 95 of 100; or these and the worst
     limit: tuple[float, ...]
 
     @property
@@ -611,10 +638,21 @@ def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
     return out
 
 
+def hear_each_other(full: Board, live: Board, shared: int, split_hz: float) -> Verdict:
+    """Test x with its limits, at the frequencies below the split."""
+    error = between_strings(full, live, shared, BETWEEN_HZ[BETWEEN_HZ < split_hz])
+    # No error at all is -300 dB, so that the report never says -inf.
+    got = tuple(20.0 * math.log10(max(x, 1e-15)) for x in np.percentile(error, (50, 95, 100)))
+    return Verdict("x  any string at any other, below the split", "dB", got, BETWEEN_LIMIT_DB)
+
+
 def compare(full: ModeTable, live: ModeTable, fs: float = 48000.0) -> list[Verdict]:
     """The report on a live table and the full one it was made from, for the strings of the engine's
-    default piano. live_board.py's command asks for it before it writes a table."""
-    return verdicts(engine_strings(full), full_board(full), live_board(live, fs))
+    default piano: the 17 limits of ADR-0012 9 and test x. live_board.py's command asks for it
+    before it writes a table."""
+    a, b = full_board(full), live_board(live, fs)
+    shared, split = len(live["mode.freq_hz"]), float(live["mode.complete_to_hz"][0])
+    return [*verdicts(engine_strings(full), a, b), hear_each_other(a, b, shared, split)]
 
 
 def main(argv: list[str] | None = None) -> int:
