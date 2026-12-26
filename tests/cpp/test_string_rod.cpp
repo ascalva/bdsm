@@ -1,7 +1,7 @@
 // -- Tests / String as a rod: shear, turning slices and the bare ends of wound strings ----------------------
-// OBJECT:    string_modes.hpp's StringPhysics::rod: string_partial, string_end_mass_kg, the tuning helpers,
-// the
-//            mode count and the refusals, on the piano's wound strings and on made-up ones.
+// OBJECT:    string_modes.hpp's StringPhysics::rod: string_partial, string_end_mass_kg, the tuning
+//            helpers and the mode count, on the piano's wound strings and on made-up ones; and what no
+//            string can be, rod or not (invalid_field).
 // INVARIANT: what each case is named for.
 // ENFORCED:  by itself; test_bare_ends.py holds the same functions against a solution by another method (T6).
 // SEE:       ADR-0006 4 and its derivations, 12; string_modes.cpp (how a partial is found).
@@ -201,6 +201,9 @@ TEST_CASE("a rod's losses follow its stretch and its pull", "[string][rod]") {
   }
 }
 
+// A string's pitch is that of its first partial. A rod's comes from the rod's equations, so the tuning has to
+// ask them and not the formula: the piano's wound strings stand on their keys' pitches, and a detuned one is
+// off by as many cents as were asked for. By the formula the 40th partial would be over a cent away.
 TEST_CASE("a rod is tuned and detuned by its own first partial", "[string][rod][tuning]") {
   for (int note = 21; note <= 40; ++note) {
     const bdsm::StringPhysics s = table_string(note);
@@ -257,6 +260,9 @@ TEST_CASE("a piano planned at other tensions has the rods of those tensions", "[
   }
 }
 
+// A bank gets as many modes as there are partials below the limit. string_mode_count finds a rod's by
+// halving; here they are counted one by one, and it must be the same number, whether the limit ends the
+// count, the cap or the rod itself, which has no partials above some frequency.
 TEST_CASE("a rod keeps the partials below the limit, no more and no fewer", "[string][rod]") {
   for (const int note : {21, 28, 40}) {
     for (const int most : {1, 2, 95, 96, 1000}) {
@@ -365,6 +371,8 @@ TEST_CASE("the plain strings keep the formula's bits, and only the wound ones ar
   CHECK(plain == 204);
 }
 
+// A rod's partial is one sine only where the copper lies. So a hammer, a felt or a pickup may stand there and
+// nowhere else: a string and a key refuse a place on the bare core, and the string keeps what it had.
 TEST_CASE("nothing touches a rod where its shape is another", "[string][rod]") {
   const bdsm::StringPhysics s = table_string(21);
   const double bare = s.bare_near_m / s.length_m;
@@ -408,27 +416,77 @@ TEST_CASE("nothing touches a rod where its shape is another", "[string][rod]") {
   CHECK(std::string_view(Key::invalid_field(k)) == "damper");
 }
 
-TEST_CASE("a rod that is none is refused, and so are bare ends on a string that is no rod", "[string][rod]") {
-  const bdsm::StringPhysics s = table_string(21);
-  REQUIRE(bdsm::string_physics_valid(s));
+// A string with a number that no string can have is refused, and the refusal names the field, so that whoever
+// makes a table sees which number is wrong. Every field is spoiled, on the string that reads it: a thin wire
+// by the formula, a wire with the loss law, and a rod.
+TEST_CASE("a field that no string can have is refused by its name", "[string][rod]") {
+  constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+  constexpr double kInfinite = std::numeric_limits<double>::infinity();
+  bdsm::StringPhysics s;
+  // s is a string that can be; `edit` spoils a copy of it, and the check must say `name`.
+  const auto refused = [&s](const char* name, auto edit) {
+    INFO(name);
+    REQUIRE(bdsm::invalid_field(s) == nullptr);
+    bdsm::StringPhysics spoiled = s;
+    edit(spoiled);
+    const char* const field = bdsm::invalid_field(spoiled);
+    REQUIRE(field != nullptr);
+    CHECK(std::string_view(field) == name);
+    CHECK_FALSE(bdsm::string_physics_valid(spoiled));
+  };
+
+  // 1. A thin wire.
+  refused("length_m", [](auto& x) { x.length_m = 0.0; });
+  refused("length_m", [](auto& x) { x.length_m = kInfinite; });
+  refused("core_diameter_m", [](auto& x) { x.core_diameter_m = -1e-3; });
+  refused("density_kg_m3", [](auto& x) { x.density_kg_m3 = kNan; });
+  refused("youngs_pa", [](auto& x) { x.youngs_pa = -2e11; });
+  refused("tension_n", [](auto& x) { x.tension_n = 0.0; });
+  refused("winding_mass_kg_m", [](auto& x) { x.winding_mass_kg_m = -1e-3; });
+  refused("mu", [](auto& x) { x.core_diameter_m = 0.0; });    // neither core nor winding: it weighs nothing
+  refused("mu", [](auto& x) { x.core_diameter_m = 1e200; });  // it weighs more than a double can say
+  refused("b1", [](auto& x) { x.b1 = -0.1; });
+  refused("b2", [](auto& x) { x.b2 = kNan; });
+  refused("max_freq_hz", [](auto& x) { x.max_freq_hz = 0.0; });
+  refused("max_freq_hz", [](auto& x) { x.max_freq_hz = kNan; });
+  refused("max_modes", [](auto& x) { x.max_modes = 0; });
+  // What only a rod has: the formula would pass over it in silence.
+  refused("winding_stiffens", [](auto& x) { x.winding_stiffens = 0.1; });
+  refused("bare_near_m", [](auto& x) { x.bare_near_m = 0.01; });
+  refused("bare_bridge_m", [](auto& x) { x.bare_bridge_m = 0.01; });
+  // What such a wire does not read may hold anything, and its partials need no upper limit.
+  s.loss_q = 0.0;
+  s.shear_pa = 0.0;
+  s.max_freq_hz = kInfinite;
+  CHECK(bdsm::string_physics_valid(s));
+
+  // 2. The loss law, on a wire with a winding, which gives it a weight even where its core has none.
+  s = bdsm::StringPhysics{};
+  s.loss_law = true;
+  s.winding_mass_kg_m = 1e-3;
+  refused("density_kg_m3", [](auto& x) { x.density_kg_m3 = 0.0; });
+  refused("loss_q", [](auto& x) { x.loss_q = 0.0; });
+  refused("loss_q", [](auto& x) { x.loss_q = kInfinite; });
+  refused("loss_bending", [](auto& x) { x.loss_bending = -1e-5; });
+  refused("loss_winding", [](auto& x) { x.loss_winding = kNan; });
+  refused("loss_ends_m_n", [](auto& x) { x.loss_ends_m_n = -1e-9; });
+
+  // 3. A rod: A0's string, without the loss law, which would find a missing density before the rod does.
+  s = table_string(21);
+  REQUIRE(s.rod);
+  s.loss_law = false;
+  refused("core_diameter_m", [](auto& x) { x.core_diameter_m = 0.0; });
+  refused("density_kg_m3", [](auto& x) { x.density_kg_m3 = 0.0; });
+  refused("youngs_pa", [](auto& x) { x.youngs_pa = 0.0; });
+  refused("shear_pa", [](auto& x) { x.shear_pa = 0.0; });
+  refused("shear_pa", [](auto& x) { x.shear_pa = kNan; });
+  refused("winding_stiffens", [](auto& x) { x.winding_stiffens = -0.1; });
+  refused("winding_stiffens", [](auto& x) { x.winding_stiffens = kNan; });
+  refused("bare_near_m", [](auto& x) { x.bare_near_m = -1e-3; });
+  refused("bare_bridge_m", [](auto& x) { x.bare_bridge_m = kNan; });
+  refused("bare_bridge_m",
+          [](auto& x) { x.bare_near_m = x.length_m - x.bare_bridge_m; });  // nothing is wound
+  refused("winding_stiffens", [](auto& x) { x.rod = false; });
+  // Any string may be a rod, a plain one too.
   CHECK(bdsm::string_physics_valid(without_bare_ends(table_string(60))));
-  for (const auto& spoil : {+[](bdsm::StringPhysics& x) { x.shear_pa = 0.0; },
-                            +[](bdsm::StringPhysics& x) { x.shear_pa = std::nan(""); },
-                            +[](bdsm::StringPhysics& x) { x.youngs_pa = 0.0; },
-                            +[](bdsm::StringPhysics& x) { x.core_diameter_m = 0.0; },
-                            +[](bdsm::StringPhysics& x) { x.density_kg_m3 = 0.0; },
-                            +[](bdsm::StringPhysics& x) { x.winding_stiffens = -0.1; },
-                            +[](bdsm::StringPhysics& x) { x.winding_stiffens = std::nan(""); },
-                            +[](bdsm::StringPhysics& x) { x.bare_near_m = -1e-3; },
-                            +[](bdsm::StringPhysics& x) { x.bare_bridge_m = std::nan(""); },
-                            +[](bdsm::StringPhysics& x) { x.bare_near_m = x.length_m - x.bare_bridge_m; },
-                            +[](bdsm::StringPhysics& x) { x.rod = false; }}) {
-    bdsm::StringPhysics x = s;
-    spoil(x);
-    CHECK_FALSE(bdsm::string_physics_valid(x));
-  }
-  // The formula's string has no use for a shear modulus and does not look at it.
-  bdsm::StringPhysics plain = table_string(60);
-  plain.shear_pa = 0.0;
-  CHECK(bdsm::string_physics_valid(plain));
 }

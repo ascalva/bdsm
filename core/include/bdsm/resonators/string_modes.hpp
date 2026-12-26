@@ -337,13 +337,17 @@ double string_mu_for_f1(const StringPhysics& s, double f1_hz) noexcept;
 /// rod gets the tension of the moved partial (string_tension_for_f1). Test: "stiff-string tuning helpers put
 /// the first partial exactly where asked" (within 1e-9 cent).
 StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept;
-/// True when every field is finite (max_freq_hz may be +inf) and in its physical range:
-/// L, T, mu and max_freq_hz > 0; d, density, E, winding mass, b1 and b2 >= 0; max_modes >= 1. With loss_law
-/// on also the density and loss_q > 0 and loss_bending, loss_winding and loss_ends_m_n >= 0. A rod needs d,
-/// density, E and shear_pa > 0, winding_stiffens and both bare ends >= 0 and some winding left between them;
-/// any other string has no bare ends and nothing that stiffens it.
+/// The name of the first field that no string can have, or nullptr for a string that can be. Every field is
+/// finite (max_freq_hz may be +inf) and in its physical range: L, T and max_freq_hz > 0; d, density, E,
+/// winding mass, b1 and b2 >= 0; max_modes >= 1; and "mu", what core and winding weigh together, finite and >
+/// 0. With loss_law on also the density and loss_q > 0 and loss_bending, loss_winding and loss_ends_m_n >= 0.
+/// A rod needs d, density, E and shear_pa > 0, winding_stiffens and both bare ends >= 0 and some winding left
+/// between them; any other string has no bare ends and nothing that stiffens it.
 ///
-/// The closed forms above do not check it; a key's builder does (string_key.hpp).
+/// The closed forms above do not check it; a key's builder does (string_key.hpp). Test: "a field that no
+/// string can have is refused by its name", with every field.
+[[nodiscard]] const char* invalid_field(const StringPhysics& s) noexcept;
+/// Whether invalid_field() finds nothing.
 bool string_physics_valid(const StringPhysics& s) noexcept;
 /// Whether the span [x - h, x + h] (fractions of L) lies inside the string and, on a rod, on its winding:
 /// only there is a partial's shape the one sine that StringPartial has. On other strings: 0 < x - h and x + h
@@ -560,14 +564,14 @@ SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noex
 SpanSigns span_rest_signs(const StringPhysics& s, double position, double h) noexcept;
 
 /// The refusals set_span_port and set_loss_span_port share, and h, half the felt's length as a fraction of L:
-/// invalid_argument for a bad port, a position or width that is not finite, a negative width (each bound
-/// written !(x >= 0), so a NaN fails it), or a span that reaches past either end, or off a rod's winding.
+/// invalid_argument for a bad port, a position or width that is not finite, a negative width, or a span that
+/// reaches past either end, or off a rod's winding.
 template <class T>
 Status span_half(const CBString<T>& str, const StringPhysics& s, int port, double position, double width_m,
                  double& h) noexcept {
-  if (port < 0 || port >= str.interior_ports() || !std::isfinite(position) || !(width_m >= 0.0) ||
-      !std::isfinite(width_m))
-    return Status::invalid_argument;
+  if (port < 0 || port >= str.interior_ports()) return Status::invalid_argument;
+  if (!std::isfinite(position)) return Status::invalid_argument;
+  if (!(width_m >= 0.0 && std::isfinite(width_m))) return Status::invalid_argument;
   h = 0.5 * width_m / s.length_m;
   return string_span_wound(s, position, h) ? Status::ok : Status::invalid_argument;
 }
