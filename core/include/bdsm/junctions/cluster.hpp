@@ -2209,6 +2209,11 @@ class Cluster {
   [[nodiscard]] int host_bank_port(int a) const noexcept {
     return host_port_list_[static_cast<std::size_t>(a)];
   }
+  /// All of the effort that port `port` of bank `bank` took in the last step [N]: known ones, contacts',
+  /// junctions' and strings'.
+  [[nodiscard]] double port_effort(int bank, int port) const noexcept BDSM_NONBLOCKING {
+    return bank_eff_[bank_row(bank) + static_cast<std::size_t>(port)];
+  }
   /// Host row of string s (-1: unattached), after prepare().
   [[nodiscard]] int string_host_row(int s) const noexcept {
     return strings_[static_cast<std::size_t>(s)].hidx;

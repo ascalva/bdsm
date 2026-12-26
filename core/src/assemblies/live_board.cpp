@@ -65,6 +65,8 @@ const char* LiveBoard::invalid_table_field(const ModeTable& t) noexcept {
   if (a.rows > static_cast<std::size_t>(kMaxBoardMics) || !a.is(a.rows, n) || !finite(a))
     return "mic.acceleration";
   if (!v.is(a.rows, n) || !finite(v)) return "mic.velocity";
+  const TableArray at = t.find("mic.place_m");
+  if (!at.is(a.rows, 3) || !finite(at)) return "mic.place_m";
   if (!o.is(a.rows * static_cast<std::size_t>(kDirections * kKeys), slices) || !finite(o))
     return "own.mic_acceleration";
   return nullptr;
@@ -175,6 +177,9 @@ Status LiveBoard::init(Arena& arena, const ModeTable& t, double fs) noexcept {
   rows_ = static_cast<int>(z.rows), points_ = static_cast<int>(z.points);
   strings_ = static_cast<int>(z.ends / kDirections), mics_ = static_cast<int>(z.mics);
   fs_ = fs;
+  const TableArray place = t.find("mic.place_m");
+  for (std::size_t j = 0; j < z.mics; ++j)
+    for (std::size_t i = 0; i < 3; ++i) mic_place_[j][i] = place.number(j, i);
 
   take_places(t);
   take_rows(t);
@@ -247,10 +252,8 @@ Status LiveBoard::take_modes(const ModeTable& t) noexcept {
       const std::size_t n = at(x.first + i);
       ModeCoeffs& c = mode_[n];
       Level level;
-      if (const Status s =
-              step_of(f.number(n), d.number(n), m.number(n), fs_, static_cast<ModeRole>(r.byte(n)), c, level);
-          s != Status::ok)
-        return s;
+      given_[n] = {f.number(n), d.number(n), m.number(n), static_cast<ModeRole>(r.byte(n))};
+      if (const Status s = step_of(given_[n], fs_, c, level); s != Status::ok) return s;
       const double omega = 2.0 * std::numbers::pi * f.number(n);
       too_much_[n] = 1.0 / c.stiffness - 1.0 / (level.port * level.port * m.number(n) * omega * omega);
       double* const out = &pattern_weight_[x.start + at(i) * at(x.patterns)];
@@ -273,22 +276,24 @@ Status LiveBoard::take_own(const ModeTable& t) noexcept {
   for (double& x : own_mic_) x = 0.0;
   for (std::size_t m = 0; m < broad; ++m) {
     Level level;
-    if (const Status s = step_of(f.number(m), d.number(m), 1.0, fs_, ModeRole::plain, own_[m], level);
-        s != Status::ok)
-      return s;
+    ModeGiven& mode = given_[mode_.size() + m];
+    mode = {f.number(m), d.number(m), 1.0, ModeRole::plain};
+    if (const Status s = step_of(mode, fs_, own_[m], level); s != Status::ok) return s;
     for (std::size_t i = 0; i < ends; ++i) own_weight_[i * own + m] = level.port * w.number(i, m);
     for (std::size_t g = 0; g < a.rows; ++g) own_mic_[g * own + m] = level.acceleration * a.number(g, m);
   }
   const double sigma = 3.0 * std::numbers::ln10 / kGiveT60S;
-  for (std::size_t m = broad; m < own; ++m)
+  for (std::size_t m = broad; m < own; ++m) {
+    given_[mode_.size() + m] = {kGiveAt * fs_, sigma, 1.0, ModeRole::quasistatic};
     if (const Status s = design_resonant_mode(kGiveAt * fs_, sigma, 1.0, fs_, ModeRole::quasistatic, own_[m]);
         s != Status::ok)
       return s;
+  }
   return Status::ok;
 }
 
 /// End i's speed per speed of every mode: first in each band's patterns, then in its modes.
-void LiveBoard::speeds_of_end(int i, double* w) noexcept {
+void LiveBoard::speeds_of_end(int i, double* w) const noexcept {
   double* const in_pattern = &scratch_[at(kMaxUnison) * mode_.size()];
   for (const Band& x : band_) {
     const auto patterns = at(x.patterns);
