@@ -124,6 +124,7 @@ concept BodyInBlocks = requires(B& b, const B& c, const ModalBank<T>& from, Moda
   { B::kSamples } -> std::convertible_to<int>;
   { c.ready() } -> std::same_as<bool>;
   { c.rows() } -> std::same_as<int>;
+  { c.fits(from) } -> std::same_as<bool>;
   { c.parts() } -> std::same_as<int>;
   { c.flow(i) } -> std::same_as<double>;
   { c.move(i) } -> std::same_as<double>;
@@ -225,7 +226,7 @@ class ClusterBlocks {
       return Status::invalid_argument;
     const auto& host = cluster.hosts_[0];
     ModalBank<T>& bank = *cluster.banks_[at(host.bank)];
-    if (body.rows() != bank.ports()) return Status::invalid_argument;
+    if (!body.fits(bank)) return Status::invalid_argument;
     for (int i = 0; i < cluster.n_strings_; ++i)
       if (cluster.strings_[at(i)].hidx < 0) return Status::invalid_argument;
     cluster_ = &cluster, body_ = &body, bank_ = &bank;

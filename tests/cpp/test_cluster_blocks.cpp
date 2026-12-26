@@ -96,13 +96,14 @@ void play_lead(Player& player, const Scene& scene, int i) {
   player.play(before, scene.lead);
 }
 
-/// A bank as BoardBlocks reads a board: its modes and weights, no microphones, no high-band elements.
+/// A bank as BoardBlocks reads a board: its modes and weights, and no microphones. High-band elements, if it
+/// has any, all move with row 0 and do nothing there.
 struct BankSource {
   const bdsm::ModalBank<double>& bank;
   [[nodiscard]] int modes() const { return bank.modes(); }
   [[nodiscard]] int rows() const { return bank.ports(); }
   [[nodiscard]] int mics() const { return 0; }
-  [[nodiscard]] int elements() const { return 0; }
+  [[nodiscard]] int elements() const { return bank.elements(); }
   [[nodiscard]] double fs_hz() const { return bank.fs(); }
   [[nodiscard]] bdsm::ModeCoeffs mode(int n) const {
     bdsm::ModeCoeffs c;
@@ -114,7 +115,7 @@ struct BankSource {
   [[nodiscard]] double weight(int r, int n) const { return bank.weight(r, n); }
   [[nodiscard]] double mic_acceleration(int, int) const { return 0.0; }
   [[nodiscard]] double mic_velocity(int, int) const { return 0.0; }
-  [[nodiscard]] bdsm::RowElement element(int) const { return {}; }
+  [[nodiscard]] bdsm::RowElement element(int) const { return {0, {.y0 = 1.0}}; }
 };
 static_assert(bdsm::BoardSource<BankSource>);
 
@@ -482,18 +483,23 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
   }
   SECTION("a body of another size") {
     SmallCluster c;
-    bdsmtest::OwnedBank<double> other(6, 2, SmallCluster::kFs);
-    for (int n = 0; n < 6; ++n) {
-      bdsm::ModeCoeffs m;
-      REQUIRE(bdsm::design_resonant_mode(100.0 + 70.0 * n, 5.0, 0.4, SmallCluster::kFs, m) == Status::ok);
-      other.bank.set_mode(n, m);
-      for (int p = 0; p < 2; ++p) other.bank.set_weight(p, n, 1.0);
+    // The board has 6 modes, 3 rows and no elements. Each of these bodies differs in one of the three.
+    const std::array<std::array<int, 3>, 5> sizes{{{6, 2, 0}, {6, 4, 0}, {5, 3, 0}, {7, 3, 0}, {6, 3, 1}}};
+    for (const auto& [modes, rows, elements] : sizes) {
+      INFO(modes << " modes, " << rows << " rows, " << elements << " elements");
+      bdsmtest::OwnedBank<double> other(modes, rows, SmallCluster::kFs, elements);
+      for (int n = 0; n < modes; ++n) {
+        bdsm::ModeCoeffs m;
+        REQUIRE(bdsm::design_resonant_mode(100.0 + 70.0 * n, 5.0, 0.4, SmallCluster::kFs, m) == Status::ok);
+        other.bank.set_mode(n, m);
+        for (int p = 0; p < rows; ++p) other.bank.set_weight(p, n, 1.0);
+      }
+      other.bank.prepare();
+      bdsm::HeapArena memory(1 << 22);
+      bdsm::BoardBlocks<4> body;
+      REQUIRE(body.init(memory, BankSource{other.bank}) == Status::ok);
+      CHECK(c.blocks.init(memory, c.owned.cluster, body) == Status::invalid_argument);
     }
-    other.bank.prepare();
-    bdsm::HeapArena memory(1 << 22);
-    bdsm::BoardBlocks<4> body;
-    REQUIRE(body.init(memory, BankSource{other.bank}) == Status::ok);
-    CHECK(c.blocks.init(memory, c.owned.cluster, body) == Status::invalid_argument);
   }
   SECTION("an arena one byte too small") {
     SmallCluster c;
