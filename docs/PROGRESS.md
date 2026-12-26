@@ -191,6 +191,66 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### ADR-0010, step 1: a soundboard computed from its shape and its wood, and its table for the engine — PR #102
+
+`tools/bdsmtools/body` calculates a soundboard from what one can measure on it with a ruler and look up in a table of woods: the outline
+and the thickness of the panel, the ribs, the bridges and their pins, the kinds of wood. It gives every mode up to a frequency, how the
+top of the bridge moves under each string, and what the wood loses. The concert grand of the ADR is there as such a file of numbers
+(`pianos/grand_274.json`), with the source of each. The command
+
+    uv run python -m bdsmtools.body.table DIR grand_274 --slices FOLDER --air FOLDER
+
+makes of it the table that the engine reads, in one night. **No scene plays the concert grand yet.** Its table has been computed, in the
+night to 26 December; its 243 strings come with the piano session's pull request, and the choice of a piano by a scene is the step
+after. A scaled board for the Steinway B gets a file of its own only if you choose it (question 35).
+
+**How it goes.** The board is cut into a few thousand triangles along the edges of its ribs and bridges. Through the thickness the layers
+of wood are settled beforehand, in two small matrices for each kind of place; in the plane every motion is a polynomial of fifth or
+sixth degree in each triangle. That gives one large set of equations, 133,000 numbers for the B's board on a coarse mesh and 770,000 for
+the concert grand's on a fine one. Its modes are found 120 at a time, and counted: a factorization for one frequency tells exactly how many
+modes lie below it. Two neighboring stretches must agree on that count, or the search fails. The low modes come from a coarser mesh
+than the high ones; the two are joined by the modes' numbers. The equations are solved by the sparse solver
+that is part of macOS, through a small C++ module of its own (`bdsmbody`, 400 lines); elsewhere SciPy's does it, and the tests run both.
+No new dependency.
+
+**From modes to the table.** The parts of the strings behind the bridge hold it like springs, which raises the concert grand's lowest mode
+from 59 to 70 Hz; the air then lowers it to 63. Wood, glue and rim take 2.5% of a mode's energy in each radian. The air is folded in with ADR-0008's tool, and what a mode loses as sound comes on top.
+Between its ribs a board has shorter waves than the air's solver knows. For them `Answers.and_shorter()` has a closed form, that of an endless
+plate; the solver's own shortest forty patterns lie 4% from it in the median. `--face` writes the panel's motion on a grid of 1 cm, from
+which ADR-0007's microphones are made.
+
+**How right it is** (ADR-0010 section 10, its tests 1 to 4 and 8; all in the test suite):
+
+| Held against | Result | Allowed |
+| --- | --- | --- |
+| A plate of spruce whose modes have a formula, near 1, 3 and 8 kHz | within 0.001, 0.01 and 0.5% | the same |
+| The same piece of soundboard as solid wood, median of 169 modes: below 1 kHz, to 3, to 5, to 8 | +1.5, +1.5, +0.9, +0.4% | 2% |
+| A strip with one tapered rib, against a side view calculated in another way | first three modes within 1.3% | 1.5% |
+| A free board with tapered ribs | six motions at 0 Hz, the next above 60 | six |
+| Weight of the assembled board against volume times density | within 0.3% | |
+| Every piece of rib and bridge, pulled along itself, against its wood along the grain | above 99% | 99% |
+| Frequencies with 10% more stiffness, as the shares predict them | within 0.1% | 0.1% |
+| Modes below any frequency, against the count | equal | equal |
+| The concert grand from its file: weight, against two that were weighed (13.70 and 14.09 kg) | 13.6 kg | 2% |
+| ... its first three modes in the rim, against 59, 84 and 113 to 120 Hz measured | 59, 87 and 124 Hz | 10% |
+
+It is also the prototype behind the ADR's numbers, written anew: for both grands the same triangles to the last bit, and frequencies, the
+bridge's motion and the woods' shares within 1e-8, once the prototype's rounding of thicknesses is taken out (with it, within 1e-3).
+
+**The concert grand's whole table** has 13,152 modes with their air, up to 21.6 kHz, and 82 MB. The listening files of question 34 were
+made with a first table, 3,419 modes up to 10.5 kHz on the prototype's mesh. In the whole one the bridge moves as easily as there: within
+1% in every band from 50 Hz to 9.5 kHz, as the median of the 243 strings. *One seam shows.* The finer mesh puts every mode 0.7% lower than
+the coarser one does (143 modes held against each other; 2% are allowed). The two meet just below 10 kHz by the modes' numbers, so none
+is lost and none is there twice, but for 70 Hz the modes stand twice as close as they should: 95 between 9.9 and 10 kHz, where there
+should be 54. To lower the coarser mesh's modes by what they are off would even that out, without computing one again.
+
+**What it costs.** One thread on a busy Mac: the concert grand on the coarsest mesh (195,000 numbers) is put together in 10 s, and 40 of
+its modes take 23 s. Its whole table took five and a half hours: 41 minutes for the modes up to 10 kHz, on a mesh of 442,000 numbers; four
+hours and 40 minutes for those above, on one of 769,000; 7 minutes for the strings behind the bridge, the air and the microphones.
+
+**Tests:** 186, one of them slow (the solid wood, half a minute). 191 defects planted by hand, some of them in the piano's file: all found but
+one that changes nothing. No engine code changes.
+
 ### ADR-0012, step 1: the live board's table, with the instrument's air in it — PR #94
 
 The soundboard for live playing now exists as a table: a file that the engine will read, made from the full board's by one command in a
