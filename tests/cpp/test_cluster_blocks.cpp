@@ -1,7 +1,6 @@
 // -- Tests / Strings and bridge in blocks (junctions/cluster_blocks.hpp), on pianos -------------------------
 // OBJECT:    ClusterBlocks as the piano uses it (PianoSpec::blocks) while no hammer is in flight: strings
-// that
-//            ring under the pedal, that are held, that rest under their dampers, and dampers that move
+//            that ring under the pedal, that are held, that rest under their dampers, and dampers that move
 //            (ADR-0017's steps 5 and 6a).
 // INVARIANT: what cluster_blocks.hpp states.
 // ENFORCED:  test: this file, in the default test run, on a piano of seven keys. The cases tagged [.gate] put
