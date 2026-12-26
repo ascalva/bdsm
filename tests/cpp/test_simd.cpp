@@ -261,8 +261,8 @@ TEST_CASE("the SIMD backend is the build's instruction-set level", "[simd]") {
   CHECK(2 * 2 * kernels::step_pass_vectors<double, 2, true, true>() + 4 <= kernels::kStepPassLiveDouble);
   CHECK(2 * 2 * kernels::step_pass_vectors<double, 2, false, true>() + 2 <= kernels::kStepPassLiveDouble);
 #if defined(__aarch64__) && !(defined(BDSM_SIMD_SCALAR) && BDSM_SIMD_SCALAR)
-  // NEON: double takes its chunks' 4, 4 and 2 vectors (one, two, three ports) in passes of 2, 2
-  // and 1, the two-port step with both effort kinds in passes of 1; float its 2, 2 and 1 in one
+  // NEON: double takes its chunks' 4, 4, 2 and 2 vectors (one to four ports) in passes of 2, 2, 1
+  // and 1, the two-port step with both effort kinds in passes of 1; float its 2, 2, 1 and 1 in one
   // pass.
   CHECK(kernels::step_pass_vectors<double, 1>() == 2);
   CHECK(kernels::step_pass_vectors<double, 1, true, true>() == 2);
@@ -272,10 +272,13 @@ TEST_CASE("the SIMD backend is the build's instruction-set level", "[simd]") {
   CHECK(kernels::step_pass_vectors<double, 2, true, true>() == 1);
   CHECK(kernels::step_pass_vectors<double, 3>() == 1);
   CHECK(kernels::step_pass_vectors<double, 3, true, true>() == 1);
+  CHECK(kernels::step_pass_vectors<double, 4>() == 1);
+  CHECK(kernels::step_pass_vectors<double, 4, true, true>() == 1);
   CHECK(kernels::step_pass_vectors<float, 1>() == 2);
   CHECK(kernels::step_pass_vectors<float, 2>() == 2);
   CHECK(kernels::step_pass_vectors<float, 2, true, true>() == 2);
   CHECK(kernels::step_pass_vectors<float, 3>() == 1);
+  CHECK(kernels::step_pass_vectors<float, 4>() == 1);
 #endif
 }
 
@@ -610,7 +613,7 @@ void check_port_count(bool specials, KernelTallies& t) {
   two_pass_counts<T, P, true, true>(specials, t);
   two_pass_counts<T, P, false, false>(specials, t);
   two_pass_counts<T, P, true, false>(specials, t);
-  if constexpr (P <= 3) {
+  {  // the fused step
     fused_counts<T, P, false, false, false>(specials, t);
     fused_counts<T, P, false, true, false>(specials, t);
     fused_counts<T, P, true, false, false>(specials, t);
@@ -770,7 +773,7 @@ void check_port_count_blocked(bool specials, KernelTally& t, long& touched) {
     const std::uint64_t seed = 5000 + n * 13 + P;
     run_two_pass_blocked<T, P, false, false, false>(n, seed, specials, false, Fixed{}, t, touched);
     run_two_pass_blocked<T, P, true, false, false>(n, seed + 1, specials, false, Fixed{}, t, touched);
-    if constexpr (P <= 3) {
+    {  // the fused step
       run_fused_blocked<T, P, false, false, false>(n, seed + 2, specials, false, Fixed{}, t, touched);
       run_fused_blocked<T, P, false, true, false>(n, seed + 3, specials, false, Fixed{}, t, touched);
       run_fused_blocked<T, P, true, false, false>(n, seed + 4, specials, false, Fixed{}, t, touched);
@@ -789,7 +792,7 @@ void check_port_count_blocked(bool specials, KernelTally& t, long& touched) {
       run_two_pass_blocked<T, P, true, true, true>(n, seed + 3, specials, false, rt, t, touched);
     }
     run_two_pass_blocked<T, P, true, true, false>(n, seed + 4, specials, true, Fixed{}, t, touched);
-    if constexpr (P <= 3) {
+    {  // the fused step
       run_fused_blocked<T, P, false, true, true>(n, seed + 5, specials, true, Fixed{}, t, touched);
       run_fused_blocked<T, P, true, false, true>(n, seed + 6, specials, true, Fixed{}, t, touched);
       run_fused_blocked<T, P, true, true, true>(n, seed + 7, specials, true, Fixed{}, t, touched);

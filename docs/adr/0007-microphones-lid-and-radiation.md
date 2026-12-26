@@ -4,7 +4,9 @@
   (section 12). Nothing of this is in the engine yet: it comes in M4, and free places in a step of their own right
   after it. The numbers come from test programs. The board, the strings and the tuning of the unisons have the data
   decided on 2026-12-23. Later that day 3.2, 3.6 and test 14 were brought up to date with measurements on a second
-  recorded grand and with the computed board of a concert grand (ADR-0010). No decision changed.
+  recorded grand and with the computed board of a concert grand (ADR-0010). No decision changed. On 2026-12-24 the
+  owner moved the microphones forward into M3, because playing live comes first. Section 7 has the note; where the text
+  says M4 or M4b for what the note names, read M3.
 - Scope: what a virtual microphone reads and which kinds the piano offers; how the board's sound reaches it past the
   lid, the rim and the floor; how microphones and lid change while notes ring; the form in which the running program
   computes all this. M4 is the next milestone of DESIGN.md. M10 is a late one, which brings a board computed from its
@@ -658,6 +660,13 @@ the state of the plug-in. A dummy head for listening with headphones is left out
 every arrival and open data for the ears.
 
 ## 7. What comes when
+
+**Note, 2026-12-24.** The microphones belong to M3 now. Asked whether playing live should come first, the owner
+answered: "yes, live should be the priority with mics, full soundboard, and air included". So M3 brings up to four
+microphones that can be moved while one plays, with their kinds and patterns, beside the live board of ADR-0012. How a
+moved microphone is heard at once is being worked out, and section 5 will get the numbers. The rest stays where it was:
+the other four microphones, the four states of the lid and the outputs of their own in M4, any angle of the lid in M4b.
+What follows is the plan as it was accepted on 2026-12-23.
 
 At M3 nothing changes. The two microphones of today keep their pair of weights per mode (ADR-0004, question 4).
 

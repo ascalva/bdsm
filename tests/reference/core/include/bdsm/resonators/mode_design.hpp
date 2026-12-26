@@ -2,28 +2,30 @@
 // -- Resonators / Mode design: the coefficients of one mode's discrete update, from its target --------------
 // OBJECT:    the design of one mode's delta-form trapezoidal update (ModeCoeffs, which a ModalBank
 //            stores): pole matching from a resonance, two real poles, a physical mass, damping and
-//            stiffness, or a free mass; the bilinear design for synthetic elements; and the readings
-//            back (the mass, damping and stiffness an update realizes; its discrete mobility; its
-//            characteristic polynomial).
+//            stiffness, or a free mass; what the mode's role adds to it, the frequency at which its level
+//            is exact (ModeRole); the bilinear design for synthetic elements; and the readings back (the
+//            mass, damping and stiffness an update realizes; its discrete mobility; its characteristic
+//            polynomial).
 // INVARIANT: pole matching puts the update's poles exactly on the targets exp(s T) (frequency and decay
 //            exact by construction; in double the polynomial's coefficients within 1e-13); the
 //            update's determinant is exactly 1 - delta for any rounding of h and c_q, so a mode's decay
-//            rests on delta alone, a small number formed without cancellation near z = 1; with a finite
-//            fs and mass, every design that returns ok is passive (y0 > 0, mapped stiffness and damping
-//            >= 0); the bilinear design realizes its mass, damping and stiffness exactly (to rounding),
-//            and delta = 0 exactly for a lossless element.
+//            rests on delta alone, a small number formed without cancellation near z = 1; a role changes
+//            no bit of c_q, delta and c_v, and a quasistatic mode's compliance at rest, y0 / c_q, is the
+//            physical 1/k (within 1e-12); with a finite fs and mass, every design that returns ok is
+//            passive (y0 > 0, mapped stiffness and damping >= 0); the bilinear design realizes its mass,
+//            damping and stiffness exactly (to rounding), and delta = 0 exactly for a lossless element.
 // ENFORCED:  test: test_modal_bank.cpp's "pole matching puts the discrete poles on the targets" (a1 and
 //            a2 within 1e-13 at 44.1, 48 and 96 kHz, up to 0.499 fs; y0 > 0, damping >= 0), "overdamped,
 //            physical and rigid-body modes match their poles", "T1 modal bank accuracy, float" (and ",
 //            double": every mode up to 0.45 fs within 0.1 cent and 1% of its T60); test_high_band.cpp's
 //            "the bilinear Kelvin-Voigt element realizes R, k_c and m_c and the warped mobility" (within
 //            1e-12; delta == 0 for a lossless element; the refusals) and "an element in a bank has the
-//            designed discrete mobility, measured in time"; test_string_key.cpp's "the key's board is
-//            2.0-2.2% too mobile to 1 kHz and 0.9% at 3 kHz (ADR-0001 2.3)" (pole matching's level
-//            error, pinned).
+//            designed discrete mobility, measured in time"; test_mode_roles.cpp (T22: the roles, by
+//            mobility); test_string_key.cpp's "the key's board is 2.0-2.2% too mobile to 1 kHz and 0.9% at
+//            3 kHz (ADR-0001 2.3)" (pole matching's level error, pinned).
 // SEE:       ADR-0001 2.1-2.3 (the update, pole matching, the energy, the level error); ADR-0002 5.4 (the
-//            bilinear design); ADR-0005 (levels chosen after the poles); modal_bank.hpp (the update these
-//            coefficients drive); mode_design.cpp (the arithmetic).
+//            bilinear design); ADR-0005 (levels chosen after the poles, a role per mode); modal_bank.hpp (the
+//            update these coefficients drive); mode_design.cpp (the arithmetic).
 //
 // Pole-matched bilinear (trapezoidal) mode design (ADR-0001 2). A mode q'' + 2 sigma q' + w^2 q = u/m
 // is advanced with the trapezoidal rule on mapped parameters (Sigma, Omega), chosen so that the discrete
@@ -90,10 +92,27 @@
 // which the energy uses, differs from m omega^2 by O((omega T)^2). For a mode designed from a physical
 // mass, damping and stiffness with a fast real pole s_f, the mapped damping and stiffness are the
 // physical c and k scaled by about tanh(x)/x, x = |s_f| T / 2: the poles stay exact, the mobility level
-// shifts at every frequency, DC included. The mass and the weights do not enter the poles (c_q and delta
-// depend on s and p alone; the mass only y0 and the energy's coefficients), so a mode's level can be
-// chosen after its poles: ADR-0005's anchors (the resonance anchor's weight factor is
-// warp_compensate_port, string_modes.hpp; the static anchor's mass is not built yet).
+// shifts at every frequency, DC included.
+//
+// The level is chosen after the poles (ADR-0005; ModeRole). The mass and the weights do not enter the
+// poles: c_q and delta depend on s and p alone, the mass only y0 and the energy's coefficients. So a mode has
+// one gain left to choose, which makes its level exact at one frequency, and the choice is the mode's role in
+// the instrument. A lossless mode of angular frequency omega, x = omega T / 2:
+//
+//   role          at rest, against 1/k   at its resonance, the peak   how
+//   plain         (x / tan x)^2          cos^2 x                      the modal mass and the weights as given
+//   quasistatic   1                      (sin x / x)^2                the mass m' = k / Omega^2 for m
+//   (resonance)   (x / sin x)^2          1                            the port's weights times
+//                                                                     sqrt(1 + (T Omega / 2)^2)
+//
+// At 48 kHz and 16 kHz, plain is 0.366 of the compliance at rest and 0.25 of the peak. A mode that is driven
+// far below its resonance (a string's longitudinal modes, a membrane's behind a bridge) answers there as a
+// spring, and must be the right spring: k = m (omega_d^2 + sigma^2), so with Omega^2 = p Delta / T^2 the mass
+// that gives it is m' = k T^2 d4 / (4 p) (from_eps_sums_static). Then y0 / c_q = 1/k, the energy the bank
+// keeps is (m' v^2 + k q^2) / 2, and the poles are the pole design's bits. The third row belongs to a mode
+// that is driven at its resonance (a string's at a damper, a board's under the strings). It is a factor on
+// the weights of a port, not a design: warp_compensate_port (string_modes.hpp). No mode takes both: it would
+// be 1 / cos^2 x too compliant at rest and (tan x / x)^2 too mobile at its resonance.
 //
 // Why a bilinear design for synthetic elements (ADR-0002 5.4, its question 6(c)). An element that
 // stands for a mobility, not a resonance (the bridge's high-band Kelvin-Voigt elements), needs its level
@@ -110,10 +129,14 @@
 // any update, the continuous mobility of realized_physical_mode at the warped frequency. discrete_poly is
 // its characteristic polynomial, for the tests.
 //
-// Not here: the update itself and its energy balance (modal_bank.hpp); the anchors per mode role
-// (ADR-0005; built so far: the resonance anchor's factor on the dampers' ports and on the strings' coupling
-// to the bridge, warp_compensate_port and bridge_end_level in string_modes.hpp); each table's choice of
-// design (string_modes.hpp, board_standin.hpp, bridge.hpp, case_bank.cpp, string_key.hpp).
+// Not here: the update itself and its energy balance (modal_bank.hpp); the resonance row's factor, for the
+// dampers' ports (warp_compensate_port, string_modes.hpp) and for the full board's
+// (assemblies/full_board.hpp); what a string's bridge end wants, which pushes with an acceleration and not
+// with a force (x / sin x: bridge_end_level, string_modes.hpp; ADR-0004's question 9); each table's choice of
+// design and roles (string_modes.hpp, board_standin.hpp, full_board.hpp, bridge.hpp, case_bank.cpp,
+// string_key.hpp).
+
+#include <cstdint>
 
 #include "bdsm/config.hpp"
 
@@ -133,8 +156,8 @@ struct ModeCoeffs {
   double c_q = 0.0;        ///< position-to-velocity coupling [1/s]
   double delta = 0.0;      ///< decay coefficient 1 - r^2 = 1 - z1 z2 (dimensionless)
   double y0 = 0.0;         ///< end-of-step velocity change per unit generalized force [m/(N s)]
-  double mass = 1.0;       ///< modal mass m [kg]
-  double stiffness = 0.0;  ///< mapped stiffness m Omega^2 [N/m] (energy uses this)
+  double mass = 1.0;       ///< modal mass m [kg]; a quasistatic mode's m' = k / Omega^2 (energy uses this)
+  double stiffness = 0.0;  ///< mapped stiffness m Omega^2 [N/m], a quasistatic mode's k (energy uses this)
   double damping = 0.0;    ///< mapped damping 2 Sigma m [kg/s] (dissipation uses this)
 };
 
@@ -148,12 +171,31 @@ struct ModeCoeffs {
 // are checked > 0, not finite: an infinite fs (T = 0) returns ok with NaN coefficients, an infinite
 // mass with y0 = 0, so a caller passes finite ones (a bank's fs is; design_bilinear_mode refuses both).
 
+/// Where a pole-matched mode's level is exact (the overview, "The level is chosen after the poles"): how the
+/// instrument drives the mode. One byte, stored with a mode in a table, whose reader says what follows from
+/// it (full_board.hpp). ADR-0005's third role, resonance, is no design: such a mode is plain here, and the
+/// weights of the port that drives it carry the factor.
+enum class ModeRole : std::uint8_t {
+  plain = 0,        ///< the modal mass as given
+  quasistatic = 1,  ///< driven far below its resonance: the compliance at rest is exact (the static anchor)
+};
+/// Whether r is one of the roles above (a table's byte may be anything).
+[[nodiscard]] constexpr bool valid(ModeRole r) noexcept {
+  return r == ModeRole::plain || r == ModeRole::quasistatic;
+}
+
 /// Resonant mode: damped frequency freq_hz (0 < freq < fs/2), decay rate sigma [1/s] >= 0.
 /// T60 = 3 ln(10) / sigma.
 ///
 /// Also invalid_argument unless fs > 0 and mass_kg > 0. The poles are r e^(+-i 2 pi f T),
 /// r = exp(-sigma T). Test: "pole matching puts the discrete poles on the targets".
 Status design_resonant_mode(double freq_hz, double decay_per_s, double mass_kg, double fs,
+                            ModeCoeffs& out) noexcept;
+/// The same for a mode of role `role`. plain: the design above, bit for bit. quasistatic: its c_q, delta and
+/// c_v, with the mass k / Omega^2 for mass_kg, k = mass_kg ((2 pi freq_hz)^2 + sigma^2): the stiffness the
+/// mode has at rest. Also invalid_argument for a byte that is no role, a mass that is not finite, and a
+/// frequency so low that p rounds to 0. Test: test_mode_roles.cpp.
+Status design_resonant_mode(double freq_hz, double decay_per_s, double mass_kg, double fs, ModeRole role,
                             ModeCoeffs& out) noexcept;
 
 /// Mode with two real continuous poles s1, s2 <= 0 [1/s] (overdamped, or s1 = 0 for a
@@ -174,6 +216,11 @@ Status design_real_pole_mode(double s1, double s2, double mass_kg, double fs, Mo
 /// design_real_pole_mode. Test: "overdamped, physical and rigid-body modes match their poles".
 Status design_physical_mode(double mass_kg, double damping_kg_per_s, double stiffness_n_per_m, double fs,
                             ModeCoeffs& out) noexcept;
+/// The same for a mode of role `role`. quasistatic: the design's c_q, delta and c_v, and stiffness_n_per_m
+/// itself at rest, at any damping: an overdamped element's stiffness is then exact, and its damping near the
+/// physical one. Without a stiffness (0) there is nothing to be exact, and the design is the plain one.
+Status design_physical_mode(double mass_kg, double damping_kg_per_s, double stiffness_n_per_m, double fs,
+                            ModeRole role, ModeCoeffs& out) noexcept;
 
 /// Rigid-body mode (z1 = z2 = 1): a free mass, v+ = v + (T/m) u.
 ///
@@ -185,7 +232,8 @@ Status design_rigid_body(double mass_kg, double fs, ModeCoeffs& out) noexcept;
 // The bilinear design (synthetic elements)
 // ===========================================================================================================
 
-/// Bilinear design for synthetic, non-modal elements (ADR-0002 5.4, Q6(c)): the trapezoidal
+/// Bilinear design for synthetic, non-modal elements (ADR-0002 5.4, Q6(c)), and from the sixth milestone on
+/// for heavily damped physical ones with two real poles (ADR-0005 Q6): the trapezoidal
 /// rule on m q'' + c q' + k q = u itself, so the target poles are the bilinear images
 /// z_i = (1 + s_i T/2) / (1 - s_i T/2) of the roots of m s^2 + c s + k and the update realizes
 /// mass_kg, damping_kg_per_s and stiffness_n_per_m exactly (up to rounding); the poles are
@@ -193,7 +241,7 @@ Status design_rigid_body(double mass_kg, double fs, ModeCoeffs& out) noexcept;
 /// frequency (2/T) tan(pi f T) (discrete_mobility). In closed form, with D = m + c T/2 + k T^2/4:
 ///   delta = c T / D,  c_q = k T / D,  y0 = T / D,
 /// each from positive terms, so delta is exactly 0 for c = 0 (a lossless element). Board,
-/// string and case modes keep pole matching (design_resonant_mode, design_physical_mode).
+/// string and case modes keep pole matching (design_resonant_mode, design_physical_mode), each with its role.
 /// invalid_argument unless mass > 0 and damping, stiffness >= 0, all finite, and fs > 0.
 ///
 /// fs must be finite too. stiffness and damping are stored as the targets themselves (what the energy

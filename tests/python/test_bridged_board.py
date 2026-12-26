@@ -1166,7 +1166,7 @@ def test_bridges_of_another_size(tmp_path, monkeypatch, capsys):
     there; what is no size is refused."""
     made = []
     monkeypatch.setattr(
-        board_table, "make_table", lambda spec, say: made.append(spec) or small_table()
+        board_table, "make_table", lambda spec, say, air: made.append(spec) or small_table()
     )
     command = [str(tmp_path), "--plate", "thin", "--cap-hz", "300"]
     assert board_table.main(command) == 0
