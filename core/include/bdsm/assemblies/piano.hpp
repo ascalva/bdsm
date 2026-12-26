@@ -339,6 +339,7 @@ class Piano {
   }
   /// The same on the full soundboard `board`: "board" for one that is not ready() or was made for another
   /// sample rate, "high_band" or "fdn" for a spec that has them on (the board has all of its modes itself),
+  /// "blocks" for one that asks for them (blocks go on the spec's own board only),
   /// "segment" for a key that asks for a segment, or has a string for which the board has no place; the
   /// others as above.
   static const char* invalid_field(const PianoSpec& spec, const FullBoard& board,

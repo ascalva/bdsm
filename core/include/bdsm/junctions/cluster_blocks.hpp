@@ -218,7 +218,7 @@ class ClusterBlocks {
   /// invalid_argument for a cluster that blocks cannot take (the overview's "Not here"; a string on no row; a
   /// damper that does not keep its touches, which is solved together with the bridge) or a body of another
   /// size; out_of_memory for an arena too small. Then it is not ready(), and the cluster goes on sample by
-  /// sample. Plan time: some 1 us a partial.
+  /// sample. Plan time: some 2 us a partial.
   Status init(Arena& arena, Cluster<T>& cluster, Body& body) noexcept {
     ready_ = inside_ = pending_ = begun_ = false;
     if (!cluster.prepared_ || cluster.n_hosts_ != 1 || cluster.n_junctions_ != 0 || !body.ready())
@@ -298,8 +298,8 @@ class ClusterBlocks {
       m.damped = s.strength > 0.0;
       if (m.damped) {
         BlockDampedString<B>& table = damped_[at(m.string)];
+        table.abandon();  // a block that drop() left open would refuse the new strength
         if (table.strength() != s.strength) (void)table.set_strength(s.strength);
-        table.abandon();
         table.load_state(*s.string, held);
       } else {
         free_[at(m.string)].load_state(*s.string, held);
@@ -351,7 +351,7 @@ class ClusterBlocks {
 
   /// The next B samples, after(m) called after each of them, m = 0 .. B - 1: then the body's readers
   /// (pressure, element drives) and row_speed() are that sample's. Only while inside(). With Audit also
-  /// last_audit(), some 40 times the work.
+  /// last_audit(), 10 to 15 times the work.
   template <bool Audit = false, class After>
   void run(After&& after) noexcept BDSM_NONBLOCKING {
     if constexpr (Audit) open_books();
