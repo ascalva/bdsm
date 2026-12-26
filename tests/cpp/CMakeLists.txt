@@ -537,6 +537,10 @@ target_link_libraries(test_block_strings PRIVATE bdsm_rt_probe)  # T5's hook
 # The same with a damper on them (junctions/block_damper.hpp, resonators/block_touch.hpp; ADR-0017 A.2).
 bdsm_add_test(test_block_dampers test_block_dampers.cpp)
 target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
+# A string under a damper that rests, by the partials that both have together (resonators/own_partials.hpp;
+# ADR-0017 question 2 and LV7).
+bdsm_add_test(test_own_partials test_own_partials.cpp)
+target_link_libraries(test_own_partials PRIVATE bdsm_rt_probe)  # T5's hook
 # Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
 # neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
 # rate are hidden: test_block_key "[.gate]".
