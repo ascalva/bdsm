@@ -67,9 +67,13 @@ std::unique_ptr<bdsm::PianoSpec> piano_of(const std::vector<int>& notes, double 
   return spec;
 }
 
-/// The scenes of strings in blocks (ADR-0017's LV1, and one of LV5's).
+/// The scenes of strings in blocks (ADR-0017's LV1, and one of LV5's) that throw no hammer in a run.
 std::vector<Scene> scenes(const std::vector<int>& keys, double fs = 48000.0) {
   return {ringing(keys, fs), held(keys, fs), struck(keys, fs), let_go(keys, fs), pedal_moves(keys, fs)};
+}
+/// Those that throw some.
+std::vector<Scene> scenes_with_blows(const std::vector<int>& keys, double fs = 48000.0) {
+  return {struck_within(keys, fs), three_blows(keys, fs)};
 }
 
 /// Whether two numbers agree to `digits` of the first one.
@@ -110,6 +114,11 @@ struct Start {
       }
       player.play(before, scene.lead);
     }
+  }
+  /// The exact step from here, with the hammers that the run will throw.
+  template <class R>
+  [[nodiscard]] CoupledStep<R> step(Order order = Order::as_listed) const {
+    return take_over<R>(player.piano(), order, player.felts_thrown(inputs.events));
   }
 };
 
@@ -253,6 +262,48 @@ TEST_CASE("The exact step's own error", "[gate]") {
     CHECK(x.scale == y.scale);
     CHECK(difference(y.x, x.x) < 1e-28);
   }
+}
+
+/// Hammers thrown in the run: at rest before, on their way back, with the una corda pedal (run 3 of the first
+/// scene), on strings that ring already. The exact step throws them as the engine does, balances its energy
+/// from each throw on, and loses no digit by it. The engine is off by up to 1e-11 here, more than after a
+/// throw before the run: it keeps a resting hammer a metre away, a metre's last digit is 1e-16 m, and the
+/// felt gives way by a ten-thousandth of a metre.
+TEST_CASE("The exact step follows hammers thrown in the run", "[gate]") {
+  for (const Scene& scene : scenes_with_blows(kKeys))
+    for (const int run : {0, 3}) {
+      INFO(scene.name << ", run " << run);
+      Start start(scene, run);
+      CoupledStep<dd> exact = start.step<dd>(), backward = start.step<dd>(Order::reversed);
+      REQUIRE(exact.refusal() == "");
+      const int samples = !kFull ? 48 : scene.length < 1000 ? 480 : 1500;
+      const Motion engine = start.player.record(start.inputs, samples, exact.felts());
+      REQUIRE(start.inputs.hammers.size() >= 3);
+      if (scene.name == "struck at any sample")
+        CHECK(start.inputs.hammers[0].how.first == (run == 3 ? 1 : 0));
+      const Motion truth = follow(exact, start.inputs, samples);
+      CHECK(difference(engine.bridge, truth.bridge) < 3e-11);
+      CHECK(difference(engine.force, truth.force) < 3e-11);
+      CHECK(difference(engine.sound, truth.sound) < 3e-11);
+      const Motion again = follow(backward, start.inputs, samples);
+      CHECK(difference(again.bridge, truth.bridge) < 1e-28);
+      CHECK(difference(again.force, truth.force) < 1e-27);
+
+      // The balance, sample by sample.
+      Start twin(scene, run);
+      CoupledStep<dd> audited = twin.step<dd>();
+      std::size_t dampers = 0, hammers = 0;
+      double error = 0.0;
+      for (int i = 0; i < samples; ++i) {
+        for (; dampers < start.inputs.dampers.size() && start.inputs.dampers[dampers].at == i; ++dampers)
+          audited.set_dampers(start.inputs.dampers[dampers].strength);
+        for (; hammers < start.inputs.hammers.size() && start.inputs.hammers[hammers].at == i; ++hammers)
+          audited.strike(start.inputs.hammers[hammers].how);
+        error = std::max(error, audited.balance().error);
+      }
+      CHECK(hammers == start.inputs.hammers.size());
+      CHECK(error < 1e-16);
+    }
 }
 
 /// What it does not know it refuses, and says why.
