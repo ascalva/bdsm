@@ -425,7 +425,8 @@ class Piano {
   /// acts at its predecessor's sample). The overview says what an event, a tick and a sample do. With Audit,
   /// every step's energy balance and the books (O(modes) more per sample). n = 0 applies the events. A piano
   /// that is not ready() writes silence. With an executor bound (bind_executor) the samples run as jobs, with
-  /// the same bits; the caller then opens the executor's block around the call (Executor::begin_block).
+  /// the bits of the step taken sample by sample; the caller then opens the executor's block around the call
+  /// (Executor::begin_block).
   template <bool Audit = false>
   void process(const TimedMidi* events, int count, float* out0, float* out1, int n,
                const PianoTelemetry* tel = nullptr) noexcept BDSM_NONBLOCKING {
