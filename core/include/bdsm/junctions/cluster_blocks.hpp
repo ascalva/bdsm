@@ -282,8 +282,7 @@ class ClusterBlocks {
   /// Makes the tables of every string of `cluster`, which is prepared, and of its bridge on `body`, which has
   /// been built from the cluster's one host bank. No motion is read (enter() does that). out_of_reach_m: by
   /// how much more than it is the owner makes a felt's distance in the cluster while the felt cannot touch,
-  /// so that the step leaves it alone (Piano::kAwayM), 0 if it does no such thing. enter() takes every felt
-  /// that is more than half of it away for one that is held so.
+  /// so that the step leaves it alone (Piano::kAwayM); 0 if it does no such thing.
   ///
   /// invalid_argument for a cluster that blocks cannot take (the overview's "Not here"; a string on no row; a
   /// damper that does not keep its touches, which is solved together with the bridge, or one on a string of
@@ -400,9 +399,8 @@ class ClusterBlocks {
     //    double cannot tell the felts of a hammer apart to better than 1e-16 m, which would be the largest
     //    error of a blow.
     for (Felt& f : felt_) {
-      const double d = holder_of(from, f.group).contact_state(f.contact).compression;
-      f.held = f.key >= 0 && d < -0.5 * out_ ? out_ : 0.0;
-      f.gap = (d + f.held) - closed_by(from, f);
+      f.held = held_away(from, f) ? out_ : 0.0;
+      f.gap = (holder_of(from, f.group).contact_state(f.contact).compression + f.held) - closed_by(from, f);
     }
     for (int k = 0; k < keys_; ++k) key_[at(k)].place = 0.0;
     // 4. A hammer in flight goes on in its key, from the first block on.
@@ -1092,6 +1090,24 @@ class ClusterBlocks {
       for (int i = 0; i < rows_; ++i) my_[at(j * stride_ + i)] = c.MY_[c.hh(first + j, first + i)];
     }
   }
+  /// The owner of cluster c holds felt f out of reach (init's out_of_reach_m). Of a hammer at rest that is
+  /// plain to see: no true distance is as large. One in flight may have come as far by itself, if nobody
+  /// catches it; of its felts those are held that are so much farther off than the nearest.
+  [[nodiscard]] bool held_away(const Cluster<T>& c, const Felt& f) const noexcept BDSM_NONBLOCKING {
+    if (f.key < 0) return false;
+    const Key& key = key_[at(f.key)];
+    const Cluster<T>& home = holder_of(c, f.group);
+    const auto closed = [&](const Felt& g) noexcept BDSM_NONBLOCKING {
+      return home.contact_state(g.contact).compression;
+    };
+    double nearest = 0.0;
+    if (home.banks_[at(key.bank)]->velocity(0) != 0.0) {
+      nearest = -std::numeric_limits<double>::infinity();
+      for (int u = 0; u < key.spine.felts(); ++u) nearest = std::fmax(nearest, closed(felt_of(key, u)));
+      nearest = std::fmin(nearest, 0.0);
+    }
+    return closed(f) < nearest - 0.5 * out_;
+  }
   /// What the places of a felt's parts add up to [m]: the sum over its terms, in the cluster `own` that holds
   /// it, of the coefficient times the part's place at its port. bank(bank, port) says where a body is there,
   /// string(string, port) a string, both by their index in `own`.
@@ -1572,8 +1588,8 @@ class ClusterBlocks {
     if (key.in) return key.spine.stored();
     if (key.start == Key::Start::none) return 0.0;
     double e = key.spine.kinetic(key.speed);  // it goes in with the next block
-    for (int c = 0; key.start == Key::Start::flying && c < key.spine.felts(); ++c)
-      if (key.pressed[at(c)] > 0.0) e += key.law.potential(key.pressed[at(c)]);
+    if (key.start == Key::Start::flying)      // the felts before the first pass their strings by
+      for (int c = key.first; c < key.spine.felts(); ++c) e += key.law.potential(key.pressed[at(c)]);
     return e;
   }
   /// The energy of string m at the present sample [J].
