@@ -42,7 +42,7 @@ from bdsmtools.body.stack import (
     W,
     stack,
 )
-from bdsmtools.body.wood import STIFFNESSES, XX, YY, ZZ, Wood, turned
+from bdsmtools.body.wood import STIFFNESSES, XX, XY, YY, ZZ, Wood, turned
 
 SPRUCE = Wood("spruce", 420.0, 12.5e9, 0.85e9, 0.45e9, 0.78e9, 0.72e9, 0.04e9)
 MAPLE = Wood("maple", 700.0, 12.6e9, 1.9e9, 1.0e9, 1.4e9, 1.2e9, 0.35e9)
@@ -240,11 +240,12 @@ def test_only_a_thin_layer_has_the_factor():
 
 
 @PLACES
-def test_moved_or_tilted_as_a_whole(place):
+@pytest.mark.parametrize("crown", [(0.0, 0.0), (0.03, -0.05)], ids=["flat", "crowned"])
+def test_moved_or_tilted_as_a_whole(place, crown):
     """The three displacements and the three tilts of a body as a whole strain nothing, wherever one
-    looks. Moving, the pile weighs what its layers do, and tilting, as much as they do at their
-    distance from its middle."""
-    s = stack(place, SPRUCE, angle_rad=0.1)
+    looks, on a crown as little as on a flat board. Moving, the pile weighs what its layers do, and
+    tilting, as much as they do at their distance from its middle."""
+    s = stack(dataclasses.replace(place, crown=crown), SPRUCE, angle_rad=0.1)
     c, m = s.section()
     np.testing.assert_allclose(c, c.T, atol=1e-9 * np.abs(c).max())
     x, y = 0.7, -0.4
@@ -253,8 +254,9 @@ def test_moved_or_tilted_as_a_whole(place):
         {V: (1.0, 0.0, 0.0)},
         {W: (1.0, 0.0, 0.0)},
         {U: (-y, 0.0, -1.0), V: (x, 1.0, 0.0)},  # turned about z
-        {TILT_X: (1.0, 0.0, 0.0), W: (-x, -1.0, 0.0)},  # u = z, w = -x
-        {TILT_Y: (1.0, 0.0, 0.0), W: (-y, 0.0, -1.0)},
+        # u = z, w = -x; and z counts from the crowned board's middle, which itself lies at c
+        {TILT_X: (1.0, 0.0, 0.0), W: (-x, -1.0, 0.0), U: (0.004, *crown)},
+        {TILT_Y: (1.0, 0.0, 0.0), W: (-y, 0.0, -1.0), V: (0.004, *crown)},
     ]
     strained = values(s, {W: (0.0, 1.0, 0.0)})  # sheared by as much, for comparison
     for moved in as_a_whole:
@@ -368,6 +370,16 @@ def test_the_strains_are_the_slopes_of_the_displacement(place):
         expected = [*np.diag(slopes), both[1, 2], both[0, 2], both[0, 1]]
         b, _ = strains(s.fields, number, np.array([z_m]))
         np.testing.assert_allclose(b[0] @ g.ravel(), expected, atol=1e-6)
+        # On a crown a short line that is drawn on a layer climbs with it. It gets longer by its own
+        # direction times the difference of the displacements at its ends.
+        crown = np.array([0.03, -0.05])
+        b, _ = strains(s.fields, number, np.array([z_m]), tuple(crown))
+        e_xx, e_yy, g_xy = (b[0] @ g.ravel())[[XX, YY, XY]]
+        for turn in (0.0, 0.4, 1.1, 2.0):
+            line = np.array([math.cos(turn), math.sin(turn)])
+            longer = np.append(line, crown @ line) @ slopes[:, :2] @ line
+            strained = e_xx * line[0] ** 2 + e_yy * line[1] ** 2 + g_xy * line[0] * line[1]
+            assert strained == pytest.approx(longer, abs=1e-6)
 
 
 @pytest.mark.parametrize("rib", [None, Part(0.018, SPRUCE, 0.5 * math.pi)])
