@@ -340,7 +340,14 @@ TEST_CASE("an air's file that does not fit is refused", "[mic_low]") {
   }
   CHECK(refused({}, [](bdsmtest::MadeTable& t) { t.numbers("mode.angular_per_s", 2, 1, {900.0, 800.0}); }) ==
         "mode.angular_per_s");
-  // Two modes as good as equal may stand the wrong way round: their losses can turn their order about.
-  CHECK(refused({}, [](bdsmtest::MadeTable& t) { t.numbers("mode.angular_per_s", 2, 1, {900.0, 899.9}); }) ==
-        "");
+  // The modes are in order by their frequencies without loss. With it a mode may lie below the one before:
+  // these two are from the piano's file, the second one mostly the air's.
+  const auto two = [](std::vector<double> angular, std::vector<double> decay) {
+    return [=](bdsmtest::MadeTable& t) {
+      t.numbers("mode.angular_per_s", 2, 1, angular), t.numbers("mode.decay_per_s", 2, 1, decay);
+    };
+  };
+  CHECK(refused({}, two({5305.8, 5134.4}, {54.8, 1466.9})) == "");
+  CHECK(refused({}, two({5305.8, 5134.4}, {1466.9, 54.8})) == "mode.angular_per_s");
+  CHECK(refused({}, two({900.0, 900.0}, {7.0, 7.0})) == "");
 }

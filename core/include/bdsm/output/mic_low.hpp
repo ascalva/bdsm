@@ -71,6 +71,7 @@
 //
 // Not here: what is done with the responses (mic_builder.hpp, mic_tables.hpp).
 
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -88,7 +89,7 @@ namespace bdsm::output {
 /// that file, once missing() has found nothing amiss.
 struct MicModes {
   TableArray decay;    ///< [modes] sigma [1/s]
-  TableArray angular;  ///< [modes] w_d, the damped angular frequency [rad/s]; it rises, but for a hair
+  TableArray angular;  ///< [modes] w_d, the damped angular frequency [rad/s]
   TableArray pattern;  ///< [modes][low patterns] g: how far a unit of the mode moves each pattern
 
   /// The board's modes.
@@ -99,6 +100,12 @@ struct MicModes {
   [[nodiscard]] int modes() const noexcept { return static_cast<int>(decay.rows); }
   /// How many patterns they move, in groups of eight.
   [[nodiscard]] int groups() const noexcept { return static_cast<int>(pattern.cols / 8); }
+  /// The angular frequency of mode m without its loss [rad/s], by which the modes are in order. The damped
+  /// one need not rise: where the air takes most of a mode's energy it is a few percent lower.
+  [[nodiscard]] double undamped(int m) const noexcept {
+    const auto i = static_cast<std::size_t>(m);
+    return std::hypot(decay.number(i), angular.number(i));
+  }
   /// s of mode m.
   [[nodiscard]] std::complex<double> pole(int m) const noexcept {
     const auto i = static_cast<std::size_t>(m);

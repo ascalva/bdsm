@@ -179,8 +179,7 @@ struct MicTables::Shape {
     const MicLayer& last = plan.layer(kLast);
     bins = last.most_bins();
     const double top = plan.top_hz(kLast, 0) + MicPlan::kEdge * plan.spec().sample_rate / last.guard;
-    while (modes < board.modes() && board.angular.number(static_cast<std::size_t>(modes)) < 2.0 * kPi * top)
-      ++modes;
+    while (modes < board.modes() && board.undamped(modes) < 2.0 * kPi * top) ++modes;
     for (int j = 0; j < MicPlan::kLayers; ++j) {
       const MicLayer& layer = plan.layer(j);
       if (layer.guard > 0)
