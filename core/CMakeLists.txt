@@ -16,6 +16,8 @@ add_library(bdsm_core STATIC
   src/assemblies/dampers.cpp
   src/assemblies/live_blocks.cpp
   src/assemblies/live_board.cpp
+  src/assemblies/live_body.cpp
+  src/assemblies/own_blocks.cpp
   src/engine/engine.cpp
   src/resonators/fdn_tail.cpp
   src/resonators/mode_design.cpp
