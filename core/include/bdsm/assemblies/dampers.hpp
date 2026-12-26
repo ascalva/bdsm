@@ -191,7 +191,7 @@ class DamperDriver {
     if (str_[si] != nullptr || str->dashpot_port() < 0 || !(c_full_kg_s >= 0.0) ||
         !std::isfinite(c_full_kg_s))
       return Status::invalid_argument;
-    const double c = engagement_[static_cast<std::size_t>(damper)] * c_full_kg_s;
+    const double c = engagement_[static_cast<std::size_t>(damper)] * (strength_ * c_full_kg_s);
     if (Status st = str->set_dashpot(c); st != Status::ok) return st;
     str_[si] = str;
     c_full_[si] = c_full_kg_s;
@@ -219,8 +219,20 @@ class DamperDriver {
     for (int d = 0; d < n; ++d) (void)set_engagement(d, f.engagement[d]);
   }
 
-  /// Stage damper d's engagement e (clamped into [0, 1]) for the next host update: c = e c_full
-  /// for each of its strings whose applied c differs from it. A damper last set to e runs again
+  /// Every damper's strength, a finite factor >= 0 on its strings' full coefficients (1 after init): from
+  /// here on c = e (factor c_full). It reaches the strings as a change of engagement does: each damper stages
+  /// its strings with its next set_engagement(), whatever engagement that gives. A factor that is none
+  /// changes nothing and returns false. O(dampers).
+  bool set_strength(double factor) noexcept BDSM_NONBLOCKING {
+    if (!(factor >= 0.0) || !std::isfinite(factor)) return false;
+    if (factor == strength_) return true;
+    strength_ = factor;
+    for (std::uint8_t& u : unsettled_) u = 1;  // so that each damper looks at its strings again
+    return true;
+  }
+
+  /// Stage damper d's engagement e (clamped into [0, 1]) for the next host update: c = e c_full (times
+  /// strength()) for each of its strings whose applied c differs from it. A damper last set to e runs again
   /// only while one of its strings has not taken its c (the driver's commit hook sets applied =
   /// target; with another hook installed nothing does: the class comment): those are staged
   /// again (staging is idempotent: a hook staged twice runs once). A string whose
@@ -239,7 +251,7 @@ class DamperDriver {
     bool unsettled = false;
     for (int s = first_[du]; s >= 0; s = next_[static_cast<std::size_t>(s)]) {
       const auto si = static_cast<std::size_t>(s);
-      const double c = e * c_full_[si];
+      const double c = e * (strength_ * c_full_[si]);
       target_[si] = c;  // a string staged before with another target keeps its stage
       const bool settled = c == applied_[si];
       const bool blocked = !settled && !takes_c(si);
@@ -265,8 +277,10 @@ class DamperDriver {
   [[nodiscard]] double engagement(int damper) const noexcept {
     return (damper >= 0 && damper < n_dampers_) ? engagement_[static_cast<std::size_t>(damper)] : 1.0;
   }
-  /// String s's full coefficient and the coefficient its last commit applied [kg/s] (0 for a
-  /// string no damper drives).
+  /// The factor on every full coefficient (set_strength).
+  [[nodiscard]] double strength() const noexcept { return strength_; }
+  /// String s's full coefficient, as it was added, and the coefficient its last commit applied [kg/s] (0 for
+  /// a string no damper drives).
   [[nodiscard]] double full(int string) const noexcept {
     return driven(string) ? c_full_[static_cast<std::size_t>(string)] : 0.0;
   }
@@ -318,6 +332,7 @@ class DamperDriver {
     n_strings_ = n_dampers_ = 0;
     commits_ = failed_commits_ = 0;
     n_blocked_ = 0;
+    strength_ = 1.0;
     str_ = {};
     c_full_ = target_ = applied_ = engagement_ = {};
     next_ = first_ = {};
@@ -331,12 +346,14 @@ class DamperDriver {
   int n_blocked_ = 0;
   std::uint64_t commits_ = 0;
   std::uint64_t failed_commits_ = 0;
+  double strength_ = 1.0;  ///< the factor on every c_full (set_strength)
   std::span<CBString<T>*> str_;
   std::span<double> c_full_, target_, applied_;
   std::span<int> next_;
   std::span<int> first_;
   std::span<double> engagement_;
-  /// Per damper: 1 while one of its strings may not have taken its target c (set_engagement).
+  /// Per damper: 1 while one of its strings may not have taken its target c (set_engagement), or the strength
+  /// has changed since it last looked (set_strength).
   std::span<std::uint8_t> unsettled_;
   /// Per string: 1 while blocked (blocked()).
   std::span<std::uint8_t> blocked_;
