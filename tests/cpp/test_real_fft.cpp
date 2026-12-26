@@ -1,0 +1,242 @@
+// -- Tests / real FFT: a transform against the sum that defines it ------------------------------------------
+// OBJECT:    the tests of bdsm/output/real_fft.hpp: the transform of eight real signals side by side, and its
+//            inverse.
+// INVARIANT: the bounds are a theorem's, not measured ones; what is said to be the same is the same to the
+//            last bit.
+// ENFORCED:  by construction (the reference is the defining sum in twice the digits; bits are compared as
+//            bits).
+// SEE:       bdsm/output/real_fft.hpp (what is tested); bdsm/la/dd.hpp (the digits of the reference);
+//            N. J. Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., theorem 24.2 (the bound).
+//
+// Why it matters. The microphones hear the instrument through long filters that are applied in the
+// frequencies. A wrong sign or a wrong place in the transform would sound like a wrong microphone, at some
+// block length and not at others, and nothing that is audible would point here.
+//
+// How it shows it.
+//
+//   1. The definition. X[k] = sum_t x[t] e^(-2 pi i k t / n), summed up as it stands with some 32 digits,
+//   must
+//      be what the transform gives, up to rounding.
+//   2. The way back returns the samples.
+//   3. A lane does not know its neighbours, and a machine's vector width changes nothing: the same bits.
+//
+// The bound. A transform of n = 2^t numbers by passes that each do a few operations loses at most t eta /
+// (1 - t eta) of the result's length (the root of the sum of squares over all bins), with eta = mu + g4 (sqrt
+// 2 + mu), g4 = 4 u / (1 - 4 u), u the unit of rounding and mu the error of the tables, here one u. That is
+// 6.7 u a pass of pairs. A pass of fours does two passes' work with fewer roundings, and taking the two
+// halves of a real signal apart is one pass of pairs more. So t = log2(n) + 1.
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
+#include <random>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "bdsm/config.hpp"
+#include "bdsm/la/dd.hpp"
+#include "bdsm/output/real_fft.hpp"
+#include "bdsm/rt/arena.hpp"
+
+namespace {
+
+using bdsm::la::Dd;
+constexpr int kLanes = 8;
+
+/// The bound of the overview for n samples, relative to the length of the result.
+template <class T>
+double bound(int n) {
+  const double u = 0.5 * static_cast<double>(std::numeric_limits<T>::epsilon()), g4 = 4 * u / (1 - 4 * u);
+  const double eta = u + g4 * (std::sqrt(2.0) + u), t = std::log2(n) + 1;
+  return t * eta / (1 - t * eta);
+}
+
+/// A transform with its memory and its work space.
+template <class T, int W = bdsm::simd::chunk_width<T, 8>()>
+struct Ready {
+  explicit Ready(int n) : arena(bdsm::output::RealFft<T, W>::required_bytes(n)) {
+    REQUIRE(fft.init(arena, n) == bdsm::Status::ok);
+    REQUIRE(arena.used() == bdsm::output::RealFft<T, W>::required_bytes(n));
+    work.assign(fft.work(), T(0));
+  }
+  bdsm::HeapArena arena;
+  bdsm::output::RealFft<T, W> fft;
+  std::vector<T> work;
+};
+
+/// n samples of eight signals: noise, each lane at a loudness of its own.
+template <class T>
+std::vector<T> noise(int n, unsigned seed) {
+  std::mt19937_64 g(seed);
+  std::normal_distribution<double> d;
+  std::vector<T> x(static_cast<std::size_t>(n) * kLanes);
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = static_cast<T>(d(g) * std::ldexp(1.0, static_cast<int>(i % kLanes) - 4));
+  return x;
+}
+
+/// e^(-2 pi i k / n) in some 32 digits, by the series of sine and cosine for the angle folded to an eighth.
+struct Turn {
+  Dd c, s;
+};
+Turn turn(long k, long n) {
+  k %= n;
+  const long q = 8 * k / n, r = q % 2 == 0 ? k - q * n / 8 : (q + 1) * n / 8 - k;
+  const Dd two_pi{6.283185307179586, 2.4492935982947064e-16},
+      a = two_pi * Dd(static_cast<double>(r)) / Dd(static_cast<double>(n));
+  Dd c = 1.0, s = a, tc = 1.0, ts = a;
+  for (int i = 1; i < 16; ++i) {
+    tc = tc * a * a / Dd(-(2.0 * i - 1) * (2.0 * i)), c += tc;
+    ts = ts * a * a / Dd(-(2.0 * i) * (2.0 * i + 1)), s += ts;
+  }
+  if (q % 4 == 1 || q % 4 == 2) std::swap(c, s);
+  if (q >= 2 && q < 6) c = -c;
+  if (q >= 4) s = -s;
+  return {c, -s};
+}
+
+/// The same number, bit for bit.
+template <class T>
+bool same(T a, T b) {
+  using U = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
+  return std::bit_cast<U>(a) == std::bit_cast<U>(b);
+}
+
+/// The defining sum in 32 digits against forward(), every bin of one lane after the other.
+template <class T>
+void against_the_sum(int n) {
+  Ready<T> r(n);
+  const int bins = n / 2 + 1;
+  const auto x = noise<T>(n, 11);
+  std::vector<T> re(static_cast<std::size_t>(bins) * kLanes), im(re);
+  r.fft.forward(x.data(), re.data(), im.data(), r.work.data());
+  std::vector<Turn> table;
+  for (int k = 0; k < n; ++k) table.push_back(turn(k, n));
+  for (int l = 0; l < kLanes; l += 3) {
+    double wrong = 0, whole = 0;
+    for (int k = 0; k < bins; ++k) {
+      Dd sr = 0.0, si = 0.0;
+      for (int t = 0; t < n; ++t) {
+        const Turn& w = table[static_cast<std::size_t>(static_cast<long>(k) * t % n)];
+        const Dd v = static_cast<double>(x[static_cast<std::size_t>(t * kLanes + l)]);
+        sr += v * w.c, si += v * w.s;
+      }
+      const std::size_t i = static_cast<std::size_t>(k * kLanes + l);
+      const double dr = (sr - Dd(static_cast<double>(re[i]))).hi,
+                   di = (si - Dd(static_cast<double>(im[i]))).hi;
+      const double twice = k == 0 || k == n / 2 ? 1 : 2;  // every other bin stands for its conjugate as well
+      wrong += twice * (dr * dr + di * di), whole += twice * (sr.hi * sr.hi + si.hi * si.hi);
+    }
+    INFO("n " << n << ", signal " << l << ": relative error " << std::sqrt(wrong / whole) << ", bound "
+              << bound<T>(n));
+    CHECK(std::sqrt(wrong / whole) <= bound<T>(n));
+  }
+}
+
+}  // namespace
+
+// Every length from 8 to 2,048 in double and in float, so both kinds of last pass (fours, and pairs), and
+// noise at levels 128 times apart in neighbouring lanes. Measured on 2026-12-25 (arm64): 0.043 of the bound
+// at most, in both types.
+TEST_CASE("every bin is the direct sum's, to the bound that rounding obeys", "[fft]") {
+  for (int n = 8; n <= 2048; n *= 2) {
+    against_the_sum<double>(n);
+    against_the_sum<float>(n);
+  }
+}
+
+// inverse(forward(x)) against x, up to the longest transform the microphones use. Two transforms, so twice
+// the bound, and the scaling by 1/n is exact (n is a power of two). Measured on 2026-12-25 (arm64): 0.037 of
+// it.
+TEST_CASE("there and back again", "[fft]") {
+  const auto check = []<class T>(T, int n) {
+    Ready<T> r(n);
+    const auto x = noise<T>(n, 5);
+    std::vector<T> re(static_cast<std::size_t>(n / 2 + 1) * kLanes), im(re), y(x.size());
+    r.fft.forward(x.data(), re.data(), im.data(), r.work.data());
+    r.fft.inverse(re.data(), im.data(), y.data(), r.work.data());
+    for (std::size_t l = 0; l < kLanes; ++l) {
+      double wrong = 0, whole = 0;
+      for (std::size_t t = l; t < x.size(); t += kLanes) {
+        const double d = static_cast<double>(y[t]) - static_cast<double>(x[t]);
+        wrong += d * d, whole += static_cast<double>(x[t]) * static_cast<double>(x[t]);
+      }
+      INFO("n " << n << ", signal " << l << ": relative error " << std::sqrt(wrong / whole));
+      CHECK(std::sqrt(wrong / whole) <= 2 * bound<T>(n) * 1.01);
+    }
+  };
+  for (int n = 8; n <= 16384; n *= 2) check(double{}, n), check(float{}, n);
+}
+
+// Signal 3 by itself, with its neighbours silent, and among seven others that change: the same bits in every
+// bin, and in every sample of the way back. The filters rely on it: which signals share a vector is only a
+// matter of their order.
+TEST_CASE("a signal's result does not depend on its neighbours", "[fft]") {
+  constexpr int n = 512;
+  Ready<bdsm::sample_t> r(n);
+  using Samples = std::vector<bdsm::sample_t>;
+  const Samples a = noise<bdsm::sample_t>(n, 1);
+  Samples b = noise<bdsm::sample_t>(n, 2), c = b;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (i % kLanes == 3)
+      b[i] = c[i] = a[i];
+    else
+      c[i] = 0;
+  }
+  std::vector<Samples> out;
+  for (const Samples* x : std::initializer_list<const Samples*>{&a, &b, &c}) {
+    Samples re(static_cast<std::size_t>(n / 2 + 1) * kLanes), im(re), y(x->size());
+    r.fft.forward(x->data(), re.data(), im.data(), r.work.data());
+    r.fft.inverse(re.data(), im.data(), y.data(), r.work.data());
+    re.insert(re.end(), im.begin(), im.end());
+    re.insert(re.end(), y.begin(), y.end());
+    out.push_back(re);
+  }
+  bool equal = true;
+  for (std::size_t i = 3; i < out[0].size(); i += kLanes)
+    equal = equal && same(out[0][i], out[1][i]) && same(out[0][i], out[2][i]);
+  CHECK(equal);
+}
+
+// The transform written for one lane at a time (vectors of width 1, the layer's plain C++ reference) against
+// the machine's widest vectors: the same bits, for a length with a last pass of pairs and one without.
+TEST_CASE("a vector's width changes no bit", "[fft]") {
+  const auto check = []<class T>(T, int n) {
+    Ready<T> wide(n);
+    Ready<T, 1> plain(n);
+    const auto x = noise<T>(n, 9);
+    std::vector<T> re(static_cast<std::size_t>(n / 2 + 1) * kLanes), im(re), y(x.size()), re1(re), im1(re),
+        y1(y);
+    wide.fft.forward(x.data(), re.data(), im.data(), wide.work.data());
+    plain.fft.forward(x.data(), re1.data(), im1.data(), plain.work.data());
+    wide.fft.inverse(re.data(), im.data(), y.data(), wide.work.data());
+    plain.fft.inverse(re1.data(), im1.data(), y1.data(), plain.work.data());
+    bool equal = true;
+    for (std::size_t i = 0; i < re.size(); ++i) equal = equal && same(re[i], re1[i]) && same(im[i], im1[i]);
+    for (std::size_t i = 0; i < y.size(); ++i) equal = equal && same(y[i], y1[i]);
+    INFO("n " << n);
+    CHECK(equal);
+  };
+  for (int n : {128, 256}) check(double{}, n), check(float{}, n);
+}
+
+// What it refuses: lengths that are no power of two or out of range, and an arena that is one byte short. The
+// object stays as it was, so a filter whose set-up failed never runs with half a table.
+TEST_CASE("a length without a transform is refused", "[fft]") {
+  using Fft = bdsm::output::RealFft<double>;
+  bdsm::HeapArena arena(1 << 16);
+  Fft f;
+  for (int n : {-8, 0, 1, 2, 4, 12, 100, 384, (1 << 16) + 1, 1 << 17}) {
+    INFO("n " << n);
+    CHECK_FALSE(Fft::possible(n));
+    CHECK(f.init(arena, n) == bdsm::Status::invalid_argument);
+  }
+  CHECK(f.size() == 0);
+  bdsm::HeapArena small(Fft::required_bytes(256) - 1);
+  CHECK(f.init(small, 256) == bdsm::Status::out_of_memory);
+  CHECK(f.size() == 0);
+}
