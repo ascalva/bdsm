@@ -137,6 +137,46 @@ def test_the_cubics_go_over_into_each_other_beside_the_real_axis():
         np.testing.assert_allclose(dz.ravel(), slope, atol=within)
 
 
+def test_shorter_waves_than_the_solvers_move_the_air_of_an_endless_plate():
+    """What the answers say of their own patterns stays as it was. A mode made of shorter ones moves
+    a layer of air, 1 / sqrt(kappa^2 - k^2) deep on both faces, and loses nothing to it. Long and
+    short waves do not feel each other."""
+    rng = np.random.default_rng(6)
+    freq = np.arange(100.0, 1501.0, 100.0)
+    a = made_up(freq, cubic(rng))
+    longest = answers.sines(HALF_WAVES, a.sides_m).max()
+    offered = np.array([(i, j) for i in range(1, 9) for j in range(1, 9)])
+    more = a.and_shorter(offered)
+    short = more.half_waves[len(HALF_WAVES) :]
+    kappa = answers.sines(short, a.sides_m)
+    assert (more.half_waves[: len(HALF_WAVES)] == HALF_WAVES).all() and kappa.min() > longest
+    # As long as the solver's longest, but not one of its own: such a one has no closed form.
+    left_out = {(i, j) for i, j in offered} - {(i, j) for i, j in more.half_waves}
+    assert left_out and all(np.hypot(i / 2.1, j / 1.45) * np.pi < longest for i, j in left_out)
+    # Sound at the last frequency has 0.8 of the wavenumber of the longest short wave at most.
+    assert more.freq_hz[-1] < 0.8 * kappa.min() * 343.0 / (2.0 * np.pi) <= more.freq_hz[-1] + 100.0
+
+    amount = np.zeros((len(more.half_waves), 4))
+    amount[: len(HALF_WAVES), :2] = rng.normal(size=(len(HALF_WAVES), 2))
+    amount[len(HALF_WAVES) :, 2:] = rng.normal(size=(len(short), 2))
+    fits = a.freq_hz <= more.freq_hz[-1]
+    cut = dataclasses.replace(
+        a, freq_hz=freq[fits], resistance=a.resistance[fits], reactance=a.reactance[fits]
+    )
+    alone = cut.on_modes(amount[: len(HALF_WAVES), :2])
+    for f in (100.0, 300.0):
+        z = more.on_modes(amount).at(f)
+        np.testing.assert_allclose(z[:2, :2], alone.at(f), rtol=1e-12)
+        np.testing.assert_array_equal(z, z.T)
+        assert not z[:2, 2:].any() and not z[2:, 2:].real.any()
+        layer = 2.0 * 1.2 / np.sqrt(kappa**2 - (2.0 * np.pi * f / 343.0) ** 2)
+        part = amount[len(HALF_WAVES) :, 2:]
+        mass = 2.1 * 1.45 / 4.0 * part.T @ (layer[:, None] * part)
+        np.testing.assert_allclose(z[2:, 2:].imag, 2.0 * np.pi * f * mass, rtol=1e-12)
+    # Nothing shorter on offer: the answers themselves.
+    assert a.and_shorter(HALF_WAVES) is a
+
+
 def test_files_that_are_no_answers_are_refused(tmp_path):
     """Each defect by itself, and the message says what is wrong. The first is the usual one: the
     files are not in the repository, so the message names the one that is missing."""
