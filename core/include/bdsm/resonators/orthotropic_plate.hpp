@@ -162,10 +162,13 @@ inline constexpr int kMaxPlateModes = 1048576;
 // Validation and rigidities (orthotropic_plate.cpp)
 // ===========================================================================================================
 
-/// invalid_argument unless every field is finite, the dimensions, moduli, density, rib factors,
-/// crown modulus and cap are positive, the crown radius and loss are >= 0 and nu_xy^2 E_y / E_x < 1.
-///
-/// nu_xy must be >= 0 as well (the shear modulus counts among the moduli). ok otherwise.
+/// The name of the first field that no plate can have, or nullptr for a valid specification. Every field must
+/// be finite; the dimensions, moduli, density, rib factors, crown modulus and cap above 0; Poisson's ratio,
+/// the crown's radius and the loss not below 0; and nu_xy^2 E_y / E_x < 1 ("poisson_xy"). Test: "plate spec
+/// validation", with every field.
+[[nodiscard]] const char* invalid_field(const OrthotropicPlateSpec& spec) noexcept;
+
+/// invalid_argument where invalid_field() names a field, ok otherwise.
 Status validate(const OrthotropicPlateSpec& p) noexcept;
 
 /// Rigidities of a valid spec (invalid_argument otherwise, out unchanged).
