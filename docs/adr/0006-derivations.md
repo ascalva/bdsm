@@ -528,3 +528,105 @@ bridge takes most.
 
 With the unisons tuned +1, 0 and -1 cent, as the engine had them, the comparison is not to be trusted: all partials then beat with one
 pattern in f t, whose first gap, at 577 Hz s, lies inside the two seconds measured for every partial above 290 Hz.
+
+**Loud notes lose more** (`decay/d13_louder.py`). The same partial of the same key falls faster in a loud note than in a soft one; beats and
+unisons are the same in both and cancel. On the Steinway's eight single strings between 0.5 and 1.6 kHz it is 2.1, 1.9, 1.2, 0.7 and 0.3
+dB/s from 0.2 to 0.7 s, to 1.2, 2, 4 and 7 s (errors 0.4 at first, 0.02 at last); at the start 0.6 below 0.5 kHz and 4 above 1 kHz. It
+shrinks as the note's amplitude does. The pairs have half of it at the start, the Yamaha's single strings 0.2 to 0.5 for a third of the
+difference in loudness. The force of stretching, with the motion along the string (ADR-0009), makes 0.01 of it (`decay/n4_loud_again.py`:
+eight keys at 0.75 and 2.4 m/s). A loss that goes with the amplitude is what dry friction gives while it only creeps. We know of no law
+with constants, so none is in the model, and loud low notes will ring a little longer than a Steinway's.
+
+## 14. What real strings have besides (proposed, ADR-0006 6)
+
+**An uneven wire.** Let the diameter be d (1 + eta(x)), eta small. The mass per length goes as 1 + 2 eta, and the first order of
+Rayleigh's quotient gives
+
+    delta f_n / f_n = -(2/L) integral eta sin^2(n pi x / L) dx = -(mean of eta) + (1/L) integral eta cos(2 n pi x / L) dx.
+
+The tuner takes the first term out. The second is another number for every partial. For eta = white noise smoothed by exp(-x^2 / 2
+b^2), with rms s / d, it has the rms
+
+    (s / d) sqrt(b sqrt(pi) / L) exp(-(2 n pi b / L)^2 / 2)
+
+With s = 0.5 micrometre and b = 8 mm (2 cm over sqrt(2 pi)) that is 0.13 cent at C4 as long as the partial's half wave is longer than
+the wandering. Both recorded grands have 0.09 to 0.11 cent for a string above 1 kHz that comes back at another loudness. On a string of
+4,000 masses the first order is right within 0.0004 cent.
+
+**Two directions of its own.** If the ends hold the string at L in one direction and at L - D in the one across, the partials of the
+second lie 1731 D / L cents higher. If the wire is stiffer by the share b in the one direction, the frequency of partial n differs by half
+of that times the bending's share, b s_n / 2. With both the two pitches of partial n are
+
+    e_n = 1731 (D / L + b s_n / 2)   cents apart.
+
+The axes lie at an angle a against the hammer's. Then the string's two motions for each partial are cos a and sin a of the blow, and
+they pull on the bridge along (cos a, sin a) and (-sin a, cos a). Written in the bridge's own axes instead, the same string has the
+frequencies w^2 (1 +- e cos 2a) and a coupling of the two motions of each partial, k = w^2 e sin 2a (e here as a share, not in cents).
+
+What the bridge takes from the two tones together is (T0/L) (1 + B n^2) (Re Y_down + Re Y_across), whatever a: it is the trace of the
+matrix that couples them.
+
+**Nine strings that stand alone,** B0 to E1 of the Steinway and A0, C1 and E flat 1 of the Yamaha, measured without a line finder first
+(`m42_swing.py`): how far each partial strays from a smooth fall over seven seconds. Up to the 12th partial it is 0.2 to 0.3 dB rms, from
+the 13th on 1.2 to 2.0, the same at every loudness. Ours stray by 0.1 to 0.4. Each string by itself, its swing and the distance of its two
+tones fitted partial by partial on the full board (`decay/d16_each_string.py`):
+
+                          Steinway B                                     Yamaha C5
+                          B0     C1     D flat 1  D1     E flat 1  E1    A0     C1     E flat 1
+    D / L, cents          0.0    0.7    1.3       0.5    1.0       0.6   0.5    0.8    0.5
+    b, %                  0.5    2.2    1.2       0.8    0.0       2.0   5.0    4.8    0.0
+    angle, degrees        55     30     60        50     40        45    40     25     35
+
+Straight axes, at 0 or 90 degrees, are worse by 49 to 180 in the sum of squares over some 50 readings a string, each in units of its error.
+A law with two causes has as many numbers and fits better by 51 over all nine: the ends hold the string at two places down and across, and the
+wire is stiffer along an axis of its own, which then lies at 15 to 58 degrees. But as a population the nine strings do not tell the two laws
+apart (`d18_two_axes.py`, `d19_population.py`), so the simpler one stands. They are likeliest (`d14_angle.py`) with b = 2% rms, D between 0
+and 0.3 mm rms, and 45 degrees give or take 20; any angle is less likely by a factor of e^6 to e^12. A hammer that pushes across as hard as
+down on straight axes gives the swing as well. But then the bridge makes the one tone fall by 3.9 dB/s faster than the other. Recorded are 1.3
+and 1.5; at 45 degrees it is 1.7, at any angle 2.5 (`d10_same_reading.py`, one program for all).
+
+**The bass** (`decay/d15_final.py`; partials from 0.5 to 1.6 kHz, full board, medians, dB/s from 0.2 to 2 s and from 2 to 6 s, then the
+swing in dB):
+
+                               A0 to E1, single       F1 to E2, pairs        F2 to B2, triples
+    Steinway B, loud           6.8   4.5   1.8        4.9   3.6   3.6        6.9   4.3   3.9
+    ... medium                 4.7   3.5   1.6        4.4   3.4   3.5        5.8   3.8   3.6
+    Yamaha C5, loud            4.7   3.4   1.3        5.3   3.0   2.8        8.5   2.8   3.4
+    ... soft                   4.0   3.3   1.1        5.0   2.9   2.6        8.6   2.8   3.5
+    ours, today                4.0   3.9   0.0        3.4   3.6   5.8        5.9   4.5   4.1
+    ... with all of this       5.6   5.1   1.4        4.8   4.1   3.4        7.3   4.5   3.3
+
+    ours, loss 1.5 times       5.4   5.4   0.0
+    ours, pull 1.3 times       4.4   4.8   0.1
+
+The computed bridge takes 5.4 dB/s from the two tones of a single string together, by the program that reads 3.9 on the Steinway and 1.6
+on the Yamaha. So it gives way across too easily there, and that is why the single strings then fall too fast after two seconds.
+
+**Three strings to a key,** C3 to E flat 5, by the programs that took the recordings apart (`m38_lines.py`; from 0.6 to 1.2 kHz, to 2.4, to
+5):
+
+                                     distance of two strings       tones in one partial       share of strings
+                                     off its track, cents rms      within 20 dB               with a second tone
+    recorded Steinway B              0.33  0.20  0.20              3.2  4.3  4.5              0.12  0.26  0.32
+    recorded Yamaha C5               0.18  0.23  0.20              2.5  3.4  4.6              0.03  0.09  0.33
+    1.5 cents, 1.5% (today)          0.14  0.08  0.04              2.7  2.9  3.0              0.09  0.05  0.04
+    0.35%, nothing else              0.08  0.04  0.03              3.0  3.0  3.0              0.10  0.02  0.03
+    ... and the uneven wire          0.19  0.13  0.11              3.2  3.1  2.9              0.13  0.04  0.02
+    all of it, one tuner             0.24  0.16  0.16              2.6  3.3  4.2              0.04  0.15  0.30
+    ... with axes at any angle       0.23  0.13  0.12              2.5  2.9  3.5              0.04  0.07  0.12
+
+(All of it: 0.65 cent rms from the tuner on every key, 0.35% between the strings, D = 0.2 mm, b = 2%, 25 to 65 degrees. The rows above it
+are tuned 1.1 cents wide to C4 and 4.5% more with every key.)
+
+**The treble** (`m40_treble.py`, linear, computed concert grand, forty drawings a key). Cents between the outermost tones of the first
+partial within 16 dB of the strongest, as the report counts them: recorded Steinway / Yamaha C5 to B5 3.5 / 2.3, C6 to B6 4.4 / 3.8, C7
+to C8 9.2 / 7.1, growing by 3.7 +- 0.5 and 4.7 +- 0.3% a key. All of it: 2.9, 4.0, 8.4, growing by 4.3%. In the engine
+(`irregular_treble.py`, simplified board) the first partials from F sharp 6 to B6, C7 to F7 and F sharp 7 to C8 have then fallen by 18, 16
+and 23 dB after half a second, today by 24, 20 and 28, with the same width by tuning alone by 17, 13 and 23. Recorded, up to F7: 18 and 16
+on the Steinway, 17 and 24 on the Yamaha.
+
+**What it does to a note** (`m35_irregular.py`: 36 recordings of the Steinway, C3 to C6, the same partials and stretches of time, ten
+drawn tables). The swing that a note's partials share: recorded 1.37 dB; today's table 1.66; 0.35% alone 2.35; with the uneven wire
+1.90; with all of it 1.61. With +1, 0 and -1 cent and perfect wires 5.33, with real ones 1.84. The engine's own notes
+(`irregular_notes.py`, thirteen keys, two speeds, simplified board) have 1.75 +- 0.18 today and 1.75 +- 0.15 with all of it; by the same
+program the Steinway has 1.49 +- 0.08 and the Yamaha 1.28 +- 0.14.
