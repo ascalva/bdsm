@@ -503,6 +503,8 @@ class SpineString : public BlockPartials {
     v_b += d;
     return {w.loss, w.felt, reaction, mean};
   }
+  /// The block under way, if there is one, will not be closed: the string is about to get another state.
+  void abandon() noexcept BDSM_NONBLOCKING { open_ = false; }
   /// The string stands where its walk is from now on, and the block under way is over: for a string that
   /// leaves its block before the end.
   void take_walk() noexcept BDSM_NONBLOCKING {
@@ -779,6 +781,7 @@ class BlockKey {
   Status init(Arena& arena, const Size& s) noexcept {
     felts_ = 0;
     built_ = thrown_ = false;
+    evaluations_ = careful_ = misses_ = 0;
     if (required_bytes(s) == 0) return Status::invalid_argument;
     for (int i = 0; i < s.felts * kDirections; ++i)
       if (const Status st = strings_[at(i)].init(arena, s.partials[at(i)], s.steps, s.points);
@@ -975,6 +978,11 @@ class BlockKey {
   /// Sample m after the bridge, whose moves in it stand where follow() said.
   void after(int m) noexcept BDSM_NONBLOCKING {
     for (int s = 0; s < strings(); ++s) strings_[at(s)].moved(m, moves_[at(row_of_[at(s)])][m]);
+  }
+  /// The same with the moves of that sample at hand: move[r] is row r's. What follow() named is then read at
+  /// close() alone.
+  void after(int m, const double* move) noexcept BDSM_NONBLOCKING {
+    for (int s = 0; s < strings(); ++s) strings_[at(s)].moved(m, move[row_of_[at(s)]]);
   }
   /// The block is over: the strings' partials take in its pushes and the rows' moves.
   void close() noexcept BDSM_NONBLOCKING {
