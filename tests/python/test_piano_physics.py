@@ -390,13 +390,15 @@ def spread_felt(wave: Any, phase: Any, position: float, half: float) -> Any:
 
 def test_no_partial_rings_on_under_its_damper() -> None:
     """Below 4 kHz nothing in a damped string rings longer than 0.9 s (T60), on any of the 69 keys
-    that have a damper, and each key's longest time is a spread-out felt's to a twentieth (0.951 to
-    1.008 of it).
+    that have a damper, and each key's longest time is a spread-out felt's to a hundredth (1.000 to
+    1.012 of it).
 
     A damper lies at about an eighth of its string, where the 8th partial has a node: that partial
     turns the string about the middle of the felt and hardly lifts it. So it matters that the
-    engine's one dashpot takes each partial's root mean square over the felt. With the average
-    instead, as it was until 2026-12-23, a partial would ring for more than 10 s on 25 keys."""
+    string feels the felt at two points, its average motion there and what the average leaves. With
+    the average alone, as it was until 2026-12-23, a partial would ring for more than 10 s on 25
+    keys; with one point that has the loss of both, as it was for two days after, the longest time
+    was off by up to a twentieth and half of all partials by more than 7% (now 3%)."""
     spec = bdsmcore.default_piano_spec(float(FS))
     ring, felt, average = [], [], []
     for note in range(21, 90):
@@ -408,15 +410,15 @@ def test_no_partial_rings_on_under_its_damper() -> None:
         wave, phase = np.array([[p.wave, p.phase] for p in shapes]).T
         # Both sides of each matrix are over the root of a partial's mass.
         full, light = row["damper_full_kg_s"], 1.0 / np.sqrt(row["mass_kg"])
-        dashpot, middle = row["damper"] * light, np.sin(wave * place + phase) * light
-        middle = middle * np.sinc(wave * half / np.pi)
-        ring.append(longest_ring(row, full * np.outer(dashpot, dashpot)))
+        middle = np.sin(wave * place + phase) * np.sinc(wave * half / np.pi) * light
+        points = [row[name] * light for name in ("damper", "damper_rest")]
+        ring.append(longest_ring(row, full * sum(np.outer(w, w) for w in points)))
         spread = spread_felt(wave, phase, place, half) * np.outer(light, light)
         felt.append(longest_ring(row, full * spread))
         average.append(longest_ring(row, full * np.outer(middle, middle)))
     ratio = np.array(ring) / np.array(felt)
     assert max(ring) < 1.0, (21 + int(np.argmax(ring)), max(ring))
-    assert ratio.min() > 0.945 and ratio.max() < 1.015, (ratio.min(), ratio.max())
+    assert ratio.min() > 0.995 and ratio.max() < 1.02, (ratio.min(), ratio.max())
     assert sum(t > 5.0 for t in average) > 10  # so the first assertion can tell the two apart
 
 

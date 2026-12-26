@@ -558,12 +558,15 @@ StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept {
 
 // -- A felt's signs -----------------------------------------------------------------------------------------
 
-/// The greedy choice string_modes.hpp describes: G with every sign as span_rms_weight gives it, then one free
-/// sign after the other. A turn has to bring G down by a thousandth of itself, so rounding cannot keep the
-/// loop going, and no partial is turned twice. The string's partials are worked out once, and the free ones
-/// among them kept: one in eight or so, near the felt's nodes. Beyond kFree of them the rest stay as they
-/// are.
-SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept {
+namespace {
+
+/// The greedy choice string_modes.hpp describes: G = sum_n w_n u_n - lever with every sign as weigh() gives
+/// it, then one free sign after the other. A turn has to bring G down by a thousandth of itself, so rounding
+/// cannot keep the loop going, and no partial is turned twice. The string's partials are worked out once, and
+/// the free ones among them kept: one in eight or so, near the felt's nodes. Beyond kFree of them the rest
+/// stay as they are. weigh(partial, w) gives a partial's weight w and returns whether its sign is free.
+template <class Weigh>
+SpanSigns choose_signs(const StringPhysics& s, double lever, Weigh&& weigh) noexcept {
   constexpr double kRateHz = 48000.0;
   constexpr int kFree = 128;
   /// A partial whose sign is free, and what its weight adds to G.
@@ -573,7 +576,7 @@ SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noex
   };
   Free free[kFree];
   int frees = 0;
-  double g = -position;
+  double g = -lever;
   const int modes = string_mode_count(s, kRateHz);
   for (int n = 1; n <= modes; ++n) {
     const StringPartial p = string_partial(s, n);
@@ -581,11 +584,11 @@ SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noex
     // |M_qb,n| / m_n, by the formula 2 / (n pi).
     const double end = s.rod ? std::fabs(p.boundary_kg) / p.mass_kg : 2.0 / (n * kPi);
     const double u = end * x / std::tan(x);
-    const double rms = span_rms_weight(p.wave, p.phase, position, h);
-    const double part = rms * (n % 2 == 1 ? u : -u);
+    double w = 0.0;
+    const bool any_sign = weigh(p, w);
+    const double part = w * (n % 2 == 1 ? u : -u);
     g += part;
-    if (frees < kFree && std::fabs(span_averaged_weight(p.wave, p.phase, position, h)) < 0.5 * std::fabs(rms))
-      free[frees++] = {n, part};
+    if (frees < kFree && any_sign) free[frees++] = {n, part};
   }
   SpanSigns signs;
   while (signs.count < SpanSigns::kMax) {
@@ -604,6 +607,28 @@ SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noex
     g = best_g;
   }
   return signs;
+}
+
+}  // namespace
+
+SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept {
+  return choose_signs(s, position, [=](const StringPartial& p, double& w) noexcept {
+    w = span_rms_weight(p.wave, p.phase, position, h);
+    return std::fabs(span_averaged_weight(p.wave, p.phase, position, h)) < 0.5 * std::fabs(w);
+  });
+}
+
+/// The turning, normalized like the weight: the mean of phi (u - x) over the span less that of the span's own
+/// h / sqrt 3, which is sqrt 3 cos(a x + phi) (sin(a h) - a h cos(a h)) / (a h)^2.
+SpanSigns span_rest_signs(const StringPhysics& s, double position, double h) noexcept {
+  if (!(h > 0.0)) return SpanSigns{};
+  return choose_signs(s, h / std::numbers::sqrt3, [=](const StringPartial& p, double& w) noexcept {
+    w = span_rest_weight(p.wave, p.phase, position, h);
+    const double ah = p.wave * h;
+    const double turning = std::numbers::sqrt3 * std::cos(p.wave * position + p.phase) *
+                           (std::sin(ah) - ah * std::cos(ah)) / (ah * ah);
+    return std::fabs(turning) < 0.5 * std::fabs(w);
+  });
 }
 
 // -- Validity -----------------------------------------------------------------------------------------------

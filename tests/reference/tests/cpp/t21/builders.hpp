@@ -95,7 +95,7 @@ bool ask_split(C& c, int bank, const BoardSplit& s) noexcept {
 /// mode_ranges, port_ranges) is the job path's, and changes no bit.
 struct StringOptions {
   bool arena = false;    ///< each string in the arena itself (contiguous columns), in no StringLayout
-  int interior = 0;      ///< interior ports of every string (0: the builder's own one or two)
+  int interior = 0;      ///< interior ports of every string (0: the builder's own one to three)
   int interior_odd = 0;  ///< ... of the strings of odd index (0: as the others)
   bool runs = true;      ///< string runs (Cluster::set_string_runs); false: every string stepped per bank
   bool units = false;    ///< every string a unit of its own in the cluster's jobs (Cluster::set_string_units)
@@ -170,9 +170,10 @@ struct DampedStringSpec {
   int row = 0;
   double w = 1.0;
   bool held = false;
-  int damper = -1;     ///< its key's damper (the control layer's index)
-  int note = 0;        ///< its key (0: none)
-  bool added = false;  ///< with the added partial of ADR-0016, as the piano's strings have it
+  int damper = -1;  ///< its key's damper (the control layer's index)
+  int note = 0;     ///< its key (0: none)
+  bool added =
+      false;  ///< with the added partial of ADR-0016 and a damper of two points, as the piano has them
   /// The modes of its bank.
   [[nodiscard]] int modes() const noexcept {
     return added ? string_bank_modes(sp, kSceneFs) : string_mode_count(sp, kSceneFs);
@@ -188,7 +189,9 @@ struct DampedStringSpec {
 /// participant bound (set_participant_bound; 1, Capacity's default, leaves it alone: the benchmarks'
 /// clusters carve what they carved before). split: the board's split for the job path (BoardSplit;
 /// not split by default). options: the strings' storage, ports, runs and form (StringOptions): the hammer's
-/// port stays port 0 and a damped string's felt port 1, further interior ports follow (kFurtherPorts).
+/// port stays port 0 and a damped string's felt port 1, with its second point on port 2 where the string has
+/// the piano's damper (DampedStringSpec::added) and that many ports; further interior ports follow
+/// (kFurtherPorts).
 template <class T>
 struct DampedStrings {
   static constexpr int kBoardModes = 300;
@@ -219,14 +222,14 @@ struct DampedStrings {
     if (string_order == StringOrder::by_row)
       std::stable_sort(order.begin(), order.end(),
                        [](const DampedStringSpec* a, const DampedStringSpec* b) { return a->row < b->row; });
-    const auto interior = [&options](std::size_t i, bool damped) {
-      return options.ports(static_cast<int>(i), damped ? 2 : 1);
+    const auto interior = [&options](std::size_t i, const DampedStringSpec& s) {
+      return options.ports(static_cast<int>(i), s.dk.has_damper ? (s.added ? 3 : 2) : 1);
     };
     typename StringLayout<T>::Capacity lc{static_cast<int>(specs.size()), 0, 3};
     std::size_t bytes = ModalBank<T>::required_bytes(board_modes, rows);
     for (std::size_t i = 0; i < order.size(); ++i) {
       const int m = order[i]->modes();
-      const int ports = interior(i, order[i]->dk.has_damper);
+      const int ports = interior(i, *order[i]);
       ok = ok && ports <= kMostInterior;
       if (options.arena) {
         bytes += CBString<T>::required_bytes(m, ports);
@@ -261,18 +264,19 @@ struct DampedStrings {
       auto str = std::make_unique<CBString<T>>();
       const int m = s->modes();
       const bool port = s->dk.has_damper;
-      const int ports = interior(strings.size(), port);
+      const int ports = interior(strings.size(), *s);
+      const bool pair = port && s->added && ports > 2;
       ok = ok && (options.arena ? str->init(*arena, m, ports, kSceneFs)
                                 : str->init(layout, m, ports, kSceneFs)) == Status::ok;
       double pos[kMostInterior] = {0.125, port ? s->dk.position : kFurtherPorts[0]};
-      for (int p = 2; p < ports; ++p) pos[p] = kFurtherPorts[p - 1];
+      for (int p = 2; p < ports; ++p) pos[p] = pair && p == 2 ? s->dk.position : kFurtherPorts[p - 1];
       ok = ok &&
            configure_cb_string(*str, s->sp, std::span<const double>(pos, static_cast<std::size_t>(ports)),
                                s->added ? kSceneFs : 0.0) == Status::ok;
       const int idx = cluster.add_string(str.get(), 0, s->row, s->w);
       if (port) {
         const double e = s->held ? engagement_held : 1.0;
-        ok = ok && configure_damper(*str, s->sp, 1, s->dk, s->c_full) == Status::ok;
+        ok = ok && configure_damper(*str, s->sp, 1, s->dk, s->c_full, pair) == Status::ok;
         ok = ok && drv.add_string(s->damper, idx, str.get(), s->c_full) == Status::ok;
         ok = ok && str->set_dashpot(e * s->c_full) == Status::ok;
       }

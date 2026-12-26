@@ -1,6 +1,6 @@
 --- a/core/include/bdsm/junctions/cluster.hpp
 +++ b/core/include/bdsm/junctions/cluster.hpp
-@@ -3773,7 +3773,8 @@
+@@ -3777,7 +3777,8 @@
      // The host port's effort: the solver's, then every string's -w Rbar in string order (bank_eff_).
      if (ss.hidx >= 0) {
        double& eff = bank_eff_[bank_row(ss.host) + static_cast<std::size_t>(ss.host_port)];

@@ -1314,7 +1314,7 @@ class Cluster {
     }
     for (int p = 0; p < n_ports_; ++p) {  // a dashpot's port is eliminated inside its string
       const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
-      if (ps.kind == 1 && strings_[static_cast<std::size_t>(ps.owner)].s->dashpot_port() == ps.port)
+      if (ps.kind == 1 && strings_[static_cast<std::size_t>(ps.owner)].s->dashpot_at(ps.port))
         return Status::invalid_argument;
     }
     // 5. The cluster's own tables, each after what it reads: the groups (their Z^(K) enter Z_H), the host
@@ -2530,8 +2530,9 @@ class Cluster {
   /// on a group's fast cluster: StringSlot::dash_port) and holds the step's terms, and the bank's Y0 row
   /// of its port. Set with dash_port (sync_dashpot, or on a fast cluster sync_dashpot_record).
   struct DashSlot {
-    CBDashpot* dash = nullptr;   ///< the record: the string's own, or a group's committed one
-    const double* yd = nullptr;  ///< the bank's Y0 row d (Y0(d, j) for every port j)
+    CBDashpot* dash = nullptr;  ///< the record: the string's own, or a group's committed one
+    const double* yd =
+        nullptr;  ///< the bank's Y0 row d (Y0(d, j) for every port j; a pair's next row after it)
   };
   /// Consecutive strings (in cluster order) on consecutive segments of one StringLayout, with one port
   /// count: the free and apply phases advance them with one segmented pass (run_free, run_apply).
@@ -2758,16 +2759,19 @@ class Cluster {
   /// String s's interior admittance between its interior ports i and j (no dashpot port) as Yc takes it:
   /// the string's live Y' (CBString::Y: its own record's g while engaged), except on a sub-stepped
   /// group's fast cluster (committed_dash_), whose every dashpot term reads the group's committed record:
-  /// there Y0_ij - g Y0_di Y0_dj with the DashSlot's record and Y0 row while dash_port names the port,
-  /// else Y0_ij. Y0 is symmetric to the bit and both forms round alike, so the two agree to the bit while
-  /// the record holds the string's own port and g.
+  /// there Y0_ij - g Y0_di Y0_dj, per point, with the DashSlot's record and Y0 row while dash_port names the
+  /// port, else Y0_ij. Y0 is symmetric to the bit and both forms round alike, so the two agree to the bit
+  /// while the record holds the string's own port and g.
   [[nodiscard]] BDSM_ALWAYS_INLINE double string_y(int s, int i, int j) const noexcept BDSM_NONBLOCKING {
     const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     if (!committed_dash_) return ss.s->Y(i, j);
-    const double y = ss.s->bank().Y0(i, j);
+    double y = ss.s->bank().Y0(i, j);
     if (ss.dash_port < 0) return y;
     const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
-    return fmadd(-ds.dash->g * ds.yd[i], ds.yd[j], y);
+    const double* yd = ds.yd;
+    for (int p = 0; p < ds.dash->points(); ++p, yd += ss.pi + 1)
+      y = fmadd(-ds.dash->at(p).g * yd[i], yd[j], y);
+    return y;
   }
   /// Whether every part is still of a size that the cluster was put together for. A client may initialize a
   /// bank or a string again after it was added, with other ports, and what reads or writes by port here (the
@@ -3756,7 +3760,7 @@ class Cluster {
     if (d < 0) return;
     const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
     double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
-    e_int[d] = CBString<T>::dashpot_effort(*ds.dash, d, ss.pi, ds.yd, e_int, delta);
+    CBString<T>::dashpot_effort(*ds.dash, d, ss.pi, ds.yd, e_int, delta);
   }
 
   /// A string's part of the apply phase before its modes move: its boundary velocity change, its reaction
@@ -5021,8 +5025,9 @@ class Cluster {
     const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     const double vb1 = ss.bd->v_b;  // v_b+, as the advance assigned it
     if (ss.dash_port >= 0) {        // the dashpot's T c fbar_d^2, its end flow with psi_d v_b+
-      const double dd = CBString<T>::dashpot_dissipation(*dslots_[static_cast<std::size_t>(s)].dash, T_,
-                                                         ss.s->flow_end(ss.dash_port));
+      const CBDashpot& dash = *dslots_[static_cast<std::size_t>(s)].dash;
+      const double other = dash.pair ? ss.s->flow_end(ss.dash_port + 1) : 0.0;
+      const double dd = CBString<T>::dashpot_dissipation(dash, T_, ss.s->flow_end(ss.dash_port), other);
       dissipated += dd;
       damper += dd;
     }

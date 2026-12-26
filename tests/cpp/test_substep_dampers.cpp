@@ -25,6 +25,7 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -429,21 +430,26 @@ Agreement lockstep(bdsm::StringKey<T>& a, bdsm::StringKey<R>& r, const Scene& sc
 // strings' states and the contacts' compressions within 1e-11 of their peaks (the prototype: 3.8e-13
 // and 4.4e-13 for the first two). Float: the
 // collapsed map in float is as close to the double reference as the reference in float is
-// (within 2 times, plus 1e-7 of the peak).
+// (within 2 times, plus 1e-7 of the peak). A felt at two points, as the keys have it, whose 2 K efforts at K
+// = 8 are the most any test takes; and on single strings also at one (DamperKeySpec::two_points).
 TEST_CASE("Damped sub-stepping: the collapsed coupled map agrees with explicit sub-steps",
           "[substep][dampers][reference]") {
   double worst_board = 0.0;
   double worst_state = 0.0;
   for (int note : {43, 60, 89}) {
     for (int K : {2, 4, 8}) {
-      for (int unison : {1, 3}) {
+      for (const auto& [unison, two] : {std::pair{1, true}, std::pair{3, true}, std::pair{1, false}}) {
         for (const Scene& sc : kScenes) {
-          Key<double> a = make_key<double>(damped_spec(note, unison, K));
-          Key<double> r = make_key<double>(damped_spec(note, unison, K));
+          bdsm::StringKeySpec spec = damped_spec(note, unison, K);
+          spec.damper.two_points = two;
+          Key<double> a = make_key<double>(spec);
+          Key<double> r = make_key<double>(spec);
+          REQUIRE(a.key->substep_group().string(0).points == (two ? 2 : 1));
           r.key->substep_group().set_explicit_reference(true);
           const Agreement ag = lockstep(*a.key, *r.key, sc);
-          INFO("note " << note << " K " << K << " unison " << unison << " scene " << sc.name << ": board "
-                       << ag.board << ", states " << ag.state << ", compressions " << ag.gap);
+          INFO("note " << note << " K " << K << " unison " << unison << (two ? "" : ", one point")
+                       << " scene " << sc.name << ": board " << ag.board << ", states " << ag.state
+                       << ", compressions " << ag.gap);
           CHECK(ag.board <= 1e-11);
           CHECK(ag.state <= 1e-11);
           CHECK(ag.gap <= 1e-11);
