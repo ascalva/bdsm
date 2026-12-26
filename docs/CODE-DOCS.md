@@ -305,7 +305,8 @@ compare every value. A fault that is found on the way gets a commit of its own.
 One trap lies where nothing seems to change. On a Mac the compiler takes the sine and the cosine of
 one angle together, in one call, where it finds both in one stretch of code; and once in some 20,000
 angles that sine differs in its last digit from the one that `sin` gives. So a formula with both that
-moves into a function of its own can change a bit. Then it stays where it was, and a comment says why.
+moves into a function of its own can change a bit. Then it stays where it was, and a comment says why
+(core/src/assemblies/piano_strings.cpp has one).
 
 **Tests** get their header block, and above each case one sentence on what it proves; the numbers that
 section 6 asks for come when the case is next changed.

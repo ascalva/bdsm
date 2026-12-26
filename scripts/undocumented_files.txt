@@ -46,10 +46,6 @@ core/include/bdsm/version.hpp
 
 core/src/assemblies/board_blocks.cpp
 core/src/assemblies/dampers.cpp
-core/src/assemblies/piano_spec.cpp
-core/src/assemblies/piano_tables.cpp
-
-core/src/assemblies/data/unison_table_data.cpp
 
 core/src/engine/engine.cpp
 core/src/engine/stub_piano.cpp
