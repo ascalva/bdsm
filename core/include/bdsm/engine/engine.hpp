@@ -189,6 +189,12 @@ class Engine {
   /// How many workers of a second group the instrument has work for, as the next prepare() will build it; 0:
   /// none. A front end asks before that prepare().
   [[nodiscard]] virtual int threads_ahead() const noexcept { return 0; }
+  /// The fewest participants of a block with which the instrument can keep up with a live host, as the next
+  /// prepare() will build it, on a machine that can play it at all; 1: the calling thread alone. A front end
+  /// that gives a block fewer threads for a while, because a worker was held up, goes no lower: an instrument
+  /// that needs its threads would be late in every block then, and not only in the one. Asked before that
+  /// prepare() too.
+  [[nodiscard]] virtual int threads_needed() const noexcept { return 1; }
   /// The last prepare() succeeded.
   [[nodiscard]] bool prepared() const noexcept { return prepared_; }
   /// The sample rate of the last prepare() whose arguments were accepted; 0 before the first.

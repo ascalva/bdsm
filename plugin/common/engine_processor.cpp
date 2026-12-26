@@ -269,6 +269,7 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
     now.max_block = std::max(max_block, 0);
     now.offline = isNonRealtime();
     now.ahead = engine_.threads_ahead();
+    now.needed = engine_.threads_needed();
     now.image = reinterpret_cast<const void*>(&in_this_binary);
     now.name = JucePlugin_Name;
     return pool_.prepare(
