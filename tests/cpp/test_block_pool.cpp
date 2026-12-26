@@ -1219,13 +1219,18 @@ void nop_job(const bdsm::rt::JobCall& /*call*/) noexcept BDSM_NONBLOCKING {}
 /// wrong, 43-45% of each (every retried rest a sleep the kernel counted).
 constexpr double kShortRestedShare = 0.01;  ///< the workers' blocks sat out to rest: at most 1%
 constexpr double kShortRetryShare = 0.01;   ///< the rests that did not block (retried): at most 1%
-/// The process's context switches: at most 10%. Checked in optimized builds without a sanitizer only: in
-/// the others the caller's own code between two blocks can outlast the poll before a park (4 us), so that
-/// workers sleep between blocks, as the pool means them to.
-constexpr double kShortSwitchShare = 0.10;
 /// The workers' blocks missed (absent) above which the workers lose their cores: 5%. On a quiet machine they
 /// miss well under 1%.
 constexpr double kShortAbsentShare = 0.05;
+/// The process's context switches: at most 10%. Checked in optimized builds without a sanitizer only: in
+/// the others the caller's own code between two blocks can outlast the poll before a park (4 us), so that
+/// workers sleep between blocks, as the pool means them to. And only where the workers keep their cores: a
+/// worker that loses its core is a switch of the process's too, and says nothing of the rule. (GitHub's Mac
+/// of 3 virtual cores, P = 3, 2026-12-26: absent from 43% of the blocks, switches in 10.2%, 13 rests.)
+/// Nothing is lost by that. On a machine so busy the old mistake shows in none of these shares: at a load of
+/// 55 it had 0.5% of the blocks rested at most, 0.5% retried and 2 to 8% with a switch, as the right rule
+/// has.
+constexpr double kShortSwitchShare = 0.10;
 
 /// The rest rule in `seconds` of back-to-back blocks of `block_s` each, shorter than 100 us, on a pool of
 /// `p` with the default timing: each block one job that does nothing and the caller's own work until
@@ -1239,9 +1244,9 @@ constexpr double kShortAbsentShare = 0.05;
 /// rule's clock); on Linux, a sleep behind every rest that blocked; the workers' blocks sat out to rest and
 /// the rests retried, each at most kShortRestedShare and kShortRetryShare of the workers' blocks; the
 /// process's context switches over the run (process_switches: a worker's sleep and wake are one) at most
-/// kShortSwitchShare of them, so most blocks wake no sleeping worker, and at least the rests that blocked,
-/// each a sleep the kernel saw. Reported: the shares joined, absent and rested, the blocks with a rest,
-/// begin_block's median time, and the counts.
+/// kShortSwitchShare of them, so most blocks wake no sleeping worker (not in a slow build, nor on a loaded
+/// machine), and at least the rests that blocked, each a sleep the kernel saw. Reported: the shares joined,
+/// absent and rested, the blocks with a rest, begin_block's median time, and the counts.
 template <class Pool>
 void check_rest_short(const char* what, int p, double seconds, double block_s) {
   INFO(what << " at P = " << p << ", blocks of " << 1e6 * block_s << " us back to back");
@@ -1301,7 +1306,8 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   // until P6.2, when a park that yielded in libstdc++'s wait for rest_min counted as blocking (PR #20's
   // first CI run: two workers of three with none); now its parks block only if the futex says they slept
   // (block_pool.hpp's overview, "Why Linux parks on the futex itself").
-  const bool rest_optional = kSlow != 1.0 || p >= cores() || share(absent) > kShortAbsentShare;
+  const bool cores_lost = share(absent) > kShortAbsentShare;
+  const bool rest_optional = kSlow != 1.0 || p >= cores() || cores_lost;
   for (int w = 1; w < p; ++w) {
     const WorkerCounts c = pool.worker_counts(w);
     INFO("worker " << w << ": joins " << c.joins << ", rests " << c.rests << ", retries " << c.rest_retries
@@ -1338,7 +1344,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   CHECK(share(rested) <= kShortRestedShare);
   CHECK(share(retries) <= kShortRetryShare);
   if (switches >= 0) {
-    if (kSlow == 1.0) CHECK(share(static_cast<std::uint64_t>(switches)) <= kShortSwitchShare);
+    if (kSlow == 1.0 && !cores_lost) CHECK(share(static_cast<std::uint64_t>(switches)) <= kShortSwitchShare);
     CHECK(static_cast<std::uint64_t>(switches) >= rests);
   }
   WARN(what << " at P = " << p << ", " << 1e6 * block_s << " us blocks back to back for " << seconds << " s: "
@@ -1387,9 +1393,10 @@ TEST_CASE(
 // finding: with 100 us as rest_min every rest in such blocks was counted as not blocking, though it
 // slept, and every other block was sat out). A worker may need no rest at all where the pool's threads
 // fill the cores (CI's runners): it loses its core often enough that its parks block. There a worker with
-// none is reported, and the shares below hold (Linux was exempt too until P6.2 made its rule exact). Method:
-// check_rest_short, 20 us blocks (shorter than that old rest_min, longer than the 4 us libc++ polls before
-// its wait sleeps) for BDSM_P6_SHORT_MS (2,000) ms per pool at P = min(4, the spin range).
+// none is reported, and so are the switches, which are then the machine's; the other shares below hold (Linux
+// was exempt too until P6.2 made its rule exact). Method: check_rest_short, 20 us blocks (shorter than that
+// old rest_min, longer than the 4 us libc++ polls before its wait sleeps) for BDSM_P6_SHORT_MS (2,000) ms per
+// pool at P = min(4, the spin range).
 TEST_CASE(
     "block pool: the rest rule, back to back in blocks shorter than 100 us: one rest per worker per "
     "rest_after, each blocking, on both pools",

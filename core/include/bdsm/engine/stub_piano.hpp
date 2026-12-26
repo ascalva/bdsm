@@ -14,7 +14,8 @@
 //            -Wfunction-effects (an error in CI's builds); and at run time RealtimeSanitizer, in CI's rtsan
 //            jobs.
 // SEE:       engine.hpp (the facade, and how a block gets its threads); rt/job.hpp (JobPlan, the job's
-//            protocol); piano_params.hpp (the parameters); ADR-0003 5.5 (threads on demand).
+//            protocol); piano_params.hpp (the parameters); grand_piano.hpp (the piano whose place it holds);
+//            ADR-0003 5.5 (threads on demand).
 //
 // It is a routing check, not an instrument: it lets a host show that MIDI, buses, parameters, state and
 // threads reach the engine.

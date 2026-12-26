@@ -5,7 +5,8 @@
 // INVARIANT: the reference is never the code under test: ExactDamped (block_rig.hpp) steps the partials and
 //            finds the pulls one small step after the other with 32 digits, and the engine's strings step
 //            themselves.
-// ENFORCED:  by construction (ExactDamped shares only la::Dd with the tables' maker).
+// ENFORCED:  by construction (ExactDamped counts in the tests' own numbers of 32 digits, exact/dd.hpp, and
+//            shares no line with the tables' maker).
 // SEE:       block_damper.hpp, block_touch.hpp (what is tested); test_block_strings.cpp (free strings in
 //            blocks, whose bounds and methods are used here); test_damper_pair.cpp and
 //            test_substep_dampers.cpp (the engine's own dampers); ADR-0017 3.2, 3.3, A.2.
@@ -40,7 +41,6 @@
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/junctions/block_damper.hpp"
-#include "bdsm/la/dd.hpp"
 #include "bdsm/resonators/block_tables.hpp"
 #include "bdsm/rt/arena.hpp"
 
@@ -54,8 +54,8 @@ using bdsm::BlockDampedString;
 using bdsm::BlockString;
 using bdsm::CBString;
 using bdsm::Status;
-using bdsm::la::Dd;
 using blockrig::bridge_moves;
+using blockrig::Dd;
 using blockrig::Eight;
 using blockrig::ExactDamped;
 using blockrig::impedance;

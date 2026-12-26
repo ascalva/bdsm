@@ -6,6 +6,8 @@
 //   - fmadd fused exactly where kFastFma<T> says;
 //   - min_num (fp.hpp): -0 below +0 and a NaN ignored, the same bits in either operand order;
 //   - the reduction tree's fixed order, on lanes that every other order sums differently;
+//   - a sum and a product together with what their rounding took away (simd/exact.hpp): exact, at every
+//     width, the product in both its forms;
 //   - every kernel the audio path runs (free_modes, apply_modes and its audited form, step_modes;
 //     every port count, effort combination and tail) against a frozen copy of the scalar kernels
 //     it replaced (legacy_mode_kernels.hpp), every value, against the same frozen kernels with the
@@ -25,6 +27,7 @@
 #include <random>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -32,6 +35,7 @@
 #include "bdsm/fp.hpp"
 #include "bdsm/resonators/mode_kernels.hpp"
 #include "bdsm/rt/denormal.hpp"
+#include "bdsm/simd/exact.hpp"
 #include "bdsm/simd/simd.hpp"
 
 #include "kernel_fixtures.hpp"
@@ -66,10 +70,10 @@ int first_difference(N n, R r) {
 /// Counts the operations whose native result differs from the reference's, per operation.
 struct OpTally {
   long checked = 0;
-  long add = 0, sub = 0, mul = 0, neg = 0, fmadd = 0, bit_clear = 0, abs = 0, widen = 0, narrow = 0, tree = 0,
-       memory = 0;
+  long add = 0, sub = 0, mul = 0, neg = 0, fmadd = 0, factor = 0, bit_clear = 0, abs = 0, widen = 0,
+       narrow = 0, tree = 0, memory = 0;
   long total() const {
-    return add + sub + mul + neg + fmadd + bit_clear + abs + widen + narrow + tree + memory;
+    return add + sub + mul + neg + fmadd + factor + bit_clear + abs + widen + narrow + tree + memory;
   }
 };
 
@@ -128,6 +132,14 @@ OpTally check_ops(std::uint64_t seed, int count) {
     if (first_difference(simd::mul(na, nb), simd::mul(ra, rb)) >= 0) ++t.mul;
     if (first_difference(simd::neg(na), simd::neg(ra)) >= 0) ++t.neg;
     if (first_difference(simd::fmadd(na, nb, nc), simd::fmadd(ra, rb, rc)) >= 0) ++t.fmadd;
+    // factors: a vector times one number out of memory, for each of those that one object holds
+    [&]<int... L>(std::integer_sequence<int, L...>) {
+      const simd::factors<N> f = simd::factors<N>::load(b);
+      const auto differs = [&](N x, T by) {
+        return first_difference(x, simd::fmadd(ra, R::broadcast(by), rc)) >= 0;
+      };
+      ((t.factor += differs(f.template fmadd<L>(na, nc), b[L])), ...);
+    }(std::make_integer_sequence<int, simd::factors<N>::count>{});
     if (first_difference(simd::bit_clear(na, nb), simd::bit_clear(ra, rb)) >= 0) ++t.bit_clear;
     if (first_difference(simd::abs(na), simd::abs(ra)) >= 0) ++t.abs;
     if constexpr (std::is_same_v<T, float> && W >= 4) {
@@ -199,9 +211,9 @@ void check_type(bool ftz) {
     INFO(type_name<T>() << " x" << W << (ftz ? ", flush-to-zero" : ", IEEE subnormals"));
     const OpTally t = check_ops<T, W>(ftz ? 2024 : 1203, 20000);
     INFO("argument sets " << t.checked << "; differences: add " << t.add << ", sub " << t.sub << ", mul "
-                          << t.mul << ", neg " << t.neg << ", fmadd " << t.fmadd << ", bit_clear "
-                          << t.bit_clear << ", abs " << t.abs << ", widen " << t.widen << ", narrow "
-                          << t.narrow << ", tree " << t.tree << ", load/store " << t.memory);
+                          << t.mul << ", neg " << t.neg << ", fmadd " << t.fmadd << ", factors " << t.factor
+                          << ", bit_clear " << t.bit_clear << ", abs " << t.abs << ", widen " << t.widen
+                          << ", narrow " << t.narrow << ", tree " << t.tree << ", load/store " << t.memory);
     CHECK(t.checked == 20000);
     CHECK(t.total() == 0);
     if (!ftz) check_fmadd_rule<T, W>();
@@ -346,6 +358,57 @@ TEST_CASE("the reduction tree has one fixed order on every backend", "[simd]") {
   check_tree_order<float, 4>();
   check_tree_order<float, 8>();
   check_tree_order<float, 16>();
+}
+
+// ---- a sum and a product with their rests (simd/exact.hpp) -------------------------------------
+
+namespace {
+
+/// two_sum in both orders and two_product in both its forms, on vectors of type V: random whole numbers of up
+/// to 53 bits, one of them 2^40 times larger in the sums. Returns how many lanes had both rests to hold.
+template <class V>
+int check_exact(std::uint64_t seed) {
+  __extension__ using Wide = __int128;  // holds every exact sum and product of the test
+  constexpr int W = V::width;
+  std::mt19937_64 rng(seed);
+  int wrong = 0, rests = 0;
+  for (int k = 0; k < 4000; ++k) {
+    std::int64_t ia[W], ib[W];
+    double a[W], b[W], far[W];
+    for (int i = 0; i < W; ++i) {
+      ia[i] = static_cast<std::int64_t>(rng() >> (11 + rng() % 53)) * (rng() % 2 == 0 ? 1 : -1);
+      ib[i] = static_cast<std::int64_t>(rng() >> (11 + rng() % 53)) * (rng() % 2 == 0 ? 1 : -1);
+      a[i] = static_cast<double>(ia[i]), b[i] = static_cast<double>(ib[i]), far[i] = a[i] * 0x1p40;
+    }
+    const V va = V::load(a), vb = V::load(b), vf = V::load(far);
+    const auto sum = simd::two_sum(vf, vb), swapped = simd::two_sum(vb, vf);
+    const auto product = simd::two_product(va, vb), halves = simd::detail::product_by_halves(va, vb);
+    const auto s = lanes_of(sum.value), sr = lanes_of(sum.rest);
+    const auto p = lanes_of(product.value), pr = lanes_of(product.rest);
+    if (lanes_of(swapped.value) != s || lanes_of(swapped.rest) != sr) ++wrong;
+    if (lanes_of(halves.value) != p || lanes_of(halves.rest) != pr) ++wrong;
+    for (int i = 0; i < W; ++i) {
+      const auto l = static_cast<std::size_t>(i);
+      if (s[l] != far[i] + b[i] || p[l] != a[i] * b[i]) ++wrong;  // the rounded results are the plain ones
+      const Wide exact_sum = static_cast<Wide>(ia[i]) * (static_cast<Wide>(1) << 40) + ib[i];
+      if (static_cast<Wide>(s[l]) + static_cast<Wide>(sr[l]) != exact_sum) ++wrong;
+      if (static_cast<Wide>(p[l]) + static_cast<Wide>(pr[l]) != static_cast<Wide>(ia[i]) * ib[i]) ++wrong;
+      rests += sr[l] != 0.0 && pr[l] != 0.0 ? 1 : 0;
+    }
+  }
+  CHECK(wrong == 0);
+  return rests;
+}
+
+}  // namespace
+
+// Claim: value + rest is the exact sum, or product, in every lane. Method: whole numbers, whose exact sums
+// and products fit into 128 bits.
+TEST_CASE("a sum and a product with their rests are exact", "[simd]") {
+  CHECK(check_exact<simd::ref<double, 1>>(1) > 500);
+  CHECK(check_exact<simd::ref<double, 8>>(2) > 4000);
+  if constexpr (simd::kNative<double, 2>) CHECK(check_exact<simd::vec<double, 2>>(3) > 1000);
+  if constexpr (simd::kNative<double, 4>) CHECK(check_exact<simd::vec<double, 4>>(4) > 2000);
 }
 
 // ---- the kernels ------------------------------------------------------------------------------
