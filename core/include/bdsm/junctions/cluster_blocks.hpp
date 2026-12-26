@@ -58,9 +58,10 @@
 // it when somebody asks for the state itself.
 //
 // In and out. enter() reads every string's partials from its bank, as seen from its end, and the body's
-// modes; leave() writes them back, puts the strings' ends on the bridge (Cluster::sync_boundaries) and tells
-// each hammer's felt how far from its string it now is. That distance changes with the string's motion, and
-// nobody follows it in here: the distance less the parts' places is the same number at both ends of the stay.
+// modes; leave() writes them back, has the strings' ends move with the bridge again (their speeds: that is
+// Cluster::sync_boundaries; their places are the rows') and tells each hammer's felt how far from its string
+// it now is. That distance changes with the string's motion, and nobody follows it in here: the distance less
+// the parts' places is the same number at both ends of the stay.
 //
 // What must be at rest. Everything else that a cluster can hold: each hammer (its bank stands still), each
 // felt (open), known efforts and staged changes of strings (none). Then nothing but the bridge touches a
@@ -217,9 +218,10 @@ class ClusterBlocks {
   /// been built from the cluster's one host bank. No motion is read (enter() does that).
   ///
   /// invalid_argument for a cluster that blocks cannot take (the overview's "Not here"; a string on no row; a
-  /// damper that does not keep its touches, which is solved together with the bridge) or a body of another
-  /// size; out_of_memory for an arena too small. Then it is not ready(), and the cluster goes on sample by
-  /// sample. Plan time: some 2 us a partial.
+  /// damper that does not keep its touches, which is solved together with the bridge, or one on a string of
+  /// more than block_touch.hpp's kMaxTouchSteps small steps a sample) or a body of another size;
+  /// out_of_memory for an arena too small. Then it is not ready(), and the cluster goes on sample by sample.
+  /// Plan time: some 2 us a partial.
   Status init(Arena& arena, Cluster<T>& cluster, Body& body) noexcept {
     ready_ = inside_ = pending_ = begun_ = false;
     if (!cluster.prepared_ || cluster.n_hosts_ != 1 || cluster.n_junctions_ != 0 || !body.ready())
@@ -330,9 +332,13 @@ class ClusterBlocks {
     if (!inside_) return;
     settle();
     // 1. The body; then every string's end on it, and with it the speed that a sub-stepped key's partials are
-    //    counted from.
+    //    counted from. But an end's place stays what it has been in here, its row's and its own offset. The
+    //    cluster adds that place up step by step, so it stands off the body's displacement by what the
+    //    roundings of all steps so far have come to, and to put it there would be a small jump of the string.
     body_->store(*bank_);
     cluster_->sync_boundaries();
+    for (const Member& m : member_)
+      cluster_->strings_[at(m.string)].bd->u_b = fmadd(m.weight, place_[at(m.row)], m.offset);
     // 2. The strings' partials, each in its bank's frame.
     for (const Member& m : member_) {
       const double held = m.weight * speed_[at(m.row)] - held_by(*cluster_, m.string).frame;
