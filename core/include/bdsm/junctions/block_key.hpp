@@ -80,9 +80,9 @@
 //
 // How exact. One step of Newton's method leaves an error of the size of the last one's square. The forces are
 // taken as found when the last step was below 1e-8 of them, which puts what is left below a double's last
-// digit. What remains is the rounding of the law, some 2e-16 of the felt's elastic force (SmallStepLaw). With
-// ContactLaw::eval, which the engine uses, it would be a hundred times that, and the accuracy gate refuses
-// it.
+// digit. What remains is the rounding of the law, some 2e-16 of the felt's elastic force (SmallStepLaw). The
+// engine's own evaluation (ContactLaw::eval) makes a hundred times that, which is nearly all the error that
+// the engine's forces have; with it a key in blocks would be as far off as they are, and no nearer.
 //
 // A block, for whoever owns the bridge. The strings of a key stand on up to six of its rows. A key that is in
 // here has its strings out of the rows' common sums: it gives their whole push itself.
@@ -106,10 +106,10 @@
 // been in here since the block's start. No other string notices. The row's sums must lose the key's strings
 // from sample s on: their owner's work.
 //
-// When it leaves. A hammer that has been thrown back may meet its strings once more, up to 3 ms later: 17 of
-// the 88 do at full force (ADR-0017 3.3). So the key stays until its hammer is caught (clear, stop), and to
-// the end of that block. Then the strings' states go back into the calm strings' tables: place and speed are
-// the same two numbers in every kind of table (BlockPartials::copy_state).
+// When it leaves. A hammer that has been thrown back may meet its strings once more, some 2 ms later: at full
+// force those of the lowest twelve notes do, and of three others. So the key stays until its hammer is caught
+// (clear, stop), and to the end of that block. Then the strings' states go back into the calm strings'
+// tables: place and speed are the same two numbers in every kind of table (BlockPartials::copy_state).
 //
 // Three blows in 40 ms, trills: strike() takes the hammer from wherever it is, in the air or on the strings.
 //
@@ -456,6 +456,7 @@ class SpineString : public BlockPartials {
       if (e != 0.0) spread<1>(m, j, {e});
       return;
     }
+    pressed_[static_cast<std::size_t>(m)] = strength_;
     const auto pull = [this, i = steps_ * m + j, e](std::size_t p) noexcept BDSM_NONBLOCKING {
       return -(gain_[p] * fmadd(across_[p], e, hears_.row(static_cast<int>(p))[i]));
     };
@@ -486,46 +487,38 @@ class SpineString : public BlockPartials {
     open_ = false;
   }
 
-  /// The walk's next sample (BlockPartials, "The walk"), sample m of the open block, with the pushes that
-  /// have been found for it and the row's move in it [m/s]: after the bridge. u_b [m] and v_b [m/s], the
-  /// end's place and speed, go along. `strength`: how strong the damper was as long as it lay on the string
-  /// in this block [kg/s]; BlockWalk::felt is what it took. O(partials times small steps).
-  BlockWalk walk(int m, double move, double& u_b, double& v_b, double strength) noexcept BDSM_NONBLOCKING {
-    const double T = source_.sample, h = source_.half;
+  /// The walk through the open block (BlockPartials, "The walk"), sample m, the one after the last it took:
+  /// the row's speed changes by `move` in it [m/s]; u_b [m] and v_b [m/s], the end's place and speed, go
+  /// along. It pushes the partials with what push() was told, so sample m must have been through that. What
+  /// the damper took is BlockWalk::felt. O(partials times small steps).
+  BlockWalk walk(int m, double move, double& u_b, double& v_b) noexcept BDSM_NONBLOCKING {
+    const double T = source_.sample;
     const double d = source_.weight * move;  // the change of the end's speed
     const double mean = fmadd(0.5, d, v_b);
-    double took = 0.0, carried = 0.0;
-    const Walked w = walk_sample(
-        d, std::span<const std::span<double>>(at_).first(static_cast<std::size_t>(in_use_)),
-        [&](int j, const double* /*heard*/, double* e) noexcept BDSM_NONBLOCKING {
-          for (int p = 0; p < in_use_; ++p) {
-            e[p] = pushes_.row(p)[steps_ * m + j];
-            carried += lever_[static_cast<std::size_t>(p)][static_cast<std::size_t>(j)] * e[p] / steps_;
-            if (p > 0 && strength > 0.0) took += 2.0 * h * e[p] * e[p] / strength;
-          }
-        });
-    const double reaction = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T - carried;
+    const Walked w = walk_sample(m, d);
+    // The end's own equation (substep.hpp, "The slow equation"): its bare mass, its spring, the momentum that
+    // the partials took up, less the share of the pushes that the end carries.
+    const double reaction = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T - w.carried;
     u_b = fmadd(T, mean, u_b);
     v_b += d;
-    return {w.loss, took, reaction, mean};
+    return {w.loss, w.felt, reaction, mean};
   }
-  /// The string stands where its walk is from now on, and the block under way is over (take_walk() of the
-  /// other kinds of string): for a string that leaves its block before the end.
+  /// The string stands where its walk is from now on, and the block under way is over: for a string that
+  /// leaves its block before the end.
   void take_walk() noexcept BDSM_NONBLOCKING {
     BlockPartials::take_walk();
     open_ = false;
   }
-  /// close(moves), and beside it the same block partial by partial and small step by small step into `audit`;
-  /// u_b [m] and v_b [m/s]: the string's end at the block's start; `strength` as walk() has it. The state is
-  /// close()'s, audited or not. Some 2 B times the work; when asked for.
-  void audited_close(const double* moves, double u_b, double v_b, double strength,
+  /// close(moves), and beside it the block's walk into `audit`; u_b [m] and v_b [m/s]: the string's end at
+  /// the block's start. The state is close()'s, audited or not. Some 2 B times the work; when asked for.
+  void audited_close(const double* moves, double u_b, double v_b,
                      BlockAudit<B>& audit) noexcept BDSM_NONBLOCKING {
     begin_walk();
     audit = {};
     audit.energy[0] = walk_energy(u_b, v_b);
     for (int m = 0; m < B; ++m) {
       const auto i = static_cast<std::size_t>(m);
-      const BlockWalk w = walk(m, moves[m], u_b, v_b, strength);
+      const BlockWalk w = walk(m, moves[m], u_b, v_b);
       audit.reaction[i] = w.reaction;
       audit.dissipated[i] = w.dissipated;
       audit.felt[i] = w.felt;
@@ -640,6 +633,56 @@ class SpineString : public BlockPartials {
     }
   }
 
+  /// What walk_sample() finds.
+  struct Walked {
+    double loss = 0.0;      ///< the partials' dissipation [J]
+    double felt = 0.0;      ///< what the damper took [J]
+    double momentum = 0.0;  ///< what sum M_n v_n gained in the small steps [kg m/s]
+    double carried = 0.0;   ///< the mean share of the pushes that the end carries [N]
+  };
+  /// Moves the walk on by sample m, in which the end's speed changes by d [m/s], under the pushes that the
+  /// block has had. Partial by partial, in double.
+  Walked walk_sample(int m, double d) noexcept BDSM_NONBLOCKING {
+    Walked w;
+    const double h = source_.half, pressed = pressed_[static_cast<std::size_t>(m)];
+    const auto each = [this](auto&& f) noexcept BDSM_NONBLOCKING {
+      for (std::size_t n = 0; n < static_cast<std::size_t>(partials_); ++n) f(n);
+    };
+    double before = 0.0, after = 0.0;
+    // Half the end's change before the small steps, half after them.
+    each([&](std::size_t n) noexcept BDSM_NONBLOCKING {
+      walk_v_[n] = fmadd(-0.5 * share(static_cast<int>(n)), d, walk_v_[n]);
+      before = fmadd(source_.end[n], walk_v_[n], before);
+    });
+    for (int j = 0; j < steps_; ++j) {
+      std::array<double, kMaxTouchPlaces> e{};
+      for (int p = 0; p < in_use_; ++p) {
+        const auto k = static_cast<std::size_t>(p);
+        e[k] = pushes_.row(p)[steps_ * m + j];
+        w.carried += lever_[k][static_cast<std::size_t>(j)] * e[k] / steps_;
+        if (p > 0 && pressed > 0.0) w.felt += 2.0 * h * e[k] * e[k] / pressed;
+      }
+      each([&](std::size_t n) noexcept BDSM_NONBLOCKING {
+        double push = 0.0;
+        for (std::size_t k = 0; k < static_cast<std::size_t>(in_use_); ++k)
+          push = fmadd(at_[k][n], e[k], push);
+        const double v = walk_v_[n];
+        const double v1 = fmadd(source_.y0[n], push,
+                                v - fmadd(source_.c_q[n], fmadd(h, v, walk_q_[n]), source_.delta[n] * v));
+        const double mean = 0.5 * (v + v1);
+        w.loss += 2.0 * h * source_.delta[n] / source_.y0[n] * mean * mean;
+        walk_q_[n] = fmadd(h, v + v1, walk_q_[n]);
+        walk_v_[n] = v1;
+      });
+    }
+    each([&](std::size_t n) noexcept BDSM_NONBLOCKING {
+      after = fmadd(source_.end[n], walk_v_[n], after);
+      walk_v_[n] = fmadd(-0.5 * share(static_cast<int>(n)), d, walk_v_[n]);
+    });
+    w.momentum = after - before;
+    return w;
+  }
+
   std::array<std::span<double>, kMaxTouchPlaces> at_;  ///< per place: its weight for each partial
   TouchSums sums_;                                     ///< what is heard and pushed; they do not change
   TimeRows hears_;                                     ///< s_p(i) as known so far, a row for each place [m/s]
@@ -653,6 +696,7 @@ class SpineString : public BlockPartials {
   std::array<double, kMaxTouchPlaces> taken_{};   ///< g_p Y_hp
   double gives_ = 0.0;                            ///< gives()
   double strength_ = 0.0;                         ///< c [kg/s]
+  std::array<double, B> pressed_{};               ///< c in each sample of the block, while a damper is on
   double psi_ = 0.0;                              ///< the strike point's share of the end's place
   int steps_ = 0;                                 ///< K
   int places_ = 1;                                ///< the table's
@@ -880,7 +924,7 @@ class BlockKey {
   template <bool Audit = false>
   void before(int m) noexcept BDSM_NONBLOCKING {
     for (int c = 0; c < felts_; ++c) felt_[at(c)].mean = 0.0;
-    if constexpr (Audit) held_before_[at(m)] = held(), felts_took_[at(m)] = 0.0;
+    if constexpr (Audit) held_before_[at(m)] = stored(), felts_took_[at(m)] = 0.0;
     for (int j = 0, i = steps_ * m; j < steps_; ++j, ++i) {
       // 1. How far each compression would go if no felt pushed.
       FeltStep step[kMaxFelts];
@@ -918,7 +962,7 @@ class BlockKey {
         for (int t = 0; t < kDirections; ++t) string(c, t).push(m, j, -(f.share[at(t)] * F[c]));
       }
     }
-    if constexpr (Audit) held_after_[at(m)] = held();
+    if constexpr (Audit) held_after_[at(m)] = stored();
   }
   /// What the key's strings push on its row r in sample m, all of it [N]: to be added to what the row's other
   /// strings push (SpineString::row_push). After before(m).
@@ -937,9 +981,8 @@ class BlockKey {
     for (int s = 0; s < strings(); ++s) strings_[at(s)].close(moves_[at(row_of_[at(s)])]);
   }
   /// close() with the block's books, every sample of which has gone through before<true>(): places[r] [m] and
-  /// speeds[r] [m/s] are row r's at the block's start; strengths[s]: how strong the damper on string s was as
-  /// long as it lay there in this block [kg/s].
-  void audited_close(const double* places, const double* speeds, const double* strengths,
+  /// speeds[r] [m/s] are row r's at the block's start.
+  void audited_close(const double* places, const double* speeds,
                      BlockKeyAudit<B>& audit) noexcept BDSM_NONBLOCKING {
     audit = {};
     audit.before = held_before_, audit.after = held_after_, audit.felts = felts_took_;
@@ -949,7 +992,7 @@ class BlockKey {
       const int r = row_of_[at(s)];
       const double w = one.source().weight;
       BlockAudit<B> a;
-      one.audited_close(moves_[at(r)], w * places[r], w * speeds[r], strengths[s], a);
+      one.audited_close(moves_[at(r)], w * places[r], w * speeds[r], a);
       for (std::size_t m = 0; m < static_cast<std::size_t>(B); ++m) {
         audit.before[m] += a.energy[m];
         audit.after[m] += a.energy[m + 1];
@@ -1007,8 +1050,13 @@ class BlockKey {
   [[nodiscard]] double kinetic(double v) const noexcept BDSM_NONBLOCKING {
     return half_ / y0_ * v * v;  // m = tau / y0
   }
-  /// What the hammer and its felts hold now [J].
-  [[nodiscard]] double stored() const noexcept BDSM_NONBLOCKING { return held(); }
+  /// What the hammer and its felts hold now [J]: with the strings' energies all that the key holds.
+  [[nodiscard]] double stored() const noexcept BDSM_NONBLOCKING {
+    double e = kinetic();
+    for (int c = 0; c < felts_; ++c)
+      if (felt_[at(c)].reached) e += law_.law().potential(felt_[at(c)].d);
+    return e;
+  }
   /// Of a sample m that has gone through before<true>(): what hammer and felts held at its start and at its
   /// end, and what the felts took in it [J].
   [[nodiscard]] double held_before(int m) const noexcept BDSM_NONBLOCKING { return held_before_[at(m)]; }
@@ -1060,13 +1108,6 @@ class BlockKey {
     const String& s = string(c, t);
     return s.place(s.source().weight * places[row_of_[at(c * kDirections + t)]]);
   }
-  /// What hammer and felts hold now [J].
-  [[nodiscard]] double held() const noexcept BDSM_NONBLOCKING {
-    double e = kinetic();
-    for (int c = 0; c < felts_; ++c)
-      if (felt_[at(c)].reached) e += law_.law().potential(felt_[at(c)].d);
-    return e;
-  }
 
   std::array<String, kMaxStrings> strings_;             ///< string t of unison string c at kDirections c + t
   std::array<Felt, kMaxFelts> felt_{};                  ///< the hammer's felts, one on each unison string
@@ -1085,7 +1126,7 @@ class BlockKey {
   std::uint64_t evaluations_ = 0;                       ///< evaluations()
   std::uint64_t careful_ = 0;                           ///< careful()
   std::uint64_t misses_ = 0;                            ///< misses()
-  std::array<double, B> held_before_{}, held_after_{};  ///< audited: held() around each sample of the block
+  std::array<double, B> held_before_{}, held_after_{};  ///< audited: stored() around each sample of the block
   std::array<double, B> felts_took_{};                  ///< and what the felts took in it
 };
 
