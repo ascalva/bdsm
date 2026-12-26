@@ -306,7 +306,10 @@ void through_the_gate(bdsmtest::exact::Rule rule, int length) {
 // rounding has shaped, at most 0.83 anywhere.
 TEST_CASE("live piano: its blocks pass the gate", "[piano][live][gate]") {
   bdsmtest::exact::Rule rule;
-  rule.starts = kQuick ? 8 : 2;
+  rule.starts = 8;
+  // In a slow build two runs of a scene, however far apart they are: to be certain of runs as short as these
+  // the rule takes up to 97 of them, and plays 60 ms or more before each.
+  if (!kQuick) rule.starts = rule.most = 2, rule.spread = 1e9;
   through_the_gate(rule, kQuick ? 240 : 96);
 }
 TEST_CASE("live piano: its blocks pass the gate at full length", "[.gate]") { through_the_gate({}, 0); }

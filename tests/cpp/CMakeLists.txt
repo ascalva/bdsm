@@ -768,6 +768,9 @@ foreach(t test_piano_jobs test_piano_live)
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
   catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
 endforeach()
+# The accuracy gate in it has the exact step's 32 digits, which the sanitizers' unoptimized build is slow with: see
+# test_cluster_blocks.
+target_compile_options(test_piano_live PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
 
 # What a listener is told of the live piano's bridges, and the microphones' filters (ADR-0007 13) that hear it, on
 # the threads that make the board's passes.
