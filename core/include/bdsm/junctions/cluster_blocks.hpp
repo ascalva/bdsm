@@ -97,8 +97,9 @@
 // strike finds the distance when it is needed.
 //
 // In and out. enter() reads every string's partials from its bank, as seen from its end, the body's modes,
-// the felts' distances and the hammers that are in flight; leave() writes all of it back and puts the
-// strings' ends on the bridge (Cluster::sync_boundaries).
+// the felts' distances and the hammers that are in flight; leave() writes all of it back and has the strings'
+// ends move with the bridge again (their speeds: that is Cluster::sync_boundaries; their places are the
+// rows').
 //
 // What may move. The body, the strings, and each hammer that can strike in here: a body of one mode without a
 // spring, free to fly, with a felt on one to three strings that move in two directions each, all struck at
@@ -271,9 +272,10 @@ class ClusterBlocks {
   /// so that the step leaves it alone (Piano::kAwayM); 0 if it does no such thing.
   ///
   /// invalid_argument for a cluster that blocks cannot take (the overview's "Not here"; a string on no row; a
-  /// damper that does not keep its touches, which is solved together with the bridge) or a body of another
-  /// size; out_of_memory for an arena too small. Then it is not ready(), and the cluster goes on sample by
-  /// sample. Plan time: some 2 us a partial.
+  /// damper that does not keep its touches, which is solved together with the bridge, or one on a string of
+  /// more than block_touch.hpp's kMaxTouchSteps small steps a sample) or a body of another size;
+  /// out_of_memory for an arena too small. Then it is not ready(), and the cluster goes on sample by sample.
+  /// Plan time: some 2 us a partial.
   Status init(Arena& arena, Cluster<T>& cluster, Body& body, double out_of_reach_m = 0.0) noexcept {
     ready_ = false;
     keys_ = 0;
@@ -313,10 +315,9 @@ class ClusterBlocks {
     // 3. The hammers' felts, the cluster's own and each sub-stepped key's; and the hammers that can strike in
     //    here, with their strings' tables for that.
     k = 0;
-    for (int j = 0; j < cluster.n_contacts_; ++j) felt_[at(k++)] = Felt{-1, j, -1, 0.0};
+    for (int j = 0; j < cluster.n_contacts_; ++j) felt_[at(k++)] = Felt{-1, j};
     for (int g = 0; g < cluster.n_groups_; ++g)
-      for (int j = 0; j < cluster.groups_[at(g)]->fast()->n_contacts_; ++j)
-        felt_[at(k++)] = Felt{g, j, -1, 0.0};
+      for (int j = 0; j < cluster.groups_[at(g)]->fast()->n_contacts_; ++j) felt_[at(k++)] = Felt{g, j};
     if (const Status s = build_keys(arena); s != Status::ok) return s;
     ready_ = true;
     return Status::ok;
@@ -377,9 +378,14 @@ class ClusterBlocks {
       answers_of(p);
     }
     gather(piece_answers_, answers_);
-    // 3. The felts' distances, less what the parts' places make of them.
-    for (Felt& f : felt_)
-      f.gap = holder_of(from, f.group).contact_state(f.contact).compression - closed_by(from, f);
+    // 3. The felts' distances, less what the parts' places make of them. Where the owner holds a felt away,
+    //    that distance comes off first, exactly: beside a metre a double cannot tell the felts of a hammer
+    //    apart to better than 1e-16 m, which would be the largest error of a blow.
+    for (Felt& f : felt_) {
+      const double d = holder_of(from, f.group).contact_state(f.contact).compression;
+      f.held = f.key >= 0 && d < -0.5 * out_ ? out_ : 0.0;
+      f.gap = (d + f.held) - closed_by(from, f);
+    }
     // 4. A hammer in flight goes on in its key, from the first block on.
     drop();
     for (int k = 0; k < keys_; ++k) take_hammer(from, key_[at(k)]);
@@ -417,21 +423,26 @@ class ClusterBlocks {
     if (!inside_) return;
     stop();
     // 1. The body; then every string's end on it, and with it the speed that a sub-stepped key's partials are
-    //    counted from.
+    //    counted from. But an end's place stays what it has been in here, its row's and its own offset. The
+    //    cluster adds that place up step by step, so it stands off the body's displacement by what the
+    //    roundings of all steps so far have come to, and to put it there would be a small jump of the string.
     body_->store(*bank_);
     cluster_->sync_boundaries();
+    for (const Member& m : member_)
+      cluster_->strings_[at(m.string)].bd->u_b = fmadd(m.weight, place_[at(m.row)], m.offset);
     // 2. The strings' partials, each in its bank's frame.
     for (const Member& m : member_)
       table_of(m).store_state(*m.own, m.weight * speed_[at(m.row)] - held_by(*cluster_, m.string).frame);
     // 3. The felts, now that every place is known; those of a hammer that is near know it themselves.
     for (const Felt& f : felt_)
-      holder_of(*cluster_, f.group).set_contact_compression(f.contact, f.gap + closed_by(*cluster_, f));
+      holder_of(*cluster_, f.group)
+          .set_contact_compression(f.contact, f.gap + closed_by(*cluster_, f) - f.held);
     for (int i = 0; i < spines_; ++i) {
       const Key& key = key_[at(spine_[at(i)])];
       Cluster<T>& home = holder_of(*cluster_, key.group);
       for (int c = 0; c < key.spine.felts(); ++c)
-        home.set_contact_compression(felt_[at(key.felt[at(c)])].contact,
-                                     key.spine.compression(c) - key.held[at(c)]);
+        home.set_contact_compression(felt_of(key, c).contact,
+                                     key.spine.compression(c) - felt_of(key, c).held);
       ModalBank<T>& hammer = *home.banks_[at(key.bank)];
       hammer.set_state(0, hammer.position(0), key.spine.speed());
     }
@@ -478,7 +489,7 @@ class ClusterBlocks {
       const Key& key = key_[at(k)];
       if (!key.spine.built() || &holder_of(*cluster_, key.group) != &holder) continue;
       for (int c = 0; c < key.spine.felts(); ++c)
-        if (felt_[at(key.felt[at(c)])].contact == contact) return k;
+        if (felt_of(key, c).contact == contact) return k;
     }
     return -1;
   }
@@ -496,7 +507,7 @@ class ClusterBlocks {
     else if (key.start != Key::Start::none)
       before = key.spine.kinetic(key.speed);
     for (int s = 0; s < key.spine.strings(); ++s) string_of(key, s).strength = 0.0;
-    for (int c = 0; c < key.spine.felts(); ++c) key.held[at(c)] = c < missed ? out_ : 0.0;
+    for (int c = 0; c < key.spine.felts(); ++c) felt_of(key, c).held = c < missed ? out_ : 0.0;
     if (!key.in && m_ % B == 0) {  // between two blocks: the tick may still move the other dampers
       starting_ += key.start == Key::Start::none ? 1 : 0;
       key.start = Key::Start::thrown;
@@ -516,7 +527,7 @@ class ClusterBlocks {
   /// energy that it had [J]. Its strings go back among the others with the next block.
   double hold(int k) noexcept BDSM_NONBLOCKING {
     Key& key = key_[at(k)];
-    for (double& x : key.held) x = out_;
+    for (int c = 0; c < key.spine.felts(); ++c) felt_of(key, c).held = out_;
     return key.spine.stop();
   }
   /// Hammer k's speed [m/s], towards the strings positive; 0 at rest.
@@ -529,7 +540,7 @@ class ClusterBlocks {
       const Key& key = key_[at(spine_[at(i)])];
       if (&holder_of(*cluster_, key.group) != &holder) continue;
       for (int c = 0; c < key.spine.felts(); ++c)
-        if (felt_[at(key.felt[at(c)])].contact == contact) return key.spine.force(c);
+        if (felt_of(key, c).contact == contact) return key.spine.force(c);
     }
     return 0.0;
   }
@@ -608,11 +619,11 @@ class ClusterBlocks {
       const Felt& f = felt_[at(i)];
       const Cluster<T>& own = holder_of(*cluster_, f.group);
       if (f.contact != contact || &own != &holder) continue;
-      if (f.key < 0 || !key_[at(f.key)].in) return f.gap + closed_now(own, f);
+      if (f.key < 0 || !key_[at(f.key)].in) return f.gap + closed_now(own, f) - f.held;
       const Key& key = key_[at(f.key)];  // a hammer that is near knows its distance itself
       int c = 0;
       while (key.felt[at(c)] != i) ++c;
-      return key.spine.compression(c) - key.held[at(c)];
+      return key.spine.compression(c) - f.held;
     }
     return 0.0;
   }
@@ -684,10 +695,12 @@ class ClusterBlocks {
   };
   /// A hammer's felt on a string or two, open.
   struct Felt {
-    int group = -1;    ///< its sub-stepped key's group in the cluster, or -1: the cluster's own contact
-    int contact = 0;   ///< its index there
-    int key = -1;      ///< its hammer's place in key_, or -1 for one that cannot strike in here
-    double gap = 0.0;  ///< its compression less what the places of its parts add up to [m]
+    int group = -1;     ///< its sub-stepped key's group in the cluster, or -1: the cluster's own contact
+    int contact = 0;    ///< its index there
+    int key = -1;       ///< its hammer's place in key_, or -1 for one that cannot strike in here
+    double held = 0.0;  ///< by how much its owner holds it out of reach [m]: out_, or 0
+    /// What its compression would be if it were not held, less what the places of its parts add up to [m].
+    double gap = 0.0;
   };
   /// What a sample did with the energy of a string, or of a key: after - before = work - lost [J].
   struct Books {
@@ -707,8 +720,6 @@ class ClusterBlocks {
     int group = -1;                        ///< the sub-stepped group that has its contacts, or -1
     int bank = 0;                          ///< its hammer among that cluster's banks
     std::array<int, kFelts> felt{};        ///< per unison string the hammer's felt on it, in felt_
-    std::array<double, kFelts> held{};     ///< by how much its owner holds that felt out of reach [m]
-    std::array<double, kFelts> away{};     ///< ... and did when Felt::gap was taken
     std::array<int, kStrings> member{};    ///< per string, as BlockKey numbers them, its place in member_
     std::array<int, kStrings> row{};       ///< the rows it stands on, as BlockKey numbers them
     int rows = 0;                          ///< how many
@@ -747,6 +758,10 @@ class ClusterBlocks {
     if (m.form == Form::struck) return *m.spine;
     if (m.form == Form::damped) return damped_[at(m.string)];
     return free_[at(m.string)];
+  }
+  /// The felt of key k's hammer on unison string c.
+  [[nodiscard]] Felt& felt_of(const Key& k, int c) const noexcept BDSM_NONBLOCKING {
+    return felt_[at(k.felt[at(c)])];
   }
   /// String s of key k, as BlockKey numbers them, and its place there as unison string and direction.
   [[nodiscard]] Member& string_of(const Key& k, int s) const noexcept BDSM_NONBLOCKING {
@@ -1218,8 +1233,7 @@ class ClusterBlocks {
     }
     // 2. The key, which finds the felts' distances from their strings by itself.
     std::array<double, Key::kFelts> gaps{};
-    for (int c = 0; c < key.spine.felts(); ++c)
-      gaps[at(c)] = felt_[at(key.felt[at(c)])].gap + key.away[at(c)];
+    for (int c = 0; c < key.spine.felts(); ++c) gaps[at(c)] = felt_of(key, c).gap;
     key.spine.enter(places.data(), speeds.data(), gaps.data());
     key.spine.catch_up(passed);
     // 3. Out of their pieces: from the present sample on in this block, and in the next ones.
@@ -1250,10 +1264,7 @@ class ClusterBlocks {
   void go_out(Key& key) noexcept BDSM_NONBLOCKING {
     std::array<double, Key::kStrings> places{};
     for (int q = 0; q < key.rows; ++q) places[at(q)] = place_[at(key.row[at(q)])];
-    for (int c = 0; c < key.spine.felts(); ++c) {
-      key.away[at(c)] = key.held[at(c)];
-      felt_[at(key.felt[at(c)])].gap = key.spine.gap(c, places.data()) - key.held[at(c)];
-    }
+    for (int c = 0; c < key.spine.felts(); ++c) felt_of(key, c).gap = key.spine.gap(c, places.data());
     for (int s = 0; s < key.spine.strings(); ++s) {
       Member& m = string_of(key, s);
       free_[at(m.string)].copy_state(*m.spine);
@@ -1280,20 +1291,19 @@ class ClusterBlocks {
     for (int l = 1; l < B; ++l) sample_of(answers_, l)[m.row] -= h[at(l)];
     answers_cut_ = true;
   }
-  /// How cluster c has key's hammer, for enter(): at rest, how far each felt is held away; in flight, how it
-  /// goes on with the first block.
+  /// If cluster c has key's hammer in flight: how it goes on with the first block. (enter() has read the
+  /// felts.)
   void take_hammer(const Cluster<T>& c, Key& key) noexcept BDSM_NONBLOCKING {
     const Cluster<T>& home = holder_of(c, key.group);
     bool near = home.banks_[at(key.bank)]->velocity(0) != 0.0;
     key.first = 0;
-    for (int f = 0; f < key.spine.felts(); ++f) {
-      const auto& contact = home.contacts_[at(felt_[at(key.felt[at(f)])].contact)];
-      const bool out = out_ > 0.0 && contact.d < -0.5 * out_;
-      key.held[at(f)] = key.away[at(f)] = out ? out_ : 0.0;
-      key.pressed[at(f)] = contact.d + key.held[at(f)];
-      if (out && key.first == f) ++key.first;
-      if (!out) key.law = contact.law;
-      near = near || contact.d > 0.0;
+    for (int u = 0; u < key.spine.felts(); ++u) {
+      const Felt& f = felt_of(key, u);
+      const double d = home.contact_state(f.contact).compression;
+      key.pressed[at(u)] = d + f.held;
+      if (f.held > 0.0 && key.first == u) ++key.first;
+      if (f.held == 0.0) key.law = home.contact_law(f.contact);
+      near = near || d > 0.0;
     }
     if (!near || !key.spine.built()) return;
     key.speed = home.banks_[at(key.bank)]->velocity(0);
