@@ -9,8 +9,8 @@
 //            derives from them (impedances, the rows' matrix, powers of a small step) is made anew here, in
 //            R. In dd its own error is some 1e-30 of the motion. It changes nothing in the cluster.
 // ENFORCED:  test: test_gate.cpp's "The exact step is the engine's, but for rounding", "The exact step closes
-//            its energy balance", "The exact step's own error" and "The exact step refuses what it cannot
-//            follow".
+//            its energy balance", "The exact step's own error", "The exact step follows hammers thrown in the
+//            run" and "The exact step refuses what it cannot follow".
 // SEE:       gate.hpp (who judges with it); cb_string.hpp, substep.hpp and contact.hpp (the equations,
 //            derived); cluster.hpp (the step it repeats); ADR-0003 2.1 and 7.3 (what the reference must be);
 //            ADR-0017 9 (LV1).
@@ -26,6 +26,14 @@
 // must keep its touches (ADR-0016), as all of the piano's do at 44.1 kHz and above. Anything else is refused
 // (refusal()): junctions, a second host, a point without that property. Known efforts from outside are not
 // repeated either. What only listens to the board (the network behind it, the case) is no part of the step.
+//
+// Dampers and hammers move when they are told to (set_dampers, strike): who decides it, the piano's control
+// layer, is not repeated. A hammer at rest is left out with its felts, unless the step was told when it was
+// made that it will be thrown.
+//
+// Deputies (hand_over). Another form of the step can stand in for this one's computation of a single key or
+// string, while everything around it stays exact. Before the bridge it says how hard its strings pull, after
+// the bridge it is told what their ends did. What the whole then has for an error is that one form's.
 //
 // One sample. T is the sample, tau = T / K a string's small step, h half of either.
 //
@@ -880,8 +888,7 @@ class CoupledStep {
     const std::size_t first = islands_.size();
     for (int k = 0; k < c.contacts(); ++k) {
       const auto& slot = (c.*reveal(ClusterContacts{}))[at(k)];
-      if (slot.d < kReach &&
-          std::find(resting_.begin(), resting_.end(), FeltId{group, k}) == resting_.end())
+      if (slot.d < kReach && std::find(resting_.begin(), resting_.end(), FeltId{group, k}) == resting_.end())
         continue;
       // 1. The island: that of a string or a hammer which an earlier felt has brought, or a new one.
       std::size_t home = islands_.size();
@@ -1164,8 +1171,7 @@ class CoupledStep {
       Felt& felt = is.felts[c];
       R d = x[c];
       for (std::size_t q = 0; q < n; ++q) d -= h * is.b[c * n + q] * f[q];
-      if (!felt.missed)
-        lost_ += f[c] * (d - felt.d) - (felt.law.potential(d) - felt.law.potential(felt.d));
+      if (!felt.missed) lost_ += f[c] * (d - felt.d) - (felt.law.potential(d) - felt.law.potential(felt.d));
       felt.d = d;
       felt.force = f[c];
       felt.mean += f[c] / R(static_cast<double>(is.steps));

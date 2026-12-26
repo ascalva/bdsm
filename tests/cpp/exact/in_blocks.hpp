@@ -1,20 +1,15 @@
 #pragma once
 // -- Tests / A piano whose strings go in blocks, as a candidate for the accuracy gate -----------------------
 // OBJECT:    InBlocks, a Candidate (gate.hpp): a piano of the engine whose strings and bridge go 16 samples
-// at
-//            a time (junctions/cluster_blocks.hpp), and the way to the blocks of such a piano.
+//            at a time (junctions/cluster_blocks.hpp), and the way to the blocks of such a piano.
 // INVARIANT: it starts from the judged engine's own state, to the bit but for the partials' frame, and goes
-// on
-//            without looking at that engine again; the events of a run reach it as MIDI, so what the piano
+//            on without looking at that engine again; the events of a run reach it as MIDI, so what the piano
 //            itself does at a control tick is judged with the blocks; and so is the way out, because its
 //            state is read from its cluster at the end.
 // ENFORCED:  test: test_cluster_blocks.cpp.
 // SEE:       gate.hpp (what a candidate is asked for); cluster_blocks.hpp (enter, run, leave); piano.hpp, "In
 //            blocks".
 //
-// Only scenes whose hammers are at rest when a run begins, so far: the blocks cannot take over a hammer in
-// flight (ADR-0017's step 6b).
-
 #include <algorithm>
 #include <utility>
 #include <vector>
@@ -62,9 +57,9 @@ class InBlocks final : public Candidate {
   /// It plays along, so that its keys, pedals and dampers are where the engine's are.
   void lead(const std::vector<Event>& events, int n) override { player_.play(events, n); }
   /// Its own motion gives way to the engine's.
-  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine) override {
+  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& resting) override {
     if (!player_.ready() || !blocks_of(player_).ready()) return false;
-    felts_ = take_over<dd>(engine).felts();
+    felts_ = take_over<dd>(engine, Order::as_listed, resting).felts();
     stayed_ = 0;
     return blocks_of(player_).enter(engine.cluster());
   }

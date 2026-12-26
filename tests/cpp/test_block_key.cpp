@@ -1,29 +1,30 @@
-// -- Tests / struck keys in blocks: the felt's law, the solve, the gate, the books -------------------------
-// OBJECT:    the tests of junctions/block_key.hpp (a key whose hammer is followed small step by small step while
-//            its strings go in blocks) and of the felt's law as it reads it (SmallStepLaw in
+// -- Tests / struck keys in blocks: the felt's law, the solve, the gate, the books --------------------------
+// OBJECT:    the tests of junctions/block_key.hpp (a key whose hammer is followed small step by small step
+//            while its strings go in blocks) and of the felt's law as it reads it (SmallStepLaw in
 //            junctions/contact.hpp).
-// INVARIANT: the reference is never the code under test: the law and the forces of single steps are found again
-//            in numbers of 32 digits, and struck keys play among the strings and the bridge of the exact step
-//            (exact/exact_step.hpp), which follows their hammers too, in its own way.
+// INVARIANT: the reference is never the code under test: the law and the forces of single steps are found
+//            again in numbers of 32 digits, and struck keys play among the strings and the bridge of the
+//            exact step (exact/exact_step.hpp), which follows their hammers too, in its own way.
 // ENFORCED:  test: this file, in the default test run, on pianos of a few keys. The case tagged [.gate] puts
 //            all 88 keys through the gate at every rate; it takes minutes and is run by name:
 //            test_block_key "[.gate]".
 // SEE:       ADR-0017 3.3, 9 (LV1, LV2 and LV3 for struck keys) and A.2; exact/gate.hpp (the rule and the
 //            scenes), exact/keys_in_blocks.hpp (the candidate); test_block_dampers.cpp and
-//            test_block_strings.cpp (the same strings when no hammer is near); test_gate.cpp (the exact step's
-//            own tests, with hammers thrown in the run).
+//            test_block_strings.cpp (the same strings when no hammer is near); test_gate.cpp (the exact
+//            step's own tests, with hammers thrown in the run).
 //
 // What could go wrong, and which case would show it.
 //
-//   the law: a wrong term of the series, a seam where the         "the felt's law in small steps is the law"
+//   the law: a wrong term of the series, a seam where the        "the felt's law in small steps is the law"
 //   quotient takes over, digits lost
-//   the solve: a wrong line of the matrix, a solution missed or   "a hammer's felts are solved", "the gate"
-//   taken too early, the slower way not needed or not there
-//   the geometry: a sign, a share, a gap; what the damper does    "the gate" (every scene ends with the state of
-//   in the hammer's small step; a blow in the middle of a block   every partial), "a hammer that comes back"
-//   a hammer that is taken away too early, or stays too long      "a hammer that comes back"
-//   what enters the strings is not what the hammer lost           "an audited block balances"
-//   a sum whose order depends on the vectors' width               "the same bits at width 1"
+//   the solve: a wrong line of the matrix, a solution missed or  "a hammer's felts are solved", "struck
+//   taken too early, the slower way not needed or not there      keys pass the gate"
+//   the geometry: a sign, a share, a gap; what the damper does   "struck keys pass the gate" (every run ends
+//   in the hammer's small step; a blow in the middle of a block  with the state of every partial)
+//   a hammer that is taken away too early, or stays too long     "a hammer that comes back"
+//   what enters the strings is not what the hammer lost          "an audited block balances"
+//   the state inside a block, when somebody asks for it          "a block that ends early"
+//   a sum whose order depends on the vectors' width              "the same bits at width 1"
 
 #include <algorithm>
 #include <array>
@@ -106,8 +107,8 @@ const bdsm::Piano<double>& workshop() {
   return *piano;
 }
 
-/// One key of the workshop in blocks, on two rows of its own: row 0 carries what its strings push away from the
-/// board, row 1 what they push along it. The rows move as `moves` says.
+/// One key of the workshop in blocks, on two rows of its own: row 0 carries what its strings push away from
+/// the board, row 1 what they push along it. The rows move as `moves` says.
 template <int B, int Lanes = bdsm::kBlockLanes>
 struct OneKey {
   using Key = BlockKey<B, Lanes>;
@@ -169,10 +170,11 @@ struct OneKey {
     for (auto& row : moves)
       for (double& x : row) x = d(rng);
   }
-  /// The rows at the end of the block that these moves make.
-  void go_on() {
+  /// The rows after the first `samples` of these moves.
+  void go_on(int samples = B) {
     for (std::size_t r = 0; r < 2; ++r)
-      for (const double d : moves[r]) places[r] += kT * (speeds[r] + 0.5 * d), speeds[r] += d;
+      for (int m = 0; m < samples; ++m)
+        places[r] += kT * (speeds[r] + 0.5 * moves[r][at(m)]), speeds[r] += moves[r][at(m)];
   }
 };
 
@@ -213,9 +215,10 @@ void forces_of(const FeltStep* f, int felts, double away, const Law<dd>& law, do
 // Claim: SmallStepLaw is ContactLaw's force and slope but for rounding, and that stays below 1e-15 of the
 // elastic force, 2e-16 in the mean; near the middle of a blow, where a felt hardly moves in a step, eval()
 // loses a hundred times as much. Method: random felts, compressions and ways over seven decades, with the
-// step's length of the host's rate and of eight small steps, against the law in 32 digits; exponents up to 12,
-// which no felt has, for the bound on the series.
-TEST_CASE("keys in blocks: the felt's law in small steps is the law, to its last digits", "[blocks][contact]") {
+// step's length of the host's rate and of eight small steps, against the law in 32 digits; exponents up to
+// 12, which no felt has, for the bound on the series.
+TEST_CASE("keys in blocks: the felt's law in small steps is the law, to its last digits",
+          "[blocks][contact]") {
   std::mt19937_64 rng(5);
   std::uniform_real_distribution<double> u(0.0, 1.0);
   const int steps = kFull ? 20000 : 2000;
@@ -228,8 +231,7 @@ TEST_CASE("keys in blocks: the felt's law in small steps is the law, to its last
         const double loss = u(rng) < 0.2 ? 0.0 : 0.5 * u(rng);
         const ContactLaw felt = ContactLaw::from_reference(30.0 + 300.0 * u(rng), 1e-3, alpha, loss);
         const double d = 1e-3 * std::pow(10.0, -4.0 * u(rng)) * (u(rng) < 0.1 ? -1.0 : 1.0);
-        const double way =
-            (u(rng) < 0.5 ? 1.0 : -1.0) * std::fabs(d) * std::pow(10.0, 0.5 - 7.0 * u(rng));
+        const double way = (u(rng) < 0.5 ? 1.0 : -1.0) * std::fabs(d) * std::pow(10.0, 0.5 - 7.0 * u(rng));
         const Law<dd> law(felt);
         const auto truth = law.push(dd(d), dd(d) + dd(way), dd(tau));
         const SmallStepLaw::Push mine = SmallStepLaw(felt, tau).at(d, way);
@@ -310,7 +312,8 @@ TEST_CASE("keys in blocks: a hammer's felts are solved", "[blocks][contact]") {
     std::printf(
         "[blocks] %d %s steps of a hammer, %d with a force: off by %.1e of it at most, %.1f evaluations of "
         "the law in the mean and %d at most, %d by the slower way\n",
-        steps, hard ? "hard" : "usual", pressed, worst, static_cast<double>(evaluations) / steps, most, careful);
+        steps, hard ? "hard" : "usual", pressed, worst, static_cast<double>(evaluations) / steps, most,
+        careful);
     CHECK(misses == 0);
     CHECK(worst < 2e-12);  // where a felt comes apart so fast that its force is the rest of a difference
     CHECK(evaluations < (hard ? 20 : 7) * static_cast<long>(steps));
@@ -342,16 +345,16 @@ TEST_CASE("keys in blocks: a hammer's felts are solved", "[blocks][contact]") {
 // Among exact neighbours
 // ===========================================================================================================
 
-/// The scenes in which hammers strike, their runs whole control ticks.
+/// The scenes in which hammers strike.
 static std::vector<Scene> blows(const std::vector<int>& keys, double fs = kFs) {
-  return {on_ticks(struck(keys, fs)), on_ticks(let_go(keys, fs)), on_ticks(struck_within(keys, fs)),
-          on_ticks(three_blows(keys, fs))};
+  return {struck(keys, fs), let_go(keys, fs), struck_within(keys, fs), three_blows(keys, fs)};
 }
 
-// Claim (ADR-0017's LV1 for struck keys): struck keys in blocks are nearer to the exact motion than the engine
-// is, whatever sample the hammer is thrown at, with dampers that fall on strings which a felt still touches,
-// with three blows in 40 ms, with the una corda pedal down. Method: the accuracy gate with KeysInBlocks, so
-// that every error is the struck keys' own. Sixteen runs of the third scene go through all samples of a block.
+// Claim (ADR-0017's LV1 for struck keys): struck keys in blocks are nearer to the exact motion than the
+// engine is, whatever sample the hammer is thrown at, with dampers that fall on strings which a felt still
+// touches, with three blows in 40 ms, with the una corda pedal down. Method: the accuracy gate with
+// KeysInBlocks, so that every error is the struck keys' own. Sixteen runs of the third scene go through all
+// samples of a block.
 TEMPLATE_TEST_CASE("keys in blocks: struck keys pass the gate", "[blocks][gate]", Eight, Sixteen) {
   constexpr int B = TestType::B;
   const auto spec = piano_of(kKeys);
@@ -368,15 +371,15 @@ TEMPLATE_TEST_CASE("keys in blocks: struck keys pass the gate", "[blocks][gate]"
   }
 }
 
-// Claim (ADR-0017 3.3): a hammer that was thrown back and still meets its strings again does so in blocks as in
-// the exact step: the same felts press in the same samples, as hard. Method: keys struck at full force, alone,
-// their forces sample by sample for 12 ms: five whose hammers come back, two of them twice, and three whose
-// hammers do not. A second meeting is one that begins after five samples or more without a force.
+// Claim (ADR-0017 3.3): a hammer that was thrown back and still meets its strings again does so in blocks as
+// in the exact step: the same felts press in the same samples, as hard. Method: keys struck at full force,
+// alone, their forces sample by sample for 12 ms: five whose hammers come back, two of them twice, and three
+// whose hammers do not. A second meeting is one that begins after five samples or more without a force.
 TEST_CASE("keys in blocks: a hammer that comes back", "[blocks][piano]") {
   int again = 0;
   double worst = 0.0, latest = 0.0;
-  const std::vector<int> notes = kFull ? std::vector<int>{21, 28, 32, 40, 51, 64, 85, 108}
-                                       : std::vector<int>{85};
+  const std::vector<int> notes =
+      kFull ? std::vector<int>{21, 28, 32, 40, 51, 64, 85, 108} : std::vector<int>{85};
   for (const int note : notes) {
     INFO("note " << note);
     const auto spec = piano_of({note});
@@ -393,8 +396,8 @@ TEST_CASE("keys in blocks: a hammer that comes back", "[blocks][piano]") {
     const Motion is = follow(truth, inputs, n);
     const Motion now = blocks.go(inputs, n);
     REQUIRE(is.force.size() == now.force.size());
-    // (After its two samples of flight the hammer stands exactly at the resting strings, so there a force is 0
-    // or some 1e-40 N as the last digit falls.)
+    // (After its two samples of flight the hammer stands exactly at the resting strings, so there a force is
+    // 0 or some 1e-40 N as the last digit falls.)
     constexpr double kNone = 1e-9;
     double most = 0.0, off = 0.0;
     int apart = 0, silent = n;
@@ -417,8 +420,9 @@ TEST_CASE("keys in blocks: a hammer that comes back", "[blocks][piano]") {
     CHECK(apart == 0);
     worst = std::max(worst, off / most);
   }
-  std::printf("[blocks] %zu keys at full force: %d second meetings, the latest after %.1f ms; forces off by %.1e\n",
-              notes.size(), again, 1e3 * latest, worst);
+  std::printf(
+      "[blocks] %zu keys at full force: %d second meetings, the latest after %.1f ms; forces off by %.1e\n",
+      notes.size(), again, 1e3 * latest, worst);
   CHECK(worst < 1e-13);
   if (kFull) CHECK(again == 7);
 }
@@ -444,10 +448,10 @@ TEST_CASE("keys in blocks: the whole piano's keys pass the gate", "[.gate]") {
 
 namespace {
 
-/// What happens to a key in the cases below, block by block over 40 ms, its strings ringing from the start: three
-/// blows, each at another sample of its block, the second with the una corda pedal down, the third while that
-/// hammer may still be near; a damper that lies on the strings in some blocks and not in others; hammers that are
-/// caught when they are clear.
+/// What happens to a key in the cases below, block by block over 40 ms, its strings ringing from the start:
+/// three blows, each at another sample of its block, the second with the una corda pedal down, the third
+/// while that hammer may still be near; a damper that lies on the strings in some blocks and not in others;
+/// hammers that are caught when they are clear.
 template <int B>
 struct Story {
   static constexpr int kBlocks = (kFull ? 1920 : 480) / B;
@@ -457,7 +461,8 @@ struct Story {
     double speed;
     bool una_corda;
   };
-  static constexpr std::array<Blow, 3> kBlows{{{3 + B, 5.5, false}, {640 + 11, 1.4, true}, {704 + 6, 6.0, false}}};
+  static constexpr std::array<Blow, 3> kBlows{
+      {{3 + B, 5.5, false}, {640 + 11, 1.4, true}, {704 + 6, 6.0, false}}};
 
   /// The damper's strength in block k, of its full one.
   static double damper(int k) { return k % 7 < 3 ? std::fabs(std::cos(0.4 * k)) : 0.0; }
@@ -467,8 +472,8 @@ struct Story {
       if (b.sample == i) return &b;
     return nullptr;
   }
-  /// Plays it on a key: `ended(k)` closes block k, `sample(m, i)` is called after sample m of a block, sample i
-  /// of the story.
+  /// Plays it on a key: `ended(k)` closes block k, `sample(m, i)` is called after sample m of a block, sample
+  /// i of the story.
   template <bool Audit, class Key, class Sample, class Ended>
   static void play(Key& one, std::mt19937_64& rng, Sample&& sample, Ended&& ended) {
     const std::array<double, kMaxHammerFelts> gaps{-3e-3, -3.01e-3, -2.99e-3};
@@ -503,8 +508,8 @@ const std::vector<int> kWorkshop{21, 33, 60, 89, 108};
 }  // namespace
 
 // Claim: an audited block balances in every sample: what strings, hammer and felts gain is the bridge's work
-// less what the partials, the dampers and the felts lose (ADR-0001 3.2; ADR-0017's LV3); each of the three only
-// takes; and an audit changes no bit. Method: the workshop's keys through the story above, the balance
+// less what the partials, the dampers and the felts lose (ADR-0001 3.2; ADR-0017's LV3); each of the three
+// only takes; and an audit changes no bit. Method: the workshop's keys through the story above, the balance
 // relative to the step's scale; the walked partials against the block's own.
 TEMPLATE_TEST_CASE("keys in blocks: an audited block balances and changes no bit", "[blocks][energy]", Eight,
                    Sixteen) {
@@ -519,7 +524,8 @@ TEMPLATE_TEST_CASE("keys in blocks: an audited block balances and changes no bit
     const auto keep = [&states](const auto& key) {
       for (int s = 0; s < key.strings(); ++s) {
         const auto& x = key.string(s / 2, s % 2);
-        for (int n = 0; n < x.partials(); ++n) states.push_back(x.position(n)), states.push_back(x.velocity(n));
+        for (int n = 0; n < x.partials(); ++n)
+          states.push_back(x.position(n)), states.push_back(x.velocity(n));
       }
     };
     double felts = 0.0, dampers = 0.0, all = 0.0;
@@ -529,10 +535,9 @@ TEMPLATE_TEST_CASE("keys in blocks: an audited block balances and changes no bit
           for (int r = 0; r < 2; ++r) heard.push_back(audited.key.push(r, m));
           for (int c = 0; c < audited.key.felts(); ++c) heard.push_back(audited.key.force(c));
         },
-        [&](int k) {
-          const std::vector<double> strengths(6, audited.full * Story<B>::damper(k));
+        [&](int) {
           bdsm::BlockKeyAudit<B> a;
-          audited.key.audited_close(audited.places.data(), audited.speeds.data(), strengths.data(), a);
+          audited.key.audited_close(audited.places.data(), audited.speeds.data(), a);
           keep(audited.key);
           for (std::size_t m = 0; m < static_cast<std::size_t>(B); ++m) {
             const double lost = a.partials[m] + a.dampers[m] + a.felts[m];
@@ -576,9 +581,80 @@ TEMPLATE_TEST_CASE("keys in blocks: an audited block balances and changes no bit
   CHECK(by_dampers > 0.1);
 }
 
+// Claim: a block may end after any of its samples: the strings are walked there, and what follows is the same
+// motion but for rounding. Method: a blow on each of the workshop's keys, 12 ms on a bridge that moves, once
+// in whole blocks and once in blocks of 5, 16 and 11 samples by turns: forces, compressions and pushes sample
+// by sample, and the partials at the end.
+TEMPLATE_TEST_CASE("keys in blocks: a block that ends early", "[blocks]", Eight, Sixteen) {
+  constexpr int B = TestType::B;
+  constexpr int kLength = 576;
+  double worst = 0.0;
+  for (const int note : kWorkshop) {
+    INFO("note " << note);
+    std::array<std::vector<double>, 2> moves;
+    std::mt19937_64 rng(41);
+    std::normal_distribution<double> d(0.0, 2e-4);
+    for (auto& row : moves)
+      for (int i = 0; i < kLength; ++i) row.push_back(d(rng));
+    std::vector<double> heard[2], states[2];
+    for (const bool early : {false, true}) {
+      OneKey<B> one(note);
+      std::mt19937_64 again(43);
+      one.stir(again);
+      if (one.full > 0.0) one.set_dampers(0.3 * one.full);  // a felt that stays on the ringing string
+      const std::array<double, 3> gaps{-3e-3, -3.01e-3, -2.99e-3};
+      for (int i = 0, k = 0; i < kLength; ++k) {
+        const int length = std::min({kLength - i, B, early ? (k % 3 == 0 ? 5 : k % 3 == 1 ? 16 : 11) : B});
+        one.moves = {};
+        for (std::size_t r = 0; r < 2; ++r) std::copy_n(moves[r].begin() + i, length, one.moves[r].begin());
+        if (i == 0) {
+          one.key.enter(one.places.data(), one.speeds.data(), gaps.data());
+          one.key.strike(5.0);
+        } else {
+          one.key.open(one.speeds.data());
+        }
+        for (int m = 0; m < length; ++m) {
+          one.key.before(m);
+          for (int r = 0; r < 2; ++r) heard[early].push_back(one.key.push(r, m));
+          for (int c = 0; c < one.key.felts(); ++c)
+            heard[early].push_back(one.key.force(c)), heard[early].push_back(1e4 * one.key.compression(c));
+          one.key.after(m);
+        }
+        if (length == B) {
+          one.key.close();
+        } else {  // every string by a walk through the samples that there were
+          for (int s = 0; s < one.key.strings(); ++s) {
+            auto& x = one.key.string(s / 2, s % 2);
+            const double w = x.source().weight;
+            double u_b = w * one.places[at(s % 2)], v_b = w * one.speeds[at(s % 2)];
+            x.begin_walk();
+            for (int m = 0; m < length; ++m) (void)x.walk(m, one.moves[at(s % 2)][at(m)], u_b, v_b);
+            x.take_walk();
+          }
+        }
+        one.go_on(length);
+        i += length;
+      }
+      for (int s = 0; s < one.key.strings(); ++s) {
+        const auto& x = one.key.string(s / 2, s % 2);
+        for (int n = 0; n < x.partials(); ++n) states[early].push_back(x.velocity(n));
+      }
+    }
+    for (const auto* both : {&heard[0], &states[0]}) {
+      double off = 0.0, most = 0.0;
+      REQUIRE(both[0].size() == both[1].size());
+      for (std::size_t i = 0; i < both[0].size(); ++i)
+        off = std::max(off, std::fabs(both[0][i] - both[1][i])), most = std::max(most, std::fabs(both[0][i]));
+      worst = std::max(worst, off / most);
+    }
+  }
+  std::printf("[blocks] B = %d, blocks that end early: off by %.1e of the largest\n", B, worst);
+  CHECK(worst < 1e-12);
+}
+
 // Claim: a build gives the same bits at every vector width. Method: the workshop's keys through the story at
-// the build's own width and at width 1, which is plain scalar code: every push, force and compression, and the
-// strings' partials at the end.
+// the build's own width and at width 1, which is plain scalar code: every push, force and compression, and
+// the strings' partials at the end.
 TEMPLATE_TEST_CASE("keys in blocks: the same bits at width 1", "[blocks]", Eight, Sixteen) {
   constexpr int B = TestType::B;
   for (const int note : kWorkshop) {
@@ -631,8 +707,8 @@ TEST_CASE("keys in blocks: refusals, and the memory is exact", "[blocks]") {
     spoil(s);
     bdsm::HeapArena arena(64);
     Key key;
-    return Key::required_bytes(s) == 0 && key.init(arena, s) == Status::invalid_argument && arena.used() == 0 &&
-           key.felts() == 0;
+    return Key::required_bytes(s) == 0 && key.init(arena, s) == Status::invalid_argument &&
+           arena.used() == 0 && key.felts() == 0;
   };
   CHECK(no_size([](Key::Size& s) { s.felts = 0; }));
   CHECK(no_size([](Key::Size& s) { s.felts = 4; }));
@@ -670,9 +746,8 @@ TEST_CASE("keys in blocks: refusals, and the memory is exact", "[blocks]") {
   }));
   CHECK(refused([](Strings&, int& port, ContactLaw&, double&, double&) { port = -1; }));
   CHECK(refused([](Strings&, int& port, ContactLaw&, double&, double&) { port = 3; }));
-  CHECK(refused([](Strings& s, int& port, ContactLaw&, double&, double&) {
-    port = s[0].string[0]->dashpot_port();
-  }));
+  CHECK(refused(
+      [](Strings& s, int& port, ContactLaw&, double&, double&) { port = s[0].string[0]->dashpot_port(); }));
   CHECK(refused([](Strings&, int&, ContactLaw& felt, double&, double&) { felt.k = 0.0; }));
   CHECK(refused([](Strings&, int&, ContactLaw& felt, double&, double&) { felt.alpha = 0.5; }));
   CHECK(refused([](Strings&, int&, ContactLaw&, double& y0, double&) { y0 = 0.0; }));
@@ -714,13 +789,12 @@ TEST_CASE("keys in blocks: refusals, and the memory is exact", "[blocks]") {
 }
 
 // Claim: what a key says of itself is so: a hammer's speed and energy, its felts' compressions, whether it is
-// clear, and gaps from which it comes back to where it was; nothing on the audio path allocates (T5). Method: a
-// blow on one key, block by block, each call at least once under the watch.
+// clear, and gaps from which it comes back to where it was; nothing on the audio path allocates (T5). Method:
+// a blow on one key, block by block, each call at least once under the watch.
 TEST_CASE("keys in blocks: a blow from the throw to the catch, nothing allocates", "[blocks][rt]") {
   constexpr int B = 16;
   OneKey<B> one(60);
   const std::array<double, 3> gaps{-3e-3, -3.01e-3, -2.99e-3};
-  const std::vector<double> strengths(6, one.full);
   std::array<double, 3> again{};
   bdsm::BlockKeyAudit<B> audit;
   double most = 0.0, sum = 0.0, energy = 0.0, caught = 0.0;
@@ -738,7 +812,7 @@ TEST_CASE("keys in blocks: a blow from the throw to the catch, nothing allocates
   thrown = one.key.thrown();
   energy = one.key.kinetic();
   for (int m = 5; m < B; ++m) one.key.before<true>(m), one.key.after(m);
-  one.key.audited_close(one.places.data(), one.speeds.data(), strengths.data(), audit);
+  one.key.audited_close(one.places.data(), one.speeds.data(), audit);
   for (; one.key.thrown() && blocks < 60; ++blocks) {
     one.key.open(one.speeds.data());
     for (int m = 0; m < B; ++m) {

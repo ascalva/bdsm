@@ -88,6 +88,7 @@ class BlockPartials {
   /// Takes the state of `other`, which has as many partials: the same string in another kind of table.
   void copy_state(const BlockPartials& other) noexcept BDSM_NONBLOCKING {
     for (int n = 0; n < partials_; ++n) set_state(n, other.position(n), other.velocity(n));
+    still_the_rest();
   }
 
   /// Takes the state of the string's bank. `held` is by how much the end's speed now is above the one that
@@ -97,6 +98,7 @@ class BlockPartials {
   void load_state(const CBString<T>& string, double held) noexcept BDSM_NONBLOCKING {
     for (int n = 0; n < partials_; ++n)
       set_state(n, string.bank().position(n), fmadd(-share(n), held, string.bank().velocity(n)));
+    still_the_rest();
   }
   /// Gives the state back to the string's bank, whose speeds count from `held` below the end's speed now.
   template <class T>
@@ -192,8 +194,6 @@ class BlockPartials {
 
   /// The columns of one double a partial beside the table: the five of BlockSource, and an audit's state.
   static constexpr std::size_t kOwnColumns = 7;
-  /// Most places at which something may push in an audit's walk.
-  static constexpr std::size_t kWalkPlaces = 4;
 
   /// The chunks that hold `partials` partials, the last one filled up with inert places.
   static constexpr std::size_t chunks_for(int partials) noexcept {
@@ -242,6 +242,12 @@ class BlockPartials {
     schur_ = string.schur_mass();
   }
 
+  /// The places that fill up the last chunk, at rest. They are inert: every coefficient of theirs is 0, and
+  /// so is all that they push. But 0 times a move that is no number is none either. Whoever gives the string
+  /// a new state heals it of an old one like that (Piano::clear), these places included.
+  void still_the_rest() noexcept BDSM_NONBLOCKING {
+    for (int n = partials_; n < chunks_ * kBlockLanes; ++n) set_state(n, 0.0, 0.0);
+  }
   /// Where partial n's number in a column of the table is.
   [[nodiscard]] double* cell(int column, int n) const noexcept BDSM_NONBLOCKING {
     return table_.data() + n / kBlockLanes * chunk_ + column * kBlockLanes + n % kBlockLanes;
@@ -272,58 +278,6 @@ class BlockPartials {
     return 0.5 * (own + m_bb_ * v_b * v_b + k_bb_ * u_b * u_b) + v_b * momentum;
   }
 
-  /// What a sample of the walk gives.
-  struct Walked {
-    double loss = 0.0;      ///< the partials' dissipation [J]
-    double momentum = 0.0;  ///< what sum M_n v_n gained in the small steps [kg m/s]
-  };
-  /// Moves the walk's state on by a sample in which the end's speed changes by d [m/s], while something
-  /// pushes at places whose weights for each partial are at[p] (at most kWalkPlaces). acts(j, heard, e) is
-  /// asked in every small step j: heard[p] is twice the mean speed that the place would have in it without a
-  /// push, as seen from the string's end [m/s]; it writes the pushes e[p] [N]. Partial by partial, in double.
-  template <class Acts>
-  Walked walk_sample(double d, std::span<const std::span<double>> at, Acts&& acts) noexcept BDSM_NONBLOCKING {
-    Walked w;
-    const double h = source_.half;
-    const auto count = static_cast<std::size_t>(partials_);
-    // Half the end's change before the small steps, half after them.
-    double before = 0.0, after = 0.0;
-    for (std::size_t i = 0; i < count; ++i) {
-      walk_v_[i] = fmadd(-0.5 * share(static_cast<int>(i)), d, walk_v_[i]);
-      before = fmadd(source_.end[i], walk_v_[i], before);
-    }
-    for (int j = 0; j < source_.steps; ++j) {
-      // 1. What the places hear, and what pushes there.
-      double heard[kWalkPlaces] = {}, e[kWalkPlaces] = {};
-      for (std::size_t p = 0; p < at.size(); ++p)
-        for (std::size_t i = 0; i < count; ++i)
-          heard[p] = fmadd(at[p][i], walk_v_[i] + walk_free_speed(i), heard[p]);
-      acts(j, static_cast<const double*>(heard), static_cast<double*>(e));
-      // 2. The partials with it.
-      for (std::size_t i = 0; i < count; ++i) {
-        double push = 0.0;
-        for (std::size_t p = 0; p < at.size(); ++p) push = fmadd(at[p][i], e[p], push);
-        const double v = walk_v_[i];
-        const double v1 = fmadd(source_.y0[i], push, walk_free_speed(i));
-        const double mean = 0.5 * (v + v1);
-        w.loss += 2.0 * h * source_.delta[i] / source_.y0[i] * mean * mean;
-        walk_q_[i] = fmadd(h, v + v1, walk_q_[i]);
-        walk_v_[i] = v1;
-      }
-    }
-    for (std::size_t i = 0; i < count; ++i) {
-      after = fmadd(source_.end[i], walk_v_[i], after);
-      walk_v_[i] = fmadd(-0.5 * share(static_cast<int>(i)), d, walk_v_[i]);
-    }
-    w.momentum = after - before;
-    return w;
-  }
-  /// The speed of walking partial i after a small step in which nothing acts on it.
-  [[nodiscard]] double walk_free_speed(std::size_t i) const noexcept BDSM_NONBLOCKING {
-    const double v = walk_v_[i];
-    return v - fmadd(source_.c_q[i], fmadd(source_.half, v, walk_q_[i]), source_.delta[i] * v);
-  }
-
   std::span<double> table_;   ///< the chunks of columns, the state among them
   BlockSource source_;        ///< the bank's numbers, and the string's place in the sample
   std::span<double> walk_q_;  ///< the walk's state: places [m]
@@ -347,7 +301,7 @@ struct BlockWalk {
 };
 
 /// One block of a string taken sample by sample: what the balance needs, per sample
-/// (BlockString::audited_tail, BlockDampedString::audited_tail, SpineString::audited_close).
+/// (BlockString::audited_tail, BlockDampedString::audited_tail).
 template <int B>
 struct BlockAudit {
   std::array<double, B + 1> energy{};  ///< H at the block's start and after each sample [J]

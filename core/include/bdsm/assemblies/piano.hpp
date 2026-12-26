@@ -167,22 +167,34 @@
 // asleep has no jobs: nothing is stepped.
 //
 // In blocks (PianoSpec::blocks, off by default; ADR-0017). A string that no hammer strikes meets nothing but
-// the bridge and its damper, and then it can be taken 16 samples at a time. That costs a quarter of the step
-// above while all strings ring, and less than half of it with every damper down. Where the spec asks for it
-// the piano keeps the strings' and the board's tables for that (blocks_, board_blocks_), and goes in blocks
-// while no hammer is in flight:
+// the bridge and its damper, and then it can be taken 16 samples at a time. Of a string that is being struck
+// only what happens under the felt has to be followed more closely than that. This costs a quarter of the
+// step above while all strings ring, and half of it with every damper down. Where the spec asks for it the
+// piano keeps tables of the strings, the hammers and the board for that (blocks_, board_blocks_), and plays
+// all its music with them:
 //
-//   a control tick with no hammer in flight   the motion goes from the cluster into the tables
-//                                             (ClusterBlocks::enter)
-//   every sample                              the blocks' own; then the network and the mics, as ever
-//   a control tick                            the dampers' new strengths, for the block that begins there
-//   a throw                                   the motion goes back (leave_blocks), and the step goes on where
-//                                             the blocks stopped, at any sample
+//   the first control tick   the motion goes from the cluster into the tables (ClusterBlocks::enter), hammers
+//                            in flight included
+//   every sample             the blocks' own; then the network, the catches and the mics, as ever
+//   a control tick           the dampers' new strengths, for the block that begins there
+//   a throw                  at its own sample, inside a block or not (ClusterBlocks::strike); its damper
+//                            lifts with it
+//   after a sleep, and       from rest, at once, wherever in a tick that is
+//   after a clear()
+//
+// The motion goes back into the cluster only when somebody wants to see it there (leave_blocks), and for a
+// key that is held silently. At the next tick it returns.
+//
+// With an executor a stretch in blocks is a job of another kind (cluster_blocks_job.hpp). At each block's
+// start the threads share out the strings, a few neighbours at a time, and in every sample the struck keys;
+// the caller solves the bridge in between, sees to the catches, and copies what the outputs need of the
+// sample for whichever thread makes them behind it (BlockHooks). A stretch that is audited, or in which
+// somebody records a key or an energy, the caller plays alone. The bits are the same either way.
 //
 // Two blocks make a tick, so what a tick changes changes between blocks; and a buffer may end inside one. So
 // the output still does not depend on how the stream is split, nor on whether anybody audits or records it.
 // It is the same step, rounded in another order: a render in blocks differs in its last digits from one
-// without. A piano with an executor does not go in blocks yet (ADR-0017's step 8).
+// without.
 //
 // While it goes in blocks the cluster's parts hold an earlier motion, not the present one, and the cluster's
 // last_audit() an earlier step. energy(), string_energy(), key_energy(), the recordings and the books know
@@ -471,6 +483,7 @@ class Piano {
     if (!ready_ || still_) return;
     books_.cleared += energy();
     clear_motion();
+    go_in_blocks_at_rest();
   }
 
   /// clear(), then sample 0 again: keys and pedals up, no event pending, the books at zero. The same events
@@ -494,9 +507,9 @@ class Piano {
   }
 
   /// The motion back from the blocks into the strings' and the board's own banks, where string(), bridge()
-  /// and cluster() show it; the piano does so by itself when it has to, and goes in blocks again at the next
-  /// tick without a hammer in flight. Between two process() calls, at any sample. Nothing if it is there
-  /// already. O(partials), inside a block times the samples since its start.
+  /// and cluster() show it. The piano goes in blocks again at the next tick. Between two process() calls, at
+  /// any sample. Nothing if it is there already. O(partials), inside a block times the samples since its
+  /// start.
   void leave_blocks() noexcept BDSM_NONBLOCKING {
     if (!blocks_.inside()) return;
     blocks_.leave();
@@ -1532,19 +1545,19 @@ class Piano {
       }
     }
   }
-  /// Whether the next samples go in blocks. It is decided at control ticks alone, and the motion goes in
-  /// there if no hammer is in flight; it comes back with the next throw (note_on).
+  /// Whether the next samples go in blocks. The motion goes in at a control tick, where blocks begin, and
+  /// stays.
   bool goes_in_blocks() noexcept BDSM_NONBLOCKING {
     if (blocks_.inside()) return true;
     if (samples_to_tick(cluster_.sample_time()) != kControlPeriod) return false;
     (void)cluster_.apply_host_updates();  // the dampers as this tick has set them, which enter() reads
     return blocks_.enter();
   }
-  /// A piano that has been at rest goes in blocks at once, anywhere in a control tick, instead of at the next
-  /// one. Blocks begin at ticks, so the samples since the last one are gone through again: nothing moves in
-  /// them.
+  /// A piano at rest goes in blocks at once, anywhere in a control tick, instead of at the next one: when it
+  /// wakes, and when it has been stilled. Else a note before that tick would begin sample by sample. Blocks
+  /// begin at ticks, so the samples since the last one are gone through again; nothing moves in them.
   void go_in_blocks_at_rest() noexcept BDSM_NONBLOCKING {
-    if (!blocks_.ready() || blocks_.inside()) return;
+    if (asleep_ || !blocks_.ready() || blocks_.inside()) return;
     (void)cluster_.apply_host_updates();
     if (!blocks_.enter()) return;
     const int since = kControlPeriod - samples_to_tick(cluster_.sample_time());

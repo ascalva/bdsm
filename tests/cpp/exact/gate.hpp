@@ -13,7 +13,7 @@
 //            sides of every limit).
 // SEE:       ADR-0003 2.1 and 7.3 (why, and what is compared), ADR-0015 7 (the rule, and how often it is
 //            right), ADR-0017 9 (LV1: the scenes for strings in blocks); test_gate.cpp (how to run it on the
-//            whole piano).
+//            whole piano), test_block_key.cpp (a candidate that is judged by it).
 //
 // Why a ratio over many runs. Two forms of the step that are equally good round differently, so neither is
 // always the nearer one to the truth. One run says who was lucky. Over forty runs, each a little different
@@ -44,13 +44,14 @@
 //
 // How to put a new form of the step through it. Derive from Candidate: begin() takes over the engine's state,
 // go() plays the next samples with the events, dampers and hammers it is given and returns what the engine's
-// Player would have recorded, end() returns the state in the exact step's order (CoupledStep::state_of reads it
-// from a cluster). Then run_gate() with each of the scenes below. A form that replaces the computation of some
-// keys only can take the exact step for all the rest (Deputy in exact_step.hpp; keys_in_blocks.hpp does it).
+// Player would have recorded, end() returns the state in the exact step's order (CoupledStep::state_of reads
+// it from a cluster). Then run_gate() with each of the scenes below. A form that replaces the computation of
+// some keys only can take the exact step for all the rest (Deputy in exact_step.hpp; keys_in_blocks.hpp does
+// it).
 //
 // Hammers thrown in a run. The engine is the one that plays the notes. What the player notes of a throw (how
-// fast, which strings, which felt) is given to the others before the same sample, and to know beforehand which
-// felts are to be followed, a run's note-ons are looked up before it begins (`resting`).
+// fast, which strings, which felt) is given to the others before the same sample, and to know beforehand
+// which felts are to be followed, a run's note-ons are looked up before it begins (`to_throw`).
 
 #include <algorithm>
 #include <array>
@@ -357,9 +358,14 @@ class Player {
       for (int r = 0; r < cluster().host_ports(); ++r)
         out.bridge.emplace_back(blocks.inside() ? blocks.row_speed(r)
                                                 : board.flow_end(cluster().host_bank_port(r)));
-      for (const FeltId& f : felts)
-        out.force.emplace_back(f.group < 0 ? cluster().contact_state(f.contact).force
-                                           : cluster().substep_group(f.group).mean_force(f.contact));
+      for (const FeltId& f : felts) {
+        if (blocks.inside())
+          out.force.emplace_back(
+              blocks.force(f.group < 0 ? cluster() : *cluster().substep_group(f.group).fast(), f.contact));
+        else
+          out.force.emplace_back(f.group < 0 ? cluster().contact_state(f.contact).force
+                                             : cluster().substep_group(f.group).mean_force(f.contact));
+      }
       for (const double p : heard) out.sound.emplace_back(p);
     }
     return out;
@@ -373,7 +379,8 @@ class Player {
     int group = -1;
     for (int g = 0; g < cluster().substep_groups(); ++g)
       if (cluster().substep_group(g).fast() == &piano_->contact_cluster(k)) group = g;
-    for (int i = 0; i < piano_->spec().keys[k].key.unison; ++i) out.push_back({group, piano_->contact_id(k, i)});
+    for (int i = 0; i < piano_->spec().keys[k].key.unison; ++i)
+      out.push_back({group, piano_->contact_id(k, i)});
     return out;
   }
   /// The felts of all hammers that these events will throw.
@@ -419,12 +426,12 @@ class Player {
   std::vector<double> strengths_;  ///< the dampers as last recorded
 };
 
-/// A CoupledStep taken over from a piano's present state, with its microphones. `resting`: felts of hammers at
-/// rest that will be thrown.
+/// A CoupledStep taken over from a piano's present state, with its microphones. `to_throw`: felts of hammers
+/// at rest that will be thrown.
 template <class R>
 [[nodiscard]] CoupledStep<R> take_over(const bdsm::Piano<double>& piano, Order order = Order::as_listed,
-                                       std::vector<FeltId> resting = {}) {
-  CoupledStep<R> step(piano.cluster(), order, std::move(resting));
+                                       std::vector<FeltId> to_throw = {}) {
+  CoupledStep<R> step(piano.cluster(), order, std::move(to_throw));
   if (step.refusal().empty())
     step.listen(piano.bridge().*reveal(MicNow{}), piano.bridge().*reveal(MicBefore{}), piano.bridge().mics());
   return step;
@@ -462,9 +469,10 @@ class Candidate {
 
   /// What the engine plays before a run, for a candidate that plays along.
   virtual void lead(const std::vector<Event>& /*events*/, int /*n*/) {}
-  /// Take over the engine's state. `resting`: the felts of hammers at rest that the run will throw, which are
-  /// recorded like those in flight. False if it cannot.
-  [[nodiscard]] virtual bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& resting) = 0;
+  /// Take over the engine's state. `to_throw`: the felts of hammers at rest that the run will throw, which
+  /// are recorded like those in flight. False if it cannot.
+  [[nodiscard]] virtual bool begin(const bdsm::Piano<double>& engine,
+                                   const std::vector<FeltId>& to_throw) = 0;
   /// The next n samples.
   [[nodiscard]] virtual Motion go(const Inputs& inputs, int n) = 0;
   /// The state now, in the order of the exact step `truth`.
@@ -478,8 +486,8 @@ class Twin final : public Candidate {
  public:
   explicit Twin(const bdsm::PianoSpec& spec) : player_(spec) {}
   void lead(const std::vector<Event>& events, int n) override { player_.play(events, n); }
-  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& resting) override {
-    felts_ = take_over<dd>(engine, Order::as_listed, resting).felts();
+  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& to_throw) override {
+    felts_ = take_over<dd>(engine, Order::as_listed, to_throw).felts();
     return player_.ready() && player_.piano().energy() == engine.energy();
   }
   [[nodiscard]] Motion go(const Inputs& inputs, int n) override {
@@ -503,8 +511,8 @@ template <class R>
 class Stepped final : public Candidate {
  public:
   explicit Stepped(std::function<void(CoupledStep<R>&)> spoil = {}) : spoil_(std::move(spoil)) {}
-  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& resting) override {
-    step_ = std::make_unique<CoupledStep<R>>(take_over<R>(engine, Order::as_listed, resting));
+  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& to_throw) override {
+    step_ = std::make_unique<CoupledStep<R>>(take_over<R>(engine, Order::as_listed, to_throw));
     if (!step_->refusal().empty()) return false;
     if (spoil_) spoil_(*step_);
     return true;
@@ -640,7 +648,7 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
 /// fall and lift again.
 [[nodiscard]] inline Scene three_blows(const std::vector<int>& keys, double fs) {
   Scene s("three blows in 40 ms", fs);
-  s.length = Scene::samples(40.0, fs);
+  s.length = Scene::ticks(40.0, fs);
   s.play = [keys, fs, lead = s.lead](int i) {
     std::vector<Event> e;
     if (i > 0) e = release(keys, i - 1, -lead);
@@ -651,15 +659,6 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
     }
     return e;
   };
-  return s;
-}
-/// The same scene with runs that begin on a control tick and are whole ticks long, for a candidate that goes in
-/// blocks: the engine's dampers move at a tick, which is a block's edge.
-[[nodiscard]] inline Scene on_ticks(Scene s) {
-  const auto up = [](int n) {
-    return (n + bdsm::kControlPeriod - 1) / bdsm::kControlPeriod * bdsm::kControlPeriod;
-  };
-  s.lead = up(s.lead), s.length = up(s.length);
   return s;
 }
 /// The pedal goes down, or comes up, all through the run, with a chord ringing.
@@ -727,13 +726,13 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
     }
     engine.play(before, scene.lead);
     candidate.lead(before, scene.lead);
-    const std::vector<FeltId> resting = engine.felts_thrown(during);
-    CoupledStep<dd> truth = take_over<dd>(engine.piano(), Order::as_listed, resting);
+    const std::vector<FeltId> to_throw = engine.felts_thrown(during);
+    CoupledStep<dd> truth = take_over<dd>(engine.piano(), Order::as_listed, to_throw);
     if (!truth.refusal().empty()) {
       failed.reasons.push_back("the exact step cannot follow this piano: " + truth.refusal());
       return failed;
     }
-    if (!candidate.begin(engine.piano(), resting)) {
+    if (!candidate.begin(engine.piano(), to_throw)) {
       failed.reasons.emplace_back("the candidate could not take over the engine's state");
       return failed;
     }

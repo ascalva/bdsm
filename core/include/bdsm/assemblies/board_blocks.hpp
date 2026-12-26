@@ -669,6 +669,12 @@ class BoardBlocks {
   [[nodiscard]] int elements() const noexcept { return static_cast<int>(element_row_.size()); }
   /// How many parts a block's modes are cut into: one call of part() for each, on any thread.
   [[nodiscard]] int parts() const noexcept { return parts_; }
+  /// `bank` has as many modes, rows and elements as this board: load() and store() go through all of them.
+  /// (That they are the same modes in the same order is the caller's to know.)
+  template <class T>
+  [[nodiscard]] bool fits(const ModalBank<T>& bank) const noexcept {
+    return bank.modes() == modes_ && bank.ports() == rows_ && bank.elements() == elements();
+  }
 
   // =========================================================================================================
   // The state at a block's edge
@@ -691,6 +697,8 @@ class BoardBlocks {
   template <class T>
   void load(const ModalBank<T>& bank) noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < modes_; ++i) set_mode_state(i, bank.position(i), bank.velocity(i));
+    // The places that fill up the last part are inert, but a push that was no number has reached them too.
+    for (int i = modes_; i < parts_ * kPart; ++i) set_mode_state(i, 0.0, 0.0);
     for (int k = 0; k < elements(); ++k) {
       element_[kPlace][at(k)] = bank.element_position(k);
       element_[kSpeed][at(k)] = bank.element_velocity(k);
