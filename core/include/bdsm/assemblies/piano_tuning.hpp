@@ -4,9 +4,10 @@
 //            PianoTuning, what it is asked for; TunedPiano, what came of it, key by key; piano_stretch, by
 //            how much the octaves of this piano's strings want to be wider than 2:1.
 // INVARIANT: the strings of a key lie around the key's pitch: the mean of their first partials is on it, each
-//            string held still at both ends, and each one's own offset is kept. Only tensions change, and
-//            which keys are left out. The tensions that stood in the spec play no part, so tuning twice is
-//            tuning once. What is refused leaves the piano as it was. Nothing allocates.
+//            string held still at both ends, and each one's own offset is kept. Only tensions change, how
+//            many small steps a strike takes at the new pitch, and which keys are left out. What stood there
+//            in the spec plays no part, so tuning twice is tuning once. What is refused leaves the piano as
+//            it was. Nothing allocates.
 // ENFORCED:  test: test_piano_tuning.cpp (each of these, over temperaments, scales and strings that are not
 //            the default's); tests/python/test_piano_tuning.py (a note played on a tuned piano has the
 //            pitch).
@@ -21,6 +22,8 @@
 //   F'       = F 2^((amount (S(F) - S(F_0)) + o) / 1200), with the stretch S and the player's offset o
 //   F' 2^((d_j - d) / 1200)    string j's first partial, with d_j its offset in the unison and d their mean
 //   T_j      the tension that brings the string there (string_tension_for_f1)
+//   K        the small steps that a strike takes with the strings at F' (tuned_substep_count): a hammer
+//            meets a string at another pitch in another way
 //
 // The offsets d_j stay where they are, in the key's detune_cents, and the piano's build puts them on. Here
 // only their mean is taken out. So a unison can be opened, or lose a string, and the note stays where it is.
@@ -39,15 +42,8 @@
 // piano they would hang there muted and hold the bridge a little.)
 //
 // All of this is plan-time work: 0.7 ms for a piano with its stretch, 0.2 ms without (one core of an M2 Pro,
-// 26 December 2026). Not here:
-//
-//   the bridge's pull        by which a key sounds up to 3 cents beside the pitch its strings have by
-//                            themselves (ADR-0013 2.2)
-//   the small steps          of a strike, StringKeySpec::substeps: each key keeps the number measured at its
-//                            usual pitch. One to three semitones from there 4 to 14 keys, struck as hard as
-//                            it goes, are more than 1 dB off in one band, 3.1 dB at most (measured at 48 kHz,
-//                            23 December 2026; ADR-0013 6.2 has the wider table that they need)
-//   a change of tuning       while notes ring (ADR-0013 6)
+// 26 December 2026). Not here: the pull of the bridge, by which a key sounds up to 3 cents beside the pitch
+// its strings have by themselves (ADR-0013 2.2); a change of tuning while notes ring (ADR-0013 6).
 
 #include <limits>
 
@@ -99,10 +95,10 @@ struct TunedPiano {
 [[nodiscard]] Status piano_stretch(const PianoSpec& spec, const StretchRule& rule,
                                    StretchCurve& curve) noexcept;
 
-/// Tune every string of a piano: its keys' strings get their tensions, and a key that has no pitch, or one
-/// that its strings cannot have, is left out (`present` false). A key that was left out stays so: start from
-/// the piano's own spec, not from one that another scale has gone over. `spec.fs` and the keys' strings,
-/// unisons and detunes must be valid already. Plan time.
+/// Tune every string of a piano: its keys' strings get their tensions and the keys their `substeps`, and a
+/// key that has no pitch, or one that its strings cannot have, is left out (`present` false). A key that was
+/// left out stays so: start from the piano's own spec, not from one that another scale has gone over.
+/// `spec.fs` and the keys' strings, unisons and detunes must be valid already. Plan time.
 ///
 /// invalid_argument for a tuning with an invalid_field; for pitches farther from the strings than these
 /// reach, unless keep_strings is set; for strings that give no curve though a stretch is asked for; and when
