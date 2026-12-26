@@ -98,8 +98,10 @@
 // - *It has no high band of its own kind.* The network that the simplified board has above its modes is left
 //   out, and high_band_level_db with it. And it takes two seconds to build, not a fifth of one.
 //
-// The table is read in prepare() and no longer needed after it. Its microphones and its level are the
-// table's: kLiveLevel brings a dense performance on both boards to the same loudness.
+// The table is read in prepare() and no longer needed after it. Its microphones are its own, and so is how
+// loud it is there: on the first computed board 2.5 LU under the simplified one, in a dense performance and
+// in a sparse one alike (2.48 and 2.60; the first 20 s of T19's two, 2026-12-26). kLiveLevel takes that away,
+// so that a change of the board is no change of loudness. The loudest chords then reach the limiter's knee.
 //
 // What a player turns besides the levels: the touch, the dampers' times and strength, the half pedal, the
 // sostenuto and the una corda felt. Each is a number of the piano's own (piano.hpp, "What may be turned"),
@@ -154,8 +156,8 @@ class GrandPiano final : public Engine {
   static constexpr int kMostThreadsAhead = 7;
   /// How many blocks of four samples ahead they are: what three workers need (with four, one would do).
   static constexpr int kBlocksAhead = 2;
-  /// The live board's level over the simplified one's, a factor on the pressure (the overview).
-  static constexpr double kLiveLevel = 1.0;
+  /// The live board's level over the simplified one's, a factor on the pressure (the overview): 2.5 dB.
+  static constexpr double kLiveLevel = 1.34;
 
   /// No piano yet, the parameters at their defaults, no executor. `spec_of` describes the piano that
   /// prepare() builds; of its description the gains, the bound of its sleep and the number of threads are
