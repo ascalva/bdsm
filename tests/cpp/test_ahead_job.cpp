@@ -623,7 +623,7 @@ void one_behind_the_other(TestPool<Wait>& ex, unsigned seed, int turns, std::pai
 // Claim: two jobs that share a pool's workers both give the numbers of one thread, whoever comes. Method:
 // rounds of both opened and closed at random, with every disturbance, on waits that spin and that park.
 TEST_CASE("ahead job: two jobs for one group", "[ahead_job][tsan]") {
-  for (const std::pair<bool, bool> steps : {std::pair{false, false}, {false, true}, {true, true}}) {
+  for (const std::pair<bool, bool>& steps : {std::pair{false, false}, {false, true}, {true, true}}) {
     CAPTURE(steps.first, steps.second);
     for (int p = 1; p <= bdsmtest::pool::max_spin_p(); ++p) {
       CAPTURE(p);
