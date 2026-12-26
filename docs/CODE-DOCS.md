@@ -1,10 +1,11 @@
 # Code documentation
 
-How the code of the Bounded Dissipative Solver and Modeler (BDSM) is documented. The goal: you can open any file, read it top to bottom, and
-understand what it models, what each part does, why it is written the way it is, and what must not
-change. The model is the user's mind palace project: a header block on every file, an overview that
-teaches, section banners, a doc on every type, field and function, and a "why" comment at every
-step a reader could not work out alone.
+How the code of the Bounded Dissipative Solver and Modeler (BDSM) is documented. The goal: you can
+open any file, read it top to bottom, and understand what it models, what each part does, why it is
+written the way it is, and what must not change. The model is the user's mind palace project: a
+header block on every file, an overview that teaches, section banners, a doc on every type, field
+and function, and a "why" comment at every step a reader could not work out alone. Section 10 says
+what the code itself must be like, and what a script checks.
 
 The user, 2026-12-19: "i expect code docs like in mind palace, so that i can read through and
 clearly understand what happens in the code".
@@ -114,10 +115,14 @@ and reporting; internals; the data members.
 
 ## 5. Functions
 
-- **Doc comment** (`///`) on every public function, and on every private one that does real work:
-  what it does in physical terms; when it runs (plan time, control rate, per sample, which phase);
-  its inputs and outputs with units; what it requires; what it refuses, and how; whether it is
-  real-time safe; its cost where that matters.
+- **Doc comment** (`///`) on every function, a private one too: what it does in physical terms; when
+  it runs (plan time, control rate, per sample, which phase); its inputs and outputs with units;
+  what it requires; what it refuses, and how; whether it is real-time safe; its cost where that
+  matters. A one-line helper gets one line.
+- **Declared here, defined there**: a function that a header declares and a source file defines has a
+  doc in both. The declaration's is for the caller: all of the above. The definition's is for the
+  reader of that file: where the function stands in the file's flow, or how it does its work; one
+  sentence is often enough, and it does not repeat the other.
 - **Inside the body**, a comment before each step whose reason is not plain from the code. Say
   *why*, not what: "Wake from rest: the state is already zero, so this step is the same as an
   awake bank's at rest, and no effort is dropped." Number the steps when the function follows an
@@ -201,3 +206,111 @@ them:
   `scripts/docs_check.py --exclude A --exclude B` (one path per `--exclude`), or after `git add`
   with `--staged`, which reads the index, as git commit does.
 - Touch no CMake, shell, YAML or JSON file in a docs-only commit.
+
+## 10. Code that can be read
+
+A comment explains code; it does not repair it. A wall of conditions with a comment above it is still
+a wall. So whoever documents a file also does these five things. The examples show one file,
+core/src/assemblies/case_bank.cpp, before it was tidied and after.
+
+**1. A name says what the thing is.** A single letter stands only where it is the letter of a formula,
+and then the formula is beside it. Before:
+
+```cpp
+const double a_kb = s.participation_min + (1.0 - s.participation_min) * rng.uniform();
+const double th_kb = two_pi * rng.uniform();
+const double a_rail = s.participation_min + (1.0 - s.participation_min) * rng.uniform();
+const double th_rail = two_pi * rng.uniform();
+```
+
+After, with the formula's letter in parentheses:
+
+```cpp
+/// The random numbers of one mode. The names in parentheses are those of case_bank.hpp's formulas.
+struct ModeDraws {
+  double keybed_part = 0.0;   ///< (a) how much the keybed takes part in the mode, in [participation_min, 1)
+  double keybed_phase = 0.0;  ///< (theta) where the keybed's wave begins, at A0 [rad]
+  double rail_part = 0.0;     ///< (a) the same for the action's rail
+  double rail_phase = 0.0;    ///< (theta) of the rail [rad]
+```
+
+**2. A condition of more than two parts becomes checks that say which one failed.** Before:
+
+```cpp
+const bool ok = s.modes >= 1 && s.modes <= CaseBankSpec::kMaxModes && finite_positive(s.min_freq_hz) &&
+                std::isfinite(s.max_freq_hz) && s.max_freq_hz > s.min_freq_hz && s.freq_jitter >= 0.0 &&
+                s.freq_jitter < 1.0 && finite_positive(s.loss_low) && s.loss_low < 1.0 &&  // 8 more lines
+if (!ok) return Status::invalid_argument;
+```
+
+After, in the form that the other specifications have already (`invalid_field`, which the Python
+bindings turn into an error message):
+
+```cpp
+const char* invalid_field(const CaseBankSpec& spec) noexcept {
+  // 1. The modes: how many, their pitches, their losses, their mass.
+  if (spec.modes < 1 || spec.modes > CaseBankSpec::kMaxModes) return "modes";
+  if (!finite_positive(spec.min_freq_hz)) return "min_freq_hz";
+  if (!(std::isfinite(spec.max_freq_hz) && spec.max_freq_hz > spec.min_freq_hz)) return "max_freq_hz";
+```
+
+**3. One function does one step.** A function that does not fit on a screen is cut where its comments
+would change the subject. Before, `case_bank_generate` was 65 lines in one piece: the ports, then for
+every mode its draws, pitch, loss, shapes and microphones. After, its loop reads like the list of what
+a mode needs, and each step can be read by itself:
+
+```cpp
+for (int n = 0; n < spec.modes; ++n) {
+  const ModeDraws draw = draw_mode(spec, n);
+  out.mode[static_cast<std::size_t>(n)] = place_mode(spec, n, draw.place);
+  set_contact_weights(out, n, draw);
+  set_radiation(spec, out, n, draw);
+}
+```
+
+**4. Fields and memory stand with what they are for**, in small groups that say so, not as a wall. What
+belongs together is written once. Before, the sizes of the three tables stood in the function that
+counts their bytes and again in the one that takes them:
+
+```cpp
+Arena::bytes_for<double>(static_cast<std::size_t>(CaseDescription::kMaxContactPorts) * c) +
+Arena::bytes_for<double>(static_cast<std::size_t>(CaseDescription::kMaxMics) * c);
+```
+
+After, both ask the same place, so that they cannot disagree:
+
+```cpp
+/// How many entries each table of a description has. case_bank_bytes and case_bank_alloc both take the
+/// numbers from here, so what is asked for is what is taken.
+struct TableSizes {
+  std::size_t modes = 0;      ///< one CaseMode for each mode
+  std::size_t weights = 0;    ///< a weight for each mode at every contact port there can be
+  std::size_t radiation = 0;  ///< a weight for each mode at every microphone there can be
+};
+```
+
+**5. A number has a name, a unit and a source.** Where it was chosen and not measured, that is the
+source. Before: `s.max_order <= 64` and `distance_to_mic(s, mic) >= 0.01`. After:
+
+```cpp
+// Two limits on what a specification may say. Both are chosen, to catch a slip; neither is a measurement.
+constexpr int kMostHalfWaves = 64;     ///< the largest max_order: some ten times the default
+constexpr double kNearestMicM = 0.01;  ///< the least distance from the case's centre to a microphone [m]
+```
+
+**What does not change.** Tidying moves no bit of what the code computes, and costs no time on the
+audio thread: run the old and the new code over the same inputs, refused ones among them, and
+compare every value. A fault that is found on the way gets a commit of its own.
+
+**Tests** get their header block, and above each case one sentence on what it proves; the numbers that
+section 6 asks for come when the case is next changed.
+
+**What a script checks.** `scripts/docs_lint.py`, in CI's `lint` job and in `uv run pytest`, refuses
+
+- a C++ or Python file without its header block (sections 1 and 7);
+- a type or function of core, pools, plugin or tools without a doc (sections 4, 5 and 7).
+
+Files older than these rules stand in `scripts/undocumented_files.txt`. That list only gets shorter:
+nothing is added to it, no file on it may get worse, and whoever completes a file takes its line out
+in the same commit. `scripts/docs_lint.py --all FILE` names what a file still lacks. Whether a doc is
+true, and whether the code can be read, no script can say; that stays with whoever reads the change.
