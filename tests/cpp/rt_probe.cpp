@@ -1,7 +1,13 @@
-// The per-sample region probe and T5's operator new hook: rt_probe.hpp says what is counted and
-// how. Linux's supervisor makes only raw system calls (syscall()), which no sanitizer runtime in
-// the CI jobs that run it intercepts with a lock, and it neither allocates nor locks while a
-// filtered thread waits on it.
+// -- Tests / Region probe, the implementation: each system's counters ---------------------------------------
+// OBJECT:    what rt_probe.hpp declares: on macOS the task's counts of calls and faults, read before and
+//            after a window; on Linux a filter that hands every system call of an attached thread to a
+//            supervisor thread, and the thread's own count of faults; and the binary's one replaced operator
+//            new and delete, which count allocations for T5 and for the probe.
+// INVARIANT: Linux's supervisor makes only raw system calls (syscall()), which no sanitizer runtime in the CI
+//            jobs that run it intercepts with a lock, and it neither allocates nor locks while a filtered
+//            thread waits on it: else the thread and its judge would wait for each other.
+// ENFORCED:  test: test_rt_probe.cpp (every kind of count, tripped on purpose).
+// SEE:       rt_probe.hpp, which says what is counted, how, and what each count is worth.
 #include "rt_probe.hpp"
 
 #include <algorithm>
@@ -12,7 +18,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <new>
+#include <string>
 
 #include "bdsm/config.hpp"
 
@@ -598,6 +606,16 @@ std::string Probe::describe(int id) const {
                 c.first_bad_block, w.windows, w.syscalls, w.faults, w.first_bad_block, w.baseline_syscalls,
                 w.baseline_faults, w.measured ? 1 : 0);
   return text;
+}
+
+std::uint64_t pages_moved() {
+  std::ifstream books("/proc/vmstat");  // a name and a number a line
+  std::string name;
+  std::uint64_t n = 0, sum = 0;
+  while (books >> name >> n) {
+    if (name == "pgmigrate_success" || name == "pgsteal_anon" || name == "pgsteal_file") sum += n;
+  }
+  return sum;
 }
 
 }  // namespace bdsmtest::rt

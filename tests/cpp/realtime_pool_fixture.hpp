@@ -37,6 +37,11 @@
 // (Two are enough where a window is short. Where it is long, another thread that wakes at intervals is in
 // some window of every instance, and a test asks for more of them, begun at different moments.)
 //
+// Linux counts by thread, but a fault may still be the kernel's, which moves pages of memory now and then
+// (rt_probe.hpp). So an instance with a fault, during which the kernel has moved some, is not judged: a fresh
+// one is run in its place, up to `more` times. A fault of the measured code comes again in each of them, and
+// the last is judged whatever the kernel did.
+//
 // Not here: the cases; the pools' own fixture (block_pool_fixture.hpp).
 #include <algorithm>
 #include <array>
@@ -232,6 +237,14 @@ struct RtRun {
   /// run has failed and no later block waits: 200 such waits would outlast ctest's TIMEOUT.
   int late = 0;
   bool identical = false;
+  std::uint64_t moved = 0;  ///< pages that the kernel moved or took back while it ran (rt::pages_moved)
+
+  /// The page faults of all its threads, where they are counted by thread (Linux); else 0.
+  [[nodiscard]] long faults() const noexcept {
+    long all = 0;
+    for (const ThreadCounts& t : threads) all += std::max(t.faults, 0L);
+    return all;
+  }
 };
 
 /// What a test adds around run_rt_instance's pool; each may be empty.
@@ -335,22 +348,46 @@ inline bool any_window(const std::array<std::uint64_t, 4>& set) {
 
 /// The instances of one probe case, and what their windows say together (the overview: judging them).
 struct RtRuns {
-  std::vector<RtRun> runs;   ///< the first, reported; a fresh one, judged; then those it is compared with
+  std::vector<RtRun> runs;   ///< the first, reported; the next, judged; then, on macOS, those it is compared
+                             ///< with, and on Linux those that took its place
+  std::size_t judged = 1;    ///< which of them is judged
   bool calls_recur = true;   ///< a block had a system call in its window in every instance after the first
   bool faults_recur = true;  ///< or a page fault (both true on Linux, where every count is the thread's own)
 
   /// The instance judged.
-  [[nodiscard]] const RtRun& fresh() const { return runs[1]; }
+  [[nodiscard]] const RtRun& fresh() const { return runs[judged]; }
 };
 
+/// `instance()` run once more, and what the kernel did to the memory meanwhile, by `pages_moved()`'s books.
+template <class Instance, class PagesMoved>
+void run_one(RtRuns& r, Instance&& instance, PagesMoved&& pages_moved) {
+  const std::uint64_t before = pages_moved();
+  r.runs.push_back(instance());
+  r.runs.back().moved = pages_moved() - before;
+}
+
+/// run_rt_instances where faults are counted by thread: an instance whose faults may be the kernel's gives
+/// its place to a fresh one, at most `more` times (the overview: judging them).
+template <class Instance, class PagesMoved>
+RtRuns run_counted_by_thread(Instance&& instance, int more, PagesMoved&& pages_moved) {
+  RtRuns r;
+  run_one(r, instance, pages_moved);
+  run_one(r, instance, pages_moved);
+  for (int again = 0; again < more && r.fresh().faults() > 0 && r.fresh().moved > 0; ++again) {
+    run_one(r, instance, pages_moved);
+    ++r.judged;
+  }
+  return r;
+}
+
 /// `instance()`, which runs run_rt_instance with the test's hooks and makes the test's own checks of it, run
-/// as often as the windows need: after the one that is judged at most `more` times.
+/// as often as the counts need: after the one that is judged at first at most `more` times.
 template <class Instance>
 RtRuns run_rt_instances(Instance&& instance, int more = 2) {
+  if (!Probe::task_wide_counts()) return run_counted_by_thread(instance, more, bdsmtest::rt::pages_moved);
   RtRuns r;
   r.runs.push_back(instance());
   r.runs.push_back(instance());
-  if (!Probe::task_wide_counts()) return r;
   std::array<std::uint64_t, 4> calls = r.fresh().window.call_blocks;
   std::array<std::uint64_t, 4> faults = r.fresh().window.fault_blocks;
   for (int again = 0; again < more && (any_window(calls) || any_window(faults)); ++again) {

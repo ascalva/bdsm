@@ -2181,6 +2181,52 @@ using bdsmtest::rt_pool::run_rt_instance;
 
 }  // namespace
 
+// Claim: where page faults are counted by thread, an instance with faults is judged at once if the kernel
+// moved no page of memory while it ran; if it did, a fresh one is judged in its place, and so on; and the
+// last of them is judged whatever the kernel did, so that a fault which comes again each time is found.
+// Method: made-up instances and made-up books of the kernel's, no thread.
+TEST_CASE("realtime pool: a page fault that may be the kernel's is looked for in a fresh instance",
+          "[rt_pool][probe][judge]") {
+  // An instance has `faults` page faults, and the kernel moves `moved` pages while it runs.
+  struct Made {
+    long faults = 0;
+    std::uint64_t moved = 0;
+  };
+  struct Case {
+    const char* name;
+    std::vector<Made> made;  // in the order they are run, the first of the process first
+    std::size_t runs;        // how many of them are run, with at most three more
+    long judged;             // the faults of the one that is judged
+  };
+  const std::vector<Case> cases{
+      {"no fault, a quiet kernel", {{0, 0}, {0, 0}}, 2, 0},
+      {"no fault, a busy kernel", {{0, 9}, {0, 9}}, 2, 0},
+      {"a fault in the first instance only", {{198, 9}, {0, 0}}, 2, 0},
+      {"a fault, a quiet kernel", {{0, 0}, {1, 0}}, 2, 1},
+      {"a fault, a busy kernel, then none", {{0, 0}, {1, 9}, {0, 9}}, 3, 0},
+      {"faults, a busy kernel, then a quiet one", {{0, 0}, {1, 9}, {2, 9}, {3, 0}}, 4, 3},
+      {"a fault each time, a busy kernel", {{1, 9}, {1, 9}, {2, 9}, {3, 9}, {4, 9}}, 5, 4},
+  };
+  for (const Case& c : cases) {
+    INFO(c.name);
+    std::size_t next = 0;
+    std::uint64_t books = 1000;
+    const auto instance = [&] {
+      const Made& m = c.made.at(next++);  // throws if more are run than the case expects
+      books += m.moved;
+      RtRun run;
+      run.threads.resize(2);
+      run.threads[1].faults = m.faults;  // the other thread's are not counted: -1
+      return run;
+    };
+    const bdsmtest::rt_pool::RtRuns all =
+        bdsmtest::rt_pool::run_counted_by_thread(instance, 3, [&] { return books; });
+    CHECK(all.runs.size() == c.runs);
+    CHECK(all.fresh().faults() == c.judged);
+    CHECK(all.runs.front().moved == c.made.front().moved);
+  }
+}
+
 // Claim: the real-time instantiation's per-thread checks (the probe, rt_probe.hpp), from block one in a
 // fresh instance at P = 2 and min(4, the cores): nothing in a region (no allocation or free; on Linux no
 // system call and, in a fresh instance, no page fault), per block id at most one wake on the audio thread
