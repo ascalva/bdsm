@@ -190,6 +190,101 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The microphones that one plays with: how they follow the hand (ADR-0007, section 13), 2026-12-25
+
+You put playing live first on 24 December, microphones included. ADR-0007 filters every string by itself and needs ten seconds for a new
+place, so a microphone that one drags needs another way. It is found, tried with programs beside the engine, and written down as ADR-0007's
+section 13. Documents only; the filters for the core follow in a pull request of their own, then the program that makes their tables.
+
+**How.** The filters take the forces from the live board's 184 points, as at most 176 patterns of the two bridges. A new place gets its
+filters from two files made beforehand, 500 MB for the board and 200 MB for the state of the lid: below 2 kHz the solved air, pressed into a
+few hundred channels; above, the straight ways found as areas and not point by point, and only those waves of the board that this place hears.
+
+| | one microphone | four |
+| --- | --- | --- |
+| for each sample on one core, at rest | 3.3 to 3.6 us, 17 % | 6.5 us, 31 % |
+| more while one of them moves | 1.1 us | 0.6 to 1.3 us |
+| in the background for each new place, one performance core | 36 to 56 ms while the hand moves, 57 to 100 ms at rest | the same |
+
+Fastest rounds on a busy Mac (load 25 to 60). With section 4's filters it was 6.7 and 12.2 us.
+
+**How right** (against the exact filters at ten places, 88 keys, an omni, a cardioid and two real kinds): the error is -33 to -38 dB below 350 Hz,
+-26 to -29 at 2.8 to 5.6 kHz, -15 to -18 at 9 to 11 kHz. A single partial is typically 0.1 dB off up to 2.8 kHz, 0.3 at 5.6 to 9 and 0.8 at 10; a third
+of an octave less than 0.1 dB up to 5.6 kHz, 0.3 at 10. While the hand moves the same up to 3.7 kHz, above it -10 to -17 dB, 1 to 1.5 dB at a partial.
+
+**Left out live, for now:** the strings' own sound. Close over the strings the octave of 16 kHz loses up to 5 dB without it. A render has it.
+
+**Evidence:** `artifacts/adr0007/live/` (`INDEX.md` names the scripts). **To listen to:** `artifacts/adr0007/listen/moving/9_a_cardioid_that_moves.wav`, a small
+cardioid that travels from over the hammers along the strings, over the open side and out to 2 m while the passage plays, with 229 tables in 21
+seconds. No clicks: above 16.5 kHz the fades leave less than -127 dBFS.
+
+### The full board with its air: the folding (ADR-0008 4.1, its question 1) — on `m3/air-fold` (PR #90)
+
+You approved on 2026-12-23 that the strings feel the air with the next table of the full board. This is the step that puts it
+there: `uv run python -m bdsmtools.fem.board_table DIR --air FOLDER` with the lid on its long stick, `--lid half` or `--lid off`
+for two other states. The engine and the table's format do not change. Python only, NumPy and SciPy, no new dependency.
+
+**What** (`tools/bdsmtools/air/`):
+- *`answers.py`*: what the air answers when a board moves, one file for each lid, and its values on a body's modes.
+- *`fold.py`*: a body's modes, those answers and the places where strings pull go in; the modes of the two together come out.
+  Below 1 kHz body and air are solved together, and real modes are fitted to the result, the tones that ring held at their
+  pitch and decay. Above, each mode gets an air of its own. The body need not be today's plate: a board of another outline
+  hands its modes over from points (`Face.sampled`), and its loss may be that of the wood alone, with the air on top.
+  ADR-0010's board needs both.
+- *`board_table`*: `--air` and `--lid`. A table without air is what it was, name and bytes. One with air names the files that it
+  was made with by their SHA-256.
+- *`check_fold.py`*: the check on the real board, run by hand, because its data is not in the repository.
+
+**What the tool checks each time:** the answers reach far enough and know the board's motion; every mode loses energy, so Re Y
+is positive at every row; no string's end has less than a third of its true resistance; the ends' motion is off by at most 15 %
+in the median in every third of an octave, and that of the whole board as the air sees it by 30; the spring below the modes is
+the bare board's. If one fails, it says so and there is no table.
+
+**On ADR-0008's board** (`check_fold`, the board to 3 kHz, 468 rows, against board and air solved together at the solver's own
+frequencies). How far the strings' ends are off when pushed up and down, for the middle string and for one in ten:
+
+| | modes below 1 kHz (64 without air) | 63 Hz | 99 Hz | 157 Hz | 250 Hz | 397 Hz | 630 Hz | 1 kHz |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| lid on its long stick | 85 | 2, 3 % | 6, 32 % | 6, 9 % | 6, 15 % | 7, 10 % | 4, 6 % | 4, 6 % |
+| on the short one | 96 | 3, 7 % | 11, 33 % | 7, 10 % | 10, 16 % | 7, 12 % | 6, 8 % | 6, 9 % |
+| no lid | 86 | 1, 2 % | 4, 19 % | 3, 7 % | 4, 10 % | 6, 9 % | 5, 6 % | 4, 6 % |
+
+Around 100 Hz three tones lie closer together than they are wide and radiate as one. No small set of modes with real shapes
+moves every string's end as they do. The resistance of a string's end is never below 0.42 of the true one and lies between 0.89
+and 1.38 of it eight times in ten. The five lowest tones that ring have ADR-0008's pitches within 0.9 % and its decays within 7
+(its bridges were drawn a little differently then). The spring below the modes is the bare board's to 6e-13. Folding takes one and a
+half to three minutes on one core, on top of the board.
+
+How long the notes ring, on the whole table (7,835 modes) with the middle string of each key hung on it: of 1,401 partials below 795
+Hz under the three lids, eight in ten ring 0.90 to 1.08 times as long as on the true board (the ADR asks for 0.75 to 1.25), the worst
+0.59 and 1.38 times; nine pitches in ten are within half a cent.
+
+**On today's board** (glued foot, bridge pins, the Steinway B's 236 strings on bridges of 32 x 50 and 28 x 25
+mm; to 3 kHz; the tool's own report, lid on its long stick): 94 modes in place of 68, the rows' ends off by 1 to 7 % in the median and
+one in ten by 14 % at worst, the whole board as the air sees it by 12 % at worst; the lowest tone falls from 40.0 to 34.6 Hz.
+
+**Tests** (46 cases in 12 s: `test_air_answers.py`, `test_air_fold.py`, `test_air_board_table.py`). Small bodies, with airs
+made up so that the answer is known by other means: one mode by hand; an air that only weighs, which is an eigenproblem; an air
+with a tone of its own, where seven tones have to be found on six modes; three modes that radiate as one; and a plate in an
+endless wall, its air from Rayleigh's integral, against body and air solved at each frequency (4 % off in the median, 7 at most
+at the rows). Of 105 defects planted one at a time the tests find 102. The other three change nothing that a small board shows:
+which motions the search fits and which follow from them; a second mode for tones whose shape is far from real, which brings the
+error on the real board from 5.8 to 5.5 %; and a shortcut.
+
+**What two independent looks found, and what is mended.** A reviewer planted and read: ringing tones were free to move in the fit
+(one lost a fifth of its loss), the air from 1.0 to 1.2 kHz was twice as strong as solved, a mode at the band's edge could be lost,
+patterns that the answers lack were left out in silence. The run on the default board then showed a tone that could not be found
+because it lay right above one of the frequencies at which the air was solved. Each has a test now.
+
+**Not in the repository:** the air's answers, 200 MB for each lid, and the program that solves for them. So a table with air cannot
+be made again from the repository alone until that program comes, with the microphones. The shut lid waits for it too: the air under it
+has sharp tones, for which the file has no form yet.
+
+**The full board's table of record** (24 December) was made with this step before it came to `main`: 10,143 modes up to 21.6 kHz, the lowest
+at 34.6 Hz, 39.9 without the air.
+
+The whole Python suite: 1,099 passed, 5 skipped. No C++ line changes, so there is no benchmark.
+
 ### The simplified board in blocks of samples (ADR-0017, step 3) — PR #84
 
 The soundboard's modes can now run a block of samples at once, while the bridge that stands on them is solved sample by sample.
