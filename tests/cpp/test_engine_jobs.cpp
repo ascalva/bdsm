@@ -57,6 +57,7 @@
 #include "engine_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
 #include "rt_probe.hpp"
+#include "two_groups.hpp"
 #include "watchdog.hpp"
 
 namespace {
@@ -326,6 +327,99 @@ TEST_CASE("engine jobs: no worker is woken where there is nothing to share", "[e
     CHECK(c.joins + c.declines + c.jobs == 0);
   }
   CHECK(piano->refused_blocks() == 0);
+}
+
+// Claim: an instrument's work ahead has blocks of its own on the second executor (engine.hpp, "The second
+// group of threads"): opened behind the first group's and closed behind it, with an id and a count of their
+// own, for as many as the front end allows and the instrument wants; none before the work is bound, none for
+// a block without samples. A block that the second executor refuses is counted, runs there with one
+// participant and is not closed, and the first group's goes on. One executor for both groups is refused.
+// Method: two executors that write down what they are asked.
+TEST_CASE("engine jobs: the second group's blocks", "[engine_jobs][ahead]") {
+  using Spin = bdsm::rt::SpinWait;
+  bdsmtest::two_groups::Log log;
+  bdsmtest::two_groups::LoggedExecutor now("now", 4, log);
+  bdsmtest::two_groups::LoggedExecutor ahead("ahead", 3, log);
+  bdsmtest::two_groups::TwoGroups piano;
+  std::array<float, 64> l{};
+  std::array<float, 64> r{};
+  const auto block = [&](int n = 64) {
+    piano.process(l.data(), r.data(), n);
+    return log.text();
+  };
+  CHECK(piano.prepare(kFs, 64, &now, &now) == Status::invalid_argument);
+  REQUIRE(piano.prepare(kFs, 64, &now, &ahead) == Status::ok);
+  CHECK(piano.bind_ahead<Spin>(now) == Status::invalid_argument);
+  CHECK(block().empty());  // nothing is bound yet
+  REQUIRE(piano.bind_executor<Spin>(now) == Status::ok);
+  CHECK(block() == "now 0:4, now ends");
+  REQUIRE(piano.bind_ahead<Spin>(ahead) == Status::ok);
+  CHECK(block() == "now 1:4, ahead 0:3, now ends, ahead ends");
+  piano.set_participants(3);
+  piano.set_participants_ahead(2);
+  CHECK(block() == "now 2:3, ahead 1:2, now ends, ahead ends");
+  piano.set_participants_ahead(0);  // counts as 1
+  CHECK(block() == "now 3:3, ahead 2:1, now ends, ahead ends");
+  piano.set_participants_ahead(99);  // no more than the executor has
+  piano.asleep = true;               // the instrument needs nobody
+  CHECK(block() == "now 4:1, ahead 3:1, now ends, ahead ends");
+  piano.asleep = false;
+  CHECK(block(0).empty());
+  ahead.refuses = true;
+  CHECK(block() == "now 5:3, now ends");
+  CHECK((piano.refused_blocks_ahead() == 1 && piano.refused_blocks() == 0));
+  ahead.refuses = false;
+  now.refuses = true;
+  CHECK(block() == "ahead 4:3, ahead ends");
+  CHECK((piano.refused_blocks_ahead() == 1 && piano.refused_blocks() == 1));
+  now.refuses = false;
+  CHECK((piano.opened_blocks() == 6 && piano.opened_blocks_ahead() == 5));
+  REQUIRE(piano.prepare(kFs, 64, &now) == Status::ok);  // without the second one
+  REQUIRE(piano.bind_executor<Spin>(now) == Status::ok);
+  CHECK(block() == "now 6:3, now ends");
+}
+
+// Claim: two groups of real threads give an instrument's samples the serial render's bits, whatever the
+// blocks and whatever counts either group has in them; and the workers of both did some of it. Method: the
+// instrument of two_groups.hpp on two real-time pools, against one without executors in the same blocks:
+// 1 to 300 samples, new counts before each; until workers of both have done a unit, for 10 s at most (five
+// times that in a slow build).
+TEST_CASE("engine jobs: two groups of threads, the serial render's bits",
+          "[engine_jobs][identity][ahead][tsan]") {
+  const int cores = rt_participants(4);
+  if (cores < 3) SKIP("fewer than three cores: no room for a worker in each group");
+  RtPool now(2, rt_timing());
+  RtPool ahead(cores - 1, rt_timing());
+  REQUIRE(start(now, 1));
+  REQUIRE(start(ahead, cores - 2));
+  auto piano = std::make_unique<bdsmtest::two_groups::TwoGroups>();
+  auto alone = std::make_unique<bdsmtest::two_groups::TwoGroups>();
+  bdsmtest::Watchdog wd = guard("two groups of threads", ahead);
+  std::mt19937 rng(41);
+  const TimeBound on(5.0 * kBoundS * kSlow);
+  for (int stream = 0;
+       stream < 3 || (on.left() && (piano->due().by_workers() == 0 || piano->later().by_workers() == 0));
+       ++stream) {
+    REQUIRE(piano->prepare(kFs, 300, &now, &ahead) == Status::ok);
+    REQUIRE(piano->bind_executor<RtPool::Wait>(now) == Status::ok);
+    REQUIRE(piano->bind_ahead<RtPool::Wait>(ahead) == Status::ok);
+    REQUIRE(alone->prepare(kFs, 300) == Status::ok);
+    for (int b = 0; b < 400; ++b) {
+      const int n = 1 + static_cast<int>(rng() % 300);
+      Stereo got{std::vector<float>(static_cast<std::size_t>(n)),
+                 std::vector<float>(static_cast<std::size_t>(n))};
+      Stereo want = got;
+      piano->set_participants(1 + static_cast<int>(rng() % 2));
+      piano->set_participants_ahead(1 + static_cast<int>(rng() % static_cast<unsigned>(cores - 1)));
+      piano->process(got.l.data(), got.r.data(), n);
+      alone->process(want.l.data(), want.r.data(), n);
+      REQUIRE((got.l == want.l && got.r == want.r));
+      wd.tick();
+    }
+  }
+  CHECK(piano->refused_blocks() + piano->refused_blocks_ahead() == 0);
+  CHECK(piano->due().by_workers() > 0);
+  CHECK(piano->later().by_workers() > 0);
 }
 
 // Claim: an engine outlives the pools it is given in turn, if a prepare() without each comes before that pool
