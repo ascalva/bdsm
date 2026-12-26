@@ -306,6 +306,11 @@ it too. (A first comparison with a recorded Steinway B, University of Iowa Music
 It compared microphones at different places and blows of different strength. With both made equal, our keys below C4 stand 0.6 dB softer
 against those above than the Steinway's, give or take 1.4.)
 
+**On music** (added on 2026-12-26): the first 13.4 seconds of the C major prelude, played on both tables by the same strings and
+hammers. In every octave up to 8 kHz the live board is as loud as the full one within 0.05 dB, and what differs between the two sounds
+lies 40 dB below them on the whole: 61 dB in the lowest two octaves, 25 around 8 kHz. From 11 to 17 kHz, where the live board has
+its broad modes, the level is the same too, but only on the whole: in stretches of 50 ms it is off by 0.9 dB in the median.
+
 **Tests:** 41 on a made-up board: what the fitted weights leave out against the matrix itself, stepped modes against a simulation, coupled
 strings against exact poles, the halo against a closed form, errors put in by hand. 56 planted defects, all found. No engine code
 changes.
