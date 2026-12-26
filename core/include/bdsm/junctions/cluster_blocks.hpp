@@ -479,12 +479,15 @@ class ClusterBlocks {
     if (member_[at(where_[at(s)])].damped) return damped_[at(s)];
     return free_[at(s)];
   }
-  /// Row r's speed [m/s] and place [m] after the last sample; the strings' force on it in that sample [N].
-  /// Rows as the cluster numbers them (Cluster::host_bank_port).
+  /// Row r's speed after the last sample [m/s]. Rows as the cluster numbers them (Cluster::host_bank_port).
   [[nodiscard]] double row_speed(int r) const noexcept BDSM_NONBLOCKING { return speed_[at(r)]; }
+  /// Its place then [m].
   [[nodiscard]] double row_place(int r) const noexcept BDSM_NONBLOCKING { return place_[at(r)]; }
+  /// The strings' force on it in that sample [N].
   [[nodiscard]] double row_force(int r) const noexcept BDSM_NONBLOCKING { return -pull_[at(r)]; }
+  /// The bridge's rows.
   [[nodiscard]] int rows() const noexcept { return rows_; }
+  /// The cluster's strings.
   [[nodiscard]] int strings() const noexcept { return strings_; }
   /// The body under the strings.
   [[nodiscard]] const Body& body() const noexcept { return *body_; }
@@ -543,12 +546,15 @@ class ClusterBlocks {
     double strength = 0.0;                ///< its damper's coefficient c [kg/s], 0 lifted or without one
   };
 
+  /// i as an index of an array.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
+  /// So many rows, filled up to whole vectors.
   static constexpr int padded(int rows) noexcept { return (rows + kLane - 1) / kLane * kLane; }
-  /// Row r's B numbers, and sample m's stride_ ones, of an array that goes by the one or the other.
+  /// Row r's B numbers of an array that has each row's one after the other.
   [[nodiscard]] static double* row_of(std::span<double> x, int r) noexcept BDSM_NONBLOCKING {
     return x.data() + at(r) * kB;
   }
+  /// Sample m's stride_ numbers of an array that has each sample's one after the other.
   [[nodiscard]] double* sample_of(std::span<double> x, int m) const noexcept BDSM_NONBLOCKING {
     return x.data() + at(m) * at(stride_);
   }

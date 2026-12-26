@@ -134,10 +134,11 @@ class BlockPartials {
       walk_v_[i] = velocity(n);
     }
   }
-  /// Partial n's place [m], and its speed as seen from the string's end [m/s], where the walk is.
+  /// Partial n's place where the walk is [m].
   [[nodiscard]] double walk_position(int n) const noexcept BDSM_NONBLOCKING {
     return walk_q_[static_cast<std::size_t>(n)];
   }
+  /// Its speed there, as seen from the string's end [m/s].
   [[nodiscard]] double walk_velocity(int n) const noexcept BDSM_NONBLOCKING {
     return walk_v_[static_cast<std::size_t>(n)];
   }
@@ -174,8 +175,9 @@ class BlockPartials {
   [[nodiscard]] int partials() const noexcept { return partials_; }
   /// build() has succeeded since the last init().
   [[nodiscard]] bool built() const noexcept { return built_; }
-  /// The chunks of the table, and how many of them, the first, go by differences.
+  /// The chunks of the table.
   [[nodiscard]] int chunks() const noexcept { return chunks_; }
+  /// How many of them, the first, go by differences.
   [[nodiscard]] int slow_chunks() const noexcept { return slow_; }
   /// The table, for the kernels at another width.
   [[nodiscard]] std::span<double> table() noexcept { return table_; }

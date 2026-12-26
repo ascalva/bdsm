@@ -1,4 +1,4 @@
-// -- Tests / Strings and bridge in blocks (junctions/cluster_blocks.hpp), on pianos -------------------------
+// -- Tests / ClusterBlocks: strings and bridge in blocks, on pianos (junctions/cluster_blocks.hpp) ----------
 // OBJECT:    ClusterBlocks as the piano uses it (PianoSpec::blocks) while no hammer is in flight: strings
 //            that ring under the pedal, that are held, that rest under their dampers, and dampers that move
 //            (ADR-0017's steps 5 and 6a).
