@@ -188,32 +188,6 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### Strings in blocks where the processor rounds twice (ADR-0017, step 2) — on `m3/strings-without-fma`
-
-The engine session found it on the board: a block's map is kept as a sum of two doubles, a large one and what its rounding
-lost, and where a multiply-add is rounded in two steps the small one never gets through. That is so on x86-64 as we build
-it, on GitHub's Linux machines for instance, and not on Apple silicon. The strings' kernel had the same form.
-
-| Error over the engine's own, for the state after a second (6 strings; 1.1 is allowed) | Blocks of 8 | Blocks of 16 |
-| --- | --- | --- |
-| two roundings, the bridge moves | 0.54 | 0.45 |
-| two roundings, the bridge stands still | **9.3** | **4.2** |
-| the same, mended | 0.37 | 0.23 |
-| one rounding (this Mac), the bridge stands still | 0.44 | 0.31 |
-
-- **In a piano it did not show.** The bridge moves whenever a string sounds, and a thousandth of its usual motion is enough
-  to tip the rounding now one way and now the other. A string alone between fixed ends would have shown it.
-- **Mended all the same.** Where there is no fused multiply-add, the products' and their sum's roundings are now found
-  exactly and added back (`simd/exact.hpp`, for every kernel that needs it). On Apple silicon no bit and no time changes
-  (0.44 and 0.43 ns for a partial and a sample, measured in turns). Without the instruction the free strings cost more: 0.76 ns
-  instead of 0.56 in blocks of 16, 0.92 instead of 0.57 in blocks of 8. Nobody plays live on such a build; one with
-  `-mfma` has the instruction.
-- **The test that would have found it.** The strings' accuracy test now uses the gate's own rule (`exact/gate.hpp`), 40
-  strings over a bridge that moves and over one that stands still, and six of them for a second. With the old kernel and
-  two roundings it fails; with the new one it passes, and CI runs it on both kinds of processor. Its reference counts in
-  the tests' own numbers of 32 digits now, so it shares nothing with the tables it judges.
-- Renders: none.
-
 ### The accuracy gate, and the exact step that it judges by (ADR-0017, step 1; ADR-0003's P1.6) — on `m3/exact-step` (PR #85)
 
 Before the strings go in blocks, a referee: is a faster form of the step at least as right as today's? Tests only
