@@ -180,8 +180,11 @@
 //
 // whose first terms are the midpoint series of elastic(). Six of them leave less than 1e-17 as long as the
 // two compressions are within 10% of their middle, which they are but for the first and last few steps of a
-// blow. That takes one power instead of three. It is not in eval() because the engine's step is held to its
-// bits; a struck key in blocks (block_key.hpp) uses it.
+// blow. That takes one power instead of three. For those few steps the quotient stays, whose difference
+// loses a digit there and no more; its potentials are written k d^alpha d / (alpha + 1), because alpha + 1
+// itself is rounded for some felts, and as an exponent such a rounding counts by the logarithm of d (some ten
+// times). None of this is in eval(), because the engine's step is held to its bits; a struck key in blocks
+// (block_key.hpp) uses it.
 //
 // Not here: the joint solve of several contacts on shared ports, judged on their joint residual, and its
 // fallbacks (cluster.hpp: Cluster::joint_residual; ADR-0001 5.4); the retries of a lone contact's
@@ -371,8 +374,10 @@ class SmallStepLaw {
  public:
   /// A step's force and how fast it grows with the compression at the step's end.
   struct Push {
-    double force = 0.0;  ///< Phi(d, d + way) [N]
-    double slope = 0.0;  ///< dPhi / d way [N/m]
+    double force = 0.0;    ///< Phi(d, d + way) [N]
+    double slope = 0.0;    ///< dPhi / d way [N/m]
+    double elastic = 0.0;  ///< F_el(d, d + way) [N], also where the felt comes apart too fast to push: what
+                           ///< the rounding of the force goes by
   };
 
   /// No law: at() must not be called.
@@ -391,7 +396,7 @@ class SmallStepLaw {
       sum_[j] = c;
       slope_[j] = (i + 2.0) * c;
     }
-    // Any felt of a piano keeps kNear. (An exponent of 12 would not.)
+    // Any felt of a piano keeps kNear, and so does any exponent up to 13.
     constexpr double kOrder = 2.0 * static_cast<double>(kTerms + 1);
     if (std::fabs(c) * std::pow(kNear, kOrder) > kLeft) near_ = std::pow(kLeft / std::fabs(c), 1.0 / kOrder);
   }
@@ -400,8 +405,9 @@ class SmallStepLaw {
   [[nodiscard]] const ContactLaw& law() const noexcept BDSM_NONBLOCKING { return law_; }
 
   /// The force of a step that takes the compression from d [m] to d + way. The same number as eval()'s phi
-  /// but for rounding, which is 1e-15 of the elastic force at most and 2e-16 in the mean, where eval()'s is
-  /// up to 1e-12 and 1e-14 in the mean. One pow call, or three at the beginning and the end of a contact.
+  /// but for rounding. For the exponents of felts that is 1.5e-15 at most and 2e-16 in the mean, of the
+  /// elastic force or of the force itself, whichever is larger; eval()'s is up to 1e-12, and 1e-14 in the
+  /// mean. One pow call, or two at the beginning and the end of a contact.
   /// Test: test_block_key.cpp's "the felt's law in small steps is the law, to its last digits".
   [[nodiscard]] BDSM_ALWAYS_INLINE Push at(double d, double way) const noexcept BDSM_NONBLOCKING {
     const double end = d + way;
@@ -420,15 +426,15 @@ class SmallStepLaw {
       dfe = by * edge * fmadd(1.0 - e, slope, fmadd(law_.alpha, sum, law_.alpha));
     } else {
       // Far apart, or one of them open: the quotient, which loses no more than a digit here.
-      const double before = d > 0.0 ? std::pow(d, power_) / power_ : 0.0;
-      const double after = end > 0.0 ? std::pow(end, power_) / power_ : 0.0;
+      const double before = d > 0.0 ? std::pow(d, law_.alpha) * d / power_ : 0.0;
       const double edge = end > 0.0 ? std::pow(end, law_.alpha) : 0.0;
+      const double after = end > 0.0 ? edge * end / power_ : 0.0;
       fe = law_.k * (after - before) / way;
       dfe = fmadd(law_.k, edge, -fe) / way;
     }
-    const double factor = fmadd(drag_, way, 1.0);  // 1 + lambda way / tau
-    if (factor <= 0.0 || fe <= 0.0) return {};     // coming apart too fast: no pull
-    return {fe * factor, fmadd(dfe, factor, fe * drag_)};
+    const double factor = fmadd(drag_, way, 1.0);           // 1 + lambda way / tau
+    if (factor <= 0.0 || fe <= 0.0) return {0.0, 0.0, fe};  // coming apart too fast: no pull
+    return {fe * factor, fmadd(dfe, factor, fe * drag_), fe};
   }
 
  private:

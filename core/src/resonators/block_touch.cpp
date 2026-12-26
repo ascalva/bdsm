@@ -56,6 +56,8 @@ struct Sums {
 
 }  // namespace
 
+/// Declared in block_touch.hpp. One pass over the partials (steps 2 to 6) gives each its coefficients and
+/// adds what it says to the short sums, which are rounded at the end.
 template <int B>
 int make_touch_tables(const TouchSource& source, std::span<double> table, const TouchSums& out) noexcept {
   const BlockSource& s = *source.partials;
