@@ -203,7 +203,8 @@ and the air, is the second half; so is a board for the Steinway B, if you choose
 of wood are settled beforehand, in two small matrices for each kind of place; in the plane every motion is a polynomial of fifth or
 sixth degree in each triangle. That gives one large set of equations, 133,000 numbers for the B's board on a coarse mesh and 770,000 for
 the concert grand's on a fine one. Its modes are found 120 at a time, and counted: a factorization for one frequency tells exactly how many
-modes lie below it. Two neighboring stretches must agree on that count, or the search fails. The equations are solved by the sparse solver
+modes lie below it. Two neighboring stretches must agree on that count, or the search fails. The low modes may come from a coarser mesh
+than the high ones; the two are joined by the modes' numbers. The equations are solved by the sparse solver
 that is part of macOS, through a small C++ module of its own (`bdsmbody`, 400 lines); elsewhere SciPy's does it, and the tests run both.
 No new dependency.
 
@@ -228,7 +229,7 @@ bridge's motion and the woods' shares within 1e-8, once the prototype's rounding
 **What it costs.** One thread on a busy Mac: the concert grand on the coarsest mesh (195,000 numbers) is put together in 10 s, and 40 of
 its modes take 23 s.
 
-**Tests:** 166, one of them slow (the solid wood, half a minute). 148 defects planted by hand, some of them in the piano's file: all found but
+**Tests:** 169, one of them slow (the solid wood, half a minute). 155 defects planted by hand, some of them in the piano's file: all found but
 one that changes nothing. No engine code changes.
 
 ### Strings under their dampers in blocks: the pulls without the partials (ADR-0017, step 4) — PR #88
