@@ -245,6 +245,41 @@ enum class Order {
 struct FeltId {
   int group = -1;  ///< the group, or -1 for a felt at the host's rate
   int contact = 0;
+  friend bool operator==(const FeltId&, const FeltId&) = default;
+};
+
+/// A hammer thrown at its strings, as Piano::throw_hammer does it.
+struct Throw {
+  std::vector<FeltId> felts;  ///< the hammer's, in the order of its unison strings
+  double speed_mps = 0.0;     ///< its speed from now on [m/s]
+  int first = 0;              ///< the first of the strings that it is to strike (1: una corda misses one)
+  bdsm::ContactLaw law;       ///< the felt that it meets them with
+};
+
+/// Another computation in the place of an island's (CoupledStep::hand_over): the strings and the hammer of
+/// one key, or a string alone. Everything around it stays as it is, so what the whole then differs by from
+/// the exact step is the deputy's error alone. In every sample run() comes first, then moved().
+class Deputy {
+ public:
+  Deputy() = default;
+  Deputy(const Deputy&) = delete;
+  Deputy& operator=(const Deputy&) = delete;
+  virtual ~Deputy() = default;
+
+  /// One sample with the strings' ends at the speeds that they have. pulls[i]: what string i pulls its end
+  /// with beside the end's own spring, X / T - E of the overview above [N]; forces[c]: felt c's mean force
+  /// [N]. Both in the island's order.
+  virtual void run(std::span<double> pulls, std::span<double> forces) = 0;
+  /// The strings' ends have changed their speeds by moves[i] in that sample [m/s].
+  virtual void moved(std::span<const double> moves) = 0;
+  /// The dampers' strengths from the next sample on [kg/s], in the order of the strings.
+  virtual void set_dampers(std::span<const double> strengths) = 0;
+  /// The hammer is thrown before the next sample.
+  virtual void strike(const Throw& t) = 0;
+  /// Partial n of string i, by the bank's order: its place [m] and its speed as seen from the string's end.
+  [[nodiscard]] virtual std::array<double, 2> partial(int i, int n) const = 0;
+  /// The hammer's speed [m/s].
+  [[nodiscard]] virtual double hammer() const = 0;
 };
 
 /// The coupled step, in the numbers of R (the overview). It is made from a cluster between two steps and owns
@@ -257,13 +292,18 @@ class CoupledStep {
   /// A felt whose compression lies below this is out of its strings' reach: a hammer that is held, or a
   /// string that una corda misses, stands a metre away (Piano::kAwayM). Its hammer and it are left out. [m]
   static constexpr double kReach = -0.5;
+  /// By how much such a felt has been moved away (Piano::kAwayM). [m]
+  static constexpr double kAway = 1.0;
 
   // =========================================================================================================
   // Taking over
   // =========================================================================================================
 
   /// Take plan and state over from c, prepared and between two steps. What it cannot follow, refusal() says.
-  explicit CoupledStep(const bdsm::Cluster<double>& c, Order order = Order::as_listed) : order_(order) {
+  /// `resting`: felts out of reach that strike() will throw all the same.
+  explicit CoupledStep(const bdsm::Cluster<double>& c, Order order = Order::as_listed,
+                       std::vector<FeltId> resting = {})
+      : order_(order), resting_(std::move(resting)) {
     T_ = R(1.0) / R(c.fs());
     if (!c.prepared())
       refusal_ = "the cluster is not prepared";
@@ -310,7 +350,35 @@ class CoupledStep {
         d.active = value(s.g[at(k)]) != 0.0;
       }
     }
-    for (Island& i : islands_) admittance(i);
+    for (Island& i : islands_) {
+      admittance(i);
+      if (i.deputy == nullptr) continue;
+      std::vector<double> mine;
+      for (const int w : i.wires) mine.push_back(c[at(wires_[at(w)].id)]);
+      i.deputy->set_dampers(mine);
+    }
+  }
+
+  /// Throw a hammer before the next step: its strings' heights at the felts stay as they are, the nearest of
+  /// those that it is to strike two samples of travel away.
+  void strike(const Throw& t) {
+    for (Island& i : islands_) {
+      if (i.felts.empty() || std::find(t.felts.begin(), t.felts.end(), i.felts[0].id) == t.felts.end())
+        continue;
+      R nearest = i.felts[at(t.first)].d;
+      for (std::size_t f = at(t.first); f < i.felts.size(); ++f)
+        if (nearest < i.felts[f].d) nearest = i.felts[f].d;
+      const R gap = R(2.0) * R(t.speed_mps) * T_;
+      for (std::size_t f = 0; f < i.felts.size(); ++f) {
+        i.felts[f].d = i.felts[f].d - nearest - gap;
+        i.felts[f].missed = f < at(t.first);
+        i.felts[f].law = Law<R>(t.law);
+        i.felts[f].force = 0.0;
+      }
+      for (Body& b : i.bodies)
+        for (R& v : b.modes.v) v = t.speed_mps;
+      if (i.deputy != nullptr) i.deputy->strike(t);
+    }
   }
 
   /// Hear the board through these weights: mic j's pressure is sum_n now[j][n] v_n+ - before[j][n] v_n over
@@ -332,7 +400,16 @@ class CoupledStep {
     for (Island& i : islands_) run(i);
     for (const Wire& s : wires_) pull_[at(s.row)] += s.w * s.r0;
     move_board();
-    for (Wire& s : wires_) take_up(s, s.w * change_[at(s.row)]);
+    for (Island& i : islands_) {
+      std::vector<double> moves;
+      for (const int w : i.wires) {
+        Wire& s = wires_[at(w)];
+        const R change = s.w * change_[at(s.row)];
+        take_up(s, change, i.deputy == nullptr);
+        moves.push_back(value(change));
+      }
+      if (i.deputy != nullptr) i.deputy->moved(moves);
+    }
   }
 
   /// What balance() found of one sample.
@@ -408,7 +485,8 @@ class CoupledStep {
     for (const Island& i : islands_) {
       for (const Body& b : i.bodies)
         for (int n = 0; n < b.modes.size(); ++n) e += energy_of(b.modes, n, b.modes.v[at(n)]);
-      for (const Felt& f : i.felts) e += f.law.potential(f.d);
+      for (const Felt& f : i.felts)
+        if (!f.missed) e += f.law.potential(f.d);
     }
     return e;
   }
@@ -461,6 +539,47 @@ class CoupledStep {
         }
       }
     return out;
+  }
+
+  // =========================================================================================================
+  // Deputies
+  // =========================================================================================================
+
+  /// What is solved together before the bridge, and by what: its strings by their numbers in the cluster, its
+  /// felts.
+  struct IslandId {
+    int group = -1;
+    std::vector<int> strings;
+    std::vector<FeltId> felts;
+  };
+  [[nodiscard]] std::vector<IslandId> islands() const {
+    std::vector<IslandId> out;
+    for (const Island& i : islands_) {
+      IslandId& one = out.emplace_back();
+      one.group = i.group;
+      for (const int w : i.wires) one.strings.push_back(wires_[at(w)].id);
+      for (const Felt& f : i.felts) one.felts.push_back(f.id);
+    }
+    return out;
+  }
+  /// From the next step on `deputy` computes island i (as islands() lists them), from the state that this one
+  /// has now. It must outlive this step.
+  void hand_over(int i, Deputy& deputy) { islands_[at(i)].deputy = &deputy; }
+  /// Take the state back from the deputies, for state() and energy().
+  void recall() {
+    for (Island& i : islands_) {
+      if (i.deputy == nullptr) continue;
+      for (std::size_t w = 0; w < i.wires.size(); ++w) {
+        Modes& m = wires_[at(i.wires[w])].modes;
+        for (int n = 0; n < m.size(); ++n) {
+          const auto x = i.deputy->partial(static_cast<int>(w), m.from[at(n)]);
+          m.q[at(n)] = x[0];
+          m.v[at(n)] = x[1];
+        }
+      }
+      for (Body& b : i.bodies)
+        for (R& v : b.modes.v) v = i.deputy->hammer();
+    }
   }
 
   // =========================================================================================================
@@ -550,9 +669,10 @@ class CoupledStep {
     FeltId id;
     Law<R> law;
     std::vector<Term> terms;
-    R d = 0.0;      ///< the compression [m]
-    R force = 0.0;  ///< the force of the last small step [N]
-    R mean = 0.0;   ///< its mean over the sample [N]
+    R d = 0.0;            ///< the compression [m]
+    R force = 0.0;        ///< the force of the last small step [N]
+    R mean = 0.0;         ///< its mean over the sample [N]
+    bool missed = false;  ///< the hammer passes this string by (una corda)
   };
   /// What must be solved together before the bridge: a string alone with its damper, or the strings of one
   /// hammer with it and its felts.
@@ -562,7 +682,8 @@ class CoupledStep {
     std::vector<int> wires;  ///< places in wires_
     std::vector<Body> bodies;
     std::vector<Felt> felts;
-    std::vector<R> b;  ///< B, felts by felts [m/(N s)]
+    std::vector<R> b;          ///< B, felts by felts [m/(N s)]
+    Deputy* deputy = nullptr;  ///< who computes it, if not this step
   };
   /// For state_of: the board and the strings with their state, nothing prepared.
   struct Unprepared {};
@@ -759,7 +880,9 @@ class CoupledStep {
     const std::size_t first = islands_.size();
     for (int k = 0; k < c.contacts(); ++k) {
       const auto& slot = (c.*reveal(ClusterContacts{}))[at(k)];
-      if (slot.d < kReach) continue;
+      if (slot.d < kReach &&
+          std::find(resting_.begin(), resting_.end(), FeltId{group, k}) == resting_.end())
+        continue;
       // 1. The island: that of a string or a hammer which an earlier felt has brought, or a new one.
       std::size_t home = islands_.size();
       for (int t = 0; t < slot.count; ++t) {
@@ -783,7 +906,7 @@ class CoupledStep {
       Felt felt;
       felt.id = {group, k};
       felt.law = Law<R>(slot.law);
-      felt.d = slot.d;
+      felt.d = slot.d < kReach ? R(slot.d) + R(kAway) : R(slot.d);
       felt.force = slot.F_prev;
       for (int t = 0; t < slot.count; ++t) {
         const auto& term = terms[at(slot.first + t)];
@@ -966,6 +1089,13 @@ class CoupledStep {
     }
     for (Body& b : is.bodies) b.lost = 0.0;
     for (Felt& f : is.felts) f.mean = 0.0;
+    if (is.deputy != nullptr) {
+      std::vector<double> pulls(is.wires.size()), forces(is.felts.size());
+      is.deputy->run(pulls, forces);
+      for (std::size_t i = 0; i < pulls.size(); ++i) wires_[at(is.wires[i])].r0 += R(pulls[i]);
+      for (std::size_t f = 0; f < forces.size(); ++f) is.felts[f].mean = forces[f];
+      return;
+    }
     for (int j = 0; j < is.steps; ++j) {
       for (int i : is.wires) look(wires_[at(i)].modes, wires_[at(i)].ports, h, j, wires_[at(i)].vb);
       for (Body& b : is.bodies) look(b.modes, b.ports, h, j, R(0.0));
@@ -1027,14 +1157,15 @@ class CoupledStep {
         way += t.coeff * twice;
       }
       x[c] = felt.d + h * way;
-      f[c] = felt.force;
+      f[c] = felt.missed ? R(0.0) : felt.force;
     }
     solve_felts(is, x, h, f);
     for (std::size_t c = 0; c < n; ++c) {
       Felt& felt = is.felts[c];
       R d = x[c];
       for (std::size_t q = 0; q < n; ++q) d -= h * is.b[c * n + q] * f[q];
-      lost_ += f[c] * (d - felt.d) - (felt.law.potential(d) - felt.law.potential(felt.d));
+      if (!felt.missed)
+        lost_ += f[c] * (d - felt.d) - (felt.law.potential(d) - felt.law.potential(felt.d));
       felt.d = d;
       felt.force = f[c];
       felt.mean += f[c] / R(static_cast<double>(is.steps));
@@ -1054,7 +1185,8 @@ class CoupledStep {
     const std::size_t n = is.felts.size();
     const R tau = h + h;
     bool open = true;
-    for (std::size_t c = 0; c < n; ++c) open = open && is.felts[c].d <= R(0.0) && x[c] <= R(0.0);
+    for (std::size_t c = 0; c < n; ++c)
+      open = open && (is.felts[c].missed || (is.felts[c].d <= R(0.0) && x[c] <= R(0.0)));
     if (open) {
       for (R& one : f) one = 0.0;
       return;
@@ -1082,7 +1214,8 @@ class CoupledStep {
     for (std::size_t c = 0; c < n; ++c) {
       R d = x[c];
       for (std::size_t q = 0; q < n; ++q) d -= h * is.b[c * n + q] * f[q];
-      const auto push = is.felts[c].law.push(is.felts[c].d, d, tau);
+      using Push = typename Law<R>::Push;
+      const Push push = is.felts[c].missed ? Push{} : is.felts[c].law.push(is.felts[c].d, d, tau);
       out[c] = f[c] - push.force;
       if (slopes != nullptr) (*slopes)[c] = push.slope;
     }
@@ -1137,6 +1270,7 @@ class CoupledStep {
     for (int sweep = 0; sweep < 200; ++sweep) {
       double moved = 0.0, largest = 0.0;
       for (std::size_t c = 0; c < n; ++c) {
+        if (is.felts[c].missed) continue;
         Law<double> law;
         law.k = value(is.felts[c].law.k);
         law.alpha = value(is.felts[c].law.alpha);
@@ -1202,9 +1336,10 @@ class CoupledStep {
     }
   }
 
-  /// A string whose end's speed changed by D in the sample (the overview's step 3).
-  void take_up(Wire& s, R D) {
-    for (int n = 0; n < s.modes.size(); ++n) {
+  /// A string whose end's speed changed by D in the sample (the overview's step 3); its partials with it, but
+  /// for a deputy's.
+  void take_up(Wire& s, R D, bool partials = true) {
+    for (int n = 0; partials && n < s.modes.size(); ++n) {
       s.modes.q[at(n)] += D * s.aq[at(n)];
       s.modes.v[at(n)] += D * s.av[at(n)];
     }
@@ -1256,6 +1391,7 @@ class CoupledStep {
   // =========================================================================================================
 
   Order order_ = Order::as_listed;           ///< the order of the sums
+  std::vector<FeltId> resting_;              ///< felts out of reach that it follows all the same
   std::string refusal_;                      ///< refusal()
   R T_ = 0.0;                                ///< the sample [s]
   Modes board_;                              ///< the host body's partials, then its elements

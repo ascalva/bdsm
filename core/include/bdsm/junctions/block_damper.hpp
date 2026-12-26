@@ -324,14 +324,27 @@ class BlockDampedString : public BlockPartials {
     const double mean = fmadd(0.5, d, v_b);
     // After settle() the felt may have been given another strength already, for the next block.
     const bool settled = phase_ == Phase::settled;
+    const std::array<double, kMaxPoints>& gain = settled ? settled_gain_ : gain_;
+    const double strength = settled ? settled_strength_ : strength_;
+    // The felt pulls at what its points hear, their share of the end's speed included; the end carries the
+    // same share of the pulls.
+    double felt = 0.0, carried = 0.0;
     const Walked w =
-        walk_sample(d, mean, settled ? settled_gain_ : gain_, settled ? settled_strength_ : strength_);
+        walk_sample(d, std::span<const std::span<double>>(at_).first(static_cast<std::size_t>(points_)),
+                    [&](int j, const double* heard, double* e) noexcept BDSM_NONBLOCKING {
+                      for (std::size_t p = 0; p < static_cast<std::size_t>(points_); ++p) {
+                        const double lever = lever_[p][static_cast<std::size_t>(j)];
+                        e[p] = -(gain[p] * fmadd(2.0 * lever, mean, heard[p]));
+                        carried += lever * e[p] / steps_;
+                        if (strength > 0.0) felt += 2.0 * source_.half * e[p] * e[p] / strength;
+                      }
+                    });
     // The end's own equation (substep.hpp, "The slow equation"): its bare mass, its spring, the momentum that
     // the partials took up, less the share of the pulls that the end carries.
-    const double reaction = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T - w.carried;
+    const double reaction = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T - carried;
     u_b = fmadd(T, mean, u_b);
     v_b += d;
-    return {w.loss, w.felt, reaction, mean};
+    return {w.loss, felt, reaction, mean};
   }
 
   // ---------------------------------------------------------------------------------------------------------
@@ -477,72 +490,6 @@ class BlockDampedString : public BlockPartials {
       double* const e = pulls_.row(p);
       for (int i = 0; i < F; ++i) e[i] += steady[i];
     }
-  }
-
-  // ---------------------------------------------------------------------------------------------------------
-  // The audit's walk
-  // ---------------------------------------------------------------------------------------------------------
-
-  /// What a sample of the audit's walk gives.
-  struct Walked {
-    double loss = 0.0;      ///< the partials' dissipation [J]
-    double felt = 0.0;      ///< the felt's [J]
-    double momentum = 0.0;  ///< what sum M_n v_n gained in the small steps [kg m/s]
-    double carried = 0.0;   ///< the mean share of the pulls that the end carries [N]
-  };
-  /// Moves the walking state on by a sample in which the end's speed changes by d [m/s] and is `mean` in the
-  /// mean, under a felt of `strength` whose points have the gains `gain` (g_p).
-  Walked walk_sample(double d, double mean, const std::array<double, kMaxPoints>& gain,
-                     double strength) noexcept BDSM_NONBLOCKING {
-    Walked w;
-    const double h = source_.half;
-    const auto each = [this](auto&& f) noexcept BDSM_NONBLOCKING {
-      for (std::size_t i = 0; i < static_cast<std::size_t>(partials_); ++i) f(i);
-    };
-    double before = 0.0, after = 0.0;
-    // Half the end's change before the small steps, half after them.
-    each([&](std::size_t i) noexcept BDSM_NONBLOCKING {
-      walk_v_[i] = fmadd(-0.5 * share(static_cast<int>(i)), d, walk_v_[i]);
-      before = fmadd(source_.end[i], walk_v_[i], before);
-    });
-    for (int j = 0; j < steps_; ++j) {
-      // 1. What the points hear, and the pulls.
-      std::array<double, kMaxPoints> pull{};
-      for (int p = 0; p < points_; ++p) {
-        const auto k = static_cast<std::size_t>(p);
-        const double lever = lever_[k][static_cast<std::size_t>(j)];
-        double s = 2.0 * lever * mean;
-        each([&](std::size_t i) noexcept BDSM_NONBLOCKING {
-          s = fmadd(at_[k][i], walk_v_[i] + free_speed(i), s);
-        });
-        pull[k] = -(gain[k] * s);
-        w.carried += lever * pull[k] / steps_;
-        if (strength > 0.0) w.felt += 2.0 * h * pull[k] * pull[k] / strength;
-      }
-      // 2. The partials with them.
-      each([&](std::size_t i) noexcept BDSM_NONBLOCKING {
-        double push = 0.0;
-        for (std::size_t k = 0; k < static_cast<std::size_t>(points_); ++k)
-          push = fmadd(at_[k][i], pull[k], push);
-        const double v = walk_v_[i];
-        const double v1 = fmadd(source_.y0[i], push, free_speed(i));
-        const double speed = 0.5 * (v + v1);
-        w.loss += 2.0 * h * source_.delta[i] / source_.y0[i] * speed * speed;
-        walk_q_[i] = fmadd(h, v + v1, walk_q_[i]);
-        walk_v_[i] = v1;
-      });
-    }
-    each([&](std::size_t i) noexcept BDSM_NONBLOCKING {
-      after = fmadd(source_.end[i], walk_v_[i], after);
-      walk_v_[i] = fmadd(-0.5 * share(static_cast<int>(i)), d, walk_v_[i]);
-    });
-    w.momentum = after - before;
-    return w;
-  }
-  /// The speed of walking partial i after a small step in which nothing acts on it.
-  [[nodiscard]] double free_speed(std::size_t i) const noexcept BDSM_NONBLOCKING {
-    const double v = walk_v_[i];
-    return v - fmadd(source_.c_q[i], fmadd(source_.half, v, walk_q_[i]), source_.delta[i] * v);
   }
 
   /// Where a block stands: none begun, head() done, its pulls known.
