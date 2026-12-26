@@ -605,7 +605,7 @@ BDSM_NOINLINE void check_range_variant(std::size_t n, std::uint64_t seed, RangeV
 }
 
 /// Every variant of one shape for P ports: the two-pass kernels with and without each effort kind,
-/// and for one to three ports the fused step with and without each.
+/// and the fused step with and without each.
 template <class T, int P, Shape S>
 void check_range_shape(std::size_t n, const std::vector<std::uint64_t>& masks, std::uint64_t seed,
                        RangeValues kind, bool nonfinite, bool twin, RangeTally& t) {
@@ -613,7 +613,7 @@ void check_range_shape(std::size_t n, const std::vector<std::uint64_t>& masks, s
   check_range_variant<T, P, false, false, true, S>(n, seed + 2, kind, nonfinite, masks, twin, t);
   check_range_variant<T, P, false, true, false, S>(n, seed + 3, kind, nonfinite, masks, twin, t);
   check_range_variant<T, P, false, true, true, S>(n, seed + 4, kind, nonfinite, masks, twin, t);
-  if constexpr (P <= 3) {
+  {
     check_range_variant<T, P, true, false, false, S>(n, seed + 5, kind, nonfinite, masks, twin, t);
     check_range_variant<T, P, true, false, true, S>(n, seed + 6, kind, nonfinite, masks, twin, t);
     check_range_variant<T, P, true, true, false, S>(n, seed + 7, kind, nonfinite, masks, twin, t);
@@ -720,14 +720,14 @@ void check_range_set(RangeSet set, const char* section) {
   CHECK(t.checks > 0);
   CHECK(t.differences == 0);
   CHECK(t.sign_only == 0);
-  // Coverage, so that a loop that ran nothing cannot pass. 28 variants per type: 8 for each of one
-  // to three ports, 4 for four. every: per variant 134 padded partitions, 137 per bank shape, 8 per
+  // Coverage, so that a loop that ran nothing cannot pass. 32 variants per type: 8 for each of one
+  // to four ports. every: per variant 134 padded partitions, 137 per bank shape, 8 per
   // bank shape with non-finite efforts, 128 constructed, and 6 shapes of 16 for each of the four
   // constructions; random: 14 per shape; twins: 16 per shape and 16 for each of the first two
   // constructions, every one also at width 1.
-  if (set == RangeSet::every) CHECK(t.partitions == (134 + 2 * 137 + 2 * 8 + 128 + 4 * 6 * 16) * 28);
-  if (set == RangeSet::random) CHECK(t.partitions == 3 * 14 * 28);
-  if (set == RangeSet::twins) CHECK((t.partitions == 5 * 16 * 28 && t.twins == t.partitions));
+  if (set == RangeSet::every) CHECK(t.partitions == (134 + 2 * 137 + 2 * 8 + 128 + 4 * 6 * 16) * 32);
+  if (set == RangeSet::random) CHECK(t.partitions == 3 * 14 * 32);
+  if (set == RangeSet::twins) CHECK((t.partitions == 5 * 16 * 32 && t.twins == t.partitions));
   // One partition with empty ranges per variant run.
   CHECK((t.variants > 0 && t.empty_partitions == t.variants));
   // Every sum path, with the scalar tail and without, has whole-kernel sums of -0 on the constructed
@@ -885,7 +885,7 @@ void check_padding_lanes(RangeTally& t, long& sums, long& shown) {
     judge("free sums with a known effort", free_w, free_r, free_s);
     judge("end flows", end_w, end_r, end_s);
   }
-  if constexpr (P <= 3) {  // The fused apply with both effort kinds.
+  {  // The fused apply with both effort kinds.
     typename Sh::Store whole = Sh::make(rc.modes);
     typename Sh::Store range = whole;
     const Cols<T> cw = cols(whole);
@@ -926,10 +926,10 @@ void check_padding_lanes_all() {
   CHECK(t.checks > 0);
   CHECK(t.differences == 0);
   CHECK(t.sign_only == 0);
-  // 2 sums per port for the two passes (4 port counts: 20) and 1 per port for the fused apply (one
-  // to three ports: 6); all of them show the padding's +0 where the multiply-add is fused.
-  CHECK(sums == 26);
-  CHECK(shown == (bdsm::kFastFma<T> ? 26 : 0));
+  // 2 sums per port for the two passes (4 port counts: 20) and 1 per port for the fused apply
+  // (10); all of them show the padding's +0 where the multiply-add is fused.
+  CHECK(sums == 30);
+  CHECK(shown == (bdsm::kFastFma<T> ? 30 : 0));
 }
 
 /// Lanes of -0 that flush-to-zero forms whether the multiply-add fuses or not (RangeValues'
@@ -1026,7 +1026,7 @@ void check_flushed_lanes(RangeTally& t, long& sums, long& shown) {
     same_sums("free sums", free_w, free_r);
     judge("end flows", end_w, end_r, end_s);
   }
-  if constexpr (P <= 3) {  // The end flows: the fused apply, no effort.
+  {  // The end flows: the fused apply, no effort.
     typename Sh::Store whole = Sh::make(ends.modes);
     typename Sh::Store range = whole;
     const Cols<T> cw = cols(whole);
@@ -1079,11 +1079,11 @@ void check_flushed_lanes_all() {
   CHECK(t.checks > 0);
   CHECK(t.differences == 0);
   CHECK(t.sign_only == 0);
-  // One end flow per port, two-pass (4 port counts: 10) and fused (one to three ports: 6), and one
+  // One end flow per port, two-pass (4 port counts: 10) and fused (10), and one
   // free sum with a known effort per port (10); flushing, all of them show the padding's +0 on every
   // target, fused or not.
-  CHECK(sums == 26);
-  CHECK(shown == (flush ? 26 : 0));
+  CHECK(sums == 30);
+  CHECK(shown == (flush ? 30 : 0));
 }
 
 }  // namespace

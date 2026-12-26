@@ -1,39 +1,23 @@
 --- a/core/include/bdsm/resonators/string_layout.hpp
 +++ b/core/include/bdsm/resonators/string_layout.hpp
-@@ -857,9 +857,9 @@
+@@ -830,7 +830,7 @@
        const T* const b = block(g);
        const T* wp[P];
        for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
 -      kernels::free_port_range<T, P, false>(static_cast<std::size_t>(segment_slots(seg)), a0, a1,
--                                            dv_.data() + static_cast<std::size_t>(offset_[g]), wp, out,
--                                            Blocks<P>{});
 +      kernels::free_port_range<T, P, true>(static_cast<std::size_t>(segment_modes(seg)), a0, a1,  // M23
-+                                           dv_.data() + static_cast<std::size_t>(offset_[g]), wp, out,
-+                                           Blocks<P>{});
+                                             dv_.data() + static_cast<std::size_t>(offset_[g]), wp, out,
+                                             Blocks<P>{});
      }
-     // 3. The unit's rows, in free_run's expressions.
-     double* const fn = flow_now_.data() + g * pw;
-@@ -995,18 +995,18 @@
+@@ -959,9 +959,9 @@
      const T* const b = block(g);
      const T* wp[P];
      for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
 -    const auto n = static_cast<std::size_t>(segment_slots(seg));
 +    const auto n = static_cast<std::size_t>(segment_modes(seg));  // M23: the padding skipped
      double* const fe = flow_end_.data() + g * pw;
-     if constexpr (kFused<P>) {
--      kernels::step_port_range<T, P, false>(n, a0, a1, b + column_at(P, kQ), b + column_at(P, kV),
--                                            b + column_at(P, kNdk), b + column_at(P, kNcq), wp, h_[g], fe,
--                                            next_free_.data() + g * pw, Blocks<P>{});
-+      kernels::step_port_range<T, P, true>(n, a0, a1, b + column_at(P, kQ), b + column_at(P, kV),
-+                                           b + column_at(P, kNdk), b + column_at(P, kNcq), wp, h_[g], fe,
-+                                           next_free_.data() + g * pw, Blocks<P>{});
-       // 3. The marks' one writer in the apply, the unit holding port 0 (an empty range [0, 0)
-       //    is not it): next_free holds once every unit is done.
-       if (a0 == 0 && a1 > 0) fresh_[g] = kNextFree | kUntouched;
-     } else {
-       double out[P] = {};
--      kernels::apply_port_range<T, P, false>(n, a0, a1, b + column_at(P, kV), wp, out, Blocks<P>{});
-+      kernels::apply_port_range<T, P, true>(n, a0, a1, b + column_at(P, kV), wp, out, Blocks<P>{});
-       for (int a = a0; a < a1; ++a) fe[a] = out[a];
-       if (a0 == 0 && a1 > 0) fresh_[g] = kUntouched;
-     }
+-    kernels::step_port_range<T, P, false>(n, a0, a1, b + column_at(P, kQ), b + column_at(P, kV),
++    kernels::step_port_range<T, P, true>(n, a0, a1, b + column_at(P, kQ), b + column_at(P, kV),
+                                           b + column_at(P, kNdk), b + column_at(P, kNcq), wp, h_[g], fe,
+                                           next_free_.data() + g * pw, Blocks<P>{});
+     // 3. The marks' one writer in the apply, the unit holding port 0 (an empty range [0, 0)

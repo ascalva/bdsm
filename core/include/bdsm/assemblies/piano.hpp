@@ -616,13 +616,15 @@ class Piano {
 
   /// What a spec and its strings' table add up to (sizes_of).
   struct Sizes {
-    int keys = 0;                ///< keys present
-    int host_keys = 0;           ///< of them stepped at the host rate
-    int strings = 0;             ///< strings, polarizations counted singly
-    int host_strings = 0;        ///< of them at the host rate: the layout's segments
-    int host_modes = 0;          ///< the modes of those
-    int ports = 1;               ///< the widest string's ports, its bridge port included
-    std::size_t fast_bytes = 0;  ///< the arena bytes of the sub-stepped keys' own parts
+    int keys = 0;            ///< keys present
+    int host_keys = 0;       ///< of them stepped at the host rate
+    int strings = 0;         ///< strings, polarizations counted singly
+    int host_strings = 0;    ///< of them at the host rate
+    int layout_strings = 0;  ///< of those the layout's segments (in_layout())
+    int layout_modes = 0;    ///< the modes of these
+    int ports = 1;           ///< the widest string's ports, its bridge port included
+    std::size_t fast_bytes =
+        0;  ///< the arena bytes of the sub-stepped keys' own parts, and of strings of their own
   };
 
   /// What the strings stand on, and who hears it: the spec's stand-in, or a full board.
@@ -692,7 +694,7 @@ class Piano {
       b += HighBandTail<T>::required_bytes(
           BridgeKey<T>::network_params(bridge_view(spec, first_key(spec)), d).board.modal_density_per_hz,
           spec.fs);
-    if (z.host_strings > 0) b += StringLayout<T>::required_bytes(layout_capacity(z));
+    if (z.layout_strings > 0) b += StringLayout<T>::required_bytes(layout_capacity(z));
     b += z.fast_bytes;  // the sub-stepped keys' strings, fast clusters and groups
     b += static_cast<std::size_t>(z.keys) * ModalBank<T>::required_bytes(1, 1);
     b += Cluster<T>::required_bytes(capacity(spec, z, d));
@@ -775,12 +777,18 @@ class Piano {
     return std::bit_ceil(static_cast<std::size_t>(longest) + 1);
   }
 
+  /// Whether a host-rate string with these ports goes into the layout, whose passes take so many at most. One
+  /// with a pickup and both points of a damper has one too many: it gets storage of its own and steps by
+  /// itself, slower and with the same arithmetic. (Pickups are for tests.)
+  static constexpr bool in_layout(const PianoStringPorts& ports) noexcept {
+    return ports.count + 1 <= StringLayout<T>::kMaxPorts;
+  }
   static Sizes sizes_of(const PianoSpec& spec, const PianoStringTable& strings) noexcept {
     Sizes z;
     for (int k = 0; k < kKeys; ++k) {
       if (!spec.keys[k].present) continue;
       const StringKeySpec& ks = spec.keys[k].key;
-      const PianoStringPorts ports = PianoStringPorts::of(spec.pickups, ks.damper.has_damper);
+      const PianoStringPorts ports = PianoStringPorts::of(spec.pickups, ks.damper.ports());
       int modes = 0;
       std::size_t string_bytes = 0;
       for (int i = 0; i < ks.unison; ++i)
@@ -793,20 +801,25 @@ class Piano {
       z.strings += kPolarizations * ks.unison;
       if (ks.substeps > 0) {
         z.fast_bytes += string_bytes + Cluster<T>::required_bytes(fast_capacity(ks.unison)) +
-                        SubstepGroup<T>::required_bytes(modes, ks.substeps, ports.damper >= 0 ? modes : 0);
+                        SubstepGroup<T>::required_bytes(modes, ks.substeps, ports.points * modes);
       } else {
         ++z.host_keys;
         z.host_strings += kPolarizations * ks.unison;
-        z.host_modes += modes;
-        z.ports = ports.count + 1 > z.ports ? ports.count + 1 : z.ports;
+        if (in_layout(ports)) {
+          z.layout_strings += kPolarizations * ks.unison;
+          z.layout_modes += modes;
+          z.ports = ports.count + 1 > z.ports ? ports.count + 1 : z.ports;
+        } else {
+          z.fast_bytes += string_bytes;
+        }
       }
     }
     return z;
   }
   static StringLayout<T>::Capacity layout_capacity(const Sizes& z) noexcept {
     typename StringLayout<T>::Capacity c;
-    c.strings = z.host_strings;
-    c.modes = z.host_modes;
+    c.strings = z.layout_strings;
+    c.modes = z.layout_modes;
     c.ports = z.ports;
     return c;
   }
@@ -929,7 +942,7 @@ class Piano {
 
     // 3. The strings, in that order, so that a row's host-rate strings are neighbors in the layout; a
     //    sub-stepped key's are stored apart, at its fast rate.
-    if (z.host_strings > 0)
+    if (z.layout_strings > 0)
       if (Status s = layout_.init(arena, layout_capacity(z)); s != Status::ok) return s;
     if (Status s = in_row_order(
             d.segments,
@@ -979,16 +992,17 @@ class Piano {
     return control_.configure(spec.control, fs);
   }
 
-  /// String i of key k in polarization pol from its table row: in the layout at the host rate, or in the
-  /// arena at the key's fast rate.
+  /// String i of key k in polarization pol from its table row: in the layout at the host rate (in_layout()),
+  /// or in the arena at the key's fast rate.
   Status build_string(Arena& arena, const PianoString& row, int k, int i, int pol) noexcept {
     if (bdsm::invalid_field(row) != nullptr) return Status::invalid_argument;
     const StringKeySpec& ks = spec_.keys[k].key;
-    const PianoStringPorts ports = PianoStringPorts::of(spec_.pickups, ks.damper.has_damper);
+    const PianoStringPorts ports = PianoStringPorts::of(spec_.pickups, ks.damper.ports());
     const int modes = piano_bank_modes(row, spec_.fs);
     CBString<T>& str = strings_[keys_[k].string[i][pol]];
-    const Status s = ks.substeps > 0 ? str.init(arena, modes, ports.count, ks.substeps * spec_.fs)
-                                     : str.init(layout_, modes, ports.count, spec_.fs);
+    const Status s = ks.substeps > 0    ? str.init(arena, modes, ports.count, ks.substeps * spec_.fs)
+                     : in_layout(ports) ? str.init(layout_, modes, ports.count, spec_.fs)
+                                        : str.init(arena, modes, ports.count, spec_.fs);
     if (s != Status::ok) return s;
     return configure_piano_string(str, row, ports, spec_.fs, ks.damper.compensate_warping);
   }
@@ -1017,7 +1031,7 @@ class Piano {
     int modes = 0;
     for (int i = 0; i < ks.unison; ++i)
       for (int pol = 0; pol < kPolarizations; ++pol) modes += string(k, i, pol).bank().modes();
-    if (Status s = groups_[k].init(arena, &fast, K, modes, ks.damper.has_damper ? modes : 0); s != Status::ok)
+    if (Status s = groups_[k].init(arena, &fast, K, modes, ks.damper.ports() * modes); s != Status::ok)
       return s;
     bank = fast.add_bank(&hammer);
     // The fast cluster numbers its strings as a BridgeKey's does: unison string i's vertical polarization
