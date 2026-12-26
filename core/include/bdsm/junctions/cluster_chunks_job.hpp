@@ -128,14 +128,13 @@ class ClusterChunksJob {
       units[u] = {static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u + 1)};
     cut_visits();
     const int size[kPhases] = {visits_, chunks_ + sums_, 1 + sums_};
-    constexpr rt::UnitFn kWork[kPhases] = {&ClusterChunksJob::visit, &ClusterChunksJob::work_on_ends,
-                                           &ClusterChunksJob::work_on_solution};
     rt::TableSpec tables[kPhases];
-    rt::PhaseSpec phases[kPhases];
-    for (std::uint32_t k = 0; k < kPhases; ++k) {
+    for (std::uint32_t k = 0; k < kPhases; ++k)
       tables[k] = {rt::ClaimScope::phase, units.first(static_cast<std::size_t>(size[k]))};
-      phases[k] = {k, kWork[k], this, rt::PhaseRole::claims};
-    }
+    const rt::PhaseSpec phases[kPhases] = {
+        {kVisits, &ClusterChunksJob::visit, this, rt::PhaseRole::claims},
+        {kEnds, &ClusterChunksJob::work_on_ends, this, rt::PhaseRole::claims},
+        {kSolution, &ClusterChunksJob::work_on_solution, this, rt::PhaseRole::claims}};
     rt::ClusterSpec cluster;
     cluster.step = &ClusterChunksJob::step;
     cluster.ctx = this;
