@@ -739,8 +739,9 @@ struct SmallKey {
   bdsm::BoardBlocks<4> body;
   bdsm::ClusterBlocks<double, bdsm::BoardBlocks<4>, 16> blocks;
   std::unique_ptr<bdsm::HeapArena> memory;
+  double away = 0.0;  ///< by how much a felt that passes its string by is held away [m]
 
-  explicit SmallKey(Also also = Also::nothing)
+  explicit SmallKey(Also also = Also::nothing, double out_of_reach_m = 1.0)
       : owned({.banks = 3,
                .strings = 5,
                .ports = 14,
@@ -748,7 +749,8 @@ struct SmallKey {
                .contacts = 4,
                .terms = 12,
                .host_ports = 3},
-              kFs) {
+              kFs),
+        away(out_of_reach_m) {
     for (int n = 0; n < 6; ++n) {
       bdsm::ModeCoeffs c;
       REQUIRE(bdsm::design_resonant_mode(95.0 * (1.0 + 1.37 * n), 6.0 + n, 0.4, kFs, c) == Status::ok);
@@ -807,7 +809,7 @@ struct SmallKey {
     bytes += static_cast<std::size_t>(hammers) * Blocks::key_bytes(size);
     memory = std::make_unique<bdsm::HeapArena>(bytes);
     REQUIRE(body.init(*memory, BankSource{board.bank}) == Status::ok);
-    REQUIRE(blocks.init(*memory, c, body) == Status::ok);
+    REQUIRE(blocks.init(*memory, c, body, away) == Status::ok);
     REQUIRE(memory->used() == bytes);
     // The strings ring already.
     for (int i = 0; i < 320; ++i) {
@@ -816,13 +818,14 @@ struct SmallKey {
     }
   }
   /// The hammer thrown at `speed` before the cluster's next step, as the piano throws it: two samples of
-  /// travel below the nearest string.
-  void throw_hammer(double speed) {
+  /// travel below the nearest string, or below the second one, if it is to miss the first.
+  void throw_hammer(double speed, bool misses = false) {
     bdsm::Cluster<double>& c = owned.cluster;
     double d[2];
     for (int u = 0; u < 2; ++u) d[u] = c.contact_state(u).compression;
-    const double nearest = std::max(d[0], d[1]);
-    for (int u = 0; u < 2; ++u) c.set_contact_compression(u, d[u] - nearest - 2.0 * speed / kFs);
+    const double nearest = misses ? d[1] : std::max(d[0], d[1]);
+    for (int u = 0; u < 2; ++u)
+      c.set_contact_compression(u, d[u] - nearest - 2.0 * speed / kFs - (misses && u == 0 ? away : 0.0));
     hammer.bank.set_state(0, 0.0, speed);
     dampers(0.0);
   }
@@ -907,20 +910,25 @@ TEST_CASE("A hammer strikes in a small cluster as it does step by step", "[block
 
 /// A hammer goes into the blocks at an edge: it is in flight when they take the motion over, or is thrown
 /// just before a block begins. What is said then, before the first sample, counts in that block: dampers that
-/// come down on its strings again, and a stop, after which the next block begins anew.
+/// come down on its strings again, and a stop, after which the next block begins anew. And who asks then
+/// hears of the hammer already; a felt that passes its string by, as with the una corda pedal, stores nothing
+/// however far it would be pressed.
 TEST_CASE("What is said between a throw and the next block counts in it", "[blocks]") {
   SmallKey a, b;
   bdsm::Cluster<double>&stepped = a.owned.cluster, &cluster = b.owned.cluster;
-  const bool in_flight = GENERATE(true, false), stops = GENERATE(true, false);
+  const bool in_flight = GENERATE(true, false), misses = GENERATE(false, true), stops = GENERATE(true, false);
   const double pressed = GENERATE(0.0, 1.5);
-  CAPTURE(in_flight, stops, pressed);
+  CAPTURE(in_flight, misses, stops, pressed);
   if (in_flight) {
-    a.throw_hammer(1.7), b.throw_hammer(1.7);
+    a.throw_hammer(1.7, misses), b.throw_hammer(1.7, misses);
     for (int i = 0; i < 9; ++i) stepped.step(), cluster.step();
-    REQUIRE(cluster.contact_state(0).force > 0.0);
+    REQUIRE(cluster.contact_state(misses ? 1 : 0).force > 0.0);
+    REQUIRE((cluster.contact_state(0).force > 0.0) == !misses);
   }
   REQUIRE(b.blocks.enter());
-  if (!in_flight) a.throw_hammer(1.7), (void)b.blocks.strike(0, 1.7, 0, b.felt);
+  if (!in_flight) a.throw_hammer(1.7, misses), (void)b.blocks.strike(0, 1.7, misses ? 1 : 0, b.felt);
+  CHECK(std::fabs(b.blocks.energy() - stepped.energy()) < 1e-12 * stepped.energy());
+  CHECK(b.blocks.hammer_speed(0) == a.hammer.bank.velocity(0));
   a.dampers(pressed);
   for (int s = 0; s < 4; ++s) REQUIRE(b.blocks.set_damper(s, pressed) == Status::ok);
   if (stops) b.blocks.stop();
@@ -937,13 +945,30 @@ TEST_CASE("What is said between a throw and the next block counts in it", "[bloc
   CHECK(std::fabs(b.blocks.energy() - stepped.energy()) < 1e-12 * stepped.energy());
 }
 
+/// A hammer that nobody catches flies on. When one of its felts has come farther from its string than half of
+/// what an owner holds a felt away, and the other has not yet, neither is one that is held.
+TEST_CASE("A hammer that has flown far by itself is not taken for one that is held", "[blocks]") {
+  SmallKey key;
+  bdsm::Cluster<double>& cluster = key.owned.cluster;
+  key.throw_hammer(1.7);
+  int samples = 0;
+  while (cluster.contact_state(1).compression > -0.5 * key.away && samples < 48000) cluster.step(), ++samples;
+  REQUIRE(cluster.contact_state(0).compression > -0.5 * key.away);
+  REQUIRE(cluster.contact_state(1).compression < -0.5 * key.away);
+  const double energy = cluster.energy(), speed = key.hammer.bank.velocity(0);
+  REQUIRE(key.blocks.enter());
+  CHECK(std::fabs(key.blocks.energy() - energy) < 1e-12 * energy);
+  key.blocks.run(40, [](int) noexcept {});
+  CHECK(key.blocks.hammer_speed(0) == speed);
+}
+
 /// By how much farther a felt hangs from one of its strings than from the next is given by the plan. After a
 /// thousand blows it is still that number, but for the rounding of the strings' places: what the sums of a
 /// flight have rounded in the two distances is gone with it. (Handed on from blow to blow it was a random
 /// walk, 6e-16 m here. The minute of playing above showed it, on 2026-12-25: its errors grew with the root
 /// of the time.)
 TEST_CASE("A thousand blows leave the felts as far from their strings as the plan has them", "[blocks]") {
-  SmallKey key;
+  SmallKey key(SmallKey::Also::nothing, 0.0);  // nothing is added to a distance, so it can be read exactly
   auto& blocks = key.blocks;
   const bdsm::Cluster<double>& cluster = key.owned.cluster;
   const bdsm::CBString<double>& string = key.strings[0]->str;
