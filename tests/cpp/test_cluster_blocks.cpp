@@ -1208,6 +1208,24 @@ TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[bl
   CHECK((a.board[1] == b.board[1]));
 }
 
+/// The same with a hammer in the air, whose strings then stand in the middle of a block of their own. The
+/// next time that key is struck inside a block, on strings that another key has set going under their
+/// damper, it must feel the damper in the samples before the blow. (Found by the pools session on
+/// 2026-12-25: the damper was refused, because the table was still at the block from before the reset.)
+TEST_CASE("A reset with a hammer in the air leaves nothing behind in the blocks", "[blocks][piano]") {
+  OwnedPiano p(with_blocks(piano_of({21, 36})));
+  const bool sound_off = GENERATE(false, true);
+  std::vector<Event> notes{note_on(0, 36, 100), note_on(1500, 21, 100)};
+  if (sound_off) notes.push_back({2200, {0xB0, 120, 0}});
+  const int n = kFull ? 2210 : 1700;
+  const Played first = play(*p.piano, notes, n);
+  CHECK(p->in_flight(p->key_of(21)) == !sound_off);
+  p->reset();
+  const Played again = play(*p.piano, notes, n);
+  CHECK((again.board[0] == first.board[0]));
+  CHECK((again.board[1] == first.board[1]));
+}
+
 /// clear() and reset() bring back a piano whose motion is no longer made of numbers (piano.hpp promises it),
 /// from blocks as well, whose tables have places behind the last partial that nobody would think of. (Found
 /// by a review on 2026-12-25.)

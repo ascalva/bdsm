@@ -224,6 +224,10 @@ struct ClusterBlocksAudit {
 // ClusterBlocks
 // ===========================================================================================================
 
+/// Shares a stretch of these blocks among threads (cluster_blocks_job.hpp).
+template <class T, class Body, int B>
+class ClusterBlocksJob;
+
 /// The strings and the bridge of one cluster in blocks of B samples: the overview at the top of this file.
 ///
 /// Life cycle: init at plan time, from a prepared cluster and its body in blocks; then enter(), any number of
@@ -232,6 +236,7 @@ struct ClusterBlocksAudit {
 /// (a string retuned, a weight) init it again. One thread at a time; everything but init is real-time safe.
 template <class T, class Body, int B>
 class ClusterBlocks {
+  friend class ClusterBlocksJob<T, Body, B>;
   static_assert(BodyInBlocks<Body, T>);
   static_assert(kControlPeriod % B == 0 && B % Body::kSamples == 0,
                 "the body's blocks divide a block, and blocks divide a control tick");
@@ -721,6 +726,7 @@ class ClusterBlocks {
     std::array<int, kStrings> member{};    ///< per string, as BlockKey numbers them, its place in member_
     std::array<int, kStrings> row{};       ///< the rows it stands on, as BlockKey numbers them
     int rows = 0;                          ///< how many
+    std::array<double, kStrings> push{};   ///< per row of these: what its strings push on it in a sample [N]
     bool in = false;                       ///< its strings are out of their pieces
     bool due = false;                      ///< ... and the block under way is still to be closed
     Start start = Start::none;             ///< it goes in with the next block, set off like this:
@@ -1169,8 +1175,7 @@ class ClusterBlocks {
     int left = 0;
     for (int i = 0; i < spines_; ++i) {
       Key& key = key_[at(spine_[at(i)])];
-      if (key.due) key.spine.close();
-      key.due = false;
+      close_key(key);
       if (key.spine.thrown())
         spine_[at(left++)] = spine_[at(i)];
       else
@@ -1198,25 +1203,36 @@ class ClusterBlocks {
   /// moved or a string has come or gone, of what they answer; and the struck keys' own beginning. The block's
   /// samples follow.
   void open_block() noexcept BDSM_NONBLOCKING {
+    open_rows();
+    for (int i = 0; i < spines_; ++i) open_key(key_[at(spine_[at(i)])]);
+  }
+  /// The rows' part of that.
+  void open_rows() noexcept BDSM_NONBLOCKING {
     gather(piece_pushes_, pushes_);
     bool moved = answers_cut_;
     for (int p = 0; p < pieces_; ++p) moved = moved || piece_[at(p)].moved;
     if (moved) gather(piece_answers_, answers_);
     answers_cut_ = false;
-    for (int i = 0; i < spines_; ++i) {
-      Key& key = key_[at(spine_[at(i)])];
-      if (key.due) continue;  // it has gone in with this block, and has opened it
-      std::array<double, Key::kStrings> speeds{};
-      for (int q = 0; q < key.rows; ++q) speeds[at(q)] = speed_[at(key.row[at(q)])];
-      for (int s = 0; s < key.spine.strings(); ++s) {
-        Member& m = string_of(key, s);
-        (void)key.spine.set_strength(s / kDirections, s % kDirections, m.strength);
-        m.walked = kNotWalked;
-        m.due = true;
-      }
-      key.spine.open(speeds.data());
-      key.due = true;
+  }
+  /// The end of a block for a struck key: its pushes and the rows' moves into its strings, if that is due.
+  void close_key(Key& key) noexcept BDSM_NONBLOCKING {
+    if (key.due) key.spine.close();
+    key.due = false;
+  }
+  /// And the beginning of one, with the dampers as they now are. Nothing for a key that has gone in with this
+  /// block: it has opened it.
+  void open_key(Key& key) noexcept BDSM_NONBLOCKING {
+    if (key.due) return;
+    std::array<double, Key::kStrings> speeds{};
+    for (int q = 0; q < key.rows; ++q) speeds[at(q)] = speed_[at(key.row[at(q)])];
+    for (int s = 0; s < key.spine.strings(); ++s) {
+      Member& m = string_of(key, s);
+      (void)key.spine.set_strength(s / kDirections, s % kDirections, m.strength);
+      m.walked = kNotWalked;
+      m.due = true;
     }
+    key.spine.open(speeds.data());
+    key.due = true;
   }
 
   /// Key `key` takes its strings into the spine, in the block under way, `passed` samples of which are done:
@@ -1230,6 +1246,7 @@ class ClusterBlocks {
     for (int s = 0; s < key.spine.strings(); ++s) {
       Member& m = string_of(key, s);
       const double c = m.form == Form::damped ? damped_[at(m.string)].strength() : 0.0;
+      spine_of(key, s).abandon();  // a block that drop() left open would refuse the damper
       spine_of(key, s).copy_state(table_of(m));
       (void)key.spine.set_strength(s / kDirections, s % kDirections, c);
     }
@@ -1404,12 +1421,31 @@ class ClusterBlocks {
   /// Sample m of the block: the overview's "One sample of the bridge".
   template <bool Audit>
   void sample(int m) noexcept BDSM_NONBLOCKING {
-    // 0. The hammers: the small steps of every struck key, and all that its strings push on their rows.
+    for (int i = 0; i < spines_; ++i) step_key<Audit>(key_[at(spine_[at(i)])], m);
+    bridge(m);
+    for (int i = 0; i < spines_; ++i) move_key(key_[at(spine_[at(i)])], m);
+  }
+  /// A struck key's part before the bridge: its small steps, and all that its strings push on their rows.
+  template <bool Audit>
+  void step_key(Key& key, int m) noexcept BDSM_NONBLOCKING {
+    key.spine.template before<Audit>(m);
+    for (int q = 0; q < key.rows; ++q) key.push[at(q)] = key.spine.push(q, m);
+  }
+  /// And its part after it: the rows' moves in sample m. They are read where they stand sample by sample, all
+  /// rows on two or three lines of memory, because another thread has just written them.
+  void move_key(Key& key, int m) noexcept BDSM_NONBLOCKING {
+    const double* const moves = sample_of(moves_, m);
+    std::array<double, Key::kStrings> own;
+    for (int q = 0; q < key.rows; ++q) own[at(q)] = moves[key.row[at(q)]];
+    key.spine.after(m, own.data());
+  }
+  /// The bridge's part, for which every struck key has made its own; they take the rows' moves after it.
+  void bridge(int m) noexcept BDSM_NONBLOCKING {
+    // 0. What the struck keys push, added up in their order.
     std::fill(struck_.begin(), struck_.end(), 0.0);
     for (int i = 0; i < spines_; ++i) {
-      Key& key = key_[at(spine_[at(i)])];
-      key.spine.template before<Audit>(m);
-      for (int q = 0; q < key.rows; ++q) struck_[at(key.row[at(q)])] += key.spine.push(q, m);
+      const Key& key = key_[at(spine_[at(i)])];
+      for (int q = 0; q < key.rows; ++q) struck_[at(key.row[at(q)])] += key.push[at(q)];
     }
     // 1. a: how the rows' speeds change if no string pulls.
     body_->free_moves(body_free_.data());
@@ -1445,7 +1481,6 @@ class ClusterBlocks {
       place_[at(r)] = u;
       speed_[at(r)] = v1;
     }
-    for (int i = 0; i < spines_; ++i) key_[at(spine_[at(i)])].spine.after(m);
   }
 
   // =========================================================================================================
