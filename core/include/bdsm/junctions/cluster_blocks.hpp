@@ -192,15 +192,16 @@ struct ClusterBlocksAudit {
 // ClusterBlocks
 // ===========================================================================================================
 
+/// Shares a stretch of these blocks among threads (cluster_blocks_job.hpp).
+template <class T, class Body, int B>
+class ClusterBlocksJob;
+
 /// The strings and the bridge of one cluster in blocks of B samples: the overview at the top of this file.
 ///
 /// Life cycle: init at plan time, from a prepared cluster and its body in blocks; then enter(), any number of
 /// run() with set_damper() and queries in between, leave(), and again. Both the cluster and the body must
 /// outlive it, as must the arena: it owns no memory. After a change of the plan's constants (a string
 /// retuned, a weight) init it again. One thread at a time; everything but init is real-time safe.
-template <class T, class Body, int B>
-class ClusterBlocksJob;  // cluster_blocks_job.hpp: a tick of blocks shared among threads
-
 template <class T, class Body, int B>
 class ClusterBlocks {
   friend class ClusterBlocksJob<T, Body, B>;
