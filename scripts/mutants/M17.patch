@@ -1,6 +1,6 @@
 --- a/core/include/bdsm/resonators/modal_bank.hpp
 +++ b/core/include/bdsm/resonators/modal_bank.hpp
-@@ -1956,6 +1956,17 @@
+@@ -1981,6 +1981,17 @@
    void dot_ports(const T* BDSM_RESTRICT x, int a0, int a1, double* out) const noexcept BDSM_NONBLOCKING {
      constexpr int kBlock = kernels::kDotBlockPorts;
      const auto N = static_cast<std::size_t>(n_);
