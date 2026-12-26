@@ -501,7 +501,6 @@ class Piano {
   }
 
   /// The motion back from the blocks into the strings' and the board's own banks, where string(), bridge()
-  /// The motion back from the blocks into the strings' and the board's own banks, where string(), bridge()
   /// and cluster() show it: places, speeds, energies, the felts' distances. What they tell of a step (forces
   /// and rates of contacts, reactions, ports' flows, elements' drives) stays that of the cluster's own last
   /// one. The piano goes in blocks again at the next tick. Between two process() calls, at any sample.
