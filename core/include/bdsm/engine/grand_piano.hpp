@@ -130,12 +130,20 @@ class GrandPiano final : public Engine {
   static PianoSpec standard_piano(double fs) noexcept;
 
  protected:  // Engine's hooks, as Engine declares them (the class is final)
+  /// The piano for this rate: the one that it has, if it fits, or a new one; at rest at sample 0, without an
+  /// executor. As Piano::init and Piano::required_bytes refuse; out_of_memory if there is none.
   Status on_prepare(double sample_rate_hz, int max_block) noexcept override;
+  /// Everything at rest at sample 0, and every level where its parameter wants it.
   void on_reset() noexcept BDSM_NONBLOCKING override;
+  /// A message for the piano, which acts on it at its present sample.
   void on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING override;
+  /// A level begins to move to where its parameter wants it. The other parameters are only kept.
   void on_param(int index, float value) noexcept BDSM_NONBLOCKING override;
+  /// The next n samples of the piano, at most a sub-block, mixed into both channels (the overview's "The
+  /// mix"). in_l, in_r: the sidechain, or null.
   void render(const float* in_l, const float* in_r, float* out_l, float* out_r,
               int n) noexcept BDSM_NONBLOCKING override;
+  /// The piano's steps go to an executor's threads.
   [[nodiscard]] bool has_jobs() const noexcept BDSM_NONBLOCKING override;
   /// All of them, or one while the piano sleeps and nothing waits for it (the overview's "Threads").
   [[nodiscard]] int on_block_participants(int cap) noexcept BDSM_NONBLOCKING override;

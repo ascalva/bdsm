@@ -42,8 +42,10 @@ double most_db(int index) noexcept {
 // Off the audio thread: the piano
 // ===========================================================================================================
 
+/// The spec as the engine describes its grand; what prepare() changes in it, build() does.
 PianoSpec GrandPiano::standard_piano(double fs) noexcept { return default_piano_spec(fs); }
 
+/// The piano is built only where the one there is does not fit: that takes a fifth of a second.
 Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept {
   // The last executor first, whatever comes: its workers may still look at the piano's last job.
   if (piano_ != nullptr) piano_->unbind_executor();
@@ -60,6 +62,7 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
   return Status::ok;
 }
 
+/// The spec with the gains that its sleep goes by, the strings' table, the memory, the piano.
 Status GrandPiano::build(double sample_rate_hz, int threads) noexcept {
   // The old piano goes before the new one comes, so that there is never memory for two. The piano first: it
   // stands on the arena.
@@ -92,12 +95,14 @@ Status GrandPiano::build(double sample_rate_hz, int threads) noexcept {
 // On the audio thread: messages, levels and samples
 // ===========================================================================================================
 
+/// `fresh_` then lets every level jump until the first sample: nothing sounds that could click.
 void GrandPiano::on_reset() noexcept BDSM_NONBLOCKING {
   if (piano_ != nullptr) piano_->reset();
   settle_levels();
   fresh_ = true;
 }
 
+/// A call of process() with the message and without samples.
 void GrandPiano::on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
   TimedMidi now;
   now.size = m.size;
@@ -105,6 +110,7 @@ void GrandPiano::on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
   piano_->process(&now, 1, nullptr, nullptr, 0);  // no samples: it acts at the piano's present one
 }
 
+/// The four levels of the mix, as factors.
 void GrandPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
   switch (index) {
     case param::output_gain_db:
@@ -125,24 +131,29 @@ void GrandPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
   if (fresh_) settle_levels();
 }
 
+/// now + a (target - now), and the target itself once it is as good as there.
 double GrandPiano::Level::step(double a) noexcept BDSM_NONBLOCKING {
   now = fmadd(target - now, a, now);
   if (std::fabs(target - now) < kArrived) now = target;
   return now;
 }
 
+/// Each level's `now` is its target.
 void GrandPiano::settle_levels() noexcept BDSM_NONBLOCKING {
   for (Level* const level : {&gain_, &high_band_, &knocks_, &monitor_}) level->now = level->target;
 }
 
+/// bind_executor() has been here since the last prepare().
 bool GrandPiano::has_jobs() const noexcept BDSM_NONBLOCKING {
   return piano_ != nullptr && piano_->executor_bound();
 }
 
+/// One thread for a piano that is asleep and has no message waiting; else as many as the front end allows.
 int GrandPiano::on_block_participants(int cap) noexcept BDSM_NONBLOCKING {
   return piano_->asleep() && queued_events() == 0 ? 1 : cap;
 }
 
+/// The piano writes its parts into stems_ and nothing to the outputs; the last sum is mix()'s.
 void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, float* out_r,
                         int n) noexcept BDSM_NONBLOCKING {
   fresh_ = false;
@@ -159,6 +170,7 @@ void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, floa
   mix(in_l, in_r, out_l, out_r, n);
 }
 
+/// Sample by sample: the four levels one step on, the overview's sum in double, one rounding to float.
 void GrandPiano::mix(const float* in_l, const float* in_r, float* out_l, float* out_r,
                      int n) noexcept BDSM_NONBLOCKING {
   // The sidechain is read only while some of it is heard: a host's channel that is not a number must not

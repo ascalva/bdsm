@@ -11,6 +11,7 @@
 
 namespace bdsm::plugin::piano {
 
+/// One for all instances. Its tail depends on which engine it was built with.
 const PluginInfo& info() noexcept {
   // A piano rings on for as long as the pedal lets it, a minute and more in the bass, and then falls asleep
   // and costs nothing: no host needs to cut it off. A sine of the stub's is over 50 ms after its release.
@@ -26,6 +27,7 @@ const PluginInfo& info() noexcept {
 
 }  // namespace bdsm::plugin::piano
 
+/// Where every plug-in format and the stand-alone app begin: JUCE's one entry, which hands over the instance.
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
   return new bdsm::plugin::piano::PianoProcessor(bdsm::plugin::piano::info());
 }
