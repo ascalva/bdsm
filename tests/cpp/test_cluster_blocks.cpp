@@ -454,6 +454,8 @@ TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
     REQUIRE(blocks.enter());
     const double first = blocks.energy();
     double lost = 0.0, balance = 0.0, by_string = 0.0, pushes = 0.0, apart = 0.0;
+    const bool damped = !scene.name.starts_with("ringing");
+    bool losses = true;  // something is lost in every sample, and in dampers wherever one lies on a string
     for (int i = 0; i < (kFull ? 300 : 20); ++i) {
       // Every eleventh block goes without an audit, which changes nothing of the next one's books.
       const double before = i % 11 == 10 ? blocks.energy() : 0.0;
@@ -467,11 +469,11 @@ TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
         lost += a.step.dissipated;
         balance = std::max(balance, a.error()), by_string = std::max(by_string, a.string_error);
         pushes = std::max(pushes, a.push_error), apart = std::max(apart, a.apart);
-        CHECK(a.step.dissipated > 0.0);
-        CHECK((a.step.damper_dissipated > 0.0) == (scene.name.starts_with("ringing") == false));
+        losses = losses && a.step.dissipated > 0.0 && (a.step.damper_dissipated > 0.0) == damped;
       });
     }
     CAPTURE(balance, by_string, pushes, apart);
+    CHECK(losses);
     CHECK(balance < 1e-12);
     CHECK(by_string < 1e-12);
     CHECK(pushes < 1e-11);
@@ -547,8 +549,11 @@ TEST_CASE("Asking, auditing and cutting change no bit", "[blocks][audit]") {
     PianoBlocks& blocks = blocks_of(*p);
     piano_in(*p).leave_blocks();
     REQUIRE(blocks.enter());
+    std::vector<double>& mine = speeds[p == &b];
+    mine.resize(at(960 * blocks.rows()));
+    std::size_t next = 0;
     const auto keep = [&](int) noexcept {
-      for (int r = 0; r < blocks.rows(); ++r) speeds[p == &b].push_back(blocks.row_speed(r));
+      for (int r = 0; r < blocks.rows(); ++r) mine[next++] = blocks.row_speed(r);
     };
     if (p == &a) blocks.run(960, keep);
     for (int i = 0, n = 0; p == &b && n < 960; ++i) {
