@@ -1,7 +1,8 @@
 # ADR-0012: A better soundboard for live playing
 
-- Status: accepted (2026-12-23). You approved all six questions as recommended (section 14). This is a design; nothing
-  in it is built yet.
+- Status: accepted (2026-12-23). You approved all six questions as recommended (section 14). Of this design the table
+  tool is built (2026-12-25; section 11, step 1), with bands made of patterns instead of points (note at the end of
+  3.2).
 - Decides: a third soundboard for BDSM Piano, for live playing, between today's simplified board and the full board of
   ADR-0004: what it computes, what it leaves out and how much that changes, what it costs, how you choose it, and when
   it is good enough. It also gives all three better placeholder data (question 6).
@@ -172,6 +173,50 @@ on the treble bridge per direction, 140 in all. That matters for the *solve*. Wi
 board and the board pushes back, so both must be found together, from a system of equations with one unknown for each
 point where strings and board meet. That is 140 unknowns here. Eight separate sets of points would make it 756, and
 the full board has 468.
+
+**Changed 2026-12-25, with the first table of the piano's own board: patterns instead of points for the bands.** The
+full board now stands on the bridges of the model B, glued to the plate along their whole foot, with the instrument's
+air in it and the lid open: 2,383 modes below 10 kHz. The recipe above holds every limit of section 9 on it, but at a
+price nobody planned for: 172 points and 319,000 products each way, because the B's treble bridge is 2.09 m long and
+carries 204 strings.
+
+A curve through points is simple, but it is not the shortest way to say how a band moves the bridge. Write a band's
+motions of all strings on one bridge side by side, one column for each mode. The *singular value decomposition* of
+that matrix lists the shapes it is made of, its *patterns*, in the order of their strength, and no other set of so few
+shapes comes closer to it. So a band now has patterns of its own in place of points of its own. What strings and board
+tell each other is made of patterns too, of those that all bands share; they are called *rows*. The strings still read
+a smooth curve, but its points are their own affair, and the board never sees them:
+
+$$
+g_{in} \;\approx\; \sum_a W_{ia} \sum_r B_{ar} \sum_p L^{(b)}_{rp}\,G^{(b)}_{np} ,
+$$
+
+with $W$ from string $i$ to its four points $a$, $B$ from the points to the rows $r$, $L^{(b)}$ from the rows to band
+$b$'s patterns $p$, and $G^{(b)}_{np}$ the part that mode $n$ has in pattern $p$. All four are small dense tables,
+found by the tool of 3.4.
+
+| Band, kHz | 0-0.7 | 0.7-1.4 | 1.4-2.3 | 2.3-3.5 | 3.5-5 | 5-6.5 | 6.5-8 | 8-10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Modes | 59 | 68 | 108 | 187 | 309 | 393 | 479 | 780 |
+| Patterns | 36 | 48 | 60 | 72 | 84 | 96 | 108 | 108 |
+| Largest misfit allowed at the strings | 1.8% | 2.2% | 3.3% | 4.5% | 6.5% | 9% | 13% | 22% |
+
+| On the same table | Unknowns of the solve | Products each way | Multiply-adds a sample (A.3) |
+| --- | --- | --- | --- |
+| Points for every band | 172 | 319,000 | 830,000 |
+| **Patterns** | **124** | **249,000** | **598,000** |
+
+All 17 limits of section 9 are kept with a fifth of each to spare, at 44.1, 48, 88.2 and 96 kHz. The misfits may be
+larger than before, because evenly spaced points missed the most from C6 up, where a note has few partials and each
+one counts; patterns spread what is lost evenly along the bridge.
+
+The gain is largest where time is shortest. The solve and the direct sums (6.1) are the work of the strings' group,
+and they grow with the square of the unknowns: half of it is gone. Many fewer than 124 rows will not do. The treble
+bridge can move in 47 ways below 10 kHz in each direction, and with 45 the partials between 8 and 10 kHz are seven
+times as far off.
+
+Nothing else changes. That the board cannot make energy (3.5, A.1) never depended on what the numbers in the maps are,
+only on forces and motions taking the same ones.
 
 ### 3.3 Above 10 kHz
 
@@ -660,7 +705,8 @@ schedule, S2, and the contacts), because the live board uses S2's barrier and ne
 step ends with its tests:
 
 1. **The table tool**: the fit, the local modes, tests 1 to 4 on every table. Offline, Python; needs the full board's
-   table generator (ADR-0004 Q1).
+   table generator (ADR-0004 Q1). *Built on 2026-12-25 (`tools/bdsmtools/fem/live_board.py`,
+   `tools/bdsmtools/analysis/live_board_check.py`); the note at the end of 3.2 says what changed.*
 2. **Strings on several points**: the attachment in the coupled system, the local modes, the 140-point solve, contacts
    through it; the sample-by-sample form, tests 5 and 6. From here the live board renders offline, slowly.
 
