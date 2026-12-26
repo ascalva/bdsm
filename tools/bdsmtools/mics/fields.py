@@ -58,6 +58,7 @@ frequencies, one after the other in every array:
     field.channel     bytes    V, [channel][function], the same way
     field.sides_m     (2)      a and b
     field.floor_m     (1)      z of the floor
+    field.outline_m   (., 2)   the board's outline, if it is not the rectangle itself
 
 The frame is the microphones': x along the strings from the board's front edge, y from the bass
 side, z up from the board.
@@ -78,7 +79,7 @@ import numpy as np
 
 from bdsmtools.air.answers import OPEN_LIDS
 from bdsmtools.fem import mode_table
-from bdsmtools.mics.shapes import MicsError
+from bdsmtools.mics.shapes import MicsError, check_outline
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,7 @@ class Fields:
     solutions: list[Solution]
     about: dict[str, Any] = field(default_factory=dict)  # how it was computed, for the record
     sha256: str = ""  # of the file it came from; empty if it came from none
+    outline_m: np.ndarray | None = None  # as Shapes has it: the board around which it was solved
 
     @property
     def sound_m_s(self) -> float:
@@ -133,6 +135,8 @@ _MEANING = {
     "field.sides_m": ("m", "the board's sides, along x and along y"),
     "field.floor_m": ("m", "one number: the floor's height over the board, negative"),
 }
+_OUTLINE = "field.outline_m"  # only for a board that does not fill the rectangle
+_ITS_MEANING = ("m", "the corners of the board's outline in the rectangle, counterclockwise")
 
 
 def file_name(lid: str) -> str:
@@ -162,9 +166,12 @@ def write(folder: Path, fields: Fields) -> Path:
         "field.sides_m": np.array(fields.sides_m),
         "field.floor_m": np.array([fields.floor_m]),
     }
+    meaning = dict(_MEANING)
+    if fields.outline_m is not None:
+        arrays[_OUTLINE], meaning[_OUTLINE] = np.asarray(fields.outline_m, float), _ITS_MEANING
     path = folder / file_name(fields.lid)
     recipe = {"lid": fields.lid, "about": fields.about}
-    mode_table.write(path, mode_table.ModeTable(arrays, dict(_MEANING), recipe))
+    mode_table.write(path, mode_table.ModeTable(arrays, meaning, recipe))
     return path
 
 
@@ -206,6 +213,7 @@ def read(path: Path) -> Fields:
             solutions=[Solution(f, w[0], w[1], *rest) for f, w, *rest in parts],
             about=table.recipe["about"],
             sha256=json.loads(path.with_suffix(".json").read_text())["sha256"],
+            outline_m=table.arrays.get(_OUTLINE),
         )
     except (mode_table.TableError, KeyError, ValueError, OSError) as e:
         raise MicsError(f"{path}: {e}") from e
@@ -228,3 +236,5 @@ def check(fields: Fields, name: str) -> None:
             raise MicsError(f"{name}: at {s.freq_hz:g} Hz a number in it is not finite")
         if not math.isclose(2.0 * math.pi * s.freq_hz / s.wave_per_m, fields.sound_m_s):
             raise MicsError(f"{name}: at {s.freq_hz:g} Hz it has another speed of sound")
+    if fields.outline_m is not None:
+        check_outline(fields.outline_m, fields.sides_m, name)
