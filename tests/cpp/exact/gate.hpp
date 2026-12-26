@@ -82,8 +82,12 @@ struct MicNow {
 struct MicBefore {
   friend constexpr auto reveal(MicBefore) noexcept;
 };
+struct PianoBlocksMember {
+  friend constexpr auto reveal(PianoBlocksMember) noexcept;
+};
 template struct Reveal<MicNow, &bdsm::TwoAxisBridge<double>::mic_now_>;
 template struct Reveal<MicBefore, &bdsm::TwoAxisBridge<double>::mic_prev_>;
+template struct Reveal<PianoBlocksMember, &bdsm::Piano<double>::blocks_>;
 
 // ===========================================================================================================
 // The rule
@@ -328,11 +332,14 @@ class Player {
     std::vector<bdsm::TimedMidi> midi = midi_of(events, 0, n);
     piano_->process(midi.data(), static_cast<int>(midi.size()), left.data(), right.data(), n);
   }
-  /// The same, recorded: the motion, and in `inputs` the dampers' strengths as they change.
+  /// The same, recorded: the motion, and in `inputs` the dampers' strengths as they change. (Those are the
+  /// cluster's. A piano whose strings go in blocks, where the cluster has neither motion nor dampers for a
+  /// while, has its motion recorded from the blocks, and its dampers not.)
   Motion record(Inputs& inputs, int n, const std::vector<FeltId>& felts) {
     Motion out;
     const auto& host = (cluster().*reveal(ClusterHosts{}))[0];
     const bdsm::ModalBank<double>& board = *(cluster().*reveal(ClusterBanks{}))[at(host.bank)];
+    const auto& blocks = (*piano_).*reveal(PianoBlocksMember{});
     for (int i = 0; i < n; ++i) {
       std::vector<bdsm::TimedMidi> midi = midi_of(inputs.events, i, 1);
       float left = 0.0F, right = 0.0F;
@@ -349,7 +356,8 @@ class Player {
         inputs.dampers.push_back({i, std::move(now)});
       }
       for (int r = 0; r < cluster().host_ports(); ++r)
-        out.bridge.emplace_back(board.flow_end(cluster().host_bank_port(r)));
+        out.bridge.emplace_back(blocks.inside() ? blocks.row_speed(r)
+                                                : board.flow_end(cluster().host_bank_port(r)));
       for (const FeltId& f : felts)
         out.force.emplace_back(f.group < 0 ? cluster().contact_state(f.contact).force
                                            : cluster().substep_group(f.group).mean_force(f.contact));
@@ -580,6 +588,17 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
     std::vector<Event> e;
     if (i > 0) e = release(keys, i - 1, -lead);
     append(e, chord(keys, i, strike - lead));
+    return e;
+  };
+  return s;
+}
+/// Chords have been struck and let go again: every damper lies on its strings, which have all but died away.
+[[nodiscard]] inline Scene resting(const std::vector<int>& keys, double fs) {
+  Scene s("at rest, every damper down", fs);
+  s.lead = Scene::ticks(100.0, fs);  // the dampers take some 60 ms to fall
+  s.play = [keys, lead = s.lead, strike = Scene::samples(2.0, fs), up = Scene::samples(8.0, fs)](int i) {
+    std::vector<Event> e = chord(keys, i, strike - lead);
+    append(e, release(keys, i, up - lead));
     return e;
   };
   return s;

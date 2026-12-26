@@ -2307,6 +2307,10 @@ class Cluster {
   friend struct ClusterTestAccess;
   // A job of several clusters runs its members' drivers and units (multi_cluster_job.hpp).
   friend class MultiClusterJob<T>;
+  // The same strings and bridge in blocks of samples (cluster_blocks.hpp): it takes the state over at a
+  // block's edge and gives it back.
+  template <class U, class Body, int B>
+  friend class ClusterBlocks;
 
   // -- Storage size (capacity_fits, required_bytes) ---------------------------------------------------------
 

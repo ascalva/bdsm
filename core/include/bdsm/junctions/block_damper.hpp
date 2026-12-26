@@ -301,25 +301,37 @@ class BlockDampedString : public BlockPartials {
     begin_walk();
     audit = {};
     audit.energy[0] = walk_energy(u_b, v_b);
-    const double T = source_.sample;
     for (int m = 0; m < B; ++m) {
       const auto i = static_cast<std::size_t>(m);
-      const double d = source_.weight * moves[m];  // the change of the end's speed
-      const double mean = fmadd(0.5, d, v_b);
-      const Walked w = walk_sample(d, mean);
-      // The end's own equation (substep.hpp, "The slow equation"): its bare mass, its spring, the momentum
-      // that the partials took up, less the share of the pulls that the end carries.
-      audit.reaction[i] = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T - w.carried;
-      audit.dissipated[i] = w.loss;
+      const BlockWalk w = walk(moves[m], u_b, v_b);
+      audit.reaction[i] = w.reaction;
+      audit.dissipated[i] = w.dissipated;
       audit.felt[i] = w.felt;
-      audit.end_speed[i] = mean;
-      u_b = fmadd(T, mean, u_b);
-      v_b += d;
+      audit.end_speed[i] = w.end_speed;
       audit.energy[i + 1] = walk_energy(u_b, v_b);
     }
     // 2. The tail itself, and how far apart the two states are.
     tail(moves);
     audit.apart = walk_apart();
+  }
+
+  /// The walk's next sample (BlockPartials, "The walk"): the row's speed changes by `move` [m/s]. u_b [m] and
+  /// v_b [m/s], the end's place and speed, go along. The felt presses as it does in the block under way.
+  /// O(partials times small steps).
+  BlockWalk walk(double move, double& u_b, double& v_b) noexcept BDSM_NONBLOCKING {
+    const double T = source_.sample;
+    const double d = source_.weight * move;  // the change of the end's speed
+    const double mean = fmadd(0.5, d, v_b);
+    // After settle() the felt may have been given another strength already, for the next block.
+    const bool settled = phase_ == Phase::settled;
+    const Walked w =
+        walk_sample(d, mean, settled ? settled_gain_ : gain_, settled ? settled_strength_ : strength_);
+    // The end's own equation (substep.hpp, "The slow equation"): its bare mass, its spring, the momentum that
+    // the partials took up, less the share of the pulls that the end carries.
+    const double reaction = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T - w.carried;
+    u_b = fmadd(T, mean, u_b);
+    v_b += d;
+    return {w.loss, w.felt, reaction, mean};
   }
 
   // ---------------------------------------------------------------------------------------------------------
@@ -480,8 +492,9 @@ class BlockDampedString : public BlockPartials {
     double carried = 0.0;   ///< the mean share of the pulls that the end carries [N]
   };
   /// Moves the walking state on by a sample in which the end's speed changes by d [m/s] and is `mean` in the
-  /// mean, under the felt of the settled block.
-  Walked walk_sample(double d, double mean) noexcept BDSM_NONBLOCKING {
+  /// mean, under a felt of `strength` whose points have the gains `gain` (g_p).
+  Walked walk_sample(double d, double mean, const std::array<double, kMaxPoints>& gain,
+                     double strength) noexcept BDSM_NONBLOCKING {
     Walked w;
     const double h = source_.half;
     const auto each = [this](auto&& f) noexcept BDSM_NONBLOCKING {
@@ -503,9 +516,9 @@ class BlockDampedString : public BlockPartials {
         each([&](std::size_t i) noexcept BDSM_NONBLOCKING {
           s = fmadd(at_[k][i], walk_v_[i] + free_speed(i), s);
         });
-        pull[k] = -(settled_gain_[k] * s);
+        pull[k] = -(gain[k] * s);
         w.carried += lever * pull[k] / steps_;
-        if (settled_strength_ > 0.0) w.felt += 2.0 * h * pull[k] * pull[k] / settled_strength_;
+        if (strength > 0.0) w.felt += 2.0 * h * pull[k] * pull[k] / strength;
       }
       // 2. The partials with them.
       each([&](std::size_t i) noexcept BDSM_NONBLOCKING {

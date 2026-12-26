@@ -182,8 +182,7 @@ and M9.
 
 **ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
 samples, after ADR-0016's step and in place of step P4. Nothing of it is built before the measurement on several cores on the
-morning of 24 December. Built since then, each by itself and used by nothing yet
-(entries below): the gate, the free strings, and the strings under their dampers.
+morning of 24 December.
 
 **ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
 for microphones and lid are a new step M4b right after it.
@@ -191,64 +190,48 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### Strings under their dampers in blocks: the pulls without the partials (ADR-0017, step 4) — on `m3/block-dampers`
+### The simplified board in blocks of samples (ADR-0017, step 3) — PR #84
 
-A damper pulls at all partials of its string at once, as hard as the string moves under it, in every small step. So these partials could not run
-ahead by themselves as a free string's do. But only one number per felt point and small step ties them together, and those numbers can be found
-without the partials: how the points would move if no felt were there, and what one pull does at the points later on. The second is always the same.
-So a block of 16 samples now goes like this: the partials run ahead alone, a few short sums give the felt's pulls, and at the block's end the pulls
-and the bridge's moves are taken into the partials. It is the engine's own step in another order, small steps and both felt points included.
-**Nothing uses this yet, and the piano plays as before;** step 5 will.
+The soundboard's modes can now run a block of samples at once, while the bridge that stands on them is solved sample by sample.
+Nothing uses it yet: the piano plays as before until ADR-0017's step 5 brings the strings and the bridge into blocks. The file to
+read is `core/include/bdsm/assemblies/board_blocks.hpp`; `core/src/assemblies/board_blocks.cpp` makes its tables.
 
-**New files.**
+**What:** `BoardBlocks<B>`, for blocks of 1, 2, 4, 8, 16 or 32 samples.
+- *The modes* go in parts of 32. A part takes in the forces of the block that has ended and runs a block ahead, and any thread can take it.
+- *The bridge's rows* hear what the modes do by themselves, and from tables what the pushes since the block began have caused. Their
+  speeds are carried from the forces with the rounding of every sum, and once a control tick they are read anew from the modes.
+- *The 32 high-band elements* go sample by sample, in the bank's own arithmetic. *A microphone* is two rows that nobody pushes.
+- *Energy:* every block's work and losses, and how far the state at its end is from the one that single samples give.
+- It reads a board through a small interface (`BoardSource`), so the live board of ADR-0012 can go through the same place.
 
-| File | What it holds |
-| --- | --- |
-| `resonators/block_touch.hpp`, `.cpp` | the two loops over the partials when something acts on a string at one to three places, in any number of small steps up to 8; the tables, in 32 digits; the short sums. A hammer on its strings (step 6b) can use them as they are |
-| `junctions/block_damper.hpp` | `BlockDampedString`: the felt's pulls, the damped string's answers to the bridge, a felt that moves, what it takes, energy and audit |
-| `resonators/block_partials.hpp` | what `BlockString` and it have in common: the state, its way to and from the engine's string, the energy. `BlockString` derives from it, nothing else in it has changed |
+**Is it the same board?** On the piano's own simplified board, over a second at 44.1, 48 and 96 kHz: the rows' speeds stay within
+3e-15 of their largest of the bank's, the sound at the microphones within 7e-14, and the elements' drives are the same bit for bit.
+Every block closes its energy balance to 3e-15. Held against the same step worked out with 32 digits (8 starts of 20 ms), the
+blocks' error is under 0.4 of the bank's own at 8 and 16 samples, 0.5 at 4 and 0.9 for single samples, with and without a fused
+multiply-add; and 0.3 of it for modes that ring on for a second, as a cymbal's would. On one kind of processor the bits do not
+depend on which thread takes which part, on the vectors or on the compiler (clang and GCC).
 
-**A pedal that moves.** The felt's strength may change at a control tick. The block before the tick is finished with the old strength, and the tables that
-depend on it, some hundred numbers a string, are made anew. When a damper leaves its string, the state goes over to a free string's table by a copy.
+**What it costs**, nanoseconds a sample on one thread (M2 Pro, `bench_board_blocks.cpp`), microphones and elements included:
 
-**Tests** (13 cases, 42,744 assertions). The limits are ADR-0017's.
+| Board | The bank, as today | Blocks of 2 | 4 | 8 | 16 | of 16, on the bridge's thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| The piano's simplified board, 81 modes on 32 rows | 920 | 700 | 700 | 820 | 1090 | 700 |
+| 227 modes on the same rows | 2350 | 1580 | 1500 | 1540 | 1760 | 750 |
+| The live board's size (ADR-0012), 1,884 modes on 132 rows | 96300 | | 38600 | | 46000 | 15700 |
 
-| Question | Limit | Found |
-| --- | --- | --- |
-| a block against the string's own small steps in 32 digits, 1 to 5 small steps, one point and two, a hundredth to a hundred times the damper's strength: pushes, pulls, states | 2e-14, 2e-14, 1e-13 of the largest | 6.0e-15, 4.8e-15, 2.0e-14 |
-| the same under a pedal that lifts, half-pedals and drops the damper: pushes, states | 2e-14, 1e-13 | 1.2e-15, 6.8e-16 |
-| the error after 1, 20 and 100 ms, as a multiple of the engine's own rounding error (strings at the host's rate, mean of 40, 40 and 8 starts) | 1.1 | 0.33 to 0.84 |
-| the same for 34 of the piano's strings under their dampers, small steps among them, after 100 ms | 1.1 | 0.22, the worst string 0.98 |
-| the 306 strings that lie under dampers while ten notes are held, a second beside the engine: places, speeds | 7e-12 of the largest | 2.2e-13, 1.0e-13 |
-| their energies against the engine's | 1e-9 of their own | 2.6e-13 |
-| the balance of energy in every sample of an audited block, the felt's loss in it | 1e-13 | 1.7e-15 |
+**For step 5.** ADR-0017 counted with a simplified board of 227 modes. For such a board blocks win at every length up to 32, here as in
+its table (section 4). Since the stiffer plate the simplified board has 81, and then long blocks no longer pay: the sums between
+the rows are the larger part. In blocks of 4 on the bridge's own thread it costs that thread as much as blocks of 16 do whose
+other work is shared out. So the board can have shorter blocks than the strings, inside theirs.
 
-The vector width changes no bit, refused calls change nothing, and the audio path allocates nothing. ctest 1196 of 1196, pytest 1053 passed
-and 5 skipped.
+**Tests:** `test_board_blocks.cpp`, 27 cases. Of 16 planted defects 15 are found. The last one, a plain sum where the rows' speeds are
+read anew with 32 digits, moves them by less than the rounding of the samples in between.
 
-**Benchmarks** (`bench_blocks.cpp`, medians of seven on one thread, under the lock, every partial in motion: the 358 strings of the piano that have a
-damper, 19,550 partials, 138 of the strings in two or more small steps, every felt with two points):
+**One thing is not as ADR-0017's Appendix A.4 says:** the speeds are read anew once in 32 samples, not at every block's start. What is
+corrected then is 2.5e-16 of the largest speed.
 
-| µs per sample at 48 kHz | Blocks of 8 | Blocks of 16 |
-| --- | --- | --- |
-| the dampers at rest on their strings | 24.0 | 21.9 |
-| every damper moving at every control tick | 25.6 | 25.9 |
-
-ADR-0017 had counted 31 and 34 for all strings with their dampers, at one point per felt; the prototype's second point would have added 6. What makes
-the difference: the pulls are not solved anew in each block, small step after small step, where each waits for the one before. They come from the
-damper's answer to a unit, a row of numbers made once for each strength, and are then plain sums of products (less than half the time). One recursion,
-on the partials' speeds, serves both felt points and the bridge. And the bridge's jump between two samples joins the small step after it.
-
-**What it means for the piano**, by the rule of ADR-0017 5.1 (four threads do the work of three and a half beside the bridge; the simplified board,
-microphones and the rest as counted there; an estimate until step 5 plays):
-
-| µs per sample; 17.2 is safe | Today, one core | In blocks, one core | In blocks, four cores | Left |
-| --- | --- | --- | --- | --- |
-| At rest, every damper on its string | 48.7 | 26 | 9 | 8 |
-| The same while the pedal moves | | 30 | 10 | 7 |
-
-- Open questions: none.
-- Renders: none, since nothing sounds different.
+**Not in it yet:** the strings and the bridge's solution (step 5), blocks that run one block ahead on threads of their own (the live
+board), a change inside a block, sleep. Renders: none, nothing sounds different.
 
 ### The dampers press on two points of their strings (ADR-0002, question 3) — on `m3/second-damper-port`
 
@@ -1086,7 +1069,8 @@ after them, the comparison with recordings (3.6) and the numbers with a grand's 
   eight microphones in four pairs, eight kinds, eighteen places, four states of the lid, four stereo outputs beside the main one.
 - **Cost:** 41, 58 and 103 % of a performance core for 2, 4 and 8 microphones; first sound after 1.5 ms. This brings a one-way FFT into the
   output stage. ADR-0009's pull along the strings will add up to half.
-- **When:** the stage at M4. Any place and any angle of the lid (question 2) in M4b, a step of its own right after it.
+- **When:** the stage at M4. Any place and any angle of the lid (question 2) in M4b, a step of its own right after it. (Since 2026-12-24 the
+  microphones belong to M3, up to four, movable, with their kinds and patterns: you want playing live first, "with mics, full soundboard, and air included".)
 - **Beside a recorded Steinway B** (3.6), at the places of its microphones and with its hammers' speed and felt: our notes begin as bright as the
   recorded ones, within 2 dB from 1.5 to 4.2 kHz, and they come up as quickly, within 3 dB of their full level after 3.5 ms where the Steinway's take 4.0. (By M3's microphones it
   is 0.8 ms, which makes a stroke sound sharper than it is.) Then our high partials die too fast, 8 dB between 40 and 110 ms where the Steinway's lose 3 (3 to 4.2 kHz): the
