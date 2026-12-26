@@ -1,7 +1,8 @@
 #pragma once
 // -- Output / RealFft: eight signals at a time into their frequencies and back ------------------------------
 // OBJECT:    RealFft<T>, the discrete Fourier transform of n real samples and its inverse, for kLanes = 8
-//            signals side by side; n a power of two. The tables of one length, ready to use.
+//            signals side by side, and that of n/2 complex samples; n a power of two or three times one. The
+//            tables of one length, ready to use.
 // INVARIANT: inverse(forward(x)) is x to rounding; every signal's result is that of the plain algorithm on
 //            that signal alone, bit for bit, whatever the other seven are and however wide the machine's
 //            vectors; the operations run in one fixed order; the transforms never allocate, lock or call the
@@ -36,15 +37,22 @@
 // So one pass over k = 0 .. h/2 gives all bins. inverse() does the same steps backwards.
 //
 // The complex transform of h numbers. Its sum splits into four sums of a quarter of the length, and each of
-// those again: log4(h) passes, h/4 small transforms of four numbers in each ("butterflies"), and one pass of
-// pairs at the end if h is not a power of four. In the pass where transforms of length m = 4 m' are left to
-// do and s = h/m are interleaved, with w = e^(-2 pi i / m) and p = 0 .. m'-1, q = 0 .. s-1:
+// those again: log4(h) passes, h/4 small transforms of four numbers in each ("butterflies"). What is left
+// when no four divides the length is a pass of threes, if h has a three in it, and one of pairs. In the pass
+// where transforms of length m = 4 m' are left to do and s = h/m are interleaved, with w = e^(-2 pi i / m)
+// and p = 0 .. m'-1, q = 0 .. s-1:
 //
 //   a_j = source[s (p + j m') + q],  j = 0 .. 3
 //   target[s (4p)     + q] =           (a0 + a2) +   (a1 + a3)
 //   target[s (4p + 1) + q] = w^p     ( (a0 - a2) - i (a1 - a3) )
 //   target[s (4p + 2) + q] = w^(2p)  ( (a0 + a2) -   (a1 + a3) )
 //   target[s (4p + 3) + q] = w^(3p)  ( (a0 - a2) + i (a1 - a3) )
+//
+// and in the pass of threes, m = 3 m', b = a1 + a2, d = (a1 - a2) sqrt(3)/2:
+//
+//   target[s (3p)     + q] =         a0 + b
+//   target[s (3p + 1) + q] = w^p   ( a0 - b/2 - i d )
+//   target[s (3p + 2) + q] = w^(2p)( a0 - b/2 + i d )
 //
 // This is Stockham's order. It goes to and fro between two arrays and needs no sorting of its input or
 // output, which the usual form in one array does, at a jump to a far place for every number.
@@ -55,6 +63,9 @@
 //
 // Bits. Within a lane it is all scalar arithmetic: sums, differences and products with fmadd as fp.hpp has
 // it. The vectors only do several lanes at once, so their width changes nothing.
+//
+// Why threes too. The microphones' tables are made with transforms of some hundred numbers, thousands of them
+// for each; with powers of two alone their lengths would have to be a third longer than they need be.
 //
 // Why not a library. DESIGN.md allows the core no dependency, the system's transform is Apple's alone, and
 // its results may change with the system's version. Two hundred lines settle it.
@@ -73,8 +84,8 @@
 namespace bdsm::output {
 
 /// The transform of `size()` real samples of eight signals at once (the overview above). A plain object with
-/// two tables in the arena that init() was given. init() at plan time; forward() and inverse() are const and
-/// real-time safe, and may run on several threads at a time, each with its own work space.
+/// two tables in the arena that init() was given. init() at plan time; the transforms are const and real-time
+/// safe, and may run on several threads at a time, each with its own work space.
 ///
 /// W, the lanes that one vector holds, is there for the test that compares widths; leave it alone.
 template <class T, int W = simd::chunk_width<T, 8>()>
@@ -86,9 +97,10 @@ class RealFft {
 
   // -- Plan time --------------------------------------------------------------------------------------------
 
-  /// Whether a transform of n samples exists: a power of two from kLeast to kMost.
+  /// Whether a transform of n samples exists: a power of two, or three times one, from kLeast to kMost.
   [[nodiscard]] static constexpr bool possible(int n) noexcept {
-    return n >= kLeast && n <= kMost && std::has_single_bit(static_cast<unsigned>(n));
+    if (n < kLeast || n > kMost) return false;
+    return std::has_single_bit(static_cast<unsigned>(n % 3 == 0 ? n / 3 : n));
   }
   /// The bytes of arena that init(arena, n) takes.
   [[nodiscard]] static constexpr std::size_t required_bytes(int n) noexcept {
@@ -183,6 +195,17 @@ class RealFft {
       }
   }
 
+  /// The transform of h = size() / 2 complex samples of eight signals, re and im [t * 8 + l], in place: bin k
+  /// = 0 .. h - 1 at [k * 8 + l], the frequencies above h/2 being those below zero. `work` as in forward();
+  /// no overlap. Real-time safe.
+  void complex(T* BDSM_RESTRICT re, T* BDSM_RESTRICT im,
+               T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
+    const Pair z = passes(re, im, 1, work);
+    const std::ptrdiff_t numbers = at(n_ / 2);
+    for (std::ptrdiff_t i = 0; i < numbers; i += W)
+      store(re + i, V::load(z.re + i)), store(im + i, V::load(z.im + i));
+  }
+
  private:
   using V = simd::vec<T, W>;
 
@@ -207,13 +230,13 @@ class RealFft {
   /// the first eighth of the circle, where both functions are most exact, so that the numbers that ought to
   /// be 0, 1 or equal in size are.
   static void fill(std::span<T> w, int m) noexcept {
-    const double angle = 6.28318530717958647693 / m;  // from one entry to the next [rad]
+    const double unit =
+        6.28318530717958647693 / (8.0 * m);  // [rad]: eight of them from one entry to the next
     for (std::size_t i = 0; 2 * i < w.size(); ++i) {
-      const int k = static_cast<int>(i);
-      int q = 8 * k / m;  // the eighth of the circle that k lies in, 0 .. 7
-      const int r =
-          q % 2 == 0 ? k - q * m / 8 : (q + 1) * m / 8 - k;  // steps from the nearest quarter's edge
-      const double c0 = std::cos(angle * r), s0 = std::sin(angle * r);
+      const int angle = 8 * static_cast<int>(i);  // in units; m of them are an eighth
+      const int q = angle / m;                    // the eighth that it lies in, 0 .. 7
+      const int fold = q % 2 == 0 ? angle - q * m : (q + 1) * m - angle;  // from the nearest quarter's edge
+      const double c0 = std::cos(unit * fold), s0 = std::sin(unit * fold);
       const bool swap = q % 4 == 1 || q % 4 == 2;
       double c = swap ? s0 : c0, s = swap ? c0 : s0;
       if (q >= 2 && q < 6) c = -c;
@@ -233,6 +256,9 @@ class RealFft {
       if (m % 4 == 0) {
         fours(zr, zi, step, to, m / 4, s);
         m /= 4, s *= 4;
+      } else if (m % 3 == 0) {
+        threes(zr, zi, step, to, m / 3, s);  // m is 3 or 6
+        m /= 3, s *= 3;
       } else {
         twos(zr, zi, step, to, s);  // only pairs are left: m is 2
         m /= 2, s *= 2;
@@ -283,7 +309,34 @@ class RealFft {
     }
   }
 
-  /// The pass of pairs that is left when h is twice a power of four.
+  /// The pass of threes, when h has a three in it: `third` = m' groups with a turn of their own, s in each.
+  void threes(const T* BDSM_RESTRICT zr, const T* BDSM_RESTRICT zi, int step, Pair to, int third,
+              int s) const noexcept BDSM_NONBLOCKING {
+    const std::ptrdiff_t next = at(step), far = next * s * third, out = at(s);
+    const V half = V::broadcast(T(0.5)), root = V::broadcast(T(0.86602540378443864676));  // sqrt(3) / 2
+    for (int p = 0; p < third; ++p) {
+      const T *t1 = turn_ + 2 * static_cast<std::ptrdiff_t>(s) * p,
+              *t2 = t1 + 2 * static_cast<std::ptrdiff_t>(s) * p;
+      const V c1 = V::broadcast(t1[0]), s1 = V::broadcast(t1[1]), c2 = V::broadcast(t2[0]),
+              s2 = V::broadcast(t2[1]);
+      const T *ar = zr + next * s * p, *ai = zi + next * s * p;
+      T *br = to.re + 3 * out * p, *bi = to.im + 3 * out * p;
+      for (int q = 0; q < s; ++q, ar += next, ai += next, br += kLanes, bi += kLanes)
+        for (int l = 0; l < kLanes; l += W) {
+          const V a0r = V::load(ar + l), a1r = V::load(ar + far + l), a2r = V::load(ar + 2 * far + l);
+          const V a0i = V::load(ai + l), a1i = V::load(ai + far + l), a2i = V::load(ai + 2 * far + l);
+          const V tr = add(a1r, a2r), ti = add(a1i, a2i);
+          const V dr = mul(sub(a1r, a2r), root), di = mul(sub(a1i, a2i), root);
+          const V er = fmadd(neg(half), tr, a0r), ei = fmadd(neg(half), ti, a0i);
+          store(br + l, add(a0r, tr)), store(bi + l, add(a0i, ti));
+          const V xr = add(er, di), xi = sub(ei, dr), yr = sub(er, di), yi = add(ei, dr);
+          store(br + out + l, real(xr, xi, c1, s1)), store(bi + out + l, imag(xr, xi, c1, s1));
+          store(br + 2 * out + l, real(yr, yi, c2, s2)), store(bi + 2 * out + l, imag(yr, yi, c2, s2));
+        }
+    }
+  }
+
+  /// The pass of pairs that is left when h is twice a power of four, or six times one.
   static void twos(const T* BDSM_RESTRICT zr, const T* BDSM_RESTRICT zi, int step, Pair to,
                    int s) noexcept BDSM_NONBLOCKING {
     const std::ptrdiff_t next = at(step), far = next * s, out = at(s);

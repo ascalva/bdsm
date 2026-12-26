@@ -23,8 +23,9 @@
 // The bound. A transform of n = 2^t numbers by passes that each do a few operations loses at most t eta /
 // (1 - t eta) of the result's length (the root of the sum of squares over all bins), with eta = mu + g4 (sqrt
 // 2 + mu), g4 = 4 u / (1 - 4 u), u the unit of rounding and mu the error of the tables, here one u. That is
-// 6.7 u a pass of pairs. A pass of fours does two passes' work with fewer roundings, and taking the two
-// halves of a real signal apart is one pass of pairs more. So t = log2(n) + 1.
+// 6.7 u a pass of pairs. A pass of fours does two passes' work with fewer roundings, one of threes less than
+// two passes' work with no more, and taking the two halves of a real signal apart is one pass of pairs more.
+// So t = log2(n) + 1, rounded up where n has a three in it.
 
 #include <algorithm>
 #include <bit>
@@ -51,7 +52,7 @@ constexpr int kLanes = 8;
 template <class T>
 double bound(int n) {
   const double u = 0.5 * static_cast<double>(std::numeric_limits<T>::epsilon()), g4 = 4 * u / (1 - 4 * u);
-  const double eta = u + g4 * (std::sqrt(2.0) + u), t = std::log2(n) + 1;
+  const double eta = u + g4 * (std::sqrt(2.0) + u), t = std::ceil(std::log2(n)) + 1;
   return t * eta / (1 - t * eta);
 }
 
@@ -85,9 +86,11 @@ struct Turn {
 };
 Turn turn(long k, long n) {
   k %= n;
-  const long q = 8 * k / n, r = q % 2 == 0 ? k - q * n / 8 : (q + 1) * n / 8 - k;
+  // q: the eighth of the circle; r: how far from the nearest quarter's edge, in units of 1/(8 n) of the
+  // circle.
+  const long q = 8 * k / n, r = q % 2 == 0 ? 8 * k - q * n : (q + 1) * n - 8 * k;
   const Dd two_pi{6.283185307179586, 2.4492935982947064e-16},
-      a = two_pi * Dd(static_cast<double>(r)) / Dd(static_cast<double>(n));
+      a = two_pi * Dd(static_cast<double>(r)) / Dd(8.0 * static_cast<double>(n));
   Dd c = 1.0, s = a, tc = 1.0, ts = a;
   for (int i = 1; i < 16; ++i) {
     tc = tc * a * a / Dd(-(2.0 * i - 1) * (2.0 * i)), c += tc;
@@ -139,19 +142,59 @@ void against_the_sum(int n) {
 
 }  // namespace
 
-// Every length from 8 to 2,048 in double and in float, so both kinds of last pass (fours, and pairs), and
-// noise at levels 128 times apart in neighbouring lanes. Measured on 2026-12-25 (arm64): 0.043 of the bound
-// at most, in both types.
+// The powers of two from 8 to 2,048 and three times those from 4 to 512, in double and in float, so every
+// kind of last pass (fours, pairs, threes, both), and noise at levels 128 times apart in neighbouring lanes.
+// Measured on 2026-12-25 (arm64): 0.044 of the bound at most, in both types.
 TEST_CASE("every bin is the direct sum's, to the bound that rounding obeys", "[fft]") {
   for (int n = 8; n <= 2048; n *= 2) {
     against_the_sum<double>(n);
     against_the_sum<float>(n);
   }
+  for (int n = 12; n <= 1536; n *= 2) {
+    against_the_sum<double>(n);
+    against_the_sum<float>(n);
+  }
+}
+
+// complex() has no reference of its own, because it is forward()'s inside: the transform of the complex
+// samples x[2t] + i x[2t+1] must be what the definition puts together from forward()'s bins of the even
+// samples and of the odd ones, Z[k] = E[k] + i O[k], to the bound of the three transforms together. The
+// frequencies above h/2 are those below zero, E and O at h - k conjugated.
+TEST_CASE("complex samples have their own transform", "[fft]") {
+  const auto check = []<class T>(T, int n) {
+    const int h = n / 2;
+    Ready<T> whole(n), half(h);
+    const auto x = noise<T>(n, 7);
+    const auto numbers = static_cast<std::size_t>(h) * kLanes;
+    std::vector<T> re(numbers), im(numbers), er(numbers), ei(numbers), odd_r(numbers), odd_i(numbers);
+    for (std::size_t i = 0; i < numbers; ++i) {
+      const std::size_t t = i / kLanes, l = i % kLanes;
+      re[i] = x[2 * t * kLanes + l], im[i] = x[(2 * t + 1) * kLanes + l];
+    }
+    half.fft.forward(re.data(), er.data(), ei.data(), half.work.data());
+    half.fft.forward(im.data(), odd_r.data(), odd_i.data(), half.work.data());
+    whole.fft.complex(re.data(), im.data(), whole.work.data());
+    double wrong = 0, all = 0;
+    for (int k = 0; k < h; ++k)
+      for (int l = 0; l < kLanes; l += 3) {  // each at a loudness of its own: signal by signal below
+        const auto i = static_cast<std::size_t>(k * kLanes + l);
+        const auto j = static_cast<std::size_t>((k <= h / 2 ? k : h - k) * kLanes + l);
+        const double sign = k <= h / 2 ? 1 : -1;
+        const double zr = static_cast<double>(er[j]) - sign * static_cast<double>(odd_i[j]);
+        const double zi = sign * static_cast<double>(ei[j]) + static_cast<double>(odd_r[j]);
+        const double dr = static_cast<double>(re[i]) - zr, di = static_cast<double>(im[i]) - zi;
+        const double level = std::ldexp(1.0, 2 * (4 - l));  // the lanes' loudness taken out again
+        wrong += level * (dr * dr + di * di), all += level * (zr * zr + zi * zi);
+      }
+    INFO("n " << n << ": relative error " << std::sqrt(wrong / all));
+    CHECK(std::sqrt(wrong / all) <= 3 * bound<T>(n));
+  };
+  for (const int n : {16, 48, 96, 128, 192, 256, 384}) check(double{}, n), check(float{}, n);
 }
 
 // inverse(forward(x)) against x, up to the longest transform the microphones use. Two transforms, so twice
-// the bound, and the scaling by 1/n is exact (n is a power of two). Measured on 2026-12-25 (arm64): 0.037 of
-// it.
+// the bound; the scaling by 1/n is exact for a power of two and one rounding otherwise. Measured on
+// 2026-12-25 (arm64): 0.037 of it.
 TEST_CASE("there and back again", "[fft]") {
   const auto check = []<class T>(T, int n) {
     Ready<T> r(n);
@@ -170,6 +213,7 @@ TEST_CASE("there and back again", "[fft]") {
     }
   };
   for (int n = 8; n <= 16384; n *= 2) check(double{}, n), check(float{}, n);
+  for (int n = 12; n <= 3072; n *= 2) check(double{}, n), check(float{}, n);
 }
 
 // Signal 3 by itself, with its neighbours silent, and among seven others that change: the same bits in every
@@ -203,7 +247,7 @@ TEST_CASE("a signal's result does not depend on its neighbours", "[fft]") {
 }
 
 // The transform written for one lane at a time (vectors of width 1, the layer's plain C++ reference) against
-// the machine's widest vectors: the same bits, for a length with a last pass of pairs and one without.
+// the machine's widest vectors: the same bits, for lengths with each kind of last pass.
 TEST_CASE("a vector's width changes no bit", "[fft]") {
   const auto check = []<class T>(T, int n) {
     Ready<T> wide(n);
@@ -221,16 +265,17 @@ TEST_CASE("a vector's width changes no bit", "[fft]") {
     INFO("n " << n);
     CHECK(equal);
   };
-  for (int n : {128, 256}) check(double{}, n), check(float{}, n);
+  for (int n : {96, 128, 192, 256}) check(double{}, n), check(float{}, n);
 }
 
-// What it refuses: lengths that are no power of two or out of range, and an arena that is one byte short. The
-// object stays as it was, so a filter whose set-up failed never runs with half a table.
+// What it refuses: lengths that are neither a power of two nor three times one, or out of range, and an arena
+// that is one byte short. The object stays as it was, so a filter whose set-up failed never runs with half a
+// table.
 TEST_CASE("a length without a transform is refused", "[fft]") {
   using Fft = bdsm::output::RealFft<double>;
   bdsm::HeapArena arena(1 << 16);
   Fft f;
-  for (int n : {-8, 0, 1, 2, 4, 12, 100, 384, (1 << 16) + 1, 1 << 17}) {
+  for (int n : {-8, 0, 1, 2, 4, 6, 9, 36, 100, 640, (1 << 16) + 1, 3 << 15, 1 << 17}) {
     INFO("n " << n);
     CHECK_FALSE(Fft::possible(n));
     CHECK(f.init(arena, n) == bdsm::Status::invalid_argument);
