@@ -190,6 +190,103 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### ADR-0012, step 1: the live board's table, with the instrument's air in it — on `m3/live-board-table` (PR #94)
+
+The soundboard for live playing now exists as a table: a file that the engine will read, made from the full board's by one command in a
+few seconds. **Nothing plays it yet**; the engine's side (ADR-0012's steps 2 to 4) is being built on it. Two commands:
+
+    uv run python -m bdsmtools.fem.live_board FULL.bdsmt
+    uv run python -m bdsmtools.analysis.live_board_check FULL.bdsmt LIVE.bdsmt
+
+**What is in it.** Every mode of the full board below 10 kHz, those of the air under the open lid among them, each with its own
+frequency and decay; how strongly each string is tied to each of them, in a much shorter form; 14 broad modes above 10 kHz for each key
+and direction; and how far the bridge gives way under each key at rest. From the full board of record (the model B's bridges, the
+thick plate glued to them, 10,143 modes): 2,383 modes, 128 points shared by strings and board, 225,000 products each way, 4.7% of the
+full board's. The file has 2.8 MB; the full board's has 65.
+
+**How close it is.** Before the command writes a table it holds it against the full board, partial by partial (tests 1 to 4 of the ADR's
+section 9), and refuses it if one of 17 limits is missed. This one keeps them all with a fifth of each to spare, at 44.1, 48, 88.2 and
+96 kHz. Typical error and 95 of 100, at 48 kHz:
+
+| | below 8 kHz | 8 to 10 kHz | C6 to C8, below 8 kHz |
+| --- | --- | --- | --- |
+| how long a partial rings | 0.3 / 1.4% | 1.6 / 4.1% | 1.0 / 2.6% |
+| the same after a blow, all strings of a key together | 0.2 / 1.7% | 1.1 / 3.5% | 0.6 / 1.9% |
+| level at the microphones | 0.2 / 0.9 dB | 0.5 / 1.9 dB | 0.3 / 1.9 dB |
+
+Pitch: 0.06 cent at most. The pedal's halo: 0.03 dB.
+
+**How well the strings hear each other** is not among those limits, so the tool now checks it too: the error of the mobility between any
+two strings, as a part of what each of them feels of the board by itself, at twelve frequencies from 60 Hz to 9.9 kHz. It is -52.5 dB
+in the median, -29.1 dB at 95 of 100 and 1.3 dB at worst.
+
+**What changed against the ADR.** It laid a smooth curve through the shared points. On this table that would have taken 172 points and
+319,000 products, since the B's treble bridge is 2.09 m long. Now what lies between the points follows by weights that are fitted to the
+board's modes, and the same for the points of each band of frequencies. That is a third less work, and nearly half of it is gone where
+time is shortest, between the strings; and the strings hear each other a little better than through the curves (-49.7, -28.8 and 4.6 dB).
+The limits are the same, and so is the proof that the board cannot make energy. The dated note at the end of the ADR's 3.2 has the form
+and the numbers.
+
+**What it costs while playing** (48 kHz: 20.8 µs a sample, 17.2 of them safe; measured on a busy Mac, and partly estimated). The board's
+modes take 7 to 8 µs on four cores of their own. The strings' four cores are the tight side: 16 of the 17.2 µs under ten hard blows,
+before a moving pedal (some 1.2 more) and before the microphones. The engine's own entry follows with its pull requests.
+
+**How loud the keys are against each other.** With every key struck alike, the live board's level is the full one's within 0.05 dB from A0
+to F#6 and within 0.35 dB up to A7; its last three keys are 0.5 to 0.7 dB softer. So it has the full board's fault as well: against C4,
+the keys from G#1 to G#3 stand 3.8 dB louder than on a recorded Steinway B (University of Iowa Musical Instrument Samples), where the
+simplified board's stand 5.4 dB louder, and E2 by itself 11. The board's size is therefore not the cause. What is left is how the board
+radiates, key by key, and the strings. No key was turned down.
+
+**Tests:** 41 on a made-up board: what the fitted weights leave out against the matrix itself, stepped modes against a simulation, coupled
+strings against exact poles, the halo against a closed form, errors put in by hand. 56 planted defects, all found. No engine code
+changes.
+
+**Not in it yet:** the motion along the strings (ADR-0009; the live board has no row for it). The microphones are the engine's present
+two; the movable ones of ADR-0007 bring their own filters.
+
+### The simplified board in blocks of samples (ADR-0017, step 3) — PR #84
+
+The soundboard's modes can now run a block of samples at once, while the bridge that stands on them is solved sample by sample.
+Nothing uses it yet: the piano plays as before until ADR-0017's step 5 brings the strings and the bridge into blocks. The file to
+read is `core/include/bdsm/assemblies/board_blocks.hpp`; `core/src/assemblies/board_blocks.cpp` makes its tables.
+
+**What:** `BoardBlocks<B>`, for blocks of 1, 2, 4, 8, 16 or 32 samples.
+- *The modes* go in parts of 32. A part takes in the forces of the block that has ended and runs a block ahead, and any thread can take it.
+- *The bridge's rows* hear what the modes do by themselves, and from tables what the pushes since the block began have caused. Their
+  speeds are carried from the forces with the rounding of every sum, and once a control tick they are read anew from the modes.
+- *The 32 high-band elements* go sample by sample, in the bank's own arithmetic. *A microphone* is two rows that nobody pushes.
+- *Energy:* every block's work and losses, and how far the state at its end is from the one that single samples give.
+- It reads a board through a small interface (`BoardSource`), so the live board of ADR-0012 can go through the same place.
+
+**Is it the same board?** On the piano's own simplified board, over a second at 44.1, 48 and 96 kHz: the rows' speeds stay within
+3e-15 of their largest of the bank's, the sound at the microphones within 7e-14, and the elements' drives are the same bit for bit.
+Every block closes its energy balance to 3e-15. Held against the same step worked out with 32 digits (8 starts of 20 ms), the
+blocks' error is under 0.4 of the bank's own at 8 and 16 samples, 0.5 at 4 and 0.9 for single samples, with and without a fused
+multiply-add; and 0.3 of it for modes that ring on for a second, as a cymbal's would. On one kind of processor the bits do not
+depend on which thread takes which part, on the vectors or on the compiler (clang and GCC).
+
+**What it costs**, nanoseconds a sample on one thread (M2 Pro, `bench_board_blocks.cpp`), microphones and elements included:
+
+| Board | The bank, as today | Blocks of 2 | 4 | 8 | 16 | of 16, on the bridge's thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| The piano's simplified board, 81 modes on 32 rows | 920 | 700 | 700 | 820 | 1090 | 700 |
+| 227 modes on the same rows | 2350 | 1580 | 1500 | 1540 | 1760 | 750 |
+| The live board's size (ADR-0012), 1,884 modes on 132 rows | 96300 | | 38600 | | 46000 | 15700 |
+
+**For step 5.** ADR-0017 counted with a simplified board of 227 modes. For such a board blocks win at every length up to 32, here as in
+its table (section 4). Since the stiffer plate the simplified board has 81, and then long blocks no longer pay: the sums between
+the rows are the larger part. In blocks of 4 on the bridge's own thread it costs that thread as much as blocks of 16 do whose
+other work is shared out. So the board can have shorter blocks than the strings, inside theirs.
+
+**Tests:** `test_board_blocks.cpp`, 27 cases. Of 16 planted defects 15 are found. The last one, a plain sum where the rows' speeds are
+read anew with 32 digits, moves them by less than the rounding of the samples in between.
+
+**One thing is not as ADR-0017's Appendix A.4 says:** the speeds are read anew once in 32 samples, not at every block's start. What is
+corrected then is 2.5e-16 of the largest speed.
+
+**Not in it yet:** the strings and the bridge's solution (step 5), blocks that run one block ahead on threads of their own (the live
+board), a change inside a block, sleep. Renders: none, nothing sounds different.
+
 ### The dampers press on two points of their strings (ADR-0002, question 3) — on `m3/second-damper-port`
 
 **What.** A damper's felt lies on 34 to 60 mm of its string and resists it at every point. The string feels that at two points now (ADR-0002,
