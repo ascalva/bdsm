@@ -893,9 +893,9 @@ the piano, over the strings, beside it, in the audience or under the board, but 
 
 | | One microphone | Four |
 | --- | --- | --- |
-| while they stand still, for each sample on one core | 2.9 to 3.0 µs | 5.4 to 5.8 µs |
-| while one of them moves | 3.4 µs | 5.6 to 5.8 µs |
-| the same as a share of a performance core at 48 kHz | 14 to 16 % | 26 to 28 % |
+| while they stand still, for each sample on one core | 2.8 to 3.0 µs | 5.0 to 5.8 µs |
+| while one of them moves | 3.0 to 3.4 µs | 5.3 to 5.8 µs |
+| the same as a share of a performance core at 48 kHz | 13 to 16 % | 24 to 28 % |
 | and for each new place, on one performance core | 40 to 54 ms | 40 to 54 ms |
 
 Filters and builder were timed on this ADR's machine on 25 December while other programs kept it busy. Each number is
@@ -1077,6 +1077,11 @@ little further in every step. Their transforms advance by a pass or two at a tim
 done long before the block is due. With one microphone a round has about a hundred units, with four about 160. On the
 busy Mac 99 of 100 took less than 6 µs with one microphone and less than 7.5 with four, and the longest took 7 and 10
 µs. The sound is the same to the last bit, whoever does which unit, and into however many the work is cut.
+
+In the whole live piano, with four threads for the strings and four for the board, that leaves little of the cost to
+wait for. With one microphone or with four a sample took 0.2 to 0.5 µs longer than without: 16.1 µs instead of 15.7
+while nothing is struck and the dampers are down, 12.3 instead of 11.9 with the pedal down, and 17.7 instead of 17.4
+just after a hard blow.
 
 ## Notes and sources
 
