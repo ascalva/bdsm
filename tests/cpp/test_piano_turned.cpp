@@ -1,11 +1,12 @@
 // -- Tests / Piano, turned: what a player may change while the piano plays ----------------------------------
 // OBJECT:    piano.hpp's set_control_params, set_half_pedal, set_una_corda_felt and set_damper_strength, and
 //            the factor of assemblies/dampers.hpp that the last one sets.
-// INVARIANT: a piano turned before it plays is the piano built with those numbers, bit for bit; one turned
-//            while it plays takes them at the next throw, release or control tick, never in the middle of a
-//            hammer's flight, and its energy books stay closed; a number out of range changes nothing. All of
-//            it holds for a piano that goes sample by sample and for one in blocks, and both take a number at
-//            the same moment.
+// INVARIANT: a piano turned before it plays is the piano built with those numbers, bit for bit (to twelve
+//            digits where the dampers' strength is turned and strings go by their own partials under them);
+//            one turned while it plays takes them at the next throw, release or control tick, never in the
+//            middle of a hammer's flight, and its energy books stay closed; a number out of range changes
+//            nothing. All of it holds for a piano that goes sample by sample and for one in blocks, and both
+//            take a number at the same moment.
 // ENFORCED:  test: this file, in the default test run.
 // SEE:       piano.hpp ("What may be turned while it plays"); control_layer.hpp (the parameters' own rules);
 //            test_grand_piano.cpp (a host's parameters, which end in these calls); test_piano.cpp (una corda,
@@ -136,6 +137,25 @@ bool same(const Rig<T>& a, const Rig<T>& b) {
   return a.out[0] == b.out[0] && a.out[1] == b.out[1] && a.exact[0] == b.exact[0] && a.exact[1] == b.exact[1];
 }
 
+/// How far two renders of one length are apart: the largest difference of two samples of a pressure, as a
+/// share of that pressure's largest one. (The channels are the pressures' sum, rounded to float.)
+template <class T>
+double apart(const Rig<T>& a, const Rig<T>& b) {
+  double most = 0.0;
+  for (int which = 0; which < 2; ++which) {
+    const std::vector<double>& x = a.exact[which];
+    const std::vector<double>& y = b.exact[which];
+    REQUIRE(x.size() == y.size());
+    double difference = 0.0, largest = 0.0;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      difference = std::fmax(difference, std::fabs(x[i] - y[i]));
+      largest = std::fmax(largest, std::fabs(y[i]));
+    }
+    most = std::fmax(most, difference / largest);
+  }
+  return most;
+}
+
 /// The largest sample of the first channel.
 template <class T>
 float peak(const Rig<T>& r) {
@@ -203,13 +223,20 @@ const Turn kUsual{"the usual ones", [](bdsm::PianoSpec& s) {
 // is heard in the piece, so the comparison sees it. Method: for each of the six and for all at once, a new
 // piano of that description against one of the usual description that has played something else, is turned,
 // reset, and plays the piece; the same with the reset first; and the usual piano as the control. All of it
-// sample by sample and in blocks.
+// sample by sample, in blocks with every damper computed, and in blocks as a piano is played.
+//
+// The last form has one exception. A string whose damper rests on it goes by partials that init() has made
+// for the strength of the spec (PianoSpec::own_partials). Under another strength its damper is computed. So
+// a piano built with that strength and one turned to it take two ways to the same motion, and the last digits
+// tell which: 5e-15 of the loudest sample in this piece.
 TEMPLATE_TEST_CASE("a piano turned before it plays is the one built so, bit for bit", "[piano][A9]", double,
                    float) {
   using T = TestType;
-  const bool blocks = GENERATE(false, true);
-  INFO("in blocks: " << blocks);
+  const int form = GENERATE(0, 1, 2);  // the three of the claim, in its order
+  const bool blocks = form > 0, own_partials = form == 2;
+  INFO("in blocks: " << blocks << ", with own partials: " << own_partials);
   const auto usual = small_piano(blocks);
+  usual->own_partials = own_partials;
   REQUIRE(usual->control.pedals[0].role == bdsm::PedalRole::lift);
   Rig<T> untouched(*usual);
   untouched.play(piece(), kPiece);
@@ -232,7 +259,10 @@ TEMPLATE_TEST_CASE("a piano turned before it plays is the one built so, bit for 
       t.turn(*turned.piano);
       if (!reset_first) turned.restart();
       turned.play(piece(), kPiece);
-      CHECK(same(turned, built));
+      if (own_partials && spec->damper_strength != usual->damper_strength)
+        CHECK(apart(turned, built) <= 1e-12);
+      else
+        CHECK(same(turned, built));
     }
   }
 }

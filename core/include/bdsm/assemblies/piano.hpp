@@ -559,7 +559,8 @@ class Piano {
   // The spec has the first values and init() goes back to them; clear() and reset() leave them as they are. A
   // value out of range changes nothing and returns false, and so does any value for a piano that is not
   // ready(). Set before a reset(), or after it and before the first event, they make the piano that a spec
-  // with these values makes, bit for bit (test_piano_turned.cpp).
+  // with these values makes, bit for bit (test_piano_turned.cpp), with one exception in the last digits
+  // (set_damper_strength).
 
   /// Another touch, other fall times of the dampers and another sostenuto (ControlParams) from the present
   /// sample on: the next throw, release or catch goes by them. A damper on its way down keeps its ramp.
@@ -587,6 +588,11 @@ class Piano {
   /// what the spec gives it. The tick that takes it moves every damper that is on its strings, and so costs
   /// what one of a moving pedal costs. At sample 0, before the first note, the dampers are laid down anew at
   /// once, so that no rounding of a change tells such a piano from one built with that strength.
+  ///
+  /// In blocks something else tells them apart. The partials by which a string goes while its damper rests on
+  /// it (PianoSpec::own_partials) are made by init(), for the spec's strength alone; under any other the
+  /// damper is computed. That is the same sound to the last digits, but it takes about three times the work
+  /// for such a string. So whoever knows the strength when the piano is built puts it into the spec.
   bool set_damper_strength(double factor) noexcept BDSM_NONBLOCKING {
     if (!ready_ || !(factor <= PianoSpec::kMaxDamperStrength)) return false;
     if (factor == dampers_.strength()) return true;
