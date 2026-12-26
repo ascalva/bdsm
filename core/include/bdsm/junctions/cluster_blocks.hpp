@@ -271,8 +271,9 @@ class ClusterBlocks {
   // =========================================================================================================
 
   /// Takes the motion over from the cluster as it stands between two steps. False, changing nothing, if a
-  /// hammer moves or a known effort waits for the next step. O(partials), and for a damper whose strength has
-  /// changed since it was last in here its answers (BlockDampedString::set_strength). Audio thread.
+  /// hammer moves (or will, from a spring that is drawn) or a known effort waits for the next step.
+  /// O(partials), and for a damper whose strength has changed since it was last in here its answers
+  /// (BlockDampedString::set_strength). Audio thread.
   bool enter() noexcept BDSM_NONBLOCKING { return enter(*cluster_); }
   /// The same from another cluster of the same plan, whose motion this one then carries on (leave() writes
   /// into its own). For tests that compare two forms of the step from one state.
@@ -285,8 +286,12 @@ class ClusterBlocks {
     for (int r = 0; r < rows_; ++r) speed_[at(r)] = body_->flow(port_[at(r)]);
     take_matrix(from);
     // 2. The strings, and with the first one of each row the row's place. (Strings of weight 1 on one row
-    //    have the same place to the last bit. Others may differ by a rounding: that stays theirs.)
-    for (int r = 0; r < rows_; ++r) place_[at(r)] = rest_[at(r)] = bias_[at(r)] = 0.0;
+    //    have the same place to the last bit. Others may differ by a rounding: that stays theirs. Where no
+    //    string stands the body knows it.)
+    for (int r = 0; r < rows_; ++r) {
+      place_[at(r)] = from.banks_[at(cluster_->hosts_[0].bank)]->port_displacement(port_[at(r)]);
+      rest_[at(r)] = bias_[at(r)] = 0.0;
+    }
     for (int i = strings_ - 1; i >= 0; --i)
       if (const Member& m = member_[at(i)]; m.weight != 0.0)
         place_[at(m.row)] = held_by(from, m.string).end->u_b / m.weight;
@@ -565,15 +570,15 @@ class ClusterBlocks {
   // Reading a cluster
   // =========================================================================================================
 
-  /// Every bank of c but the bridge's stands still, its sub-stepped keys' hammers too, and nobody has given
-  /// an effort for the next step.
+  /// Every bank of c but the bridge's is at rest and stays so if nothing pushes on it, its sub-stepped keys'
+  /// hammers too, and nobody has given an effort for the next step.
   [[nodiscard]] bool only_strings_move(const Cluster<T>& c) const noexcept BDSM_NONBLOCKING {
     const auto still = [](const Cluster<T>& k, int but) noexcept BDSM_NONBLOCKING {
       if (k.bank_ext_pending_ || k.string_ext_pending_) return false;
       for (int b = 0; b < k.n_banks_; ++b) {
         const ModalBank<T>& bank = *k.banks_[at(b)];
         for (int n = 0; b != but && n < bank.modes(); ++n)
-          if (bank.velocity(n) != 0.0) return false;
+          if (bank.velocity(n) != 0.0 || bank.stiffness(n) * bank.position(n) != 0.0) return false;
       }
       return true;
     };

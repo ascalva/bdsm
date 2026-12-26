@@ -375,7 +375,7 @@ TEST_CASE("Asking and auditing change no bit", "[blocks][audit]") {
       p == &b&& i % 5 == 2 ? blocks.run<true>(keep) : blocks.run(keep);
     }
   }
-  CHECK(speeds[0] == speeds[1]);
+  CHECK((speeds[0] == speeds[1]));
 }
 
 // ===========================================================================================================
@@ -449,6 +449,9 @@ TEST_CASE("A small cluster in blocks goes as it does step by step", "[blocks]") 
   CHECK(force_off < 1e-12 * force_most);
   for (int s = 0; s < 3; ++s)
     CHECK(std::fabs(b.blocks.string_energy(s) - stepped.energy()) < stepped.energy());  // finite, and a part
+  for (int r = 0; r < 3; ++r)  // the row without a string as well
+    CHECK(std::fabs(b.blocks.row_place(r) - a.board.bank.port_displacement(stepped.host_bank_port(r))) <
+          1e-16);
   // 2. Back: every part's state, and the hammers' distances, which no block has followed.
   b.blocks.leave();
   CHECK_FALSE(b.blocks.inside());
@@ -506,6 +509,21 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
     c.near.bank.set_state(0, 0.0, 0.5);
     CHECK_FALSE(c.blocks.enter());
     CHECK_FALSE(c.blocks.inside());
+    c.near.bank.set_state(0, 0.0, 0.0);
+    CHECK(c.blocks.enter());
+  }
+  SECTION("a hammer that a spring will throw") {
+    SmallCluster c(false);
+    bdsm::ModeCoeffs sprung;
+    REQUIRE(bdsm::design_resonant_mode(60.0, 1.0, 0.008, SmallCluster::kFs, sprung) == Status::ok);
+    c.near.bank.set_mode(0, sprung);
+    c.near.bank.prepare();
+    REQUIRE(c.owned.cluster.prepare() == Status::ok);
+    c.owned.cluster.set_contact_compression(0, -0.02);
+    c.owned.cluster.set_contact_compression(1, -0.1);
+    REQUIRE(c.in_blocks() == Status::ok);
+    c.near.bank.set_state(0, -0.005, 0.0);  // it stands still, but not for long
+    CHECK_FALSE(c.blocks.enter());
     c.near.bank.set_state(0, 0.0, 0.0);
     CHECK(c.blocks.enter());
   }
@@ -570,8 +588,8 @@ TEST_CASE("A piano in blocks is stilled, reset, put to sleep and woken", "[block
   (void)play(*p.piano, notes, 9600);
   p->reset();
   const Played again = play(*p.piano, notes, 9600);
-  CHECK(again.out[0] == first.out[0]);
-  CHECK(again.out[1] == first.out[1]);
+  CHECK((again.out[0] == first.out[0]));
+  CHECK((again.out[1] == first.out[1]));
   if (!kFull) return;
   (void)play(*p.piano, {}, 480000);
   CHECK(p->asleep());
@@ -587,15 +605,18 @@ TEST_CASE("A piano in blocks is stilled, reset, put to sleep and woken", "[block
 TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[blocks][piano]") {
   const bdsm::PianoSpec spec = with_blocks(piano_of({48, 60}));
   OwnedPiano used(spec), fresh(spec);
-  (void)play(*used.piano, {pedal(0, 64), note_on(100, 60, 100), note_off(4000, 60)}, 9600);
+  (void)play(*used.piano, {pedal(0, 60), note_on(100, 60, 100), note_off(4000, 60)}, 24000);
   REQUIRE(used->in_blocks());
+  REQUIRE(used->dampers().engagement(0) > 0.1);
+  REQUIRE(used->dampers().engagement(0) < 0.9);
   used->reset();
-  const std::vector<Event> notes{note_on(100, 60, 100), note_off(400, 60)};
+  // The note comes at once: the first stay in blocks is then the one that hears its damper.
+  const std::vector<Event> notes{note_on(0, 60, 100), note_off(400, 60)};
   const int n = kFull ? 24000 : 6400;
   const Played a = play(*used.piano, notes, n), b = play(*fresh.piano, notes, n);
   CHECK(b.ticks_in_blocks > 0);
-  CHECK(a.board[0] == b.board[0]);
-  CHECK(a.board[1] == b.board[1]);
+  CHECK((a.board[0] == b.board[0]));
+  CHECK((a.board[1] == b.board[1]));
 }
 
 /// Below 44.1 kHz not every damper keeps its touches. Such a piano is built all the same and goes sample by
@@ -606,5 +627,5 @@ TEST_CASE("A piano whose dampers reach the bridge goes without blocks", "[blocks
   CHECK_FALSE(asked->blocks_ready());
   const Played a = play(*plain.piano, music(), 3200), b = play(*asked.piano, music(), 3200);
   CHECK(b.ticks_in_blocks == 0);
-  CHECK(a.board[0] == b.board[0]);
+  CHECK((a.board[0] == b.board[0]));
 }
