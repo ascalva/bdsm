@@ -123,6 +123,14 @@
 // block's samples again with the pushes that were found here, so an error anywhere between what the strike
 // point was said to hear and what the partials do shows in the balance.
 //
+// What it costs. On one thread of an M2 Pro, at the least, a sample in which the felts press takes 0.14 us
+// for a key of one string, 0.27 with two and 0.42 with three, and about twice that for keys of two small
+// steps a sample; one evaluation of the law is 11 ns of it. The passes over the partials at a block's edges
+// are some 0.1 us a sample in the highest octave and 0.8 where three long strings go in small steps (F2). A
+// blow in the middle of a block costs 6 us at once in the mean over the keys, 15 at most: the strings' head
+// again, now with the strike point, and the samples that have passed. (bench_blocks.cpp, BM_BlockKeys, has
+// ten keys at once.)
+//
 // Not here: which strings share a row, and the bridge; the throw's speed, and when a hammer is caught, which
 // are the piano's; loud strings, whose partials feel each other (ADR-0006), so that they cannot run ahead.
 
