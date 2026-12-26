@@ -2,8 +2,9 @@
 // OBJECT:    BM_Piano, the default piano of 88 keys (piano.hpp) rendering blocks of 32 samples, one control
 //            period, at 48 kHz: at rest, while eight keys ring, the same with the energy audit, with every
 //            key ringing, in the first 8 ms of a fortissimo chord, and asleep; BM_PianoCalm, scenes in which
-//            nothing strikes, sample by sample and with the strings in blocks; and BM_PianoTolerance, three
-//            of BM_Piano's at other tolerances of the sub-stepping's selection rule.
+//            nothing strikes, and BM_PianoBlows, ten keys struck at full force, both sample by sample and
+//            with the strings in blocks; and BM_PianoTolerance, three of BM_Piano's at other tolerances of
+//            the sub-stepping's selection rule.
 // INVARIANT: report only: no entry of baseline.json gates it, since the serial piano is known to be slower
 //            than real time and what will make it fast (the parallel step) is still to come. Every case but
 //            the last has the piano's sleep off: what is timed is the step.
@@ -34,6 +35,11 @@
 //     v = 2  ten keys held (C2 to E5) without the pedal, the dampers on all other strings;
 //     v = 3  the same ten while the pedal goes up and down without a rest, 43 ms a way: every damper presses
 //            otherwise in every tick.
+//   BM_PianoBlows/b/c/n/p: ten keys struck together at velocity 127, the first n samples after it (128 or
+//            384), b as above,
+//            with the pedal down (p = 1) or up, when the dampers lie on all other strings; the 50 ms up to
+//            the next blow are untimed. c, the keys: ten_keys.hpp, where BM_BlockKeys (bench_blocks.cpp) has
+//            them too: the same blows by themselves, in blocks.
 //   BM_PianoTolerance/d/v: v = 0, 1 or 4 as above, the sub-steps of every key chosen for a tolerance of d
 //            tenths of a decibel (substep_count; the piano's own is 10, kSubstepDefaultTolDb).
 //
@@ -42,6 +48,8 @@
 // core_share_48k is the time per sample over a sample's length at 48 kHz: above 1 it is slower than real
 // time. substepped counts the keys whose hammers run at a multiple of the rate.
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -54,6 +62,8 @@
 #include "bdsm/control/midi.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/denormal.hpp"
+
+#include "ten_keys.hpp"
 
 namespace {
 
@@ -224,6 +234,37 @@ void BM_PianoCalm(benchmark::State& state) {
     time_blocks<false>(state, p, false);
 }
 BENCHMARK(BM_PianoCalm)->ArgsProduct({{0, 1}, {0, 1, 2, 3}})->MinTime(2.0)->Unit(benchmark::kMicrosecond);
+
+/// Ten hard blows in the whole piano, timed from the throw to n samples after it. Without the pedal the keys
+/// are let go when that is over, so that every blow finds them as the first one did.
+void BM_PianoBlows(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  Instrument<bdsm::sample_t> p(state, 0.0, false, state.range(0) == 1);
+  if (p.piano == nullptr) return;
+  const auto& notes = bench::kTenKeys[static_cast<std::size_t>(state.range(1))];
+  const int blocks = static_cast<int>(state.range(2)) / kBlock;
+  std::array<bdsm::TimedMidi, 10> on{}, off{};
+  for (std::size_t i = 0; i < notes.size(); ++i)
+    on[i] = message(0x90, notes[i], 127), off[i] = message(0x80, notes[i], 64);
+  const bdsm::TimedMidi pedal = message(0xB0, 64, state.range(3) != 0 ? 127 : 0);
+  p.block(&pedal, 1);
+  for (int b = 0; b < 100; ++b) p.block();
+  for (auto _ : state) {
+    for (int b = 0; b < blocks; ++b) p.block(on.data(), b == 0 ? 10 : 0);
+    state.PauseTiming();
+    p.block(off.data(), 10);
+    for (int b = 0; b < 75; ++b) p.block();
+    state.ResumeTiming();
+  }
+  p.report(state, blocks);
+  state.counters["us_a_sample"] =
+      benchmark::Counter(static_cast<double>(state.iterations()) * blocks * kBlock * 1e-6,
+                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+}
+BENCHMARK(BM_PianoBlows)
+    ->ArgsProduct({{0, 1}, {0, 1}, {128, 384}, {0, 1}})
+    ->MinTime(0.25)
+    ->Unit(benchmark::kMicrosecond);
 
 void BM_PianoTolerance(benchmark::State& state) {
   bdsm::DenormalGuard guard;

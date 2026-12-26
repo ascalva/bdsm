@@ -631,7 +631,6 @@ class ClusterBlocks {
     double weight = 1.0;              ///< w: its end moves with w times the row
     double offset = 0.0;              ///< its end's place less w times the row's [m]: a rounding, or 0
     double strength = 0.0;            ///< c of its damper from the next block on [kg/s]; 0: off it, or none
-    double laid = 0.0;                ///< c as long as the damper lies on it in this block [kg/s]
     double u = 0.0;                   ///< its end's place where its walk is [m]
     double v = 0.0;                   ///< ... and speed [m/s]
     Form form = Form::free;           ///< the tables that it goes by in this block
@@ -1070,7 +1069,6 @@ class ClusterBlocks {
       if (m.form == Form::struck) continue;
       take_tail(m);
       if (felt_moves(m)) piece.stale = true;
-      m.laid = m.form == Form::damped ? m.strength : 0.0;
       if (m.form == Form::damped)
         damped_[at(m.string)].head(speed_[at(piece.row)], pushes);
       else
@@ -1160,7 +1158,6 @@ class ClusterBlocks {
       for (int s = 0; s < key.spine.strings(); ++s) {
         Member& m = string_of(key, s);
         (void)key.spine.set_strength(s / kDirections, s % kDirections, m.strength);
-        m.laid = m.strength;
         m.walked = kNotWalked;
         m.due = true;
       }
@@ -1179,9 +1176,9 @@ class ClusterBlocks {
       places[at(q)] = place0_[at(key.row[at(q)])], speeds[at(q)] = speed0_[at(key.row[at(q)])];
     for (int s = 0; s < key.spine.strings(); ++s) {
       Member& m = string_of(key, s);
-      m.laid = m.form == Form::damped ? damped_[at(m.string)].strength() : 0.0;
+      const double c = m.form == Form::damped ? damped_[at(m.string)].strength() : 0.0;
       spine_of(key, s).copy_state(table_of(m));
-      (void)key.spine.set_strength(s / kDirections, s % kDirections, m.laid);
+      (void)key.spine.set_strength(s / kDirections, s % kDirections, c);
     }
     // 2. The key, which finds the felts' distances from their strings by itself.
     std::array<double, Key::kFelts> gaps{};
@@ -1422,7 +1419,7 @@ class ClusterBlocks {
     for (; m.walked < n; ++m.walked) {
       const double d = moves[m.walked];
       if (m.form == Form::struck)
-        w = m.spine->walk(m.walked, d, m.u, m.v, m.laid);
+        w = m.spine->walk(m.walked, d, m.u, m.v);
       else if (m.form == Form::damped)
         w = damped_[at(m.string)].walk(d, m.u, m.v);
       else

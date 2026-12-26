@@ -378,8 +378,9 @@ class SmallStepLaw {
   /// No law: at() must not be called.
   SmallStepLaw() noexcept = default;
   /// `law`, which is valid(), for steps of tau seconds.
-  SmallStepLaw(const ContactLaw& law, double tau) noexcept BDSM_NONBLOCKING
-      : law_(law), power_(law.alpha + 1.0), drag_(law.c / law.k / tau) {
+  SmallStepLaw(const ContactLaw& law, double tau) noexcept BDSM_NONBLOCKING : law_(law),
+                                                                              power_(law.alpha + 1.0),
+                                                                              drag_(law.c / law.k / tau) {
     // C_j from C_(j-1), the binomial coefficients' own recursion; C_0 is 1. The one after the last that is
     // kept says how far the sum may be used.
     double c = 1.0;
@@ -434,8 +435,8 @@ class SmallStepLaw {
   static constexpr std::size_t kTerms = 6;  ///< C_1 .. C_6
   static constexpr double kNear = 0.1;      ///< |e| up to which the series is used
   static constexpr double kLeft = 1e-17;    ///< what it may leave out
-  static constexpr double kOpen = 1e-200;   ///< [m] a felt less compressed than this counts as open: it pushes
-                                            ///< with nothing then, and no quotient below is one of zeros
+  static constexpr double kOpen = 1e-200;  ///< [m] a felt less compressed than this counts as open: it pushes
+                                           ///< with nothing then, and no quotient below is one of zeros
 
   /// a_0 + a_1 x + .. + a_5 x^5, by pairs, so that a processor can do them side by side.
   [[nodiscard]] static double polynomial(const std::array<double, kTerms>& a,

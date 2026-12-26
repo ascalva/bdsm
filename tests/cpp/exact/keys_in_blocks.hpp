@@ -1,27 +1,27 @@
 #pragma once
-// -- Tests / Struck keys in blocks among exact neighbours: a candidate for the gate --------------------------
-// OBJECT:    KeyInBlocks<B>, one key of an engine's piano that goes in blocks of B samples, by itself or in the
-//            spine as its hammer comes and goes, in the place of the exact step's own computation of it (a
-//            Deputy); and KeysInBlocks<B>, the exact step with every struck key replaced so: what the gate
-//            then finds is the error of these keys alone.
+// -- Tests / Struck keys in blocks among exact neighbours: a candidate for the gate -------------------------
+// OBJECT:    KeyInBlocks<B>, one key of an engine's piano that goes in blocks of B samples, by itself or in
+//            the spine as its hammer comes and goes, in the place of the exact step's own computation of it
+//            (a Deputy); and KeysInBlocks<B>, the exact step with every struck key replaced so: what the
+//            gate then finds is the error of these keys alone.
 // INVARIANT: the key takes its numbers and its state from the engine's plan and cluster and shares nothing
 //            else with either; board, bridge and all other strings are the exact step's, in 32 digits.
-// ENFORCED:  by construction; a call that a key in blocks cannot follow (a damper that falls inside a block, a
-//            run that ends inside one) makes ok() false, and the gate fails.
+// ENFORCED:  by construction; a call that a key in blocks cannot follow (a damper that falls inside a block,
+//            a run that ends inside one) makes ok() false, and the gate fails.
 // SEE:       gate.hpp (Candidate, and the rule); exact_step.hpp (Deputy); junctions/block_key.hpp (what is
-//            judged); junctions/cluster_blocks.hpp (who does the same for the whole piano).
+//            judged); test_block_key.cpp (who judges); ADR-0017 9 (LV1).
 //
 // One key's life, as whoever owns the strings of a piano in blocks has to arrange it:
 //
 //   calm    each string in blocks of its own: BlockDampedString if it has a damper, lifted or not, else
 //           BlockString. Its pushes: the head's, and its answers to the row's moves
-//   struck  at any sample s: the key takes the strings' states, which stand at the block's start, goes through
-//           the samples 0 to s - 1 again (BlockKey::enter, catch_up), and its hammer flies
-//   caught  the hammer has fallen back by the catch distance: it stops, and at the block's end the strings are
-//           calm again
+//   struck  at any sample s: the key takes the strings' states, which stand at the block's start, and goes
+//           through the samples 0 to s - 1 again (BlockKey::enter, catch_up); then its hammer flies
+//   caught  the hammer has fallen back by the catch distance: it stops, and from the block's end on the
+//           strings are calm again
 //
-// A block is an engine's control tick or a part of one, so a run has to begin on a tick (the scenes' lead): the
-// engine's dampers move there and nowhere else, but for the one that a blow lifts.
+// A block is an engine's control tick or a part of one, so a run has to begin on a tick (the scenes' lead):
+// the engine's dampers move there and nowhere else, but for the one that a blow lifts.
 
 #include <array>
 #include <cmath>
@@ -92,8 +92,8 @@ class KeyInBlocks final : public Deputy {
           continue;
         }
         const std::size_t s = 2 * f + t;
-        ok_ = ok_ && s < strings_.size() &&
-              (home.*reveal(ClusterStrings{}))[at(p.owner)].s == strings_[s].from;
+        ok_ =
+            ok_ && s < strings_.size() && (home.*reveal(ClusterStrings{}))[at(p.owner)].s == strings_[s].from;
         if (!ok_) return;
         unison[f].string[t] = strings_[s].from;
         unison[f].row[t] = static_cast<int>(s);
@@ -117,8 +117,9 @@ class KeyInBlocks final : public Deputy {
     for (std::size_t f = 0; f < unison.size(); ++f) {
       gaps_.push_back(compressions[f]);
       for (std::size_t t = 0; t < 2; ++t)
-        gaps_[f] -= unison[f].share[t] *
-                    key_.string(static_cast<int>(f), static_cast<int>(t)).place(strings_[2 * f + t].end_place);
+        gaps_[f] -=
+            unison[f].share[t] *
+            key_.string(static_cast<int>(f), static_cast<int>(t)).place(strings_[2 * f + t].end_place);
     }
     // 4. A hammer in flight goes on.
     if (first == key_.felts()) return;
@@ -142,8 +143,8 @@ class KeyInBlocks final : public Deputy {
     for (std::size_t s = 0; s < pulls.size(); ++s) {
       const One& one = strings_[s];
       ok_ = ok_ && one.next == one.strength;  // a calm string's damper moves at a block's edge only
-      pulls[s] = one.pushes[at(sample_)] +
-                 bdsm::block_answer(one.answers().data(), one.moves.data(), sample_);
+      pulls[s] =
+          one.pushes[at(sample_)] + bdsm::block_answer(one.answers().data(), one.moves.data(), sample_);
     }
   }
   void moved(std::span<const double> moves) override {
@@ -234,8 +235,8 @@ class KeyInBlocks final : public Deputy {
     return x;
   }
   void set_on_key(std::size_t s, double strength) {
-    ok_ = ok_ && key_.set_strength(static_cast<int>(s / 2), static_cast<int>(s % 2), strength) ==
-                     bdsm::Status::ok;
+    ok_ = ok_ &&
+          key_.set_strength(static_cast<int>(s / 2), static_cast<int>(s % 2), strength) == bdsm::Status::ok;
   }
   void copy_states() {
     for (std::size_t s = 0; s < strings_.size(); ++s) {
@@ -302,10 +303,10 @@ class KeyInBlocks final : public Deputy {
 template <int B>
 class KeysInBlocks final : public Candidate {
  public:
-  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& resting) override {
+  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& to_throw) override {
     for (const auto& k : keys_) misses_ += k->key().misses();
     keys_.clear();
-    step_ = std::make_unique<CoupledStep<dd>>(take_over<dd>(engine, Order::as_listed, resting));
+    step_ = std::make_unique<CoupledStep<dd>>(take_over<dd>(engine, Order::as_listed, to_throw));
     if (!step_->refusal().empty()) return false;
     const auto islands = step_->islands();
     for (int i = 0; i < static_cast<int>(islands.size()); ++i) {
