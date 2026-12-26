@@ -4,7 +4,9 @@
 # INVARIANT: none of its own; it exists so that its parts have a name.
 # ENFORCED:  structural (no code).
 # SEE:       wood.py, layers.py, stack.py (what a square meter of a board resists and weighs);
-#            triangle.py (what moves in the plane); ADR-0010; docs/CODE-DOCS.md.
+#            triangle.py, mesh.py (what moves in the plane); model.py, modes.py (the equations and
+#            their solution); bindings/python/body_matrix.cpp (the C++ part); ADR-0010;
+#            docs/CODE-DOCS.md.
 """A piano's body by finite elements.
 
 A soundboard is a thin panel with ribs glued under it and bridges on top. How it moves is decided by
@@ -15,4 +17,10 @@ vibrate, in which shapes, and what each of them loses. That goes in steps, one f
     layers.py     what a square meter of a pile of layers resists and weighs
     stack.py      the pile at one place of a soundboard: bridge, panel, rib
     triangle.py   polynomials on a triangle, and the integrals of their products
+    mesh.py       a flat shape made of triangles, and the numbers of their nodes
+    model.py      the equations of motion of the whole body, and its modes near a frequency
+    modes.py      all its modes up to a frequency, slice by slice, counted
+
+The sums over thousands of triangles, and the sparse equations, are done by bdsmbody, a small module
+in C++ (bindings/python/body_matrix.cpp).
 """
