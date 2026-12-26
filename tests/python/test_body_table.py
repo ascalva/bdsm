@@ -77,10 +77,10 @@ def test_springs_under_a_board_give_the_modes_of_both_together():
     # A mode's sign is free, so its rows are compared squared, and with the face's.
     np.testing.assert_allclose(board.rows**2, (rows @ expected) ** 2, atol=1e-9)
     np.testing.assert_allclose(rows @ board.face, board.rows, atol=1e-5)
-    # What the wood takes stays what it takes, and more of the energy is now in springs without
-    # loss: every mode dies away no faster than before, by the most, and no slower than the least.
-    assert board.decay_per_s.max() <= math.pi * loss * freq.max() * (1.0 + 1e-12)
-    np.testing.assert_allclose(board.decay_per_s.sum(), math.pi * loss * freq.sum(), rtol=1e-12)
+    # A new mode is a mixture of the old ones. Each of them brings its decay with the part of the
+    # motion's energy that it has.
+    parts = (shapes.T @ expected) ** 2
+    np.testing.assert_allclose(board.decay_per_s, math.pi * loss * freq @ parts, rtol=1e-9)
 
 
 def test_springs_mix_only_the_modes_below_their_limit():
@@ -184,6 +184,21 @@ def test_the_rows_are_the_motion_under_the_strings(coarse_board):
         np.testing.assert_allclose(kept["rows"][:, 2 * count + string], flat @ along, rtol=1e-6)
 
 
+def test_slices_are_known_by_the_question(coarse_board):
+    """Another grid, another place for one string or another numbering is another question, and gets
+    slices of its own. The same question asked again is the same."""
+    _, asked, _ = coarse_board
+    moved = asked.weights.copy()
+    moved[7, 0] += 1e-9
+    others = [
+        dataclasses.replace(asked, face=asked.face[1:]),
+        dataclasses.replace(asked, weights=moved),
+        dataclasses.replace(asked, unknowns=asked.unknowns + 1),
+    ]
+    assert len({asked.name, *(other.name for other in others)}) == 4
+    assert dataclasses.replace(asked, weights=asked.weights.copy()).name == asked.name
+
+
 def test_the_give_at_rest_is_what_a_push_does(coarse_board):
     """It is symmetric, and no less than what forty modes hold of it. Pushed at one string, every
     string's place moves as the static solution says."""
@@ -210,6 +225,16 @@ def made(tmp_path_factory):
     return folder, lines, *result
 
 
+def assert_the_panel_moves_with_the_bridge(whole, motion) -> None:
+    """Under a string the panel goes up and down as the bridge's top does, in every mode: so rows
+    and face are in the same order and have the same signs and sizes."""
+    for string in (10, 100, 200):
+        away = np.linalg.norm(motion.places_m - whole["string.place_m"][string], axis=1)
+        rows = whole["port.weight"][string]
+        close = 0.1 * np.abs(rows).max()
+        np.testing.assert_allclose(motion.down[away.argmin()], rows, atol=close)
+
+
 def test_every_mode_is_in_the_table_once(coarse_board, made):
     """Two meshes, a slice of modes on each, and the bare board's modes from both without a gap: as
     many as one search finds. Then the springs behind the bridge are on them."""
@@ -225,6 +250,29 @@ def test_every_mode_is_in_the_table_once(coarse_board, made):
     # 2.5% loss, but less where springs without loss hold the bridge.
     loss = whole["mode.decay_per_s"] / (math.pi * freq)
     assert 0.018 < loss.min() < 0.024 and loss.max() < 0.0251
+
+
+def test_the_strings_behind_the_bridge_hold_it(coarse_board, made):
+    """Each is a spring, its tension over a third of its speaking length, but 6 cm at least and 30
+    at most; up and down and to the side alike. The table's modes and its give are those of the bare
+    board on these 486 springs."""
+    _, asked, (values, shapes) = coarse_board
+    whole = made[2]
+    length_m, tension_n = PIANO.pulls()
+    behind = [0.3 if m > 0.9 else 0.06 if m < 0.18 else m / 3.0 for m in length_m]
+    assert min(behind) == 0.06 and max(behind) == 0.3 and len(set(behind)) > 30
+    spring = np.tile(tension_n / np.array(behind), 2)
+    held = len(spring)
+    modes = len(whole["mode.freq_hz"])
+    rows = asked.keep(shapes[:modes])["rows"].T
+    stiffness = np.diag(values[:modes]) + (rows[:held].T * spring) @ rows[:held]
+    expected_hz = np.sqrt(np.linalg.eigvalsh(stiffness)) / (2.0 * math.pi)
+    np.testing.assert_allclose(whole["mode.freq_hz"], expected_hz, rtol=1e-6)
+    # Pushed with f, the board moves by C (f - k x) at the springs: x = (1 + C k)^-1 C f.
+    bare = asked.give_at_rest()[:held, :held]
+    given = whole["port.compliance"][:held, :held]
+    expected = np.linalg.solve(np.eye(held) + bare * spring, bare)
+    np.testing.assert_allclose(given, expected, atol=1e-6 * np.abs(expected).max())
 
 
 def test_the_arrays_of_the_table(made):
@@ -244,6 +292,7 @@ def test_the_arrays_of_the_table(made):
     np.testing.assert_allclose(motion.sides_m, [2.09, 1.44], atol=0.01)
     assert motion.down.shape == (len(motion.places_m), modes)
     assert np.all(motion.places_m > 0.0) and np.all(motion.places_m < motion.sides_m)
+    assert_the_panel_moves_with_the_bridge(whole, motion)
     # The highest strings end nearest to the hammers, and stand at the far side.
     x, y = whole["string.place_m"].T
     assert x.argmin() > 230 and y.argmax() > 230 and np.all(np.diff(y[bridge == 1]) > 0.0)
@@ -307,7 +356,7 @@ def test_with_its_air_the_board_is_slower_and_quieter(made, tmp_path):
         for t in (bare, whole)
     ]
     np.testing.assert_allclose(springs[1], springs[0], atol=1e-9 * np.abs(springs[0]).max())
-    assert np.abs(whole["mic.acceleration"]).max() > 0.0
+    assert_the_panel_moves_with_the_bridge(whole, after)
 
 
 def test_air_that_is_not_the_recipes_or_the_boards_is_refused(made, tmp_path):
