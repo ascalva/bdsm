@@ -195,8 +195,8 @@ full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 ### The microphones that one plays with, in the core, and the tool that makes their files (ADR-0007, section 13) — PR #103, #100
 
 One takes a microphone with the mouse, moves it while notes ring, and hears it move. The part of this that runs in the core is there now, and
-the program that makes the two files which it reads. No scene and no plug-in plays through it yet. On a branch of the engine session's it plays in
-the live piano already, on the live board's threads; after that the plug-in gets the piano round which one drags it.
+the program that makes the two files which it reads. No scene and no plug-in plays through it yet. The engine session's pull request #113 lets the
+live piano play through it, on the live board's threads; after that the plug-in gets the piano round which one drags it.
 
 **What** (`core/include/bdsm/`, `tools/bdsmtools/`):
 - *`output/mic_filters.hpp`*: the forces on the bridges become up to eight microphones' sound. A new table fades in within 20 ms while notes ring.
@@ -220,7 +220,7 @@ the live piano already, on the live board's threads; after that the plug-in gets
 Before the work was cut into units one microphone took 3.3 us and four 5.9, and the longest piece 150 us. In the whole live piano, with four threads
 for the strings and four for the board, the audio thread takes 0.2 to 0.5 us a sample more with microphones, with one as much as with four: 16.1
 instead of 15.7 us at rest with the dampers down, 12.3 instead of 11.9 with the pedal, 17.7 instead of 17.4 in the two buffers of a hard blow
-(the engine session, on its branch).
+(the engine session, for #113).
 
 | a table, 30 cm over the board | one thread | two | three | four |
 | --- | --- | --- | --- | --- |
