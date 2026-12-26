@@ -48,8 +48,13 @@ double most_db(int index) noexcept {
 // Off the audio thread: the piano
 // ===========================================================================================================
 
-/// The spec as the engine describes its grand; what prepare() changes in it, build() does.
-PianoSpec GrandPiano::standard_piano(double fs) noexcept { return default_piano_spec(fs); }
+/// The spec as the engine describes its grand, its strings in blocks; what prepare() changes in it, build()
+/// does.
+PianoSpec GrandPiano::standard_piano(double fs) noexcept {
+  PianoSpec spec = default_piano_spec(fs);
+  spec.blocks = true;  // 16 samples at a time (ADR-0017), or it would not keep up
+  return spec;
+}
 
 /// The piano is built only where the one there is does not fit: that takes a fifth of a second.
 Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept {
@@ -117,7 +122,7 @@ void GrandPiano::on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
   piano_->process(&now, 1, nullptr, nullptr, 0);  // no samples: it acts at the piano's present one
 }
 
-/// The four levels of the mix, as factors.
+/// The four levels of the mix, as factors, and the ten numbers that the piano itself goes by.
 void GrandPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
   const double v = decimal(value);
   switch (index) {
@@ -176,7 +181,8 @@ void GrandPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
   if (fresh_) settle_levels();
 }
 
-/// Both numbers of the lift curve, with the bite kept where the whole width has room on the pedal's way.
+/// The pedal's curve as the two parameters have it, the bite moved inwards where the curve would not fit
+/// between the pedal's ends.
 void GrandPiano::give_half_pedal() noexcept BDSM_NONBLOCKING {
   LiftCurve curve = half_pedal_;
   const double half = 0.5 * curve.width;  // at most half the travel: the parameter ends at 1

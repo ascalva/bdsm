@@ -150,7 +150,7 @@ class GrandPiano final : public Engine {
   void on_reset() noexcept BDSM_NONBLOCKING override;
   /// A message for the piano, which acts on it at its present sample.
   void on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING override;
-  /// A level begins to move to where its parameter wants it. The other parameters are only kept.
+  /// A level begins to move to where its parameter wants it; anything else is the piano's, from now on.
   void on_param(int index, float value) noexcept BDSM_NONBLOCKING override;
   /// The next n samples of the piano, at most a sub-block, mixed into both channels (the overview's "The
   /// mix"). in_l, in_r: the sidechain, or null.

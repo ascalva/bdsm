@@ -104,6 +104,7 @@ int g_described = 0;
 PianoSpec few_keys(double fs) noexcept {
   ++g_described;
   PianoSpec spec = bdsm::default_piano_spec(fs);
+  spec.blocks = true;
   for (int k = 0; k < PianoSpec::kKeys; ++k)
     spec.keys[k].present =
         std::find(kNotes.begin(), kNotes.end(), PianoSpec::kLowestNote + k) != kNotes.end();
