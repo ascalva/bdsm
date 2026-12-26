@@ -22,6 +22,7 @@ Subpackages:
                program that measures how finely each key's hammer contact must be stepped
     fem        the modes of vibrating bodies; today the Python reference of the analytic soundboard
                the piano stands on, later finite elements (milestone M10, materials and calibration)
+    air        the air around a body: what it pushes back, and how it gets into the body's modes
     impedance  still empty: the bores of wind instruments (milestone M9, winds)
     calibrate  still empty: fitting the models to recordings (milestone M10)
 

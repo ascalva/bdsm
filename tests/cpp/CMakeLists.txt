@@ -543,6 +543,9 @@ bdsm_add_test(test_damper_pair test_damper_pair.cpp)
 # against the step in 32 digits, CBString and the whole piano.
 bdsm_add_test(test_block_strings test_block_strings.cpp)
 target_link_libraries(test_block_strings PRIVATE bdsm_rt_probe)  # T5's hook
+# The same with a damper on them (junctions/block_damper.hpp, resonators/block_touch.hpp; ADR-0017 A.2).
+bdsm_add_test(test_block_dampers test_block_dampers.cpp)
+target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
 bdsm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.
