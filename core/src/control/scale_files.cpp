@@ -10,8 +10,9 @@
 // SEE:       scale_files.hpp (the two formats, and why there are limits).
 //
 // From the outside in: a text is a row of lines (Lines leaves out the comments), a value is the first word of
-// its line, and a word is a number of one of three kinds, whole, decimal or a ratio. A reader is then a list
-// of what the lines must hold, in their order, and returns at the first one that does not.
+// its line (without a remark that sticks to it), and it is a number of one of three kinds, whole, decimal or
+// a ratio. A reader is then a list of what the lines must hold, in their order, and returns at the first one
+// that does not.
 
 #include "bdsm/control/scale_files.hpp"
 
@@ -76,6 +77,22 @@ std::string_view first_word(std::string_view line) noexcept {
   while (length < line.size() && !is_blank(line[length])) ++length;
   line.remove_suffix(line.size() - length);
   return line;
+}
+
+/// The value on a line: its first word, without a remark that sticks to it, as in "700.0cents". What sticks
+/// to a number is a remark when it begins with a mark that opens one, or holds neither a digit nor a sign.
+/// Any other could be more of the number, as in "701,955" or "1.4e-14": then the word is given whole, and the
+/// readers of numbers decide.
+std::string_view value_on(std::string_view line) noexcept {
+  const std::string_view word = first_word(line);
+  std::string_view behind = word;
+  behind.remove_prefix(std::min(word.find_first_not_of("0123456789+-./"), word.size()));
+  if (behind.empty() || behind.size() == word.size()) return word;  // a number alone, or none
+  const bool opened = std::string_view("!#;([{=").find(behind.front()) != std::string_view::npos;
+  if (!opened && behind.find_first_of("0123456789+-") != std::string_view::npos) return word;
+  std::string_view value = word;
+  value.remove_suffix(behind.size());
+  return value;
 }
 
 /// Whether nothing but blanks follows, up to the end of the text. (A copy looks ahead.)
@@ -209,10 +226,10 @@ const char* read_ratio(std::string_view word, double& ratio) noexcept {
   return nullptr;
 }
 
-/// The step on a line, in cents: the first word with a point in it is a number of cents, any other a ratio.
-/// What is wrong with it, or null.
+/// The step on a line, in cents: a value with a point in it is a number of cents, any other a ratio. What is
+/// wrong with it, or null.
 const char* read_step(std::string_view line, double& cents) noexcept {
-  const std::string_view word = first_word(line);
+  const std::string_view word = value_on(line);
   if (word.empty()) return "a step is missing: the line is empty";
   if (word.find('.') != std::string_view::npos) {
     if (!read_decimal(word, cents)) return "a step with a point in it must be a number of cents";
@@ -262,7 +279,7 @@ TextFault read_pattern(Lines& lines, KeyMap& map) noexcept {
   for (int i = 0; i < map.size; ++i) {
     map.entry[i] = KeyMap::kSilent;
     if (!lines.next(line)) continue;
-    const std::string_view word = first_word(line);
+    const std::string_view word = value_on(line);
     if (word.empty()) {
       // Empty lines at the end of a file are nothing. Between two entries one could be a key that was
       // forgotten, or be there by mistake, and the entries behind it would lie on other keys.
@@ -365,7 +382,7 @@ TextFault read_scl(std::string_view text, Scale& scale) noexcept {
   // 1. The description, whatever it says.
   if (!lines.next(line)) return {"the text has no line that describes the scale", lines.number()};
   // 2. The number of steps.
-  if (!lines.next(line) || !read_int(first_word(line), 0, std::numeric_limits<int>::max(), read.steps))
+  if (!lines.next(line) || !read_int(value_on(line), 0, std::numeric_limits<int>::max(), read.steps))
     return {"below the description must stand the number of steps", lines.number()};
   if (read.steps < 1) return {"a scale needs at least one step, its period", lines.number()};
   if (read.steps > Scale::kMaxSteps) return {"the scale has more than 2048 steps", lines.number()};
@@ -391,18 +408,18 @@ TextFault read_kbm(std::string_view text, KeyMap& map) noexcept {
   // 1. Five whole numbers.
   int reference_line = 0;
   for (const HeadLine& head : kHead) {
-    if (!lines.next(line) || !read_int(first_word(line), head.least, head.most, read.*head.field))
+    if (!lines.next(line) || !read_int(value_on(line), head.least, head.most, read.*head.field))
       return {head.fault, lines.number()};
     if (head.field == &KeyMap::last && read.last < read.first)
       return {"the last key that is tuned lies below the first", lines.number()};
     reference_line = lines.number();  // the fifth line's when the loop is over
   }
   // 2. The frequency and the formal octave.
-  if (!lines.next(line) || !read_decimal(first_word(line), read.reference_hz) ||
+  if (!lines.next(line) || !read_decimal(value_on(line), read.reference_hz) ||
       !(std::isfinite(read.reference_hz) && read.reference_hz > 0.0))
     return {"a map's sixth value is the reference key's frequency in hertz, above 0", lines.number()};
   if (!lines.next(line) ||
-      !read_int(first_word(line), -KeyMap::kMaxDegree, KeyMap::kMaxDegree, read.octave_degrees))
+      !read_int(value_on(line), -KeyMap::kMaxDegree, KeyMap::kMaxDegree, read.octave_degrees))
     return {"a map's seventh value is the degree of the formal octave, a whole number", lines.number()};
   // 3. The pattern.
   if (const TextFault fault = read_pattern(lines, read)) return fault;

@@ -133,6 +133,11 @@ def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
             apply(key, one, path)
 
 
+def _listed(keys: list[int]) -> str:
+    """MIDI notes in a row, for a sentence."""
+    return ", ".join(map(str, keys))
+
+
 def _tune(spec: Any, tuning: dict[str, Any] | None) -> None:
     """The strings' tensions, by the scene's tuning; without one they stay as the piano's tables and
     the scene's strings have them. Says on stderr which keys are left out, and which strings bear
@@ -181,15 +186,23 @@ def _tune(spec: Any, tuning: dict[str, Any] | None) -> None:
     except ValueError as e:
         raise SceneError(f"{where}: {e}") from None
 
-    left_out = [str(21 + i) for i, hz in enumerate(tuned["hz"]) if np.isnan(hz)]
-    if left_out:
-        print(f"bdsmrender: note: no pitch for the keys {', '.join(left_out)}", file=sys.stderr)
+    left_out = [21 + i for i, hz in enumerate(tuned["hz"]) if np.isnan(hz)]
+    without = [key for key in left_out if np.isnan(pitches.hz[key])]
+    beyond = [key for key in left_out if key not in without]
+    if without:
+        print(f"bdsmrender: note: no pitch for the keys {_listed(without)}", file=sys.stderr)
+    if beyond:
+        print(
+            f"bdsmrender: note: the keys {_listed(beyond)} are left out: their strings cannot have "
+            "the pitch, at any tension or at this sample rate",
+            file=sys.stderr,
+        )
     share, limit = tuned["strength_share"], bdsmcore.STRENGTH_WARNING
-    too_taut = [str(21 + i) for i in np.flatnonzero(share > limit)]
+    too_taut = [21 + int(i) for i in np.flatnonzero(share > limit)]
     if too_taut:
         most = int(np.nanargmax(share))
         print(
-            f"bdsmrender: note: the strings of the keys {', '.join(too_taut)} are pulled with more "
+            f"bdsmrender: note: the strings of the keys {_listed(too_taut)} are pulled with more "
             f"than {limit:.0%} of what their wires bear, key {21 + most} with {share[most]:.0%}: "
             "real ones would soon break",
             file=sys.stderr,

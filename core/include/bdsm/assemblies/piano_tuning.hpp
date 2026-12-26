@@ -79,7 +79,9 @@ struct TunedPiano {
   /// The share of its wire's strength that the tautest of a key's strings bears; NaN for a key left out. From
   /// kStrengthWarning on it is worth a word.
   double strength_share[kKeys];
-  StringDemand demand;  ///< how far the pitches lie from those that the strings were made for
+  /// How far the strings go from the pitches that they were made for: of each key the one that goes farthest,
+  /// with the offset of the key and its own.
+  StringDemand demand;
 
   /// No key is tuned yet.
   TunedPiano() noexcept {

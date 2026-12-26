@@ -134,6 +134,14 @@ TEST_CASE("a scale's text", "[tuning][files]") {
   CHECK(cents_of(" \t 100.0\tC#") == 100.0);
   CHECK(cents_of("5/4   E\\") == 1200.0 * std::log2(1.25));
   CHECK(cents_of("1.4210854715202004e-14") == 1.4210854715202004e-14);  // as programs print a step that is 0
+  // Nor does it when it sticks to the value, as long as it could not be more of the number.
+  for (const char* remark :
+       {"cents", "C#", ",", "e", "\xC2\xA2", "!2", "#5", ";2", "(5th)", "[2]", "{2}", "=G4"}) {
+    CHECK(cents_of(std::string("700.0") + remark) == 700.0);
+    CHECK(cents_of(std::string("5/4") + remark) == 1200.0 * std::log2(1.25));
+  }
+  CHECK(cents_of("+100.0cents") == 100.0);
+  CHECK(cents_of("5/4(pure.)") == 1200.0 * std::log2(1.25));  // a point in a remark makes no cents of a ratio
   // The 53rd fifth: more digits than any integer of the machine holds.
   CHECK(std::fabs(cents_of("19383245667680019896796723/19342813113834066795298816") - 3.6150458) < 1e-6);
 
@@ -167,6 +175,7 @@ TEST_CASE("the same scale in other files", "[tuning][files]") {
   read("\n2\n700.0\n2/1\n");          // an empty description
   read("Zw\xF6lf\n2\n700.0\n2/1\n");  // ... and one in an old alphabet
   read("two steps\n2 steps\n!\n700.0 a fifth\n! ...\n2/1 the period\nnothing of this is read\n");
+  read("two steps\n2(steps)\n700.0{a fifth}\n2/1octave\n");
 }
 
 // The seven values, the pattern, the keys that play nothing, and the ones that are left out.
@@ -182,6 +191,13 @@ TEST_CASE("a map's text", "[tuning][files]") {
   CHECK(map.octave_degrees == 12);
   for (int i = 0; i < 12; ++i) CHECK(map.entry[i] == (i == 2 ? KeyMap::kSilent : i));
   CHECK(bdsm::invalid_field(map) == nullptr);
+  // Remarks that stick to the values, as in a scale.
+  KeyMap remarked = other_map();
+  REQUIRE_FALSE(bdsm::read_kbm(
+      "12(keys)\n0!\n127!\n60(C4)\n69(A4)\n440.0Hz\n12(octave)\n0(C)\n1\nx\n3,\n4\n5\n6\n7\n8\n"
+      "9\n10\n11B\n",
+      remarked));
+  CHECK(same(map, remarked));
 
   // Fewer entries than keys, with empty lines at the end of the file: the rest plays nothing.
   REQUIRE_FALSE(bdsm::read_kbm("5\n10\n100\n60\n60\n261.625565 Hz\n-7\n0\n-2\n\n \n\n", map));
@@ -314,11 +330,16 @@ TEST_CASE("a damaged text is refused, names its line, and what was there stays",
           {one + "-.\n", 3, "number of cents"},
           {one + "--1.0\n", 3, "number of cents"},
           {one + "1.2.3\n", 3, "number of cents"},
-          {one + "1.0e\n", 3, "number of cents"},
           {one + "1.0e+\n", 3, "number of cents"},
+          {one + "1.0e-\n", 3, "number of cents"},
           {one + "1.0e2.0\n", 3, "number of cents"},
           {one + "0x1.8p3\n", 3, "number of cents"},
-          {one + "1200.0cents\n", 3, "number of cents"},
+          // What sticks to a number and could be more of it.
+          {one + "701.9x5\n", 3, "number of cents"},
+          {one + "1'200.0\n", 3, "number of cents"},
+          {one + "1200.0-cents\n", 3, "number of cents"},
+          {one + "3:2\n", 3, "point (cents) or a ratio"},
+          {one + "2^1/2\n", 3, "point (cents) or a ratio"},
           {one + "130000.0\n", 3, "100 octaves"},
           {one + "1.0e99\n", 3, "100 octaves"},
           {one + "1.0e99999999999999999999\n", 3, "100 octaves"},

@@ -35,6 +35,8 @@ TWELVE_KEYS = b"! a map\n12\n0\n127\n60\n69\n440.0\n12\n0\n1\nx\n3\n4\n5\n6\n7\n
 
 WHOLE = re.compile(rb"[+-]?[0-9]+")
 DECIMAL = re.compile(rb"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?")
+# A number with a remark that sticks to it: behind a mark anything, else no more digits or signs.
+WITH_REMARK = re.compile(rb"([0-9+\-./]+)([!#;(\[{=].*|[^0-9+\-]*)", re.DOTALL)
 
 
 def content_lines(text: bytes) -> list[bytes]:
@@ -47,8 +49,11 @@ def content_lines(text: bytes) -> list[bytes]:
 
 
 def words(line: bytes) -> list[bytes]:
-    """A line's words, between spaces and tabs."""
-    return [word for word in re.split(rb"[ \t]+", line) if word]
+    """A line's words, between spaces and tabs; the first without a remark that sticks to it."""
+    first, *rest = [word for word in re.split(rb"[ \t]+", line) if word] or [b""]
+    if remark := WITH_REMARK.fullmatch(first):
+        first = remark[1]
+    return [first, *rest] if first else []
 
 
 def whole(line: bytes, least: int, most: int) -> int:
@@ -61,7 +66,7 @@ def whole(line: bytes, least: int, most: int) -> int:
 
 def step_cents(line: bytes) -> float:
     """One step of a scale in cents."""
-    word, *rest = words(line)
+    word = words(line)[0]
     if b"." in word:
         if not DECIMAL.fullmatch(word):
             raise ValueError(word)
@@ -70,7 +75,7 @@ def step_cents(line: bytes) -> float:
         above, *below = word.split(b"/")
         if len(below) > 1 or not all(WHOLE.fullmatch(part) for part in (above, *below)):
             raise ValueError(word)
-        if rest and rest[0].startswith(b"/"):
+        if re.match(rb"[ \t]*[0-9+\-/]+[ \t]+/", line):
             raise ValueError("blanks in a ratio")
         numerator, denominator = int(above), int(below[0]) if below else 1
         if numerator <= 0 or denominator <= 0:
@@ -153,6 +158,10 @@ def test_two_readers_agree_on_damaged_texts():
     chance = random.Random(20261226)
     texts = [MEANTONE, TWELVE_KEYS, b"x\r\n3\r\n9/8\r\n3/2\r\n2\r\n", b"y\n2\n-5.\n1.2e3\n"]
     texts += [b"4\n0\n127\n60\n70\n400.0\n6\n0\n1\n3\n4\n", b"0\n0\n127\n60\n59\n246.941651\n0\n"]
+    texts += [
+        b"z\n2(steps)\n700.0cents\n2/1!the period\n",
+        b"3(keys)\n0\n127\n60\n60\n9.Hz\n3\n0\n1a\nx\n",
+    ]
     read = {"scl": 0, "kbm": 0}
     for _ in range(3000):
         text = damaged(chance, texts)

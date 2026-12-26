@@ -79,9 +79,10 @@ int tuned_substep_count(int midi_note, double fs, double cents) noexcept {
   if (!has_key(midi_note) || !(fs > 0.0)) return 1;
   if (std::isnan(cents)) return kSubstepTableKMax;
   constexpr int kLast = kSubstepTablePitches - 1;
+  constexpr int kUsual = kLast / 2;  // the usual pitch, in the middle
   // Where the pitch lies among the table's, 0 to kLast, and the pitches next to it. One that misses a pitch
   // of the table by a rounding is that one: it was measured, and its neighbours have no say.
-  const double at = std::clamp(kLast / 2 + cents / kSubstepTableStepCents, 0.0, static_cast<double>(kLast));
+  const double at = std::clamp(kUsual + cents / kSubstepTableStepCents, 0.0, static_cast<double>(kLast));
   int from = static_cast<int>(std::floor(at + 1e-6));
   int to = static_cast<int>(std::ceil(at - 1e-6));
   if (from != to) {

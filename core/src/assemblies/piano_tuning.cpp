@@ -53,6 +53,18 @@ double mean_detune(const StringKeySpec& key) noexcept {
   return sum / key.unison;
 }
 
+/// How far the string lies beside its key's pitch that has to go farthest [cent], when that pitch itself lies
+/// `away` from the strings'. In a unison that is spread wide this is the outermost one.
+double farthest_offset(const StringKeySpec& key, double away) noexcept {
+  const double mean = mean_detune(key);
+  double farthest = key.detune_cents[0] - mean;
+  for (int j = 1; j < key.unison; ++j) {
+    const double offset = key.detune_cents[j] - mean;
+    if (std::fabs(away + offset) > std::fabs(away + farthest)) farthest = offset;
+  }
+  return farthest;
+}
+
 /// Whether the engine can build a string with this tension: one that is taut, with a first partial that the
 /// sample rate leaves room for.
 bool can_sound(const StringPhysics& string, double fs) noexcept {
@@ -61,9 +73,10 @@ bool can_sound(const StringPhysics& string, double fs) noexcept {
 
 /// What a key's strings need.
 struct KeyTensions {
-  double tension_n[StringKeySpec::kMaxUnison] = {};  ///< each string's tension, those not in use too
-  double strength_share = 0.0;                       ///< of the tautest in use
-  bool sounds = false;                               ///< false: one of them cannot have the pitch
+  /// Each string's tension, those not in use too, without its own offset: the build puts that on.
+  double tension_n[StringKeySpec::kMaxUnison] = {};
+  double strength_share = 0.0;  ///< of the tautest in use
+  bool sounds = false;          ///< false: one of them cannot have the pitch
 };
 
 /// Bring the strings of a key to hz, each beside it by its own offset.
@@ -78,8 +91,9 @@ KeyTensions key_tensions(const StringKeySpec& key, double hz, double fs) noexcep
     string.tension_n = string_tension_for_f1(string, f1_hz);
     found.tension_n[j] = string.tension_n;
     if (j >= key.unison) continue;  // tuned too, for a unison that is widened later, but it decides nothing
-    found.sounds = found.sounds && can_sound(string, fs);
-    found.strength_share = std::fmax(found.strength_share, string_strength_share(string));
+    const StringPhysics built = string_detuned(string, key.detune_cents[j]);
+    found.sounds = found.sounds && can_sound(built, fs);
+    found.strength_share = std::fmax(found.strength_share, string_strength_share(built));
   }
   return found;
 }
@@ -124,10 +138,15 @@ Status tune_piano(PianoSpec& spec, const PianoTuning& tuning, TunedPiano& tuned)
   for (const PianoKeySpec& key : spec.keys)
     if (!counts_right(key.key)) return Status::invalid_argument;
 
-  // 1. How far it is, by the scale and the player's offsets. The stretch does not count: the strings
-  // themselves ask for it.
+  // 1. How far it is, by the scale and the offsets of each key and each string. The stretch does not count:
+  // the strings themselves ask for it.
   KeyPitches asked = tuning.pitches;
-  for (int i = 0; i < kKeys; ++i) asked.hz[PianoSpec::kLowestNote + i] *= ratio_of(tuning.key_cents[i]);
+  for (int i = 0; i < kKeys; ++i) {
+    const int note = PianoSpec::kLowestNote + i;
+    asked.hz[note] *= ratio_of(tuning.key_cents[i]);
+    const double away = 1200.0 * std::log2(asked.hz[note] / midi_note_hz(note));
+    asked.hz[note] *= ratio_of(farthest_offset(spec.keys[i].key, away));
+  }
   tuned.demand = string_demand(asked);
   if (!tuned.demand.strings_stay() && !tuning.keep_strings) return Status::invalid_argument;
 
