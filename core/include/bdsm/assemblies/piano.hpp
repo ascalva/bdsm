@@ -212,6 +212,7 @@
 #include "bdsm/fp.hpp"
 #include "bdsm/junctions/cluster.hpp"
 #include "bdsm/junctions/cluster_blocks.hpp"
+#include "bdsm/junctions/cluster_blocks_job.hpp"
 #include "bdsm/junctions/substep.hpp"
 #include "bdsm/resonators/cb_string.hpp"
 #include "bdsm/resonators/modal_bank.hpp"
@@ -505,10 +506,14 @@ class Piano {
   template <rt::WaitPolicy Wait>
   Status bind_executor(rt::Executor& executor) noexcept {
     if (!ready_) return Status::not_ready;
-    return bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_);
+    if (const Status s = bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_); s != Status::ok) return s;
+    return blocks_.ready() ? block_jobs_.template bind<Wait>(executor) : Status::ok;
   }
   /// process() steps serially again. Waits until the executor's workers have left the last job.
-  void unbind_executor() noexcept { cluster_.unbind_executor(); }
+  void unbind_executor() noexcept {
+    cluster_.unbind_executor();
+    block_jobs_.unbind();
+  }
   /// process() runs through jobs.
   [[nodiscard]] bool executor_bound() const noexcept BDSM_NONBLOCKING {
     return cluster_.executor_bound_with(&hooks_);
@@ -633,6 +638,7 @@ class Piano {
   /// the least (board_blocks.hpp, "What it costs, and when it pays"); the strings' are 16 (ADR-0017 3.3).
   using BoardInBlocks = BoardBlocks<4>;
   using Blocks = ClusterBlocks<T, BoardInBlocks, 16>;
+  using BlockJobs = ClusterBlocksJob<T, BoardInBlocks, 16>;  ///< a calm tick of them, shared among threads
 
   static constexpr int kMaxElements = BridgeKey<T>::kMaxElements;  ///< high-band elements at most
   static constexpr int kPolarizations = 2;                         ///< vertical, horizontal
@@ -768,6 +774,7 @@ class Piano {
           b += Blocks::string_bytes(piano_bank_modes(strings.at(k, i, pol), spec.fs),
                                     ks.substeps > 0 ? ks.substeps : 1, ks.damper.ports());
     }
+    if (spec.max_participants > 0) b += BlockJobs::required_bytes(z.strings, spec.max_participants);
     return b;
   }
 
@@ -1152,6 +1159,8 @@ class Piano {
     if (!spec_.blocks) return Status::ok;
     if (Status s = board_blocks_.init(arena, BridgeSource<T>(board_, d)); s != Status::ok) return s;
     const Status s = blocks_.init(arena, cluster_, board_blocks_);
+    if (s == Status::ok && spec_.max_participants > 0)
+      return block_jobs_.init(arena, blocks_, spec_.max_participants);
     return s == Status::invalid_argument ? Status::ok : s;
   }
   /// The damper driver over the control layer's dampers, each engaged on every string of its key.
@@ -1480,8 +1489,7 @@ class Piano {
   /// string or moves a damper, and nobody asks for what only the step by itself can tell.
   [[nodiscard]] bool calm(const PianoTelemetry* tel, int count) const noexcept BDSM_NONBLOCKING {
     if (count != kControlPeriod || samples_to_tick(cluster_.sample_time()) != kControlPeriod) return false;
-    if ((in_flight_[0] | in_flight_[1]) != 0 || cluster_.staged_strings() > 0 || executor_bound())
-      return false;
+    if ((in_flight_[0] | in_flight_[1]) != 0 || cluster_.staged_strings() > 0) return false;
     return tel == nullptr ||
            (key_of(tel->note) < 0 && tel->energy == nullptr && tel->balance_error == nullptr);
   }
@@ -1490,13 +1498,17 @@ class Piano {
   bool play_blocks(double (*mix)[kControlPeriod], const PianoTelemetry* tel,
                    int offset) noexcept BDSM_NONBLOCKING {
     if (!blocks_.inside() && !blocks_.enter()) return false;
-    for (int first = 0; first < kControlPeriod; first += Blocks::kBlock)
-      blocks_.run([&](int m) noexcept BDSM_NONBLOCKING {
-        step_network<false>(board_blocks_.element_drive());
-        double p[kMaxBoardMics] = {};
-        for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
-        mix_sample(p, mix, first + m, tel, offset + first + m);
-      });
+    const auto after = [&](int s) noexcept BDSM_NONBLOCKING {
+      step_network<false>(board_blocks_.element_drive());
+      double p[kMaxBoardMics] = {};
+      for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
+      mix_sample(p, mix, s, tel, offset + s);
+    };
+    if (!executor_bound() ||
+        block_jobs_.run(kControlPeriod, jobs_.participants,
+                        static_cast<std::uint64_t>(cluster_.sample_time()), after) != Status::ok)
+      for (int first = 0; first < kControlPeriod; first += Blocks::kBlock)
+        blocks_.run([&](int m) noexcept BDSM_NONBLOCKING { after(first + m); });
     cluster_.set_sample_time(cluster_.sample_time() + kControlPeriod);
     return true;
   }
@@ -1805,6 +1817,7 @@ class Piano {
   DamperDriver<T> dampers_;           ///< the dampers, by control-layer index
   BoardInBlocks board_blocks_;        ///< the board in blocks (built where the spec asks for it)
   mutable Blocks blocks_;             ///< the strings in blocks; mutable: a query may have to settle them
+  BlockJobs block_jobs_;              ///< a calm tick shared among threads
   ControlLayer control_;              ///< MIDI, pedals, ticks
   CaseNoise<T> case_;                 ///< the case and the action's impacts
   Key keys_[kKeys];                   ///< the keys

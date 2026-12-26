@@ -182,7 +182,11 @@ struct ClusterBlockAudit {
 /// memory. After a change of the plan's constants (a string retuned, a weight) init it again. One thread at a
 /// time; everything but init is real-time safe.
 template <class T, class Body, int B>
+class ClusterBlocksJob;  // cluster_blocks_job.hpp: a tick of blocks shared among threads
+
+template <class T, class Body, int B>
 class ClusterBlocks {
+  friend class ClusterBlocksJob<T, Body, B>;
   static_assert(BodyInBlocks<Body, T>);
   static_assert(kControlPeriod % B == 0 && B % Body::kSamples == 0,
                 "the body's blocks divide a block, and blocks divide a control tick");
