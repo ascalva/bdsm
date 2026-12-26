@@ -1208,22 +1208,27 @@ TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[bl
   CHECK((a.board[1] == b.board[1]));
 }
 
-/// The same with a hammer in the air, whose strings then stand in the middle of a block of their own. The
-/// next time that key is struck inside a block, on strings that another key has set going under their
-/// damper, it must feel the damper in the samples before the blow. (Found by the pools session on
-/// 2026-12-25: the damper was refused, because the table was still at the block from before the reset.)
+/// The same with a hammer in the air, before, in and behind its contact: the strings of its key then stand in
+/// the middle of a block of their own that nobody closes any more. The next blow on that key, inside a block
+/// and on strings that ring along under their damper, must find the damper on them in the samples before it,
+/// and the piano gives a new one's bits. (Found by the pools session on 2026-12-25, by playing a performance
+/// twice: the damper was refused, because the table was still at the block from before the reset.)
 TEST_CASE("A reset with a hammer in the air leaves nothing behind in the blocks", "[blocks][piano]") {
-  OwnedPiano p(with_blocks(piano_of({21, 36})));
+  const bdsm::PianoSpec spec = with_blocks(piano_of({48, 60}));
+  OwnedPiano used(spec), fresh(spec);
+  const int in_the_air = GENERATE(5, 40, 150);  // samples since the blow
   const bool sound_off = GENERATE(false, true);
-  std::vector<Event> notes{note_on(0, 36, 100), note_on(1500, 21, 100)};
-  if (sound_off) notes.push_back({2200, {0xB0, 120, 0}});
-  const int n = kFull ? 2210 : 1700;
-  const Played first = play(*p.piano, notes, n);
-  CHECK(p->in_flight(p->key_of(21)) == !sound_off);
-  p->reset();
-  const Played again = play(*p.piano, notes, n);
-  CHECK((again.board[0] == first.board[0]));
-  CHECK((again.board[1] == first.board[1]));
+  CAPTURE(in_the_air, sound_off);
+  (void)play(*used.piano, {note_on(103, 60, 100)}, 103 + in_the_air);
+  REQUIRE(used->in_flight(used->key_of(60)));
+  if (sound_off) used->clear();
+  used->reset();
+  const std::vector<Event> notes{note_on(0, 48, 110), note_on(1609, 60, 100), note_off(2400, 60)};
+  const int n = kFull ? 6400 : 2400;
+  const Played a = play(*used.piano, notes, n), b = play(*fresh.piano, notes, n);
+  CHECK(b.in_blocks == n);
+  CHECK((a.board[0] == b.board[0]));
+  CHECK((a.board[1] == b.board[1]));
 }
 
 /// clear() and reset() bring back a piano whose motion is no longer made of numbers (piano.hpp promises it),
