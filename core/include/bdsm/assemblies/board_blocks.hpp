@@ -682,6 +682,8 @@ class BoardBlocks {
   template <class T>
   void load(const ModalBank<T>& bank) noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < modes_; ++i) set_mode_state(i, bank.position(i), bank.velocity(i));
+    // The places that fill up the last part are inert, but a push that was no number has reached them too.
+    for (int i = modes_; i < parts_ * kPart; ++i) set_mode_state(i, 0.0, 0.0);
     for (int k = 0; k < elements(); ++k) {
       element_[kPlace][at(k)] = bank.element_position(k);
       element_[kSpeed][at(k)] = bank.element_velocity(k);
