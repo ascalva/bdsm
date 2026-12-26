@@ -291,8 +291,8 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
 // blocks of every instance. Up to six are compared therefore, and no two begin at the same moment of the
 // timers. Linux counts by thread and needs none of this.) The first instance of all, whose code has run
 // nowhere in this process yet, takes no fault either, since its prepare has read the binary's pages: checked
-// where faults are counted by thread, and printed on macOS, where another thread's could be among them (none
-// so far, here and in CI).
+// where faults are counted by thread, if the kernel left the memory alone meanwhile (rt_probe.hpp), and
+// printed on macOS, where another thread's could be among them (none so far, here and in CI).
 TEST_CASE("T5 every thread of BDSM Piano's blocks", "[plugin][pool][rt][T5]") {
   std::vector<std::string> modes{"realtime-normal"};
   if (realtime_granted()) modes.push_back("realtime");
@@ -329,7 +329,9 @@ TEST_CASE("T5 every thread of BDSM Piano's blocks", "[plugin][pool][rt][T5]") {
             return run;
           },
           5);
-      for (const ThreadCounts& t : all.fresh().threads) {
+      for (std::size_t q = 0; q < all.fresh().threads.size(); ++q) {
+        const ThreadCounts& t = all.fresh().threads[q];
+        INFO(all.fresh().text[q] << "; pages that the kernel moved meanwhile: " << all.fresh().moved);
         if (Probe::exact_faults() && t.faults >= 0) CHECK(t.faults == 0);
       }
       if (Probe::task_wide_counts() && all.fresh().window.measured) {
@@ -339,10 +341,11 @@ TEST_CASE("T5 every thread of BDSM Piano's blocks", "[plugin][pool][rt][T5]") {
       const RtRun& first = all.runs.front();
       const bool in_windows = Probe::task_wide_counts();
       if (Probe::exact_faults() && (!in_windows || first.window.windows > 0)) {
-        long faults = in_windows ? first.window.faults : 0;
-        for (const ThreadCounts& t : first.threads) faults += std::max(t.faults, 0L);
-        WARN(text << ": " << faults << " page faults in the first instance's " << first.blocks << " blocks");
-        if (!in_windows) CHECK(faults == 0);
+        const long faults = in_windows ? first.window.faults : first.faults();
+        const bool ours = faults == 0 || first.moved == 0;  // else they may be the kernel's
+        WARN(text << ": " << faults << " page faults in the first instance's " << first.blocks << " blocks"
+                  << (ours ? "" : ", not judged: the kernel moved pages of memory meanwhile"));
+        if (!in_windows && ours) CHECK(faults == 0);
       }
     }
   }
