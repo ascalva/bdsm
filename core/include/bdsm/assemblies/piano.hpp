@@ -171,8 +171,9 @@
 // the bridge and its damper, and then it can be taken 16 samples at a time. Of a string that is being struck
 // only what happens under the felt has to be followed more closely than that. This costs a quarter of the
 // step above, while all strings ring as well as with every damper down: a string whose damper rests on it
-// goes by the partials that it has together with the felt (PianoSpec::own_partials). The piano keeps tables of
-// the strings, the hammers and the board for that (blocks_, board_blocks_), and plays all its music with them:
+// goes by the partials that it has together with the felt (PianoSpec::own_partials). The piano keeps tables
+// of the strings, the hammers and the board for that (blocks_, board_blocks_), and plays all its music with
+// them:
 //
 //   the first control tick   the motion goes from the cluster into the tables (ClusterBlocks::enter), hammers
 //                            in flight included
@@ -302,8 +303,9 @@ struct PianoBooks {
   double thrown = 0.0;      ///< hammers' kinetic energy at their throws, less what each throw took away [J]
   double caught = 0.0;      ///< hammers' kinetic energy at their catches (part of it into the case) [J]
   double cleared = 0.0;     ///< what clears discarded (all sound off), the case's own energy apart [J]
-  double slept = 0.0;       ///< what it held when it fell asleep: lost then, all at once [J]. In blocks a
-                            ///< little more (look()), where some 1e-17 J count as silence
+  double slept = 0.0;       ///< what it held when it fell asleep: lost then, all at once [J]. In blocks an
+                            ///< audited call books that; any other a little more (look()), where some
+                            ///< 1e-17 J count as silence
   double dissipated = 0.0;  ///< the cluster's losses: strings, board, felts, dampers, high band [J]
   double high_band = 0.0;   ///< of it, the board's high-band elements [J]
   double dampers = 0.0;     ///< of it, the dampers [J]
@@ -972,8 +974,9 @@ class Piano {
     return b + 16 * Arena::kAlign;
   }
 
-  /// The spec wants blocks, and there is a board in blocks to put under the strings: this type's own (`Below`),
-  /// which a live piano makes from its live board and any other from the simplified one. A full board has none.
+  /// The spec wants blocks, and there is a board in blocks to put under the strings: this type's own
+  /// (`Below`), which a live piano makes from its live board and any other from the simplified one. A full
+  /// board has none.
   static bool asks_for_blocks(const PianoSpec& spec, const Ground& g) noexcept {
     return spec.blocks && (kLive ? g.live != nullptr : g.full == nullptr);
   }
@@ -1606,7 +1609,9 @@ class Piano {
 
   /// A control tick (ControlLayer's on_tick), before the sample it falls on: every damper's engagement for
   /// the next kControlPeriod samples (the step commits those that changed; asleep there is none, and they are
-  /// committed here), the pedals' landings, and at every hold_ticks_-th tick a look at what is left.
+  /// committed here), the pedals' landings, and at every hold_ticks_-th tick a look at what is left. Audit:
+  /// that of the call.
+  template <bool Audit>
   void tick(const ControlFrame& f) noexcept BDSM_NONBLOCKING {
     const int n = f.num_dampers < dampers_.dampers() ? f.num_dampers : dampers_.dampers();
     for (int d = 0; d < n; ++d) {
@@ -1621,7 +1626,7 @@ class Piano {
       soon = soon || (spec_.control.pedals[i].role == PedalRole::lift && f.pedal_goal[i] > 0.0);
     blocks_.expect_dampers(soon);
     if (has_case_ && spec_.pedal_lyre) land_pedals(f);
-    if (!asleep_ && spec_.sleep && --look_in_ <= 0) look();
+    if (!asleep_ && spec_.sleep && --look_in_ <= 0) look<Audit>();
     // No step commits what a sleeping piano's dampers were given, from the tick on at which it falls asleep.
     if (asleep_) (void)cluster_.apply_host_updates();
   }
@@ -1643,7 +1648,9 @@ class Piano {
   /// (piano_sleep.hpp, "The filter between them"). The energy takes a pass over every mode, so it is asked
   /// for only when nothing plainer says that the piano sounds: a hammer in flight, or the last sample. And in
   /// blocks a bound on it has to do (ClusterBlocks::energy_at_most), since the energy itself would take
-  /// longer than some buffers are long.
+  /// longer than some buffers are long. Under an audit the bound decides too, so that the piano falls asleep
+  /// at the same tick; but then nobody waits for a buffer, and the books get the energy itself.
+  template <bool Audit>
   void look() noexcept BDSM_NONBLOCKING {
     look_in_ = hold_ticks_;
     bool silent = false;
@@ -1654,7 +1661,7 @@ class Piano {
       silent = loudness_.silent(coupled, network_energy());
       looked_ = now;
     }
-    if (silent && was_silent_) fall_asleep(looked_ + network_energy());
+    if (silent && was_silent_) fall_asleep((Audit ? coupled_energy() : looked_) + network_energy());
     was_silent_ = silent;
   }
   /// Everything but the case to rest, what it held [J] booked as lost, and no step until the next throw.
@@ -1755,7 +1762,7 @@ class Piano {
     /// All sound off: everything still at once.
     void on_sound_off(std::int64_t /*time*/) noexcept BDSM_NONBLOCKING { piano->clear(); }
     /// A control tick: where the dampers and the pedals are now.
-    void on_tick(const ControlFrame& f) noexcept BDSM_NONBLOCKING { piano->tick(f); }
+    void on_tick(const ControlFrame& f) noexcept BDSM_NONBLOCKING { piano->template tick<Audit>(f); }
   };
 
   /// `count` samples (1 to kControlPeriod: the control layer stops at every tick) with nothing in between,
