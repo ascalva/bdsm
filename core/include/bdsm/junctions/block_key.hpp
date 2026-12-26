@@ -109,7 +109,7 @@
 // string notices. The row's sums must lose the key's strings from sample s on: their owner's work.
 //
 // When it leaves. A hammer that has been thrown back may meet its strings once more, up to 2 ms later: at
-// full force those of the lowest twelve notes do, and of three others. So the key stays until its hammer is
+// full force those of the lowest twelve notes do, and some others. So the key stays until its hammer is
 // caught (clear, stop), and to the end of that block. Then the strings' states go back into the calm strings'
 // tables: place and speed are the same two numbers in every kind of table (BlockPartials::copy_state).
 //
