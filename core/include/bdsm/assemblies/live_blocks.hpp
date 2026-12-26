@@ -15,7 +15,7 @@
 //            patterns, rows); la/symmetric_strips.hpp (the tables of what a push does later);
 //            board_blocks.hpp (the same idea for a board of few modes); live_blocks.cpp (the tables).
 //
-// Why a block ahead. The live board has some 2,400 modes. Nobody pushes them but the strings, through 130
+// Why a block ahead. The live board has some 2,400 modes. Nobody pushes them but the strings, through 124
 // rows, and nobody asks them for more than those rows' speeds. What a mode does by itself is known in
 // advance, and what a push does to the rows d samples later is a fixed table. So the modes need not be
 // visited in every sample, and they need not be visited by the threads that solve the strings:

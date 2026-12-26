@@ -24,7 +24,7 @@ namespace {
 
 using bdsm::la::SymmetricStrips;
 
-/// The layout of the live board's tables, by hand: 132 rows are eight strips of 16 and one of 4.
+/// The layout of a table of 132 rows, by hand: eight strips of 16 and one of 4.
 constexpr SymmetricStrips kLive(130);
 static_assert(kLive.rows() == 132 && kLive.strips() == 9);
 static_assert(kLive.rows_of(0) == 16 && kLive.rows_of(8) == 4);
