@@ -88,6 +88,7 @@ class BlockPartials {
   /// Takes the state of `other`, which has as many partials: the same string in another kind of table.
   void copy_state(const BlockPartials& other) noexcept BDSM_NONBLOCKING {
     for (int n = 0; n < partials_; ++n) set_state(n, other.position(n), other.velocity(n));
+    still_the_rest();
   }
 
   /// Takes the state of the string's bank. `held` is by how much the end's speed now is above the one that
@@ -97,6 +98,7 @@ class BlockPartials {
   void load_state(const CBString<T>& string, double held) noexcept BDSM_NONBLOCKING {
     for (int n = 0; n < partials_; ++n)
       set_state(n, string.bank().position(n), fmadd(-share(n), held, string.bank().velocity(n)));
+    still_the_rest();
   }
   /// Gives the state back to the string's bank, whose speeds count from `held` below the end's speed now.
   template <class T>
@@ -240,6 +242,12 @@ class BlockPartials {
     schur_ = string.schur_mass();
   }
 
+  /// The places that fill up the last chunk, at rest. They are inert: every coefficient of theirs is 0, and
+  /// so is all that they push. But 0 times a move that is no number is none either. Whoever gives the string
+  /// a new state heals it of an old one like that (Piano::clear), these places included.
+  void still_the_rest() noexcept BDSM_NONBLOCKING {
+    for (int n = partials_; n < chunks_ * kBlockLanes; ++n) set_state(n, 0.0, 0.0);
+  }
   /// Where partial n's number in a column of the table is.
   [[nodiscard]] double* cell(int column, int n) const noexcept BDSM_NONBLOCKING {
     return table_.data() + n / kBlockLanes * chunk_ + column * kBlockLanes + n % kBlockLanes;
