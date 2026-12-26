@@ -303,8 +303,12 @@ class ClusterBlocks {
     for (int r = 0; r < rows_; ++r) speed_[at(r)] = body_->flow(port_[at(r)]);
     take_matrix(from);
     // 2. The strings, and with the first one of each row the row's place. (Strings of weight 1 on one row
-    //    have the same place to the last bit. Others may differ by a rounding: that stays theirs.)
-    for (int r = 0; r < rows_; ++r) place_[at(r)] = rest_[at(r)] = bias_[at(r)] = 0.0;
+    //    have the same place to the last bit. Others may differ by a rounding: that stays theirs. Where no
+    //    string stands, only a felt may ask for the place, and the body knows it.)
+    for (int r = 0; r < rows_; ++r) {
+      place_[at(r)] = from.banks_[at(cluster_->hosts_[0].bank)]->port_displacement(port_[at(r)]);
+      rest_[at(r)] = bias_[at(r)] = 0.0;
+    }
     for (int i = strings_ - 1; i >= 0; --i)
       if (const Member& m = member_[at(i)]; m.weight != 0.0)
         place_[at(m.row)] = held_by(from, m.string).end->u_b / m.weight;
@@ -784,10 +788,14 @@ class ClusterBlocks {
     m.damped = on;
     return true;
   }
-  /// The strings' part of a block that begins: every piece, then the rows' sums of what they push and, if a
-  /// damper has moved, of what they answer.
+  /// The strings' part of a block that begins: every piece, in any order and on any threads, then the rest.
   void next_block() noexcept BDSM_NONBLOCKING {
     for (int p = 0; p < pieces_; ++p) visit(p);
+    open_block();
+  }
+  /// After the last piece's visit, on one thread: the rows' sums of what the pieces push and, if a damper has
+  /// moved, of what they answer. The block's samples follow.
+  void open_block() noexcept BDSM_NONBLOCKING {
     gather(piece_pushes_, pushes_);
     bool moved = false;
     for (int p = 0; p < pieces_; ++p) moved = moved || piece_[at(p)].moved;
