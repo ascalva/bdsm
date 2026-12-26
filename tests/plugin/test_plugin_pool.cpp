@@ -1059,14 +1059,15 @@ TEST_CASE("BDSM Piano's threads: the report names the format", "[plugin][pool]")
 }
 
 // Claim: several instances play at once, each with its own threads and its own right samples. Method: three
-// instances, each on an audio thread of its own.
+// instances, each on an audio thread of its own, with one worker: six real-time threads together, the most
+// that a program of ours has on a Mac (run_guard.hpp).
 TEST_CASE("BDSM Piano's threads: three instances at once", "[plugin][pool]") {
   std::array<Hosted, 3> h;
   std::vector<std::unique_ptr<AudioThread>> hosts;
   bdsmtest::Watchdog wd = watch("three instances", h[0]);
   for (Hosted& x : h) {
     hosts.push_back(std::make_unique<AudioThread>(live_class()));
-    x.settings.write("3");
+    x.settings.write("2");
     x.prepare();
   }
   for (std::size_t i = 0; i < h.size(); ++i) hosts[i]->run([&, i] { h[i].block(); });

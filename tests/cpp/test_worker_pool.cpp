@@ -2960,10 +2960,13 @@ TEST_CASE("worker pool: a block that does not end, and the class given back",
       wd.tick();
     }
     CHECK(out);
+    // poll() gives the class back as soon as a worker is out of the lost job. The worker counts what it did a
+    // little later, when it leaves the block; as an ordinary thread it may have to wait for a core first.
     CHECK(wait_until(
         [&] {
           (void)x.pool.poll();
-          return x.pool.report().out_of_class == 0;
+          const PoolReport r = x.pool.report();
+          return r.out_of_class == 0 && r.gave_up > 0;
         },
         kPatienceS));
     const PoolReport after = x.pool.report();
