@@ -693,10 +693,27 @@ bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
 # Products with symmetric matrices of which half is stored, shared out by strips (la/symmetric_strips.hpp,
 # header-only): what a push on the live board does some samples later. One case runs its strips on threads.
 bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
+# Products with a full matrix in strips, both ways (la/dense_strips.hpp): from the rows of the live board to
+# the strings' ends, and back.
+bdsm_add_test(test_dense_strips test_dense_strips.cpp)
 # The live board (ADR-0012): from its table to one sample rate (assemblies/live_board.hpp), and in blocks of four
-# samples, a block ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on threads.
+# samples, up to two blocks ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on
+# threads.
 bdsm_add_test(test_live_board test_live_board.cpp)
 bdsm_add_threaded_test(test_live_blocks test_live_blocks.cpp)
+# The whole live board under strings, solved in its rows (assemblies/live_body.hpp, with the keys' own modes,
+# assemblies/own_blocks.hpp), against the board written out. One case runs its pieces on threads.
+bdsm_add_threaded_test(test_live_body test_live_body.cpp)
+# Work that is due later, by a group of threads of its own (rt/ahead_job.hpp), and the live board's passes as
+# such work (assemblies/live_pass.hpp, live_ahead.hpp): on the test pool with its seeded disturbances (the probe's
+# shim), and on the engine's offline pool. RUN_SERIAL and in the tsan label, like the test pool's own cases.
+foreach(t test_ahead_job test_live_pass)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+endforeach()
 bdsm_add_test(test_high_band test_high_band.cpp)
 bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)
@@ -707,15 +724,18 @@ bdsm_add_test(test_piano_full_board test_piano_full_board.cpp)
 # The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
 # compared by T21's records (so the t21 headers), and the binding. The threaded cases run the test pool (pools/,
 # the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
-bdsm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
-target_include_directories(test_piano_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_piano_jobs PRIVATE bdsm_rt_probe)
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]~[turns]" PROPERTIES TIMEOUT 600)
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
-                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-# Its jobs in blocks on threads that take turns (turns.hpp): a turn needs a free core at once, so alone.
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]"
-                     PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
+# The second is the piano on the live board (ADR-0012), in blocks: against itself sample by sample, and on two
+# groups of threads against one. Their jobs in blocks also run on threads that take turns (turns.hpp): a turn
+# needs a free core at once, so alone.
+foreach(t test_piano_jobs test_piano_live)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]~[turns]" PROPERTIES TIMEOUT 600)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
+endforeach()
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
 bdsm_add_test(test_piano_sleep test_piano_sleep.cpp)
 # And what a player may turn while it plays (A9), against a piano built with those numbers.

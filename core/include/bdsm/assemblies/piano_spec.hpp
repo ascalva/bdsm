@@ -155,10 +155,18 @@ struct PianoSpec {
   /// blocks the board goes along with the bridge, on one thread, whatever stands here.
   BoardRanges board_ranges;
   /// The strings go in blocks of 16 samples wherever this piano can (ADR-0017; piano.hpp, "In blocks"): much
-  /// less work, and a sound that differs in the last digits only. It cannot on a full board, nor below
-  /// 44.1 kHz; it then goes sample by sample, as Piano::blocks_ready() tells. Off: always sample by sample,
-  /// the form that the accuracy gate holds blocks against. Blocks take some 21 MB.
+  /// less work, and a sound that differs in the last digits only. It cannot on a full board that is no live
+  /// one, nor below 44.1 kHz; it then goes sample by sample, as Piano::blocks_ready() tells. Off: always sample
+  /// by sample, the form that the accuracy gate holds blocks against. Blocks take some 21 MB.
   bool blocks = true;
+  /// On a live board in blocks: how many blocks of four samples ahead of the strings the passes over its
+  /// modes are made, 0 to 2. It is part of the output's last digits. On one thread 0 is the least work; a
+  /// group of threads for them needs 1 or 2 (live_ahead.hpp, "How far ahead").
+  int board_ahead = 0;
+  /// ... and the most threads that such a group may have, the caller among them, 0 to
+  /// rt::JobPlan::kMaxParticipants (Piano::bind_board_executor). 0, the default, and 1: the caller makes each
+  /// pass when it is needed. It changes no bit of the output, only who computes it.
+  int board_participants = 0;
 
   // -- Sleep ------------------------------------------------------------------------------------------------
   /// The piano goes to rest, and stops stepping, once nothing it still holds can be heard any more, however
@@ -201,7 +209,8 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 /// The first field of spec that has no meaning whatever the board, as a short name ("fs", "keys",
 /// "midi_note", "hammer_gap_m", "damper_strength", "una_corda_felt_scale", "control", "dampers",
 /// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain",
-/// "max_participants", "board_ranges", "sleep_bound_dbfs", "sleep_hold_s"), or null; `key` (nullable) takes
+/// "max_participants", "board_ranges", "board_participants", "board_ahead", "sleep_bound_dbfs",
+/// "sleep_hold_s"), or null; `key` (nullable) takes
 /// the key's index where the field is one of a key's, else -1. "dampers": a key whose damper no entry of
 /// control.damper_key names, or an entry naming a key present without a damper. What depends on the board or
 /// the sample type (a key's strings and hammer, its segment, the high band, the case) is
