@@ -709,6 +709,7 @@ bdsm_add_test(test_control_layer test_control_layer.cpp)
 bdsm_add_test(test_engine test_engine.cpp)
 bdsm_add_test(test_board_standin test_board_standin.cpp)
 bdsm_add_test(test_safety_limiter test_safety_limiter.cpp)
+bdsm_add_test(test_mic_desk test_mic_desk.cpp)
 bdsm_add_test(test_bridge test_bridge.cpp)
 # The full board (ADR-0004): the reader of the generator's tables, on a small one that the Python writer made
 # (data/mode_table_sample.bdsmt), and the board that the engine makes of a table.

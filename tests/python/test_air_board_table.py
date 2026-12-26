@@ -31,6 +31,7 @@ from bdsmtools.fem.bridge_beam import Section
 from bdsmtools.fem.bridged_board import BridgedBoardSpec
 from bdsmtools.fem.near_field import mic_weights
 from bdsmtools.fem.plate_functions import PlateFunctions, ThicknessShear, thick_functions
+from bdsmtools.mics import shapes
 
 SIDES = (bs.PlateSpec().length_x_m, bs.PlateSpec().width_y_m)
 CAP_HZ = 300.0
@@ -294,6 +295,52 @@ def test_the_same_air_gives_the_same_table(folder, tmp_path, capsys):
     answers.write(folder, made_up("open", 1.0, 2.01))
     assert board_table.main(command) == 0
     assert len(list(tmp_path.glob("*.bdsmt"))) == 2
+
+
+def test_the_shapes_beside_the_table(folder, tmp_path, monkeypatch, capsys):
+    """With --shapes a second file has the table's own modes with the motion of the whole plate, as
+    the air hears it: at fifty points, what the folding makes of the bare modes' deflection there.
+    (To 32 bits: 3e-8 of the largest, measured on 25 December 2026.) The table is the same as
+    without. If the shapes alone are missing they are made, and the table is not touched."""
+    foldings, fold_them = [], fold.fold
+
+    def kept(*a, **k) -> fold.Folded:
+        foldings.append(fold_them(*a, **k))
+        return foldings[-1]
+
+    monkeypatch.setattr(fold, "fold", kept)
+    command = [str(tmp_path), "--plate", "thin", "--foot", "sliding", "--cap-hz", f"{CAP_HZ:g}"]
+    command += ["--air", str(folder)]
+    assert board_table.main(command) == 0
+    (path,) = tmp_path.glob("*.bdsmt")
+    before = path.read_bytes()
+    path.unlink()
+    assert board_table.main([*command, "--shapes"]) == 0
+    assert path.read_bytes() == before
+    beside = path.with_name(f"{path.stem}-shapes.bdsmt")
+    t, heard = mode_table.read(path), shapes.read(beside)
+    np.testing.assert_array_equal(heard.freq_hz, t["mode.freq_hz"])
+    np.testing.assert_array_equal(heard.decay_per_s, t["mode.decay_per_s"])
+    np.testing.assert_array_equal(heard.strings, t["port.weight"])
+    assert heard.about == t.recipe and heard.air_density_kg_m3 == t.recipe["air_density_kg_m3"]
+
+    board, _, _ = board_table.board_of(BoardTableSpec(board=SMALL_BOARD))
+    on_plate = foldings[-1].heard(board.modes().shapes[: board.plate.count])
+    at = np.random.default_rng(1).uniform(size=(50, 2))
+    want = board.plate.fields(at[:, 0] * SIDES[0], at[:, 1] * SIDES[1]).w @ on_plate
+    i, j = heard.face.half_waves.T
+    sines = np.sin(math.pi * np.outer(at[:, 0], i)) * np.sin(math.pi * np.outer(at[:, 1], j))
+    np.testing.assert_allclose(sines @ heard.face.amount, want, atol=1e-6 * np.abs(want).max())
+
+    capsys.readouterr()
+    assert board_table.main([*command, "--shapes"]) == 0
+    assert "is there already" in capsys.readouterr().out
+    whole = beside.read_bytes()
+    beside.unlink()
+    path.write_bytes(before[:-1])  # not the table's own bytes: they would not come back by chance
+    assert board_table.main([*command, "--shapes"]) == 0
+    assert "stays as it is" in capsys.readouterr().out
+    assert path.read_bytes() == before[:-1] and beside.read_bytes() == whole
 
 
 def test_the_plates_motion_in_the_airs_patterns():
