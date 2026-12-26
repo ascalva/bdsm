@@ -194,7 +194,8 @@ full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
 ### A soundboard's crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7) — on `m3/crown-and-steel` (PR #NN)
 
-The chosen board had its lowest mode at 72 Hz, with air and strings; a recorded Steinway B has it at about 80 and is nearly silent below.
+The chosen board has its lowest resonance at 71.5 Hz, with air and strings; a recorded Steinway B has it at about 80 and is nearly silent
+below.
 Two things were missing in our boards, and one number was wrong.
 
 **Status:** built, waiting for your ears (LISTENING). The file of both pianos has them; no table in use is replaced by this entry.
@@ -204,13 +205,14 @@ Two things were missing in our boards, and one number was wrong.
 - **The strings' steel.** Each string goes on behind the bridge to its hitch pin and holds the bridge there, along itself, with its steel:
   288 MN/m for all of them together, 184 times what their tension does across. This is what raises the lowest mode.
   How long these ends are is assumed (a third of the speaking length, 6 to 30 cm): with ends three quarters as long, or half as long
-  again, the B's lowest mode lies at 82 or 76 Hz.
+  again, the B's lowest resonance lies 3 Hz higher or lower.
 - **A mistake of mine.** The line along which the rim holds the concert grand's board was fitted by comparing modes without air with
   resonances measured in air. Put right, it lies 2.4 cm outside the rim's inner edge and not 3.6.
 
 | With air | Before | Now | Measured |
 | --- | --- | --- | --- |
-| The B's board with its strings, first modes | 72, 114, 137, 173 Hz | 79, 126, 142, 180 Hz | lowest 78 to 83, next group 107 to 125 |
+| The B's board with its strings, first resonances of the finished table | 71.5, 111.5, 135.5, 170.5 Hz | 77.5, 123, 139, 174 Hz | lowest 78 to 83, next group 107 to 125 |
+| ... the power it takes up below 72 Hz, over that from 72 to 260 | −3 dB | −14 dB | nearly silent |
 | The concert grand in its rim, with the crown, no strings: seven modes | 7.2% off (rms) when held at 3.6 cm | 3.1% off at 2.4 cm | 59 to 246 Hz |
 | The concert grand with its whole strings, first three | | 68, 104, 150 Hz | 74, 98, 136; finished 76, 106, 149 |
 

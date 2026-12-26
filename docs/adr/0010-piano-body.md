@@ -371,6 +371,9 @@ Hz, so that every first mode with strings in this section stands about 1 Hz too 
 | The board for the Steinway B; recorded: 78 to 83 Hz | 82 Hz | 79 Hz | 76 Hz |
 | This one; measured: 74 Hz, on the finished piano 76 | 71 Hz | 68 Hz | 65 Hz |
 
+(Computed on the coarser mesh for trying things out. The finished table of the Steinway B's board, on the finer one, has
+77.5 Hz where this has 79.)
+
 The dissertation's pictures don't show the hitch pins, but its drawing sets a limit, because the pins stand before the
 rim. For six keys here and for eighteen on the Steinway B's board, all of them the lowest ones on their bridge, there
 are only 12 to 29 cm where I assume 30. That is not corrected; it would raise the Steinway B's first mode by less than 1
@@ -597,21 +600,24 @@ one's at 80, so low chords ring below 75 Hz where the real piano is nearly silen
 a rim that gives way changes them (step 2); the arch is tried first.
 
 **What came of it, 2026-12-26.** The arch is not what raises the lowest mode here: it moves it by less than 1 Hz. The
-steel of the strings behind the bridge does (section 6). In the engine, with air and with the pull of the speaking
-strings, this board's modes lie at:
+steel of the strings behind the bridge does (section 6). In the finished tables, with air and with the pull of the
+speaking strings, the strings feel this board's resonances at:
 
-| | First modes, Hz |
+| | First resonances, Hz |
 | --- | --- |
 | Recorded on a Steinway B | the lowest at 78 to 83, the next group at 107 to 125 |
-| This board as it was chosen | 72, 114, 137, 173 |
-| With arch and steel | 79, 126, 142, 180 |
+| This board as it was chosen | 71.5, 111.5, 135.5, 170.5 |
+| With arch and steel | 77.5, 123, 139, 174 |
 
-So the lowest mode lies where the recorded one does, and the second stands at the upper end of its group instead of in
-its middle. That rests on three numbers of this board that nobody has measured. One is assumed, the length of the
-strings behind the bridge: with ends three quarters as long, or half as long again, the lowest mode would lie at 82 or
-76 Hz (section 6). Two are fitted: the ribs' height, half of the concert grand's, and the line along which the rim holds
-the board, 3.6 cm outside the rim's inner edge. That was the concert grand's value until its mistake was found. The
-right one there, 2.4 cm, would put this board's lowest mode at 86 Hz.
+So the lowest one reaches the lower end of the recorded ones, and the second stands at the upper end of its group instead
+of in its middle. The board takes up much less below 72 Hz than above it, where the real one is nearly silent: 14 dB
+less, against 3 dB before (mean from 40 to 72 Hz over the mean from 72 to 260, all strings pushed alike).
+
+That rests on three numbers of this board that nobody has measured. One is assumed, the length of the strings behind the
+bridge: with ends three quarters as long, or half as long again, the lowest resonance would lie 3 Hz higher or lower
+(section 6). Two are fitted: the ribs' height, half of the concert grand's, and the line along which the rim holds the
+board, 3.6 cm outside the rim's inner edge. That was the concert grand's value until its mistake was found. The right one
+there, 2.4 cm, would put this board's lowest mode 7 Hz higher.
 
 ## 8. Measuring, and fitting
 
