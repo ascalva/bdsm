@@ -21,6 +21,7 @@ import bdsmcore
 from bdsmtools.air import answers, fold
 from bdsmtools.body import table
 from bdsmtools.body.pianos import Piano
+from bdsmtools.body.soundboard import BESIDE_M
 from bdsmtools.body.table import Asked, BodyTableSpec, MeshSpec, Motion, make_table
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.board_standin import MicSpec
@@ -30,6 +31,9 @@ PIANO = Piano.read("grand_274")
 # Far too coarse, but every string has its place and every part its wood.
 COARSE = MeshSpec(0.12, 0.12, 2)
 SPEC = BodyTableSpec(PIANO.numbers, COARSE, up_to_hz=420.0)
+# Of every string there is a third of its speaking length behind the bridge, but 6 cm at least and
+# 30 at most.
+BEHIND_M = np.array([0.3 if m > 0.9 else 0.06 if m < 0.18 else m / 3.0 for m in PIANO.pulls()[0]])
 
 
 # ==================================================================================================
@@ -175,8 +179,8 @@ def test_every_string_finds_its_bridge_on_the_tables_mesh(name):
     piano = Piano.read(name)
     board = piano.soundboard(table.MESH.along_m, table.MESH.across_m, 1)
     feet, _ = piano.feet()
-    moved = np.linalg.norm(table._onto_the_bridges(board, feet, piano.strings()[0]) - feet, axis=2)
-    assert moved.max() <= table.BESIDE_M + 1e-9 and np.mean(moved > 0.0) < 0.02
+    moved = np.linalg.norm(board.onto_the_bridges(feet, piano.strings()[0]) - feet, axis=2)
+    assert moved.max() <= BESIDE_M + 1e-9 and np.mean(moved > 0.0) < 0.02
 
 
 # ==================================================================================================
@@ -186,8 +190,9 @@ def test_every_string_finds_its_bridge_on_the_tables_mesh(name):
 
 @pytest.fixture(scope="module")
 def coarse_board():
-    """The board on this mesh with what is asked of it, and 40 modes."""
-    board = PIANO.soundboard(COARSE.along_m, COARSE.across_m, COARSE.degree)
+    """The board on this mesh, held by the strings' steel, what is asked of it, and 40 modes."""
+    ties = PIANO.ties(BEHIND_M, 202.0e9)
+    board = PIANO.soundboard(COARSE.along_m, COARSE.across_m, COARSE.degree, ties=ties)
     asked = Asked.of(PIANO, board, table.grid(PIANO.panel().outline_m))
     return board, asked, board.model.modes_near(0.0, 40)
 
@@ -264,7 +269,7 @@ def assert_the_panel_moves_with_the_bridge(whole, motion) -> None:
 
 
 def test_every_mode_is_in_the_table_once(coarse_board, made):
-    """As many as the bare board has, each once. Then the springs behind the bridge are on them."""
+    """As many as the board has, each once. Then the tension behind the bridge is on them."""
     _, _, (values, _) = coarse_board
     _, lines, whole, _ = made
     assert sum(" Hz: modes 0 to 119" in line for line in lines) == 1
@@ -272,23 +277,35 @@ def test_every_mode_is_in_the_table_once(coarse_board, made):
     freq = whole["mode.freq_hz"]
     assert len(freq) == np.count_nonzero(bare < 420.0) and np.all(np.diff(freq) >= 0.0)
     assert np.all(freq > bare[: len(freq)] - 1e-6) and freq[0] > bare[0] + 5.0
-    assert any(f"without them {bare[0]:.1f} Hz" in line for line in lines)
-    # 2.5% loss, but less where springs without loss hold the bridge.
-    loss = whole["mode.decay_per_s"] / (math.pi * freq)
-    assert 0.018 < loss.min() < 0.024 and loss.max() < 0.0251
+    assert any(f"without it {bare[0]:.1f} Hz" in line for line in lines)
+
+
+def test_the_wood_loses_and_the_strings_do_not(coarse_board, made):
+    """2.5% of the wood's energy in each radian. The part of a mode's energy that lies in the
+    strings' steel is k u^2 / omega^2 with the motion u along each string, and it stays. The springs
+    of the tension mix the modes and their decays, and the sum of those is the same after it."""
+    _, asked, (values, shapes) = coarse_board
+    whole = made[2]
+    modes, count = len(whole["mode.freq_hz"]), len(BEHIND_M)
+    kept = asked.keep(shapes[:modes])
+    stiffness = PIANO.ties(BEHIND_M, 202.0e9).stiffness_n_m
+    in_the_steel = kept["rows"][:, 2 * count :] ** 2 @ stiffness / values[:modes]
+    assert 0.02 < in_the_steel.max() < 0.5
+    decay_per_s = 0.5 * 0.025 * np.sqrt(values[:modes]) * (1.0 - in_the_steel)
+    # (The steel holds each of a string's four places by itself, the row is their mean.)
+    assert whole["mode.decay_per_s"].sum() == pytest.approx(decay_per_s.sum(), rel=1e-5)
+    loss = whole["mode.decay_per_s"] / (math.pi * whole["mode.freq_hz"])
+    assert 0.012 < loss.min() < 0.024 and loss.max() < 0.0251
 
 
 def test_the_strings_behind_the_bridge_hold_it(coarse_board, made):
-    """Each is a spring, its tension over a third of its speaking length, but 6 cm at least and 30
-    at most; up and down and to the side alike. The table's modes are those of the bare board on
-    these 486 springs. Of the give they hold what they hold with the springs, and the rest is the
-    bare board's."""
+    """Each is a spring, its tension over its length there, up and down and to the side alike. The
+    table's modes are those of the board on these 486 springs. Of the give they hold what they hold
+    with the springs, and the rest is the board's without them."""
     _, asked, (values, shapes) = coarse_board
     whole = made[2]
-    length_m, tension_n = PIANO.pulls()
-    behind = [0.3 if m > 0.9 else 0.06 if m < 0.18 else m / 3.0 for m in length_m]
-    assert min(behind) == 0.06 and max(behind) == 0.3 and len(set(behind)) > 30
-    spring = np.tile(tension_n / np.array(behind), 2)
+    assert BEHIND_M.min() == 0.06 and BEHIND_M.max() == 0.3 and len(set(BEHIND_M)) > 30
+    spring = np.tile(PIANO.pulls()[1] / BEHIND_M, 2)
     held = len(spring)
     modes = len(whole["mode.freq_hz"])
     rows = asked.keep(shapes[:modes])["rows"].T
