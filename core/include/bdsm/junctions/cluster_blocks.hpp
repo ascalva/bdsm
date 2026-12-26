@@ -680,6 +680,7 @@ class ClusterBlocks {
     std::array<int, kStrings> member{};    ///< per string, as BlockKey numbers them, its place in member_
     std::array<int, kStrings> row{};       ///< the rows it stands on, as BlockKey numbers them
     int rows = 0;                          ///< how many
+    std::array<double, kStrings> push{};   ///< per row of these: what its strings push on it in a sample [N]
     bool in = false;                       ///< its strings are out of their pieces
     bool due = false;                      ///< ... and the block under way is still to be closed
     Start start = Start::none;             ///< it goes in with the next block, set off like this:
@@ -1372,17 +1373,31 @@ class ClusterBlocks {
   /// Sample m of the block: the overview's "One sample of the bridge".
   template <bool Audit>
   void sample(int m) noexcept BDSM_NONBLOCKING {
-    for (int i = 0; i < spines_; ++i) key_[at(spine_[at(i)])].spine.template before<Audit>(m);
+    for (int i = 0; i < spines_; ++i) step_key<Audit>(key_[at(spine_[at(i)])], m);
     bridge(m);
-    for (int i = 0; i < spines_; ++i) key_[at(spine_[at(i)])].spine.after(m);
+    for (int i = 0; i < spines_; ++i) move_key(key_[at(spine_[at(i)])], m);
   }
-  /// The bridge's part of it: every struck key has made its small steps, and takes the rows' moves later.
+  /// A struck key's part before the bridge: its small steps, and all that its strings push on their rows.
+  template <bool Audit>
+  void step_key(Key& key, int m) noexcept BDSM_NONBLOCKING {
+    key.spine.template before<Audit>(m);
+    for (int q = 0; q < key.rows; ++q) key.push[at(q)] = key.spine.push(q, m);
+  }
+  /// And its part after it: the rows' moves in sample m. They are read where they stand sample by sample, all
+  /// rows on two or three lines of memory, because another thread has just written them.
+  void move_key(Key& key, int m) noexcept BDSM_NONBLOCKING {
+    const double* const moves = sample_of(moves_, m);
+    std::array<double, Key::kStrings> own;
+    for (int q = 0; q < key.rows; ++q) own[at(q)] = moves[key.row[at(q)]];
+    key.spine.after(m, own.data());
+  }
+  /// The bridge's part, for which every struck key has made its own; they take the rows' moves after it.
   void bridge(int m) noexcept BDSM_NONBLOCKING {
-    // 0. The hammers: all that the strings of every struck key push on their rows.
+    // 0. What the struck keys push, added up in their order.
     std::fill(struck_.begin(), struck_.end(), 0.0);
     for (int i = 0; i < spines_; ++i) {
       const Key& key = key_[at(spine_[at(i)])];
-      for (int q = 0; q < key.rows; ++q) struck_[at(key.row[at(q)])] += key.spine.push(q, m);
+      for (int q = 0; q < key.rows; ++q) struck_[at(key.row[at(q)])] += key.push[at(q)];
     }
     // 1. a: how the rows' speeds change if no string pulls.
     body_->free_moves(body_free_.data());

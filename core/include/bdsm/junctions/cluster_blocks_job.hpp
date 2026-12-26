@@ -191,7 +191,8 @@ class ClusterBlocksJob {
   static void visit(void* ctx, std::uint32_t piece, int /*participant*/) noexcept BDSM_NONBLOCKING {
     static_cast<ClusterBlocksJob*>(ctx)->blocks_->visit(static_cast<int>(piece));
   }
-  /// One share of the struck keys: every shares_-th of them, from its own number on.
+  /// One share of the struck keys: every shares_-th of them, from its own number on. (High keys cost more,
+  /// because they take smaller steps; so each share gets high and low ones.)
   static void work_on_share(void* ctx, std::uint32_t share, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& job = *static_cast<ClusterBlocksJob*>(ctx);
     for (int i = static_cast<int>(share); i < job.blocks_->spines_; i += job.shares_) job.work_on(i);
@@ -201,11 +202,11 @@ class ClusterBlocksJob {
     Blocks& b = *blocks_;
     auto& key = b.key_[Blocks::at(b.spine_[Blocks::at(i)])];
     const int m = b.m_;  // how many samples of the block are done
-    if (owes_) key.spine.after(m - 1);
+    if (owes_) b.move_key(key, m - 1);
     if (work_ == Work::close) b.close_key(key);
     if (work_ != Work::step) return;
     b.open_key(key);  // nothing if it is open
-    key.spine.template before<false>(m);
+    b.template step_key<false>(key, m);
   }
   static void trail(void* ctx, int sample, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& job = *static_cast<ClusterBlocksJob*>(ctx);
