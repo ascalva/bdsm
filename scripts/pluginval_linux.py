@@ -2,10 +2,10 @@
 # -- Scripts / pluginval on Linux: its own fault told from a crash of the plug-in ------------------
 # OBJECT:    one validation by pluginval on Linux, run under gdb, so that a crash says where it was;
 #            and the same again, if the crash was the one that pluginval 1.0.4 brings with it.
-# INVARIANT: only a run that pluginval ends itself, with status 0, passes; a crash is forgiven only
-#            if its backtrace shows pluginval's own event loop at the fault described below; any
-#            other crash, and any failed test, fails at once with all of its output; and after TRIES
-#            crashes of pluginval's own the validation has failed, too.
+# INVARIANT: only a run that pluginval ends itself, with status 0 by gdb's words, passes; a crash is
+#            forgiven only if its backtrace shows pluginval's own event loop at the fault described
+#            below; any other crash, and any failed test, fails at once with all of its output; and
+#            after TRIES crashes of pluginval's own the validation has failed, too.
 # ENFORCED:  test: tests/python/test_pluginval_linux.py (every way a run can end, on a stand-in for
 #            gdb); CI's plugins job on Linux (the real ones).
 # SEE:       scripts/pluginval.sh (who gets pluginval, and calls this); JUCE's commit 04e167d64.
@@ -39,8 +39,14 @@ functions. Had it reached the plug-in, the plug-in's onFDIsSet would stand right
     #2  ...juce::LinuxEventLoop::registerFdCallback(...)                   the second call
     #3  juce::MessageManager::runDispatchLoop()                            the loop
 
-Exit status: pluginval's own, if it ended by itself; 1 if it crashed otherwise or too often; 2 for
-no command. Without gdb there is no telling, and a crash of any kind is a failure.
+How the run ended. gdb says it in a line, "[Inferior 1 (process 4711) exited normally]", or "exited
+with code 01", which is octal. Its own exit status is no witness: after a run without a crash there
+is no list of calls to print, so gdb's last command fails ("No stack."), and the gdb of Ubuntu 24.04
+then ends with 1, whatever pluginval ended with. (Older ones pass pluginval's status on.)
+
+Exit status: pluginval's own, if it ended by itself; 1 if it crashed otherwise or too often, or if
+gdb does not say how it ended; 2 for no command. Without gdb there is no telling, and a crash of any
+kind is a failure.
 """
 
 from __future__ import annotations
@@ -57,7 +63,7 @@ TRIES = 6
 # gdb without questions, colors or news of threads. The three signals are not crashes; programs use
 # them, and gdb would stop at each.
 GDB = (
-    *("gdb", "-q", "-nx", "-batch", "-return-child-result"),
+    *("gdb", "-q", "-nx", "-batch"),
     *("-ex", "set pagination off"),
     *("-ex", "set confirm off"),
     *("-ex", "set print thread-events off"),
@@ -73,6 +79,9 @@ CRASHED = re.compile(
     r"^(?:Thread .* )?[Pp]rogram received signal (SIG\w+)|^Thread .* received signal (SIG\w+)"
 )
 FRAME = re.compile(r"^#(\d+)\s+(.*)$")
+
+# How gdb says that the program ended by itself: normally, or with a code, in octal.
+ENDED = re.compile(r"^\[Inferior \d+ \(.*\) exited (?:normally|with code (\d+))\]$")
 
 # The function that JUCE registers for a plug-in's file, and the plug-in's own that it should call.
 JUCE_CALLBACK = "juce::RunLoop::Impl::registerEventHandler"
@@ -103,6 +112,13 @@ def is_pluginvals_own(frames: Sequence[str]) -> bool:
     return at is not None and not any(PLUGIN_HANDLER in frame for frame in frames[:at])
 
 
+def own_status(output: Sequence[str]) -> int:
+    """The status with which pluginval ended a run without a crash, by gdb's words (the overview); 1
+    if there are none, as when gdb could not start it."""
+    said = next((found for line in reversed(output) if (found := ENDED.match(line))), None)
+    return 1 if said is None else int(said[1] or "0", 8)
+
+
 def run(command: Sequence[str]) -> tuple[int, list[str]]:
     """Runs a command and shows its output as it comes. Its status, and the output."""
     lines: list[str] = []
@@ -124,9 +140,9 @@ def validate(pluginval: Sequence[str]) -> int:
             print(f"pluginval_linux: it died of signal {-status}; with gdb we would know where")
         return status if status >= 0 else 1
     for attempt in range(1, TRIES + 1):
-        status, output = run([*GDB, *pluginval])
+        _, output = run([*GDB, *pluginval])  # gdb's own status says nothing (the overview)
         if not any(CRASHED.search(line) for line in output):
-            return status
+            return own_status(output)
         if not is_pluginvals_own(frames_of(output)):
             print("pluginval_linux: a crash, and not the one that pluginval brings with it")
             return 1

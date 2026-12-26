@@ -53,8 +53,17 @@ def crash(frames: list[str], signal: str = "SIGSEGV") -> dict[str, object]:
     return {"lines": lines, "status": 255}
 
 
-PASSED = {"lines": ["Starting tests", "SUCCESS", "No stack."], "status": 0}
-FAILED = {"lines": ["!!! Test 3 failed", "FAILURE", "No stack."], "status": 1}
+def ended(tests: list[str], how: str, status: int = 1) -> dict[str, object]:
+    """A run that pluginval ends itself: what its tests say, and then gdb. gdb's own status is 1
+    then, whatever pluginval's was, as on GitHub's Ubuntu 24.04 on 26 December 2026."""
+    return {
+        "lines": [*tests, f"[Inferior 1 (process 10544) exited {how}]", "No stack."],
+        "status": status,
+    }
+
+
+PASSED = ended(["Starting tests", "SUCCESS"], "normally")
+FAILED = ended(["!!! Test 3 failed", "FAILURE"], "with code 01")
 
 GDB = """#!{python}
 import json, os, pathlib, sys
@@ -101,14 +110,23 @@ def test_a_run_that_passes_is_the_only_one(tmp_path: Path) -> None:
     assert result.status == 0
     assert "SUCCESS" in result.output
     [call] = result.calls
-    # gdb has the command as it was given, behind its own options, and passes its status on.
+    # gdb has the command as it was given, behind its own options.
     assert call[call.index("--args") + 1 :] == ["pluginval", "--validate", "A plug-in.vst3"]
-    assert "-return-child-result" in call
 
 
-def test_a_failed_test_fails_at_once(tmp_path: Path) -> None:
-    result = Result(tmp_path, [FAILED, PASSED])
-    assert result.status == 1
+@pytest.mark.parametrize(
+    ("run", "status"),
+    [
+        (ended(["SUCCESS"], "normally", status=0), 0),  # an older gdb passes the status on
+        (FAILED, 1),
+        (ended(["FAILURE"], "with code 03", status=0), 3),  # gdb's words count, not its status
+        (ended([], "with code 012"), 10),  # octal
+        ({"lines": ["No symbol table is loaded.", "No stack."], "status": 0}, 1),  # never started
+    ],
+)
+def test_the_status_is_pluginvals_own(tmp_path: Path, run: dict[str, object], status: int) -> None:
+    result = Result(tmp_path, [run, PASSED])
+    assert result.status == status
     assert len(result.calls) == 1
 
 
