@@ -16,8 +16,8 @@
 //            BDSM_NONBLOCKING, by -Wfunction-effects (an error in CI's builds); and at run time
 //            RealtimeSanitizer, in CI's rtsan jobs.
 // SEE:       engine.hpp (the facade: events, ticks, the block's threads); assemblies/piano.hpp (the
-//            instrument, its jobs and its sleep); piano_params.hpp (the parameters); stub_piano.hpp (the
-//            sines that BDSM Piano plays until this instrument is fast enough); ADR-0002's step A9.
+//            instrument, its jobs and its sleep); piano_params.hpp (the parameters); stub_piano.hpp (a
+//            sine per key: the small instrument of the facade's and the pools' tests); ADR-0002's step A9.
 //
 // The piano brings everything that makes it a piano. It decodes its own MIDI, keeps its own control ticks,
 // and knows what a pedal does to a damper. What is left for this file is to meet the host:
@@ -67,15 +67,18 @@
 // Threads. bind_executor() gives the piano's steps to a pool. A job is at most one sub-block long, and every
 // block's number of participants goes to the piano before each. An awake piano costs much the same whatever
 // it plays, since its whole board shakes with one string, so every block of it gets all the threads that the
-// front end allows; one that sleeps costs nothing and gets one, and nobody is woken for it. (A finer
-// prediction, by what sounds, comes with the piano in blocks: ADR-0017.)
+// front end allows; one that sleeps costs nothing and gets one, and nobody is woken for it.
+//
+// What it costs. The piano goes with its strings in blocks of 16 samples (ADR-0017). On an M2 Pro a sample
+// then takes 10 us on one thread while notes ring under the pedal, 24 with all dampers down and some 28 in
+// the hardest playing; on four threads 4 to 10 (piano.hpp, "In blocks"). At 48 kHz there are 20.8.
 //
 // Building. A prepare() at a new rate makes the piano anew: every string's modes, the coupling matrices, the
-// tables of the board. That took 0.14 to 0.24 s at 44.1 to 96 kHz on an M2 Pro (2026-12-25), on the thread
-// that prepares. It is not done in the background: a render would have to wait for it, a performance would
-// lose its first notes, and the same events would no longer give the same samples. The memory, one arena of
-// 7 MB and the piano object of 3 MB, is on the heap, held by the instrument and freed when the next one is
-// built or the instrument goes.
+// tables of the board and of the strings in blocks. That took 0.2 to 0.4 s at 44.1 to 96 kHz on an M2 Pro
+// (2026-12-25), on the thread that prepares. It is not done in the background: a render would have to wait
+// for it, a performance would lose its first notes, and the same events would no longer give the same
+// samples. The memory, one arena of 28 MB and the piano object of 4 MB, is on the heap, held by the
+// instrument and freed when the next one is built or the instrument goes.
 //
 // Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
 // test may give another description, such as a piano of a few keys, which costs a fraction.
