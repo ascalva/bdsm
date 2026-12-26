@@ -38,7 +38,8 @@
 //   it may change while the caller's blocks run;
 // - the block that does not end: no worker holds a core in its class in one for longer than the bound. Those
 //   that wait in the job give the class up, those between two jobs park, and the class comes back when it is
-//   given again;
+//   given again; and the worst case, for GitHub's Mac alone ("[.worst-case]"): a real-time thread of ours on
+//   every core, and how long an ordinary one goes without, with the guard and without it;
 // - the block's records and the rules that read them: the counter's stamps (start, joins, end) and
 //   participant 0's waits; the stall detector fires on a held unit at a sample-scope site and at the
 //   job-scope site, not on a slow but progressing unit; the adaptive cap falls for absent and late
@@ -84,6 +85,7 @@
 #include "bdsm/config.hpp"
 #include "bdsm/pools/block_pool.hpp"
 #include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/late_watch.hpp"
 #include "bdsm/pools/participation.hpp"
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/timed_spin.hpp"
@@ -93,6 +95,7 @@
 #include "bdsm/rt/sync.hpp"
 
 #include "block_pool_fixture.hpp"
+#include "host_fixture.hpp"
 #include "job_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
 #include "rt_probe.hpp"
@@ -2381,6 +2384,139 @@ TEST_CASE("realtime pool: a block far too late: the class given again and again 
 // ===========================================================================================================
 // The worst case: a real-time thread of ours on every core
 // ===========================================================================================================
+
+#if defined(__APPLE__)
+namespace {
+
+/// An ordinary thread that would like to run all the time, as some of the system do that keep a Mac alive. It
+/// notes how long it had to go without a whole millisecond on a core, and how much of the time it had one.
+class Canary {
+ public:
+  Canary() : thread_([this] { sing(); }) {}
+  Canary(const Canary&) = delete;
+  Canary& operator=(const Canary&) = delete;
+  ~Canary() { stop(); }
+  /// It ends; then longest_s and share stand.
+  void stop() {
+    over_.store(true, std::memory_order_relaxed);
+    if (thread_.joinable()) thread_.join();
+  }
+  double longest_s = 0.0;  ///< the longest time without a whole millisecond on a core [s]
+  double share = 0.0;      ///< of its life, the part it spent on one
+
+ private:
+  /// Its thread: it looks at the clock again and again. Two looks more than 0.1 ms apart: it was away.
+  void sing() {
+    using Clock = std::chrono::steady_clock;
+    const auto seconds = [](Clock::duration d) { return std::chrono::duration<double>(d).count(); };
+    const Clock::time_point born = Clock::now();
+    Clock::time_point fed = born;     // the last whole millisecond ended then
+    Clock::time_point since = born;   // it has been on a core since then
+    Clock::time_point before = born;  // its last look
+    double on_core_s = 0.0;
+    while (!over_.load(std::memory_order_relaxed)) {
+      const Clock::time_point now = Clock::now();
+      if (seconds(now - before) > 1e-4) {
+        since = now;
+      } else {
+        on_core_s += seconds(now - before);
+      }
+      before = now;
+      if (seconds(now - since) < 1e-3) continue;
+      longest_s = std::max(longest_s, seconds(now - fed));
+      fed = since = now;
+    }
+    longest_s = std::max(longest_s, seconds(Clock::now() - fed));
+    share = on_core_s / seconds(Clock::now() - born);
+  }
+
+  std::atomic<bool> over_{false};  ///< stop()
+  std::thread thread_;             ///< last: it uses the rest
+};
+
+/// Three seconds with a real-time thread of ours on each of `p` cores, all there are: one block that does not
+/// end, a worker keeping a unit all the while (`stuck`), or block after block that takes half as long again
+/// as it plays. In the second case the caller sleeps for five microseconds between two blocks, as the program
+/// did that stopped the Mac, and the workers park there. With the guard, the pool's bound and the late watch,
+/// or without. The canary stands beside it.
+void all_cores(int p, bool stuck, bool guarded, Canary& canary) {
+  constexpr double kRunS = 3.0;
+  constexpr double kPeriod128S = 128.0 / 48000.0;
+  const double hz = bdsm::pools::counter_info().hz;
+  PoolTiming t;  // as the plug-in has it, rests and all
+  bdsm::pools::LateRules rules;
+  if (!guarded) {
+    t.give_up_s = 60.0;                  // far longer than the run: no bound
+    rules.late_s = rules.work_s = 60.0;  // and nobody is sent away
+  }
+  RtPool pool(p, t);
+  REQUIRE(pool.start(realtime_setup(kPeriod128S), p - 1) == Status::ok);
+  REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
+  REQUIRE(pool.ready_workers() == p - 1);
+  HoldJob job(p);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<TimedSpin>(pool) == Status::ok);
+  HoldJob::Config c;
+  if (stuck) {
+    c.hold_samples = 1;
+    c.sample_hold_s = kRunS;
+  } else {
+    c.main_busy_s = 1.5 * kPeriod128S;
+  }
+  job.set(c);
+  bdsm::pools::LateWatch watch(hz, rules);
+  bdsmtest::host::AudioThread host(ThreadClass::realtime, kPeriod128S);
+  bdsmtest::Watchdog wd = guard("the worst case", pool);
+  bool refused = false;
+  host.run([&] {
+    const std::uint64_t from = bdsm::pools::counter_now();
+    const auto run = static_cast<std::uint64_t>(kRunS * hz);
+    for (std::uint64_t id = 0; bdsm::pools::counter_now() - from < run && !refused; ++id) {
+      const std::uint64_t entry = bdsm::pools::counter_now();
+      refused = hold_block(pool, job, id, watch.away() ? 1 : p, 1) != Status::ok;
+      const bool shared = pool.last_block().admitted > 0;
+      (void)watch.after_block(entry, bdsm::pools::counter_now(), kPeriod128S, shared);
+      std::this_thread::sleep_for(std::chrono::microseconds(5));
+    }
+  });
+  canary.stop();
+  CHECK_FALSE(refused);
+  CHECK(host.realtime());
+  WARN((stuck ? "a block that does not end" : "every block late")
+       << (guarded ? ", with the guard" : ", without it") << ": an ordinary thread went without a core for "
+       << 1e3 * canary.longest_s << " ms at most, and had one for " << 100.0 * canary.share
+       << "% of the time; the class given up " << sum_of(pool, p - 1, &WorkerCounts::gave_up)
+       << " times, the workers sent away " << watch.found_late() << " times");
+}
+
+}  // namespace
+
+// Claim: with a real-time thread of ours on every core of the machine an ordinary thread, on which the system
+// may depend, waits for a core not much longer than the guard says, a tenth of a second and the length of a
+// block: when one block does not end, and when every block is late. Reported beside it, without a judgment,
+// is the same without the guard. A block without an end is then stopped by macOS, which takes the class after
+// a second; blocks that are late one after the other by nobody, since everybody's short sleep between them
+// keeps the class (thread_class.hpp: this has stopped a Mac). Method: all_cores() on all cores, a canary
+// beside it; half a second allowed, five times the bound, on a virtual machine that may stop for a while by
+// itself.
+//
+// Hidden, and refused anywhere but on GitHub's machines (CI's step names it): it may stop the one it runs on.
+TEST_CASE("realtime pool: the worst case, a real-time thread of ours on every core", "[.worst-case]") {
+  const char* const github = std::getenv("GITHUB_ACTIONS");
+  if (github == nullptr || std::string(github) != "true") SKIP("only on a machine of GitHub's");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no usable counter here");
+  const int cores = bdsmtest::block_pool::cores();
+  const int p = rt_participants(cores);
+  if (p < cores || p < 2) SKIP("more cores than threads: they would not all be taken");
+  for (const bool stuck : {true, false}) {
+    for (const bool guarded : {true, false}) {
+      Canary canary;
+      all_cores(p, stuck, guarded, canary);
+      if (guarded) CHECK(canary.longest_s < 0.5);
+    }
+  }
+}
+#endif
 
 // ===========================================================================================================
 // Level 0: the twin's bits under RealtimePool<TimedSpin>, with everything that leaves a worker out
