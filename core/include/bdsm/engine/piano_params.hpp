@@ -39,8 +39,10 @@
 // DESIGN.md), which will set their ranges and expose them with version 2. Until then the ranges are
 // placeholders and nothing uses the values.
 //
-// The stub instrument (stub_piano.hpp: a sine per key, what the plugin plays until it takes the piano, step
-// A9) applies output_gain_db and sidechain_monitor and stores the rest.
+// Two instruments take this table. The piano (grand_piano.hpp) applies the three levels and
+// sidechain_monitor, and stores the others until it has the calls for them. The stub (stub_piano.hpp: a sine
+// per key, what the plugin plays until the piano is fast enough, step A9) applies output_gain_db and
+// sidechain_monitor and stores the rest.
 
 #include <array>
 #include <string_view>

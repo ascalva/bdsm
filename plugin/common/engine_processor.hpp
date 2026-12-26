@@ -98,6 +98,9 @@ struct PluginInfo {
   std::string_view state_schema;  ///< the current state schema, e.g. "bdsm-piano-state/1"
   std::string_view scene;         ///< the built-in scene a state names
   bool sidechain = true;          ///< declare input bus 0, a stereo sidechain, disabled by default
+  /// How long it may still sound after the last note [s]: what a host renders on, or keeps calling it, for.
+  /// Infinity: nobody can say, so the host should go on.
+  double tail_s = 0.0;
   /// The prefix of its environment variables: "BDSM_PIANO" for BDSM_PIANO_THREADS and the rest. Empty: it
   /// reads none.
   std::string_view environment = {};
@@ -131,7 +134,7 @@ class EngineProcessor : public juce::AudioProcessor {
   bool hasEditor() const override { return true; }
   bool acceptsMidi() const override { return true; }
   bool producesMidi() const override { return false; }
-  double getTailLengthSeconds() const override { return 0.0; }
+  double getTailLengthSeconds() const override { return info_.tail_s; }
   int getNumPrograms() override { return 1; }
   int getCurrentProgram() override { return 0; }
   void setCurrentProgram(int) override {}
