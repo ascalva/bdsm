@@ -343,18 +343,12 @@ void MicTables::piece(int i, const MicResponse& r, std::span<double> table,
 
 namespace {
 
-/// The bins of one group of eight patterns to where the filters look for them, in double.
-struct ToTable {
-  double* first;         ///< bin 0
-  std::ptrdiff_t apart;  ///< from one bin to the next
-  /// Bin k.
-  void put(int k, Eight re, Eight im) const noexcept {
-    float lane[16];
-    re.store(lane), im.store(lane + 8);
-    double* const to = first + k * apart;
-    for (int l = 0; l < 16; ++l) to[l] = static_cast<double>(lane[l]);
-  }
-};
+/// A bin of one group of eight patterns to where the filters look for it, in double.
+void put(double* to, Eight re, Eight im) noexcept {
+  float lane[16];
+  re.store(lane), im.store(lane + 8);
+  for (int l = 0; l < 16; ++l) to[l] = static_cast<double>(lane[l]);
+}
 
 }  // namespace
 
@@ -390,9 +384,9 @@ void MicTables::from_response(int j, int p, const MicResponse& r, std::span<doub
   };
   // 2. Group after group: the part, its spectrum, and that of its fall.
   for (int g = 0; g < layer.groups; ++g) {
-    const ToTable to{&table[plan_->at(j, p, 0, g)], static_cast<std::ptrdiff_t>(layer.groups) * 16};
+    const auto to = [&](int k) noexcept { return &table[plan_->at(j, p, k, g)]; };
     if (g >= r.groups) {  // patterns that nobody has worked out
-      for (int k = 0; k < bins; ++k) to.put(k, Eight::zero(), Eight::zero());
+      for (int k = 0; k < bins; ++k) put(to(k), Eight::zero(), Eight::zero());
       continue;
     }
     for (int t = 0; t < layer.hop; ++t) {
@@ -404,7 +398,7 @@ void MicTables::from_response(int j, int p, const MicResponse& r, std::span<doub
     std::fill(s.x + 8 * layer.hop, s.x + 8 * layer.size, 0.0F);
     fft_[j].forward(s.x, s.re, s.im, s.work);
     if (layer.guard == 0) {
-      for (int k = 0; k < bins; ++k) to.put(k, Eight::load(s.re + 8 * k), Eight::load(s.im + 8 * k));
+      for (int k = 0; k < bins; ++k) put(to(k), Eight::load(s.re + 8 * k), Eight::load(s.im + 8 * k));
       continue;
     }
     std::fill(s.y + 8 * layer.hop, s.y + 8 * layer.size, 0.0F);
@@ -412,8 +406,8 @@ void MicTables::from_response(int j, int p, const MicResponse& r, std::span<doub
     const float* const edge = edge_[j] + 2 * layer.before[static_cast<std::size_t>(p)];
     for (int k = 0; k < bins; ++k) {
       const Eight on = Eight::of(edge[2 * k]), here = Eight::of(edge[2 * k + 1]);
-      to.put(k, fmadd(on, Eight::load(s.re + 8 * k), here * Eight::load(s.fall_re + 8 * k)),
-             fmadd(on, Eight::load(s.im + 8 * k), here * Eight::load(s.fall_im + 8 * k)));
+      put(to(k), fmadd(on, Eight::load(s.re + 8 * k), here * Eight::load(s.fall_re + 8 * k)),
+          fmadd(on, Eight::load(s.im + 8 * k), here * Eight::load(s.fall_im + 8 * k)));
     }
   }
 }
@@ -454,7 +448,7 @@ void MicTables::from_modes(int p, const MicResponse& r, std::span<double> table,
         sum_re = fmadd(Eight::of(s.ring_re[m]), moves, sum_re),
         sum_im = fmadd(Eight::of(s.ring_im[m]), moves, sum_im);
       }
-      ToTable{&table[plan_->at(kLast, p, k, g)], 0}.put(0, sum_re, sum_im);
+      put(&table[plan_->at(kLast, p, k, g)], sum_re, sum_im);
     }
   }
 }

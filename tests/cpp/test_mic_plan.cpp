@@ -141,9 +141,14 @@ TEST_CASE("a table's numbers lie one after the other", "[mic_plan]") {
   for (int j = 0; j < MicPlan::kLayers; ++j) {
     const MicLayer& l = m.plan.layer(j);
     CHECK(l.place == here);
-    for (int p = 0; p < l.parts; ++p)
-      for (int k = 0; k < l.bins[static_cast<std::size_t>(p)]; ++k)
-        for (int g = 0; g < l.groups; ++g, here += 16) wrong += m.plan.at(j, p, k, g) != here ? 1 : 0;
+    for (int k = 0; k < l.most_bins(); ++k) {
+      CHECK(l.parts_with(k) >= 1);
+      for (int p = 0; p < l.parts; ++p) {
+        const bool held = k < l.bins[static_cast<std::size_t>(p)];
+        wrong += held != (p < l.parts_with(k)) ? 1 : 0;
+        for (int g = 0; held && g < l.groups; ++g, here += 16) wrong += m.plan.at(j, p, k, g) != here ? 1 : 0;
+      }
+    }
   }
   CHECK(wrong == 0);
   CHECK(here == m.plan.numbers());

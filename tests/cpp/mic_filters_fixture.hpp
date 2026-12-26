@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <numeric>
 #include <random>
 #include <vector>
 
@@ -190,35 +191,47 @@ inline std::vector<double> reference(const MicPlan& plan, const Bridges& b, cons
   return y;
 }
 
+/// A response of 0.31 s that no layer cuts in frequency.
+inline MicPlan::Spec whole() {
+  MicPlan::Spec s;
+  s.sample_rate = 44100.0, s.patterns = kPatterns, s.seconds = 0.31, s.least_loss = 1e-9;
+  return s;
+}
+
 /// The filters for `mics` microphones, with their plan and their memory.
 struct Filters {
-  Filters(const Bridges& b, int mics, int tables, int split = 2)
-      : plan_memory(MicPlan::required_bytes(cut())),
-        spec(make(b, mics, tables, split)),
+  Filters(const Bridges& b, int mics, int tables, double longest_unit_us = 5.0,
+          const MicPlan::Spec& cut = whole())
+      : plan_memory(MicPlan::required_bytes(cut)),
+        spec(make(b, mics, tables, longest_unit_us, cut)),
         memory(MicFilters::required_bytes(spec)) {
     REQUIRE(filters.init(memory, spec) == Status::ok);
+  }
+  /// Whether every part of every layer has all bins.
+  [[nodiscard]] bool is_whole() const {
+    bool all = true;
     for (int j = 0; j < MicPlan::kLayers; ++j)
-      for (const int bins : plan.layer(j).bins) REQUIRE(bins == plan.layer(j).all_bins());
+      for (const int bins : plan.layer(j).bins) all = all && bins == plan.layer(j).all_bins();
+    return all;
   }
-  /// A response of 0.31 s that no layer cuts in frequency.
-  static MicPlan::Spec cut() {
-    MicPlan::Spec s;
-    s.sample_rate = 44100.0, s.patterns = kPatterns, s.seconds = 0.31, s.least_loss = 1e-9;
-    return s;
-  }
-  MicFilters::Spec make(const Bridges& b, int mics, int tables, int split) {
-    REQUIRE(plan.init(plan_memory, cut()) == Status::ok);
+  MicFilters::Spec make(const Bridges& b, int mics, int tables, double longest_unit_us,
+                        const MicPlan::Spec& cut) {
+    REQUIRE(plan.init(plan_memory, cut) == Status::ok);
     MicFilters::Spec s;
     s.plan = &plan, s.inputs = b.inputs, s.points = b.points, s.point = b.point, s.point_weight = b.weight;
-    s.pattern = b.pattern, s.run = b.run, s.mics = mics, s.tables = tables, s.split = split;
-    s.most_delay = 100, s.most_block = kMostBlock;
+    s.pattern = b.pattern, s.run = b.run, s.mics = mics, s.tables = tables;
+    s.most_delay = 100, s.most_block = kMostBlock, s.longest_unit_us = longest_unit_us;
     return s;
   }
-  /// Hands over the table of response h.
+  /// Hands over the table of response h, for a plan that is_whole().
   void use(const std::vector<double>& h, int mic, double delay, std::int64_t from) {
+    REQUIRE(is_whole());
+    use_table(table(plan, h), mic, delay, from);
+  }
+  /// Hands over a table.
+  void use_table(const std::vector<double>& numbers, int mic, double delay, std::int64_t from) {
     const int t = filters.borrow();
     REQUIRE(t != MicFilters::kNone);
-    const std::vector<double> numbers = table(plan, h);
     std::copy(numbers.begin(), numbers.end(), filters.numbers(t));
     filters.hand_over(t, mic, delay, from);
   }
@@ -233,20 +246,20 @@ struct Filters {
       p.at_sample(t, x);
       filters.put(x.data());
       take(y, t, 1);
-      if (filters.full()) filters.begin(), filters.run();
+      if (filters.full()) begin(), filters.run();
     }
     return y;
   }
   /// The same as a host with threads would do it: blocks of random length are put in and then taken out, and
-  /// a round is worked out only when its sound is needed or the next one has to begin. Its pieces come in a
-  /// random order, as far as the groups allow one.
+  /// a round is worked out only when its sound is needed or the next one has to begin. The units of each step
+  /// come in a random order.
   std::vector<std::vector<double>> play_late(const Pushes& p, unsigned seed) {
     std::mt19937 g(seed);
     std::vector<std::vector<double>> y(at(filters.mics()), std::vector<double>(at(p.samples)));
     std::vector<double> x(at(p.inputs));
     bool open = false;
     const auto close = [&] {
-      if (open) pieces(g);
+      if (open) units(g);
       open = false;
     };
     for (std::int64_t t = 0; t < p.samples;) {
@@ -255,7 +268,7 @@ struct Filters {
       for (int i = 0; i < n; ++i) {
         p.at_sample(t + i, x);
         filters.put(x.data());
-        if (filters.full()) close(), filters.begin(), open = true;
+        if (filters.full()) close(), begin(), open = true;
       }
       if (filters.needs_round(n)) close();
       take(y, t, n);
@@ -263,32 +276,21 @@ struct Filters {
     }
     return y;
   }
-  /// The round's pieces in a random order: always one of those whose turn it can be.
-  void pieces(std::mt19937& g) {
-    const int groups = MicFilters::groups();
-    std::vector<std::vector<int>> left(
-        at(groups));  // each group's: -1 prepare, then its units, last -2 finish
-    int first = 0, many = 0;
-    for (int i = 0; i < groups; ++i) {
-      const int n = filters.units_of(i);
-      std::vector<int> units;
-      for (int u = 0; u < n; ++u) units.push_back(first + u);
-      std::shuffle(units.begin(), units.end(), g);
-      left[at(i)].push_back(-2);
-      left[at(i)].insert(left[at(i)].end(), units.begin(), units.end());
-      left[at(i)].push_back(-1);
-      first += n, many += n + 2;
+  /// The next round. If `drifts` is set, microphone 2 gets another way in each, so that no two ticks have the
+  /// same goal.
+  void begin() {
+    if (drifts) filters.set_offset(2, 8.0 + 8.0 * std::sin(++rounds));
+    filters.begin();
+  }
+  /// The round's units, those of each step in a random order.
+  void units(std::mt19937& g) {
+    for (int step = 0, first = 0; step < MicFilters::groups(); ++step) {
+      std::vector<int> order(at(filters.units_of(step)));
+      std::iota(order.begin(), order.end(), first);
+      std::shuffle(order.begin(), order.end(), g);
+      for (const int p : order) filters.unit(p);
+      first += filters.units_of(step);
     }
-    while (many > 0) {
-      const std::size_t i = g() % left.size();
-      if (left[i].empty()) continue;
-      const int what = left[i].back();
-      left[i].pop_back(), --many;
-      if (what == -1) filters.prepare(static_cast<int>(i));
-      if (what == -2) filters.finish(static_cast<int>(i));
-      if (what >= 0) filters.unit(what);
-    }
-    filters.join();
   }
   /// n samples of all microphones into y, at t.
   void take(std::vector<std::vector<double>>& y, std::int64_t t, int n) {
@@ -298,6 +300,8 @@ struct Filters {
   }
 
   static constexpr int kMostBlock = 300;  ///< samples that play_late() puts in before it takes any, at most
+  bool drifts = false;                    ///< see begin()
+  int rounds = 0;                         ///< begun with it
   HeapArena plan_memory;
   MicPlan plan;
   MicFilters::Spec spec;

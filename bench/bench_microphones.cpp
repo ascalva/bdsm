@@ -29,6 +29,7 @@
 //
 // The numbers in the tables are noise: only how many there are matters.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -79,11 +80,13 @@ struct Live {
     for (int q = 0; q < kAll; ++q)
       for (int p = kRun[at(run_of[at(q)])]; p < kRun[at(run_of[at(q)] + 1)]; ++p)
         pattern[at(p) * at(kAll) + at(q)] = d(g);
-    for (int i = 0; i < kInputs; ++i)
-      for (int k = 0; k < 4; ++k) {
-        point.push_back(i * (kRun[4] - 4) / kInputs + k);
-        weight.push_back(d(g));
-      }
+    // Every string's end pushes four neighbors, all in one run.
+    for (int i = 0; i < kInputs; ++i) {
+      int first = i * kRun[4] / kInputs, r = 0;
+      while (first >= kRun[at(r + 1)]) ++r;
+      first = std::min(first, kRun[at(r + 1)] - 4);
+      for (int k = 0; k < 4; ++k) point.push_back(first + k), weight.push_back(d(g));
+    }
     MicFilters::Spec s;
     s.plan = &plan, s.inputs = kInputs, s.points = kRun[4], s.point = point, s.point_weight = weight;
     s.pattern = pattern, s.run = kRun, s.mics = mics, s.tables = tables;

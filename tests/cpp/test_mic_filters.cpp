@@ -89,12 +89,65 @@ std::vector<double> change(const MicPlan& plan, const Bridges& b, const Pushes& 
   return sound;
 }
 
+/// The sound that a table makes of the pushes, block by block as mic_plan.hpp cuts it, with every spectrum
+/// kept: no ring, no unit, no step.
+std::vector<double> block_by_block(const MicPlan& plan, const Bridges& b, const Pushes& pushes,
+                                   const std::vector<double>& numbers) {
+  constexpr int kPairs = 2 * kLanes;  // numbers of a group's bin
+  const int n = kPatterns[0];
+  std::vector<double> x(at(pushes.samples) * at(n)), sound(at(pushes.samples));  // x[sample][pattern]
+  for (const Pushes::Push& p : pushes.all)
+    for (int q = 0; q < n; ++q) x[at(p.when) * at(n) + at(q)] += p.force * b.share(p.input, q);
+  for (int j = 0; j < MicPlan::kLayers; ++j) {
+    const MicLayer& l = plan.layer(j);
+    HeapArena memory(bdsm::output::RealFft<double>::required_bytes(l.size));
+    bdsm::output::RealFft<double> fft;
+    REQUIRE(fft.init(memory, l.size) == Status::ok);
+    const std::size_t half = at(l.all_bins()) * kLanes;  // numbers of a group's real or imaginary parts
+    std::vector<std::vector<double>> spectra;            // [block][group][2][bin][lane]
+    std::vector<double> samples(at(l.size) * kLanes), work(fft.work());
+    for (std::int64_t end = 0; end - l.hop - l.guard + l.start < pushes.samples; end += l.hop) {
+      // 1. The block that ends here, all its patterns.
+      std::vector<double> spectrum(at(l.groups) * 2 * half);
+      for (int g = 0; g < l.groups; ++g) {
+        std::fill(samples.begin(), samples.end(), 0.0);
+        for (std::int64_t t = std::max<std::int64_t>(0, end - l.size); t < std::min(end, pushes.samples); ++t)
+          for (int q = g * kLanes; q < std::min(n, (g + 1) * kLanes); ++q)
+            samples[at((t - end + l.size) * kLanes + q % kLanes)] = x[at(t) * at(n) + at(q)];
+        double* const to = &spectrum[at(g) * 2 * half];
+        fft.forward(samples.data(), to, to + half, work.data());
+      }
+      spectra.push_back(std::move(spectrum));
+      // 2. Each part's product with the block that is so many blocks older, and back.
+      std::vector<double> re(half), im(half);
+      for (int p = 0; p < std::min(l.parts, static_cast<int>(spectra.size())); ++p)
+        for (int k = 0; k < l.bins[at(p)]; ++k)
+          for (int g = 0; g < l.groups; ++g)
+            for (int i = 0; i < kLanes; ++i) {
+              const double* const h = &numbers[plan.at(j, p, k, g) + at(i)];
+              const double* const from =
+                  &spectra[spectra.size() - 1 - at(p)][at(g) * 2 * half + at(k * kLanes + i)];
+              re[at(k * kLanes)] += h[0] * from[0] - h[kPairs / 2] * from[half];
+              im[at(k * kLanes)] += h[0] * from[half] + h[kPairs / 2] * from[0];
+            }
+      fft.inverse(re.data(), im.data(), samples.data(), work.data());
+      // 3. Its good part to where mic_filters.cpp's overview puts it.
+      for (int i = 0; i < l.hop; ++i) {
+        const std::int64_t t = end - l.hop - l.guard + l.start + i + GlidingDelay::kBehind;
+        if (t >= 0 && t < pushes.samples) sound[at(t)] += samples[at((l.hop + l.guard + i) * kLanes)];
+      }
+    }
+  }
+  return sound;
+}
+
 constexpr std::size_t kSettled = 15000;  ///< by now a first table has come in everywhere, in samples
 
 }  // namespace
 
-// The whole way, for two microphones with tables from the start: the filters against the direct sum, over the
-// length of the response and more, so that every part of every layer has had pushes in it. All of these
+// The whole way, for five microphones with tables from the start, one more than share a transform on the way
+// back: the filters against the direct sum, over the length of the response and more, so that every part of
+// every layer has had pushes in it. All of these
 // comparisons are relative to the largest sample. What rounds is a transform there and back and a sum over
 // patterns and parts, some 30 operations deep; the worst measured in any case of this file is 6e-16
 // (Apple clang 21, arm64, 2026-12-25), and the bound leaves room for processors that round a product and its
@@ -104,15 +157,48 @@ TEST_CASE("the sound is the direct convolution's", "[mic_filters]") {
        {true, false}) {  // with strings' ends that push four points, or the points themselves
     CAPTURE(ends);
     const Bridges b(ends);
-    Filters f(b, 2, 4);
-    const std::vector<double> h0 = response(f.plan, 1), h1 = response(f.plan, 2);
-    f.use(h0, 0, 5.0, 0);
-    f.use(h1, 1, 0.0, 0);
+    constexpr std::array<int, 5> kDelay{5, 0, 2, 9, 1};
+    Filters f(b, 5, 6);
+    std::vector<std::vector<double>> h;
+    for (int m = 0; m < 5; ++m) {
+      h.push_back(response(f.plan, 60 + static_cast<unsigned>(m)));
+      f.use(h.back(), m, kDelay[at(m)], 0);
+    }
     const Pushes pushes(b, f.plan.end() + 9000, 40, 3);
     const auto y = f.play(pushes);
-    CHECK(apart(y[0], reference(f.plan, b, pushes, h0, 5), kSettled) < 1e-14);
-    CHECK(apart(y[1], reference(f.plan, b, pushes, h1, 0), kSettled) < 1e-14);
+    for (int m = 0; m < 5; ++m) {
+      CAPTURE(m);
+      CHECK(apart(y[at(m)], reference(f.plan, b, pushes, h[at(m)], kDelay[at(m)]), kSettled) < 1e-14);
+    }
   }
+}
+
+// The piano's own plan is cut in frequency: the later a part, the fewer bins it has. Then the high bins need
+// fewer blocks of the past than the low ones, and the filters keep no more of them. So here two tables of
+// random numbers in such a plan, against the same products with nothing thrown away (block_by_block()), over
+// more blocks than the longest ring has. What is compared went through the same transforms; that these are
+// right the case before this one has shown.
+TEST_CASE("high bins, which few parts have, meet the right blocks", "[mic_filters]") {
+  const Bridges b(true);
+  MicPlan::Spec cut;
+  cut.sample_rate = 48000.0, cut.patterns = kPatterns, cut.seconds = 0.9;
+  Filters f(b, 2, 4, 5.0, cut);
+  CHECK_FALSE(f.is_whole());
+  const MicLayer& last = f.plan.layer(MicPlan::kLayers - 1);
+  CHECK(last.bins.back() < last.bins.front());
+  const Pushes pushes(b, 70000, 300, 71);
+  CHECK(pushes.samples > static_cast<std::int64_t>(last.parts + 4) * last.hop);
+  std::vector<std::vector<double>> tables;
+  std::mt19937_64 g(72);
+  std::normal_distribution<double> d;
+  for (int m = 0; m < 2; ++m) {
+    tables.emplace_back(f.plan.numbers());
+    for (double& v : tables.back()) v = d(g);
+    f.use_table(tables.back(), m, 0.0, 0);
+  }
+  const auto y = f.play(pushes);
+  for (std::size_t m = 0; m < 2; ++m)
+    CHECK(apart(y[m], block_by_block(f.plan, b, pushes, tables[m]), kSettled) < 1e-13);
 }
 
 // The very first table comes in from silence, and a second one while notes ring; change() says what is to be
@@ -135,22 +221,63 @@ TEST_CASE("a new table fades in, layer by layer", "[mic_filters]") {
   CHECK(apart(y[0], second, kSettled) < 1e-14);
 }
 
-// The same events three times: every sample taken at once and the pieces in order; taken in blocks of random
-// length, with each round left undone as long as nobody needs it and its pieces in a random order; and with
-// another number of units. The first two must give the same bits. The third cuts no sum in another place
-// either, since a stretch of bins never shares one, so it must too.
-TEST_CASE("pieces in any order and blocks of any length give the same bits", "[mic_filters]") {
+// The same events again and again: every sample taken at once and the units in order; then taken in blocks of
+// random length, with each round left undone as long as nobody needs it and the units of its steps in a
+// random order. And the work cut finer and finer, from units of any length, where a layer has one in each
+// step, to ones that are shorter than anything can be cut, where every transform is shared by several. No cut
+// goes through a sum, so all of them must give the same bits. There are so many pushes that every stretch of
+// the kept forces has some in it, and one microphone's way never rests.
+TEST_CASE("units in any order, of any length, and blocks of any length give the same bits", "[mic_filters]") {
   const Bridges b(true);
   std::vector<std::vector<std::vector<double>>> made;
-  for (const int way : {0, 1, 2}) {
-    Filters f(b, 3, 7, way == 2 ? 5 : 2);
+  std::vector<int> units;
+  constexpr std::array<double, 6> kLongest{1e6, 1e6, 20.0, 5.0, 2.0, 0.01};  // [us]
+  for (std::size_t way = 0; way < kLongest.size(); ++way) {
+    Filters f(b, 3, 7, kLongest[way]);
+    f.drifts = true;
+
+    units.push_back(0);
+    for (int g = 0; g < MicFilters::groups(); ++g) units.back() += f.filters.units_of(g);
     for (int m = 0; m < 3; ++m) f.use(response(f.plan, 10 + static_cast<unsigned>(m)), m, 3.3 * m, 100 * m);
     f.use(response(f.plan, 20), 1, 9.75, 6000);  // one moves, and its delay glides
-    const Pushes pushes(b, 16000, 50, 7);
-    made.push_back(way == 1 ? f.play_late(pushes, 8) : f.play(pushes));
+    const Pushes pushes(b, 16000, 1000, 7);
+    made.push_back(way == 0 ? f.play(pushes) : f.play_late(pushes, 8 + static_cast<unsigned>(way)));
   }
-  CHECK((made[0] == made[1]));
-  CHECK((made[0] == made[2]));
+  for (std::size_t way = 1; way < made.size(); ++way) {
+    CAPTURE(way);
+    CHECK((made[0] == made[way]));
+    CHECK(units[way] >= units[way - 1]);
+  }
+  CHECK(units[0] == 16);  // four layers in four steps
+  CHECK(units.back() > 4 * units[2]);
+}
+
+// Whatever length is asked for from 20 us down to 2, the filters find a cut whose units are no longer, by
+// their own estimates. How right these are only a clock can say (bench_microphones.cpp).
+TEST_CASE("no unit is meant to be longer than was asked for", "[mic_filters]") {
+  const Bridges b(true);
+  for (double longest_us = 20.0; longest_us > 2.0; longest_us *= 0.97) {
+    CAPTURE(longest_us);
+    const Filters f(b, 3, 4, longest_us);
+    CHECK(f.filters.longest_unit_ns() <= 1e3 * longest_us);
+  }
+}
+
+// Before a host takes sound it asks whether the round under way has to be done for that. The round makes the
+// sound from the last whole tick on, so up to there nothing is needed, and one sample more needs it.
+TEST_CASE("a round is needed from its first sample on", "[mic_filters]") {
+  const Bridges b(false);
+  Filters f(b, 1, 3);
+  const std::vector<double> quiet(at(b.inputs));
+  constexpr int kPut = 3 * 64, kTaken = 10;
+  for (int i = 0; i < kPut; ++i) {
+    f.filters.put(quiet.data());
+    if (f.filters.full()) f.filters.begin(), f.filters.run();
+  }
+  std::vector<std::vector<double>> y(1, std::vector<double>(at(kTaken)));
+  f.take(y, 0, kTaken);
+  CHECK_FALSE(f.filters.needs_round(kPut - kTaken));
+  CHECK(f.filters.needs_round(kPut - kTaken + 1));
 }
 
 // The builder may write into a table as soon as it has borrowed it. So here it writes NaN at once, and the
@@ -269,11 +396,15 @@ TEST_CASE("the filters' memory and their refusals", "[mic_filters]") {
   CHECK(refused("most_delay", s));
   s = f.spec, s.most_block = 0;
   CHECK(refused("most_block", s));
-  s = f.spec, s.split = 0;
-  CHECK(refused("split", s));
+  s = f.spec, s.longest_unit_us = 0.0;
+  CHECK(refused("longest_unit_us", s));
   s = f.spec, s.point = s.point.first(s.point.size() - 1);
   CHECK(refused("point", s));
-  s = f.spec, s.points = 7;  // some inputs push points beyond that
+  std::vector<int> elsewhere = b.point;
+  elsewhere.at(5) = b.points;  // there is no such point
+  s = f.spec, s.point = elsewhere;
+  CHECK(refused("point", s));
+  elsewhere.at(5) = b.run[1];  // it lies on the other bridge
   CHECK(refused("point", s));
   s = f.spec, s.points = b.points + 1;
   CHECK(refused("run", s));

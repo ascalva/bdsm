@@ -64,9 +64,10 @@
 // The first two are not cut in frequency: an edge would ring longer than their blocks. At 96 kHz every length
 // is twice as long, in samples.
 //
-// A table is one filter, for one microphone and all patterns: for each layer, part, bin and group of eight
-// patterns, eight real parts and then eight imaginary ones, in the order in which the products need them.
-// at() says where.
+// A table is one filter, for one microphone and all patterns: for each layer, bin, part and group of eight
+// patterns, eight real parts and then eight imaginary ones. That is the order in which the products need
+// them, which are worked out bin after bin, each with all parts that hold it: so whoever does a stretch of
+// bins reads one unbroken stretch of the table. at() says where.
 //
 // Not here: how a table's numbers are made (the responses, the smooth edges); the filters that use it.
 
@@ -96,12 +97,17 @@ struct MicLayer {
   bool meets = false;           ///< its last part holds the same stretch as the next layer's first
   std::span<const int> bins;    ///< [parts]: how many bins each part has, from 0 Hz on
   std::span<const int> before;  ///< [parts + 1]: the bins of all the parts before each one
-  std::size_t place = 0;        ///< where its numbers begin in a table
+  std::span<const int> first;  ///< [most_bins() + 1]: in how many parts all the bins before each one are held
+  std::size_t place = 0;       ///< where its numbers begin in a table
 
   /// Bins of a whole spectrum, 0 Hz to half the sample rate.
   [[nodiscard]] int all_bins() const noexcept { return size / 2 + 1; }
   /// The most bins that any part has: the first one's.
   [[nodiscard]] int most_bins() const noexcept { return bins.empty() ? 0 : bins[0]; }
+  /// How many parts hold bin k: the first ones.
+  [[nodiscard]] int parts_with(int k) const noexcept {
+    return first[static_cast<std::size_t>(k + 1)] - first[static_cast<std::size_t>(k)];
+  }
   /// The sample of the response after its last part.
   [[nodiscard]] int end() const noexcept { return start + parts * hop; }
 };
@@ -143,8 +149,10 @@ class MicPlan {
   /// The bytes of arena that init() takes; 0 for a spec that it would refuse.
   [[nodiscard]] static std::size_t required_bytes(const Spec& s) noexcept {
     if (invalid_field(s) != nullptr) return 0;
-    const auto parts = static_cast<std::size_t>(all_parts(cut(s)));
-    return Arena::bytes_for<int>(parts) + Arena::bytes_for<int>(parts + kLayers);
+    const std::array<MicLayer, kLayers> layers = cut(s);
+    const auto parts = static_cast<std::size_t>(all_parts(layers));
+    return Arena::bytes_for<int>(parts) + Arena::bytes_for<int>(parts + kLayers) +
+           Arena::bytes_for<int>(static_cast<std::size_t>(all_bins(s, layers)) + kLayers);
   }
 
   /// Cuts the response as `s` says. invalid_argument for a number outside its range (invalid_field() names
@@ -154,8 +162,10 @@ class MicPlan {
     std::array<MicLayer, kLayers> layers = cut(s);
     const auto parts = static_cast<std::size_t>(all_parts(layers));
     const std::span<int> bins = arena.alloc<int>(parts), before = arena.alloc<int>(parts + kLayers);
+    const std::span<int> held = arena.alloc<int>(static_cast<std::size_t>(all_bins(s, layers)) + kLayers);
     if (arena.failed()) return Status::out_of_memory;
-    std::size_t place = 0, first = 0;  // where the layer's numbers begin in a table, and its parts in `bins`
+    std::size_t place = 0;           // where the layer's numbers begin in a table,
+    std::size_t first = 0, bin = 0;  // its parts in `bins`, and its bins in `held`
     for (std::size_t j = 0; j < layers.size(); ++j) {
       MicLayer& layer = layers[j];
       const auto n = static_cast<std::size_t>(layer.parts);
@@ -165,7 +175,15 @@ class MicPlan {
             bins_up_to(top_hz(s, layers, static_cast<int>(j), static_cast<int>(p)), layer, s.sample_rate);
         its_before[p + 1] = its_before[p] + its_bins[p];
       }
-      layer.bins = its_bins, layer.before = its_before, layer.place = place;
+      // The parts hold fewer and fewer bins, so the ones that hold bin k are the first.
+      const std::span<int> its_held = held.subspan(bin, static_cast<std::size_t>(its_bins[0]) + 1);
+      for (std::size_t k = 0; k + 1 < its_held.size(); ++k) {
+        std::size_t p = 0;
+        while (p < n && its_bins[p] > static_cast<int>(k)) ++p;
+        its_held[k + 1] = its_held[k] + static_cast<int>(p);
+      }
+      bin += its_held.size();
+      layer.bins = its_bins, layer.before = its_before, layer.first = its_held, layer.place = place;
       place += static_cast<std::size_t>(its_before[n] * layer.groups) * kPair;
       first += n;
     }
@@ -199,8 +217,8 @@ class MicPlan {
   /// then the imaginary ones.
   [[nodiscard]] std::size_t at(int j, int p, int k, int g) const noexcept {
     const MicLayer& its = layer(j);
-    const auto bin = static_cast<std::size_t>(its.before[static_cast<std::size_t>(p)] + k);
-    return its.place + (bin * static_cast<std::size_t>(its.groups) + static_cast<std::size_t>(g)) * kPair;
+    const auto row = static_cast<std::size_t>(its.first[static_cast<std::size_t>(k)] + p);
+    return its.place + (row * static_cast<std::size_t>(its.groups) + static_cast<std::size_t>(g)) * kPair;
   }
 
   /// The frequency up to which part p of layer j holds everything [Hz]; its band ends an edge above that. The
@@ -222,6 +240,14 @@ class MicPlan {
   static int all_parts(const std::array<MicLayer, kLayers>& layers) noexcept {
     int n = 0;
     for (const MicLayer& layer : layers) n += layer.parts;
+    return n;
+  }
+
+  /// The bins of all layers together, each counted once. In every layer the first part has the most.
+  static int all_bins(const Spec& s, const std::array<MicLayer, kLayers>& layers) noexcept {
+    int n = 0;
+    for (std::size_t j = 0; j < layers.size(); ++j)
+      n += bins_up_to(top_hz(s, layers, static_cast<int>(j), 0), layers[j], s.sample_rate);
     return n;
   }
 
