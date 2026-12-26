@@ -687,7 +687,8 @@ class ClusterBlocks {
   struct alignas(rt::kSharingGranule) Sums {
     double x[B];  ///< by samples
   };
-  /// A hammer's felt on a string or two, open.
+  /// A hammer's felt on a string or two: how far apart they are while the hammer is not near. (While it is,
+  /// its key knows.)
   struct Felt {
     int group = -1;     ///< its sub-stepped key's group in the cluster, or -1: the cluster's own contact
     int contact = 0;    ///< its index there
