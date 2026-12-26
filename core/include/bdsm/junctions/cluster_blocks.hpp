@@ -359,7 +359,7 @@ class ClusterBlocks {
   /// change of a string waits for the next step (Cluster::apply_host_updates makes the change at once).
   /// O(partials), and for a damper whose strength has changed since it was last in here its answers
   /// (BlockDampedString::set_strength). Audio thread.
-  bool enter() noexcept BDSM_NONBLOCKING { return enter(*cluster_); }
+  bool enter() noexcept BDSM_NONBLOCKING { return ready_ && enter(*cluster_); }
   /// The same from another cluster of the same plan, whose motion this one then carries on (leave() writes
   /// into its own). For tests that compare two forms of the step from one state.
   bool enter(const Cluster<T>& from) noexcept BDSM_NONBLOCKING {
