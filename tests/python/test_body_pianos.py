@@ -21,7 +21,7 @@ from bdsmtools.body.modes import hertz, square
 from bdsmtools.body.pianos import APART_M, Piano, distance_m
 from bdsmtools.body.stack import W
 
-PIANO = Piano("grand_274")
+PIANO = Piano.read("grand_274")
 
 
 def area_m2(polygon: np.ndarray) -> float:
@@ -91,8 +91,7 @@ def test_the_strings_press_on_their_bridges():
     assert len(key) == len(feet) == 243 and weights.sum() == pytest.approx(1.0)
     assert np.all(np.diff(key) >= 0) and unison[0] == 0
     treble, bass, _ = PIANO.strips
-    toward_tail = np.array([math.cos(PIANO.grain_rad), math.sin(PIANO.grain_rad)])
-    # The board's x runs along the grain; the piano's long axis is turned by the grain's angle.
+    toward_tail, across = PIANO.along_the_strings()
     along = (feet[:, 3] - feet[:, 0]) @ toward_tail
     np.testing.assert_allclose(along, np.linalg.norm(feet[:, 3] - feet[:, 0], axis=1), rtol=1e-9)
     for k, places in zip(key, feet, strict=True):
@@ -102,7 +101,6 @@ def test_the_strings_press_on_their_bridges():
             low, high = bridge.edges_m(min(max(x, start), end))
             assert start - 2e-3 < x < end + 2e-3 and low - 1e-3 < y < high + 1e-3
     middle = np.einsum("spc,p->sc", feet, weights)
-    across = np.array([-toward_tail[1], toward_tail[0]])
     apart = np.abs(np.diff(middle, axis=0) @ across)[np.diff(key) == 0]
     np.testing.assert_allclose(apart, APART_M, rtol=1e-9)
 
@@ -115,7 +113,7 @@ def test_the_front_pins_stand_in_a_row():
     feet, _ = PIANO.feet()
     # The Gauss points lie symmetrically over the 10 mm, so the pin is half of that before their
     # middle, toward the hammers.
-    toward_tail = np.array([math.cos(PIANO.grain_rad), math.sin(PIANO.grain_rad)])
+    toward_tail, _ = PIANO.along_the_strings()
     pins = feet.mean(axis=1) - 0.005 * toward_tail
     treble, bass, _ = PIANO.strips
     for k, pin in zip(key, pins, strict=True):
@@ -125,6 +123,13 @@ def test_the_front_pins_stand_in_a_row():
         line = np.array([bridge.middle_m(v) for v in x])
         nearest = np.hypot(x - pin[0], line - pin[1]).min()
         assert nearest == pytest.approx(0.010, abs=1.3e-3)
+
+
+def test_the_strings_pull_as_hard_as_the_table_says():
+    """208 kN in all; the lowest string 2.03 m long, the highest 54 mm."""
+    length_m, tension_n = PIANO.pulls()
+    assert tension_n.sum() == pytest.approx(208e3, rel=1e-3)
+    assert length_m[0] == pytest.approx(2.026) and length_m[-1] == pytest.approx(0.054)
 
 
 @pytest.fixture(scope="module")
