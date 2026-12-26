@@ -26,6 +26,7 @@
 //   on_prepare(rate)         lets go of the last threads; builds the piano for the rate, or keeps the one it
 //                            has if the rate is the same
 //   on_param(a level)        gives the level a new target
+//   on_param(anything else)  hands the number to the piano: what a key, a hammer, a damper or a pedal does
 //   on_midi(message)         hands it on at once: Piano::process() with one message and no samples
 //   render(n samples)        Piano::process() with n samples and no message, then the mix
 //   on_block_participants    all the threads the front end allows, or one alone while the piano sleeps
@@ -79,9 +80,19 @@
 // Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
 // test may give another description, such as a piano of a few keys, which costs a fraction.
 //
-// Not yet here: the parameters that change what a key or a pedal does (touch, damper times, half pedal,
-// sostenuto, una corda, damper strength). They are stored, and take effect once the piano has the calls for
-// them. The full soundboard and its microphones come later too (ADR-0012, ADR-0007).
+// What a player turns besides the levels: the touch, the dampers' times and strength, the half pedal, the
+// sostenuto and the una corda felt. Each is a number of the piano's own (piano.hpp, "What may be turned"),
+// and acts from its sample on without a glide: on the next note, the next release, the next control tick. Two
+// things are done to it on the way.
+//
+// - *Digits.* A host's value is a float, and 0.03 as a float is 0.0299999993. The number meant is the decimal
+//   one, so every value is taken to six places after the point. At the defaults the piano then has its own
+//   numbers, and hence its own bits.
+// - *The half pedal's ends.* The dampers rise over `width` of the pedal's travel around `bite`. A rise that
+//   began before the travel does would leave them half lifted for ever, so the bite is kept at least half the
+//   width away from either end.
+//
+// Not yet here: the full soundboard and its microphones (ADR-0012, ADR-0007).
 
 #include <array>
 #include <memory>
@@ -89,6 +100,8 @@
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/config.hpp"
+#include "bdsm/control/control_spec.hpp"
+#include "bdsm/control/curves.hpp"
 #include "bdsm/engine/engine.hpp"
 #include "bdsm/engine/piano_params.hpp"
 #include "bdsm/rt/arena.hpp"
@@ -171,6 +184,8 @@ class GrandPiano final : public Engine {
   Status build(double sample_rate_hz, int threads) noexcept;
   /// Every level at its target, without a glide.
   void settle_levels() noexcept BDSM_NONBLOCKING;
+  /// The half pedal as the two parameters ask, kept inside the pedal's travel (the overview), to the piano.
+  void give_half_pedal() noexcept BDSM_NONBLOCKING;
   /// The stretch's stems, the sidechain and the levels, into the outputs (the overview's "The mix").
   void mix(const float* in_l, const float* in_r, float* out_l, float* out_r, int n) noexcept BDSM_NONBLOCKING;
 
@@ -180,6 +195,8 @@ class GrandPiano final : public Engine {
   Level knocks_;             ///< case_noise_level_db: c
   Level monitor_{0.0, 0.0};  ///< sidechain_monitor, 0 or 1: m
   double smooth_ = 1.0;      ///< the part of the way a level covers in a sample
+  ControlParams controls_;   ///< touch, dampers' times and sostenuto as the last event left them
+  LiftCurve half_pedal_;     ///< and the half pedal, as the two parameters say it
   bool fresh_ = true;        ///< nothing rendered since prepare() or reset(): levels move at once
   Stems stems_;              ///< the present stretch's
 

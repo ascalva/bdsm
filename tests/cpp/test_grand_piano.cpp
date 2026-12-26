@@ -1,7 +1,8 @@
 // -- Tests / GrandPiano: the piano behind the facade, against the piano alone -------------------------------
 // OBJECT:    GrandPiano (engine/grand_piano.hpp), the instrument BDSM Piano is made for: that a host hears
-//            the piano's own samples through it; that its levels do what they say; when it builds a piano and
-//            when it keeps the one it has; its sleep; its threads; and what it asks of the memory.
+//            the piano's own samples through it; that its levels and its other parameters do what they say;
+//            when it builds a piano and when it keeps the one it has; its sleep; its threads; and what it
+//            asks of the memory.
 // INVARIANT: the piano these cases compare with is built and played here, with no part of the facade in it
 //            (Alone); every wait for a thread is bounded, and a case that runs a pool does so under the
 //            watchdog.
@@ -18,6 +19,8 @@
 // - the last sum is done here and not in the piano: another order, a level on the wrong part, a level that
 //   depends on where a block ended. Comparing bits at the default levels finds the first, and at others a
 //   sum written down a second time, from a closed formula, the rest;
+// - a parameter goes to the wrong number of the piano, or arrives as the float's 0.0299999993 where 0.03 was
+//   meant: held against a piano that was described with the numbers;
 // - a piano is built when it need not be, which costs a host a quarter of a second at every change of its
 //   buffer; or it is kept when it must not be, and plays at the wrong rate;
 // - the piano falls asleep by the levels of the moment, and turning one up uncovers the cut;
@@ -35,6 +38,7 @@
 #include <memory>
 #include <pthread.h>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -225,26 +229,57 @@ TEST_CASE("GrandPiano: the piano's own samples", "[grand_piano][B24]") {
   }
 }
 
-/// The performance with every level moved in it, on control ticks and between them. It says where each level
-/// begins, so that an instrument may play it a second time: a prepare() or a reset() keeps the levels.
+/// `changes` and then performance(), so that a change at sample 0 comes before the first notes. Both scores
+/// below say where each of their parameters begins, so that an instrument may play them a second time: a
+/// prepare() or a reset() keeps what was set.
+std::vector<Timed> performance_with(std::vector<Timed> changes) {
+  const std::vector<Timed> notes = performance();
+  changes.insert(changes.end(), notes.begin(), notes.end());
+  sort_score(changes);
+  return changes;
+}
+/// The changes of the four levels, on control ticks and between them.
+std::vector<Timed> level_changes() {
+  return {set(0, pp::output_gain_db, 0.0F),          set(0, pp::high_band_level_db, -6.0F),
+          set(0, pp::case_noise_level_db, 0.0F),     set(0, pp::sidechain_monitor, 0.0F),
+          set(333, pp::output_gain_db, -12.0F),      set(1000, pp::sidechain_monitor, 1.0F),
+          set(1501, pp::case_noise_level_db, 12.0F), set(2112, pp::high_band_level_db, -60.0F),
+          set(2300, pp::output_gain_db, 3.0F),       set(2350, pp::output_gain_db, -3.0F),
+          set(3000, pp::sidechain_monitor, 0.0F),    set(3001, pp::case_noise_level_db, -40.0F),
+          set(4001, pp::high_band_level_db, 6.0F)};
+}
+/// The performance with every parameter moved in it: the levels, and what the keys, hammers, dampers and
+/// pedals do.
 std::vector<Timed> moving_performance() {
-  std::vector<Timed> s = performance();
-  for (const Timed& change :
-       {set(0, pp::output_gain_db, 0.0F), set(0, pp::high_band_level_db, -6.0F),
-        set(0, pp::case_noise_level_db, 0.0F), set(0, pp::sidechain_monitor, 0.0F),
-        set(333, pp::output_gain_db, -12.0F), set(1000, pp::sidechain_monitor, 1.0F),
-        set(1501, pp::case_noise_level_db, 12.0F), set(2112, pp::high_band_level_db, -60.0F),
-        set(2300, pp::output_gain_db, 3.0F), set(2350, pp::output_gain_db, -3.0F),
-        set(3000, pp::sidechain_monitor, 0.0F), set(3001, pp::case_noise_level_db, -40.0F),
-        set(4001, pp::high_band_level_db, 6.0F)})
-    s.push_back(change);
-  sort_score(s);
-  return s;
+  std::vector<Timed> changes = level_changes();
+  for (const Timed& change : {set(0, pp::touch_gamma, 1.0F),
+                              set(0, pp::hammer_speed_min_mps, 0.5F),
+                              set(0, pp::hammer_speed_max_mps, 6.0F),
+                              set(0, pp::damper_strength_scale, 1.0F),
+                              set(0, pp::damper_ramp_min_s, 0.03F),
+                              set(0, pp::damper_ramp_max_s, 0.1F),
+                              set(0, pp::half_pedal_bite, 0.5F),
+                              set(0, pp::half_pedal_width, 0.25F),
+                              set(0, pp::una_corda_felt_scale, 0.6F),
+                              set(0, pp::sostenuto_mode, 0.0F),
+                              set(310, pp::half_pedal_bite, 0.9F),
+                              set(350, pp::half_pedal_width, 0.8F),  // under a moving pedal
+                              set(400, pp::damper_ramp_max_s, 0.02F),
+                              set(750, pp::una_corda_felt_scale, 0.3F),
+                              set(755, pp::touch_gamma, 0.7F),
+                              set(1408, pp::damper_strength_scale, 2.7F),  // as a damper falls
+                              set(2250, pp::hammer_speed_max_mps, 7.5F),
+                              set(2260, pp::hammer_speed_min_mps, 0.2F),
+                              set(2480, pp::sostenuto_mode, 1.0F),
+                              set(3290, pp::damper_ramp_min_s, 0.005F),
+                              set(3500, pp::damper_strength_scale, 0.1F)})
+    changes.push_back(change);
+  return performance_with(std::move(changes));
 }
 
 // Claim: the samples depend on where in time an event sits and not on how the host cuts its blocks, with
-// levels that move as well. Method: one block, blocks of 7, 32, 100 and 1,024 samples, and blocks drawn from
-// 0 to 200, bit for bit; the control, one message moved by a sample, differs.
+// parameters that move as well. Method: one block, blocks of 7, 32, 100 and 1,024 samples, and blocks drawn
+// from 0 to 200, bit for bit; the control, one message moved by a sample, differs.
 TEST_CASE("GrandPiano: the same samples whatever the blocks", "[grand_piano][B24]") {
   const std::vector<Timed> score = moving_performance();
   const Stereo side = sidechain(kPerformance);
@@ -298,7 +333,7 @@ struct Course {
 // made of other operations: the tolerance is the last bit of the float they are rounded to, twice, plus
 // 1e-12 for thousands of rounded steps of a level against one exponential.
 TEST_CASE("GrandPiano: a level glides, on its own part of the sound", "[grand_piano]") {
-  const std::vector<Timed> score = moving_performance();
+  const std::vector<Timed> score = performance_with(level_changes());
   const Stereo side = sidechain(kPerformance);
   const Stereo got = render(*small_grand(), score, side);
 
@@ -364,6 +399,103 @@ TEST_CASE("GrandPiano: what is in a sidechain that is off stays there", "[grand_
   std::fill(side.l.begin(), side.l.end(), std::numeric_limits<float>::quiet_NaN());
   const std::vector<Timed> score{note_on(10, 48, 90)};
   check_same(render(*small_grand(), score, side), render(*small_grand(), score, silence(2000)));
+}
+
+// ===========================================================================================================
+// What a player turns on the piano itself
+// ===========================================================================================================
+
+namespace {
+
+/// Six keys and other numbers for all that a host may turn on the piano: the ones that kTurned sets.
+PianoSpec few_keys_turned(double fs) noexcept {
+  PianoSpec spec = few_keys(fs);
+  spec.control.params.touch = {.v_min_mps = 0.2, .v_max_mps = 7.5, .gamma = 1.3};
+  spec.control.params.release = {.slow_s = 0.07, .fast_s = 0.011};
+  spec.control.params.sostenuto_mode = bdsm::SostenutoMode::keys_down;
+  for (bdsm::PedalSpec& pedal : spec.control.pedals)
+    if (pedal.role == bdsm::PedalRole::lift) pedal.curve = {.bite = 0.35, .width = 0.6};
+  spec.una_corda_felt_scale = 0.35;
+  spec.damper_strength = 1.7;
+  return spec;
+}
+/// A parameter and its value, as a host has it.
+struct Setting {
+  int index;    ///< its place in the table
+  float value;  ///< in the entry's unit
+};
+/// The ten parameters that belong to the piano, each away from its default.
+constexpr std::array<Setting, 10> kTurned{{{pp::touch_gamma, 1.3F},
+                                           {pp::hammer_speed_min_mps, 0.2F},
+                                           {pp::hammer_speed_max_mps, 7.5F},
+                                           {pp::damper_strength_scale, 1.7F},
+                                           {pp::damper_ramp_min_s, 0.011F},
+                                           {pp::damper_ramp_max_s, 0.07F},
+                                           {pp::half_pedal_bite, 0.35F},
+                                           {pp::half_pedal_width, 0.6F},
+                                           {pp::una_corda_felt_scale, 0.35F},
+                                           {pp::sostenuto_mode, 1.0F}}};
+
+}  // namespace
+
+// Claim: each of the ten parameters that belong to the piano reaches it, with the number that the host's
+// float stands for: an instrument with other values plays the samples of a piano described with those
+// numbers. It does so whether they are set before prepare(), or at the first sample, or have been there since
+// the last prepare() of the same piano. Method: the performance, bit for bit, against a piano alone; and with
+// one of the ten left out, which has to differ.
+TEST_CASE("GrandPiano: what a host turns is what the piano is described with", "[grand_piano][B26]") {
+  // The performance, and a sostenuto that goes down while a key is only held by the other pedal; then a pedal
+  // that stops on the way, and a key let go under it.
+  std::vector<Timed> score = performance();
+  for (const Timed& e : {cc(4100, 64, 127), note_on(4150, 36, 90), note_off(4400, 36), cc(4410, 66, 127),
+                         cc(4420, 64, 0), cc(5000, 66, 0), cc(5010, 64, 58), note_off(5100, 21)})
+    score.push_back(e);
+  sort_score(score);
+  const Stereo want = Alone(few_keys_turned(kFs)).play(score, kPerformance);
+
+  GrandPiano before(&few_keys);
+  for (const Setting& s : kTurned) CHECK(before.set_param(s.index, s.value));
+  REQUIRE(before.prepare(kFs, 512) == Status::ok);
+  check_same(render(before, score, silence(kPerformance)), want);
+  REQUIRE(before.prepare(kFs, 512) == Status::ok);
+  check_same(render(before, score, silence(kPerformance)), want);
+
+  std::vector<Timed> set_first;
+  for (const Setting& s : kTurned) set_first.push_back(set(0, s.index, s.value));
+  set_first.insert(set_first.end(), score.begin(), score.end());
+  check_same(render(*small_grand(), set_first, silence(kPerformance)), want);
+
+  for (std::size_t left_out = 0; left_out < kTurned.size(); ++left_out) {
+    INFO("without " << bdsm::engine::piano::kParams[static_cast<std::size_t>(kTurned[left_out].index)].id);
+    std::vector<Timed> nine = set_first;
+    nine.erase(nine.begin() + static_cast<std::ptrdiff_t>(left_out));
+    const Stereo other = render(*small_grand(), nine, silence(kPerformance));
+    CHECK(first_difference(other.l, want.l) < kPerformance);
+  }
+}
+
+// Claim: whatever the two parameters of the half pedal say, every damper rests on its strings with the pedal
+// up, is clear of them with it down, and is half lifted where the bite says, or as near to it as the travel
+// allows. Method: the dampers' engagement, a second after the pedal has come to each place.
+TEST_CASE("GrandPiano: the half pedal stays inside the pedal's travel", "[grand_piano][B12]") {
+  const auto grand = small_grand();
+  const auto engaged = [&grand](int pedal) {  // the engagement of C2's damper there
+    render(*grand, {cc(0, 64, pedal)}, silence(static_cast<std::uint64_t>(kFs)));
+    return grand->piano()->dampers().engagement(grand->piano()->control().damper_of(36));
+  };
+  for (const float width : {0.01F, 0.25F, 1.0F})
+    for (const float bite : {0.0F, 0.3F, 0.5F, 1.0F}) {
+      INFO("bite " << bite << ", width " << width);
+      CHECK(grand->set_param(pp::half_pedal_bite, bite));
+      CHECK(grand->set_param(pp::half_pedal_width, width));
+      CHECK(engaged(0) == 1.0);
+      CHECK(engaged(127) == 0.0);
+      const double half = 0.5 * static_cast<double>(width);
+      const double middle = std::clamp(static_cast<double>(bite), half, 1.0 - half);
+      const int below = static_cast<int>(std::floor(middle * 127.0));
+      CHECK(engaged(below) >= 0.5 - 1e-6);
+      CHECK(engaged(below + 1) <= 0.5 + 1e-6);
+    }
 }
 
 // ===========================================================================================================
@@ -667,8 +799,8 @@ TEST_CASE("GrandPiano: one instrument on pools that come and go", "[grand_piano]
 // Memory
 // ===========================================================================================================
 
-// Claim: nothing the audio thread calls allocates: blocks of every kind with messages and levels in them, a
-// panic, a reset, falling asleep and waking. Method: T5's hook on operator new, over 200 blocks.
+// Claim: nothing the audio thread calls allocates: blocks of every kind with messages in them and parameters
+// that move, a panic, a reset, falling asleep and waking. Method: T5's hook on operator new, over 200 blocks.
 TEST_CASE("T5 GrandPiano: no allocation on the audio thread", "[grand_piano][rt][T5]") {
   const auto grand = small_grand();
   std::array<float, 256> l{};
@@ -689,6 +821,8 @@ TEST_CASE("T5 GrandPiano: no allocation on the audio thread", "[grand_piano][rt]
     (void)grand->set_param(pp::output_gain_db, static_cast<float>(-(b % 12)), b % 256);
     (void)grand->set_param(pp::high_band_level_db, static_cast<float>(-(b % 5)), 3);
     (void)grand->set_param(pp::sidechain_monitor, static_cast<float>(b % 2));
+    const Setting& turn = kTurned[static_cast<std::size_t>(b) % kTurned.size()];
+    (void)grand->set_param(turn.index, turn.value * (1.0F - 0.1F * static_cast<float>(b % 3)), 60);
     grand->process(l.data(), r.data(), l.data(), r.data(), n);  // the sidechain in place
     for (int i = 0; i < n; ++i) loudest = std::max(loudest, std::fabs(l[static_cast<std::size_t>(i)]));
     if (b == 120) grand->reset();
