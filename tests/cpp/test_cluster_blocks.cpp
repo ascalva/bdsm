@@ -1,7 +1,6 @@
 // -- Tests / Strings and bridge in blocks (junctions/cluster_blocks.hpp), on pianos -------------------------
 // OBJECT:    ClusterBlocks as the piano uses it (PianoSpec::blocks) while no hammer is in flight: strings
-// that
-//            ring under the pedal, that are held, that rest under their dampers, and dampers that move
+//            that ring under the pedal, that are held, that rest under their dampers, and dampers that move
 //            (ADR-0017's steps 5 and 6a).
 // INVARIANT: what cluster_blocks.hpp states.
 // ENFORCED:  test: this file, in the default test run, on a piano of seven keys. The cases tagged [.gate] put
@@ -102,13 +101,14 @@ void play_lead(Player& player, const Scene& scene, int i) {
   player.play(before, scene.lead);
 }
 
-/// A bank as BoardBlocks reads a board: its modes and weights, no microphones, no high-band elements.
+/// A bank as BoardBlocks reads a board: its modes and weights, and no microphones. High-band elements, if it
+/// has any, all move with row 0 and do nothing there.
 struct BankSource {
   const bdsm::ModalBank<double>& bank;
   [[nodiscard]] int modes() const { return bank.modes(); }
   [[nodiscard]] int rows() const { return bank.ports(); }
   [[nodiscard]] int mics() const { return 0; }
-  [[nodiscard]] int elements() const { return 0; }
+  [[nodiscard]] int elements() const { return bank.elements(); }
   [[nodiscard]] double fs_hz() const { return bank.fs(); }
   [[nodiscard]] bdsm::ModeCoeffs mode(int n) const {
     bdsm::ModeCoeffs c;
@@ -120,7 +120,7 @@ struct BankSource {
   [[nodiscard]] double weight(int r, int n) const { return bank.weight(r, n); }
   [[nodiscard]] double mic_acceleration(int, int) const { return 0.0; }
   [[nodiscard]] double mic_velocity(int, int) const { return 0.0; }
-  [[nodiscard]] bdsm::RowElement element(int) const { return {}; }
+  [[nodiscard]] bdsm::RowElement element(int) const { return {0, {.y0 = 1.0}}; }
 };
 static_assert(bdsm::BoardSource<BankSource>);
 
@@ -360,7 +360,7 @@ TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
     REQUIRE(player.ready());
     play_lead(player, scene, 1);
     PianoBlocks& blocks = blocks_of(player);
-    blocks.leave();  // the lead may have ended in blocks
+    piano_in(player).leave_blocks();  // the lead may have ended in blocks, under dampers that moved
     REQUIRE(blocks.enter());
     const double first = blocks.energy();
     double lost = 0.0, balance = 0.0, by_string = 0.0, pushes = 0.0, apart = 0.0;
@@ -401,7 +401,7 @@ TEST_CASE("Asking, auditing and cutting change no bit", "[blocks][audit]") {
   for (Player* p : {&a, &b}) {
     play_lead(*p, scene, 2);
     PianoBlocks& blocks = blocks_of(*p);
-    blocks.leave();
+    piano_in(*p).leave_blocks();
     REQUIRE(blocks.enter());
     const auto keep = [&](int) noexcept {
       for (int r = 0; r < blocks.rows(); ++r) speeds[p == &b].push_back(blocks.row_speed(r));
@@ -434,7 +434,7 @@ TEST_CASE("The strings' ends never drift from the bridge", "[blocks]") {
   const Scene scene = ringing(kKeys, 48000.0);
   play_lead(player, scene, 0);
   PianoBlocks& blocks = blocks_of(player);
-  blocks.leave();
+  piano_in(player).leave_blocks();
   REQUIRE(blocks.enter());
   const auto& body = blocks.body();
   std::vector<dd> sum;
@@ -534,18 +534,23 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
   }
   SECTION("a body of another size") {
     SmallCluster c;
-    bdsmtest::OwnedBank<double> other(6, 2, SmallCluster::kFs);
-    for (int n = 0; n < 6; ++n) {
-      bdsm::ModeCoeffs m;
-      REQUIRE(bdsm::design_resonant_mode(100.0 + 70.0 * n, 5.0, 0.4, SmallCluster::kFs, m) == Status::ok);
-      other.bank.set_mode(n, m);
-      for (int p = 0; p < 2; ++p) other.bank.set_weight(p, n, 1.0);
+    // The board has 6 modes, 3 rows and no elements. Each of these bodies differs in one of the three.
+    const std::array<std::array<int, 3>, 5> sizes{{{6, 2, 0}, {6, 4, 0}, {5, 3, 0}, {7, 3, 0}, {6, 3, 1}}};
+    for (const auto& [modes, rows, elements] : sizes) {
+      INFO(modes << " modes, " << rows << " rows, " << elements << " elements");
+      bdsmtest::OwnedBank<double> other(modes, rows, SmallCluster::kFs, elements);
+      for (int n = 0; n < modes; ++n) {
+        bdsm::ModeCoeffs m;
+        REQUIRE(bdsm::design_resonant_mode(100.0 + 70.0 * n, 5.0, 0.4, SmallCluster::kFs, m) == Status::ok);
+        other.bank.set_mode(n, m);
+        for (int p = 0; p < rows; ++p) other.bank.set_weight(p, n, 1.0);
+      }
+      other.bank.prepare();
+      bdsm::HeapArena memory(1 << 22);
+      bdsm::BoardBlocks<4> body;
+      REQUIRE(body.init(memory, BankSource{other.bank}) == Status::ok);
+      CHECK(c.blocks.init(memory, c.owned.cluster, body) == Status::invalid_argument);
     }
-    other.bank.prepare();
-    bdsm::HeapArena memory(1 << 22);
-    bdsm::BoardBlocks<4> body;
-    REQUIRE(body.init(memory, BankSource{other.bank}) == Status::ok);
-    CHECK(c.blocks.init(memory, c.owned.cluster, body) == Status::invalid_argument);
   }
   SECTION("an arena one byte too small") {
     SmallCluster c;
@@ -578,6 +583,14 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
     CHECK_FALSE(c.blocks.enter());
     CHECK_FALSE(c.blocks.inside());
     c.near.bank.set_state(0, 0.0, 0.0);
+    CHECK(c.blocks.enter());
+  }
+  SECTION("a change of a string that waits for the next step") {
+    SmallCluster c;
+    REQUIRE(c.in_blocks() == Status::ok);
+    REQUIRE(c.owned.cluster.stage_string_update(0) == Status::ok);
+    CHECK_FALSE(c.blocks.enter());
+    REQUIRE(c.owned.cluster.apply_host_updates() == Status::ok);
     CHECK(c.blocks.enter());
   }
   SECTION("a hammer that a spring will throw") {
@@ -736,6 +749,28 @@ TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[bl
   CHECK(b.in_blocks > 0);
   CHECK((a.board[0] == b.board[0]));
   CHECK((a.board[1] == b.board[1]));
+}
+
+/// clear() and reset() bring back a piano whose motion is no longer made of numbers (piano.hpp promises it),
+/// from blocks as well, whose tables have places behind the last partial that nobody would think of. (Found
+/// by a review on 2026-12-25.)
+TEST_CASE("A piano in blocks is healed of a state that is no number", "[blocks][piano]") {
+  const bool reset = GENERATE(false, true);
+  OwnedPiano p(with_blocks(piano_of({48, 60})));
+  const std::vector<Event> note{note_on(0, 60, 100)};
+  (void)play(*p.piano, note, 9600);
+  p->leave_blocks();
+  auto& bank = const_cast<bdsm::ModalBank<double>&>(p->string(p->key_of(60), 0, 0).bank());
+  bank.set_state(0, std::nan(""), 0.0);
+  (void)play(*p.piano, {}, 64);
+  REQUIRE(p->in_blocks());
+  REQUIRE(std::isnan(p->energy()));
+  reset ? p->reset() : p->clear();
+  CHECK(p->energy() == 0.0);
+  const Played again = play(*p.piano, note, 9600);
+  CHECK(again.in_blocks > 0);
+  CHECK(std::all_of(again.board[0].begin(), again.board[0].end(), [](double x) { return std::isfinite(x); }));
+  CHECK(p->energy() > 0.0);
 }
 
 /// Below 44.1 kHz not every damper keeps its touches. Such a piano is built all the same and goes sample by

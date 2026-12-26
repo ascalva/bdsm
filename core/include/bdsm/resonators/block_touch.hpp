@@ -12,12 +12,14 @@
 //            nothing; every number of the tables is worked out with 32 digits and rounded once; the kernels
 //            never allocate, lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_block_dampers.cpp ("a damped block is the string's own small steps", against the
-//            step in 32 digits; "the same bits at width 1"); static: the static_asserts on B, P and W, and
-//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+//            step in 32 digits; "the same bits at width 1"), and test_block_key.cpp for three places at once;
+//            static: the static_asserts on B, P and W, and BDSM_NONBLOCKING, by -Werror=function-effects in
+//            the tests wherever the compiler has it.
 // SEE:       ADR-0017 A.2 (a damper in a block), A.3 (the rounding); block_kernels.hpp (a free string's
 //            blocks, whose ideas and words are used here: head, tail, slow partials, chunks);
-//            junctions/block_damper.hpp (who finds the pushes of a damper's felt); junctions/substep.hpp
-//            (small steps inside a sample, and the levers); cb_string.hpp (a string between its fixed ends).
+//            junctions/block_damper.hpp and junctions/block_key.hpp (who find the pushes of a damper's felt
+//            and of a hammer's); junctions/substep.hpp (small steps inside a sample, and the levers);
+//            cb_string.hpp (a string between its fixed ends).
 //
 // The question. A damper's felt pulls at all partials of its string at once, and it pulls as hard as the
 // string moves there, in every small step. So the partials no longer run ahead by themselves: each step needs
@@ -118,8 +120,8 @@
 // The number of small steps is an argument and not part of the type: the loop over them costs nothing beside
 // what it does.
 //
-// Not here: the pushes themselves (block_damper.hpp for a felt that rests on the string; a hammer comes with
-// ADR-0017's step 6b); the bridge; free strings, which need one step a sample and half the work.
+// Not here: the pushes themselves (block_damper.hpp for a damper that rests on the string, block_key.hpp for
+// a hammer that strikes it); the bridge; free strings, which need one step a sample and half the work.
 
 #include <array>
 #include <cstddef>
@@ -410,9 +412,8 @@ BDSM_ALWAYS_INLINE double* touch_tail_chunks(double* BDSM_RESTRICT c, int size, 
       for (int q = 1; q < P; ++q) in = simd::fmadd(at[q][j], push[q], in);
       return in;
     };
-    // 1. The running numbers through the block, small step by small step. The first one of every sample but
-    // the
-    //    first begins with the jump between the two samples.
+    // 1. The running numbers through the block, small step by small step. The first one of every sample
+    //    begins with the jump between two samples, but for the block's first sample.
     const double* e = pushes;
     for (int m = 0; m < B; ++m) {
       const V jump = V::broadcast(m > 0 ? moves[m - 1] + moves[m] : 0.0);
