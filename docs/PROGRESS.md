@@ -182,8 +182,7 @@ and M9.
 
 **ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
 samples, after ADR-0016's step and in place of step P4. Nothing of it is built before the measurement on several cores on the
-morning of 24 December. Built since then, each by itself and used by nothing yet
-(entries below): the gate, the free strings, and the strings under their dampers.
+morning of 24 December.
 
 **ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
 for microphones and lid are a new step M4b right after it.
