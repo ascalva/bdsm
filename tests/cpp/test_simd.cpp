@@ -6,6 +6,8 @@
 //   - fmadd fused exactly where kFastFma<T> says;
 //   - min_num (fp.hpp): -0 below +0 and a NaN ignored, the same bits in either operand order;
 //   - the reduction tree's fixed order, on lanes that every other order sums differently;
+//   - a sum and a product together with what their rounding took away (simd/exact.hpp): exact, at every
+//     width, the product in both its forms;
 //   - every kernel the audio path runs (free_modes, apply_modes and its audited form, step_modes;
 //     every port count, effort combination and tail) against a frozen copy of the scalar kernels
 //     it replaced (legacy_mode_kernels.hpp), every value, against the same frozen kernels with the
@@ -32,6 +34,7 @@
 #include "bdsm/fp.hpp"
 #include "bdsm/resonators/mode_kernels.hpp"
 #include "bdsm/rt/denormal.hpp"
+#include "bdsm/simd/exact.hpp"
 #include "bdsm/simd/simd.hpp"
 
 #include "kernel_fixtures.hpp"
@@ -343,6 +346,57 @@ TEST_CASE("the reduction tree has one fixed order on every backend", "[simd]") {
   check_tree_order<float, 4>();
   check_tree_order<float, 8>();
   check_tree_order<float, 16>();
+}
+
+// ---- a sum and a product with their rests (simd/exact.hpp) -------------------------------------
+
+namespace {
+
+/// two_sum in both orders and two_product in both its forms, on vectors of type V: random whole numbers of up
+/// to 53 bits, one of them 2^40 times larger in the sums. Returns how many lanes had both rests to hold.
+template <class V>
+int check_exact(std::uint64_t seed) {
+  __extension__ using Wide = __int128;  // holds every exact sum and product of the test
+  constexpr int W = V::width;
+  std::mt19937_64 rng(seed);
+  int wrong = 0, rests = 0;
+  for (int k = 0; k < 4000; ++k) {
+    std::int64_t ia[W], ib[W];
+    double a[W], b[W], far[W];
+    for (int i = 0; i < W; ++i) {
+      ia[i] = static_cast<std::int64_t>(rng() >> (11 + rng() % 53)) * (rng() % 2 == 0 ? 1 : -1);
+      ib[i] = static_cast<std::int64_t>(rng() >> (11 + rng() % 53)) * (rng() % 2 == 0 ? 1 : -1);
+      a[i] = static_cast<double>(ia[i]), b[i] = static_cast<double>(ib[i]), far[i] = a[i] * 0x1p40;
+    }
+    const V va = V::load(a), vb = V::load(b), vf = V::load(far);
+    const auto sum = simd::two_sum(vf, vb), swapped = simd::two_sum(vb, vf);
+    const auto product = simd::two_product(va, vb), halves = simd::detail::product_by_halves(va, vb);
+    const auto s = lanes_of(sum.value), sr = lanes_of(sum.rest);
+    const auto p = lanes_of(product.value), pr = lanes_of(product.rest);
+    if (lanes_of(swapped.value) != s || lanes_of(swapped.rest) != sr) ++wrong;
+    if (lanes_of(halves.value) != p || lanes_of(halves.rest) != pr) ++wrong;
+    for (int i = 0; i < W; ++i) {
+      const auto l = static_cast<std::size_t>(i);
+      if (s[l] != far[i] + b[i] || p[l] != a[i] * b[i]) ++wrong;  // the rounded results are the plain ones
+      const Wide exact_sum = static_cast<Wide>(ia[i]) * (static_cast<Wide>(1) << 40) + ib[i];
+      if (static_cast<Wide>(s[l]) + static_cast<Wide>(sr[l]) != exact_sum) ++wrong;
+      if (static_cast<Wide>(p[l]) + static_cast<Wide>(pr[l]) != static_cast<Wide>(ia[i]) * ib[i]) ++wrong;
+      rests += sr[l] != 0.0 && pr[l] != 0.0 ? 1 : 0;
+    }
+  }
+  CHECK(wrong == 0);
+  return rests;
+}
+
+}  // namespace
+
+// Claim: value + rest is the exact sum, or product, in every lane. Method: whole numbers, whose exact sums
+// and products fit into 128 bits.
+TEST_CASE("a sum and a product with their rests are exact", "[simd]") {
+  CHECK(check_exact<simd::ref<double, 1>>(1) > 500);
+  CHECK(check_exact<simd::ref<double, 8>>(2) > 4000);
+  if constexpr (simd::kNative<double, 2>) CHECK(check_exact<simd::vec<double, 2>>(3) > 1000);
+  if constexpr (simd::kNative<double, 4>) CHECK(check_exact<simd::vec<double, 4>>(4) > 2000);
 }
 
 // ---- the kernels ------------------------------------------------------------------------------

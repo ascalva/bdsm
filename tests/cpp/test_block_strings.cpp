@@ -3,10 +3,11 @@
 //            in one visit, beside the same string sample by sample.
 // INVARIANT: the reference is never the code under test: ExactString steps the partials one by one with 32
 //            digits from the bank's own coefficients, and the engine's strings step themselves.
-// ENFORCED:  by construction (ExactString shares only la::Dd with the tables' maker, and test_dd.cpp
-//            checks that).
+// ENFORCED:  by construction (ExactString counts in the tests' own numbers of 32 digits, exact/dd.hpp, and
+//            shares no line with the tables' maker).
 // SEE:       block_tables.hpp, block_kernels.hpp (what is tested); ADR-0017 3.2 (how far blocks may differ
-//            from the engine: the bounds below), A.1, A.3; test_dd.cpp.
+//            from the engine: the bounds below), A.1, A.3; exact/gate.hpp (the gate's rule, used here on
+//            single strings).
 //
 // What could go wrong, and which case would show it.
 //
@@ -15,6 +16,8 @@
 //   sub-stepped key's string                                     "the piano's strings in blocks"
 //   a number formed in double where 32 digits were meant         "the tables are the exact numbers",
 //                                                                "nearer to the exact step"
+//   the map's low halves lost in the rounding, block by block    "nearer to the exact step", over a bridge
+//                                                                that stands still
 //   a sum whose order depends on the vectors' width              "the same bits at width 1"
 //   the energy, or the audit                                     "an audited block balances"
 //
@@ -23,6 +26,10 @@
 // within 7e-12 of the largest; and, more to the point, no further from the exact step than the engine is.
 // The second is ADR-0003's accuracy gate, taken here on single strings whose bridge end moves as we say:
 // the ratio of the two errors, in the mean over 40 starts, at most 1.1.
+//
+// Which rounding is tested depends on the processor. Where a multiply-add is one instruction with one
+// rounding (Apple silicon) the kernels need less care than where it is two (x86-64 as we build it), so
+// "nearer to the exact step" has to pass on both. CI runs it on both.
 
 #include <algorithm>
 #include <array>
@@ -34,6 +41,7 @@
 #include <memory>
 #include <random>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_template_test_macros.hpp>
@@ -42,11 +50,12 @@
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/string_key.hpp"
-#include "bdsm/la/dd.hpp"
 #include "bdsm/resonators/block_tables.hpp"
 #include "bdsm/resonators/string_modes.hpp"
 #include "bdsm/rt/arena.hpp"
 
+#include "exact/dd.hpp"
+#include "exact/gate.hpp"
 #include "rt_probe.hpp"
 
 namespace {
@@ -55,7 +64,7 @@ using bdsm::block_answer;
 using bdsm::BlockString;
 using bdsm::CBString;
 using bdsm::Status;
-using bdsm::la::Dd;
+using Dd = bdsmtest::exact::dd;
 
 constexpr double kFs = 48000.0;
 /// The long cases at their full length: every build but one without NDEBUG (the sanitizers' preset).
@@ -310,68 +319,116 @@ TEMPLATE_TEST_CASE("strings in blocks: a block is the string's own step taken B 
   CHECK(slow < chunks);
 }
 
+/// A string in blocks of B samples that runs beside the engine's over the same bridge.
+template <int B>
+struct Beside {
+  /// Takes over the state of `engine`, a string at the host's rate, at a run's start.
+  explicit Beside(const CBString<double>& engine) : blocks(engine, 1, 1.0) {
+    blocks.string.load_state(engine, 0.0);
+    blocks.string.head(pushes);
+  }
+  /// Sample m of the run, in which the row's speed changes by d[m] and the exact push is y.
+  void sample(int m, const double* d, Dd y) {
+    const int in_block = m % B;
+    const double* moves = d + (m - in_block);
+    const Dd push = Dd(pushes[in_block]) + Dd(block_answer(blocks.string.answers().data(), moves, in_block));
+    off += std::pow((push - y).hi, 2.0);
+    if (in_block < B - 1) return;
+    std::fill(std::begin(pushes), std::end(pushes), 0.0);
+    blocks.string.tail_head(moves, pushes);
+  }
+  /// Its state's error at a block's end.
+  [[nodiscard]] double error(const ExactString& exact) const {
+    return state_error(
+        exact, [&](int n) { return blocks.string.position(n); },
+        [&](int n) { return blocks.string.velocity(n); });
+  }
+  Blocks<B> blocks;
+  double pushes[B] = {};
+  double off = 0.0;  ///< the sum of the squares of its pushes' errors so far
+};
+
 // Claim (ADR-0003's accuracy gate, on single strings): blocks are no further from the exact step than the
-// engine's own string, over 1 ms, 20 ms and a tenth of a second. Method: strings at the host's rate, whose
-// CBString runs by itself over the same bridge; 40 starts; the errors of the pushes and of the last state,
-// each against 32 digits, and the mean of their ratio.
-TEMPLATE_TEST_CASE("strings in blocks: nearer to the exact step than the engine's string", "[blocks][gate]",
-                   Eight, Sixteen) {
-  constexpr int B = TestType::B;
+// engine's own string, over 1 ms, 20 ms and a tenth of a second, and over a whole second too; whether the
+// bridge moves or stands still. (Over a still one nothing but the state itself is summed, and a rounding that
+// always falls the same way shows; block_kernels.hpp, map_row.) Method: strings at the host's rate, 40
+// starts; the engine's string and both block lengths beside the step in 32 digits; the rule of
+// exact/gate.hpp.
+TEST_CASE("strings in blocks: nearer to the exact step than the engine's string", "[blocks][gate]") {
+  using bdsmtest::exact::Result;
+  using bdsmtest::exact::Rule;
+  using bdsmtest::exact::Tally;
   std::mt19937_64 rng(11);
   const std::vector<int> notes = host_rate_notes();
-  const int starts = kFull ? 40 : 4;
-  for (const int samples : {48, 960, kFull ? 4800 : 960}) {
-    double push_ratio = 0.0, state_ratio = 0.0;
-    int runs = 0;
-    for (int start = 0; start < (samples > 960 ? starts / 5 : starts); ++start) {
+  Rule rule;
+  if (!kFull) rule.starts = rule.most = 4;
+  for (const bool still : {false, true}) {
+    Tally eight(rule), sixteen(rule);
+    double long_eight = 0.0, long_sixteen = 0.0;  // the states' ratios over a second, summed over its runs
+    int long_runs = 0;
+    for (int start = 0; eight.wants_more() || sixteen.wants_more(); ++start) {
+      const bool second = kFull && start < 6;  // these go on for a second
+      const int samples = second ? 48000 : kFull ? 4800 : 960;
       KeyString key(notes[static_cast<std::size_t>(start * 7) % notes.size()]);
       CBString<double>& engine = key.string;
-      Blocks<B> blocks(engine, 1, 1.0);
-      BlockString<B>& s = blocks.string;
+      const int beta = engine.beta_port();
       ExactString exact(engine, 1, 1.0);
       std::vector<double> q, v;
       strike(rng, engine, q, v);
-      for (int n = 0; n < s.partials(); ++n) {
+      for (int n = 0; n < engine.bank().modes(); ++n) {
         const auto i = static_cast<std::size_t>(n);
         engine.bank().set_state(n, q[i], v[i]), exact.q[i] = q[i], exact.v[i] = v[i];
       }
-      s.load_state(engine, 0.0);
-      const std::vector<double> d = bridge_moves(rng, samples);
-      double engine_off = 0.0, blocks_off = 0.0;
-      double pushes[B] = {};
-      s.head(pushes);
-      const int beta = engine.beta_port();
+      Beside<8> b8(engine);
+      Beside<16> b16(engine);
+      std::vector<double> d = bridge_moves(rng, samples);
+      if (still) std::fill(d.begin(), d.end(), 0.0);
+      double engine_off = 0.0, loudest = 0.0;
       for (int m = 0; m < samples; ++m) {
-        const int in_block = m % B;
-        const double* moves = &d[static_cast<std::size_t>(m - in_block)];
-        const Dd y = exact.step(d[static_cast<std::size_t>(m)]);
+        const double move = d[static_cast<std::size_t>(m)];
+        const Dd y = exact.step(move);
         engine.bank().free_pass(nullptr);
         engine.hybrid_free();
-        const double e = (engine.bank().flow_free(beta) - engine.bank().flow_now(beta)) * kFs;
-        engine.apply(nullptr, d[static_cast<std::size_t>(m)]);
-        engine_off += std::pow((Dd(e) - y).hi, 2.0);
-        blocks_off += std::pow(
-            (Dd(pushes[in_block]) + Dd(block_answer(s.answers().data(), moves, in_block)) - y).hi, 2.0);
-        if (in_block == B - 1) {
-          std::fill(std::begin(pushes), std::end(pushes), 0.0);
-          s.tail_head(moves, pushes);
+        const double push = (engine.bank().flow_free(beta) - engine.bank().flow_now(beta)) * kFs;
+        engine.apply(nullptr, move);
+        engine_off += std::pow((Dd(push) - y).hi, 2.0);
+        loudest = std::max(loudest, std::fabs(y.hi));
+        b8.sample(m, d.data(), y), b16.sample(m, d.data(), y);
+
+        const char* over = m == 47     ? "over 1 ms"
+                           : m == 959  ? "over 20 ms"
+                           : m == 4799 ? "over 100 ms"
+                                       : nullptr;
+        if (over == nullptr && m != 47999) continue;
+        const double engine_state = state_error(
+            exact, [&](int n) { return engine.bank().position(n); },
+            [&](int n) { return engine.bank().velocity(n); });
+        if (over == nullptr) {
+          long_eight += b8.error(exact) / engine_state, long_sixteen += b16.error(exact) / engine_state;
+          ++long_runs;
+          continue;
         }
+        const double all = state_error(exact, [](int) { return 0.0; }, [](int) { return 0.0; });
+        const double scale = loudest * std::sqrt(m + 1.0);
+        eight.add("the push", over, std::sqrt(engine_off) / scale, std::sqrt(b8.off) / scale);
+        sixteen.add("the push", over, std::sqrt(engine_off) / scale, std::sqrt(b16.off) / scale);
+        eight.add("the state", over, engine_state / all, b8.error(exact) / all);
+        sixteen.add("the state", over, engine_state / all, b16.error(exact) / all);
       }
-      push_ratio += std::sqrt(blocks_off / engine_off);
-      state_ratio += state_error(
-                         exact, [&](int n) { return s.position(n); }, [&](int n) { return s.velocity(n); }) /
-                     state_error(
-                         exact, [&](int n) { return engine.bank().position(n); },
-                         [&](int n) { return engine.bank().velocity(n); });
-      ++runs;
+      eight.close_run(0, 0), sixteen.close_run(0, 0);
     }
-    push_ratio /= runs, state_ratio /= runs;
-    std::printf(
-        "[blocks] B = %d, %d samples, %d starts: error over the engine's %.2f in the pushes, %.2f in the "
-        "state\n",
-        B, samples, runs, push_ratio, state_ratio);
-    CHECK(push_ratio <= 1.1);
-    CHECK(state_ratio <= 1.1);
+    for (const Tally* t : {&eight, &sixteen}) {
+      const std::string found = t->verdict().text();
+      std::printf("[blocks] B = %d, a bridge that %s, error over the engine's:\n%s", t == &eight ? 8 : 16,
+                  still ? "stands still" : "moves", found.c_str());
+      INFO(found);
+      CHECK((t->result() == Result::passed || (!kFull && t->result() == Result::open)));
+    }
+    if (long_runs == 0) continue;
+    std::printf("[blocks] the state over a second, %d runs: %.2f in blocks of 8, %.2f in blocks of 16\n",
+                long_runs, long_eight / long_runs, long_sixteen / long_runs);
+    CHECK(long_eight / long_runs <= rule.limit);
+    CHECK(long_sixteen / long_runs <= rule.limit);
   }
 }
 
