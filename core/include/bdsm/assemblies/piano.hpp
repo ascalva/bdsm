@@ -1737,24 +1737,15 @@ class Piano {
   void record_key(const PianoTelemetry& t, int at) const noexcept BDSM_NONBLOCKING {
     const int k = key_of(t.note);
     if (k < 0) return;
-    if (t.force != nullptr || t.compression != nullptr) {
+    if (t.force != nullptr) {
       double force = 0.0;
+      for (int i = 0; i < unison(k); ++i) force += felt_force(k, i);
+      t.force[at] = force;
+    }
+    if (t.compression != nullptr) {
       double d = -std::numeric_limits<double>::infinity();
-      for (int i = 0; i < unison(k); ++i) {
-        if (blocks_.inside()) {
-          const Cluster<T>& home = contact_cluster(k);
-          force += blocks_.force(home, keys_[k].contact[i]);
-          d = std::fmax(d, blocks_.compression(home, keys_[k].contact[i]) +
-                               (keys_[k].away[i] && !in_flight(k) ? kAwayM : 0.0));
-          continue;
-        }
-        const ContactState& cs = contact_cluster(k).contact_state(keys_[k].contact[i]);
-        force += substepped(k) ? groups_[k].mean_force(keys_[k].contact[i]) : cs.force;
-        d = std::fmax(d,
-                      in_flight(k) ? cs.compression : compression(k, i));  // a missed string stays out of it
-      }
-      if (t.force != nullptr) t.force[at] = force;
-      if (t.compression != nullptr) t.compression[at] = d;
+      for (int i = 0; i < unison(k); ++i) d = std::fmax(d, felt_compression(k, i));
+      t.compression[at] = d;
     }
     if (t.hammer_velocity != nullptr)
       t.hammer_velocity[at] = blocks_.inside() && keys_[k].hammer >= 0 ? blocks_.hammer_speed(keys_[k].hammer)
@@ -1763,6 +1754,22 @@ class Piano {
     if (t.pickup != nullptr) t.pickup[at] = spec_.pickups ? pickup_speed(k) : 0.0;
   }
 
+  /// The mean force of key k's felt on unison string i over the last sample [N].
+  [[nodiscard]] double felt_force(int k, int i) const noexcept BDSM_NONBLOCKING {
+    const int c = keys_[k].contact[i];
+    if (blocks_.inside()) return blocks_.force(contact_cluster(k), c);
+    return substepped(k) ? groups_[k].mean_force(c) : contact_cluster(k).contact_state(c).force;
+  }
+  /// How far that felt is compressed now [m]: of a hammer at rest its distance from the string, without what
+  /// the mechanism holds it away; of one in flight a string that it misses stays out of reach.
+  [[nodiscard]] double felt_compression(int k, int i) const noexcept BDSM_NONBLOCKING {
+    const int c = keys_[k].contact[i];
+    if (blocks_.inside()) {
+      const double d = blocks_.compression(contact_cluster(k), c);
+      return keys_[k].away[i] && !in_flight(k) ? d + kAwayM : d;
+    }
+    return in_flight(k) ? contact_cluster(k).contact_state(c).compression : compression(k, i);
+  }
   /// The speed of key k's first string at its pickup [m/s].
   [[nodiscard]] double pickup_speed(int k) const noexcept BDSM_NONBLOCKING {
     return blocks_.inside() ? blocks_.port_speed(string_index(k, 0, 0), 1) : string(k, 0, 0).flow_end(1);
