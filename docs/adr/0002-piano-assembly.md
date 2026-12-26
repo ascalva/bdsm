@@ -1838,7 +1838,8 @@ approving this ADR.
      evenly to 0.034 at F6. A damper is two dashpots with the same $c$: one with the mode shapes
      averaged over the felt, as before, one with what the average leaves of the felt's loss, the
      root of the mean square less the square of the mean. Until ADR-0016 is built it is one
-     dashpot with the root of the mean square.
+     dashpot with the root of the mean square. (Built in M3 on 2026-12-25, after ADR-0016's step;
+     `DamperKeySpec::two_points` false gives the one dashpot.)
      Why: a damper lies at about an eighth of its string, where partial 8 has a node, and the
      average of its shape over the felt is zero however long the felt is. On 23 of the 69 damped
      keys a partial below 4 kHz rang on for more than 10 s; it is 1.2 s at most now (strings with

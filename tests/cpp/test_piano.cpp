@@ -327,7 +327,7 @@ TEMPLATE_TEST_CASE("a string built from its table row is the formulas' string, b
   for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) {
     const bdsm::StringKeySpec& ks = spec->keys[k].key;
     const double rate = ks.substeps > 0 ? ks.substeps * kFs : kFs;
-    const auto ports = bdsm::PianoStringPorts::of(true, ks.damper.has_damper);
+    const auto ports = bdsm::PianoStringPorts::of(true, ks.damper.ports());
     for (int i = 0; i < ks.unison; ++i)
       for (int pol = 0; pol < 2; ++pol) {
         ++strings;
@@ -343,7 +343,8 @@ TEMPLATE_TEST_CASE("a string built from its table row is the formulas' string, b
         REQUIRE(b.init(arena, modes, ports.count, rate) == bdsm::Status::ok);
         REQUIRE(bdsm::configure_piano_string(a, row, ports, kFs, ks.damper.compensate_warping) ==
                 bdsm::Status::ok);
-        const double pos[3] = {ks.hammer.strike_position, ks.pickup_position, ks.damper.position};
+        const double pos[4] = {ks.hammer.strike_position, ks.pickup_position, ks.damper.position,
+                               ks.damper.position};
         const std::span<const double> places(pos, static_cast<std::size_t>(ports.count));
         REQUIRE(bdsm::configure_cb_string(b, sp, places, kFs) == bdsm::Status::ok);
         REQUIRE(bdsm::set_span_port(b, sp, 0, ks.hammer.strike_position, ks.hammer.width_m) ==
@@ -351,7 +352,8 @@ TEMPLATE_TEST_CASE("a string built from its table row is the formulas' string, b
         if (ks.damper.has_damper) {
           const double c =
               1.7 * bdsm::damper_c_for_t60(sp, ks.damper.position, ks.damper.width_m, ks.damper.t60_s);
-          REQUIRE(bdsm::configure_damper(b, sp, ports.damper, ks.damper, c) == bdsm::Status::ok);
+          REQUIRE(bdsm::configure_damper(b, sp, ports.damper, ks.damper, c, ports.points > 1) ==
+                  bdsm::Status::ok);
         }
         const auto same = [&](double x, double y) { differences += x == y ? 0 : 1; };
         for (int n = 0; n < modes; ++n) {
@@ -430,6 +432,7 @@ TEST_CASE("a string row that is not a string is refused", "[piano][A5]") {
   refused([=](bdsm::PianoString& r) { r.boundary_kg[2] = kNan; }, "boundary_kg");
   refused([=](bdsm::PianoString& r) { r.hammer[0] = kNan; }, "hammer");
   refused([=](bdsm::PianoString& r) { r.damper[0] = kNan; }, "damper");
+  refused([=](bdsm::PianoString& r) { r.damper_rest[0] = kNan; }, "damper_rest");
   refused([](bdsm::PianoString& r) { r.boundary_mass_kg = 0.0; }, "boundary_mass_kg");
   refused([](bdsm::PianoString& r) { r.boundary_stiffness_n_m = -1.0; }, "boundary_stiffness_n_m");
   refused([](bdsm::PianoString& r) { r.hammer_psi = 1.5; }, "psi");
