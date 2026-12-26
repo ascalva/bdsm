@@ -1,18 +1,20 @@
 // -- Tests / Participation: the stall detector, the adaptive cap and the budget, on synthetic statistics ---
 // OBJECT:    the front end's decisions after each block (pools/include/bdsm/pools/participation.hpp's
-//            StallDetector and AdaptiveCap) and the process-wide budget (block_pool.hpp's ProcessBudget),
-//            driven with block statistics written by hand, so each rule is seen at both sides of its
-//            threshold, through its hold or wait, its doubling, its ceiling and its reset.
+//            StallDetector and AdaptiveCap; late_watch.hpp's LateWatch) and the process-wide budget
+//            (block_pool.hpp's ProcessBudget), driven with block statistics and times written by hand, so
+//            each rule is seen at both sides of its threshold, through its hold or wait, its doubling, its
+//            ceiling and its reset.
 // INVARIANT: what the rules promise (participation.hpp's header): the cap never above the ceiling given,
 //            never below 1; blocks at P = 1, blocks that admitted none, and (for the adaptive cap) blocks
 //            shorter than the late threshold or without the counter's stamps are no evidence; the stall
 //            detector fires on the longest sample-scope wait or the job-scope excess, never on the total;
-//            the adaptive cap counts absences and late joins only; the budget's grants never exceed its
-//            total, from any number of threads.
+//            the adaptive cap counts absences and late joins only; the late watch sends the workers away
+//            before they have worked for longer than it allows without a pause, or in vain, and never else;
+//            the budget's grants never exceed its total, from any number of threads.
 // ENFORCED:  test: the cases below (Catch2), each claim with its method above it; the threaded one
 //            (the budget from three threads) in the tsan label, RUN_SERIAL, with a TIMEOUT
 //            (tests/cpp/CMakeLists.txt).
-// SEE:       pools/include/bdsm/pools/participation.hpp (the rules, their values and why);
+// SEE:       pools/include/bdsm/pools/participation.hpp and late_watch.hpp (the rules, their values and why);
 //            pools/include/bdsm/pools/block_pool.hpp (BlockStats, ProcessBudget); test_realtime_pool.cpp
 //            (the same rules driven by a real pool's blocks).
 //
@@ -23,12 +25,14 @@
 // block, the doubling at the 64th test block after a restore or a step up and its absence at the 65th, the
 // ceiling of the doubling, the reset after 4,096 clean blocks, the way back from a cap of 1, where no block
 // gives evidence, a load that alternates light and heavy blocks, and the blocks that must not count. The
-// values are participation.hpp's defaults, the P6 plan's provisional ones (its question 11(b)).
+// values are participation.hpp's defaults, the P6 plan's provisional ones (its question 11(b)). The late
+// watch reads times instead of statistics: here they are ticks of a made-up counter, a microsecond each.
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <random>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -36,6 +40,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/late_watch.hpp"
 #include "bdsm/pools/participation.hpp"
 
 namespace {
@@ -43,6 +48,8 @@ namespace {
 using bdsm::pools::AdaptiveCap;
 using bdsm::pools::AdaptiveRules;
 using bdsm::pools::BlockStats;
+using bdsm::pools::LateRules;
+using bdsm::pools::LateWatch;
 using bdsm::pools::ProcessBudget;
 using bdsm::pools::StallDetector;
 using bdsm::pools::StallRules;
@@ -502,6 +509,269 @@ TEST_CASE("adaptive cap: a window of its own size", "[participation][adaptive]")
   int moved = 0;
   for (int b = 0; b < 8; ++b) moved += a.after_block(bad, kPeriodS);
   CHECK(moved == -1);
+}
+
+// ===========================================================================================================
+// The late watch
+// ===========================================================================================================
+
+namespace {
+
+using Finding = LateWatch::Finding;
+
+/// A host's blocks for a LateWatch, on a counter of a million ticks a second that the test moves.
+struct Blocks {
+  static constexpr double kHz = 1e6;              ///< the counter: microseconds
+  static constexpr std::uint64_t kPeriod = 2500;  ///< each block plays for 2.5 ms
+  LateWatch watch{kHz};                           ///< the watch under test
+  std::uint64_t now = 5'000'000;                  ///< the counter
+
+  /// A block that begins `gap` after the last one's end and takes `took`; workers could take part if
+  /// `shared`.
+  Finding block(std::uint64_t gap, std::uint64_t took, bool shared = true) {
+    const std::uint64_t entry = now + gap;
+    now = entry + took;
+    return watch.after_block(entry, now, static_cast<double>(kPeriod) / kHz, shared);
+  }
+  /// Blocks one after the other without a gap, each taking `took`, until the watch finds something, `most` at
+  /// most: how many there were, and what it found.
+  std::pair<int, Finding> until_found(std::uint64_t took, int most) {
+    for (int k = 1; k <= most; ++k) {
+      if (const Finding f = block(0, took); f != Finding::none) return {k, f};
+    }
+    return {most, Finding::none};
+  }
+  /// The same blocks while the workers are away: how many there are until they are back.
+  int until_back(std::uint64_t took) {
+    int k = 0;
+    while (watch.away()) {
+      REQUIRE(block(0, took) == Finding::none);
+      ++k;
+    }
+    return k;
+  }
+};
+
+}  // namespace
+
+// Claim: blocks that all take longer than they play are found once they are late for 100 ms, counted from
+// when the first of them should have ended, and not a block earlier; a block in time in between begins the
+// count anew, also one that takes just as long as it plays; a single block that is late for that long is
+// found at its end. Method: blocks of 2.5 ms on a counter of microseconds, without a gap. With 5 ms each the
+// first is late by 2.5 ms and every other one by all its 5: 100 ms are reached by the twenty-first (2.5 + 20
+// x 5 = 102.5).
+TEST_CASE("late watch: a tenth of a second of nothing but late blocks sends the workers away",
+          "[participation][late]") {
+  {
+    Blocks b;
+    const auto [blocks, found] = b.until_found(5000, 100);
+    CHECK(blocks == 21);
+    CHECK(found == Finding::too_late);
+    CHECK(b.watch.away());
+    CHECK(b.watch.found_late() == 1);
+    CHECK(b.watch.found_no_pause() == 0);
+  }
+  for (const std::uint64_t in_time : {Blocks::kPeriod, std::uint64_t{100}}) {
+    INFO("a block of " << in_time << " us between the late ones");
+    Blocks b;
+    for (int row = 0; row < 4; ++row) {
+      for (int k = 0; k < 20; ++k) REQUIRE(b.block(0, 5000) == Finding::none);
+      REQUIRE(b.block(0, in_time) == Finding::none);
+      REQUIRE_FALSE(b.watch.away());
+    }
+  }
+  {
+    Blocks b;  // one block: late by 99.9 ms, and by 100
+    CHECK(b.block(0, Blocks::kPeriod + 99'900) == Finding::none);
+    CHECK(b.block(0, 100) == Finding::none);
+    CHECK(b.block(0, Blocks::kPeriod + 100'000) == Finding::too_late);
+  }
+}
+
+// Claim: the workers are back after 10 ms the first time, and after twice as long each time that the next row
+// is full within a second of their return, up to a second; a row that comes later finds them away for 10 ms
+// again. While they are away nothing is found, however late the blocks are, and what they were late by is not
+// held against the next row. Method: the late blocks of the case above for good; then 1.5 s in time, with
+// gaps.
+TEST_CASE("late watch: the time away doubles while the rows go on, and begins anew after a second in time",
+          "[participation][late]") {
+  Blocks b;
+  for (const double away_ms : {10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0, 1000.0, 1000.0}) {
+    INFO("away for " << away_ms << " ms");
+    const auto [blocks, found] = b.until_found(5000, 100);
+    REQUIRE(found == Finding::too_late);
+    CHECK(blocks == 21);
+    CHECK(b.watch.away_s() == away_ms / 1e3);
+    CHECK(b.until_back(5000) == static_cast<int>(away_ms / 5.0));
+  }
+  for (int k = 0; k < 600; ++k) REQUIRE(b.block(1000, 1500) == Finding::none);
+  CHECK(b.until_found(5000, 100).second == Finding::too_late);
+  CHECK(b.watch.away_s() == 0.01);
+  CHECK(b.watch.found_late() == 10);
+  CHECK(b.watch.found_no_pause() == 0);
+}
+
+// Claim: a second in which the gaps between the blocks come to less than 5 ms is found too, though every
+// block is in time, or every other one: the slices of a buffer that is late as a whole. It sends the workers
+// away for 10 ms, every time. Gaps of 50 us count, shorter ones do not. Method: blocks of 2.4 ms without
+// gaps, with a gap of 49 us and of 50 us each (417 blocks make 5 ms of them 4 times a second), and late and
+// light ones by turns.
+TEST_CASE("late watch: a second without a pause sends the workers away for a moment",
+          "[participation][late]") {
+  for (const std::uint64_t gap : {std::uint64_t{0}, std::uint64_t{49}}) {
+    INFO("gaps of " << gap << " us");
+    Blocks b;
+    for (int round = 0; round < 3; ++round) {
+      const std::uint64_t from = b.now;
+      Finding f = Finding::none;
+      while (f == Finding::none && b.now - from < 3'000'000) f = b.block(gap, 2400);
+      REQUIRE(f == Finding::no_pause);
+      CHECK(b.now - from >= 1'000'000);
+      CHECK(b.now - from <= 1'000'000 + 2 * (2400 + gap));  // the first block's end begins the first stretch
+      CHECK(b.watch.away());
+      const std::uint64_t sent = b.now;
+      (void)b.until_back(2400);
+      CHECK(b.now - sent >= 10'000);
+      CHECK(b.now - sent <= 10'000 + 2400);
+    }
+    CHECK(b.watch.found_no_pause() == 3);
+    CHECK(b.watch.found_late() == 0);
+  }
+  {
+    Blocks b;
+    for (int k = 0; k < 4000; ++k) REQUIRE(b.block(50, 2400) == Finding::none);
+  }
+  {
+    Blocks b;  // a heavy slice and a light one: late as a whole, and no row
+    Finding f = Finding::none;
+    int blocks = 0;
+    for (; f == Finding::none && blocks < 2000; ++blocks) f = b.block(0, blocks % 2 == 0 ? 5000 : 1000);
+    CHECK(f == Finding::no_pause);
+    CHECK(b.now - 5'000'000 <= 1'010'000);
+  }
+}
+
+// Claim: a block that no worker could take part in is a pause for them: it fills no row, however late it is,
+// and counts against the second without a pause; a host that stops for a while gives them one too, and its
+// late blocks before and after it are not one long lateness; and without a counter nothing is ever found.
+// Method: late blocks without workers for 10 s; the same between late ones with workers (20 of these fill no
+// row, and the 21st does); twenty late blocks before a pause of a minute, and one after it.
+TEST_CASE("late watch: blocks without workers, a host that stops, no counter", "[participation][late]") {
+  {
+    Blocks b;
+    for (int k = 0; k < 2000; ++k) REQUIRE(b.block(0, 5000, false) == Finding::none);
+  }
+  {
+    Blocks b;
+    for (int k = 0; k < 20; ++k) {
+      REQUIRE(b.block(0, 5000) == Finding::none);
+      REQUIRE(b.block(0, 5000, false) == Finding::none);
+    }
+    CHECK(b.block(0, 5000) == Finding::too_late);
+  }
+  {
+    Blocks b;
+    for (int k = 0; k < 19; ++k) REQUIRE(b.block(0, 5000) == Finding::none);
+    CHECK(b.block(60'000'000, 5000) == Finding::none);  // the twentieth: 97.5 ms
+    CHECK(b.block(0, 5000) == Finding::too_late);
+  }
+  {
+    LateWatch none;
+    std::uint64_t now = 0;
+    for (int k = 0; k < 1000; ++k, now += 10'000)
+      REQUIRE(none.after_block(now, now + 10'000, 2.5e-3, true) == Finding::none);
+    CHECK_FALSE(none.away());
+    CHECK(none.away_s() == 0.0);
+  }
+}
+
+// Claim: whatever a host does, the workers never begin a block after 100 ms of late ones, nor after a second
+// and a block without a pause, nor after twice that with less than 5 ms of pauses in it; and they are never
+// sent away while the blocks are in time and leave them that. Method: a thousand stretches of blocks of one
+// kind each (light, nearly full, late, late and in time by turns, with a very long one now and then), with
+// gaps or without, some with single blocks that have no worker; against a plain model of the clauses, which
+// keeps the row's sum and a list of the pauses; and, in the light stretches, that nothing is found once what
+// came before them is over.
+TEST_CASE("late watch: a random life, against a model of its promises", "[participation][late][fuzz]") {
+  constexpr std::uint64_t kWork = 1'000'000 + 200'000 + 1200;  // a second, the longest block and a gap
+  std::mt19937_64 rng(20261226);
+  const auto pick = [&rng](std::uint64_t from, std::uint64_t to) { return from + rng() % (to - from + 1); };
+  Blocks b;
+  struct Pause {
+    std::uint64_t at, length;
+  };
+  std::vector<Pause> pauses;    // the workers' pauses, newest last
+  std::uint64_t row = 0;        // how late the blocks have been, one after the other
+  std::uint64_t awake = b.now;  // since when the workers have not been away
+  std::uint64_t findings = 0, light_blocks = 0;
+  for (int stretch = 0; stretch < 1000; ++stretch) {
+    const int kind = static_cast<int>(rng() % 5);
+    const bool gaps = kind == 0 || rng() % 3 == 0;
+    const bool some_alone = rng() % 2 == 0;
+    const int length = kind == 0 ? 600 : 1 + static_cast<int>(rng() % 1500);
+    int quiet_from = -1;  // a light stretch: the block from which on nothing may be found
+    for (int k = 0; k < length; ++k) {
+      std::uint64_t took = 0;
+      switch (kind) {
+        case 0:
+          took = pick(100, 2000);
+          break;
+        case 1:
+          took = pick(2300, 2500);
+          break;
+        case 2:
+          took = pick(2501, 9000);
+          break;
+        case 3:
+          took = pick(200, 5000);
+          break;
+        default:
+          took = rng() % 50 == 0 ? pick(50'000, 200'000) : pick(1000, 3000);
+          break;
+      }
+      const std::uint64_t gap = gaps ? pick(300, 1200) : rng() % 60;
+      const bool shared = !some_alone || rng() % 10 != 0;
+      const bool away = b.watch.away();
+      const std::uint64_t entry = b.now + gap;
+      if (gap >= 50) pauses.push_back({b.now, gap});
+      if (shared && !away) {  // the promises, as the block begins
+        CHECK(row < 100'000);
+        const std::uint64_t last = pauses.empty() ? 0 : pauses.back().at + pauses.back().length;
+        CHECK(entry - std::max(last, awake) < kWork);
+        std::uint64_t rested = 0;
+        std::uint64_t since = entry;
+        for (auto p = pauses.rbegin(); p != pauses.rend() && rested < 5000; ++p) {
+          rested += p->length;
+          since = p->at;
+        }
+        const std::uint64_t from = std::max(rested >= 5000 ? since : std::uint64_t{0}, awake);
+        CHECK(entry - from < 2 * kWork);
+      }
+      const Finding f = b.block(gap, took, shared);
+      if (!shared || away) pauses.push_back({entry, took});
+      if (away || f != Finding::none) {
+        row = 0;
+        awake = b.now;
+      } else if (took <= Blocks::kPeriod) {
+        row = 0;
+      } else if (shared) {
+        row += row > 0 ? took : took - Blocks::kPeriod;
+      }
+      if (f != Finding::none) ++findings;
+      if (kind == 0) {
+        ++light_blocks;
+        if (quiet_from < 0 && !b.watch.away() && k > 20) quiet_from = k;
+        if (quiet_from >= 0) REQUIRE(f == Finding::none);
+      }
+      while (pauses.size() > 4000) pauses.erase(pauses.begin(), pauses.begin() + 2000);
+    }
+  }
+  WARN("the late watch's random life: " << findings << " findings (" << b.watch.found_late() << " rows, "
+                                        << b.watch.found_no_pause() << " without a pause), " << light_blocks
+                                        << " light blocks");
+  CHECK(findings == b.watch.found_late() + b.watch.found_no_pause());
+  CHECK(b.watch.found_late() > 100);
+  CHECK(b.watch.found_no_pause() > 50);
 }
 
 // ===========================================================================================================

@@ -4,15 +4,16 @@
 //            set), and each call a pool makes or takes on the audio thread made from a nonblocking
 //            function.
 // INVARIANT: every audio-thread call of the pools is compiled inside a nonblocking function: the wait
-//            policies' members (ParkWait, with and without UnitCount, and TimedSpin, with the counter), the
-//            block pools' begin_block, set_block_timing, run, end_block, last_block and their class and
-//            readiness reports on the three pools (the spin pool, RealtimePool<TimedSpin> and OfflinePool),
-//            the stall detector's and the adaptive cap's members and the budget's, an escape as the pools
-//            write one, the fork epoch's reads, the caller's name put in its slot, and the plain values and
-//            pure rules of topology.hpp and thread_class.hpp (the clamp among them); the functions that make
-//            system calls (start, stop, quiesce, apply_caller_class, the thread, class and topology calls,
-//            the way out of the real-time class among them, the caller's class read, the page touch, the
-//            counter's measurement, the fork guard's install) are compiled in ordinary functions.
+//            policies' members (ParkWait, with and without UnitCount, and TimedSpin, with the counter),
+//            the block pools' begin_block, set_block_timing, run, end_block, last_block and their class
+//            and readiness reports on the three pools (the spin pool, RealtimePool<TimedSpin> and
+//            OfflinePool), the stall detector's, the adaptive cap's and the late watch's members and the
+//            budget's, an escape as the pools write one, the fork epoch's reads, the caller's name put in its
+//            slot, and the plain values and pure rules of topology.hpp and thread_class.hpp (the clamp among
+//            them); the functions that make system calls (start, stop, quiesce, apply_caller_class, the
+//            thread, class and topology calls, the way out of the real-time class among them, the caller's
+//            class read, the page touch, the counter's measurement, the fork guard's install) are compiled in
+//            ordinary functions.
 // ENFORCED:  static: -Werror=function-effects on this object (pools/CMakeLists.txt, wherever the compiler
 //            has -Wfunction-effects: clang 20+), so a blocking call on those paths outside an escape's
 //            marks fails every build that has the flag, the dev build included.
@@ -35,6 +36,7 @@
 #include "bdsm/pools/caller_class.hpp"
 #include "bdsm/pools/escape.hpp"
 #include "bdsm/pools/fork_guard.hpp"
+#include "bdsm/pools/late_watch.hpp"
 #include "bdsm/pools/page_touch.hpp"
 #include "bdsm/pools/park_wait.hpp"
 #include "bdsm/pools/participation.hpp"
@@ -110,6 +112,14 @@ template <class Pool>
   budget.release(granted);
   return stall.cap(4) + adaptive.cap(4) + moved + (fired ? 1 : 0) + granted +
          (adaptive.bad(stats, 0.003) ? 1 : 0) + static_cast<int>(stall.threshold_s(0.003) > 0.0);
+}
+
+/// late_watch.hpp: the front end's call at the end of each block of the host's, and what it asks before the
+/// next.
+[[maybe_unused]] int check_late_watch(bdsm::pools::LateWatch& watch) noexcept BDSM_NONBLOCKING {
+  const bool found = watch.after_block(1, 2, 0.003, true) != bdsm::pools::LateWatch::Finding::none;
+  return (found ? 1 : 0) + (watch.away() ? 1 : 0) + static_cast<int>(watch.away_s()) +
+         static_cast<int>(watch.found_late() + watch.found_no_pause());
 }
 
 /// block_pool.hpp's lifecycle and reports (off the audio thread), in an ordinary function.
