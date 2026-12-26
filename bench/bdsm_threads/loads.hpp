@@ -364,7 +364,7 @@ class PairLoad final : public Load {
 /// What a PianoLoad plays, by name. Every run starts at rest, sample 0. Either notes struck together, 32
 /// samples in, or a performance from a file.
 struct PianoPlay {
-  std::string_view name;       ///< behind "piano:", "piano_whole:" and "piano_blocks:"
+  std::string_view name;       ///< behind "piano:", "piano_whole:" and "piano_blocks:"; "live"'s
   std::span<const int> notes;  ///< struck together
   int velocity = 0;            ///< their velocity
   int every = 0;               ///< struck again after so many samples; 0: once
@@ -383,16 +383,20 @@ inline constexpr std::array<int, bdsm::PianoSpec::kKeys> kEveryNote = [] {
   for (std::size_t k = 0; k < all.size(); ++k) all[k] = bdsm::PianoSpec::kLowestNote + static_cast<int>(k);
   return all;
 }();
+/// All ten fingers, two hands from G1 to G5.
+inline constexpr std::array<int, 10> kTenNotes{31, 38, 43, 47, 50, 62, 67, 71, 74, 79};
 /// A tenth of a second.
 inline constexpr int kStrikeAgain = 4800;
 /// The plays: nothing; eight keys ringing, struck once, in the warm-up; the loud chord, on strings that still
-/// ring from the last one; those eight keys under a pedal that never rests; every key at once, which no
+/// ring from the last one; ten loud notes with the other keys' dampers on their strings, which cost more than
+/// free ones; those eight keys under a pedal that never rests; every key at once, which no
 /// pianist does, for the most a step can hold; and T19's two performances (ADR-0002 9.6: eight notes a second
 /// with the pedal; twenty a second, loud, and ten-note chords).
 inline constexpr PianoPlay kPianoPlays[] = {
     {.name = "rest", .notes = {}, .pedal = false},
     {.name = "ring", .notes = kEightNotes, .velocity = 100},
     {.name = "chord", .notes = kEightNotes, .velocity = 127, .every = kStrikeAgain},
+    {.name = "ten", .notes = kTenNotes, .velocity = 120, .every = kStrikeAgain, .pedal = false},
     {.name = "pedal", .notes = kEightNotes, .velocity = 100, .flutter = true},
     {.name = "all", .notes = kEveryNote, .velocity = 127, .every = kStrikeAgain},
     {.name = "typical", .notes = {}, .pedal = false, .file = "t19_typical.mid"},
@@ -401,6 +405,77 @@ inline constexpr PianoPlay kPianoPlays[] = {
 /// Where the performances' files are (the runner's --midi). Set before the first load is made.
 struct PianoFiles {
   static inline std::string folder;  ///< "" for none: the plays from a file do not build
+};
+
+/// The messages of a play, 32 samples after 32 samples.
+class PianoMessages {
+ public:
+  static constexpr double kFs = 48000.0;  ///< the plays' sample rate
+
+  /// Those of `play`, from its first sample on.
+  explicit PianoMessages(const PianoPlay& play) : play_(play) {
+    if (play.file != nullptr) file_ = read_midi_file(PianoFiles::folder + "/" + play.file, kFs);
+  }
+  /// A performance from a file was read.
+  [[nodiscard]] bool ready() const noexcept { return play_.file == nullptr || !file_.empty(); }
+  /// From the first sample again.
+  void restart() noexcept { at_ = 0, next_ = 0; }
+  /// The next 32 samples' (messages(), count()); whether a key is struck in them. On the audio thread.
+  bool next() noexcept {
+    count_ = 0;
+    const bool struck = play_.file != nullptr ? next_of_file() : next_of_notes();
+    at_ += bdsm::kControlPeriod;
+    return struck;
+  }
+  [[nodiscard]] const bdsm::TimedMidi* messages() const noexcept { return messages_.data(); }
+  [[nodiscard]] int count() const noexcept { return count_; }
+
+ private:
+  /// How long the fluttering pedal goes one way [samples]: the 10 ms its position lags a message by
+  /// (PedalSpec::smoothing_s). Between the values 46 and 81 it then swings from 0.44 to 0.56 of its travel,
+  /// the middle of the dampers' rise (LiftCurve), and reaches neither end of it.
+  static constexpr int kFlutter = 480;
+  static_assert(kFlutter % bdsm::kControlPeriod == 0 && kStrikeAgain % bdsm::kControlPeriod == 0);
+
+  /// The messages of the next 32 samples: of a chord struck again and again, and of its pedal.
+  bool next_of_notes() noexcept {
+    if (play_.pedal && at_ == 0) add(0, 0xB0, 64, 127);
+    if (play_.flutter && at_ > 0 && at_ % kFlutter == 0) add(0, 0xB0, 64, at_ / kFlutter % 2 == 0 ? 81 : 46);
+    const std::int64_t since = at_ - bdsm::kControlPeriod;  // the notes, a job after the pedal
+    const bool strike =
+        !play_.notes.empty() && (since == 0 || (play_.every > 0 && since > 0 && since % play_.every == 0));
+    if (strike)
+      for (const int note : play_.notes) add(0, 0x90, note, play_.velocity);
+    return strike;
+  }
+  /// The same of a performance from a file, which begins again behind its last message.
+  bool next_of_file() noexcept {
+    if (next_ == file_.size()) at_ = 0, next_ = 0;
+    bool strike = false;
+    for (; next_ < file_.size() && file_[next_].sample < at_ + bdsm::kControlPeriod; ++next_) {
+      const TimedMessage& m = file_[next_];
+      add(static_cast<int>(m.sample - at_), m.bytes[0], m.bytes[1], m.bytes[2]);
+      strike = strike || ((m.bytes[0] & 0xF0U) == 0x90U && m.bytes[2] > 0);
+    }
+    return strike;
+  }
+  void add(int offset, int status, int data1, int data2) noexcept {
+    if (count_ == static_cast<int>(messages_.size())) return;  // more than a performance has in 32 samples
+    bdsm::TimedMidi& m = messages_[static_cast<std::size_t>(count_++)];
+    m = bdsm::TimedMidi{};
+    m.offset = offset;
+    m.size = 3;
+    m.bytes[0] = static_cast<std::uint8_t>(status);
+    m.bytes[1] = static_cast<std::uint8_t>(data1);
+    m.bytes[2] = static_cast<std::uint8_t>(data2);
+  }
+
+  PianoPlay play_;                  ///< what is played
+  std::vector<TimedMessage> file_;  ///< a performance's messages, in order
+  std::array<bdsm::TimedMidi, 2 * bdsm::PianoSpec::kKeys> messages_{};  ///< the next 32 samples'
+  int count_ = 0;                                                       ///< how many
+  std::int64_t at_ = 0;                                                 ///< the samples of the play begun
+  std::size_t next_ = 0;                                                ///< the file's next message
 };
 
 /// The default piano of 88 keys at 48 kHz (piano.hpp), a play of kPianoPlays on it, its two channels written
@@ -412,12 +487,9 @@ class PianoLoad final : public Load {
   /// `ranges`: how the jobs of its step share out the board; `blocks`: it goes in blocks, and has none of
   /// those.
   PianoLoad(const PianoPlay& play, const bdsm::BoardRanges& ranges, bool blocks)
-      : play_(play), blocks_(blocks) {
-    if (play.file != nullptr) {
-      file_ = read_midi_file(PianoFiles::folder + "/" + play.file, kFs);
-      if (file_.empty()) return;
-    }
-    const auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
+      : messages_(play), blocks_(blocks) {
+    if (!messages_.ready()) return;
+    const auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(PianoMessages::kFs));
     spec->max_participants = bdsm::t21::kSceneParticipants;
     spec->board_ranges = ranges;
     spec->blocks = blocks;
@@ -434,21 +506,16 @@ class PianoLoad final : public Load {
   [[nodiscard]] bool bind(bdsm::rt::Executor* ex, Watch watch) override {
     piano_->unbind_executor();
     piano_->reset();
-    at_ = 0;
-    next_ = 0;
+    messages_.restart();
     if (ex == nullptr) return true;
     return (watch == Watch::probed
                 ? piano_->template bind_executor<PhaseProbe>(*ex)
                 : piano_->template bind_executor<bdsm::pools::TimedSpin>(*ex)) == bdsm::Status::ok;
   }
-  bool events() override {
-    n_events_ = 0;
-    const bool struck = play_.file != nullptr ? next_of_file() : next_of_notes();
-    at_ += bdsm::kControlPeriod;
-    return struck;
-  }
+  bool events() override { return messages_.next(); }
   [[nodiscard]] bool job(int /*participants*/) override {  // as many as the executor has
-    piano_->process(events_.data(), n_events_, out_[0].data(), out_[1].data(), bdsm::kControlPeriod);
+    piano_->process(messages_.messages(), messages_.count(), out_[0].data(), out_[1].data(),
+                    bdsm::kControlPeriod);
     return !piano_->executor_bound() || piano_->last_job_status() == bdsm::Status::ok;
   }
   [[nodiscard]] int live() const override {
@@ -459,57 +526,12 @@ class PianoLoad final : public Load {
   }
 
  private:
-  static constexpr double kFs = 48000.0;  ///< its sample rate
-  /// How long the fluttering pedal goes one way [samples]: the 10 ms its position lags a message by
-  /// (PedalSpec::smoothing_s). Between the values 46 and 81 it then swings from 0.44 to 0.56 of its travel,
-  /// the middle of the dampers' rise (LiftCurve), and reaches neither end of it.
-  static constexpr int kFlutter = 480;
-  static_assert(kFlutter % bdsm::kControlPeriod == 0 && kStrikeAgain % bdsm::kControlPeriod == 0);
-
-  /// The messages of the next 32 samples: of a chord struck again and again, and of its pedal.
-  bool next_of_notes() {
-    if (play_.pedal && at_ == 0) add(0, 0xB0, 64, 127);
-    if (play_.flutter && at_ > 0 && at_ % kFlutter == 0) add(0, 0xB0, 64, at_ / kFlutter % 2 == 0 ? 81 : 46);
-    const std::int64_t since = at_ - bdsm::kControlPeriod;  // the notes, a job after the pedal
-    const bool strike =
-        !play_.notes.empty() && (since == 0 || (play_.every > 0 && since > 0 && since % play_.every == 0));
-    if (strike)
-      for (const int note : play_.notes) add(0, 0x90, note, play_.velocity);
-    return strike;
-  }
-  /// The same of a performance from a file, which begins again behind its last message.
-  bool next_of_file() {
-    if (next_ == file_.size()) at_ = 0, next_ = 0;
-    bool strike = false;
-    for (; next_ < file_.size() && file_[next_].sample < at_ + bdsm::kControlPeriod; ++next_) {
-      const TimedMessage& m = file_[next_];
-      add(static_cast<int>(m.sample - at_), m.bytes[0], m.bytes[1], m.bytes[2]);
-      strike = strike || ((m.bytes[0] & 0xF0U) == 0x90U && m.bytes[2] > 0);
-    }
-    return strike;
-  }
-  void add(int offset, int status, int data1, int data2) {
-    if (n_events_ == static_cast<int>(events_.size())) return;  // more than a performance has in 32 samples
-    bdsm::TimedMidi& m = events_[static_cast<std::size_t>(n_events_++)];
-    m = bdsm::TimedMidi{};
-    m.offset = offset;
-    m.size = 3;
-    m.bytes[0] = static_cast<std::uint8_t>(status);
-    m.bytes[1] = static_cast<std::uint8_t>(data1);
-    m.bytes[2] = static_cast<std::uint8_t>(data2);
-  }
-
-  PianoPlay play_;                          ///< what is played
+  PianoMessages messages_;                  ///< what is played
   bool blocks_ = false;                     ///< its strings go in blocks
-  std::vector<TimedMessage> file_;          ///< a performance's messages, in order
   std::unique_ptr<bdsm::HeapArena> arena_;  ///< the piano's memory
   std::unique_ptr<bdsm::Piano<T>> piano_ = std::make_unique<bdsm::Piano<T>>();
-  std::array<bdsm::TimedMidi, 2 * bdsm::PianoSpec::kKeys> events_{};  ///< the next job's messages
-  int n_events_ = 0;                                                  ///< how many
-  std::int64_t at_ = 0;                                               ///< the samples of the play begun
-  std::size_t next_ = 0;                                              ///< the file's next message
-  std::array<std::array<float, bdsm::kControlPeriod>, 2> out_{};      ///< the job's channels
-  bool ready_ = false;                                                ///< ready()
+  std::array<std::array<float, bdsm::kControlPeriod>, 2> out_{};  ///< the job's channels
+  bool ready_ = false;                                            ///< ready()
 };
 
 /// The piano playing `play`: its board split in fours ("piano:chord"), or whole ("piano_whole:chord"), or

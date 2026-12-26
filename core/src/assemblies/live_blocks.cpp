@@ -3,35 +3,27 @@
 //            later, the free speeds in closed form; and the ends of a pass: the forces on a band's patterns,
 //            the units' shares added up at the rows, the books, the modes brought up to date.
 // INVARIANT: the tables hold what the step of the engine's bank gives, stepped here from a unit push and from
-//            a unit place and speed, so there is no second formula for a mode; every sum has one fixed order.
+//            a unit place and speed, in 32 digits, so there is no second formula for a mode and no rounding
+//            that adds up from sample to sample; every sum has one fixed order.
 // ENFORCED:  test: test_live_blocks.cpp (against the bank, in which none of these tables exist).
 // SEE:       live_blocks.hpp (the overview, the names); live_board.hpp (bands, patterns, rows);
 //            la/symmetric_strips.hpp (where a table's numbers lie); ADR-0012 A.2.
 
 #include "bdsm/assemblies/live_blocks.hpp"
 
+#include <algorithm>
+
 namespace bdsm {
 
 namespace live_blocks_detail {
 
-namespace {
-
-/// One sample of a mode that nobody pushes: ModalBank's step without its last term.
-void free_step(const ModeCoeffs& c, double h, double& q, double& v) noexcept {
-  const double v1 = v + fmadd(-c.c_q, fmadd(h, v, q), -c.delta * v);
-  q = fmadd(h, v + v1, q);
-  v = v1;
-}
-
-}  // namespace
-
-/// For the widest band: its patterns' answers, the rows', and two numbers a mode.
+/// For the widest band: its patterns' answers, the rows', and four numbers a mode.
 std::size_t lag_scratch(const LiveBoard& b) noexcept {
   std::size_t most = 0;
   for (int i = 0; i < b.bands(); ++i) {
     const LiveBand x = b.band(i);
     const auto patterns = static_cast<std::size_t>(x.patterns), modes = static_cast<std::size_t>(x.modes);
-    most = std::max(most, patterns * patterns + patterns + 2 * modes);
+    most = std::max(most, patterns * patterns + patterns + 4 * modes);
   }
   return most;
 }
@@ -113,12 +105,21 @@ void make_lags(const LiveBoard& b, int lags, const la::SymmetricStrips& strips, 
     const LiveBand x = b.band(a);
     double* const between = scratch;  // [patterns][patterns]
     double* const z = between + x.patterns * x.patterns;
-    double* const q = z + x.patterns;  // every mode's place and speed after the push
-    double* const v = q + x.modes;
-    for (int n = 0; n < x.modes; ++n) v[n] = b.mode(x.first + n).y0, q[n] = h * v[n];
+    // Every mode's speed and place after the push, in 32 digits: the high halves first, then the low ones.
+    double* const v = z + x.patterns;
+    double* const q = v + 2 * x.modes;
+    const auto put = [&x](double* to, int n, la::Dd y) noexcept { to[n] = y.hi, to[x.modes + n] = y.lo; };
+    const auto get = [&x](const double* from, int n) noexcept { return la::Dd(from[n], from[x.modes + n]); };
+    for (int n = 0; n < x.modes; ++n) {
+      const la::Dd pushed = b.mode(x.first + n).y0;
+      put(v, n, pushed), put(q, n, pushed * h);
+    }
     for (std::size_t d = 0; d < count; ++d) {
-      if (d > 0)
-        for (int n = 0; n < x.modes; ++n) free_step(b.mode(x.first + n), h, q[n], v[n]);
+      for (int n = 0; d > 0 && n < x.modes; ++n) {
+        la::Dd place = get(q, n), speed = get(v, n);
+        free_step(b.mode(x.first + n), h, place, speed);
+        put(q, n, place), put(v, n, speed);
+      }
       between_patterns(x, v, between);
       between_rows(x, b.rows(), between, z, strips, lag + d * numbers);
       at_microphones(b, x, listening, v, z, heard + d * heard_numbers);
@@ -185,7 +186,7 @@ LiveBlocks::Sizes LiveBlocks::sizes(const LiveBoard& b, int ahead) noexcept {
       const std::size_t modes = at(padded(own, kLane));
       ++z.units;
       z.columns += modes * at(kColumns);
-      z.reach += modes * at(kReach);
+      z.reach += at(1 + ahead) * modes * at(kReach);
       z.weights += modes * at(patterns + z.listening);
       z.share += at(patterns + z.listening) * kB;
     });
@@ -195,7 +196,7 @@ LiveBlocks::Sizes LiveBlocks::sizes(const LiveBoard& b, int ahead) noexcept {
 
 /// What each_array() asks for, in bytes.
 std::size_t LiveBlocks::required_bytes(const LiveBoard& b, int ahead) noexcept {
-  if (!b.ready() || ahead < 0 || ahead > 1) return 0;
+  if (!b.ready() || ahead < 0 || ahead > kMostAhead) return 0;
   std::size_t bytes = Arena::kAlign;
   LiveBlocks none;  // only the types of its arrays are asked for
   none.each_array(sizes(b, ahead), [&bytes]<class T>(const std::span<T>&, std::size_t n) noexcept {
@@ -207,7 +208,7 @@ std::size_t LiveBlocks::required_bytes(const LiveBoard& b, int ahead) noexcept {
 /// Memory, then band after band, then the tables of what a push does later.
 Status LiveBlocks::init(Arena& arena, const LiveBoard& b, int ahead) noexcept {
   ready_ = false;
-  if (!b.ready() || ahead < 0 || ahead > 1) return Status::invalid_argument;
+  if (!b.ready() || ahead < 0 || ahead > kMostAhead) return Status::invalid_argument;
   const Sizes z = sizes(b, ahead);
   each_array(z, [&arena]<class T>(std::span<T>& x, std::size_t n) noexcept { x = arena.alloc<T>(n); });
   if (arena.failed()) return Status::out_of_memory;
@@ -254,10 +255,19 @@ void LiveBlocks::lay_out(const LiveBoard& b, int i, Next& next) noexcept {
     ++band.units;
     fill(b, x, u);
     u.column += at(u.modes) * at(kColumns);
-    u.reach += at(u.modes) * at(kReach);
+    u.reach += at(1 + ahead_) * at(u.modes) * at(kReach);
     u.weight += at(u.modes) * at(band.patterns + listening_);
     u.share += at(band.patterns + listening_) * kB;
   });
+}
+
+/// P twice, over the rows that each panel's patterns move, and the units' shares added up.
+int LiveBlocks::cost_of_band(int b) const noexcept {
+  const BandAt& x = band_[at(b)];
+  int products = 0;
+  const RowPanel* y = &row_panel_[x.panel];
+  each_panel(x.patterns, [&](int, int w) noexcept { products += (y++)->rows * w; });
+  return kSamples * (2 * products + x.units * (x.patterns + listening_));
 }
 
 /// Column by column for the unit's own modes; what fills it up is zero.
@@ -268,7 +278,7 @@ void LiveBlocks::fill(const LiveBoard& b, const LiveBand& x, const Unit& u) noex
   double* const w = &weight_[u.weight];
   const int patterns = band_[at(u.band)].patterns, all = patterns + listening_;
   for (std::size_t i = 0; i < modes * at(kColumns); ++i) c[i] = 0.0;
-  for (std::size_t i = 0; i < modes * at(kReach); ++i) f[i] = 0.0;
+  for (std::size_t i = 0; i < at(1 + ahead_) * modes * at(kReach); ++i) f[i] = 0.0;
   for (std::size_t i = 0; i < modes * at(all); ++i) w[i] = 0.0;
   for (int i = 0; i < u.own; ++i) {
     const std::size_t n = at(i);
@@ -277,12 +287,12 @@ void LiveBlocks::fill(const LiveBoard& b, const LiveBand& x, const Unit& u) noex
     c[at(kLossT) * modes + n] = 2.0 * h_ * k.damping;
     c[at(kHalfM) * modes + n] = 0.5 * k.mass, c[at(kHalfK) * modes + n] = 0.5 * k.stiffness;
     // The free speed d samples on, from a unit place and from a unit speed.
-    double q0 = 1.0, v0 = 0.0, q1 = 0.0, v1 = 1.0;
-    for (std::size_t d = 0; d < 2 * kB; ++d) {
+    la::Dd q0 = 1.0, v0 = 0.0, q1 = 0.0, v1 = 1.0;
+    for (std::size_t d = 0; d < at(1 + ahead_) * kB; ++d) {
       free_step(k, h_, q0, v0);
       free_step(k, h_, q1, v1);
-      double* const to = f + n * at(kReach) + d / kB * 2 * kB + d % kB;
-      to[0] = v0, to[kB] = v1;
+      double* const to = f + (d / kB * modes + n) * at(kReach) + d % kB;
+      to[0] = v0.hi, to[kB] = v1.hi;
     }
     // The weights: the patterns' panels, then the listening rows', each [modes][its width].
     const double* const g = &x.weight[at(u.first - x.first + i) * at(x.patterns)];
@@ -318,25 +328,69 @@ void LiveBlocks::clear() noexcept BDSM_NONBLOCKING {
 
 /// No block before the next one: no pushes to take in, no sums from earlier ones.
 void LiveBlocks::restart() noexcept BDSM_NONBLOCKING {
-  next_ = block_ = 0;
+  done_ = 0, block_ = -1;
   m_ = 0;
-  passed_ = false;
-  for (double& x : sum_) x = 0.0;
+  last_block_ = offered_block_ = 0;
+  last_ = offered_ = last_direct();  // no push yet: this one reaches nothing
+  for (double& x : sums_) x = 0.0;
 }
 
-/// One block of pushes after the other, as the passes would have taken them.
-void LiveBlocks::settle() noexcept BDSM_NONBLOCKING {
-  // The blocks of pushes that the passes so far have not reached.
-  const std::int64_t last_pass = passed_ ? next_ : next_ - 1;
-  for (std::int64_t t = last_pass > ahead_ ? last_pass - ahead_ : 0; t < next_; ++t) {
-    for (int b = 0; b < bands(); ++b) prepare(b, slot(t));
-    for (int p = 0; p < units(); ++p) take<false>(p);
+/// The passes so far have brought the modes to the start of some block; the pushes since then are kept.
+double LiveBlocks::walk() const noexcept BDSM_NONBLOCKING {
+  for (const Unit& u : unit_)
+    std::copy_n(&column_[u.column + at(kQ * u.modes)], 2 * at(u.modes), walked(u));  // places, then speeds
+  double lost = 0.0;
+  for (std::int64_t t = done_ > ahead_ ? done_ - 1 - ahead_ : 0; t <= block_; ++t) {
+    const int samples = t < block_ ? live_blocks_detail::kB : m_;
+    if (samples > 0) lost = 0.0;
+    for (int b = 0; samples > 0 && b < bands(); ++b) prepare(b, slot(t));
+    for (const Unit& u : unit_) {
+      if (samples == 0) break;
+      alignas(64) double phi[kUnit * live_blocks_detail::kB];
+      drive(u, phi);
+      const auto column = [&](int k, int n) noexcept BDSM_NONBLOCKING {
+        return column_[u.column + at(k * u.modes + n)];
+      };
+      for (int n = 0; n < u.modes; ++n) {
+        double &q = walked(u)[n], &v = walked(u)[u.modes + n], last = 0.0;
+        // ModalBank's step, in the order of advance().
+        for (int m = 0; m < samples; ++m) {
+          const double dv = fmadd(column(kNcq, n), fmadd(h_, v, q), column(kNdk, n) * v);
+          const double v1 = v + fmadd(column(kY0, n), phi[n * live_blocks_detail::kB + m], dv);
+          const double mean = 0.5 * (v + v1);
+          q = fmadd(h_, v + v1, q);
+          v = v1;
+          last = column(kLossT, n) * mean * mean;
+        }
+        lost += last;
+      }
+    }
   }
+  return lost;
+}
+
+/// The walk's end into the state.
+void LiveBlocks::settle() noexcept BDSM_NONBLOCKING {
+  (void)walk();
+  for (const Unit& u : unit_) std::copy_n(walked(u), 2 * at(u.modes), &column_[u.column + at(kQ * u.modes)]);
   restart();
 }
 
-/// Found by going through the units: for tests and for load(), not for a block.
-const double* LiveBlocks::column_of(int n, int column) const noexcept {
+/// Added up unit by unit, mode by mode.
+ModesNow LiveBlocks::now() const noexcept BDSM_NONBLOCKING {
+  ModesNow y;
+  y.lost = walk();
+  for (const Unit& u : unit_)
+    for (int n = 0; n < u.modes; ++n) {
+      const double q = walked(u)[n], v = walked(u)[u.modes + n];
+      y.energy += column_[u.column + at(kHalfM * u.modes + n)] * v * v +
+                  column_[u.column + at(kHalfK * u.modes + n)] * q * q;
+    }
+  return y;
+}
+
+/// Found by going through the units: for a state that is read or set, not for a block.
+const double* LiveBlocks::column_of(int n, int column) const noexcept BDSM_NONBLOCKING {
   std::size_t p = 0;
   while (n >= unit_[p].first + unit_[p].own) ++p;
   const Unit& u = unit_[p];
@@ -344,7 +398,7 @@ const double* LiveBlocks::column_of(int n, int column) const noexcept {
 }
 
 /// Into the two columns of the state.
-void LiveBlocks::put(int n, double q, double v) noexcept {
+void LiveBlocks::put(int n, double q, double v) noexcept BDSM_NONBLOCKING {
   column_[static_cast<std::size_t>(column_of(n, kQ) - column_.data())] = q;
   column_[static_cast<std::size_t>(column_of(n, kV) - column_.data())] = v;
 }
@@ -369,14 +423,15 @@ void LiveBlocks::speeds_from_modes() noexcept BDSM_NONBLOCKING {
 // ===========================================================================================================
 
 /// e = P^T f, panel by panel, each over the rows that its patterns move.
-void LiveBlocks::prepare(int b, std::size_t from) noexcept BDSM_NONBLOCKING {
+void LiveBlocks::prepare(int b, std::size_t from) const noexcept BDSM_NONBLOCKING {
   const BandAt& x = band_[at(b)];
   const double* const f = &by_row_[from * filled() * kB];
   double* const e = &pattern_push_[x.push];
   for (std::size_t i = 0; i < at(x.patterns) * kB; ++i) e[i] = 0.0;
   const RowPanel* y = &row_panel_[x.panel];
   each_panel(x.patterns, [&](int p, int w) noexcept BDSM_NONBLOCKING {
-    gather(w, &row_weight_[y->weight], f + y->row * live_blocks_detail::kB, y->rows,
+    // (A panel whose patterns move no row has no weights: its place may be the array's end.)
+    gather(w, row_weight_.data() + y->weight, f + y->row * live_blocks_detail::kB, y->rows,
            e + p * live_blocks_detail::kB);
     ++y;
   });
@@ -398,7 +453,7 @@ void LiveBlocks::finish(int b) noexcept BDSM_NONBLOCKING {
   for (std::size_t i = 0; i < filled() * kB; ++i) to[i] = 0.0;
   const RowPanel* y = &row_panel_[x.panel];
   each_panel(x.patterns, [&](int p, int w) noexcept BDSM_NONBLOCKING {
-    scatter(w, &row_weight_[y->weight], sum + p * live_blocks_detail::kB, y->rows,
+    scatter(w, row_weight_.data() + y->weight, sum + p * live_blocks_detail::kB, y->rows,
             to + y->row * live_blocks_detail::kB);
     ++y;
   });
@@ -407,7 +462,7 @@ void LiveBlocks::finish(int b) noexcept BDSM_NONBLOCKING {
 
 /// The bands' speeds added up in their order, and laid out by samples.
 void LiveBlocks::join() noexcept BDSM_NONBLOCKING {
-  double* const f = &free_[slot(next_) * kB * heard_];
+  double* const f = &free_[slot(done_) * kB * heard_];
   for (std::size_t i = 0; i < heard_; ++i) {
     Vec y[kJ];
     for (Vec& z : y) z = Vec::zero();
@@ -417,16 +472,16 @@ void LiveBlocks::join() noexcept BDSM_NONBLOCKING {
     for (int j = 0; j < kJ; ++j) simd::store(by_sample + j * kW, y[j]);
     for (std::size_t m = 0; m < kB; ++m) f[m * heard_ + i] = by_sample[m];
   }
-  passed_ = true;
+  ++done_;
 }
 
 /// The units' books added up in their order, with the work that the pushes were booked with.
 void LiveBlocks::close_books() noexcept BDSM_NONBLOCKING {
   audit_ = {};
-  if (next_ <= ahead_) return;
+  if (done_ <= ahead_ + 1) return;
   for (const Books& b : books_)
     audit_.before += b.before, audit_.after += b.after, audit_.dissipated += b.lost;
-  const double* const w = work_[slot(next_ - 1 - ahead_)];
+  const double* const w = work_[slot(done_ - 2 - ahead_)];
   audit_.port_work = w[0], audit_.gross_work = w[1];
 }
 

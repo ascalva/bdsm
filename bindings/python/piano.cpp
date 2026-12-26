@@ -44,6 +44,7 @@
 #include <pybind11/stl.h>
 
 #include "bdsm/assemblies/full_board.hpp"
+#include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_strings.hpp"
 #include "bdsm/config.hpp"
@@ -64,7 +65,8 @@ void check_status(bdsm::Status s, const char* what) {
 }
 
 /// A soundboard computed beforehand (tools/bdsmtools/fem/board_table.py), at one sample rate, in memory of
-/// its own. A piano reads it while it is built and keeps nothing of it.
+/// its own. A piano reads it while it is built and keeps nothing of it. The table may be a live board's: then
+/// it is that board, written out for every string (live_board.hpp).
 class PyFullBoard {
  public:
   PyFullBoard(const py::bytes& table, double fs) {
@@ -72,6 +74,10 @@ class PyFullBoard {
     bdsm::ModeTable t;
     if (t.open(std::as_bytes(std::span(file))) != bdsm::Status::ok)
       throw std::invalid_argument("FullBoard: no mode table, or one that is not whole");
+    if (bdsm::LiveBoard::is_live(t)) {
+      write_out(t, fs);
+      return;
+    }
     if (const char* f = bdsm::FullBoard::invalid_table_field(t))
       throw std::invalid_argument(std::string("FullBoard: the table's ") + f + " is no soundboard's");
     if (!bdsm::FullBoard::reaches(t, fs))
@@ -97,6 +103,22 @@ class PyFullBoard {
   [[nodiscard]] const bdsm::FullBoard& board() const { return board_; }
 
  private:
+  /// From a live board's table.
+  void write_out(const bdsm::ModeTable& t, double fs) {
+    if (const char* f = bdsm::LiveBoard::invalid_table_field(t))
+      throw std::invalid_argument(std::string("FullBoard: the table's ") + f + " is no live board's");
+    if (const double least = bdsm::LiveBoard::least_fs_hz(t); !(fs >= least))
+      throw std::invalid_argument("FullBoard: the live board's modes need a sample rate of " +
+                                  std::to_string(least) + " Hz");
+    const py::gil_scoped_release release;
+    bdsm::HeapArena arena(bdsm::LiveBoard::required_bytes(t));
+    const auto live = std::make_unique<bdsm::LiveBoard>();
+    check_status(live->init(arena, t, fs), "LiveBoard.init");
+    const bdsm::LiveAtEveryString every(*live);
+    arena_ = std::make_unique<bdsm::HeapArena>(bdsm::FullBoard::required_bytes(every));
+    check_status(board_.init_from(*arena_, every), "FullBoard.init_from");
+  }
+
   std::unique_ptr<bdsm::HeapArena> arena_;  ///< the board's memory, about 70 MB
   bdsm::FullBoard board_;
 };
@@ -673,8 +695,9 @@ void bind_piano(py::module_& m) {
       "for\n"
       "each of the piano's strings, every mode up to 21.6 kHz or 0.45 of the sample rate, whichever is lower")
       .def(py::init<const py::bytes&, double>(), py::arg("table"), py::arg("fs") = 48000.0,
-           "From a .bdsmt file's bytes, at sample rate fs. Raises ValueError for bytes that are no table\n"
-           "of a soundboard, and for a rate that the table's modes do not reach up to")
+           "From a .bdsmt file's bytes, at sample rate fs. A live board's table (ADR-0012) gives that board\n"
+           "written out: every mode at every string. Raises ValueError for bytes that are no table of a\n"
+           "soundboard, and for a rate that the table's modes do not reach up to")
       .def_property_readonly("fs", [](const PyFullBoard& b) { return b.board().fs(); })
       .def_property_readonly("strings", [](const PyFullBoard& b) { return b.board().strings(); })
       .def_property_readonly(
