@@ -465,7 +465,7 @@ TEST_CASE("In and out of blocks at once, nothing has moved", "[blocks]") {
   for (int i = 0; i < 3; ++i) play_lead(player, held(kKeys, 48000.0), i);
   const bdsm::Piano<double>& piano = player.piano();
   PianoBlocks& blocks = blocks_of(player);
-  if (blocks.inside()) blocks.leave();
+  piano_in(player).leave_blocks();  // with the dampers that moved on the strings
   const auto& board = piano.bridge().board();
   std::vector<double> ends, modes, places, speeds, felts;
   const auto read = [&] {
