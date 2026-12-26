@@ -364,7 +364,7 @@ class PairLoad final : public Load {
 /// What a PianoLoad plays, by name. Every run starts at rest, sample 0. Either notes struck together, 32
 /// samples in, or a performance from a file.
 struct PianoPlay {
-  std::string_view name;       ///< behind "piano:" and "piano_whole:"
+  std::string_view name;       ///< behind "piano:", "piano_whole:" and "piano_blocks:"
   std::span<const int> notes;  ///< struck together
   int velocity = 0;            ///< their velocity
   int every = 0;               ///< struck again after so many samples; 0: once
@@ -409,7 +409,10 @@ struct PianoFiles {
 template <class T>
 class PianoLoad final : public Load {
  public:
-  PianoLoad(const PianoPlay& play, const bdsm::BoardRanges& ranges) : play_(play) {
+  /// `ranges`: how the jobs of its step share out the board; `blocks`: it goes in blocks, and has none of
+  /// those.
+  PianoLoad(const PianoPlay& play, const bdsm::BoardRanges& ranges, bool blocks)
+      : play_(play), blocks_(blocks) {
     if (play.file != nullptr) {
       file_ = read_midi_file(PianoFiles::folder + "/" + play.file, kFs);
       if (file_.empty()) return;
@@ -417,10 +420,11 @@ class PianoLoad final : public Load {
     const auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
     spec->max_participants = bdsm::t21::kSceneParticipants;
     spec->board_ranges = ranges;
+    spec->blocks = blocks;
     const std::size_t bytes = bdsm::Piano<T>::required_bytes(*spec);
     if (bytes == 0) return;
     arena_ = std::make_unique<bdsm::HeapArena>(bytes);
-    ready_ = piano_->init(*arena_, *spec) == bdsm::Status::ok;
+    ready_ = piano_->init(*arena_, *spec) == bdsm::Status::ok && piano_->blocks_ready() == blocks;
   }
   ~PianoLoad() override { (void)bind(nullptr, Watch::plain); }
   /// The piano built, and its performance was read.
@@ -447,7 +451,12 @@ class PianoLoad final : public Load {
     piano_->process(events_.data(), n_events_, out_[0].data(), out_[1].data(), bdsm::kControlPeriod);
     return !piano_->executor_bound() || piano_->last_job_status() == bdsm::Status::ok;
   }
-  [[nodiscard]] int live() const override { return load_detail::live_contacts(piano_->cluster()); }
+  [[nodiscard]] int live() const override {
+    if (!blocks_) return load_detail::live_contacts(piano_->cluster());
+    int flying = 0;  // in blocks a hammer costs the same whether its felt touches or not
+    for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) flying += piano_->in_flight(k) ? 1 : 0;
+    return flying;
+  }
 
  private:
   static constexpr double kFs = 48000.0;  ///< its sample rate
@@ -491,6 +500,7 @@ class PianoLoad final : public Load {
   }
 
   PianoPlay play_;                          ///< what is played
+  bool blocks_ = false;                     ///< its strings go in blocks
   std::vector<TimedMessage> file_;          ///< a performance's messages, in order
   std::unique_ptr<bdsm::HeapArena> arena_;  ///< the piano's memory
   std::unique_ptr<bdsm::Piano<T>> piano_ = std::make_unique<bdsm::Piano<T>>();
@@ -502,18 +512,18 @@ class PianoLoad final : public Load {
   bool ready_ = false;                                                ///< ready()
 };
 
-/// The piano playing `play`: its board split in fours ("piano:chord"), or whole ("piano_whole:chord"). Null
-/// for no play's name.
+/// The piano playing `play`: its board split in fours ("piano:chord"), or whole ("piano_whole:chord"), or
+/// with its strings in blocks of 16 samples ("piano_blocks:chord"; ADR-0017). Null for no play's name.
 template <class T>
 [[nodiscard]] std::unique_ptr<Load> make_piano(std::string_view name) {
   const std::size_t colon = name.find(':');
   if (colon == std::string_view::npos) return nullptr;
   const std::string_view board = name.substr(0, colon);
-  if (board != "piano" && board != "piano_whole") return nullptr;
+  if (board != "piano" && board != "piano_whole" && board != "piano_blocks") return nullptr;
   for (const PianoPlay& play : kPianoPlays) {
     if (play.name != name.substr(colon + 1)) continue;
     auto load = std::make_unique<PianoLoad<T>>(
-        play, board == "piano" ? bdsm::BoardRanges{4, 4} : bdsm::BoardRanges{});
+        play, board == "piano" ? bdsm::BoardRanges{4, 4} : bdsm::BoardRanges{}, board == "piano_blocks");
     return load->ready() ? std::move(load) : nullptr;
   }
   return nullptr;

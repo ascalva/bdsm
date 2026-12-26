@@ -60,8 +60,8 @@
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
 // "key_beside_key" for the job of two clusters; and the piano itself, "piano:rest", ":ring", ":chord",
 // ":pedal", ":all", ":typical" and ":dense" (loads.hpp's kPianoPlays; the last two read T19's MIDI files,
-// from the folder that --midi names), or "piano_whole:..." with its board in one piece. No list has the
-// piano in it: it is asked for by name.
+// from the folder that --midi names), or "piano_whole:..." with its board in one piece, or "piano_blocks:..."
+// with its strings in blocks of 16 samples (ADR-0017). No list has the piano in it: it is asked for by name.
 
 #include <algorithm>
 #include <array>
@@ -776,7 +776,8 @@ void usage() {
       "                  [--midi FOLDER]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
-      "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece).\n");
+      "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
+      "piano_blocks: for its strings in blocks).\n");
 }
 
 /// The comma-separated parts of `list`.
