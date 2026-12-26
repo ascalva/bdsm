@@ -153,11 +153,11 @@ inline int cores() {
   const unsigned n = std::thread::hardware_concurrency();
   return n == 0 ? 1 : static_cast<int>(n);
 }
-/// The participant count the threaded sweeps go up to: BDSM_P3_MAX_P if set (scripts/ci_local.sh tsan sets 8:
-/// P = 1-8 on the 8 performance cores), else 4 under ThreadSanitizer (CI's tsan runner has 4 vCPUs) and 8
-/// elsewhere; 1 to 16. A few cases have a count of their own: "no lost wake" goes past the cores, and the
-/// claim order runs 4.
-inline int max_p() { return std::clamp(env_int("BDSM_P3_MAX_P", kTsan ? 4 : 8), 1, 16); }
+/// The participant count the threaded sweeps go up to: BDSM_P3_MAX_P if it is set (CI sets 8, and 4 for its
+/// ThreadSanitizer job, whose runner has 4 vCPUs; scripts/ci_local.sh tsan sets 8: P = 1-8 on a Mac's 8
+/// performance cores), else 4, as block_pool_fixture.hpp's; 1 to 16. A few cases have a count of their own:
+/// "no lost wake" goes past the cores, and the claim order runs 4.
+inline int max_p() { return std::clamp(env_int("BDSM_P3_MAX_P", 4), 1, 16); }
 /// The count the spin policies' sweeps go up to: max_p(), but never above the cores, where a pure spin can
 /// stall (ParkWait is for that). The claim order's sections run both spin policies at 4 on any machine.
 inline int max_spin_p() { return std::min(max_p(), cores()); }

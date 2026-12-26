@@ -8,8 +8,7 @@
 //            load at its configuration's start; a run that stops half way leaves what it had in the file.
 // ENFORCED:  test: ctest's smoke runs of the programs; review: the numbers are report-only.
 // SEE:       bdsm_pools_live.cpp and live_host.hpp; ADR-0003 7.5 (what a number of record carries:
-// interleaved
-//            rounds, the load, minimum and median).
+//            interleaved rounds, the load, minimum and median).
 
 #include <algorithm>
 #include <cstdint>
@@ -119,8 +118,12 @@ inline std::uint64_t blocks_in(double seconds, int samples) {
   return std::max<std::uint64_t>(1, static_cast<std::uint64_t>(seconds * kRateHz / samples));
 }
 
-/// Whether this machine has a core for each of `workers` beside the host's thread.
-inline bool fits(int workers) { return workers + 1 <= static_cast<int>(std::thread::hardware_concurrency()); }
+/// Whether `workers` may run here beside the host's thread: this machine has a core for each of them, and
+/// they are not more than a program of ours may have in real time (run_guard.hpp).
+inline bool fits(int workers) {
+  return workers + 1 <=
+         std::min(static_cast<int>(std::thread::hardware_concurrency()), bdsmtest::kMostRealtimeThreads);
+}
 
 /// Whole numbers of 0 .. 8192 from a comma-separated list; empty for a bad one.
 inline std::vector<int> numbers(const char* text) {

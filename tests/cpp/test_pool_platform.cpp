@@ -2,11 +2,13 @@
 // OBJECT:    the tests of pools/'s platform headers (the P6 plan, P6.1): topology.hpp's rules and
 //            fallbacks and read_topology() against the system's own answers; thread_class.hpp's
 //            interactive class read back on the worker itself whoever creates it, its refusals, the
-//            stack touch, and ScopedInteractiveQos; fork_guard.hpp's epoch in forked children.
+//            stack touch, and ScopedInteractiveQos; fork_guard.hpp's epoch in forked children; and
+//            run_guard.hpp's ends of a program, in children too.
 // INVARIANT: every claim below is checked on the thread or in the process it is about: a worker's class
 //            on the worker, as a worker reads it at its start; a child's epoch in the child; a child the
 //            test waits for and that runs past 10 s is killed, and the test fails; between fork and
-//            _exit a child only reads atomics, forks and waits.
+//            _exit a child only reads atomics, forks and waits (the run guard's, forked from a process with
+//            one thread, makes one more and prints).
 // ENFORCED:  test (these); the cases that create threads or fork are in the tsan label, RUN_SERIAL,
 //            with a TIMEOUT (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
 // SEE:       pools/include/bdsm/pools/{topology,thread_class,fork_guard}.hpp; ADR-0003 5.5-5.8 and 5.2's
@@ -50,6 +52,8 @@
 #include "bdsm/pools/fork_guard.hpp"
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/topology.hpp"
+
+#include "run_guard.hpp"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -769,4 +773,45 @@ TEST_CASE("fork guard: a child of fork() reads the epoch one more, and its paren
   CHECK(status == 0);
   CHECK(bdsm::pools::fork_epoch() == before);
   CHECK_FALSE(bdsm::pools::forked_since(before));
+}
+
+// ===========================================================================================================
+// The run guard
+// ===========================================================================================================
+
+// Claim: a program under the run guard ends by itself, each time with the status that says why: at a block
+// that is late by more than a tenth of a second, at a run that is over its time, and at a block that does not
+// end; and it goes on while its blocks are in time, or late by a little less. Method: a child for each,
+// forked from this process of one thread, whose words go nowhere. The run over its time was to take a tenth
+// of a second less than none, which leaves it no time at all.
+TEST_CASE("run guard: a program that is far behind ends by itself", "[run_guard][fork][tsan]") {
+  using bdsmtest::RunGuard;
+  const auto status_of = [](void (*program)()) {
+    std::fflush(nullptr);
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+      if (std::freopen("/dev/null", "w", stderr) == nullptr) _exit(9);
+      program();
+      _exit(0);
+    }
+    return wait_child(pid);
+  };
+  CHECK(status_of([] {
+          RunGuard guard("a test", 1.0);
+          for (int b = 0; b < 100; ++b) guard.block(b % 2 == 0 ? -1.0 : 0.999 * RunGuard::kLateS);
+        }) == 0);
+  CHECK(status_of([] {
+          RunGuard guard("a test", 1.0);
+          guard.block(1.001 * RunGuard::kLateS);
+        }) == RunGuard::kLateStatus);
+  CHECK(status_of([] {
+          RunGuard guard("a test", -RunGuard::kSlackS / RunGuard::kOver);
+          guard.block(0.0);
+        }) == RunGuard::kLateStatus);
+  CHECK(status_of([] {
+          RunGuard guard("a test", 1.0);
+          guard.block(0.0);
+          for (;;) pause();
+        }) == 3);
 }

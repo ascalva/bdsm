@@ -2148,15 +2148,15 @@ RtCoverage rt_identity(int p, std::uint64_t seed, bool fire) {
 
 }  // namespace
 
-// Claim: Level 0 under the real-time instantiation: the serial twin's bits at P = 1 to the cores (8 at
-// most) under RealtimePool<TimedSpin>, with a worker whose class failed (worker 2), the class pending for
-// the first 30 blocks, a worker held through every 8th block, workers resting every 5 ms, a budget another
-// pool holds a random part of for 100 blocks, random caps per block and per job, and the stall detector and
-// the adaptive cap (with eager values) choosing every third block's cap, on units held on a worker and on
-// workers late or absent. Each of these happened, and blocks with two workers in them, at every P above 1
-// (the stall detector's firings at one P at least). Method: rt_identity at each P, 400 blocks or, on a busy
-// machine, as many as that takes; its counts from the blocks' own statistics, against a model of the ready
-// workers and the budget.
+// Claim: Level 0 under the real-time instantiation: the serial twin's bits at P = 1 to rt_participants(8)
+// (realtime_pool_fixture.hpp) under RealtimePool<TimedSpin>, with a worker whose class failed (worker 2), the
+// class pending for the first 30 blocks, a worker held through every 8th block, workers resting every 5 ms, a
+// budget another pool holds a random part of for 100 blocks, random caps per block and per job, and the stall
+// detector and the adaptive cap (with eager values) choosing every third block's cap, on units held on a
+// worker and on workers late or absent. Each of these happened, and blocks with two workers in them, at every
+// P above 1 (the stall detector's firings at one P at least). Method: rt_identity at each P, 400 blocks or,
+// on a busy machine, as many as that takes; its counts from the blocks' own statistics, against a model of
+// the ready workers and the budget.
 TEST_CASE("realtime pool: the twin's bits at every P with workers failed, pending, late, resting, budgeted",
           "[rt_pool][identity][tsan]") {
   const int top = rt_participants(kTsan ? 4 : 8);
