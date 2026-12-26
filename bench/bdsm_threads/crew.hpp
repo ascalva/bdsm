@@ -221,13 +221,7 @@ class Team {
         arm_(arm),
         spotter_(tracks_),
         pool_(std::make_unique<Pool>(participants)) {}
-  /// Ends the workers.
-  ~Team() {
-    pool_->stop();
-#if defined(__APPLE__)
-    (void)groups_.release();
-#endif
-  }
+  ~Team() { stop(); }
   Team(const Team&) = delete;
   Team& operator=(const Team&) = delete;
 
@@ -254,6 +248,13 @@ class Team {
     if (cls != bdsm::pools::ThreadClass::realtime || workers == 0) return true;
     return pool_->apply_caller_class(audio_class(period_s)) == bdsm::Status::ok &&
            pool_->ready_workers() == workers;
+  }
+  /// Ends the workers, and lets their workgroup go.
+  void stop() {
+    pool_->stop();
+#if defined(__APPLE__)
+    (void)groups_.release();
+#endif
   }
   /// A fresh pool in the place of one whose workers the system refused.
   void renew() { pool_ = std::make_unique<Pool>(participants_); }
@@ -341,10 +342,10 @@ class Crew {
     ready_ = start(bdsm::pools::ThreadClass::interactive);
   }
   ~Crew() {
+    if (beside_ != nullptr) beside_->stop();
+    team_.stop();
 #if defined(__APPLE__)
-    beside_.reset();
-    team_.pool().stop();
-    if (host_ != nullptr) bdsm::pools::OsIntervalTraits::release(host_);
+    if (host_ != nullptr) bdsm::pools::OsIntervalTraits::release(host_);  // after those who may be in it
 #endif
   }
   Crew(const Crew&) = delete;
