@@ -1,8 +1,7 @@
 #pragma once
 // -- Plugin / BDSM Piano: the plug-in target over the piano engine ------------------------------------------
 // OBJECT:    PianoEngine, the engine BDSM Piano plays; PianoProcessor, the processor over it; info(), what
-// the
-//            plug-in tells the processor about itself; and createPluginFilter(), JUCE's entry point.
+//            the plug-in tells the processor about itself; and createPluginFilter(), JUCE's entry point.
 // INVARIANT: the state's schema, the scene's name and the environment's prefix, once released, keep their
 //            meaning: projects and scripts hold them; the parameters, the state and the threads are the same
 //            whichever engine plays.

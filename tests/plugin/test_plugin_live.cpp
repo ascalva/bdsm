@@ -18,9 +18,8 @@
 //   BDSM_LIVE_MIDI     the performance, a MIDI file (tests/python/data/t19_dense.mid)
 //   BDSM_LIVE_S        how long [s] (20); a performance that is over begins again
 //   BDSM_LIVE_BLOCK    the host's block [samples] (256), at 48 kHz
-//   BDSM_LIVE_THREADS  the plug-in's thread setting ("auto"); more than six threads are refused, or seven
-//   with
-//                      those of a second group (run_guard.hpp)
+//   BDSM_LIVE_THREADS  the plug-in's thread setting ("auto"); more than six threads are refused, or more
+//                      than seven with those of a second group (run_guard.hpp)
 
 #include <algorithm>
 #include <atomic>

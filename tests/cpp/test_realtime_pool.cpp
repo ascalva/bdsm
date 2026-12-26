@@ -583,8 +583,7 @@ TEST_CASE("timed spin: a wait in a block that gets too old ends the worker's cla
     CHECK(reads() == r0);
     CHECK(claims(s));
     // 2. A block that is old, but not older than the bound: a read past the lazy checks and one every
-    // kAgeEvery
-    //    spins, and nothing else.
+    //    kAgeEvery spins, and nothing else.
     SetCounter::at = kStart + kAfter;
     r0 = reads();
     CHECK(wait(s, 64 + 3 * kAgeEvery + 1, 0, 0) == 64 + 3 * kAgeEvery + 1);
