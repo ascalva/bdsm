@@ -53,11 +53,11 @@ Status OwnBlocks::init(Arena& arena, const LiveBoard& b, int ahead) noexcept {
     const ModeCoeffs& c = b.own_mode(m);
     Mode& x = mode_[at(m)];
     x = {-c.c_q, -c.delta, c.y0, 2.0 * h_ * c.damping, 0.5 * c.mass, 0.5 * c.stiffness, {}};
-    double q[2] = {1.0, 0.0}, v[2] = {0.0, 1.0};  // from a unit place, and from a unit speed
+    la::Dd q[2] = {1.0, 0.0}, v[2] = {0.0, 1.0};  // from a unit place, and from a unit speed
     for (std::size_t d = 0; d < at(1 + kMostAhead) * kB; ++d)
       for (std::size_t from = 0; from < 2; ++from) {
         live_blocks_detail::free_step(c, h_, q[from], v[from]);
-        x.reach[d / kB][from][d % kB] = v[from];
+        x.reach[d / kB][from][d % kB] = v[from].hi;
       }
   }
   // Seats without a string weigh nothing, and nobody pushes them.
@@ -70,7 +70,7 @@ Status OwnBlocks::init(Arena& arena, const LiveBoard& b, int ahead) noexcept {
       take_set(b, keys_, key, direction);
     ++keys_;
   }
-  make_tables(static_cast<int>(z.lags));
+  make_tables(static_cast<int>(z.lags), b);
   ready_ = true;
   clear();
   return Status::ok;
@@ -93,18 +93,13 @@ void OwnBlocks::take_set(const LiveBoard& b, int k, int key, int direction) noex
 
 /// Mode by mode: a push of 1 N, then the mode goes on by itself; what each string of its set, and each
 /// microphone, has of its speed after every sample.
-void OwnBlocks::make_tables(int lags) noexcept {
+void OwnBlocks::make_tables(int lags, const LiveBoard& b) noexcept {
   for (double& x : answer_) x = 0.0;
   for (double& x : heard_lag_) x = 0.0;
   for (int m = 0; m < modes_; ++m) {
-    const Mode& c = mode_[at(m)];
-    double v = c.y0, q = h_ * v;
+    la::Dd v = b.own_mode(m).y0, q = v * h_;  // a mode's speed and place after a push
     for (int d = 0; d < lags; ++d) {
-      if (d > 0) {
-        const double v1 = v + fmadd(c.ncq, fmadd(h_, v, q), c.ndk * v);
-        q = fmadd(h_, v + v1, q);
-        v = v1;
-      }
+      if (d > 0) live_blocks_detail::free_step(b.own_mode(m), h_, q, v);
       for (int s = 0; s < sets(); ++s) {
         const int p = s / kLanes, lane = s % kLanes;
         double w[kStrings];
@@ -113,12 +108,12 @@ void OwnBlocks::make_tables(int lags) noexcept {
         for (int i = 0; i < kStrings; ++i)
           for (int j = i; j < kStrings; ++j) {
             double& x = k[pair(i, j) * kLanes];
-            x = fmadd(w[i] * v, w[j], x);
+            x = fmadd(w[i] * v.hi, w[j], x);
           }
         for (int j = 0; j < mics_; ++j)
           for (int i = 0; i < kStrings; ++i) {
             double& x = heard_lag_[at((d * mics_ + j) * seats() + seat_of(s, i))];
-            x = fmadd(hearing(p, j)[m * kLanes + lane] * v, w[i], x);
+            x = fmadd(hearing(p, j)[m * kLanes + lane] * v.hi, w[i], x);
           }
       }
     }

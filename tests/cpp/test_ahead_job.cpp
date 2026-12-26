@@ -21,17 +21,20 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <numeric>
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
 #include "bdsm/rt/ahead_job.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/denormal.hpp"
@@ -77,9 +80,11 @@ constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
 /// Rounds of made-up work in the shape of the board's: every group takes the round's input in, every unit
 /// moves a state of its own with it, and the units' answers are added up by groups and over them. As with the
 /// board, a round's output is used while the next two rounds are open, and their inputs are written while it
-/// runs: so there are four places for the input and for the output, which the rounds use in turns.
+/// runs: so there are four places for the input and for the output, which the rounds use in turns. In order,
+/// a group takes in the sum of the group before it as well, as one step of a calculation what the last left.
 struct Work {
   static constexpr int kPlaces = 4;
+  bool in_order = false;                    ///< the groups follow each other
   std::vector<int> units, group_of, first;  ///< per group, per unit, per group
   std::vector<double> state, answer;        ///< per unit
   std::vector<double> push, sum;            ///< per group
@@ -90,7 +95,7 @@ struct Work {
   std::atomic<int> wrong = 0;                ///< pieces that ran out of their order
   double small = 1.0;  ///< scales everything: near the smallest numbers a flush to zero shows
 
-  explicit Work(unsigned seed, int groups) {
+  explicit Work(unsigned seed, int groups, bool steps = false) : in_order(steps) {
     std::mt19937 rng(seed);
     for (int g = 0; g < groups; ++g) {
       first.push_back(static_cast<int>(group_of.size()));
@@ -103,13 +108,18 @@ struct Work {
   }
   void expect(bool x) noexcept BDSM_NONBLOCKING { wrong.fetch_add(x ? 0 : 1, std::memory_order_relaxed); }
 
+  /// In order, the group before g has been finished in this round; otherwise there is none to wait for.
+  [[nodiscard]] bool has_turn(int g) const noexcept BDSM_NONBLOCKING {
+    return !in_order || g == 0 || finished[at(g - 1)] == done + 1;
+  }
   void prepare(int g) noexcept BDSM_NONBLOCKING {
-    expect(prepared[at(g)]++ == done);
+    expect(prepared[at(g)]++ == done && has_turn(g));
     push[at(g)] = in[(done + 1) % kPlaces] * (0.3 + 0.1 * g);
+    if (in_order && g > 0) push[at(g)] += 1e-3 * sum[at(g - 1)];  // little: the rounds feed back
   }
   void unit(int p) noexcept BDSM_NONBLOCKING {
     const std::size_t i = at(p);
-    expect(ran[i]++ == done && prepared[at(group_of[i])] == done + 1);
+    expect(ran[i]++ == done && prepared[at(group_of[i])] == done + 1 && has_turn(group_of[i]));
     double x = state[i];
     for (int n = 0; n < 40; ++n) x = 0.97 * x + push[at(group_of[i])] * (0.1 + 0.01 * p);
     state[i] = x, answer[i] = 0.7 * x;
@@ -134,9 +144,11 @@ struct Work {
   }
   /// The next round, by one thread in plain order.
   void alone() {
-    for (int g = 0; g < static_cast<int>(units.size()); ++g) prepare(g);
-    for (int p = 0; p < static_cast<int>(ran.size()); ++p) unit(p);
-    for (int g = 0; g < static_cast<int>(units.size()); ++g) finish(g);
+    for (int g = 0; g < static_cast<int>(units.size()); ++g) {
+      prepare(g);
+      for (int p = first[at(g)]; p < first[at(g)] + units[at(g)]; ++p) unit(p);
+      finish(g);
+    }
     join();
   }
   /// As a job's spec.
@@ -151,6 +163,7 @@ struct Work {
     s.units_of = [](const void* w, int g) noexcept { return static_cast<const Work*>(w)->units[at(g)]; };
     s.cost_of = [](const void*, int p) noexcept { return 10 + p % 4; };
     s.max_participants = participants;
+    s.in_order = in_order;
     return s;
   }
   /// All rounds that have been fed are done, and everything is as o has it.
@@ -175,10 +188,11 @@ void close_round(AheadJob& j) noexcept BDSM_NONBLOCKING { j.close(); }
 
 /// `rounds` rounds on pool `ex`, with caps drawn from 1 to its size, against the same alone. The pool's
 /// blocks begin and end anywhere between two rounds and, with `across`, in the middle of one, which is then
-/// offered again.
+/// offered again. With `steps` the groups follow each other.
 template <class Wait>
-void against_alone(TestPool<Wait>& ex, unsigned seed, int rounds, bool across, double small = 1.0) {
-  Work work(seed, 5), twin(seed, 5);
+void against_alone(TestPool<Wait>& ex, unsigned seed, int rounds, bool across, double small = 1.0,
+                   bool steps = false) {
+  Work work(seed, 5, steps), twin(seed, 5, steps);
   work.small = twin.small = small;
   Job j(work, ex.max_participants());
   REQUIRE(j.job.template bind<Wait>(ex) == Status::ok);
@@ -215,9 +229,10 @@ void against_alone(TestPool<Wait>& ex, unsigned seed, int rounds, bool across, d
 
 /// `rounds` rounds on pool `ex`, against the same alone, up to two of them open at a time: at every step the
 /// caller opens one or closes one, as chance will have it, and the pool's blocks end anywhere in between.
+/// With `steps` the groups follow each other.
 template <class Wait>
-void two_at_a_time(TestPool<Wait>& ex, unsigned seed, int rounds) {
-  Work work(seed, 4), twin(seed, 4);
+void two_at_a_time(TestPool<Wait>& ex, unsigned seed, int rounds, bool steps = false) {
+  Work work(seed, 4, steps), twin(seed, 4, steps);
   Job j(work, ex.max_participants());
   REQUIRE(j.job.template bind<Wait>(ex) == Status::ok);
   std::mt19937 rng(seed);
@@ -253,6 +268,66 @@ void two_at_a_time(TestPool<Wait>& ex, unsigned seed, int rounds) {
 
 /// How many rounds a disturbed run has.
 constexpr int kRounds = kTsan ? 150 : 1500;
+
+/// An executor without threads: it keeps the last job that it was given, and the test plays its workers.
+struct Keeper final : bdsm::rt::Executor {
+  bdsm::rt::Job job;
+  std::uint64_t jobs = 0;
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return 4; }
+  [[nodiscard]] Status begin_block(std::uint64_t, int) noexcept BDSM_NONBLOCKING override {
+    return Status::ok;
+  }
+  void end_block() noexcept BDSM_NONBLOCKING override {}
+  [[nodiscard]] Status run(const bdsm::rt::Job& j, int) noexcept BDSM_NONBLOCKING override {
+    job = j, ++jobs;
+    return Status::ok;
+  }
+  void quiesce() noexcept override {}
+  /// Worker w comes once.
+  void worker(int w) const noexcept {
+    job.fn(bdsm::rt::JobCall{job.ctx, nullptr, jobs, job.fp_control, w, 4, job.kind});
+  }
+};
+/// Work that only writes down which unit runs when; and inside a piece the test does what it likes.
+struct Pieces {
+  std::vector<int> units;               ///< per group
+  bool in_order = false;                ///< the groups follow each other
+  char name = '-';                      ///< for `order`
+  std::string* order = nullptr;         ///< the units of several such works in their order, by name
+  std::vector<int> log;                 ///< the units in theirs
+  std::function<void(int)> at_unit;     ///< called in each unit, after it is written down
+  std::function<void(int)> at_prepare;  ///< in each group's preparation
+  bdsm::HeapArena memory;
+
+  explicit Pieces(std::vector<int> per_group, char called = '-')
+      : units(std::move(per_group)), name(called), memory(AheadJob::required_bytes(spec())) {}
+  /// As a job's spec, for four participants.
+  AheadSpec spec() {
+    AheadSpec s;
+    s.ctx = this;
+    s.prepare = [](void* c, int g, int) noexcept BDSM_NONBLOCKING { static_cast<Pieces*>(c)->prepare(g); };
+    s.unit = [](void* c, int p, int) noexcept BDSM_NONBLOCKING { static_cast<Pieces*>(c)->unit(p); };
+    s.finish = s.join = [](void*, int, int) noexcept BDSM_NONBLOCKING {};
+    s.groups = static_cast<int>(units.size());
+    s.units_of = [](const void* c, int g) noexcept { return static_cast<const Pieces*>(c)->units[at(g)]; };
+    s.cost_of = [](const void*, int) noexcept { return 1; };
+    s.max_participants = 4;
+    s.in_order = in_order;
+    return s;
+  }
+
+ private:
+  BDSM_POOLS_ESCAPE_BEGIN  // plays the caller and other workers, and may allocate: no audio thread is here
+      void prepare(int g) noexcept BDSM_NONBLOCKING {
+    if (at_prepare) at_prepare(g);
+  }
+  void unit(int p) noexcept BDSM_NONBLOCKING {
+    log.push_back(p);
+    if (order != nullptr) order->push_back(name);
+    if (at_unit) at_unit(p);
+  }
+  BDSM_POOLS_ESCAPE_END
+};
 
 }  // namespace
 
@@ -298,6 +373,26 @@ TEST_CASE("ahead job: two rounds at a time", "[ahead_job][tsan]") {
     CAPTURE(p);
     TestPool<HookedParkWait> ex({.workers = p - 1, .controls = bdsmtest::pool::all_controls(120U + p)});
     two_at_a_time(ex, 12, kRounds / 2);
+  }
+}
+
+// Claim: groups that follow each other do so, whoever comes: none of a group's pieces runs before the finish
+// of the group ahead of it, whose sum it takes in, and the numbers are those of one thread, with one round
+// open and with two. Method: as above, with waits that spin and with waits that park. A step whose end is not
+// signalled would leave a parked worker asleep, and the watchdog would end the test.
+TEST_CASE("ahead job: groups that follow each other", "[ahead_job][tsan]") {
+  for (int p = 1; p <= bdsmtest::pool::max_spin_p(); ++p) {
+    CAPTURE(p);
+    TestPool<HookedSpinWait> ex({.workers = p - 1, .controls = bdsmtest::pool::all_controls(170U + p)});
+    against_alone(ex, 16, kRounds, true, 1.0, true);
+    two_at_a_time(ex, 17, kRounds, true);
+  }
+  for (const int p : {2, 4, 8}) {
+    if (kTsan && p > 4) break;
+    CAPTURE(p);
+    TestPool<HookedParkWait> ex({.workers = p - 1, .controls = bdsmtest::pool::all_controls(190U + p)});
+    against_alone(ex, 18, kRounds / 2, true, 1.0, true);
+    two_at_a_time(ex, 19, kRounds / 2, true);
   }
 }
 
@@ -452,58 +547,207 @@ TEST_CASE("ahead job: a round's floating-point control on every thread", "[ahead
 // to it again. Method: an executor without threads keeps the job that it is given, and the test plays its
 // worker; inside the second round the caller closes the first one and opens a third.
 TEST_CASE("ahead job: a worker stays for two rounds", "[ahead_job]") {
-  /// The pieces: four units, which count themselves by who runs them; the sixth plays the caller.
-  struct Pieces {
-    AheadJob* job = nullptr;
-    int ran = 0;
-    Status third = Status::not_ready;
-    static void nothing(void*, int, int) noexcept BDSM_NONBLOCKING {}
-    static void unit(void* c, int, int who) noexcept BDSM_NONBLOCKING {
-      auto& p = *static_cast<Pieces*>(c);
-      p.ran += who;
-      if (p.ran == 6 && p.job->open_rounds() == 2) p.job->close(), p.third = p.job->open(2);
-    }
-  } pieces;
-  /// Keeps the last job.
-  struct Keeper final : bdsm::rt::Executor {
-    bdsm::rt::Job job;
-    std::uint64_t jobs = 0;
-    [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return 2; }
-    [[nodiscard]] Status begin_block(std::uint64_t, int) noexcept BDSM_NONBLOCKING override {
-      return Status::ok;
-    }
-    void end_block() noexcept BDSM_NONBLOCKING override {}
-    [[nodiscard]] Status run(const bdsm::rt::Job& j, int) noexcept BDSM_NONBLOCKING override {
-      job = j, ++jobs;
-      return Status::ok;
-    }
-    void quiesce() noexcept override {}
-    /// Its worker comes once.
-    void worker() const noexcept {
-      job.fn(bdsm::rt::JobCall{job.ctx, nullptr, jobs, job.fp_control, 1, 2, job.kind});
-    }
-  } keeper;
-  AheadSpec s;
-  s.ctx = &pieces;
-  s.prepare = s.finish = s.join = Pieces::nothing;
-  s.unit = Pieces::unit;
-  s.groups = 1, s.max_participants = 2;
-  s.units_of = [](const void*, int) noexcept { return 4; };
-  s.cost_of = [](const void*, int) noexcept { return 1; };
-  bdsm::HeapArena memory(AheadJob::required_bytes(s));
+  Keeper keeper;
+  Pieces p({4});
   AheadJob job;
-  pieces.job = &job;
-  REQUIRE((job.init(memory, s) == Status::ok && job.bind<bdsm::rt::SpinWait>(keeper) == Status::ok));
+  REQUIRE((job.init(p.memory, p.spec()) == Status::ok && job.bind<bdsm::rt::SpinWait>(keeper) == Status::ok));
   bdsmtest::Watchdog dog("ahead job, two rounds and no more", [](std::FILE*) {});
+  Status third = Status::not_ready;
+  p.at_unit = [&](int) {
+    if (p.log.size() == 6 && job.open_rounds() == 2) job.close(), third = job.open(2);
+  };
   REQUIRE((job.open(2) == Status::ok && job.open(2) == Status::ok));
-  keeper.worker();
-  CHECK(pieces.third == Status::ok);
-  CHECK(pieces.ran == 8);
+  keeper.worker(1);
+  CHECK((third == Status::ok && p.log.size() == 8));
   CHECK((job.open_rounds() == 2 && !job.done()));
-  keeper.worker();
-  CHECK((pieces.ran == 12 && job.done()));
+  keeper.worker(1);
+  CHECK((p.log.size() == 12 && job.done()));
   job.close(), job.close();
   CHECK(job.left_to_caller() == 0);
+}
+
+// ===========================================================================================================
+// Two jobs for one group
+// ===========================================================================================================
+
+/// `turns` turns of two jobs that share a pool, the second behind the first: at every turn the caller opens
+/// or closes a round of either, as chance will have it; the first has up to two open, the second one.
+/// `steps`: whether the groups of the first, and of the second, follow each other.
+template <class Wait>
+void one_behind_the_other(TestPool<Wait>& ex, unsigned seed, int turns, std::pair<bool, bool> steps) {
+  Work work(seed, 4, steps.first), twin(seed, 4, steps.first);
+  Work slow(seed + 1, 3, steps.second), slow_twin(seed + 1, 3, steps.second);
+  Job j(work, ex.max_participants()), behind(slow, ex.max_participants());
+  REQUIRE(j.job.template bind<Wait>(ex) == Status::ok);
+  REQUIRE(behind.job.bind_behind(j.job) == Status::ok);
+  std::mt19937 rng(seed);
+  std::uint64_t block = 0;
+  bdsmtest::Watchdog dog("ahead job, one behind the other", [&ex](std::FILE* f) { ex.dump(f); });
+  REQUIRE(ex.begin_block(++block, ex.max_participants()) == Status::ok);
+  const auto cap = [&] { return 1 + static_cast<int>(rng() % static_cast<unsigned>(ex.max_participants())); };
+  const auto open = [&](Work& w, Work& o, AheadJob& job) {
+    const double x = 1e-3 * static_cast<double>(rng() % 1000);
+    w.feed(x), o.feed(x), o.alone();
+    REQUIRE(open_round(job, cap()) == Status::ok);
+  };
+  int closed = 0;
+  for (int k = 0; k < turns; ++k) {
+    dog.tick();
+    if (rng() % 9 == 0) {
+      ex.end_block();
+      REQUIRE(ex.begin_block(++block, ex.max_participants()) == Status::ok);
+      if (j.job.is_open()) REQUIRE(j.job.ask(cap()) == Status::ok);
+    }
+    if (rng() % 5 == 0) {
+      if (!behind.job.is_open()) {
+        open(slow, slow_twin, behind.job);
+      } else {
+        close_round(behind.job);
+        REQUIRE((slow.wrong == 0 && slow.same(slow_twin)));
+      }
+    } else if (j.job.open_rounds() < AheadJob::kDepth && (rng() % 3 != 0 || !j.job.is_open())) {
+      open(work, twin, j.job);
+    } else {
+      close_round(j.job);
+      ++closed;
+      REQUIRE(work.wrong == 0);
+      REQUIRE(work.out[closed % Work::kPlaces] == twin.out[closed % Work::kPlaces]);
+    }
+  }
+  while (j.job.is_open()) close_round(j.job);
+  if (behind.job.is_open()) close_round(behind.job);
+  REQUIRE((work.same(twin) && slow.same(slow_twin)));
+  ex.end_block();
+}
+
+// Claim: two jobs that share a pool's workers both give the numbers of one thread, whoever comes. Method:
+// rounds of both opened and closed at random, with every disturbance, on waits that spin and that park.
+TEST_CASE("ahead job: two jobs for one group", "[ahead_job][tsan]") {
+  for (const std::pair<bool, bool> steps : {std::pair{false, false}, {false, true}, {true, true}}) {
+    CAPTURE(steps.first, steps.second);
+    for (int p = 1; p <= bdsmtest::pool::max_spin_p(); ++p) {
+      CAPTURE(p);
+      TestPool<HookedSpinWait> ex({.workers = p - 1, .controls = bdsmtest::pool::all_controls(140U + p)});
+      one_behind_the_other(ex, 14, 2 * kRounds, steps);
+    }
+    TestPool<HookedParkWait> ex({.workers = 3, .controls = bdsmtest::pool::all_controls(160)});
+    one_behind_the_other(ex, 15, kRounds, steps);
+  }
+}
+
+// Claim: a worker takes a unit of the job behind when the first has none for it, one at a time, and a round
+// of the first that is opened meanwhile comes before the next. Method: the test plays the worker; inside the
+// second unit behind, the caller opens another round of the first.
+TEST_CASE("ahead job: the first job goes first", "[ahead_job]") {
+  Keeper keeper;
+  Pieces a({4}, 'a'), b({2, 2}, 'b');
+  std::string order;
+  a.order = b.order = &order;
+  AheadJob first, behind;
+  REQUIRE((first.init(a.memory, a.spec()) == Status::ok && behind.init(b.memory, b.spec()) == Status::ok));
+  REQUIRE((first.bind<bdsm::rt::SpinWait>(keeper) == Status::ok && behind.bind_behind(first) == Status::ok));
+  bdsmtest::Watchdog dog("ahead job, the first goes first", [](std::FILE*) {});
+  b.at_unit = [&](int) {
+    if (b.log.size() == 2) CHECK(first.open(2) == Status::ok);
+  };
+  REQUIRE((first.open(2) == Status::ok && behind.open(2) == Status::ok));
+  keeper.worker(1);
+  CHECK(order == "aaaabbaaaabb");
+  CHECK((first.done() && behind.done()));
+  // Whoever is asked for the job behind alone looks at both as well.
+  first.close(), first.close(), behind.close();
+  order.clear();
+  REQUIRE(behind.open(2) == Status::ok);
+  keeper.worker(1);
+  CHECK(order == "bbbb");
+  behind.close();
+  // Without the first one's workers nobody comes for either.
+  first.unbind();
+  order.clear();
+  const std::uint64_t jobs = keeper.jobs;
+  REQUIRE((first.open(2) == Status::ok && behind.open(2) == Status::ok));
+  behind.close(), first.close();
+  CHECK((order == "bbbbaaaa" && keeper.jobs == jobs && behind.left_to_caller() == 4));
+}
+
+// Claim: of the job behind a worker leaves those units alone whose group somebody is preparing, for it would
+// have to wait. Method: in the middle of the first group's preparation another worker comes. It takes its own
+// share, which is of the second group, prepares that group itself, and goes away: at the other share's turn
+// is a unit of the first group.
+TEST_CASE("ahead job: nobody waits for a preparation behind", "[ahead_job]") {
+  Keeper keeper;
+  Pieces a({1}, 'a'), b({2, 3}, 'b');
+  AheadJob first, behind;
+  REQUIRE((first.init(a.memory, a.spec()) == Status::ok && behind.init(b.memory, b.spec()) == Status::ok));
+  REQUIRE((first.bind<bdsm::rt::SpinWait>(keeper) == Status::ok && behind.bind_behind(first) == Status::ok));
+  bdsmtest::Watchdog dog("ahead job, nobody waits for a preparation", [](std::FILE*) {});
+  std::vector<int> by_other;
+  b.at_prepare = [&](int g) {
+    if (g != 0) return;
+    keeper.worker(2);
+    by_other = b.log;
+  };
+  REQUIRE(behind.open(3) == Status::ok);
+  keeper.worker(1);
+  CHECK(by_other == std::vector<int>{3, 4});
+  CHECK(b.log == std::vector<int>{3, 4, 0, 1, 2});
+  CHECK(behind.done());
+  behind.close();
+}
+
+/// Waits that spin, and tell the test when one begins.
+struct ToldWait : bdsm::rt::SpinWait {
+  using SpinWait::SpinWait;
+  static inline std::function<void()> on_wait;  ///< called at the beginning of every wait
+  BDSM_POOLS_ESCAPE_BEGIN                       // plays the caller, and may allocate: no audio thread is here
+      template <class Done>
+      void wait_for(const bdsm::rt::SwitchPoint& where, Done&& done,
+                    bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING {
+    if (!done() && on_wait) on_wait();
+    SpinWait::wait_for(where, done, progress);
+  }
+  BDSM_POOLS_ESCAPE_END
+};
+static_assert(bdsm::rt::WaitPolicy<ToldWait>);
+
+// Claim: a worker that waits for the next step of the job behind goes back to the first job as soon as that
+// one has something for it. Method: the test plays two workers. The first is inside a unit of the first step
+// when the second one takes that step's other unit and has to wait for the next step, which cannot begin. At
+// each of its waits the caller opens a round of the first job. So the second worker does two of them and
+// leaves before the third (a worker stays for two rounds); then the first worker goes on with the next step.
+TEST_CASE("ahead job: whoever waits for a step looks after the first job", "[ahead_job]") {
+  Keeper keeper;
+  Pieces a({2}, 'a'), b({2, 2}, 'b');
+  b.in_order = true;
+  std::string order;
+  a.order = b.order = &order;
+  AheadJob first, behind;
+  REQUIRE((first.init(a.memory, a.spec()) == Status::ok && behind.init(b.memory, b.spec()) == Status::ok));
+  REQUIRE((first.bind<ToldWait>(keeper) == Status::ok && behind.bind_behind(first) == Status::ok));
+  bdsmtest::Watchdog dog("ahead job, looks after the first job", [](std::FILE*) {});
+  int waits = 0;
+  std::string by_other;
+  ToldWait::on_wait = [&] {
+    ++waits;
+    if (first.open_rounds() == AheadJob::kDepth) first.close();
+    CHECK(first.open(3) == Status::ok);
+  };
+  b.at_unit = [&](int p) {
+    if (p != 0) return;
+    keeper.worker(2);
+    by_other = order;
+  };
+  REQUIRE(behind.open(3) == Status::ok);
+  keeper.worker(1);
+  CHECK(waits == 3);
+  CHECK(by_other == "bbaaaa");
+  CHECK(b.log == std::vector<int>{0, 1, 2});
+  ToldWait::on_wait = nullptr;
+  keeper.worker(1);
+  CHECK(order == "bbaaaabaab");
+  CHECK((first.done() && behind.done()));
+  while (first.is_open()) first.close();
+  behind.close();
 }
 
 // ===========================================================================================================
@@ -529,6 +773,11 @@ TEST_CASE("ahead job: shares of about the same cost", "[ahead_job]") {
       CHECK(cost <= whole / n + most + 1);
     }
   }
+  // Groups that follow each other: one share, whoever comes, and no memory for more.
+  Work steps(10, 30, true);
+  Job in_order(steps, 9);
+  CHECK((in_order.job.share_begin(1, 0) == 0 && in_order.job.share_begin(1, 1) == units));
+  CHECK(AheadJob::required_bytes(steps.spec(9)) < AheadJob::required_bytes(s));
 }
 
 // Claim: a spec with something missing or out of range is refused, an arena one line too small too, and a
@@ -566,8 +815,26 @@ TEST_CASE("ahead job: what it refuses", "[ahead_job]") {
   CHECK(j.init(small, s) == Status::out_of_memory);
   CHECK_FALSE(j.ready());
 
-  bdsm::HeapArena memory(AheadJob::required_bytes(s));
+  bdsm::HeapArena memory(AheadJob::required_bytes(s)), more(AheadJob::required_bytes(s));
   REQUIRE(j.init(memory, s) == Status::ok);
+  Keeper keeper;  // outlives whatever is bound to it: a job that goes asks it once more to be quiet
+  {
+    // Behind another: only behind one that is bound, that has none behind it, and stands behind none.
+    bdsm::HeapArena still_more(AheadJob::required_bytes(s));
+    AheadJob behind, third;
+    CHECK(behind.bind_behind(j) == Status::not_ready);
+    REQUIRE(behind.init(more, s) == Status::ok);
+    CHECK(behind.bind_behind(j) == Status::not_ready);
+    REQUIRE(j.bind<bdsm::rt::SpinWait>(keeper) == Status::ok);
+    CHECK(j.bind_behind(j) == Status::invalid_argument);
+    CHECK(behind.bind_behind(j) == Status::ok);
+    REQUIRE(third.init(still_more, s) == Status::ok);
+    CHECK((third.bind_behind(j) == Status::invalid_argument &&
+           third.bind_behind(behind) == Status::invalid_argument));
+    behind.unbind();
+    CHECK(third.bind_behind(j) == Status::ok);
+  }  // and goes before the first
+  j.unbind();
   CHECK(j.ask(2) == Status::not_ready);
   j.close();  // no round: nothing
   CHECK(j.open(0) == Status::invalid_argument);
