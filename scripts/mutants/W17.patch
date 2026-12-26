@@ -1,6 +1,6 @@
 --- a/plugin/common/worker_pool.hpp
 +++ b/plugin/common/worker_pool.hpp
-@@ -127,6 +127,7 @@
+@@ -137,6 +137,7 @@
  #include <mutex>
  #include <optional>
  #include <string>
@@ -8,7 +8,7 @@
  #include <type_traits>
  #include <unistd.h>
  #include <utility>
-@@ -495,7 +496,8 @@
+@@ -536,7 +537,8 @@
      // 1. On a real-time thread nothing below may run. A test mode does not mind, its callers being tests; but
      //    which mode is set is known only from the last prepare that read the settings.
      add(prepares_);
@@ -18,7 +18,7 @@
      if (on_realtime) add(realtime_prepares_);
      if (on_realtime && settings_.test.mode == TestPool::Mode::none) {
        active_.store(PoolKind::none, std::memory_order_relaxed);
-@@ -554,6 +556,7 @@
+@@ -599,6 +601,7 @@
    /// The host's block of `n` samples begins; `offline_now`: isNonRealtime() as it is now.
    void begin_block(int n, bool offline_now) noexcept BDSM_NONBLOCKING {
      caller_.publish();
@@ -26,7 +26,7 @@
      if (n > 0) add(span_.host_blocks);
      period_s_ = n > 0 && rate_hz_ > 0.0 ? n / rate_hz_ : 0.0;
      const bool turned = offline_now != offline_host_;  // the host changed its mind without a prepare
-@@ -713,6 +716,10 @@
+@@ -792,6 +795,10 @@
    }
  
    BDSM_POOLS_ESCAPE_BEGIN
@@ -37,7 +37,7 @@
    /// The clock of the interval's stamps, mach_absolute_time: a register and a page the kernel shares, no
    /// system call, but not annotated so (escape.hpp, the marks' second use). 0 elsewhere.
    [[nodiscard]] static std::uint64_t abs_now() noexcept BDSM_NONBLOCKING {
-@@ -976,7 +983,8 @@
+@@ -1093,7 +1100,8 @@
    std::atomic<Allowed> allowed_{Allowed{}};       ///< the participants by the user's choice
    std::atomic<bool> mismatch_{false};             ///< it is not the one for this caller
    std::atomic<bool> turned_{false};  ///< the host renders to a file now but prepared to play, or the reverse
