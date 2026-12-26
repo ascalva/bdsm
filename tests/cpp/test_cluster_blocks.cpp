@@ -384,7 +384,7 @@ TEST_CASE("Asking and auditing change no bit", "[blocks][audit]") {
 
 /// The strings are given the bridge's moves and never its speed. After ten seconds the moves added up are
 /// still the speed, for every row. (ADR-0017 allows 1e-13 of the largest speed. With each move the difference
-/// of two speeds as the board carries them there is nothing to drift: measured on 2026-12-25, 1e-17.)
+/// of two speeds as the board carries them there is nothing to drift: measured on 2026-12-25, 4e-17.)
 TEST_CASE("The strings' ends never drift from the bridge", "[blocks]") {
   Player player(with_blocks(piano_of(kKeys)));
   REQUIRE(player.ready());
@@ -516,7 +516,7 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
 // ===========================================================================================================
 
 /// The same music on a piano that goes in blocks wherever it can and on one that never does. Every strike and
-/// every damper after a calm stretch starts from what the blocks have left. (Measured on 2026-12-25: 4e-13 of
+/// every damper after a calm stretch starts from what the blocks have left. (Measured on 2026-12-25: 2e-11 of
 /// the loudest sample.)
 TEST_CASE("A piano that goes in blocks sounds like one that does not", "[blocks][piano]") {
   const bdsm::PianoSpec spec = piano_of(kKeys);
@@ -579,6 +579,23 @@ TEST_CASE("A piano in blocks is stilled, reset, put to sleep and woken", "[block
   (void)play(*p.piano, notes, 9600);
   CHECK_FALSE(p->asleep());
   CHECK(p->in_blocks());
+}
+
+/// The same reset under a half pedal, with the strings in blocks and one under way: the dampers come back at
+/// full strength, in the blocks' tables as well, and the piano gives a new one's bits. (Found by a review on
+/// 2026-12-25: the tables kept the half strength.)
+TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[blocks][piano]") {
+  const bdsm::PianoSpec spec = with_blocks(piano_of({48, 60}));
+  OwnedPiano used(spec), fresh(spec);
+  (void)play(*used.piano, {pedal(0, 64), note_on(100, 60, 100), note_off(4000, 60)}, 9600);
+  REQUIRE(used->in_blocks());
+  used->reset();
+  const std::vector<Event> notes{note_on(100, 60, 100), note_off(400, 60)};
+  const int n = kFull ? 24000 : 6400;
+  const Played a = play(*used.piano, notes, n), b = play(*fresh.piano, notes, n);
+  CHECK(b.ticks_in_blocks > 0);
+  CHECK(a.board[0] == b.board[0]);
+  CHECK(a.board[1] == b.board[1]);
 }
 
 /// Below 44.1 kHz not every damper keeps its touches. Such a piano is built all the same and goes sample by
