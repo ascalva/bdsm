@@ -78,19 +78,18 @@ MicModes::MicModes(const ModeTable& board) noexcept
       angular(board.find("mode.angular_per_s")),
       pattern(board.find("mode.pattern")) {}
 
-/// The modes' number first, because the other arrays have to fit it. The file has the modes in the order of
-/// their frequencies without loss, so two neighbors that are as good as equal may stand the wrong way round
-/// here.
+/// The modes' number first, because the other arrays have to fit it.
 const char* MicModes::missing() const noexcept {
   if (decay.first == nullptr || !decay.numbers || decay.cols != 1 ||
       !whole(static_cast<double>(decay.rows), 1, 4096))
     return "mode.decay_per_s";
   if (!angular.is(decay.rows, 1)) return "mode.angular_per_s";
-  constexpr double kAsGoodAsEqual = 0.999;
+  constexpr double kRounding = 1.0 - 1e-9;  // two modes as good as equal may stand either way round
   for (std::size_t m = 0; m < decay.rows; ++m) {
     if (!(decay.number(m) > 0.0 && decay.number(m) < 1e5)) return "mode.decay_per_s";
-    const double least = m > 0 ? kAsGoodAsEqual * angular.number(m - 1) : 0.0;
-    if (!(angular.number(m) > least && angular.number(m) < 1e5)) return "mode.angular_per_s";
+    if (!(angular.number(m) > 0.0 && angular.number(m) < 1e5)) return "mode.angular_per_s";
+    const int its = static_cast<int>(m);
+    if (m > 0 && undamped(its) < kRounding * undamped(its - 1)) return "mode.angular_per_s";
   }
   if (!pattern.is(decay.rows, pattern.cols) || pattern.cols == 0 || pattern.cols % 8 != 0 ||
       pattern.cols > 4096)
