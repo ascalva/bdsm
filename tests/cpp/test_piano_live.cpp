@@ -48,7 +48,7 @@
 #include "exact/gate.hpp"
 #include "exact/in_blocks.hpp"
 #include "job_fixture.hpp"
-#include "made_live_board.hpp"
+#include "live_piano_fixture.hpp"
 #include "piano_jobs_fixture.hpp"
 #include "rt_probe.hpp"
 #include "t21/run_check.hpp"
@@ -74,9 +74,7 @@ struct BlocksOf<bdsm::Piano<double, bdsm::LiveBodyAhead>> {
 
 namespace {
 
-using namespace bdsmtest::piano_jobs;  // NOLINT(google-build-using-namespace): the fixture is this file's
-using bdsm::Status;
-using bdsmtest::MadeLive;
+using namespace bdsmtest::live_piano;  // NOLINT(google-build-using-namespace): the fixture is this file's
 using bdsmtest::turns::SeededOrder;
 using bdsmtest::turns::TurnPool;
 using bdsmtest::turns::TurnWait;
@@ -92,61 +90,6 @@ constexpr bool kQuick = false;
 // ===========================================================================================================
 // A live piano
 // ===========================================================================================================
-
-/// A made live board at 48 kHz for the default piano's strings on these keys.
-struct Made {
-  std::vector<std::byte> file;
-  bdsm::ModeTable table;
-  std::unique_ptr<bdsm::HeapArena> memory;
-  bdsm::LiveBoard board;
-
-  Made(unsigned seed, MadeLive::Size size, std::initializer_list<int> notes) {
-    const auto spec = piano_of(notes, 0);
-    size.note.clear(), size.unison.clear();
-    for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
-      for (int i = 0; spec->keys[k].present && i < spec->keys[k].key.unison; ++i)
-        size.note.push_back(static_cast<std::uint8_t>(bdsm::PianoSpec::kLowestNote + k)),
-            size.unison.push_back(static_cast<std::uint8_t>(i));
-    file = MadeLive(seed, std::move(size)).table().file();
-    REQUIRE(table.open(file) == Status::ok);
-    memory = std::make_unique<bdsm::HeapArena>(bdsm::LiveBoard::required_bytes(table));
-    REQUIRE(board.init(*memory, table, 48000.0) == Status::ok);
-  }
-};
-
-/// How these tests' pianos are built: on the board for kTwelve's keys, whichever of them they have.
-struct OnLiveBoard {
-  using T = double;
-  using Piano = bdsm::Piano<double, bdsm::LiveBodyAhead>;
-  static const bdsm::LiveBoard& board() {
-    static const Made made(3, MadeLive::Size{}, kTwelve);
-    return made.board;
-  }
-  /// f(strings) with the strings' table of `spec`.
-  template <class F>
-  static auto with_strings(const bdsm::PianoSpec& spec, F&& f) {
-    bdsm::HeapArena arena(bdsm::PianoStringTable::required_bytes(spec));
-    bdsm::PianoStringTable strings;
-    REQUIRE(bdsm::make_piano_strings(spec, arena, strings) == Status::ok);
-    return f(strings);
-  }
-  static std::size_t required_bytes(const bdsm::PianoSpec& spec) {
-    return with_strings(spec, [&](const auto& s) { return Piano::required_bytes(spec, s, board()); });
-  }
-  static Status init(Piano& piano, bdsm::Arena& arena, const bdsm::PianoSpec& spec) {
-    return with_strings(spec, [&](const auto& s) { return piano.init(arena, spec, s, board()); });
-  }
-};
-using Live = TwinOn<OnLiveBoard>;
-
-/// A live piano's spec: in blocks, the passes `ahead` blocks ahead, for so many threads in both groups.
-std::unique_ptr<bdsm::PianoSpec> live_of(std::initializer_list<int> notes, int ahead, int threads = 0,
-                                         int beside = 0) {
-  auto spec = blocks_of(notes, threads);
-  spec->high_band = spec->fdn = false;
-  spec->board_ahead = ahead, spec->board_participants = beside;
-  return spec;
-}
 
 /// For the accuracy gate (exact/gate.hpp): the engine's piano sample by sample on the board written out ...
 bdsmtest::exact::Player engine_for(const bdsm::PianoSpec& spec) {

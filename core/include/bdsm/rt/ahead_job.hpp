@@ -5,8 +5,10 @@
 //            inputs are there, goes on with something else, and closes the round when it needs the result;
 //            in between the workers of an executor of their own (a second pool) do the round's pieces.
 // INVARIANT: every piece of a round runs exactly once: a group's preparation before its units, its finish
-//            after them, the join after every group, and all of it after the round before. close() returns
-//            only when its round is done, whoever comes: what no worker has taken the caller does itself.
+//            after them, the join after every group, and all of it after the round before; if the groups are
+//            to follow each other, none of a group's pieces before the finish of the group ahead of it.
+//            close() returns only when its round is done, whoever comes: what no worker has taken the caller
+//            does itself.
 //            Which thread runs a piece, and when, changes no result, because the pieces share nothing but
 //            what this order hands on, and run under the floating-point control that the caller had when it
 //            opened the round. A worker that comes late for a round takes nothing of it, and none stays
@@ -15,9 +17,9 @@
 // ENFORCED:  structural (a unit is taken by moving its share's cursor, whose word names the round); test:
 //            test_ahead_job.cpp (the serial twin's bits and every piece once, for 1 to 8 participants under
 //            seeded delays, stops, absences and stragglers, with spinning and with parking waits, also under
-//            ThreadSanitizer; the refusals; the round's floating-point control on every thread; how long a
-//            worker stays); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the
-//            compiler has it.
+//            ThreadSanitizer; groups that follow each other; two jobs for one group of threads; the refusals;
+//            the round's floating-point control on every thread; how long a worker stays); static:
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0012 6.1 and 6.2 (the pass ahead, and the second group of threads); ADR-0003 5.2 to 5.4
 //            (the protocol of the engine's other jobs, whose words and rules this one uses); job.hpp (those
 //            jobs, which the caller takes part in until they are done); sync.hpp (the words, the wait
@@ -53,6 +55,17 @@
 // cache from round to round; then it takes what the others have left. A share has a cursor, the next unit
 // that nobody has taken, and to take a unit is to move the cursor by one (a compare-and-swap).
 //
+// Groups that follow each other (AheadSpec::in_order). Some work comes in steps, each of which needs all of
+// the one before it: a long Fourier transform, for one, is a step along the rows of a table and then a step
+// along its columns. Each step is a group then, and the round keeps their order:
+//
+//   the workers      | units of step 0, side by side | units of step 1 | units of step 2, side by side | join
+//
+// The units have one share, so that its cursor meets the steps in their order. When it stands at the first
+// unit of step g, that unit can be taken as soon as the finish of step g - 1 is over, and whoever wants it
+// waits: at most for the units that others have begun. So the end of a step costs every thread up to one
+// unit's length. Few steps are better than many, and short units better than long ones.
+//
 // The words, each alone on its granule (sync.hpp says why). All of them only grow. r is the round's number,
 // 1, 2, ...; "two" words are used in turns, by odd and by even rounds, because two rounds may be open:
 //
@@ -63,7 +76,7 @@
 //   preparing     group     the last round claimed          the preparer        the group's units
 //   prepared      group     the last round prepared         the preparer        the group's units
 //   units done    group     how many, all rounds together   whoever ends one    the same
-//   groups done   job       how many, all rounds together   whoever ends one    the same
+//   groups done   job       how many, all rounds together   whoever ends one    the same; in order: takers
 //
 // Counts are never reset: the unit that brings a group's count to r times its units was the round's last.
 // They wrap at 2^32, and so does the number they are compared with.
@@ -71,7 +84,8 @@
 // Why it is safe:
 // - What the caller wrote before open() reaches the workers by the open word (release, acquire), a group's
 //   preparation its units by `prepared`, the units' results the finish by the count (each step of it both
-//   acquires and releases), the groups' the join likewise, and all of it the caller by `closed`.
+//   acquires and releases), the groups' the join and, in order, the next group likewise, and all of it the
+//   caller by `closed`.
 // - A worker reads nothing but the words, and the plan, which never changes, until it has taken a unit
 //   (job.hpp's rule R1). A round is not done, and close() doesn't return, while a taken unit runs. So
 //   whoever has a unit finds everything standing still, if the caller keeps its side: while round r is open
@@ -81,14 +95,28 @@
 // - A straggler, a worker still busy with the idea of round r when that is long over, finds in every cursor
 //   either a later round or the end of its share. It takes nothing of r. Then it goes on to round r + 1, or
 //   leaves if that one's place has gone to a later round too; its pool calls it again for what is open now.
-// - Nobody waits but for work that a running thread has begun: a unit for its group's preparation, a worker
-//   between two rounds and the caller in close() for the pieces that others have taken. A thread that the
-//   system stops in the middle of a piece holds up the round until it runs again; that no protocol can mend
-//   (ADR-0003 5.2).
+// - Nobody waits but for work that a running thread has begun: a unit for its group's preparation; whoever
+//   wants the first unit of a group that is not open yet, a worker between two rounds and the caller in
+//   close() for the pieces that others have taken. A thread that the system stops in the middle of a piece
+//   holds up the round until it runs again; that no protocol can mend (ADR-0003 5.2).
 //
 // The two sides' blocks. A pool's workers sleep between the host's buffers and take jobs only while one is
 // open (Executor::begin_block). A round may stay open over a buffer's end; ask() then offers it to the
 // workers again once the next buffer has begun.
+//
+// Two jobs for one group. The board's threads may have a second kind of work that is due later still, such as
+// the sound at the microphones, which comes every 64 samples beside a pass for every 4. A job for that stands
+// behind the first one (bind_behind). Whoever is asked for either of them looks at both:
+//
+//   a worker   | round 1 of the first | a unit behind | a unit behind | round 2 | a unit behind | ...
+//
+// It takes what the first one has. When nothing is left of that, or nothing yet, it takes one unit of the job
+// behind and looks at the first again. So a round of the first waits for one such unit at the most, and those
+// should be short: some 5 us. A unit whose group another thread is preparing is left alone, because whoever
+// took it would have to wait. At the end of a step of the job behind (groups in order) the worker watches for
+// both: the next step, and the next round of the first. If it left instead, it would be back only with that
+// round, and the step after would be done by the few that had stayed. The caller opens and closes the rounds
+// of each job by themselves.
 //
 // How long a worker stays. For two rounds at most, then it goes back to its pool. If it stayed for as long as
 // there is a round, it would never come back when the rounds outlast the pauses between the buffers, and the
@@ -141,6 +169,7 @@ struct AheadSpec {
   PieceNumberFn units_of = nullptr;  ///< how many units group g has, at least 1
   PieceNumberFn cost_of = nullptr;   ///< what unit p costs, at least 1 in any measure: for equal shares
   int max_participants = 1;          ///< the most that may run a round, the caller among them
+  bool in_order = false;             ///< a group's pieces only after the finish of the group before it
 };
 
 // ===========================================================================================================
@@ -174,8 +203,8 @@ class AheadJob {
   /// Neither copyable nor movable: the workers hold its address.
   AheadJob(const AheadJob&) = delete;
   AheadJob& operator=(const AheadJob&) = delete;
-  /// Waits until no worker is inside the job (Executor::quiesce). Off the audio thread.
-  ~AheadJob() { quiesce(); }
+  /// Waits until no worker is inside the job (Executor::quiesce), and lets them go. Off the audio thread.
+  ~AheadJob() { unbind(); }
 
   // =========================================================================================================
   // Plan time
@@ -183,19 +212,14 @@ class AheadJob {
 
   /// The arena bytes that init() takes for s; 0 for a spec that it would refuse.
   [[nodiscard]] static std::size_t required_bytes(const AheadSpec& s) noexcept {
-    return units_in(s) > 0 ? required_bytes(s.groups, units_in(s), s.max_participants) : 0;
+    return units_in(s) > 0 ? bytes_of(s, units_in(s)) : 0;
   }
   /// The same for a spec with so many groups, units in all of them and participants, for whoever knows only
-  /// that yet.
+  /// that yet. Enough also for groups that follow each other.
   [[nodiscard]] static std::size_t required_bytes(int groups, int units, int max_participants) noexcept {
     AheadSpec s;
     s.groups = groups, s.max_participants = max_participants;
-    std::size_t bytes = Arena::kAlign;
-    AheadJob none;  // only the types of its arrays are asked for
-    none.each_array(s, units, [&bytes]<class T>(const std::span<T>&, std::size_t n) noexcept {
-      bytes += Arena::bytes_for<T>(n);
-    });
-    return bytes;
+    return bytes_of(s, units);
   }
 
   /// Build the job that spec describes; an earlier one's executor is let go first. invalid_argument for a
@@ -232,22 +256,39 @@ class AheadJob {
     close_ = &AheadJob::close_round<Wait>;
     return Status::ok;
   }
+  /// The rounds from now on go to the workers of `first`, one unit at a time, whenever `first` has none for
+  /// them (the overview, "Two jobs for one group"), until either job is unbound. What this one was bound to
+  /// is let go first. not_ready before init(), and for a job that is not bound itself; invalid_argument for
+  /// one that has a job behind it already, or stands behind another. Off the audio thread, between two rounds
+  /// of both.
+  Status bind_behind(AheadJob& first) noexcept {
+    if (!ready_ || first.executor_ == nullptr) return Status::not_ready;
+    if (&first == this || first.behind_ != nullptr || first.first_ != nullptr)
+      return Status::invalid_argument;
+    unbind();
+    first.quiesce();
+    executor_ = first.executor_, enter_ = first.enter_, close_ = first.close_;
+    first_ = &first;
+    first.behind_ = this;
+    return Status::ok;
+  }
   /// Wait until no worker is inside the job. Off the audio thread.
   void quiesce() noexcept {
     if (executor_ != nullptr) executor_->quiesce();
   }
-  /// Let the executor go: the caller then does every round alone. Off the audio thread, between two rounds.
+  /// Let the executor go, and with it a job behind this one: the caller then does every round alone. Off the
+  /// audio thread, between two rounds.
   void unbind() noexcept {
     quiesce();
-    executor_ = nullptr;
-    enter_ = nullptr;
-    close_ = &AheadJob::close_round<SpinWait>;
-    caller_ = JobCall{};
+    if (first_ != nullptr) first_->behind_ = nullptr;
+    if (behind_ != nullptr) behind_->alone();
+    alone();
   }
 
   /// init() has succeeded (and no later one failed).
   [[nodiscard]] bool ready() const noexcept { return ready_; }
-  /// The first unit of share s when there are n (s = n: the end of the last). Shares follow each other.
+  /// The first unit of share s when there are n (s = n: the end of the last). Shares follow each other. In
+  /// order there is one share only.
   [[nodiscard]] int share_begin(int n, int s) const noexcept { return share_[place_of(n) + at(s)]; }
 
   // =========================================================================================================
@@ -263,7 +304,7 @@ class AheadJob {
   Status open(int participants) noexcept BDSM_NONBLOCKING {
     if (!ready_ || open_rounds() == kDepth) return Status::not_ready;
     if (participants < 1 || participants > spec_.max_participants) return Status::invalid_argument;
-    const int shares = participants > 1 ? participants - 1 : 1;
+    const int shares = shares_for(spec_, participants);
     const Ticket r = ++opened_;
     // The control and the cursors before the open word, whose release hands them on.
     OpenWord& word = open_word(r);
@@ -281,7 +322,8 @@ class AheadJob {
     if (!is_open()) return Status::not_ready;
     if (participants < 1 || participants > spec_.max_participants) return Status::invalid_argument;
     if (executor_ == nullptr || participants == 1) return Status::ok;
-    return executor_->run(Job{enter_, this, JobKind::ahead, fp_control_copy()}, participants);
+    AheadJob* const asked = first_ != nullptr ? first_ : this;
+    return executor_->run(Job{enter_, asked, JobKind::ahead, fp_control_copy()}, participants);
   }
 
   /// The result of the oldest open round is needed: whatever nobody has taken of it is done here, then the
@@ -348,10 +390,13 @@ class AheadJob {
       if (s.cost_of(s.ctx, p) < 1) return 0;
     return units;
   }
-  /// How many shares the units are cut into at most: one for each worker, at least one.
-  static constexpr int most_shares(const AheadSpec& s) noexcept {
-    return s.max_participants > 2 ? s.max_participants - 1 : 1;
+  /// How many shares the units are cut into for so many participants: one for each worker, at least one; a
+  /// single one if the groups follow each other, so that its cursor meets them in their order.
+  static constexpr int shares_for(const AheadSpec& s, int participants) noexcept {
+    return s.in_order || participants < 3 ? 1 : participants - 1;
   }
+  /// The most of them.
+  static constexpr int most_shares(const AheadSpec& s) noexcept { return shares_for(s, s.max_participants); }
   /// Where the n + 1 places of a cut into n shares begin in share_: behind those of 1, ..., n - 1 shares.
   static constexpr std::size_t place_of(int n) noexcept { return at((n - 1) * (n + 2) / 2); }
 
@@ -363,6 +408,21 @@ class AheadJob {
     op(done_, std::size_t{1}), op(open_, std::size_t{kDepth}), op(cursor_, kDepth * shares);
     op(preparing_, groups), op(prepared_, groups), op(units_done_, groups), op(groups_done_, std::size_t{1});
     op(progress_, std::size_t{1});
+  }
+  /// The arena bytes of those arrays, and of a beginning that is not aligned.
+  static std::size_t bytes_of(const AheadSpec& s, int units) noexcept {
+    std::size_t bytes = Arena::kAlign;
+    AheadJob none;  // only the types of its arrays are asked for
+    none.each_array(s, units, [&bytes]<class T>(const std::span<T>&, std::size_t n) noexcept {
+      bytes += Arena::bytes_for<T>(n);
+    });
+    return bytes;
+  }
+  /// Bound to nobody.
+  void alone() noexcept {
+    executor_ = nullptr, enter_ = nullptr, close_ = &AheadJob::close_round<SpinWait>;
+    first_ = behind_ = nullptr;
+    caller_ = JobCall{};
   }
   /// The units cut into n shares, each ending where the cost so far is nearest to its part of the whole.
   void cut(int n) noexcept {
@@ -407,14 +467,23 @@ class AheadJob {
     /// A worker's part: units of the round that is under way until none is left to take, and then of the next
     /// one, if that is open by then; not of a third (the overview: how long a worker stays). It may be a
     /// later round than the one that the worker was called for: then it helps there, and finds nothing to do
-    /// when its call for that round comes.
-    void help() noexcept BDSM_NONBLOCKING {
-      Ticket r = j_.done_[0].ticket.load(std::memory_order_acquire) + 1;
-      for (int n = 1;; ++n, ++r) {
+    /// when its call for that round comes. While there is nothing to take here, or not yet, a unit of
+    /// `behind`, if there is such a job; and then another look.
+    void help(Participant* behind) noexcept BDSM_NONBLOCKING {
+      Ticket r = under_way();
+      for (const Ticket last = r + kDepth - 1;;) {
         const int shares = shares_of(r);
-        if (shares == 0 || !take_units(r, shares, (call_.participant - 1) % shares)) break;
-        if (n == kDepth || shares_of(r + 1) == 0) break;
-        wait_until_done(r);
+        if (r > last && shares > 0) break;  // the pool has been asked for this one: it calls again
+        if (shares > 0 && !take_units(r, shares, first_of(shares))) break;
+        // Whether there is something to take here again: round r itself, or the one after its end.
+        const auto wanted = [this, r, shares]() noexcept {
+          return shares == 0 ? shares_of(r) > 0 : j_.is_done(r) && shares_of(r + 1) > 0;
+        };
+        if (behind == nullptr || !behind->one_unit(wanted)) {
+          if (shares == 0 || r == last || shares_of(r + 1) == 0) break;  // no round waits for this one's end
+          wait_until_done(r);
+        }
+        if (j_.is_done(r)) ++r;
       }
       leave_fp();
     }
@@ -431,6 +500,14 @@ class AheadJob {
     }
 
    private:
+    /// The round that is under way, or will be next.
+    [[nodiscard]] Ticket under_way() const noexcept BDSM_NONBLOCKING {
+      return j_.done_[0].ticket.load(std::memory_order_acquire) + 1;
+    }
+    /// The share that a worker begins with, of so many.
+    [[nodiscard]] int first_of(int shares) const noexcept BDSM_NONBLOCKING {
+      return (call_.participant - 1) % shares;
+    }
     /// In how many shares round r has been opened; 0 if it has not, or if it is long over and a later one has
     /// its place.
     [[nodiscard]] int shares_of(Ticket r) const noexcept BDSM_NONBLOCKING {
@@ -443,6 +520,22 @@ class AheadJob {
           site(Switch::wait_count, -1, -1, false), [this, r]() noexcept { return j_.is_done(r); },
           j_.progress_[0]);
     }
+    /// Whether the units of group g may be taken in round r, which is under way: at any time, or in order
+    /// when every group before it is finished. What those have left is this thread's to read then.
+    [[nodiscard]] bool has_turn(Ticket r, int g) const noexcept BDSM_NONBLOCKING {
+      if (!j_.spec_.in_order || g == 0) return true;
+      const auto before = static_cast<std::uint32_t>(r - 1) * static_cast<std::uint32_t>(j_.spec_.groups);
+      return j_.groups_done_[0].count.load(std::memory_order_acquire) - before >=
+             static_cast<std::uint32_t>(g);
+    }
+    /// Until they may be, or `wanted` says that the thread has something else to do. Every unit before them
+    /// has been taken by somebody.
+    template <class Wanted>
+    void wait_for_turn(Ticket r, int g, const Wanted& wanted) noexcept BDSM_NONBLOCKING {
+      wait_.wait_for(
+          site(Switch::wait_count, g, -1, false),
+          [this, r, g, &wanted]() noexcept { return has_turn(r, g) || wanted(); }, j_.progress_[0]);
+    }
     /// Units of round r, whose turn it is, share by share from `first` on, until every cursor is at its end.
     /// A unit that the policy passes over (a test's) is met again in the next turn. False if the policy
     /// sends the worker away.
@@ -451,21 +544,54 @@ class AheadJob {
         passed_over = false;
         for (int i = 0, s = first; i < shares; ++i, s = s + 1 < shares ? s + 1 : 0) {
           for (int p = next_of(r, shares, s); p >= 0; p = next_of(r, shares, s)) {
-            const ClaimAdvice advice =
-                wait_.before_claim(site(Switch::claim_unit, j_.group_of_[at(p)], p, false));
+            const int g = j_.group_of_[at(p)];
+            if (!has_turn(r, g)) wait_for_turn(r, g, []() noexcept { return false; });
+            const ClaimAdvice advice = wait_.before_claim(site(Switch::claim_unit, g, p, false));
             if (advice == ClaimAdvice::leave && call_.participant != 0) return false;
             if (advice == ClaimAdvice::skip) {
               passed_over = true;
               break;
             }
-            Ticket here = place(r, p);
-            if (j_.cursor(r, s).ticket.compare_exchange_strong(here, here + 1, std::memory_order_acq_rel,
-                                                               std::memory_order_relaxed))
-              run(r, p);
+            if (claim(r, s, p)) run(r, p);
           }
         }
       }
       return true;
+    }
+    /// One unit of the round under way, for a worker of another job; it is back under its own floating-point
+    /// control then. None whose group somebody is preparing: whoever took it would have to wait. If the next
+    /// unit's turn is still to come (groups in order), it waits for that, but no longer than until the other
+    /// job wants the worker back (`wanted`). True: look again, there and here. False: there is no unit.
+    template <class Wanted>
+    bool one_unit(const Wanted& wanted) noexcept BDSM_NONBLOCKING {
+      const Ticket r = under_way();
+      const int shares = shares_of(r);
+      for (int i = 0, s = shares > 0 ? first_of(shares) : 0; i < shares; ++i, s = s + 1 < shares ? s + 1 : 0)
+        for (int p = next_of(r, shares, s); p >= 0; p = next_of(r, shares, s)) {
+          const std::size_t g = at(j_.group_of_[at(p)]);
+          if (j_.prepared_[g].ticket.load(std::memory_order_relaxed) < r &&
+              j_.preparing_[g].ticket.load(std::memory_order_relaxed) >= r)
+            break;
+          if (!has_turn(r, static_cast<int>(g))) {
+            wait_for_turn(r, static_cast<int>(g), wanted);
+            if (wanted()) return true;
+          }
+          const ClaimAdvice advice =
+              wait_.before_claim(site(Switch::claim_unit, static_cast<int>(g), p, false));
+          if (advice == ClaimAdvice::leave) return false;
+          if (advice == ClaimAdvice::skip) break;
+          if (!claim(r, s, p)) continue;
+          run(r, p);
+          leave_fp();
+          return true;
+        }
+      return false;
+    }
+    /// Unit p of round r, at which share s's cursor stood, is this thread's.
+    bool claim(Ticket r, int s, int p) noexcept BDSM_NONBLOCKING {
+      Ticket here = place(r, p);
+      return j_.cursor(r, s).ticket.compare_exchange_strong(here, here + 1, std::memory_order_acq_rel,
+                                                            std::memory_order_relaxed);
     }
     /// The unit at which share s's cursor stands in round r; -1 at the share's end, or when the round is
     /// over.
@@ -486,11 +612,12 @@ class AheadJob {
       spec.unit(spec.ctx, p, who);
       if (last(j_.units_done_[at(g)], r, j_.units_in_[at(g)])) {
         spec.finish(spec.ctx, g, who);
-        if (last(j_.groups_done_[0], r, spec.groups)) {
+        const bool all = last(j_.groups_done_[0], r, spec.groups);
+        if (all) {
           spec.join(spec.ctx, 0, who);
           j_.done_[0].ticket.store(r, std::memory_order_release);
-          wait_.signal(j_.progress_[0]);
         }
+        if (all || spec.in_order) wait_.signal(j_.progress_[0]);
       }
       wait_.unit_boundary(site(Switch::unit_end, g, p, false));
     }
@@ -540,6 +667,7 @@ class AheadJob {
     /// At its end: its own back.
     void leave_fp() noexcept BDSM_NONBLOCKING {
       if (set_ != own_) write_fp_control(own_);
+      under_ = 0;
     }
 
     AheadJob& j_;            ///< the job
@@ -557,10 +685,15 @@ class AheadJob {
   static void enter(const JobCall& call) noexcept BDSM_NONBLOCKING {
     if (call.ctx == nullptr || call.kind != JobKind::ahead) return;
     AheadJob& j = *static_cast<AheadJob*>(call.ctx);
-    if (call.participant == 0)
+    if (call.participant == 0) {
       j.caller_ = call;
-    else
-      Participant<Wait>(j, call).help();
+      if (j.behind_ != nullptr) j.behind_->caller_ = call;
+    } else if (j.behind_ != nullptr) {
+      Participant<Wait> behind(*j.behind_, call);
+      Participant<Wait>(j, call).help(&behind);
+    } else {
+      Participant<Wait>(j, call).help(nullptr);
+    }
   }
   /// The rest of an open round, under the bound executor's policy: how many units the caller did.
   template <WaitPolicy Wait>
@@ -574,6 +707,8 @@ class AheadJob {
   std::span<int> group_of_;       ///< per unit: its group
   std::span<int> share_;          ///< for every number of shares n = 1, 2, ...: their n + 1 borders
   Executor* executor_ = nullptr;  ///< whose workers help; null: nobody's
+  AheadJob* first_ = nullptr;     ///< the job that this one stands behind ...
+  AheadJob* behind_ = nullptr;    ///< ... and the one that stands behind this one
   JobFn enter_ = nullptr;         ///< the job function under its policy
   /// The rest of a round under its policy.
   int (*close_)(AheadJob&) noexcept BDSM_NONBLOCKING = &AheadJob::close_round<SpinWait>;

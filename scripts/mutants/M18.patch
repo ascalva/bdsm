@@ -1,6 +1,6 @@
 --- a/core/include/bdsm/junctions/cluster.hpp
 +++ b/core/include/bdsm/junctions/cluster.hpp
-@@ -5035,7 +5035,8 @@
+@@ -5040,7 +5040,8 @@
        dissipated += dd;
        damper += dd;
      }

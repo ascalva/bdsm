@@ -699,6 +699,40 @@ class Piano {
     board_participants_ = participants;
   }
 
+  /// Whoever hears the strings through the live board's bridges: tell(ctx, forces) gets the force of every
+  /// string's end on its bridge [N] after each sample that process() makes, one after the other and without
+  /// a gap: listener_inputs() numbers by the body's seats (seat_of_end), 0 at the empty ones and while the
+  /// piano sleeps. They are read before it returns, on the thread that solves the bridge. Null: nobody.
+  /// Between two process() calls. It stays through reset() and init(). A piano whose blocks are not ready
+  /// (blocks_ready()) tells nobody.
+  void set_listener(void (*tell)(void* ctx, const double* forces) noexcept BDSM_NONBLOCKING,
+                    void* ctx) noexcept BDSM_NONBLOCKING
+    requires kLive
+  {
+    hear_ = tell, listener_ = ctx;
+  }
+  /// How many numbers that is.
+  [[nodiscard]] int listener_inputs() const noexcept
+    requires kLive
+  {
+    return board_blocks_.seats();
+  }
+  /// Which of them is end `end` of the live board: every string up and down in the board's order, then every
+  /// string across.
+  [[nodiscard]] int seat_of_end(int end) const noexcept
+    requires kLive
+  {
+    return board_blocks_.seat_of(end);
+  }
+  /// Another job for the board's group, which it does when no pass is open to it: rounds.bind_behind(job)
+  /// as MicRounds has it (mic_rounds.hpp). After bind_board_executor(); what ends that binding ends this one.
+  template <class Rounds>
+  Status stand_behind_board(Rounds& rounds) noexcept
+    requires kLive
+  {
+    return board_blocks_.stand_behind(rounds);
+  }
+
   /// At most this many threads share each job, 1 to the executor's own number: ok; invalid_argument outside
   /// that and not_ready unbound, changing nothing.
   Status set_job_participants(int participants) noexcept BDSM_NONBLOCKING {
@@ -994,7 +1028,8 @@ class Piano {
     std::size_t b = 0;
     if constexpr (kLive) {
       rows = Below::seats_for(*g.live);
-      b = Below::required_bytes(*g.live, spec.board_ahead, std::max(spec.board_participants, 1));
+      b = Below::required_bytes(*g.live, spec.board_ahead, std::max(spec.board_participants, 1)) +
+          Arena::bytes_for<double>(static_cast<std::size_t>(rows));
     } else {
       // The board answers for all its segments, the strings' sums only for those on which strings stand.
       for (int seg = 0; seg < g.d.segments; ++seg)
@@ -1436,6 +1471,8 @@ class Piano {
       if (Status s = board_blocks_.init(arena, *g.live, spec_.board_ahead, std::max(board_participants_, 1));
           s != Status::ok)
         return s;
+      end_force_ = arena.alloc<double>(static_cast<std::size_t>(board_blocks_.seats()));
+      if (arena.failed()) return Status::out_of_memory;
     } else {
       if (Status s = board_blocks_.init(arena, BridgeSource<T>(board_, g.d)); s != Status::ok) return s;
     }
@@ -1827,6 +1864,7 @@ class Piano {
       double p[kMaxBoardMics] = {};
       board_.radiate(p);
       mix_sample(p, mix, s, tel, offset + s);
+      tell_listener();
       [[maybe_unused]] double error = 0.0;
       if constexpr (Audit) error = balance(e0, energy(), caught, cluster_.last_audit(), network_audit());
       if (tel != nullptr) {
@@ -1880,6 +1918,7 @@ class Piano {
       const std::span<double> p = c.pressures.row(s);
       for (int j = 0; j < piano->board_blocks_.mics(); ++j)
         p[static_cast<std::size_t>(j)] = piano->board_blocks_.pressure(j);
+      piano->tell_listener();
     }
     /// The hammers that are clear of their strings after it, caught.
     void catch_hammers(int s) noexcept BDSM_NONBLOCKING {
@@ -1929,6 +1968,7 @@ class Piano {
         double p[kMaxBoardMics] = {};
         for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
         mix_sample(p, mix, s, tel, offset + s);
+        tell_listener();
         // The case's samples of the stretch are still to come (mix_case), so a hammer lands ahead of them.
         [[maybe_unused]] const double caught =
             catch_in_blocks([&](const Landing& l) noexcept BDSM_NONBLOCKING { land(l, s + 1); });
@@ -1960,7 +2000,19 @@ class Piano {
       record_key(*tel, offset + s);
       record_step(*tel, offset + s, 0.0, 0.0);
     }
+    for (int s = 0; s < count; ++s) tell_listener();
     cluster_.set_sample_time(cluster_.sample_time() + count);
+  }
+  /// The forces of the sample just made, to a live piano's listener (set_listener).
+  void tell_listener() noexcept BDSM_NONBLOCKING {
+    if constexpr (kLive) {
+      if (hear_ == nullptr || !blocks_.ready()) return;
+      if (blocks_.inside()) return hear_(listener_, board_blocks_.forces());
+      for (int end = 0; end < board_blocks_.rows(); ++end)
+        end_force_[static_cast<std::size_t>(board_blocks_.seat_of(end))] =
+            asleep_ ? 0.0 : cluster_.port_effort(board_bank_, end);
+      hear_(listener_, end_force_.data());
+    }
   }
 
   /// The network's part of a sample: what the high band's elements absorbed, their drives u [sqrt(W)],
@@ -2254,6 +2306,7 @@ class Piano {
       for (std::size_t i = 0; i < row.size(); ++i) row[i] = u[i];
     }
     board_.copy_velocities(captures_.velocities.row(s));
+    tell_listener();
     if (h.tel != nullptr) record_key(*h.tel, h.offset + h.base + s);
   }
   /// The trailing unit's sample s: the network and the mics on the captured rows, into the mix. It touches
@@ -2342,7 +2395,11 @@ class Piano {
   JobHooks hooks_{this};        ///< what the cluster's jobs call (bind_executor)
   AssemblyJobs jobs_;           ///< how many threads share a job, and the last refusal
   int board_participants_ = 0;  ///< a live piano's: how many make the board's passes (0 and 1: the caller)
-  Captures captures_;           ///< a job's samples for its trailing unit; empty without a job path
+  /// A live piano's listener: what it is called by, and with (set_listener).
+  void (*hear_)(void* ctx, const double* forces) noexcept BDSM_NONBLOCKING = nullptr;
+  void* listener_ = nullptr;
+  std::span<double> end_force_;  ///< [seats]: what it hears of a sample that is not in blocks [N]
+  Captures captures_;            ///< a job's samples for its trailing unit; empty without a job path
 };
 
 }  // namespace bdsm

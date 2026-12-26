@@ -147,11 +147,17 @@ concept BoardSource = requires(const S& s, int i, int n) {
 template <class T>
 class BridgeSource {
  public:
+  /// `bridge`, and the description `d` that it was built from. Both are kept by address.
   BridgeSource(const TwoAxisBridge<T>& bridge, const BoardDescription& d) noexcept : bridge_(bridge), d_(d) {}
+  /// The board's modes.
   [[nodiscard]] int modes() const noexcept { return bridge_.board().modes(); }
+  /// Its rows: vertical ones first, then those across.
   [[nodiscard]] int rows() const noexcept { return bridge_.board().ports(); }
+  /// Its microphones.
   [[nodiscard]] int mics() const noexcept { return bridge_.mics(); }
+  /// The elements of its high band.
   [[nodiscard]] int elements() const noexcept { return bridge_.high_band_elements(); }
+  /// The sample rate that it was built for [Hz].
   [[nodiscard]] double fs_hz() const noexcept { return bridge_.board().fs(); }
   /// Mode n as the bank has it, rounded to T. The mapped damping is delta / y0 (both hold the same divisor).
   [[nodiscard]] ModeCoeffs mode(int n) const noexcept {
@@ -166,8 +172,11 @@ class BridgeSource {
     c.damping = c.delta / c.y0;
     return c;
   }
+  /// How much of mode n's motion row i has.
   [[nodiscard]] double weight(int i, int n) const noexcept { return bridge_.board().weight(i, n); }
+  /// What mode n's acceleration gives at microphone j [Pa per m/s^2].
   [[nodiscard]] double mic_acceleration(int j, int n) const noexcept { return d_.mic_accel[at(j, n)]; }
+  /// ... and its speed [Pa per m/s].
   [[nodiscard]] double mic_velocity(int j, int n) const noexcept { return d_.mic_vel[at(j, n)]; }
   /// Element k, designed again from its physics as the bridge does it, since the bank does not show an
   /// element's coefficients.
@@ -180,6 +189,7 @@ class BridgeSource {
   }
 
  private:
+  /// Where microphone j's number for mode n stands in the description.
   [[nodiscard]] std::size_t at(int j, int n) const noexcept {
     return static_cast<std::size_t>(j) * static_cast<std::size_t>(d_.modes) + static_cast<std::size_t>(n);
   }
@@ -662,10 +672,15 @@ class BoardBlocks {
     return Status::ok;
   }
 
+  /// init() has succeeded, and no later one failed.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
+  /// Its modes, without those that fill up the last part.
   [[nodiscard]] int modes() const noexcept { return modes_; }
+  /// Its rows.
   [[nodiscard]] int rows() const noexcept { return rows_; }
+  /// Its microphones.
   [[nodiscard]] int mics() const noexcept { return mics_; }
+  /// The elements on its rows.
   [[nodiscard]] int elements() const noexcept { return static_cast<int>(element_row_.size()); }
   /// How many parts a block's modes are cut into: one call of part() for each, on any thread.
   [[nodiscard]] int parts() const noexcept { return parts_; }
@@ -714,10 +729,11 @@ class BoardBlocks {
                             [this](int k) noexcept BDSM_NONBLOCKING { return element_[kSpeed][at(k)]; });
   }
 
-  /// Mode n's place [m] and speed [m/s] at the start of the block under way (after settle(): now).
+  /// Mode n's place at the start of the block under way (after settle(): now) [m].
   [[nodiscard]] double position(int n) const noexcept BDSM_NONBLOCKING {
     return part_columns(n / kPart)[n % kPart];
   }
+  /// Mode n's speed then [m/s].
   [[nodiscard]] double velocity(int n) const noexcept BDSM_NONBLOCKING {
     return part_columns(n / kPart)[board_blocks_detail::kV * kPart + n % kPart];
   }
@@ -975,19 +991,24 @@ class BoardBlocks {
     std::size_t parts = 0, rows = 0;
     std::size_t heard = 0;  ///< the rows and two for each microphone, filled up to a multiple of 4
   };
+  /// Those of a board with so many modes, rows and microphones.
   static Sizes sizes(int modes, int rows, int mics) noexcept {
     const auto n = static_cast<std::size_t>(modes > 0 ? modes : 0);
     const auto r = static_cast<std::size_t>(rows > 0 ? rows : 0);
     const auto m = static_cast<std::size_t>(mics > 0 ? mics : 0);
     return {(n + kPartN - 1) / kPartN, r, (r + 2 * m + 3) / 4 * 4};
   }
+  /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
+  /// Part p's columns: the numbers of its modes, kind after kind.
   [[nodiscard]] double* part_columns(int p) noexcept BDSM_NONBLOCKING {
     return col_.data() + at(p) * board_blocks_detail::kColumns * kPartN;
   }
+  /// The same, to read.
   [[nodiscard]] const double* part_columns(int p) const noexcept BDSM_NONBLOCKING {
     return col_.data() + at(p) * board_blocks_detail::kColumns * kPartN;
   }
+  /// What the rows and the microphones have of part p's modes, row after row.
   [[nodiscard]] double* part_phi(int p) const noexcept BDSM_NONBLOCKING {
     return phi_.data() + at(p) * at(heard_) * kPartN;
   }

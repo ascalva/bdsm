@@ -45,6 +45,24 @@ bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
 # Numbers with twice the digits (la/dd.hpp, header-only): the tables of strings that run in blocks.
 bdsm_add_test(test_dd test_dd.cpp)
 
+# The microphones (core/include/bdsm/output): the transform of eight signals (real_fft.hpp), how a response is cut
+# into layers of blocks (mic_plan.hpp), the way to a microphone that moves (gliding_delay.hpp, all three header-only),
+# and the filters (mic_filters.hpp) against the direct sum.
+bdsm_add_test(test_real_fft test_real_fft.cpp)
+bdsm_add_test(test_mic_plan test_mic_plan.cpp)
+bdsm_add_test(test_gliding_delay test_gliding_delay.cpp)
+bdsm_add_test(test_mic_filters test_mic_filters.cpp)
+# What makes the filters' tables for a new place (mic_builder.hpp), part by part: the loops (mic_kernels.hpp), the
+# straight ways to the board (mic_ways.hpp), the bands above 1.7 kHz (mic_band.hpp), the grids below (mic_low.hpp)
+# and the cut into parts (mic_tables.hpp); the whole of it is test_mic_builder, below.
+bdsm_add_test(test_mic_kernels test_mic_kernels.cpp)
+bdsm_add_test(test_mic_ways test_mic_ways.cpp)
+bdsm_add_test(test_mic_band test_mic_band.cpp)
+bdsm_add_test(test_mic_low test_mic_low.cpp)
+bdsm_add_test(test_mic_tables test_mic_tables.cpp)
+# How loud a microphone hears the piano, read from its table (mic_level.hpp).
+bdsm_add_test(test_mic_level test_mic_level.cpp)
+
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
 # threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
@@ -62,6 +80,14 @@ function(bdsm_add_threaded_test name)
 endfunction()
 bdsm_add_threaded_test(test_executor test_executor.cpp)
 bdsm_add_threaded_test(test_protocol test_protocol.cpp)
+# The microphones' filters with the pieces of a round on three threads and a builder on another.
+bdsm_add_threaded_test(test_mic_filters_threads test_mic_filters_threads.cpp)
+# The builder of their tables, whose phases three threads share in one of its cases.
+bdsm_add_threaded_test(test_mic_builder test_mic_builder.cpp)
+# The box for the newest value (rt/newest.hpp), and what takes a hand's places from it and gives the filters their
+# tables (mic_placer.hpp): in one case each with several threads.
+bdsm_add_threaded_test(test_newest test_newest.cpp)
+bdsm_add_threaded_test(test_mic_placer test_mic_placer.cpp)
 
 # Tests of pools/ (bdsm::pools, header-only, outside the core). bdsm_test_executable's settings, with the
 # core linked once, through bdsm::pools: given directly as well, libbdsm_core.a lands twice on the link
@@ -713,7 +739,7 @@ bdsm_add_threaded_test(test_live_body test_live_body.cpp)
 # Work that is due later, by a group of threads of its own (rt/ahead_job.hpp), and the live board's passes as
 # such work (assemblies/live_pass.hpp, live_ahead.hpp): on the test pool with its seeded disturbances (the probe's
 # shim), and on the engine's offline pool. RUN_SERIAL and in the tsan label, like the test pool's own cases.
-foreach(t test_ahead_job test_live_pass)
+foreach(t test_ahead_job test_live_pass test_mic_rounds)
   bdsm_pools_test_executable(${t} ${t}.cpp)
   target_link_libraries(${t} PRIVATE bdsm_rt_probe)
   catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
@@ -742,6 +768,16 @@ foreach(t test_piano_jobs test_piano_live)
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
   catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
 endforeach()
+
+# What a listener is told of the live piano's bridges, and the microphones' filters (ADR-0007 13) that hear it, on
+# the threads that make the board's passes.
+bdsm_pools_test_executable(test_live_microphones test_live_microphones.cpp)
+target_include_directories(test_live_microphones PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_live_microphones PRIVATE bdsm_rt_probe)
+catch_discover_tests(test_live_microphones DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_live_microphones DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
 bdsm_add_test(test_piano_sleep test_piano_sleep.cpp)
 # And what a player may turn while it plays (A9), against a piano built with those numbers.
