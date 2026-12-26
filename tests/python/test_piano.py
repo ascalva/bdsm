@@ -373,6 +373,19 @@ _BY_HAND: dict[str, Any] = {
     "keys.overrides.60.hammer": {"mass_kg": 0.009},
     "keys.overrides.60.hammer_gap_m": [0.0, 1e-4, 2e-4],
     "board.bridges.string_dir": [0.6, 0.8],
+    "tuning.scale": {
+        "text": "one note a little high\n 12\n 101.\n"
+        + "".join(f" {100 * n}.\n" for n in range(2, 13))
+    },
+    "tuning.key_map": {"text": "0\n0\n127\n60\n69\n432.0\n12\n"},
+    "tuning.key_cents": {"60": 3.0},
+}
+
+# What stands beside a field that decides nothing by itself: the fields of a tuning are judged on a
+# piano that is tuned too, and a tonic with a temperament that has one.
+_BESIDE: dict[str, dict[str, Any]] = {
+    "tuning": {"tuning": {}},
+    "tuning.tonic": {"tuning": {"temperament": "vallotti"}},
 }
 
 
@@ -397,9 +410,15 @@ def _leaves(block: P.Block, path: str = "") -> list[tuple[str, Any]]:
 LEAVES = _leaves(P.PIANO)
 
 
+def _without(path: str) -> dict[str, Any]:
+    """The piano assembly against which a field is judged: nothing but what _BESIDE names."""
+    beside = _BESIDE.get(path, _BESIDE.get(path.split(".")[0], {}))
+    return {"type": "piano", **copy.deepcopy(beside)}
+
+
 def _assembly(path: str, value: Any) -> dict[str, Any]:
-    """The piano assembly with one field set; a mic's field on a copy of the default mics."""
-    assembly: dict[str, Any] = {"type": "piano"}
+    """The same with the field set; a mic's field on a copy of the default mics."""
+    assembly = _without(path)
     *parents, last = path.split(".")
     if parents[:1] == ["mics"]:
         assembly["mics"] = copy.deepcopy([dict(m) for m in P.MICS.default])
@@ -413,9 +432,9 @@ def _assembly(path: str, value: Any) -> dict[str, Any]:
 
 
 def test_the_scenes_fields_are_all_listed() -> None:
-    """The walk finds every field: as many leaves as the table has (73 on 2026-12-23), each once."""
+    """The walk finds every field: as many leaves as the table has (82 on 2026-12-26), each once."""
     names = [name for name, _ in LEAVES]
-    assert len(set(names)) == len(names) >= 70
+    assert len(set(names)) == len(names) >= 80
     assert set(_BY_HAND) <= set(names)
     assert set(R.NOT_BUILT) <= set(names)
 
@@ -423,11 +442,12 @@ def test_the_scenes_fields_are_all_listed() -> None:
 @pytest.mark.parametrize("path,value", LEAVES, ids=[name for name, _ in LEAVES])
 def test_every_scene_field_reaches_the_spec(path: str, value: Any) -> None:
     """One field changed in the scene changes the spec the piano is built from, or is one of those
-    named as not built yet. precision picks the class instead of a field (a test below), and model
-    names the only piano there is."""
-    default = snapshot(R.build_piano_spec({"type": "piano"}, FS))
+    named as not built yet. precision picks the class instead of a field (a test below), model names
+    the only piano there is, and keep_strings decides whether a far scale is refused
+    (test_piano_tuning.py)."""
+    default = snapshot(R.build_piano_spec(_without(path), FS))
     changed = snapshot(R.build_piano_spec(_assembly(path, value), FS))
-    if path in R.NOT_BUILT or path in ("precision", "model"):
+    if path in R.NOT_BUILT or path in ("precision", "model", "tuning.keep_strings"):
         assert changed == default
     else:
         assert changed != default, path

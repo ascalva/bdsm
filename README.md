@@ -118,8 +118,13 @@ scenes ignore (they have no pedals). A piano plays notes 21-108 and reports the 
 uv run bdsmrender scenes/piano.json --midi piece.mid --out artifacts/piece.wav
 ```
 
-plays a MIDI file on all 88 keys, with the sustain, sostenuto and una corda pedals. It is slower
-than real time: a minute of music takes about four on one core of an M2 Pro.
+plays a MIDI file on all 88 keys, with the sustain, sostenuto and una corda pedals. The piano's
+`tuning` block says how its strings are tuned. Empty (`{}`) it is a tuner's usual work: equal
+temperament, A4 at 440 Hz, octaves stretched as these strings ask for. `a4_hz`, `temperament` and
+`tonic` choose another tuning, `scale` and `key_map` take Scala's `.scl` and `.kbm` files, and
+`key_cents` moves single keys. Without the block the octaves are exactly 2:1.
+
+A render is slower than real time: a minute of music takes about four on one core of an M2 Pro.
 
 With `--midi` the render lasts at least to the last MIDI event plus the scene's `tail_s`
 (`--duration` sets an exact length; events too close to the end to sound are reported on
