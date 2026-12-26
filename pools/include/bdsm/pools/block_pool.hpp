@@ -13,47 +13,50 @@
 //            counter's stamps and participant 0's timed waits; UnitCount, the hooks that count each
 //            participant's units; and the tests' two seams, the observer (PoolObserver) and the hold
 //            points (the Holds parameter, NoHolds by default).
-// INVARIANT: a pool never changes a result: run() publishes exactly the cap it is given, and the job
-//            code absorbs absent, late, resting and unadmitted workers, so a job's bits are its serial
-//            twin's whoever joins; begin_block() wakes at most once per block id, only when it admits a
-//            worker and a worker has counted itself as a sleeper (it may be asleep), and a worker that
-//            parks just as a block opens either sees the open block or is woken (the fence pairing); a
-//            worker joins only a block that admits it (its class matched, not pending or failed, and
-//            within the budget's grant) and takes only jobs published while that block is open, none
-//            quiesce() has retired; after quiesce() no worker is inside a job function; the budget's
-//            grants never exceed its total; begin_block, end_block, run, set_block_timing, last_block
-//            and a worker's in-block loop are nonblocking (the counter, never a clock call), with
-//            begin_block's wake the one escape a real-time pool (Wait::kRealtime) instantiates and run()'s
-//            rejoin wake a second only in the others; no worker runs rest_after without a park that
-//            blocked, which on Linux means the kernel put it to sleep (the futex says so); a worker calls
-//            its workgroups (WorkerGroups) on itself, outside its regions and its jobs, from its start to
-//            its last act before its thread returns; once install_fork_guard() has run (bdsmcore and the
-//            tests; never the plugin), a pool from before a fork is dead in the child: it runs jobs on the
-//            caller alone, wakes nobody, waits for nothing and never joins its threads.
+// INVARIANT: a pool never changes a result: run() publishes exactly the cap it is given, and the job code
+//            absorbs absent, late, resting and unadmitted workers, so a job's bits are its serial twin's
+//            whoever joins; begin_block() wakes at most once per block id, only when it admits a worker and a
+//            worker has counted itself as a sleeper (it may be asleep), and a worker that parks just as a
+//            block opens either sees the open block or is woken (the fence pairing); a worker joins only a
+//            block that admits it (its class matched, not pending or failed, and within the budget's grant)
+//            and takes only jobs published while that block is open, none quiesce() has retired; after
+//            quiesce() no worker is inside a job function; the budget's grants never exceed its total;
+//            begin_block, end_block, run, set_block_timing, last_block and a worker's in-block loop are
+//            nonblocking (the counter, never a clock call), with begin_block's wake the one escape a
+//            real-time pool (Wait::kRealtime) instantiates and run()'s rejoin wake a second only in the
+//            others; no worker runs rest_after without a park that blocked, which on Linux means the kernel
+//            put it to sleep (the futex says so); no real-time worker spins on in its class in a block that
+//            is give_up_s later than it was due: it parks, or inside a job gives its class up, and joins no
+//            block until apply_caller_class has given it back; a worker calls its workgroups (WorkerGroups)
+//            on itself, outside its regions and its jobs, from its start to its last act before its thread
+//            returns; once install_fork_guard() has run (bdsmcore and the tests; never the plugin), a pool
+//            from before a fork is dead in the child: it runs jobs on the caller alone, wakes nobody, waits
+//            for nothing and never joins its threads.
 // ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are BDSM_NONBLOCKING, and
-// so
-//            are the workers' in_block and take, checked where pools/header_check.cpp and the tests call
+//            so are the workers' in_block and take, checked where pools/header_check.cpp and the tests call
 //            them from a nonblocking function under -Werror=function-effects (clang 20+), with the wakes'
 //            bodies the only ones exempt (BDSM_POOLS_ESCAPE_BEGIN/END); the static_asserts below (no serial
 //            policy; a real-time pool's policy real time; the records' and words' granules; UnitCount a
-//            WaitHooks; the block word's encoding, its facts' slots alternating across the seq's wrap);
-//            the rejoin wake is instantiated only when Wait::kRealtime is false (if constexpr, and a
+//            WaitHooks; the block word's encoding, its facts' slots alternating across the seq's wrap); the
+//            rejoin wake is instantiated only when Wait::kRealtime is false (if constexpr, and a
 //            static_assert in its body); test: test_block_pool.cpp's cases, on both of P6.1's pools: the
 //            serial twin's bits at every P (blocks of one, random caps, early parks, second wakes, rests, a
 //            stopped pool, and in forked children a dead one); every JobCall carrying the cap given; the
 //            protocol's misuse fuzz, R12 and the counts' wrap through the pools; the fence pairing stopped
 //            between its steps by the hold points ("D6b's order", "the worker's half", "D6a's case"); the
-//            rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of its processor
-//            time, a margin: about rest_after measured, and on Linux by the kernel's voluntary switches
-//            too; in blocks shorter than 100 us, one rest per worker per rest_after, each blocking; with
-//            idle time, it never rests); the parks and wakes per block id, and "the parking pool's second
-//            wake"; quiesce() with a straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller
-//            handed over between threads; the forks; the statistics' sequence; the block's facts and kind,
-//            and their two slots across the seq's wrap; no allocation after start (T5's hook);
-//            test_realtime_pool.cpp's cases on RealtimePool<TimedSpin>: the twin's bits with workers
-//            failing their class, pending, held, absent, resting and left out by the budget, and with the
-//            stall detector and the adaptive cap moving the cap; the class pending, matched, failed and
-//            unmatched; the budget across pools; the block's stamps and records, a stop inside the block
+//            rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of its processor time,
+//            a margin: about rest_after measured, and on Linux by the kernel's voluntary switches too; in
+//            blocks shorter than 100 us, one rest per worker per rest_after, each blocking; with idle time,
+//            it never rests); the parks and wakes per block id, and "the parking pool's second wake";
+//            quiesce() with a straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller handed
+//            over between threads; the forks; the statistics' sequence; the block's facts and kind, and their
+//            two slots across the seq's wrap; no allocation after start (T5's hook); test_realtime_pool.cpp's
+//            cases on RealtimePool<TimedSpin>: the twin's bits with workers failing their class, pending,
+//            held, absent, resting and left out by the budget, and with the stall detector and the adaptive
+//            cap moving the cap; the class pending, matched, failed and unmatched; "realtime pool: a block
+//            far too late ..." (a worker held in a unit, the others out of their class within the bound, kept
+//            out of the next blocks, and back with the caller's class; a worker between jobs, which only
+//            parks); the budget across pools; the block's stamps and records, a stop inside the block
 //            included; WorkerGroups' calls, each worker's in order, around its regions and never in one; the
 //            probe's per-thread checks from block one; RealtimeSanitizer at P = 1, 2 and min(4, cores); the
 //            lifecycle fuzz with class failures; test_workgroups.cpp's (macOS), on the same pool with its
@@ -253,6 +256,28 @@
 // core, so with a FIFO thread on every CPU one more anywhere (another image's pool, the host's) could keep
 // a participant off its core while the others spin for it (PL7 in the P6 plan).
 //
+// A block that is far too late. Spinning is safe as long as blocks end: between them every worker parks, and
+// a parked thread holds no core. In a block that does not end the workers spin on, each on a core of its own
+// at real-time priority, and if those are all the cores that run, nothing else in the machine gets one
+// (thread_class.hpp tells what came of it). macOS takes the class from a real-time thread that computes for
+// a second without a rest, and Linux keeps a twentieth of each second for the others, but neither is a
+// promise that this pool may lean on. So a real-time worker looks at the age of its block, against a bound:
+//
+//   bound = the longest block's length (WorkerSetup::period_s) + give_up_s (100 ms)     after its start
+//
+//   where the bound finds the worker   what it does                                    its class
+//   between two jobs                   leaves the block and parks, as after the spin   keeps it: a parked
+//                                      cap                                             thread holds no core
+//   in a wait inside a job             gives its class up, waits on as an ordinary     gone, until
+//                                      thread, takes no more units, and leaves with    apply_caller_class
+//                                      the job (timed_spin.hpp)                        gives it back
+//
+// A worker without its class is in no block: begin_block leaves it out, and it declines a block that was
+// opened just before it gave up. When it may come back the front end decides (late_watch.hpp), which also
+// keeps the workers of every group away for a while after such a block, and after many that were only a
+// little late. The audio thread goes on alone: the job code absorbs a worker that leaves. The interactive
+// workers of the other pools have no bound. The system takes their cores away whenever it needs one.
+//
 // The budget (ADR-0003 5.5). A ProcessBudget is one process-wide count of the workers every real-time
 // pool of the process may admit at once (the performance cores less one, in production): begin_block
 // reserves up to the block's wanted workers from it, admits as many as it granted, and end_block
@@ -434,6 +459,7 @@ struct BlockInfo {
   std::uint64_t admit_mask = 0;      ///< bit w set: worker w is admitted (the overview: who is admitted)
   BlockKind kind = BlockKind::step;  ///< always step (the overview: reserved)
   BlockTiming timing{};              ///< the front end's interval stamps for the block (0: none)
+  std::uint64_t start = 0;           ///< the counter at begin_block's start, ticks (0 in the fallback)
 };
 
 /// Participant 0's timed waits in a block (timed_spin.hpp's WaitClock, converted to seconds by
@@ -506,6 +532,8 @@ struct WorkerCounts {
   std::uint64_t rest_retries = 0;  ///< rests that did not block, tried again at the next block's end
   std::uint64_t jobs = 0;          ///< job functions entered
   std::uint64_t retired = 0;       ///< jobs passed over because quiesce() had retired them
+  std::uint64_t too_late = 0;      ///< blocks left because they were far too late (the overview)
+  std::uint64_t gave_up = 0;       ///< of them, those in which it gave its class up
 };
 
 // -- The pool's timing --------------------------------------------------------------------------------------
@@ -533,14 +561,19 @@ inline constexpr double kRestMinS = 10e-6;
 /// atomic_sync.h). Back-to-back blocks open the next within it, without a sleep or a wake; idle time
 /// between blocks costs each worker this much spinning, once per block.
 inline constexpr double kParkPollS = 4e-6;
+/// How much later than due a block may get before a real-time worker leaves it, and inside a job gives its
+/// class up (the overview): 100 ms. No host's buffer can still be saved then, and it is a tenth of the
+/// second after which macOS steps in itself.
+inline constexpr double kGiveUpS = 0.1;
 /// The bounds a pool's timing is clamped into (resolved_timing).
 inline constexpr double kMinSpinCapS = 1e-6;    ///< the shortest spin cap: 1 us
 inline constexpr double kMinRestAfterS = 1e-3;  ///< the shortest rest_after: 1 ms
-inline constexpr double kMaxTimingS = 60.0;     ///< the longest spin cap or rest_after: 60 s
+inline constexpr double kMinGiveUpS = 1e-3;     ///< the shortest give_up_s: 1 ms
+inline constexpr double kMaxTimingS = 60.0;     ///< the longest spin cap, rest_after or give_up_s: 60 s
 
-/// A pool's timing (the overview), given to its constructor. Every value is in seconds. spin_cap_s and
-/// rest_after_s take their defaults when not positive (or NaN), rest_min_s when negative (or NaN); the
-/// others are clamped (resolved_timing).
+/// A pool's timing (the overview), given to its constructor. Every value is in seconds. spin_cap_s,
+/// rest_after_s and give_up_s take their defaults when not positive (or NaN), rest_min_s when negative (or
+/// NaN); the others are clamped (resolved_timing).
 struct PoolTiming {
   /// In a block, the time without a job after which a worker leaves it and parks: 0 takes the pool's
   /// default, kSpinPoolSpinCapS for a real-time policy's pool, kParkingSpinCapS for the others.
@@ -551,6 +584,9 @@ struct PoolTiming {
   /// on Linux, parks that never slept: at 0 every park that waited counts, and back-to-back workers then
   /// never rest.
   double rest_min_s = kRestMinS;
+  /// How much later than due a block may get before a real-time worker leaves it (the overview: a block that
+  /// is far too late). Longer only in tests that hold a worker for longer.
+  double give_up_s = kGiveUpS;
   /// Tests: measure in spins and steady_clock, as where no counter is usable (the overview's clock),
   /// though one is.
   bool spin_clock = false;
@@ -559,7 +595,8 @@ struct PoolTiming {
 /// `t` with its defaults filled in and its values clamped: spin_cap_s into kMinSpinCapS .. kMaxTimingS
 /// (0 or less, or NaN: the default for a pool that parks, `parking`, or for a spin pool); rest_after_s
 /// into kMinRestAfterS .. kMaxTimingS (0 or less, or NaN: kRestAfterS); rest_min_s into 0 ..
-/// rest_after_s (below 0, or NaN: kRestMinS, then clamped). Pure.
+/// rest_after_s (below 0, or NaN: kRestMinS, then clamped); give_up_s into kMinGiveUpS .. kMaxTimingS (0 or
+/// less, or NaN: kGiveUpS). Pure.
 [[nodiscard]] constexpr PoolTiming resolved_timing(PoolTiming t, bool parking) noexcept {
   // Each test is written so that NaN fails it ("> 0.0" is false for NaN) and takes the default.
   t.spin_cap_s = t.spin_cap_s > 0.0 ? std::clamp(t.spin_cap_s, kMinSpinCapS, kMaxTimingS)
@@ -567,6 +604,7 @@ struct PoolTiming {
   t.rest_after_s =
       t.rest_after_s > 0.0 ? std::clamp(t.rest_after_s, kMinRestAfterS, kMaxTimingS) : kRestAfterS;
   t.rest_min_s = std::min(t.rest_min_s >= 0.0 ? t.rest_min_s : kRestMinS, t.rest_after_s);
+  t.give_up_s = t.give_up_s > 0.0 ? std::clamp(t.give_up_s, kMinGiveUpS, kMaxTimingS) : kGiveUpS;
   return t;
 }
 
@@ -594,7 +632,7 @@ struct alignas(rt::kSharingGranule) ParticipantRecord {
   std::atomic<std::uint64_t> join{0};  ///< a worker: the counter as it joined the block (0 in the fallback)
   /// Its units and, for participant 0, its timed waits in that block (reset as a worker joins a block,
   /// and by begin_block for participant 0); its two flags are the pool's (timed: participant 0's record;
-  /// spin_clock: the fallback), set at construction.
+  /// spin_clock: the fallback), set at construction; and a real-time worker's bound, which start() gives it.
   WaitClock clock;
 };
 static_assert(sizeof(ParticipantRecord) == rt::kSharingGranule);
@@ -918,14 +956,19 @@ class BlockPool final : public rt::Executor {
     stop_.store(false, std::memory_order_relaxed);
     reported_.store(0, std::memory_order_relaxed);
     ready_mask_.store(0, std::memory_order_relaxed);
+    gave_up_mask_.store(0, std::memory_order_relaxed);
     pending_.store(realtime_class_, std::memory_order_relaxed);
     unmatched_.store(false, std::memory_order_relaxed);
+    // How old a block may get for a real-time worker (the overview: far too late); others have no bound.
+    const std::uint64_t bound =
+        realtime_class_ ? to_ticks(setup.period_s + timing_.give_up_s, 1.0 / tick_s_) : 0;
     int made = 0;
     int error = 0;
     Status failed = Status::ok;
     for (int w = 1; w <= workers; ++w) {
       WorkerState& s = state_[static_cast<std::size_t>(w)];
       reset(s, w);
+      records_[static_cast<std::size_t>(w)].clock.bound = ClassBound{bound, 0, &gave_up_mask_, bit_of(w)};
       const Status c = create_thread(setup, &entry, &s, handles_[static_cast<std::size_t>(w)], &error);
       if (c != Status::ok) {
         s.phase.store(WorkerPhase::stopped, std::memory_order_relaxed);
@@ -1000,8 +1043,10 @@ class BlockPool final : public rt::Executor {
   /// (class_failed); if every call failed, none is ready (the overview: they sleep until stop()),
   /// class_unmatched is set and not_ready returned. Refused: a dead pool or one with no workers
   /// (not_ready); workers that are not real time, or a caller that is not (invalid_argument), whose class
-  /// is not the workers' to take. May be called again (a caller whose values changed); a call that
-  /// matches a worker clears class_unmatched.
+  /// is not the workers' to take. May be called again: for a caller whose values changed, and for workers
+  /// that gave their class up in a block far too late (gave_up()). Those have it back then, but for one that
+  /// is still inside a job of that block, whose turn comes at a later call. A call that matches a worker
+  /// clears class_unmatched.
   [[nodiscard]] Status apply_caller_class(const CallerClass& caller) noexcept {
     if (forked_since(born_)) return Status::not_ready;
     const int running = workers_.load(std::memory_order_relaxed);
@@ -1013,6 +1058,19 @@ class BlockPool final : public rt::Executor {
     std::uint64_t ok = 0;
     for (int w = 1; w <= running; ++w) {
       const auto i = static_cast<std::size_t>(w);
+      if ((gave_up_mask_.load(std::memory_order_acquire) & bit_of(w)) != 0) {
+        // A worker that gave its class up. Still inside a job of the lost block it would only have to give it
+        // up again: it stays as it is, and its bit keeps it out of the blocks.
+        if (phase(w) == WorkerPhase::in_fn) {
+          ok |= bit_of(w);
+          continue;
+        }
+        // Else it is in no block until it has the class, and its bit is cleared before that. If it is giving
+        // the class up just now (it does so first and then sets the bit), the bit is set again after this and
+        // stays set until the next call: at worst it is left out although it has its class.
+        ready_mask_.fetch_and(~bit_of(w), std::memory_order_relaxed);
+        gave_up_mask_.fetch_and(~bit_of(w), std::memory_order_acq_rel);
+      }
       // The tests' fault point gives worker w a value the kernel refuses: a computation of 0 (macOS),
       // a FIFO priority of 0 (Linux).
       const bool fault = holds_.class_fault(w);
@@ -1024,7 +1082,7 @@ class BlockPool final : public rt::Executor {
       const Status st = Status::not_ready;
 #endif
       state_[i].class_ok.store(st == Status::ok, std::memory_order_relaxed);
-      if (st == Status::ok) ok |= std::uint64_t{1} << static_cast<unsigned>(w);
+      if (st == Status::ok) ok |= bit_of(w);
     }
     // Never stop() here, even with no worker matched: it writes the caller's own state (the seq, the
     // word), and the caller's blocks may be running. With no worker ready each later block runs at P = 1
@@ -1092,7 +1150,7 @@ class BlockPool final : public rt::Executor {
     if (participants == 1 || forked_since(born_)) return Status::ok;
     // 3. Who is admitted (the overview): the ready workers this block's cap has a share for, as many as
     //    the budget grants. None: the same as a block of one.
-    const std::uint64_t ready = ready_mask_.load(std::memory_order_relaxed) & workers_below(participants);
+    const std::uint64_t ready = ready_mask() & workers_below(participants);
     const int wanted = std::popcount(ready);
     ProcessBudget* const budget = budget_.load(std::memory_order_acquire);
     const int admitted = budget != nullptr ? budget->reserve(wanted) : wanted;
@@ -1117,6 +1175,7 @@ class BlockPool final : public rt::Executor {
     f.kind.store(BlockKind::step, std::memory_order_relaxed);
     f.start_abs.store(stamps.start_abs, std::memory_order_relaxed);
     f.deadline_abs.store(stamps.deadline_abs, std::memory_order_relaxed);
+    f.start.store(start, std::memory_order_relaxed);
     seq_ = seq;
     open_.seq = seq;
     word_open_ = true;
@@ -1273,13 +1332,17 @@ class BlockPool final : public rt::Executor {
   /// Of the running workers, those whose latest class call failed: each stays out of every block (one
   /// participant fewer, counted: 5.2's P6 note, item (f)).
   [[nodiscard]] int class_failed() const noexcept { return workers() - class_matched(); }
-  /// The workers a block may admit now: running, their class matched, the caller's given (real time).
-  [[nodiscard]] int ready_workers() const noexcept BDSM_NONBLOCKING {
-    return std::popcount(ready_mask_.load(std::memory_order_relaxed));
-  }
+  /// The workers a block may admit now: running, their class matched, the caller's given (real time) and not
+  /// given up since.
+  [[nodiscard]] int ready_workers() const noexcept BDSM_NONBLOCKING { return std::popcount(ready_mask()); }
   /// The bits of the ready workers (bit w: worker w).
-  [[nodiscard]] std::uint64_t ready_mask() const noexcept {
-    return ready_mask_.load(std::memory_order_relaxed);
+  [[nodiscard]] std::uint64_t ready_mask() const noexcept BDSM_NONBLOCKING {
+    return ready_mask_.load(std::memory_order_relaxed) & ~gave_up_mask_.load(std::memory_order_relaxed);
+  }
+  /// The workers that gave their class up in a block far too late and have not got it back (the overview):
+  /// apply_caller_class gives it to them.
+  [[nodiscard]] int gave_up() const noexcept BDSM_NONBLOCKING {
+    return std::popcount(gave_up_mask_.load(std::memory_order_relaxed));
   }
   /// Real-time workers run and wait for the caller's class (apply_caller_class): every block runs at
   /// P = 1 for the word meanwhile.
@@ -1309,6 +1372,8 @@ class BlockPool final : public rt::Executor {
     c.rest_retries = s.rest_retries.load(std::memory_order_relaxed);
     c.jobs = s.jobs.load(std::memory_order_relaxed);
     c.retired = s.retired.load(std::memory_order_relaxed);
+    c.too_late = s.too_late.load(std::memory_order_relaxed);
+    c.gave_up = s.gave_up.load(std::memory_order_relaxed);
     return c;
   }
   /// What worker w is doing (1 <= w < max_participants()).
@@ -1356,6 +1421,10 @@ class BlockPool final : public rt::Executor {
     const double t = seconds * rate;
     return t > 0.0 ? static_cast<std::uint64_t>(t + 0.5) : 0;
   }
+  /// Worker w's bit in the masks.
+  [[nodiscard]] static constexpr std::uint64_t bit_of(int w) noexcept BDSM_NONBLOCKING {
+    return std::uint64_t{1} << static_cast<unsigned>(w);
+  }
   /// The bits of the workers a block of `participants` (1 .. 64) has a share for: 1 .. participants - 1.
   [[nodiscard]] static constexpr std::uint64_t workers_below(int participants) noexcept BDSM_NONBLOCKING {
     return (~std::uint64_t{0} >> (64 - participants)) & ~std::uint64_t{1};  // bit 0 is the caller's
@@ -1379,6 +1448,7 @@ class BlockPool final : public rt::Executor {
     std::atomic<std::uint64_t> base{0};            ///< the last generation published before the block
     std::atomic<std::uint64_t> start_abs{0};       ///< BlockTiming::start_abs
     std::atomic<std::uint64_t> deadline_abs{0};    ///< BlockTiming::deadline_abs
+    std::atomic<std::uint64_t> start{0};           ///< the counter at begin_block's start
     std::atomic<std::uint64_t> admit_mask{0};      ///< bit w: worker w is admitted
     std::atomic<int> participants{0};              ///< begin_block's participants
     std::atomic<int> admitted{0};                  ///< the bits in admit_mask
@@ -1403,6 +1473,8 @@ class BlockPool final : public rt::Executor {
     std::atomic<std::uint64_t> rest_retries{0};            ///< WorkerCounts::rest_retries
     std::atomic<std::uint64_t> jobs{0};                    ///< WorkerCounts::jobs
     std::atomic<std::uint64_t> retired{0};                 ///< WorkerCounts::retired
+    std::atomic<std::uint64_t> too_late{0};                ///< WorkerCounts::too_late
+    std::atomic<std::uint64_t> gave_up{0};                 ///< WorkerCounts::gave_up
     BlockPool* pool = nullptr;                             ///< the thread's argument: its pool
     int index = 0;                                         ///< and its participant index (1 ..)
     /// The seq of the block whose early park it is in now (0: none): run()'s rejoin counts only the open
@@ -1427,6 +1499,7 @@ class BlockPool final : public rt::Executor {
   enum class Leave : std::uint8_t {
     ended,     ///< the word's seq moved, or the block closed
     spin_cap,  ///< the spin cap passed without a job: it parks early
+    too_late,  ///< the block is far too late, or it gave its class up in it (the overview)
     stop,      ///< the pool stops
   };
 
@@ -1481,8 +1554,7 @@ class BlockPool final : public rt::Executor {
     std::uint64_t mask = 0;
     const int running = workers_.load(std::memory_order_relaxed);
     for (int w = 1; w <= running; ++w) {
-      if (state_[static_cast<std::size_t>(w)].class_ok.load(std::memory_order_relaxed))
-        mask |= std::uint64_t{1} << static_cast<unsigned>(w);
+      if (state_[static_cast<std::size_t>(w)].class_ok.load(std::memory_order_relaxed)) mask |= bit_of(w);
     }
     return mask;
   }
@@ -1505,6 +1577,8 @@ class BlockPool final : public rt::Executor {
     s.rest_retries.store(0, std::memory_order_relaxed);
     s.jobs.store(0, std::memory_order_relaxed);
     s.retired.store(0, std::memory_order_relaxed);
+    s.too_late.store(0, std::memory_order_relaxed);
+    s.gave_up.store(0, std::memory_order_relaxed);
   }
 
   /// One more in a count its owner alone writes (a relaxed load and store: no read-modify-write).
@@ -1645,7 +1719,10 @@ class BlockPool final : public rt::Executor {
         c.noted = false;
         c.park_id = info.id;
         c.done = std::max(c.done, info.base);
-        if (((info.admit_mask >> static_cast<unsigned>(w)) & 1U) == 0) {  // not admitted: its one park
+        // Not admitted: its one park. The same for a worker that gave its class up just after this block had
+        // been opened with it: it is in no block without its class.
+        if ((info.admit_mask & bit_of(w)) == 0 ||
+            (gave_up_mask_.load(std::memory_order_relaxed) & bit_of(w)) != 0) {
           bump(me.declines);
           if (groups_ != nullptr) groups_->block_entry(w, info, false);
           continue;
@@ -1663,6 +1740,8 @@ class BlockPool final : public rt::Executor {
         c.retry = false;
         c.joined = true;
         rec.clock.reset();
+        rec.clock.bound.start = info.start;  // what its waits measure the block's age from (the fallback: 0)
+        rec.clock.bound.out = false;
         rec.join.store(spin_clock_ ? 0 : counter_now(), std::memory_order_relaxed);
         write_record(rec, info.seq, RecordRole::joined);
         bump(me.joins);
@@ -1673,9 +1752,11 @@ class BlockPool final : public rt::Executor {
         c.noted = false;
         bump(me.rejoins);
       }
-      // 8. In the block, until it ends, the spin cap passes without a job, or stop().
+      // 8. In the block, until it ends, the spin cap passes without a job, it is far too late, or stop().
       const Leave why = in_block(w, e.word, info, c);
       if (groups_ != nullptr) groups_->block_exit(w, info);
+      if (rec.clock.bound.out) bump(me.gave_up);
+      if (why == Leave::too_late) bump(me.too_late);
       if (why == Leave::stop) break;
       // 9. Reserved (ADR-0003 15, requirement 6; the overview): here, after a block's end and before the
       //    park (the rest rule's included), a later step would serve the second protocol class's
@@ -1773,6 +1854,7 @@ class BlockPool final : public rt::Executor {
     b.kind = f.kind.load(std::memory_order_relaxed);
     b.timing.start_abs = f.start_abs.load(std::memory_order_relaxed);
     b.timing.deadline_abs = f.deadline_abs.load(std::memory_order_relaxed);
+    b.start = f.start.load(std::memory_order_relaxed);
     b.seq = block_word::seq(word);
     std::atomic_thread_fence(std::memory_order_acquire);
     if (block_word::seq(block_word_.load(std::memory_order_relaxed)) != b.seq) return false;
@@ -1780,10 +1862,20 @@ class BlockPool final : public rt::Executor {
     return true;
   }
 
+  /// Worker w has no more business in its block, which it looks at at `now` (the counter; 0 in the
+  /// fallback): the block is older than its bound, or it gave its class up in it. Never so without a bound.
+  /// In the fallback only its own waits know the block's age.
+  [[nodiscard]] bool far_too_late(int w, std::uint64_t now) const noexcept BDSM_NONBLOCKING {
+    const ClassBound& bound = records_[static_cast<std::size_t>(w)].clock.bound;
+    if (bound.after == 0) return false;
+    return bound.out || (!spin_clock_ && ticks_between(bound.start, now) > bound.after);
+  }
+
   /// Worker w in the block whose word is `word`: every job published since c.done, while the block is
   /// open, whose cap includes it, until the block ends (its seq moves, or it closes; the rejoin bit does
-  /// not end it), the spin cap passes without a job, or stop(). The observer's region around it.
-  /// Nonblocking: the counter, or a spin count, for the cap (the overview's clock).
+  /// not end it), the spin cap passes without a job, it is far too late, or stop(). The observer's region
+  /// around it. Nonblocking: the counter, or a spin count, for the cap and the block's age (the overview's
+  /// clock).
   Leave in_block(int w, std::uint32_t word, const BlockInfo& info, Cursor& c) noexcept BDSM_NONBLOCKING {
     WorkerState& me = state_[static_cast<std::size_t>(w)];
     me.phase.store(WorkerPhase::in_block, std::memory_order_relaxed);
@@ -1792,10 +1884,15 @@ class BlockPool final : public rt::Executor {
     std::uint64_t last = spin_clock_ ? 0 : counter_now();  // the last job's end (counter ticks)
     std::uint64_t idle = 0;                                // spins since then (the fallback's cap)
     std::uint32_t spins = 0;
+    bool late = far_too_late(w, last);  // looked at as it comes, after each job, and while it idles
     rt::PublishedJob d;
     for (;;) {
       if (stop_.load(std::memory_order_relaxed)) {
         why = Leave::stop;
+        break;
+      }
+      if (late) {  // before the next job is looked for: it takes none in such a block
+        why = Leave::too_late;
         break;
       }
       const std::uint32_t current = block_word_.load(std::memory_order_relaxed);
@@ -1813,6 +1910,7 @@ class BlockPool final : public rt::Executor {
         c.done = d.generation;
         take(w, d);
         if (!spin_clock_) last = counter_now();
+        late = far_too_late(w, last);
         idle = 0;
         spins = 0;
         continue;
@@ -1825,9 +1923,13 @@ class BlockPool final : public rt::Executor {
           why = Leave::spin_cap;
           break;
         }
-      } else if ((++spins & 1023U) == 0 && ticks_between(last, counter_now()) > spin_cap_ticks_) {
-        why = Leave::spin_cap;
-        break;
+      } else if ((++spins & 1023U) == 0) {
+        const std::uint64_t now = counter_now();
+        if (ticks_between(last, now) > spin_cap_ticks_) {
+          why = Leave::spin_cap;
+          break;
+        }
+        late = far_too_late(w, now);
       }
     }
     if (c.observer != nullptr) c.observer->region_close(w, info);
@@ -1909,6 +2011,9 @@ class BlockPool final : public rt::Executor {
   alignas(rt::kSharingGranule) std::atomic<std::uint64_t> ready_mask_{0};
   std::atomic<bool> pending_{false};    ///< real-time workers wait for the caller's class
   std::atomic<bool> unmatched_{false};  ///< the real-time class could not be matched at all
+  /// The workers without their class (bit w: worker w): each sets its own bit as it gives the class up, in a
+  /// block far too late; apply_caller_class clears it. Read by begin_block beside ready_mask_.
+  alignas(rt::kSharingGranule) std::atomic<std::uint64_t> gave_up_mask_{0};
   alignas(rt::kSharingGranule) std::atomic<ProcessBudget*> budget_{nullptr};  ///< set_budget's
 
   std::array<BlockFacts, 2> facts_{};                  ///< block seq's facts in facts_[block_word::slot(seq)]
