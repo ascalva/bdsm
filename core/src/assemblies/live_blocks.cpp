@@ -3,7 +3,8 @@
 //            later, the free speeds in closed form; and the ends of a pass: the forces on a band's patterns,
 //            the units' shares added up at the rows, the books, the modes brought up to date.
 // INVARIANT: the tables hold what the step of the engine's bank gives, stepped here from a unit push and from
-//            a unit place and speed, so there is no second formula for a mode; every sum has one fixed order.
+//            a unit place and speed, in 32 digits, so there is no second formula for a mode and no rounding
+//            that adds up from sample to sample; every sum has one fixed order.
 // ENFORCED:  test: test_live_blocks.cpp (against the bank, in which none of these tables exist).
 // SEE:       live_blocks.hpp (the overview, the names); live_board.hpp (bands, patterns, rows);
 //            la/symmetric_strips.hpp (where a table's numbers lie); ADR-0012 A.2.
@@ -16,13 +17,13 @@ namespace bdsm {
 
 namespace live_blocks_detail {
 
-/// For the widest band: its patterns' answers, the rows', and two numbers a mode.
+/// For the widest band: its patterns' answers, the rows', and four numbers a mode.
 std::size_t lag_scratch(const LiveBoard& b) noexcept {
   std::size_t most = 0;
   for (int i = 0; i < b.bands(); ++i) {
     const LiveBand x = b.band(i);
     const auto patterns = static_cast<std::size_t>(x.patterns), modes = static_cast<std::size_t>(x.modes);
-    most = std::max(most, patterns * patterns + patterns + 2 * modes);
+    most = std::max(most, patterns * patterns + patterns + 4 * modes);
   }
   return most;
 }
@@ -104,12 +105,21 @@ void make_lags(const LiveBoard& b, int lags, const la::SymmetricStrips& strips, 
     const LiveBand x = b.band(a);
     double* const between = scratch;  // [patterns][patterns]
     double* const z = between + x.patterns * x.patterns;
-    double* const q = z + x.patterns;  // every mode's place and speed after the push
-    double* const v = q + x.modes;
-    for (int n = 0; n < x.modes; ++n) v[n] = b.mode(x.first + n).y0, q[n] = h * v[n];
+    // Every mode's speed and place after the push, in 32 digits: the high halves first, then the low ones.
+    double* const v = z + x.patterns;
+    double* const q = v + 2 * x.modes;
+    const auto put = [&x](double* to, int n, la::Dd y) noexcept { to[n] = y.hi, to[x.modes + n] = y.lo; };
+    const auto get = [&x](const double* from, int n) noexcept { return la::Dd(from[n], from[x.modes + n]); };
+    for (int n = 0; n < x.modes; ++n) {
+      const la::Dd pushed = b.mode(x.first + n).y0;
+      put(v, n, pushed), put(q, n, pushed * h);
+    }
     for (std::size_t d = 0; d < count; ++d) {
-      if (d > 0)
-        for (int n = 0; n < x.modes; ++n) free_step(b.mode(x.first + n), h, q[n], v[n]);
+      for (int n = 0; d > 0 && n < x.modes; ++n) {
+        la::Dd place = get(q, n), speed = get(v, n);
+        free_step(b.mode(x.first + n), h, place, speed);
+        put(q, n, place), put(v, n, speed);
+      }
       between_patterns(x, v, between);
       between_rows(x, b.rows(), between, z, strips, lag + d * numbers);
       at_microphones(b, x, listening, v, z, heard + d * heard_numbers);
@@ -277,12 +287,12 @@ void LiveBlocks::fill(const LiveBoard& b, const LiveBand& x, const Unit& u) noex
     c[at(kLossT) * modes + n] = 2.0 * h_ * k.damping;
     c[at(kHalfM) * modes + n] = 0.5 * k.mass, c[at(kHalfK) * modes + n] = 0.5 * k.stiffness;
     // The free speed d samples on, from a unit place and from a unit speed.
-    double q0 = 1.0, v0 = 0.0, q1 = 0.0, v1 = 1.0;
+    la::Dd q0 = 1.0, v0 = 0.0, q1 = 0.0, v1 = 1.0;
     for (std::size_t d = 0; d < at(1 + ahead_) * kB; ++d) {
       free_step(k, h_, q0, v0);
       free_step(k, h_, q1, v1);
       double* const to = f + (d / kB * modes + n) * at(kReach) + d % kB;
-      to[0] = v0, to[kB] = v1;
+      to[0] = v0.hi, to[kB] = v1.hi;
     }
     // The weights: the patterns' panels, then the listening rows', each [modes][its width].
     const double* const g = &x.weight[at(u.first - x.first + i) * at(x.patterns)];

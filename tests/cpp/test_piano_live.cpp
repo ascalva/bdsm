@@ -79,12 +79,12 @@ using bdsmtest::turns::SeededOrder;
 using bdsmtest::turns::TurnPool;
 using bdsmtest::turns::TurnWait;
 
-/// Full length in every build but the unoptimized ones (no NDEBUG) and the sanitizers', where a sample in
-/// numbers of 32 digits takes thirty times as long.
+/// Whether the build is quick enough for some stretch of music in numbers of 32 digits: not the unoptimized
+/// ones (no NDEBUG) and not the sanitizers', where a sample of that takes thirty times as long.
 #ifdef NDEBUG
-constexpr bool kFull = !bdsm::t21::kSanitized;
+constexpr bool kQuick = !bdsm::t21::kSanitized;
 #else
-constexpr bool kFull = false;
+constexpr bool kQuick = false;
 #endif
 
 // ===========================================================================================================
@@ -212,23 +212,19 @@ TEST_CASE("live piano: its blocks can stop at an edge and go on", "[piano][live]
   CHECK(a->solver_failures() == 0);
 }
 
-// Claim (ADR-0012's test 7): over a second with hammers and a pedal that moves, a live piano in blocks stays
-// within 1e-11 of the exact step, which has 32 digits, in the bridge's speeds and in the sound, each over its
-// largest value, and within 1e-9 in the felts' forces. Method: the engine's piano on the board written out
-// plays the notes sample by sample and tells the exact step what its dampers and hammers do; the live piano
-// plays the same notes by itself. Measured on 2026-12-25: 2.9e-14, 2.5e-14 and 4.4e-14, whatever the
-// look-ahead. (The engine's own step is 4e-10, 3e-10 and 2e-10 away after that second: it keeps a resting
-// hammer a metre from its strings, where a double's last digit is 1e-16 m.)
-TEST_CASE("live piano: a second of playing against 32 digits", "[piano][live][gate]") {
+/// The engine's piano on the board written out, and the live piano, against the exact step, which has 32
+/// digits, over so many stretches of 20 ms: hammers and a pedal that moves. The engine's piano plays the
+/// notes sample by sample and tells the exact step what its dampers and hammers do; the live piano plays the
+/// same notes by itself. Checked: within 1e-11 in the bridge's speeds and in the sound, each over its largest
+/// value, and within 1e-9 in the felts' forces.
+void against_32_digits(int ahead, int stretches) {
   using namespace bdsmtest::exact;  // NOLINT(google-build-using-namespace)
-  const int ahead = GENERATE(0, 1, 2);
   const auto spec = live_of({48, 60, 84, 108}, ahead);
   Player engine = engine_for(*spec);
   PianoInBlocks live(candidate_for(*spec));
   REQUIRE(engine.ready());
   // A blow every 40 ms on another key, some let go soon; the pedal goes down over 100 ms, and up again.
   constexpr int kStretch = 960;
-  const int stretches = kFull ? 50 : 1;
   std::vector<Event> music;
   constexpr int kNotes[] = {60, 48, 84, 108};
   for (int i = 0; i < 25; ++i) {
@@ -237,7 +233,7 @@ TEST_CASE("live piano: a second of playing against 32 digits", "[piano][live][ga
     music.push_back(note_off(from + 700 + i * 977 % 4800, note));
   }
   for (int k = 0; k <= 16; ++k) {
-    music.push_back(pedal(9600 + 300 * k, std::min(127, 8 * k)));
+    music.push_back(pedal(3000 + 300 * k, std::min(127, 8 * k)));
     music.push_back(pedal(28800 + 300 * k, 127 - std::min(127, 8 * k)));
   }
   const std::vector<FeltId> felts = engine.felts_thrown(music);
@@ -272,27 +268,48 @@ TEST_CASE("live piano: a second of playing against 32 digits", "[piano][live][ga
   CHECK(off[1][2] < 1e-11 * peak[2]);
 }
 
-// Claim (the accuracy gate, ADR-0015 7): from the engine's own state, forty times in each scene of
-// ADR-0017's LV1, a live piano in blocks is nowhere farther from the exact step than the engine sample by
-// sample on the same board written out. Method: run_gate(). Measured on 2026-12-25, its error over the
-// engine's in the mean: the bridge 0.2 to 0.4 over 20 ms, the microphones 0.13 to 0.45, the state 0.17 to
-// 0.21, the felts' forces 0.06, and all of them below 0.1 where hammers are thrown in the run; the largest
-// ratio is 0.86, the microphones' over the first millisecond of a piano at rest.
-TEST_CASE("live piano: its blocks pass the gate", "[piano][live][gate]") {
+// Claim (ADR-0012's test 7): a live piano in blocks stays within 1e-11 of the exact step in the bridge's
+// speeds and in the sound, and within 1e-9 in the felts' forces, whatever its look-ahead. Method:
+// against_32_digits(), here a fifth of a second of it, below the whole second that the ADR asks for. Measured
+// over that second on 2026-12-26, the largest of the three look-aheads: 3.5e-14, 3.0e-14 and 3.9e-14. (The
+// engine's own step is 1.9e-10, 2.5e-10 and 9e-11 away: it keeps a resting hammer a metre from its strings,
+// where a double's last digit is 1e-16 m.)
+TEST_CASE("live piano: playing against 32 digits", "[piano][live][gate]") {
+  against_32_digits(GENERATE(0, 1, 2), kQuick ? 10 : 1);
+}
+TEST_CASE("live piano: a second of playing against 32 digits", "[.gate]") {
+  against_32_digits(GENERATE(0, 1, 2), 50);
+}
+
+/// From the engine's own state, `rule.starts` times in each scene of ADR-0017's LV1, a live piano in blocks
+/// is nowhere farther from the exact step than the engine sample by sample on the same board written out
+/// (exact/gate.hpp, run_gate). `length`: of the scenes [samples]; 0: as they are.
+void through_the_gate(bdsmtest::exact::Rule rule, int length) {
   using namespace bdsmtest::exact;  // NOLINT(google-build-using-namespace)
   const std::vector<int> keys{48, 60, 84, 108};
   const auto spec = live_of({48, 60, 84, 108}, 1);
   const auto scene_of = GENERATE(&ringing, &held, &resting, &pedal_moves, &bdsmtest::exact::struck, &let_go,
                                  &struck_within, &three_blows);
-  Rule rule;
   Scene scene = scene_of(keys, 48000.0);
-  if (!kFull) rule.starts = 2, scene.length = 96;
+  if (length > 0) scene.length = length;
   Player engine = engine_for(*spec);
   PianoInBlocks live(candidate_for(*spec));
   const Verdict v = run_gate(scene, engine, live, rule);
   INFO(v.text());
   CHECK(v.result == Result::passed);
 }
+
+// Claim (the accuracy gate, ADR-0015 7): the live piano passes it. Method: through_the_gate(), here with a
+// few short runs, below with forty of 20 ms in each scene. Measured with those on 2026-12-26, its error over
+// the engine's in the mean, with a fused multiply-add and without one: over 20 ms at most 0.35 at the bridge
+// and 0.44 at the microphones, 0.20 in the state; and in the first millisecond, which hardly anything but
+// rounding has shaped, at most 0.83 anywhere.
+TEST_CASE("live piano: its blocks pass the gate", "[piano][live][gate]") {
+  bdsmtest::exact::Rule rule;
+  rule.starts = kQuick ? 8 : 2;
+  through_the_gate(rule, kQuick ? 240 : 96);
+}
+TEST_CASE("live piano: its blocks pass the gate at full length", "[.gate]") { through_the_gate({}, 0); }
 
 // Claim (ADR-0012's test 6): every sample of a live piano in blocks closes its energy balance, hammers,
 // felts, dampers and board together, and over the performance the books say where every joule went. Method:
