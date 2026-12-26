@@ -10,12 +10,13 @@
 //            at every vector width; a table's inert places (all zero) add nothing; the kernels never
 //            allocate, lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_block_strings.cpp ("a block is the string's own step taken B times", against the
-//            step in 32 digits; "the same bits at width 1"); static: the static_asserts on B, and
-//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+//            step in 32 digits; "nearer to the exact step than the engine's string", for the rounding; "the
+//            same bits at width 1"); static: the static_asserts on B, and BDSM_NONBLOCKING, by
+//            -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0017 3.1, A.1 (the three parts of a block and their formulas) and A.3 (the rounding);
 //            block_tables.hpp (BlockString: the table, where its numbers come from, the string's energy);
 //            mode_kernels.hpp (the same partials one sample at a time); simd/simd.hpp (the vectors and
-//            their bits).
+//            their bits); simd/exact.hpp (sums and products with what their rounding took away).
 //
 // Why blocks. The piano has some 20,000 partials, and one sample costs each of them a dozen operations.
 // That is little work, but the numbers do not fit into the processor's nearest memory, so a core that takes
@@ -74,9 +75,9 @@
 // Both kinds form the same next = kTrace a + kDet b (in the tail + d(m)). A fast partial then has b = a and
 // a = next, a slow one b = next and a = a + next: an addition more.
 //
-// The map over the block. A^B would be applied again and again, 3,000 times a second, and its rounding
-// would push the string the same way each time. So each of its entries is kept as a sum of two doubles, and
-// the small halves are added first.
+// The map over the block. A^B is applied again and again, 3,000 times a second, and its rounding would push
+// the string the same way each time. So each of its entries is kept as a sum of two doubles, and both take
+// part in every block (map_row below: how the small one gets through the rounding of the large one).
 //
 // Lanes. Partials go in chunks of kBlockLanes = 8, held as J vectors of W; a chunk's columns lie together,
 // 1,280 bytes, so a visit reads memory in a straight line. A chunk's eight pushes are joined by
@@ -92,6 +93,7 @@
 
 #include "bdsm/config.hpp"
 #include "bdsm/fp.hpp"
+#include "bdsm/simd/exact.hpp"
 #include "bdsm/simd/simd.hpp"
 
 namespace bdsm {
@@ -144,6 +146,29 @@ BDSM_ALWAYS_INLINE T* lanes(T* c, int column, int j) noexcept BDSM_NONBLOCKING {
   return c + column * kBlockLanes + j * W;
 }
 
+/// One row of the map over a block and what the moves add: (m + dm) x + (k + dk) y + z, rounded at the
+/// result's own size as if at once. m and k are entries of A^B, dm and dk what their rounding lost.
+///
+/// dm x is less than half of the last digit of m x. A fused multiply-add rounds the exact m x together with
+/// what has been summed so far, so the small terms go first and take part. Without one m x is rounded by
+/// itself, to a whole number of last digits. A sum of such numbers and something smaller than half a digit is
+/// rounded back to them, in every block, and the string would run on the rounded map again. (Only a bridge
+/// that stands still lets that happen, since any move in z tips the rounding now one way and now the other.
+/// There the error after a second was four times the engine's own in blocks of 16 and nine times in blocks of
+/// 8, where 1.1 is allowed.) So there the products' and their sum's rests are found and join the small terms.
+template <class V>
+BDSM_ALWAYS_INLINE V map_row(V m, V dm, V x, V k, V dk, V y, V z) noexcept BDSM_NONBLOCKING {
+  z = simd::fmadd(dk, y, simd::fmadd(dm, x, z));
+  if constexpr (kFastFma<double>) {
+    return simd::fmadd(m, x, simd::fmadd(k, y, z));
+  } else {
+    const simd::Exact<V> a = simd::two_product(m, x);
+    const simd::Exact<V> b = simd::two_product(k, y);
+    const simd::Exact<V> s = simd::two_sum(a.value, b.value);
+    return simd::add(s.value, simd::add(z, simd::add(s.rest, simd::add(a.rest, b.rest))));
+  }
+}
+
 /// One sample of a partial's recursion, given next = kTrace a + kDet b (+ the tail's move): the overview's
 /// table of the two kinds.
 template <bool Slow, class V>
@@ -183,22 +208,17 @@ BDSM_ALWAYS_INLINE double* tail_chunks(double* BDSM_RESTRICT c, int chunks,
       BDSM_SIMD_UNROLL
       for (int j = 0; j < J; ++j) turn<Slow>(simd::fmadd(t[j], a[j], simd::fmadd(p[j], b[j], d)), a[j], b[j]);
     }
-    // 2. The state at the block's end, the smallest terms first: the moves' share, the map's low halves, the
-    //    map.
+    // 2. The state at the block's end: the map over the block, and what the moves have left.
     BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const V q = column(kPlace, j);
       const V v = column(kSpeed, j);
-      const auto end = [&](int last, int before, int rest_q, int rest_v, int map_q,
-                           int map_v) noexcept BDSM_NONBLOCKING {
-        V x = simd::fmadd(column(before, j), b[j], simd::mul(column(last, j), a[j]));
-        x = simd::fmadd(column(rest_q, j), q, x);
-        x = simd::fmadd(column(rest_v, j), v, x);
-        x = simd::fmadd(column(map_v, j), v, x);
-        return simd::fmadd(column(map_q, j), q, x);
-      };
-      simd::store(lanes<W>(c, kPlace, j), end(kLastQ, kBeforeQ, kRestQQ, kRestQV, kMapQQ, kMapQV));
-      simd::store(lanes<W>(c, kSpeed, j), end(kLastV, kBeforeV, kRestVQ, kRestVV, kMapVQ, kMapVV));
+      const V moved_q = simd::fmadd(column(kBeforeQ, j), b[j], simd::mul(column(kLastQ, j), a[j]));
+      const V moved_v = simd::fmadd(column(kBeforeV, j), b[j], simd::mul(column(kLastV, j), a[j]));
+      simd::store(lanes<W>(c, kPlace, j), map_row(column(kMapQQ, j), column(kRestQQ, j), q, column(kMapQV, j),
+                                                  column(kRestQV, j), v, moved_q));
+      simd::store(lanes<W>(c, kSpeed, j), map_row(column(kMapVQ, j), column(kRestVQ, j), q, column(kMapVV, j),
+                                                  column(kRestVV, j), v, moved_v));
     }
   }
   return c;
