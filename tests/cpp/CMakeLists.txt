@@ -167,7 +167,7 @@ catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # and the rules on synthetic statistics (test_participation.cpp), the late watch among them. As the block
 # pool's: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog; every case with a TIMEOUT.
 # "[fifo]" and "[class]" run again in CI's Linux step that raises the real-time limit (the P6 plan's question
-# 8(b)).
+# 8(b)); "[.worst-case]", a real-time thread on every core, runs in CI's step on a Mac and nowhere else.
 bdsm_pools_test_executable(test_realtime_pool test_realtime_pool.cpp)
 target_link_libraries(test_realtime_pool PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_realtime_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)

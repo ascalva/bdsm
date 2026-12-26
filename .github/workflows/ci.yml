@@ -188,6 +188,14 @@ jobs:
           echo "ulimit -r: $(ulimit -r)"
           build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[fifo],[class]"
           build/${{ matrix.preset }}/tests/cpp/test_worker_pool "[fifo]"
+      # The worst case for the pool's real-time threads, here because this Mac is nobody's: one of them on each of
+      # its cores, and blocks that do not end or are all late. An ordinary thread must get a core again after about a
+      # tenth of a second (test_realtime_pool.cpp). The same without the pool's guard is run too, three seconds
+      # long, and reported. On 2026-12-26 such threads stopped the Mac that BDSM is written on. Skipped, it fails.
+      - name: The worst case, a real-time thread on every core (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        run: build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[.worst-case]"
 
   # The same on a Mac, if the run needs one (changes above). Apple silicon only: no Intel Mac runs this work
   # (PROGRESS.md open question 27).
