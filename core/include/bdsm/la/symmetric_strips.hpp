@@ -75,6 +75,12 @@ class SymmetricStrips {
   /// How many numbers a product takes until finish(): the near sums, then every strip's far ones.
   [[nodiscard]] constexpr std::size_t answers() const noexcept { return far_of(strips()); }
 
+  /// The entry (i, j) of matrix m, which is the entry (j, i).
+  [[nodiscard]] constexpr double number(const double* m, int i, int j) const noexcept {
+    if (i < j) return number(m, j, i);
+    const int s = i / kStrip;
+    return m[start_of(s) + static_cast<std::size_t>(j * rows_of(s) + i % kStrip)];
+  }
   /// Add x to the entries (i, j) and (j, i) of matrix m, once if they are the same one. Plan time.
   constexpr void add_to(double* m, int i, int j, double x) const noexcept {
     if (i < j) return add_to(m, j, i, x);

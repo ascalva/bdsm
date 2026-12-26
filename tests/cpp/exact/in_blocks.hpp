@@ -1,12 +1,13 @@
 #pragma once
 // -- Tests / InBlocks: a piano whose strings go in blocks, as a candidate for the accuracy gate -------------
-// OBJECT:    InBlocks, a Candidate (gate.hpp): a piano of the engine whose strings and bridge go 16 samples
-//            at a time (junctions/cluster_blocks.hpp), and the way to the blocks of such a piano.
+// OBJECT:    PianoInBlocks, a Candidate (gate.hpp): a piano of the engine whose strings and bridge go 16
+//            samples at a time (junctions/cluster_blocks.hpp), and the way to the blocks of such a piano;
+//            InBlocks, the same on the spec's own board.
 // INVARIANT: it starts from the judged engine's own state, to the bit but for the partials' frame, and goes
 //            on without looking at that engine again; the events of a run reach it as MIDI, so what the piano
 //            itself does at a control tick is judged with the blocks; and so is the way out, because its
 //            state is read from its cluster at the end.
-// ENFORCED:  test: test_cluster_blocks.cpp.
+// ENFORCED:  test: test_cluster_blocks.cpp; test_piano_live.cpp (on a live board).
 // SEE:       gate.hpp (what a candidate is asked for); cluster_blocks.hpp (enter, run, leave); piano.hpp, "In
 //            blocks".
 //
@@ -28,18 +29,12 @@ namespace bdsmtest::exact {
 /// The piano's strings in blocks, as piano.hpp has them.
 using PianoBlocks = bdsm::ClusterBlocks<double, bdsm::BoardBlocks<4>, 16>;
 
-struct PlayerPiano {
-  friend constexpr auto reveal(PlayerPiano) noexcept;
-};
-template struct Reveal<PlayerPiano, &Player::piano_>;
-
 /// A player's piano, to call what the player does not.
-[[nodiscard]] inline bdsm::Piano<double>& piano_in(Player& player) {
-  return *(player.*reveal(PlayerPiano{}));
-}
-/// Its blocks, to work them by hand.
-[[nodiscard]] inline PianoBlocks& blocks_of(Player& player) {
-  return piano_in(player).*reveal(PianoBlocksMember{});
+[[nodiscard]] inline bdsm::Piano<double>& piano_in(Player& player) { return player.piano(); }
+/// A player's blocks, to work them by hand.
+template <class P>
+[[nodiscard]] auto& blocks_of(PlayerOf<P>& player) {
+  return player.piano().*reveal(typename BlocksOf<P>::Tag{});
 }
 /// A piano's description with its strings in blocks, as the default has them.
 [[nodiscard]] inline bdsm::PianoSpec with_blocks(bdsm::PianoSpec spec) {
@@ -47,12 +42,13 @@ template struct Reveal<PlayerPiano, &Player::piano_>;
   return spec;
 }
 
-/// The engine's motion carried on by a piano in blocks (the file's overview).
-class InBlocks final : public Candidate {
+/// The engine's motion carried on by a piano in blocks, of type P (the file's overview).
+template <class P>
+class PianoInBlocks : public Candidate {
  public:
   /// `stay`: after so many samples the motion goes back into the cluster, wherever in a block that is. The
   /// piano then takes it into blocks again at its next control tick. 0: it stays.
-  explicit InBlocks(const bdsm::PianoSpec& spec, int stay = 0) : player_(with_blocks(spec)), stay_(stay) {}
+  explicit PianoInBlocks(PlayerOf<P> player, int stay = 0) : player_(std::move(player)), stay_(stay) {}
 
   /// It plays along, so that its keys, pedals and dampers are where the engine's are.
   void lead(const std::vector<Event>& events, int n) override { player_.play(events, n); }
@@ -66,7 +62,7 @@ class InBlocks final : public Candidate {
   [[nodiscard]] Motion go(const Inputs& inputs, int n) override {
     Motion out;
     for (int from = 0; from < n;) {
-      if (stay_ > 0 && stayed_ == stay_) piano_in(player_).leave_blocks(), stayed_ = 0;
+      if (stay_ > 0 && stayed_ == stay_) player_.piano().leave_blocks(), stayed_ = 0;
       const int count = stay_ > 0 ? std::min(stay_ - stayed_, n - from) : n - from;
       Inputs mine;
       for (Event e : inputs.events)
@@ -83,16 +79,22 @@ class InBlocks final : public Candidate {
     return out;
   }
   [[nodiscard]] CoupledStep<dd>::State end(const CoupledStep<dd>& truth) override {
-    piano_in(player_).leave_blocks();
+    player_.piano().leave_blocks();
     return truth.state_of(player_.cluster());
   }
   [[nodiscard]] std::uint64_t misses() const override { return player_.misses(); }
 
  private:
-  Player player_;
+  PlayerOf<P> player_;
   int stay_ = 0;
   int stayed_ = 0;             ///< samples since the motion last went back, or since the run began
   std::vector<FeltId> felts_;  ///< whose forces are recorded
+};
+/// The same on the spec's own board.
+class InBlocks final : public PianoInBlocks<bdsm::Piano<double>> {
+ public:
+  explicit InBlocks(const bdsm::PianoSpec& spec, int stay = 0)
+      : PianoInBlocks(Player(with_blocks(spec)), stay) {}
 };
 
 }  // namespace bdsmtest::exact

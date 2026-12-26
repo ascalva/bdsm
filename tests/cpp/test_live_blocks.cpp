@@ -1,6 +1,6 @@
 // -- Tests / LiveBlocks: the live board in blocks of four, against the board that goes sample by sample -----
 // OBJECT:    the tests of bdsm/assemblies/live_blocks.hpp: the rows' speeds, the microphones and the energy
-//            of a live board in blocks, with and without a block of look-ahead, held against the engine's own
+//            of a live board in blocks, with 0 to 2 blocks of look-ahead, held against the engine's own
 //            bank and against the same step worked out with 32 digits.
 // INVARIANT: both sides start from one state and get the same forces; what is compared is what a string or a
 //            listener meets, the rows' speeds and the sound.
@@ -9,7 +9,7 @@
 //            made_live_board.hpp (the boards); exact/dd.hpp (the 32 digits); test_board_blocks.cpp (the same
 //            for the simplified board).
 //
-// Why it matters. With look-ahead the modes hear of a push five to eight samples after it was made. That is
+// Why it matters. With look-ahead the modes hear of a push five to twelve samples after it was made. That is
 // no delay only if what the rows were told in the meantime, from tables, is exactly what the modes would have
 // said. An entry of a table that is wrong, or a push that goes missing between two blocks, gives a board that
 // sounds right for a while.
@@ -196,11 +196,11 @@ Apart against_the_bank(Made& made, int ahead, int samples) {
 // ===========================================================================================================
 
 // Claim: over a second of forces the rows' speeds, their free moves and the sound at the microphones are the
-// bank's to rounding, with and without a block of look-ahead, at three sample rates. Method: from a random
-// state, tones, noise and clicks on every row. Measured, as a share of the largest value: free moves
+// bank's to rounding, with none, one and two blocks of look-ahead, at three sample rates. Method: from a
+// random state, tones, noise and clicks on every row. Measured, as a share of the largest value: free moves
 // 8e-16, speeds 4e-15, sound 8e-15.
 TEST_CASE("live blocks: the bank's step, sample by sample", "[live_blocks]") {
-  const int ahead = GENERATE(0, 1);
+  const int ahead = GENERATE(0, 1, 2);
   const double fs = GENERATE(44100.0, 48000.0, 96000.0);
   Made made(1, fs);
   const Apart x = against_the_bank(made, ahead, static_cast<int>(fs) / kShorter);
@@ -211,10 +211,10 @@ TEST_CASE("live blocks: the bank's step, sample by sample", "[live_blocks]") {
 }
 
 // Claim: the same without a microphone, with one, three and four of them; and for a board as large as the
-// real one, 2,383 modes on 124 rows. Method: as before, a tenth of a second, the large one a hundredth.
+// real one, 2,383 modes on 128 rows. Method: as before, a tenth of a second, the large one a hundredth.
 // Measured: speeds 2e-15, sound 4e-15.
 TEST_CASE("live blocks: any number of microphones, and the real board's size", "[live_blocks]") {
-  const int ahead = GENERATE(0, 1);
+  const int ahead = GENERATE(0, 1, 2);
   for (const int mics : {0, 1, 3, 4}) {
     MadeLive::Size size;
     size.mics = mics;
@@ -226,7 +226,7 @@ TEST_CASE("live blocks: any number of microphones, and the real board's size", "
   }
   if (kShorter > 1) return;
   Made made(3, 48000.0, MadeLive::of_record());
-  REQUIRE((made.board.modes() == 2383 && made.board.rows() == 124));
+  REQUIRE((made.board.modes() == 2383 && made.board.rows() == 128));
   const Apart x = against_the_bank(made, ahead, 480);
   CAPTURE(ahead, x.still, x.flow, x.sound);
   CHECK(x.flow < 1e-14);
@@ -321,7 +321,7 @@ Errors against_the_exact(Made& made, int ahead, int samples) {
 // seventh sample. Measured: 2.4e-15. The errors of a board so small are its luck: over eight boards those of
 // the blocks were 0.66 to 1.30 times the bank's, 0.99 in the mean.
 TEST_CASE("live blocks: a second of the exact step", "[live_blocks]") {
-  const int ahead = GENERATE(0, 1);
+  const int ahead = GENERATE(0, 1, 2);
   Made made(4);
   const Errors e = against_the_exact(made, ahead, 48000 / kShorter);
   CAPTURE(ahead, e.worst, e.ratio);
@@ -334,7 +334,7 @@ TEST_CASE("live blocks: a second of the exact step", "[live_blocks]") {
 // digits for 295,000 weights. Measured: 0.53 times the bank's error, 0.57 with look-ahead.
 TEST_CASE("live blocks: at the real size, nearer to the exact step than the bank", "[live_blocks]") {
   if (kShorter > 1) return;
-  const int ahead = GENERATE(0, 1);
+  const int ahead = GENERATE(0, 1, 2);
   Made made(3, 48000.0, MadeLive::of_record());
   const Errors e = against_the_exact(made, ahead, 160);
   CAPTURE(ahead, e.worst, e.ratio);
@@ -351,7 +351,7 @@ TEST_CASE("live blocks: at the real size, nearer to the exact step than the bank
 // begins with exactly the energy that the last one left, and the audit changes no bit. With look-ahead the
 // books come a block later. Measured: 7e-16.
 TEST_CASE("live blocks: every block closes its energy balance", "[live_blocks][T3]") {
-  const int ahead = GENERATE(0, 1);
+  const int ahead = GENERATE(0, 1, 2);
   Made made(5);
   made.stir(7);
   Blocks audited(made.board, ahead), plain(made.board, ahead);
@@ -442,7 +442,7 @@ TEST_CASE("live blocks: the pieces in any order and on any thread", "[live_block
 // been done, and one that is never asked stay as near to the bank as each other; and their modes are where
 // the bank's are. Method: 0.1 s. Measured: 1.3e-15 of the motion.
 TEST_CASE("live blocks: the state at a block's edge", "[live_blocks]") {
-  const int ahead = GENERATE(0, 1);
+  const int ahead = GENERATE(0, 1, 2);
   Made made(7);
   made.stir(8);
   Blocks asked(made.board, ahead), never(made.board, ahead);
@@ -494,8 +494,8 @@ TEST_CASE("live blocks: the state at a block's edge", "[live_blocks]") {
   CHECK(never->energy() == 0.0);
 }
 
-// Claim: blocks are made of a board that is ready and for a look-ahead of 0 or 1, in memory of the size that
-// is asked for; anything else is refused and leaves nothing behind.
+// Claim: blocks are made of a board that is ready and for a look-ahead of 0, 1 or 2, in memory of the size
+// that is asked for; anything else is refused and leaves nothing behind.
 TEST_CASE("live blocks: what init refuses", "[live_blocks]") {
   Made made(8);
   const LiveBoard none;
@@ -504,7 +504,7 @@ TEST_CASE("live blocks: what init refuses", "[live_blocks]") {
   bdsm::HeapArena memory(2 * LiveBlocks::required_bytes(made.board, 1));
   CHECK(LiveBlocks::required_bytes(none, 0) == 0);
   CHECK(x.init(memory, none, 0) == Status::invalid_argument);
-  for (const int ahead : {-1, 2}) {
+  for (const int ahead : {-1, 3}) {
     CHECK(LiveBlocks::required_bytes(made.board, ahead) == 0);
     CHECK(x.init(memory, made.board, ahead) == Status::invalid_argument);
   }

@@ -175,6 +175,20 @@ TEST_CASE("the arena keeps its 64-byte alignment and gives a granule-aligned typ
   STATIC_REQUIRE(A::bytes_for<Granule>(3) == 448);
   STATIC_REQUIRE(alignof(bdsm::StaticArena<1024>) == 128);
   STATIC_REQUIRE(Carving::required_bytes() == 64 + 448 + 64 + 192 + 128 + 320);
+  // Plain numbers can have the same: for an array of which several threads write whole granules.
+  STATIC_REQUIRE(A::bytes_for<double, A::kMaxAlign>(0) == 0);
+  STATIC_REQUIRE(A::bytes_for<double, A::kMaxAlign>(16) == 192);
+  STATIC_REQUIRE(A::bytes_for<double, A::kMaxAlign>(17) == 256);
+  STATIC_REQUIRE(A::bytes_for<double, 8>(9) == 128);
+  bdsm::HeapArena arena(64 + 192 + 64 + 192);
+  for (int round = 0; round < 2; ++round) {
+    REQUIRE(aligned_to(arena.alloc<double>(1).data(), 64));
+    const std::size_t before = arena.used();
+    const std::span<double> x = arena.alloc<double, A::kMaxAlign>(16);
+    REQUIRE(x.size() == 16);
+    CHECK((aligned_to(x.data(), 128) && arena.used() == before + 192 && x[15] == 0.0));
+  }
+  CHECK(arena.alloc<double, A::kMaxAlign>(1).empty());
 }
 
 TEST_CASE("both arenas' storage is 128-aligned, so a granule block's padding depends on the blocks before it",
