@@ -45,6 +45,10 @@ ctest --preset plugins          # the plugin-layer tests (tests/plugin)
 scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3"
 ```
 
+- What it plays: for now a stub, a quiet sine per key, to check that MIDI, parameters and threads
+  arrive. The whole piano is ready to take its place and too slow to be played live
+  (`docs/adr/0017-the-live-piano.md` is about that). `-DBDSM_PIANO_ENGINE=grand` builds the
+  plugin with it: good for rendering to a file, not yet for playing.
 - The bundles stay in `build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/`
   (`VST3/`, `AU/`, `Standalone/`). The build never copies a plugin into a system plug-in
   folder: to try one in a host, add that folder to the host's search paths.
