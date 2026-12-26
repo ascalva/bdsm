@@ -99,8 +99,9 @@ class LivePass {
   }
   /// No threads but the caller's. Off the audio thread, after finish().
   void unbind() noexcept { job_.unbind(); }
-  /// The job, for what it tells of itself.
+  /// The job, for what it tells of itself, and for one that stands behind it (AheadJob::bind_behind).
   [[nodiscard]] const rt::AheadJob& job() const noexcept { return job_; }
+  [[nodiscard]] rt::AheadJob& job() noexcept { return job_; }
 
   // -- The caller's thread, block by block ------------------------------------------------------------------
 

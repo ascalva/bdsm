@@ -136,6 +136,12 @@ class LiveBodyAhead : private LiveBody {
   Status bind(rt::Executor& ex) noexcept {
     return pass_.bind<Wait>(ex);
   }
+  /// Another job for the group, which it does when no pass is open to it: rounds.bind_behind(job) as
+  /// MicRounds has it (mic_rounds.hpp). After bind(); whatever unbind() ends, it ends for that one too.
+  template <class Rounds>
+  Status stand_behind(Rounds& rounds) noexcept {
+    return rounds.bind_behind(pass_.job());
+  }
   /// No threads but the caller's. Off the audio thread, outside a buffer.
   void unbind() noexcept {
     rest();
