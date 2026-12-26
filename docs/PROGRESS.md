@@ -188,6 +188,49 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The simplified board in blocks of samples (ADR-0017, step 3) — PR #84
+
+The soundboard's modes can now run a block of samples at once, while the bridge that stands on them is solved sample by sample.
+Nothing uses it yet: the piano plays as before until ADR-0017's step 5 brings the strings and the bridge into blocks. The file to
+read is `core/include/bdsm/assemblies/board_blocks.hpp`; `core/src/assemblies/board_blocks.cpp` makes its tables.
+
+**What:** `BoardBlocks<B>`, for blocks of 1, 2, 4, 8, 16 or 32 samples.
+- *The modes* go in parts of 32. A part takes in the forces of the block that has ended and runs a block ahead, and any thread can take it.
+- *The bridge's rows* hear what the modes do by themselves, and from tables what the pushes since the block began have caused. Their
+  speeds are carried from the forces with the rounding of every sum, and once a control tick they are read anew from the modes.
+- *The 32 high-band elements* go sample by sample, in the bank's own arithmetic. *A microphone* is two rows that nobody pushes.
+- *Energy:* every block's work and losses, and how far the state at its end is from the one that single samples give.
+- It reads a board through a small interface (`BoardSource`), so the live board of ADR-0012 can go through the same place.
+
+**Is it the same board?** On the piano's own simplified board, over a second at 44.1, 48 and 96 kHz: the rows' speeds stay within
+3e-15 of their largest of the bank's, the sound at the microphones within 7e-14, and the elements' drives are the same bit for bit.
+Every block closes its energy balance to 3e-15. Held against the same step worked out with 32 digits (8 starts of 20 ms), the
+blocks' error is under 0.4 of the bank's own at 8 and 16 samples, 0.5 at 4 and 0.9 for single samples, with and without a fused
+multiply-add; and 0.3 of it for modes that ring on for a second, as a cymbal's would. On one kind of processor the bits do not
+depend on which thread takes which part, on the vectors or on the compiler (clang and GCC).
+
+**What it costs**, nanoseconds a sample on one thread (M2 Pro, `bench_board_blocks.cpp`), microphones and elements included:
+
+| Board | The bank, as today | Blocks of 2 | 4 | 8 | 16 | of 16, on the bridge's thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| The piano's simplified board, 81 modes on 32 rows | 920 | 700 | 700 | 820 | 1090 | 700 |
+| 227 modes on the same rows | 2350 | 1580 | 1500 | 1540 | 1760 | 750 |
+| The live board's size (ADR-0012), 1,884 modes on 132 rows | 96300 | | 38600 | | 46000 | 15700 |
+
+**For step 5.** ADR-0017 counted with a simplified board of 227 modes. For such a board blocks win at every length up to 32, here as in
+its table (section 4). Since the stiffer plate the simplified board has 81, and then long blocks no longer pay: the sums between
+the rows are the larger part. In blocks of 4 on the bridge's own thread it costs that thread as much as blocks of 16 do whose
+other work is shared out. So the board can have shorter blocks than the strings, inside theirs.
+
+**Tests:** `test_board_blocks.cpp`, 27 cases. Of 16 planted defects 15 are found. The last one, a plain sum where the rows' speeds are
+read anew with 32 digits, moves them by less than the rounding of the samples in between.
+
+**One thing is not as ADR-0017's Appendix A.4 says:** the speeds are read anew once in 32 samples, not at every block's start. What is
+corrected then is 2.5e-16 of the largest speed.
+
+**Not in it yet:** the strings and the bridge's solution (step 5), blocks that run one block ahead on threads of their own (the live
+board), a change inside a block, sleep. Renders: none, nothing sounds different.
+
 ### The accuracy gate, and the exact step that it judges by (ADR-0017, step 1; ADR-0003's P1.6) — on `m3/exact-step` (PR #85)
 
 Before the strings go in blocks, a referee: is a faster form of the step at least as right as today's? Tests only
