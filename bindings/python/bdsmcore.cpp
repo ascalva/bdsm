@@ -39,6 +39,7 @@ namespace py = pybind11;
 
 void bind_case_noise(py::module_& m);  // case_noise.cpp
 void bind_piano(py::module_& m);       // piano.cpp
+void bind_tuning(py::module_& m);      // tuning.cpp
 
 namespace {
 
@@ -684,7 +685,10 @@ PYBIND11_MODULE(bdsmcore, m) {
       .def("mode_decay", &bdsm::string_mode_decay, py::arg("n"))
       .def("mode_count", &bdsm::string_mode_count, py::arg("fs"))
       .def("tension_for_f0", &bdsm::string_tension_for_f0, py::arg("f0_hz"))
-      .def("tension_for_f1", &bdsm::string_tension_for_f1, py::arg("f1_hz"));
+      .def("tension_for_f1", &bdsm::string_tension_for_f1, py::arg("f1_hz"))
+      .def("tension_for_partial", &bdsm::string_tension_for_partial, py::arg("n"), py::arg("f_hz"))
+      .def("partial_cents", &bdsm::string_partial_cents, py::arg("n"))
+      .def_property_readonly("strength_share", &bdsm::string_strength_share);
 
   py::class_<bdsm::HammerSpec>(m, "HammerSpec")
       .def(py::init<>())
@@ -902,4 +906,5 @@ PYBIND11_MODULE(bdsmcore, m) {
 
   bind_case_noise(m);
   bind_piano(m);  // after the specs it shares with the keys and the board
+  bind_tuning(m);
 }

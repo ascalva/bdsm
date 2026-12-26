@@ -16,7 +16,7 @@ if(NOT pybind11_FOUND)
   find_package(pybind11 CONFIG REQUIRED PATHS "${_bdsm_pybind11_dir}" NO_DEFAULT_PATH)
 endif()
 
-pybind11_add_module(bdsmcore MODULE bdsmcore.cpp case_noise.cpp piano.cpp)
+pybind11_add_module(bdsmcore MODULE bdsmcore.cpp case_noise.cpp piano.cpp tuning.cpp)
 # bdsm::pools: the keys' own threads and the fork guard (key_pool.hpp, fork_lock.hpp). Never bdsm::pools_workgroups:
 # it links the audio frameworks, which a Python program must not load (tests/python/test_bdsmcore_links.py).
 target_link_libraries(bdsmcore PRIVATE bdsm::core bdsm::pools bdsm_warnings)
