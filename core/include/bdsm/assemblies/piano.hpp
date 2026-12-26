@@ -9,31 +9,29 @@
 // INVARIANT: with the same data and the same ports a key alone on the piano's board steps as a BridgeKey
 //            does, bit for bit until its second stroke and to rounding from then on (between strokes the
 //            hammer is held here, and its distances carry another rounding), and to rounding from the start
-//            where the spec asks for blocks; the output does not depend on
-//            how the stream is split into blocks, bit for bit (every event acts at its sample, control ticks
-//            fall on the absolute sample count), nor on how many threads step it (but see "In blocks", a
-//            spec's choice that only one thread has yet); with Audit every step's balance (the cluster and
-//            the FDN, the FDN's input booked as outside work) closes to the cluster's own bound, and every
-//            joule a throw brings leaves through a named book; asleep, its output has the bits of a piano at
-//            rest that is still stepped, and what it left out when it fell asleep could not have been heard;
-//            what the audio thread calls allocates nothing.
+//            where the spec asks for blocks; the output does not depend on how the stream is split into
+//            blocks, bit for bit (every event acts at its sample, control ticks fall on the absolute sample
+//            count), nor on how many threads step it; with Audit every step's balance (the cluster and the
+//            FDN, the FDN's input booked as outside work) closes to the cluster's own bound, and every joule
+//            a throw brings leaves through a named book; asleep, its output has the bits of a piano at rest
+//            that is still stepped, and what it left out when it fell asleep could not have been heard; what
+//            the audio thread calls allocates nothing.
 // ENFORCED:  test: test_piano.cpp's "one key of the piano is a BridgeKey, bit for bit", "the piano's bits do
 //            not depend on how the stream is split into blocks", "a performance closes its energy books step
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_piano_jobs.cpp
-//            (a performance through jobs against the serial one, bit for bit); test_piano_full_board.cpp
-//            (every string at its own place, held against the segments); test_piano_sleep.cpp (sleep);
-//            test_cluster_blocks.cpp (in blocks: the accuracy gate, the energy, to and fro, the same bits
-//            for every buffer);
-//            test_realtime.cpp's "T5 no allocation in the piano: ..."; static: BDSM_NONBLOCKING, by
-//            -Werror=function-effects in the tests wherever the compiler has it, and at run time CI's rtsan
-//            job.
+//            (a performance through jobs against the serial one, bit for bit, sample by sample and in
+//            blocks); test_piano_full_board.cpp (every string at its own place, held against the segments);
+//            test_piano_sleep.cpp (sleep); test_cluster_blocks.cpp (in blocks: the accuracy gate, the
+//            energy, to and fro, the same bits for every buffer); test_realtime.cpp's "T5 no allocation in
+//            the piano: ..."; static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever
+//            the compiler has it, and at run time CI's rtsan job.
 // SEE:       piano_spec.hpp (what it is built from); piano_strings.hpp (the strings' data); bridge_key.hpp
 //            (one key on this bridge, the model of the step below); cluster.hpp (the coupled step);
 //            control_layer.hpp, dampers.hpp, case_noise.hpp, high_band_tail.hpp (the parts it wires);
 //            full_board.hpp (the board with a place for every string); piano_sleep.hpp (what may fall
 //            asleep); ADR-0002 3.1, 4, 6.7 and 8.3 (the decisions); ADR-0003 4.2 (why the strings stand in
-//            row order); ADR-0004 (the full board); ADR-0017 and junctions/cluster_blocks.hpp (strings in
-//            blocks).
+//            row order); ADR-0004 (the full board); ADR-0017, junctions/cluster_blocks.hpp and
+//            cluster_blocks_job.hpp (strings in blocks, on one thread and on several).
 //
 // The whole instrument is one coupled system. 88 hammers, 236 strings (each two polarizations, so 472
 // Craig-Bampton strings), 69 dampers and the board meet at the bridge: 16 segments with a vertical and a
@@ -159,9 +157,9 @@
 //
 // Each is the function the serial loop calls, on the same numbers in the same order, so the bits are the
 // serial loop's however many threads there are. A piano has a job path only where its spec asks for one
-// (PianoSpec::max_participants). Nobody plays on it yet. The plug-in and bdsmrender step serially until the
-// stricter checks of the parallel step are in (the order of ADR-0003 9.1: P1.2 to P1.4 come first);
-// bench/bdsm_threads measures it.
+// (PianoSpec::max_participants). bdsmrender steps serially; whoever plays live binds a pool of real-time
+// threads to it, and has the piano in blocks ("In blocks" below), whose jobs are of another kind.
+// bench/bdsm_threads measures both.
 //
 // What rests costs little. A host-rate key whose hammer rests leaves the cluster's loops with its contacts by
 // itself (the live set, ADR-0003 4.4: cluster_live.hpp), so a chord costs what its own keys cost. And a piano
@@ -186,9 +184,15 @@
 //   after a clear()
 //
 // The motion goes back into the cluster only when somebody wants to see it there (leave_blocks), for a key
-// that is held silently, for the blow of a hammer that no block can follow (no key of the default piano has
-// one: a string struck close to its end, or in more than eight small steps a sample), and with an executor,
-// which has no blocks yet (ADR-0017's step 8). At the next tick at which nothing of that is left it returns.
+// that is held silently, and for the blow of a hammer that no block can follow (no key of the default piano
+// has one: a string struck close to its end, or in more than eight small steps a sample). At the next tick at
+// which nothing of that is left it returns.
+//
+// With an executor a stretch in blocks is a job of another kind (cluster_blocks_job.hpp). At each block's
+// start the threads share out the strings, a few neighbours at a time, and in every sample the struck keys;
+// the caller solves the bridge in between, sees to the catches, and copies what the outputs need of the
+// sample for whichever thread makes them behind it (BlockHooks). A stretch that is audited, or in which
+// somebody records a key or an energy, the caller plays alone. The bits are the same either way.
 //
 // Two blocks make a tick, so what a tick changes changes between blocks; and a buffer may end inside one. So
 // the output still does not depend on how the stream is split, nor on whether anybody audits or records it.
@@ -205,6 +209,7 @@
 // the spec's gains, so a gain that moves must bring its largest value there); tuning (milestone 4).
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -231,6 +236,7 @@
 #include "bdsm/fp.hpp"
 #include "bdsm/junctions/cluster.hpp"
 #include "bdsm/junctions/cluster_blocks.hpp"
+#include "bdsm/junctions/cluster_blocks_job.hpp"
 #include "bdsm/junctions/substep.hpp"
 #include "bdsm/resonators/cb_string.hpp"
 #include "bdsm/resonators/modal_bank.hpp"
@@ -531,10 +537,17 @@ class Piano {
   template <rt::WaitPolicy Wait>
   Status bind_executor(rt::Executor& executor) noexcept {
     if (!ready_) return Status::not_ready;
-    return bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_);
+    if (const Status s = bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_); s != Status::ok) return s;
+    if (!blocks_.ready()) return Status::ok;
+    const Status s = block_jobs_.template bind<Wait>(executor);
+    if (s != Status::ok) unbind_executor();  // both or none
+    return s;
   }
   /// process() steps serially again. Waits until the executor's workers have left the last job.
-  void unbind_executor() noexcept { cluster_.unbind_executor(); }
+  void unbind_executor() noexcept {
+    cluster_.unbind_executor();
+    block_jobs_.unbind();
+  }
   /// process() runs through jobs.
   [[nodiscard]] bool executor_bound() const noexcept BDSM_NONBLOCKING {
     return cluster_.executor_bound_with(&hooks_);
@@ -555,7 +568,9 @@ class Piano {
   // =========================================================================================================
   // Of a piano that is ready(); after a failed init() the parts may stand on an arena that is gone.
 
+  /// The last init() succeeded: there is a piano to play.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
+  /// What it was built from.
   [[nodiscard]] const PianoSpec& spec() const noexcept { return spec_; }
   /// Samples rendered since init() or reset().
   [[nodiscard]] std::int64_t sample_time() const noexcept { return control_.now(); }
@@ -569,6 +584,8 @@ class Piano {
   [[nodiscard]] bool asleep() const noexcept BDSM_NONBLOCKING { return asleep_; }
   /// What the energy left can still become at the channels, which sleep is decided by.
   [[nodiscard]] const PianoLoudness& loudness() const noexcept { return loudness_; }
+  /// Where the energy went since init() or reset(): what throws, catches and clears moved always, the losses
+  /// of audited samples only.
   [[nodiscard]] const PianoBooks& books() const noexcept { return books_; }
   /// Steps whose contact solve missed its tolerance, the sub-stepped keys' and the case's included; of
   /// strings in blocks the small steps.
@@ -662,6 +679,7 @@ class Piano {
   /// the least (board_blocks.hpp, "What it costs, and when it pays"); the strings' are 16 (ADR-0017 3.3).
   using BoardInBlocks = BoardBlocks<4>;
   using Blocks = ClusterBlocks<T, BoardInBlocks, 16>;
+  using BlockJobs = ClusterBlocksJob<T, BoardInBlocks, 16>;  ///< a stretch of them, shared among threads
 
   static constexpr int kMaxElements = BridgeKey<T>::kMaxElements;  ///< high-band elements at most
   static constexpr int kPolarizations = 2;                         ///< vertical, horizontal
@@ -706,12 +724,14 @@ class Piano {
     const FullBoard* full = nullptr;     ///< a full board, with a place for every string; null: the stand-in
     VirtualMicSpec mics[kMaxBoardMics];  ///< the microphones of d
   };
+  /// The spec's stand-in as the ground: `standin` describes it, its microphones are the spec's.
   static Ground ground_of(const PianoSpec& spec, const BoardDescription& standin) noexcept {
     Ground g;
     g.d = heard(standin);
     for (int m = 0; m < g.d.mics && m < kMaxBoardMics; ++m) g.mics[m] = spec.board.mics[m];
     return g;
   }
+  /// A full board as the ground. Its microphones stand where its table was computed for.
   static Ground ground_of(const FullBoard& board) noexcept {
     Ground g;
     g.d = heard(board.description());
@@ -810,6 +830,7 @@ class Piano {
     }
     if (spec.own_partials) b += Arena::bytes_for<double>(static_cast<std::size_t>(z.strings));
     if (most_own > 0) b += Blocks::own_work_bytes(z.strings, most_own);
+    if (spec.max_participants > 0) b += BlockJobs::required_bytes(z.strings, spec.max_participants);
     return b;
   }
   /// Two directions of a string's motion that are the same string to the last bit: the same partials, and the
@@ -824,6 +845,7 @@ class Piano {
            a.damper_rest_psi == b.damper_rest_psi && a.damper_full_kg_s == b.damper_full_kg_s;
   }
 
+  /// The lowest key that the spec has (0 if it has none).
   static int first_key(const PianoSpec& spec) noexcept {
     for (int k = 0; k < kKeys; ++k)
       if (spec.keys[k].present) return k;
@@ -898,6 +920,7 @@ class Piano {
   static constexpr bool in_layout(const PianoStringPorts& ports) noexcept {
     return ports.count + 1 <= StringLayout<T>::kMaxPorts;
   }
+  /// Counts what a spec and its strings' table ask for: every arena size and capacity below follows from it.
   static Sizes sizes_of(const PianoSpec& spec, const PianoStringTable& strings) noexcept {
     Sizes z;
     for (int k = 0; k < kKeys; ++k) {
@@ -931,6 +954,7 @@ class Piano {
     }
     return z;
   }
+  /// The room of the host-rate strings' layout: for those that go into it (in_layout()).
   static StringLayout<T>::Capacity layout_capacity(const Sizes& z) noexcept {
     typename StringLayout<T>::Capacity c;
     c.strings = z.layout_strings;
@@ -971,6 +995,7 @@ class Piano {
     return c;
   }
 
+  /// Where in its bridge row a string of key k stands.
   [[nodiscard]] RowPart part_of(int k) const noexcept {
     const StringKeySpec& ks = spec_.keys[k].key;
     if (ks.substeps > 0) return RowPart::substepped;
@@ -998,8 +1023,9 @@ class Piano {
   /// carved again, or the arena of the last init() go.
   void give_up() noexcept {
     ready_ = false;
-    blocks_.release();
     unbind_executor();
+    block_jobs_.reset();
+    blocks_.release();
     jobs_ = AssemblyJobs{};
   }
   /// init()'s last part, on the board `g`: the checks, every part, ready().
@@ -1211,7 +1237,7 @@ class Piano {
     if (s != Status::ok) return s == Status::invalid_argument ? Status::ok : s;
     for (int k = 0; k < kKeys; ++k)
       if (keys_[k].present) keys_[k].hammer = blocks_.hammer_of(contact_cluster(k), keys_[k].contact[0]);
-    return Status::ok;
+    return spec_.max_participants > 0 ? block_jobs_.init(arena, blocks_, spec_.max_participants) : Status::ok;
   }
   /// The damper driver over the control layer's dampers, each engaged on every string of its key.
   Status build_dampers(Arena& arena) noexcept {
@@ -1265,6 +1291,7 @@ class Piano {
   [[nodiscard]] Cluster<T>& contacts_of(int k) noexcept BDSM_NONBLOCKING {
     return substepped(k) ? fast_[k] : cluster_;
   }
+  /// Key k's hammer flies from now on, or (`on` false) it does no longer: the bit that in_flight() reads.
   void set_in_flight(int k, bool on) noexcept BDSM_NONBLOCKING {
     const std::uint64_t bit = std::uint64_t{1} << (static_cast<unsigned>(k) % 64U);
     if (on)
@@ -1508,12 +1535,17 @@ class Piano {
     float* out[kChannels];      ///< the call's channels, each nullable
     const PianoTelemetry* tel;  ///< the call's recordings, or null
 
+    /// `count` samples with nothing in between, from `offset` on in the call's buffers.
     void render(int offset, int count) noexcept BDSM_NONBLOCKING {
       piano->template render<Audit>(out, tel, offset, count);
     }
+    /// A hammer leaves its key.
     void on_throw(const HammerThrow& t) noexcept BDSM_NONBLOCKING { piano->note_on(t); }
-    void on_release(const KeyRelease& /*r*/) noexcept BDSM_NONBLOCKING {}  // the damper's ramp: the ticks'
+    /// A key goes up. Nothing to do for the piano: its damper comes down over the next ticks (on_tick).
+    void on_release(const KeyRelease& /*r*/) noexcept BDSM_NONBLOCKING {}
+    /// All sound off: everything still at once.
     void on_sound_off(std::int64_t /*time*/) noexcept BDSM_NONBLOCKING { piano->clear(); }
+    /// A control tick: where the dampers and the pedals are now.
     void on_tick(const ControlFrame& f) noexcept BDSM_NONBLOCKING { piano->tick(f); }
   };
 
@@ -1524,27 +1556,35 @@ class Piano {
   void render(float* const* out, const PianoTelemetry* tel, int offset, int count) noexcept BDSM_NONBLOCKING {
     still_ = false;
     double mix[kChannels][kControlPeriod];
+    bool with_case = false;  // the case is in the mix already
     if (asleep_)
       sleep_through(mix, tel, offset, count);
     else
-      play<Audit>(mix, tel, offset, count);
-    const double gain = spec_.mic_gain_per_pa * spec_.output_gain;
-    heard_ = gain * std::fmax(std::fabs(mix[0][count - 1]), std::fabs(mix[1][count - 1]));
-    if (has_case_) {
-      mix_case<Audit>(mix, tel, offset, count);
-    } else if (tel != nullptr) {
+      with_case = play<Audit>(mix, tel, offset, count);
+    if (!with_case) hear(mix, count - 1);
+    if (has_case_ && !with_case) {
+      mix_case<Audit>(mix, tel, offset, 0, count);
+    } else if (!has_case_ && tel != nullptr) {
       for (double* const silent : tel->case_noise)
         for (int s = 0; silent != nullptr && s < count; ++s) silent[offset + s] = 0.0;
     }
+    const double gain = spec_.mic_gain_per_pa * spec_.output_gain;
     for (int j = 0; j < kChannels; ++j)
       if (out[j] != nullptr)
         for (int s = 0; s < count; ++s) out[j][offset + s] = static_cast<float>(gain * mix[j][s]);
   }
 
+  /// How loud sample s of the mix is, before the case: what look() goes by.
+  void hear(const double (*mix)[kControlPeriod], int s) noexcept BDSM_NONBLOCKING {
+    heard_ =
+        spec_.mic_gain_per_pa * spec_.output_gain * std::fmax(std::fabs(mix[0][s]), std::fabs(mix[1][s]));
+  }
+
   /// The samples of a stretch, strings, board and network: the overview's sample loop, as a job where an
-  /// executor is bound, each channel's share into `mix` [Pa].
+  /// executor is bound, each channel's share into `mix` [Pa]. True if the case is in it already, and the
+  /// last sample heard without it (a job in blocks, BlockHooks).
   template <bool Audit>
-  void play(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
+  bool play(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
             int count) noexcept BDSM_NONBLOCKING {
     int s = 0;
     if (blocks_.ready() && goes_in_blocks()) return play_blocks<Audit>(mix, tel, offset, count);
@@ -1572,14 +1612,11 @@ class Piano {
         record_step(*tel, offset + s, tel->energy != nullptr ? energy() : 0.0, error);
       }
     }
+    return false;
   }
   /// Whether the next samples go in blocks. The motion goes in at a control tick, where blocks begin, and
-  /// stays; it comes back here when an executor has been bound.
+  /// stays.
   bool goes_in_blocks() noexcept BDSM_NONBLOCKING {
-    if (executor_bound()) {
-      leave_blocks();
-      return false;
-    }
     if (blocks_.inside()) return true;
     if (samples_to_tick(cluster_.sample_time()) != kControlPeriod) return false;
     (void)cluster_.apply_host_updates();  // the dampers as this tick has set them, which enter() reads
@@ -1589,36 +1626,96 @@ class Piano {
   /// wakes, and when it has been stilled. Else a note before that tick would begin sample by sample. Blocks
   /// begin at ticks, so the samples since the last one are gone through again; nothing moves in them.
   void go_in_blocks_at_rest() noexcept BDSM_NONBLOCKING {
-    if (asleep_ || !blocks_.ready() || executor_bound() || blocks_.inside()) return;
+    if (asleep_ || !blocks_.ready() || blocks_.inside()) return;
     (void)cluster_.apply_host_updates();
     if (!blocks_.enter()) return;
     const int since = kControlPeriod - samples_to_tick(cluster_.sample_time());
     blocks_.run(since, [](int) noexcept BDSM_NONBLOCKING {});
   }
-  /// `count` samples in blocks (the overview's "In blocks"), into `mix` [Pa].
+  /// The outputs of a stretch in blocks as a job makes them. The thread that solves the bridge copies what
+  /// they need of a sample (capture): the high-band elements' drives, the pressure at each mic, and which
+  /// hammers were caught. Another thread makes them behind it, sample after sample (trail): the network, the
+  /// mics, and the case with its knocks, none of which the bridge ever feels.
+  struct BlockHooks {
+    Piano* piano;
+    double (*mix)[kControlPeriod];
+    const PianoTelemetry* tel;
+    int offset;
+    int count;         ///< the stretch's samples
+    int landings = 0;  ///< hammers caught in it so far
+
+    /// After sample s, on the thread that solves the bridge: what the outputs need of it, copied; and the
+    /// hammers that are clear of their strings, caught.
+    void capture(int s) noexcept BDSM_NONBLOCKING {
+      Captures& c = piano->captures_;
+      const std::span<const double> u = piano->board_blocks_.element_drive();
+      const std::span<double> kept = c.drives.row(s);
+      for (std::size_t i = 0; i < kept.size(); ++i) kept[i] = u[i];
+      const std::span<double> p = c.pressures.row(s);
+      for (int j = 0; j < piano->board_blocks_.mics(); ++j)
+        p[static_cast<std::size_t>(j)] = piano->board_blocks_.pressure(j);
+      (void)piano->catch_in_blocks([&](const Landing& l) noexcept BDSM_NONBLOCKING {
+        c.landing[static_cast<std::size_t>(landings++)] = l;
+      });
+      c.landed[static_cast<std::size_t>(s)] = landings;
+    }
+    /// The outputs of sample s from those copies, behind the bridge, on whichever thread has taken this on.
+    void trail(int s) noexcept BDSM_NONBLOCKING {
+      const Captures& c = piano->captures_;
+      piano->template step_network<false>(c.drives.row(s));
+      piano->mix_sample(c.pressures.row(s).data(), mix, s, tel, offset + s);
+      if (s == count - 1) piano->hear(mix, s);
+      if (!piano->has_case_) return;
+      piano->template mix_case<false>(mix, tel, offset, s, 1);
+      // A hammer caught in this sample lands with the next one.
+      const auto until = static_cast<std::size_t>(c.landed[static_cast<std::size_t>(s)]);
+      const auto from = static_cast<std::size_t>(s > 0 ? c.landed[static_cast<std::size_t>(s - 1)] : 0);
+      for (std::size_t i = from; i < until; ++i) piano->land(c.landing[i], 0);
+    }
+  };
+  /// Whether somebody asks for what only the thread that steps can tell: a key's recording, an energy.
+  [[nodiscard]] bool watched(const PianoTelemetry* tel) const noexcept BDSM_NONBLOCKING {
+    return tel != nullptr &&
+           (key_of(tel->note) >= 0 || tel->energy != nullptr || tel->balance_error != nullptr);
+  }
+  /// `count` samples in blocks (the overview's "In blocks"), into `mix` [Pa]: as a job where an executor is
+  /// bound, unless the stretch is audited or watched. Returns as play() does.
   template <bool Audit>
-  void play_blocks(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
+  bool play_blocks(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
                    int count) noexcept BDSM_NONBLOCKING {
-    blocks_.template run<Audit>(count, [&](int s) noexcept BDSM_NONBLOCKING {
-      [[maybe_unused]] double fdn0 = 0.0;
-      if constexpr (Audit) fdn0 = network_energy();
-      step_network<Audit>(board_blocks_.element_drive());
-      [[maybe_unused]] const double caught = catch_in_blocks(s);
-      double p[kMaxBoardMics] = {};
-      for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
-      mix_sample(p, mix, s, tel, offset + s);
-      [[maybe_unused]] double error = 0.0;
-      if constexpr (Audit) {
-        const ClusterBlocksAudit& a = blocks_.last_audit();
-        error =
-            balance(a.before + fdn0, a.after - caught + network_energy(), caught, a.step, network_audit());
-      }
-      if (tel != nullptr) {
-        record_key(*tel, offset + s);
-        record_step(*tel, offset + s, tel->energy != nullptr ? energy() : 0.0, error);
-      }
-    });
+    bool with_case = false;
+    if (!Audit && executor_bound() && !watched(tel)) {
+      BlockHooks hooks{this, mix, tel, offset, count};
+      const Status s = block_jobs_.run(count, jobs_.participants,
+                                       static_cast<std::uint64_t>(cluster_.sample_time()), hooks);
+      with_case = s == Status::ok;
+      if (!with_case) jobs_.status = s;  // refused, and nothing has run: this thread plays the stretch
+    }
+    if (!with_case) {
+      blocks_.template run<Audit>(count, [&](int s) noexcept BDSM_NONBLOCKING {
+        [[maybe_unused]] double fdn0 = 0.0;
+        if constexpr (Audit) fdn0 = network_energy();
+        step_network<Audit>(board_blocks_.element_drive());
+        double p[kMaxBoardMics] = {};
+        for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
+        mix_sample(p, mix, s, tel, offset + s);
+        // The case's samples of the stretch are still to come (mix_case), so a hammer lands ahead of them.
+        [[maybe_unused]] const double caught =
+            catch_in_blocks([&](const Landing& l) noexcept BDSM_NONBLOCKING { land(l, s + 1); });
+        [[maybe_unused]] double error = 0.0;
+        if constexpr (Audit) {
+          const ClusterBlocksAudit& a = blocks_.last_audit();
+          error =
+              balance(a.before + fdn0, a.after - caught + network_energy(), caught, a.step, network_audit());
+        }
+        if (tel != nullptr) {
+          record_key(*tel, offset + s);
+          record_step(*tel, offset + s, tel->energy != nullptr ? energy() : 0.0, error);
+        }
+      });
+    }
     cluster_.set_sample_time(cluster_.sample_time() + count);
+    return with_case;
   }
   /// The same of a piano asleep: nothing to hear, and the cluster's clock kept.
   void sleep_through(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
@@ -1648,10 +1745,11 @@ class Piano {
   [[nodiscard]] double coupled_energy() const noexcept BDSM_NONBLOCKING {
     return blocks_.inside() ? blocks_.energy() : cluster_.energy();
   }
-  /// The network's stored energy [J], and with Audit its last step's audit; 0 and zeros without one.
+  /// The network's stored energy [J]; 0 without one.
   [[nodiscard]] double network_energy() const noexcept BDSM_NONBLOCKING {
     return tail_.ready() ? tail_.energy() : 0.0;
   }
+  /// Where its energy went in its last audited step; zeros without a network.
   [[nodiscard]] FdnAudit network_audit() const noexcept BDSM_NONBLOCKING {
     return tail_.ready() ? tail_.last_audit() : FdnAudit{};
   }
@@ -1690,8 +1788,9 @@ class Piano {
     books_.caught += caught;
     return caught;
   }
-  /// The same for strings in blocks.
-  double catch_in_blocks(int s) noexcept BDSM_NONBLOCKING {
+  /// The same for strings in blocks, land(Landing) called for every hammer whose knock is heard.
+  template <class Land>
+  double catch_in_blocks(Land&& land) noexcept BDSM_NONBLOCKING {
     double caught = 0.0;
     for (std::size_t w = 0; w < 2; ++w)
       for (std::uint64_t bits = in_flight_[w]; bits != 0; bits &= bits - 1) {
@@ -1703,10 +1802,20 @@ class Piano {
         set_in_flight(k, false);
         for (int i = 0; i < unison(k); ++i) keys_[k].away[i] = true;
         if (has_case_ && spec_.hammer_return && !substepped(k))
-          (void)case_.hammer_return(kLowestNote + k, hammers_[k].mass(0), -v, s + 1);
+          land(Landing{kLowestNote + k, hammers_[k].mass(0), -v});
       }
     books_.caught += caught;
     return caught;
+  }
+  /// A caught hammer on its way to the case.
+  struct Landing {
+    int note = 0;            ///< its key's MIDI note
+    double mass_kg = 0.0;    ///< its mass
+    double speed_mps = 0.0;  ///< and its speed when it was caught
+  };
+  /// It lands `offset` samples into the case's next ones.
+  void land(const Landing& l, int offset) noexcept BDSM_NONBLOCKING {
+    (void)case_.hammer_return(l.note, l.mass_kg, l.speed_mps, offset);
   }
   /// Every felt of key k is open by the catch distance.
   [[nodiscard]] bool clear_of_strings(int k) const noexcept BDSM_NONBLOCKING {
@@ -1717,17 +1826,17 @@ class Piano {
     return true;
   }
 
-  /// The case's samples of the stretch: its impacts and modes (in blocks: nothing of it feeds back into the
-  /// piano), each mic's pressure through its delay into the mix.
+  /// The case's samples `first` to first + count - 1 of the stretch: its impacts and modes (nothing of it
+  /// feeds back into the piano), each mic's pressure through its delay into the mix.
   template <bool Audit>
-  void mix_case(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
+  void mix_case(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset, int first,
                 int count) noexcept BDSM_NONBLOCKING {
     float p[kChannels][kControlPeriod];
     float* const mics[CaseNoise<T>::kMaxMics] = {p[0], p[1], nullptr, nullptr};
     case_.template process<Audit>(mics, count);
-    for (int s = 0; s < count; ++s) {
+    for (int s = first; s < first + count; ++s) {
       for (int j = 0; j < kChannels; ++j) {
-        delay_[j][delay_at_] = static_cast<double>(p[mic_of(j, case_.mics())][s]);
+        delay_[j][delay_at_] = static_cast<double>(p[mic_of(j, case_.mics())][s - first]);
         const double late = delay_[j][(delay_at_ - static_cast<std::size_t>(case_delay_[j])) & delay_mask_];
         mix[j][s] = fmadd(spec_.case_gain, late, mix[j][s]);
         if (tel != nullptr && tel->case_noise[j] != nullptr) tel->case_noise[j][offset + s] = late;
@@ -1842,19 +1951,28 @@ class Piano {
     std::span<OutputCapture> output;    ///< [kControlPeriod]
     JobRows<double> drives;             ///< the high-band elements' drives u [sqrt(W)]
     JobRows<T> velocities;              ///< the board's mode velocities after the step
+    JobRows<double> pressures;          ///< in blocks: the board's pressure at each mic [Pa]
+    /// In blocks: the hammers caught in the job, in their order. A key can be thrown between two jobs only,
+    /// so none is caught twice in one.
+    std::span<Landing> landing;                ///< [kKeys]
+    std::array<int, kControlPeriod> landed{};  ///< how many of them after each sample
 
     /// The arena bytes init() takes for a board of this many modes and high-band elements.
     static std::size_t bytes_for(int modes, int elements) noexcept {
       return Arena::bytes_for<ClusterCapture>(kControlPeriod) +
              Arena::bytes_for<OutputCapture>(kControlPeriod) +
              JobRows<double>::bytes_for(static_cast<std::size_t>(elements)) +
-             JobRows<T>::bytes_for(static_cast<std::size_t>(modes));
+             JobRows<T>::bytes_for(static_cast<std::size_t>(modes)) +
+             JobRows<double>::bytes_for(kMaxBoardMics) + Arena::bytes_for<Landing>(kKeys);
     }
+    /// Takes the rows for a board of this many modes and high-band elements from the arena.
     Status init(Arena& arena, int modes, int elements) noexcept {
       cluster = arena.alloc<ClusterCapture>(kControlPeriod);
       output = arena.alloc<OutputCapture>(kControlPeriod);
       drives.init(arena, static_cast<std::size_t>(elements));
       velocities.init(arena, static_cast<std::size_t>(modes));
+      pressures.init(arena, kMaxBoardMics);
+      landing = arena.alloc<Landing>(kKeys);
       return arena.failed() ? Status::out_of_memory : Status::ok;
     }
   };
@@ -1870,23 +1988,29 @@ class Piano {
     int offset = 0;                           ///< where the stretch begins in the call's buffers
     int base = 0;                             ///< where the job begins in the stretch
 
+    /// Before the job's sample s: with Audit, the energy it begins with.
     template <bool Audit>
     void at_sample_begin(int s) noexcept BDSM_NONBLOCKING {
       if constexpr (Audit)
         piano->captures_.cluster[static_cast<std::size_t>(s)].e0 = piano->cluster_.energy();
     }
+    /// The cluster has stepped: hammers that are clear of their strings are caught, and what that took from
+    /// the motion is noted for the balance.
     template <bool Audit>
     void after_tail(int s) noexcept BDSM_NONBLOCKING {
       piano->captures_.cluster[static_cast<std::size_t>(s)].caught = piano->catch_hammers(base + s);
     }
+    /// The sample is over for the cluster: what the others need of it goes into the captures.
     template <bool Audit>
     void at_sample_end(int s) noexcept BDSM_NONBLOCKING {
       piano->template capture_sample<Audit>(*this, s);
     }
+    /// The trailing unit's part of sample s: the network and the microphones, from the captures.
     template <bool Audit>
     void trail(int s) noexcept BDSM_NONBLOCKING {
       piano->template trail_sample<Audit>(*this, s);
     }
+    /// All the job's samples are through: their balances and recordings, in order.
     template <bool Audit>
     void after_job(int samples) noexcept BDSM_NONBLOCKING {
       piano->template close_job<Audit>(*this, samples);
@@ -1965,6 +2089,7 @@ class Piano {
   DamperDriver<T> dampers_;           ///< the dampers, by control-layer index
   BoardInBlocks board_blocks_;        ///< the board in blocks (built where the spec asks for it)
   mutable Blocks blocks_;             ///< the strings in blocks; mutable: a query may have to settle them
+  BlockJobs block_jobs_;              ///< a stretch of them shared among threads
   ControlLayer control_;              ///< MIDI, pedals, ticks
   CaseNoise<T> case_;                 ///< the case and the action's impacts
   Key keys_[kKeys];                   ///< the keys

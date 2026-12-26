@@ -151,7 +151,8 @@ struct PianoSpec {
   /// rt::JobPlan::kMaxParticipants. 0, the default: none; the piano steps on the thread that calls it and
   /// keeps no memory for jobs. It changes no bit of the output, only who computes it.
   int max_participants = 0;
-  /// How many pieces the board's passes are cut into for them (assembly_process.hpp). 1 and 1: whole.
+  /// How many pieces the board's passes are cut into for them (assembly_process.hpp). 1 and 1: whole. In
+  /// blocks the board goes along with the bridge, on one thread, whatever stands here.
   BoardRanges board_ranges;
   /// The strings go in blocks of 16 samples (ADR-0017; piano.hpp, "In blocks"): much less work, and a sound
   /// that differs in the last digits only. Off, the default: sample by sample. Not on a full board, nor below

@@ -6,7 +6,8 @@
   decided on 2026-12-23. Later that day 3.2, 3.6 and test 14 were brought up to date with measurements on a second
   recorded grand and with the computed board of a concert grand (ADR-0010). No decision changed. On 2026-12-24 the
   owner moved the microphones forward into M3, because playing live comes first. Section 7 has the note; where the text
-  says M4 or M4b for what the note names, read M3.
+  says M4 or M4b for what the note names, read M3. Section 13, of 2026-12-25, says how these microphones follow the hand
+  and what they cost.
 - Scope: what a virtual microphone reads and which kinds the piano offers; how the board's sound reaches it past the
   lid, the rim and the floor; how microphones and lid change while notes ring; the form in which the running program
   computes all this. M4 is the next milestone of DESIGN.md. M10 is a late one, which brings a board computed from its
@@ -88,6 +89,9 @@ little more than ADR-0012 wants to allow. On three cores two microphones just fi
 of section 4.5. The listed places take 3 GB on the disk. The sound comes 1.5 ms after the string at the earliest,
 which is the time it needs for half a metre. At the end of M4 ADR-0009 adds a third force per string, the pull along
 its length. The first line of the table then grows by half at most.
+
+The microphones that you play with in M3 take less, 16 % of a core for one and 31 % for four, and need no listed places
+(section 13).
 
 ## 2. What a microphone reads
 
@@ -553,6 +557,9 @@ next to nothing, because the last layer takes only a twentieth of the work, and 
 A render can also go the other way and filter every string by itself throughout. For four microphones that takes 90 %
 of a core, and only the error of the cut is left.
 
+For M3 there is a better way than any of these (section 13). On the live board of ADR-0012 four microphones take 31 %,
+and a single partial is typically right to 0.3 dB up to 9 kHz.
+
 ## 5. Changes while notes ring
 
 | You change | What the program does | You hear it |
@@ -592,7 +599,8 @@ and not at all 2 m away, and even its Doppler shift is there. For the highest oc
 strings needs steps of about 3 mm. Live, a free movement has to wait for the responses of each new place. From M4b on
 a microphone that you drag is heard at its new place about ten seconds after you let it go, or perhaps half a minute
 while the piano plays and needs the same cores. A path drawn beforehand can be rendered offline in steps as small as
-you like.
+you like. (With the filters of section 13 the microphones of M3 do not wait. They follow the hand by about a tenth of a
+second.)
 
 No string and no mode is touched in any of these cases, so the notes go on ringing. When another board takes the
 strings over (ADR-0014), the filters follow by the same path, one pair after the other. The old filter and the new one
@@ -664,7 +672,7 @@ every arrival and open data for the ears.
 **Note, 2026-12-24.** The microphones belong to M3 now. Asked whether playing live should come first, the owner
 answered: "yes, live should be the priority with mics, full soundboard, and air included". So M3 brings up to four
 microphones that can be moved while one plays, with their kinds and patterns, beside the live board of ADR-0012. How a
-moved microphone is heard at once is being worked out, and section 5 will get the numbers. The rest stays where it was:
+moved microphone is heard at once is in section 13. The rest stays where it was:
 the other four microphones, the four states of the lid and the outputs of their own in M4, any angle of the lid in M4b.
 What follows is the plan as it was accepted on 2026-12-23.
 
@@ -867,6 +875,170 @@ place. The solution of one lid angle takes 4 to 8 GB on the disk.
 
 *We recommend (a), because every host handles stereo outputs.* The answer changes the plug-in's outputs, which hosts
 remember with a project, so it should be settled once.
+
+## 13. The microphones that you play with (M3)
+
+Added on 2026-12-25. On 2026-12-24 you put playing live first, "with mics, full soundboard, and air included", so the
+microphones come in M3, on the live board of ADR-0012. This section says how, and what they cost. It has been tried
+with programs beside the engine, and the filters are written for the core. They are not in the engine yet. Nothing
+that was decided above changes. A render keeps the filters of section 4, one for every string.
+
+### 13.1 In short
+
+You take a microphone with the mouse and move it, and you hear it move. Its new sound follows the hand by about a
+tenth of a second, and while you go on dragging the filters are made anew ten to twenty times a second. A change of
+its kind, its pattern or its aim takes the same way and as long. A microphone can stand anywhere within five metres of
+the piano, over the strings, beside it, in the audience or under the board, but not nearer than 8 cm to a surface.
+
+| | One microphone | Four |
+| --- | --- | --- |
+| while they stand still, for each sample on one core | 3.3 to 3.6 µs | 6.5 µs |
+| the same as a share of a performance core at 48 kHz | 16 to 17 % | 31 % |
+| while one of them moves, more on the audio threads | 1.1 µs | 0.6 to 1.3 µs |
+| and on one thread in the background, for each new place | 36 to 56 ms | 36 to 56 ms |
+
+Filters and builder were timed on this ADR's machine on 25 December while other programs kept it busy. Each number is
+the fastest of many rounds, for the builder the sum of its parts' fastest. With the filters of section 4 one microphone
+took 6.7 µs and four took 12.2 µs, and a new place took ten seconds on eight cores.
+
+### 13.2 Fewer filters
+
+Section 4 filters the force of each string by itself, up and down and across, because close neighbours on the bridge
+do not sound quite alike in the top octaves. The live board gathers the forces of all strings onto 184 points of the
+two bridges before it does anything else with them (ADR-0012, 3.2). The microphones take them from there.
+
+The bridges cannot move in 184 different ways at every pitch. Below 300 Hz the board swings in a few large waves, and
+26 patterns describe how its bridges move, up and down and across, to within a hundredth. At 1 kHz it takes 43 of
+them, at 4 kHz 88 and at 14 kHz 176. We put the patterns in this order, so that whatever is low needs the first few
+only. The filters begin with all 176. After 5 ms the highest tones have died away and 144 are enough, after 21 ms 96,
+and after 0.16 s 48.
+
+The price is paid at the very top. The patterns leave out −40 dB of what a string does at 4 kHz, −25 dB at 9 kHz and
+−14 dB at 13 kHz. The strings' own sound (3.5) suffers most, since it differs from string to string. It counts only
+close to the strings and above 8 kHz, where the octave of 16 kHz loses up to 5 dB without it. The live version leaves
+it out for now, and a render has it.
+
+### 13.3 A table in a twentieth of a second
+
+What takes time when a microphone moves is not the filtering but the making of the filters. They say what one newton in
+each pattern brings to the microphone at every frequency, over board, lid, rim and floor. The exact way solves the air
+anew for the new place and takes ten seconds. Four observations make it fast enough to follow a hand.
+
+**Below 2 kHz the air can be solved once for all places.** One solution of the boundary elements, with the board as the
+source, holds the pressure on all surfaces, and from that the sound at any place follows by a sum. Most of such a
+solution is of no use to a microphone. At 500 Hz the elements tell 190 motions of the board apart. What reaches the
+air, as strong as the strings drive it, are combinations of 37 only. At 1 kHz there are 100 of them, and at 2 kHz 340.
+And a few centimetres away from the surfaces, one to three thousand point sources on lid, rim and board give the same
+sound as 20,000 elements. Together this leaves 200 MB for one state of the lid. A new place costs a sum over the point
+sources, 7 to 8 ms in all.
+
+**Above 2 kHz the straight ways can be found as areas and not point by point.** Seen from the mirror image of the
+microphone behind lid, rim or floor, all ways to the board form a cone. Where it meets the board it cuts out a polygon,
+less the shadows of what stands in between. For a microphone over the strings under the open lid there are 300 such
+polygons. Each small piece of the board, one or two centimetres wide, then has a short list of arrivals, with a time
+and a strength for each. One Fourier transform for each piece turns the list into frequencies.
+
+**From one place the board shows only a little of itself.** At a high frequency any motion of the board can be split
+into waves of up to 8,600 kinds, each with a number of half waves along the board and another across it. What a newton
+in each pattern does to each kind never changes, so it is worked out once and kept, in 500 MB. But a microphone hears
+strongly only those kinds whose sound happens to run its way. As soon as the program knows the pressure on the board it
+sees which ones these are. One or two thousand of them bring all but a hundredth of the energy, and only those are
+multiplied.
+
+**The slow tones ring by themselves.** Below 3 kHz a mode of the board rings longer than such a calculation can hold.
+There the 276 modes are stepped one by one, each driven by what the air makes of it, and what they still do after a
+sixth of a second goes straight into the last blocks of the filters.
+
+| Where the time goes, for a cardioid 30 cm above the board | at rest | while the hand moves |
+| --- | --- | --- |
+| the straight ways as polygons, and the pieces of the board that they cover | 2.7 ms | 2.7 ms |
+| the lists of arrivals | 15.6 | 13.5 |
+| their Fourier transforms | 10.0 | 5.3 |
+| from the pieces of the board to its waves | 21.5 | 11.7 |
+| from the waves to the patterns | 22.0 | 8.3 |
+| below 2 kHz: the air's sources, the modes and what they still ring | 9.6 | 9.4 |
+| all of it joined, cut into blocks and transformed | 5.6 | 5.3 |
+| together | 87 ms | 56 ms |
+
+Farther away there are fewer ways. On the open side, 1.2 m from the piano, the two sums are 69 and 45 ms, and 1.4 m out
+on the other side, behind the lid, 56 and 36.
+
+### 13.4 How right it is
+
+We compared these filters with the exact ones of section 4 at the ten places of this ADR, for the middle string of
+every key, as an omni, a cardioid and two real kinds. The comparison uses the board of this ADR, for which the exact
+filters exist. The error is the difference of the two sounds against the exact one, for a typical string.
+
+| At rest | 80 to 350 Hz | to 1.4 kHz | to 2.8 kHz | to 5.6 kHz | to 9 kHz | to 11.3 kHz |
+| --- | --- | --- | --- | --- | --- | --- |
+| over the strings | −37 dB | −36 | −31 | −29 | −24 | −17 |
+| beside and in front, up to 5 m | −38 dB | −33 | −30 | −26 | −22 | −15 |
+| at the player's head | −37 dB | −33 | −27 | −26 | −21 | −15 |
+| under the board | −33 dB | −34 | −31 | −29 | −26 | −18 |
+| level of a single partial, typically off by | 0.1 dB | 0.1 | 0.1 | 0.2 | 0.3 | 0.8 |
+| and one in ten by more than | 0.4 dB | 0.4 | 0.5 | 0.7 | 1.2 | 2.8 |
+| level of a third of an octave, typically off by | under 0.1 dB | under 0.1 | under 0.1 | under 0.1 | 0.1 | 0.3 |
+
+For comparison, above 2 kHz the exact filters themselves are 1 to 4 dB off at a single partial, because straight lines
+do not bend round edges (3.2). So we do not expect you to hear a difference between a live microphone at rest and a
+render of the same take, except for what 13.2 leaves out.
+
+While the hand moves the builder takes fewer frequencies and fewer waves. Up to 3.7 kHz the sound is as right as at
+rest. Above, the error is −12 to −17 dB up to 5.6 kHz and −10 to −14 dB up to 9 kHz, which puts a single partial
+typically 1 to 1.5 dB off and a third of an octave 0.2 to 0.5 dB. At the player's head, where little treble arrives
+straight from the board, the error above 3.7 kHz is nearly as large as the sound, and a third of an octave is about 2 dB
+off. As soon as the hand rests the program makes the better table and fades it in.
+
+### 13.5 While the hand moves
+
+Every new table is faded in over 20 ms, and meanwhile the microphone is computed twice. Each layer of the filters goes
+over at its own next block. The first one does so after 1.3 ms at the latest, and the last one, which holds only the
+low ringing, after 75 ms. There is no waiting for the longest block any more (section 5). If places come faster than
+tables, the builder takes the newest and forgets the others.
+
+A table holds the sound from the first arrival on. The way from the board to the microphone is a delay behind the
+filters, and it glides from place to place as section 5 has it. So the two tables of a fade are in step, and the
+treble does not thin out in between as it would if two sounds with different delays were mixed. What one hears of the
+way itself is the small bend of the pitch that a moving microphone really has. When the hand is faster than 0.6 m in a
+second, the delay fades instead of gliding. The sound leaves the filters 1.7 ms after the string at the earliest, where
+section 4 has 1.5.
+
+The builder is a thread of its own and does not belong to the audio threads. A late table is a late change and never a
+gap in the sound. It reads some hundreds of megabytes for every table, so it should run on the Mac's efficiency cores,
+which have a cache of their own. There a table takes 107 to 157 ms on one core while the hand moves and 190 to 290 ms
+at rest. Its work comes in pieces that do not depend on each other, so two or more of these cores can share it. Then
+the tenth of a second of 13.1 is within reach. That has still to be measured.
+
+### 13.6 What M3 has and what it leaves
+
+| M3 | M4 and later |
+| --- | --- |
+| up to four microphones, anywhere, movable while notes ring | eight |
+| the kinds of 2.3 that hang in the air, with any pattern and aim | the averaging over a wide diaphragm; the boundary and the contact microphone |
+| the lid on its long stick | its other three states, then any angle: a file of 200 MB for each, and about an hour of the solver |
+| the main stereo output | an output for each pair |
+| the board's sound | the strings' own sound in the live filters |
+
+The listed places of section 6 stay as a menu, but nothing has to be computed for them beforehand. The 3 GB on the
+disk and the quarter of an hour at the first start fall away. In their place there is one file for the board, 500 MB,
+and one for each state of the lid, 200 MB. Another board needs a file of its own, which is made together with its
+table.
+
+### 13.7 Tests
+
+T31 (section 9) holds for these filters too, with the limits of 13.4 in place of those of its first test, and its
+eighth for a place that moves under a held chord. New are three more. A table made twice from the same request is the
+same to the last bit, on however many threads. While the hand moves a table is there within 0.1 s on one performance
+core of the reference machine. And the builder allocates nothing and takes no lock once the microphones have been set
+up.
+
+### 13.8 A fault found on the way
+
+The program for the straight ways (`bem/rays.cpp`) had lost most of those that run to and fro between the lower side of
+the board and the floor, because it looked at the floor only every five metres. With all of them the octaves above 2
+kHz are 0.1 to 0.4 dB louder beside and in front of the piano and 1 to 2 dB at the player's head. Over the strings and
+at 5 m nothing changes. A single key at a single frequency moves by about 1 dB. The levels in section 3 are from
+before, and these differences are smaller than what they are used for.
 
 ## Notes and sources
 
