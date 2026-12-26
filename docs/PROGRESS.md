@@ -192,6 +192,52 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The microphones that one plays with, in the core, and the tool that makes their files (ADR-0007, section 13) — PR #103, #100
+
+One takes a microphone with the mouse, moves it while notes ring, and hears it move. The part of this that runs in the core is there now, and
+the program that makes the two files which it reads. No scene and no plug-in plays through it yet. The engine session's pull request #113 lets the
+live piano play through it, on the live board's threads; after that the plug-in gets the piano round which one drags it.
+
+**What** (`core/include/bdsm/`, `tools/bdsmtools/`):
+- *`output/mic_filters.hpp`*: the forces on the bridges become up to eight microphones' sound. A new table fades in within 20 ms while notes ring.
+  The work comes in units of about 5 us that any thread can take, because the board's modes go first on those threads, every 83 us.
+- *`output/mic_builder.hpp`*: makes the table for any place, aim, pattern and kind of microphone, on threads in the background that share it.
+- *`output/mic_placer.hpp`*, *`mic_level.hpp`*, *`rt/newest.hpp`*: what the plug-in talks to. It takes places as fast as a mouse gives them,
+  never waits, and forgets all but the newest. While the hand moves it makes quick tables, and a better one as soon as the hand rests. It makes
+  every microphone as loud as one at 1 m, if one wants that (section 6; it is the default).
+- *`mics/make.py`*: from a board, its live table and the solved air to the builder's two files. For the instrument's own board these have 670 and
+  217 MB (`artifacts/adr0007/microphones/`, not in the repository).
+
+**Numbers** (the least of many runs under the lock, load 8 to 30):
+
+| | one microphone | four |
+| --- | --- | --- |
+| filters on one core, a sample at 48 kHz (20.8 us long) | 2.8 to 3.0 us | 5.0 to 5.8 us |
+| ... while one moves / all four | 3.0 to 3.4 us | 5.3 to 5.8 / 5.6 to 6.2 us |
+| units in a round of 64 samples, and 99 of 100 of them are shorter than | 105, 5.7 us | 161, 6.5 us |
+| the longest | 6.6 us | 9.2 us |
+
+Before the work was cut into units one microphone took 3.3 us and four 5.9, and the longest piece 150 us. In the whole live piano, with four threads
+for the strings and four for the board, the audio thread takes 0.2 to 0.5 us a sample more with microphones, with one as much as with four: 16.1
+instead of 15.7 us at rest with the dampers down, 12.3 instead of 11.9 with the pedal, 17.7 instead of 17.4 in the two buffers of a hard blow
+(the engine session, for #113).
+
+| a table, 30 cm over the board | one thread | two | three | four |
+| --- | --- | --- | --- | --- |
+| while the hand moves, performance cores / efficiency cores | 52 / 138 ms | 27 / 71 | 22 / 52 | 16 / 46 |
+| at rest | 75 / 204 ms | 45 / 107 | 34 / 77 | 28 / 80 |
+
+A program that drags a microphone, a new place every 8 ms, gets 15 tables a second from four threads in the background, and the sound is 72 ms behind the
+hand in the median. For the instrument's own board a table takes 80 ms at rest and 54 while the hand moves, on one performance core.
+
+**How right:** against the exact filters as in the entry of 25 December or a little better. The level told from a table is off by 0.7 dB rms and 1.3 at worst
+against a passage of piano music at twenty places, as omni and cardioid.
+
+**Tests:** fourteen programs in C++ and forty in Python against direct calculations. Of the planted faults 48 of 48 were found in the builder, 39 of 39 in the
+placer, 48 of 50 in the filters (the other two do no harm) and 42 of 42 in the tool. All jobs on GitHub passed for both pull requests, but for one of
+#103's: the Python tests on the Mac got no machine and ran here, 1196 passed.
+
+**Left out live, for now:** the strings' own sound (the octave of 16 kHz close over the strings), the averaging over a wide diaphragm, the lid's other states.
 ### ADR-0010, step 1: a soundboard computed from its shape and its wood, and its table for the engine — PR #102
 
 `tools/bdsmtools/body` calculates a soundboard from what one can measure on it with a ruler and look up in a table of woods: the outline
