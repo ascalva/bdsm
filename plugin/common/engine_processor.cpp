@@ -200,16 +200,17 @@ EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& p
   }
 }
 
-/// First the timer stopped under its lock, so that no callback runs; then the timer itself, which may have to
-/// be deleted on the message thread.
+/// Stopped under its lock: no callback runs any more, and none begins.
+void EngineProcessor::end_watch() {
+  const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after a callback that runs
+  watch_->stopTimer();
+  watch_->owner = nullptr;
+}
+
+/// The timer itself may have to be deleted on the message thread, where one more callback may be about to
+/// begin. (If JUCE has no message thread there is none, the call is refused, and the timer goes here.)
 EngineProcessor::~EngineProcessor() {
-  {
-    const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after a callback that runs
-    watch_->stopTimer();
-    watch_->owner = nullptr;
-  }
-  // One more callback may be about to begin: then the timer must be deleted where it would run. (If JUCE has
-  // no message thread there is none, the call is refused, and the timer goes here.)
+  end_watch();
   if (!juce::MessageManager::existsAndIsCurrentThread()) {
     juce::MessageManager::callAsync([last = std::move(watch_)] {});
   }
