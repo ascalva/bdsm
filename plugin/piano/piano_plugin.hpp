@@ -10,7 +10,8 @@
 //            cannot be had the log says so.
 // ENFORCED:  test: tests/plugin/test_plugin.cpp (the state's schema and scene), test_plugin_pool.cpp (the
 //            environment), test_plugin_grand.cpp (the whole piano in the processor, whichever is chosen
-//            here, its soundboards and its microphones); review for a change.
+//            here, and its soundboards), test_plugin_mics.cpp (its microphones) and test_plugin_window.cpp
+//            (its window); review for a change.
 // SEE:       engine_processor.hpp (everything else the plug-in is); bdsm/engine/grand_piano.hpp and
 //            stub_piano.hpp (the two engines); plugin/identity.cmake (the names and codes hosts know it by).
 //

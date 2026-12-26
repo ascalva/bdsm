@@ -7,7 +7,7 @@
 //            gives them and the usual setup has them, bit for bit (JUCE writes no more places); a state
 //            without microphones, or with a part that cannot be read, gives the usual ones for that part, and
 //            never a number that is none; the names in the state keep their meaning once released.
-// ENFORCED:  test: test_plugin_grand.cpp ("... microphones in a project").
+// ENFORCED:  test: test_plugin_mics.cpp ("... in a project").
 // SEE:       mic_rig.hpp (the rig, and why it is no matter of the host's); state.hpp (the state around it);
 //            ADR-0007 6 (what each microphone has).
 //

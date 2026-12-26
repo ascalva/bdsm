@@ -1,10 +1,10 @@
 #pragma once
 // -- Plugin / Microphones' files: which two belong to a soundboard, and where they lie ----------------------
 // OBJECT:    MicFiles, the two files from which the movable microphones of one live soundboard are made,
-//            found in a folder and mapped into memory; MicFolder, where to look and what was found there.
+//            found in a folder and mapped into memory.
 // INVARIANT: files that were made for another soundboard are never taken; nothing is copied, written or
 //            fetched; a pair that has been found stays mapped as long as its MicFiles lives.
-// ENFORCED:  test: test_plugin_grand.cpp ("... movable microphones", "... microphones that cannot be had").
+// ENFORCED:  test: test_plugin_mics.cpp ("... a host hears them", "... files that cannot be had").
 // SEE:       grand_microphones.hpp (misfit(): whether two files belong to a soundboard);
 //            tools/bdsmtools/mics/make.py (who makes them); piano_plugin.hpp (who asks, and when).
 //
@@ -22,7 +22,9 @@
 // all programs that map the same file. The first microphone reads some 400 MB, from the disk if nobody has
 // used them lately.
 //
-// Where the folder is: a test's, or BDSM_PIANO_MIC_FILES (an absolute path), or
+// Where the folder is, the first of these: a test's; BDSM_PIANO_MIC_FILES in the environment (an absolute
+// path); the one that CMake was told of, for a build that stays on its machine (BDSM_MIC_FILES_DIR), if it is
+// there; the user's:
 //
 //   macOS   ~/Library/Application Support/BDSM/Microphones
 //   Linux   ~/.config/BDSM/Microphones
