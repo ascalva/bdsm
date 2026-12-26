@@ -153,6 +153,8 @@ class MicFilters {
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   /// How many microphones there are.
   [[nodiscard]] int mics() const noexcept { return mics_; }
+  /// How the tables are cut, once ready().
+  [[nodiscard]] const MicPlan& plan() const noexcept { return *plan_; }
   /// The samples of a tick (the overview).
   [[nodiscard]] int tick() const noexcept { return tick_; }
 

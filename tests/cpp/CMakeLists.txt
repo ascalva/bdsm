@@ -60,6 +60,8 @@ bdsm_add_test(test_mic_ways test_mic_ways.cpp)
 bdsm_add_test(test_mic_band test_mic_band.cpp)
 bdsm_add_test(test_mic_low test_mic_low.cpp)
 bdsm_add_test(test_mic_tables test_mic_tables.cpp)
+# How loud a microphone hears the piano, read from its table (mic_level.hpp).
+bdsm_add_test(test_mic_level test_mic_level.cpp)
 
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
@@ -82,6 +84,10 @@ bdsm_add_threaded_test(test_protocol test_protocol.cpp)
 bdsm_add_threaded_test(test_mic_filters_threads test_mic_filters_threads.cpp)
 # The builder of their tables, whose phases three threads share in one of its cases.
 bdsm_add_threaded_test(test_mic_builder test_mic_builder.cpp)
+# The box for the newest value (rt/newest.hpp), and what takes a hand's places from it and gives the filters their
+# tables (mic_placer.hpp): in one case each with several threads.
+bdsm_add_threaded_test(test_newest test_newest.cpp)
+bdsm_add_threaded_test(test_mic_placer test_mic_placer.cpp)
 
 # Tests of pools/ (bdsm::pools, header-only, outside the core). bdsm_test_executable's settings, with the
 # core linked once, through bdsm::pools: given directly as well, libbdsm_core.a lands twice on the link

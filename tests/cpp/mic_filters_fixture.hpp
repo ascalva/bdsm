@@ -110,7 +110,8 @@ inline double held(const MicPlan& plan, int j, int a) {
   return 1.0;
 }
 
-/// The table of a response: each part's samples transformed, all bins (the plan must cut none).
+/// The table of a response: each part's samples transformed, as many bins as the part has. It is the whole
+/// response if the plan leaves none out.
 inline std::vector<double> table(const MicPlan& plan, const std::vector<double>& h) {
   std::vector<double> t(plan.numbers());
   for (int j = 0; j < MicPlan::kLayers; ++j) {
@@ -120,7 +121,6 @@ inline std::vector<double> table(const MicPlan& plan, const std::vector<double>&
     REQUIRE(fft.init(memory, l.size) == Status::ok);
     std::vector<double> x(at(l.size) * kLanes), re(at(l.all_bins()) * kLanes), im(re), work(fft.work());
     for (int p = 0; p < l.parts; ++p) {
-      REQUIRE(l.bins[at(p)] == l.all_bins());
       for (int g = 0; g < l.groups; ++g) {
         std::fill(x.begin(), x.end(), 0.0);
         for (int i = 0; i < l.hop; ++i)
@@ -129,7 +129,7 @@ inline std::vector<double> table(const MicPlan& plan, const std::vector<double>&
             x[at(i * kLanes + q % kLanes)] = held(plan, j, a) * h[at(a) * at(kPatterns[0]) + at(q)];
           }
         fft.forward(x.data(), re.data(), im.data(), work.data());
-        for (int k = 0; k < l.all_bins(); ++k)
+        for (int k = 0; k < l.bins[at(p)]; ++k)
           for (int i = 0; i < kLanes; ++i) {
             t[plan.at(j, p, k, g) + at(i)] = re[at(k * kLanes + i)];
             t[plan.at(j, p, k, g) + at(kLanes + i)] = im[at(k * kLanes + i)];
@@ -197,6 +197,8 @@ struct Filters {
         spec(make(b, mics, tables, split)),
         memory(MicFilters::required_bytes(spec)) {
     REQUIRE(filters.init(memory, spec) == Status::ok);
+    for (int j = 0; j < MicPlan::kLayers; ++j)
+      for (const int bins : plan.layer(j).bins) REQUIRE(bins == plan.layer(j).all_bins());
   }
   /// A response of 0.31 s that no layer cuts in frequency.
   static MicPlan::Spec cut() {

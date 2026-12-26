@@ -119,6 +119,12 @@ class MicBuilder {
   Status init(Arena& arena, const ModeTable& board, const ModeTable& air, const MicPlan& plan) noexcept;
   /// init() has succeeded.
   [[nodiscard]] bool ready() const noexcept { return plan_ != nullptr; }
+  /// What the tables are cut by, once ready().
+  [[nodiscard]] const MicPlan& plan() const noexcept { return *plan_; }
+  /// The board's length along x, from its front edge to the tail [m].
+  [[nodiscard]] double long_m() const noexcept { return long_m_; }
+  /// Its width along y, from the bass side to the side at which the lid opens [m].
+  [[nodiscard]] double wide_m() const noexcept { return wide_m_; }
   /// How many patterns each layer of the filters should take for this board: for MicPlan::Spec.
   [[nodiscard]] static std::array<int, MicPlan::kLayers> patterns(const ModeTable& board) noexcept;
   /// Bytes of scratch, at a multiple of 64, that a thread needs for any piece.
