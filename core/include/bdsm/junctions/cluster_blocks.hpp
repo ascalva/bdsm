@@ -102,14 +102,16 @@
 // In and out. enter() reads every string's partials from its bank, as seen from its end, the body's modes,
 // the felts' distances and the hammers that are in flight; leave() writes all of it back and has the strings'
 // ends move with the bridge again (their speeds: that is Cluster::sync_boundaries; their places are the
-// rows').
+// rows'). Three things the cluster has to be told by whoever plays: the dampers' strengths, the law of a felt
+// that strike() has been given, and what it wants to know of a hammer's own place, which nothing here needs.
 //
 // What may move. The body, the strings, and each hammer that can strike in here: a body of one mode without a
-// spring, free to fly, with a felt on one to three strings that move in two directions each, all struck at
-// the same place, which keep the touches there (read_hammer). Everything else that a cluster can hold has to
-// be at rest: other banks, known efforts, staged changes of strings; enter() refuses while it is not. Of a
-// hammer that cannot strike in here enter() asks that it stands still, and that its felt is open and stays
-// open is the caller's to know. While the motion is in here, nobody may step the cluster.
+// spring, free to fly, with one felt that lies on one to three strings, which move in two directions each,
+// are struck at the same place and keep the touches there; it touches nothing else, and no other hammer
+// strikes these strings (read_hammer, build_keys). Everything else that a cluster can hold has to be at rest:
+// other banks, known efforts, staged changes of strings; enter() refuses while it is not. Nobody follows a
+// hammer that rests: that its felts are open and stay open is the caller's to know. While the motion is in
+// here, nobody may step the cluster.
 //
 // Dampers. A string under its damper has tables of its own (BlockDampedString), which hold the felt's answer
 // as well; lifted, it goes as a free one. enter() reads which of the two it is and how hard the felt presses.
@@ -148,6 +150,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <type_traits>
 
@@ -263,8 +266,9 @@ class ClusterBlocks {
     return BlockKey<B>::required_bytes(size);
   }
   /// Arena bytes for everything else: `strings` strings, `felts` contacts of hammers (the sub-stepped keys'
-  /// included), on `rows` rows of a body with `ports` ports, and `keys` hammers that can strike in blocks.
-  /// init() takes these, string_bytes() of every string and key_bytes() of every such hammer, exactly.
+  /// included), on `rows` rows of a body with `ports` ports, and `keys` hammers that are made as the overview
+  /// says ("What may move"), whether their strings turn out to keep their touches or not. init() takes these,
+  /// string_bytes() of every string and key_bytes() of every such hammer, exactly.
   static std::size_t fixed_bytes(int strings, int felts, int rows, int ports, int keys) noexcept {
     const std::size_t n = at(strings), r = at(padded(rows));
     return Arena::bytes_for<BlockString<B>>(n) + Arena::bytes_for<BlockDampedString<B>>(n) +
@@ -278,7 +282,8 @@ class ClusterBlocks {
   /// Makes the tables of every string of `cluster`, which is prepared, and of its bridge on `body`, which has
   /// been built from the cluster's one host bank. No motion is read (enter() does that). out_of_reach_m: by
   /// how much more than it is the owner makes a felt's distance in the cluster while the felt cannot touch,
-  /// so that the step leaves it alone (Piano::kAwayM); 0 if it does no such thing.
+  /// so that the step leaves it alone (Piano::kAwayM), 0 if it does no such thing. enter() takes every felt
+  /// that is more than half of it away for one that is held so.
   ///
   /// invalid_argument for a cluster that blocks cannot take (the overview's "Not here"; a string on no row; a
   /// damper that does not keep its touches, which is solved together with the bridge, or one on a string of
@@ -332,9 +337,11 @@ class ClusterBlocks {
     return Status::ok;
   }
 
-  /// Not ready() any more, until the next init(): the cluster or the arena is about to go.
+  /// Not ready() any more, until the next init(): the cluster or the arena is about to go, or has gone, so
+  /// nothing in it is written any more.
   void release() noexcept {
     ready_ = false;
+    keys_ = 0;
     drop();
   }
   /// init() has succeeded.
@@ -344,9 +351,10 @@ class ClusterBlocks {
   // In and out
   // =========================================================================================================
 
-  /// Takes the motion over from the cluster as it stands between two steps. False, changing nothing, if a
-  /// hammer moves (or will, from a spring that is drawn), or a known effort or a change of a string waits for
-  /// the next step (Cluster::apply_host_updates makes the change at once).
+  /// Takes the motion over from the cluster as it stands between two steps. False, changing nothing, if
+  /// something moves that cannot go on in here, or will, from a spring that is drawn (the overview's "What
+  /// may move"; a hammer in flight through felts of different laws is such a thing), or a known effort or a
+  /// change of a string waits for the next step (Cluster::apply_host_updates makes the change at once).
   /// O(partials), and for a damper whose strength has changed since it was last in here its answers
   /// (BlockDampedString::set_strength). Audio thread.
   bool enter() noexcept BDSM_NONBLOCKING { return enter(*cluster_); }
@@ -424,12 +432,14 @@ class ClusterBlocks {
     }
     for (int i = 0; i < spines_; ++i) key_[at(spine_[at(i)])].due = false;
     body_->stop();
+    begun_ = false;  // the block that enter() had begun, if no sample has been taken since
     at_an_edge();
   }
 
   /// Gives the motion back to the cluster, which goes on from here by itself. Nothing if it is not in here.
-  /// The strength of a damper that moved meanwhile is not the cluster's to learn here: whoever moved it
-  /// commits it there as well. O(partials), inside a block stop()'s work more. Audio thread.
+  /// The strength of a damper that moved meanwhile and the law of the felt that a hammer was thrown with are
+  /// not the cluster's to learn here: whoever set them commits them there as well. O(partials), inside a
+  /// block stop()'s work more. Audio thread.
   void leave() noexcept BDSM_NONBLOCKING {
     if (!inside_) return;
     stop();
@@ -527,6 +537,8 @@ class ClusterBlocks {
       key.speed = speed, key.first = missed, key.law = felt;
     } else {
       if (!key.in) go_in(key, m_);
+      for (int s = 0; s < key.spine.strings(); ++s)
+        (void)key.spine.set_strength(s / kDirections, s % kDirections, 0.0);
       set_off(key, speed, missed, felt);
     }
     return key.spine.kinetic(speed) - before;
@@ -611,8 +623,9 @@ class ClusterBlocks {
   [[nodiscard]] double string_energy(int s) noexcept BDSM_NONBLOCKING {
     return energy_of(member_[at(where_[at(s)])]);
   }
-  /// How fast string s moves at its interior port `port` [m/s] (CBString::flow_end). O(the string's partials)
-  /// as string_energy().
+  /// How fast string s moves at its interior port `port` [m/s], at the end of the last sample
+  /// (CBString::flow_end; on a sub-stepped string that one goes by the mean speed of the string's end in the
+  /// sample, so it lacks half of the end's last move). O(the string's partials) as string_energy().
   [[nodiscard]] double port_speed(int s, int port) noexcept BDSM_NONBLOCKING {
     Member& m = member_[at(where_[at(s)])];
     (void)walk_to(m, m_);
@@ -630,11 +643,21 @@ class ClusterBlocks {
       const Felt& f = felt_[at(i)];
       const Cluster<T>& own = holder_of(*cluster_, f.group);
       if (f.contact != contact || &own != &holder) continue;
-      if (f.key < 0 || !key_[at(f.key)].in) return open_by(f) + closed_now(own, f) - f.held;
-      const Key& key = key_[at(f.key)];  // a hammer that is near knows its distance itself
-      int c = 0;
-      while (key.felt[at(c)] != i) ++c;
-      return key.spine.compression(c) - f.held;
+      if (f.key < 0) return f.gap + closed_now(own, f);
+      const Key& key = key_[at(f.key)];
+      if (key.in) {  // a hammer that is near knows its distance itself
+        int c = 0;
+        while (key.felt[at(c)] != i) ++c;
+        return key.spine.compression(c) - f.held;
+      }
+      double d = open_by(f) + closed_now(own, f);
+      if (key.start == Key::Start::thrown) {  // since the last sample: as BlockKey::strike will place it
+        double nearest = -std::numeric_limits<double>::infinity();
+        for (int c = key.first; c < key.spine.felts(); ++c)
+          nearest = std::fmax(nearest, open_by(felt_of(key, c)) + closed_now(own, felt_of(key, c)));
+        d -= nearest + 2.0 * T_ * key.speed;
+      }
+      return d - f.held;
     }
     return 0.0;
   }
@@ -899,7 +922,8 @@ class ClusterBlocks {
   };
   /// Reads bank b of `home`, which is the cluster (group -1) or its sub-stepped group's fast one, as a
   /// hammer: a free body of one mode, whose one to three felts each lie on one string that moves in two
-  /// directions, all at the same interior port, and which touches nothing else. False if it is anything else.
+  /// directions, all at the same interior port, and which touches nothing else. False if it is anything else,
+  /// or if its strings take more small steps than a struck string's tables can (kMaxTouchSteps).
   [[nodiscard]] bool read_hammer(const Cluster<T>& home, int group, int b, Reading& r) const noexcept {
     const ModalBank<T>& bank = *home.banks_[at(b)];
     if (&bank == bank_ || bank.modes() != 1 || bank.stiffness(0) != 0.0 || bank.delta(0) != 0.0) return false;
@@ -908,15 +932,15 @@ class ClusterBlocks {
     for (int f = 0; f < static_cast<int>(felt_.size()); ++f) {
       if (felt_[at(f)].group != group) continue;
       const auto& contact = home.contacts_[at(felt_[at(f)].contact)];
-      int on = 0, strings = 0;  // terms on this bank, and on strings
+      int on = 0, askew = 0, strings = 0;  // terms on this bank, as a hammer has them or not, and on strings
       const int c = r.size.felts;
       for (int t = 0; t < contact.count; ++t) {
         const Term& term = home.terms_[at(contact.first + t)];
         const auto& p = home.ports_[at(term.port)];
-        if (p.kind == 0 && p.owner == b && term.coeff == 1.0 && bank.weight(p.port, 0) == 1.0) ++on;
+        if (p.kind == 0 && p.owner == b) ++(term.coeff == 1.0 && bank.weight(p.port, 0) == 1.0 ? on : askew);
       }
-      if (on == 0) continue;
-      if (on != 1 || contact.count != 1 + kDirections || c == Key::kFelts) return false;
+      if (on + askew == 0) continue;
+      if (on != 1 || askew > 0 || contact.count != 1 + kDirections || c == Key::kFelts) return false;
       for (int t = 0; t < contact.count; ++t) {
         const Term& term = home.terms_[at(contact.first + t)];
         const auto& p = home.ports_[at(term.port)];
@@ -928,6 +952,7 @@ class ClusterBlocks {
         const Member& m = member_[at(k)];
         const int s = c * kDirections + strings;
         if (s > 0 && (m.steps != r.size.steps || string->dashpot_points() != r.size.points)) return false;
+        if (m.steps > kMaxTouchSteps) return false;
         r.size.steps = m.steps;
         r.size.points = string->dashpot_points();
         r.size.partials[at(s)] = string->bank().modes();
@@ -954,8 +979,8 @@ class ClusterBlocks {
         if (read_hammer(home, g, b, r)) f(home, b, r);
     }
   }
-  /// The keys (Key), and their tables. A hammer whose strings do not keep their touches gets none that is
-  /// built: it cannot strike in here (can_strike).
+  /// The keys (Key), and their tables. A hammer whose strings do not keep their touches, or belong to another
+  /// one already, gets none that are built: it cannot strike in here (hammer_of).
   Status build_keys(Arena& arena) noexcept {
     int n = 0;
     each_hammer([&n](const Cluster<T>&, int, const Reading&) noexcept { ++n; });
@@ -977,6 +1002,8 @@ class ClusterBlocks {
         r.unison[at(s / kDirections)].row[at(s % kDirections)] = q;
       }
       if (status = key.spine.init(arena, r.size); status != Status::ok) return;
+      for (int s = 0; s < r.size.felts * kDirections; ++s)
+        if (string_of(key, s).key >= 0) return;
       const std::span<const typename BlockKey<B>::template Unison<T>> unison(r.unison.data(),
                                                                              at(r.size.felts));
       if (key.spine.build(unison, r.port, r.law, home.banks_[at(b)]->y0(0), T_) != Status::ok) return;
@@ -1011,7 +1038,8 @@ class ClusterBlocks {
         for (int n = 0; b != but && n < bank.modes(); ++n)
           moves = moves || bank.velocity(n) != 0.0 || bank.stiffness(n) * bank.position(n) != 0.0;
         for (int k = 0; moves && k < keys_; ++k)
-          if (key_[at(k)].group == group && key_[at(k)].bank == b && key_[at(k)].spine.built()) moves = false;
+          if (key_[at(k)].group == group && key_[at(k)].bank == b && key_[at(k)].spine.built())
+            moves = !one_law(home, key_[at(k)]);
         if (moves) return false;
       }
       return true;
@@ -1019,6 +1047,15 @@ class ClusterBlocks {
     if (c.staged_strings() > 0 || !still(c, -1, cluster_->hosts_[0].bank)) return false;
     for (int g = 0; g < c.n_groups_; ++g)
       if (!still(*c.groups_[at(g)]->fast(), g, -1)) return false;
+    return true;
+  }
+  /// All felts of a key's hammer have the same law in the cluster `home`, which holds them.
+  [[nodiscard]] bool one_law(const Cluster<T>& home, const Key& key) const noexcept BDSM_NONBLOCKING {
+    const ContactLaw& first = home.contact_law(felt_of(key, 0).contact);
+    for (int c = 1; c < key.spine.felts(); ++c) {
+      const ContactLaw& law = home.contact_law(felt_of(key, c).contact);
+      if (law.k != first.k || law.alpha != first.alpha || law.c != first.c) return false;
+    }
     return true;
   }
   /// The cluster that has the contacts of group g of c, or c's own for -1.
@@ -1256,7 +1293,8 @@ class ClusterBlocks {
 
   /// Key `key` takes its strings into the spine, in the block under way, `passed` samples of which are done:
   /// from their states at the block's start, through these samples again (BlockKey::enter, catch_up). Its
-  /// hammer is still at rest then, the dampers as they were in these samples.
+  /// hammer is still at rest then, the dampers as they were in these samples; at a block's edge as they are
+  /// from it on.
   void go_in(Key& key, int passed) noexcept BDSM_NONBLOCKING {
     // 1. The strings as they stood at the block's start.
     std::array<double, Key::kStrings> places{}, speeds{};
@@ -1264,10 +1302,10 @@ class ClusterBlocks {
       places[at(q)] = place0_[at(key.row[at(q)])], speeds[at(q)] = speed0_[at(key.row[at(q)])];
     for (int s = 0; s < key.spine.strings(); ++s) {
       Member& m = string_of(key, s);
-      const double c = m.form == Form::damped ? damped_[at(m.string)].strength() : 0.0;
+      const double was = m.form == Form::damped ? damped_[at(m.string)].strength() : 0.0;
       spine_of(key, s).abandon();  // a block that drop() left open would refuse the damper
       spine_of(key, s).copy_state(table_of(m));
-      (void)key.spine.set_strength(s / kDirections, s % kDirections, c);
+      (void)key.spine.set_strength(s / kDirections, s % kDirections, passed > 0 ? was : m.strength);
     }
     // 2. The key, which finds by how much the felts' distances from their strings differ; how far off the
     //    hammer is, a throw decides.
@@ -1291,10 +1329,8 @@ class ClusterBlocks {
     for (; i > 0 && spine_[at(i - 1)] > k; --i) spine_[at(i)] = spine_[at(i - 1)];
     spine_[at(i)] = k;
   }
-  /// The blow itself: the dampers off the strings, the hammer under way through its felt.
+  /// The blow itself: the hammer under way through its felt.
   void set_off(Key& key, double speed, int missed, const ContactLaw& felt) noexcept BDSM_NONBLOCKING {
-    for (int s = 0; s < key.spine.strings(); ++s)
-      (void)key.spine.set_strength(s / kDirections, s % kDirections, 0.0);
     key.spine.strike(speed, missed);
     (void)key.spine.set_felt(felt);
   }
