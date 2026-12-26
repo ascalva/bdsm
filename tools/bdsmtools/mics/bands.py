@@ -280,28 +280,37 @@ class BandAnswer:
         }
 
 
+def _of_a_group(
+    shapes: Shapes, motion: np.ndarray, freq_hz: np.ndarray, wanted: np.ndarray, cells: Cells
+) -> tuple[np.ndarray, np.ndarray]:
+    """What the functions `wanted` answer at a group's frequencies, (frequencies, patterns,
+    functions), and what each brings there, (frequencies, functions)."""
+    answer = board_answer(shapes, motion, freq_hz, wanted)
+    half_waves = shapes.face.half_waves[wanted]
+    sounds = [direct_sound(p, freq_hz, cells) for p in trial_places(shapes.face.sides_m)]
+    fields = np.array([cells.on_functions(s, half_waves) for s in sounds], np.complex64)
+    return answer, _brought(answer, fields)
+
+
 def work_out(shapes: Shapes, patterns: Patterns, band: Band) -> BandAnswer:
     """The board's half for a band (overview): group by group, all that could matter, the choice,
     and the bytes. Raises MicsError if the body's modes do not reach the band's top."""
     count = patterns.upto(band.edge_hz[3], TILE)
-    motion = patterns.motion[:count]
     wanted = candidates(shapes, band)
     half_waves = shapes.face.half_waves[wanted]
     cells = Cells.cut(band.cells, shapes.face.sides_m, half_waves.max(axis=0))
-    places = trial_places(shapes.face.sides_m)
-    functions, raw, steps, powers = [], [], [], []
+    functions, steps, powers = [], [], []
+    raw = bytearray()  # it grows in place: 400 MB in pieces would need twice the room to be joined
     for start in range(0, band.count, GROUP):
         freq = band.freq_hz[start : start + GROUP]
-        answer = board_answer(shapes, motion, freq, wanted)
-        sounds = [direct_sound(p, freq, cells) for p in places]
-        fields = np.array([cells.on_functions(s, half_waves) for s in sounds], np.complex64)
-        chosen = _choose(_brought(answer, fields), band.leave_out_db)
+        answer, brought = _of_a_group(shapes, patterns.motion[:count], freq, wanted, cells)
+        chosen = _choose(brought, band.leave_out_db)
         functions.append(half_waves[chosen])
-        for at_f in answer[:, :, chosen]:
-            packed, step = tiles(at_f)
-            raw.append(packed)
+        for at_f in answer:
+            packed, step = tiles(at_f[:, chosen])
+            raw += packed.tobytes()
             steps.append(step)
-            powers.append((np.abs(at_f) ** 2).sum(axis=0).astype(float))
-    return BandAnswer(
-        band, count, functions, np.concatenate(raw), np.concatenate(steps), np.concatenate(powers)
-    )
+            powers.append((np.abs(at_f[:, chosen]) ** 2).sum(axis=0).astype(float))
+        del answer, brought  # a group of the top band is 200 MB, and the next one needs the room
+    answer = np.frombuffer(raw, np.uint8)
+    return BandAnswer(band, count, functions, answer, np.concatenate(steps), np.concatenate(powers))

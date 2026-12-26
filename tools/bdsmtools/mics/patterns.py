@@ -163,7 +163,8 @@ def _of_one_run(
         new, how = _new_in(can @ (can.T @ here), found, MISS_DB[b])
         room = can.shape[1] - found.shape[1]  # after so many there is nothing left to find
         new, how = new[:, :room], how[:room]
-        # Once more orthonormal, because each step leaves a little rounding; with the signs kept.
+        # Once more orthonormal, because each step leaves a little rounding. Either sign of a
+        # pattern would do; it keeps the one that it was found with.
         q, r = np.linalg.qr(np.hstack([found, new]))
         found = q * np.where(np.diag(r) < 0.0, -1.0, 1.0)
         band += [b] * len(how)
