@@ -20,7 +20,9 @@
 DIR/board-<piano>-<kHz>k-<hash>.bdsmt is the table, and the .json beside it says what is in it and
 what it was computed from. PIANO is a file in pianos/, such as grand_274. For that one, up to 21.6
 kHz, it takes a night on a Mac. With --slices the work can be broken off and taken up: every
-hundred modes or so are kept in that folder when they are done.
+hundred modes or so are kept in that folder when they are done. The same recipe gives the same
+numbers each time, but not the same bits, because the solver's threads add up in any order. Who
+means one certain table names its SHA-256, which the command prints.
 
 From modes to a table
 ---------------------
