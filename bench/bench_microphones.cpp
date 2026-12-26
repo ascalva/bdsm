@@ -1,8 +1,8 @@
 // -- Benchmarks / Microphones: what the microphones' filters cost, at rest and while one moves --------------
 // OBJECT:    output/mic_filters.hpp with the sizes of the piano's live board: the whole of it on one thread
 //            (BM_MicFilters), the part of it that the audio thread does itself (BM_MicFiltersAudio), and the
-//            transform behind it (BM_RealFft); and output/mic_builder.hpp, which makes the filters' tables
-//            (BM_MicBuilder).
+//            transform behind it (BM_RealFft); output/mic_builder.hpp, which makes the filters' tables
+//            (BM_MicBuilder), and output/mic_level.hpp, which tells how loud one is (BM_MicLevel).
 // INVARIANT: one iteration of the filters is a block of their longest layer, 3584 samples, so every iteration
 //            does the same work; the forces come from a table and are never zero.
 // ENFORCED:  by nothing here: no test reads the counters. That the filters are right is for
@@ -17,6 +17,7 @@
 //   BM_RealFft/n               1 transform     forward() of n samples of eight signals
 //   BM_MicBuilder/v            1 table         a new place's table, at rest (0) or while the hand moves (1),
 //                                              from made-up files that are smaller than the real ones
+//   BM_MicLevel                1 table         loudness_of() and scale(): what a level that stays costs more
 //
 // A microphone that moves gets its next table as soon as the last one has faded in, so its layers hear two
 // tables nearly all the time. That is more than a hand can ask for: a table takes some 40 ms to make, and
@@ -40,6 +41,7 @@
 #include "bdsm/config.hpp"
 #include "bdsm/output/mic_builder.hpp"
 #include "bdsm/output/mic_filters.hpp"
+#include "bdsm/output/mic_level.hpp"
 #include "bdsm/output/mic_plan.hpp"
 #include "bdsm/output/real_fft.hpp"
 #include "bdsm/rt/arena.hpp"
@@ -264,3 +266,22 @@ static void BM_MicBuilder(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations());
 }
 BENCHMARK(BM_MicBuilder)->Arg(0)->Arg(1)->Unit(benchmark::kMillisecond);
+
+/// Of a table that lies in the cache, as a new one does. It has the plan of the piano, unlike
+/// BM_MicBuilder's.
+static void BM_MicLevel(benchmark::State& state) {
+  MicPlan::Spec cut;
+  cut.patterns = {kAll, 144, 96, 48};
+  bdsm::HeapArena memory(MicPlan::required_bytes(cut));
+  MicPlan plan;
+  if (plan.init(memory, cut) != bdsm::Status::ok) return state.SkipWithError("the plan was refused");
+  std::vector<double> table(plan.numbers(), 1e-3);
+  for (auto _ : state) {
+    double loud = bdsm::output::loudness_of(plan, table);
+    benchmark::DoNotOptimize(loud);
+    bdsm::output::scale(table, 1.0);
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+BENCHMARK(BM_MicLevel)->Unit(benchmark::kMillisecond);

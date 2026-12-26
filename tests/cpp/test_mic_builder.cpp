@@ -48,24 +48,16 @@ using bdsm::output::MicWays;
 using bdsm::output::RealFft;
 using bdsm::output::Vec3;
 using bdsm::output::Wall;
+using mic_fixture::Files;
 using mic_fixture::MadeFiles;
 using Complex = std::complex<double>;
 
 constexpr double kPi = 3.14159265358979323846, kSound = 343.0;
 
-/// Files, opened.
-struct Files {
-  explicit Files(const MadeFiles& made) : board_bytes(made.board.file()), air_bytes(made.air.file()) {
-    REQUIRE(board.open(board_bytes) == Status::ok);
-    REQUIRE(air.open(air_bytes) == Status::ok);
-  }
-  std::vector<std::byte> board_bytes, air_bytes;
-  ModeTable board, air;
-};
-
 /// A builder for one sample rate, with its plan.
 struct Made {
   Made(const Files& files, double rate) {
+    REQUIRE(files.ok);
     MicPlan::Spec cut;
     cut.sample_rate = rate, cut.patterns = MicBuilder::patterns(files.board), cut.seconds = 1.0;
     memory.emplace_back(MicPlan::required_bytes(cut));

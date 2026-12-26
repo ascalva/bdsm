@@ -437,4 +437,14 @@ struct MadeFiles {
   }
 };
 
+/// Both files as an engine has them: bytes in memory, opened.
+struct Files {
+  explicit Files(const MadeFiles& made) : board_bytes(made.board.file()), air_bytes(made.air.file()) {
+    ok = board.open(board_bytes) == bdsm::Status::ok && air.open(air_bytes) == bdsm::Status::ok;
+  }
+  std::vector<std::byte> board_bytes, air_bytes;
+  bdsm::ModeTable board, air;
+  bool ok = false;  ///< both could be opened: for the test to ask
+};
+
 }  // namespace mic_fixture

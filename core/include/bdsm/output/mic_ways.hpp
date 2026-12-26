@@ -73,6 +73,8 @@ namespace bdsm::output {
 /// from its bass side, z up from the board.
 struct Vec3 {
   double x = 0.0, y = 0.0, z = 0.0;  ///< the three coordinates
+  /// Whether all three are the same.
+  friend constexpr bool operator==(const Vec3&, const Vec3&) noexcept = default;
 };
 /// a + b.
 inline constexpr Vec3 operator+(Vec3 a, Vec3 b) noexcept { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
