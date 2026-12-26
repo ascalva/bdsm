@@ -30,8 +30,9 @@
 // One sample. T is the sample, tau = T / K a string's small step, h half of either.
 //
 //   1. Each string moves as if its end kept the speed v_b that it has now: K small steps, and in each one
-//      first the pushes of its damper and of the felts on it, and then its partials (run). A partial n with
-//      the stored coefficients c_q, delta and y0 does
+//      first the pushes of its damper, which the string feels at one or two points (cb_string.hpp, "A pair"),
+//      and of the felts on it, and then its partials (run). A partial n with the stored coefficients c_q,
+//      delta and y0 does
 //
 //        dv = -c_q (q + h v) - delta v + y0 (sum of its pushes),   q <- q + h (v + (v + dv)),   v <- v + dv
 //
@@ -302,11 +303,12 @@ class CoupledStep {
   /// The dampers' strengths from the next step on [kg/s], as damper_strengths gives them.
   void set_dampers(std::span<const double> c) {
     for (Wire& s : wires_) {
-      if (s.dash < 0) continue;
-      Port& d = s.ports[at(s.dash)];
       const R strength = c[at(s.id)];
-      s.g = strength / R(2.0) / (R(1.0) + strength * d.y / R(2.0));
-      d.active = value(s.g) != 0.0;
+      for (int k = 0; k < s.felt_points; ++k) {
+        Port& d = s.ports[at(k)];
+        s.g[at(k)] = strength / R(2.0) / (R(1.0) + strength * d.y / R(2.0));
+        d.active = value(s.g[at(k)]) != 0.0;
+      }
     }
     for (Island& i : islands_) admittance(i);
   }
@@ -523,9 +525,12 @@ class CoupledStep {
     Modes modes;
     std::vector<R> beta, c;   ///< M_qb,n [kg] and c_n = M_qb,n / m_n
     std::vector<R> aq, av;    ///< the partials' answer to a change of the end's speed by 1 m/s in the sample
-    std::vector<Port> ports;  ///< the points in use: the damper's and the felts'
-    int dash = -1;            ///< which of them is the damper's, or -1
-    R g = 0.0;                ///< (c/2) / (1 + c Y_dd / 2), the damper's strength as the step takes it
+    std::vector<Port> ports;  ///< the points in use: first the damper's, then the felts'
+    int felt_points = 0;      ///< how many of them are the damper's: 0, 1, or 2 for a pair
+    std::array<R, 2> g{};  ///< (c/2) / (1 + c Y_dd / 2) at each, the damper's strength as the step takes it
+
+    /// The damper lies on the string.
+    [[nodiscard]] bool damped() const { return felt_points > 0 && value(g[0]) != 0.0; }
   };
   /// A hammer: a rigid body, or any body with partials that stands on nothing.
   struct Body {
@@ -703,11 +708,9 @@ class CoupledStep {
       const R mass = s.sub ? s.slack + through : R(string.boundary_mass()) - carried / T_;
       s.z = mass / T_ + s.k_bb * T_ / R(4.0);
       // The points in use: the damper's here, the felts' with take_felts.
-      const int dash = string.dashpot_port();
-      if (dash >= 0) {
-        s.ports.push_back(point_of(string, s, dash));
-        s.dash = 0;
-      }
+      s.felt_points = string.dashpot_points();
+      for (int k = 0; k < s.felt_points; ++k)
+        s.ports.push_back(point_of(string, s, string.dashpot_port() + k));
       place_[at(id)] = static_cast<int>(wires_.size());
       wires_.push_back(std::move(s));
     }
@@ -895,10 +898,11 @@ class CoupledStep {
             } else {
               const Wire& w = wires_[at(is.wires[at(s.owner)])];
               y = between(w.modes, w.ports[at(s.port)], w.ports[at(t.port)]);
-              if (w.dash >= 0 && value(w.g) != 0.0) {  // the damper gives way under the felt's push as well
-                const Port& d = w.ports[at(w.dash)];
-                y -=
-                    w.g * between(w.modes, w.ports[at(s.port)], d) * between(w.modes, d, w.ports[at(t.port)]);
+              // The damper gives way under the felt's push as well.
+              for (int k = 0; k < w.felt_points && w.damped(); ++k) {
+                const Port& d = w.ports[at(k)];
+                y -= w.g[at(k)] * between(w.modes, w.ports[at(s.port)], d) *
+                     between(w.modes, d, w.ports[at(t.port)]);
               }
             }
             is.b[c * n + q] += s.coeff * t.coeff * y;
@@ -968,16 +972,18 @@ class CoupledStep {
       if (!is.felts.empty()) press(is, h, j);
       for (int i : is.wires) {
         Wire& s = wires_[at(i)];
-        if (s.dash >= 0 && s.ports[at(s.dash)].active) {
-          // The damper: e = -g (its speed at the start + at the end without it), the felts' pushes included.
-          Port& d = s.ports[at(s.dash)];
+        // The damper: e = -g (its speed at the start + at the end without it), the felts' pushes included.
+        // Its two points do not feel each other within a small step: the string's prepare() turned them so.
+        for (int k = 0; k < s.felt_points && s.damped(); ++k) {
+          Port& d = s.ports[at(k)];
           R twice = d.start + d.start + d.gain;
-          for (const Port& p : s.ports) {
-            if (&p == &d || value(p.push[at(j)]) == 0.0) continue;
+          for (std::size_t f = at(s.felt_points); f < s.ports.size(); ++f) {
+            const Port& p = s.ports[f];
+            if (value(p.push[at(j)]) == 0.0) continue;
             twice += between(s.modes, d, p) * p.push[at(j)];
-            ++meetings_;
+            if (k == 0) ++meetings_;
           }
-          d.push[at(j)] = -(s.g * twice);
+          d.push[at(j)] = -(s.g[at(k)] * twice);
         }
         // What the pull gets of this small step. A push at the host's rate hands the end nothing in the
         // sample (its G is zero by ADR-0016); with small steps, what the partials pass on less the levers'
@@ -1013,9 +1019,9 @@ class CoupledStep {
         R twice = p.start + p.start + p.gain;
         if (!t.body) {
           const Wire& w = wires_[at(is.wires[at(t.owner)])];
-          if (w.dash >= 0 && value(w.g) != 0.0) {
-            const Port& d = w.ports[at(w.dash)];
-            twice -= w.g * between(w.modes, p, d) * (d.start + d.start + d.gain);
+          for (int k = 0; k < w.felt_points && w.damped(); ++k) {
+            const Port& d = w.ports[at(k)];
+            twice -= w.g[at(k)] * between(w.modes, p, d) * (d.start + d.start + d.gain);
           }
         }
         way += t.coeff * twice;
@@ -1213,9 +1219,8 @@ class CoupledStep {
     if (s.sub)
       for (int n = 0; n < s.modes.size(); ++n) s.modes.v[at(n)] -= half * s.c[at(n)];
     for (int j = 0; j < s.steps; ++j) {
-      R felt = 0.0;  // the damper's mean speed
-      const Port* const d = s.dash >= 0 ? &s.ports[at(s.dash)] : nullptr;
-      if (d != nullptr) felt = d->lever[at(j)] * (s.vb + half);
+      std::array<R, 2> felt{};  // the mean speed at each of the damper's points
+      for (int k = 0; k < s.felt_points; ++k) felt[at(k)] = s.ports[at(k)].lever[at(j)] * (s.vb + half);
       for (int n = 0; n < s.modes.size(); ++n) {
         R e = s.sub ? R(0.0) : -(s.beta[at(n)] * D / T_);
         for (const Port& p : s.ports) e += p.w[at(n)] * p.push[at(j)];
@@ -1223,9 +1228,9 @@ class CoupledStep {
         advance(s.modes, n, s.h, s.modes.y0[at(n)] * e, s.modes.q[at(n)], s.modes.v[at(n)]);
         const R mean = (v + s.modes.v[at(n)]) / R(2.0);
         lost += tau * loss_of(s.modes, n) * mean * mean;
-        if (d != nullptr) felt += d->w[at(n)] * mean;
+        for (int k = 0; k < s.felt_points; ++k) felt[at(k)] += s.ports[at(k)].w[at(n)] * mean;
       }
-      if (d != nullptr) lost -= tau * d->push[at(j)] * felt;
+      for (int k = 0; k < s.felt_points; ++k) lost -= tau * s.ports[at(k)].push[at(j)] * felt[at(k)];
     }
     if (s.sub)
       for (int n = 0; n < s.modes.size(); ++n) s.modes.v[at(n)] -= half * s.c[at(n)];
