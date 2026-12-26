@@ -1,3 +1,12 @@
+# -- Render / Command line: bdsmrender, a scene and a MIDI file in, a WAV file out -----------------
+# OBJECT:    the options, how long a render lasts, the files that it writes, and what the command
+#            says when something is wrong.
+# INVARIANT: the same scene and the same options give the same files, at every number of threads; a
+#            usage error or a render that is not finite creates and changes no file, and a write
+#            that fails leaves the files that were there.
+# ENFORCED:  test: tests/python/test_render.py, tests/python/test_piano.py.
+# SEE:       scene.py (the scene file), engine.py and piano.py (who renders), wav.py (the file);
+#            DESIGN.md, "HQ mode"; ADR-0012 section 8 (--board).
 """``bdsmrender``: render a scene (plus optional MIDI) to a WAV file.
 
     bdsmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]
@@ -6,7 +15,8 @@ A piano scene plays the file on all 88 keys with its pedals, slower than real ti
 music takes about four on one core (piano.py). ``--threads N`` lets the engine share the render's
 work among N threads; the files are the same to the bit at every N (ADR-0003 9.1). One thread is the
 default: a single key has too little work per sample for others to gain on, and the piano's step
-does not run on several yet.
+does not run on several yet. ``--board MODEL`` plays a piano scene on another soundboard than the
+one it names: "standin", the simple one, "live" or "full" (ADR-0012).
 
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
 a string_key's telemetry stays at the internal rate, which the .npz records as ``fs`` (a
@@ -43,6 +53,7 @@ from pathlib import Path
 import numpy as np
 
 from .midi import MidiError, read_midi
+from .piano_scene import BOARD_MODELS
 from .scene import (
     FS_RANGE_HZ,
     NOTE_RANGE,
@@ -104,6 +115,7 @@ def _threads(text: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """The options that the overview describes, with their help."""
     p = argparse.ArgumentParser(prog="bdsmrender", description=__doc__.splitlines()[0])
     p.add_argument("scene", type=Path, help="scene JSON file")
     p.add_argument(
@@ -117,6 +129,12 @@ def build_parser() -> argparse.ArgumentParser:
         "and it has no pedals, so control changes do nothing. A piano plays notes 21-108",
     )
     p.add_argument("--out", type=Path, required=True, help="output WAV path")
+    p.add_argument(
+        "--board",
+        choices=BOARD_MODELS,
+        default=None,
+        help="a piano's soundboard, instead of the one that the scene names (its board.model)",
+    )
     p.add_argument(
         "--fs",
         type=int,
@@ -508,6 +526,7 @@ def _write_outputs(
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The command; returns its exit status, or ends the process with it on an error (overview)."""
     parser = build_parser()
     args = parser.parse_args(argv)
     outputs = _check_outputs(parser, args)
@@ -515,6 +534,10 @@ def main(argv: list[str] | None = None) -> int:
         scene = load_scene(args.scene)
     except (SceneError, OSError) as e:
         parser.error(f"{args.scene}: {e}")
+    if args.board is not None:
+        if scene["assembly"]["type"] != "piano":
+            parser.error("--board: only a piano's scene has a soundboard to choose")
+        scene["assembly"].setdefault("board", {})["model"] = args.board
     fs = args.fs if args.fs is not None else int(scene.get("render", {}).get("fs", 48000))
     if not FS_RANGE_HZ[0] <= fs <= FS_RANGE_HZ[1]:
         parser.error(f"--fs must be {FS_RANGE_HZ[0]}..{FS_RANGE_HZ[1]} Hz, got {fs}")
