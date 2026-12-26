@@ -25,11 +25,10 @@
 //
 // The rules for every program of ours with real-time threads:
 //
-//   1. It gets out by itself. A block that is late by more than 100 ms ends it, and so does a run that is 30
-//   s
-//      behind its plan. (A load may be too heavy on purpose, and each block then begins later than planned;
-//      no single one of them is late by much, but the run grows longer and longer.) And no thread waits for
-//      another one without an end.
+//   1. It gets out by itself. A block that is late by more than 100 ms ends it, and so does a run that is
+//      30 s behind its plan. (A load may be too heavy on purpose, and each block then begins later than
+//      planned; no single one of them is late by much, but the run grows longer and longer.) And no thread
+//      waits for another one without an end.
 //   2. No small sleeps in a wait. They look harmless, and are what turns off macOS's own protection, which
 //      takes the class from a thread that has not slept for a second. A wait spins, for a bounded time, and
 //      then parks until the next block or gives up its class. Between two blocks everybody sleeps, before a
