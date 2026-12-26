@@ -223,7 +223,7 @@ class ClusterBlocks {
            Arena::bytes_for<Member>(n) + Arena::bytes_for<Piece>(n) + Arena::bytes_for<Felt>(at(felts)) +
            Arena::bytes_for<int>(n) + Arena::bytes_for<int>(at(rows)) +
            kRowColumns * Arena::bytes_for<double>(r) + Arena::bytes_for<double>(r * r) +
-           kBlockColumns * Arena::bytes_for<double>(kB * r) + 2 * Arena::bytes_for<double>(kB * n) +
+           kBlockColumns * Arena::bytes_for<double>(kB * r) + 2 * Arena::bytes_for<Sums>(n) +
            2 * Arena::bytes_for<double>(at(ports));
   }
 
@@ -518,6 +518,11 @@ class ClusterBlocks {
     int count = 0;       ///< how many
     bool moved = false;  ///< a damper of theirs has moved: their answers are other ones since the last block
   };
+  /// The B numbers that a piece adds to its row, on cache lines of their own: several threads may write
+  /// their pieces' at the same time.
+  struct alignas(rt::kSharingGranule) Sums {
+    double x[B];  ///< by samples
+  };
   /// A hammer's felt on a string or two, open.
   struct Felt {
     int group = -1;    ///< its sub-stepped key's group in the cluster, or -1: the cluster's own contact
@@ -582,8 +587,8 @@ class ClusterBlocks {
     std::span<double>* const by_block[] = {&answers_, &moves_, &pushes_, &row_moves_};
     static_assert(std::size(by_block) == kBlockColumns);
     for (std::span<double>* x : by_block) *x = arena.alloc<double>(kB * r);
-    piece_answers_ = arena.alloc<double>(kB * n);
-    piece_pushes_ = arena.alloc<double>(kB * n);
+    piece_answers_ = arena.alloc<Sums>(n);
+    piece_pushes_ = arena.alloc<Sums>(n);
     body_free_ = arena.alloc<double>(at(body_->rows()));
     body_push_ = arena.alloc<double>(at(body_->rows()));
     return arena.failed() ? Status::out_of_memory : Status::ok;
@@ -753,7 +758,7 @@ class ClusterBlocks {
 
   /// The answers h_l of piece p: its strings', those under a damper with the felt's in them.
   void answers_of(int p) noexcept BDSM_NONBLOCKING {
-    double* const y = row_of(piece_answers_, p);
+    double* const y = piece_answers_[at(p)].x;
     std::fill_n(y, kB, 0.0);
     for (const Member& m : in_piece(p)) {
       const auto& h = m.damped ? damped_[at(m.string)].answers() : free_[at(m.string)].answers();
@@ -765,7 +770,7 @@ class ClusterBlocks {
   void visit(int p) noexcept BDSM_NONBLOCKING {
     Piece& piece = piece_[at(p)];
     const double* const moves = row_of(row_moves_, piece.row);
-    double* const pushes = row_of(piece_pushes_, p);
+    double* const pushes = piece_pushes_[at(p)].x;
     std::fill_n(pushes, kB, 0.0);
     piece.moved = false;
     for (Member& m : in_piece(p)) {
@@ -833,12 +838,11 @@ class ClusterBlocks {
     return apart;
   }
   /// The pieces' B numbers added up for each row, in the order of the pieces, and laid out by samples.
-  void gather(std::span<const double> pieces, std::span<double> by_sample) noexcept BDSM_NONBLOCKING {
+  void gather(std::span<const Sums> pieces, std::span<double> by_sample) noexcept BDSM_NONBLOCKING {
     for (double& x : by_sample) x = 0.0;
     for (int p = 0; p < pieces_; ++p) {
-      const double* const x = pieces.data() + at(p) * kB;
       const int r = piece_[at(p)].row;
-      for (int m = 0; m < B; ++m) sample_of(by_sample, m)[r] += x[m];
+      for (int m = 0; m < B; ++m) sample_of(by_sample, m)[r] += pieces[at(p)].x[m];
     }
   }
   /// The body's next block begins: its modes take in the forces of the one before and run ahead.
@@ -1032,11 +1036,11 @@ class ClusterBlocks {
   std::span<double> my_;  ///< M Y, column by column with stride_ [m/(N s)]
 
   // B numbers for each row, laid out by samples (stride_ apart) for the bridge.
-  std::span<double> answers_;                       ///< h_l, l = 0 .. B - 1 (h_0 = 0) [N s/m]
-  std::span<double> pushes_;                        ///< the heads' pushes p [N]
-  std::span<double> moves_;                         ///< the block's moves d [m/s]
-  std::span<double> row_moves_;                     ///< the moves again, each row's one after the other
-  std::span<double> piece_answers_, piece_pushes_;  ///< B numbers for each piece: its share of h and p
+  std::span<double> answers_;                     ///< h_l, l = 0 .. B - 1 (h_0 = 0) [N s/m]
+  std::span<double> pushes_;                      ///< the heads' pushes p [N]
+  std::span<double> moves_;                       ///< the block's moves d [m/s]
+  std::span<double> row_moves_;                   ///< the moves again, each row's one after the other
+  std::span<Sums> piece_answers_, piece_pushes_;  ///< for each piece its share of h and of p
 
   std::span<double> body_free_, body_push_;  ///< a and e by the host's ports
   ClusterBlocksAudit audit_;                 ///< last_audit()
