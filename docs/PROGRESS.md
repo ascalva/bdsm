@@ -330,7 +330,7 @@ on 26 December: the entry had an hour more, in which the computer had paused for
 one that changes nothing. No engine code changes.
 
 ### ADR-0012, step 1: the live board's table, with the instrument's air in it — PR #94
-### ADR-0012, section 8: a scene can name the live board — on `m3/live-board-scene` (PR #NN)
+### ADR-0012, section 8: a scene plays the piano's own computed soundboard, full or live — on `m3/board-in-scenes` (PR #NN)
 
     { "schema": "bdsm-scene/2", "name": "...", "assembly": { "type": "piano", "board": { "model": "live" } } }
 
@@ -339,10 +339,17 @@ from the full board's, holds it against that one with the strings of the scene's
 of ADR-0012's limits is refused by name. Then the engine plays the live board written out for every string, so what one hears and
 measures here is what the plugin will play, long before the plugin can. It takes half the full board's time.
 
+*Which computed board* the key `body` says. `"own"`, the default, is the soundboard that you chose on 26 December (the entry above); its
+numbers are the model's, so a scene that gives a plate's sizes or microphones with it is refused by name. `"plate"` is the board of ADR-0004.
+The own board's table takes hours, and a render never makes it: it looks in `tables/generated` for the one of today's numbers, whole and
+with its air, and says how to make it if there is none. Its live table misses some of ADR-0012's limits; it is played as a first version,
+and the render that makes it prints which ones.
+
 **Status:** built. The simple board stays what a scene gets that names none, under its old name "standin".
 
-**Tests:** a scene on the live board made, kept, refused and played again to the bit, the option of the command line, and the fields that
-only the simple board has, now for both computed boards.
+**Tests:** a scene on the live board made, kept, refused and played again to the bit; the piano's own board found, or not taken when it is
+of older numbers, of an older tool, cut off or without air; the option of the command line; the fields that a computed board would leave
+without effect.
 
 ### ADR-0012, step 1: the live board's table, with the instrument's air in it — on `m3/live-board-table` (PR #94)
 

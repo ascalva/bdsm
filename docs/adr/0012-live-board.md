@@ -677,6 +677,13 @@ leaves the choice to you.
 `"model"` is `"simplified"`, `"live"` or `"full"`. Without the key, `bdsmrender` uses `"full"` once the full board
 exists. `bdsmrender --board live` overrides the file, so one scene can be rendered on all three.
 
+*(2026-12-26, since the first piano has its own computed soundboard, ADR-0010 7:)* a second key, `"body"`, says what the
+live or the full board is computed of. `"own"`, the default, is the piano's own soundboard. `"plate"` is ADR-0004's, whose
+sizes stand in the scene (`plate`, `bridges`). The own board's table takes hours. So a render looks for it in
+`tables/generated`, and if it isn't there it stops and says how to make it. The live table of the own board doesn't hold
+every limit of section 9 yet. It is a first version that you play all the same, so a render plays it too and names the
+limits that it misses. On the plate such a table is still refused.
+
 ## 9. When it is good enough
 
 Tests 1 to 5 compare the live board with the full one on the same table. A pair such as 1 / 5% means: the median

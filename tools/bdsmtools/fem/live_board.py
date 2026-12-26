@@ -713,6 +713,10 @@ def products(live: ModeTable) -> tuple[int, int]:
 class TooFar(ValueError):
     """A live table misses limits of ADR-0012, section 9: the message has a line for each."""
 
+    def __init__(self, missed: list[str], table: ModeTable):
+        super().__init__("\n".join(missed))
+        self.table = table  # the one that misses them
+
 
 def checked_table(
     full: ModeTable, spec: LiveBoardSpec | None = None, piano: Any = None
@@ -725,7 +729,7 @@ def checked_table(
     live = make_live_table(full, spec)
     missed = [str(v) for v in live_board_check.compare(full, live, piano=piano) if not v.passed]
     if missed:
-        raise TooFar("\n".join(missed))
+        raise TooFar(missed, live)
     return live
 
 

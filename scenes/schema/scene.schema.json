@@ -362,7 +362,12 @@
                   "model": {
                     "enum": ["standin", "live", "full"],
                     "default": "standin",
-                    "description": "standin: the simple board, its modes up to plate.max_freq_hz, elements and the FDN above them, 16 segments of bridge. full: ADR-0004's soundboard, computed once from the same plate and bridges: every mode up to 0.45 of the sample rate (at most 48 kHz), a place on the bridge for each string, no FDN. It renders about a hundred times as slowly. live: ADR-0012's soundboard for live playing, made from the full one's table: its modes up to 10 kHz, reached by way of some 130 points that all strings share, and a few broad modes for each key above. It renders at half the full board's time."
+                    "description": "standin: the simple board, its modes up to plate.max_freq_hz, elements and the FDN above them, 16 segments of bridge. full: a soundboard computed beforehand (body): every mode up to 0.45 of the sample rate (at most 48 kHz), a place on the bridge for each string, no FDN. It renders about a hundred times as slowly. live: ADR-0012's soundboard for live playing, made from the full one's table: its modes up to 10 kHz, reached by way of some 130 points that all strings share, and a few broad modes for each key above. It renders at half the full board's time."
+                  },
+                  "body": {
+                    "enum": ["own", "plate"],
+                    "default": "own",
+                    "description": "What a full or a live board is computed of. own: the piano's own soundboard with ribs, bridges and crown, by finite elements (ADR-0010), from the numbers of its model; its table has to be there, because computing it takes hours. plate: ADR-0004's, a plate with two bridges, whose sizes plate and bridges give; the first render makes its table in about ten minutes."
                   },
                   "plate": {
                     "type": "object",
