@@ -932,6 +932,11 @@ class BlockKey {
   void after(int m) noexcept BDSM_NONBLOCKING {
     for (int s = 0; s < strings(); ++s) strings_[at(s)].moved(m, moves_[at(row_of_[at(s)])][m]);
   }
+  /// The same with the moves of that sample at hand: move[r] is row r's. What follow() named is then read at
+  /// close() alone.
+  void after(int m, const double* move) noexcept BDSM_NONBLOCKING {
+    for (int s = 0; s < strings(); ++s) strings_[at(s)].moved(m, move[row_of_[at(s)]]);
+  }
   /// The block is over: the strings' partials take in its pushes and the rows' moves.
   void close() noexcept BDSM_NONBLOCKING {
     for (int s = 0; s < strings(); ++s) strings_[at(s)].close(moves_[at(row_of_[at(s)])]);
