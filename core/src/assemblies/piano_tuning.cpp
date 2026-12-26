@@ -1,0 +1,165 @@
+// -- Assemblies / Piano tuning (implementation): every string of a piano brought to its pitch ---------------
+// OBJECT:    piano_tuning.hpp's functions: the strings' partials gathered for the stretch, and each key's
+//            pitch turned into the tensions of its strings.
+// INVARIANT: all tensions are found before the first is written, so a refusal has changed nothing; no string
+//            is asked for its partials at the tension that it came with.
+// ENFORCED:  test: test_piano_tuning.cpp (piano_tuning.hpp says what for).
+// SEE:       piano_tuning.hpp (the steps from a pitch to a tension).
+
+#include "bdsm/assemblies/piano_tuning.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+
+namespace bdsm {
+namespace {
+
+constexpr int kKeys = PianoSpec::kKeys;
+
+/// The highest partial that a tuner may listen to [Hz]: chosen, about where hearing ends.
+constexpr double kHighestHeardHz = 16000.0;
+
+/// The ratio of two frequencies that lie so many cents apart.
+double ratio_of(double cents) noexcept { return std::pow(2.0, cents / 1200.0); }
+
+/// Whether the key has as many strings as a key can have. (Below 1 or above 3 the arrays would be overrun.)
+bool counts_right(const StringKeySpec& key) noexcept {
+  return key.unison >= 1 && key.unison <= StringKeySpec::kMaxUnison;
+}
+
+/// A string at the pitch that it was made for: the key's in equal temperament with A4 at 440 Hz.
+StringPhysics as_strung(const StringPhysics& string, int note) noexcept {
+  StringPhysics strung = string;
+  strung.tension_n = string_tension_for_f1(string, midi_note_hz(note));
+  return strung;
+}
+
+/// How many of a string's first partials can be heard, up to PartialTable::kPartials: 0 for one that cannot
+/// have its pitch, whose partials are NaN.
+int heard_partials(const StringPhysics& string) noexcept {
+  int n = 0;
+  while (n < PartialTable::kPartials && string_mode_freq(string, n + 1) < kHighestHeardHz) ++n;
+  return n;
+}
+
+/// The mean of a key's offsets in its unison [cent].
+double mean_detune(const StringKeySpec& key) noexcept {
+  double sum = 0.0;
+  for (int j = 0; j < key.unison; ++j) sum += key.detune_cents[j];
+  return sum / key.unison;
+}
+
+/// Whether the engine can build a string with this tension: one that is taut, with a first partial that the
+/// sample rate leaves room for.
+bool can_sound(const StringPhysics& string, double fs) noexcept {
+  return std::isfinite(string.tension_n) && string.tension_n > 0.0 && string_mode_count(string, fs) > 0;
+}
+
+/// What a key's strings need.
+struct KeyTensions {
+  double tension_n[StringKeySpec::kMaxUnison] = {};  ///< each string's tension, those not in use too
+  double strength_share = 0.0;                       ///< of the tautest in use
+  bool sounds = false;                               ///< false: one of them cannot have the pitch
+};
+
+/// Bring the strings of a key to hz, each beside it by its own offset.
+KeyTensions key_tensions(const StringKeySpec& key, double hz, double fs) noexcept {
+  KeyTensions found;
+  // The build puts each string's offset on (string_detuned). With their mean taken out of the pitch before,
+  // the strings then lie around it.
+  const double f1_hz = hz * ratio_of(-mean_detune(key));
+  found.sounds = true;
+  for (int j = 0; j < StringKeySpec::kMaxUnison; ++j) {
+    StringPhysics string = key.strings[j];
+    string.tension_n = string_tension_for_f1(string, f1_hz);
+    found.tension_n[j] = string.tension_n;
+    if (j >= key.unison) continue;  // tuned too, for a unison that is widened later, but it decides nothing
+    found.sounds = found.sounds && can_sound(string, fs);
+    found.strength_share = std::fmax(found.strength_share, string_strength_share(string));
+  }
+  return found;
+}
+
+}  // namespace
+
+/// Each bound is written so that a NaN fails it, but for the pitches, where a NaN is a key without one.
+const char* invalid_field(const PianoTuning& tuning) noexcept {
+  for (const double hz : tuning.pitches.hz)
+    if (!(std::isnan(hz) || (std::isfinite(hz) && hz > 0.0))) return "pitches";
+  if (!(std::isfinite(tuning.pitches.fixed_hz) && tuning.pitches.fixed_hz > 0.0)) return "pitches";
+  if (!(tuning.stretch >= 0.0 && tuning.stretch <= PianoTuning::kMaxStretch)) return "stretch";
+  for (const std::uint8_t pair : tuning.rule.pair)
+    if (pair > StretchRule::kLargestPair) return "rule";
+  for (const double cents : tuning.key_cents)
+    if (!(std::fabs(cents) <= PianoTuning::kMaxKeyCents)) return "key_cents";
+  return nullptr;
+}
+
+/// Gathers the table of partials and hands it to solve_stretch.
+Status piano_stretch(const PianoSpec& spec, const StretchRule& rule, StretchCurve& curve) noexcept {
+  PartialTable partials;
+  for (int i = 0; i < kKeys; ++i) {
+    const StringKeySpec& key = spec.keys[i].key;
+    if (!counts_right(key)) return Status::invalid_argument;
+    int heard = PartialTable::kPartials;  // those that every string of the key has
+    for (int j = 0; j < key.unison; ++j) {
+      const StringPhysics string = as_strung(key.strings[j], PianoSpec::kLowestNote + i);
+      heard = std::min(heard, heard_partials(string));
+      for (int n = 1; n <= heard; ++n)
+        partials.cents[i][n - 1] += string_partial_cents(string, n) / key.unison;
+    }
+    partials.partials[i] = heard;
+  }
+  return solve_stretch(partials, rule, curve);
+}
+
+/// Pitches and tensions first, then the piano.
+Status tune_piano(PianoSpec& spec, const PianoTuning& tuning, TunedPiano& tuned) noexcept {
+  tuned = TunedPiano{};
+  if (invalid_field(tuning) != nullptr) return Status::invalid_argument;
+  for (const PianoKeySpec& key : spec.keys)
+    if (!counts_right(key.key)) return Status::invalid_argument;
+
+  // 1. How far it is, by the scale and the player's offsets. The stretch does not count: the strings
+  // themselves ask for it.
+  KeyPitches asked = tuning.pitches;
+  for (int i = 0; i < kKeys; ++i) asked.hz[PianoSpec::kLowestNote + i] *= ratio_of(tuning.key_cents[i]);
+  tuned.demand = string_demand(asked);
+  if (!tuned.demand.strings_stay() && !tuning.keep_strings) return Status::invalid_argument;
+
+  // 2. The curve. Without a stretch it is not needed, and strings that have none are welcome.
+  if (tuning.stretch > 0.0)
+    if (const Status status = piano_stretch(spec, tuning.rule, tuned.curve); status != Status::ok)
+      return status;
+
+  // 3. Each key's pitch, and the tensions that give it.
+  double hz[kKeys] = {};
+  KeyTensions found[kKeys];
+  bool any = false;
+  for (int i = 0; i < kKeys; ++i) {
+    hz[i] = stretched_hz(tuning.pitches, PianoSpec::kLowestNote + i, tuned.curve, tuning.stretch) *
+            ratio_of(tuning.key_cents[i]);
+    if (std::isnan(hz[i])) continue;  // no pitch
+    found[i] = key_tensions(spec.keys[i].key, hz[i], spec.fs);
+    any = any || (found[i].sounds && spec.keys[i].present);
+  }
+  if (!any) return Status::invalid_argument;
+
+  // 4. The pins are turned. The strings of a key that is left out stay as they are.
+  for (int i = 0; i < kKeys; ++i) {
+    if (!found[i].sounds) {
+      spec.keys[i].present = false;
+      continue;
+    }
+    for (int j = 0; j < StringKeySpec::kMaxUnison; ++j)
+      spec.keys[i].key.strings[j].tension_n = found[i].tension_n[j];
+    tuned.hz[i] = hz[i];
+    tuned.strength_share[i] = found[i].strength_share;
+  }
+  return Status::ok;
+}
+
+}  // namespace bdsm
