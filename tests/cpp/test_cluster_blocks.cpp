@@ -506,7 +506,7 @@ TEST_CASE("A struck key closes its own books", "[blocks][audit]") {
       least = std::min(least, a.step.contact_actual_dissipated_min);
     });
   };
-  for (int i = 0, turn = 0; i < (kFull ? 4800 : 480); ++i) {
+  for (int i = 0, turn = 0; i < (kFull ? 4800 : 1200); ++i) {
     if (i % 131 == 3) {
       const int k = piano.key_of(kKeys[at(turn * 3 % 7)]), u = piano.unison(k);
       const int hammer = blocks.hammer_of(piano.contact_cluster(k), piano.contact_id(k, 0));
