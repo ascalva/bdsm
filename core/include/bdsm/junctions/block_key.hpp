@@ -509,6 +509,12 @@ class SpineString : public BlockPartials {
     v_b += d;
     return {w.loss, took, reaction, mean};
   }
+  /// The string stands where its walk is from now on, and the block under way is over (take_walk() of the
+  /// other kinds of string): for a string that leaves its block before the end.
+  void take_walk() noexcept BDSM_NONBLOCKING {
+    BlockPartials::take_walk();
+    open_ = false;
+  }
   /// close(moves), and beside it the same block partial by partial and small step by small step into `audit`;
   /// u_b [m] and v_b [m/s]: the string's end at the block's start; `strength` as walk() has it. The state is
   /// close()'s, audited or not. Some 2 B times the work; when asked for.
@@ -996,10 +1002,18 @@ class BlockKey {
   [[nodiscard]] bool thrown() const noexcept BDSM_NONBLOCKING { return thrown_; }
   /// Its speed, positive towards the strings [m/s].
   [[nodiscard]] double speed() const noexcept BDSM_NONBLOCKING { return speed_; }
-  /// Its kinetic energy [J].
-  [[nodiscard]] double kinetic() const noexcept BDSM_NONBLOCKING {
-    return half_ / y0_ * speed_ * speed_;  // m = tau / y0
+  /// Its kinetic energy [J], and what it would have at a speed of v [m/s].
+  [[nodiscard]] double kinetic() const noexcept BDSM_NONBLOCKING { return kinetic(speed_); }
+  [[nodiscard]] double kinetic(double v) const noexcept BDSM_NONBLOCKING {
+    return half_ / y0_ * v * v;  // m = tau / y0
   }
+  /// What the hammer and its felts hold now [J].
+  [[nodiscard]] double stored() const noexcept BDSM_NONBLOCKING { return held(); }
+  /// Of a sample m that has gone through before<true>(): what hammer and felts held at its start and at its
+  /// end, and what the felts took in it [J].
+  [[nodiscard]] double held_before(int m) const noexcept BDSM_NONBLOCKING { return held_before_[at(m)]; }
+  [[nodiscard]] double held_after(int m) const noexcept BDSM_NONBLOCKING { return held_after_[at(m)]; }
+  [[nodiscard]] double felts_took(int m) const noexcept BDSM_NONBLOCKING { return felts_took_[at(m)]; }
   /// Felt c's compression now [m], negative for a gap; its mean force over the last sample [N].
   [[nodiscard]] double compression(int c) const noexcept BDSM_NONBLOCKING { return felt_[at(c)].d; }
   [[nodiscard]] double force(int c) const noexcept BDSM_NONBLOCKING { return felt_[at(c)].mean; }
