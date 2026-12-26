@@ -1,17 +1,19 @@
 # -- Render / Piano: a scene's piano, from its JSON to bdsmcore's spec to audio --------------------
-# OBJECT:    build_piano_spec, the scene's piano assembly as a bdsmcore.PianoSpec; full_board, the
-#            computed soundboard of a scene that asks for one; render_piano, the scene's MIDI played
-#            on it: engine.py's renderer for scenes of type "piano".
+# OBJECT:    build_piano_spec, the scene's piano assembly as a bdsmcore.PianoSpec; computed_board,
+#            the soundboard of a scene that asks for a computed one; render_piano, the scene's MIDI
+#            played on it: engine.py's renderer for scenes of type "piano".
 # INVARIANT: every field piano_scene.py defines reaches the spec, or is named in NOT_BUILT with what
 #            happens instead; nothing here computes sound; a value the engine refuses raises
 #            SceneError.
 # ENFORCED:  test: tests/python/test_piano.py's "test_every_scene_field_reaches_the_spec" (every
 #            field, changed, must change the spec or stand in NOT_BUILT),
 #            "test_the_default_scene_is_the_default_piano", "test_a_render_is_the_piano_played",
-#            "test_a_scene_on_the_full_board" and "test_a_scene_the_engine_refuses_names_the_field".
+#            "test_a_scene_on_the_pianos_own_board" and
+#            "test_a_scene_the_engine_refuses_names_the_field".
 # SEE:       piano_scene.py (the fields, limits and defaults); keyboard.py (an event's MIDI bytes);
-#            bindings/python/piano.cpp (PianoSpec, Piano, FullBoard); fem/board_table.py (the full
-#            board's table); ADR-0002 8.3 (what each field decides).
+#            bindings/python/piano.cpp (PianoSpec, Piano, FullBoard); body/table.py (the table of a
+#            piano's own soundboard); fem/board_table.py (the plate's); fem/live_board.py (the live
+#            board's); ADR-0002 8.3 (what each field decides).
 """A scene's piano: its JSON made a ``bdsmcore.PianoSpec``, and its MIDI rendered.
 
 The scene describes the instrument in the words of ADR-0002 (a pedal's bite, a case's level in
@@ -27,19 +29,25 @@ output; it sets how often the telemetry reads the stored energy and how soon Ctr
 A piano renders slower than real time on one core for now: 88 keys take about 75 us a sample on an
 M2 Pro at 48 kHz, 3.6 times the sample's own length.
 
-A scene whose ``board.model`` is ``"full"`` plays on ADR-0004's soundboard: the same plate and
-bridges, computed with every mode up to 21.6 kHz and a place for each string (:func:`full_board`).
-Its table is computed once, into :data:`TABLES`, which takes about ten minutes and 14 GB of memory,
-and serves every sample rate; after that such a render takes about a hundred times as long as a
-simple board's.
+A scene whose ``board.model`` is ``"full"`` plays on a soundboard that was computed beforehand, with
+every mode up to 21.6 kHz and a place for each string. Its table lies in :data:`TABLES` and serves
+every sample rate; such a render takes about a hundred times as long as a simple board's. Which
+soundboard that is, ``board.body`` says:
 
-``"live"`` is ADR-0012's soundboard for live playing (:func:`live_board`), made from the full one's
-table in half a minute and held against it. Here it plays written out for every string, so that one
-can hear and measure what the plugin will play before the plugin can: half the full board's time.
+- ``"own"``, the default: the piano's own, with its ribs, bridges and crown, by finite elements
+  (ADR-0010). Its table takes hours, so a render never makes one (:func:`own_body_table`); that is
+  ``python -m bdsmtools.body.table``'s to do.
+- ``"plate"``: ADR-0004's, the plate and the bridges of the simple board. Its table is made by the
+  first render that needs it, in about ten minutes and 14 GB of memory (:func:`plate_table`).
+
+``"live"`` is ADR-0012's soundboard for live playing (:func:`live_board_table`), made from the full
+one's table in half a minute and held against it. Here it plays written out for every string, so
+that one can hear and measure what the plugin plays: half the full board's time.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import time
@@ -243,10 +251,11 @@ def full_board_recipe(spec: Any) -> Any:
     )
 
 
-def full_board_table(spec: Any) -> Path:
-    """The file with the table of the full board that a ``bdsmcore.PianoSpec`` describes: in TABLES,
-    computed and put there first if it is not there yet. One table serves every rate: its modes end
-    at 21.6 kHz, as far as the engine asks for them at any (full_board.hpp)."""
+def plate_table(spec: Any) -> Path:
+    """The file with the table of ADR-0004's board, of the plate and the bridges that a
+    ``bdsmcore.PianoSpec`` describes: in TABLES, computed and put there first if it is not there
+    yet. One table serves every rate: its modes end at 21.6 kHz, as far as the engine asks for them
+    at any (full_board.hpp)."""
     from bdsmtools.fem import board_table, mode_table
 
     recipe = full_board_recipe(spec)
@@ -262,40 +271,77 @@ def full_board_table(spec: Any) -> Path:
     return path
 
 
-def full_board(spec: Any, fs: int) -> Any:
-    """The full board that a ``bdsmcore.PianoSpec`` describes, at sample rate fs [Hz], as a
-    ``bdsmcore.FullBoard``."""
-    import bdsmcore
+def own_body_table(model: str) -> Path:
+    """The file with the table of the own soundboard of a piano (ADR-0010), by its model's name: the
+    one in TABLES that ``python -m bdsmtools.body.table`` would make of the model's numbers today,
+    whole and with the air around it under an open lid. Raises SceneError, which says how to make
+    one, if there is none."""
+    from bdsmtools.body import table as body
+    from bdsmtools.body.pianos import Piano
 
-    return bdsmcore.FullBoard(full_board_table(spec).read_bytes(), float(fs))
+    numbers = Piano.read(model).numbers
+    for path in sorted(TABLES.glob(f"board-{model}-*.bdsmt")):
+        about = path.with_suffix(".json")
+        recipe = json.loads(about.read_text())["recipe"] if about.exists() else {}
+        # One of a tool or of numbers that have changed since is another board's.
+        now = recipe.get("generator") == body.GENERATOR and recipe.get("piano") == numbers
+        whole = now and recipe["up_to_hz"] >= body.BodyTableSpec.up_to_hz
+        if whole and (recipe["air"] or {}).get("lid") == "open":
+            return path
+    raise SceneError(
+        f"$.assembly.board.body: there is no table of the {model}'s own soundboard in {TABLES}. "
+        "Computing one takes hours: python -m bdsmtools.body.table "
+        f"{TABLES} {model} --slices FOLDER --air FOLDER (its --help says more). board.body "
+        "'plate' plays a plate instead, whose table a render makes itself in ten minutes"
+    )
 
 
-def live_board(spec: Any, fs: int) -> Any:
-    """The same board as the live one plays it (ADR-0012), written out for every string as a
-    ``bdsmcore.FullBoard`` at sample rate fs [Hz]. Its table stands beside the full board's, and is
-    made from that one and held against it first if it is not there yet. Raises SceneError, naming
-    the limits, if it comes out too far from the full board for the spec's strings."""
-    import bdsmcore
+def live_board_table(full_path: Path, spec: Any, body: str) -> Path:
+    """The file with the live board's table (ADR-0012) of the full one in full_path: beside it, made
+    from it and held against it first if it is not there yet, with the strings of a
+    ``bdsmcore.PianoSpec``. Of the "plate", one that misses a limit is not written: SceneError names
+    the limits. No live board of a piano's "own" body holds them all yet; the owner plays it as a
+    first version (26 December 2026), so it is written, and the limits it misses are printed."""
     from bdsmtools.fem import live_board as live
     from bdsmtools.fem import mode_table
 
-    full_path = full_board_table(spec)
     full = mode_table.read(full_path)
     path = live.path_beside(full_path, full)
-    if not path.exists():
-        print(f"bdsmrender: making the live board's table, once ({path})", file=sys.stderr)
-        try:
-            mode_table.write(path, live.checked_table(full, piano=spec))
-        except live.TooFar as missed:
+    if path.exists():
+        return path
+    print(f"bdsmrender: making the live board's table, once ({path})", file=sys.stderr)
+    try:
+        table = live.checked_table(full, piano=spec)
+    except live.TooFar as missed:
+        if body == "plate":
             raise SceneError(
                 "$.assembly.board.model: the live board comes out too far from this scene's full "
                 f"board (ADR-0012, section 9):\n{missed}"
             ) from None
+        print(
+            "bdsmrender: note: a first version of this live board. It misses these limits of "
+            f"ADR-0012, section 9, each against the full board:\n{missed}",
+            file=sys.stderr,
+        )
+        table = missed.table
+    mode_table.write(path, table)
+    return path
+
+
+def computed_board(assembly: dict[str, Any], spec: Any, fs: int) -> Any:
+    """The soundboard that a scene's piano assembly names, as a ``bdsmcore.FullBoard`` at sample
+    rate fs [Hz]; None for the simple one, which the engine builds itself. spec: that assembly's
+    ``bdsmcore.PianoSpec``."""
+    import bdsmcore
+
+    cfg = piano_config(assembly)
+    model, body = cfg["board"]["model"], cfg["board"]["body"]
+    if model == "standin":
+        return None
+    path = own_body_table(cfg["model"]) if body == "own" else plate_table(spec)
+    if model == "live":
+        path = live_board_table(path, spec, body)
     return bdsmcore.FullBoard(path.read_bytes(), float(fs))
-
-
-#: Where a piano's board comes from, by the scene's board.model; "standin" has none beforehand.
-COMPUTED_BOARDS = {"full": full_board, "live": live_board}
 
 
 def _events_by_frame(events: Sequence[SceneEvent], fs: int, frames: int) -> list[tuple[int, bytes]]:
@@ -378,10 +424,9 @@ def render_piano(
     assembly = scene["assembly"]
     precision = assembly.get("precision", "double")
     piano_class = {"float": bdsmcore.PianoF, "double": bdsmcore.PianoD}[precision]
-    board = COMPUTED_BOARDS.get(assembly.get("board", {}).get("model"))
     try:
         spec = build_piano_spec(assembly, fs)
-        piano = piano_class(spec, board(spec, fs) if board else None)
+        piano = piano_class(spec, computed_board(assembly, spec, fs))
     except (ValueError, RuntimeError) as e:  # a field out of range, or init failed
         if isinstance(e, SceneError):
             raise
