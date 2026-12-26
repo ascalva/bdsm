@@ -45,6 +45,9 @@ bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
 # Numbers with twice the digits (la/dd.hpp, header-only): the tables of strings that run in blocks.
 bdsm_add_test(test_dd test_dd.cpp)
 
+# The transform of eight signals for the microphones' filters (output/real_fft.hpp, header-only).
+bdsm_add_test(test_real_fft test_real_fft.cpp)
+
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
 # threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
