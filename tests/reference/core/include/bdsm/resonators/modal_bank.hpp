@@ -19,11 +19,12 @@
 //            lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  structural (the dynamic state is the q and v columns, the elements' included); test:
 //            test_modal_bank.cpp's "port contract for 1 to 16 ports: flows match a reference,
-//            f+ = flow_free + Y0 e, Y0 PSD", "bank energy balance is exact per step in double, 1 to 16
-//            ports", "a sleeping bank wakes on any nonzero effort and integrates it exactly", and the
-//            storage and sleep cases named below where each rule is; test_high_band.cpp's "one-port
-//            elements in a bank: Y0, flows, displacement, the exact audit and sleep" (it checks
-//            f+ = flow_free + Y0 e to 1e-13); test_simd.cpp: the kernels, bit for bit;
+//            f+ = flow_free + Y0 e, Y0 PSD", "a wide bank keeps the port contract: 33, 64 and 468 ports",
+//            "bank energy balance is exact per step in double, 1 to 16 ports and 468", "a sleeping bank
+//            wakes on any nonzero effort and integrates it exactly", and the storage and sleep cases named
+//            below where each rule is; test_high_band.cpp's "one-port elements in a bank: Y0, flows,
+//            displacement, the exact audit and sleep" (it checks f+ = flow_free + Y0 e to 1e-13);
+//            test_simd.cpp: the kernels, bit for bit;
 //            test_string_ranges.cpp: the range form's units against free_pass and apply, on an arena
 //            string and on a layout string's bank, in every partition of short strings, partitions
 //            with empty ranges and banks with no scalar tail included (test_mode_ranges.cpp: the
@@ -197,7 +198,8 @@
 //
 // Energy and the audit (ADR-0001 2.3, 7). The conserved quantity is the discrete system's energy,
 // H = sum_n (1/2) (m_n v_n^2 + m_n Omega_n^2 q_n^2): the mapped stiffness m Omega^2 (stiff,
-// ModeCoeffs::stiffness) stands where m omega^2 stood, and differs from it by O((omega T)^2).
+// ModeCoeffs::stiffness) stands where m omega^2 stood, and differs from it by O((omega T)^2) (a
+// quasistatic mode has them equal, by its mass: mode_design.hpp, "The level is chosen after the poles").
 // Multiplying the trapezoidal rule's velocity equation by T m vbar, and using q+ - q = T vbar, gives
 // per mode (m/2) (v+^2 - v^2) + (m Omega^2 / 2) (q+^2 - q^2) = T u vbar - 2 Sigma m T vbar^2. Summed
 // over the modes, with sum_n u_n vbar_n = sum_p (ext_p + e_p) fbar_p, that is, per step and in exact
@@ -209,7 +211,7 @@
 // T). As stored, each coefficient is rounded to T on its own (set_mode), so the update realizes a
 // mass, damping and stiffness that differ from mass, diss and stiff by T's rounding, and the balance
 // holds to rounding: apply<true> books both sides in double (last_audit(): port_work and
-// dissipated), and "bank energy balance is exact per step in double, 1 to 16 ports" checks them to
+// dissipated), and "bank energy balance is exact per step in double, 1 to 16 ports and 468" checks them to
 // 1e-12 of max(H, H+, |port_work| + dissipated) at every step; in the BDSM_FLOAT build the residual is
 // of float's rounding instead.
 // gross_work, T sum_p (|ext_p| + |e_p|) max(|f_p|, |flow_free_p|, |f+_p|), is the scale rounding acts
@@ -270,11 +272,11 @@
 // a step without one. StringLayout's runs (a layout string has at most kMaxBlockPorts = 4 ports) call
 // the same kernels, or, with one to three ports and no audit, kernels::step_modes, which evaluates
 // the same expressions on the same values in one pass; so the two paths compute the same values
-// (string_layout.hpp: bit for bit, up to the sign of a zero sum). Above four ports (a board: 16 or
-// 32) the generic path makes separate passes instead, each with few partial sums: the increment,
-// the efforts in blocks of four ports, the state update, and the flow sums in blocks of eight ports
-// (kernels::dot_block, whose sixteen partial-sum vectors, in double on NEON, stay in its 32
-// registers).
+// (string_layout.hpp: bit for bit, up to the sign of a zero sum). Above four ports (a board: 32 in the
+// simple one, 468 with a place for every string) the generic path makes separate passes instead, each with
+// few partial sums: the increment, the efforts in blocks of four ports, the state update, and the flow sums
+// in blocks of eight ports (kernels::dot_block, whose sixteen partial-sum vectors, in double on NEON, stay in
+// its 32 registers).
 //
 // The range form: one step in units, for a string bank that participants share. The parallel step may
 // split one string's step among participants (ADR-0003 15.3 item 4; mode_kernels.hpp, "The range form",
@@ -309,9 +311,10 @@
 //
 // The generic range form: a step on the generic path in units (ADR-0003 4.3's L0 and its note of 2026-12-21,
 // item (e); the P3 plan, P3.4 and P3.5). A bank on that path (more than four ports: a board, 32 ports on the
-// two-axis bridge, its one-port elements included; a string with four interior ports or more, which has no
-// elements) splits the same way for its cluster's job (cluster_job.hpp), into mode-range units over [m0, m1)
-// and port-range units over the ports [a0, a1), a completion count between them, beside free_pass and apply:
+// simple two-axis bridge or 468 on the full one, its one-port elements included; a string with four interior
+// ports or more, which has no elements) splits the same way for its cluster's job (cluster_job.hpp), into
+// mode-range units over [m0, m1) and port-range units over the ports [a0, a1), a completion count between
+// them, beside free_pass and apply:
 //
 //   pass    unit                                 writes
 //   free    free_modes_generic(m0, m1, ext)      dv over [m0, m1); the unit holding mode 0 touch()es
@@ -434,8 +437,15 @@ class ModalBank {
   // Construction and plan time: sizes, storage, init
   // =========================================================================================================
 
-  /// Most ports a bank takes (quiet_override_ keeps one bit per port, in 32 bits).
-  static constexpr int kMaxPorts = 32;  // a two-axis bridge: 16 segments x (vertical, horizontal)
+  /// Most ports of a bank on caller storage, and the most that a cluster takes in a string or a sub-stepped
+  /// key; and the most whose weight columns the bank itself has room for (w_). 32 are the 16 segments of a
+  /// simple soundboard's bridges, each moving vertically and horizontally.
+  static constexpr int kMaxPorts = 32;
+  /// Most ports of a bank from an arena. A bank with more than kMaxPorts is wide: a soundboard that has a
+  /// place of its own for each of the piano's 236 strings has 472 (ADR-0004), and would have 708 with a third
+  /// direction there. A wide bank keeps the views of its weight columns and its override marks in the arena
+  /// (w_, quiet_override_); all else is the same for every bank.
+  static constexpr int kMaxArenaPorts = 1024;
 
   /// An uninitialized bank (initialized() is false: no modes, no ports, no storage) until init.
   ModalBank() noexcept = default;
@@ -460,6 +470,9 @@ class ModalBank {
     // eu) and its port (int).
     std::size_t b = 9 * Arena::bytes_for<T>(n) + p * Arena::bytes_for<T>(n) +
                     Arena::bytes_for<double>(p * p) + 6 * Arena::bytes_for<double>(p);
+    // A wide bank: a view per weight column, and the override marks.
+    if (ports > kMaxPorts)
+      b += Arena::bytes_for<ModeColumn<T>>(p) + Arena::bytes_for<std::uint32_t>(override_words(p));
     if (e > 0) b += 8 * Arena::bytes_for<T>(e) + 2 * Arena::bytes_for<double>(e) + Arena::bytes_for<int>(e);
     return b;
   }
@@ -533,7 +546,7 @@ class ModalBank {
     // 1. Start from the uninitialized state, so that every failure below leaves the bank in it.
     reset_uninitialized();
     // 2. Refuse bad arguments before the arena is touched.
-    if (!init_args_ok(modes, ports, fs_hz) || elements < 0 || elements > kMaxElements)
+    if (!init_args_ok(modes, ports, fs_hz, kMaxArenaPorts) || elements < 0 || elements > kMaxElements)
       return Status::invalid_argument;
     // 3. The sample rate, the step and the default hold.
     set_rate(fs_hz);
@@ -557,6 +570,17 @@ class ModalBank {
     const auto p = static_cast<std::size_t>(ports);
     ModeColumn<T>* const columns[] = {&q_, &v_, &dv_, &ndk_, &ncq_, &y0_, &mass_, &stiff_, &diss_};
     for (ModeColumn<T>* c : columns) *c = ModeColumn<T>(arena.alloc<T>(n));
+    if (ports > kMaxPorts) {
+      const std::span<ModeColumn<T>> views = arena.alloc<ModeColumn<T>>(p);
+      const std::span<std::uint32_t> marks = arena.alloc<std::uint32_t>(override_words(p));
+      // No room: step 5's failure, now, since the columns below are written through the views.
+      if (arena.failed()) {
+        reset_uninitialized();
+        return Status::out_of_memory;
+      }
+      w_ = views.data();
+      quiet_override_ = marks.data();
+    }
     for (std::size_t i = 0; i < p; ++i) w_[i] = ModeColumn<T>(arena.alloc<T>(n));
     contiguous_ = true;
     Y0_ = arena.alloc<double>(p * p);
@@ -597,7 +621,7 @@ class ModalBank {
   Status init(const Storage& s, int modes, int ports, double fs_hz) noexcept {
     // 1. Start uninitialized; refuse what init(Arena&, ...) refuses.
     reset_uninitialized();
-    if (!init_args_ok(modes, ports, fs_hz)) return Status::invalid_argument;
+    if (!init_args_ok(modes, ports, fs_hz, kMaxPorts)) return Status::invalid_argument;
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
     // 2. In blocks: at most kMaxBlockPorts ports, a block of a chunk at least, and a gap a column
@@ -831,14 +855,16 @@ class ModalBank {
   Status set_quiet_effort(int port, double threshold) noexcept {
     if (!initialized()) return Status::not_ready;
     if (port < 0 || port >= p_ || std::isnan(threshold)) return Status::invalid_argument;
-    // The port's bit in the override mask (port < kMaxPorts = 32). A negative threshold clears it,
-    // and the update below restores the default.
-    const auto bit = static_cast<std::uint32_t>(1u << static_cast<unsigned>(port));
+    // The port's bit among the override marks. A negative threshold clears it, and the update below
+    // restores the default.
+    const auto a = static_cast<std::size_t>(port);
+    std::uint32_t& marks = quiet_override_[a / 32];
+    const std::uint32_t bit = std::uint32_t{1} << (a % 32);
     if (threshold < 0.0) {
-      quiet_override_ &= ~bit;
+      marks &= ~bit;
     } else {
-      quiet_override_ |= bit;
-      quiet_[static_cast<std::size_t>(port)] = threshold;
+      marks |= bit;
+      quiet_[a] = threshold;
     }
     update_quiet_thresholds();
     return Status::ok;
@@ -1392,11 +1418,13 @@ class ModalBank {
   [[nodiscard]] double delta(int n) const noexcept {
     return -static_cast<double>(ndk_[static_cast<std::size_t>(n)]);
   }
-  /// Mode n's modal mass m [kg], as stored (1 for a mode never set).
+  /// Mode n's modal mass m [kg], as stored (1 for a mode never set; a quasistatic mode's is its design's
+  /// k / Omega^2, not the mass of its shape: mode_design.hpp's ModeRole).
   [[nodiscard]] double mass(int n) const noexcept {
     return static_cast<double>(mass_[static_cast<std::size_t>(n)]);
   }
-  /// Mapped stiffness m Omega^2 of mode n [N/m] (ModeCoeffs::stiffness, as stored).
+  /// Mapped stiffness m Omega^2 of mode n [N/m] (ModeCoeffs::stiffness, as stored; the physical one, k, for a
+  /// quasistatic mode).
   [[nodiscard]] double stiffness(int n) const noexcept {
     return static_cast<double>(stiff_[static_cast<std::size_t>(n)]);
   }
@@ -2185,10 +2213,13 @@ class ModalBank {
 
   // -- Init helpers -----------------------------------------------------------------------------------------
 
-  /// The arguments both inits require: at least one mode, 1 to kMaxPorts ports, fs finite and > 0.
-  static bool init_args_ok(int modes, int ports, double fs_hz) noexcept {
-    return modes >= 1 && ports >= 1 && ports <= kMaxPorts && fs_hz > 0.0 && std::isfinite(fs_hz);
+  /// The arguments both inits require: at least one mode, 1 to most_ports ports, fs finite and > 0.
+  static bool init_args_ok(int modes, int ports, double fs_hz, int most_ports) noexcept {
+    return modes >= 1 && ports >= 1 && ports <= most_ports && fs_hz > 0.0 && std::isfinite(fs_hz);
   }
+
+  /// Words of 32 override marks that p ports need.
+  static constexpr std::size_t override_words(std::size_t p) noexcept { return (p + 31) / 32; }
 
   /// The sample rate and what depends on it; init sets it before carving storage.
   /// T in double; h = T/2 computed in double and rounded once to T; the default hold's tick count at
@@ -2236,7 +2267,8 @@ class ModalBank {
     prepared_ = false;
     ModeColumn<T>* const mode_arrays[] = {&q_, &v_, &dv_, &ndk_, &ncq_, &y0_, &mass_, &stiff_, &diss_};
     for (ModeColumn<T>* s : mode_arrays) *s = {};
-    for (ModeColumn<T>& w : w_) w = {};
+    for (ModeColumn<T>& w : w_here_) w = {};
+    w_ = w_here_;
     contiguous_ = true;
     std::span<double>* const port_arrays[] = {&Y0_,  &flow_now_, &flow_free_, &flow_end_,
                                               &ext_, &eff_,      &quiet_};
@@ -2252,7 +2284,8 @@ class ModalBank {
     flows_behind_ = false;
     ++edits_;  // a new bank: neither count restarts, so no value taken before an init recurs
     ++coeffs_;
-    quiet_override_ = 0;
+    quiet_override_here_ = 0;
+    quiet_override_ = &quiet_override_here_;
     asleep_ = false;
     sleep_locked_ = false;
     active_ = false;
@@ -2269,7 +2302,7 @@ class ModalBank {
   void update_quiet_thresholds() noexcept {
     const auto P = static_cast<std::size_t>(p_);
     for (std::size_t a = 0; a < P; ++a) {
-      if ((quiet_override_ >> a) & 1u) continue;
+      if ((quiet_override_[a / 32] >> (a % 32)) & 1u) continue;
       const double ypp = Y0_[a * P + a];
       quiet_[a] = sleep_energy_ > 0.0 && ypp > 0.0 ? std::sqrt(2.0 * sleep_energy_ / (T_ * ypp))
                                                    : std::numeric_limits<double>::infinity();
@@ -2300,7 +2333,8 @@ class ModalBank {
   // -- Size and rate ----------------------------------------------------------------------------------------
   /// N, the mode count (0 while uninitialized).
   int n_ = 0;
-  /// P, the port count: 0 while uninitialized (initialized() tests it), else 1 to kMaxPorts.
+  /// P, the port count: 0 while uninitialized (initialized() tests it), else 1 to kMaxPorts, or up to
+  /// kMaxArenaPorts for a bank from an arena.
   int p_ = 0;
   double fs_ = 48000.0;          ///< the sample rate fs [Hz], from init (48 kHz before)
   double T_ = 1.0 / 48000.0;     ///< the step T = 1/fs [s], in double
@@ -2320,8 +2354,10 @@ class ModalBank {
   ///   stiff_   mapped stiffness m Omega^2 [N/m], the energy's
   ///   diss_    damping times the step, 2 Sigma m T [kg], the audit's dissipation per vbar^2
   ModeColumn<T> q_, v_, dv_, ndk_, ncq_, y0_, mass_, stiff_, diss_;
-  /// w_[p][n] = w_pn, mode n's weight at port p, for p < P.
-  ModeColumn<T> w_[kMaxPorts];
+  /// w_[p][n] = w_pn, mode n's weight at port p, for p < P: the views in the bank itself (w_here_), or a wide
+  /// bank's in its arena.
+  ModeColumn<T>* w_ = w_here_;
+  ModeColumn<T> w_here_[kMaxPorts];  ///< room for the views of up to kMaxPorts columns
   /// Y0, P x P row-major (Y0_[p P + q] = Y0(p, q)), and the port rows, P entries each: flow_now_
   /// (the start-of-step flow), flow_free_ (f+ with no solved effort), flow_end_ (f+), ext_ (this
   /// step's known efforts, free_pass) and eff_ (its solved efforts, apply).
@@ -2360,11 +2396,14 @@ class ModalBank {
   std::uint32_t edits_ = 0;
 
   // -- Sleep and wake (ADR-0001 section 8) ------------------------------------------------------------------
-  std::span<double> quiet_;           ///< per-port quiet thresholds
-  std::uint32_t quiet_override_ = 0;  ///< bit p: port p's threshold was set explicitly
-  bool asleep_ = false;               ///< asleep: state zero, no mode work until an effort wakes it
-  bool sleep_locked_ = false;         ///< never sleeps (set_sleep_locked; Cluster::prepare())
-  bool active_ = false;               ///< a port effort exceeded its quiet threshold since the last tick
+  std::span<double> quiet_;  ///< per-port quiet thresholds
+  /// Bit p % 32 of word p / 32: port p's threshold was set explicitly. The bank's own word, or a wide
+  /// bank's in its arena.
+  std::uint32_t* quiet_override_ = &quiet_override_here_;
+  std::uint32_t quiet_override_here_ = 0;  ///< the marks of up to 32 ports
+  bool asleep_ = false;                    ///< asleep: state zero, no mode work until an effort wakes it
+  bool sleep_locked_ = false;              ///< never sleeps (set_sleep_locked; Cluster::prepare())
+  bool active_ = false;                    ///< a port effort exceeded its quiet threshold since the last tick
   /// Every mode column is contiguous (with_modes, and the kernels' addressing: else the block
   /// columns share q_'s chunk stride); set by init. (In the padding after active_.)
   bool contiguous_ = true;

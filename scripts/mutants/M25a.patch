@@ -1,6 +1,6 @@
 --- a/core/include/bdsm/junctions/cluster_live.hpp
 +++ b/core/include/bdsm/junctions/cluster_live.hpp
-@@ -982,7 +982,7 @@
+@@ -990,7 +990,7 @@
        }
        open = open && cs.d <= lc.floor;
      }

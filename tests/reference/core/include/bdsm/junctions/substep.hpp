@@ -207,6 +207,18 @@
 // changes from sub-step to sub-step, at most 2% of an ff strike's: the host's solve, which comes after, takes
 // it exactly.
 //
+// A pair (cb_string.hpp: a felt that the string feels at two points). Its Q = 2 points are two such dashpots
+// with one c. The string's prepare() has turned them so that a force on one does not move the other within a
+// sub-step, but from one sub-step to the next the string carries what one did to the other. So the K efforts
+// become K Q, numbered sub-step by sub-step and in each point by point, m = j Q + p, and in the lines above
+// Phi, U, p, kappa and e_r have a row or an entry for each; only the sum over the earlier efforts tells the
+// points apart, with one sequence for every two of them, the same both ways:
+//
+//   e_m = -g_p (2 psi_pj vhat + p_m + sum_{i<j} sum_q ell^(pq)_(j-1-i) e_(i Q + q)),   ell^(pq)_m = a_p . A^m
+//   beta_q
+//
+// Everything else is a sum over the efforts, whichever point they are at.
+//
 // Why a committed record of the dashpot. The fast cluster runs the dashpot's terms, its admittance
 // entries (its contact matrices) and the fast string's reaction (its G' row) from the group's
 // committed record (SubstepString::dash), never from the string's own. The record takes the
@@ -331,12 +343,15 @@ struct SubstepString {
   static constexpr int kMaxPorts = 4;  ///< interior ports a group string may have (substep_check)
   /// K at most: the selection table's reference runs K = 16 (substep_table.hpp), so a group takes it.
   static constexpr int kMaxSteps = 16;
+  static constexpr int kMaxPoints = 2;                        ///< a dashpot's points at most (CBDashpot)
+  static constexpr int kMaxEfforts = kMaxPoints * kMaxSteps;  ///< its efforts in a host step at most, K Q
 
   int fast = -1;   ///< its string index in the fast cluster
   int outer = -1;  ///< its string index in the host cluster
   int modes = 0;   ///< N, its fast bank's modes (set by prepare())
   int ports = 0;   ///< P, its interior ports; its bank's beta port is P (set by prepare())
   int dport = -1;  ///< the fast string's dashpot port as of prepare() (-1: none)
+  int points = 1;  ///< Q, the dashpot's points as of prepare(): 2 for a pair, on dport and the next port
   /// The dashpot runs: the fast cluster's view of it (its StringSlot::dash_port), as of the string's
   /// last commit or prepare() (port set and the committed c > 0).
   bool engaged = false;
@@ -389,8 +404,11 @@ struct SubstepString {
   /// relation's term): the per-mode formula, or with an engaged dashpot the coupled one.
   double xr = 0.0;
   double psid = 0.0;  ///< psi_d, the constraint mode's shape at the dashpot port
-  /// The dashpot port's lever psi_dj in each sub-step (psij's row), and the largest |psi_dj|.
-  double psidj[kMaxSteps] = {};
+  /// Each effort's lever: psi_dj, the dashpot port's in sub-step j (psij's row), a pair's point by point. The
+  /// largest |psi_dj| of each point, and what the predicate takes: the largest root of the points' sum of
+  /// squares.
+  double psidj[kMaxEfforts] = {};
+  double psidp[kMaxPoints] = {};
   double psidm = 0.0;
   /// The dashpot's port keeps its touches (CBString::keeps): a change of the held flow moves it in no
   /// sub-step, so its unit response er and rbd are zero, and Z^(K) is the undamped string's.
@@ -405,7 +423,7 @@ struct SubstepString {
   double eacc = 0.0;
   /// fa . v + fb . q of the state the last idle commit stored [kg m/s] (valid while cached).
   double xnext = 0.0;
-  double pj[kMaxSteps] = {};  ///< p_j = Phi_j . x at the last node [m/s] (valid while cached)
+  double pj[kMaxEfforts] = {};  ///< p_m = Phi_m . x at the last node [m/s], per effort (valid while cached)
 
   double mc2 = 0.0;  ///< sum_n m_n c_n^2 = M_bb - S [kg]
   /// Audit: the unit response's dissipation, sum_n sum_j tau d_n rbar_n,j^2 (d_n the mode's damping
@@ -449,24 +467,28 @@ struct SubstepString {
   // A dashpot on the fast string (the overview's "A damper"; its flags, the committed record and psi_d with
   // the fields above, which every pass reads). Without one (dport -1) none of this is read.
   double ydd = 0.0;    ///< Y0(d, d) of the fast bank, at tau [m/(N s)]
+  double ydd2 = 0.0;   ///< the same at a pair's second point
   double xr0 = 0.0;    ///< x_r without the dashpot: the per-mode formula [kg]
   double dterm = 0.0;  ///< the predicate's sqrt(T c / 2) |psi_d| [sqrt(kg)] (0 unless engaged)
   /// The quiet key's certificate: how much sqrt(2 E) may grow per host step and unit of the held flow's size
   /// through the dashpot [sqrt(kg)] (Cluster::quiet_certify); a dterm above it asks for a new one.
   double drag = 0.0;
-  double ddrun = 0.0;          ///< audit: the run's dashpot dissipation, tau c sum_j fbar_run,j^2 [J]
-  double dcross = 0.0;         ///< audit: tau c sum_j fbar_run,j rbd_j [kg m/s]: 2 dv dcross [J]
-  double ell[kMaxSteps] = {};  ///< ell_m = a . A^m beta, m < K [m/(N s)]
-  /// Phi_j . (0, -c): p_j's change per unit change of vhat, through the jump (dimensionless).
-  double pij[kMaxSteps] = {};
-  /// kappa_j = (0, m c) . U_j [s]: the beta flow one unit of e_j leaves at the step's end (not
+  double ddrun = 0.0;   ///< audit: the run's dashpot dissipation, tau c sum_j fbar_run,j^2 [J]
+  double dcross = 0.0;  ///< audit: tau c sum_j fbar_run,j rbd_j [kg m/s]: 2 dv dcross [J]
+  /// ell_m = a . A^m beta, m < K [m/(N s)]. For a pair three such rows of kMaxSteps entries, one for every
+  /// two points p and q: row p + q.
+  double ell[(2 * kMaxPoints - 1) * kMaxSteps] = {};
+  // Per effort m = j Q + p, sub-step j and point p (the overview's "A pair"; with one point m = j):
+  /// Phi_m . (0, -c): p_m's change per unit change of vhat, through the jump (dimensionless).
+  double pij[kMaxEfforts] = {};
+  /// kappa_m = (0, m c) . U_m [s]: the beta flow one unit of e_m leaves at the step's end (not
   /// ADR-0002 6.2's lever arm kappa_i).
-  double ku[kMaxSteps] = {};
-  double er[kMaxSteps] = {};  ///< e_r,j: the unit response's efforts, at the committed c [kg/s]
-  /// The unit response's mean flow at d in sub-step j, s_j (1 - g Y_dd) / 2 (dimensionless).
-  double rbd[kMaxSteps] = {};
-  std::span<double> phq, phv;  ///< Phi_j per mode, its q and v parts: K rows of N (row j from j N)
-  std::span<double> uq, uv;    ///< U_j per mode, its q and v parts: K rows of N
+  double ku[kMaxEfforts] = {};
+  double er[kMaxEfforts] = {};  ///< e_r,m: the unit response's efforts, at the committed c [kg/s]
+  /// The unit response's mean flow at the point in the sub-step, s_m (1 - g Y_dd) / 2 (dimensionless).
+  double rbd[kMaxEfforts] = {};
+  std::span<double> phq, phv;  ///< Phi_m per mode, its q and v parts: K Q rows of N (row m from m N)
+  std::span<double> uq, uv;    ///< U_m per mode, its q and v parts: K Q rows of N
   /// The committed record's G' row, the fast string's reaction's (the fast cluster's StringSlot::G
   /// points here): G0_i - g G_d Y0(d, i) while engaged, G0_i otherwise, and 0 at d (CBString's
   /// elimination with the record's port and g). G0 is the row without the dashpot,
@@ -494,6 +516,30 @@ struct SubstepString {
   // its fast string, whose held state it carries to the string's next attach (the overview's list).
   const Cluster<T>* by = nullptr;    ///< the cluster whose attach made this entry
   const CBString<T>* key = nullptr;  ///< the fast string whose held state this entry holds
+
+  /// How many efforts its dashpot has in a host step of K sub-steps: K Q.
+  [[nodiscard]] int efforts(int K) const noexcept { return K * points; }
+  /// Y0 of the fast bank at the dashpot's point p.
+  [[nodiscard]] double ydd_at(int p) const noexcept { return p == 0 ? ydd : ydd2; }
+  /// The efforts of `dash` over the K sub-steps of a host step in which nothing else acts, into e (the
+  /// overview's "A damper" and "A pair"): e_m = -g_p s_m in the order m = j Q + p, where s_m is drive(m),
+  /// what the held flow and the state put there, plus what the efforts of the earlier sub-steps have left.
+  /// `low` holds the sequences ell in rows of `row` entries. each(m, p, s_m) is called after each effort.
+  /// O((K Q)^2).
+  template <class Drive, class Each>
+  BDSM_ALWAYS_INLINE static void dash_efforts(const CBDashpot& dash, int K, const double* low, int row,
+                                              double* e, Drive&& drive,
+                                              Each&& each) noexcept BDSM_NONBLOCKING {
+    const int Q = dash.points();
+    for (int j = 0, m = 0; j < K; ++j)
+      for (int p = 0; p < Q; ++p, ++m) {
+        double s = drive(m);
+        for (int i = 0; i < j; ++i)
+          for (int q = 0; q < Q; ++q) s = fmadd(low[(p + q) * row + j - 1 - i], e[i * Q + q], s);
+        e[m] = -dash.at(p).g * s;
+        each(m, p, s);
+      }
+  }
 };
 
 // ===========================================================================================================
@@ -550,10 +596,10 @@ struct SubstepContact {
 /// (SubstepString::quiet): SubstepString's pij, ku and ell, the first K of each, close together. All zero
 /// without a dashpot port. Here, where each begins in the head, and the head's length.
 struct QuietHead {
-  static constexpr int kSteps = substep_detail::kQuietMaxSteps;  ///< K at most of a quiet key
-  static constexpr int kPij = 0;                                 ///< Phi_j . (0, -c), j < K
-  static constexpr int kKu = kSteps;                             ///< kappa_j, j < K
-  static constexpr int kEll = 2 * kSteps;                        ///< ell_m, m < K - 1
+  static constexpr int kSteps = substep_detail::kQuietMaxSteps;  ///< efforts at most of a quiet string
+  static constexpr int kPij = 0;                                 ///< Phi_m . (0, -c), per effort m
+  static constexpr int kKu = kSteps;                             ///< kappa_m, per effort m
+  static constexpr int kEll = 2 * kSteps;  ///< ell_m, m < K - 1; a pair's three rows of K - 1
   /// Doubles from the head to the blocks: whole cache lines, so that the blocks start on one (as each head
   /// does: Cluster::quiet_tables).
   static constexpr std::size_t kDoubles = 24;
@@ -629,13 +675,14 @@ class SubstepGroup {
 
   /// Arena bytes enough for init() with `total_modes` modes over the group's strings at K =
   /// `substeps` sub-steps, of which `dashpot_modes` are on strings with a dashpot port (their idle
-  /// path's tables: 4 K doubles per mode more). An upper bound, not exact: it counts the snapshot's
+  /// path's tables: 4 K doubles per mode more), a pair's counted twice, once for each point. An upper bound,
+  /// not exact: it counts the snapshot's
   /// block (2 total_modes values of T) as two allocations, and adds two alignments of slack. 0 for
   /// substeps outside [1, kMaxSubsteps], a negative total_modes, or dashpot_modes outside [0,
-  /// total_modes]; total_modes = 0, which init() refuses too, gives 2 Arena::kAlign. Plan time.
+  /// 2 total_modes]; total_modes = 0, which init() refuses too, gives 2 Arena::kAlign. Plan time.
   static std::size_t required_bytes(int total_modes, int substeps, int dashpot_modes = 0) noexcept {
     if (total_modes < 0 || substeps < 1 || substeps > kMaxSubsteps || dashpot_modes < 0 ||
-        dashpot_modes > total_modes)
+        dashpot_modes > SubstepString<T>::kMaxPoints * total_modes)
       return 0;
     const auto n = static_cast<std::size_t>(total_modes);
     const auto k = static_cast<std::size_t>(substeps);
@@ -649,10 +696,10 @@ class SubstepGroup {
   /// Carve the tables for `total_modes` modes (the sum of the fast strings' modes) at
   /// `substeps` = K sub-steps per host step, on the fast cluster `fast` (running at K fs, its
   /// strings unattached, its contacts added); `dashpot_modes` of them on strings with a dashpot
-  /// port (a damper: configure_damper). The host cluster's prepare() checks the rest.
+  /// port (a damper: configure_damper), a pair's counted twice. The host cluster's prepare() checks the rest.
   ///
   /// Refusals: invalid_argument for a null fast cluster, K outside [1, kMaxSubsteps], total_modes
-  /// below 1 or dashpot_modes outside [0, total_modes]; out_of_memory for an arena too small. A group
+  /// below 1 or dashpot_modes outside [0, 2 total_modes]; out_of_memory for an arena too small. A group
   /// a host cluster holds (holder()) refuses, invalid_argument, changing nothing: the host keeps stepping
   /// it. Any other call empties the group's string list and forgets every string's held state (the
   /// strings attached next start at rest: the overview's list), and a failure leaves the group not
@@ -681,7 +728,7 @@ class SubstepGroup {
     idle_steps_ = active_steps_ = total_runs_ = failures_ = commits_ = 0;
     // 3. Refuse bad arguments before the arena is touched.
     if (fast == nullptr || substeps < 1 || substeps > kMaxSubsteps || total_modes < 1 || dashpot_modes < 0 ||
-        dashpot_modes > total_modes)
+        dashpot_modes > SubstepString<T>::kMaxPoints * total_modes)
       return Status::invalid_argument;
     // 4. The three blocks, as required_bytes counts them; an arena too small fails an allocation
     //    (failed() stays set): forget the partial carving.
@@ -801,7 +848,8 @@ class SubstepGroup {
     constexpr std::size_t S = kMaxStrings;
     constexpr std::size_t round = (static_cast<std::size_t>(substep_detail::kIdleLanes) - 1) * S;
     const auto fixed = static_cast<std::size_t>(substep_detail::quiet_columns(K, false));
-    const auto dash = static_cast<std::size_t>(substep_detail::quiet_columns(K, true)) - fixed;
+    // (4 K columns per point, of which the last point does not store one.)
+    const auto dash = static_cast<std::size_t>(substep_detail::quiet_columns(K, true)) - fixed + 1;
     return S * (QuietHead::kDoubles + kQuietLine) + fixed * (n + round) + (d > 0 ? dash * (d + round) : 0);
   }
 

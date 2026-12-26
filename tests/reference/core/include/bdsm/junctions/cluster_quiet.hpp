@@ -222,21 +222,26 @@ void Cluster<T>::quiet_tables(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
         }
       if (st.ports < 1 || !b.prepared_ || b.n_ != st.modes) return;  // or initialized again since its tables
       st.cport = port < 0 ? 0 : port;
-      // 2. Its head and blocks at the end of those made so far, whole blocks, zero past its modes.
+      // 2. Its head and blocks at the end of those made so far, whole blocks, zero past its modes. M: its
+      //    efforts, K for each of its dashpot's points.
       const bool dash = st.dport >= 0;
+      const int M = dash ? st.efforts(K) : K;
+      if (M > d::kQuietMaxSteps) return;
       const auto n = static_cast<std::size_t>(st.modes);
-      const std::size_t size = QuietHead::kDoubles + d::quiet_doubles(n, K, dash);
+      const std::size_t size = QuietHead::kDoubles + d::quiet_doubles(n, M, dash);
       if (used + size > g.qblock_.size()) return;
       double* const mem = g.qblock_.data() + used;
       for (std::size_t i = 0; i < size; ++i) mem[i] = 0.0;
-      for (int j = 0; dash && j < K; ++j) {
-        mem[QuietHead::kPij + j] = check(st.pij[j]);
-        mem[QuietHead::kKu + j] = check(st.ku[j]);
-        mem[QuietHead::kEll + j] = check(st.ell[j]);
+      for (int m = 0; dash && m < M; ++m) {
+        mem[QuietHead::kPij + m] = check(st.pij[m]);
+        mem[QuietHead::kKu + m] = check(st.ku[m]);
       }
+      for (int r = 0; dash && r < 2 * st.points - 1; ++r)
+        for (int m = 0; m + 1 < K; ++m)
+          mem[QuietHead::kEll + r * (K - 1) + m] = check(st.ell[r * SubstepString<T>::kMaxSteps + m]);
       const double step_s = 2.0 * static_cast<double>(b.half_T_);  // as the bank's kernels take it
       check(b.half_T_);
-      const std::size_t stride = d::quiet_stride(K, dash);
+      const std::size_t stride = d::quiet_stride(M, dash);
       const auto w = static_cast<std::size_t>(st.cport);
       for (std::size_t i = 0; i < n; ++i) {
         if (!live_mode_passive(check(b.mass_[i]), check(b.stiff_[i]), -b.ncq_[i], -b.ndk_[i], b.y0_[i],
@@ -245,7 +250,7 @@ void Cluster<T>::quiet_tables(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
         const double mc = b.mass_[i] * st.c[i];  // substep_tables' m c_n, whose products fa and fb are
         forms(mc * check(st.avv[i] - 1.0), st.fa[i]);
         forms(mc * st.avq[i], st.fb[i]);
-        if (const std::size_t last = static_cast<std::size_t>(K - 1) * n + i; dash)
+        if (const std::size_t last = static_cast<std::size_t>(M - 1) * n + i; dash)
           forms(st.uv[last] * b.half_T_, st.uq[last]);
         constexpr auto L = static_cast<std::size_t>(d::kIdleLanes);
         double* const x = mem + QuietHead::kDoubles + i / L * stride + i % L;
@@ -259,12 +264,12 @@ void Cluster<T>::quiet_tables(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
         put(d::kQuietAvv, st.avv[i]);
         put(d::kQuietMc, mc);
         put(d::kQuietW, b.w_[w][i]);
-        for (int j = 0; dash && j < K; ++j) {
-          const std::size_t r = static_cast<std::size_t>(j) * n + i;
-          put(d::quiet_phq(j), st.phq[r]);
-          put(d::quiet_phv(j), st.phv[r]);
-          put(d::quiet_uv(K, j), st.uv[r]);
-          if (j + 1 < K) put(d::quiet_uq(K, j), st.uq[r]);
+        for (int m = 0; dash && m < M; ++m) {
+          const std::size_t r = static_cast<std::size_t>(m) * n + i;
+          put(d::quiet_phq(m), st.phq[r]);
+          put(d::quiet_phv(m), st.phv[r]);
+          put(d::quiet_uv(M, m), st.uv[r]);
+          if (m + 1 < M) put(d::quiet_uq(M, m), st.uq[r]);
         }
       }
       if (!plain) return;
@@ -273,7 +278,9 @@ void Cluster<T>::quiet_tables(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
       for (int o = 0; o < k; ++o) {
         SubstepString<T>& other = g.str_[o];
         const ModalBank<T>& ob = f.strings_[static_cast<std::size_t>(other.fast)].s->bank_;
-        if (other.twin >= 0 || other.modes != st.modes || (other.dport >= 0) != dash) continue;
+        if (other.twin >= 0 || other.modes != st.modes || (other.dport >= 0) != dash ||
+            other.points != st.points)
+          continue;
         if (ob.half_T_ != b.half_T_ || !ob.q_.same_addressing(b.q_)) continue;
         bool same = true;
         for (std::size_t i = 0; i < size && same; ++i)
@@ -320,8 +327,13 @@ bool Cluster<T>::quiet_certify(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
     const double w = std::fabs(ss.w);
     const double jump = std::sqrt(st.mc2);
     drag[k] = st.dterm;  // the predicate's own term, for a damper stiffer than any
-    if (st.dport >= 0 && st.ydd > 0.0)
-      drag[k] = std::fmax(drag[k], 2.0 * g.K_ * std::sqrt(f.T_ / st.ydd) * st.psidm);
+    double pull = 0.0;   // K D: a pair's two add as their energies do (cluster_live.hpp's bound)
+    for (int p = 0; p < st.points && st.dport >= 0; ++p) {
+      if (!(st.ydd_at(p) > 0.0)) continue;
+      const double one = 2.0 * g.K_ * std::sqrt(f.T_ / st.ydd_at(p)) * st.psidp[p];
+      pull = pull > 0.0 ? std::sqrt(fmadd(pull, pull, one * one)) : one;
+    }
+    drag[k] = std::fmax(drag[k], pull);
     const double most = w * kQuietRowSpeed;  // of a held flow, and of its change
     const double first = std::fabs(st.slow.v_b - st.vhat);
     const double repeated = std::fmax(std::fmax(most, std::fabs(st.vhat - st.vhat_prev)), first + 0.5 * most);
@@ -593,22 +605,19 @@ void Cluster<T>::quiet_check(bool predicted) noexcept BDSM_NONBLOCKING {
 // Per sample: a quiet group's own step
 // ===========================================================================================================
 
-/// The K efforts of a quiet string's dashpot at the held flow v [m/s] into e, and sum_j psi_dj e_j: e_j = -g
-/// (2 psi_dj v + s_j + sum_{i<j} ell_(j-1-i) e_i), where s_j is the state's projection (with the jump's part
-/// at a commit) and psi_dj the port's lever in sub-step j. In the arithmetic of the idle path
-/// (substep_idle_relation, substep_idle_commit). O(K^2).
+/// The K efforts of a quiet string's dashpot (a pair's 2 K) at the held flow v [m/s] into e, and sum_j psi_dj
+/// e_j: e_j = -g (2 psi_dj v + s_j + sum_{i<j} ell_(j-1-i) e_i), where s_j is the state's projection (with
+/// the jump's part at a commit) and psi_dj the port's lever in sub-step j. In the arithmetic of the idle path
+/// (SubstepString::dash_efforts; substep_idle_relation, substep_idle_commit). O(K^2).
 template <class T>
 template <class Projection>
 double Cluster<T>::quiet_efforts(const SubstepString<T>& st, const double* head, int K, double v,
                                  Projection&& projection, double* e) noexcept BDSM_NONBLOCKING {
-  const double g = st.dash.g;
   double work = 0.0;
-  for (int j = 0; j < K; ++j) {
-    double s = fmadd(2.0 * st.psidj[j], v, projection(j));
-    for (int i = 0; i < j; ++i) s = fmadd(head[QuietHead::kEll + j - 1 - i], e[i], s);
-    e[j] = -g * s;
-    work = fmadd(st.psidj[j], e[j], work);
-  }
+  SubstepString<T>::dash_efforts(
+      st.dash, K, head + QuietHead::kEll, K - 1, e,
+      [&](int m) noexcept BDSM_NONBLOCKING { return fmadd(2.0 * st.psidj[m], v, projection(m)); },
+      [&](int m, int, double) noexcept BDSM_NONBLOCKING { work = fmadd(st.psidj[m], e[m], work); });
   return work;
 }
 
@@ -648,7 +657,7 @@ void Cluster<T>::quiet_string_relation(SubstepString<T>& st, int K) const noexce
   const double work =
       quiet_efforts(st, head, K, st.vhat, [&st](int j) noexcept BDSM_NONBLOCKING { return st.pj[j]; }, e);
   double x = st.xnext;
-  for (int j = 0; j < K; ++j) x = fmadd(head[QuietHead::kKu + j], e[j], x);
+  for (int m = 0; m < st.efforts(K); ++m) x = fmadd(head[QuietHead::kKu + m], e[m], x);
   substep_set_r0(st, x, work / K, st.vhat);
 }
 
@@ -692,7 +701,8 @@ void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
       const double* const head = first.quiet;
       d::QuietRow row;
       row.n = static_cast<std::size_t>(first.modes);
-      row.stride = d::quiet_stride(K, first.dport >= 0);
+      const int efforts = first.dport >= 0 ? first.efforts(K) : K;
+      row.stride = d::quiet_stride(efforts, first.dport >= 0);
       row.blocks = first.quiet + QuietHead::kDoubles;
       row.h = first.fast_h;
       double flow[2];
@@ -713,9 +723,9 @@ void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
       d::QuietSums sums[2];
       const ModalBank<T>& bank = f.strings_[static_cast<std::size_t>(first.fast)].s->bank_;
       if (bank.contiguous_) [[likely]]
-        d::quiet_idle_k(strings, engaged ? K : 0, row, sums);
+        d::quiet_idle_k(strings, engaged ? efforts : 0, row, sums);
       else
-        d::quiet_idle_k(strings, engaged ? K : 0, row, sums, bank.q_.offsets());
+        d::quiet_idle_k(strings, engaged ? efforts : 0, row, sums, bank.q_.offsets());
       for (int s = 0; s < strings; ++s) {
         SubstepString<T>& st = g.str_[who[s]];
         moved[who[s]] = fmadd(st.cpsi, T_ * flow[s], sums[s].dy);
@@ -724,7 +734,7 @@ void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
         st.lanes = engaged;
         if (engaged) {
           st.eacc = work[s];
-          for (int j = 0; j < K; ++j) st.pj[j] = sums[s].p[j];
+          for (int m = 0; m < efforts; ++m) st.pj[m] = sums[s].p[m];
         }
         st.vhat_prev = st.vhat;
         st.vhat = flow[s];
