@@ -17,6 +17,7 @@
 #include <memory>
 #include <utility>
 
+#include "bdsm/pools/thread_class.hpp"
 #include "bdsm/rt/denormal.hpp"
 
 namespace bdsm::plugin {
@@ -167,7 +168,8 @@ EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& p
     switch (spec.kind) {
       case ParamKind::continuous: {
         auto p = std::make_unique<juce::AudioParameterFloat>(
-            id, name, host_range(spec), spec.def, juce::AudioParameterFloatAttributes{}.withLabel(unit));
+            id, name, host_range(spec), spec.def,
+            juce::AudioParameterFloatAttributes{}.withLabel(unit).withAutomatable(!spec.plan_time));
         h.as_float = p.get();
         h.param = p.get();
         addParameter(p.release());
@@ -175,7 +177,8 @@ EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& p
       }
       case ParamKind::toggle: {
         auto p = std::make_unique<juce::AudioParameterBool>(
-            id, name, spec.def >= 0.5F, juce::AudioParameterBoolAttributes{}.withLabel(unit));
+            id, name, spec.def >= 0.5F,
+            juce::AudioParameterBoolAttributes{}.withLabel(unit).withAutomatable(!spec.plan_time));
         h.as_bool = p.get();
         h.param = p.get();
         addParameter(p.release());
@@ -186,7 +189,7 @@ EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& p
         for (const std::string_view c : spec.choices) labels.add(to_juce(c));
         auto p = std::make_unique<juce::AudioParameterChoice>(
             id, name, labels, static_cast<int>(spec.def),
-            juce::AudioParameterChoiceAttributes{}.withLabel(unit));
+            juce::AudioParameterChoiceAttributes{}.withLabel(unit).withAutomatable(!spec.plan_time));
         h.as_choice = p.get();
         h.param = p.get();
         addParameter(p.release());
@@ -201,7 +204,7 @@ EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& p
 /// be deleted on the message thread.
 EngineProcessor::~EngineProcessor() {
   {
-    const std::lock_guard<std::mutex> lock(watch_->mutex);  // after a callback that runs
+    const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after a callback that runs
     watch_->stopTimer();
     watch_->owner = nullptr;
   }
@@ -222,40 +225,60 @@ float EngineProcessor::plain_value(const HostParam& h) noexcept {
   return static_cast<float>(h.as_choice->getIndex());
 }
 
-/// The pool goes through its six steps (worker_pool.hpp), of which reading the settings and preparing the
-/// engine are ours.
+/// What the engine is to be built from; then the pool goes through its six steps (worker_pool.hpp), of which
+/// reading the settings and preparing the engine are ours; and once more if the engine refused.
 void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
+  const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after another prepare, if there is one
   const Suspended no_blocks(*this);
+  rate_hz_ = sample_rate_hz;
+  max_block_ = max_block;
   // The host's values first, so that prepare() hands them to the instrument and nothing
   // ramps from the defaults in the first block.
   for (HostParam& h : host_params_) {
     h.sent = plain_value(h);
     engine_.set_param(h.index, h.sent, 0);
   }
-  PrepareInfo now;
-  now.sample_rate_hz = sample_rate_hz;
-  now.max_block = std::max(max_block, 0);
-  now.offline = isNonRealtime();
-  now.ahead = engine_.threads_ahead();
-  now.image = reinterpret_cast<const void*>(&in_this_binary);
-  now.name = JucePlugin_Name;
+  // On a real-time thread the plan stays as it was, and the next look of the timer sees that it is old.
+  const bool may_choose = !pools::own_class_is(pools::ThreadClass::realtime);
+  std::string plan;  // what the log hears of the choice
+  if (may_choose) {
+    for (HostParam& h : host_params_) h.planned = h.sent;
+    plan = choose_plan();
+  }
   juce::String text;
   bool live = false;
-  const bool full = pool_.prepare(
-      now,
-      [&] {
-        text = settings_path().loadFileAsString();  // before they are read: a change in between is seen later
-        ThreadSettings settings = read_settings();
-        live = settings.live;
-        return settings;
-      },
-      [&](auto* pool, auto* ahead) {  // to run on, by their own type; null: the calling thread alone
-        // On failure the engine renders silence until a prepare succeeds (engine.hpp).
-        if (engine_.prepare(sample_rate_hz, now.max_block, pool, ahead) != Status::ok) return false;
-        return pool == nullptr || bind_engine(*pool, ahead) == Status::ok;
-      });
+  const auto prepare = [&] {
+    PrepareInfo now;
+    now.sample_rate_hz = sample_rate_hz;
+    now.max_block = std::max(max_block, 0);
+    now.offline = isNonRealtime();
+    now.ahead = engine_.threads_ahead();
+    now.image = reinterpret_cast<const void*>(&in_this_binary);
+    now.name = JucePlugin_Name;
+    return pool_.prepare(
+        now,
+        [&] {
+          // Before they are read: a change in between is seen later.
+          text = settings_path().loadFileAsString();
+          ThreadSettings settings = read_settings();
+          live = settings.live;
+          return settings;
+        },
+        [&](auto* pool, auto* ahead) {  // to run on, by their own type; null: the calling thread alone
+          // On failure the engine renders silence until a prepare succeeds (engine.hpp).
+          if (engine_.prepare(sample_rate_hz, now.max_block, pool, ahead) != Status::ok) return false;
+          return pool == nullptr || bind_engine(*pool, ahead) == Status::ok;
+        });
+  };
+  bool full = prepare();
+  if (may_choose && !engine_.prepared()) {
+    if (const std::string simpler = choose_simpler_plan(); !simpler.empty()) {
+      full = prepare();
+      plan = engine_.prepared() ? simpler : "";  // else it was not the plan that the engine refused
+    }
+  }
   if (!full) return;  // on a real-time thread: starting a timer wakes the timers' own thread
-  const std::lock_guard<std::mutex> lock(watch_->mutex);
+  if (!plan.empty()) juce::Logger::writeToLog(juce::String(JucePlugin_Name) + ": " + juce::String(plan));
   live_ = live;
   seen_text_ = text;
   odd_text_.reset();
@@ -266,8 +289,9 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
 void EngineProcessor::releaseResources() {
   const Suspended no_blocks(*this);
   {
-    const std::lock_guard<std::mutex> lock(watch_->mutex);
+    const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
     watch_->stopTimer();
+    rate_hz_ = 0.0;
   }
   pool_.release();
 }
@@ -353,10 +377,12 @@ std::string EngineProcessor::look_at_settings() {
   return settings.complaint;
 }
 
-/// The lock is held for the whole callback, so the instance cannot go in the middle of it.
+/// The lock is held for the whole callback, so the instance cannot go in the middle of it. It is only tried:
+/// whoever holds it prepares the instance, stops it or lets go of it, and may take seconds, for which the
+/// message thread should not wait.
 void EngineProcessor::Watch::timerCallback() {
-  const std::lock_guard<std::mutex> lock(mutex);
-  if (owner != nullptr && isTimerRunning()) owner->watch();
+  const std::unique_lock<std::recursive_mutex> lock(mutex, std::try_to_lock);
+  if (lock.owns_lock() && owner != nullptr && isTimerRunning()) owner->watch();
 }
 
 /// 0 while it is stopped.
@@ -366,7 +392,7 @@ int EngineProcessor::watch_period_ms() const noexcept {
 
 /// watch(), for whoever does not hold the lock.
 bool EngineProcessor::watch_threads() {
-  const std::lock_guard<std::mutex> lock(watch_->mutex);
+  const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
   return watch();
 }
 
@@ -386,7 +412,18 @@ bool EngineProcessor::watch() {
   if (!look.empty()) line += (line.empty() ? "" : "; ") + look;
   told_ = now;
   if (!line.empty()) juce::Logger::writeToLog(juce::String(JucePlugin_Name) + ": " + juce::String(line));
+  renew_plan();
   return seen;
+}
+
+/// By the host's present values, which it may have set from any thread.
+void EngineProcessor::renew_plan() {
+  if (pools::own_class_is(pools::ThreadClass::realtime)) return;  // the timer will see it
+  const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
+  const bool changed = std::any_of(host_params_.begin(), host_params_.end(), [](const HostParam& h) {
+    return h.spec->plan_time && plain_value(h) != h.planned;
+  });
+  if (changed && rate_hz_ > 0.0) prepareToPlay(rate_hz_, max_block_);
 }
 
 /// Into the pool's ring: it may come on the audio thread.
@@ -521,6 +558,7 @@ bool EngineProcessor::load_state_json(const juce::String& json) {
     if (plain_value(h) == values[i]) continue;
     h.param->setValueNotifyingHost(normalized_for(*h.param, values[i]));
   }
+  renew_plan();
   return true;
 }
 
@@ -537,7 +575,15 @@ void EngineProcessor::setStateInformation(const void* data, int size) {
   static_cast<void>(load_state_json(juce::String::fromUTF8(static_cast<const char*>(data), size)));
 }
 
-/// A search through some twenty entries, for tests.
+/// By the same search as host_param().
+float EngineProcessor::value_of(std::string_view id) const noexcept {
+  for (const HostParam& h : host_params_) {
+    if (h.spec->id == id) return plain_value(h);
+  }
+  return 0.0F;
+}
+
+/// A search through some twenty entries.
 juce::RangedAudioParameter* EngineProcessor::host_param(std::string_view id) const noexcept {
   for (const HostParam& h : host_params_) {
     if (h.spec->id == id) return h.param;
