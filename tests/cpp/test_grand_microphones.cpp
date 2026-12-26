@@ -37,11 +37,11 @@
 #include "bdsm/output/mic_plan.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/tables/mode_table.hpp"
-#include "bdsm/tables/sha256.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "engine_fixture.hpp"
 #include "grand_live_fixture.hpp"
+#include "mic_bytes_fixture.hpp"
 #include "mic_files_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
 #include "rt_probe.hpp"
@@ -61,6 +61,7 @@ using bdsm::output::MicHeard;
 using bdsm::output::MicPlacer;
 using bdsm::output::MicPlan;
 using bdsm::output::Vec3;
+using bdsmtest::MicBytes;
 using bdsmtest::block_pool::guard;
 using bdsmtest::block_pool::kSlow;
 using bdsmtest::block_pool::TimeBound;
@@ -95,29 +96,6 @@ constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
 // The files, and the microphones by hand
 // ===========================================================================================================
 
-/// The microphones' two files for the made live board in `live`: the small piano of mic_files_fixture.hpp,
-/// with that board's 34 points and a random share for each of them in the 48 patterns. A pattern moves the
-/// points of one run.
-struct MicBytes {
-  explicit MicBytes(const std::vector<std::byte>& live) {
-    mic_fixture::MadeFiles made;
-    std::mt19937 rng(23);
-    std::normal_distribution<double> d;
-    for (int p = 0; p < run.back(); ++p)
-      for (int q = 0; q < kPatterns; ++q)
-        weight.push_back(p >= run[at(q % 4)] && p < run[at(q % 4 + 1)] ? d(rng) : 0.0);
-    const bdsm::Sha256 mark = bdsm::sha256(live);
-    for (bdsmtest::MadeTable* const t : {&made.board, &made.air})
-      t->bytes("microphones.board", std::vector<std::uint8_t>(mark.begin(), mark.end()));
-    made.board.numbers("run.first", run.size(), 1, std::vector<double>(run.begin(), run.end()));
-    made.board.numbers("pattern.weight", at(run.back()), kPatterns, weight);
-    board = made.board.file(), air = made.air.file();
-  }
-  static constexpr int kPatterns = 48;
-  std::vector<int> run{0, 4, 17, 21, 34};  ///< MadeLive::Size's points
-  std::vector<double> weight;
-  std::vector<std::byte> board, air;
-};
 /// Those for the board that most cases play on.
 const MicBytes& files() {
   static const MicBytes made(board());
@@ -338,6 +316,10 @@ TEST_CASE("grand microphones: the usual rig", "[grand_piano][mics]") {
   CHECK((rig.stand[0].at.place == Vec3{0.45, 0.65, 0.28} && rig.stand[1].at.place == Vec3{0.45, 0.95, 0.28}));
   CHECK((rig.stand[0].at.aim == Vec3{0.0, 0.0, -1.0} && rig.stand[1].at.aim == Vec3{0.0, 0.0, -1.0}));
   CHECK((rig.stand[2].at.place == Vec3{0.70, 3.45, 0.80} && rig.stand[3].at.place == Vec3{1.10, 3.45, 0.80}));
+  for (const std::size_t m : {std::size_t{2}, std::size_t{3}}) {
+    const Vec3 to = rig.stand[m].at.place + rig.stand[m].at.aim;
+    CHECK(bdsm::output::length(to - Vec3{1.05, 0.725, 0.0}) < 1e-12);
+  }
   const std::unique_ptr<GrandPiano> grand = with_microphones();
   for (const auto& s : rig.stand) CHECK(grand->microphones()->allowed(s.at.place) == s.at.place);
 }
@@ -589,8 +571,9 @@ TEST_CASE("grand microphones: asleep they cost nothing, and wake", "[grand_piano
 }
 
 // Claim: a prepare() keeps the piano and its microphones, and a settle() after it makes what a project has
-// changed since, so that a render has it from its first sample on. Method: a rig set between two renders,
-// without a helper, against an instrument that had it from the beginning.
+// changed since, so that a render has it from its first sample on, also if somebody has moved microphones
+// about while no audio ran, until every table was taken. Method: a rig set between two renders, without a
+// helper and after many others with one, against an instrument that had it from the beginning.
 TEST_CASE("grand microphones: a render has the rig from its first sample on", "[grand_piano][mics]") {
   MicRig rig = usual_rig();
   rig.stand[1].at.place = {1.6, 1.0, 0.3}, rig.travel = MicTravel::real;
@@ -602,6 +585,15 @@ TEST_CASE("grand microphones: a render has the rig from its first sample on", "[
   grand->set_mic_rig(rig);
   REQUIRE(grand->prepare(kFs, 128) == Status::ok);
   CHECK(grand->microphones() == mics);  // kept
+  REQUIRE(grand->microphones()->settle() == Status::ok);
+  check_same(render(*grand), ref);
+  for (int k = 0; k < 12; ++k) {
+    MicRig other = usual_rig();
+    for (auto& s : other.stand) s.at.place.x += 0.02 * (k + 1);
+    grand->set_mic_rig(other), help(*grand->microphones());
+  }
+  grand->set_mic_rig(rig);
+  REQUIRE(grand->prepare(kFs, 128) == Status::ok);
   REQUIRE(grand->microphones()->settle() == Status::ok);
   check_same(render(*grand), ref);
 }

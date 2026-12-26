@@ -71,6 +71,13 @@
 // wants, before each prepare that is not on a real-time thread; if the engine then refuses,
 // choose_simpler_plan() may offer it something it takes.
 //
+// What an engine may need besides. A plug-in may have threads of its own that work in its engine (the piano's
+// microphones) and a part of its project that no host parameter holds. engine_goes() and engine_comes() stand
+// round a prepare, so that such threads can leave the engine and come back; on_look() is the timer's, for
+// whatever such a prepare had to leave undone; add_to_state() and take_from_state() are its share of a
+// project. between_prepares() is for whoever wants to tell the engine something off the audio thread, such as
+// an editor: it never waits for a prepare that is under way.
+//
 // JUCE's stopTimer() does not wait for a callback that is running, and a host may release or delete an
 // instance on another thread than the message thread. So the timer is an object of its own (Watch): its
 // callback holds a lock, under which the instance starts it, stops it and at the end lets go of it. The
@@ -84,6 +91,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -234,8 +242,34 @@ class EngineProcessor : public juce::AudioProcessor {
   /// nothing.
   virtual std::string choose_plan() { return {}; }
   /// The engine has refused to be prepared like that. If it has been told something simpler instead, and is
-  /// to be prepared once more: what the log should hear of it; empty: there is nothing simpler.
+  /// to be prepared once more: what the log should hear of it; empty: there is nothing simpler. Asked again
+  /// for as long as the engine refuses.
   virtual std::string choose_simpler_plan() { return {}; }
+  /// The engine is about to be prepared, and may lose everything it has: nobody but the preparing thread may
+  /// be in it until engine_comes(). Not called where the engine keeps all of it, which is on a real-time
+  /// thread at the rate it has.
+  virtual void engine_goes() {}
+  /// It has been prepared, and no block has been played yet. `ordinary`: not on a real-time thread, so there
+  /// is time.
+  virtual void engine_comes(bool /*ordinary*/) {}
+  /// The timer's look, on the message thread, while no prepare is under way.
+  virtual void on_look() {}
+  /// What the project keeps besides the parameters, added to a state that is being saved. Any thread, while
+  /// blocks run.
+  virtual void add_to_state(juce::DynamicObject& /*state*/) const {}
+  /// And read from one that is loaded, whatever it holds: what is missing is as in a new project.
+  virtual void take_from_state(const juce::DynamicObject& /*state*/) {}
+  /// f(), while no prepare and no look of the timer runs; false, and nothing done, if one does. Any thread
+  /// but the audio thread.
+  template <class F>
+  bool between_prepares(F&& f) {
+    const std::unique_lock<std::recursive_mutex> lock(watch_->mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    std::forward<F>(f)();
+    return true;
+  }
+  /// The file of the thread settings: the user's, or set_settings_file()'s.
+  [[nodiscard]] juce::File settings_path() const;
   /// The text of one of the environment's variables (`what`: "_THREADS"), empty for none.
   [[nodiscard]] std::string environment(const char* what) const;
   /// The value of a host parameter in the engine's units, by its ID; 0 for one there is not.
@@ -290,8 +324,6 @@ class EngineProcessor : public juce::AudioProcessor {
   /// The instance prepared once more, as it was last time, if a parameter that the engine is built from is
   /// not what it was then. Nothing on a real-time thread, or after a release.
   void renew_plan();
-  /// The file of the thread settings: the user's, or set_settings_file()'s.
-  [[nodiscard]] juce::File settings_path() const;
   /// The thread settings now, from the environment and the file.
   [[nodiscard]] ThreadSettings read_settings() const;
   /// The settings read live (the overview): what this look could not make sense of, for the log.

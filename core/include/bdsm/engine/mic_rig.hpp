@@ -63,24 +63,22 @@ struct MicRig {
   friend constexpr bool operator==(const MicRig&, const MicRig&) noexcept = default;
 };
 
-/// What a new project has (the overview): places in meters, as ADR-0007's listening examples had them.
+/// What a new project has (the overview): places in meters, as ADR-0007's listening examples had them. The
+/// numbers are short decimal ones, which a project can hold exactly.
 [[nodiscard]] constexpr MicRig usual_rig() noexcept {
-  constexpr output::Vec3 kDown{0.0, 0.0, -1.0};
-  constexpr output::Vec3 kMiddle{1.05, 0.725, 0.0};  // of the board
   const auto stand = [](output::Vec3 place, output::Vec3 aim) {
     MicStand s;
     s.at.place = place, s.at.aim = aim, s.at.kind = output::MicKind::small_omni;
     return s;
   };
-  const auto to_the_middle = [](output::Vec3 from) {
-    return output::Vec3{kMiddle.x - from.x, kMiddle.y - from.y, kMiddle.z - from.z};
-  };
-  constexpr output::Vec3 kFarLeft{0.70, 3.45, 0.80}, kFarRight{1.10, 3.45, 0.80};
   MicRig rig;
-  rig.stand[0] = stand({0.45, 0.65, 0.28}, kDown);  // over the hammers, 20 cm over the strings, 30 cm apart
-  rig.stand[1] = stand({0.45, 0.95, 0.28}, kDown);
-  rig.stand[2] = stand(kFarLeft, to_the_middle(kFarLeft));  // 2 m from the rim, 1.6 m over the floor
-  rig.stand[3] = stand(kFarRight, to_the_middle(kFarRight));
+  // Over the hammers, 20 cm over the strings, 30 cm apart, looking down.
+  rig.stand[0] = stand({0.45, 0.65, 0.28}, {0.0, 0.0, -1.0});
+  rig.stand[1] = stand({0.45, 0.95, 0.28}, {0.0, 0.0, -1.0});
+  // 2 m from the rim, 1.6 m over the floor, 40 cm apart, looking at the middle of the board, (1.05, 0.725,
+  // 0).
+  rig.stand[2] = stand({0.70, 3.45, 0.80}, {0.35, -2.725, -0.80});
+  rig.stand[3] = stand({1.10, 3.45, 0.80}, {-0.05, -2.725, -0.80});
   return rig;
 }
 

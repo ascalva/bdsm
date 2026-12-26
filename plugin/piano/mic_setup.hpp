@@ -1,0 +1,63 @@
+#pragma once
+// -- Plugin / MicSetup: what a project keeps of its microphones ---------------------------------------------
+// OBJECT:    MicSetup, the four microphones as a project has them: where they stand and what they are
+//            (engine::MicRig), and which pairs move together; and its form in the saved state, there and back
+//            (to_state, from_state).
+// INVARIANT: a setup that is saved and loaded is the same: numbers of up to 15 decimal places, as a window
+//            gives them and the usual setup has them, bit for bit (JUCE writes no more places); a state
+//            without microphones, or with a part that cannot be read, gives the usual ones for that part, and
+//            never a number that is none; the names in the state keep their meaning once released.
+// ENFORCED:  test: test_plugin_grand.cpp ("... microphones in a project").
+// SEE:       mic_rig.hpp (the rig, and why it is no matter of the host's); state.hpp (the state around it);
+//            ADR-0007 6 (what each microphone has).
+//
+// In the state, beside "params":
+//
+//   "microphones": {
+//     "travel": "nearest first",            or "real", "aligned"
+//     "linked": [true, true],               the pairs a and b: whether the two move together in the window
+//     "a1": {"place_m": [0.45, 0.65, 0.28], in the piano's frame (mic_rig.hpp)
+//            "aim": [0.0, 0.0, -1.0],       the way it points, of any length but zero
+//            "kind": "small omni",          or another of kMicKindNames
+//            "pressure": 1.0,               for the kind "ideal": 1 an omni, 0.5 a cardioid, 0 a figure-8
+//            "even": true,                  made as loud as a microphone one meter away
+//            "on": true, "flipped": false, "solo": false},
+//     "a2": ..., "b1": ..., "b2": ...}
+//
+// Level, pan, trim and mute are parameters, and stand in "params" with the others.
+
+#include <array>
+#include <string_view>
+
+#include <juce_core/juce_core.h>
+
+#include "bdsm/engine/mic_rig.hpp"
+#include "bdsm/output/mic_builder.hpp"
+
+namespace bdsm::plugin::piano {
+
+/// The kinds of microphones as people call them, in MicKind's order.
+inline constexpr std::array<std::string_view, output::kMicKinds> kMicKindNames{
+    "ideal",          "small omni",     "wide cardioid", "small cardioid", "large omni",
+    "large cardioid", "large figure-8", "ribbon",        "moving coil"};
+/// The ways to count the travel times, in MicTravel's order.
+inline constexpr std::array<std::string_view, engine::kMicTravels> kMicTravelNames{"nearest first", "real",
+                                                                                   "aligned"};
+/// The microphones, as the state and the parameters' IDs call them.
+inline constexpr std::array<std::string_view, engine::MicRig::kMics> kMicNames{"a1", "a2", "b1", "b2"};
+
+/// The microphones of a project.
+struct MicSetup {
+  engine::MicRig rig = engine::usual_rig();                        ///< where they stand, and what they are
+  std::array<bool, engine::MicRig::kMics / 2> linked{true, true};  ///< the pairs that move together
+
+  /// Whether nothing differs.
+  friend constexpr bool operator==(const MicSetup&, const MicSetup&) noexcept = default;
+};
+
+/// `setup` as an object for a state's "microphones".
+[[nodiscard]] juce::var to_state(const MicSetup& setup);
+/// The setup in such an object: what is missing or cannot be read is as usual. Never fails.
+[[nodiscard]] MicSetup from_state(const juce::var& state);
+
+}  // namespace bdsm::plugin::piano

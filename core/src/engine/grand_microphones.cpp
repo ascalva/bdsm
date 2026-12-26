@@ -185,9 +185,10 @@ bool GrandMicrophones::stands(int m, const output::MicSetting& s) const noexcept
   return placed_[at(m)] && heard_[at(m)].best && heard_[at(m)].setting == there;
 }
 
-/// What is missing is made; then one round of the filters without a force, in which the tables take their
-/// places and tell their ways, so that the ways are aimed before the first sample; then all of it is
-/// forgotten but the tables.
+/// A round of the filters without a force lets tables that have been handed over take their places, and tells
+/// their ways; a clear() frees those that they have replaced. One such turn comes first, so that there is
+/// room for what is missing, whatever has been moved while no audio ran; the other one puts that into place,
+/// so that the ways are aimed before the first sample.
 Status GrandMicrophones::settle() noexcept {
   if (piano_ == nullptr) return Status::not_ready;
   const auto inputs = static_cast<std::size_t>(piano_->listener_inputs());
@@ -196,23 +197,26 @@ Status GrandMicrophones::settle() noexcept {
   const std::span<double> nothing = room.alloc<double>(inputs);
   if (room.failed()) return Status::out_of_memory;
   std::fill(nothing.begin(), nothing.end(), 0.0);
+  const auto turn = [&]() noexcept {
+    mics_.rest();
+    MicFilters& f = mics_.filters();
+    while (!f.full()) f.put(nothing.data());
+    f.begin();
+    f.run();
+    clean_ = false;
+    time_ = 0;  // what follows is before the first sample, so it applies at once
+    (void)look();
+    aim_ways();
+    reset();
+  };
 
   MicRig rig;
   if (arranged_.take(rig)) take_rig(rig);
-  (void)look();
+  turn();
   for (int m = 0; m < kMics; ++m)
     if (const output::MicSetting& s = wanted_.stand[at(m)].at; !stands(m, s))
       (void)placer_.make(m, s, 0, scratch.data());
-  mics_.rest();
-  MicFilters& f = mics_.filters();
-  while (!f.full()) f.put(nothing.data());
-  f.begin();
-  f.run();
-  clean_ = false;
-  time_ = 0;  // what follows is before the first sample, so it applies at once
-  (void)look();
-  aim_ways();
-  reset();
+  turn();
   return Status::ok;
 }
 
