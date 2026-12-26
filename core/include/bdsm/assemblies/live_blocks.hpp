@@ -41,12 +41,13 @@
 // On one thread look-ahead is only more work, four more tables a sample; it is worth its price when the pass
 // has cores of its own.
 //
-// A pass. The modes go in units of up to 64 of one band. For a unit, with e the forces on the band's patterns:
+// A pass. The modes go in units of up to 64 of one band. For a unit, with e the forces on the band's
+// patterns:
 //
 //   prepare(b)   once for each band:  e = P^T f, for the four samples
 //   unit(p)      phi = G e            the force on every mode, four samples at once
-//                four steps           ModalBank's: v+ = v + (c_q', delta')(q, v) + y0 phi, q+ = q + h (v + v+)
-//                nu = F (q, v)        its free speeds in the four samples that are wanted, in closed form
+//                four steps           ModalBank's: v+ = v + (c_q', delta')(q, v) + y0 phi, q+ = q + h (v +
+//                v+) nu = F (q, v)        its free speeds in the four samples that are wanted, in closed form
 //                x = G^T nu           their share in the band's patterns
 //   finish(b)    after a band's units: their shares added in their order, and u_b = P x at the rows
 //   join()       free = the sum over the bands, in their order
@@ -95,9 +96,9 @@ namespace bdsm {
 
 namespace live_blocks_detail {
 
-inline constexpr int kB = 4;       ///< samples in a block
-inline constexpr int kUnit = 64;   ///< modes in a unit, at most
-inline constexpr int kPanel = 12;  ///< patterns whose samples the registers hold
+inline constexpr int kB = 4;                              ///< samples in a block
+inline constexpr int kUnit = 64;                          ///< modes in a unit, at most
+inline constexpr int kPanel = 12;                         ///< patterns whose samples the registers hold
 inline constexpr int kLane = la::SymmetricStrips::kLane;  ///< everything is filled up to a multiple of 4
 
 /// The widest vector for a block's samples, and for four neighbors of anything.
@@ -168,7 +169,8 @@ BDSM_ALWAYS_INLINE void each_panel(int patterns, Op&& op) noexcept BDSM_NONBLOCK
   for (int p = 0; p < patterns; p += kPanel) op(p, patterns - p < kPanel ? patterns - p : kPanel);
 }
 /// scatter for a panel of w patterns, 4, 8 or 12.
-inline void scatter(int w, const double* g, const double* e, int modes, double* phi) noexcept BDSM_NONBLOCKING {
+inline void scatter(int w, const double* g, const double* e, int modes,
+                    double* phi) noexcept BDSM_NONBLOCKING {
   if (w == kPanel) return scatter<kPanel>(g, e, modes, phi);
   if (w == 8) return scatter<8>(g, e, modes, phi);
   scatter<4>(g, e, modes, phi);
@@ -650,9 +652,9 @@ class LiveBlocks {
     return strips_.strips() + (listening_ > 0 ? 1 : 0);
   }
   /// Piece p of what the pushes of the block so far do in later samples: after push m, every product that the
-  /// samples from m + 1 on still need. A push meets the table M_d in sample m + d. Two pushes that follow each
-  /// other go through a table together, which shares the reading: so after an even push only the next sample is
-  /// served, and after an odd one all the others, for both.
+  /// samples from m + 1 on still need. A push meets the table M_d in sample m + d. Two pushes that follow
+  /// each other go through a table together, which shares the reading: so after an even push only the next
+  /// sample is served, and after an odd one all the others, for both.
   void later(int p) noexcept BDSM_NONBLOCKING {
     const int last = live_blocks_detail::kB * (1 + ahead_) - 1;  // the last sample that needs direct sums
     if (p == strips_.strips()) {
