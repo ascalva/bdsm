@@ -94,7 +94,10 @@
 //
 // How far a resting hammer is from its strings changes with the strings' motion, and nobody follows it: the
 // felt's distance less what the parts' places make of it is a number that stays (Felt::gap), and from it a
-// strike finds the distance when it is needed.
+// strike finds the distance when it is needed. A blow changes that number by how far the hammer itself has
+// come, and that is the same for all its felts (Key::place). So it is kept once for the hammer, and by how
+// much one string of a key hangs farther from the felt than the next is the plan's number for good: what the
+// arithmetic of a blow has rounded there does not come back in the next one, however long somebody plays.
 //
 // In and out. enter() reads every string's partials from its bank, as seen from its end, the body's modes,
 // the felts' distances and the hammers that are in flight; leave() writes all of it back and has the strings'
@@ -384,14 +387,16 @@ class ClusterBlocks {
       answers_of(p);
     }
     gather(piece_answers_, answers_);
-    // 3. The felts' distances, less what the parts' places make of them. Where the owner holds a felt away,
-    //    that distance comes off first, exactly: beside a metre a double cannot tell the felts of a hammer
-    //    apart to better than 1e-16 m, which would be the largest error of a blow.
+    // 3. The felts' distances, less what the parts' places make of them; the hammers' own places count from
+    //    here. Where the owner holds a felt away, that distance comes off first, exactly: beside a metre a
+    //    double cannot tell the felts of a hammer apart to better than 1e-16 m, which would be the largest
+    //    error of a blow.
     for (Felt& f : felt_) {
       const double d = holder_of(from, f.group).contact_state(f.contact).compression;
       f.held = f.key >= 0 && d < -0.5 * out_ ? out_ : 0.0;
       f.gap = (d + f.held) - closed_by(from, f);
     }
+    for (int k = 0; k < keys_; ++k) key_[at(k)].place = 0.0;
     // 4. A hammer in flight goes on in its key, from the first block on.
     drop();
     for (int k = 0; k < keys_; ++k) take_hammer(from, key_[at(k)]);
@@ -442,7 +447,7 @@ class ClusterBlocks {
     // 3. The felts, now that every place is known; those of a hammer that is near know it themselves.
     for (const Felt& f : felt_)
       holder_of(*cluster_, f.group)
-          .set_contact_compression(f.contact, f.gap + closed_by(*cluster_, f) - f.held);
+          .set_contact_compression(f.contact, open_by(f) + closed_by(*cluster_, f) - f.held);
     for (int i = 0; i < spines_; ++i) {
       const Key& key = key_[at(spine_[at(i)])];
       Cluster<T>& home = holder_of(*cluster_, key.group);
@@ -619,7 +624,7 @@ class ClusterBlocks {
       const Felt& f = felt_[at(i)];
       const Cluster<T>& own = holder_of(*cluster_, f.group);
       if (f.contact != contact || &own != &holder) continue;
-      if (f.key < 0 || !key_[at(f.key)].in) return f.gap + closed_now(own, f) - f.held;
+      if (f.key < 0 || !key_[at(f.key)].in) return open_by(f) + closed_now(own, f) - f.held;
       const Key& key = key_[at(f.key)];  // a hammer that is near knows its distance itself
       int c = 0;
       while (key.felt[at(c)] != i) ++c;
@@ -703,7 +708,8 @@ class ClusterBlocks {
     int contact = 0;    ///< its index there
     int key = -1;       ///< its hammer's place in key_, or -1 for one that cannot strike in here
     double held = 0.0;  ///< by how much its owner holds it out of reach [m]: out_, or 0
-    /// What its compression would be if it were not held, less what the places of its parts add up to [m].
+    /// What its compression would be if it were not held and its hammer stood where it did at enter(), less
+    /// what the places of its parts add up to [m]. Nothing in here changes it.
     double gap = 0.0;
   };
   /// What a sample did with the energy of a string, or of a key: after - before = work - lost [J].
@@ -727,6 +733,7 @@ class ClusterBlocks {
     std::array<int, kStrings> member{};    ///< per string, as BlockKey numbers them, its place in member_
     std::array<int, kStrings> row{};       ///< the rows it stands on, as BlockKey numbers them
     int rows = 0;                          ///< how many
+    double place = 0.0;                    ///< how far its hammer has come since enter(), while it rests [m]
     std::array<double, kStrings> push{};   ///< per row of these: what its strings push on it in a sample [N]
     bool in = false;                       ///< its strings are out of their pieces
     bool due = false;                      ///< ... and the block under way is still to be closed
@@ -770,6 +777,11 @@ class ClusterBlocks {
   /// The felt of key k's hammer on unison string c.
   [[nodiscard]] Felt& felt_of(const Key& k, int c) const noexcept BDSM_NONBLOCKING {
     return felt_[at(k.felt[at(c)])];
+  }
+  /// What felt f's compression would be with every string at 0, if it were not held [m]; not while its
+  /// hammer is near.
+  [[nodiscard]] double open_by(const Felt& f) const noexcept BDSM_NONBLOCKING {
+    return f.key >= 0 ? f.gap + key_[at(f.key)].place : f.gap;
   }
   /// String s of key k, as BlockKey numbers them: unison string s / kDirections in direction s % kDirections.
   [[nodiscard]] Member& string_of(const Key& k, int s) const noexcept BDSM_NONBLOCKING {
@@ -1251,7 +1263,8 @@ class ClusterBlocks {
       spine_of(key, s).copy_state(table_of(m));
       (void)key.spine.set_strength(s / kDirections, s % kDirections, c);
     }
-    // 2. The key, which finds the felts' distances from their strings by itself.
+    // 2. The key, which finds by how much the felts' distances from their strings differ; how far off the
+    //    hammer is, a throw decides.
     std::array<double, Key::kFelts> gaps{};
     for (int c = 0; c < key.spine.felts(); ++c) gaps[at(c)] = felt_of(key, c).gap;
     key.spine.enter(places.data(), speeds.data(), gaps.data());
@@ -1280,11 +1293,13 @@ class ClusterBlocks {
     (void)key.spine.set_felt(felt);
   }
   /// Between two blocks: a key whose hammer has been caught gives its strings back to their pieces, whose
-  /// visits then find them without a damper; and its felts' distances.
+  /// visits then find them without a damper; and says where the hammer is. One felt tells that (the last,
+  /// which every throw brings to its string); for the others it is the same.
   void go_out(Key& key) noexcept BDSM_NONBLOCKING {
     std::array<double, Key::kStrings> places{};
     for (int q = 0; q < key.rows; ++q) places[at(q)] = place_[at(key.row[at(q)])];
-    for (int c = 0; c < key.spine.felts(); ++c) felt_of(key, c).gap = key.spine.gap(c, places.data());
+    const int last = key.spine.felts() - 1;
+    key.place = key.spine.gap(last, places.data()) - felt_of(key, last).gap;
     for (int s = 0; s < key.spine.strings(); ++s) {
       Member& m = string_of(key, s);
       free_[at(m.string)].copy_state(*m.spine);
