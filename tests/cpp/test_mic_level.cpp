@@ -43,7 +43,7 @@ struct Plan {
     REQUIRE(plan.init(memory, cut(rate)) == Status::ok);
   }
   static MicPlan::Spec cut(double rate) {
-    MicPlan::Spec s = Filters::cut();
+    MicPlan::Spec s = whole();
     s.sample_rate = rate;
     return s;
   }
