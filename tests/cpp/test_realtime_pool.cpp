@@ -2434,21 +2434,27 @@ class Canary {
   std::thread thread_;             ///< last: it uses the rest
 };
 
+/// What the caller's thread does in the worst case.
+struct Worst {
+  const char* what;  ///< in words
+  double takes;      ///< each block takes so many times as long as it plays; 0: one that does not end
+  double at_most_s;  ///< with the guard an ordinary thread goes without a core for no longer
+};
+
 /// Three seconds with a real-time thread of ours on each of `p` cores, all there are: one block that does not
-/// end, a worker keeping a unit all the while (`stuck`), or block after block that takes half as long again
-/// as it plays. In the second case the caller sleeps for five microseconds between two blocks, as the program
-/// did that stopped the Mac, and the workers park there. With the guard, the pool's bound and the late watch,
-/// or without. The canary stands beside it.
-void all_cores(int p, bool stuck, bool guarded, Canary& canary) {
+/// end, a worker keeping a unit all the while, or block after block that takes longer than it plays, one
+/// right after the other. The workers park between two blocks then, and once in fifty blocks the caller
+/// sleeps for five microseconds: enough for macOS to leave every one of them its class for good, as it left
+/// it to the program that stopped the Mac. With the guard, which is the pool's bound, the common pause and
+/// the late watch, or without. The canary stands beside it.
+void all_cores(int p, const Worst& worst, bool guarded, Canary& canary) {
   constexpr double kRunS = 3.0;
   constexpr double kPeriod128S = 128.0 / 48000.0;
   const double hz = bdsm::pools::counter_info().hz;
   PoolTiming t;  // as the plug-in has it, rests and all
-  bdsm::pools::LateRules rules;
-  if (!guarded) {
-    t.give_up_s = 60.0;                  // far longer than the run: no bound
-    rules.late_s = rules.work_s = 60.0;  // and nobody is sent away
-  }
+  bdsm::pools::LateRules late;
+  bdsm::pools::PauseRules pause;
+  if (!guarded) t.give_up_s = late.late_s = pause.work_s = 60.0;  // far longer than the run
   RtPool pool(p, t);
   REQUIRE(pool.start(realtime_setup(kPeriod128S), p - 1) == Status::ok);
   REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
@@ -2457,48 +2463,54 @@ void all_cores(int p, bool stuck, bool guarded, Canary& canary) {
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<TimedSpin>(pool) == Status::ok);
   HoldJob::Config c;
-  if (stuck) {
+  if (worst.takes == 0.0) {
     c.hold_samples = 1;
     c.sample_hold_s = kRunS;
   } else {
-    c.main_busy_s = 1.5 * kPeriod128S;
+    c.main_busy_s = worst.takes * kPeriod128S;
   }
   job.set(c);
-  bdsm::pools::LateWatch watch(hz, rules);
+  bdsm::pools::LateWatch watch(hz, late);
+  bdsm::pools::CommonPause common(hz, pause);
   bdsmtest::host::AudioThread host(ThreadClass::realtime, kPeriod128S);
   bdsmtest::Watchdog wd = guard("the worst case", pool);
   bool refused = false;
   host.run([&] {
     const std::uint64_t from = bdsm::pools::counter_now();
-    const auto run = static_cast<std::uint64_t>(kRunS * hz);
+    const std::uint64_t run = bdsm::pools::ticks_of(kRunS, hz);
     for (std::uint64_t id = 0; bdsm::pools::counter_now() - from < run && !refused; ++id) {
       const std::uint64_t entry = bdsm::pools::counter_now();
-      refused = hold_block(pool, job, id, watch.away() ? 1 : p, 1) != Status::ok;
-      const bool shared = pool.last_block().admitted > 0;
-      (void)watch.after_block(entry, bdsm::pools::counter_now(), kPeriod128S, shared);
-      std::this_thread::sleep_for(std::chrono::microseconds(5));
+      const bool with = !common.due(entry) && !watch.away();
+      if (with) common.enter(entry);
+      refused = hold_block(pool, job, id, with ? p : 1, 1) != Status::ok;
+      const std::uint64_t end = bdsm::pools::counter_now();
+      if (with) common.leave(end);
+      (void)watch.after_block(entry, end, kPeriod128S, with && pool.last_block().admitted > 0);
+      if (id % 50 == 49) std::this_thread::sleep_for(std::chrono::microseconds(5));
     }
   });
   canary.stop();
   CHECK_FALSE(refused);
   CHECK(host.realtime());
-  WARN((stuck ? "a block that does not end" : "every block late")
-       << (guarded ? ", with the guard" : ", without it") << ": an ordinary thread went without a core for "
-       << 1e3 * canary.longest_s << " ms at most, and had one for " << 100.0 * canary.share
-       << "% of the time; the class given up " << sum_of(pool, p - 1, &WorkerCounts::gave_up)
-       << " times, the workers sent away " << watch.found_late() << " times");
+  WARN(worst.what << (guarded ? ", with the guard" : ", without it")
+                  << ": an ordinary thread went without a core for " << 1e3 * canary.longest_s
+                  << " ms at most, and had one for " << 100.0 * canary.share
+                  << "% of the time; the class given up " << sum_of(pool, p - 1, &WorkerCounts::gave_up)
+                  << " times, the host far behind " << watch.found_late() << " times, no pause in common "
+                  << common.rests() << " times");
 }
 
 }  // namespace
 
 // Claim: with a real-time thread of ours on every core of the machine an ordinary thread, on which the system
-// may depend, waits for a core not much longer than the guard says, a tenth of a second and the length of a
-// block: when one block does not end, and when every block is late. Reported beside it, without a judgment,
+// may depend, waits for a core not much longer than the guard says: a tenth of a second and the length of a
+// block when one block does not end; 0.3 s when all blocks take half as long again as they play, which is
+// when the host is a tenth of a second behind; a second when they are too long by a twentieth, so that it
+// takes far longer to fall behind and the common pause comes first. Reported beside it, without a judgment,
 // is the same without the guard. A block without an end is then stopped by macOS, which takes the class after
 // a second; blocks that are late one after the other by nobody, since everybody's short sleep between them
 // keeps the class (thread_class.hpp: this has stopped a Mac). Method: all_cores() on all cores, a canary
-// beside it; half a second allowed, five times the bound, on a virtual machine that may stop for a while by
-// itself.
+// beside it; some 0.4 s more allowed than that, on a virtual machine that may stop for a while by itself.
 //
 // Hidden, and refused anywhere but on GitHub's machines (CI's step names it): it may stop the one it runs on.
 TEST_CASE("realtime pool: the worst case, a real-time thread of ours on every core", "[.worst-case]") {
@@ -2508,11 +2520,13 @@ TEST_CASE("realtime pool: the worst case, a real-time thread of ours on every co
   const int cores = bdsmtest::block_pool::cores();
   const int p = rt_participants(cores);
   if (p < cores || p < 2) SKIP("more cores than threads: they would not all be taken");
-  for (const bool stuck : {true, false}) {
+  for (const Worst& worst :
+       {Worst{"a block that does not end", 0.0, 0.5}, Worst{"every block too long by a half", 1.5, 0.7},
+        Worst{"every block too long by a twentieth", 1.05, 1.4}}) {
     for (const bool guarded : {true, false}) {
       Canary canary;
-      all_cores(p, stuck, guarded, canary);
-      if (guarded) CHECK(canary.longest_s < 0.5);
+      all_cores(p, worst, guarded, canary);
+      if (guarded) CHECK(canary.longest_s < worst.at_most_s);
     }
   }
 }
