@@ -319,9 +319,11 @@ struct Pieces {
  private:
   BDSM_POOLS_ESCAPE_BEGIN  // plays the caller and other workers, and may allocate: no audio thread is here
       void prepare(int g) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     if (at_prepare) at_prepare(g);
   }
   void unit(int p) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     log.push_back(p);
     if (order != nullptr) order->push_back(name);
     if (at_unit) at_unit(p);
@@ -703,7 +705,10 @@ struct ToldWait : bdsm::rt::SpinWait {
       template <class Done>
       void wait_for(const bdsm::rt::SwitchPoint& where, Done&& done,
                     bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING {
-    if (!done() && on_wait) on_wait();
+    if (!done() && on_wait) {
+      [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
+      on_wait();
+    }
     SpinWait::wait_for(where, done, progress);
   }
   BDSM_POOLS_ESCAPE_END
