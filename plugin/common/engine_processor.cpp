@@ -458,6 +458,7 @@ void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     engine_.push_midi(m.data, m.numBytes, pos - start);  // SysEx and malformed: refused
   }
   render(io, start, n);
+  pool_.end_block();  // last: it takes the time the block took
 }
 
 /// The whole block is played, for the instrument's state, and thrown away.
