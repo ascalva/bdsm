@@ -133,11 +133,14 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
       {pp::board_material, "board_material", 0, K::continuous, 0, 0, 0, 0, 0},
       {pp::segment_resistance_kg_s, "segment_resistance_kg_s", 0, K::continuous, 0, 0, 0, 0, 0},
   }};
+  // What came later, behind them.
+  const std::array<Pin, 1> later{{
+      {pp::soundboard, "soundboard", 2, K::choice, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+  }};
   const auto& table = bdsm::engine::piano::kParams;
-  REQUIRE(table.size() == exposed.size() + reserved.size());
+  REQUIRE(table.size() == exposed.size() + reserved.size() + later.size());
   REQUIRE(static_cast<std::size_t>(pp::count) == table.size());
-  for (std::size_t i = 0; i < exposed.size(); ++i) {
-    const Pin& want = exposed[i];
+  const auto check_exposed = [&](const Pin& want, std::size_t i) {
     const ParamSpec& p = table[i];
     INFO(want.id);
     CHECK(want.index == static_cast<int>(i));
@@ -149,11 +152,13 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
     CHECK(p.def == want.def);
     CHECK(p.step == want.step);
     CHECK(p.skew_centre == want.skew_centre);
+    CHECK(p.plan_time == (want.index == pp::soundboard));
     CHECK(bdsm::engine::exposed(p));
     CHECK(bdsm::engine::sanitize(p, p.def) == p.def);
     CHECK(bdsm::engine::sanitize(p, p.min) == p.min);
     CHECK(bdsm::engine::sanitize(p, p.max) == p.max);
-  }
+  };
+  for (std::size_t i = 0; i < exposed.size(); ++i) check_exposed(exposed[i], i);
   for (std::size_t i = 0; i < reserved.size(); ++i) {
     const Pin& want = reserved[i];
     const ParamSpec& p = table[exposed.size() + i];
@@ -164,10 +169,15 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
     CHECK_FALSE(bdsm::engine::exposed(p));
     CHECK(bdsm::engine::sanitize(p, p.def) == p.def);
   }
+  for (std::size_t i = 0; i < later.size(); ++i)
+    check_exposed(later[i], exposed.size() + reserved.size() + i);
   CHECK(bdsm::engine::piano::kTableVersion == 1);
   REQUIRE(table[pp::sostenuto_mode].choices.size() == 2);
   CHECK(table[pp::sostenuto_mode].choices[0] == "Mechanical");
   CHECK(table[pp::sostenuto_mode].choices[1] == "Keys down only");
+  REQUIRE(table[pp::soundboard].choices.size() == 2);
+  CHECK(table[pp::soundboard].choices[0] == "Simplified");
+  CHECK(table[pp::soundboard].choices[1] == "Live");
   STATIC_REQUIRE(bdsm::engine::valid_table(bdsm::engine::piano::kParams));
 }
 

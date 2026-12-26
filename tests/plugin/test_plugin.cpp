@@ -1,7 +1,16 @@
-// BDSM Piano's processor (plugin/common, plugin/piano) through JUCE's AudioProcessor API, with
-// no host: the host parameters against the engine's table (spec map B26), the identity
-// placeholders (B30), the buses (B28), MIDI and parameters reaching the engine facade at
-// their samples (B24), sample rates (B31) and the JSON state with its migrations (B27).
+// -- Tests / The plug-in's processor: BDSM Piano through JUCE's API, with no host ---------------------------
+// OBJECT:    BDSM Piano's processor (plugin/common, plugin/piano) as a host meets it: the host parameters
+//            against the engine's table (spec map B26), the identity placeholders (B30), the buses (B28),
+//            MIDI and parameters reaching the engine facade at their samples (B24), sample rates (B31) and
+//            the JSON state with its migrations (B27).
+// INVARIANT: what a host or a saved project holds on to (the parameters' IDs and their order, the names and
+//            codes, the state's form) is written out here by hand, so that a change of any of it fails a
+//            case; no test reads the settings of whoever runs it (plugin_test_util.hpp).
+// ENFORCED:  test (these cases), on macOS, on Linux and under RealtimeSanitizer, over whichever engine the
+//            build put into the plug-in.
+// SEE:       engine_processor.hpp, piano_plugin.hpp and state.hpp (what is tested here); test_plugin_pool.cpp
+//            (its threads); test_plugin_grand.cpp (the whole piano and its soundboards, in every build).
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -42,11 +51,12 @@ constexpr int kBlock = 256;
 constexpr bool kStub = std::is_same_v<bdsm::plugin::piano::PianoEngine, bdsm::engine::StubPiano>;
 
 // Never rename, reorder or remove one (params.hpp): hosts store these with every project.
-constexpr std::array<std::string_view, 14> kHostIds{
-    "output_gain_db",        "touch_gamma",          "hammer_speed_min_mps", "hammer_speed_max_mps",
-    "damper_strength_scale", "damper_ramp_min_s",    "damper_ramp_max_s",    "half_pedal_bite",
-    "half_pedal_width",      "una_corda_felt_scale", "sostenuto_mode",       "case_noise_level_db",
-    "high_band_level_db",    "sidechain_monitor"};
+constexpr std::array<std::string_view, 15> kHostIds{
+    "output_gain_db",       "touch_gamma",           "hammer_speed_min_mps",
+    "hammer_speed_max_mps", "damper_strength_scale", "damper_ramp_min_s",
+    "damper_ramp_max_s",    "half_pedal_bite",       "half_pedal_width",
+    "una_corda_felt_scale", "sostenuto_mode",        "case_noise_level_db",
+    "high_band_level_db",   "sidechain_monitor",     "soundboard"};
 
 constexpr std::uint32_t fourcc(const char (&c)[5]) {
   return (static_cast<std::uint32_t>(static_cast<unsigned char>(c[0])) << 24U) |
@@ -85,7 +95,8 @@ TEST_CASE("BDSM Piano: the host parameters are the table's exposed entries, by s
     CHECK(spec.id == kHostIds[next]);
     CHECK(p->getParameterID() == to_juce(kHostIds[next]));
     CHECK(p == proc->host_param(spec.id));
-    CHECK(p->getVersionHint() == bdsm::engine::piano::kTableVersion);
+    CHECK(p->getVersionHint() == (spec.id == "soundboard" ? 2 : bdsm::engine::piano::kTableVersion));
+    CHECK(p->isAutomatable() == (spec.id != "soundboard"));  // the instrument is built from it
     CHECK(p->getName(64) == to_juce(spec.name));
     CHECK(p->getLabel() == to_juce(spec.unit));
     const juce::NormalisableRange<float>& range = p->getNormalisableRange();

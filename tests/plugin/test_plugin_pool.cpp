@@ -74,6 +74,8 @@ using bdsm::plugin::PoolKind;
 using bdsm::plugin::PoolPlan;
 using bdsm::plugin::PoolReport;
 using bdsm::plugin::ThreadSettings;
+using bdsm::plugin::test::Environment;
+using bdsm::plugin::test::Log;
 using bdsm::plugin::test::make_piano;
 using bdsm::plugin::test::SettingsFile;
 using bdsm::pools::ThreadClass;
@@ -205,52 +207,6 @@ bdsmtest::Watchdog watch(const char* what, const Hosted& h) {
   return bdsmtest::Watchdog(
       what, [&h](std::FILE* f) { std::fputs(bdsm::plugin::json_line(h.report()).c_str(), f); });
 }
-
-/// Takes the place of JUCE's logger while it lives, and keeps what it is told.
-class Log final : public juce::Logger {
- public:
-  Log() : before_(juce::Logger::getCurrentLogger()) { juce::Logger::setCurrentLogger(this); }
-  ~Log() override { juce::Logger::setCurrentLogger(before_); }
-  /// What it was told since the last call.
-  [[nodiscard]] std::string take() {
-    std::string t;
-    std::swap(t, text_);
-    return t;
-  }
-
- protected:
-  void logMessage(const juce::String& message) override { text_ += message.toStdString() + "\n"; }
-
- private:
-  juce::Logger* before_;  ///< the logger it stands in for
-  std::string text_;      ///< what it was told
-};
-
-/// An environment variable set while this lives, then as it was.
-class Environment {
- public:
-  Environment(const char* name, const char* value) : name_(name) {
-    if (const char* const before = std::getenv(name)) {
-      had_ = true;
-      before_ = before;
-    }
-    setenv(name, value, 1);
-  }
-  ~Environment() {
-    if (had_) {
-      setenv(name_, before_.c_str(), 1);
-    } else {
-      unsetenv(name_);
-    }
-  }
-  Environment(const Environment&) = delete;
-  Environment& operator=(const Environment&) = delete;
-
- private:
-  const char* name_;    ///< the variable
-  bool had_ = false;    ///< it was set
-  std::string before_;  ///< to this
-};
 
 /// The plan of a preference on this machine, for a live host or a render to a file.
 PoolPlan plan_of(const char* threads, bool rendering = false) {

@@ -35,6 +35,10 @@
 //   high_band_level_db           the level of the simplified board's high band (a feedback delay network
 //                                there, in place of modes)
 //   sidechain_monitor            routes the sidechain input to the output, to hear that it arrives
+//   soundboard                   what the strings stand on: the simplified board, or the live one
+//                                (ADR-0012), whose every mode up to 10 kHz is the computed board's. A choice
+//                                of what is built (ParamSpec::plan_time): the front end hands the live
+//                                board's table to GrandPiano::use_live_board() and prepares again
 //
 // The reserved entries, version 0, hold IDs for parameters that change the strings and the board while they
 // sound: tension, stiffness, the unisons' detuning, where the hammer strikes, the board's wood and the
@@ -42,9 +46,10 @@
 // DESIGN.md), which will set their ranges and expose them with version 2. Until then the ranges are
 // placeholders and nothing uses the values.
 //
-// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry. The stub
-// (stub_piano.hpp: a sine per key, what the plugin plays until the piano is fast enough, step A9) applies
-// output_gain_db and sidechain_monitor and stores the rest.
+// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry; on the live board
+// high_band_level_db has nothing to move, because that board has modes where the simplified one has the
+// network. The stub (stub_piano.hpp: a sine per key, for tests and to look at a host without the piano)
+// applies output_gain_db and sidechain_monitor and stores the rest.
 
 #include <array>
 #include <string_view>
@@ -80,12 +85,15 @@ enum : int {
   strike_offset,            ///< reserved: how far the hammer's place on the string is moved
   board_material,           ///< reserved: the board's wood
   segment_resistance_kg_s,  ///< reserved: the resistance at each bridge segment [kg/s]
+  soundboard,               ///< an index into kSoundboards: what the piano is built on
   count                     ///< how many there are
 };
 }  // namespace param
 
 /// The plugin version that exposed the version-1 entries: their version hint (ParamSpec::version).
 inline constexpr int kTableVersion = 1;
+/// The labels of soundboard (ADR-0012 8). A new project has the first.
+inline constexpr std::array<std::string_view, 2> kSoundboards{"Simplified", "Live"};
 
 /// The labels of sostenuto_mode, by control_spec.hpp's SostenutoMode: "Mechanical" catches every damper that
 /// is at least half lifted when the pedal goes down, whoever lifted it; "Keys down only" catches the dampers
@@ -140,6 +148,9 @@ inline constexpr std::array<ParamSpec, param::count> kParams{{
    .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 0},
   {.id = "segment_resistance_kg_s", .name = "Segment Resistance", .unit = "kg/s",
    .min = 0.0F, .max = 2000.0F, .def = 400.0F, .version = 0},
+  // Version 2: what came after the first exposed table.
+  {.id = "soundboard", .name = "Soundboard", .unit = "", .kind = ParamKind::choice,
+   .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 2, .choices = kSoundboards, .plan_time = true},
 }};
 // clang-format on
 
