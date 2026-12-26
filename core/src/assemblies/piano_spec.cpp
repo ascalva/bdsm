@@ -18,6 +18,7 @@
 
 #include <cmath>
 
+#include "bdsm/assemblies/live_blocks.hpp"
 #include "bdsm/assemblies/substep_table.hpp"
 #include "bdsm/assemblies/unison_table.hpp"
 #include "bdsm/rt/job.hpp"
@@ -150,6 +151,11 @@ const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
   if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
     return "max_participants";
   if (!spec.board_ranges.valid()) return "board_ranges";
+  if (spec.board_participants < 0 || spec.board_participants > rt::JobPlan::kMaxParticipants)
+    return "board_participants";
+  if (spec.board_ahead < 0 || spec.board_ahead > LiveBlocks::kMostAhead ||
+      (spec.board_ahead == 0 && spec.board_participants > 1))  // the group would have nothing to do
+    return "board_ahead";
 
   // 5. The sleep.
   if (!(std::isfinite(spec.sleep_bound_dbfs) && spec.sleep_bound_dbfs <= 0.0)) return "sleep_bound_dbfs";
