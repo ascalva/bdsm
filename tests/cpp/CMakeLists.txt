@@ -52,10 +52,14 @@ bdsm_add_test(test_real_fft test_real_fft.cpp)
 bdsm_add_test(test_mic_plan test_mic_plan.cpp)
 bdsm_add_test(test_gliding_delay test_gliding_delay.cpp)
 bdsm_add_test(test_mic_filters test_mic_filters.cpp)
+# What makes the filters' tables for a new place (mic_builder.hpp), part by part: the loops (mic_kernels.hpp), the
+# straight ways to the board (mic_ways.hpp), the bands above 1.7 kHz (mic_band.hpp), the grids below (mic_low.hpp)
+# and the cut into parts (mic_tables.hpp); the whole of it is test_mic_builder, below.
 bdsm_add_test(test_mic_kernels test_mic_kernels.cpp)
 bdsm_add_test(test_mic_ways test_mic_ways.cpp)
 bdsm_add_test(test_mic_band test_mic_band.cpp)
 bdsm_add_test(test_mic_low test_mic_low.cpp)
+bdsm_add_test(test_mic_tables test_mic_tables.cpp)
 
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
@@ -76,6 +80,8 @@ bdsm_add_threaded_test(test_executor test_executor.cpp)
 bdsm_add_threaded_test(test_protocol test_protocol.cpp)
 # The microphones' filters with the pieces of a round on three threads and a builder on another.
 bdsm_add_threaded_test(test_mic_filters_threads test_mic_filters_threads.cpp)
+# The builder of their tables, whose phases three threads share in one of its cases.
+bdsm_add_threaded_test(test_mic_builder test_mic_builder.cpp)
 
 # Tests of pools/ (bdsm::pools, header-only, outside the core). bdsm_test_executable's settings, with the
 # core linked once, through bdsm::pools: given directly as well, libbdsm_core.a lands twice on the link

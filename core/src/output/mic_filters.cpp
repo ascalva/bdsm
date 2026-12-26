@@ -778,9 +778,8 @@ void MicFilters::multiply(int j, int stretch, double* work) noexcept BDSM_NONBLO
   int voice[2 * kMostMics];
   const double* table[2 * kMostMics];
   const int voices = voices_of(layer, voice, table);
-  // 1. Part after part, the newest block with the first part, into sums of eight lanes for each bin and
-  // voice.
-  //    All voices of a bin come together, so that its spectra are fetched once from far away.
+  // 1. Part after part, the newest block with the first part, into sums of eight lanes for each bin and each
+  //    voice. All voices of a bin come together, so that its spectra are fetched once from far away.
   const std::ptrdiff_t row = cut.groups * kBin;  // numbers of a bin, all groups
   std::fill_n(work, bins * voices * kBin, 0.0);
   for (int p = 0; p < cut.parts; ++p) {

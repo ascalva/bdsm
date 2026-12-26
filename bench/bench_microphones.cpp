@@ -1,12 +1,12 @@
 // -- Benchmarks / Microphones: what the microphones' filters cost, at rest and while one moves --------------
 // OBJECT:    output/mic_filters.hpp with the sizes of the piano's live board: the whole of it on one thread
 //            (BM_MicFilters), the part of it that the audio thread does itself (BM_MicFiltersAudio), and the
-//            transform behind it (BM_RealFft).
+//            transform behind it (BM_RealFft); and output/mic_builder.hpp, which makes the filters' tables
+//            (BM_MicBuilder).
 // INVARIANT: one iteration of the filters is a block of their longest layer, 3584 samples, so every iteration
 //            does the same work; the forces come from a table and are never zero.
-// ENFORCED:  by nothing here: no test reads the counters. That the filters are right is
-// test_mic_filters.cpp's
-//            to show.
+// ENFORCED:  by nothing here: no test reads the counters. That the filters are right is for
+//            test_mic_filters.cpp to show, and test_mic_builder.cpp shows it of their tables.
 // SEE:       mic_filters.hpp (what is done when, and by whom); mic_plan.hpp (the sizes); ADR-0007 13 (what
 //            the times mean for playing live).
 //
@@ -15,6 +15,8 @@
 //                                              which v move all the time
 //   BM_MicFiltersAudio/m       3584 samples    the same without the pieces, which other threads can do
 //   BM_RealFft/n               1 transform     forward() of n samples of eight signals
+//   BM_MicBuilder/v            1 table         a new place's table, at rest (0) or while the hand moves (1),
+//                                              from made-up files that are smaller than the real ones
 //
 // A microphone that moves gets its next table as soon as the last one has faded in, so its layers hear two
 // tables nearly all the time. That is more than a hand can ask for: a table takes some 40 ms to make, and
@@ -36,11 +38,14 @@
 #include <benchmark/benchmark.h>
 
 #include "bdsm/config.hpp"
+#include "bdsm/output/mic_builder.hpp"
 #include "bdsm/output/mic_filters.hpp"
 #include "bdsm/output/mic_plan.hpp"
 #include "bdsm/output/real_fft.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/denormal.hpp"
+
+#include "mic_files_fixture.hpp"
 
 namespace {
 
@@ -192,3 +197,70 @@ static void BM_RealFft(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations() * n * Fft::kLanes);
 }
 BENCHMARK(BM_RealFft)->Arg(128)->Arg(256)->Arg(1024)->Arg(8192);
+
+namespace {
+
+/// A builder with files that have as many patterns, frequencies and cells as the piano's, and fewer waves,
+/// sources and channels. How long a real table takes is in ADR-0007 13; this is for comparing one commit with
+/// the next.
+struct Tables {
+  /// Makes the files and gets the builder ready; ok says whether that went well.
+  Tables() {
+    using mic_fixture::MadeBand;
+    using mic_fixture::MadeGrid;
+    std::vector<double> hz, decay;
+    for (int m = 0; m < 256; ++m) hz.push_back(40.0 + 11.0 * m), decay.push_back(0.07 * hz.back());
+    const mic_fixture::MadeModes modes(hz, decay, 72, 71);
+    MadeBand(0, 80, 300, 72).put(board), MadeBand(1, 112, 700, 73).put(board),
+        MadeBand(2, 144, 1200, 74).put(board);
+    modes.put(board);
+    MadeGrid(0, modes, 0, 40, 600, 24, 75).put(air), MadeGrid(1, modes, 20, 236, 900, 96, 76).put(air);
+    for (bdsmtest::MadeTable* const t : {&board, &air}) {
+      t->numbers("microphones.version", 1, 1, {1.0});
+      t->bytes("microphones.board", std::vector<std::uint8_t>(32, 7));
+      t->numbers("board.size_m", 2, 1, {mic_fixture::kBoardLong, mic_fixture::kBoardWide});
+    }
+    board.numbers("layer.patterns", 4, 1, {144, 128, 96, 48});
+    air.numbers("air.sound_m_s", 1, 1, {343.0});
+    air.numbers("air.absorb_per_m", 1, 1, {0.1});
+    air.numbers("wall.corner", mic_fixture::kPianoWalls.size() / 9, 9, mic_fixture::kPianoWalls);
+    board_bytes = board.file(), air_bytes = air.file();
+    bdsm::ModeTable b, a;
+    if (b.open(board_bytes) != bdsm::Status::ok || a.open(air_bytes) != bdsm::Status::ok) return;
+    if (bdsm::output::MicBuilder::missing(b, a) != nullptr) return;
+    MicPlan::Spec cut;
+    cut.sample_rate = kFs, cut.patterns = bdsm::output::MicBuilder::patterns(b);
+    plan_memory = std::make_unique<bdsm::HeapArena>(MicPlan::required_bytes(cut));
+    if (plan.init(*plan_memory, cut) != bdsm::Status::ok) return;
+    memory = std::make_unique<bdsm::HeapArena>(bdsm::output::MicBuilder::required_bytes(b, a, plan));
+    if (builder.init(*memory, b, a, plan) != bdsm::Status::ok) return;
+    room = std::make_unique<bdsm::HeapArena>(builder.scratch());
+    scratch = room->alloc<std::byte>(builder.scratch()).data();
+    table.resize(plan.numbers());
+    ok = scratch != nullptr;
+  }
+  bdsmtest::MadeTable board, air;                 ///< what is in the files
+  std::vector<std::byte> board_bytes, air_bytes;  ///< the files, which the builder reads each time
+  std::unique_ptr<bdsm::HeapArena> plan_memory, memory, room;  ///< the plan's, the builder's, the scratch
+  MicPlan plan;                                                ///< the filters'
+  bdsm::output::MicBuilder builder;                            ///< the one that is measured
+  std::byte* scratch = nullptr;                                ///< in `room`
+  std::vector<double> table;                                   ///< where the tables go
+  bool ok = false;                                             ///< everything was accepted
+};
+
+}  // namespace
+
+/// The whole table on one thread.
+static void BM_MicBuilder(benchmark::State& state) {
+  static Tables x;  // made once: it takes a second
+  if (!x.ok) return state.SkipWithError("the made-up files were refused");
+  bdsm::output::MicRequest r;
+  r.place = {0.9, 0.7, 0.3}, r.aim = {0.3, -0.2, -0.9}, r.pressure = 0.5, r.moving = state.range(0) != 0;
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(x.builder.build(r, x.table, x.scratch));
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+BENCHMARK(BM_MicBuilder)->Arg(0)->Arg(1)->Unit(benchmark::kMillisecond);
