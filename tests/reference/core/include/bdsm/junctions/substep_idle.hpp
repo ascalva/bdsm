@@ -130,7 +130,9 @@ namespace bdsm::substep_detail {
 /// kMaxSteps (substep.hpp; cluster_substep.hpp checks that they agree). Kept here so that this
 /// header needs only the kernels' headers (simd_guard.cpp includes it: the overview says why).
 inline constexpr int kIdleMaxPorts = 4;
-inline constexpr int kIdleMaxSteps = 16;  ///< K at most (see kIdleMaxPorts)
+/// The dashpot's efforts at most (see kIdleMaxPorts): K <= 16 of them, or a pair's twice as many. Where this
+/// file says K of them, it is their number.
+inline constexpr int kIdleMaxSteps = 32;
 
 /// What one pass over an engaged group string's modes on the idle path returns (fused_idle), in
 /// double. Each sum is formed on four lanes and combined (a0 + a1) + (a2 + a3).

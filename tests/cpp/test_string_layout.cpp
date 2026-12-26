@@ -527,8 +527,8 @@ namespace {
 /// is fused (unfused, the flushed product -0 is added to a lane of +0, which stays +0). The runs' sums are
 /// those of the segment padded to its kernels' chunk (four slots for three or four ports, eight for
 /// one or two): a segment with padding ends every step with end flows of +0, and one without
-/// padding with -0. Each step cycles the effort kinds, so the fused step's four variants (one to
-/// three ports) or the four-port apply's two run. Returns the end flows of -0 seen on segments
+/// padding with -0. Each step cycles the effort kinds, so the fused step's four variants
+/// run. Returns the end flows of -0 seen on segments
 /// without padding.
 template <class T, int P>
 long check_padding_sums() {

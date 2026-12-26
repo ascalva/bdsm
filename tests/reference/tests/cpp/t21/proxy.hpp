@@ -125,9 +125,9 @@ struct ProxyPiano {
         ++n_hammers;
       }
     }
-    typename StringLayout<T>::Capacity lc{static_cast<int>(recs.size()), 0, 3};
-    // The piano's strings have the added partial. With a pedal they go without, so that its dampers change
-    // the bridge's matrix (ProxyVariant::keys8_pedal).
+    typename StringLayout<T>::Capacity lc{static_cast<int>(recs.size()), 0, 4};
+    // The piano's strings have the added partial, and a damper of two points. With a pedal they go without
+    // the one and have one point, so that its dampers change the bridge's matrix (ProxyVariant::keys8_pedal).
     const auto modes_of = [pedal](const StringPhysics& sp) {
       return pedal ? string_mode_count(sp, kSceneFs) : string_bank_modes(sp, kSceneFs);
     };
@@ -189,17 +189,18 @@ struct ProxyPiano {
       auto str = std::make_unique<CBString<T>>();
       const int m = modes_of(r.sp);
       const bool port = r.dk.has_damper;
-      if (str->init(layout, m, port ? 2 : 1, kSceneFs) != Status::ok) return;
-      const double pos[2] = {r.strike, r.dk.position};
+      const int ports = port ? (pedal ? 2 : 3) : 1;
+      if (str->init(layout, m, ports, kSceneFs) != Status::ok) return;
+      const double pos[3] = {r.strike, r.dk.position, r.dk.position};
       // The bridge's rate brings the added partial, and the level of the end weights that belongs to that
       // rate (string_modes.hpp). The pedal's strings have neither.
-      if (configure_cb_string(*str, r.sp, std::span<const double>(pos, port ? 2 : 1),
+      if (configure_cb_string(*str, r.sp, std::span<const double>(pos, static_cast<std::size_t>(ports)),
                               pedal ? 0.0 : kSceneFs) != Status::ok)
         return;
       const int idx = cluster.add_string(str.get(), board_bank, port_of(r), 1.0);
       if (idx < 0) return;
       if (port) {
-        if (configure_damper(*str, r.sp, 1, r.dk, r.c_full) != Status::ok) return;
+        if (configure_damper(*str, r.sp, 1, r.dk, r.c_full, !pedal) != Status::ok) return;
         if (pedal && drv.add_string(r.note - kFirstNote, idx, str.get(), r.c_full) != Status::ok) return;
         if (str->set_dashpot((r.held ? 0.0 : 1.0) * r.c_full) != Status::ok) return;
       }
