@@ -64,10 +64,24 @@ void GrandPiano::use_live_board(std::span<const std::byte> file) noexcept {
   table_ = file;
 }
 
+/// As with the board: only no microphones before and after are the same ones.
+void GrandPiano::use_microphones(std::span<const std::byte> board, std::span<const std::byte> air) noexcept {
+  other_board_ = other_board_ || !(board.empty() && mic_board_.empty());
+  mic_board_ = board, mic_air_ = air;
+}
+
+/// Kept for the microphones to come, and given to those that there are.
+void GrandPiano::set_mic_rig(const MicRig& rig) noexcept {
+  rig_ = rig;
+  if (mics_ != nullptr) mics_->arrange(rig);
+}
+
 /// The piano is built only where the one there is does not fit: that takes a fifth of a second, and two
 /// seconds on the live board.
 Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept {
-  // The last executors first, whatever comes: their workers may still look at the piano's last job.
+  // The last executors first, whatever comes: their workers may still look at the piano's last job. The
+  // microphones' job stands behind the board's, so it goes before that.
+  if (mics_ != nullptr) mics_->leave();
   if (has_piano()) with_piano([](auto& piano) { piano.unbind_executor(); });
   if (live_ != nullptr) live_->unbind_board_executor();
   ahead_bound_ = false;
@@ -81,6 +95,7 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
       });
   if (!fits) {
     if (const Status s = build(sample_rate_hz, threads); s != Status::ok) {
+      mics_.reset();
       piano_.reset();
       live_.reset();
       return s;
@@ -94,8 +109,9 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
 
 /// The spec with the gains that its sleep goes by, the strings' table, the memory, the piano.
 Status GrandPiano::build(double sample_rate_hz, int threads) noexcept {
-  // The old piano goes before the new one comes, so that there is never memory for two. The piano first: it
-  // stands on the arena.
+  // The old piano goes before the new one comes, so that there is never memory for two. The microphones
+  // first, which hear it, then the piano, which stands on the arena.
+  mics_.reset();
   piano_.reset();
   live_.reset();
   arena_.reset();
@@ -107,6 +123,7 @@ Status GrandPiano::build(double sample_rate_hz, int threads) noexcept {
   spec.output_gain = factor(most_db(param::output_gain_db));
   spec.case_gain = factor(most_db(param::case_noise_level_db));
   spec.sleep_bound_dbfs -= most_db(param::high_band_level_db);
+  if (wants_microphones()) spec.sleep_bound_dbfs -= kMicsCloserDb;
 
   // The strings' table is needed while the piano is built and no longer.
   if (invalid_field(spec) != nullptr) return Status::invalid_argument;
@@ -147,7 +164,14 @@ Status GrandPiano::build_live(PianoSpec& spec, const PianoStringTable& strings) 
   arena_.reset(new (std::nothrow) HeapArena(bytes));
   live_.reset(new (std::nothrow) LivePiano);
   if (arena_ == nullptr || live_ == nullptr) return Status::out_of_memory;
-  return live_->init(*arena_, spec, strings, board);
+  if (const Status s = live_->init(*arena_, spec, strings, board); s != Status::ok || !wants_microphones())
+    return s;
+
+  // The movable microphones, which want the board's points as long as it is there.
+  mics_.reset(new (std::nothrow) GrandMicrophones);
+  if (mics_ == nullptr) return Status::out_of_memory;
+  full_scale_ = spec.mic_gain_per_pa / kLiveLevel * kMicsLevel;
+  return mics_->init(*live_, board, table_, mic_board_, mic_air_, rig_, 1 + kMostThreadsAhead);
 }
 
 // ===========================================================================================================
@@ -157,6 +181,7 @@ Status GrandPiano::build_live(PianoSpec& spec, const PianoStringTable& strings) 
 /// `fresh_` then lets every level jump until the first sample: nothing sounds that could click.
 void GrandPiano::on_reset() noexcept BDSM_NONBLOCKING {
   if (has_piano()) with_piano([](auto& piano) { piano.reset(); });
+  if (mics_ != nullptr) mics_->reset();
   settle_levels();
   fresh_ = true;
 }
@@ -223,10 +248,29 @@ void GrandPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
       with_piano([&](auto& piano) { (void)piano.set_damper_strength(v); });
       break;
     default:
-      return;  // a reserved entry, or what the next prepare() goes by: the facade keeps it
+      // A microphone's, or a reserved entry, or what the next prepare() goes by: those the facade keeps.
+      if (index >= param::mic_a1_level_db && mics_ != nullptr)
+        set_microphone(index - param::mic_a1_level_db, v);
+      return;
   }
   with_piano([&](auto& piano) { (void)piano.set_control_params(controls_); });
   if (fresh_) settle_levels();
+}
+
+/// The table has the microphones' entries one microphone after the other, and there are as many as it knows.
+void GrandPiano::set_microphone(int entry, double v) noexcept BDSM_NONBLOCKING {
+  static_assert(param::kMics == GrandMicrophones::kMics);
+  const int m = entry / param::mic_entries;
+  switch (entry % param::mic_entries) {
+    case param::mic_level_db:
+      return mics_->set_level(m, factor(v));
+    case param::mic_pan:
+      return mics_->set_pan(m, v);
+    case param::mic_trim_ms:
+      return mics_->set_trim(m, 1e-3 * v);
+    default:
+      return mics_->set_mute(m, v >= 0.5);
+  }
 }
 
 /// The pedal's curve as the two parameters have it, the bite moved inwards where the curve would not fit
@@ -261,6 +305,13 @@ int GrandPiano::on_block_participants(int cap) noexcept BDSM_NONBLOCKING {
   return asleep && queued_events() == 0 ? 1 : cap;
 }
 
+/// Asked once a block, before anything in it. The microphones hear on for three seconds after the piano has
+/// fallen asleep, and a table may fade in at any time.
+int GrandPiano::on_block_participants_ahead(int cap) noexcept BDSM_NONBLOCKING {
+  new_block_ = true;
+  return mics_ != nullptr && mics_->awake() ? cap : on_block_participants(cap);
+}
+
 /// The piano writes its parts into stems_ and nothing to the outputs; the last sum is mix()'s.
 void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, float* out_r,
                         int n) noexcept BDSM_NONBLOCKING {
@@ -275,8 +326,43 @@ void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, floa
   // refuses the number, and steps on this thread as it would anyway.)
   with_piano([&](auto& piano) { (void)piano.set_job_participants(block_participants()); });
   if (live_ != nullptr) live_->set_board_participants(block_participants_ahead());
+  if (mics_ != nullptr) {
+    if (new_block_) mics_->begin_block(block_participants_ahead());
+    new_block_ = false;
+    mics_->before();
+  }
   with_piano([&](auto& piano) { piano.process(nullptr, 0, nullptr, nullptr, n, &record); });
+  if (mics_ != nullptr) return mix_microphones(in_l, in_r, out_l, out_r, n);
   mix(in_l, in_r, out_l, out_r, n);
+}
+
+/// The case at its level to the microphones, and behind their desk the gain and the sidechain, as in mix().
+void GrandPiano::mix_microphones(const float* in_l, const float* in_r, float* out_l, float* out_r,
+                                 int n) noexcept BDSM_NONBLOCKING {
+  const bool side = in_l != nullptr && in_r != nullptr && (monitor_.now != 0.0 || monitor_.target != 0.0);
+  const auto count = static_cast<std::size_t>(n);
+  for (std::size_t i = 0; i < count; ++i) {
+    const double c = knocks_.step(smooth_);
+    stems_.knocks[0][i] *= c, stems_.knocks[1][i] *= c;
+  }
+  const std::array<const double*, 2> knocks{stems_.knocks[0].data(), stems_.knocks[1].data()};
+  // The board's own two microphones are not heard: their rows take the desk's two channels.
+  double* const left = stems_.board[0].data();
+  double* const right = stems_.board[1].data();
+  mics_->mix(knocks.data(), left, right, n);
+  for (std::size_t i = 0; i < count; ++i) {
+    const double g = gain_.step(smooth_);
+    const double m = monitor_.step(smooth_);
+    (void)high_band_.step(smooth_);  // this board has none; the level goes on as anywhere
+    const double full = full_scale_ * g;
+    double l = full * left[i], r = full * right[i];
+    if (side) {
+      l = fmadd(g * m, static_cast<double>(in_l[i]), l);
+      r = fmadd(g * m, static_cast<double>(in_r[i]), r);
+    }
+    out_l[i] = static_cast<float>(l);
+    out_r[i] = static_cast<float>(r);
+  }
 }
 
 /// Sample by sample: the four levels one step on, the overview's sum in double, one rounding to float.

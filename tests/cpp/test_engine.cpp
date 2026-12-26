@@ -134,8 +134,24 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
       {pp::segment_resistance_kg_s, "segment_resistance_kg_s", 0, K::continuous, 0, 0, 0, 0, 0},
   }};
   // What came later, behind them.
-  const std::array<Pin, 1> later{{
+  const std::array<Pin, 17> later{{
       {pp::soundboard, "soundboard", 2, K::choice, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::mic_a1_level_db, "mic_a1_level_db", 3, K::continuous, -60.0F, 24.0F, 0.0F, 0.1F, 0.0F},
+      {pp::mic_a1_pan, "mic_a1_pan", 3, K::continuous, -1.0F, 1.0F, -1.0F, 0.0F, 0.0F},
+      {pp::mic_a1_trim_ms, "mic_a1_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
+      {pp::mic_a1_mute, "mic_a1_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::mic_a2_level_db, "mic_a2_level_db", 3, K::continuous, -60.0F, 24.0F, 0.0F, 0.1F, 0.0F},
+      {pp::mic_a2_pan, "mic_a2_pan", 3, K::continuous, -1.0F, 1.0F, 1.0F, 0.0F, 0.0F},
+      {pp::mic_a2_trim_ms, "mic_a2_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
+      {pp::mic_a2_mute, "mic_a2_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::mic_b1_level_db, "mic_b1_level_db", 3, K::continuous, -60.0F, 24.0F, -4.0F, 0.1F, 0.0F},
+      {pp::mic_b1_pan, "mic_b1_pan", 3, K::continuous, -1.0F, 1.0F, -1.0F, 0.0F, 0.0F},
+      {pp::mic_b1_trim_ms, "mic_b1_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
+      {pp::mic_b1_mute, "mic_b1_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::mic_b2_level_db, "mic_b2_level_db", 3, K::continuous, -60.0F, 24.0F, -4.0F, 0.1F, 0.0F},
+      {pp::mic_b2_pan, "mic_b2_pan", 3, K::continuous, -1.0F, 1.0F, 1.0F, 0.0F, 0.0F},
+      {pp::mic_b2_trim_ms, "mic_b2_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
+      {pp::mic_b2_mute, "mic_b2_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
   }};
   const auto& table = bdsm::engine::piano::kParams;
   REQUIRE(table.size() == exposed.size() + reserved.size() + later.size());

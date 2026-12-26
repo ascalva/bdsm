@@ -103,6 +103,19 @@
 // in a sparse one alike (2.48 and 2.60; the first 20 s of T19's two, 2026-12-26). kLiveLevel takes that away,
 // so that a change of the board is no change of loudness. The loudest chords then reach the limiter's knee.
 //
+// Movable microphones (ADR-0007). Given their two files as well (use_microphones), a piano on the live board
+// is heard by four microphones that stand anywhere around it, instead of the board's own two. Everything
+// about them is a part of its own, GrandMicrophones: the filters, the travel times, the knocks of the case at
+// each place, the desk. What this file does is to hand it the parameters, the ticks and the blocks, and to
+// put the output's gain and the sidechain behind it:
+//
+//   out_j[i] = g[i] ( G s_j[i] + m[i] side_j[i] )       s the desk's sum [Pa], with c p_c in it
+//
+// Where the microphones stand and what they are is the project's (set_mic_rig), and may change while notes
+// ring; threads of the front end then make the new filters (microphones()->work()). After each prepare() the
+// front end calls microphones()->settle(), which makes at once what is missing, so that a render has the
+// right microphones from its first sample on. A sound is 1.7 ms late at the least, the way of 57 cm.
+//
 // What a player turns besides the levels: the touch, the dampers' times and strength, the half pedal, the
 // sostenuto and the una corda felt. Each is a number of the piano's own (piano.hpp, "What may be turned"),
 // and acts from its sample on without a glide: on the next note, the next release, the next control tick. Two
@@ -115,8 +128,7 @@
 //   began before the travel does would leave them half lifted for ever, so the bite is kept at least half the
 //   width away from either end.
 //
-// Not yet here: the microphones that a player moves (ADR-0007); a change of the board while notes ring
-// (ADR-0012 8, ADR-0014 4.3): now it ends them.
+// Not yet here: a change of the board while notes ring (ADR-0012 8, ADR-0014 4.3): now it ends them.
 
 #include <array>
 #include <cstddef>
@@ -131,6 +143,8 @@
 #include "bdsm/control/control_spec.hpp"
 #include "bdsm/control/curves.hpp"
 #include "bdsm/engine/engine.hpp"
+#include "bdsm/engine/grand_microphones.hpp"
+#include "bdsm/engine/mic_rig.hpp"
 #include "bdsm/engine/piano_params.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/executor.hpp"
@@ -158,6 +172,12 @@ class GrandPiano final : public Engine {
   static constexpr int kBlocksAhead = 2;
   /// The live board's level over the simplified one's, a factor on the pressure (the overview): 2.5 dB.
   static constexpr double kLiveLevel = 1.34;
+  /// The same for the movable microphones as a new project has them: 8 dB less, since they stand closer.
+  static constexpr double kMicsLevel = 0.40;
+  /// How much louder than at the board's own microphones a piano may be heard with movable ones [dB]: 24 for
+  /// a desk's level turned up all the way, 20 for a place close to the strings. Its sleep comes later by
+  /// that.
+  static constexpr double kMicsCloserDb = 44.0;
 
   /// No piano yet, the parameters at their defaults, no executor. `spec_of` describes the piano that
   /// prepare() builds; of its description the gains, the bound of its sleep and the number of threads are
@@ -170,6 +190,21 @@ class GrandPiano final : public Engine {
   /// `file` is empty. The bytes stay where they are until the next call or the end of the engine. A table
   /// that is none, or none of a live board for this piano, makes that prepare() refuse (invalid_argument).
   void use_live_board(std::span<const std::byte> file) noexcept;
+  /// Off the audio thread, before a prepare(): from that one on, if it builds a piano on the live board, the
+  /// movable microphones hear it whose two files are given (mic_builder.hpp: the board's, the air's); its own
+  /// two again if both are empty. The bytes stay where they are until the next call or the end of the engine.
+  /// Files that don't belong to the live board's table (GrandMicrophones::misfit) make that prepare() refuse
+  /// (invalid_argument).
+  void use_microphones(std::span<const std::byte> board, std::span<const std::byte> air) noexcept;
+  /// Where the microphones stand and what they are, from now on and through every later prepare(). Off the
+  /// audio thread, one thread at a time, and not during a prepare(). If there are microphones, tell those who
+  /// call their work().
+  void set_mic_rig(const MicRig& rig) noexcept;
+  /// What was set last; the usual rig at first.
+  [[nodiscard]] const MicRig& mic_rig() const noexcept { return rig_; }
+  /// The microphones that hear the piano, for the front end's helpers and its picture; null where there are
+  /// none. Another object, or none, after each prepare(): no helper may be in it meanwhile.
+  [[nodiscard]] GrandMicrophones* microphones() noexcept { return mics_.get(); }
   /// The piano there is stands on a live board.
   [[nodiscard]] bool on_live_board() const noexcept { return live_ != nullptr; }
   /// kThreadsAhead for a piano on the live board, 0 for one on the simplified one.
@@ -193,6 +228,7 @@ class GrandPiano final : public Engine {
     if (&threads != ahead()) return Status::invalid_argument;
     const Status s = live_->bind_board_executor<Wait>(threads);
     ahead_bound_ = s == Status::ok;
+    if (ahead_bound_ && mics_ != nullptr) return mics_->share_threads();
     return s;
   }
 
@@ -225,9 +261,11 @@ class GrandPiano final : public Engine {
   [[nodiscard]] int on_block_participants(int cap) noexcept BDSM_NONBLOCKING override;
   /// The live board's passes go to the second executor's threads.
   [[nodiscard]] bool has_work_ahead() const noexcept BDSM_NONBLOCKING override { return ahead_bound_; }
-  /// All of them, or none of its workers while the piano sleeps.
-  [[nodiscard]] int on_block_participants_ahead(int cap) noexcept BDSM_NONBLOCKING override {
-    return on_block_participants(cap);
+  /// All of them, or none of its workers while the piano sleeps and its microphones have rung out.
+  [[nodiscard]] int on_block_participants_ahead(int cap) noexcept BDSM_NONBLOCKING override;
+  /// The microphones' tick (GrandMicrophones::tick).
+  void on_control_tick() noexcept BDSM_NONBLOCKING override {
+    if (mics_ != nullptr) mics_->tick();
   }
 
  private:
@@ -270,10 +308,17 @@ class GrandPiano final : public Engine {
   }
   /// Every level at its target, without a glide.
   void settle_levels() noexcept BDSM_NONBLOCKING;
+  /// Entry `entry` of the microphones' (piano_params.hpp), counted from the first one's level.
+  void set_microphone(int entry, double v) noexcept BDSM_NONBLOCKING;
   /// The half pedal as the two parameters ask, kept inside the pedal's travel (the overview), to the piano.
   void give_half_pedal() noexcept BDSM_NONBLOCKING;
   /// The stretch's stems, the sidechain and the levels, into the outputs (the overview's "The mix").
   void mix(const float* in_l, const float* in_r, float* out_l, float* out_r, int n) noexcept BDSM_NONBLOCKING;
+  /// The same with the movable microphones in the place of the board's stems (the overview).
+  void mix_microphones(const float* in_l, const float* in_r, float* out_l, float* out_r,
+                       int n) noexcept BDSM_NONBLOCKING;
+  /// The next prepare() builds a piano with movable microphones.
+  [[nodiscard]] bool wants_microphones() const noexcept { return !table_.empty() && !mic_board_.empty(); }
 
   SpecOf spec_of_;           ///< what to build
   Level gain_;               ///< output_gain_db, as a factor: g
@@ -287,15 +332,19 @@ class GrandPiano final : public Engine {
   double full_scale_ = 0.0;  ///< full scale per pascal at the microphones, the board's level in it: G
   Stems stems_;              ///< the present stretch's
 
-  std::span<const std::byte> table_;  ///< use_live_board()'s file; empty: the simplified board
-  bool other_board_ = false;          ///< another one than the present piano's
-  bool ahead_bound_ = false;          ///< the live board's passes are bound to ahead()
+  std::span<const std::byte> table_;                ///< use_live_board()'s file; empty: the simplified board
+  std::span<const std::byte> mic_board_, mic_air_;  ///< use_microphones()'s files; empty: none
+  MicRig rig_ = usual_rig();                        ///< where they stand, and what they are
+  bool other_board_ = false;  ///< another board than the present piano's, or other microphones
+  bool new_block_ = false;    ///< the microphones have not been told of this block yet
+  bool ahead_bound_ = false;  ///< the live board's passes are bound to ahead()
 
   // The piano stands on the arena, so it is declared after it and goes first. Its destructor waits until no
   // worker is inside a job of it. At most one of the two is there.
   std::unique_ptr<HeapArena> arena_;        ///< the piano's memory
   std::unique_ptr<Piano<sample_t>> piano_;  ///< the piano on the simplified board; null: none was built
   std::unique_ptr<LivePiano> live_;         ///< the piano on the live one; null likewise
+  std::unique_ptr<GrandMicrophones> mics_;  ///< its movable microphones, which let go of it first; or null
 };
 
 }  // namespace bdsm::engine
