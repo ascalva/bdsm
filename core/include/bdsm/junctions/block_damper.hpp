@@ -75,7 +75,7 @@
 // move of the bridge the felt, in the sample in which it happens. All 69 dampers of the piano do, at 44.1 kHz
 // and above. build() refuses any other string; it goes sample by sample.
 //
-// Not here: hammers (ADR-0017's step 6b); which strings share a row, and the bridge; when a string goes in
+// Not here: hammers (block_key.hpp); which strings share a row, and the bridge; when a string goes in
 // blocks, and when it changes to a free string's table (copy_state: a lifted damper costs nothing there);
 // damped strings by partials of their own (ADR-0017 3.4).
 
