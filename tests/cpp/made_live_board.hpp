@@ -213,6 +213,9 @@ struct MadeLive {
     t.numbers("key.give_above", 2 * 88, 9, give_above);
     t.numbers("mic.acceleration", m, n, mic_accel);
     t.numbers("mic.velocity", m, n, mic_vel);
+    std::vector<double> place;  // of microphone j: j, j + 0.25 and j + 0.5 m
+    for (int j = 0; j < 3 * size.mics; ++j) place.push_back(j / 3 + 0.25 * (j % 3));
+    t.numbers("mic.place_m", m, 3, place);
     return t;
   }
 
