@@ -231,6 +231,12 @@ class EngineProcessor : public juce::AudioProcessor {
   /// `engine_ref` and `pool_ref` must outlive the processor (Processor<EngineT> below arranges it).
   EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& pool_ref, const PluginInfo& plugin_info);
 
+  /// The timer lets go of the instance, after a callback that may be running. The first thing in the
+  /// destructor of every class whose functions or members a callback uses: a VST3 plug-in on Linux has a
+  /// message thread of its own, so that the instance may be deleted while a callback prepares it. More than
+  /// once does no harm.
+  void end_watch();
+
   /// Binds the concrete engine's jobs to the pool it was just prepared for, and its work ahead to the second
   /// one, if there is one. Only the concrete type can: a job is compiled for its pool's way of waiting, which
   /// the pool's own type names.
@@ -374,6 +380,8 @@ class Processor : private PoolStorage, private EngineStorage<EngineT>, public En
       : PoolStorage{},
         EngineStorage<EngineT>{},
         EngineProcessor(this->stored_engine, this->stored_pool, plugin_info) {}
+  /// The timer first: a callback may be binding the jobs, by the functions below.
+  ~Processor() override { this->end_watch(); }
 
   /// The engine itself, for tests.
   [[nodiscard]] EngineT& concrete_engine() noexcept { return this->stored_engine; }

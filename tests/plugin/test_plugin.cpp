@@ -13,13 +13,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -153,6 +157,23 @@ TEST_CASE("BDSM Piano: the host parameters are the table's exposed entries, by s
     ++next;
   }
   CHECK(next == kHostIds.size());
+}
+
+TEST_CASE("BDSM Piano: a host writes a value with the digits it needs", "[plugin][B26]") {
+  // JUCE's own text of a value without a step has seven decimal places.
+  const auto p = make_piano();
+  for (juce::AudioProcessorParameter* const each : p->getParameters()) {
+    const auto* const f = dynamic_cast<juce::AudioParameterFloat*>(each);
+    if (f == nullptr) continue;
+    const juce::String text = each->getText(each->getValue(), 0);
+    INFO(f->paramID.toStdString() << ": " << text.toStdString());
+    const int places = text.fromFirstOccurrenceOf(".", false, false).length();
+    CHECK(places >= 1);
+    CHECK(places <= 3);
+    // Read back it is the default itself, which has no more places.
+    CHECK(std::abs(text.getFloatValue() - f->get()) < 1e-6F);
+    CHECK(each->getText(each->getValue(), 2).length() <= 2);
+  }
 }
 
 TEST_CASE("BDSM Piano: the identity placeholders are pinned", "[plugin][B30]") {
@@ -396,6 +417,51 @@ TEST_CASE("BDSM Piano: a reset silences what sounds", "[plugin][B24]") {
 }
 
 // Claim: a host that prepares with a block length below zero gets an instance that plays. Method: -1.
+/// A processor whose look from the timer lasts until it is let go, and that knows whether it is still there.
+class SlowLook final : public bdsm::plugin::Processor<bdsm::engine::StubPiano> {
+ public:
+  /// What the test and the look know of each other. It outlives the processor.
+  struct Shared {
+    std::atomic<bool> looking{false};   ///< the look has begun
+    std::atomic<bool> let_go{false};    ///< it may end
+    std::atomic<bool> gone{false};      ///< the processor's own part has been destroyed
+    std::atomic<bool> outlived{false};  ///< which the look has seen: it ran in something that was no more
+  };
+  explicit SlowLook(Shared& shared) : Processor(bdsm::plugin::piano::info()), shared_(shared) {}
+  ~SlowLook() override {
+    end_watch();
+    shared_.gone = true;
+  }
+
+ private:
+  void on_look() override {
+    shared_.looking = true;
+    while (!shared_.let_go) std::this_thread::yield();
+    if (shared_.gone) shared_.outlived = true;
+  }
+  Shared& shared_;
+};
+
+// Claim: an instance that goes while the timer's callback runs in it, which on Linux is another thread's,
+// waits for that callback to end before anything of it goes.
+TEST_CASE("BDSM Piano: an instance that goes waits for the timer", "[plugin][pool]") {
+  SlowLook::Shared shared;
+  auto p = std::make_unique<SlowLook>(shared);
+  std::thread timer([at = p.get()] { (void)at->watch_threads(); });
+  while (!shared.looking) std::this_thread::yield();
+  bool gone_early = true;
+  std::thread later([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    gone_early = shared.gone;
+    shared.let_go = true;
+  });
+  p.reset();
+  timer.join(), later.join();
+  CHECK_FALSE(gone_early);
+  CHECK(shared.gone);
+  CHECK_FALSE(shared.outlived);
+}
+
 TEST_CASE("BDSM Piano: a prepare with no block length", "[plugin][B31]") {
   const auto proc = make_piano();
   proc->prepareToPlay(kRate, -1);

@@ -2,7 +2,7 @@
 // -- Engine / MicRig: where the microphones stand, and what a project keeps of them -------------------------
 // OBJECT:    MicStand, one microphone as a player has set it up: its place, aim, kind and pattern, and its
 //            switches; MicRig, all of them, with the one choice that concerns them together, how their travel
-//            times count; and usual_rig(), what a new project has.
+//            times count; usual_rig(), what a new project has; and the listed spots, places to choose from.
 // INVARIANT: plain values, compared field by field; every number is in the piano's frame and in SI units; the
 //            usual rig stays what it is, since a project that says nothing of its microphones means it.
 // ENFORCED:  test: test_grand_microphones.cpp ("the usual rig").
@@ -28,6 +28,7 @@
 // microphone one meter away; how much each pair has in the mix is its level, a parameter.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "bdsm/output/mic_placer.hpp"
@@ -63,22 +64,67 @@ struct MicRig {
   friend constexpr bool operator==(const MicRig&, const MicRig&) noexcept = default;
 };
 
-/// What a new project has (the overview): places in meters, as ADR-0007's listening examples had them. The
-/// numbers are short decimal ones, which a project can hold exactly.
-[[nodiscard]] constexpr MicRig usual_rig() noexcept {
-  const auto stand = [](output::Vec3 place, output::Vec3 aim) {
-    MicStand s;
-    s.at.place = place, s.at.aim = aim, s.at.kind = output::MicKind::small_omni;
-    return s;
+// ===========================================================================================================
+// Places to choose from
+// ===========================================================================================================
+
+/// The spots of ADR-0007 6, each with a left, a middle and a right place: the outer ones for a spaced pair,
+/// the middle one for a microphone by itself.
+enum class MicSpot : std::uint8_t {
+  hammers,    ///< 20 cm over the strings, where the hammers strike, looking down
+  tail,       ///< the same half-way to the tail, over the bass strings
+  open_side,  ///< 25 cm outside the rim, 20 cm over its top, looking at the middle of the board
+  audience,   ///< 2 m from the rim, 1.6 m over the floor, looking there too
+  player,     ///< at the player's head, the outer ones at the ears, looking at the strings
+  under       ///< 40 cm under the board, looking up
+};
+inline constexpr int kMicSpots = 6;  ///< how many there are
+
+/// Where a microphone stands at a spot, and which way it looks. `side`: -1 the left place, 0 the middle one,
+/// 1 the right one. Left and right are the bass and the treble side over and under the board and for the
+/// player, and the audience's own beside it. The numbers are short decimal ones, which a project can hold
+/// exactly.
+struct MicPlace {
+  output::Vec3 place;  ///< [m]
+  output::Vec3 aim;    ///< of any length
+};
+/// The place (MicPlace).
+[[nodiscard]] constexpr MicPlace place_at(MicSpot spot, int side) noexcept {
+  constexpr output::Vec3 kDown{0.0, 0.0, -1.0};
+  const auto one_of = [side](MicPlace left, MicPlace middle, MicPlace right) {
+    return side < 0 ? left : side > 0 ? right : middle;
   };
+  switch (spot) {
+    case MicSpot::hammers:
+      return one_of({{0.45, 0.65, 0.28}, kDown}, {{0.45, 0.80, 0.28}, kDown}, {{0.45, 0.95, 0.28}, kDown});
+    case MicSpot::tail:
+      return one_of({{1.30, 0.30, 0.28}, kDown}, {{1.30, 0.50, 0.28}, kDown}, {{1.30, 0.70, 0.28}, kDown});
+    case MicSpot::open_side:
+      return one_of({{0.85, 1.70, 0.40}, {0.20, -0.975, -0.40}}, {{1.05, 1.70, 0.40}, {0.0, -0.975, -0.40}},
+                    {{1.25, 1.70, 0.40}, {-0.20, -0.975, -0.40}});
+    case MicSpot::audience:
+      return one_of({{0.70, 3.45, 0.80}, {0.35, -2.725, -0.80}}, {{0.90, 3.45, 0.80}, {0.15, -2.725, -0.80}},
+                    {{1.10, 3.45, 0.80}, {-0.05, -2.725, -0.80}});
+    case MicSpot::player:
+      return one_of({{-0.45, 0.635, 0.45}, {1.0, 0.0, -0.30}}, {{-0.45, 0.725, 0.45}, {1.0, 0.0, -0.30}},
+                    {{-0.45, 0.815, 0.45}, {1.0, 0.0, -0.30}});
+    case MicSpot::under:
+      break;
+  }
+  constexpr output::Vec3 kUp{0.0, 0.0, 1.0};
+  return one_of({{1.20, 0.45, -0.40}, kUp}, {{1.20, 0.60, -0.40}, kUp}, {{1.20, 0.75, -0.40}, kUp});
+}
+
+/// What a new project has (the overview): places in meters, as ADR-0007's listening examples had them.
+[[nodiscard]] constexpr MicRig usual_rig() noexcept {
   MicRig rig;
-  // Over the hammers, 20 cm over the strings, 30 cm apart, looking down.
-  rig.stand[0] = stand({0.45, 0.65, 0.28}, {0.0, 0.0, -1.0});
-  rig.stand[1] = stand({0.45, 0.95, 0.28}, {0.0, 0.0, -1.0});
-  // 2 m from the rim, 1.6 m over the floor, 40 cm apart, looking at the middle of the board, (1.05, 0.725,
-  // 0).
-  rig.stand[2] = stand({0.70, 3.45, 0.80}, {0.35, -2.725, -0.80});
-  rig.stand[3] = stand({1.10, 3.45, 0.80}, {-0.05, -2.725, -0.80});
+  const auto stand = [&rig](std::size_t m, MicSpot spot, int side) {
+    const MicPlace there = place_at(spot, side);
+    rig.stand[m].at.place = there.place, rig.stand[m].at.aim = there.aim;
+    rig.stand[m].at.kind = output::MicKind::small_omni;
+  };
+  stand(0, MicSpot::hammers, -1), stand(1, MicSpot::hammers, 1);
+  stand(2, MicSpot::audience, -1), stand(3, MicSpot::audience, 1);
   return rig;
 }
 

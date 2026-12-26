@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <utility>
 
@@ -100,6 +101,17 @@ juce::NormalisableRange<float> host_range(const ParamSpec& spec) {
   return range;
 }
 
+/// How the host writes a value of an entry without a step: with as many decimal places as its range calls
+/// for. Left to itself JUCE writes seven of them, and half a pedal is "0.5000000".
+std::function<juce::String(float, int)> text_of(const ParamSpec& spec) {
+  const float range = spec.max - spec.min;
+  const int places = range >= 20.0F ? 1 : range >= 1.5F ? 2 : 3;
+  return [places](float v, int longest) {
+    const juce::String text(v, places);
+    return longest > 0 ? text.substring(0, longest) : text;
+  };
+}
+
 /// The normalized value whose plain value is exactly `v`, or, when the parameter cannot hold
 /// `v`, the one whose plain value is nearest. In float arithmetic convertTo0to1() and
 /// convertFrom0to1() are not inverses, so convertTo0to1(v) may miss `v` by a step.
@@ -167,9 +179,11 @@ EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& p
     const juce::String unit = to_juce(spec.unit);
     switch (spec.kind) {
       case ParamKind::continuous: {
-        auto p = std::make_unique<juce::AudioParameterFloat>(
-            id, name, host_range(spec), spec.def,
-            juce::AudioParameterFloatAttributes{}.withLabel(unit).withAutomatable(!spec.plan_time));
+        auto attributes =
+            juce::AudioParameterFloatAttributes{}.withLabel(unit).withAutomatable(!spec.plan_time);
+        if (spec.step <= 0.0F) attributes = attributes.withStringFromValueFunction(text_of(spec));
+        auto p =
+            std::make_unique<juce::AudioParameterFloat>(id, name, host_range(spec), spec.def, attributes);
         h.as_float = p.get();
         h.param = p.get();
         addParameter(p.release());
@@ -200,16 +214,17 @@ EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& p
   }
 }
 
-/// First the timer stopped under its lock, so that no callback runs; then the timer itself, which may have to
-/// be deleted on the message thread.
+/// Stopped under its lock: no callback runs any more, and none begins.
+void EngineProcessor::end_watch() {
+  const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after a callback that runs
+  watch_->stopTimer();
+  watch_->owner = nullptr;
+}
+
+/// The timer itself may have to be deleted on the message thread, where one more callback may be about to
+/// begin. (If JUCE has no message thread there is none, the call is refused, and the timer goes here.)
 EngineProcessor::~EngineProcessor() {
-  {
-    const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after a callback that runs
-    watch_->stopTimer();
-    watch_->owner = nullptr;
-  }
-  // One more callback may be about to begin: then the timer must be deleted where it would run. (If JUCE has
-  // no message thread there is none, the call is refused, and the timer goes here.)
+  end_watch();
   if (!juce::MessageManager::existsAndIsCurrentThread()) {
     juce::MessageManager::callAsync([last = std::move(watch_)] {});
   }

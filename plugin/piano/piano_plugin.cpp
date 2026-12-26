@@ -11,6 +11,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "piano_editor.hpp"
+
 #if defined(BDSM_PIANO_HAS_LIVE_BOARD)
 #include "bdsm_piano_data.h"
 #endif
@@ -38,18 +40,32 @@ std::string GrandProcessor::choose_plan() {
     piano.use_live_board({});
     piano.use_microphones({}, {});
     board_ = {}, mic_files_ = {};
+    (void)plays("the simplified soundboard");
     return {};
   }
   if (mic_files_.found()) return {};  // it has everything
   const bool new_board = board_.empty();
   if (new_board) {
-    if (std::string why = read_board(); !why.empty()) return why;
+    if (std::string why = read_board(); !why.empty()) return plays(std::move(why));
     piano.use_live_board(board_);
   }
   const std::string missing = mic_files_.find(mic_folder(), board_);
   piano.use_microphones(mic_files_.board(), mic_files_.air());
-  if (missing.empty()) return "the live soundboard, four microphones";
-  return new_board ? "the live soundboard; " + missing : "";  // the second time nobody wants to hear it
+  if (missing.empty()) return plays("the live soundboard, four microphones");
+  const std::string said = plays("the live soundboard; " + missing);
+  return new_board ? said : "";  // the second time the log doesn't want to hear it
+}
+
+/// Kept for the window.
+std::string GrandProcessor::plays(std::string line) {
+  const std::lock_guard<std::mutex> lock(mics_mutex_);
+  plays_ = std::move(line);
+  return plays_;
+}
+/// A copy.
+std::string GrandProcessor::what_plays() const {
+  const std::lock_guard<std::mutex> lock(mics_mutex_);
+  return plays_;
 }
 
 /// The table that a test names goes before the environment's, and that one before the one built in.
@@ -95,11 +111,11 @@ std::string GrandProcessor::choose_simpler_plan() {
   if (mic_files_.found()) {
     concrete_engine().use_microphones({}, {});
     mic_files_ = {};
-    return "the live soundboard; its microphones are refused, there are two that stand still";
+    return plays("the live soundboard; its microphones are refused, there are two that stand still");
   }
   concrete_engine().use_live_board({});
   board_ = {};
-  return "the live soundboard's table is refused, the simplified one plays";
+  return plays("the live soundboard's table is refused, the simplified one plays");
 }
 
 /// On a real-time thread nothing is made: the filters are those of the last prepare or of the helpers, and
@@ -144,6 +160,38 @@ void GrandProcessor::set_mics(const MicSetup& setup) {
   }
   (void)between_prepares([this] { give_mics(); });
 }
+
+/// Not while a prepare may be building other ones.
+bool GrandProcessor::has_mics() {
+  bool there = false;
+  (void)between_prepares([&] { there = concrete_engine().microphones() != nullptr; });
+  return there;
+}
+
+/// The engine says each thing once, so it is kept here for a window that opens later.
+std::optional<output::MicHeard> GrandProcessor::heard(int mic) {
+  std::optional<output::MicHeard> now;
+  (void)between_prepares([&] {
+    bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones();
+    if (there == nullptr) return;
+    std::optional<output::MicHeard>& last = heard_[static_cast<std::size_t>(mic)];
+    if (output::MicHeard news; there->shown(mic, news)) last = news;
+    now = last;
+  });
+  return now;
+}
+
+/// The engine's answer, if there is one.
+output::Vec3 GrandProcessor::allowed(output::Vec3 place) {
+  (void)between_prepares([&] {
+    if (const bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones(); there != nullptr)
+      place = there->allowed(place);
+  });
+  return place;
+}
+
+/// JUCE owns it.
+juce::AudioProcessorEditor* GrandProcessor::createEditor() { return new PianoEditor(*this); }
 
 /// A copy.
 MicSetup GrandProcessor::mics() const {
