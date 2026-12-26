@@ -1,8 +1,8 @@
 # ADR-0017: The piano, live
 
 - Status: accepted on 2026-12-23, the day it was proposed: questions 1 and 2 as recommended; question 3 is answered
-  by ear when both can be heard (section 11). Nothing here is built, and nothing will be before the measurement on
-  four and eight cores of 24 December.
+  by ear when both can be heard (section 11). Steps 1 to 4 and 6 of section 8 are built (2026-12-25), as an option
+  of the piano that is off.
 - Decides: how the strings are computed, so that the whole piano plays in real time on your Mac; what becomes of the
   threads' schedule of ADR-0003; what gives way first in live playing.
 - Changes how a string and the bridge talk to each other (the port contract). Its results agree with today's to
@@ -161,6 +161,25 @@ The moving pedal gives 0.04 to 0.21 (three starts). Struck keys give 0.6 to 0.9 
 chords up to 2. That holds with the engine's own contact law as it is. A quicker way to compute it was five to ten
 times worse than the engine, so the law stays as it is.
 
+*As built (2026-12-25, section 8's steps 2 to 4; the whole piano with its dampers of two points, step 1's gate with 40
+starts and more in each scene; the largest value of the three rates 44.1, 48 and 96 kHz):*
+
+| Error of the blocks, as a share of the engine's own | Bridge, 1 ms | Bridge, 20 ms | Felts' forces, 20 ms | Microphones, 20 ms | Every state at the end |
+| --- | --- | --- | --- | --- | --- |
+| Ringing under the pedal | 0.34 | 0.38 | – | 0.08 | 0.39 |
+| Held, the other strings damped | 0.53 | 0.41 | – | 0.10 | 0.42 |
+| At rest | 0.44 | 0.34 | – | 0.08 | 0.25 |
+| The pedal moves | 0.51 | 0.41 | – | 0.10 | 0.41 |
+| Three keys struck at once | 0.43 | 0.34 | 0.08 | 0.10 | 0.19 |
+| ... and let go within a millisecond | 0.48 | 0.38 | 0.07 | 0.10 | 0.21 |
+| ... at any sample of a tick, every fourth time with the left pedal | 0.23 | 0.05 | 0.01 | 0.03 | 0.04 |
+| ... three times in 40 ms | 0.26 | 0.03 | 0.01 | 0.02 | 0.02 |
+
+*Over a minute of notes, releases and pedals (LV2)* the blocks' error does not grow: $1.4\cdot10^{-15}$ of the present
+loudness in the first ten seconds and $0.9\cdot10^{-15}$ in the last ten. The engine's own grows from
+$3.3\cdot10^{-12}$ to $8.8\cdot10^{-12}$. (It holds a resting hammer a metre away from its strings, and beside a metre
+a double tells two distances apart to $10^{-16}$ m only. The blocks keep the metre apart.)
+
 You made it a condition for every Level 1 change that the new form be no further from the exact result than the old.
 This test is ADR-0003's *accuracy gate*. Ringing, held and resting strings pass it, judged by the bridge's motion.
 For the moving pedal and for chords there are fewer starts than the 40 that the gate asks for, and they look right.
@@ -195,6 +214,16 @@ six scenes.)
 
 A length of 16 fits the control tick of 32. Eight samples cost the same, and 32 cost a tenth to a fifth more, because
 the bridge's own sums grow with the length.
+
+*As built (2026-12-25, section 8's steps 3 and 4):* pedals, buffers and sleep as the table says. An audit goes by
+samples, as it does today, and not by blocks: beside its block each string takes the samples one by one, and that copy
+must balance in every one of them and end where the tail does. The same copy answers whoever asks for a string in the
+middle of a block, its energy, its pickup, its distance from a resting hammer, and it is the way out when the motion has
+to go back to the old step there. None of this changes a bit of the motion. A struck key does what the first three rows
+say. It takes its strings as they stood at the block's start, goes through the samples since then on the few hundred
+numbers that a hammer needs of them, and is at the sample of the blow; what the strings had said that they would push is
+taken off the bridge's sums. When the hammer is caught they go back with the next block. Nothing that is played brings
+the piano out of its blocks any more.
 
 ### 3.4 Strings under a damper
 
@@ -298,6 +327,16 @@ strings' group; the board's own group takes 11.3 µs a sample.
 | Four microphones (ADR-0007) | 9.4 | 9.4 | 9.4 | 9.4 | their draft |
 | The air (ADR-0008) | 1.0 | 1.0 | 1.0 | 1.0 | their draft |
 
+*As built (2026-12-26; the engine itself, one core, 48 kHz, medians on the quiet Mac):* the strings 8.4, their dampers
+13.9 at rest, bridge and simplified board 1.0, the microphones and the network 0.15. The dampers have two points each
+by now. They cost less because their pulls are formed by plain sums from an answer that is made once for each
+strength, not found one after the other (`block_damper.hpp`). The simplified board has had 81 modes since its plate
+became stiffer, instead of 227, and goes in blocks of 4 inside the strings' 16. So the whole piano takes 23.5 at rest,
+9.5 with ten notes ringing under the pedal, 18.1 while the pedal moves and 21.4 with ten keys held. On four threads
+step 8 measured 7.8, 3.3, 6.9 and 6.6, where the rule above gives 7.4, 3.4, 5.9 and 6.8. Ten hard blows take 17.5 a
+sample over the first 128 under the pedal and 29.3 with the dampers down; on four threads, with ten hammers thrown
+anew in every 256 samples, 5.5 and 9.8.
+
 A knob for the whole piano makes 25 µs of the strings' 9.5 under the pedal, and some 57 of the 31 for strings and
 dampers at rest. In milestone 4 it moves the partials above the 96th as well, a fifth more.
 
@@ -400,11 +439,15 @@ off, so `main` stays playable at every step.
 1. **The gate itself:** the step with 32 digits (ADR-0003's P1.6; built 2026-12-25), and ADR-0016's step frozen beside
    it (P1.2).
 2. **Tables and kernels**, one thread: free strings, resting dampers with two dashpots, the simplified board, the
-   spine. Blocks of 8 and of 16 are timed, and one of them stays.
-3. **What moves:** the pedal's short sums, the tick grid, buffers that end inside a block, sleep, audits.
+   spine. Blocks of 8 and of 16 are timed, and one of them stays. (Built 2026-12-25: blocks of 16; an option of the
+   piano, `PianoSpec::blocks`, which is off.)
+3. **What moves:** the pedal's short sums, the tick grid, buffers that end inside a block, sleep, audits. (Built
+   2026-12-25.)
 4. **Struck keys in the spine:** a strike at any sample, hammers that come back, dampers that fall on struck strings.
+   (Built 2026-12-25: with the option on, the piano plays everything in blocks.)
 5. **The gate on the whole piano, then blocks by default.** The golden digests are made anew, once.
-6. **The jobs:** one parallel part per block, struck keys shared, 1 to 4 threads with the same bits.
+6. **The jobs:** one parallel part per block, struck keys shared, 1 to 4 threads with the same bits. (Built 2026-12-25:
+   the same bits on 1 to 8 threads.)
 7. **Damped strings by their own partials** (question 2). They change the last bits again, so this step passes the
    gate and renews the digests once more.
 
