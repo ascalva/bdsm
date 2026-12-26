@@ -45,11 +45,12 @@ ctest --preset plugins          # the plugin-layer tests (tests/plugin)
 scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3"
 ```
 
-- What it plays: the whole piano, 88 keys and three pedals, on the simplified soundboard. On four
-  threads of an M2 Pro it needs a fifth to a half of the time there is at 48 kHz
-  (`docs/adr/0017-the-live-piano.md`); one thread is enough for most playing. The full soundboard
-  and movable microphones come next. `-DBDSM_PIANO_ENGINE=stub` builds the plugin with a quiet
-  sine per key instead, to look at MIDI, parameters and threads alone.
+- What it plays: the whole piano, 88 keys and three pedals, on the simplified soundboard. On an
+  M2 Pro at 48 kHz a dense performance takes a fifth of the time there is on four threads, and
+  half of it in the worst block; on one thread it takes half, and nearly all in the worst
+  (`docs/adr/0017-the-live-piano.md`). The full soundboard and movable microphones come next.
+  `-DBDSM_PIANO_ENGINE=stub` builds the plugin with a quiet sine per key instead, to look at
+  MIDI, parameters and threads alone.
 - The bundles stay in `build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/`
   (`VST3/`, `AU/`, `Standalone/`). The build never copies a plugin into a system plug-in
   folder: to try one in a host, add that folder to the host's search paths.
