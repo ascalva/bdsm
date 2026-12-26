@@ -276,8 +276,8 @@ bool may_run(int participants, int beside = 0) {
   static std::set<std::pair<int, int>> told;
   if (told.insert({participants, beside}).second) {
     std::fprintf(stderr,
-                 "bdsm_threads: runs of %d threads are left out: more than this machine has CPUs, or than a "
-                 "program may have in real time (tests/cpp/run_guard.hpp)\n",
+                 "bdsm_threads: runs of %d threads are left out: more than this machine has CPUs, or fast "
+                 "cores to spare, or than a program may have in real time (tests/cpp/run_guard.hpp)\n",
                  participants + beside);
   }
   return false;
@@ -1129,6 +1129,7 @@ int main(int argc, char** argv) {
     usage();
     return 1;
   }
+  bdsmtest::one_program_at_a_time("bdsm_threads");
   std::printf(
       "bdsm_threads: the job path on several cores, report only; %s; %s; the counter's step %.3f us\n",
       s.single ? "float" : "double", cores().text().c_str(), stopwatch().resolution_us());

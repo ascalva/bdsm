@@ -8,7 +8,7 @@
 //            on the worker, as a worker reads it at its start; a child's epoch in the child; a child the
 //            test waits for and that runs past 10 s is killed, and the test fails; between fork and
 //            _exit a child only reads atomics, forks and waits (the run guard's, forked from a process with
-//            one thread, makes one more and prints).
+//            one thread, make one more, or wait for a lock, and print).
 // ENFORCED:  test (these); the cases that create threads or fork are in the tsan label, RUN_SERIAL,
 //            with a TIMEOUT (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
 // SEE:       pools/include/bdsm/pools/{topology,thread_class,fork_guard}.hpp; ADR-0003 5.5-5.8 and 5.2's
@@ -27,18 +27,23 @@
 // made with create_thread, or with raw pthread attributes for the creators of other classes; each
 // thread records what it reads, and the test asserts after joining it (Catch2's assertions are not
 // made from other threads). Forks: the child exits with a code that says what it read.
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <set>
 #include <signal.h>
 #include <string>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -782,8 +787,8 @@ TEST_CASE("fork guard: a child of fork() reads the epoch one more, and its paren
 // Claim: a program under the run guard ends by itself, each time with the status that says why: at a block
 // that is late by more than a tenth of a second, at a run that is over its time, and at a block that does not
 // end; and it goes on while its blocks are in time, or late by a little less. Method: a child for each,
-// forked from this process of one thread, whose words go nowhere. The run over its time was to take a tenth
-// of a second less than none, which leaves it no time at all.
+// forked from this process of one thread, whose words go nowhere. The run over its time was planned to last
+// for 30 s less than nothing, so that the half minute it may be behind leaves it no time at all.
 TEST_CASE("run guard: a program that is far behind ends by itself", "[run_guard][fork][tsan]") {
   using bdsmtest::RunGuard;
   const auto status_of = [](void (*program)()) {
@@ -806,7 +811,7 @@ TEST_CASE("run guard: a program that is far behind ends by itself", "[run_guard]
           guard.block(1.001 * RunGuard::kLateS);
         }) == RunGuard::kLateStatus);
   CHECK(status_of([] {
-          RunGuard guard("a test", -RunGuard::kSlackS / RunGuard::kOver);
+          RunGuard guard("a test", -RunGuard::kBehindS);
           guard.block(0.0);
         }) == RunGuard::kLateStatus);
   CHECK(status_of([] {
@@ -814,4 +819,50 @@ TEST_CASE("run guard: a program that is far behind ends by itself", "[run_guard]
           guard.block(0.0);
           for (;;) pause();
         }) == 3);
+}
+
+// Claim: of two programs that ask to be alone the second waits until the first has ended, however that comes
+// about; and to ask again waits for nobody. Method: two children and a lock file of the test's own. The first
+// says through a pipe that it is alone, and then nobody else can have the lock; the second says so only once
+// the first has been killed.
+TEST_CASE("run guard: one program with real-time threads at a time", "[run_guard][fork][tsan]") {
+  std::string path = "/tmp/bdsm-one-program-XXXXXX";
+  const int file = mkstemp(path.data());
+  REQUIRE(file >= 0);
+  std::array<int, 2> told{};
+  REQUIRE(pipe(told.data()) == 0);
+  /// A child that asks twice, says `word` and stays.
+  const auto program = [&](char word) {
+    std::fflush(nullptr);
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+      if (std::freopen("/dev/null", "w", stderr) == nullptr) _exit(9);
+      bdsmtest::one_program_at_a_time("a test", path.c_str());
+      bdsmtest::one_program_at_a_time("a test", path.c_str());
+      if (write(told[1], &word, 1) != 1) _exit(8);
+      for (;;) pause();
+    }
+    return pid;
+  };
+  /// What a child says within so many milliseconds; '-': nothing.
+  const auto heard = [&](int ms) {
+    pollfd p{told[0], POLLIN, 0};
+    char word = '-';
+    if (poll(&p, 1, ms) == 1 && read(told[0], &word, 1) != 1) word = '?';
+    return word;
+  };
+  const pid_t first = program('1');
+  CHECK(heard(10'000) == '1');
+  CHECK(flock(file, LOCK_EX | LOCK_NB) != 0);
+  const pid_t second = program('2');
+  CHECK(heard(200) == '-');
+  kill(first, SIGKILL);
+  CHECK(wait_child(first) == -1);
+  CHECK(heard(10'000) == '2');
+  kill(second, SIGKILL);
+  CHECK(wait_child(second) == -1);
+  CHECK(flock(file, LOCK_EX | LOCK_NB) == 0);
+  for (const int f : {file, told[0], told[1]}) close(f);
+  unlink(path.c_str());
 }

@@ -553,6 +553,7 @@ int run(const Options& o, double per_us) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  bdsmtest::one_program_at_a_time("bdsm_pools_live");
   const double per_us = Load::calibrate();
   if (!std::isfinite(per_us)) {
     std::fprintf(stderr, "bdsm_pools_live: the work could not be timed\n");

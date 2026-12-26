@@ -17,7 +17,6 @@
 #include <map>
 #include <stdlib.h>  // getloadavg
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -118,12 +117,8 @@ inline std::uint64_t blocks_in(double seconds, int samples) {
   return std::max<std::uint64_t>(1, static_cast<std::uint64_t>(seconds * kRateHz / samples));
 }
 
-/// Whether `workers` may run here beside the host's thread: this machine has a core for each of them, and
-/// they are not more than a program of ours may have in real time (run_guard.hpp).
-inline bool fits(int workers) {
-  return workers + 1 <=
-         std::min(static_cast<int>(std::thread::hardware_concurrency()), bdsmtest::kMostRealtimeThreads);
-}
+/// Whether `workers` may run here beside the host's thread (run_guard.hpp's third rule).
+inline bool fits(int workers) { return bdsmtest::realtime_threads_fit(workers + 1); }
 
 /// Whole numbers of 0 .. 8192 from a comma-separated list; empty for a bad one.
 inline std::vector<int> numbers(const char* text) {

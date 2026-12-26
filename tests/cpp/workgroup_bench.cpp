@@ -271,6 +271,7 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+  bdsmtest::one_program_at_a_time("bdsm_workgroup_bench");
   std::printf(
       "bdsm_workgroup_bench: the workers' workgroup calls, report-only (the P6 plan, P6.3); %d rounds "
       "of %d calls and %d blocks per configuration\n",
@@ -284,7 +285,7 @@ int main(int argc, char** argv) {
       return 2;
     }
     for (const int w : workers) {
-      if (w + 1 > static_cast<int>(std::thread::hardware_concurrency())) continue;
+      if (!bdsmtest::realtime_threads_fit(w + 1)) continue;
       for (const Arm arm : {Arm::none, Arm::own, Arm::host}) {
         if (paced(arm, w, blocks, report)) continue;
         std::fprintf(stderr, "bdsm_workgroup_bench: the pool or the system refused\n");

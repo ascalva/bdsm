@@ -860,11 +860,10 @@ bool paced(int workers, int period, int blocks, int round, Report& report) {
 }
 
 /// P6.2's measurements in one round, in a fixed order. False if a pool refused to start.
-bool realtime_measurements(const Settings& s, int usable_cpus, int round, Report& report) {
+bool realtime_measurements(const Settings& s, int round, Report& report) {
   per_wait(s.waits, round, report);
   for (const int w : s.rt_workers) {
-    if (w + 1 > usable_cpus) continue;  // every spinning participant needs a CPU of its own
-    if (w + 1 > bdsmtest::kMostRealtimeThreads) {
+    if (!bdsmtest::realtime_threads_fit(w + 1)) {
       std::fprintf(stderr, "bdsm_pool_bench: %d real-time workers are left out (run_guard.hpp)\n", w);
       continue;
     }
@@ -984,6 +983,7 @@ int main(int argc, char** argv) {
     usage();
     return 1;
   }
+  bdsmtest::one_program_at_a_time("bdsm_pool_bench");
   const bdsm::pools::Topology t = bdsm::pools::read_topology();
   std::printf("bdsm_pool_bench: the block pools' report-only numbers (the P6 plan, P6.1 and P6.2)%s\n",
               s.smoke ? ", smoke run" : "");
@@ -1015,7 +1015,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     }
-    if (!realtime_measurements(s, t.usable_cpus, round, report)) {
+    if (!realtime_measurements(s, round, report)) {
       std::fprintf(stderr, "bdsm_pool_bench: the real-time pool refused to start\n");
       return 2;
     }

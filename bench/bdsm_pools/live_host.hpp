@@ -512,7 +512,7 @@ class LiveHost {
   /// work's prepare() takes besides the pool and the setup. ok() says whether the system gave all of it.
   template <class... More>
   explicit LiveHost(const Setup& setup, const More&... more) : setup_(setup), pool_(setup.workers + 1) {
-    if (setup_.workers + 1 > bdsmtest::kMostRealtimeThreads) return;
+    if (!bdsmtest::realtime_threads_fit(setup_.workers + 1)) return;
     host_ = AudioWorkIntervalCreate("bdsm_pools_live: the host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
     if (host_ == nullptr) return;
     if (setup_.where != Where::none && (groups_.prepare("bdsm_pools_live: the workers") != Status::ok ||

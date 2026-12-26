@@ -2,14 +2,16 @@
 // -- Tests / Run guard: a program with real-time threads ends by itself -------------------------------------
 // OBJECT:    RunGuard, which ends a program that plays blocks on real-time threads, and every thread with it,
 //            once the blocks are far behind: one is late by more than a tenth of a second, one does not end
-//            for two seconds, or a run takes twenty times as long as it should; and kMostRealtimeThreads, how
-//            many such threads a program may have at once.
+//            for two seconds, or a run is not over half a minute after it should have been;
+//            realtime_threads_fit(), how many such threads a program may have here; and
+//            one_program_at_a_time(), which makes it wait for the others to end.
 // INVARIANT: a program that calls block() after each of its blocks plays no further one after a block that
 //            was late by more than kLateS: it ends with a word on stderr, its files written out, and a status
 //            of its own (kLateStatus); a block without an end ends it as well (watchdog.hpp, status 3); as
-//            long as all is well, block() waits for nobody and allocates nothing.
-// ENFORCED:  test: test_pool_platform.cpp's "run guard: ..." case, on children that end as promised; review:
-//            each of the programs named below has one.
+//            long as all is well, block() waits for nobody and allocates nothing. From
+//            one_program_at_a_time() to its end a program is the only one that has returned from it.
+// ENFORCED:  test: test_pool_platform.cpp's "run guard: ..." cases, on children that end as promised; review:
+//            each of the programs named below has one, and asks to be alone.
 // SEE:       thread_class.hpp (what spinning real-time threads did to a Mac on 26 December 2026);
 //            block_pool.hpp, "A block that is far too late" (the workers' own bound); late_watch.hpp (the
 //            same care inside a plug-in, which must not end its host); watchdog.hpp (the thread that looks
@@ -23,14 +25,19 @@
 //
 // The rules for every program of ours with real-time threads:
 //
-//   1. It gets out by itself. A block that is late by more than 100 ms, or a run that is over its time, ends
-//      it; and no thread waits for another one without an end.
+//   1. It gets out by itself. A block that is late by more than 100 ms ends it, and so does a run that is 30
+//   s
+//      behind its plan. (A load may be too heavy on purpose, and each block then begins later than planned;
+//      no single one of them is late by much, but the run grows longer and longer.) And no thread waits for
+//      another one without an end.
 //   2. No small sleeps in a wait. They look harmless, and are what turns off macOS's own protection, which
 //      takes the class from a thread that has not slept for a second. A wait spins, for a bounded time, and
 //      then parks until the next block or gives up its class. Between two blocks everybody sleeps, before a
-//      late one too, all at the same time and long enough for others to run (200 us).
+//      late one too, all at the same time and long enough for others to run: for 200 us, or, where the host
+//      under measurement calls again at once (bench/bdsm_pools/live_host.hpp), for 5 ms in every half second.
 //   3. Six real-time threads on a Mac at most, never one for every fast core; seven for the live board's two
-//      groups. One such program at a time.
+//      groups. One such program at a time. Each asks before its first such thread (realtime_threads_fit,
+//      one_program_at_a_time).
 //
 // How the three ends work together. A block that has ended late is seen by block(), on the thread that plays,
 // which ends the program at once: it is real time itself and has a core. A block that does not end is seen by
@@ -40,17 +47,22 @@
 //
 // Who has one: bdsm_threads (bench/bdsm_threads/crew.hpp), bdsm_pools_live and bdsm_pools_claims
 // (bench/bdsm_pools/live_host.hpp), bdsm_pool_bench, bdsm_workgroup_bench, and the plug-in's live test
-// (tests/plugin/test_plugin_live.cpp). The tests of the pools have none. A test may play blocks that are late
-// on purpose, and on a busy runner all of them may be; it has four real-time threads at most (max_p() in
-// block_pool_fixture.hpp), whose workers have the pool's bound, and a watchdog. Under ctest a status of
+// (tests/plugin/test_plugin_live.cpp). The tests of the pools have none, and do not ask to be alone. A test
+// may play blocks that are late on purpose, and on a busy runner all of them may be; it has four real-time
+// threads at most (max_p() in block_pool_fixture.hpp), whose workers have the pool's bound, and a watchdog;
+// ctest runs them one at a time (RUN_SERIAL). Under ctest a status of
 // kLateStatus counts as skipped and not as failed: the machine was late, not the program wrong.
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <limits>
 #include <string>
-#include <utility>
+#include <sys/file.h>
+
+#include "bdsm/pools/topology.hpp"
 
 #include "watchdog.hpp"
 
@@ -67,6 +79,38 @@ inline constexpr int kMostRealtimeThreads = std::numeric_limits<int>::max();
 inline constexpr int kMostInTwoGroups = std::numeric_limits<int>::max();  ///< likewise
 #endif
 
+/// Whether a program may start `threads` real-time threads here, the one that plays among them, in one group
+/// of workers or in two (rule 3). Each needs a CPU of its own, since they spin. Where there are slow cores
+/// too, a fast one has to be left, but for two threads. And there are never more than a program may have.
+[[nodiscard]] inline bool realtime_threads_fit(int threads, int groups = 1) {
+  const bdsm::pools::Topology here = bdsm::pools::read_topology();
+  if (threads > here.usable_cpus) return false;
+  if (here.levels > 1 && threads > 2 && threads >= here.performance_cores) return false;
+  return threads <= (groups > 1 ? kMostInTwoGroups : kMostRealtimeThreads);
+}
+
+/// The file whose lock a program with real-time threads holds while it runs (rule 3).
+inline constexpr const char* kOneProgramLock = "/tmp/bdsm-realtime.lock";
+
+/// Waits, asleep, until no other program of ours is between this call and its end; `who` calls it before its
+/// first real-time thread. The lock is the system's, which takes it back when the program ends, however it
+/// ends. Where the file cannot be opened (a sandbox) the program says so and goes on.
+inline void one_program_at_a_time(const char* who, const char* path = kOneProgramLock) {
+  static int held = -1;  // the open file, for as long as the program lives
+  if (held >= 0) return;
+  const int file = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0666);
+  if (file < 0) {
+    std::fprintf(stderr, "%s: cannot open %s, and so cannot see whether it is alone\n", who, path);
+    return;
+  }
+  if (flock(file, LOCK_EX | LOCK_NB) != 0) {
+    std::fprintf(stderr, "%s: waits for another program with real-time threads to end (%s)\n", who, path);
+    while (flock(file, LOCK_EX) != 0 && errno == EINTR) {
+    }
+  }
+  held = file;
+}
+
 /// One run of blocks under guard: make it before the first block, call block() after every one, and let it go
 /// after the last.
 class RunGuard {
@@ -77,14 +121,13 @@ class RunGuard {
 #else
   static constexpr double kStuckS = 2.0;  ///< and last as long as this [s]
 #endif
-  static constexpr double kOver = 20.0;   ///< a run may take this many times as long as its blocks play,
-  static constexpr double kSlackS = 2.0;  ///< and so much more [s]: a load may be too heavy on purpose
-  static constexpr int kLateStatus = 4;   ///< the status of a program that block() ended
+  static constexpr double kBehindS = 30.0;  ///< a run may last so much longer than its blocks play [s]
+  static constexpr int kLateStatus = 4;     ///< the status of a program that block() ended
 
   /// A run of the program `who` whose blocks play for `planned_s` seconds together.
   RunGuard(const std::string& who, double planned_s)
       : who_(who),
-        most_s_(kOver * planned_s + kSlackS),
+        most_s_(planned_s + kBehindS),
         from_(Clock::now()),
         stuck_(who + ": a block that does not end", [](std::FILE*) {}, kStuckS) {}
 
