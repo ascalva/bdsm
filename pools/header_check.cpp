@@ -4,13 +4,13 @@
 //            set), and each call a pool makes or takes on the audio thread made from a nonblocking
 //            function.
 // INVARIANT: every audio-thread call of the pools is compiled inside a nonblocking function: the wait
-//            policies' members (ParkWait, with and without UnitCount, and TimedSpin, with the counter),
-//            the block pools' begin_block, set_block_timing, run, end_block, last_block and their class
-//            and readiness reports on the three pools (the spin pool, RealtimePool<TimedSpin> and
-//            OfflinePool), the stall detector's, the adaptive cap's and the late watch's members and the
-//            budget's, an escape as the pools write one, the fork epoch's reads, the caller's name put in its
-//            slot, and the plain values and pure rules of topology.hpp and thread_class.hpp (the clamp among
-//            them); the functions that make system calls (start, stop, quiesce, apply_caller_class, the
+//            policies' members (ParkWait, with and without UnitCount, and TimedSpin, with the counter), the
+//            block pools' begin_block, set_block_timing, run, end_block, last_block and their class and
+//            readiness reports on the three pools (the spin pool, RealtimePool<TimedSpin> and OfflinePool),
+//            the stall detector's, the adaptive cap's, the late watch's and the common pause's members and
+//            the budget's, an escape as the pools write one, the fork epoch's reads, the caller's name put in
+//            its slot, and the plain values and pure rules of topology.hpp and thread_class.hpp (the clamp
+//            among them); the functions that make system calls (start, stop, quiesce, apply_caller_class, the
 //            thread, class and topology calls, the way out of the real-time class among them, the caller's
 //            class read, the page touch, the counter's measurement, the fork guard's install) are compiled in
 //            ordinary functions.
@@ -114,12 +114,16 @@ template <class Pool>
          (adaptive.bad(stats, 0.003) ? 1 : 0) + static_cast<int>(stall.threshold_s(0.003) > 0.0);
 }
 
-/// late_watch.hpp: the front end's call at the end of each block of the host's, and what it asks before the
-/// next.
-[[maybe_unused]] int check_late_watch(bdsm::pools::LateWatch& watch) noexcept BDSM_NONBLOCKING {
-  const bool found = watch.after_block(1, 2, 0.003, true) != bdsm::pools::LateWatch::Finding::none;
+/// late_watch.hpp: the front end's calls before, around and after a block, and what its report asks.
+[[maybe_unused]] int check_late_watch(bdsm::pools::CommonPause& common,
+                                      bdsm::pools::LateWatch& watch) noexcept BDSM_NONBLOCKING {
+  if (!common.due(1)) {
+    common.enter(1);
+    common.leave(2);
+  }
+  const bool found = watch.after_block(1, 2, 0.003, true);
   return (found ? 1 : 0) + (watch.away() ? 1 : 0) + static_cast<int>(watch.away_s()) +
-         static_cast<int>(watch.found_late() + watch.found_no_pause());
+         static_cast<int>(watch.found_late() + common.rests()) + common.busy();
 }
 
 /// block_pool.hpp's lifecycle and reports (off the audio thread), in an ordinary function.
@@ -203,7 +207,8 @@ void* check_entry(void* arg) noexcept { return arg; }
   const bdsm::pools::CounterInfo counter = bdsm::pools::counter_info();
   return topology.levels + own.policy + (interactive ? 1 : 0) + static_cast<int>(qos.outcome()) +
          (guarded ? 1 : 0) + (declared ? 1 : 0) + priority + static_cast<int>(fifo) + static_cast<int>(out) +
-         static_cast<int>(counter.source) + static_cast<int>(bdsm::pools::spin_rate() > 0.0);
+         static_cast<int>(counter.source) + static_cast<int>(bdsm::pools::spin_rate() > 0.0) +
+         bdsm::pools::common_pause().busy();
 }
 
 /// caller_class.hpp: the audio thread leaves its name.

@@ -260,7 +260,7 @@ def check(
                 ("stalls", "stalls"),
                 ("lowered", "steps down"),
                 ("late", "late"),
-                ("too_late", "rows of late blocks"),
+                ("too_late", "times far behind"),
             )
         )
         about += f"; the rules, asked but not followed: {rules}"
