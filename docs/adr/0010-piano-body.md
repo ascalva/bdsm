@@ -233,6 +233,11 @@ On a panel whose modes are known the second mesh is half a percent high at 10 kH
 94 slices on the finest mesh take four minutes each, six hours in all. Both are estimates for two cores. The times are
 measured, on an earlier version of the grand with matrices of about the same size.
 
+**Amended 2026-12-26 (minor).** One mesh serves for all modes now, the third of the table. A coarser one for the modes
+below 10 kHz saves half an hour of the concert grand's five hours of computing, and leaves a seam. It puts every mode
+there 0.7% too high (0.63 to 0.76%, by the 143 modes that were calculated on both). Joined by number, no mode was lost
+and none was there twice, but 95 modes stood between 9.9 and 10 kHz where there should be 54.
+
 ## 5. From modes to the engine's table
 
 - **Where a string presses.** Each string gets the motion of the bridge's top, down and sideways: ADR-0004's port. It
@@ -271,6 +276,11 @@ measured, on an earlier version of the grand with matrices of about the same siz
 - **So the concert grand plays offline first,** and the Steinway B live and offline. Step 1 times its live board on a
   quiet Mac, as approved and in the coarser setting. Should only the coarser one fit, it needs your yes, because it
   misses limits you approved.
+
+**Amended 2026-12-26 (minor).** The live board's patterns are now fitted to the board band by band (ADR-0012, note at the
+end of 3.2). With them the concert grand's live board takes 320,000 products a sample each way instead of 390,000, and
+the board for the Steinway B 165,000, where the plate has 225,000. That comes from fewer modes below 10 kHz: 1,978 on
+the B's board with its air, 2,383 on the plate.
 
 ## 6. How right it is
 
@@ -518,6 +528,13 @@ bridges' curves, width and height; the places of a dozen strings; the first thre
 camera and a small hammer do it in an afternoon, I estimate. Then measured numbers take the place of the scaled ones
 in the file, and a night of computing follows.
 
+**Decided 2026-12-26:** you heard two passages of music with the plate and with this board, and chose this board. It is
+the soundboard of `grand_211` from now on, offline and live. Its file is `tools/bdsmtools/body/pianos/grand_211.json`;
+the tool makes its table in two hours. The plate stays as a test case, and for comparing with older numbers. What this
+board still lacks beside the recorded B is named, too: its lowest mode with strings and air lies at 69 Hz, the recorded
+one's at 80, so low chords ring below 75 Hz where the real piano is nearly silent. An arch raises the lowest modes, and
+a rim that gives way changes them (step 2); the arch is tried first.
+
 ## 8. Measuring, and fitting
 
 *(roadmap questions 12 and 15)* What a photograph can't tell, a measurement can. The more of these there are, the
@@ -577,6 +594,7 @@ published.
    once a mere tilt bent the tapered ribs. Both times all other tests passed.)
 4. *None missing.* The number of modes between any two slices equals the count of section 4, for every table, and also
    across the place where two meshes meet.
+   (Since 2026-12-26 there is one mesh, so this holds everywhere.)
 5. *A finer mesh.* From the third mesh of section 4 to the fourth no mode below 5 kHz moves by more than 0.5% and none
    below 20 kHz by more than 2%, and the bridge's static give at the strings, each force spread over its 10 mm, by no
    more than 5% up and down and 10% sideways.
@@ -612,6 +630,7 @@ approved. You answered them on 24 December 2026, all as recommended.
    under a name that says what it is. What ribs bring shows in the first millisecond of a note: on the concert grand's
    board the highs build up almost as on real grands, on the plate they stand 7 dB too high there (section 6). If you
    ever stand before a B with a ruler, its numbers replace the scaled ones. **Decided: (a).**
+   **Decided 2026-12-26:** the B keeps the scaled board (section 7).
 3. **At 96 kHz, may the computed board's modes end at 21.6 kHz, as at 48?** You approved every mode up to 43.2 kHz
    there (ADR-0004, question 5). For the computed grand these would be about 53,000 modes instead of 13,415. Computing
    them would take some 80 hours and more memory than this Mac has, and a render four times as long (all estimates).
@@ -689,6 +708,13 @@ tension $T_s$ and length $l_s$, adds $\sum_s (T_s / l_s)\, w_s w_s^\mathsf{T}$ t
 bare modes this is a small problem of its own: the modes below 3 kHz mix by the eigenvectors of
 $\mathrm{diag}(\omega_n^2) + \Phi^\mathsf{T} \mathrm{diag}(T_s / l_s) \Phi$; above, the springs change nothing that
 counts.
+
+**Amended 2026-12-26 (minor).** The static give follows the same rule. It changes by what the mixed modes hold of it:
+$C + \sum_n (\varphi'_n \varphi_n'^\mathsf{T} / \omega_n'^2 - \varphi_n \varphi_n^\mathsf{T} / \omega_n^2)$, the
+sum over the modes below 3 kHz and the dash for the mixed ones. So what the table's modes leave of it is what the bare
+board's leave. Before, the give was that of springs under the whole body, while the modes above 3 kHz knew nothing of
+springs. That is less by 0.04 to 0.64% of a string's own give, and it made what the modes leave slightly negative in one
+or two directions (down to $-10^{-7}$ m/N). The engine leaves such directions out, so nothing was heard of it.
 
 **A.8 The method against known answers.**
 
