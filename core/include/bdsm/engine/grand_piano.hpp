@@ -8,11 +8,12 @@
 // INVARIANT: with every level at its default the output has the bits of Piano::process() on the same
 //            messages; it depends on absolute sample positions alone, never on the host's blocks or on the
 //            number of threads; a level glides and never jumps while the piano plays; the piano is built in
-//            prepare() only, and a prepare() at the rate it has, for the same board, keeps it; what the audio
-//            thread calls allocates nothing.
+//            prepare() only, and a prepare() at the rate it has, for the same board and for dampers as
+//            strong, keeps it; what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_grand_piano.cpp ("GrandPiano: the piano's own samples", "... whatever the blocks",
-//            "... a level glides", "... kept at the same rate, built anew at another", "... on a pool's
-//            threads", "... asleep it wakes nobody", "T5 GrandPiano ..." for the allocations);
+//            "... a level glides", "... kept at the same rate, built anew at another", "... built for the
+//            dampers it is to have", "... on a pool's threads", "... asleep it wakes nobody", "T5
+//            GrandPiano ..." for the allocations);
 //            test_grand_piano_live.cpp (the same on the live board, with a second group of threads); static:
 //            BDSM_NONBLOCKING, by -Wfunction-effects (an error in CI's builds); and at run time
 //            RealtimeSanitizer, in CI's rtsan jobs.
@@ -25,7 +26,7 @@
 //
 //   the facade calls         and this instrument
 //   on_prepare(rate)         lets go of the last threads; builds the piano for the rate, or keeps the one it
-//                            has if the rate is the same
+//                            has if that is the piano for it
 //   on_param(a level)        gives the level a new target
 //   on_param(anything else)  hands the number to the piano: what a key, a hammer, a damper or a pedal does
 //   on_midi(message)         hands it on at once: Piano::process() with one message and no samples
@@ -71,15 +72,22 @@
 // front end allows; one that sleeps costs nothing and gets one, and nobody is woken for it.
 //
 // What it costs. The piano goes with its strings in blocks of 16 samples (ADR-0017). On an M2 Pro a sample
-// then takes 10 us on one thread while notes ring under the pedal, 24 with all dampers down and some 28 in
-// the hardest playing; on four threads 4 to 10 (piano.hpp, "In blocks"). At 48 kHz there are 20.8.
+// then takes 11 us on one thread, whether every string rings under the pedal or has its damper on it, and 27
+// in the first 128 samples after ten hard blows; on four threads 4 and 9 (piano.hpp, "In blocks"). At 48 kHz
+// there are 20.8.
 //
 // Building. A prepare() at a new rate makes the piano anew: every string's modes, the coupling matrices, the
-// tables of the board and of the strings in blocks. That took 0.2 to 0.4 s at 44.1 to 96 kHz on an M2 Pro
-// (2026-12-25), on the thread that prepares. It is not done in the background: a render would have to wait
+// tables of the board and of the strings in blocks. That took 0.7 s at 44.1 to 96 kHz on an M2 Pro
+// (2026-12-26), on the thread that prepares. It is not done in the background: a render would have to wait
 // for it, a performance would lose its first notes, and the same events would no longer give the same
-// samples. The memory, one arena of 28 MB and the piano object of 4 MB, is on the heap, held by the
-// instrument and freed when the next one is built or the instrument goes.
+// samples. The memory, 71 MB, is on the heap, held by the instrument and freed when the next one is built or
+// the instrument goes.
+//
+// The dampers' strength is built in. A string under its resting damper goes by the partials that the two
+// have together, which are found for one strength (PianoSpec::own_partials_strength). Which one that is the
+// front end says before it prepares (use_dampers): the project's. Under any other, as when a player turns
+// the parameter, the dampers are computed: the same sound to its last digits, for three times the work at
+// each such string.
 //
 // Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
 // test may give another description, such as a piano of a few keys, which costs a fraction.
@@ -96,7 +104,9 @@
 // - *It costs more.* On an M2 Pro, us a sample at 48 kHz, of which there are 21: some 60 to 100 on one
 //   thread, 12 to 18 on four with three ahead.
 // - *It has no high band of its own kind.* The network that the simplified board has above its modes is left
-//   out, and high_band_level_db with it. And it takes two seconds to build, not a fifth of one.
+//   out, and high_band_level_db with it.
+//
+// It takes two seconds to build and holds 138 MB, 324 with the movable microphones (below).
 //
 // The table is read in prepare() and no longer needed after it. Its microphones are its own, and so is how
 // loud it is there: on the first computed board 2.5 LU under the simplified one, in a dense performance and
@@ -196,6 +206,11 @@ class GrandPiano final : public Engine {
   /// Files that don't belong to the live board's table (GrandMicrophones::misfit) make that prepare() refuse
   /// (invalid_argument).
   void use_microphones(std::span<const std::byte> board, std::span<const std::byte> air) noexcept;
+  /// Off the audio thread, before a prepare(): from that one on the piano is one that is built for dampers of
+  /// this strength, a value of the parameter damper_strength_scale; at first 1. It changes how much work the
+  /// piano has and nothing that one hears: how strong the dampers are the parameter says (the overview's
+  /// "Building"). If the piano there is was built for another strength, that prepare() builds it anew.
+  void use_dampers(float strength_scale) noexcept;
   /// Where the microphones stand and what they are, from now on and through every later prepare(). Off the
   /// audio thread, one thread at a time, and not during a prepare(). If there are microphones, tell those who
   /// call their work().
@@ -335,6 +350,7 @@ class GrandPiano final : public Engine {
   std::span<const std::byte> table_;                ///< use_live_board()'s file; empty: the simplified board
   std::span<const std::byte> mic_board_, mic_air_;  ///< use_microphones()'s files; empty: none
   MicRig rig_ = usual_rig();                        ///< where they stand, and what they are
+  double dampers_ = 1.0;      ///< use_dampers()'s strength, as on_param() would give it to the piano
   bool other_board_ = false;  ///< another board than the present piano's, or other microphones
   bool new_block_ = false;    ///< the microphones have not been told of this block yet
   bool ahead_bound_ = false;  ///< the live board's passes are bound to ahead()

@@ -93,7 +93,8 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
  protected:
   /// The parameter `soundboard`, turned into a table for the engine or none, and the microphones' files for
   /// it. The table is read when the board is first asked for, and kept until another one is; and so are they,
-  /// but looked for anew at every prepare that finds none.
+  /// but looked for anew at every prepare that finds none. And the strength of the project's dampers, for
+  /// which the piano is built: it costs less then.
   std::string choose_plan() override;
   /// The live board without microphones, if the engine refused them; the simplified board, if it refused
   /// that.

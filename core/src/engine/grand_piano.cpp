@@ -70,6 +70,9 @@ void GrandPiano::use_microphones(std::span<const std::byte> board, std::span<con
   mic_board_ = board, mic_air_ = air;
 }
 
+/// The same number that on_param() makes of the parameter, or the piano would not know it again.
+void GrandPiano::use_dampers(float strength_scale) noexcept { dampers_ = decimal(strength_scale); }
+
 /// Kept for the microphones to come, and given to those that there are.
 void GrandPiano::set_mic_rig(const MicRig& rig) noexcept {
   rig_ = rig;
@@ -87,12 +90,13 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
   ahead_bound_ = false;
   const int threads = executor() != nullptr ? executor()->max_participants() : 0;
   // A host prepares often: with every change of its buffer, before every render. The piano depends on the
-  // rate and the board alone (and on how many threads its jobs have room for), so most of these find it built
-  // already.
-  const bool fits =
-      has_piano() && !other_board_ && with_piano([&](const auto& piano) {
-        return piano.ready() && piano.spec().fs == sample_rate_hz && piano.spec().max_participants >= threads;
-      });
+  // rate, the board and the dampers' strength alone (and on how many threads its jobs have room for), so most
+  // of these find it built already.
+  const bool fits = has_piano() && !other_board_ && with_piano([&](const auto& piano) {
+                      const PianoSpec& has = piano.spec();
+                      return piano.ready() && has.fs == sample_rate_hz && has.max_participants >= threads &&
+                             has.own_partials_strength == dampers_;
+                    });
   if (!fits) {
     if (const Status s = build(sample_rate_hz, threads); s != Status::ok) {
       mics_.reset();
@@ -118,6 +122,7 @@ Status GrandPiano::build(double sample_rate_hz, int threads) noexcept {
 
   PianoSpec spec = spec_of_(sample_rate_hz);
   spec.max_participants = threads;
+  spec.own_partials_strength = dampers_;
   // What it decides its sleep by: the largest gains that the levels can reach (the overview's "Levels and
   // sleep"). In the mix below neither has a part.
   spec.output_gain = factor(most_db(param::output_gain_db));
