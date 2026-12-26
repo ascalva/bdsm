@@ -19,8 +19,14 @@ namespace {
 constexpr int kEdge = 10;      // around everything [px]
 constexpr int kHeader = 62;    // the top's height
 constexpr int kLinks = 24;     // the row of the two links
-constexpr int kFooter = 30;    // the row for all four
+constexpr int kRow = 24;       // a control's height at the foot
+constexpr int kFooter = 60;    // the two rows for all four microphones
 constexpr int kPicture = 466;  // the picture's width
+
+/// The ways to count the travel times as the menu has them, in MicTravel's order: "distance delay: ...". (A
+/// project keeps shorter names, kMicTravelNames, which never change.)
+constexpr std::array<const char*, engine::kMicTravels> kDelays{"from the nearest mic", "as in the room",
+                                                               "none"};
 
 /// A color as JUCE wants it.
 juce::Colour of(juce::uint32 c) { return juce::Colour(c); }
@@ -99,11 +105,11 @@ PianoEditor::PianoEditor(GrandProcessor& processor)
     };
     addAndMakeVisible(linked_[p]);
   }
-  for (std::size_t t = 0; t < kMicTravelNames.size(); ++t)
-    travel_.addItem("travel: " + to_juce(kMicTravelNames[t]), static_cast<int>(t) + 1);
+  for (std::size_t t = 0; t < kDelays.size(); ++t)
+    travel_.addItem("distance delay: " + juce::String(kDelays[t]), static_cast<int>(t) + 1);
   travel_.setTooltip(
-      "Nearest first: the nearest microphone is heard at once, the others later by their true "
-      "difference. Real: each as late as it is far. Aligned: all at once");
+      "Sound takes 2.9 ms for every meter. Count it from the nearest microphone, which is then heard at "
+      "once; or in full, as in the room; or not at all");
   travel_.onChange = [this] {
     MicSetup to = setup_;
     to.rig.travel = static_cast<engine::MicTravel>(travel_.getSelectedItemIndex());
@@ -111,7 +117,8 @@ PianoEditor::PianoEditor(GrandProcessor& processor)
   };
   addAndMakeVisible(travel_);
   even_.setTooltip(
-      "Every microphone as loud as one that is a meter away, wherever it stands; else as in the room");
+      "On: as loud wherever a microphone stands as from a meter away, so that only the tone changes. Off: "
+      "loud near the piano and soft far away, as in the room");
   even_.onClick = [this] {
     MicSetup to = setup_;
     for (engine::MicStand& s : to.rig.stand) s.at.even = even_.getToggleState();
@@ -239,10 +246,11 @@ void PianoEditor::resized() {
     strip->setBounds(left.removeFromLeft(wide));
     left.removeFromLeft(4);
   }
-  travel_.setBounds(footer.removeFromLeft(180));
-  footer.removeFromLeft(kEdge);
-  even_.setBounds(footer.removeFromLeft(120));
-  room_.setBounds(footer.removeFromRight(130));
+  juce::Rectangle<int> row = footer.removeFromTop(kRow);
+  room_.setBounds(row.removeFromRight(130));
+  row.removeFromRight(kEdge);
+  travel_.setBounds(row);
+  even_.setBounds(footer.removeFromBottom(kRow));
 }
 
 }  // namespace bdsm::plugin::piano
