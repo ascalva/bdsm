@@ -330,6 +330,21 @@ on 26 December: the entry had an hour more, in which the computer had paused for
 one that changes nothing. No engine code changes.
 
 ### ADR-0012, step 1: the live board's table, with the instrument's air in it — PR #94
+### ADR-0012, section 8: a scene can name the live board — on `m3/live-board-scene` (PR #NN)
+
+    { "schema": "bdsm-scene/2", "name": "...", "assembly": { "type": "piano", "board": { "model": "live" } } }
+
+or `bdsmrender scene.json --board live`, which takes the place of whatever the scene says. The first render makes the live board's table
+from the full board's, holds it against that one with the strings of the scene's piano, and keeps it beside it; a board that misses one
+of ADR-0012's limits is refused by name. Then the engine plays the live board written out for every string, so what one hears and
+measures here is what the plugin will play, long before the plugin can. It takes half the full board's time.
+
+**Status:** built. The simple board stays what a scene gets that names none, under its old name "standin".
+
+**Tests:** a scene on the live board made, kept, refused and played again to the bit, the option of the command line, and the fields that
+only the simple board has, now for both computed boards.
+
+### ADR-0012, step 1: the live board's table, with the instrument's air in it — on `m3/live-board-table` (PR #94)
 
 The soundboard for live playing now exists as a table: a file that the engine will read, made from the full board's by one command in a
 few seconds. **No scene and no plug-in plays it yet**; the engine's side (ADR-0012's steps 2 to 4) is being built on it. Two commands:
