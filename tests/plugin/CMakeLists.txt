@@ -7,7 +7,10 @@ include(Catch)
 # test_plugin.cpp: parameters, buses, MIDI, state. test_plugin_pool.cpp: the instance's threads (ADR-0003
 # 5.4-5.6; the P6 plan, P6.5). test_plugin_realtime.cpp: what a block may do on each of them, by the
 # per-thread probe (tests/cpp/rt_probe.cpp), whose object holds the binary's only operator new.
-add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_pool.cpp test_plugin_realtime.cpp)
+# test_plugin_grand.cpp: the processor over the whole piano, whichever engine this build put into the plug-in
+# (BDSM_PIANO_ENGINE); the three others run over that one.
+add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_grand.cpp test_plugin_pool.cpp
+               test_plugin_realtime.cpp)
 # BdsmPiano is JUCE's shared-code library: the processor, the engine and the JUCE modules,
 # compiled once. It links the modules privately, so the tests add their include root.
 target_include_directories(test_plugin SYSTEM PRIVATE "${JUCE_MODULES_DIR}")
