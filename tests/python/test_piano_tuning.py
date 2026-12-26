@@ -57,6 +57,15 @@ def tensions(spec: Any) -> list[list[float]]:
     return [[s.tension_n for s in key.key.strings] for key in spec.keys]
 
 
+def as_built(key: Any) -> list[Any]:
+    """The strings that a key uses, each with its own offset in the unison, which the engine puts on
+    when it builds them."""
+    strings = key.strings[: key.unison]
+    for string, cents in zip(strings, key.detune_cents, strict=False):
+        string.tension_n = string.tension_for_f1(string.mode_freq(1) * 2.0 ** (cents / 1200.0))
+    return strings
+
+
 def where(spec: Any) -> np.ndarray:
     """How far above equal temperament at 440 Hz each key lies [cent]; NaN for one that is left
     out. A key lies at the mean of its strings' first partials, their detunes counted."""
@@ -102,12 +111,13 @@ def test_a_tuning_has_no_memory() -> None:
     told = [bdsmcore.tune_piano(s, pitches) for s in (spec, fresh)]
     assert tensions(spec) == tensions(fresh)
     np.testing.assert_array_equal(told[0]["hz"], told[1]["hz"])
-    assert told[0]["demand"] == {
-        "farthest_key": 21,
-        "farthest_cents": 0.0,
-        "strings_stay": True,
-        "beyond": [],
-    }
+    # At the usual pitch what is left of the way is a string's own place in its unison.
+    beside = [np.array(k.key.detune_cents[: k.key.unison]) for k in fresh.keys]
+    widest = max(np.abs(cents - cents.mean()).max() for cents in beside)
+    demand = told[0]["demand"]
+    assert demand == told[1]["demand"]
+    assert abs(demand["farthest_cents"]) == pytest.approx(widest, abs=1e-9)
+    assert demand["strings_stay"] and demand["beyond"] == []
 
 
 def test_the_function_and_the_block_are_one() -> None:
@@ -125,8 +135,8 @@ def test_the_function_and_the_block_are_one() -> None:
     without = where(piano(**block, octaves="4:2"))
     assert where(spec)[60 - 21] - without[60 - 21] == pytest.approx(3.0, abs=1e-9)
     assert told["stretch"].cents[108 - 21] > told["stretch"].cents[69 - 21]
-    share = [max(s.strength_share for s in key.key.strings[: key.key.unison]) for key in spec.keys]
-    np.testing.assert_array_equal(told["strength_share"], share)
+    share = [max(s.strength_share for s in as_built(key.key)) for key in spec.keys]
+    np.testing.assert_allclose(told["strength_share"], share, rtol=1e-12)
 
 
 def test_what_tune_piano_refuses() -> None:
@@ -189,7 +199,7 @@ def test_a_far_scale_is_refused_unless_the_strings_are_kept(
     steps = "".join(f" {1200 * n / 19:.6f}\n" for n in range(1, 20))
     scale = {"text": f"nineteen\n19\n{steps}"}
     with pytest.raises(
-        SceneError, match=r"^\$\.assembly\.tuning: key 108 would lie 1768 cents below"
+        SceneError, match=r"^\$\.assembly\.tuning: key 108 would lie 1769 cents below"
     ):
         piano(scale=scale)
     assert capsys.readouterr().err == ""
@@ -199,6 +209,31 @@ def test_a_far_scale_is_refused_unless_the_strings_are_kept(
     assert kept[middle_c] == pytest.approx(0.0, abs=1e-9)
     err = capsys.readouterr().err
     assert "note: the strings of the keys 21, 22, " in err and "real ones would soon break" in err
+
+
+def test_a_string_far_from_its_unison_counts_too(capsys: pytest.CaptureFixture[str]) -> None:
+    """One string of middle C two octaves above the others' mean: as far from what it is made for as
+    if the scale had asked for it. Kept, it would bear seven times what its wire can."""
+    spread = {
+        "type": "piano",
+        "keys": {"overrides": {"60": {"detune_cents": [2400, -1200, -1200]}}},
+    }
+    with pytest.raises(SceneError, match="key 60 would lie 2400 cents above"):
+        R.build_piano_spec({**spread, "tuning": {}}, FS)
+    assert R.build_piano_spec({**spread, "tuning": {"keep_strings": True}}, FS).keys[39].present
+    assert "of the keys 60 are pulled with more than 80%" in capsys.readouterr().err
+
+
+def test_a_pitch_that_no_tension_gives(capsys: pytest.CaptureFixture[str]) -> None:
+    """Three octaves down the stiffness of the highest strings alone lies above their pitch. The
+    keys are left out, and the note does not say that the map has no pitch for them."""
+    down = {"text": "0\n0\n127\n60\n69\n55.0\n12\n"}
+    spec = piano(key_map=down, keep_strings=True, stretch=0)
+    silent = [21 + i for i, key in enumerate(spec.keys) if not key.present]
+    assert silent and silent == list(range(silent[0], 109))
+    err = capsys.readouterr().err
+    assert f"the keys {', '.join(map(str, silent))} are left out: their strings cannot" in err
+    assert "no pitch" not in err
 
 
 def test_a_scenes_files_are_read_from_its_folder(tmp_path: Path) -> None:

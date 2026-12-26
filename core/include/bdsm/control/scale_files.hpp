@@ -6,8 +6,8 @@
 // INVARIANT: a text is read whole, and what came of it is valid (invalid_field finds nothing), or it is
 //            refused with a reason and the number of a line, and then the scale or the map is as it was. No
 //            text, however damaged, makes a reader look past its end, allocate, or work longer than in
-//            proportion to its length. A number of up to 15 digits becomes the double nearest to it, in
-//            whatever language the computer is set.
+//            proportion to its length. A number of up to 15 digits, the last of them within 22 places of the
+//            point, becomes the double nearest to it, in whatever language the computer is set.
 // ENFORCED:  test: test_scale_files.cpp's "a scale's text", "a map's text", "a damaged text is refused, names
 //            its line, and what was there stays", "a number becomes the double nearest to it" and "texts
 //            damaged at random are read whole or refused whole" (in CI under the address and
@@ -40,7 +40,9 @@
 //    ...
 //    2/1                             the last step, the period
 //
-// The first note is not written. Whatever stands behind a value on its line does not count either.
+// The first note is not written. Whatever stands behind a value on its line does not count either, and it
+// need not keep a distance: 700.0cents and 3/2(fifth) are steps. But 701,955 is none, nor 3:2, nor 701.9x5:
+// read only as far as the number goes, they would be steps that nobody meant.
 //
 // The text of a map (.kbm). A scale says nothing about keys: 19 steps to the octave do not fit twelve keys,
 // and a scale of five leaves keys over. The map gives each key its degree, by a pattern that repeats:

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -182,7 +183,7 @@ TEST_CASE("the strings of every key lie around its pitch", "[tuning][piano]") {
     const StringKeySpec& key = spec->keys[i].key;
     double tautest = 0.0;
     for (int j = 0; j < key.unison; ++j)
-      tautest = std::fmax(tautest, bdsm::string_strength_share(key.strings[j]));
+      tautest = std::fmax(tautest, bdsm::string_strength_share(built(*spec, i, j)));
     CHECK(tuned.strength_share[i] == tautest);
     const double away = cents(tuned.hz[i], 440.0 * std::exp2((kLow + i - 69) / 12.0));
     const int steps = bdsm::tuned_substep_count(kLow + i, 48000.0, away);
@@ -345,6 +346,14 @@ TEST_CASE("a key too high for the sample rate is left out", "[tuning][piano]") {
     left_out += spec->keys[i].present ? 0 : 1;
   }
   CHECK(left_out == 3);  // A#7, B7 and C8
+
+  // A7 lies 39 cents below that. One of its strings 60 cents above the others' mean has no room either, and
+  // the engine could not build the key.
+  spec = std::make_unique<PianoSpec>(bdsm::default_piano_spec(8000.0));
+  std::copy_n(std::begin({60.0, -30.0, -30.0}), 3, spec->keys[84].key.detune_cents);
+  REQUIRE(bdsm::tune_piano(*spec, tuning_of(Temperament::equal, 440.0, 0.0), tuned) == Status::ok);
+  CHECK_FALSE(spec->keys[84].present);
+  CHECK(spec->keys[83].present);
 }
 
 // Nineteen steps to the octave lie up to 1768 cents from the strings: refused, with the key that is worst,
@@ -359,15 +368,34 @@ TEST_CASE("a scale that lies far from the strings", "[tuning][piano]") {
   CHECK(same_tuning(*spec, *before));
   CHECK_FALSE(tuned.demand.strings_stay());
   CHECK(tuned.demand.farthest_key == kLow);
-  CHECK(std::fabs(tuned.demand.farthest_cents - 1768.0) < 1.0);
+  CHECK(std::fabs(tuned.demand.farthest_cents - 1768.0) < 2.0);  // A0's own strings lie a cent apart
 
   // The player's own offset of a key counts as the scale's pitch does.
   PianoTuning flat_key = tuning_of(Temperament::equal, 440.0, 1.0);
   flat_key.key_cents[30] = -300.5;
   CHECK(bdsm::tune_piano(*spec, flat_key, tuned) == Status::invalid_argument);
   CHECK(tuned.demand.farthest_key == kLow + 30);
-  flat_key.key_cents[30] = -299.5;
+  flat_key.key_cents[30] = -298.0;  // and a cent or so for the string that lies lowest in its unison
   CHECK(bdsm::tune_piano(*piano(), flat_key, tuned) == Status::ok);
+
+  // ... and so does the offset of a string in its unison, from where its key lies.
+  const auto spread = [](double key_cents, std::initializer_list<double> offsets, TunedPiano& told) {
+    auto one = piano();
+    std::copy(offsets.begin(), offsets.end(), one->keys[39].key.detune_cents);
+    PianoTuning usual = tuning_of(Temperament::equal, 440.0, 0.0);
+    usual.key_cents[39] = key_cents;
+    return bdsm::tune_piano(*one, usual, told);
+  };
+  CHECK(spread(0.0, {290.0, -140.0, -150.0}, tuned) == Status::ok);
+  CHECK(tuned.demand.farthest_key == kLow + 39);
+  CHECK(std::fabs(tuned.demand.farthest_cents - 290.0) < 1e-9);
+  CHECK(spread(20.0, {290.0, -140.0, -150.0}, tuned) == Status::invalid_argument);
+  CHECK(std::fabs(tuned.demand.farthest_cents - 310.0) < 1e-9);
+  CHECK(spread(-100.0, {290.0, -140.0, -150.0}, tuned) == Status::ok);  // now one of the others
+  CHECK(std::fabs(tuned.demand.farthest_cents + 250.0) < 1e-9);
+  CHECK(spread(-160.0, {290.0, -140.0, -150.0}, tuned) == Status::invalid_argument);
+  CHECK(spread(0.0, {500.0, 510.0, 520.0}, tuned) == Status::ok);  // it is the mean that lies on the pitch
+  CHECK(std::fabs(std::fabs(tuned.demand.farthest_cents) - 10.0) < 1e-9);
 
   tuning.keep_strings = true;
   REQUIRE(bdsm::tune_piano(*spec, tuning, tuned) == Status::ok);
@@ -474,5 +502,5 @@ TEST_CASE("a string that cannot have its pitch", "[tuning][piano]") {
   }
   CHECK(spec->keys[86].present);
   CHECK(std::fabs(key_cents(*spec, 86, tuned.hz[86])) < 1e-9);
-  CHECK(tuned.strength_share[86] == bdsm::string_strength_share(spec->keys[86].key.strings[0]));
+  CHECK(tuned.strength_share[86] == bdsm::string_strength_share(built(*spec, 86, 0)));
 }
