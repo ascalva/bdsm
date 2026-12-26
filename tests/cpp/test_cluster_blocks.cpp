@@ -763,7 +763,7 @@ TEST_CASE("A piano in blocks is healed of a state that is no number", "[blocks][
   reset ? p->reset() : p->clear();
   CHECK(p->energy() == 0.0);
   const Played again = play(*p.piano, note, 9600);
-  CHECK(again.ticks_in_blocks > 0);
+  CHECK(again.in_blocks > 0);
   CHECK(std::all_of(again.board[0].begin(), again.board[0].end(), [](double x) { return std::isfinite(x); }));
   CHECK(p->energy() > 0.0);
 }
