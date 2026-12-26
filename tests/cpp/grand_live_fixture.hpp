@@ -110,7 +110,7 @@ inline std::vector<bdsm::TimedMidi> messages(const std::vector<Timed>& score) {
 /// The live piano with nothing around it, as GrandPiano describes it, on the board in `file`.
 struct Alone {
   explicit Alone(const std::vector<std::byte>& file) : spec(few_keys(kFs)) {
-    spec.high_band = spec.fdn = false;
+    spec.high_band = spec.fdn = spec.own_partials = false;
     spec.board_ahead = GrandPiano::kBlocksAhead, spec.board_participants = 1;
     spec.mic_gain_per_pa *= GrandPiano::kLiveLevel;
     REQUIRE(table.open(file) == bdsm::Status::ok);

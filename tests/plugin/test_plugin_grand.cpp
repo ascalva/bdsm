@@ -368,6 +368,6 @@ TEST_CASE("BDSM Piano with the whole piano: a soundboard and a prepare on the au
   CHECK(engine.piano()->spec().own_partials_strength == 1.0);
   p->watch_threads();
   REQUIRE(engine.on_live_board());
-  CHECK(engine.live_piano()->spec().own_partials_strength == 2.0);
+  CHECK_FALSE(engine.live_piano()->spec().own_partials);  // so there is no strength to build it for
   CHECK(same_sound(played(*p), alone(kRate, {{pp::damper_strength_scale, 2.0F}}, made_board())));
 }

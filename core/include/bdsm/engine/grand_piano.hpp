@@ -80,21 +80,21 @@
 // tables of the board and of the strings in blocks. That took 0.7 s at 44.1 to 96 kHz on an M2 Pro
 // (2026-12-26), on the thread that prepares. It is not done in the background: a render would have to wait
 // for it, a performance would lose its first notes, and the same events would no longer give the same
-// samples. The memory, 71 MB, is on the heap, held by the instrument and freed when the next one is built or
+// samples. The memory, 67 MB, is on the heap, held by the instrument and freed when the next one is built or
 // the instrument goes.
 //
-// The dampers' strength is built in. A string under its resting damper goes by the partials that the two
-// have together, which are found for one strength (PianoSpec::own_partials_strength). Which one that is the
-// front end says before it prepares (use_dampers): the project's. Under any other, as when a player turns
-// the parameter, the dampers are computed: the same sound to its last digits, for three times the work at
-// each such string.
+// On the simplified board the dampers' strength is built in. A string under its resting damper goes by the
+// partials that the two have together, which are found for one strength (PianoSpec::own_partials_strength).
+// Which one that is the front end says before it prepares (use_dampers): the project's. Under any other, as
+// when a player turns the parameter, the dampers are computed: the same sound to its last digits, for three
+// times the work at each such string.
 //
 // Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
 // test may give another description, such as a piano of a few keys, which costs a fraction.
 //
 // The live soundboard (ADR-0012). Given the table of one (use_live_board), the next prepare() builds the same
 // strings, hammers and case on it: a board with every mode of the computed one below 10 kHz, some 2,400, and
-// for each key a few that stand for what lies above. It is the same instrument to the host, with three
+// for each key a few that stand for what lies above. It is the same instrument to the host, with four
 // differences.
 //
 // - *It takes a second group of threads* (engine.hpp, "The second group of threads"). How the board's modes
@@ -105,8 +105,16 @@
 //   thread, 12 to 18 on four with three ahead.
 // - *It has no high band of its own kind.* The network that the simplified board has above its modes is left
 //   out, and high_band_level_db with it.
+// - *Its dampers are computed.* On the simplified board a string under its resting damper goes by the
+// partials
+//   that the two have together ("Building", above), which is a third of the work. But when a pedal goes down
+//   all those strings change over at once, in the very buffers in which the dampers move. So most buffers are
+//   cheaper and the longest is dearer, and it is the longest that has to be in time. On an M2 Pro, four
+//   threads and three ahead, buffers of 128, a new pedal with a chord every 0.6 s (2026-12-26): nine buffers
+//   in ten took 59 % of their time or less instead of 75, and the longest 99 instead of 86; with the movable
+//   microphones 104 instead of 92, too late.
 //
-// It takes two seconds to build and holds 138 MB, 324 with the movable microphones (below).
+// It takes a second and a half to build and holds 99 MB, 286 with the movable microphones (below).
 //
 // The table is read in prepare() and no longer needed after it. Its microphones are its own, and so is how
 // loud it is there: on the first computed board 2.5 LU under the simplified one, in a dense performance and

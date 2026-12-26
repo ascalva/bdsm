@@ -95,7 +95,7 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
   const bool fits = has_piano() && !other_board_ && with_piano([&](const auto& piano) {
                       const PianoSpec& has = piano.spec();
                       return piano.ready() && has.fs == sample_rate_hz && has.max_participants >= threads &&
-                             has.own_partials_strength == dampers_;
+                             (!has.own_partials || has.own_partials_strength == dampers_);
                     });
   if (!fits) {
     if (const Status s = build(sample_rate_hz, threads); s != Status::ok) {
@@ -160,6 +160,7 @@ Status GrandPiano::build_live(PianoSpec& spec, const PianoStringTable& strings) 
 
   spec.blocks = true;                 // the only way in which this board keeps up
   spec.high_band = spec.fdn = false;  // it has modes for what these stand for
+  spec.own_partials = false;          // they would make its longest buffers longer (the overview)
   spec.board_ahead = kBlocksAhead;
   spec.board_participants = 1 + kMostThreadsAhead;
   spec.mic_gain_per_pa *= kLiveLevel;  // the sleep goes by it, too
