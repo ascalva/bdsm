@@ -106,13 +106,12 @@
 // - *It has no high band of its own kind.* The network that the simplified board has above its modes is left
 //   out, and high_band_level_db with it.
 // - *Its dampers are computed.* On the simplified board a string under its resting damper goes by the
-// partials
-//   that the two have together ("Building", above), which is a third of the work. But when a pedal goes down
-//   all those strings change over at once, in the very buffers in which the dampers move. So most buffers are
-//   cheaper and the longest is dearer, and it is the longest that has to be in time. On an M2 Pro, four
-//   threads and three ahead, buffers of 128, a new pedal with a chord every 0.6 s (2026-12-26): nine buffers
-//   in ten took 59 % of their time or less instead of 75, and the longest 99 instead of 86; with the movable
-//   microphones 104 instead of 92, too late.
+//   partials that the two have together ("Building", above), which is a third of the work. But when a pedal
+//   goes down all those strings change over at once, in the very buffers in which the dampers move. So most
+//   buffers are cheaper and the longest is dearer, and it is the longest that has to be in time. On an M2
+//   Pro, four threads and three ahead, buffers of 128, a new pedal with a chord every 0.6 s (2026-12-26):
+//   nine buffers in ten took 59 % of their time or less instead of 75, and the longest 99 instead of 86; with
+//   the movable microphones 104 instead of 92, too late.
 //
 // It takes a second and a half to build and holds 99 MB, 286 with the movable microphones (below).
 //

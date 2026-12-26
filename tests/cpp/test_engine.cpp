@@ -1,12 +1,11 @@
 // -- Tests / Engine: the parameter table, the facade through a probe instrument, and the stub piano --------
 // OBJECT:    the tests of bdsm/engine on one thread: the parameter tables and the pinned BDSM Piano table
-// (spec
-//            map B26); the facade, through an instrument that writes down every hook call (Probe): event
-//            timing (B24), parameters by index and ID, MIDI intake, the sidechain and output buffers (B28),
-//            the safety limiter on both outputs (I8), and the block's threads, on an executor that writes
-//            down every call (RecordingExecutor); and the stub engine behind BDSM Piano, whose output does
-//            not depend on how a host splits the stream into blocks (B24), with the limiter idle or engaged,
-//            nor on being rendered as a job.
+//            (spec map B26); the facade, through an instrument that writes down every hook call (Probe):
+//            event timing (B24), parameters by index and ID, MIDI intake, the sidechain and output buffers
+//            (B28), the safety limiter on both outputs (I8), and the block's threads, on an executor that
+//            writes down every call (RecordingExecutor); and the stub engine behind BDSM Piano, whose
+//            output does not depend on how a host splits the stream into blocks (B24), with the limiter
+//            idle or engaged, nor on being rendered as a job.
 // INVARIANT: no case here starts a thread; the executors run a job on the calling thread alone.
 // ENFORCED:  test (these cases), in every configuration's ctest, under the sanitizers too.
 // SEE:       engine_fixture.hpp (the scores, and rendering them); test_engine_jobs.cpp (the same jobs on the
