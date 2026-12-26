@@ -534,9 +534,11 @@ bdsm_add_test(test_damper_pair test_damper_pair.cpp)
 # against the step in 32 digits, CBString and the whole piano.
 bdsm_add_test(test_block_strings test_block_strings.cpp)
 target_link_libraries(test_block_strings PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_block_strings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
 # The same with a damper on them (junctions/block_damper.hpp, resonators/block_touch.hpp; ADR-0017 A.2).
 bdsm_add_test(test_block_dampers test_block_dampers.cpp)
 target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_block_dampers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
 # Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
 # neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
 # rate are hidden: test_block_key "[.gate]".
