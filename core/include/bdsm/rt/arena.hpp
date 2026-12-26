@@ -7,8 +7,8 @@
 //            arena handed out (a cluster's job plan, rebuilt at every prepare()).
 // INVARIANT: an allocation of n objects of T consumes exactly bytes_for<T>(n) bytes wherever it
 //            falls, so a required_bytes summed from bytes_for is exact; each block is aligned to
-//            kAlign (64 bytes), or to alignof(T) for a type aligned beyond it (at most kMaxAlign,
-//            the 128-byte sharing granule), and its objects are value-initialized; a request that
+//            kAlign (64 bytes), or to alignof(T) or what the caller asks for where that is more (at most
+//            kMaxAlign, the 128-byte sharing granule), and its objects are value-initialized; a request that
 //            does not fit, or whose byte count overflows, returns an empty span, sets failed() and
 //            consumes nothing; no object is ever destroyed, and nothing is freed one by one.
 // ENFORCED:  static: alloc's static_asserts (T trivially destructible; alignof(T) <= kMaxAlign);
@@ -51,6 +51,8 @@
 // allocation therefore consumes exactly bytes_for, and every required_bytes summed from it stays exact
 // wherever the allocation falls. StaticArena's and HeapArena's storage is 128-aligned, so where that
 // padding goes depends on the allocations before it alone, not on the storage's address.
+// The same goes for an array of plain numbers of which several threads write parts of whole granules:
+// alloc<double, kMaxAlign>(n) begins it on a granule, so that no part shares a line with the next one.
 // (Why not trust the allocator: on a heap with frees in between, macOS's allocator put about half of
 // the blocks of 64, 320 and 448 bytes asked for at 64-byte alignment at 64 mod 128; PROGRESS.md, P3.2.)
 //
@@ -92,48 +94,49 @@ class Arena {
   Arena& operator=(const Arena&) = delete;
 
   /// Bytes one allocation of n objects of T consumes: n sizeof(T) rounded up to the alignment,
-  /// and for a type aligned beyond kAlign also the most padding its first object can need
-  /// (alignof(T) - kAlign), which the allocation consumes whether it needs it or not.
-  /// 0 for n == 0. Always a multiple of kAlign, so the bump pointer stays kAlign-aligned. A constant
-  /// expression: components sum it in their required_bytes. It does not guard against overflow; alloc
-  /// checks the count before it computes it.
-  template <class T>
+  /// and where the first object is to be aligned beyond kAlign (Align: a power of two, the type's own
+  /// alignment by default) also the most padding that can need (Align - kAlign), which the allocation
+  /// consumes whether it needs it or not. 0 for n == 0. Always a multiple of kAlign, so the bump pointer
+  /// stays kAlign-aligned. A constant expression: components sum it in their required_bytes. It does not
+  /// guard against overflow; alloc checks the count before it computes it.
+  template <class T, std::size_t Align = alignof(T)>
   static constexpr std::size_t bytes_for(std::size_t n) noexcept {
     const std::size_t rounded = (n * sizeof(T) + kAlign - 1) / kAlign * kAlign;
-    if constexpr (alignof(T) > kAlign) {
-      return n == 0 ? 0 : rounded + (alignof(T) - kAlign);
+    if constexpr (Align > kAlign) {
+      return n == 0 ? 0 : rounded + (Align - kAlign);
     } else {
       return rounded;
     }
   }
 
-  /// n value-initialized (zeroed) objects, 64-byte aligned, or alignof(T)-aligned for a type
-  /// aligned beyond that (at most kMaxAlign); exactly bytes_for<T>(n) bytes are consumed. A
+  /// n value-initialized (zeroed) objects, the first of them 64-byte aligned, or Align-aligned where that
+  /// is more (at most kMaxAlign); exactly bytes_for<T, Align>(n) bytes are consumed. A
   /// request larger than the space left fails, also one whose byte count n sizeof(T) would
   /// overflow std::size_t (it used to wrap to a small block and hand out n objects past its end).
   ///
   /// A failure returns an empty span, sets failed() (it stays set until reset()) and consumes
   /// nothing, so a component carves on and checks failed() once at the end. n == 0 returns an empty
   /// span and is no failure. Plan time: the audio path only uses what was carved.
-  template <class T>
+  template <class T, std::size_t Align = alignof(T)>
   std::span<T> alloc(std::size_t n) noexcept {
     static_assert(std::is_trivially_destructible_v<T>, "arena objects are never destroyed");
-    static_assert(alignof(T) <= kMaxAlign, "the arena aligns to at most the sharing granule");
+    static_assert(Align <= kMaxAlign, "the arena aligns to at most the sharing granule");
+    static_assert(Align >= alignof(T) && (Align & (Align - 1)) == 0, "no alignment for this type");
     if (n == 0) return {};
     // 1. Refuse what does not fit, consuming nothing. The count is checked first, so that a byte
     //    count n sizeof(T) that would overflow std::size_t is refused before bytes_for computes it.
     const std::size_t left = capacity_ - used_;  // used_ <= capacity_ always
-    if (base_ == nullptr || n > left / sizeof(T) || bytes_for<T>(n) > left) {
+    if (base_ == nullptr || n > left / sizeof(T) || bytes_for<T, Align>(n) > left) {
       failed_ = true;
       return {};
     }
-    const std::size_t need = bytes_for<T>(n);
+    const std::size_t need = bytes_for<T, Align>(n);
     std::byte* p = base_ + used_;
-    // 2. A type aligned beyond kAlign: skip to its alignment (0 or 64 bytes for the granule).
-    if constexpr (alignof(T) > kAlign) {
-      // p is kAlign-aligned, so this skips at most alignof(T) - kAlign bytes, which need counts.
+    // 2. Aligned beyond kAlign: skip to that alignment (0 or 64 bytes for the granule).
+    if constexpr (Align > kAlign) {
+      // p is kAlign-aligned, so this skips at most Align - kAlign bytes, which need counts.
       const auto addr = reinterpret_cast<std::uintptr_t>(p);
-      p += (alignof(T) - addr % alignof(T)) % alignof(T);
+      p += (Align - addr % Align) % Align;
     }
     // 3. Consume exactly need, whatever was skipped: the next allocation starts kAlign-aligned, and
     //    a required_bytes summed from bytes_for stays exact.
