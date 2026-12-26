@@ -58,7 +58,9 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   `build/pluginval/` (once), checks the archive against the SHA-256 pinned in the script,
   and validates at strictness 8; options after the plugin go to pluginval (for example
   `--skip-gui-tests`). CI's `plugins` job runs it on the VST3 on macOS and on Linux (there
-  under Xvfb), and fails unless pluginval ran and passed.
+  under Xvfb), and fails unless pluginval ran and passed. On Linux this pluginval may crash by
+  a fault of its own as it deletes the plugin; with gdb installed the script tells that fault
+  from a crash of the plugin, and runs it again (`scripts/pluginval_linux.py`).
 - pluginval and auval find an AU only through the system's component registry, so CI's
   `plugins` job installs the AU on its runner and runs `auval -v aumu Bdpn Bdsm` and
   pluginval on it. Locally only the VST3 is validated.
