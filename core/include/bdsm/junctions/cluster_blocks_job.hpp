@@ -17,7 +17,8 @@
 //   sample m of a block   the driver (the audio thread)              any thread
 //   m = 0                 opens the strings' phase                   claims pieces and visits them
 //                         adds the pieces' sums up, row by row       (waits for the next phase)
-//   m = 0 .. B - 1        the bridge's sample; whatever listens
+//   m = 0 .. B - 1        the bridge's sample; what the outputs      the outputs of a sample, behind it
+//                         need of it is copied (capture)             (trail), one thread for the whole job
 
 #include <algorithm>
 #include <cstddef>
@@ -47,6 +48,7 @@ class ClusterBlocksJob {
     rt::JobPlan::Shape s;
     s.clusters = s.tables = s.phases = 1;
     s.units = s.max_table_units = n;
+    s.subblocks = 1;
     s.max_participants = participants;
     const auto p = static_cast<std::size_t>(participants);
     return rt::JobPlan::required_bytes(s) + Arena::bytes_for<rt::UnitSpec>(n) +
@@ -72,9 +74,15 @@ class ClusterBlocksJob {
     cluster.max_phases_per_sample = 1;
     cluster.tables = {&table, 1};
     cluster.phases = {&phase, 1};
+    rt::SubBlockSpec outputs;
+    outputs.kind = rt::SubBlockKind::trailing;
+    outputs.cluster = 0;
+    outputs.trail = &ClusterBlocksJob::trail;
+    outputs.ctx = this;
     rt::JobSpec spec;
     spec.max_participants = participants;
     spec.clusters = {&cluster, 1};
+    spec.subblocks = {&outputs, 1};
     if (const Status s = plan_.init(arena, spec); s != Status::ok) return s;
     return prefer(arena, participants);
   }
@@ -88,14 +96,16 @@ class ClusterBlocksJob {
   [[nodiscard]] bool bound() const noexcept BDSM_NONBLOCKING { return plan_.bound(); }
 
   /// The next `samples` samples, whole blocks, as one job of at most `participants` threads from
-  /// `sample_time` on; after(s) follows sample s on the calling thread. Only while the blocks are inside().
-  /// Refused as rt::JobPlan::run refuses: nothing has run.
-  template <class After>
+  /// `sample_time` on. hooks.capture(s) follows sample s on the thread that solves the bridge, and copies
+  /// what the outputs need of it; hooks.trail(s) makes them behind it, sample after sample, on whichever
+  /// thread takes that on. Only while the blocks are inside(). Refused as rt::JobPlan::run refuses: nothing
+  /// has run.
+  template <class Hooks>
   Status run(int samples, int participants, std::uint64_t sample_time,
-             After&& after) noexcept BDSM_NONBLOCKING {
-    using F = std::remove_reference_t<After>;
-    listener_ = const_cast<void*>(static_cast<const void*>(&after));
-    after_ = [](void* f, int s) noexcept BDSM_NONBLOCKING { (*static_cast<F*>(f))(s); };
+             Hooks& hooks) noexcept BDSM_NONBLOCKING {
+    hooks_ = &hooks;
+    capture_ = [](void* h, int s) noexcept BDSM_NONBLOCKING { static_cast<Hooks*>(h)->capture(s); };
+    trail_ = [](void* h, int s) noexcept BDSM_NONBLOCKING { static_cast<Hooks*>(h)->trail(s); };
     return plan_.run(samples, participants, sample_time);
   }
 
@@ -159,14 +169,21 @@ class ClusterBlocksJob {
     }
     if (m % Body::kSamples == 0) b.template next_of_body<false>();
     b.template sample<false>(m);
-    job.after_(job.listener_, sample);
+    job.capture_(job.hooks_, sample);
     if (m == B - 1) b.pending_ = true;
     return rt::kSampleEnd;
   }
 
+  static void trail(void* ctx, int sample, int /*participant*/) noexcept BDSM_NONBLOCKING {
+    auto& job = *static_cast<ClusterBlocksJob*>(ctx);
+    job.trail_(job.hooks_, sample);
+  }
+
+  using HookFn = void (*)(void* hooks, int sample) noexcept BDSM_NONBLOCKING;
   Blocks* blocks_ = nullptr;
-  void* listener_ = nullptr;
-  void (*after_)(void*, int) noexcept BDSM_NONBLOCKING = nullptr;
+  void* hooks_ = nullptr;     ///< run()'s, for the length of the job
+  HookFn capture_ = nullptr;  ///< and their two functions
+  HookFn trail_ = nullptr;
   rt::JobPlan plan_;
 };
 
