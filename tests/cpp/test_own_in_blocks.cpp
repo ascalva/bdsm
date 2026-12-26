@@ -202,10 +202,13 @@ int damped_strings(const bdsm::PianoSpec& spec) {
 
 /// From the engine's state, all damped strings at once by their own partials: nowhere farther from the exact
 /// step than the engine, over 1 ms, 20 ms and the whole run: strings that rest under their dampers, that the
-/// bridge moves, and that change to and fro for a pedal (there twelve runs, a trial).
+/// bridge moves, and that change to and fro for a pedal (there twelve runs, a trial). In short builds, where
+/// the engine takes minutes to begin a run, only the last.
 TEST_CASE("Strings by their own partials pass the gate", "[blocks][damper][gate]") {
   const bdsm::PianoSpec spec = piano_of(kKeys, 48000.0, false);
-  for (Scene scene : {held(kKeys, 48000.0), resting(kKeys, 48000.0), pedal_taps(kKeys, 48000.0)}) {
+  std::vector<Scene> scenes{pedal_taps(kKeys, 48000.0)};
+  if (kFull) scenes.push_back(held(kKeys, 48000.0)), scenes.push_back(resting(kKeys, 48000.0));
+  for (Scene& scene : scenes) {
     Rule rule;
     if (scene.length > Scene::ticks(20.0, 48000.0)) rule.starts = 12, rule.most = 40;
     if (!kFull) rule.starts = 2, scene.length = 96;
