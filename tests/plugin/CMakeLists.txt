@@ -8,14 +8,16 @@ include(Catch)
 # 5.4-5.6; the P6 plan, P6.5). test_plugin_realtime.cpp: what a block may do on each of them, by the
 # per-thread probe (tests/cpp/rt_probe.cpp), whose object holds the binary's only operator new.
 # test_plugin_grand.cpp: the processor over the whole piano, whichever engine this build put into the plug-in
-# (BDSM_PIANO_ENGINE); the three others run over that one.
-add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_grand.cpp test_plugin_pool.cpp
-               test_plugin_realtime.cpp)
+# (BDSM_PIANO_ENGINE); the three others run over that one. test_plugin_live.cpp: hidden, a performance in time
+# and what its blocks take ("test_plugin [.live]").
+add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_grand.cpp test_plugin_live.cpp
+               test_plugin_pool.cpp test_plugin_realtime.cpp)
 # BdsmPiano is JUCE's shared-code library: the processor, the engine and the JUCE modules,
 # compiled once. It links the modules privately, so the tests add their include root.
 target_include_directories(test_plugin SYSTEM PRIVATE "${JUCE_MODULES_DIR}")
 target_include_directories(test_plugin PRIVATE
   "${PROJECT_SOURCE_DIR}/plugin/piano"
+  "${PROJECT_SOURCE_DIR}/bench"       # the reader of MIDI files (bdsm_threads/midi_file.hpp)
   "${PROJECT_SOURCE_DIR}/tests/cpp")  # the pools' fixtures, the host's stand-ins and the probe
 target_link_libraries(test_plugin PRIVATE BdsmPiano bdsm_rt_probe bdsm_warnings Catch2::Catch2)
 if(APPLE)
