@@ -17,7 +17,6 @@ bindings/python/case_noise.cpp
 core/include/bdsm/assemblies/assembly_process.hpp
 core/include/bdsm/assemblies/board_blocks.hpp
 core/include/bdsm/assemblies/board_frame.hpp
-core/include/bdsm/assemblies/board_standin.hpp
 core/include/bdsm/assemblies/bridge.hpp
 core/include/bdsm/assemblies/bridge_key.hpp
 core/include/bdsm/assemblies/case_noise.hpp
@@ -29,7 +28,6 @@ core/include/bdsm/assemblies/piano.hpp
 core/include/bdsm/assemblies/standin_board.hpp
 core/include/bdsm/assemblies/string_key.hpp
 core/include/bdsm/assemblies/substep_table.hpp
-core/include/bdsm/assemblies/synthetic_board.hpp
 
 core/include/bdsm/engine/stub_piano.hpp
 
@@ -48,12 +46,10 @@ core/include/bdsm/simd/simd.hpp
 core/include/bdsm/version.hpp
 
 core/src/assemblies/board_blocks.cpp
-core/src/assemblies/board_standin.cpp
 core/src/assemblies/dampers.cpp
 core/src/assemblies/piano_spec.cpp
 core/src/assemblies/piano_tables.cpp
 core/src/assemblies/substep_table.cpp
-core/src/assemblies/synthetic_board.cpp
 
 core/src/assemblies/data/substep_table_data.cpp
 core/src/assemblies/data/unison_table_data.cpp
