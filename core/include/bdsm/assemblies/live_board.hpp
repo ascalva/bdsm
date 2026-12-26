@@ -159,9 +159,13 @@ class LiveBoard {
   // Below the split
   // =========================================================================================================
 
+  /// How many modes, all below the split.
   [[nodiscard]] int modes() const noexcept { return static_cast<int>(mode_.size()); }
+  /// How many rows, in which strings and board meet.
   [[nodiscard]] int rows() const noexcept { return rows_; }
+  /// How many bands of modes.
   [[nodiscard]] int bands() const noexcept { return static_cast<int>(band_.size()); }
+  /// How many microphones the table has.
   [[nodiscard]] int mics() const noexcept { return mics_; }
   /// Mode n's step at this rate.
   [[nodiscard]] const ModeCoeffs& mode(int n) const noexcept { return mode_[at(n)]; }
@@ -180,11 +184,12 @@ class LiveBoard {
     for (int k = 0; k < x.patterns; ++k) s = fmadd(p[k], g[k], s);
     return s;
   }
-  /// What microphone j hears of mode n's acceleration [Pa s^2/m] and of its speed [Pa s/m], for
-  /// TwoAxisBridge::radiate's way of taking them (full_board.hpp, step 2).
+  /// What microphone j hears of mode n's acceleration [Pa s^2/m], for TwoAxisBridge::radiate's way of taking
+  /// it (full_board.hpp, step 2).
   [[nodiscard]] double mic_acceleration(int j, int n) const noexcept {
     return mic_accel_[at(j) * mode_.size() + at(n)];
   }
+  /// ... and of its speed [Pa s/m].
   [[nodiscard]] double mic_velocity(int j, int n) const noexcept {
     return mic_vel_[at(j) * mode_.size() + at(n)];
   }
@@ -204,6 +209,7 @@ class LiveBoard {
   }
   /// How many strings a key has, 0 to kMaxUnison (key 0 is A0).
   [[nodiscard]] int strings_of_key(int key) const noexcept { return count_[key]; }
+  /// How many points the strings read, on all runs together.
   [[nodiscard]] int points() const noexcept { return points_; }
   /// The points that end i reads and pushes (W). The points of a run follow each other, unlike in the table.
   [[nodiscard]] const ReadsFour& reads(int i) const noexcept { return end_reads_[at(i)]; }
@@ -238,28 +244,25 @@ class LiveBoard {
     return own_mic_[((at(j) * kDirections + at(direction)) * kKeys + at(key)) * own_.size() + at(m)];
   }
 
-  /// The largest give at rest that was left out at any key, the third direction of its strings or one that
-  /// would need a source of energy [m/N], and the largest that a key has in all.
+  /// The largest give at rest that was left out at any key [m/N]: the third direction of its strings, or one
+  /// that would need a source of energy.
   [[nodiscard]] double give_left_out() const noexcept { return left_out_; }
+  /// The largest that is missing in any direction of any key's strings [m/N], kept or not.
   [[nodiscard]] double most_give() const noexcept { return most_give_; }
 
  private:
-  static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
-  /// Where a band's modes, patterns and weights lie.
-  struct Band {
-    int first = 0, modes = 0, patterns = 0;
-    std::size_t start = 0;  ///< of its modes' weights in pattern_weight_
-    std::size_t rows = 0;   ///< of its rows' weights in row_weight_
-  };
-  /// Where a run's rows, points and weights lie.
-  struct Run {
-    int row = 0, rows = 0, point = 0, points = 0;
-    std::size_t start = 0;  ///< of its points' weights in point_weight_
-  };
+  // =========================================================================================================
+  // Reading the table
+  // =========================================================================================================
+
+  static constexpr int kMostBands = 64;           ///< more would be a mistake in the table
+  static constexpr std::size_t kMostRows = 1024;  ///< the same; one for each string's end are some 470
+
   /// An array's name with a band's number in it, "band<b>.<what>": the table's names for the bands' arrays.
   struct Name {
-    char text[48] = {};
-    std::size_t length = 0;
+    char text[48] = {};      ///< the letters
+    std::size_t length = 0;  ///< how many
+    /// The name of band b's array `what`, b < 100.
     Name(int b, std::string_view what) noexcept {
       add("band");
       if (b >= 10) text[length++] = static_cast<char>('0' + b / 10);
@@ -267,21 +270,16 @@ class LiveBoard {
       add(".");
       add(what);
     }
+    /// The name, for ModeTable::find.
     [[nodiscard]] std::string_view view() const noexcept { return {text, length}; }
 
    private:
+    /// Put s at the end, as far as there is room.
     void add(std::string_view s) noexcept {
       for (const char c : s)
         if (length + 1 < sizeof(text)) text[length++] = c;
     }
   };
-  static constexpr int kMostBands = 64;           ///< more would be a mistake in the table
-  static constexpr std::size_t kMostRows = 1024;  ///< the same; one for each string's end are some 470
-  [[nodiscard]] const Band& band_of(int n) const noexcept {
-    std::size_t b = 0;
-    while (n >= band_[b].first + band_[b].modes) ++b;
-    return band_[b];
-  }
 
   /// The run of a bridge (0 bass, 1 treble) and a direction, in the table's order of the rows.
   static constexpr int run_of(int bridge, int direction) noexcept { return 2 * direction + bridge; }
@@ -289,16 +287,19 @@ class LiveBoard {
   static int run_of(const TableArray& bridge, const TableArray& axis, std::size_t i) noexcept {
     return bridge.byte(i) < 2 && axis.byte(i) < kDirections ? run_of(bridge.byte(i), axis.byte(i)) : -1;
   }
+  /// invalid_table_field() for the points and the rows, on which `ends` ends of strings stand.
   static const char* invalid_rows(const ModeTable& t, std::size_t ends) noexcept;
+  /// invalid_table_field() for the bands of `modes` modes, after invalid_rows().
   static const char* invalid_bands(const ModeTable& t, std::size_t modes) noexcept;
   /// Whether f and d hold n frequencies above 0 and decays that let each mode swing.
   static bool swings(const TableArray& f, const TableArray& d, std::size_t n) noexcept {
-    for (std::size_t i = 0; i < n; ++i)
-      if (!(f.number(i) > 0.0) || !std::isfinite(f.number(i)) || !(d.number(i) >= 0.0) ||
-          !(d.number(i) / (2.0 * std::numbers::pi) < f.number(i)))
-        return false;
+    for (std::size_t i = 0; i < n; ++i) {
+      if (!(f.number(i) > 0.0) || !std::isfinite(f.number(i))) return false;
+      if (!(d.number(i) >= 0.0) || !(d.number(i) / (2.0 * std::numbers::pi) < f.number(i))) return false;
+    }
     return true;
   }
+  /// Whether every number of an array is one.
   static bool finite(const TableArray& a) noexcept {
     for (std::size_t i = 0; i < a.rows; ++i)
       for (std::size_t j = 0; j < a.cols; ++j)
@@ -306,11 +307,49 @@ class LiveBoard {
     return true;
   }
 
-  /// One mode of the table for this rate: its step, by how much its weights grow so that it is at its level
-  /// at resonance, and the same for a microphone's reading of its acceleration (full_board.hpp, step 2).
-  struct Level {
-    double port = 1.0, acceleration = 1.0;
+  // =========================================================================================================
+  // Building
+  // =========================================================================================================
+
+  /// How much of everything a table makes.
+  struct Sizes {
+    std::size_t modes = 0;     ///< below the split
+    std::size_t bands = 0;     ///< of these modes
+    std::size_t weights = 0;   ///< modes times patterns, over all bands
+    std::size_t patterns = 0;  ///< over all bands
+    std::size_t widest = 0;    ///< the most patterns of a band
+    std::size_t rows = 0;      ///< where strings and board meet
+    std::size_t points = 0;    ///< that the strings read
+    std::size_t ends = 0;      ///< two for each string
+    std::size_t own = 0;       ///< own modes of a key and direction, the give modes among them
+    std::size_t mics = 0;      ///< microphones
   };
+  /// The sizes of a table that invalid_table_field() has passed.
+  static Sizes sizes(const ModeTable& t) noexcept;
+  /// op(array, how many) for every array of the board: required_bytes() counts them, init() takes them.
+  template <class Op>
+  void each_array(const Sizes& z, Op&& op) noexcept {
+    // The modes below the split, and their bands.
+    op(mode_, z.modes), op(too_much_, z.modes);
+    op(band_, z.bands), op(pattern_weight_, z.weights), op(row_weight_, z.rows * z.patterns);
+    // The strings. The points of all runs on all rows are more than the runs' own; what is too much is
+    // little.
+    op(point_weight_, z.points * z.rows), op(end_reads_, z.ends);
+    // The keys' own modes.
+    op(own_, z.own), op(own_weight_, z.ends * z.own);
+    op(own_mic_, z.mics * at(kDirections * kKeys) * z.own);
+    // The microphones, and room to work in.
+    op(mic_accel_, z.mics * z.modes), op(mic_vel_, z.mics * z.modes);
+    op(scratch_, at(kMaxUnison) * z.modes + z.widest);
+  }
+
+  /// By how much a mode's weights grow so that it is at its level at resonance: at the strings, and where a
+  /// microphone hears its acceleration (full_board.hpp, step 2).
+  struct Level {
+    double port = 1.0;          ///< at a string, and for a speed that is heard
+    double acceleration = 1.0;  ///< for an acceleration that is heard
+  };
+  /// One mode of the table at the rate fs: its step c, and its level. The status is mode_design.hpp's.
   static Status step_of(double freq_hz, double decay_per_s, double mass_kg, double fs, ModeRole role,
                         ModeCoeffs& c, Level& level) noexcept {
     // The table has a mode's frequency without its loss; the design wants the one at which it swings.
@@ -327,28 +366,73 @@ class LiveBoard {
     return Status::ok;
   }
 
+  /// Which strings a key has, and where each band's numbers lie.
+  void take_places(const ModeTable& t) noexcept;
+  /// The runs, their points' weights on the rows, and which points the strings' ends read.
   void take_rows(const ModeTable& t) noexcept;
+  /// The modes below the split: their steps, their weights at their level, their give.
   Status take_modes(const ModeTable& t) noexcept;
+  /// The keys' broad modes, and the step of the give modes.
   Status take_own(const ModeTable& t) noexcept;
+  /// The give modes' weights, for every key and direction.
   Status add_give(const ModeTable& t) noexcept;
+  /// End i's speed per speed of every mode, through rows and patterns, into w: modes() numbers.
+  void speeds_of_end(int i, double* w) noexcept;
+  /// The overview's `missing` between the `count` strings whose ends begin at `end`, whose speeds are in
+  /// scratch_: count x count numbers. above: the table's row of give for them.
+  void missing_give(const TableArray& give, std::size_t above, int end, int count,
+                    double* missing) const noexcept;
 
-  std::span<ModeCoeffs> mode_;        ///< per mode below the split
-  std::span<double> more_;            ///< per mode: what it gives too much at rest, for a weight of 1 [m/N]
+  // =========================================================================================================
+  // The board
+  // =========================================================================================================
+
+  /// Where a band's modes, patterns and weights lie.
+  struct Band {
+    int first = 0;          ///< its first mode
+    int modes = 0;          ///< how many it has
+    int patterns = 0;       ///< its patterns
+    std::size_t start = 0;  ///< of its modes' weights in pattern_weight_
+    std::size_t rows = 0;   ///< of its rows' weights in row_weight_
+  };
+  /// Where a run's rows, points and weights lie.
+  struct Run {
+    int row = 0;            ///< its first row
+    int rows = 0;           ///< how many it has
+    int point = 0;          ///< its first point
+    int points = 0;         ///< how many it has
+    std::size_t start = 0;  ///< of its points' weights in point_weight_
+  };
+  /// i as an index.
+  static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
+  /// The band of mode n.
+  [[nodiscard]] const Band& band_of(int n) const noexcept {
+    std::size_t b = 0;
+    while (n >= band_[b].first + band_[b].modes) ++b;
+    return band_[b];
+  }
+
+  // The modes below the split.
+  std::span<ModeCoeffs> mode_;        ///< per mode: its step
+  std::span<double> too_much_;        ///< per mode: what it gives too much at rest, for a weight of 1 [m/N]
   std::span<Band> band_;              ///< per band
   std::span<double> pattern_weight_;  ///< band after band: [modes][patterns]
   std::span<double> row_weight_;      ///< band after band: [rows][patterns]
-  std::span<double> point_weight_;    ///< run after run: [points][rows]
-  std::span<ReadsFour> end_reads_;    ///< [2 S]
-  std::span<ModeCoeffs> own_;         ///< per own mode: the broad ones, then the give modes
-  std::span<double> own_weight_;      ///< [2 S][own modes]
-  std::span<double> own_mic_;         ///< [mics][directions][keys][own modes] [Pa s^2/m]
   std::span<double> mic_accel_, mic_vel_;  ///< [mics][modes] [Pa s^2/m], [Pa s/m]
-  std::span<double> scratch_;              ///< [strings of a key][modes], then the most patterns of a band
-  Run run_[kRuns] = {};
-  int rows_ = 0, points_ = 0, strings_ = 0, mics_ = 0;
+  // The strings on their bridges.
+  std::span<double> point_weight_;             ///< run after run: [points][rows]
+  std::span<ReadsFour> end_reads_;             ///< [2 S]
+  Run run_[kRuns] = {};                        ///< the runs
   int first_[kKeys] = {}, count_[kKeys] = {};  ///< each key's first string, and how many it has
+  // The keys' own modes.
+  std::span<ModeCoeffs> own_;                ///< per own mode: the broad ones, then the give modes
+  std::span<double> own_weight_;             ///< [2 S][own modes]
+  std::span<double> own_mic_;                ///< [mics][directions][keys][own modes] [Pa s^2/m]
+  double left_out_ = 0.0, most_give_ = 0.0;  ///< see give_left_out() and most_give()
+  // Sizes, the rate, and room for init().
+  int rows_ = 0, points_ = 0, strings_ = 0, mics_ = 0;
   double fs_ = 0.0;
-  double left_out_ = 0.0, most_give_ = 0.0;  ///< see give_left_out()
+  std::span<double> scratch_;  ///< [strings of a key][modes], then the most patterns of a band
   bool ready_ = false;
 };
 
@@ -357,20 +441,31 @@ class LiveBoard {
 /// board must outlive it.
 class LiveRows {
  public:
-  explicit LiveRows(const LiveBoard& b) noexcept : b_(b) {}
-  [[nodiscard]] int modes() const noexcept { return b_.modes(); }
-  [[nodiscard]] int rows() const noexcept { return b_.rows(); }
-  [[nodiscard]] int mics() const noexcept { return b_.mics(); }
-  [[nodiscard]] double fs_hz() const noexcept { return b_.fs(); }
-  [[nodiscard]] ModeCoeffs mode(int n) const noexcept { return b_.mode(n); }
-  [[nodiscard]] double weight(int i, int n) const noexcept { return b_.row_weight(i, n); }
-  [[nodiscard]] double mic_acceleration(int j, int n) const noexcept { return b_.mic_acceleration(j, n); }
-  [[nodiscard]] double mic_velocity(int j, int n) const noexcept { return b_.mic_velocity(j, n); }
+  /// The rows of board b, which is ready().
+  explicit LiveRows(const LiveBoard& b) noexcept : board_(b) {}
+  /// BoardSource: the board's modes ...
+  [[nodiscard]] int modes() const noexcept { return board_.modes(); }
+  /// ... its rows ...
+  [[nodiscard]] int rows() const noexcept { return board_.rows(); }
+  /// ... and its microphones.
+  [[nodiscard]] int mics() const noexcept { return board_.mics(); }
+  /// BoardSource: the sample rate [Hz].
+  [[nodiscard]] double fs_hz() const noexcept { return board_.fs(); }
+  /// BoardSource: mode n's step.
+  [[nodiscard]] ModeCoeffs mode(int n) const noexcept { return board_.mode(n); }
+  /// BoardSource: row i's speed per speed of mode n.
+  [[nodiscard]] double weight(int i, int n) const noexcept { return board_.row_weight(i, n); }
+  /// BoardSource: what microphone j hears of mode n's acceleration ...
+  [[nodiscard]] double mic_acceleration(int j, int n) const noexcept { return board_.mic_acceleration(j, n); }
+  /// ... and of its speed.
+  [[nodiscard]] double mic_velocity(int j, int n) const noexcept { return board_.mic_velocity(j, n); }
+  /// BoardSource: no high-band elements.
   [[nodiscard]] int elements() const noexcept { return 0; }
+  /// BoardSource: element i, never asked for.
   [[nodiscard]] RowElement element(int /*i*/) const noexcept { return {}; }
 
  private:
-  const LiveBoard& b_;
+  const LiveBoard& board_;
 };
 static_assert(BoardSource<LiveRows>);
 

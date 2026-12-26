@@ -17,6 +17,8 @@ namespace bdsm {
 // The table
 // ===========================================================================================================
 
+/// Every array in the order of the overview: modes, strings, points, rows and bands, the keys' own modes, the
+/// microphones.
 const char* LiveBoard::invalid_table_field(const ModeTable& t) noexcept {
   // 1. The modes below the split.
   const TableArray to = t.find("mode.complete_to_hz");
@@ -128,83 +130,79 @@ const char* LiveBoard::invalid_bands(const ModeTable& t, std::size_t modes) noex
   return nullptr;
 }
 
-std::size_t LiveBoard::required_bytes(const ModeTable& t) noexcept {
-  if (invalid_table_field(t) != nullptr) return 0;
-  const std::size_t n = t.find("mode.freq_hz").rows, bands = t.find("band.first_mode").rows - 1;
-  const std::size_t ends = kDirections * t.find("string.note").rows, mics = t.find("mic.acceleration").rows;
-  const std::size_t own = t.find("own.freq_hz").rows + kGiveModes, rows = t.find("row.bridge").rows;
-  std::size_t weights = 0, patterns = 0, most = 0;
-  for (std::size_t b = 0; b < bands; ++b) {
-    const TableArray g = t.find(Name(static_cast<int>(b), "weight").view());
-    weights += g.size(), patterns += g.cols, most = std::max(most, g.cols);
-  }
-  // The points of all runs on all rows are more than the runs' own; what is too much is little.
-  return Arena::bytes_for<ModeCoeffs>(n) + Arena::bytes_for<double>(n) + Arena::bytes_for<Band>(bands) +
-         Arena::bytes_for<double>(weights) + Arena::bytes_for<double>(rows * patterns) +
-         Arena::bytes_for<double>(t.find("point.bridge").rows * rows) + Arena::bytes_for<ReadsFour>(ends) +
-         Arena::bytes_for<ModeCoeffs>(own) + Arena::bytes_for<double>(ends * own) +
-         Arena::bytes_for<double>(mics * static_cast<std::size_t>(kDirections * kKeys) * own) +
-         2 * Arena::bytes_for<double>(mics * n) +
-         Arena::bytes_for<double>(static_cast<std::size_t>(kMaxUnison) * n + most) + Arena::kAlign;
-}
-
 // ===========================================================================================================
 // The board at one rate
 // ===========================================================================================================
 
+/// The sizes of a table that has been looked at.
+LiveBoard::Sizes LiveBoard::sizes(const ModeTable& t) noexcept {
+  Sizes z;
+  z.modes = t.find("mode.freq_hz").rows;
+  z.bands = t.find("band.first_mode").rows - 1;
+  for (std::size_t b = 0; b < z.bands; ++b) {
+    const TableArray g = t.find(Name(static_cast<int>(b), "weight").view());
+    z.weights += g.size();
+    z.patterns += g.cols;
+    z.widest = std::max(z.widest, g.cols);
+  }
+  z.rows = t.find("row.bridge").rows;
+  z.points = t.find("point.bridge").rows;
+  z.ends = kDirections * t.find("string.note").rows;
+  z.own = t.find("own.freq_hz").rows + kGiveModes;
+  z.mics = t.find("mic.acceleration").rows;
+  return z;
+}
+
+/// What each_array() asks for, in bytes.
+std::size_t LiveBoard::required_bytes(const ModeTable& t) noexcept {
+  if (invalid_table_field(t) != nullptr) return 0;
+  std::size_t bytes = Arena::kAlign;
+  LiveBoard none;  // only the types of its arrays are asked for
+  none.each_array(sizes(t), [&bytes]<class T>(const std::span<T>&, std::size_t n) noexcept {
+    bytes += Arena::bytes_for<T>(n);
+  });
+  return bytes;
+}
+
+/// The overview's numbers, from the table's: rows and points as they are, everything else at the rate fs.
 Status LiveBoard::init(Arena& arena, const ModeTable& t, double fs) noexcept {
   ready_ = false;
   if (invalid_table_field(t) != nullptr || !std::isfinite(fs) || !(fs >= least_fs_hz(t)))
     return Status::invalid_argument;
-  // 1. The memory.
-  const std::size_t n = t.find("mode.freq_hz").rows, bands = t.find("band.first_mode").rows - 1;
-  const std::size_t own = t.find("own.freq_hz").rows + kGiveModes;
-  rows_ = static_cast<int>(t.find("row.bridge").rows);
-  points_ = static_cast<int>(t.find("point.bridge").rows);
-  strings_ = static_cast<int>(t.find("string.note").rows);
-  mics_ = static_cast<int>(t.find("mic.acceleration").rows);
+  const Sizes z = sizes(t);
+  each_array(z, [&arena]<class T>(std::span<T>& x, std::size_t n) noexcept { x = arena.alloc<T>(n); });
+  if (arena.failed()) return Status::out_of_memory;
+  rows_ = static_cast<int>(z.rows), points_ = static_cast<int>(z.points);
+  strings_ = static_cast<int>(z.ends / kDirections), mics_ = static_cast<int>(z.mics);
   fs_ = fs;
-  const std::size_t ends = kDirections * at(strings_);
-  mode_ = arena.alloc<ModeCoeffs>(n);
-  more_ = arena.alloc<double>(n);
-  band_ = arena.alloc<Band>(bands);
-  if (arena.failed()) return Status::out_of_memory;
-  const TableArray first = t.find("band.first_mode");
-  std::size_t weights = 0, patterns = 0, most = 0;
-  for (std::size_t b = 0; b < bands; ++b) {
-    Band& x = band_[b];
-    x.first = static_cast<int>(first.number(b));
-    x.modes = static_cast<int>(first.number(b + 1)) - x.first;
-    x.patterns = static_cast<int>(t.find(Name(static_cast<int>(b), "weight").view()).cols);
-    x.start = weights, x.rows = patterns * at(rows_);
-    weights += at(x.modes) * at(x.patterns), patterns += at(x.patterns),
-        most = std::max(most, at(x.patterns));
-  }
-  pattern_weight_ = arena.alloc<double>(weights);
-  row_weight_ = arena.alloc<double>(patterns * at(rows_));
-  point_weight_ = arena.alloc<double>(at(points_) * at(rows_));
-  end_reads_ = arena.alloc<ReadsFour>(ends);
-  own_ = arena.alloc<ModeCoeffs>(own);
-  own_weight_ = arena.alloc<double>(ends * own);
-  own_mic_ = arena.alloc<double>(at(mics_) * at(kDirections * kKeys) * own);
-  mic_accel_ = arena.alloc<double>(at(mics_) * n);
-  mic_vel_ = arena.alloc<double>(at(mics_) * n);
-  scratch_ = arena.alloc<double>(at(kMaxUnison) * n + most);
-  if (arena.failed()) return Status::out_of_memory;
-  // 2. Which string is whose, and who reads what.
+
+  take_places(t);
+  take_rows(t);
+  if (const Status s = take_modes(t); s != Status::ok) return s;
+  if (const Status s = take_own(t); s != Status::ok) return s;
+  if (const Status s = add_give(t); s != Status::ok) return s;
+  ready_ = true;
+  return Status::ok;
+}
+
+/// Which strings a key has, and where each band's numbers lie.
+void LiveBoard::take_places(const ModeTable& t) noexcept {
   for (int k = 0; k < kKeys; ++k) first_[k] = -1, count_[k] = 0;
   const TableArray note = t.find("string.note");
   for (std::size_t s = 0; s < note.rows; ++s) {
     const int k = note.byte(s) - kBoardDescriptionLowNote;
     if (count_[k]++ == 0) first_[k] = static_cast<int>(s);
   }
-  take_rows(t);
-  // 3. The modes, and what is missing at rest.
-  if (const Status s = take_modes(t); s != Status::ok) return s;
-  if (const Status s = take_own(t); s != Status::ok) return s;
-  if (const Status s = add_give(t); s != Status::ok) return s;
-  ready_ = true;
-  return Status::ok;
+  const TableArray first = t.find("band.first_mode");
+  std::size_t weights = 0, patterns = 0;
+  for (std::size_t b = 0; b < band_.size(); ++b) {
+    Band& x = band_[b];
+    x.first = static_cast<int>(first.number(b));
+    x.modes = static_cast<int>(first.number(b + 1)) - x.first;
+    x.patterns = static_cast<int>(t.find(Name(static_cast<int>(b), "weight").view()).cols);
+    x.start = weights, x.rows = patterns * at(rows_);
+    weights += at(x.modes) * at(x.patterns), patterns += at(x.patterns);
+  }
 }
 
 /// The runs, their points' weights on the rows, and which points the strings' ends read. The points are
@@ -254,7 +252,7 @@ Status LiveBoard::take_modes(const ModeTable& t) noexcept {
           s != Status::ok)
         return s;
       const double omega = 2.0 * std::numbers::pi * f.number(n);
-      more_[n] = 1.0 / c.stiffness - 1.0 / (level.port * level.port * m.number(n) * omega * omega);
+      too_much_[n] = 1.0 / c.stiffness - 1.0 / (level.port * level.port * m.number(n) * omega * omega);
       double* const out = &pattern_weight_[x.start + at(i) * at(x.patterns)];
       for (std::size_t k = 0; k < at(x.patterns); ++k) out[k] = level.port * g.number(at(i), k);
       for (std::size_t j = 0; j < at(mics_); ++j) {
@@ -289,64 +287,71 @@ Status LiveBoard::take_own(const ModeTable& t) noexcept {
   return Status::ok;
 }
 
-/// The overview's `missing`, for every key and direction, taken apart; its two largest directions become the
-/// give modes.
-Status LiveBoard::add_give(const ModeTable& t) noexcept {
-  const TableArray above = t.find("key.give_above");
+/// End i's speed per speed of every mode: first in each band's patterns, then in its modes.
+void LiveBoard::speeds_of_end(int i, double* w) noexcept {
+  double* const in_pattern = &scratch_[at(kMaxUnison) * mode_.size()];
+  for (const Band& x : band_) {
+    const auto patterns = at(x.patterns);
+    for (std::size_t p = 0; p < patterns; ++p) in_pattern[p] = 0.0;
+    for (int r = 0; r < rows_; ++r) {
+      const double c = end_weight(i, r);
+      if (c == 0.0) continue;  // a row of another run
+      const double* const row = &row_weight_[x.rows + at(r) * patterns];
+      for (std::size_t p = 0; p < patterns; ++p) in_pattern[p] = fmadd(c, row[p], in_pattern[p]);
+    }
+    for (int n = 0; n < x.modes; ++n) {
+      const double* const g = &pattern_weight_[x.start + at(n) * patterns];
+      double s = 0.0;
+      for (std::size_t p = 0; p < patterns; ++p) s = fmadd(g[p], in_pattern[p], s);
+      w[x.first + n] = s;
+    }
+  }
+}
+
+/// The table's give above the split, less what the broad modes hold of it, less what the modes below the
+/// split give too much.
+void LiveBoard::missing_give(const TableArray& give, std::size_t above, int end, int count,
+                             double* missing) const noexcept {
   const std::size_t own = own_.size(), broad = own - kGiveModes, modes = mode_.size();
-  const double k_give = own_[broad].stiffness;
-  double* const e = &scratch_[at(kMaxUnison) * modes];
+  for (int i = 0; i < count; ++i)
+    for (int j = 0; j <= i; ++j) {
+      // The table's matrix is symmetric but for rounding.
+      const double ij = give.number(above, at(i * kMaxUnison + j));
+      const double ji = give.number(above, at(j * kMaxUnison + i));
+      double x = 0.5 * (ij + ji);
+      const double *a = &scratch_[at(i) * modes], *b = &scratch_[at(j) * modes];
+      for (std::size_t n = 0; n < modes; ++n) x -= too_much_[n] * a[n] * b[n];
+      const double *c = &own_weight_[at(end + i) * own], *d = &own_weight_[at(end + j) * own];
+      for (std::size_t m = 0; m < broad; ++m) x -= c[m] * d[m] / own_[m].stiffness;
+      missing[i * count + j] = missing[j * count + i] = x;
+    }
+}
+
+/// For every key and direction: `missing`, taken apart into the directions in which it only stretches; the
+/// two that give the most become the give modes.
+Status LiveBoard::add_give(const ModeTable& t) noexcept {
+  const TableArray give = t.find("key.give_above");
+  const std::size_t own = own_.size(), broad = own - kGiveModes;
   left_out_ = most_give_ = 0.0;
   for (int direction = 0; direction < kDirections; ++direction)
     for (int key = 0; key < kKeys; ++key) {
-      const int u = count_[key];
-      if (u == 0) continue;
-      const int end = direction * strings_ + first_[key];
-      // 1. Each string's speed per speed of every mode, through rows and patterns.
-      for (int i = 0; i < u; ++i) {
-        double* const w = &scratch_[at(i) * modes];
-        for (const Band& x : band_) {
-          for (int p = 0; p < x.patterns; ++p) e[p] = 0.0;
-          for (int r = 0; r < rows_; ++r) {
-            const double c = end_weight(end + i, r);
-            if (c == 0.0) continue;  // a row of another run
-            const double* const row = &row_weight_[x.rows + at(r) * at(x.patterns)];
-            for (int p = 0; p < x.patterns; ++p) e[p] = fmadd(c, row[p], e[p]);
-          }
-          for (int n = 0; n < x.modes; ++n) {
-            const double* const g = &pattern_weight_[x.start + at(n) * at(x.patterns)];
-            double s = 0.0;
-            for (int p = 0; p < x.patterns; ++p) s = fmadd(g[p], e[p], s);
-            w[x.first + n] = s;
-          }
-        }
-      }
-      // 2. What is missing between the key's strings.
+      const int count = count_[key], end = direction * strings_ + first_[key];
+      if (count == 0) continue;
+      for (int i = 0; i < count; ++i) speeds_of_end(end + i, &scratch_[at(i) * mode_.size()]);
       double missing[kMaxUnison * kMaxUnison], value[kMaxUnison], work[kMaxUnison];
-      for (int i = 0; i < u; ++i)
-        for (int j = 0; j <= i; ++j) {
-          const std::size_t g = at(direction * kKeys + key);
-          // The table's matrix is symmetric but for rounding.
-          double x =
-              0.5 * (above.number(g, at(i * kMaxUnison + j)) + above.number(g, at(j * kMaxUnison + i)));
-          const double *a = &scratch_[at(i) * modes], *b = &scratch_[at(j) * modes];
-          for (std::size_t n = 0; n < modes; ++n) x -= more_[n] * a[n] * b[n];
-          for (std::size_t m = 0; m < broad; ++m)
-            x -= own_weight_[at(end + i) * own + m] * own_weight_[at(end + j) * own + m] / own_[m].stiffness;
-          missing[i * u + j] = missing[j * u + i] = x;
-        }
-      if (!la::symmetric_eigen(missing, u, value, work)) return Status::unstable;
-      // 3. The largest first; symmetric_eigen gives them in ascending order, each direction a row.
-      for (int i = 0; i < u; ++i) {
-        const int m = u - 1 - i;
+      missing_give(give, at(direction * kKeys + key), end, count, missing);
+      if (!la::symmetric_eigen(missing, count, value, work)) return Status::unstable;
+      // Ascending values, each direction a row: the last one gives the most.
+      for (int i = 0; i < count; ++i) {
+        const int m = count - 1 - i;
         most_give_ = std::fmax(most_give_, value[i]);
         if (m >= kGiveModes || !(value[i] > 0.0)) {
           left_out_ = std::fmax(left_out_, std::fabs(value[i]));
           continue;
         }
-        const double size = std::sqrt(value[i] * k_give);
-        for (int j = 0; j < u; ++j)
-          own_weight_[at(end + j) * own + broad + at(m)] = size * missing[i * u + j];
+        const double size = std::sqrt(value[i] * own_[broad].stiffness);
+        for (int j = 0; j < count; ++j)
+          own_weight_[at(end + j) * own + broad + at(m)] = size * missing[i * count + j];
       }
     }
   return Status::ok;

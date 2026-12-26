@@ -25,75 +25,103 @@ void free_step(const ModeCoeffs& c, double h, double& q, double& v) noexcept {
 
 }  // namespace
 
+/// For the widest band: its patterns' answers, the rows', and two numbers a mode.
 std::size_t lag_scratch(const LiveBoard& b) noexcept {
   std::size_t most = 0;
   for (int i = 0; i < b.bands(); ++i) {
     const LiveBand x = b.band(i);
     const auto patterns = static_cast<std::size_t>(x.patterns), modes = static_cast<std::size_t>(x.modes);
-    most = std::max(most, patterns * patterns + static_cast<std::size_t>(b.rows()) * patterns + 2 * modes);
+    most = std::max(most, patterns * patterns + patterns + 2 * modes);
   }
   return most;
 }
 
+namespace {
+
+/// The patterns' answers to pushes on each other, y[p][s]: the sum over the band's modes, which now move with
+/// the speeds v, of v g_p g_s.
+void between_patterns(const LiveBand& x, const double* v, double* y) noexcept {
+  const int patterns = x.patterns;
+  for (int i = 0; i < patterns * patterns; ++i) y[i] = 0.0;
+  // One half, and then its mirror image.
+  for (int n = 0; n < x.modes; ++n) {
+    const double* const g = x.weight.data() + n * patterns;
+    for (int p = 0; p < patterns; ++p) {
+      const double w = v[n] * g[p];
+      double* const to = y + p * patterns;
+      for (int s = 0; s <= p; ++s) to[s] = fmadd(w, g[s], to[s]);
+    }
+  }
+  for (int p = 0; p < patterns; ++p)
+    for (int s = 0; s < p; ++s) y[s * patterns + p] = y[p * patterns + s];
+}
+
+/// The rows' answers to pushes on each other, added to the table m: a push on row j pushes the patterns that
+/// move it, and row i moves with its own. y: the patterns' answers; z: room for a number each.
+void between_rows(const LiveBand& x, int rows, const double* y, double* z, const la::SymmetricStrips& strips,
+                  double* m) noexcept {
+  const int patterns = x.patterns;
+  for (int j = 0; j < rows; ++j) {
+    const double* const pushed = x.row_weight.data() + j * patterns;
+    for (int p = 0; p < patterns; ++p) z[p] = 0.0;
+    for (int s = 0; s < patterns; ++s)
+      if (pushed[s] != 0.0)
+        for (int p = 0; p < patterns; ++p) z[p] = fmadd(pushed[s], y[s * patterns + p], z[p]);
+    for (int i = j; i < rows; ++i) {
+      const double* const read = x.row_weight.data() + i * patterns;
+      double c = 0.0;
+      for (int p = 0; p < patterns; ++p) c = fmadd(read[p], z[p], c);
+      strips.add_to(m, i, j, c);
+    }
+  }
+}
+
+/// What a push on each row j is at listening row l, added to heard[j * listening + l]: the listening rows
+/// read the modes themselves. v, z: as above.
+void at_microphones(const LiveBoard& b, const LiveBand& x, int listening, const double* v, double* z,
+                    double* heard) noexcept {
+  const int patterns = x.patterns;
+  for (int l = 0; l < 2 * b.mics(); ++l) {
+    for (int p = 0; p < patterns; ++p) z[p] = 0.0;
+    for (int n = 0; n < x.modes; ++n) {
+      const Listening e = listening_to(b, l / 2, x.first + n);
+      const double w = v[n] * (l % 2 == 0 ? e.now : e.before);
+      const double* const g = x.weight.data() + n * patterns;
+      for (int p = 0; p < patterns; ++p) z[p] = fmadd(w, g[p], z[p]);
+    }
+    for (int j = 0; j < b.rows(); ++j) {
+      const double* const pushed = x.row_weight.data() + j * patterns;
+      double& c = heard[j * listening + l];
+      for (int p = 0; p < patterns; ++p) c = fmadd(pushed[p], z[p], c);
+    }
+  }
+}
+
+}  // namespace
+
+/// Band by band: a push of 1 N moves every mode, which then goes on by itself; after each sample, what rows
+/// and microphones have of it.
 void make_lags(const LiveBoard& b, int lags, const la::SymmetricStrips& strips, int listening,
                double* scratch, double* lag, double* heard) noexcept {
-  const int rows = b.rows();
-  const auto size = static_cast<std::size_t>(lags);
-  for (std::size_t i = 0; i < size * strips.numbers(); ++i) lag[i] = 0.0;
-  for (std::size_t i = 0; i < size * static_cast<std::size_t>(strips.rows() * listening); ++i) heard[i] = 0.0;
+  const std::size_t numbers = strips.numbers(),
+                    heard_numbers = static_cast<std::size_t>(strips.rows() * listening);
+  const auto count = static_cast<std::size_t>(lags);
+  for (std::size_t i = 0; i < count * numbers; ++i) lag[i] = 0.0;
+  for (std::size_t i = 0; i < count * heard_numbers; ++i) heard[i] = 0.0;
   const double h = 0.5 / b.fs();
   for (int a = 0; a < b.bands(); ++a) {
     const LiveBand x = b.band(a);
-    const int patterns = x.patterns;
-    double* const y = scratch;                  // [patterns][patterns]: their answers to pushes on each other
-    double* const z = y + patterns * patterns;  // [rows][patterns]: the patterns' answers to pushes on rows
-    double* const q = z + rows * patterns;      // every mode's place and speed after a unit push
+    double* const between = scratch;  // [patterns][patterns]
+    double* const z = between + x.patterns * x.patterns;
+    double* const q = z + x.patterns;  // every mode's place and speed after the push
     double* const v = q + x.modes;
-    const auto row = [&](int r) noexcept { return x.row_weight.data() + r * patterns; };
     for (int n = 0; n < x.modes; ++n) v[n] = b.mode(x.first + n).y0, q[n] = h * v[n];
-    for (int d = 0; d < lags; ++d) {
+    for (std::size_t d = 0; d < count; ++d) {
       if (d > 0)
         for (int n = 0; n < x.modes; ++n) free_step(b.mode(x.first + n), h, q[n], v[n]);
-      // 1. Between the patterns: the sum over the modes of g v g^T, one half and its mirror image.
-      for (int i = 0; i < patterns * patterns; ++i) y[i] = 0.0;
-      for (int n = 0; n < x.modes; ++n) {
-        const double* const g = x.weight.data() + n * patterns;
-        for (int p = 0; p < patterns; ++p) {
-          const double w = v[n] * g[p];
-          double* const to = y + p * patterns;
-          for (int s = 0; s <= p; ++s) to[s] = fmadd(w, g[s], to[s]);
-        }
-      }
-      for (int p = 0; p < patterns; ++p)
-        for (int s = 0; s < p; ++s) y[s * patterns + p] = y[p * patterns + s];
-      // 2. A push on row j pushes the patterns that move it, and row i moves with its own.
-      double* const m = lag + static_cast<std::size_t>(d) * strips.numbers();
-      for (int j = 0; j < rows; ++j) {
-        double* const to = z + j * patterns;
-        for (int p = 0; p < patterns; ++p) to[p] = 0.0;
-        for (int s = 0; s < patterns; ++s)
-          if (const double w = row(j)[s]; w != 0.0)
-            for (int p = 0; p < patterns; ++p) to[p] = fmadd(w, y[s * patterns + p], to[p]);
-        for (int i = j; i < rows; ++i) {
-          double c = 0.0;
-          for (int p = 0; p < patterns; ++p) c = fmadd(row(i)[p], to[p], c);
-          strips.add_to(m, i, j, c);
-        }
-      }
-      // 3. The listening rows read the modes themselves.
-      for (int l = 0; l < 2 * b.mics(); ++l) {
-        for (int p = 0; p < patterns; ++p) z[p] = 0.0;
-        for (int n = 0; n < x.modes; ++n) {
-          const Listening e = listening_to(b, l / 2, x.first + n);
-          const double w = v[n] * (l % 2 == 0 ? e.now : e.before);
-          const double* const g = x.weight.data() + n * patterns;
-          for (int p = 0; p < patterns; ++p) z[p] = fmadd(w, g[p], z[p]);
-        }
-        for (int j = 0; j < rows; ++j) {
-          double& c = heard[(d * strips.rows() + j) * listening + l];
-          for (int p = 0; p < patterns; ++p) c = fmadd(row(j)[p], z[p], c);
-        }
-      }
+      between_patterns(x, v, between);
+      between_rows(x, b.rows(), between, z, strips, lag + d * numbers);
+      at_microphones(b, x, listening, v, z, heard + d * heard_numbers);
     }
   }
 }
@@ -136,10 +164,15 @@ RowPanel rows_of(const LiveBand& x, int rows, int p, int width) noexcept {
 
 }  // namespace
 
-LiveBlocks::Sizes LiveBlocks::sizes(const LiveBoard& b) noexcept {
+/// Bands and units are counted as lay_out() makes them.
+LiveBlocks::Sizes LiveBlocks::sizes(const LiveBoard& b, int ahead) noexcept {
   Sizes z;
   z.strips = la::SymmetricStrips(b.rows());
   z.listening = padded(2 * b.mics(), kLane);
+  z.rows = at(z.strips.rows()), z.mics = at(b.mics());
+  z.lags = kB * at(1 + ahead);
+  z.bands = at(b.bands());
+  z.scratch = lag_scratch(b);
   for (int i = 0; i < b.bands(); ++i) {
     const LiveBand x = b.band(i);
     const int patterns = padded(x.patterns, kLane);
@@ -149,107 +182,85 @@ LiveBlocks::Sizes LiveBlocks::sizes(const LiveBoard& b) noexcept {
       z.row_weights += at(rows_of(x, b.rows(), p, w).rows) * at(w);
     });
     each_unit(x.modes, [&](int, int own) noexcept {
-      const int modes = padded(own, kLane);
+      const std::size_t modes = at(padded(own, kLane));
       ++z.units;
-      z.columns += at(modes) * at(kColumns);
-      z.reach += at(modes) * at(kReach);
-      z.weights += at(modes) * at(patterns + z.listening);
+      z.columns += modes * at(kColumns);
+      z.reach += modes * at(kReach);
+      z.weights += modes * at(patterns + z.listening);
       z.share += at(patterns + z.listening) * kB;
     });
   }
   return z;
 }
 
+/// What each_array() asks for, in bytes.
 std::size_t LiveBlocks::required_bytes(const LiveBoard& b, int ahead) noexcept {
   if (!b.ready() || ahead < 0 || ahead > 1) return 0;
-  const Sizes z = sizes(b);
-  const std::size_t bands = at(b.bands()), rows = at(z.strips.rows()), lags = kB * at(1 + ahead);
-  const std::size_t heard = rows + at(z.listening), pending = z.strips.answers() + at(z.listening);
-  const auto numbers = [](std::size_t n) noexcept { return Arena::bytes_for<double>(n); };
-
-  return Arena::bytes_for<BandAt>(bands) + Arena::bytes_for<Unit>(z.units) +
-         Arena::bytes_for<RowPanel>(z.panels) + numbers(z.row_weights) + numbers(z.columns) +
-         numbers(z.reach) + numbers(z.weights) + numbers(z.patterns * kB) + numbers(z.share) +
-         Arena::bytes_for<Books>(z.units) + numbers(bands * heard * kB) + 2 * numbers(2 * rows * kB) +
-         numbers(2 * kB * heard) + numbers(2 * kB * pending) + numbers(z.strips.answers()) +
-         numbers(lags * z.strips.numbers()) + numbers(lags * rows * at(z.listening)) + 2 * numbers(heard) +
-         numbers(rows) + numbers(at(b.mics())) + numbers(lag_scratch(b)) + Arena::kAlign;
+  std::size_t bytes = Arena::kAlign;
+  LiveBlocks none;  // only the types of its arrays are asked for
+  none.each_array(sizes(b, ahead), [&bytes]<class T>(const std::span<T>&, std::size_t n) noexcept {
+    bytes += Arena::bytes_for<T>(n);
+  });
+  return bytes;
 }
 
+/// Memory, then band after band, then the tables of what a push does later.
 Status LiveBlocks::init(Arena& arena, const LiveBoard& b, int ahead) noexcept {
   ready_ = false;
   if (!b.ready() || ahead < 0 || ahead > 1) return Status::invalid_argument;
-  // 1. The memory.
-  const Sizes z = sizes(b);
+  const Sizes z = sizes(b, ahead);
+  each_array(z, [&arena]<class T>(std::span<T>& x, std::size_t n) noexcept { x = arena.alloc<T>(n); });
+  if (arena.failed()) return Status::out_of_memory;
   rows_ = b.rows(), modes_ = b.modes(), mics_ = b.mics(), ahead_ = ahead;
   strips_ = z.strips, listening_ = z.listening;
-  heard_ = filled() + at(listening_), pending_ = strips_.answers() + at(listening_);
+  heard_ = z.heard(), pending_ = z.pending();
   h_ = 0.5 / b.fs();
-  const std::size_t bands = at(b.bands()), lags = kB * at(1 + ahead);
 
-  band_ = arena.alloc<BandAt>(bands);
-  unit_ = arena.alloc<Unit>(z.units);
-  row_panel_ = arena.alloc<RowPanel>(z.panels);
-  row_weight_ = arena.alloc<double>(z.row_weights);
-  column_ = arena.alloc<double>(z.columns);
-  reach_ = arena.alloc<double>(z.reach);
-  weight_ = arena.alloc<double>(z.weights);
-  pattern_push_ = arena.alloc<double>(z.patterns * kB);
-  share_ = arena.alloc<double>(z.share);
-  books_ = arena.alloc<Books>(z.units);
-  band_sum_ = arena.alloc<double>(bands * heard_ * kB);
-
-  by_row_ = arena.alloc<double>(2 * filled() * kB);
-  by_sample_ = arena.alloc<double>(2 * filled() * kB);
-  free_ = arena.alloc<double>(2 * kB * heard_);
-  sum_ = arena.alloc<double>(2 * kB * pending_);
-  answer_ = arena.alloc<double>(strips_.answers());
-  lag_ = arena.alloc<double>(lags * strips_.numbers());
-  heard_lag_ = arena.alloc<double>(lags * filled() * at(listening_));
-  now_ = arena.alloc<double>(heard_);
-  speed_ = arena.alloc<double>(heard_);
-  move_ = arena.alloc<double>(filled());
-  pressure_ = arena.alloc<double>(at(mics_));
-  const std::span<double> scratch = arena.alloc<double>(lag_scratch(b));
-  if (arena.failed()) return Status::out_of_memory;
-  // 2. The bands and their units, one after the other.
-  Unit u;  // where the next one's numbers begin
-  std::size_t patterns = 0, panel = 0, row_weight = 0;
-  int p = 0;
-  for (int i = 0; i < b.bands(); ++i) {
-    const LiveBand x = b.band(i);
-    BandAt& to = band_[at(i)];
-    to = {padded(x.patterns, kLane), p, 0, panel, patterns * kB, at(i) * heard_ * kB};
-    patterns += at(to.patterns);
-    each_panel(to.patterns, [&](int first, int w) noexcept {
-      RowPanel y = rows_of(x, rows_, first, w);
-      y.weight = row_weight;
-      for (int r = 0; r < y.rows; ++r)
-        for (int s = first; s < first + w; ++s)
-          row_weight_[row_weight++] = s < x.patterns ? x.row_weight[at((y.row + r) * x.patterns + s)] : 0.0;
-      row_panel_[panel++] = y;
-    });
-    each_unit(x.modes, [&](int first, int own) noexcept {
-      u.band = i, u.first = x.first + first, u.own = own, u.modes = padded(own, kLane);
-      unit_[at(p++)] = u;
-      ++to.units;
-      fill(b, x, u);
-      u.column += at(u.modes) * at(kColumns);
-      u.reach += at(u.modes) * at(kReach);
-      u.weight += at(u.modes) * at(to.patterns + listening_);
-      u.share += at(to.patterns + listening_) * kB;
-    });
-  }
-  // 3. What a push does later.
-  make_lags(b, static_cast<int>(lags), strips_, listening_, scratch.data(), lag_.data(), heard_lag_.data());
-  for (double& x : by_sample_) x = 0.0;  // the rows that fill it up stay so
+  Next next;
+  for (int i = 0; i < b.bands(); ++i) lay_out(b, i, next);
+  make_lags(b, static_cast<int>(z.lags), strips_, listening_, scratch_.data(), lag_.data(),
+            heard_lag_.data());
+  // The rows that fill them up are never written again.
+  for (double& x : by_sample_) x = 0.0;
   for (double& x : by_row_) x = 0.0;
   ready_ = true;
   clear();
   return Status::ok;
 }
 
-/// A unit's columns, free speeds and panels, for its modes of band x; what fills it up is zero.
+/// Band i behind the bands before it: first P in panels, each with the rows that its patterns move, then the
+/// units.
+void LiveBlocks::lay_out(const LiveBoard& b, int i, Next& next) noexcept {
+  const LiveBand x = b.band(i);
+  BandAt& band = band_[at(i)];
+  band.patterns = padded(x.patterns, kLane);
+  band.unit = static_cast<int>(next.units);
+  band.panel = next.panels;
+  band.push = next.patterns * kB;
+  band.sum = at(i) * heard_ * kB;
+  next.patterns += at(band.patterns);
+  each_panel(band.patterns, [&](int first, int w) noexcept {
+    RowPanel y = rows_of(x, rows_, first, w);
+    y.weight = next.row_weights;
+    for (int r = y.row; r < y.row + y.rows; ++r)
+      for (int s = first; s < first + w; ++s)
+        row_weight_[next.row_weights++] = s < x.patterns ? x.row_weight[at(r * x.patterns + s)] : 0.0;
+    row_panel_[next.panels++] = y;
+  });
+  each_unit(x.modes, [&](int first, int own) noexcept {
+    Unit& u = next.unit;
+    u.band = i, u.first = x.first + first, u.own = own, u.modes = padded(own, kLane);
+    unit_[next.units++] = u;
+    ++band.units;
+    fill(b, x, u);
+    u.column += at(u.modes) * at(kColumns);
+    u.reach += at(u.modes) * at(kReach);
+    u.weight += at(u.modes) * at(band.patterns + listening_);
+    u.share += at(band.patterns + listening_) * kB;
+  });
+}
+
+/// Column by column for the unit's own modes; what fills it up is zero.
 void LiveBlocks::fill(const LiveBoard& b, const LiveBand& x, const Unit& u) noexcept {
   const std::size_t modes = at(u.modes);
   double* const c = &column_[u.column];
@@ -292,6 +303,7 @@ void LiveBlocks::fill(const LiveBoard& b, const LiveBand& x, const Unit& u) noex
 // The state at a block's edge
 // ===========================================================================================================
 
+/// Every mode at rest, and nothing left of any push.
 void LiveBlocks::clear() noexcept BDSM_NONBLOCKING {
   for (const Unit& u : unit_) {
     double* const c = &column_[u.column];
@@ -304,6 +316,7 @@ void LiveBlocks::clear() noexcept BDSM_NONBLOCKING {
   restart();
 }
 
+/// No block before the next one: no pushes to take in, no sums from earlier ones.
 void LiveBlocks::restart() noexcept BDSM_NONBLOCKING {
   next_ = block_ = 0;
   m_ = 0;
@@ -311,6 +324,7 @@ void LiveBlocks::restart() noexcept BDSM_NONBLOCKING {
   for (double& x : sum_) x = 0.0;
 }
 
+/// One block of pushes after the other, as the passes would have taken them.
 void LiveBlocks::settle() noexcept BDSM_NONBLOCKING {
   // The blocks of pushes that the passes so far have not reached.
   const std::int64_t last_pass = passed_ ? next_ : next_ - 1;
@@ -321,6 +335,7 @@ void LiveBlocks::settle() noexcept BDSM_NONBLOCKING {
   restart();
 }
 
+/// Found by going through the units: for tests and for load(), not for a block.
 const double* LiveBlocks::column_of(int n, int column) const noexcept {
   std::size_t p = 0;
   while (n >= unit_[p].first + unit_[p].own) ++p;
@@ -328,13 +343,14 @@ const double* LiveBlocks::column_of(int n, int column) const noexcept {
   return &column_[u.column + at(column * u.modes + n - u.first)];
 }
 
+/// Into the two columns of the state.
 void LiveBlocks::put(int n, double q, double v) noexcept {
   column_[static_cast<std::size_t>(column_of(n, kQ) - column_.data())] = q;
   column_[static_cast<std::size_t>(column_of(n, kV) - column_.data())] = v;
 }
 
+/// As in a pass, with the present speed in the place of the four free ones.
 void LiveBlocks::speeds_from_modes() noexcept BDSM_NONBLOCKING {
-  // As in a pass, with the present speed in the place of the four free ones.
   for (const Unit& u : unit_) {
     const double* const v = &column_[u.column + at(kV * u.modes)];
     alignas(64) double nu[kUnit * live_blocks_detail::kB];
@@ -352,6 +368,7 @@ void LiveBlocks::speeds_from_modes() noexcept BDSM_NONBLOCKING {
 // The pass's first and last pieces
 // ===========================================================================================================
 
+/// e = P^T f, panel by panel, each over the rows that its patterns move.
 void LiveBlocks::prepare(int b, std::size_t from) noexcept BDSM_NONBLOCKING {
   const BandAt& x = band_[at(b)];
   const double* const f = &by_row_[from * filled() * kB];
@@ -365,6 +382,7 @@ void LiveBlocks::prepare(int b, std::size_t from) noexcept BDSM_NONBLOCKING {
   });
 }
 
+/// The units' shares x together, then u_b = P x.
 void LiveBlocks::finish(int b) noexcept BDSM_NONBLOCKING {
   const BandAt& x = band_[at(b)];
   // 1. The units' shares into the first one's place: the patterns, then the listening rows.
@@ -387,6 +405,7 @@ void LiveBlocks::finish(int b) noexcept BDSM_NONBLOCKING {
   for (std::size_t i = 0; i < at(listening_) * kB; ++i) to[filled() * kB + i] = sum[at(x.patterns) * kB + i];
 }
 
+/// The bands' speeds added up in their order, and laid out by samples.
 void LiveBlocks::join() noexcept BDSM_NONBLOCKING {
   double* const f = &free_[slot(next_) * kB * heard_];
   for (std::size_t i = 0; i < heard_; ++i) {
@@ -401,6 +420,7 @@ void LiveBlocks::join() noexcept BDSM_NONBLOCKING {
   passed_ = true;
 }
 
+/// The units' books added up in their order, with the work that the pushes were booked with.
 void LiveBlocks::close_books() noexcept BDSM_NONBLOCKING {
   audit_ = {};
   if (next_ <= ahead_) return;

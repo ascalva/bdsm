@@ -59,6 +59,7 @@ class SymmetricStrips {
 
   /// The rows, filled up: a vector e has this many numbers, zeros where no row is.
   [[nodiscard]] constexpr int rows() const noexcept { return rows_; }
+  /// How many strips.
   [[nodiscard]] constexpr int strips() const noexcept { return (rows_ + kStrip - 1) / kStrip; }
   /// How many rows strip s has. The first is row s kStrip.
   [[nodiscard]] constexpr int rows_of(int s) const noexcept {
@@ -102,7 +103,7 @@ class SymmetricStrips {
  private:
   /// The widest vector for four neighboring rows.
   using Vec = simd::vec<double, simd::chunk_width<double, kLane>()>;
-  static constexpr int kW = Vec::width;
+  static constexpr int kW = Vec::width;  ///< its numbers
 
   /// Where strip s begins in a matrix. Only the last strip can be narrow.
   static constexpr std::size_t start_of(int s) noexcept {
@@ -189,7 +190,7 @@ class SymmetricStrips {
       simd::store(x + left + n * kW, simd::add(Vec::load(x + left + n * kW), sum[n]));
   }
 
-  int rows_ = 0;
+  int rows_ = 0;  ///< filled up
 };
 
 }  // namespace bdsm::la

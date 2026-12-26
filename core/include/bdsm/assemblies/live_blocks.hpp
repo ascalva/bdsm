@@ -46,8 +46,8 @@
 //
 //   prepare(b)   once for each band:  e = P^T f, for the four samples
 //   unit(p)      phi = G e            the force on every mode, four samples at once
-//                four steps           ModalBank's: v+ = v + (c_q', delta')(q, v) + y0 phi, q+ = q + h (v +
-//                v+) nu = F (q, v)        its free speeds in the four samples that are wanted, in closed form
+//                four steps           ModalBank's, with these forces
+//                nu = F (q, v)        its free speeds in the four samples that are wanted, in closed form
 //                x = G^T nu           their share in the band's patterns
 //   finish(b)    after a band's units: their shares added in their order, and u_b = P x at the rows
 //   join()       free = the sum over the bands, in their order
@@ -314,12 +314,15 @@ inline void read_ahead(const double* BDSM_RESTRICT c, const double* BDSM_RESTRIC
 /// j. `rows`: the strips' rows. scratch: room for lag_scratch(b) numbers.
 void make_lags(const LiveBoard& b, int lags, const la::SymmetricStrips& strips, int listening,
                double* scratch, double* lag, double* heard) noexcept;
+/// The numbers of scratch that make_lags() works in.
 [[nodiscard]] std::size_t lag_scratch(const LiveBoard& b) noexcept;
 
-/// What microphone j's two listening rows hear of mode n's speed: now, and a sample ago (the overview).
+/// What a microphone's two listening rows hear of a mode's speed (the overview).
 struct Listening {
-  double now = 0.0, before = 0.0;
+  double now = 0.0;     ///< the first row, of the speed after the sample
+  double before = 0.0;  ///< the second, of the speed before it
 };
+/// ... of mode n at microphone j of board b.
 inline Listening listening_to(const LiveBoard& b, int j, int n) noexcept {
   const double a = b.mic_acceleration(j, n) * b.fs(), v = 0.5 * b.mic_velocity(j, n);
   return {a + v, a - v};
@@ -371,10 +374,13 @@ class LiveBlocks {
   /// patterns) for every lag and band.
   Status init(Arena& arena, const LiveBoard& b, int ahead) noexcept;
 
+  /// init() has succeeded (and no later one failed).
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   /// How many rows can be pushed.
   [[nodiscard]] int rows() const noexcept { return rows_; }
+  /// How many modes.
   [[nodiscard]] int modes() const noexcept { return modes_; }
+  /// How many microphones.
   [[nodiscard]] int mics() const noexcept { return mics_; }
   /// How many blocks the pass runs ahead, 0 or 1.
   [[nodiscard]] int ahead() const noexcept { return ahead_; }
@@ -396,8 +402,9 @@ class LiveBlocks {
   /// Every push into the modes, on one thread, after a block's last push: the modes stand at its end, and the
   /// next block begins anew from there. Then position(), velocity() and energy() tell of now.
   void settle() noexcept BDSM_NONBLOCKING;
-  /// Mode n's place [m] and speed [m/s], after settle() or before the first block.
+  /// Mode n's place [m], after settle() or before the first block.
   [[nodiscard]] double position(int n) const noexcept { return *column_of(n, live_blocks_detail::kQ); }
+  /// ... and its speed [m/s].
   [[nodiscard]] double velocity(int n) const noexcept { return *column_of(n, live_blocks_detail::kV); }
   /// The modes' energy [J] there. O(modes).
   [[nodiscard]] double energy() const noexcept {
@@ -410,10 +417,13 @@ class LiveBlocks {
   // The modes' side: the pass for the next block
   // =========================================================================================================
 
+  /// How many bands of modes.
   [[nodiscard]] int bands() const noexcept { return static_cast<int>(band_.size()); }
+  /// How many units, all bands together.
   [[nodiscard]] int units() const noexcept { return static_cast<int>(unit_.size()); }
   /// The band of unit p. The units of a band follow each other.
   [[nodiscard]] int band_of(int p) const noexcept { return unit_[at(p)].band; }
+  /// How many units band b has.
   [[nodiscard]] int units_of_band(int b) const noexcept { return band_[at(b)].units; }
   /// Multiply-adds of unit p in a block, some: for sharing the units out.
   [[nodiscard]] int cost_of(int p) const noexcept {
@@ -512,25 +522,77 @@ class LiveBlocks {
   [[nodiscard]] const LiveBlockAudit& audit() const noexcept { return audit_; }
 
  private:
-  static constexpr std::size_t kB = live_blocks_detail::kB;
+  static constexpr std::size_t kB = live_blocks_detail::kB;  ///< samples in a block, as a size
+  /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
   /// Which of the two places a block's numbers have: they are needed for two blocks at most.
   static constexpr std::size_t slot(std::int64_t block) noexcept {
     return static_cast<std::size_t>(block & 1);
   }
 
-  /// A unit's books.
+  /// A unit's books of one block [J].
   struct Books {
-    double before = 0.0, after = 0.0, lost = 0.0;
+    double before = 0.0;  ///< its modes' energy at the block's start
+    double after = 0.0;   ///< and at its end
+    double lost = 0.0;    ///< what they lost in between
   };
-  /// The sizes that a board makes.
+
+  // -- Building ---------------------------------------------------------------------------------------------
+
+  /// How much of everything a board makes.
   struct Sizes {
-    std::size_t units = 0, columns = 0, reach = 0, weights = 0, share = 0;
-    std::size_t patterns = 0, panels = 0, row_weights = 0;
-    la::SymmetricStrips strips;
-    int listening = 0;
+    la::SymmetricStrips strips;   ///< the tables' and the products' layout
+    int listening = 0;            ///< listening rows, filled up
+    std::size_t rows = 0;         ///< rows, filled up
+    std::size_t mics = 0;         ///< microphones
+    std::size_t lags = 0;         ///< tables M_d
+    std::size_t bands = 0;        ///< bands of modes
+    std::size_t patterns = 0;     ///< filled up, over all bands
+    std::size_t panels = 0;       ///< RowPanels
+    std::size_t row_weights = 0;  ///< numbers in them
+    std::size_t units = 0;        ///< units of modes
+    std::size_t columns = 0;      ///< numbers in their columns
+    std::size_t reach = 0;        ///< numbers of their free speeds
+    std::size_t weights = 0;      ///< numbers in their panels
+    std::size_t share = 0;        ///< numbers of their shares
+    std::size_t scratch = 0;      ///< make_lags()'s
+
+    /// The rows and the listening rows, filled up.
+    [[nodiscard]] std::size_t heard() const noexcept { return rows + at(listening); }
+    /// What one sample's sums take (sums_at).
+    [[nodiscard]] std::size_t pending() const noexcept { return strips.answers() + at(listening); }
   };
-  static Sizes sizes(const LiveBoard& b) noexcept;
+  /// The sizes of a ready board with `ahead` blocks of look-ahead.
+  static Sizes sizes(const LiveBoard& b, int ahead) noexcept;
+  /// op(array, how many) for every array of the blocks: required_bytes() counts them, init() takes them.
+  template <class Op>
+  void each_array(const Sizes& z, Op&& op) noexcept {
+    // The modes: bands and units, their tables, their state.
+    op(band_, z.bands), op(row_panel_, z.panels), op(row_weight_, z.row_weights);
+    op(unit_, z.units), op(column_, z.columns), op(reach_, z.reach), op(weight_, z.weights);
+    // What a pass leaves on its way.
+    op(pattern_push_, z.patterns * kB), op(share_, z.share), op(band_sum_, z.bands * z.heard() * kB);
+    op(books_, z.units);
+    // What both sides exchange: two blocks of pushes, two of free speeds.
+    op(by_row_, 2 * z.rows * kB), op(free_, 2 * kB * z.heard());
+    // The samples' side.
+    op(by_sample_, 2 * kB * z.rows), op(sum_, 2 * kB * z.pending()), op(answer_, z.strips.answers());
+    op(lag_, z.lags * z.strips.numbers()), op(heard_lag_, z.lags * z.rows * at(z.listening));
+    op(now_, z.heard()), op(speed_, z.heard()), op(move_, z.rows), op(pressure_, z.mics);
+    op(scratch_, z.scratch);
+  }
+  /// Where the numbers of the next unit and the next panel go.
+  struct Next {
+    live_blocks_detail::Unit unit;  ///< the unit's places
+    std::size_t units = 0;          ///< units so far
+    std::size_t panels = 0;         ///< panels so far
+    std::size_t row_weights = 0;    ///< numbers in them
+    std::size_t patterns = 0;       ///< patterns so far
+  };
+  /// The places of band i and of its units, its rows' weights, and everything that its modes need.
+  void lay_out(const LiveBoard& b, int i, Next& next) noexcept;
+  /// Unit u's columns, free speeds and panels, for its modes of band x.
+  void fill(const LiveBoard& b, const LiveBand& x, const live_blocks_detail::Unit& u) noexcept;
 
   // -- Where things are -------------------------------------------------------------------------------------
 
@@ -555,7 +617,7 @@ class LiveBlocks {
 
   // -- The state --------------------------------------------------------------------------------------------
 
-  void fill(const LiveBoard& b, const LiveBand& x, const live_blocks_detail::Unit& u) noexcept;
+  /// Give mode n the place q and the speed v.
   void put(int n, double q, double v) noexcept;
   /// The rows' speeds as the modes have them now.
   void speeds_from_modes() noexcept BDSM_NONBLOCKING;
@@ -564,6 +626,7 @@ class LiveBlocks {
 
   // -- The modes' side --------------------------------------------------------------------------------------
 
+  /// prepare(b) with the pushes in place `from` (slot).
   void prepare(int b, std::size_t from) noexcept BDSM_NONBLOCKING;
   /// Unit p's modes through the block of pushes that prepare() has made ready.
   template <bool Audit>
@@ -714,7 +777,8 @@ class LiveBlocks {
   std::span<double> speed_;      ///< [heard]: the speeds at its start
   std::span<double> move_;       ///< [rows]: the last sample's change
   std::span<double> pressure_;   ///< [mics] [Pa]
-  LiveBlockAudit audit_;
+  LiveBlockAudit audit_;         ///< see audit()
+  std::span<double> scratch_;    ///< for init() alone
 };
 
 }  // namespace bdsm
