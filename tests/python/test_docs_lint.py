@@ -386,6 +386,20 @@ def test_a_completed_file_leaves_the_list(
     assert _run(capsys)[0] == 0
 
 
+def test_prune_takes_finished_files_off_the_list(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Claim: --prune takes out the complete file and the one that is gone, with the blank line of a
+    # folder that has none left, and leaves the others and the comments; what is left passes.
+    (repository / "core/done.hpp").write_text(GOOD)
+    (repository / lint.OLD_FILES).write_text(
+        "# old\n\ncore/done.hpp\ncore/old.hpp\n\nplugin/gone.cpp\n"
+    )
+    assert _run(capsys)[0] == 1
+    assert _run(capsys, "--prune")[0] == 0
+    assert (repository / lint.OLD_FILES).read_text() == "# old\n\ncore/old.hpp\n"
+
+
 def test_a_wrong_command_is_no_verdict(
     repository: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -393,5 +407,6 @@ def test_a_wrong_command_is_no_verdict(
     # root end with status 2, not with the 0 or 1 of a check that ran.
     assert lint.main(["--base", "nonsense"]) == 2
     assert lint.main(["core/none.hpp"]) == 2
+    assert lint.main(["--prune", "core/old.hpp"]) == 2
     monkeypatch.chdir(repository / "core")
     assert lint.main([]) == 2
