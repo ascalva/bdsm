@@ -970,6 +970,8 @@ All of this was put into the documents on 2026-12-23, except two things:
 
 - *CLAUDE.md's sentence on waking workers, and its copy in DESIGN.md (line 731), stay as they are.* They only have to
   change when the second group of threads is built. You will be asked for the exact wording then.
+  **Done on 2026-12-26:** you approved the wording, and both lines have it: "one worker wake per block on the audio
+  thread for each group of workers (a second group only with the live board, ADR-0012)".
 - *The corrections of the full board's spring* (DESIGN.md line 71, ADR-0004 3.3, ADR-0005 5.4 and risk 12) come with
   the full board's own work, on its branch.
 
