@@ -3,7 +3,8 @@
 //            after paced block on a real-time thread, with the threads that the plug-in would take; and what
 //            each block took of its period.
 // INVARIANT: it judges nothing: its one case is hidden ("[.live]") and reports; it reads no user's settings;
-//            blocks that are far behind end the program (status 4, or 3 for one without an end).
+//            it plays with no more threads than a program of ours may have in real time, and beside no other
+//            such program; blocks that are far behind end it (status 4, or 3 for one without an end).
 // ENFORCED:  review: the numbers.
 // SEE:       bench/bdsm_threads (the piano's jobs alone, without the plug-in around them);
 //            test_plugin_pool.cpp (whether the pool decides as it should); host_fixture.hpp (the audio
@@ -17,7 +18,9 @@
 //   BDSM_LIVE_MIDI     the performance, a MIDI file (tests/python/data/t19_dense.mid)
 //   BDSM_LIVE_S        how long [s] (20); a performance that is over begins again
 //   BDSM_LIVE_BLOCK    the host's block [samples] (256), at 48 kHz
-//   BDSM_LIVE_THREADS  the plug-in's thread setting ("auto")
+//   BDSM_LIVE_THREADS  the plug-in's thread setting ("auto"); more than six threads are refused, or seven
+//   with
+//                      those of a second group (run_guard.hpp)
 
 #include <algorithm>
 #include <atomic>
@@ -89,7 +92,11 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   settings.write(threads);
   const std::unique_ptr<EngineProcessor> proc = make_piano();
   proc->set_settings_file(settings.file());
-  proc->prepareToPlay(kRate, block);
+  bdsmtest::one_program_at_a_time("test_plugin [.live]");
+  proc->prepareToPlay(kRate, block);  // the workers are there now, asleep until a block wakes them
+  const bdsm::plugin::PoolPlan plan = proc->thread_report().plan;
+  INFO("threads \"" << threads << "\": " << plan.participants << " and " << plan.ahead << " beside them");
+  REQUIRE(bdsmtest::realtime_threads_fit(plan.participants + plan.ahead, plan.ahead > 0 ? 2 : 1));
   const auto blocks = static_cast<std::size_t>(seconds * kRate / block);
   const std::chrono::duration<double> period(block / kRate);
   std::vector<double> share(blocks);  // of its period that each block took

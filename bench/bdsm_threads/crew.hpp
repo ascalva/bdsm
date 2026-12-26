@@ -331,12 +331,10 @@ class Crew {
  public:
   using Pool = Team::Pool;
 
-  /// Whether a crew of `participants` and `beside` further workers may be made here: with a CPU for each of
-  /// them (a pure spin on fewer would not end), and never more of them than a program may have in real time.
+  /// Whether a crew of `participants` and `beside` further workers may be made here (run_guard.hpp's third
+  /// rule).
   [[nodiscard]] static bool fits(int participants, int beside = 0) {
-    const int all = std::max(participants, 1) + beside;
-    return all <= cores().topology().usable_cpus &&
-           all <= (beside > 0 ? bdsmtest::kMostInTwoGroups : bdsmtest::kMostRealtimeThreads);
+    return bdsmtest::realtime_threads_fit(std::max(participants, 1) + beside, beside > 0 ? 2 : 1);
   }
 
   /// `participants` of them (1: the caller alone), blocks every period_s seconds, the workers in `arm`; and

@@ -465,6 +465,7 @@ int main(int argc, char** argv) {
         "       bdsm_pools_claims --smoke\n");
     return 1;
   }
+  bdsmtest::one_program_at_a_time("bdsm_pools_claims");
   const double per_us = bdsmbench::Load::calibrate();
   std::printf(
       "bdsm_pools_claims: report-only; the typical scene, %d samples a block, efficiency cores 0-%d,\n"
