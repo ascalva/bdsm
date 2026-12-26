@@ -1,10 +1,11 @@
 #pragma once
 // -- Bench / bdsm_threads: the participants of one run, as a plug-in and its host make them -----------------
 // OBJECT:    Crew, one run's participants: a new real-time pool of P - 1 workers in their class, on macOS in
-//            a workgroup or in none (Arm), and the caller, a thread with a host audio thread's class that
-//            sleeps between blocks; run() paces blocks of audio over them and fills a BlockLog: each block's
-//            time, begin_block's, the last worker's join, participant 0's waits, the clock of its core, the
-//            process's CPU time, and the group of cores each participant ran each block on.
+//            a workgroup or in none (Arm), a second pool beside it where the run asks for one, and the
+//            caller, a thread with a host audio thread's class that sleeps between blocks; run() paces blocks
+//            of audio over them and fills a BlockLog: each block's time, begin_block's, the last worker's
+//            join, participant 0's waits, the clock of its core, the process's CPU time, and the group of
+//            cores each participant ran each block on.
 // INVARIANT: one crew per run: a pool keeps its placement from block to block, so a second run on it would
 //            repeat the first's; every block is timed from begin_block's first instruction to end_block's
 //            return, the caller's sleep and the clock's reading never inside; the caller sleeps before every
@@ -28,6 +29,11 @@
 //                  block that brings its stamps: a VST3 plug-in, and any at its start
 //   Arm::host      the workers in the caller's interval, given to the pool as a host gives it: an audio unit
 //   Arm::none      the workers in no workgroup: what the workgroup is worth
+//
+// A second pool stands for the live board's threads (ADR-0012 6.2). It is woken later in the block, by the
+// run's own work (begin_beside()), because macOS gives the cores away in the order of waking: the first
+// pool's workers then share the caller's cores and cache, and the second's get the others. It has a
+// workgroup of its own.
 //
 // Elsewhere than on macOS there are no workgroups (Arm::none alone), and where the system refuses the
 // real-time class (Linux without the privilege) both the workers and the caller are ordinary threads;
@@ -153,6 +159,19 @@ struct Placement {
   return out;
 }
 
+/// The share of a run's `blocks` blocks in which workers 1 .. `workers` of a second pool ran together in one
+/// group of performance cores, and not in the caller's.
+[[nodiscard]] inline double apart(const Tracks& tracks, int workers, int blocks) {
+  int n = 0;
+  for (int b = 0; b < blocks; ++b) {
+    const int home = tracks[1].group(b);
+    bool ok = home > 0 && home != tracks[0].group(b);
+    for (int w = 2; w <= workers; ++w) ok = ok && tracks[static_cast<std::size_t>(w)].group(b) == home;
+    n += ok ? 1 : 0;
+  }
+  return blocks > 0 ? static_cast<double>(n) / blocks : 0.0;
+}
+
 /// One run's blocks (run()'s record). Times in microseconds.
 struct BlockLog {
   std::vector<double> block_us;      ///< begin_block's start to end_block's return
@@ -166,6 +185,7 @@ struct BlockLog {
   double cpu_s = 0.0;   ///< the process's CPU time over the run, spinning included
   double wall_s = 0.0;  ///< the run's length, the sleeps included
   Placement where;      ///< the cores the threads ran on
+  double apart = 0.0;   ///< of a second pool: how often it had a group of cores to itself (apart())
 
   /// Room for n blocks, so that nothing allocates on the audio thread.
   void reserve(int n) {
@@ -189,78 +209,71 @@ struct BlockLog {
 // Crew
 // ===========================================================================================================
 
-/// One run's participants (the overview). Make it off the audio thread; its pool() is the executor to bind.
-/// Not copyable. Destroy it once nothing is bound to its pool: it stops the workers.
-class Crew {
+/// One pool of a crew: its workers, the workgroup they are in, and where they ran. The caller is its
+/// participant 0.
+class Team {
  public:
   using Pool = bdsm::pools::RealtimePool<bdsm::pools::TimedSpin>;  ///< the plug-in's pool
 
-  /// `participants` of them (1: the caller alone), blocks every period_s seconds, the workers in `arm`.
-  Crew(int participants, double period_s, Arm arm)
+  /// A pool for `participants`, whose workers are to be in `arm`. No thread yet.
+  Team(int participants, Arm arm)
       : participants_(participants),
-        period_s_(period_s),
         arm_(arm),
         spotter_(tracks_),
-        pool_(std::make_unique<Pool>(participants)) {
-    ready_ = start(bdsm::pools::ThreadClass::realtime);
-    if (ready_ || !kMayBeOrdinary) return;
-    // Refused: Linux without the privilege. Ordinary threads, workers and caller alike, on a fresh pool.
-    pool_ = std::make_unique<Pool>(participants);
-    realtime_ = false;
-    fault_ = "";
-    ready_ = start(bdsm::pools::ThreadClass::interactive);
-  }
-  ~Crew() {
+        pool_(std::make_unique<Pool>(participants)) {}
+  /// Ends the workers.
+  ~Team() {
     pool_->stop();
 #if defined(__APPLE__)
     (void)groups_.release();
-    if (host_ != nullptr) bdsm::pools::OsIntervalTraits::release(host_);
 #endif
   }
-  Crew(const Crew&) = delete;
-  Crew& operator=(const Crew&) = delete;
+  Team(const Team&) = delete;
+  Team& operator=(const Team&) = delete;
 
-  /// Every worker runs in its class, and has been told of its workgroup if the arm has one (run() checks at
-  /// its end that it was there: a worker joins the host's at its first block).
-  [[nodiscard]] bool ready() const noexcept { return ready_; }
-  /// The workers and the caller are real time.
-  [[nodiscard]] bool realtime() const noexcept { return realtime_; }
-  /// Why the crew is not ready() or its last run failed, for a message; empty where neither did.
-  [[nodiscard]] const char* fault() const noexcept { return fault_; }
-  [[nodiscard]] Pool& pool() noexcept { return *pool_; }
-
-  /// `blocks` blocks on a thread of the caller's class, each calling work(block) between begin_block and
-  /// end_block, into `log` (cleared first); before them kWarmBlocks that are paced alike and logged nowhere
-  /// (work's block is negative there): the threads find their cores, and the load's data its caches. False
-  /// where the system gave the caller no class or interval, a call of work returned false (the run stops
-  /// there), or a worker was outside the arm's workgroup at the end.
-  template <class Work>
-  [[nodiscard]] bool run(int blocks, Work&& work, BlockLog& log) {
-    log = BlockLog{};
-    log.reserve(blocks);
-    for (int p = 0; p < participants_; ++p) tracks_[static_cast<std::size_t>(p)].open(blocks);
-    bool ok = false;
-    std::thread caller([&] { ok = paced(blocks, work, log); });
-    caller.join();
-    pool_->quiesce();  // every worker out of the last block's jobs: its note is written
-    log.where = placement(tracks_, participants_, log.blocks);
-    if (ok && !grouped()) {
-      fault_ = "a worker was outside its workgroup";
-      ok = false;
-    }
-    return ok;
-  }
-  /// The blocks before the first logged one: 53 ms at 128 samples.
-  static constexpr int kWarmBlocks = 20;
-
- private:
-  /// Whether ordinary threads may stand in where the system refuses the real-time class.
+  /// The workers in class `cls` with blocks every period_s seconds, given the caller's class and the arm's
+  /// workgroup (host: the caller's, for Arm::host). False where the system refused any of it.
 #if defined(__APPLE__)
-  static constexpr bool kMayBeOrdinary = false;
+  bool start(bdsm::pools::ThreadClass cls, double period_s, os_workgroup_interval_t host) {
 #else
-  static constexpr bool kMayBeOrdinary = true;
+  bool start(bdsm::pools::ThreadClass cls, double period_s) {
 #endif
+    const int workers = participants_ - 1;
+    pool_->set_observer(&spotter_);
+#if defined(__APPLE__)
+    if (arm_ != Arm::none && workers > 0) {
+      if (groups_.prepare("bdsm_threads: the workers") != bdsm::Status::ok) return false;
+      if (pool_->set_groups(&groups_) != bdsm::Status::ok) return false;
+      if (arm_ == Arm::host) groups_.push(host);
+    }
+#endif
+    bdsm::pools::WorkerSetup setup;
+    setup.cls = cls;
+    setup.period_s = period_s;
+    if (pool_->start(setup, workers) != bdsm::Status::ok) return false;
+    if (cls != bdsm::pools::ThreadClass::realtime || workers == 0) return true;
+    return pool_->apply_caller_class(audio_class(period_s)) == bdsm::Status::ok &&
+           pool_->ready_workers() == workers;
+  }
+  /// A fresh pool in the place of one whose workers the system refused.
+  void renew() { pool_ = std::make_unique<Pool>(participants_); }
 
+  [[nodiscard]] Pool& pool() noexcept { return *pool_; }
+  [[nodiscard]] int participants() const noexcept { return participants_; }
+  /// Per participant, where it ran.
+  [[nodiscard]] Tracks& tracks() noexcept { return tracks_; }
+  /// Room for a run's blocks.
+  void open(int blocks) {
+    for (int p = 0; p < participants_; ++p) tracks_[static_cast<std::size_t>(p)].open(blocks);
+  }
+  /// The block due from tick `entry` to `end` is about to begin: its times for the workers' interval.
+  void stamp(std::uint64_t entry, std::uint64_t end) noexcept BDSM_NONBLOCKING {
+#if defined(__APPLE__)
+    if (groups_.wants_stamps()) pool_->set_block_timing(bdsm::pools::BlockTiming{entry, end});
+#else
+    (void)entry, (void)end;
+#endif
+  }
   /// Every worker is where the arm says, as the workers themselves last noted it.
   [[nodiscard]] bool grouped() const noexcept {
 #if defined(__APPLE__)
@@ -271,7 +284,14 @@ class Crew {
     return true;
 #endif
   }
+  /// The logged block of the pool's block `id` (Crew gives them ids from 1): below 0 in the warm-up.
+  [[nodiscard]] static int logged(std::uint64_t id) noexcept BDSM_NONBLOCKING {
+    return static_cast<int>(id) - 1 - kWarmBlocks;
+  }
+  /// The blocks before the first logged one: 53 ms at 128 samples.
+  static constexpr int kWarmBlocks = 20;
 
+ private:
   /// The pool's observer: on each worker, at each block's start, the core it runs on.
   class Spotter final : public bdsm::pools::PoolObserver {
    public:
@@ -289,37 +309,112 @@ class Crew {
    private:
     Tracks& tracks_;  ///< each worker writes its own
   };
-  /// The logged block of the pool's block `id` (paced() gives them ids from 1): below 0 in the warm-up.
-  [[nodiscard]] static int logged(std::uint64_t id) noexcept BDSM_NONBLOCKING {
-    return static_cast<int>(id) - 1 - kWarmBlocks;
+
+  int participants_;
+  Arm arm_;
+  Tracks tracks_;    ///< each participant's own, written on its thread
+  Spotter spotter_;  ///< writes the workers' tracks
+#if defined(__APPLE__)
+  bdsm::pools::Membership<> groups_;  ///< the workers' workgroups; outlives the pool's threads
+#endif
+  std::unique_ptr<Pool> pool_;  ///< last, so it goes first
+};
+
+/// One run's participants (the overview). Make it off the audio thread; its pool() is the executor to bind.
+/// Not copyable. Destroy it once nothing is bound to its pools: it stops the workers.
+class Crew {
+ public:
+  using Pool = Team::Pool;
+
+  /// `participants` of them (1: the caller alone), blocks every period_s seconds, the workers in `arm`; and
+  /// `beside` workers in a second pool, 0 for none.
+  Crew(int participants, double period_s, Arm arm, int beside = 0)
+      : period_s_(period_s), team_(participants, arm) {
+    if (beside > 0) beside_ = std::make_unique<Team>(beside + 1, arm);
+    ready_ = start(bdsm::pools::ThreadClass::realtime);
+    if (ready_ || !kMayBeOrdinary) return;
+    // Refused: Linux without the privilege. Ordinary threads, workers and caller alike, on fresh pools.
+    team_.renew();
+    if (beside_ != nullptr) beside_->renew();
+    realtime_ = false;
+    fault_ = "";
+    ready_ = start(bdsm::pools::ThreadClass::interactive);
+  }
+  ~Crew() {
+#if defined(__APPLE__)
+    beside_.reset();
+    team_.pool().stop();
+    if (host_ != nullptr) bdsm::pools::OsIntervalTraits::release(host_);
+#endif
+  }
+  Crew(const Crew&) = delete;
+  Crew& operator=(const Crew&) = delete;
+
+  /// Every worker runs in its class, and has been told of its workgroup if the arm has one (run() checks at
+  /// its end that it was there: a worker joins the host's at its first block).
+  [[nodiscard]] bool ready() const noexcept { return ready_; }
+  /// The workers and the caller are real time.
+  [[nodiscard]] bool realtime() const noexcept { return realtime_; }
+  /// Why the crew is not ready() or its last run failed, for a message; empty where neither did.
+  [[nodiscard]] const char* fault() const noexcept { return fault_; }
+  [[nodiscard]] Pool& pool() noexcept { return team_.pool(); }
+  /// The second pool, where there is one.
+  [[nodiscard]] Pool& beside() noexcept { return beside_->pool(); }
+
+  /// Wakes the second pool for the block under way: work() calls it, once a block, when it likes. True where
+  /// there is none.
+  bool begin_beside() noexcept BDSM_NONBLOCKING {
+    return beside_ == nullptr ||
+           beside_->pool().begin_block(block_, beside_->participants()) == bdsm::Status::ok;
   }
 
-  /// The pool started in class `cls`, its workers given the caller's class and the arm's workgroup.
-  bool start(bdsm::pools::ThreadClass cls) {
-    const bool ok = try_start(cls);
-    if (!ok) fault_ = "the system refused the workers, their class or their workgroup";
+  /// `blocks` blocks on a thread of the caller's class, each calling work(block) between begin_block and
+  /// end_block, into `log` (cleared first); before them kWarmBlocks that are paced alike and logged nowhere
+  /// (work's block is negative there): the threads find their cores, and the load's data its caches. False
+  /// where the system gave the caller no class or interval, a call of work returned false (the run stops
+  /// there), or a worker was outside the arm's workgroup at the end.
+  template <class Work>
+  [[nodiscard]] bool run(int blocks, Work&& work, BlockLog& log) {
+    log = BlockLog{};
+    log.reserve(blocks);
+    team_.open(blocks);
+    if (beside_ != nullptr) beside_->open(blocks);
+    bool ok = false;
+    std::thread caller([&] { ok = paced(blocks, work, log); });
+    caller.join();
+    team_.pool().quiesce();  // every worker out of the last block's jobs: its note is written
+    log.where = placement(team_.tracks(), team_.participants(), log.blocks);
+    if (beside_ != nullptr) {
+      beside_->pool().quiesce();
+      log.apart = apart(beside_->tracks(), beside_->participants() - 1, log.blocks);
+    }
+    if (ok && !(team_.grouped() && (beside_ == nullptr || beside_->grouped()))) {
+      fault_ = "a worker was outside its workgroup";
+      ok = false;
+    }
     return ok;
   }
-  bool try_start(bdsm::pools::ThreadClass cls) {
-    const int workers = participants_ - 1;
-    pool_->set_observer(&spotter_);
+  static constexpr int kWarmBlocks = Team::kWarmBlocks;
+
+ private:
+  /// Whether ordinary threads may stand in where the system refuses the real-time class.
+#if defined(__APPLE__)
+  static constexpr bool kMayBeOrdinary = false;
+#else
+  static constexpr bool kMayBeOrdinary = true;
+#endif
+
+  /// The pools started in class `cls`.
+  bool start(bdsm::pools::ThreadClass cls) {
 #if defined(__APPLE__)
     if (host_ == nullptr) host_ = bdsm::pools::OsIntervalTraits::create("bdsm_threads: the host");
-    if (host_ == nullptr) return false;
-    if (arm_ != Arm::none && workers > 0) {
-      if (groups_.prepare("bdsm_threads: the workers") != bdsm::Status::ok) return false;
-      if (pool_->set_groups(&groups_) != bdsm::Status::ok) return false;
-      if (arm_ == Arm::host) groups_.push(host_);
-    }
+    const bool ok = host_ != nullptr && team_.start(cls, period_s_, host_) &&
+                    (beside_ == nullptr || beside_->start(cls, period_s_, host_));
+#else
+    const bool ok = team_.start(cls, period_s_) && (beside_ == nullptr || beside_->start(cls, period_s_));
 #endif
-    bdsm::pools::WorkerSetup setup;
-    setup.cls = cls;
-    setup.period_s = period_s_;
-    if (pool_->start(setup, workers) != bdsm::Status::ok) return false;
-    if (cls != bdsm::pools::ThreadClass::realtime) return true;
-    if (workers == 0) return true;
-    return pool_->apply_caller_class(audio_class(period_s_)) == bdsm::Status::ok &&
-           pool_->ready_workers() == workers;
+    if (!ok) fault_ = "the system refused the workers, their class or their workgroup";
+    return ok;
   }
 
   /// run()'s thread: the caller (the overview's table).
@@ -327,7 +422,7 @@ class Crew {
   bool paced(int blocks, Work& work, BlockLog& log) {
     fault_ = "the system refused the caller its class or its interval";
     if (realtime_ && !take_class(audio_class(period_s_))) {
-      if (participants_ > 1 || !kMayBeOrdinary) return false;
+      if (team_.participants() > 1 || beside_ != nullptr || !kMayBeOrdinary) return false;
       realtime_ = false;  // no worker to be unlike: an ordinary caller, and the report says so
     }
 #if defined(__APPLE__)
@@ -359,17 +454,21 @@ class Crew {
       due += period;
 #if defined(__APPLE__)
       const bool cycle = bdsm::pools::OsIntervalTraits::start(host_, entry, entry + period) == 0;
-      if (groups_.wants_stamps()) pool_->set_block_timing(bdsm::pools::BlockTiming{entry, entry + period});
-#else
-      (void)entry;
 #endif
-      tracks_[0].note(b, cpu_now());
+      team_.stamp(entry, entry + period);
+      const int cpu_index = cpu_now();
+      team_.tracks()[0].note(b, cpu_index);
+      if (beside_ != nullptr) {
+        beside_->stamp(entry, entry + period);
+        beside_->tracks()[0].note(b, cpu_index);
+      }
       // 2. The block.
       const std::uint64_t t0 = watch.now();
-      ok = pool_->begin_block(++block_, participants_) == bdsm::Status::ok;
+      ok = team_.pool().begin_block(++block_, team_.participants()) == bdsm::Status::ok;
       const std::uint64_t t1 = watch.now();
       ok = ok && work(b);
-      pool_->end_block();
+      team_.pool().end_block();
+      if (beside_ != nullptr) beside_->pool().end_block();
       const std::uint64_t t2 = watch.now();
 #if defined(__APPLE__)
       if (cycle) (void)bdsm::pools::OsIntervalTraits::finish(host_);
@@ -377,12 +476,12 @@ class Crew {
       // 3. Its record, and the clock its core still runs at.
       if (b < 0) continue;
       log.chain_us.push_back(core_clock_us(watch));
-      const bdsm::pools::BlockStats& s = pool_->last_block();
+      const bdsm::pools::BlockStats& s = team_.pool().last_block();
       log.block_us.push_back(watch.us(t0, t2));
       log.begin_us.push_back(watch.us(t0, t1));
       log.wait_us.push_back(1e6 * s.p0.total_s);
-      if (participants_ > 1) {
-        if (s.joined == participants_ - 1)
+      if (team_.participants() > 1) {
+        if (s.joined == team_.participants() - 1)
           log.last_join_us.push_back(1e6 * s.last_join_s);
         else
           ++log.missing;
@@ -401,20 +500,16 @@ class Crew {
   /// The least a caller sleeps before a block that is already late: 200 us, long enough to block.
   static constexpr double kRestS = 200e-6;
 
-  int participants_;
   double period_s_;
-  Arm arm_;
   bool realtime_ = true;
   bool ready_ = false;
   const char* fault_ = "";   ///< fault()
-  std::uint64_t block_ = 0;  ///< the pool's last block id
-  Tracks tracks_;            ///< each participant's own, written on its thread
-  Spotter spotter_;          ///< writes the workers' tracks
+  std::uint64_t block_ = 0;  ///< the pools' last block id
 #if defined(__APPLE__)
-  bdsm::pools::Membership<> groups_;        ///< the workers' workgroups; outlives the pool's threads
   os_workgroup_interval_t host_ = nullptr;  ///< the caller's own interval
 #endif
-  std::unique_ptr<Pool> pool_;  ///< last, so it goes first
+  Team team_;                     ///< the first pool
+  std::unique_ptr<Team> beside_;  ///< the second; null: none
 };
 
 }  // namespace bdsmbench

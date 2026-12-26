@@ -270,7 +270,9 @@ TEST_CASE("ahead job: all of it by the workers, or all of it by the caller", "[a
   Work work(6, 7), twin(6, 7);
   const int units = static_cast<int>(work.ran.size());
   Job j(work, 3);
+  bdsmtest::Watchdog dog("ahead job, all by one side", [](std::FILE*) {});
   const auto round = [&](int cap, bool wait) {
+    dog.tick();
     work.feed(0.5), twin.feed(0.5);
     const Status s = j.job.open(cap);
     while (wait && !j.job.done()) std::this_thread::yield();
@@ -343,7 +345,9 @@ TEST_CASE("ahead job: the caller's floating-point control on every thread", "[ah
   REQUIRE(j.job.bind<HookedSpinWait>(ex) == Status::ok);
   REQUIRE(ex.begin_block(1, 2) == Status::ok);
   bool same = true;
+  bdsmtest::Watchdog dog("ahead job, floating-point control", [&ex](std::FILE* f) { ex.dump(f); });
   for (int r = 0; r < 200; ++r) {
+    dog.tick();
     const double x = 1e-3 * (r * 37 % 1000);
     work.feed(x), twin.feed(x);
     REQUIRE(j.job.open(2) == Status::ok);

@@ -330,7 +330,8 @@ void LiveBlocks::restart() noexcept BDSM_NONBLOCKING {
   next_ = block_ = 0;
   m_ = 0;
   passed_ = false;
-  for (double& x : sum_) x = 0.0;
+  for (std::span<double> sums : {soon_, later_})
+    for (double& x : sums) x = 0.0;
 }
 
 /// One block of pushes after the other, as the passes would have taken them.

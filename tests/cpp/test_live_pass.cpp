@@ -1,7 +1,7 @@
-// -- Tests / LivePass: the live board's two groups of threads give the bits of one thread -------------------
-// OBJECT:    the tests of bdsm/assemblies/live_pass.hpp: a live board whose passes other threads do, on the
-//            tests' pool with its disturbances and on the engine's own offline pool, held against the same
-//            board on one thread, sample by sample.
+// -- Tests / LivePass, LiveSums: the live board's two groups of threads give the bits of one thread ---------
+// OBJECT:    the tests of bdsm/assemblies/live_pass.hpp: a live board whose passes one pool does and whose
+//            later sums another, on the tests' pools with their disturbances and on the engine's own offline
+//            pools, held against the same board on one thread, sample by sample.
 // INVARIANT: both boards get the same pushes, which follow from how their rows move, as a string's do: so a
 //            wrong bit anywhere spreads to everything after it.
 // ENFORCED:  by construction.
@@ -36,6 +36,7 @@ using bdsm::LiveBlockAudit;
 using bdsm::LiveBlocks;
 using bdsm::LiveBoard;
 using bdsm::LivePass;
+using bdsm::LiveSums;
 using bdsm::Status;
 using bdsmtest::MadeLive;
 using bdsmtest::pool::HookedParkWait;
@@ -66,16 +67,21 @@ struct Blocks {
   }
 };
 
-/// The samples of `samples` samples on both boards, the passes of one by ex's workers. The host's buffers
-/// have 1 to 90 samples, each with a cap of its own; in between the state is read, now and then.
+/// `samples` samples on two boards, one on one thread, the other with its passes on ex's workers and its sums
+/// on those of `strings`. The host's buffers have 1 to 90 samples, with caps of their own; between two blocks
+/// the state is read, now and then.
 template <class Wait>
-void against_one_thread(bdsm::rt::Executor& ex, unsigned seed, int samples) {
+void against_one_thread(bdsm::rt::Executor& ex, bdsm::rt::Executor& strings, unsigned seed, int samples) {
   const Made made(seed);
   Blocks one(made.board), many(made.board);
-  bdsm::HeapArena memory(LivePass::required_bytes(many.blocks, ex.max_participants()));
+  bdsm::HeapArena memory(LivePass::required_bytes(many.blocks, ex.max_participants()) +
+                         LiveSums::required_bytes(many.blocks, strings.max_participants()));
   LivePass pass;
+  LiveSums sums;
   REQUIRE(pass.init(memory, many.blocks, ex.max_participants()) == Status::ok);
+  REQUIRE(sums.init(memory, many.blocks, strings.max_participants()) == Status::ok);
   REQUIRE(pass.bind<Wait>(ex) == Status::ok);
+  REQUIRE(sums.bind<Wait>(strings) == Status::ok);
 
   const auto rows = static_cast<std::size_t>(made.board.rows());
   std::vector<double> a(rows), b(rows), f(rows);
@@ -84,15 +90,20 @@ void against_one_thread(bdsm::rt::Executor& ex, unsigned seed, int samples) {
   std::uint64_t buffer = 0;
   bool same = true;
   bdsmtest::Watchdog dog("live pass", [](std::FILE*) {});
+  const auto cap_of = [&rng](const bdsm::rt::Executor& x) {
+    return 1 + static_cast<int>(rng() % static_cast<unsigned>(x.max_participants()));
+  };
   for (int k = 0; k < samples;) {
     dog.tick();
-    const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(ex.max_participants()));
+    const int cap = cap_of(ex), strings_cap = cap_of(strings);
     REQUIRE(ex.begin_block(++buffer, ex.max_participants()) == Status::ok);
+    REQUIRE(strings.begin_block(buffer, strings.max_participants()) == Status::ok);
     if (pass.job().is_open()) REQUIRE(pass.ask(cap) == Status::ok);
     for (const int end = std::min(samples, k + 1 + static_cast<int>(rng() % 90)); k < end; ++k) {
       if (k % kB == 0) {
         const bool audit = (k / kB) % 3 != 0, edge = k % 97 == 0;
         if (edge && k > 0) {  // the state is read at a block's edge, and both go on from there
+          sums.finish();
           pass.settle();
           one.blocks.settle();
           for (int n = 0; n < made.board.modes(); ++n)
@@ -112,18 +123,20 @@ void against_one_thread(bdsm::rt::Executor& ex, unsigned seed, int samples) {
         }
       }
       one.blocks.free_moves(a.data());
-      many.blocks.free_moves(b.data());
+      sums.free_moves(b.data());
       for (std::size_t j = 0; j < rows; ++j) f[j] = 0.1 * g(rng) - 5.0 * a[j];
-      one.blocks.push(f.data());
-      many.blocks.push(f.data());
+      one.blocks.push<true>(f.data());
+      REQUIRE(sums.push<true>(f.data(), strings_cap) == Status::ok);
       same = same && a == b;
       for (int j = 0; j < made.board.rows(); ++j) same = same && one.blocks.flow(j) == many.blocks.flow(j);
       for (int j = 0; j < made.board.mics(); ++j)
         same = same && one.blocks.pressure(j) == many.blocks.pressure(j);
     }
     ex.end_block();
+    strings.end_block();
     REQUIRE(same);
   }
+  sums.finish();
   pass.settle();
 }
 
@@ -132,25 +145,30 @@ constexpr int kSamples = kTsan ? 400 : 6000;
 }  // namespace
 
 // Claim (ADR-0012's test 8, for the board): the rows, the microphones, the state and the energy's books are
-// those of one thread to the last bit, for 1 to 8 threads that come late, stay away, stop and hesitate, with
-// buffers that end anywhere.
+// those of one thread to the last bit, for 1 to 5 threads in the board's group and 1 to 4 in the strings',
+// which come late, stay away, stop and hesitate, with buffers that end anywhere.
 TEST_CASE("live pass: the bits of one thread, with workers that come and go", "[live_pass][tsan]") {
-  for (int p = 1; p <= bdsmtest::pool::max_spin_p(); ++p) {
-    CAPTURE(p);
-    TestPool<HookedSpinWait> ex({.workers = p - 1, .controls = bdsmtest::pool::all_controls(50U + p)});
-    against_one_thread<HookedSpinWait>(ex, 20U + p, kSamples);
+  const int cores = bdsmtest::pool::max_spin_p();
+  for (int p = 1; p <= std::min(cores, 5); ++p) {
+    const int q = std::clamp(cores - p + 1, 1, 4);  // both groups together never more than the cores
+    CAPTURE(p, q);
+    TestPool<HookedSpinWait> board({.workers = p - 1, .controls = bdsmtest::pool::all_controls(50U + p)});
+    TestPool<HookedSpinWait> strings({.workers = q - 1, .controls = bdsmtest::pool::all_controls(70U + p)});
+    against_one_thread<HookedSpinWait>(board, strings, 20U + p, kSamples);
   }
 }
 
 // Claim: the same on waits that park, and on the engine's own offline pool.
 TEST_CASE("live pass: the same on threads that park", "[live_pass][tsan]") {
   {
-    TestPool<HookedParkWait> ex({.workers = 3, .controls = bdsmtest::pool::all_controls(60)});
-    against_one_thread<HookedParkWait>(ex, 31, kSamples / 2);
+    TestPool<HookedParkWait> board({.workers = 3, .controls = bdsmtest::pool::all_controls(60)});
+    TestPool<HookedParkWait> strings({.workers = 2, .controls = bdsmtest::pool::all_controls(61)});
+    against_one_thread<HookedParkWait>(board, strings, 31, kSamples / 2);
   }
-  bdsm::pools::OfflinePool ex(4);
-  REQUIRE(ex.start(bdsm::pools::WorkerSetup{}, 3) == Status::ok);
-  against_one_thread<bdsm::pools::OfflinePool::Wait>(ex, 32, kSamples / 2);
+  bdsm::pools::OfflinePool board(4), strings(3);
+  REQUIRE(board.start(bdsm::pools::WorkerSetup{}, 3) == Status::ok);
+  REQUIRE(strings.start(bdsm::pools::WorkerSetup{}, 2) == Status::ok);
+  against_one_thread<bdsm::pools::OfflinePool::Wait>(board, strings, 32, kSamples / 2);
 }
 
 // Claim: blocks without look-ahead have no pass that could be done meanwhile, and are refused; so are blocks
