@@ -1,49 +1,64 @@
 #pragma once
-// Case bank for M3 (ADR-0002 step I7; gaps B20, B22, B23; DESIGN.md "Case and action noise").
+// -- Assemblies / Case bank: the piano's case as a bank of modes, drawn by lot from a seed ------------------
+// OBJECT:    the case of the piano (the keybed under the keys, the action's rail, the lyre that holds the
+//            pedals) as one set of damped modes: what a case is made from (CaseBankSpec), what comes out
+//            (CaseDescription: each mode's pitch, loss and mass, how strongly it answers where the action
+//            strikes, how loud each microphone hears it), and the ModalBank that plays it (init_case_bank).
+// INVARIANT: one specification gives one case; its modes lie in order between min_freq_hz and max_freq_hz; a
+//            contact weight is at most sqrt(2) in size; generating a case allocates nothing beyond the arena
+//            that case_bank_alloc is given. The case is not coupled to the soundboard.
+// ENFORCED:  test: test_case_noise.cpp's cases that begin with "Case bank:": the modes, ports and weights
+//            against the formulas below; one seed twice, the refusals, the sizes; the ModalBank against its
+//            description; the sleep energy against the loudest sound a case with that energy can make.
+// SEE:       case_bank.cpp (how the modes are drawn, and why the sleep energy is safe); case_noise.hpp (the
+//            impacts that strike this bank); board_standin.hpp (the frame of the microphones);
+//            modal_bank.hpp (the bank itself); ADR-0002, its gaps B20 (the case and the action's noise),
+//            B22 (the microphones) and B23 (when a bank may sleep).
 //
-// One placeholder modal resonator for the case (keybed, action rail and pedal lyre in one
-// modal set) that the action impactors (case_noise.hpp) strike, with radiation weights for
-// the board stand-in's virtual mics. It is not coupled to the board: the rim coupling waits
-// for M10 (ADR-0002 question 7), so the bank has no rim ports. Every value is a placeholder
-// until M10 adds a case table (spec map B20).
+// Overview. A key that reaches its bed, a hammer that falls back onto its rail, a pedal that meets its stop:
+// each of them knocks on the case, and one hears it under the notes. BDSM computes the knock instead of
+// playing a sample of one: case_noise.hpp lets a small mass land on felt, and the case that it strikes
+// answers with the modes described here.
 //
-// Modes (deterministic: splitmix64 from `seed`, a fixed draw order per mode, below):
-//   frequency  f_n = f_lo (f_hi / f_lo)^u_n, u_n = (n + 1/2 + freq_jitter xi_n) / N with
-//              xi_n in [-1/2, 1/2): log-spaced, each moved inside its own log step, so the
-//              modes stay in [f_lo, f_hi] and in order;
-//   loss       eta_n = loss_low + (loss_high - loss_low) log(f_n / f_lo) / log(f_hi / f_lo),
-//              decay sigma_n = pi eta_n f_n (T60 = 2.2 / (eta_n f_n));
-//   mass       modal_mass_kg for every mode (shapes of unit mean square);
-//   order      j_n = max(1, round(max_order sqrt(f_n / f_hi))): the spatial order along the
-//              keyboard grows like a beam's, sqrt(f);
-//   shapes     along the keyboard, y in [0, 1] from A0's key centre to C8's,
-//                phi_n(y) = a_n sqrt(2) cos(pi j_n y + theta_n)
-//              with a participation a_n in [participation_min, 1) and a phase theta_n in
-//              [0, 2 pi) drawn per mode for the keybed and for the action rail; the lyre port
-//              takes a_n sqrt(2) cos(theta_n) from its own pair.
-// Ports: [keybed_0 .. keybed_K-1 | rail_0 .. rail_R-1 | lyre], keybed port i at y = i / (K - 1)
-// and rail port i at y = i / (R - 1) (one rail port sits at y = 1/2). A key's impact point
-// interpolates linearly between the two ports around its y (spec map B20).
+// Nobody has measured this case. Until it has a table of its own (milestone M10), its modes are drawn by lot
+// within ranges that ADR-0002 sets: 64 modes from 80 Hz to 4 kHz with loss factors of 0.02 to 0.05. The
+// numbers are placeholders, the physics is not: a table of real modes will take their place and nothing else
+// will change. The coupling to the soundboard through the rim waits for the same milestone (ADR-0002,
+// question 7).
 //
-// Radiation (B22): each mode radiates as a compact baffled source of volume acceleration
-// S_n a_n from the case's acoustic centre c (an offset from the plate centre in the board
-// stand-in's frame, board_standin.hpp). A mic at distance r_m = |mic_m - c| hears, after the
-// delay r_m / c_air,
+// The modes. Mode n of N (n = 0, 1, ...) has draws of its own from the seed: xi, a, theta, b, s and D.
 //
-//   p_m(t) = sum_n rad_accel(m, n) a_n(t),   rad_accel(m, n) = rho_0 S_n D_mn / (2 pi r_m),
+//   pitch   f = f_lo (f_hi / f_lo)^u,  u = (n + 1/2 + freq_jitter xi) / N,  xi in [-1/2, 1/2). The modes
+//           share the range in even steps of log f, and each stays inside its own step.
+//   loss    the loss factor eta goes evenly with log f, from loss_low at f_lo to loss_high at f_hi. The mode
+//           dies away at the rate sigma = pi eta f [1/s], by 60 dB in 2.2 / (eta f) seconds.
+//   mass    modal_mass_kg, the same for all.
+//   order   j = max(1, round(max_order sqrt(f / f_hi))), the half waves of its shape along the keyboard. A
+//           beam's pitch grows with the square of its half waves, so their number with the root of f.
+//   shape   phi(y) = a sqrt(2) cos(pi j y + theta), y from 0 at A0's key to 1 at C8's. The wave alone has a
+//           mean square of 1; a in [participation_min, 1) says how much this part of the case takes part in
+//           the mode, theta in [0, 2 pi) where the wave begins. Keybed, rail and lyre have a and theta each.
 //
-// a_n the modal acceleration, S_n = s_n b_n radiating_area_m2 with a sign s_n and a factor
-// b_n in [participation_min, 1), and a directivity D_mn in [1/2, 1) per mic. A compact source
-// has no quadrature part, so there is no velocity term (the board's rad_vel is zero here).
-// The default mics are the board stand-in's default pair, so A5 can mix both into one bus.
+// The ports, the points where the action strikes. The weight of a mode at a port is its shape there:
 //
-// Draw order per mode n (each a uniform in [0, 1) from splitmix64 seeded with seed + n times
-// the golden-ratio increment): xi, keybed a, keybed theta, rail a, rail theta, lyre a, lyre
-// theta, radiation b, radiation sign, then D for each of kMaxMics mics (all of them, so the
-// draws do not depend on mic_count).
+//   ports                    where                                  who strikes
+//   keybed_0 .. keybed_K-1   y = i / (K - 1)                        the keys, on the punchings
+//   rail_0 .. rail_R-1       y = i / (R - 1), or 1/2 if R is 1      the hammers, on their way back
+//   lyre                     one point, a sqrt(2) cos(theta)        the pedals, on their stops
 //
-// Generation allocates nothing: case_bank_alloc sizes the description from an arena at plan
-// time and case_bank_generate fills it.
+// A key lies between two ports and strikes both, each by its distance (case_noise.hpp).
+//
+// The sound. Each mode moves air like a small source: what counts far away is only how fast the moved volume
+// accelerates. Microphone m, at the distance r_m from the case's centre, hears after the time r_m / c the
+// pressure
+//
+//   p_m = sum_n rad_accel(m, n) (acceleration of mode n),   rad_accel(m, n) = rho s b S D_m / (2 pi r_m)
+//
+// with rho the density of air, S the radiating area, s = +1 or -1 whether the mode pushes the air out or
+// draws it in first, b in [participation_min, 1) its share of the area, and D_m in [1/2, 1) how much of the
+// sound goes towards this microphone. A small source has no part that goes with the velocity, as the
+// soundboard has (its rad_vel). The default microphones are the soundboard's default pair, so that both can
+// sound into one output.
 
 #include <cstddef>
 #include <cstdint>
@@ -57,151 +72,186 @@
 
 namespace bdsm {
 
-struct CaseBankSpec {
-  static constexpr int kMaxModes = 256;
-  static constexpr int kMaxKeybedPorts = 8;
-  static constexpr int kMaxRailPorts = 8;
-  static constexpr int kMaxMics = BoardStandinSpec::kMaxMics;
+// ===========================================================================================================
+// What a case is made from
+// ===========================================================================================================
 
-  int modes = 64;
-  double min_freq_hz = 80.0;
-  double max_freq_hz = 4000.0;
-  double freq_jitter = 0.5;  ///< move of each mode in log steps, in [0, 1)
-  double loss_low = 0.02;    ///< eta at min_freq_hz
-  double loss_high = 0.05;   ///< eta at max_freq_hz
-  double modal_mass_kg = 60.0;
-  /// 4-8 points along the keybed (B20). Each port costs about 2 multiply-adds per mode and sample
-  /// (the bank's flows), so the default stays near the bottom of that range.
+/// What a case is made from. The defaults are placeholders: the number of modes, their range and their losses
+/// are ADR-0002's (gap B20), the others are chosen. Each field says what invalid_field() accepts.
+struct CaseBankSpec {
+  static constexpr int kMaxModes = 256;                        ///< the most modes
+  static constexpr int kMaxKeybedPorts = 8;                    ///< the most points along the keybed
+  static constexpr int kMaxRailPorts = 8;                      ///< the most points along the action's rail
+  static constexpr int kMaxMics = BoardStandinSpec::kMaxMics;  ///< as many microphones as the board has
+
+  // -- The modes --------------------------------------------------------------------------------------------
+  int modes = 64;               ///< how many, 1 to kMaxModes
+  double min_freq_hz = 80.0;    ///< the low end of their range [Hz], above 0
+  double max_freq_hz = 4000.0;  ///< its high end [Hz], above min_freq_hz
+  double freq_jitter = 0.5;     ///< how far a mode may stray in its step of log f, in [0, 1): 0 not at all
+  double loss_low = 0.02;       ///< the loss factor eta at min_freq_hz, in (0, 1)
+  double loss_high = 0.05;      ///< the loss factor at max_freq_hz, in (0, 1)
+  double modal_mass_kg = 60.0;  ///< every mode's mass [kg], above 0
+
+  // -- Where the action strikes -----------------------------------------------------------------------------
+  /// Points along the keybed, 2 to kMaxKeybedPorts. ADR-0002 asks for four to eight. Each costs about two
+  /// multiply-adds per mode and sample (the bank's flows), so the default stays near the lower end.
   int keybed_ports = 6;
-  int rail_ports = 3;  ///< points along the action's rail (backcheck and rest rail)
-  int max_order = 6;   ///< spatial order j along the keyboard at max_freq_hz
-  double participation_min = 0.2;
-  double radiating_area_m2 = 0.05;  ///< S scale: a case's net volume velocity is a small share of its area
-  /// The case's acoustic centre from the plate centre, in the board stand-in's frame (x along
-  /// the strings, z the board normal away from the lid): under the keyboard, in front of the
-  /// plate and a little below it.
+  int rail_ports = 3;              ///< points along the rail (backchecks, rest rail), 1 to kMaxRailPorts
+  int max_order = 6;               ///< half waves along the keyboard at max_freq_hz, 1 to 64
+  double participation_min = 0.2;  ///< the least a part of the case takes part in a mode, in (0, 1]
+
+  // -- The sound --------------------------------------------------------------------------------------------
+  /// The area S that moves air [m^2], 0 or more. Small beside the case itself: most of what one part of it
+  /// pushes out, another draws in.
+  double radiating_area_m2 = 0.05;
+  /// The middle of the sound, seen from the middle of the soundboard [m]: under the keyboard, in front of the
+  /// plate and a little below it. The frame is board_standin.hpp's: x along the strings, z away from the lid.
   double centre_dx_m = -1.45;
-  double centre_dy_m = 0.0;
-  double centre_z_m = 0.15;
-  int mic_count = 2;
-  /// The board stand-in's default pair (BoardStandinSpec{}.mics); copy_board_mics() copies
-  /// another board's.
+  double centre_dy_m = 0.0;  ///< the same across the strings [m]
+  double centre_z_m = 0.15;  ///< the same below the plate [m]
+  int mic_count = 2;         ///< microphones in use, 1 to kMaxMics
+  /// Where they stand, in the same frame [m], at least 1 cm from the centre. The board's default pair;
+  /// copy_board_mics() takes another board's.
   VirtualMicSpec mics[kMaxMics] = {{0.35, -0.40, 2.5}, {0.05, 0.45, 2.5}, {}, {}};
-  double air_density_kg_m3 = 1.204;
-  double sound_speed_m_s = 343.0;
-  std::uint64_t seed = 0x6361736562616E6Bull;  ///< "casebank"
+  double air_density_kg_m3 = 1.204;  ///< of air at 20 C [kg/m^3], above 0
+  double sound_speed_m_s = 343.0;    ///< in the same air [m/s], above 0
+
+  std::uint64_t seed = 0x6361736562616E6Bull;  ///< which case is drawn: "casebank" in ASCII
 };
 
-/// Use the board stand-in's mics, air density and sound speed, so the case radiates into the
-/// same virtual mics as the board.
+/// Gives the case the board's microphones, air density and speed of sound, so that both sound into the same
+/// microphones through the same air.
 void copy_board_mics(const BoardStandinSpec& board, CaseBankSpec& spec) noexcept;
 
-/// invalid_argument unless 1 <= modes <= kMaxModes; 0 < min_freq_hz < max_freq_hz, finite;
-/// 0 <= freq_jitter < 1; 0 < loss_low, loss_high < 1 (finite); modal_mass_kg > 0 and finite;
-/// 2 <= keybed_ports <= kMaxKeybedPorts; 1 <= rail_ports <= kMaxRailPorts; 1 <= max_order <=
-/// 64; 0 < participation_min <= 1; radiating_area_m2 >= 0 and finite; a finite centre; 1 <=
-/// mic_count <= kMaxMics with every mic finite and away from the centre (distance >= 1 cm);
-/// air density and sound speed positive and finite.
+/// The name of the first field that no case can have, or nullptr for a valid specification. What each field
+/// may be stands with it in CaseBankSpec; a value that is not finite is refused everywhere.
+[[nodiscard]] const char* invalid_field(const CaseBankSpec& spec) noexcept;
+
+/// invalid_argument where invalid_field() names a field, ok otherwise.
 Status validate(const CaseBankSpec& spec) noexcept;
 
+// ===========================================================================================================
+// What comes out
+// ===========================================================================================================
+
+/// One mode of the case.
 struct CaseMode {
-  double freq_hz = 0.0;
-  double decay_per_s = 0.0;
-  double loss_factor = 0.0;
-  double mass_kg = 0.0;
-  int order = 0;  ///< j_n
+  double freq_hz = 0.0;      ///< its pitch f [Hz]
+  double decay_per_s = 0.0;  ///< its decay rate sigma = pi eta f [1/s]
+  double loss_factor = 0.0;  ///< eta
+  double mass_kg = 0.0;      ///< its mass [kg]
+  int order = 0;             ///< j, the half waves of its shape along the keyboard
 };
 
+/// A case: its modes, and what they do at each port and microphone. case_bank_alloc gives it memory from an
+/// arena, which must live as long as it does; case_bank_generate fills it. After that it is only read.
 struct CaseDescription {
+  /// The most points the action can strike: the keybed's, the rail's and the lyre.
   static constexpr int kMaxContactPorts = CaseBankSpec::kMaxKeybedPorts + CaseBankSpec::kMaxRailPorts + 1;
-  static constexpr int kMaxMics = CaseBankSpec::kMaxMics;
+  static constexpr int kMaxMics = CaseBankSpec::kMaxMics;  ///< the most microphones
 
-  // Storage, sized by case_bank_alloc.
-  int mode_capacity = 0;
-  std::span<CaseMode> mode;     ///< [mode_capacity]
-  std::span<double> weight;     ///< [kMaxContactPorts][mode_capacity], port-major
-  std::span<double> rad_accel;  ///< [kMaxMics][mode_capacity]
+  // -- The tables, in the arena's memory (case_bank_alloc) --------------------------------------------------
+  int mode_capacity = 0;        ///< the modes there is room for: the length of a row below
+  std::span<CaseMode> mode;     ///< [mode_capacity], in order of pitch
+  std::span<double> weight;     ///< [kMaxContactPorts][mode_capacity], a row for each port: weight_at()
+  std::span<double> rad_accel;  ///< [kMaxMics][mode_capacity], a row for each microphone: rad_accel_at()
 
-  // Filled by case_bank_generate.
-  int modes = 0;
-  int keybed_ports = 0;
-  int rail_ports = 0;
-  int mics = 0;
-  double port_y[kMaxContactPorts] = {};  ///< keyboard coordinate of each keybed and rail port
-  double mic_distance_m[kMaxMics] = {};  ///< from the case's acoustic centre: the delay is r / c
+  // -- What is in them (case_bank_generate) -----------------------------------------------------------------
+  int modes = 0;                         ///< modes in use, at most mode_capacity
+  int keybed_ports = 0;                  ///< points along the keybed
+  int rail_ports = 0;                    ///< points along the rail
+  int mics = 0;                          ///< microphones in use
+  double port_y[kMaxContactPorts] = {};  ///< each port's place along the keyboard, 0 to 1; 0 for the lyre
+  double mic_distance_m[kMaxMics] = {};  ///< from the case's centre [m]: the sound arrives r / c later
 
+  /// How many ports the action can strike; they come first in the bank.
   [[nodiscard]] int contact_ports() const noexcept { return keybed_ports + rail_ports + 1; }
+  /// The port of the keybed's point i, 0 at the bass end.
   [[nodiscard]] static constexpr int keybed_port(int i) noexcept { return i; }
+  /// The port of the rail's point i, 0 at the bass end.
   [[nodiscard]] int rail_port(int i) const noexcept { return keybed_ports + i; }
+  /// The port of the pedal lyre.
   [[nodiscard]] int lyre_port() const noexcept { return keybed_ports + rail_ports; }
+
+  /// How strongly mode n answers at a contact port: its shape there.
   [[nodiscard]] double weight_at(int port, int n) const noexcept {
     return weight[static_cast<std::size_t>(port) * static_cast<std::size_t>(mode_capacity) +
                   static_cast<std::size_t>(n)];
   }
+  /// The pressure at a microphone for a unit of mode n's acceleration [Pa s^2/m].
   [[nodiscard]] double rad_accel_at(int mic, int n) const noexcept {
     return rad_accel[static_cast<std::size_t>(mic) * static_cast<std::size_t>(mode_capacity) +
                      static_cast<std::size_t>(n)];
   }
 };
 
-/// Arena bytes case_bank_alloc takes for this spec (0 for an invalid spec).
+// ===========================================================================================================
+// Making one, while the piano is built
+// ===========================================================================================================
+
+/// The bytes that case_bank_alloc takes from an arena for this specification; 0 for an invalid one.
 std::size_t case_bank_bytes(const CaseBankSpec& spec) noexcept;
 
-/// Size out's storage for the spec's modes (plan time). invalid_argument for an invalid spec,
-/// out_of_memory if the arena is too small.
+/// Gives `out` memory for the specification's modes. invalid_argument for an invalid specification,
+/// out_of_memory where the arena is too small; `out` is then as it was.
 Status case_bank_alloc(const CaseBankSpec& spec, Arena& arena, CaseDescription& out) noexcept;
 
-/// Fill out from the spec into its storage. Allocates nothing. invalid_argument for an invalid
-/// spec or more modes than out.mode_capacity (out is then left unchanged).
+/// Draws the case into the memory that `out` has. Allocates nothing. invalid_argument for an invalid
+/// specification, or for more modes than there is room for; `out` is then as it was.
 Status case_bank_generate(const CaseBankSpec& spec, CaseDescription& out) noexcept;
 
 /// case_bank_alloc, then case_bank_generate.
 Status make_case_bank(const CaseBankSpec& spec, Arena& arena, CaseDescription& out) noexcept;
 
-/// Ports of the bank init_case_bank builds: the description's contact ports, then one mic port
-/// per mic whose weights are rad_accel(m, .), so that mic m's pressure over a step is
-/// (flow_end - flow_now) / T on its port (the step-mean modal acceleration). No effort ever
-/// acts on a mic port.
-[[nodiscard]] inline int case_bank_ports(const CaseDescription& d) noexcept {
-  return d.contact_ports() + d.mics;
+// ===========================================================================================================
+// The bank that plays it
+// ===========================================================================================================
+
+/// How many ports init_case_bank gives the bank: the contact ports, then one for each microphone. No force
+/// ever acts on a microphone's port. Its weights are rad_accel, so its flow is the sum of rad_accel times the
+/// modes' velocities, and what the microphone hears over a step of length T is (flow_end - flow_now) / T.
+[[nodiscard]] inline int case_bank_ports(const CaseDescription& description) noexcept {
+  return description.contact_ports() + description.mics;
 }
-[[nodiscard]] inline int case_mic_port(const CaseDescription& d, int mic) noexcept {
-  return d.contact_ports() + mic;
+/// The bank's port of a microphone.
+[[nodiscard]] inline int case_mic_port(const CaseDescription& description, int mic) noexcept {
+  return description.contact_ports() + mic;
 }
 
-/// Configure a case bank from a description: its modes pole-matched at fs (mode_design.hpp),
-/// the contact ports' weights and the mic ports'. not_ready for an empty description;
-/// invalid_argument when a mode does not fit below fs / 2; out_of_memory from the arena.
+/// Makes the bank that plays a case at the sample rate fs [Hz]: each mode with exactly its pitch and decay
+/// (design_resonant_mode), the weights of the contact ports and those of the microphones. not_ready for a
+/// description that is still empty, invalid_argument where a mode does not fit below fs / 2, out_of_memory
+/// where the arena is too small for the bank.
 template <class T>
-Status init_case_bank(ModalBank<T>& bank, Arena& arena, const CaseDescription& d, double fs) noexcept {
-  if (d.modes <= 0 || d.modes > d.mode_capacity || d.mics <= 0) return Status::not_ready;
-  if (const Status s = bank.init(arena, d.modes, case_bank_ports(d), fs); s != Status::ok) return s;
-  for (int n = 0; n < d.modes; ++n) {
-    const CaseMode& m = d.mode[static_cast<std::size_t>(n)];
-    ModeCoeffs c;
-    if (const Status s = design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, fs, c); s != Status::ok)
-      return s;
-    bank.set_mode(n, c);
+Status init_case_bank(ModalBank<T>& bank, Arena& arena, const CaseDescription& description,
+                      double fs) noexcept {
+  const int modes = description.modes;
+  if (modes <= 0 || modes > description.mode_capacity || description.mics <= 0) return Status::not_ready;
+  if (const Status s = bank.init(arena, modes, case_bank_ports(description), fs); s != Status::ok) return s;
+
+  for (int n = 0; n < modes; ++n) {
+    const CaseMode& mode = description.mode[static_cast<std::size_t>(n)];
+    ModeCoeffs coeffs;
+    const Status s = design_resonant_mode(mode.freq_hz, mode.decay_per_s, mode.mass_kg, fs, coeffs);
+    if (s != Status::ok) return s;
+    bank.set_mode(n, coeffs);
   }
-  for (int p = 0; p < d.contact_ports(); ++p)
-    for (int n = 0; n < d.modes; ++n) bank.set_weight(p, n, d.weight_at(p, n));
-  for (int m = 0; m < d.mics; ++m)
-    for (int n = 0; n < d.modes; ++n) bank.set_weight(case_mic_port(d, m), n, d.rad_accel_at(m, n));
+  for (int port = 0; port < description.contact_ports(); ++port)
+    for (int n = 0; n < modes; ++n) bank.set_weight(port, n, description.weight_at(port, n));
+  for (int mic = 0; mic < description.mics; ++mic)
+    for (int n = 0; n < modes; ++n)
+      bank.set_weight(case_mic_port(description, mic), n, description.rad_accel_at(mic, n));
   bank.prepare();
   return Status::ok;
 }
 
-/// The sleep energy that keeps the bank's mic outputs, times output_scale (full-scale units per
-/// pascal), at or below bound_dbfs from then on while no effort acts (B23). In free decay each
-/// mode's energy E_n = m_n (v_n^2 + Omega_n^2 q_n^2) / 2 does not grow, and a trapezoidal step's
-/// mean acceleration is -Omega_n^2 qbar - 2 Sigma_n vbar (mode_design.hpp's mapped Omega and
-/// Sigma), so |a_n| <= (Omega_n + 2 Sigma_n) sqrt(2 E_n / m_n) at every later step. With
-/// g_mn = |rad_accel(m, n)| (Omega_n + 2 Sigma_n) sqrt(2 / m_n), Cauchy-Schwarz gives
-/// |p_m| <= G_m sqrt(E), G_m = ||g_m.||_2, so E <= (10^(bound/20) / (output_scale max_m G_m))^2
-/// bounds every mic. 0 (sleep stays off) for an empty description, a scale that is not finite
-/// and positive, a bound that is not finite, a mode that does not fit below fs / 2, or mics
-/// that hear nothing.
-double case_sleep_energy(const CaseDescription& d, double fs, double output_scale,
+/// The energy [J] at which the case may sleep: with no more than this in all its modes together, and nothing
+/// striking it, no microphone hears more than bound_dbfs (decibels below full scale) from then on, whatever
+/// the energy does. output_scale is how much of full scale one pascal is. case_bank.cpp derives it. 0, so
+/// that the case never sleeps, for an empty description, a scale that is not finite and positive, a bound
+/// that is not finite, a mode that does not fit below fs / 2, or microphones that hear nothing.
+double case_sleep_energy(const CaseDescription& description, double fs, double output_scale,
                          double bound_dbfs) noexcept;
 
 }  // namespace bdsm

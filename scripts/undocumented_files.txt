@@ -20,7 +20,6 @@ core/include/bdsm/assemblies/board_frame.hpp
 core/include/bdsm/assemblies/board_standin.hpp
 core/include/bdsm/assemblies/bridge.hpp
 core/include/bdsm/assemblies/bridge_key.hpp
-core/include/bdsm/assemblies/case_bank.hpp
 core/include/bdsm/assemblies/case_noise.hpp
 core/include/bdsm/assemblies/dampers.hpp
 core/include/bdsm/assemblies/fdn_drive.hpp
@@ -50,7 +49,6 @@ core/include/bdsm/version.hpp
 
 core/src/assemblies/board_blocks.cpp
 core/src/assemblies/board_standin.cpp
-core/src/assemblies/case_bank.cpp
 core/src/assemblies/dampers.cpp
 core/src/assemblies/piano_spec.cpp
 core/src/assemblies/piano_tables.cpp
