@@ -11,11 +11,15 @@
 //            unison_table.hpp (how the strings of a key differ), dampers.hpp (the felts), substep_table.hpp
 //            (which keys take sub-steps), board_standin.hpp (the board): the tables these defaults come from.
 //
-// The checks here are those that need neither the board nor the sample type, so they are not a template.
-// Bounds are written !(x > lo && x <= hi), so that a NaN fails them.
+// Overview. A specification is a piano on paper: 88 keys, their dampers, the board, the case, the output. The
+// functions here write the default one from the engine's tables (default_piano_spec), change it in ways that
+// have to touch several fields at once (set_unison, set_board_keys, set_highest_damped_note), and say what no
+// piano can be (invalid_field). Those checks need neither the board nor the sample type, so they are no
+// template; Piano::invalid_field goes on from there.
 
 #include "bdsm/assemblies/piano_spec.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include "bdsm/assemblies/substep_table.hpp"
@@ -24,16 +28,21 @@
 
 namespace bdsm {
 
+// ===========================================================================================================
+// The default piano
+// ===========================================================================================================
+
+/// Key by key: the key of the tables, its strings made a little unlike each other, its damper, its sub-steps.
 PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
-  PianoSpec s;
-  s.fs = fs;
+  PianoSpec spec;
+  spec.fs = fs;
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
     const int note = PianoSpec::kLowestNote + i;
-    StringKeySpec& key = s.keys[i].key;
+    StringKeySpec& key = spec.keys[i].key;
     // The key a BridgeKey plays alone, so that the two can be compared: no polarization detune, the hammer's
     // tilt +0.05 (ADR-0002 4.3).
     key = default_bridge_key(note, fs, -1, model).key;
-    set_unison(s.keys[i], key.unison);
+    set_unison(spec.keys[i], key.unison);
     // No two wires are quite alike. The tuner brings each to its pitch whatever its steel is, so a stiffer
     // one is a little slacker: its first partial stays where the table has it, and the upper ones lie higher.
     for (int j = 0; j < StringKeySpec::kMaxUnison; ++j) {
@@ -48,12 +57,17 @@ PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
     const int substeps = substep_count(note, fs);
     key.substeps = substeps >= 2 ? substeps : 0;
   }
-  s.board = default_board_standin(model);  // its bridges are the same table's
-  s.high_band_rules = standin_high_band_rules();
-  s.case_spec.fs = fs;
-  return s;
+  spec.board = default_board_standin(model);  // its bridges are the same table's
+  spec.high_band_rules = standin_high_band_rules();
+  spec.case_spec.fs = fs;
+  return spec;
 }
 
+// ===========================================================================================================
+// Changes that touch several fields at once
+// ===========================================================================================================
+
+/// The offsets come from the unison table's row for the note, one column for three strings and one for two.
 void set_unison(PianoKeySpec& key, int unison, double detuning_cents) noexcept {
   const UnisonRow& row = unison_row(key.key.midi_note);
   const double scale = detuning_cents / kUnisonDetuningCents;  // 1 at the default, so the table's own digits
@@ -66,6 +80,7 @@ void set_unison(PianoKeySpec& key, int unison, double detuning_cents) noexcept {
   }
 }
 
+/// Copies what the bridges need from every key that is there.
 void set_board_keys(PianoSpec& spec) noexcept {
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
     if (!spec.keys[i].present) continue;
@@ -74,66 +89,81 @@ void set_board_keys(PianoSpec& spec) noexcept {
   }
 }
 
+namespace {
+
+/// Makes a damper's felt end before the shortest string of its key does, or it would be no port of the
+/// string. The tables' felts fit the default piano's strings (F6's 34 mm have 35 mm of room around the felt's
+/// place); a key may have a shorter one, and the felt lies on all of them.
+void fit_felt(DamperKeySpec& damper, const StringKeySpec& key) noexcept {
+  double shortest_m = key.strings[0].length_m;
+  for (int j = 1; j < std::min(key.unison, StringKeySpec::kMaxUnison); ++j)
+    shortest_m = std::fmin(shortest_m, key.strings[j].length_m);
+  // From the string's end to as far beyond the felt's middle.
+  const double room_m = 2.0 * damper.position * shortest_m;
+  if (!(damper.width_m < room_m)) damper.width_m = 0.9 * room_m;
+}
+
+}  // namespace
+
+/// First the control layer's map, which says which key lifts which damper, then the keys' own dampers.
 void set_highest_damped_note(PianoSpec& spec, int note) noexcept {
   const ControlSpec map =
       piano_control_spec(PianoSpec::kLowestNote, PianoSpec::kLowestNote + PianoSpec::kKeys - 1, note);
   spec.control.num_dampers = map.num_dampers;
   for (int d = 0; d < map.num_dampers; ++d) spec.control.damper_key[d] = map.damper_key[d];
+
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
     DamperKeySpec& damper = spec.keys[i].key.damper;
     if (!damper.has_damper) damper = default_piano_damper(PianoSpec::kLowestNote + i);
     damper.has_damper = PianoSpec::kLowestNote + i <= note;
-    // The felt must end before the string does, or it is no port of the string. The table's fit the default
-    // piano's strings (F6's 34 mm have 35 mm of room around the felt's place); a key may have a shorter one,
-    // and the felt lies on all of them, so the shortest decides.
-    const StringKeySpec& key = spec.keys[i].key;
-    double shortest_m = key.strings[0].length_m;
-    for (int j = 1; j < std::min(key.unison, StringKeySpec::kMaxUnison); ++j)
-      shortest_m = std::fmin(shortest_m, key.strings[j].length_m);
-    const double room_m = 2.0 * damper.position * shortest_m;
-    if (damper.has_damper && !(damper.width_m < room_m)) damper.width_m = 0.9 * room_m;
+    if (damper.has_damper) fit_felt(damper, spec.keys[i].key);
   }
 }
 
-const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
-  if (key != nullptr) *key = -1;
-  if (!(spec.fs > 0.0 && spec.fs <= StringKeySpec::kMaxFsHz)) return "fs";
-  if (invalid_field(spec.control, spec.fs) != nullptr) return "control";
-  // Every MIDI note the control layer lets through must be a key of the 88.
-  if (spec.control.lowest_note < PianoSpec::kLowestNote ||
-      spec.control.highest_note >= PianoSpec::kLowestNote + PianoSpec::kKeys)
-    return "control";
+// ===========================================================================================================
+// What no piano can be
+// ===========================================================================================================
+// Each function below checks one part and returns the name of the first field that is wrong, or nullptr.
+// `key` takes the index of the key where the field is one of a key's. Bounds are written !(x > lo && x <=
+// hi), so that a NaN fails them.
 
-  // 1. Which keys some damper of the control layer lifts.
-  bool lifted[PianoSpec::kKeys] = {};
-  for (int d = 0; d < spec.control.num_dampers; ++d) {
-    const int note = spec.control.damper_key[d];
+namespace {
+
+/// The control layer, and the dampers that it lifts. `lifted` takes for every key whether some damper of the
+/// control layer is that key's.
+const char* invalid_control(const PianoSpec& spec, bool (&lifted)[PianoSpec::kKeys], int& key) noexcept {
+  const ControlSpec& control = spec.control;
+  if (invalid_field(control, spec.fs) != nullptr) return "control";
+  // Every MIDI note the control layer lets through must be a key of the 88.
+  if (control.lowest_note < PianoSpec::kLowestNote ||
+      control.highest_note >= PianoSpec::kLowestNote + PianoSpec::kKeys)
+    return "control";
+  for (int d = 0; d < control.num_dampers; ++d) {
+    const int note = control.damper_key[d];
     if (note < 0) return "control";  // a damper no key lifts: a piano has none
     const int i = note - PianoSpec::kLowestNote;
     lifted[i] = true;
     if (spec.keys[i].present && !spec.keys[i].key.damper.has_damper) {
-      if (key != nullptr) *key = i;
+      key = i;
       return "dampers";
     }
   }
+  return nullptr;
+}
 
-  // 2. The keys.
-  int present = 0;
-  for (int i = 0; i < PianoSpec::kKeys; ++i) {
-    const PianoKeySpec& k = spec.keys[i];
-    if (!k.present) continue;
-    ++present;
-    if (key != nullptr) *key = i;
-    if (k.key.fs != spec.fs) return "fs";
-    if (k.key.midi_note != PianoSpec::kLowestNote + i) return "midi_note";
-    if (k.key.damper.has_damper && !lifted[i]) return "dampers";  // it would stay on the strings for ever
-    for (const double h : k.hammer_gap_m)
-      if (!(h >= 0.0 && h <= PianoKeySpec::kMaxHammerGapM)) return "hammer_gap_m";
-    if (key != nullptr) *key = -1;
-  }
-  if (present == 0) return "keys";
+/// One key that is present.
+const char* invalid_key(const PianoSpec& spec, int i, bool lifted) noexcept {
+  const PianoKeySpec& key = spec.keys[i];
+  if (key.key.fs != spec.fs) return "fs";
+  if (key.key.midi_note != PianoSpec::kLowestNote + i) return "midi_note";
+  if (key.key.damper.has_damper && !lifted) return "dampers";  // it would stay on the strings for ever
+  for (const double gap_m : key.hammer_gap_m)
+    if (!(gap_m >= 0.0 && gap_m <= PianoKeySpec::kMaxHammerGapM)) return "hammer_gap_m";
+  return nullptr;
+}
 
-  // 3. The instrument's own numbers.
+/// The instrument's own numbers: dampers and pedals, the network, the levels.
+const char* invalid_instrument(const PianoSpec& spec) noexcept {
   if (!(spec.damper_strength >= 0.0 && spec.damper_strength <= PianoSpec::kMaxDamperStrength))
     return "damper_strength";
   if (!(spec.una_corda_felt_scale > 0.0 && spec.una_corda_felt_scale <= 1.0)) return "una_corda_felt_scale";
@@ -141,21 +171,51 @@ const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
   if (!(spec.pedal_travel_m >= 0.0 && spec.pedal_travel_m <= 1.0)) return "pedal_travel_m";
   if (!(spec.pedal_max_speed_mps > 0.0 && spec.pedal_max_speed_mps <= CaseNoiseSpec::kMaxSpeedMps))
     return "pedal_max_speed_mps";
-  const auto gain_ok = [](double g) { return g >= 0.0 && g <= StringKeySpec::kMaxOutputGain; };
+  const auto gain_ok = [](double gain) { return gain >= 0.0 && gain <= StringKeySpec::kMaxOutputGain; };
   if (!gain_ok(spec.case_gain)) return "case_gain";
   if (!gain_ok(spec.mic_gain_per_pa)) return "mic_gain_per_pa";
   if (!gain_ok(spec.output_gain)) return "output_gain";
+  return nullptr;
+}
 
-  // 4. The threads.
+/// How it is computed: the threads that share it, and when it may rest.
+const char* invalid_running(const PianoSpec& spec) noexcept {
   if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
     return "max_participants";
   if (!spec.board_ranges.valid()) return "board_ranges";
-
-  // 5. The sleep.
   if (!(std::isfinite(spec.sleep_bound_dbfs) && spec.sleep_bound_dbfs <= 0.0)) return "sleep_bound_dbfs";
   if (!(spec.sleep_hold_s >= PianoSpec::kMinSleepHoldS && spec.sleep_hold_s <= PianoSpec::kMaxSleepHoldS))
     return "sleep_hold_s";
   return nullptr;
+}
+
+/// All of it, in the order of the overview's parts: the first field that is wrong.
+const char* first_invalid(const PianoSpec& spec, int& key) noexcept {
+  if (!(spec.fs > 0.0 && spec.fs <= StringKeySpec::kMaxFsHz)) return "fs";
+  bool lifted[PianoSpec::kKeys] = {};
+  if (const char* field = invalid_control(spec, lifted, key)) return field;
+  bool any_key = false;
+  for (int i = 0; i < PianoSpec::kKeys; ++i) {
+    if (!spec.keys[i].present) continue;
+    any_key = true;
+    if (const char* field = invalid_key(spec, i, lifted[i])) {
+      key = i;
+      return field;
+    }
+  }
+  if (!any_key) return "keys";
+  if (const char* field = invalid_instrument(spec)) return field;
+  return invalid_running(spec);
+}
+
+}  // namespace
+
+/// Asks part by part, and hands on the key's index only if the caller wants it.
+const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
+  int wrong_key = -1;
+  const char* field = first_invalid(spec, wrong_key);
+  if (key != nullptr) *key = wrong_key;
+  return field;
 }
 
 }  // namespace bdsm
