@@ -445,7 +445,9 @@ off, so `main` stays playable at every step.
    2026-12-25.)
 4. **Struck keys in the spine:** a strike at any sample, hammers that come back, dampers that fall on struck strings.
    (Built 2026-12-25: with the option on, the piano plays everything in blocks.)
-5. **The gate on the whole piano, then blocks by default.** The golden digests are made anew, once.
+5. **The gate on the whole piano, then blocks by default.** The golden digests are made anew, once. (Built 2026-12-26:
+   every piano on the simplified or the live board goes in blocks from 44.1 kHz up. No digest had to be made anew: they
+   hold the step sample by sample, which stays, and the gate holds the blocks against the exact step.)
 6. **The jobs:** one parallel part per block, struck keys shared, 1 to 4 threads with the same bits. (Built 2026-12-25:
    the same bits on 1 to 8 threads.)
 7. **Damped strings by their own partials** (question 2). They change the last bits again, so this step passes the

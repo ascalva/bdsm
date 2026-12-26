@@ -192,6 +192,42 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The piano goes in blocks by default (ADR-0017, step 7; point 5 of its section 8) — PR #116
+
+`PianoSpec::blocks` is on. Every piano on the simplified board now plays its strings 16 samples at a time, from 44.1 kHz up: the tests',
+`bdsmrender`'s, the plug-in's. What it plays differs from before in the last digits only, and is the nearer of the two to the exact step (the gate's
+tables in the entries of steps 5 and 6). A render takes a half to a quarter of the time.
+
+**What:**
+- *Where it cannot, it goes sample by sample* and nobody has to say so: on a full board that is no live one, whose strings stand one by one, and below
+  44.1 kHz. `Piano::blocks_ready()` tells. Before, a full board refused a piano that asked for blocks. The live board (#109) goes in blocks like the
+  simplified one.
+- *The old form stays.* It is what the gate measures blocks against, and `blocks = false` gives it, in C++ and in Python.
+- *The memory it asks for* is exact again for a piano with few keys (it counted the bridge's rows of a full one, up to 24.5 KB too much).
+
+**What the default would have hidden.** While a piano goes in blocks, its strings', hammers' and board's own objects stand for an earlier motion,
+until `leave_blocks()`. Two of the piano's tests read them all the same and would have passed for ever without looking at anything: "every felt of a
+key measures the same hammer" and "a caught hammer is held". And Python's `string_state`, which test_piano_physics.py and whoever analyses a string
+use, would have given the state of the first tick. Every reader was looked for: the tests hand the motion back before they look, or ask the piano
+(`Piano::felt_force` is public now), and `string_state` does so by itself.
+
+**What only the whole suite on all of it together showed.** Two things, neither of which any of the joined pull requests could have seen by itself.
+- *The books of a piano that falls asleep* did not close any more: 3.6e-11 J of a turnover of 0.04 J, where 4e-12 are allowed. In blocks a piano that
+  is hardly heard is asked for a bound on its energy, since the energy itself takes longer than some buffers are long (#112), and the bound was booked
+  as lost. An audited call books the energy itself now; the bound still decides whether the piano sleeps, so no bit depends on the audit.
+- *A piano turned before it plays* (#110) was not the one built so, bit for bit, once strings went by their own partials (#112): those are made for
+  one strength of the damper, the one the piano was built with, and at any other the damper is computed. The two are 5e-15 of the loudest sample
+  apart. The test asks for twelve digits there and says why.
+
+**Tests:** seven cases of `test_piano.cpp` run in both forms now. Those that compare with the old form say so in their description of the piano.
+`test_piano.py` plays the same notes both ways. On GitHub, for all of PR #116 together: ctest 1,440 of 1,440 with GCC and with Clang, 1,463 on the
+Mac, 1,437 in single precision, 1,435 under the address and undefined-behaviour sanitizers, 1,426 under the real-time one and 236 under the thread
+one; pytest 1,495 passed and 4 skipped on Linux, 1,494 and 5 on the Mac.
+
+- Benchmarks: none new; `BM_Piano`'s numbers are the blocks' from now on, `BM_PianoCalm` and `BM_PianoBlows` have both forms side by side.
+- Open questions: none.
+- Renders: none; a difference of 3e-12 of the peak cannot be heard.
+
 ### The microphones that one plays with, in the core, and the tool that makes their files (ADR-0007, section 13) — PR #103, #100
 
 One takes a microphone with the mouse, moves it while notes ring, and hears it move. The part of this that runs in the core is there now, and
