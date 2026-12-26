@@ -25,6 +25,14 @@ option(BDSM_FLOAT "Use float in the audio path: the non-default float configurat
 option(BDSM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
 option(BDSM_WERROR "Treat warnings as errors" OFF)
 option(BDSM_BUILD_PLUGINS "Build the JUCE plugins (BDSM Piano) and, with BDSM_BUILD_TESTS, their tests; fetches JUCE" OFF)
+# What the BDSM Piano plug-in plays (ADR-0002's step A9). grand: the whole piano, engine/grand_piano.hpp. stub: a quiet
+# sine per key, engine/stub_piano.hpp, which stands in for it until the piano is fast enough to be played (ADR-0017).
+# On that day this default becomes grand, and nothing else changes.
+set(BDSM_PIANO_ENGINE "stub" CACHE STRING "What the BDSM Piano plug-in plays: stub (a sine per key) or grand (the piano)")
+set_property(CACHE BDSM_PIANO_ENGINE PROPERTY STRINGS stub grand)
+if(NOT BDSM_PIANO_ENGINE MATCHES "^(stub|grand)$")
+  message(FATAL_ERROR "BDSM_PIANO_ENGINE is '${BDSM_PIANO_ENGINE}': stub or grand")
+endif()
 set(BDSM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined', 'realtime' or 'thread'")
 # The SIMD layer's instruction-set level (core/include/bdsm/simd/simd.hpp; ADR-0003 2.5 and 6.2):
 # one per build, chosen here, never at run time. native: the target's floor (NEON on arm64, SSE2

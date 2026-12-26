@@ -758,7 +758,9 @@ TEST_CASE("BDSM Piano's threads: the timer goes on watching", "[plugin][pool]") 
 }
 
 // Claim: the preference reaches each block as it was meant: under "auto" silence wakes nobody, although the
-// workers are ready. (test_worker_pool.cpp has the rest.) Method: blocks without a note, on the matched pool.
+// workers are ready. (test_worker_pool.cpp has the rest.) Method: blocks without a note, on the matched pool,
+// once the instrument has had a quarter of a second to see that nothing sounds: the whole piano looks every
+// 50 ms, and believes it when two looks agree.
 TEST_CASE("BDSM Piano's threads: under auto silence wakes nobody", "[plugin][pool]") {
   if (!live_pool("auto")) SKIP("no real-time pool on this machine");
   Hosted h;
@@ -770,9 +772,14 @@ TEST_CASE("BDSM Piano's threads: under auto silence wakes nobody", "[plugin][poo
   CHECK(h.proc->watch_threads());
   CHECK(h.report().ready > 0);
   host.run([&] {
+    for (int b = 0; b < 100; ++b) h.block(128, 0);
+  });
+  const PoolReport before = h.report();
+  host.run([&] {
     for (int b = 0; b < 20; ++b) h.block(128, 0);
   });
-  CHECK((h.report().blocks == 21 && h.report().wakes == 0));
+  const PoolReport after = h.report();
+  CHECK((after.blocks == before.blocks + 20 && after.wakes == before.wakes));
 }
 
 // Claim: a host that turns to rendering without a prepare, as JUCE's VST3 wrapper may at any block, has one

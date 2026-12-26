@@ -14,6 +14,8 @@ add_library(bdsm_core STATIC
   src/assemblies/board_standin.cpp
   src/assemblies/case_bank.cpp
   src/assemblies/dampers.cpp
+  src/assemblies/live_blocks.cpp
+  src/assemblies/live_board.cpp
   src/engine/engine.cpp
   src/resonators/fdn_tail.cpp
   src/resonators/mode_design.cpp
@@ -38,6 +40,8 @@ if(NOT BDSM_EMBEDDED)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
     src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp)
+  # The piano behind the facade: engine/grand_piano.hpp.
+  target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp)
 endif()
 
 target_include_directories(bdsm_core PUBLIC

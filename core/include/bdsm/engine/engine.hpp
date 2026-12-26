@@ -24,7 +24,8 @@
 //            thread at a time drives an engine.
 // SEE:       DESIGN.md "Host automation"; ADR-0003 5.2 (the executor's interface, prepare()'s signature) and
 //            5.5 (threads on demand); params.hpp (the parameter table); safety_limiter.hpp; rt/executor.hpp
-//            and rt/job.hpp (blocks and jobs); stub_piano.hpp (an instrument with a job).
+//            and rt/job.hpp (blocks and jobs); stub_piano.hpp (an instrument with a job); grand_piano.hpp
+//            (the piano).
 //
 // A front end's calls, in order:
 //
@@ -98,8 +99,8 @@
 // goes to on_midi() unchanged, so the control layer's decoder can take it over later without any change to
 // the plugin.
 //
-// Not here: the instruments (stub_piano.hpp); the pools and who may run how many workers (pools/, the
-// plugin); any DSP but the limiter's call.
+// Not here: the instruments (stub_piano.hpp, grand_piano.hpp); the pools and who may run how many workers
+// (pools/, the plugin); any DSP but the limiter's call.
 
 #include <array>
 #include <atomic>
