@@ -1,15 +1,19 @@
-# -- Tests / Python: the concert grand's body from its file of numbers ----------------------------
-# OBJECT:    tests of tools/bdsmtools/body/pianos.py and of pianos/grand_274.json.
-# INVARIANT: the board that is made of the file has the size, the weight and the first modes that
-#            were published for the real one; its bridges are one piece, and every string presses on
-#            the wood of its own.
+# -- Tests / Python: the pianos' bodies from their files of numbers --------------------------------
+# OBJECT:    tests of tools/bdsmtools/body/pianos.py, of pianos/grand_274.json (a concert grand) and
+#            of pianos/grand_211.json (a board for the Steinway B).
+# INVARIANT: the concert grand's board has the size, the weight and the first modes that were
+#            published for the real one; the smaller one stands to it as was published, and has the
+#            strings that the engine plays. On both the bridges are one piece, and every string
+#            presses on the wood of its own.
 # ENFORCED:  runtime check (the assertions of this file); the job "python" in
 #            .github/workflows/ci.yml runs them.
 # SEE:       ADR-0010 6 and 7 (what was measured on the real board, and where); test_body_board.py
 #            (soundboards in general).
-"""The file has a few thousand numbers, read off drawings and tables. A wrong one is seen where many
-of them come together: in a weight, an area, a frequency. The published ones are from N. Plath's
-dissertation (Hamburg 2019) about the building of one concert grand.
+"""A file has a few thousand numbers, read off drawings and tables. A wrong one is seen where many
+of them come together: in a weight, an area, a frequency. The concert grand's published ones are
+from N. Plath's dissertation (Hamburg 2019) about the building of one. Of the Steinway B's board
+only a few are published; the rest is scaled from the concert grand's (ADR-0010 7), so what can be
+checked is how the two stand to each other, and to the strings.
 """
 
 import math
@@ -17,11 +21,14 @@ import math
 import numpy as np
 import pytest
 
+import bdsmcore
 from bdsmtools.body.modes import hertz, square
 from bdsmtools.body.pianos import APART_M, Piano, distance_m
 from bdsmtools.body.stack import W
 
 PIANO = Piano.read("grand_274")
+SMALLER = Piano.read("grand_211")
+BOTH = pytest.mark.parametrize("piano", [PIANO, SMALLER], ids=lambda piano: piano.numbers["name"])
 
 
 def area_m2(polygon: np.ndarray) -> float:
@@ -54,10 +61,11 @@ def test_the_distance_from_a_line():
         assert distance_m(corners, *place) == pytest.approx(expected)
 
 
-def test_the_bridges_are_one_piece():
+@BOTH
+def test_the_bridges_are_one_piece(piano):
     """Treble bridge, bass bridge and tip meet without a gap or an overlap, and together the bend is
     a ring of the same width as they are."""
-    treble, bass, tip = PIANO.strips
+    treble, bass, tip = piano.strips
     ring, width = treble.ring, 0.0315
     (cx, cy), inner = ring.center_m, ring.radius_m - 0.5 * width
     end = treble.ends_m[1]
@@ -82,16 +90,18 @@ def test_the_bridges_are_one_piece():
     assert max(treble.edges_m(v)[1] - treble.edges_m(v)[0] for v in x) < 1.6 * width
 
 
-def test_the_strings_press_on_their_bridges():
-    """243 strings, 20 keys on the bass bridge. Every one presses on 10 mm behind its front pin, all
-    of it between the edges of its own bridge, give or take the millimeters of a bridge's end. The
-    strings of a key lie 4 mm apart, measured across them."""
-    key, unison = PIANO.strings()
-    feet, weights = PIANO.feet()
-    assert len(key) == len(feet) == 243 and weights.sum() == pytest.approx(1.0)
+@BOTH
+def test_the_strings_press_on_their_bridges(piano):
+    """243 strings or 236, 20 keys on the bass bridge. Every one presses on 10 mm behind its front
+    pin, all of it between the edges of its own bridge, give or take the millimeters of a bridge's
+    end. The strings of a key lie 4 mm apart, measured across them."""
+    key, unison = piano.strings()
+    feet, weights = piano.feet()
+    assert len(key) == len(feet) == {"grand_274": 243, "grand_211": 236}[piano.numbers["name"]]
+    assert weights.sum() == pytest.approx(1.0)
     assert np.all(np.diff(key) >= 0) and unison[0] == 0
-    treble, bass, _ = PIANO.strips
-    toward_tail, across = PIANO.along_the_strings()
+    treble, bass, _ = piano.strips
+    toward_tail, across = piano.along_the_strings()
     along = (feet[:, 3] - feet[:, 0]) @ toward_tail
     np.testing.assert_allclose(along, np.linalg.norm(feet[:, 3] - feet[:, 0], axis=1), rtol=1e-9)
     for k, places in zip(key, feet, strict=True):
@@ -105,24 +115,26 @@ def test_the_strings_press_on_their_bridges():
     np.testing.assert_allclose(apart, APART_M, rtol=1e-9)
 
 
-def test_the_front_pins_stand_in_a_row():
+@BOTH
+def test_the_front_pins_stand_in_a_row(piano):
     """Every string's front pin stands 10 mm before the middle line of its bridge, measured across
-    the bridge: those of one key too, which lie beside each other along it. Within half a millimeter
-    but for the first key on the treble bridge, whose direction is known from one side only."""
-    key, _ = PIANO.strings()
-    feet, _ = PIANO.feet()
+    the bridge: those of one key too, which lie beside each other along it. Within a millimeter but
+    for the keys on both sides of the gap between the bridges, 20 and 21: there a bridge's direction
+    is known from one side only."""
+    key, _ = piano.strings()
+    feet, _ = piano.feet()
     # The Gauss points lie symmetrically over the 10 mm, so the pin is half of that before their
     # middle, toward the hammers.
-    toward_tail, _ = PIANO.along_the_strings()
+    toward_tail, _ = piano.along_the_strings()
     pins = feet.mean(axis=1) - 0.005 * toward_tail
-    treble, bass, _ = PIANO.strips
+    treble, bass, _ = piano.strips
     for k, pin in zip(key, pins, strict=True):
         bridge = bass if k < 20 else treble
         x = np.linspace(pin[0] - 0.03, pin[0] + 0.03, 1201)
         x = x[(x > bridge.ends_m[0]) & (x < bridge.ends_m[1])]
         line = np.array([bridge.middle_m(v) for v in x])
         nearest = np.hypot(x - pin[0], line - pin[1]).min()
-        assert nearest == pytest.approx(0.010, abs=1.3e-3)
+        assert nearest == pytest.approx(0.010, abs=2e-3 if k in (19, 20) else 1e-3)
 
 
 def test_the_strings_pull_as_hard_as_the_table_says():
@@ -130,6 +142,19 @@ def test_the_strings_pull_as_hard_as_the_table_says():
     length_m, tension_n = PIANO.pulls()
     assert tension_n.sum() == pytest.approx(208e3, rel=1e-3)
     assert length_m[0] == pytest.approx(2.026) and length_m[-1] == pytest.approx(0.054)
+
+
+def test_the_smaller_board_has_the_strings_that_the_engine_plays():
+    """For every key the same number of strings, of the same length and with the same pull: so the
+    engine's own piano plays a table of this board, string by string."""
+    key, unison = SMALLER.strings()
+    length_m, tension_n = SMALLER.pulls()
+    keys = [bdsmcore.default_piano_key(21 + k, 48000.0) for k in range(88)]
+    assert [k.unison for k in keys] == np.bincount(key).tolist()
+    own = [list(keys[k].strings)[u] for k, u in zip(key, unison, strict=True)]
+    np.testing.assert_allclose(length_m, [s.length_m for s in own], rtol=1e-3)
+    # The pull goes with the pitch, which may be tuned by some cents: 1 % is 9 of them.
+    np.testing.assert_allclose(tension_n, [s.tension_n for s in own], rtol=1e-2)
 
 
 @pytest.fixture(scope="module")
@@ -144,6 +169,33 @@ def test_the_weight_of_the_board(free_board):
     numbers = free_board.model.unknown[:, W]
     moved[numbers[numbers >= 0]] = 1.0
     assert moved @ free_board.model.mass_times(moved) == pytest.approx(13.6, rel=0.02)
+
+
+def test_the_smaller_board_stands_to_the_larger_as_published():
+    """1.50 by 1.32 m along and across the piano, 64% of the concert grand's area. The ribs stand
+    12.2 cm apart on average, as published. Their height is fitted, so that the two boards' modes
+    per hertz stand to each other as Boutillon, Ege and Paulello calculated from the real sizes:
+    0.76. That is for a board that moves as one plate, so it is counted from 300 Hz to 1.5 kHz.
+    Higher up the waves run between the ribs, and the smaller board has fewer still."""
+    outline = np.array(SMALLER.numbers["panel"]["outline_m"])
+    c, s = math.cos(SMALLER.grain_rad), math.sin(SMALLER.grain_rad)
+    np.testing.assert_allclose(
+        np.ptp(outline @ np.array([[c, -s], [s, c]]), axis=0), [1.50, 1.32], atol=0.01
+    )
+    larger = np.array(PIANO.numbers["panel"]["outline_m"])
+    assert area_m2(outline) / area_m2(larger) == pytest.approx(0.64, abs=0.01)
+    ribs = np.array([rib[0] for rib in SMALLER.numbers["ribs"]["each_m"]])
+    assert np.abs(np.diff(ribs)).mean() == pytest.approx(0.122, abs=0.001)
+
+    counts = []
+    for piano in (SMALLER, PIANO):
+        model = piano.soundboard(0.075, 0.06, 4).model
+        below = []
+        for hz in (300.0, 1500.0):
+            model.shift_to(square(hz))
+            below.append(model.below())
+        counts.append(below[1] - below[0])
+    assert counts[0] / counts[1] == pytest.approx(0.76, abs=0.06)
 
 
 def test_the_first_modes_in_the_rim():
