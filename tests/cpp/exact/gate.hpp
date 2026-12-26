@@ -312,6 +312,13 @@ struct Inputs {
   std::vector<Hammer> hammers;
 };
 
+/// The same piano with every string sample by sample: the step that the gate measures everything else against
+/// (ADR-0017 3.2). A piano of the default spec goes in blocks.
+[[nodiscard]] inline bdsm::PianoSpec sample_by_sample(bdsm::PianoSpec spec) {
+  spec.blocks = false;
+  return spec;
+}
+
 /// A piano of the engine that plays events and is recorded sample by sample.
 class Player {
  public:
@@ -484,7 +491,7 @@ class Candidate {
 /// The engine itself: a second piano of the same plan that plays the same notes.
 class Twin final : public Candidate {
  public:
-  explicit Twin(const bdsm::PianoSpec& spec) : player_(spec) {}
+  explicit Twin(const bdsm::PianoSpec& spec) : player_(sample_by_sample(spec)) {}
   void lead(const std::vector<Event>& events, int n) override { player_.play(events, n); }
   [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& to_throw) override {
     felts_ = take_over<dd>(engine, Order::as_listed, to_throw).felts();
@@ -681,7 +688,8 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
 // The gate
 // ===========================================================================================================
 
-/// Play `scene` on a piano of `spec` and judge `candidate` against it (the overview has the rule).
+/// Play `scene` on a piano of `spec`, sample by sample, and judge `candidate` against it (the rule is in the
+/// overview).
 [[nodiscard]] inline Verdict run_gate(const Scene& scene, const bdsm::PianoSpec& spec, Candidate& candidate,
                                       const Rule& rule = {}) {
   constexpr int kChunk = 960;  // a run goes in stretches of at most this, so that a long one needs no memory
@@ -693,7 +701,7 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
   };
   Verdict failed;
   failed.result = Result::failed;
-  Player engine(spec);
+  Player engine(sample_by_sample(spec));
   if (!engine.ready()) {
     failed.reasons.emplace_back("the piano could not be built");
     return failed;

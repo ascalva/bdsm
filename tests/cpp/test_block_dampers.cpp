@@ -341,6 +341,7 @@ TEST_CASE("dampers in blocks: the piano's dampers in blocks", "[blocks][damper][
   constexpr int B = 16;
   bdsm::PianoSpec spec = keys();
   spec.sleep = false;
+  spec.blocks = false;  // the engine to compare with goes sample by sample
   bdsm::HeapArena arena(bdsm::Piano<double>::required_bytes(spec));
   auto piano = std::make_unique<bdsm::Piano<double>>();
   REQUIRE(piano->init(arena, spec) == Status::ok);

@@ -85,9 +85,11 @@ constexpr double kT = 1.0 / kFs;
 /// strings, two and three to a note; C8 has no damper.
 const std::vector<int> kKeys{36, 48, 60, 67, 76, 88, 108};
 
-/// The default piano with these keys only, or with all of them for an empty list.
+/// The default piano with these keys only, or with all of them for an empty list; sample by sample, because
+/// it is what the keys in blocks are compared with.
 std::unique_ptr<bdsm::PianoSpec> piano_of(const std::vector<int>& notes, double fs = kFs) {
   auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(fs));
+  spec->blocks = false;
   if (!notes.empty())
     for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
       spec->keys[k].present =

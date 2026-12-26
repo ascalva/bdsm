@@ -41,7 +41,7 @@ template struct Reveal<PlayerPiano, &Player::piano_>;
 [[nodiscard]] inline PianoBlocks& blocks_of(Player& player) {
   return piano_in(player).*reveal(PianoBlocksMember{});
 }
-/// A piano's description with its strings in blocks.
+/// A piano's description with its strings in blocks, as the default has them.
 [[nodiscard]] inline bdsm::PianoSpec with_blocks(bdsm::PianoSpec spec) {
   spec.blocks = true;
   return spec;
