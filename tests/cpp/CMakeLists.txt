@@ -548,6 +548,12 @@ target_include_directories(test_block_strings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 bdsm_add_test(test_block_dampers test_block_dampers.cpp)
 target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
 target_include_directories(test_block_dampers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+# A string under a damper that rests, by the partials that both have together (resonators/own_partials.hpp;
+# ADR-0017 question 2 and LV7).
+bdsm_add_test(test_own_partials test_own_partials.cpp)
+target_link_libraries(test_own_partials PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_own_partials PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+target_compile_options(test_own_partials PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
 # Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
 # neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
 # rate are hidden: test_block_key "[.gate]".
@@ -791,6 +797,12 @@ target_include_directories(test_cluster_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 # clang does not unroll the loops that the kernels ask it to, and warns of each.)
 target_compile_options(test_cluster_blocks PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
 catch_discover_tests(test_cluster_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
+# Damped strings by their own partials in the piano (resonators/own_partials.hpp in cluster_blocks.hpp; ADR-0017's
+# question 2 and LV7). The whole piano's runs are hidden: test_own_in_blocks "[.gate]".
+bdsm_test_executable(test_own_in_blocks test_own_in_blocks.cpp)
+target_include_directories(test_own_in_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_own_in_blocks PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # as the file before
+catch_discover_tests(test_own_in_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),

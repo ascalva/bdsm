@@ -36,9 +36,17 @@ add_library(bdsm::core ALIAS bdsm_core)
 # Nor are the tables of strings in blocks (block_tables.hpp), which only the piano will use.
 if(NOT BDSM_EMBEDDED)
   target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/data/unison_table_data.cpp)
-  target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp src/resonators/block_touch.cpp)
+  target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp src/resonators/block_touch.cpp src/resonators/own_partials.cpp)
   # The piano behind the facade: engine/grand_piano.hpp.
   target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp)
+endif()
+# These four make the tables of a piano in blocks, with 32 digits (la/dd.hpp), when it is built. In a build
+# without any optimization, the sanitizers', that would take half a minute for every whole piano that a test
+# makes; with a little of it, three seconds.
+if(NOT MSVC)
+  set_source_files_properties(
+    src/assemblies/board_blocks.cpp src/resonators/block_tables.cpp src/resonators/block_touch.cpp
+    src/resonators/own_partials.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O1>")
 endif()
 
 target_include_directories(bdsm_core PUBLIC

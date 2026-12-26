@@ -83,6 +83,10 @@ class PianoInBlocks : public Candidate {
     return truth.state_of(player_.cluster());
   }
   [[nodiscard]] std::uint64_t misses() const override { return player_.misses(); }
+  /// Its piano, for a test that has something to set in it, or to ask it.
+  [[nodiscard]] bdsm::Piano<double>& piano() { return piano_in(player_); }
+  /// ... and that one's blocks.
+  [[nodiscard]] PianoBlocks& blocks() { return blocks_of(player_); }
 
  private:
   PlayerOf<P> player_;
