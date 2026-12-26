@@ -24,10 +24,11 @@
 //            partials); block_damper.hpp (a string whose hammer is away); assemblies/piano.hpp (who throws a
 //            hammer, and when it is caught).
 //
-// The blow. A hammer flies at the strings of its key, squeezes its felt on them for one to four thousandths
-// of a second and is thrown back. The strings give way meanwhile: waves run from the strike point to both
-// ends of each string and come back under the felt. So the force depends on where the string is at that
-// moment, and where the string is depends on all the force so far. Nothing of that can be computed ahead.
+// The blow. A hammer flies at the strings of its key, squeezes its felt on them for a few thousandths of a
+// second (up to five in the bass, a fraction of one in the highest octave) and is thrown back. The strings
+// give way meanwhile: waves run from the strike point to both ends of each string and come back under the
+// felt. So the force depends on where the string is at that moment, and where the string is depends on all
+// the force so far. Nothing of that can be computed ahead.
 //
 // But little of it needs the partials. As under a damper (block_damper.hpp), all that ties a string's
 // partials together is what goes on at a few places: here the strike point, and the damper's two points if it
@@ -71,18 +72,20 @@
 //
 //   step_c = q_c (-G_c - Phi'_c away S),     S = sum_c q_c (-G_c) / (1 + sum_c q_c Phi'_c away)
 //
-// When that does not come nearer quickly enough (at a touch or a release now and then), a slower way takes
-// over that cannot fail. Let b = away sum F be how far the hammer is thrown back in the step. For a given b
-// every felt is alone: F_c - Phi_c(d_c + way_c - b - open_c F_c) rises with F_c and is curved downwards.
-// Newton's method on such a function never oversteps from below, and from above it does so once. The same
-// holds for the one unknown that is left, b - away sum F_c(b). So both rounds, the inner and the outer one,
-// walk up to their solutions from below, and the solution is the only one.
+// When that does not come nearer quickly enough (once in a million steps or so, after a poor guess), a slower
+// way takes over that cannot fail. Let b = away sum F be how far the hammer is thrown back in the step. For a
+// given b every felt is alone: F_c - Phi_c(d_c + way_c - b - open_c F_c) rises with F_c and is curved
+// downwards. Newton's method on such a function never oversteps from below, and from above it does so once.
+// The same holds for the one unknown that is left, b - away sum F_c(b). So both rounds, the inner and the
+// outer one, walk up to their solutions from below, and the solution is the only one.
 //
 // How exact. One step of Newton's method leaves an error of the size of the last one's square. The forces are
 // taken as found when the last step was below 1e-8 of them, which puts what is left below a double's last
-// digit. What remains is the rounding of the law, some 2e-16 of the felt's elastic force (SmallStepLaw). The
-// engine's own evaluation (ContactLaw::eval) makes a hundred times that, which is nearly all the error that
-// the engine's forces have; with it a key in blocks would be as far off as they are, and no nearer.
+// digit. What remains is the rounding of the law, some 2e-16 of the felt's elastic force (SmallStepLaw). (A
+// felt that comes apart so fast that it hardly pushes may have a force below 1e-8 of its elastic one. Then
+// the steps end in that rounding, and are over when they are no larger.) The engine's own evaluation
+// (ContactLaw::eval) makes a hundred times that rounding, which is nearly all the error that the engine's
+// forces have; with it a key in blocks would be as far off as they are, and no nearer.
 //
 // A block, for whoever owns the bridge. The strings of a key stand on up to six of its rows. A key that is in
 // here has its strings out of the rows' common sums: it gives their whole push itself.
@@ -101,14 +104,13 @@
 // A blow at any sample. The strings go as calm ones, in blocks of their own, until their hammer is thrown.
 // Suppose that happens at sample s of a block. The strings' partials still stand at the block's start then,
 // because a head changes no state. So the key takes them from there (enter), and goes through the samples 0
-// to s - 1 again with the bridge's moves that have happened (catch_up): on the short sums alone, a hundredth
-// of the work of stepping the partials there. Then strike(), and the key goes on from sample s as if it had
-// been in here since the block's start. No other string notices. The row's sums must lose the key's strings
-// from sample s on: their owner's work.
+// to s - 1 again with the bridge's moves that have happened (catch_up), on the short sums alone. Then
+// strike(), and the key goes on from sample s as if it had been in here since the block's start. No other
+// string notices. The row's sums must lose the key's strings from sample s on: their owner's work.
 //
-// When it leaves. A hammer that has been thrown back may meet its strings once more, some 2 ms later: at full
-// force those of the lowest twelve notes do, and of three others. So the key stays until its hammer is caught
-// (clear, stop), and to the end of that block. Then the strings' states go back into the calm strings'
+// When it leaves. A hammer that has been thrown back may meet its strings once more, up to 2 ms later: at
+// full force those of the lowest twelve notes do, and of three others. So the key stays until its hammer is
+// caught (clear, stop), and to the end of that block. Then the strings' states go back into the calm strings'
 // tables: place and speed are the same two numbers in every kind of table (BlockPartials::copy_state).
 //
 // Three blows in 40 ms, trills: strike() takes the hammer from wherever it is, in the air or on the strings.
@@ -162,7 +164,7 @@ struct FeltStep {
 struct FeltSolve {
   int evaluations = 0;    ///< of the law
   bool careful = false;   ///< the slower way was needed
-  bool converged = true;  ///< false: that ran out of rounds, and the forces are its last
+  bool converged = true;  ///< false: a way was not finite, or the slower way ran out of rounds
 };
 
 namespace detail {
@@ -170,6 +172,8 @@ namespace detail {
 /// The largest step, over the force, after which Newton's method has arrived: what is left is of the size of
 /// its square.
 inline constexpr double kFeltTol = 1e-8;
+/// And over the felt's elastic force: a step that is no larger is the law's own rounding.
+inline constexpr double kFeltNoise = 2e-15;
 
 /// Newton's method on all U felts at once from the forces in F (the overview's step_c). True when it has
 /// arrived; false as soon as a round does not halve the largest miss.
@@ -183,11 +187,11 @@ bool felts_newton(const FeltStep (&f)[kMaxHammerFelts], double away, double (&F)
     BDSM_SIMD_UNROLL
     for (int c = 0; c < U; ++c) all += F[c];
     const double back = away * all;
-    double own[U], shared[U], step[U];
+    double own[U], shared[U], noise[U], step[U];
     double sum = 0.0, give = 1.0, miss = 0.0;
     BDSM_SIMD_UNROLL
     for (int c = 0; c < U; ++c) {
-      own[c] = shared[c] = 0.0;
+      own[c] = shared[c] = noise[c] = 0.0;
       if (f[c].law == nullptr) continue;
       const SmallStepLaw::Push p = f[c].law->at(f[c].d, f[c].way - fmadd(f[c].open, F[c], back));
       ++how.evaluations;
@@ -195,6 +199,7 @@ bool felts_newton(const FeltStep (&f)[kMaxHammerFelts], double away, double (&F)
       const double q = 1.0 / fmadd(p.slope, f[c].open, 1.0);
       own[c] = -(off * q);
       shared[c] = p.slope * away * q;
+      noise[c] = kFeltNoise * p.elastic;
       sum += own[c];
       give += shared[c];
       miss = std::fmax(miss, std::fabs(off));
@@ -210,10 +215,12 @@ bool felts_newton(const FeltStep (&f)[kMaxHammerFelts], double away, double (&F)
       most = std::fmax(most, next);
     }
     // 3. Arrived? What a step leaves in a felt's force is of the size of step^2 / force, and it is measured
-    //    by the largest force on the hammer.
+    //    by the largest force on the hammer. A step that is only the law's rounding is the last one, too.
     bool done = true;
     BDSM_SIMD_UNROLL
-    for (int c = 0; c < U; ++c) done = done && step[c] * step[c] <= kFeltTol * kFeltTol * F[c] * most;
+    for (int c = 0; c < U; ++c)
+      done =
+          done && (step[c] * step[c] <= kFeltTol * kFeltTol * F[c] * most || std::fabs(step[c]) <= noise[c]);
     if (done) return true;
     if (round > 0 && !(miss < 0.5 * before)) return false;
     before = miss;
@@ -222,37 +229,40 @@ bool felts_newton(const FeltStep (&f)[kMaxHammerFelts], double away, double (&F)
 }
 
 /// The slower way that cannot fail (the overview): how far the hammer is thrown back as the only unknown, the
-/// felts one by one for each value of it. Leaves the forces within some 1e-8 of the solution. False if a
-/// bound on the rounds was hit, which no felt of a piano has done (test_block_key.cpp counts them).
+/// felts one by one for each value of it, and once more for the last one. False if a bound on the rounds was
+/// hit, which no felt of a piano has done (test_block_key.cpp counts them); the forces are then its last.
 inline bool felts_one_by_one(const FeltStep (&f)[kMaxHammerFelts], int felts, double away,
                              double (&F)[kMaxHammerFelts], FeltSolve& how) noexcept BDSM_NONBLOCKING {
-  constexpr int kOuter = 24, kInner = 40;
+  constexpr int kOuter = 25, kInner = 40;
   for (double& x : F) x = 0.0;
   double back = 0.0;
+  bool known = false;  // `back` is the solution's
   for (int outer = 0; outer < kOuter; ++outer) {
-    double all = 0.0, give = 1.0;
+    double all = 0.0, give = 1.0, noise = 0.0;
     bool found = true;
     for (int c = 0; c < felts; ++c) {
       if (f[c].law == nullptr) continue;
-      double slope = 0.0;
+      double slope = 0.0, least = 0.0;
       bool arrived = false;
       for (int inner = 0; inner < kInner && !arrived; ++inner) {
         const SmallStepLaw::Push p = f[c].law->at(f[c].d, f[c].way - fmadd(f[c].open, F[c], back));
         ++how.evaluations;
         const double q = 1.0 / fmadd(p.slope, f[c].open, 1.0);
         const double next = std::fmax(0.0, fmadd(-q, F[c] - p.force, F[c]));
-        arrived = std::fabs(next - F[c]) <= kFeltTol * next;
+        least = kFeltNoise * p.elastic;
+        arrived = std::fabs(next - F[c]) <= std::fmax(kFeltTol * next, least);
         F[c] = next;
         slope = p.slope * q;  // by how much the force falls per meter that the hammer goes back
       }
       found = found && arrived;
       all += F[c];
       give = fmadd(away, slope, give);
+      noise = fmadd(away, least, noise);
     }
+    if (known && found) return true;
     const double next = back - (back - away * all) / give;
-    const bool arrived = std::fabs(next - back) <= kFeltTol * next;
+    known = found && std::fabs(next - back) <= std::fmax(kFeltTol * next, noise);
     back = next;
-    if (found && arrived) return true;
   }
   return false;
 }
@@ -263,9 +273,10 @@ inline bool felts_one_by_one(const FeltStep (&f)[kMaxHammerFelts], int felts, do
 /// equation). A felt whose law is null is out of the hammer's reach: its force is 0. `away`: by how much
 /// every compression falls per newton on the hammer [m/N].
 ///
-/// F_c is found from f[c].start. Some 6 to 9 evaluations of the law for three felts that press; none if no
-/// felt can close. No force, and not converged, if some way is not finite: whoever owns the strings has a
-/// motion that has blown up, and finds out by it at once instead of after a thousand rounds. Audio thread.
+/// F_c is found from f[c].start. Some 6 to 9 evaluations of the law for three felts that press, a hundred in
+/// the worst steps that have been tried; none if no felt can close. No force, and not converged, if some way
+/// is not finite: whoever owns the strings has a motion that has blown up, and finds out by it at once
+/// instead of after a thousand rounds. Audio thread.
 inline FeltSolve solve_felts(const FeltStep (&f)[kMaxHammerFelts], int felts, double away,
                              double (&F)[kMaxHammerFelts]) noexcept BDSM_NONBLOCKING {
   FeltSolve how;
@@ -282,14 +293,12 @@ inline FeltSolve solve_felts(const FeltStep (&f)[kMaxHammerFelts], int felts, do
   }
   if (!how.converged) F[0] = F[1] = F[2] = 0.0;
   if (!any || !how.converged) return how;
-  const auto newton = [&]() noexcept BDSM_NONBLOCKING {
-    return felts == 3   ? detail::felts_newton<3>(live, away, F, how)
-           : felts == 2 ? detail::felts_newton<2>(live, away, F, how)
-                        : detail::felts_newton<1>(live, away, F, how);
-  };
-  if (newton()) return how;
+  const bool found = felts == 3   ? detail::felts_newton<3>(live, away, F, how)
+                     : felts == 2 ? detail::felts_newton<2>(live, away, F, how)
+                                  : detail::felts_newton<1>(live, away, F, how);
+  if (found) return how;
   how.careful = true;
-  how.converged = detail::felts_one_by_one(live, felts, away, F, how) && newton();
+  how.converged = detail::felts_one_by_one(live, felts, away, F, how);
   return how;
 }
 
@@ -360,15 +369,16 @@ class SpineString : public BlockPartials {
   /// on its row with weight `weight`, and is struck at interior port `hammer_port`. Its damper is lifted; its
   /// state is left alone.
   ///
-  /// invalid_argument, changing nothing, unless the string is prepared, has partials() modes and a dashpot of
-  /// init()'s points, hammer_port is another interior port, every one of these ports keeps its touches
-  /// (CBString::keeps), and sample_s and weight are what a step can have. Plan time.
+  /// invalid_argument, changing nothing, unless the string is prepared for such steps, has partials() modes
+  /// and a dashpot of init()'s points, hammer_port is another interior port, every one of these ports keeps
+  /// its touches (CBString::keeps), and weight is finite. Plan time.
   template <class T>
   Status build(const CBString<T>& string, int hammer_port, double sample_s, double weight) noexcept {
     const int first = string.dashpot_port(), points = places_ - 1;
     if (partials_ == 0 || !string.prepared() || string.bank().modes() != partials_ ||
         string.dashpot_points() != points || hammer_port < 0 || hammer_port >= string.interior_ports() ||
-        !(sample_s > 0.0) || !std::isfinite(sample_s) || !std::isfinite(weight))
+        !(sample_s > 0.0) || !std::isfinite(weight) ||
+        !(std::fabs(string.bank().step() * steps_ - sample_s) < 1e-9 * sample_s))
       return Status::invalid_argument;
     const std::array<int, kMaxTouchPlaces> ports{hammer_port, first, first + 1};
     for (std::size_t p = 0; p < static_cast<std::size_t>(places_); ++p)
@@ -450,20 +460,24 @@ class SpineString : public BlockPartials {
   /// [m/(N s)], the damper answering.
   [[nodiscard]] double gives() const noexcept BDSM_NONBLOCKING { return gives_; }
   /// Small step j of sample m: the hammer pushes with e [N], and the damper pulls. What both do later is
-  /// added to what is heard and pushed from then on. Steps come in their order.
+  /// added to what is heard and pushed from then on. Steps come in their order. Cheaper by a third, or for
+  /// nothing without a damper, where e is 0.
   void push(int m, int j, double e) noexcept BDSM_NONBLOCKING {
     if (in_use_ == 1) {
-      if (e != 0.0) spread<1>(m, j, {e});
+      if (e != 0.0) spread<1, 0>(m, j, {e});
       return;
     }
     pressed_[static_cast<std::size_t>(m)] = strength_;
     const auto pull = [this, i = steps_ * m + j, e](std::size_t p) noexcept BDSM_NONBLOCKING {
       return -(gain_[p] * fmadd(across_[p], e, hears_.row(static_cast<int>(p))[i]));
     };
-    if (in_use_ == 2)
-      spread<2>(m, j, {e, pull(1)});
-    else
-      spread<3>(m, j, {e, pull(1), pull(2)});
+    if (in_use_ == 2) {
+      const double all[2] = {e, pull(1)};
+      e != 0.0 ? spread<2, 0>(m, j, all) : spread<2, 1>(m, j, all);
+    } else {
+      const double all[3] = {e, pull(1), pull(2)};
+      e != 0.0 ? spread<3, 0>(m, j, all) : spread<3, 1>(m, j, all);
+    }
   }
   /// What the string pushes on its row in sample m [N], all of it: w (P_free - P_now) / T as
   /// BlockString::head has it, the pushes' part and that of the moves before m included. After sample m's
@@ -512,7 +526,8 @@ class SpineString : public BlockPartials {
     open_ = false;
   }
   /// close(moves), and beside it the block's walk into `audit`; u_b [m] and v_b [m/s]: the string's end at
-  /// the block's start. The state is close()'s, audited or not. Some 2 B times the work; when asked for.
+  /// the block's start. The state is close()'s, audited or not. Ten to twenty times the work of close() alone
+  /// for blocks of 16; when asked for.
   void audited_close(const double* moves, double u_b, double v_b,
                      BlockAudit<B>& audit) noexcept BDSM_NONBLOCKING {
     begin_walk();
@@ -530,13 +545,6 @@ class SpineString : public BlockPartials {
     close(moves);
     audit.apart = walk_apart();
   }
-
-  // ---------------------------------------------------------------------------------------------------------
-  // Queries
-  // ---------------------------------------------------------------------------------------------------------
-
-  /// The push at place p in small step i of the present block [N], as far as it has come.
-  [[nodiscard]] double pushed(int p, int i) const noexcept BDSM_NONBLOCKING { return pushes_.row(p)[i]; }
 
  private:
   /// The vector width of a loop whose natural chunk is L lanes.
@@ -599,14 +607,15 @@ class SpineString : public BlockPartials {
         simd::store(y + at + v, simd::fmadd(V::load(a + (at - first) + v), by, V::load(y + at + v)));
     }
   }
-  /// The pushes e at P places in small step j of sample m, into everything that hears of them later.
-  template <int P>
+  /// The pushes e at P places in small step j of sample m, into everything that hears of them later. Those
+  /// before place `From` are 0 and stay out of it.
+  template <int P, int From>
   void spread(int m, int j, const double (&e)[P]) noexcept BDSM_NONBLOCKING {
     using V = simd::vec<double, kSumWide>;
     const int i = steps_ * m + j, F = steps_ * B;
     V x[P];
     BDSM_SIMD_UNROLL
-    for (int q = 0; q < P; ++q) {
+    for (int q = From; q < P; ++q) {
       x[q] = V::broadcast(e[q]);
       pushes_.row(q)[i] = e[q];
     }
@@ -616,7 +625,7 @@ class SpineString : public BlockPartials {
       for (int v = 0; v < kSumBlock; v += kSumWide) {
         V sum = V::load(y + v);
         BDSM_SIMD_UNROLL
-        for (int q = 0; q < P; ++q) sum = simd::fmadd(V::load(a[q] + v), x[q], sum);
+        for (int q = From; q < P; ++q) sum = simd::fmadd(V::load(a[q] + v), x[q], sum);
         simd::store(y + v, sum);
       }
     };
@@ -624,13 +633,13 @@ class SpineString : public BlockPartials {
     for (int at = (i + 1) / kSumBlock * kSumBlock; at < F; at += kSumBlock)
       for (int p = 0; p < P; ++p) {
         const double* a[P];
-        for (int q = 0; q < P; ++q) a[q] = sums_.heard.row(RowByPair::of(p, q)) + (at - i - 1);
+        for (int q = From; q < P; ++q) a[q] = sums_.heard.row(RowByPair::of(p, q)) + (at - i - 1);
         take_in(hears_.row(p) + at, a);
       }
     // 2. What the row feels, from this sample on.
     for (int at = m / kSumBlock * kSumBlock; at < B; at += kSumBlock) {
       const double* a[P];
-      for (int q = 0; q < P; ++q) a[q] = sums_.pushed.row(q * steps_ + j) + (at - m);
+      for (int q = From; q < P; ++q) a[q] = sums_.pushed.row(q * steps_ + j) + (at - m);
       take_in(row_.data() + at, a);
     }
   }
@@ -881,8 +890,9 @@ class BlockKey {
   /// The hammer is thrown before the next sample, at `speed` > 0 [m/s], from wherever it is, as
   /// Piano::throw_hammer does it: the nearest of the strings that it is to strike two samples of travel away,
   /// the others as much farther as they lie. first: the first unison string that it is to strike (1 with the
-  /// una corda pedal: the shifted hammer misses the one before).
+  /// una corda pedal: the shifted hammer misses the one before). A key's last string it strikes always.
   void strike(double speed, int first = 0) noexcept BDSM_NONBLOCKING {
+    first = std::min(first, felts_ - 1);
     double nearest = felt_[at(first)].d;
     for (int c = first + 1; c < felts_; ++c) nearest = std::fmax(nearest, felt_[at(c)].d);
     const double gap = 4.0 * half_ * steps_ * speed;
@@ -1047,7 +1057,7 @@ class BlockKey {
   [[nodiscard]] int felts() const noexcept BDSM_NONBLOCKING { return felts_; }
   /// The strings as the engine counts them: every direction of motion is one.
   [[nodiscard]] int strings() const noexcept BDSM_NONBLOCKING { return felts_ * kDirections; }
-  /// The rows of the bridge that they stand on.
+  /// The rows of the bridge that they stand on, counted up to the last one that a string stands on.
   [[nodiscard]] int rows() const noexcept BDSM_NONBLOCKING { return rows_; }
   /// build() has succeeded since the last init().
   [[nodiscard]] bool built() const noexcept { return built_; }
