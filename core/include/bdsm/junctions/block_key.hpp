@@ -781,6 +781,7 @@ class BlockKey {
   Status init(Arena& arena, const Size& s) noexcept {
     felts_ = 0;
     built_ = thrown_ = false;
+    evaluations_ = careful_ = misses_ = 0;
     if (required_bytes(s) == 0) return Status::invalid_argument;
     for (int i = 0; i < s.felts * kDirections; ++i)
       if (const Status st = strings_[at(i)].init(arena, s.partials[at(i)], s.steps, s.points);
