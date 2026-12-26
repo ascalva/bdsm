@@ -29,10 +29,12 @@ add_library(bdsm_core STATIC
 add_library(bdsm::core ALIAS bdsm_core)
 # The whole piano (piano.hpp and the three sources behind it) is not built for the Cortex-M7: its state alone
 # is larger than the chip's memory, and its plan-time helpers use the heap arena, which that build leaves out.
-# Nor are the tables of strings in blocks (block_tables.hpp), which only the piano will use.
+# Nor are the tables of strings in blocks (block_tables.hpp), which only the piano will use, nor the
+# microphones' filters (mic_filters.hpp), whose tables have 9 MB each.
 if(NOT BDSM_EMBEDDED)
   target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/data/unison_table_data.cpp)
   target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp)
+  target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp)
 endif()
 
 target_include_directories(bdsm_core PUBLIC

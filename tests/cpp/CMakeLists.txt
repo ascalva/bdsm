@@ -45,8 +45,13 @@ bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
 # Numbers with twice the digits (la/dd.hpp, header-only): the tables of strings that run in blocks.
 bdsm_add_test(test_dd test_dd.cpp)
 
-# The transform of eight signals for the microphones' filters (output/real_fft.hpp, header-only).
+# The microphones (core/include/bdsm/output): the transform of eight signals (real_fft.hpp), how a response is cut
+# into layers of blocks (mic_plan.hpp), the way to a microphone that moves (gliding_delay.hpp, all three header-only),
+# and the filters (mic_filters.hpp) against the direct sum.
 bdsm_add_test(test_real_fft test_real_fft.cpp)
+bdsm_add_test(test_mic_plan test_mic_plan.cpp)
+bdsm_add_test(test_gliding_delay test_gliding_delay.cpp)
+bdsm_add_test(test_mic_filters test_mic_filters.cpp)
 
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
@@ -65,6 +70,8 @@ function(bdsm_add_threaded_test name)
 endfunction()
 bdsm_add_threaded_test(test_executor test_executor.cpp)
 bdsm_add_threaded_test(test_protocol test_protocol.cpp)
+# The microphones' filters with the pieces of a round on three threads and a builder on another.
+bdsm_add_threaded_test(test_mic_filters_threads test_mic_filters_threads.cpp)
 
 # Tests of pools/ (bdsm::pools, header-only, outside the core). bdsm_test_executable's settings, with the
 # core linked once, through bdsm::pools: given directly as well, libbdsm_core.a lands twice on the link
