@@ -36,7 +36,7 @@ template <class P>
 [[nodiscard]] auto& blocks_of(PlayerOf<P>& player) {
   return player.piano().*reveal(typename BlocksOf<P>::Tag{});
 }
-/// A piano's description with its strings in blocks.
+/// A piano's description with its strings in blocks, as the default has them.
 [[nodiscard]] inline bdsm::PianoSpec with_blocks(bdsm::PianoSpec spec) {
   spec.blocks = true;
   return spec;
@@ -83,6 +83,10 @@ class PianoInBlocks : public Candidate {
     return truth.state_of(player_.cluster());
   }
   [[nodiscard]] std::uint64_t misses() const override { return player_.misses(); }
+  /// Its piano, for a test that has something to set in it, or to ask it.
+  [[nodiscard]] bdsm::Piano<double>& piano() { return piano_in(player_); }
+  /// ... and that one's blocks.
+  [[nodiscard]] PianoBlocks& blocks() { return blocks_of(player_); }
 
  private:
   PlayerOf<P> player_;

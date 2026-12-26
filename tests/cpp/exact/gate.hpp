@@ -319,6 +319,13 @@ struct Inputs {
   std::vector<Hammer> hammers;
 };
 
+/// The same piano with every string sample by sample: the step that the gate measures everything else against
+/// (ADR-0017 3.2). A piano of the default spec goes in blocks.
+[[nodiscard]] inline bdsm::PianoSpec sample_by_sample(bdsm::PianoSpec spec) {
+  spec.blocks = false;
+  return spec;
+}
+
 inline constexpr int kMics = 2;  ///< the two channels
 
 /// A piano of the engine, of type P, that plays events and is recorded sample by sample.
@@ -502,7 +509,7 @@ class Candidate {
 /// The engine itself: a second piano of the same plan that plays the same notes.
 class Twin final : public Candidate {
  public:
-  explicit Twin(const bdsm::PianoSpec& spec) : player_(spec) {}
+  explicit Twin(const bdsm::PianoSpec& spec) : player_(sample_by_sample(spec)) {}
   void lead(const std::vector<Event>& events, int n) override { player_.play(events, n); }
   [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& to_throw) override {
     felts_ = take_over<dd>(engine, Order::as_listed, to_throw).felts();
@@ -843,7 +850,7 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
 /// The same on a piano of `spec`.
 [[nodiscard]] inline Verdict run_gate(const Scene& scene, const bdsm::PianoSpec& spec, Candidate& candidate,
                                       const Rule& rule = {}) {
-  Player engine(spec);
+  Player engine(sample_by_sample(spec));
   return run_gate(scene, engine, candidate, rule);
 }
 
