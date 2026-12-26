@@ -22,13 +22,17 @@
 //                         real-time thread alone), "vst3" (in its audio device's workgroup, as every host's
 //                         is, and the plug-in is not told: it has no way to be), "au" (and it is told)
 //   BDSM_LIVE_CHAIN       set: some 3 us of steady work after each block, which tell the core's clock
+//   BDSM_LIVE_CORES       set: on which cores each group of threads was as its blocks began, counted by four:
+//                         on an M2 Pro 0 to 3 are the slow ones, 4 to 7 and 8 to 11 the two fast clusters
 //   BDSM_LIVE_TRACE       a file for a line per block: when it began [s], its messages, what it took of its
 //                         period, and, read at its end, the audio thread's core and that core's clock [MHz].
 //                         A performance's late blocks come in patterns, and the pattern names the cause
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -47,10 +51,14 @@
 #include <os/workgroup.h>
 #endif
 
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+
 #include "bdsm_threads/machine.hpp"
 #include "bdsm_threads/midi_file.hpp"
 #include "engine_processor.hpp"
 #include "host_fixture.hpp"
+#include "piano_plugin.hpp"
 #include "plugin_test_util.hpp"
 #if defined(__APPLE__)
 #include "juce_workgroup_mac.hpp"
@@ -86,6 +94,39 @@ void wait_until(Clock::time_point then) {
   std::this_thread::sleep_until(then);
 #endif
 }
+
+/// Counts on which cores threads are: of a pool's workers, as each begins a block, or whoever calls here().
+/// By fours, as the clusters of Apple's processors have them.
+class Cores final : public bdsm::pools::PoolObserver {
+ public:
+  BDSM_POOLS_ESCAPE_BEGIN
+  /// The calling thread's core counts.
+  void here() noexcept BDSM_NONBLOCKING {
+    const int cpu = bdsmbench::cpu_now();
+    const auto four = static_cast<std::size_t>(std::clamp(cpu / 4, 0, kFours - 1));
+    if (cpu >= 0) count_[four].fetch_add(1, std::memory_order_relaxed);
+  }
+  BDSM_POOLS_ESCAPE_END
+  void attach(int) noexcept override {}
+  void region_open(int, const bdsm::pools::BlockInfo&) noexcept BDSM_NONBLOCKING override { here(); }
+  void region_close(int, const bdsm::pools::BlockInfo&) noexcept BDSM_NONBLOCKING override {}
+  void note_park(int, std::uint64_t) noexcept BDSM_NONBLOCKING override {}
+  void note_wake(std::uint64_t) noexcept BDSM_NONBLOCKING override {}
+  /// "0/12/88": per cent on the first four cores, the next four, and so on; "-" for a thread that never was.
+  [[nodiscard]] std::string text() const {
+    double all = 0.0;
+    for (const auto& c : count_) all += static_cast<double>(c.load());
+    if (all == 0.0) return "-";
+    std::string t;
+    for (const auto& c : count_)
+      t += (t.empty() ? "" : "/") + std::to_string(std::lround(100.0 * static_cast<double>(c.load()) / all));
+    return t;
+  }
+
+ private:
+  static constexpr int kFours = 3;  ///< clusters that are told apart; the last has all beyond, too
+  std::array<std::atomic<std::uint64_t>, kFours> count_{};  ///< by cluster
+};
 
 #if defined(__APPLE__)
 /// What an audio device does for its callback's thread: a workgroup interval that the thread is in, begun as
@@ -145,6 +186,11 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   const std::unique_ptr<EngineProcessor> proc = make_piano();
   proc->set_settings_file(settings.file());
   set_plain(param(*proc, "soundboard"), static_cast<float>(soundboard));
+  Cores caller, first, ahead;  // the audio thread, and the workers of the two groups
+  if (std::getenv("BDSM_LIVE_CORES") != nullptr) {
+    auto& pool = dynamic_cast<bdsm::plugin::piano::PianoProcessor&>(*proc).pool();
+    pool.realtime().set_observer(&first), pool.realtime_ahead().set_observer(&ahead);
+  }
   proc->prepareToPlay(kRate, block);
   const auto blocks = static_cast<std::size_t>(seconds * kRate / block);
   const std::chrono::duration<double> period(block / kRate);
@@ -182,6 +228,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
       from += block;
       if (next == music.size()) next = 0, from = 0;
       const Clock::time_point start = Clock::now();
+      caller.here();
 #if defined(__APPLE__)
       device.begin(period.count());
 #endif
@@ -231,5 +278,9 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
       file.c_str(), setting("BDSM_LIVE_HOST", "none").c_str(), soundboard, block, threads.c_str(), at(0.5),
       at(0.9), at(0.99), at(0.999), at(1.0), late, sorted.size(), static_cast<double>(loudest),
       bdsm::plugin::json_line(proc->thread_report()).c_str());
+  if (std::getenv("BDSM_LIVE_CORES") != nullptr)
+    std::printf(
+        "cores by fours, per cent of the blocks: the audio thread %s, its group %s, the group ahead %s\n",
+        caller.text().c_str(), first.text().c_str(), ahead.text().c_str());
   CHECK(loudest > 0.0F);
 }
