@@ -173,6 +173,65 @@ board and the board pushes back, so both must be found together, from a system o
 point where strings and board meet. That is 140 unknowns here. Eight separate sets of points would make it 756, and
 the full board has 468.
 
+**Note of 2026-12-25: what lies between the points is fitted to the modes** (approved under the owner's permission of
+2026-12-23 for minor changes). The full board now has its table: the bridges of the model B, glued to the plate along
+their whole foot, with the instrument's air under the open lid, 2,383 modes below 10 kHz. On it the recipe above keeps
+every limit of section 9, but it takes 172 shared points and 319,000 products each way, because the B's treble bridge
+is 2.09 m long and carries 204 strings.
+
+So many points are needed only because a smooth curve is laid through them. A curve made of cubic pieces knows nothing
+of the board. But the motions of the bridge below 10 kHz are known, there are 2,383 of them, and what a point between
+two others does is nearly settled by them. The form of 3.1 stays as it is,
+
+$$
+g_{in} \;\approx\; \sum_j W_{ij} \sum_k P^{(b)}_{jk}\,\hat g_{kn} ,
+$$
+
+with shared points $j$ and each band's own points $k$, and $\hat g_{kn}$ is still the motion of mode $n$ at point $k$.
+Only the weights $W$ and $P$ are new: they are no longer those of B-splines but the ones that suit the modes best.
+
+They are found in three steps for each bridge and direction. Write the motions of all its strings side by side, one
+column for each mode. The *singular value decomposition* of that matrix lists the shapes it is made of in the order of
+their strength, and no other set of so few shapes comes closer to it. That says how many points are needed: as many as
+there are shapes that count. Then the points are chosen, so that all others follow from them by weights that are never
+above 1.05. The same is done once more for every band, with the shared points in place of the strings. (The strings
+themselves still read a fine smooth curve by four numbers each. Its 184 points follow from the 128 shared ones, which
+are among them.)
+
+| Band, kHz | 0-0.7 | 0.7-1.4 | 1.4-2.3 | 2.3-3.5 | 3.5-5 | 5-6.5 | 6.5-8 | 8-10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Modes | 59 | 68 | 108 | 187 | 309 | 393 | 479 | 780 |
+| Points | 48 | 48 | 60 | 72 | 84 | 96 | 108 | 96 |
+| Largest misfit allowed at the strings | 0.3% | 0.5% | 0.8% | 1.2% | 2.5% | 5% | 10% | 20% |
+
+| On this table | Shared points | Products each way | Pass, direct sums and solve, multiply-adds a sample (A.3) |
+| --- | --- | --- | --- |
+| Smooth curves through the points, as above | 172 | 319,000 | 830,000 |
+| **Weights fitted to the modes** | **128** | **225,000** | **557,000** |
+
+The strings' group gains the most. The direct sums (6.1) and the solve are its work, they grow with the square of the
+number of shared points, and 45% of them is gone.
+
+All 17 limits of section 9's tests 1 to 4 are kept with a fifth of each to spare, at 44.1, 48, 88.2 and 96 kHz. They
+look at a string and its own key, or at a sum over all others; they do not say how well one string hears another. So
+the tool now also compares the mobility $Y_{ij}$ between every two strings, in both directions, at twelve frequencies
+from 60 Hz to 9.9 kHz. The error is taken as a part of $\sqrt{\mathrm{Re}\,Y_{ii}\;\mathrm{Re}\,Y_{jj}}$, what the two
+strings feel of the board by themselves:
+
+| Error between two strings | Median | 95 of 100 | Worst |
+| --- | --- | --- | --- |
+| Smooth curves | -49.7 dB | -28.8 dB | 4.6 dB |
+| **Fitted weights** | **-52.5 dB** | **-29.1 dB** | **1.3 dB** |
+
+This is what asks for the small misfits of the low bands. With 1.8% in the lowest and 22% in the highest, section 9
+would be satisfied with 124 shared points, but then 95 of 100 pairs come within -25.1 dB only. Where the modes lie far
+apart, one of them can be all that a string hears of the others, and an error in it is heard by itself.
+
+Nothing else changes: not the split, the bands, what lies above 10 kHz (3.3), the schedule of section 6 or the choice
+between the boards. That the board cannot make energy (3.5, A.1) never depended on what the weights are, only on forces
+and motions taking the same ones. Where this ADR speaks of 140 shared points, there are 128 now. The tool is built
+(`tools/bdsmtools/fem/live_board.py`, section 11's step 1).
+
 ### 3.3 Above 10 kHz
 
 Above 10 kHz the board has a mode every 2 Hz, and each of them is about 270 Hz wide. So about a hundred modes answer

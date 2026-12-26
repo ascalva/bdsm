@@ -4,7 +4,8 @@
 // INVARIANT: the reference is never the code under test: the string's small steps under its felt, one partial
 //            of the free string after the other, in 32 digits (block_rig.hpp, ExactDamped), and the engine's
 //            strings, which step themselves.
-// ENFORCED:  by construction (ExactDamped shares only la::Dd with the code that finds the partials).
+// ENFORCED:  by construction (ExactDamped counts in the tests' own numbers of 32 digits, exact/dd.hpp, and
+//            shares no line with the code that finds the partials).
 // SEE:       own_partials.hpp (what is tested); test_block_dampers.cpp (the same strings by their free
 //            partials, whose bounds and methods are used here); ADR-0017 A.2 and 9 (LV7: every damped string,
 //            at strengths from 0 to 4 times its damper's, as close as LV1 asks; to and fro 100 times).
@@ -63,9 +64,9 @@ using bdsm::BlockOwnString;
 using bdsm::CBString;
 using bdsm::OwnPartials;
 using bdsm::Status;
-using bdsm::la::Dd;
 
 using blockrig::bridge_moves;
+using blockrig::Dd;
 using blockrig::Eight;
 using blockrig::ExactDamped;
 using blockrig::KeyString;
@@ -103,7 +104,7 @@ struct Both {
   BlockDampedString<B> damped;
   OwnPartials shape;
   BlockOwnString<B> own;
-  std::vector<Dd> scratch;
+  std::vector<bdsm::la::Dd> scratch;
   double weight;
 };
 
@@ -163,8 +164,8 @@ int creeping(const OwnPartials& shape) {
   int all = 0;
   for (int k = 0; k < shape.partials(); ++k) {
     const bdsm::la::Dd2x2& A = shape.own(k).map;
-    const Dd apart = A.qq - A.vv;
-    all += (apart * apart + Dd(4.0) * A.qv * A.vq).hi > 0.0 ? 1 : 0;
+    const bdsm::la::Dd apart = A.qq - A.vv;
+    all += (apart * apart + bdsm::la::Dd(4.0) * A.qv * A.vq).hi > 0.0 ? 1 : 0;
   }
   return all;
 }
@@ -634,7 +635,7 @@ TEST_CASE("own partials: refusals, memory, and nothing allocates", "[blocks][dam
 
   // 2. Refusals.
   const bdsm::TouchSource source = both.damped.touch_source();
-  const std::span<Dd> work(both.scratch);
+  const std::span<bdsm::la::Dd> work(both.scratch);
   CHECK(both.own.build(both.shape, 1.0) == Status::invalid_argument);  // nothing found yet
   CHECK(both.shape.build(source, key.full, work) == Status::ok);
   CHECK(both.shape.built());

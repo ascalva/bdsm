@@ -11,6 +11,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -19,6 +20,7 @@
 
 #include "bdsm/engine/piano_params.hpp"
 
+#include "piano_plugin.hpp"
 #include "plugin_test_util.hpp"
 
 namespace {
@@ -36,6 +38,8 @@ using Catch::Approx;
 
 constexpr double kRate = 48000.0;
 constexpr int kBlock = 256;
+/// This build's plug-in plays the stub (BDSM_PIANO_ENGINE), not the whole piano.
+constexpr bool kStub = std::is_same_v<bdsm::plugin::piano::PianoEngine, bdsm::engine::StubPiano>;
 
 // Never rename, reorder or remove one (params.hpp): hosts store these with every project.
 constexpr std::array<std::string_view, 14> kHostIds{
@@ -194,12 +198,15 @@ TEST_CASE("BDSM Piano: MIDI and host parameters reach the engine", "[plugin][B24
   CHECK(proc->engine().param(pp::sostenuto_mode) == 1.0F);
   CHECK(proc->engine().param(pp::touch_gamma) == Approx(2.0).epsilon(1e-5));
 
-  // The note releases: silence within the stub's 50 ms release.
+  // The note ends: a sine of the stub's is silent 50 ms after its release; a string of the piano's falls
+  // under its damper and is far below what it was after a second.
+  const float before = peak(buffer);
   midi.addEvent(juce::MidiMessage::noteOff(3, 60), 0);
   proc->processBlock(buffer, midi);
   midi.clear();
-  for (int b = 0; b < 20; ++b) proc->processBlock(buffer, midi);
-  CHECK(peak(buffer) == 0.0F);
+  const int blocks = kStub ? 20 : static_cast<int>(kRate) / kBlock;
+  for (int b = 0; b < blocks; ++b) proc->processBlock(buffer, midi);
+  CHECK(peak(buffer) <= (kStub ? 0.0F : 0.1F * before));
 }
 
 TEST_CASE("BDSM Piano: host values set before prepareToPlay apply from the first sample", "[plugin][B27]") {
