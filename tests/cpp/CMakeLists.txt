@@ -574,6 +574,12 @@ target_include_directories(test_block_strings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 bdsm_add_test(test_block_dampers test_block_dampers.cpp)
 target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
 target_include_directories(test_block_dampers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+# A string under a damper that rests, by the partials that both have together (resonators/own_partials.hpp;
+# ADR-0017 question 2 and LV7).
+bdsm_add_test(test_own_partials test_own_partials.cpp)
+target_link_libraries(test_own_partials PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_own_partials PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+target_compile_options(test_own_partials PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
 # Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
 # neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
 # rate are hidden: test_block_key "[.gate]".
@@ -719,10 +725,27 @@ bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
 # Products with symmetric matrices of which half is stored, shared out by strips (la/symmetric_strips.hpp,
 # header-only): what a push on the live board does some samples later. One case runs its strips on threads.
 bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
+# Products with a full matrix in strips, both ways (la/dense_strips.hpp): from the rows of the live board to
+# the strings' ends, and back.
+bdsm_add_test(test_dense_strips test_dense_strips.cpp)
 # The live board (ADR-0012): from its table to one sample rate (assemblies/live_board.hpp), and in blocks of four
-# samples, a block ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on threads.
+# samples, up to two blocks ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on
+# threads.
 bdsm_add_test(test_live_board test_live_board.cpp)
 bdsm_add_threaded_test(test_live_blocks test_live_blocks.cpp)
+# The whole live board under strings, solved in its rows (assemblies/live_body.hpp, with the keys' own modes,
+# assemblies/own_blocks.hpp), against the board written out. One case runs its pieces on threads.
+bdsm_add_threaded_test(test_live_body test_live_body.cpp)
+# Work that is due later, by a group of threads of its own (rt/ahead_job.hpp), and the live board's passes as
+# such work (assemblies/live_pass.hpp, live_ahead.hpp): on the test pool with its seeded disturbances (the probe's
+# shim), and on the engine's offline pool. RUN_SERIAL and in the tsan label, like the test pool's own cases.
+foreach(t test_ahead_job test_live_pass test_mic_rounds)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+endforeach()
 bdsm_add_test(test_high_band test_high_band.cpp)
 bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)
@@ -733,17 +756,35 @@ bdsm_add_test(test_piano_full_board test_piano_full_board.cpp)
 # The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
 # compared by T21's records (so the t21 headers), and the binding. The threaded cases run the test pool (pools/,
 # the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
-bdsm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
-target_include_directories(test_piano_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_piano_jobs PRIVATE bdsm_rt_probe)
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]~[turns]" PROPERTIES TIMEOUT 600)
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+# The second is the piano on the live board (ADR-0012), in blocks: against itself sample by sample, and on two
+# groups of threads against one. Their jobs in blocks also run on threads that take turns (turns.hpp): a turn
+# needs a free core at once, so alone.
+foreach(t test_piano_jobs test_piano_live)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]~[turns]" PROPERTIES TIMEOUT 600)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
+endforeach()
+# The accuracy gate in it has the exact step's 32 digits, which the sanitizers' unoptimized build is slow with: see
+# test_cluster_blocks.
+target_compile_options(test_piano_live PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
+
+# What a listener is told of the live piano's bridges, and the microphones' filters (ADR-0007 13) that hear it, on
+# the threads that make the board's passes.
+bdsm_pools_test_executable(test_live_microphones test_live_microphones.cpp)
+target_include_directories(test_live_microphones PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_live_microphones PRIVATE bdsm_rt_probe)
+catch_discover_tests(test_live_microphones DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_live_microphones DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-# Its jobs in blocks on threads that take turns (turns.hpp): a turn needs a free core at once, so alone.
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]"
-                     PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
+
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
 bdsm_add_test(test_piano_sleep test_piano_sleep.cpp)
+# And what a player may turn while it plays (A9), against a piano built with those numbers.
+bdsm_add_test(test_piano_turned test_piano_turned.cpp)
 bdsm_add_test(test_host_updates test_host_updates.cpp)
 bdsm_add_test(test_dampers test_dampers.cpp)
 bdsm_add_test(test_dampers_rt test_dampers_rt.cpp)
@@ -795,6 +836,12 @@ target_include_directories(test_cluster_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 # clang does not unroll the loops that the kernels ask it to, and warns of each.)
 target_compile_options(test_cluster_blocks PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
 catch_discover_tests(test_cluster_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
+# Damped strings by their own partials in the piano (resonators/own_partials.hpp in cluster_blocks.hpp; ADR-0017's
+# question 2 and LV7). The whole piano's runs are hidden: test_own_in_blocks "[.gate]".
+bdsm_test_executable(test_own_in_blocks test_own_in_blocks.cpp)
+target_include_directories(test_own_in_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_own_in_blocks PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # as the file before
+catch_discover_tests(test_own_in_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),

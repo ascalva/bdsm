@@ -1,5 +1,5 @@
 #pragma once
-// -- Assemblies / LiveBlocks: the live board's modes, four samples at a time and a block ahead --------------
+// -- Assemblies / LiveBlocks: the live board's modes, four samples at a time, up to two blocks ahead --------
 // OBJECT:    the live board's modes below the split, stepped in blocks of four samples, while the strings on
 //            its rows are solved sample by sample: how fast every row would move if nobody pushed, what the
 //            pushes of the last samples add to that, the sound at the microphones, and the board's energy.
@@ -8,15 +8,15 @@
 //            of sample k moves the rows in sample k and in every later one. The numbers do not depend on
 //            which thread runs which piece, nor on the vector width. No function of a block allocates, locks
 //            or calls the system (BDSM_NONBLOCKING).
-// ENFORCED:  test: test_live_blocks.cpp (against the bank, sample by sample, with and without a block of
+// ENFORCED:  test: test_live_blocks.cpp (against the bank, sample by sample, with none, one and two blocks of
 //            look-ahead; the energy balance; pieces in any order); static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0012 3.1, 6.1 and Appendix A.2 (the form, and why it is no delay); live_board.hpp (bands,
 //            patterns, rows); la/symmetric_strips.hpp (the tables of what a push does later);
 //            board_blocks.hpp (the same idea for a board of few modes); live_blocks.cpp (the tables).
 //
-// Why a block ahead. The live board has some 2,400 modes. Nobody pushes them but the strings, through 124
-// rows, and nobody asks them for more than those rows' speeds. What a mode does by itself is known in
+// Why a block ahead. The live board has some 2,400 modes. Nobody pushes them but the strings, through some
+// 130 rows, and nobody asks them for more than those rows' speeds. What a mode does by itself is known in
 // advance, and what a push does to the rows d samples later is a fixed table. So the modes need not be
 // visited in every sample, and they need not be visited by the threads that solve the strings:
 //
@@ -34,12 +34,29 @@
 //   f(k)      the forces on the rows in sample k [N]
 //   M_d       what a push does to every row d samples later [m/s per N]: the same for ever, and symmetric,
 //             so half of it is stored (la/symmetric_strips.hpp)
-//   D         4 to 7 in the four samples of a block, 0 to 3 without look-ahead
+//   D         4 to 7 in the four samples of a block; 0 to 3 without look-ahead, 8 to 11 with two blocks of it
 //
 // The last term is the present sample's: the strings and the board find it together (free_moves, the solve,
 // push). So every force acts at once, and the modes that hear of it later agree with what the rows were told.
-// On one thread look-ahead is only more work, four more tables a sample; it is worth its price when the pass
-// has cores of its own.
+//
+// How far ahead. On one thread look-ahead is only more work, four more tables a sample for each block of it.
+// One block is worth its price when the pass has cores of its own. With two, the pass for block b + 2 is made
+// from what stood at the start of block b: the board's threads can be a pass in hand when the strings' have
+// little to do for some blocks, and need not be as fast as they are at every moment. That is worth it where
+// the board has fewer cores than the strings; else the four tables cost more.
+//
+// Who does the sum. The thread that solves the samples does what the sample itself needs, M_0, and mostly not
+// even that, because the solution already says how the rows move. Everything that a push does later comes in
+// pieces, a strip of the tables each, which other threads can take while the samples go on:
+//
+//   push_now(f)   sample k: the rows move, and the microphones hear it
+//   soon(p)       M_1 f(k): due when sample k + 1 is solved
+//   later(p)      M_2 f(k), M_3 f(k), ... to the end of what tables tell: due when sample k + 2 is solved.
+//                 offer() says which push they are about
+//
+// Both add to the same sums, soon(p) of one push where later(p) of the push before has added. So soon(p)
+// comes after that one. Then every number of a sum gets the pushes in their order, whoever takes which piece,
+// and the bits are the same with one thread, which does the pieces at once (push), and with several.
 //
 // A pass. The modes go in units of up to 64 of one band. For a unit, with e the forces on the band's
 // patterns:
@@ -66,13 +83,18 @@
 // speeds from sample to sample instead, which rounds less; here that would cost a tenth of the whole, for
 // rounding that is no worse than the bank's as it is.)
 //
-// What it costs, on a board of the real one's size (bench_live_board.cpp; Apple M2 Pro, one thread, us a
-// sample; the least of 60 short runs beside other programs, 2026-12-25):
+// What it costs, on the table of record with its 2,383 modes and 128 rows (Apple M2 Pro, one thread, us a
+// sample; the least of some hundred short runs beside other programs, 2026-12-25; bench_live_board.cpp has a
+// board of the same size):
 //
 //                               the pass    the samples    together
-//   without look-ahead            28.6          3.1          32
-//   a block of look-ahead         28.6          6.8          35
-//   ModalBank, sample by sample                             107
+//   without look-ahead            25.6          2.1          28
+//   a block of look-ahead         25.7          6.9          33
+//   two blocks                    25.7         12.0          38
+//
+// Of the samples' part all but 0.3 us can be done by other threads (soon, later), and mostly even that is
+// saved, because the solution brings M_0 f along. ModalBank takes some 110 for the same modes, sample by
+// sample.
 //
 // Not here: the strings, how their ends read the rows, and the keys' own modes above the split
 // (live_board.hpp); the solution of a sample; the threads.
@@ -88,6 +110,7 @@
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/fp.hpp"
+#include "bdsm/la/dd.hpp"
 #include "bdsm/la/symmetric_strips.hpp"
 #include "bdsm/resonators/modal_bank.hpp"
 #include "bdsm/resonators/mode_design.hpp"
@@ -217,7 +240,7 @@ struct Unit {
   int own = 0;             ///< how many of the board's modes it has
   int modes = 0;           ///< the same filled up to a multiple of kLane, with modes of zeros
   std::size_t column = 0;  ///< its columns: kColumns of `modes` numbers
-  std::size_t reach = 0;   ///< its free speeds: [modes][next block, the one after it][q, v][kB]
+  std::size_t reach = 0;   ///< its free speeds: [the next block, the one after it, ...][modes][q, v][kB]
   std::size_t weight = 0;  ///< its panels, the band's patterns and then the listening rows
   std::size_t share = 0;   ///< its share: [the band's patterns, then the listening rows][kB]
 };
@@ -249,8 +272,8 @@ enum Column : int {
   kHalfK,   ///< half the stiffness
   kColumns  ///< how many there are
 };
-/// Numbers of a mode's free speeds: two blocks of kB samples, each per place and per speed.
-inline constexpr int kReach = 2 * 2 * kB;
+/// Numbers of a mode's free speeds in one block: kB samples, per place and per speed.
+inline constexpr int kReach = 2 * kB;
 
 /// A unit's modes through one block of forces phi[n][m], ModalBank's step for every sample: v+ = v + (y0 phi
 /// + (-c_q (q + h v) - delta v)), q+ = q + h (v + v+). Audit: returns what they lost [J].
@@ -314,6 +337,17 @@ inline void read_ahead(const double* BDSM_RESTRICT c, const double* BDSM_RESTRIC
   }
 }
 
+/// One sample of a mode that nobody pushes, h half a sample: ModalBank's step without its last term. It is
+/// for the tables, and in 32 digits. A table is a mode's motion over up to twelve samples. In doubles the
+/// steps' roundings add up over them, and they come back in every sample with the same sign: with two blocks
+/// of look-ahead that was twice the rounding of all the rest, and seven times where a multiply-add rounds
+/// twice.
+inline void free_step(const ModeCoeffs& c, double h, la::Dd& q, la::Dd& v) noexcept {
+  const la::Dd v1 = v - (la::Dd(c.c_q) * (q + la::Dd(h) * v) + la::Dd(c.delta) * v);
+  q = q + la::Dd(h) * (v + v1);
+  v = v1;
+}
+
 /// The tables of the board b in blocks (live_blocks.cpp), plan time, for lags d < lags: M_d, the speed of a
 /// row d samples after a push of 1 N on another in one sample, into lag + d * the strips' numbers(); and the
 /// same for the listening rows (the overview), into heard[(d * rows + j) * listening + l], for a push on row
@@ -340,6 +374,14 @@ inline Listening listening_to(const LiveBoard& b, int j, int n) noexcept {
 // The board
 // ===========================================================================================================
 
+/// The energy of some modes after a push, and what they lost in its sample [J].
+struct ModesNow {
+  double energy = 0.0;  ///< m v^2 / 2 + k q^2 / 2, over all of them
+  /// T c ((v + v+) / 2)^2, over all of them. 0 if the modes themselves stand after that sample already and
+  /// need no walk to it: from the next pass on without look-ahead, from begin() on with it, and after a stop.
+  double lost = 0.0;
+};
+
 /// The books of one block of pushes [J] (audited passes and pushes): after = before + port_work - dissipated,
 /// but for rounding.
 struct LiveBlockAudit {
@@ -357,12 +399,16 @@ struct LiveBlockAudit {
 ///   begin()
 ///   4 times: free_moves(a); solve; push(f)
 ///
-/// With look-ahead the pass for the next block may run from this block's begin() on, piece by piece on any
-/// threads: for a band prepare(), then its units in any order, then finish(); after all bands join().
-/// begin() needs all of it.
+/// The passes follow each other, and the one for block b may run from the begin() of block b - ahead() on,
+/// piece by piece on any threads: for a band prepare(), then its units in any order, then finish(); after all
+/// bands join(). The begin() of block b needs all of it.
 class LiveBlocks {
  public:
   static constexpr int kSamples = live_blocks_detail::kB;  ///< samples in a block
+  static constexpr int kMostAhead = 2;                     ///< blocks of look-ahead, at most
+  /// Blocks whose numbers are kept: a push reaches so many, its own among them, and the pass is that far
+  /// ahead.
+  static constexpr int kSlots = kMostAhead + 1;
 
   LiveBlocks() noexcept = default;
   LiveBlocks(const LiveBlocks&) = delete;
@@ -372,23 +418,25 @@ class LiveBlocks {
   // Building (plan time)
   // =========================================================================================================
 
-  /// The arena bytes that init() takes for board b; 0 if b is not ready() or ahead is not 0 or 1.
+  /// The arena bytes that init() takes for board b; 0 if b is not ready() or ahead is not 0 .. kMostAhead.
   [[nodiscard]] static std::size_t required_bytes(const LiveBoard& b, int ahead) noexcept;
-  /// Build the blocks of board b, at rest. ahead: how many blocks the pass runs ahead of the samples, 0 or 1
-  /// (the overview). invalid_argument for another number or a board that is not ready(); out_of_memory for an
-  /// arena too small. Either leaves it unusable (ready() is false). O((modes + rows) patterns^2 + rows^2
-  /// patterns) for every lag and band.
+  /// Build the blocks of board b, at rest. ahead: how many blocks the pass runs ahead of the samples, 0 to
+  /// kMostAhead (the overview). invalid_argument for another number or a board that is not ready();
+  /// out_of_memory for an arena too small. Either leaves it unusable (ready() is false). O((modes + rows)
+  /// patterns^2 + rows^2 patterns) for every lag and band.
   Status init(Arena& arena, const LiveBoard& b, int ahead) noexcept;
 
   /// init() has succeeded (and no later one failed).
   [[nodiscard]] bool ready() const noexcept { return ready_; }
+  /// The same, by the name that LivePass asks for.
+  [[nodiscard]] bool built() const noexcept { return ready_; }
   /// How many rows can be pushed.
   [[nodiscard]] int rows() const noexcept { return rows_; }
   /// How many modes.
   [[nodiscard]] int modes() const noexcept { return modes_; }
   /// How many microphones.
   [[nodiscard]] int mics() const noexcept { return mics_; }
-  /// How many blocks the pass runs ahead, 0 or 1.
+  /// How many blocks the pass runs ahead.
   [[nodiscard]] int ahead() const noexcept { return ahead_; }
 
   // =========================================================================================================
@@ -400,18 +448,25 @@ class LiveBlocks {
   /// Take the state of a bank with the board's modes: every mode's place and speed. The next block begins
   /// there. O(modes patterns).
   template <class T>
-  void load(const ModalBank<T>& bank) noexcept {
+  void load(const ModalBank<T>& bank) noexcept BDSM_NONBLOCKING {
     clear();
     for (int n = 0; n < modes_; ++n) put(n, bank.position(n), bank.velocity(n));
     speeds_from_modes();
   }
-  /// Every push into the modes, on one thread, after a block's last push: the modes stand at its end, and the
-  /// next block begins anew from there. Then position(), velocity() and energy() tell of now.
+  /// Every push into the modes, after the last one, wherever in a block that is: the next block begins anew
+  /// from there. Then position(), velocity() and energy() tell of now. On one thread, and no pass may be
+  /// under way. O(modes x patterns) for each sample since the passes' state.
   void settle() noexcept BDSM_NONBLOCKING;
+  /// The modes after the last push, by the same way, but in copies: it changes nothing.
+  [[nodiscard]] ModesNow now() const noexcept BDSM_NONBLOCKING;
   /// Mode n's place [m], after settle() or before the first block.
-  [[nodiscard]] double position(int n) const noexcept { return *column_of(n, live_blocks_detail::kQ); }
+  [[nodiscard]] double position(int n) const noexcept BDSM_NONBLOCKING {
+    return *column_of(n, live_blocks_detail::kQ);
+  }
   /// ... and its speed [m/s].
-  [[nodiscard]] double velocity(int n) const noexcept { return *column_of(n, live_blocks_detail::kV); }
+  [[nodiscard]] double velocity(int n) const noexcept BDSM_NONBLOCKING {
+    return *column_of(n, live_blocks_detail::kV);
+  }
   /// The modes' energy [J] there. O(modes).
   [[nodiscard]] double energy() const noexcept {
     double e = 0.0;
@@ -427,6 +482,10 @@ class LiveBlocks {
   [[nodiscard]] int bands() const noexcept { return static_cast<int>(band_.size()); }
   /// How many units, all bands together.
   [[nodiscard]] int units() const noexcept { return static_cast<int>(unit_.size()); }
+  /// The same for the blocks of board b, which is ready(), before they are built.
+  [[nodiscard]] static int units_for(const LiveBoard& b) noexcept {
+    return static_cast<int>(sizes(b, 0).units);
+  }
   /// The band of unit p. The units of a band follow each other.
   [[nodiscard]] int band_of(int p) const noexcept { return unit_[at(p)].band; }
   /// How many units band b has.
@@ -436,26 +495,35 @@ class LiveBlocks {
     const live_blocks_detail::Unit& u = unit_[at(p)];
     return 2 * kSamples * u.modes * (band_[at(u.band)].patterns + listening_ + 8);
   }
+  /// The same of band b's prepare() and finish() together.
+  [[nodiscard]] int cost_of_band(int b) const noexcept;
 
   /// Band b's part of the pass, before its units: the forces on its patterns, in the block of pushes that the
   /// pass takes in.
   void prepare(int b) noexcept BDSM_NONBLOCKING {
-    if (next_ > ahead_) prepare(b, slot(next_ - 1 - ahead_));
+    if (done_ > ahead_) prepare(b, slot(done_ - 1 - ahead_));
   }
   /// Unit p of the pass (the overview). Audit: also its modes' energy before and after, and what they lost.
   template <bool Audit = false>
   void unit(int p) noexcept BDSM_NONBLOCKING {
     const live_blocks_detail::Unit& u = unit_[at(p)];
-    if (next_ > ahead_)
+    if (done_ > ahead_)
       take<Audit>(p);
     else if constexpr (Audit)
       books_[at(p)] = Books{};
-    read(u, next_ < ahead_ ? next_ : ahead_);
+    read(u, done_ < ahead_ ? done_ : ahead_);
   }
   /// After band b's units: their shares together, as the rows and the microphones have them.
   void finish(int b) noexcept BDSM_NONBLOCKING;
   /// The end of the pass, after every band.
   void join() noexcept BDSM_NONBLOCKING;
+  /// How many passes are done: those for the blocks 0 to passes() - 1, counted from clear(), load() or
+  /// settle() on.
+  [[nodiscard]] std::int64_t passes() const noexcept BDSM_NONBLOCKING { return done_; }
+  /// The pass for the next block is done.
+  [[nodiscard]] bool passed() const noexcept BDSM_NONBLOCKING { return done_ > block_ + 1; }
+  /// The block whose samples are under way, counted likewise; -1 before the first.
+  [[nodiscard]] std::int64_t block() const noexcept BDSM_NONBLOCKING { return block_; }
   /// The whole pass, on one thread. Audit: then audit() has the books of what it took in.
   template <bool Audit = false>
   void pass() noexcept BDSM_NONBLOCKING {
@@ -475,55 +543,93 @@ class LiveBlocks {
   // The samples' side
   // =========================================================================================================
 
-  /// The block whose pass is done begins; the pass for the one after it may (with look-ahead).
+  /// The next block begins, whose pass is done (passed()). The pass for the block ahead() blocks after it may
+  /// begin then.
   void begin() noexcept BDSM_NONBLOCKING {
-    block_ = next_++;
-    passed_ = false;
+    ++block_;
     m_ = 0;
-    // The sums that the block's pushes will add to from now on: with look-ahead the next block's, whose
-    // place the last one had.
-    double* const s = &sum_[slot(next_) * kB * pending_];
+    // The last block that this one's pushes will reach: nobody has added to its sums yet. (Without look-ahead
+    // they reach no other block; then it is the next one that is made ready.)
+    double* const s = &sums_[slot(block_ + (ahead_ > 0 ? ahead_ : 1)) * kB * pending_];
     for (std::size_t i = 0; i < kB * pending_; ++i) s[i] = 0.0;
     double* const w = work_[slot(block_)];
     w[0] = w[1] = 0.0;
   }
 
+  /// The same, by the name that LivePass asks for.
+  void next_block() noexcept BDSM_NONBLOCKING { begin(); }
+
   /// By how much each row's speed [m/s] changes in the block's next sample if nothing pushes in it: a[j],
   /// for the solver (ModalBank's flow_free - flow_now). rows() values. Once a sample, before push.
   void free_moves(double* a) noexcept BDSM_NONBLOCKING {
     const double* const f = &free_[(slot(block_) * kB + at(m_)) * heard_];
-    const double* const s = sums_at(m_);
     for (std::size_t i = 0; i < heard_; ++i) now_[i] = f[i];
+    const double* const s = sums_at(block_, m_);
     strips_.finish(s, now_.data());
     for (std::size_t l = 0; l < at(listening_); ++l) now_[filled() + l] += s[strips_.answers() + l];
     for (std::size_t j = 0; j < at(rows_); ++j) a[j] = now_[j] - speed_[j];
   }
 
   /// The sample's forces f[j] [N] on the rows: they move the rows and are heard at once, and the later
-  /// samples and the modes will feel them. Audit: the work they do.
+  /// samples and the modes will feel them. All of it on this thread. Audit: the work they do.
   template <bool Audit = false>
   void push(const double* f) noexcept BDSM_NONBLOCKING {
+    push_now<Audit>(f);
+    for (int p = 0; p < later_pieces(); ++p) soon(p);
+    offer();
+    for (int p = 0; p < later_pieces(); ++p) later(p);
+  }
+  /// The same but for what other threads can do (the overview): soon(p) is then due for every piece p, by
+  /// any thread, in any order, before the next free_moves(), but only after later(p) of the push before; and
+  /// offer(), then later(p) likewise, before the free_moves() after that and before the next offer(). moved:
+  /// M_0 f, rows() numbers, by how much the forces change the rows' speeds in this very sample, from a caller
+  /// who has it from the solution; else it is worked out here.
+  template <bool Audit = false>
+  void push_now(const double* f, const double* moved = nullptr) noexcept BDSM_NONBLOCKING {
     keep(f);
     // The present sample: now + M_0 f.
-    const double* const e[1] = {pushes_at(m_)};
-    double* const y[1] = {answer_.data()};
-    for (double& x : answer_) x = 0.0;
-    for (int s = 0; s < strips_.strips(); ++s) strips_.add<1>(s, table(0), e, y);
-    strips_.finish(answer_.data(), now_.data());
-    hear(0, e[0], now_.data() + filled());
+    const double* const e = pushes_at(block_, m_);
+    if (moved != nullptr) {
+      for (std::size_t j = 0; j < at(rows_); ++j) now_[j] += moved[j];
+    } else {
+      for (double& x : answer_) x = 0.0;
+      for (int s = 0; s < strips_.strips(); ++s) add_strip(s, 0, e, answer_.data());
+      strips_.finish(answer_.data(), now_.data());
+    }
+    hear(0, e, now_.data() + filled());
     close_sample<Audit>(f);
-    for (int p = 0; p < later_pieces(); ++p) later(p);
+    last_block_ = block_, last_ = m_;
     ++m_;
   }
+  /// How many pieces soon() and later() come in: one for each strip of the tables, and one for the listening
+  /// rows.
+  [[nodiscard]] int later_pieces() const noexcept BDSM_NONBLOCKING {
+    return strips_.strips() + (listening_ > 0 ? 1 : 0);
+  }
+  /// Numbers of a table that piece p reads: for sharing the pieces out.
+  [[nodiscard]] int cost_of_later(int p) const noexcept {
+    return p < strips_.strips() ? strips_.cost_of(p) : strips_.rows() * listening_;
+  }
+  /// Piece p of what the last push does in the sample after it.
+  void soon(int p) noexcept BDSM_NONBLOCKING { reach_from(p, last_block_, last_, 1, 1); }
+  /// later() is about the last push from now on.
+  void offer() noexcept BDSM_NONBLOCKING { offered_block_ = last_block_, offered_ = last_; }
+  /// Piece p of what the offered push does in the samples after that, as far as tables tell.
+  void later(int p) noexcept BDSM_NONBLOCKING { reach_from(p, offered_block_, offered_, 2, last_direct()); }
+
+  /// What a push of 1 N on row j does to row i's speed in the same sample [m/s per N]: M_0.
+  [[nodiscard]] double answer(int i, int j) const noexcept { return strips_.number(table(0), i, j); }
 
   // -- What the last push left ------------------------------------------------------------------------------
 
   /// Row j's speed [m/s] after the last push (after begin() of the first block: at its start).
   [[nodiscard]] double flow(int j) const noexcept { return speed_[at(j)]; }
+  /// All rows' speeds, rows() numbers.
+  [[nodiscard]] const double* flows() const noexcept BDSM_NONBLOCKING { return speed_.data(); }
   /// By how much it changed in the last push's sample.
   [[nodiscard]] double move(int j) const noexcept { return move_[at(j)]; }
   /// The sound at microphone j [Pa] in the last push's sample, of the modes below the split.
-  [[nodiscard]] double pressure(int j) const noexcept { return pressure_[at(j)]; }
+  [[nodiscard]] double pressure(int j) const noexcept BDSM_NONBLOCKING { return pressure_[at(j)]; }
   /// The books of the block of pushes that the last audited pass took in; zeros if it took none.
   [[nodiscard]] const LiveBlockAudit& audit() const noexcept { return audit_; }
 
@@ -531,9 +637,9 @@ class LiveBlocks {
   static constexpr std::size_t kB = live_blocks_detail::kB;  ///< samples in a block, as a size
   /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
-  /// Which of the two places a block's numbers have: they are needed for two blocks at most.
+  /// Which of the kSlots places a block's numbers have.
   static constexpr std::size_t slot(std::int64_t block) noexcept {
-    return static_cast<std::size_t>(block & 1);
+    return static_cast<std::size_t>(block % kSlots);
   }
 
   /// A unit's books of one block [J].
@@ -579,13 +685,14 @@ class LiveBlocks {
     // What a pass leaves on its way.
     op(pattern_push_, z.patterns * kB), op(share_, z.share), op(band_sum_, z.bands * z.heard() * kB);
     op(books_, z.units);
-    // What both sides exchange: two blocks of pushes, two of free speeds.
-    op(by_row_, 2 * z.rows * kB), op(free_, 2 * kB * z.heard());
+    // What both sides exchange: the pushes and the free speeds of the last few blocks and the coming ones.
+    op(by_row_, at(kSlots) * z.rows * kB), op(free_, at(kSlots) * kB * z.heard());
     // The samples' side.
-    op(by_sample_, 2 * kB * z.rows), op(sum_, 2 * kB * z.pending()), op(answer_, z.strips.answers());
+    op(by_sample_, at(kSlots) * kB * z.rows), op(answer_, z.strips.answers());
+    op(sums_, at(kSlots) * kB * z.pending());
     op(lag_, z.lags * z.strips.numbers()), op(heard_lag_, z.lags * z.rows * at(z.listening));
     op(now_, z.heard()), op(speed_, z.heard()), op(move_, z.rows), op(pressure_, z.mics);
-    op(scratch_, z.scratch);
+    op(scratch_, z.scratch), op(walk_, 2 * z.columns / at(live_blocks_detail::kColumns));
   }
   /// Where the numbers of the next unit and the next panel go.
   struct Next {
@@ -608,55 +715,73 @@ class LiveBlocks {
   [[nodiscard]] const double* table(int d) const noexcept BDSM_NONBLOCKING {
     return &lag_[at(d) * strips_.numbers()];
   }
-  /// The pushes of the present block's sample m, every row's.
-  [[nodiscard]] const double* pushes_at(int m) const noexcept BDSM_NONBLOCKING {
-    return &by_sample_[(slot(block_) * kB + at(m)) * filled()];
+  /// The pushes of sample m of a block, every row's.
+  [[nodiscard]] const double* pushes_at(std::int64_t block, int m) const noexcept BDSM_NONBLOCKING {
+    return &by_sample_[(slot(block) * kB + at(m)) * filled()];
   }
-  /// What earlier pushes do in sample k from the present block's start on, k < 2 kB: a product under way
+  /// What earlier pushes do in sample k from a block's start on, as far as they reach: a product under way
   /// (SymmetricStrips::answers()), then the listening rows'.
-  [[nodiscard]] double* sums_at(int k) noexcept BDSM_NONBLOCKING {
-    const std::size_t b = slot(block_ + k / live_blocks_detail::kB), m = at(k % live_blocks_detail::kB);
-    return &sum_[(b * kB + m) * pending_];
+  [[nodiscard]] double* sums_at(std::int64_t block, int k) const noexcept BDSM_NONBLOCKING {
+    const std::size_t b = slot(block + k / live_blocks_detail::kB), m = at(k % live_blocks_detail::kB);
+    return &sums_[(b * kB + m) * pending_];
+  }
+  /// The last sample, from a block's start on, that a push of this block reaches directly; for those behind
+  /// it the modes speak.
+  [[nodiscard]] int last_direct() const noexcept BDSM_NONBLOCKING {
+    return live_blocks_detail::kB * (1 + ahead_) - 1;
   }
   /// Where mode n's number of a column lies.
-  [[nodiscard]] const double* column_of(int n, int column) const noexcept;
+  [[nodiscard]] const double* column_of(int n, int column) const noexcept BDSM_NONBLOCKING;
 
   // -- The state --------------------------------------------------------------------------------------------
 
   /// Give mode n the place q and the speed v.
-  void put(int n, double q, double v) noexcept;
+  void put(int n, double q, double v) noexcept BDSM_NONBLOCKING;
   /// The rows' speeds as the modes have them now.
   void speeds_from_modes() noexcept BDSM_NONBLOCKING;
   /// The next block is the first one: the modes stand at its start.
   void restart() noexcept BDSM_NONBLOCKING;
+  /// Copies of the modes, places and speeds unit by unit in walk_, from where the passes have brought them
+  /// through the pushes since then, sample by sample; what they lost in the last sample [J].
+  double walk() const noexcept BDSM_NONBLOCKING;
+  /// Unit u's places in walk_: as many speeds follow.
+  [[nodiscard]] double* walked(const live_blocks_detail::Unit& u) const noexcept BDSM_NONBLOCKING {
+    return &walk_[u.column / at(live_blocks_detail::kColumns) * 2];
+  }
 
   // -- The modes' side --------------------------------------------------------------------------------------
 
   /// prepare(b) with the pushes in place `from` (slot).
-  void prepare(int b, std::size_t from) noexcept BDSM_NONBLOCKING;
-  /// Unit p's modes through the block of pushes that prepare() has made ready.
-  template <bool Audit>
-  void take(int p) noexcept BDSM_NONBLOCKING {
+  void prepare(int b, std::size_t from) const noexcept BDSM_NONBLOCKING;
+  /// The force on every mode n of unit u in every sample m, from the forces on its band's patterns that
+  /// prepare() has made ready: phi[n * kB + m].
+  void drive(const live_blocks_detail::Unit& u, double* phi) const noexcept BDSM_NONBLOCKING {
     using namespace live_blocks_detail;
-    const Unit& u = unit_[at(p)];
     const BandAt& x = band_[at(u.band)];
-    double* const c = &column_[u.column];
-    if constexpr (Audit) books_[at(p)].before = energy_of(u);
-    alignas(64) double phi[kUnit * live_blocks_detail::kB];
     for (int i = 0; i < u.modes * live_blocks_detail::kB; ++i) phi[i] = 0.0;
     const double *const g = &weight_[u.weight], *const e = &pattern_push_[x.push];
     each_panel(x.patterns, [&](int r, int w) noexcept BDSM_NONBLOCKING {
       scatter(w, g + r * u.modes, e + r * live_blocks_detail::kB, u.modes, phi);
     });
-    const double lost = advance<Audit>(c, u.modes, h_, phi);
+  }
+  /// Unit p's modes through the block of pushes that prepare() has made ready.
+  template <bool Audit>
+  void take(int p) noexcept BDSM_NONBLOCKING {
+    using namespace live_blocks_detail;
+    const Unit& u = unit_[at(p)];
+    if constexpr (Audit) books_[at(p)].before = energy_of(u);
+    alignas(64) double phi[kUnit * live_blocks_detail::kB];
+    drive(u, phi);
+    const double lost = advance<Audit>(&column_[u.column], u.modes, h_, phi);
     if constexpr (Audit) books_[at(p)].lost = lost, books_[at(p)].after = energy_of(u);
   }
-  /// A unit's free speeds in the next block (0) or in the one after it (1), and its share of the rows' and
-  /// the microphones'.
+  /// A unit's free speeds in the block that follows its state (0) or in a later one, and its share of the
+  /// rows' and the microphones'.
   void read(const live_blocks_detail::Unit& u, std::int64_t blocks) noexcept BDSM_NONBLOCKING {
     using namespace live_blocks_detail;
     alignas(64) double nu[kUnit * live_blocks_detail::kB];
-    read_ahead(&column_[u.column], &reach_[u.reach + static_cast<std::size_t>(blocks) * 2 * kB], u.modes, nu);
+    read_ahead(&column_[u.column], &reach_[u.reach + static_cast<std::size_t>(blocks) * at(u.modes * kReach)],
+               u.modes, nu);
     share(u, nu);
   }
   /// What the speeds nu[n][m] of a unit's modes are in its band's patterns and at the listening rows.
@@ -715,46 +840,36 @@ class LiveBlocks {
     for (std::size_t j = 0; j < at(rows_); ++j) move_[j] = now_[j] - speed_[j];
     for (std::size_t i = 0; i < heard_; ++i) speed_[i] = now_[i];
   }
-  /// The pieces of what a push does in later samples: one for each strip of the tables, and one for the
-  /// listening rows.
-  [[nodiscard]] int later_pieces() const noexcept BDSM_NONBLOCKING {
-    return strips_.strips() + (listening_ > 0 ? 1 : 0);
+  /// Piece p of what the push of sample m of a block does `first` to `last` samples later, as far as tables
+  /// tell.
+  void reach_from(int p, std::int64_t block, int m, int first, int last) noexcept BDSM_NONBLOCKING {
+    const double* const e = pushes_at(block, m);
+    for (int d = first; d <= last && m + d <= last_direct(); ++d) {
+      double* const y = sums_at(block, m + d);
+      if (p < strips_.strips())
+        add_strip(p, d, e, y);
+      else
+        hear(d, e, y + strips_.answers());
+    }
   }
-  /// Piece p of what the pushes of the block so far do in later samples: after push m, every product that the
-  /// samples from m + 1 on still need. A push meets the table M_d in sample m + d. Two pushes that follow
-  /// each other go through a table together, which shares the reading: so after an even push only the next
-  /// sample is served, and after an odd one all the others, for both.
-  void later(int p) noexcept BDSM_NONBLOCKING {
-    const int last = live_blocks_detail::kB * (1 + ahead_) - 1;  // the last sample that needs direct sums
-    if (p == strips_.strips()) {
-      for (int d = 1; m_ + d <= last; ++d) hear(d, pushes_at(m_), sums_at(m_ + d) + strips_.answers());
-      return;
-    }
-    const auto one = [&](int d, int m) noexcept BDSM_NONBLOCKING {
-      const double* const e[1] = {pushes_at(m)};
-      double* const y[1] = {sums_at(m + d)};
-      strips_.add<1>(p, table(d), e, y);
-    };
-    if (m_ < last) one(1, m_);
-    if (m_ % 2 == 0) return;
-    for (int d = 2; m_ + d <= last; ++d) {
-      const double* const e[2] = {pushes_at(m_ - 1), pushes_at(m_)};
-      double* const y[2] = {sums_at(m_ - 1 + d), sums_at(m_ + d)};
-      strips_.add<2>(p, table(d), e, y);
-    }
-    if (const int d = last - m_ + 1; d >= 2) one(d, m_ - 1);  // the earlier push reaches one table farther
+  /// Strip s's part of y += M_d e.
+  void add_strip(int s, int d, const double* e, double* y) const noexcept BDSM_NONBLOCKING {
+    strips_.add<1>(s, table(d), &e, &y);
   }
 
   int rows_ = 0, modes_ = 0, mics_ = 0, ahead_ = 0;
-  int listening_ = 0;           ///< listening rows, two for each microphone, filled up to 0, 4 or 8
-  la::SymmetricStrips strips_;  ///< the tables' and the products' layout
-  std::size_t heard_ = 0;       ///< the rows filled up, and the listening rows
-  std::size_t pending_ = 0;     ///< what one sample's sums take (sums_at)
-  double h_ = 0.0;              ///< half a sample [s]
-  std::int64_t next_ = 0;       ///< the block that the pass is for
-  std::int64_t block_ = 0;      ///< the block whose samples are under way
-  int m_ = 0;                   ///< its next sample
-  bool passed_ = false;         ///< the pass for block next_ is done
+  int listening_ = 0;               ///< listening rows, two for each microphone, filled up to 0, 4 or 8
+  la::SymmetricStrips strips_;      ///< the tables' and the products' layout
+  std::size_t heard_ = 0;           ///< the rows filled up, and the listening rows
+  std::size_t pending_ = 0;         ///< what one sample's sums take (sums_at)
+  double h_ = 0.0;                  ///< half a sample [s]
+  std::int64_t done_ = 0;           ///< the passes that are done, and the block that the next one is for
+  std::int64_t block_ = -1;         ///< the block whose samples are under way; -1 before the first
+  int m_ = 0;                       ///< its next sample
+  std::int64_t last_block_ = 0;     ///< of the last push: its block
+  int last_ = 0;                    ///< and its sample
+  std::int64_t offered_block_ = 0;  ///< the same of the push that later() is about
+  int offered_ = 0;                 ///< (offer)
   bool ready_ = false;
 
   // The modes' side.
@@ -770,12 +885,12 @@ class LiveBlocks {
   std::span<Books> books_;                             ///< per unit, audited
   std::span<double> band_sum_;                         ///< per band (BandAt::sum)
   // Both sides'.
-  std::span<double> by_row_;  ///< [2 blocks][rows][kB]: the pushes, for the pass
-  std::span<double> free_;    ///< [2 blocks][kB][heard]: the free speeds, from the pass
-  double work_[2][2] = {};    ///< per block, audited: what its pushes put in, and gross [J]
+  std::span<double> by_row_;     ///< [slots][rows][kB]: the pushes, for the pass
+  std::span<double> free_;       ///< [slots][kB][heard]: the free speeds, from the pass
+  double work_[kSlots][2] = {};  ///< per slot, audited: what its pushes put in, and gross [J]
   // The samples' side.
-  std::span<double> by_sample_;  ///< [2 blocks][kB][rows]: the pushes, for the direct sums
-  std::span<double> sum_;        ///< [2 blocks][kB][pending]: what earlier pushes do in each sample
+  std::span<double> by_sample_;  ///< [slots][kB][rows]: the pushes, for the direct sums
+  std::span<double> sums_;       ///< [slots][kB][pending]: what earlier pushes do in each sample
   std::span<double> answer_;     ///< the present sample's product with M_0
   std::span<double> lag_;        ///< M_d, one after the other
   std::span<double> heard_lag_;  ///< the same for the listening rows: [lags][rows][listening]
@@ -785,6 +900,7 @@ class LiveBlocks {
   std::span<double> pressure_;   ///< [mics] [Pa]
   LiveBlockAudit audit_;         ///< see audit()
   std::span<double> scratch_;    ///< for init() alone
+  std::span<double> walk_;       ///< for walk(): every unit's places, then its speeds
 };
 
 }  // namespace bdsm
