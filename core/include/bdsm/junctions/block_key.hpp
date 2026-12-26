@@ -439,6 +439,8 @@ class SpineString : public BlockPartials {
     else
       open_as<3>(speed);
   }
+  /// Forgets the block under way, whose state nobody will ask for: the string is about to be given another.
+  void abandon() noexcept BDSM_NONBLOCKING { open_ = false; }
   /// Twice the strike point's mean speed in small step i of the block if the hammer does not push in it, the
   /// damper's pull of that step included [m/s]. Everything before step i must have been told.
   [[nodiscard]] double hears(int i) const noexcept BDSM_NONBLOCKING {
@@ -847,6 +849,11 @@ class BlockKey {
     const Status s = string(c, t).set_strength(strength);
     weigh();
     return s;
+  }
+  /// Forgets the block under way, whose state nobody will ask for: a motion that is dropped in its middle.
+  /// Without it the next strengths would be refused, as set in a block whose dampers were up.
+  void abandon() noexcept BDSM_NONBLOCKING {
+    for (int s = 0; s < strings(); ++s) strings_[at(s)].abandon();
   }
   /// The key goes in here at a block's start, its hammer at rest and out of the strings' reach: opens the
   /// block from the strings' states. Per row r: its place [m] and its speed [m/s] then. gaps[c] [m]: the
