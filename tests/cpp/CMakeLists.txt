@@ -684,10 +684,27 @@ bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
 # Products with symmetric matrices of which half is stored, shared out by strips (la/symmetric_strips.hpp,
 # header-only): what a push on the live board does some samples later. One case runs its strips on threads.
 bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
+# Products with a full matrix in strips, both ways (la/dense_strips.hpp): from the rows of the live board to
+# the strings' ends, and back.
+bdsm_add_test(test_dense_strips test_dense_strips.cpp)
 # The live board (ADR-0012): from its table to one sample rate (assemblies/live_board.hpp), and in blocks of four
-# samples, a block ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on threads.
+# samples, up to two blocks ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on
+# threads.
 bdsm_add_test(test_live_board test_live_board.cpp)
 bdsm_add_threaded_test(test_live_blocks test_live_blocks.cpp)
+# The whole live board under strings, solved in its rows (assemblies/live_body.hpp, with the keys' own modes,
+# assemblies/own_blocks.hpp), against the board written out. One case runs its pieces on threads.
+bdsm_add_threaded_test(test_live_body test_live_body.cpp)
+# Work that is due later, by a group of threads of its own (rt/ahead_job.hpp), and the live board's passes as
+# such work (assemblies/live_pass.hpp, live_ahead.hpp): on the test pool with its seeded disturbances (the probe's
+# shim), and on the engine's offline pool. RUN_SERIAL and in the tsan label, like the test pool's own cases.
+foreach(t test_ahead_job test_live_pass)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+endforeach()
 bdsm_add_test(test_high_band test_high_band.cpp)
 bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)
