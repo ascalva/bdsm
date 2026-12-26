@@ -1,23 +1,47 @@
 #pragma once
-// Dampers (ADR-0002 Q3, B5, B8-B11, B14, B15): data and wiring, no damper physics of their own.
+// -- Assemblies / Dampers: each key's felt as data, and what the keys and pedals make of it -----------------
+// OBJECT:    a key's damper as data, where its felt lies, how long it is, how soon it stills the string
+//            (DamperKeySpec, with default_piano_damper's table, a placeholder); the functions that put it on
+//            a string (damper_c_for_t60, configure_damper); and DamperDriver, which lets every felt press as
+//            hard as the control layer says.
+// INVARIANT: a string whose damper last got engagement e has the coefficient c = e (strength x c_full) from
+//            the next host update on, a control tick's or lift_now()'s; a change costs one host update, and
+//            a string that cannot take its c costs none; what the audio thread calls allocates nothing.
+// ENFORCED:  test: test_dampers.cpp (the damped decay against exact eigenvalues, the driver against the
+//            control layer, the energy balance while dampers move); test_dampers_review_r1.cpp to _r4.cpp
+//            (the staging, the table's values); test_dampers_rt.cpp (no allocation); test_piano_turned.cpp
+//            (the strength); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests where the
+//            compiler has it.
+// SEE:       resonators/cb_string.hpp (the dashpot inside a string's step); resonators/string_modes.hpp (a
+//            felt's weights); control/control_layer.hpp (the engagement: which damper falls, when and how
+//            far); junctions/cluster.hpp (host updates); junctions/block_damper.hpp (dampers on strings that
+//            go in blocks); assemblies/piano.hpp (who uses all of it); ADR-0002, question 3 and rows B5, B8
+//            to B11, B14 and B15 (the decisions).
 //
-// The physics is the generic dashpot of CBString (cb_string.hpp): e_d = -c fbar_d on an interior
-// port whose weights are the mode shapes' averages over the felt's length, and with the same c on a second
-// port that has what the averages leave (set_loss_span_pair; with DamperKeySpec::two_points false one port
-// with the root mean squares, set_loss_span_port), eliminated inside the string's hybrid relation. This file
-// only wires data to it:
-//   - the per-key table (DamperKeySpec, default_piano_damper: placeholders, every column a
-//     parameter): felt position 0.12-0.14 L, a felt 60 mm long in the bass and 48 to 34 mm above, a
-//     damped T60 from 0.5 s at A0 to 0.1 s at F6, and no damper from F#6 (MIDI 90-108, B14);
-//   - damper_c_for_t60, the full coefficient c of a string from the table's T60;
-//   - DamperDriver, which takes the control layer's engagement (ControlFrame::engagement, the
-//     data-driven pedal map of core/control: sustain with the half-pedal curve, the sostenuto,
-//     the release-velocity ramp) to c = engagement x c_full per string. Tier B: a change is
-//     staged at a control tick through the Cluster's host update service, whose commit hook sets
-//     the string's dashpot (Z_s, G and Y change together at the update), and holds until the next
-//     tick; the lift at a note-on is applied at the note-on sample (B5, lift_now).
-// Nothing here is piano-specific engine code (DESIGN.md "Piano assembly", B15): a damper is a list
-// of (string, c_full) pairs, and a drum's hand damping or M6's damping patch would be another.
+// A damper is a felt that a key or a pedal lays on the strings. It has no physics of its own here: what it
+// does to a string is a dashpot's work, which CBString has. The dashpot pulls against the string's motion
+// under the felt with c times the speed there. That speed is an average over the felt's length, and a second
+// point takes what the average leaves out, because a felt resists too where the string only turns about a
+// node under it (DamperKeySpec::two_points; without it one point has the loss of both).
+//
+// So what is here is data and wiring:
+//
+//   a key's felt     its middle at 0.12 to 0.14 of the string's length; 60 mm long in the bass, 48 to 34 mm
+//                    above it; no damper from F#6 on
+//   its strength     c_full, with which partial 1 dies away by 60 dB in 0.5 s at A0 and in 0.1 s at F6, as
+//                    damper_c_for_t60 counts it
+//   how much of it   the control layer's engagement e, from 0 (lifted) to 1 (down on the string): the key,
+//                    the sustain pedal and its half way, the sostenuto, the fall after a release
+//   the driver       c = e c_full on every string of the damper, times a factor for all of them that a
+//                    player may turn (set_strength)
+//
+// When a change takes hold. At a control tick the driver stages the strings whose c is to change, and before
+// the next sample the cluster takes them all together: everything in a string's step that has c in it changes
+// in the same update, and the energy balance closes across it. From tick to tick c stands still. Only a
+// note-on cannot wait for a tick: its damper goes up at its own sample (lift_now).
+//
+// None of it is about pianos alone. A damper is a list of strings with a c_full for each; a hand on a drum
+// would be another.
 
 #include <cstddef>
 #include <cstdint>
@@ -112,10 +136,10 @@ Status configure_damper(CBString<T>& str, const StringPhysics& s, int port, cons
   return str.set_dashpot(c_full_kg_s);  // the eliminated Z, G and Y at c
 }
 
-/// Drives the dashpots of a Cluster's strings from the control layer's damper engagement (see
-/// the header comment). Damper d acts on the strings added with add_string(d, ...); engagement e
-/// in [0, 1] (0 lifted, 1 resting) gives each of them c = e c_full. The driver owns the cluster's
-/// commit hook while attached, and its bounds hold only while the hook is its own: a change of
+/// Drives the dashpots of a Cluster's strings from the control layer's damper engagement (the
+/// overview). Damper d acts on the strings added with add_string(d, ...); engagement e
+/// in [0, 1] (0 lifted, 1 resting) gives each of them c = e c_full, times strength(). The driver owns the
+/// cluster's commit hook while attached, and its bounds hold only while the hook is its own: a change of
 /// engagement costs one host update, a string that cannot take its c none (blocked), and a
 /// commit failing at its tick that one (set_engagement). The cluster has one hook: another
 /// client's installed after attach() (Cluster::set_string_commit_hook replaces it), or the hook
@@ -272,6 +296,7 @@ class DamperDriver {
     return cluster_->apply_host_updates();
   }
 
+  /// How many dampers it drives.
   [[nodiscard]] int dampers() const noexcept { return n_dampers_; }
   /// Damper d's engagement as last set (1 after init).
   [[nodiscard]] double engagement(int damper) const noexcept {
@@ -279,11 +304,11 @@ class DamperDriver {
   }
   /// The factor on every full coefficient (set_strength).
   [[nodiscard]] double strength() const noexcept { return strength_; }
-  /// String s's full coefficient, as it was added, and the coefficient its last commit applied [kg/s] (0 for
-  /// a string no damper drives).
+  /// String s's full coefficient [kg/s], as it was added (0 for a string no damper drives).
   [[nodiscard]] double full(int string) const noexcept {
     return driven(string) ? c_full_[static_cast<std::size_t>(string)] : 0.0;
   }
+  /// The coefficient that its last commit gave it [kg/s] (0 for a string no damper drives).
   [[nodiscard]] double applied(int string) const noexcept {
     return driven(string) ? applied_[static_cast<std::size_t>(string)] : 0.0;
   }
@@ -292,10 +317,10 @@ class DamperDriver {
   [[nodiscard]] double wanted(int string) const noexcept BDSM_NONBLOCKING {
     return string >= 0 && string < n_strings_ ? target_[static_cast<std::size_t>(string)] : 0.0;
   }
-  /// Commits the hook made (each sets one string's dashpot), and those of them whose
-  /// set_dashpot refused the c (the string could not take it any more at the tick: it is then
-  /// blocked from the next frame on, not staged again at every tick).
+  /// Commits the hook has made: each sets one string's dashpot.
   [[nodiscard]] std::uint64_t commits() const noexcept { return commits_; }
+  /// Those of them whose set_dashpot refused the c: the string could not take it any more at the tick. It is
+  /// then blocked from the next frame on, not staged again at every tick.
   [[nodiscard]] std::uint64_t failed_commits() const noexcept { return failed_commits_; }
   /// Whether string s was found blocked by its damper's last frame: its c differs from its
   /// target and its dashpot cannot take a c (no dashpot port, or its bank is not prepared), so
@@ -303,6 +328,7 @@ class DamperDriver {
   [[nodiscard]] bool blocked(int string) const noexcept {
     return driven(string) && blocked_[static_cast<std::size_t>(string)] != 0;
   }
+  /// How many strings are blocked().
   [[nodiscard]] int blocked_strings() const noexcept { return n_blocked_; }
 
   /// The commit hook: string s's dashpot takes its target c (strings no damper drives are left
@@ -319,6 +345,7 @@ class DamperDriver {
   }
 
  private:
+  /// Some damper drives string s: add_string took it.
   [[nodiscard]] bool driven(int s) const noexcept {
     return s >= 0 && s < n_strings_ && str_[static_cast<std::size_t>(s)] != nullptr;
   }
@@ -327,11 +354,13 @@ class DamperDriver {
   [[nodiscard]] bool takes_c(std::size_t si) const noexcept BDSM_NONBLOCKING {
     return str_[si]->dashpot_port() >= 0 && str_[si]->bank().prepared();
   }
+  /// String si is blocked from now on, or is not; the count goes with it.
   void set_blocked(std::size_t si, bool b) noexcept BDSM_NONBLOCKING {
     if ((blocked_[si] != 0) == b) return;
     blocked_[si] = b ? 1 : 0;
     n_blocked_ += b ? 1 : -1;
   }
+  /// As constructed: no cluster, no strings, no dampers.
   void reset() noexcept {
     cluster_ = nullptr;
     n_strings_ = n_dampers_ = 0;
@@ -345,18 +374,21 @@ class DamperDriver {
     blocked_ = {};
   }
 
-  Cluster<T>* cluster_ = nullptr;
-  int n_strings_ = 0;
-  int n_dampers_ = 0;
-  int n_blocked_ = 0;
-  std::uint64_t commits_ = 0;
-  std::uint64_t failed_commits_ = 0;
-  double strength_ = 1.0;  ///< the factor on every c_full (set_strength)
+  Cluster<T>* cluster_ = nullptr;     ///< whose strings they are
+  int n_strings_ = 0;                 ///< the strings it has room for, by the cluster's index
+  int n_dampers_ = 0;                 ///< dampers()
+  int n_blocked_ = 0;                 ///< blocked_strings()
+  std::uint64_t commits_ = 0;         ///< commits()
+  std::uint64_t failed_commits_ = 0;  ///< failed_commits()
+  double strength_ = 1.0;             ///< the factor on every c_full (set_strength)
+  // Per string: which it is (null: no damper drives it), and its three coefficients [kg/s]: at full strength,
+  // what set_engagement last asked for, what the last commit gave it.
   std::span<CBString<T>*> str_;
   std::span<double> c_full_, target_, applied_;
+  // A damper's strings in a chain: first_ has a damper's first string, next_ a string's next one (-1: none).
   std::span<int> next_;
   std::span<int> first_;
-  std::span<double> engagement_;
+  std::span<double> engagement_;  ///< per damper: engagement()
   /// Per damper: 1 while one of its strings may not have taken its target c (set_engagement), or the strength
   /// has changed since it last looked (set_strength).
   std::span<std::uint8_t> unsettled_;
