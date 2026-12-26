@@ -191,24 +191,32 @@ class BlockString : public BlockPartials {
     begin_walk();
     audit = {};
     audit.energy[0] = walk_energy(u_b, v_b);
-    const double T = source_.sample;
     for (int m = 0; m < B; ++m) {
       const auto i = static_cast<std::size_t>(m);
-      const double d = source_.weight * moves[m];  // the change of the end's speed
-      const Walked w = walk_sample(d);
-      const double mean = fmadd(0.5, d, v_b);
-      // The end's own equation (substep.hpp, "The slow equation"): its bare mass, its spring, the momentum
-      // that the partials took up.
-      audit.reaction[i] = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T;
-      audit.dissipated[i] = w.loss;
-      audit.end_speed[i] = mean;
-      u_b = fmadd(T, mean, u_b);
-      v_b += d;
+      const BlockWalk w = walk(moves[m], u_b, v_b);
+      audit.reaction[i] = w.reaction;
+      audit.dissipated[i] = w.dissipated;
+      audit.end_speed[i] = w.end_speed;
       audit.energy[i + 1] = walk_energy(u_b, v_b);
     }
     // 2. The tail itself, and how far apart the two states are.
     tail(moves);
     audit.apart = walk_apart();
+  }
+
+  /// The walk's next sample (BlockPartials, "The walk"): the row's speed changes by `move` [m/s]. u_b [m] and
+  /// v_b [m/s], the end's place and speed, go along. O(partials times small steps).
+  BlockWalk walk(double move, double& u_b, double& v_b) noexcept BDSM_NONBLOCKING {
+    const double T = source_.sample;
+    const double d = source_.weight * move;  // the change of the end's speed
+    const double mean = fmadd(0.5, d, v_b);
+    const Walked w = walk_sample(d);
+    // The end's own equation (substep.hpp, "The slow equation"): its bare mass, its spring, the momentum that
+    // the partials took up.
+    const double reaction = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T;
+    u_b = fmadd(T, mean, u_b);
+    v_b += d;
+    return {w.loss, 0.0, reaction, mean};
   }
 
  private:
