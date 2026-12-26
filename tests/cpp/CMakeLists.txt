@@ -42,9 +42,6 @@ bdsm_add_test(test_rt test_rt.cpp)
 bdsm_add_test(test_dense test_dense.cpp)
 # The principal directions of a symmetric matrix (la/symmetric_eigen.hpp, header-only): the full board's spring.
 bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
-# Products with symmetric matrices of which half is stored, shared out by strips (la/symmetric_strips.hpp,
-# header-only): what a push on the live board does some samples later. One case runs its strips on threads.
-bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
 # Numbers with twice the digits (la/dd.hpp, header-only): the tables of strings that run in blocks.
 bdsm_add_test(test_dd test_dd.cpp)
 
@@ -672,6 +669,9 @@ bdsm_add_test(test_treble_gate test_treble_gate.cpp)
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
 # parts on threads.
 bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
+# Products with symmetric matrices of which half is stored, shared out by strips (la/symmetric_strips.hpp,
+# header-only): what a push on the live board does some samples later. One case runs its strips on threads.
+bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
 # The live board (ADR-0012): from its table to one sample rate (assemblies/live_board.hpp), and in blocks of four
 # samples, a block ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on threads.
 bdsm_add_test(test_live_board test_live_board.cpp)
