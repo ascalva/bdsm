@@ -25,7 +25,10 @@
 //   damper_strength_scale        a factor on every damper's full strength
 //   damper_ramp_max_s, _min_s    a damper's fall time at release velocity 0 and at 127 (ReleaseRamp's slow_s
 //                                and fast_s: the longest time belongs to the slowest release)
-//   half_pedal_bite, _width      where in the sustain pedal's travel the dampers rise (LiftCurve)
+//   half_pedal_bite, _width      where in the sustain pedal's travel the dampers rise (LiftCurve); a bite
+//                                nearer to an end of the travel than half the width counts as that far away,
+//                                so the dampers rest with the pedal up and are clear of the strings with it
+//                                down
 //   una_corda_felt_scale         the felt's stiffness where a shifted hammer strikes, over its usual one
 //   sostenuto_mode               which dampers the sostenuto pedal catches (SostenutoMode)
 //   case_noise_level_db          the level of the case's knocks: keys, hammers and pedals landing
@@ -39,10 +42,9 @@
 // DESIGN.md), which will set their ranges and expose them with version 2. Until then the ranges are
 // placeholders and nothing uses the values.
 //
-// Two instruments take this table. The piano (grand_piano.hpp) applies the three levels and
-// sidechain_monitor, and stores the others until it has the calls for them. The stub (stub_piano.hpp: a sine
-// per key, what the plugin plays until the piano is fast enough, step A9) applies output_gain_db and
-// sidechain_monitor and stores the rest.
+// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry. The stub
+// (stub_piano.hpp: a sine per key, what the plugin plays until the piano is fast enough, step A9) applies
+// output_gain_db and sidechain_monitor and stores the rest.
 
 #include <array>
 #include <string_view>

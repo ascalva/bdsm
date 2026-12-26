@@ -92,11 +92,16 @@
 // Memory. The description's weights are 2 S numbers for every mode, 30 MB for the board at 48 kHz, and the
 // bridge copies them. So give this object an arena of its own, build the bridge, and let both go.
 //
+// Another way in. A board may also come from somebody who has worked out every mode at every string for one
+// sample rate already (GivenBoard): the live board does, written out for a render that goes sample by sample
+// (live_board.hpp). Then none of the three steps is done here.
+//
 // Not here: reading the file (tables/mode_table.hpp, and the caller), the steps in time (modal_bank.hpp), the
 // strings' own side of the coupling (ADR-0004's question 9).
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -112,6 +117,29 @@
 #include "bdsm/tables/mode_table.hpp"
 
 namespace bdsm {
+
+/// One mode of a board as a BoardDescription has it (bridge.hpp).
+struct ModeGiven {
+  double freq_hz = 0.0;             ///< at which it swings
+  double decay_per_s = 0.0;         ///< sigma
+  double mass_kg = 0.0;             ///< of the shape that the weights sample
+  ModeRole role = ModeRole::plain;  ///< where its level is exact
+};
+/// A board whose modes are worked out for one sample rate, each with its weight at every string's end, as
+/// FullBoard::init_from takes it: strings key by key from the bass, ends s up and down and S + s across.
+template <class S>
+concept GivenBoard = requires(const S& s, int i, double* w) {
+  { s.fs() } -> std::convertible_to<double>;
+  { s.strings() } -> std::same_as<int>;
+  { s.string_of(i, i) } -> std::same_as<int>;  // of a note and its unison; -1: none
+  { s.modes() } -> std::same_as<int>;
+  { s.mode(i) } -> std::same_as<ModeGiven>;
+  s.weights(i, w);  // of end i: a number for each mode
+  { s.mics() } -> std::same_as<int>;
+  { s.mic_place_m(i) } -> std::same_as<const double*>;
+  { s.mic_acceleration(i, i) } -> std::same_as<double>;  // of a microphone and a mode
+  { s.mic_velocity(i, i) } -> std::same_as<double>;
+};
 
 /// The full soundboard at one sample rate (the overview). Plan time throughout: made in an arena, read once
 /// by TwoAxisBridge::init, and then no longer needed. One thread at a time.
@@ -290,7 +318,58 @@ class FullBoard {
     return Status::ok;
   }
 
-  /// init() has succeeded (and no later one failed).
+  /// Arena bytes that init_from() takes.
+  template <GivenBoard S>
+  [[nodiscard]] static std::size_t required_bytes(const S& s) noexcept {
+    const std::size_t n = index(s.modes()), ports = 2 * index(s.strings()), mics = index(s.mics());
+    return 3 * Arena::bytes_for<double>(n) + Arena::bytes_for<ModeRole>(n) +
+           Arena::bytes_for<double>(ports * n) + 2 * Arena::bytes_for<double>(mics * n) + Arena::kAlign;
+  }
+  /// The board that s has worked out (the overview's "Another way in"), for its sample rate. report() then
+  /// counts its modes as carried. invalid_argument for no modes, no strings or too many microphones;
+  /// out_of_memory for a small arena. Whether the numbers are a board's, the bridge asks
+  /// (invalid_board_field). O(modes x strings).
+  template <GivenBoard S>
+  Status init_from(Arena& arena, const S& s) noexcept {
+    ready_ = false;
+    report_ = {};
+    if (s.modes() < 1 || s.strings() < 1 || s.mics() < 0 || s.mics() > kMaxBoardMics)
+      return Status::invalid_argument;
+    strings_ = index(s.strings()), mics_ = index(s.mics());
+    carried_ = stride_ = index(s.modes());
+    freq_ = arena.alloc<double>(carried_);
+    decay_ = arena.alloc<double>(carried_);
+    mass_ = arena.alloc<double>(carried_);
+    role_ = arena.alloc<ModeRole>(carried_);
+    weight_ = arena.alloc<double>(2 * strings_ * carried_);
+    mic_accel_ = arena.alloc<double>(mics_ * carried_);
+    mic_vel_ = arena.alloc<double>(mics_ * carried_);
+    if (arena.failed()) return Status::out_of_memory;
+    fs_ = s.fs();
+    for (int k = 0; k < kBoardDescriptionKeys; ++k) {
+      first_[k] = s.string_of(kBoardDescriptionLowNote + k, 0);
+      count_[k] = 0;
+      while (count_[k] < kMaxUnison && s.string_of(kBoardDescriptionLowNote + k, count_[k]) >= 0) ++count_[k];
+    }
+    for (int n = 0; n < s.modes(); ++n) {
+      const ModeGiven m = s.mode(n);
+      freq_[index(n)] = m.freq_hz, decay_[index(n)] = m.decay_per_s, mass_[index(n)] = m.mass_kg;
+      role_[index(n)] = m.role;
+    }
+    for (int i = 0; i < 2 * s.strings(); ++i) s.weights(i, &weight_[index(i) * carried_]);
+    for (int j = 0; j < s.mics(); ++j) {
+      for (std::size_t i = 0; i < 3; ++i) mic_place_[j][i] = s.mic_place_m(j)[i];
+      for (int n = 0; n < s.modes(); ++n) {
+        mic_accel_[index(j) * carried_ + index(n)] = s.mic_acceleration(j, n);
+        mic_vel_[index(j) * carried_ + index(n)] = s.mic_velocity(j, n);
+      }
+    }
+    report_.carried = s.modes();
+    ready_ = true;
+    return Status::ok;
+  }
+
+  /// init() or init_from() has succeeded (and no later one failed).
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   /// The sample rate it was made for [Hz].
   [[nodiscard]] double fs() const noexcept { return fs_; }
@@ -338,6 +417,8 @@ class FullBoard {
   struct Size {
     std::size_t carried = 0, ports = 0, mics = 0;
   };
+  /// i as an index.
+  static constexpr std::size_t index(int i) noexcept { return static_cast<std::size_t>(i); }
   /// Those of a table that invalid_table_field() takes.
   static Size size_of(const ModeTable& t, double fs) noexcept {
     const TableArray f = t.find("mode.freq_hz");
