@@ -555,7 +555,7 @@ class Piano {
   [[nodiscard]] const PianoBooks& books() const noexcept { return books_; }
   /// Steps whose contact solve missed its tolerance, the sub-stepped keys' and the case's included.
   [[nodiscard]] std::uint64_t solver_failures() const noexcept {
-    return cluster_.newton_failures() + (case_.ready() ? case_.solver_failures() : 0);
+    return cluster_.newton_failures() + (case_.ready() ? case_.solver_failures() : 0) + blocks_.misses();
   }
   /// The key of a MIDI note, 0 .. 87, or -1 for a note the piano does not have.
   [[nodiscard]] int key_of(int note) const noexcept BDSM_NONBLOCKING {
@@ -660,6 +660,7 @@ class Piano {
     int segment[kMaxUnison] = {};                 ///< the bridge segment of each of its strings
     int string[kMaxUnison][kPolarizations] = {};  ///< its strings' cluster indices
     int contact[kMaxUnison] = {-1, -1, -1};       ///< its contacts, in contact_cluster()
+    int hammer = -1;  ///< its hammer's number in blocks_ (hammer_of), -1 if it cannot strike there
     /// Moved out of reach (kAwayM): all while the hammer is held, the missed one while it flies una corda.
     bool away[kMaxUnison] = {};
     bool soft = false;    ///< its contacts have the una corda law
@@ -769,14 +770,19 @@ class Piano {
                                  const BoardDescription& d, int elements, const Sizes& z) noexcept {
     const int rows = kPolarizations * d.segments;
     std::size_t b = BoardInBlocks::required_bytes(d.modes, rows, d.mics, elements) +
-                    Blocks::fixed_bytes(z.strings, z.strings / kPolarizations, rows, rows);
+                    Blocks::fixed_bytes(z.strings, z.strings / kPolarizations, rows, rows, z.keys);
     for (int k = 0; k < kKeys; ++k) {
       if (!spec.keys[k].present) continue;
       const StringKeySpec& ks = spec.keys[k].key;
+      typename BlockKey<Blocks::kBlock>::Size key;
+      key.felts = ks.unison, key.steps = ks.substeps > 0 ? ks.substeps : 1, key.points = ks.damper.ports();
       for (int i = 0; i < ks.unison; ++i)
-        for (int pol = 0; pol < kPolarizations; ++pol)
-          b += Blocks::string_bytes(piano_bank_modes(strings.at(k, i, pol), spec.fs),
-                                    ks.substeps > 0 ? ks.substeps : 1, ks.damper.ports());
+        for (int pol = 0; pol < kPolarizations; ++pol) {
+          const int modes = piano_bank_modes(strings.at(k, i, pol), spec.fs);
+          key.partials[static_cast<std::size_t>(kPolarizations * i + pol)] = modes;
+          b += Blocks::string_bytes(modes, key.steps, key.points);
+        }
+      b += Blocks::key_bytes(key);
     }
     return b;
   }
@@ -1161,8 +1167,11 @@ class Piano {
   Status build_blocks(Arena& arena, const BoardDescription& d) noexcept {
     if (!spec_.blocks) return Status::ok;
     if (Status s = board_blocks_.init(arena, BridgeSource<T>(board_, d)); s != Status::ok) return s;
-    const Status s = blocks_.init(arena, cluster_, board_blocks_);
-    return s == Status::invalid_argument ? Status::ok : s;
+    const Status s = blocks_.init(arena, cluster_, board_blocks_, kAwayM);
+    if (s != Status::ok) return s == Status::invalid_argument ? Status::ok : s;
+    for (int k = 0; k < kKeys; ++k)
+      if (keys_[k].present) keys_[k].hammer = blocks_.hammer_of(contact_cluster(k), keys_[k].contact[0]);
+    return Status::ok;
   }
   /// The damper driver over the control layer's dampers, each engaged on every string of its key.
   Status build_dampers(Arena& arena) noexcept {
@@ -1256,11 +1265,18 @@ class Piano {
   void note_on(const HammerThrow& t) noexcept BDSM_NONBLOCKING {
     const int k = key_of(t.key);
     if (k < 0) return;
-    leave_blocks();
     still_ = false;
+    const bool slept = asleep_;
     wake();
-    if (t.damper >= 0) (void)dampers_.lift_now(t.damper);
-    throw_hammer(k, t.speed_mps, t.una_corda);
+    if (slept) go_in_blocks_at_rest();
+    if (blocks_.inside() && keys_[k].hammer >= 0) {
+      if (t.damper >= 0) (void)dampers_.set_engagement(t.damper, 0.0);  // the cluster takes it later
+      throw_in_blocks(k, t.speed_mps, t.una_corda);
+    } else {
+      leave_blocks();
+      if (t.damper >= 0) (void)dampers_.lift_now(t.damper);
+      throw_hammer(k, t.speed_mps, t.una_corda);
+    }
     if (has_case_ && spec_.key_bottoming)
       (void)case_.key_bottom(t.key, case_.spec().key_speed_for_hammer(t.speed_mps));
   }
@@ -1297,6 +1313,21 @@ class Piano {
     hammer.set_state(0, 0.0, speed);
     set_in_flight(k, true);
     books_.thrown += kinetic_energy(hammer) - before;
+  }
+  /// The same throw for strings in blocks (ClusterBlocks::strike), which lift the key's damper with it.
+  void throw_in_blocks(int k, double speed, bool una_corda) noexcept BDSM_NONBLOCKING {
+    Key& key = keys_[k];
+    const int u = unison(k);
+    const int missed = una_corda && u > 1 ? 1 : 0;
+    books_.thrown += blocks_.strike(key.hammer, speed, missed, una_corda ? key.soft_law : key.law);
+    // What the cluster has to know if the motion comes back to it while the hammer flies.
+    for (int i = 0; i < u; ++i) {
+      key.away[i] = i < missed;
+      if (una_corda != key.soft)
+        (void)contacts_of(k).set_contact_law(key.contact[i], una_corda ? key.soft_law : key.law);
+    }
+    key.soft = una_corda;
+    set_in_flight(k, true);
   }
   /// A hammer's kinetic energy [J], from what its bank holds: a float bank rounds the speed and the mass, and
   /// the books must take what the cluster has.
@@ -1503,10 +1534,19 @@ class Piano {
       return false;
     }
     if (blocks_.inside()) return true;
-    if (samples_to_tick(cluster_.sample_time()) != kControlPeriod || (in_flight_[0] | in_flight_[1]) != 0)
-      return false;
+    if (samples_to_tick(cluster_.sample_time()) != kControlPeriod) return false;
     (void)cluster_.apply_host_updates();  // the dampers as this tick has set them, which enter() reads
     return blocks_.enter();
+  }
+  /// A piano that has been at rest goes in blocks at once, anywhere in a control tick, instead of at the next
+  /// one. Blocks begin at ticks, so the samples since the last one are gone through again: nothing moves in
+  /// them.
+  void go_in_blocks_at_rest() noexcept BDSM_NONBLOCKING {
+    if (!blocks_.ready() || executor_bound() || blocks_.inside()) return;
+    (void)cluster_.apply_host_updates();
+    if (!blocks_.enter()) return;
+    const int since = kControlPeriod - samples_to_tick(cluster_.sample_time());
+    blocks_.run(since, [](int) noexcept BDSM_NONBLOCKING {});
   }
   /// `count` samples in blocks (the overview's "In blocks"), into `mix` [Pa].
   template <bool Audit>
@@ -1516,13 +1556,15 @@ class Piano {
       [[maybe_unused]] double fdn0 = 0.0;
       if constexpr (Audit) fdn0 = network_energy();
       step_network<Audit>(board_blocks_.element_drive());
+      [[maybe_unused]] const double caught = catch_in_blocks(s);
       double p[kMaxBoardMics] = {};
       for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
       mix_sample(p, mix, s, tel, offset + s);
       [[maybe_unused]] double error = 0.0;
       if constexpr (Audit) {
         const ClusterBlocksAudit& a = blocks_.last_audit();
-        error = balance(a.before + fdn0, a.after + network_energy(), 0.0, a.step, network_audit());
+        error =
+            balance(a.before + fdn0, a.after - caught + network_energy(), caught, a.step, network_audit());
       }
       if (tel != nullptr) {
         record_key(*tel, offset + s);
@@ -1595,6 +1637,24 @@ class Piano {
         for (int i = 0; i < unison(k); ++i) set_compression(k, i, compression(k, i), true);  // held
         // It lands on the case one sample later: the case's steps for this stretch are still to come, and the
         // next sample's is the first the caught hammer is no longer in the cluster for.
+        if (has_case_ && spec_.hammer_return && !substepped(k))
+          (void)case_.hammer_return(kLowestNote + k, hammers_[k].mass(0), -v, s + 1);
+      }
+    books_.caught += caught;
+    return caught;
+  }
+  /// The same for strings in blocks.
+  double catch_in_blocks(int s) noexcept BDSM_NONBLOCKING {
+    double caught = 0.0;
+    for (std::size_t w = 0; w < 2; ++w)
+      for (std::uint64_t bits = in_flight_[w]; bits != 0; bits &= bits - 1) {
+        const int k = static_cast<int>(64 * w) + std::countr_zero(bits);
+        const int h = keys_[k].hammer;
+        if (!blocks_.clear(h, spec_.keys[k].key.hammer.catch_distance_m)) continue;
+        const double v = blocks_.hammer_speed(h);
+        caught += blocks_.hold(h);
+        set_in_flight(k, false);
+        for (int i = 0; i < unison(k); ++i) keys_[k].away[i] = true;
         if (has_case_ && spec_.hammer_return && !substepped(k))
           (void)case_.hammer_return(kLowestNote + k, hammers_[k].mass(0), -v, s + 1);
       }
@@ -1674,9 +1734,11 @@ class Piano {
       double force = 0.0;
       double d = -std::numeric_limits<double>::infinity();
       for (int i = 0; i < unison(k); ++i) {
-        if (blocks_.inside()) {  // every felt is open, and the cluster does not know by how much
-          d = std::fmax(d, blocks_.compression(contact_cluster(k), keys_[k].contact[i]) +
-                               (keys_[k].away[i] ? kAwayM : 0.0));
+        if (blocks_.inside()) {
+          const Cluster<T>& home = contact_cluster(k);
+          force += blocks_.force(home, keys_[k].contact[i]);
+          d = std::fmax(d, blocks_.compression(home, keys_[k].contact[i]) +
+                               (keys_[k].away[i] && !in_flight(k) ? kAwayM : 0.0));
           continue;
         }
         const ContactState& cs = contact_cluster(k).contact_state(keys_[k].contact[i]);
@@ -1687,7 +1749,9 @@ class Piano {
       if (t.force != nullptr) t.force[at] = force;
       if (t.compression != nullptr) t.compression[at] = d;
     }
-    if (t.hammer_velocity != nullptr) t.hammer_velocity[at] = hammers_[k].velocity(0);
+    if (t.hammer_velocity != nullptr)
+      t.hammer_velocity[at] = blocks_.inside() && keys_[k].hammer >= 0 ? blocks_.hammer_speed(keys_[k].hammer)
+                                                                       : hammers_[k].velocity(0);
     if (t.key_energy != nullptr) t.key_energy[at] = key_energy(k);
     if (t.pickup != nullptr) t.pickup[at] = spec_.pickups ? pickup_speed(k) : 0.0;
   }
