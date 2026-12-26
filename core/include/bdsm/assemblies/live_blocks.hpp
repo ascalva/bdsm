@@ -430,6 +430,8 @@ class LiveBlocks {
     const live_blocks_detail::Unit& u = unit_[at(p)];
     return 2 * kSamples * u.modes * (band_[at(u.band)].patterns + listening_ + 8);
   }
+  /// The same of band b's prepare() and finish() together.
+  [[nodiscard]] int cost_of_band(int b) const noexcept;
 
   /// Band b's part of the pass, before its units: the forces on its patterns, in the block of pushes that the
   /// pass takes in.

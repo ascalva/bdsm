@@ -104,8 +104,9 @@ namespace bdsm::rt {
 /// job's). Test: test_pool.cpp's "jobs of two kinds in one block: each job's results, whatever runs beside
 /// it", which publishes a tick-kind job of its own between a JobPlan's.
 enum class JobKind : std::uint8_t {
-  step = 0,  ///< the per-sample step: a JobPlan's samples, the one kind the core's jobs have
-  tick = 1,  ///< reserved for jobs whose result is due at their own control tick: claimed units, as a step's
+  step = 0,   ///< the per-sample step: a JobPlan's samples
+  tick = 1,   ///< reserved for jobs whose result is due at their own control tick: claimed units, as a step's
+  ahead = 2,  ///< work that the caller needs at a later point, done by a pool of its own (ahead_job.hpp)
 };
 // Multi-tick and multi-block jobs stay reserved too, with a protocol that claims nothing (15.3, item 6).
 
