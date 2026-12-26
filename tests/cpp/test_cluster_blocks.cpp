@@ -1,14 +1,14 @@
-// -- Tests / Strings and bridge in blocks (junctions/cluster_blocks.hpp), on pianos -------------------------
-// OBJECT:    ClusterBlocks as the piano uses it (PianoSpec::blocks) while no hammer is in flight: strings
-//            that ring under the pedal, that are held, that rest under their dampers, and dampers that move
-//            (ADR-0017's steps 5 and 6a).
+// -- Tests / ClusterBlocks: strings and bridge in blocks, on pianos (junctions/cluster_blocks.hpp) ----------
+// OBJECT:    ClusterBlocks as the piano uses it (PianoSpec::blocks): strings that ring under the pedal, that
+//            are held, that rest under their dampers, dampers that move and hammers that strike (ADR-0017's
+//            steps 5, 6a and 6b).
 // INVARIANT: what cluster_blocks.hpp states.
 // ENFORCED:  test: this file, in the default test run, on a piano of seven keys. The cases tagged [.gate] put
-//            all 88 keys through it at every rate; they take minutes and are run by name:
-//            test_cluster_blocks "[.gate]".
+//            all 88 keys through it at every rate; each scene takes minutes and is a section of its own:
+//            test_cluster_blocks "The whole piano in blocks passes the gate" -c "struck at 48000 Hz".
 // SEE:       ADR-0017 9 (LV1 to LV5, which are here for these scenes); exact/gate.hpp (the rule),
-//            exact/in_blocks.hpp (the candidate); test_block_strings.cpp, test_block_dampers.cpp and
-//            test_board_blocks.cpp (the parts, each by itself).
+//            exact/in_blocks.hpp (the candidate); test_block_strings.cpp, test_block_dampers.cpp,
+//            test_block_key.cpp and test_board_blocks.cpp (the parts, each by itself).
 //
 // The blocks round in another order than the step, so no test here can ask for the step's bits. What takes
 // their place is the gate: from one state both forms go on beside the step with 32 digits, and the blocks may
@@ -86,8 +86,19 @@ std::vector<int> all_keys() {
 }
 /// The scenes without a hammer in flight: ADR-0017's "ringing, held and resting strings" and "the moving
 /// pedal".
-std::vector<Scene> scenes(const std::vector<int>& keys, double fs) {
+std::vector<Scene> calm_scenes(const std::vector<int>& keys, double fs) {
   return {ringing(keys, fs), held(keys, fs), resting(keys, fs), pedal_moves(keys, fs)};
+}
+/// Those with hammers: thrown just before the run and at any sample of it, with the una corda pedal or
+/// without, on strings at rest and on strings that ring; dampers that fall on a string which its felt still
+/// touches; three blows in 40 ms.
+std::vector<Scene> blows(const std::vector<int>& keys, double fs) {
+  return {struck(keys, fs), let_go(keys, fs), struck_within(keys, fs), three_blows(keys, fs)};
+}
+std::vector<Scene> scenes(const std::vector<int>& keys, double fs) {
+  std::vector<Scene> all = calm_scenes(keys, fs);
+  for (Scene& s : blows(keys, fs)) all.push_back(std::move(s));
+  return all;
 }
 
 /// A piano that plays what comes before run i of a scene and stands at that run's start.
@@ -197,7 +208,7 @@ struct SmallCluster {
     return bdsm::BoardBlocks<4>::required_bytes(6, 3, 0, 0);
   }
   [[nodiscard]] std::size_t bytes_for_blocks() const {
-    std::size_t n = decltype(blocks)::fixed_bytes(3, 2, 3, 3);
+    std::size_t n = decltype(blocks)::fixed_bytes(3, 2, 3, 3, 0);
     for (const auto& s : strings) n += decltype(blocks)::string_bytes(s->str.bank().modes(), 1, 0);
     return n;
   }
@@ -216,22 +227,25 @@ struct SmallCluster {
 struct Played {
   std::vector<double> board[2];
   std::vector<float> out[2];
-  std::vector<double> energy, error, key_energy, pickup, compression;
+  std::vector<double> energy, error, key_energy, pickup, compression, force, hammer;
   int in_blocks = 0;  ///< after how many of the samples its strings went in blocks
 };
 constexpr int kWatched = 60;
 /// How it is asked for its samples: in buffers of `buffer` samples, or for a negative number of 1 to that
-/// many, always other ones; recorded in full or not.
+/// many, always other ones; with one key recorded in full, or only its hammer's force, or not at all.
 struct Asked {
   int buffer = bdsm::kControlPeriod;
+  int note = kWatched;  ///< the key that is recorded
+  bool force = false;
   bool in_full = false;
 };
 template <bool Audit = false>
 Played play(bdsm::Piano<double>& piano, const std::vector<Event>& events, int n, Asked asked = {}) {
   Played p;
   for (int j = 0; j < 2; ++j) p.board[j].resize(at(n)), p.out[j].resize(at(n));
-  for (auto* x : {&p.energy, &p.error, &p.key_energy, &p.pickup, &p.compression})
+  for (auto* x : {&p.energy, &p.error, &p.key_energy, &p.pickup, &p.compression, &p.force, &p.hammer})
     x->resize(asked.in_full ? at(n) : 0U);
+  if (asked.force) p.force.resize(at(n));
   for (int i = 0, turn = 0; i < n; ++turn) {
     const int count = std::min(n - i, asked.buffer > 0 ? asked.buffer : 1 + turn * 37 % -asked.buffer);
     std::vector<bdsm::TimedMidi> midi;
@@ -246,9 +260,11 @@ Played play(bdsm::Piano<double>& piano, const std::vector<Event>& events, int n,
     for (int j = 0; j < 2; ++j) t.board[j] = &p.board[j][at(i)];
     if (asked.in_full) {
       t.energy = &p.energy[at(i)], t.balance_error = &p.error[at(i)];
-      t.note = kWatched, t.key_energy = &p.key_energy[at(i)];
+      t.note = asked.note, t.key_energy = &p.key_energy[at(i)];
       t.pickup = &p.pickup[at(i)], t.compression = &p.compression[at(i)];
+      t.force = &p.force[at(i)], t.hammer_velocity = &p.hammer[at(i)];
     }
+    if (asked.force) t.note = asked.note, t.force = &p.force[at(i)];
     piano.process<Audit>(midi.data(), static_cast<int>(midi.size()), &p.out[0][at(i)], &p.out[1][at(i)],
                          count, &t);
     p.in_blocks += piano.in_blocks() ? count : 0;
@@ -257,9 +273,13 @@ Played play(bdsm::Piano<double>& piano, const std::vector<Event>& events, int n,
   return p;
 }
 /// Notes struck, held, let go and struck again; the pedal down, half up and up, slowly and at once; events on
-/// no particular sample.
+/// no particular sample. And from 3000 on: two keys at one control tick under the una corda pedal, one of
+/// them again while its hammer flies and, let go in between, a third time at the edge of a block; the other
+/// let go while its felt may still touch the strings.
 std::vector<Event> music() {
   std::vector<Event> e{note_on(100, 60, 100), note_on(117, 67, 70), note_off(9000, 60)};
+  append(e, {una_corda(3000, true), note_on(3200, 48, 90), note_on(3200, 76, 60), una_corda(3210, false)});
+  append(e, {note_off(3230, 76), note_on(3261, 48, 110), note_off(3290, 48), note_on(3344, 48, 50)});
   append(e, {note_on(14005, 60, 40), pedal(20000, 127), note_on(24011, 36, 110), note_off(26000, 36)});
   append(e, {note_off(30000, 67), note_on(36001, 88, 90), note_on(36500, 108, 90)});
   for (int k = 0; k < 12; ++k) e.push_back(pedal(41000 + 411 * k, 127 - 6 * k));
@@ -267,10 +287,13 @@ std::vector<Event> music() {
   return e;
 }
 /// The largest difference of two recordings over the largest value of the second one.
-double apart(const std::vector<double>& a, const std::vector<double>& b) {
+template <class X>
+double apart(const std::vector<X>& a, const std::vector<X>& b) {
   double off = 0.0, most = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i)
-    off = std::max(off, std::fabs(a[i] - b[i])), most = std::max(most, std::fabs(b[i]));
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const auto x = static_cast<double>(a[i]), y = static_cast<double>(b[i]);
+    off = std::max(off, std::fabs(x - y)), most = std::max(most, std::fabs(y));
+  }
   return off / most;
 }
 /// A piano of `spec` with its memory.
@@ -296,7 +319,8 @@ TEST_CASE("Strings in blocks pass the gate", "[blocks][gate]") {
   Rule rule;
   if (!kFull) rule.starts = 2;
   const bdsm::PianoSpec spec = piano_of(kKeys);
-  for (Scene& scene : scenes(kKeys, 48000.0)) {
+  const bool strikes = GENERATE(false, true);
+  for (Scene& scene : strikes ? blows(kKeys, 48000.0) : calm_scenes(kKeys, 48000.0)) {
     if (!kFull) scene.length = 96;
     InBlocks blocks(spec);
     const Verdict v = run_gate(scene, spec, blocks, rule);
@@ -306,28 +330,33 @@ TEST_CASE("Strings in blocks pass the gate", "[blocks][gate]") {
 }
 
 /// The same with the motion handed back again and again: at every control tick, where it goes straight in
-/// again; and after 53 samples, which is anywhere in a block, while the pedal moves.
+/// again; and after 53 samples, which is anywhere in a block, while the pedal moves, and while hammers are on
+/// their way to the strings, on them and on their way back.
 TEST_CASE("Strings in blocks pass the gate, in and out all the time", "[blocks][gate]") {
   if (!kFull) SKIP("two more minutes of 32 digits, too long for this build");
   const bdsm::PianoSpec spec = piano_of(kKeys);
-  const bool at_ticks = GENERATE(true, false);
-  const Scene scene = at_ticks ? held(kKeys, 48000.0) : pedal_moves(kKeys, 48000.0);
-  InBlocks blocks(spec, at_ticks ? bdsm::kControlPeriod : 53);
+  const int stay = GENERATE(bdsm::kControlPeriod, 53, 54);
+  const Scene scene = stay == 53   ? pedal_moves(kKeys, 48000.0)
+                      : stay == 54 ? struck_within(kKeys, 48000.0)
+                                   : held(kKeys, 48000.0);
+  InBlocks blocks(spec, stay);
   const Verdict v = run_gate(scene, spec, blocks);
   INFO(v.text());
   CHECK(v.result == Result::passed);
 }
 
-/// The whole piano at every rate, with the numbers printed. Hidden: some ten minutes.
+/// The whole piano at every rate, with the numbers printed. Hidden: a scene takes some minutes. Each is a
+/// section, "held, the other strings damped at 44100 Hz", so that one can be run by itself.
 TEST_CASE("The whole piano in blocks passes the gate", "[.gate]") {
-  const double fs = GENERATE(44100.0, 48000.0, 96000.0);
-  const bdsm::PianoSpec spec = piano_of({}, fs);
-  for (const Scene& scene : scenes(all_keys(), fs)) {
-    InBlocks blocks(spec);
-    const Verdict v = run_gate(scene, spec, blocks);
-    std::printf("%s\n", v.text().c_str());
-    CHECK(v.result == Result::passed);
-  }
+  for (const double fs : {44100.0, 48000.0, 96000.0})
+    for (const Scene& scene : scenes(all_keys(), fs))
+      DYNAMIC_SECTION(scene.name << " at " << static_cast<int>(fs) << " Hz") {
+        const bdsm::PianoSpec spec = piano_of({}, fs);
+        InBlocks blocks(spec);
+        const Verdict v = run_gate(scene, spec, blocks);
+        std::printf("%s\n", v.text().c_str());
+        CHECK(v.result == Result::passed);
+      }
 }
 
 /// Ten calm seconds, for an error that always goes the same way and is too small for any shorter run
@@ -344,6 +373,67 @@ TEST_CASE("Ten calm seconds in blocks pass the gate", "[.gate]") {
   CHECK(v.result == Result::passed);
 }
 
+/// A minute of playing, notes again and again, releases, the pedal, both forms beside the exact step: no
+/// error grows. Measured by what sounds in the same second, the blocks are over the last ten seconds no
+/// farther from it than over the first ten, and never farther than the engine (ADR-0017 9, LV2). On the
+/// seven keys, with every second printed. Hidden: some twenty minutes.
+TEST_CASE("A minute of playing in blocks does not drift", "[.gate]") {
+  const bdsm::PianoSpec spec = piano_of(kKeys);
+  constexpr int kSecond = 48000, kSeconds = 60, kStretch = 960;
+  // Every 187 ms another key, held for 0.1 to 0.7 s; the pedal is down for two seconds in five.
+  std::vector<Event> music;
+  for (int i = 0; i * 8976 < (kSeconds - 1) * kSecond; ++i) {
+    const int key = kKeys[at(i * 3 % 7)], from = 100 + i * 8976 + i % 32;
+    music.push_back(note_on(from, key, 30 + i * 41 % 98));
+    music.push_back(note_off(from + 4800 + i * 7717 % 28800, key));
+  }
+  for (int i = 0; i < kSeconds; i += 5) {
+    music.push_back(pedal(i * kSecond + 1500, 127));
+    music.push_back(pedal((i + 2) * kSecond + 1507, 0));
+  }
+  Player engine(spec);
+  InBlocks blocks(spec);
+  REQUIRE(engine.ready());
+  const std::vector<FeltId> felts = engine.felts_thrown(music);
+  CoupledStep<dd> truth = take_over<dd>(engine.piano(), Order::as_listed, felts);
+  REQUIRE(truth.refusal().empty());
+  REQUIRE(blocks.begin(engine.piano(), felts));
+  // Per second the largest of the bridge's speeds, and the error of either form, rms, over it.
+  std::vector<double> error[2];
+  for (int second = 0; second < kSeconds; ++second) {
+    double peak = 0.0, sum[2] = {}, count = 0.0;
+    for (int from = second * kSecond; from < (second + 1) * kSecond; from += kStretch) {
+      Inputs inputs;
+      for (Event e : music)
+        if (e.at >= from && e.at < from + kStretch) e.at -= from, inputs.events.push_back(e);
+      const Motion form[2] = {engine.record(inputs, kStretch, felts), blocks.go(inputs, kStretch)};
+      const Motion is = follow(truth, inputs, kStretch);
+      for (std::size_t i = 0; i < is.bridge.size(); ++i) {
+        peak = std::max(peak, std::fabs(value(is.bridge[i])));
+        for (std::size_t f = 0; f < 2; ++f) {
+          const double off = value(form[f].bridge[i] - is.bridge[i]);
+          sum[f] += off * off;
+        }
+      }
+      count += static_cast<double>(is.bridge.size());
+    }
+    for (std::size_t f = 0; f < 2; ++f) error[f].push_back(std::sqrt(sum[f] / count) / peak);
+    std::printf("second %2d: largest speed %.2e m/s, errors over it %.2e and %.2e\n", second, peak,
+                error[0].back(), error[1].back());
+    std::fflush(stdout);
+  }
+  const auto mean = [](const std::vector<double>& e, int from) {
+    double all = 0.0;
+    for (int i = from; i < from + 10; ++i) all += e[at(i)] * e[at(i)];
+    return std::sqrt(all / 10.0);
+  };
+  const double first = mean(error[1], 0), last = mean(error[1], kSeconds - 10);
+  CAPTURE(first, last, mean(error[0], 0), mean(error[0], kSeconds - 10));
+  CHECK(last < 1.5 * first);
+  CHECK(first < 1.1 * mean(error[0], 0));
+  CHECK(last < 1.1 * mean(error[0], kSeconds - 10));
+}
+
 // ===========================================================================================================
 // LV3: the energy
 // ===========================================================================================================
@@ -354,7 +444,7 @@ TEST_CASE("Ten calm seconds in blocks pass the gate", "[.gate]") {
 /// here leave room for other machines' rounding.)
 TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
   const bdsm::PianoSpec spec = with_blocks(piano_of(kKeys));
-  for (const Scene& scene : scenes(kKeys, 48000.0)) {
+  for (const Scene& scene : calm_scenes(kKeys, 48000.0)) {
     INFO(scene.name);
     Player player(spec);
     REQUIRE(player.ready());
@@ -364,6 +454,8 @@ TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
     REQUIRE(blocks.enter());
     const double first = blocks.energy();
     double lost = 0.0, balance = 0.0, by_string = 0.0, pushes = 0.0, apart = 0.0;
+    const bool damped = !scene.name.starts_with("ringing");
+    bool losses = true;  // something is lost in every sample, and in dampers wherever one lies on a string
     for (int i = 0; i < (kFull ? 300 : 20); ++i) {
       // Every eleventh block goes without an audit, which changes nothing of the next one's books.
       const double before = i % 11 == 10 ? blocks.energy() : 0.0;
@@ -377,11 +469,11 @@ TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
         lost += a.step.dissipated;
         balance = std::max(balance, a.error()), by_string = std::max(by_string, a.string_error);
         pushes = std::max(pushes, a.push_error), apart = std::max(apart, a.apart);
-        CHECK(a.step.dissipated > 0.0);
-        CHECK((a.step.damper_dissipated > 0.0) == (scene.name.starts_with("ringing") == false));
+        losses = losses && a.step.dissipated > 0.0 && (a.step.damper_dissipated > 0.0) == damped;
       });
     }
     CAPTURE(balance, by_string, pushes, apart);
+    CHECK(losses);
     CHECK(balance < 1e-12);
     CHECK(by_string < 1e-12);
     CHECK(pushes < 1e-11);
@@ -389,6 +481,60 @@ TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
     CHECK(apart < 1e-11);
     CHECK(std::fabs(first - lost - blocks.energy()) < 1e-12 * first);
   }
+}
+
+/// Blows of every strength on all keys, each before another sample of a block, some on a hammer that is still
+/// on its way: hammer, felts and strings of a key balance among themselves in every sample, no felt gives
+/// more than it took, and what the throws bring and the catches take away is all that changes besides.
+TEST_CASE("A struck key closes its own books", "[blocks][audit]") {
+  Player player(with_blocks(piano_of(kKeys)));
+  REQUIRE(player.ready());
+  play_lead(player, held(kKeys, 48000.0), 1);
+  bdsm::Piano<double>& piano = piano_in(player);
+  PianoBlocks& blocks = blocks_of(player);
+  piano.leave_blocks();
+  REQUIRE(blocks.enter());
+  const double first = blocks.energy();
+  double thrown = 0.0, caught = 0.0, lost = 0.0;
+  double balance = 0.0, by_key = 0.0, pushes = 0.0, apart = 0.0, least = 0.0;
+  const auto go = [&](int count) {
+    blocks.run<true>(count, [&](int) noexcept {
+      const bdsm::ClusterBlocksAudit& a = blocks.last_audit();
+      lost += a.step.dissipated;
+      balance = std::max(balance, a.error()), by_key = std::max(by_key, a.string_error);
+      pushes = std::max(pushes, a.push_error), apart = std::max(apart, a.apart);
+      least = std::min(least, a.step.contact_actual_dissipated_min);
+    });
+  };
+  for (int i = 0, turn = 0; i < (kFull ? 4800 : 480); ++i) {
+    if (i % 131 == 3) {
+      const int k = piano.key_of(kKeys[at(turn * 3 % 7)]), u = piano.unison(k);
+      const int hammer = blocks.hammer_of(piano.contact_cluster(k), piano.contact_id(k, 0));
+      REQUIRE(hammer >= 0);
+      const bdsm::ContactLaw felt = piano.spec().keys[k].key.hammer.felt_law();
+      thrown += blocks.strike(hammer, 0.4 + 0.9 * (turn % 5), u > 1 && turn % 4 == 3 ? 1 : 0, felt);
+      // Every third time once more after a few samples, when it has not reached the strings or has just.
+      if (turn % 3 == 1) {
+        go(turn % 7);
+        thrown += blocks.strike(hammer, 2.0, 0, felt);
+      }
+      ++turn;
+    }
+    go(1);
+    for (int h = 0; h < 7; ++h)
+      if (blocks.clear(h, 0.01)) caught += blocks.hold(h);
+  }
+  CAPTURE(balance, by_key, pushes, apart, first, thrown, caught, lost);
+  CHECK(std::fabs(first + thrown - caught - lost - blocks.energy()) < 1e-12 * (first + thrown));
+  CHECK(balance < 1e-12);
+  CHECK(by_key < 1e-12);
+  CHECK(pushes < 1e-11);
+  CHECK(apart > 0.0);
+  CHECK(apart < 1e-11);
+  CHECK(least == 0.0);
+  CHECK(thrown > first);
+  CHECK(caught > 0.0);
+  CHECK(blocks.misses() == 0);
 }
 
 /// Whoever asks for the energy, for one string or for a felt's distance, or has samples audited, changes no
@@ -403,8 +549,11 @@ TEST_CASE("Asking, auditing and cutting change no bit", "[blocks][audit]") {
     PianoBlocks& blocks = blocks_of(*p);
     piano_in(*p).leave_blocks();
     REQUIRE(blocks.enter());
+    std::vector<double>& mine = speeds[p == &b];
+    mine.resize(at(960 * blocks.rows()));
+    std::size_t next = 0;
     const auto keep = [&](int) noexcept {
-      for (int r = 0; r < blocks.rows(); ++r) speeds[p == &b].push_back(blocks.row_speed(r));
+      for (int r = 0; r < blocks.rows(); ++r) mine[next++] = blocks.row_speed(r);
     };
     if (p == &a) blocks.run(960, keep);
     for (int i = 0, n = 0; p == &b && n < 960; ++i) {
@@ -452,6 +601,57 @@ TEST_CASE("The strings' ends never drift from the bridge", "[blocks]") {
     off = std::max(off, std::fabs(value(sum[at(r)] - dd(blocks.row_speed(r)))));
   INFO("apart by " << off << " of a largest " << most);
   CHECK(off < 1e-15 * most);
+}
+
+/// In and out at once is no step at all: the board and every string's end have the bits that they had, the
+/// partials' speeds to the rounding of being counted from another speed. The ends are the point here. The
+/// cluster adds their places up by themselves, so on a piano that has been played they stand off the board's
+/// own displacement by some roundings. (Found by the gate at 96 kHz on 2026-12-25, after two seconds: the way
+/// out had put them on the board, forty times the engine's error in a run of 20 ms.)
+TEST_CASE("In and out of blocks at once, nothing has moved", "[blocks]") {
+  Player player(with_blocks(piano_of(kKeys)));
+  REQUIRE(player.ready());
+  for (int i = 0; i < 3; ++i) play_lead(player, held(kKeys, 48000.0), i);
+  const bdsm::Piano<double>& piano = player.piano();
+  PianoBlocks& blocks = blocks_of(player);
+  piano_in(player).leave_blocks();  // with the dampers that moved on the strings
+  const auto& board = piano.bridge().board();
+  std::vector<double> ends, modes, places, speeds, felts;
+  const auto read = [&] {
+    std::vector<double> e, m, x, v, d;
+    for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
+      for (int i = 0; i < piano.unison(k); ++i) {
+        d.push_back(piano.contact_cluster(k).contact_state(piano.contact_id(k, i)).compression);
+        for (int pol = 0; pol < 2; ++pol) {
+          const auto& string = piano.string(k, i, pol);
+          const int s = piano.string_index(k, i, pol);
+          e.push_back((*(player.cluster().*reveal(ClusterStrings{}))[at(s)].bd).u_b);
+          for (int n = 0; n < string.bank().modes(); ++n)
+            x.push_back(string.bank().position(n)), v.push_back(string.bank().velocity(n));
+        }
+      }
+    for (int n = 0; n < board.modes(); ++n) m.push_back(board.position(n)), m.push_back(board.velocity(n));
+    ends = e, modes = m, places = x, speeds = v, felts = d;
+  };
+  read();
+  const std::vector<double> ends0 = ends, modes0 = modes, places0 = places, speeds0 = speeds, felts0 = felts;
+  // The point of the case: some ends do stand off the board.
+  bool off_the_board = false;
+  for (int k = 0, s = 0; k < bdsm::PianoSpec::kKeys; ++k)
+    for (int i = 0; i < 2 * piano.unison(k); ++i, ++s) {
+      const int id = piano.string_index(k, i / 2, i % 2);
+      const int port = player.cluster().host_bank_port(player.cluster().string_host_row(id));
+      off_the_board = off_the_board || ends[at(s)] != board.port_displacement(port);
+    }
+  CHECK(off_the_board);
+  REQUIRE(blocks.enter());
+  blocks.leave();
+  read();
+  CHECK((ends == ends0));
+  CHECK((modes == modes0));
+  CHECK((places == places0));
+  CHECK(apart(speeds, speeds0) < 1e-15);
+  CHECK(apart(felts, felts0) < 1e-15);
 }
 
 // ===========================================================================================================
@@ -515,8 +715,161 @@ TEST_CASE("A small cluster in blocks goes as it does step by step", "[blocks]") 
     CHECK(std::fabs(b.board.bank.flow_end(r) - a.board.bank.flow_end(r)) < 1e-12 * most);
 }
 
-/// What blocks cannot take is refused at plan time, and then nothing is ready; a hammer on its way keeps the
-/// motion where it is.
+/// A key in a cluster that is no piano: two unison strings in two directions each, which hang on their rows
+/// with weights that are not 1, two of them on one row with opposite signs, beside a string that no hammer
+/// strikes.
+struct SmallKey {
+  static constexpr double kFs = 48000.0;
+  bdsmtest::OwnedBank<double> board{6, 3, kFs}, hammer{1, 1, kFs};
+  std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> strings;
+  bdsmtest::OwnedCluster<double> owned;
+  bdsm::ContactLaw felt = bdsm::HammerSpec{}.felt_law();
+  bdsm::BoardBlocks<4> body;
+  bdsm::ClusterBlocks<double, bdsm::BoardBlocks<4>, 16> blocks;
+  std::unique_ptr<bdsm::HeapArena> memory;
+
+  SmallKey()
+      : owned({.banks = 2,
+               .strings = 5,
+               .ports = 8,
+               .junctions = 0,
+               .contacts = 2,
+               .terms = 6,
+               .host_ports = 3},
+              kFs) {
+    for (int n = 0; n < 6; ++n) {
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_resonant_mode(95.0 * (1.0 + 1.37 * n), 6.0 + n, 0.4, kFs, c) == Status::ok);
+      board.bank.set_mode(n, c);
+      for (int p = 0; p < 3; ++p) board.bank.set_weight(p, n, std::cos(0.9 * n + 1.3 * p));
+    }
+    board.bank.prepare();
+    bdsm::ModeCoeffs free;
+    REQUIRE(bdsm::design_rigid_body(0.009, kFs, free) == Status::ok);
+    hammer.bank.set_mode(0, free);
+    hammer.bank.set_weight(0, 0, 1.0);
+    hammer.bank.prepare();
+    bdsm::Cluster<double>& c = owned.cluster;
+    const int ib = c.add_bank(&board.bank), ih = c.add_bank(&hammer.bank);
+    // f0, row and weight: string c of the key in direction t is number 2 c + t.
+    const struct {
+      double f0;
+      int row;
+      double weight;
+    } plan[5] = {{196.0, 0, 0.7}, {196.3, 2, 1.0}, {195.6, 0, -0.4}, {196.1, 1, 1.0}, {294.0, 0, 1.0}};
+    for (const auto& [f0, row, weight] : plan) {
+      bdsm::StringPhysics p;
+      p.length_m = 0.6, p.core_diameter_m = 1.0e-3;
+      p.tension_n = bdsm::string_tension_for_f0(p, f0);
+      strings.push_back(
+          std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_bank_modes(p, kFs), 1, kFs));
+      const double strike[1] = {0.12};
+      REQUIRE(bdsm::configure_cb_string(strings.back()->str, p, strike, kFs) == Status::ok);
+      REQUIRE(c.add_string(&strings.back()->str, ib, row, weight) >= 0);
+    }
+    for (int u = 0; u < 2; ++u) {
+      const bdsm::Term on[3] = {{c.bank_port(ih, 0), 1.0},
+                                {c.string_port(2 * u, 0), -std::cos(0.12)},
+                                {c.string_port(2 * u + 1, 0), -std::sin(0.12)}};
+      REQUIRE(c.add_contact(on, felt) == u);
+    }
+    REQUIRE(c.prepare() == Status::ok);
+    for (int u = 0; u < 2; ++u) c.set_contact_compression(u, -0.02 - 0.001 * u);
+    // Its strings and its board in blocks.
+    using Blocks = decltype(blocks);
+    bdsm::BlockKey<Blocks::kBlock>::Size size;
+    size.felts = 2, size.steps = 1, size.points = 0;
+    std::size_t bytes = bdsm::BoardBlocks<4>::required_bytes(6, 3, 0, 0) + Blocks::fixed_bytes(5, 2, 3, 3, 1);
+    for (std::size_t i = 0; i < 5; ++i) {
+      const int modes = strings[i]->str.bank().modes();
+      if (i < 4) size.partials[i] = modes;
+      bytes += Blocks::string_bytes(modes, 1, 0);
+    }
+    bytes += Blocks::key_bytes(size);
+    memory = std::make_unique<bdsm::HeapArena>(bytes);
+    REQUIRE(body.init(*memory, BankSource{board.bank}) == Status::ok);
+    REQUIRE(blocks.init(*memory, c, body) == Status::ok);
+    REQUIRE(memory->used() == bytes);
+    // The strings ring already.
+    for (int i = 0; i < 320; ++i) {
+      for (int s = 0; i < 20 && s < 5; ++s) c.external_string_effort(s, 0, 2.0 - 0.7 * s);
+      c.step();
+    }
+  }
+  /// The hammer thrown at `speed` before the cluster's next step, as the piano throws it: two samples of
+  /// travel below the nearest string.
+  void throw_hammer(double speed) {
+    bdsm::Cluster<double>& c = owned.cluster;
+    double d[2];
+    for (int u = 0; u < 2; ++u) d[u] = c.contact_state(u).compression;
+    const double nearest = std::max(d[0], d[1]);
+    for (int u = 0; u < 2; ++u) c.set_contact_compression(u, d[u] - nearest - 2.0 * speed / kFs);
+    hammer.bank.set_state(0, 0.0, speed);
+  }
+};
+
+/// A blow at any sample of a block, on strings of any weight, and the way back into the cluster while the
+/// felt is pressed, or once the hammer is on its way back: beside a twin that goes step by step.
+TEST_CASE("A hammer strikes in a small cluster as it does step by step", "[blocks]") {
+  SmallKey a, b;
+  bdsm::Cluster<double>&stepped = a.owned.cluster, &cluster = b.owned.cluster;
+  REQUIRE(stepped.energy() == cluster.energy());
+  REQUIRE(b.blocks.hammer_of(cluster, 0) == 0);
+  REQUIRE(b.blocks.hammer_of(cluster, 1) == 0);
+  CHECK(b.blocks.hammer_of(cluster, 2) == -1);
+  REQUIRE(b.blocks.enter());
+  const int before = 32 + GENERATE(0, 1, 7, 15), after = GENERATE(20, 61, 400);
+  CAPTURE(before, after);
+  double off = 0.0, most = 0.0, force_off = 0.0, force_most = 0.0;
+  const auto beside = [&](int) noexcept {
+    stepped.step();
+    for (int r = 0; r < 3; ++r) {
+      const double v = a.board.bank.flow_end(stepped.host_bank_port(r));
+      off = std::max(off, std::fabs(b.blocks.row_speed(r) - v)), most = std::max(most, std::fabs(v));
+    }
+    for (int u = 0; u < 2; ++u) {
+      const double f = stepped.contact_state(u).force;
+      force_off = std::max(force_off, std::fabs(b.blocks.force(cluster, u) - f));
+      force_most = std::max(force_most, f);
+    }
+  };
+  b.blocks.run(before, beside);
+  CHECK(force_most == 0.0);
+  a.throw_hammer(1.7);
+  CHECK(b.blocks.strike(0, 1.7, 0, b.felt) == 0.5 * a.hammer.bank.mass(0) * 1.7 * 1.7);
+  b.blocks.run(after, beside);
+  INFO("speeds apart by " << off << " of " << most << ", forces by " << force_off << " of " << force_most);
+  CHECK(force_most > 4.0);  // the shortest run ends while the felts are pressed
+  CHECK(off < 1e-12 * most);
+  CHECK(force_off < 1e-11 * force_most);
+  CHECK(std::fabs(b.blocks.energy() - stepped.energy()) < 1e-12 * stepped.energy());
+  // Out and in again at once, with the hammer wherever it is: nothing is lost on the way.
+  b.blocks.leave();
+  CHECK(std::fabs(cluster.energy() - stepped.energy()) < 1e-12 * stepped.energy());
+  REQUIRE(b.blocks.enter());
+  CHECK(std::fabs(b.blocks.energy() - stepped.energy()) < 1e-12 * stepped.energy());
+  b.blocks.run(5, beside);
+  CHECK(force_off < 1e-11 * force_most);
+  // Back, and on step by step, both.
+  b.blocks.leave();
+  CHECK(std::fabs(cluster.energy() - stepped.energy()) < 1e-12 * stepped.energy());
+  CHECK(std::fabs(b.hammer.bank.velocity(0) - a.hammer.bank.velocity(0)) < 1e-11);
+  for (int u = 0; u < 2; ++u)
+    CHECK(std::fabs(cluster.contact_state(u).compression - stepped.contact_state(u).compression) < 1e-14);
+  for (int i = 0; i < 480; ++i) stepped.step(), cluster.step();
+  for (int r = 0; r < 3; ++r)
+    CHECK(std::fabs(b.board.bank.flow_end(r) - a.board.bank.flow_end(r)) < 1e-11 * most);
+  // And in again, while the twin is stepped: the blocks take over a hammer that flies.
+  REQUIRE(b.blocks.enter());
+  CHECK(b.blocks.hammer_speed(0) == b.hammer.bank.velocity(0));
+  CHECK(std::fabs(b.blocks.energy() - cluster.energy()) < 1e-13 * cluster.energy());
+  b.blocks.run(64, beside);
+  CHECK(off < 1e-11 * most);
+  CHECK(std::fabs(b.blocks.hammer_speed(0) - a.hammer.bank.velocity(0)) < 1e-11);
+}
+
+/// What blocks cannot take is refused at plan time, and then nothing is ready; a hammer on its way that
+/// cannot strike in blocks keeps the motion where it is.
 TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
   SECTION("a cluster that is not prepared") {
     SmallCluster c(false);
@@ -576,9 +929,10 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
     CHECK(blocks.set_damper(0, std::nan("")) == Status::invalid_argument);
     CHECK(blocks.set_damper(0, std::numeric_limits<double>::infinity()) == Status::invalid_argument);
   }
-  SECTION("a hammer in flight") {
+  SECTION("a hammer in flight whose string moves in one direction only: it cannot strike in blocks") {
     SmallCluster c;
     REQUIRE(c.in_blocks() == Status::ok);
+    for (int contact = 0; contact < 2; ++contact) CHECK(c.blocks.hammer_of(c.owned.cluster, contact) == -1);
     c.near.bank.set_state(0, 0.0, 0.5);
     CHECK_FALSE(c.blocks.enter());
     CHECK_FALSE(c.blocks.inside());
@@ -614,9 +968,9 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
 // The piano
 // ===========================================================================================================
 
-/// The same music on a piano that goes in blocks wherever it can and on one that never does. Every strike and
-/// every damper after a calm stretch starts from what the blocks have left. (Measured on 2026-12-25: 2e-11 of
-/// the loudest sample.)
+/// The same music on a piano in blocks, which it never leaves, and on one that goes sample by sample: at the
+/// microphones, and in the channels with the case and what the caught hammers do to it. (Measured on
+/// 2026-12-25: 2e-11 of the loudest sample.)
 TEST_CASE("A piano that goes in blocks sounds like one that does not", "[blocks][piano]") {
   const bdsm::PianoSpec spec = piano_of(kKeys);
   OwnedPiano plain(spec), blocks(with_blocks(spec));
@@ -625,11 +979,16 @@ TEST_CASE("A piano that goes in blocks sounds like one that does not", "[blocks]
   const int n = kFull ? 64000 : 16000;
   const Played a = play(*plain.piano, music(), n), b = play(*blocks.piano, music(), n);
   CHECK(a.in_blocks == 0);
-  CHECK(b.in_blocks > 3 * n / 4);
+  CHECK(b.in_blocks == n);
   for (int j = 0; j < 2; ++j) {
     INFO("microphone " << j << ": " << apart(b.board[j], a.board[j]));
     CHECK(apart(b.board[j], a.board[j]) < 1e-10);
+    CHECK(apart(b.out[j], a.out[j]) < 1e-6);
   }
+  CHECK(blocks->solver_failures() == 0);
+  CHECK(blocks->books().thrown > 0.0);
+  CHECK(std::fabs(blocks->books().thrown - plain->books().thrown) < 1e-12 * plain->books().thrown);
+  CHECK(std::fabs(blocks->books().caught - plain->books().caught) < 1e-10 * plain->books().thrown);
 }
 
 /// The same bits for buffers of any length, wherever they cut a block, whether the piano is recorded or its
@@ -652,7 +1011,7 @@ TEST_CASE("A piano in blocks gives the same bits for every buffer, recorded or a
   p->reset();
   const Played audited = play<true>(*p.piano, music(), n, {.buffer = -100, .in_full = true});
   CHECK(same(audited));
-  CHECK(audited.in_blocks > n / 2);
+  CHECK(audited.in_blocks == n);
   CHECK(*std::max_element(audited.error.begin(), audited.error.end()) < 1e-12);
   // The books of the whole performance close as well, across every way in and out.
   const bdsm::PianoBooks& books = p->books();
@@ -661,21 +1020,63 @@ TEST_CASE("A piano in blocks gives the same bits for every buffer, recorded or a
   CHECK(std::fabs(stored - p->energy()) < 1e-12 * books.thrown);
 }
 
-/// What is recorded in blocks is what the step records: the energies, a string's speed at its pickup, and how
-/// far the resting hammer is from its strings.
+/// What is recorded in blocks is what the step records: the energies, a string's speed at its pickup, the
+/// hammer's speed and force, and how far it is from its strings, at rest as well.
 TEST_CASE("Recordings of a piano in blocks are those of the step", "[blocks][piano]") {
   bdsm::PianoSpec spec = piano_of(kKeys);
   spec.pickups = true;
   OwnedPiano plain(spec), blocks(with_blocks(spec));
-  const std::vector<Event> events{note_on(100, 60, 100), note_on(117, 67, 70), note_off(3000, 60)};
+  const std::vector<Event> events{note_on(100, 60, 100), note_on(117, 67, 70), note_off(1500, 60),
+                                  note_on(2011, 60, 60)};
   const int n = kFull ? 9600 : 3200;
   const Played a = play(*plain.piano, events, n, {.in_full = true});
   const Played b = play(*blocks.piano, events, n, {.buffer = -50, .in_full = true});
-  CHECK(b.in_blocks > n / 2);
+  CHECK(b.in_blocks == n);
   CHECK(apart(b.energy, a.energy) < 1e-12);
   CHECK(apart(b.key_energy, a.key_energy) < 1e-12);
   CHECK(apart(b.pickup, a.pickup) < 1e-11);
   CHECK(apart(b.compression, a.compression) < 1e-10);
+  CHECK(apart(b.force, a.force) < 1e-9);
+  CHECK(apart(b.hammer, a.hammer) < 1e-10);
+  CHECK(*std::max_element(b.force.begin(), b.force.end()) > 1.0);
+}
+
+/// Every hammer of the piano at five strengths: it meets its strings, leaves them and, where it does, comes
+/// back to them in the very samples in which it does in the step (ADR-0017 9, LV6). At full force 23 of the
+/// 88 come back, up to some milliseconds later.
+TEST_CASE("Every hammer comes back when it does in the step", "[blocks][piano]") {
+  int again = 0;
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; k += kFull ? 1 : 11) {
+    const int note = bdsm::PianoSpec::kLowestNote + k;
+    CAPTURE(note);
+    const bdsm::PianoSpec spec = piano_of({note});
+    OwnedPiano plain(spec), blocks(with_blocks(spec));
+    for (const int velocity : {25, 55, 85, 105, 127}) {
+      CAPTURE(velocity);
+      std::vector<double> force[2];
+      for (OwnedPiano* p : {&plain, &blocks}) {
+        (*p)->clear();
+        const Played got = play(*p->piano, {note_on(3 + velocity % 29, note, velocity)}, 2400,
+                                {.buffer = 480, .note = note, .force = true});
+        force[p == &blocks] = got.force;
+      }
+      // Where the felts close, and where the last one opens. A hammer is thrown from exactly two samples of
+      // travel, so at the end of the second it stands on its string to a rounding, with a force of nothing
+      // or of 1e-30 N: that is no touch yet.
+      const auto touches = [](const std::vector<double>& f) {
+        std::vector<int> at_sample;
+        for (std::size_t i = 1; i < f.size(); ++i)
+          if ((f[i] > 1e-9) != (f[i - 1] > 1e-9)) at_sample.push_back(static_cast<int>(i));
+        return at_sample;
+      };
+      const std::vector<int> step = touches(force[0]), mine = touches(force[1]);
+      CHECK(step.size() >= 2);
+      CHECK(mine == step);
+      again += velocity == 127 && step.size() > 2 ? 1 : 0;
+    }
+  }
+  INFO(again << " hammers come back at full force");
+  CHECK(again > (kFull ? 10 : 0));
 }
 
 /// What a client reads of a piano in blocks is the present motion, not the one that the cluster was left
@@ -703,32 +1104,88 @@ TEST_CASE("A piano in blocks tells its energy, and hands its motion back when as
   const Played a = play(*plain.piano, {}, 640), b = play(*blocks.piano, {}, 640);
   CHECK(b.in_blocks > 600);
   CHECK(apart(b.board[0], a.board[0]) < 1e-10);
+  // A key held silently lifts its damper at this very sample, and the blocks with it.
+  REQUIRE(plain->hold_silently(48, true));
+  REQUIRE(blocks->hold_silently(48, true));
+  const Played c = play(*plain.piano, {}, 640), d = play(*blocks.piano, {}, 640);
+  CHECK(d.in_blocks > 600);
+  CHECK(apart(d.board[0], c.board[0]) < 1e-10);
 }
 
-/// clear() and reset() in the middle of a block's stretch; after a reset the same notes give the same bits.
-/// And a piano in blocks falls asleep and wakes like any other.
+/// The motion back in the middle of a blow, just before the felts meet the strings, while they are pressed
+/// and when the hammers are on their way back: the cluster goes on with it, and at the next tick the blocks
+/// take the hammers over in flight.
+TEST_CASE("A piano in blocks hands its hammers back in the middle of a blow", "[blocks][piano]") {
+  const bdsm::PianoSpec spec = piano_of(kKeys);
+  // C2 at the piano's rate, C4 likewise, E6 in small steps; the pedal has the dampers half down.
+  const std::vector<Event> events{pedal(0, 60), note_on(97, 36, 80), note_on(98, 60, 100),
+                                  note_on(100, 88, 110)};
+  const int n = GENERATE(101, 103, 117, 160, 300);
+  CAPTURE(n);
+  OwnedPiano plain(spec), blocks(with_blocks(spec));
+  (void)play(*plain.piano, events, n), (void)play(*blocks.piano, events, n);
+  REQUIRE(blocks->in_blocks());
+  blocks->leave_blocks();
+  CHECK_FALSE(blocks->in_blocks());
+  CHECK(std::fabs(blocks->energy() - plain->energy()) < 1e-12 * plain->energy());
+  for (const int note : {36, 60, 88}) {
+    CAPTURE(note);
+    const int k = plain->key_of(note);
+    CHECK(blocks->in_flight(k) == plain->in_flight(k));
+    CHECK(std::fabs(blocks->hammer(k).velocity(0) - plain->hammer(k).velocity(0)) < 1e-11);
+    for (int i = 0; i < plain->unison(k); ++i) {
+      const auto felt = [&](OwnedPiano& p) {
+        return p->contact_cluster(k).contact_state(p->contact_id(k, i)).compression;
+      };
+      CHECK(std::fabs(felt(blocks) - felt(plain)) < 1e-14);
+    }
+  }
+  const int more = kFull ? 6400 : 640;
+  const Played a = play(*plain.piano, {}, more), b = play(*blocks.piano, {}, more);
+  CHECK(b.in_blocks >= more - bdsm::kControlPeriod);
+  CHECK(apart(b.board[0], a.board[0]) < 1e-10);
+}
+
+/// clear() and reset() wherever in a block, with a hammer in flight or without; after a reset the same notes
+/// give the same bits, and after a clear() a note between two control ticks finds the piano in blocks. And
+/// it falls asleep and wakes like any other, in blocks from the first note on.
 TEST_CASE("A piano in blocks is stilled, reset, put to sleep and woken", "[blocks][piano]") {
-  OwnedPiano p(with_blocks(piano_of(kKeys)));
+  const bdsm::PianoSpec spec = piano_of(kKeys);
+  OwnedPiano plain(spec), p(with_blocks(spec));
   const std::vector<Event> notes{note_on(100, 60, 100), note_off(4000, 60)};
+  const int n = GENERATE(9600, 9611, 131);  // the last one: the felts are pressed
+  CAPTURE(n);
   const Played first = play(*p.piano, notes, 9600);
+  p->reset();
+  (void)play(*p.piano, notes, n);
   REQUIRE(p->in_blocks());
   p->clear();
-  CHECK_FALSE(p->in_blocks());
+  CHECK(p->in_blocks());
   CHECK(p->energy() == 0.0);
-  const Played silence = play(*p.piano, {}, 320);
+  const Played silence = play(*p.piano, {}, 325);
   CHECK(std::all_of(silence.board[0].begin(), silence.board[0].end(), [](double x) { return x == 0.0; }));
-  (void)play(*p.piano, notes, 9600);
+  // Both stilled at the same sample, both struck in the same tick.
+  (void)play(*plain.piano, notes, n);
+  plain->clear();
+  p->reset(), (void)play(*p.piano, notes, n), p->clear();
+  const std::vector<Event> soon{note_on(3, 60, 90), note_on(5, 48, 60)};
+  const Played c = play(*plain.piano, soon, 3200), d = play(*p.piano, soon, 3200);
+  CHECK(d.in_blocks == 3200);
+  CHECK(apart(d.board[0], c.board[0]) < 1e-10);
   p->reset();
   const Played again = play(*p.piano, notes, 9600);
   CHECK((again.out[0] == first.out[0]));
   CHECK((again.out[1] == first.out[1]));
-  if (!kFull) return;
-  (void)play(*p.piano, {}, 480000);
-  CHECK(p->asleep());
+  if (!kFull || n != 9600) return;
+  plain->reset(), (void)play(*plain.piano, notes, 9600);
+  (void)play(*plain.piano, {}, 480000), (void)play(*p.piano, {}, 480000);
+  REQUIRE(plain->asleep());
+  REQUIRE(p->asleep());
   CHECK_FALSE(p->in_blocks());
-  (void)play(*p.piano, notes, 9600);
+  const Played e = play(*plain.piano, notes, 9600), f = play(*p.piano, notes, 9600);
   CHECK_FALSE(p->asleep());
-  CHECK(p->in_blocks());
+  CHECK(f.in_blocks == 9600 - 96);  // from the buffer of 32 samples on in which it was woken
+  CHECK(apart(f.board[0], e.board[0]) < 1e-10);
 }
 
 /// The same reset under a half pedal, with the strings in blocks and one under way: the dampers come back at
