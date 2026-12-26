@@ -232,7 +232,7 @@ class ClusterBlocks {
   /// invalid_argument for a cluster that blocks cannot take (the overview's "Not here"; a string on no row; a
   /// damper that does not keep its touches, which is solved together with the bridge) or a body of another
   /// size; out_of_memory for an arena too small. Then it is not ready(), and the cluster goes on sample by
-  /// sample. Plan time: some 1 us a partial.
+  /// sample. Plan time: some 2 us a partial.
   Status init(Arena& arena, Cluster<T>& cluster, Body& body) noexcept {
     ready_ = false;
     drop();
@@ -289,8 +289,9 @@ class ClusterBlocks {
   // =========================================================================================================
 
   /// Takes the motion over from the cluster as it stands between two steps. False, changing nothing, if a
-  /// hammer moves or a known effort waits for the next step. O(partials), and for a damper whose strength has
-  /// changed since it was last in here its answers (BlockDampedString::set_strength). Audio thread.
+  /// hammer moves (or will, from a spring that is drawn) or a known effort waits for the next step.
+  /// O(partials), and for a damper whose strength has changed since it was last in here its answers
+  /// (BlockDampedString::set_strength). Audio thread.
   bool enter() noexcept BDSM_NONBLOCKING { return enter(*cluster_); }
   /// The same from another cluster of the same plan, whose motion this one then carries on (leave() writes
   /// into its own). For tests that compare two forms of the step from one state.
@@ -304,7 +305,7 @@ class ClusterBlocks {
     take_matrix(from);
     // 2. The strings, and with the first one of each row the row's place. (Strings of weight 1 on one row
     //    have the same place to the last bit. Others may differ by a rounding: that stays theirs. Where no
-    //    string stands, only a felt may ask for the place, and the body knows it.)
+    //    string stands the body knows it.)
     for (int r = 0; r < rows_; ++r) {
       place_[at(r)] = from.banks_[at(cluster_->hosts_[0].bank)]->port_displacement(port_[at(r)]);
       rest_[at(r)] = bias_[at(r)] = 0.0;
@@ -320,7 +321,7 @@ class ClusterBlocks {
       m.damped = s.strength > 0.0;
       if (m.damped) {
         BlockDampedString<B>& table = damped_[at(m.string)];
-        table.abandon();
+        table.abandon();  // a block that drop() left open would refuse the new strength
         if (table.strength() != s.strength) (void)table.set_strength(s.strength);
       }
       table_of(m).load_state(*s.string, m.weight * speed_[at(m.row)] - s.frame);
@@ -638,15 +639,15 @@ class ClusterBlocks {
   // Reading a cluster
   // =========================================================================================================
 
-  /// Every bank of c but the bridge's stands still, its sub-stepped keys' hammers too, and nobody has given
-  /// an effort for the next step.
+  /// Every bank of c but the bridge's is at rest and stays so if nothing pushes on it, its sub-stepped keys'
+  /// hammers too, and nobody has given an effort for the next step.
   [[nodiscard]] bool only_strings_move(const Cluster<T>& c) const noexcept BDSM_NONBLOCKING {
     const auto still = [](const Cluster<T>& k, int but) noexcept BDSM_NONBLOCKING {
       if (k.bank_ext_pending_ || k.string_ext_pending_) return false;
       for (int b = 0; b < k.n_banks_; ++b) {
         const ModalBank<T>& bank = *k.banks_[at(b)];
         for (int n = 0; b != but && n < bank.modes(); ++n)
-          if (bank.velocity(n) != 0.0) return false;
+          if (bank.velocity(n) != 0.0 || bank.stiffness(n) * bank.position(n) != 0.0) return false;
       }
       return true;
     };
