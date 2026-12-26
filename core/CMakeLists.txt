@@ -34,7 +34,7 @@ add_library(bdsm::core ALIAS bdsm_core)
 # (mic_builder.hpp), which reads files of some hundred megabytes.
 if(NOT BDSM_EMBEDDED)
   target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/data/unison_table_data.cpp)
-  target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp)
+  target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp src/resonators/block_touch.cpp)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
     src/output/mic_kernels.cpp)
