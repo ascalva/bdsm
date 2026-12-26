@@ -154,10 +154,16 @@ struct PianoSpec {
   /// How many pieces the board's passes are cut into for them (assembly_process.hpp). 1 and 1: whole. In
   /// blocks the board goes along with the bridge, on one thread, whatever stands here.
   BoardRanges board_ranges;
-  /// The strings go in blocks of 16 samples (ADR-0017; piano.hpp, "In blocks"): much less work, and a sound
-  /// that differs in the last digits only. Off, the default: sample by sample. Not on a full board, nor below
-  /// 44.1 kHz (Piano::blocks_ready()). It asks for some 21 MB more.
-  bool blocks = false;
+  /// The strings go in blocks of 16 samples wherever this piano can (ADR-0017; piano.hpp, "In blocks"): much
+  /// less work, and a sound that differs in the last digits only. It cannot on a full board that is no live
+  /// one, nor below 44.1 kHz; it then goes sample by sample, as Piano::blocks_ready() tells. Off: always
+  /// sample by sample, the form that the accuracy gate holds blocks against. Blocks take some 21 MB.
+  bool blocks = true;
+  /// With blocks: a string whose damper rests on it goes by the partials that it has together with the felt
+  /// (ADR-0017, question 2; resonators/own_partials.hpp), for a third of the work and the same sound. It asks
+  /// for some 33 MB more, and half a second when the piano is built. Off: its damper is computed, to compare
+  /// the two.
+  bool own_partials = true;
   /// On a live board in blocks: how many blocks of four samples ahead of the strings the passes over its
   /// modes are made, 0 to 2. It is part of the output's last digits. On one thread 0 is the least work; a
   /// group of threads for them needs 1 or 2 (live_ahead.hpp, "How far ahead").

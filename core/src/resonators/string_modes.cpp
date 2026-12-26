@@ -611,6 +611,9 @@ SpanSigns choose_signs(const StringPhysics& s, double lever, Weigh&& weigh) noex
 
 }  // namespace
 
+/// choose_signs() for the root mean squares over the felt, with the felt's place as the lever. Such a weight
+/// has the sign of its average over the felt. The sign is free where that average is less than half of the
+/// weight, which happens only where the shape crosses zero under the felt; at a point (h = 0) none is.
 SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept {
   return choose_signs(s, position, [=](const StringPartial& p, double& w) noexcept {
     w = span_rms_weight(p.wave, p.phase, position, h);
