@@ -192,6 +192,35 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The Steinway B gets its computed soundboard (ADR-0010, question 2; your decision of 26 December) — PR #PRNUMBER
+
+You compared two passages of music on the plate and on the computed board that is scaled to the Steinway B, and chose the computed one. It
+is the piano's soundboard from now on. What this entry brings is the board as a file of numbers in the repository, and two mends in the tool
+that makes the table. **No scene and no plug-in plays it yet:** the live board in the plug-in takes this board's table next, with its four
+movable microphones, and the scene for offline renders follows.
+
+    uv run python -m bdsmtools.body.table DIR grand_211 --slices FOLDER --air FOLDER --face
+
+**The file,** `tools/bdsmtools/body/pianos/grand_211.json`: 1.50 by 1.32 m, 64% of the concert grand's area, 13 ribs, 236 strings with the
+lengths and pulls of the engine's own. Published are the outline, the panel's thickness, the ribs' average distance and the strings. The
+bridges run where the strings end; their section and the angle of the grain are the concert grand's. *One number is fitted, the ribs'
+height,* half of the concert grand's: with it the two boards stand to each other as the published curves of the real two do. Tests hold it
+to that: from 300 Hz to 1.5 kHz it has 0.77 of the concert grand's modes, where the real sizes give 0.76.
+
+**Two mends in the tool.**
+
+1. *One mesh.* The modes below 10 kHz came from a coarser mesh than the others. That saved half an hour in five and left a seam: just below
+   10 kHz the modes stood nearly twice as close as they should. The finer mesh serves for all of them now.
+2. *The give at rest fits the modes.* The strings behind the bridge hold it like springs. In the table's modes that is counted below 3 kHz,
+   in the give at rest it was counted everywhere, by up to 0.64% of a string's own give too much. What the modes leave of the give is a
+   spring in the engine, and in one or two directions it would have given less than nothing. The engine leaves those out, so nothing was
+   heard of it. Now what is left is the bare board's to the last digit.
+
+**What it still lacks.** With strings and air its lowest mode lies at 69 Hz, the recorded B's at 80: low chords ring below 75 Hz where the
+real piano is nearly silent. A real board is slightly arched, ours is flat, and an arch stiffens the lowest modes most. That is tried next.
+
+**Tests:** 104 for the tables, the search, the elements and the two pianos' files, all passed. No engine code changes, so no benchmark.
+
 ### The microphones that one plays with, in the core, and the tool that makes their files (ADR-0007, section 13) — PR #103, #100
 
 One takes a microphone with the mouse, moves it while notes ring, and hears it move. The part of this that runs in the core is there now, and
@@ -249,7 +278,8 @@ top of the bridge moves under each string, and what the wood loses. The concert 
 
 makes of it the table that the engine reads, in one night. **No scene plays the concert grand yet.** Its table has been computed, in the
 night to 26 December; its 243 strings come with the piano session's pull request, and the choice of a piano by a scene is the step
-after. A scaled board for the Steinway B gets a file of its own only if you choose it (question 35).
+after. A scaled board for the Steinway B gets a file of its own only if you choose it (question 35). (You did, on 26 December: the entry
+above.)
 
 **How it goes.** The board is cut into a few thousand triangles along the edges of its ribs and bridges. Through the thickness the layers
 of wood are settled beforehand, in two small matrices for each kind of place; in the plane every motion is a polynomial of fifth or
@@ -289,11 +319,12 @@ made with a first table, 3,419 modes up to 10.5 kHz on the prototype's mesh. In 
 1% in every band from 50 Hz to 9.5 kHz, as the median of the 243 strings. *One seam shows.* The finer mesh puts every mode 0.7% lower than
 the coarser one does (143 modes held against each other; 2% are allowed). The two meet just below 10 kHz by the modes' numbers, so none
 is lost and none is there twice, but for 70 Hz the modes stand twice as close as they should: 95 between 9.9 and 10 kHz, where there
-should be 54. To lower the coarser mesh's modes by what they are off would even that out, without computing one again.
+should be 54. (Mended on 26 December: the finer mesh serves for all modes now.)
 
 **What it costs.** One thread on a busy Mac: the concert grand on the coarsest mesh (195,000 numbers) is put together in 10 s, and 40 of
-its modes take 23 s. Its whole table took five and a half hours: 41 minutes for the modes up to 10 kHz, on a mesh of 442,000 numbers; four
-hours and 40 minutes for those above, on one of 769,000; 7 minutes for the strings behind the bridge, the air and the microphones.
+its modes take 23 s. Its whole table took four and a half hours: 41 minutes for the modes up to 10 kHz, on a mesh of 442,000 numbers; three
+hours and 40 minutes for those above, on one of 769,000; 7 minutes for the strings behind the bridge, the air and the microphones. (Corrected
+on 26 December: the entry had an hour more, in which the computer had paused for another measurement.)
 
 **Tests:** 186, one of them slow (the solid wood, half a minute). 191 defects planted by hand, some of them in the piano's file: all found but
 one that changes nothing. No engine code changes.
