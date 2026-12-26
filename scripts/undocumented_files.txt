@@ -14,6 +14,7 @@ bindings/python/bdsmcore.cpp
 bindings/python/case_noise.cpp
 
 core/include/bdsm/assemblies/assembly_process.hpp
+core/include/bdsm/assemblies/board_blocks.hpp
 core/include/bdsm/assemblies/board_frame.hpp
 core/include/bdsm/assemblies/board_standin.hpp
 core/include/bdsm/assemblies/bridge.hpp
@@ -46,11 +47,11 @@ core/include/bdsm/simd/simd.hpp
 
 core/include/bdsm/version.hpp
 
+core/src/assemblies/board_blocks.cpp
 core/src/assemblies/board_standin.cpp
 core/src/assemblies/case_bank.cpp
 core/src/assemblies/dampers.cpp
 core/src/assemblies/piano_spec.cpp
-core/src/assemblies/piano_strings.cpp
 core/src/assemblies/piano_tables.cpp
 core/src/assemblies/substep_table.cpp
 core/src/assemblies/synthetic_board.cpp
@@ -63,6 +64,7 @@ core/src/engine/stub_piano.cpp
 
 core/src/resonators/block_tables.cpp
 core/src/resonators/mode_design.cpp
+core/src/resonators/string_modes.cpp
 
 core/src/version.cpp
 
