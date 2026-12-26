@@ -101,6 +101,9 @@ juce::File GrandProcessor::mic_folder() const {
   if (const std::string path = environment("_MIC_FILES");
       !path.empty() && juce::File::isAbsolutePath(to_juce(path)))
     return juce::File(to_juce(path));
+#if defined(BDSM_PIANO_MIC_DIR)
+  if (const juce::File built_in(BDSM_PIANO_MIC_DIR); built_in.isDirectory()) return built_in;
+#endif
   return settings_path().getSiblingFile(kMicFolder);
 }
 
