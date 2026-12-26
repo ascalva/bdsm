@@ -48,7 +48,7 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
 - What it plays: the whole piano, 88 keys and three pedals, on the simplified soundboard. On an
   M2 Pro at 48 kHz a dense performance takes a fifth of the time there is on four threads, and
   half of it in the worst block; on one thread it takes half, and nearly all in the worst
-  (`docs/adr/0017-the-live-piano.md`). The full soundboard and movable microphones come next.
+  (`docs/adr/0017-the-live-piano.md`). The full soundboard comes next.
   `-DBDSM_PIANO_ENGINE=stub` builds the plugin with a quiet sine per key instead, to look at
   MIDI, parameters and threads alone.
 - The soundboard is a parameter of the plugin, `Soundboard`, saved with the project: `Simplified`
@@ -58,6 +58,17 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   variable `BDSM_PIANO_LIVE_BOARD`. Without one the simplified board plays, and the log says
   so. Changing the board ends the notes and takes up to two seconds. The live board wants eight
   performance cores: a second group of threads works out its motion ahead of the strings.
+- On the live board four microphones hear the piano, in two pairs: one over the hammers and one in
+  the audience, in a new project. The plugin's window shows the piano from the audience and from
+  above. Take a microphone with the mouse and it moves, take the knob of its arrow and it turns, and
+  the sound follows while notes ring. Each has one of nine kinds, one of six listed places if you
+  like, and a strip with level, pan, trim, mute, solo and polarity. Level, pan, trim and mute are
+  parameters that a host can automate; the rest is saved with the project.
+  They need two files made for the same board, 890 MB together, which `tools/bdsmtools/mics`
+  computes and the repository doesn't hold: `<name>-microphones.bdsmt` and
+  `<name>-microphones-open.bdsmt`. The plugin looks for them in the folder `Microphones` beside its
+  settings file (below), or in the one that `BDSM_PIANO_MIC_FILES` names. Without them the board is
+  heard by two microphones of its own that stand still, and the window says what is missing.
 - The bundles stay in `build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/`
   (`VST3/`, `AU/`, `Standalone/`). The build never copies a plugin into a system plug-in
   folder: to try one in a host, add that folder to the host's search paths.
