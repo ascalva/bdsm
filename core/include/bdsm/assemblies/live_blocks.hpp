@@ -110,6 +110,7 @@
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/fp.hpp"
+#include "bdsm/la/dd.hpp"
 #include "bdsm/la/symmetric_strips.hpp"
 #include "bdsm/resonators/modal_bank.hpp"
 #include "bdsm/resonators/mode_design.hpp"
@@ -336,10 +337,14 @@ inline void read_ahead(const double* BDSM_RESTRICT c, const double* BDSM_RESTRIC
   }
 }
 
-/// One sample of a mode that nobody pushes, h half a sample: ModalBank's step without its last term.
-inline void free_step(const ModeCoeffs& c, double h, double& q, double& v) noexcept {
-  const double v1 = v + fmadd(-c.c_q, fmadd(h, v, q), -c.delta * v);
-  q = fmadd(h, v + v1, q);
+/// One sample of a mode that nobody pushes, h half a sample: ModalBank's step without its last term. It is
+/// for the tables, and in 32 digits. A table is a mode's motion over up to twelve samples. In doubles the
+/// steps' roundings add up over them, and they come back in every sample with the same sign: with two blocks
+/// of look-ahead that was twice the rounding of all the rest, and seven times where a multiply-add rounds
+/// twice.
+inline void free_step(const ModeCoeffs& c, double h, la::Dd& q, la::Dd& v) noexcept {
+  const la::Dd v1 = v - (la::Dd(c.c_q) * (q + la::Dd(h) * v) + la::Dd(c.delta) * v);
+  q = q + la::Dd(h) * (v + v1);
   v = v1;
 }
 
