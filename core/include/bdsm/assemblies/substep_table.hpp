@@ -1,7 +1,7 @@
 #pragma once
 // -- Assemblies / Sub-step table: how many steps the hammer's contact takes in a sample, key by key ---------
-// OBJECT:    the measured errors e(K) of the 88 keys at four sample rates with K = 1 to 8 steps in a sample
-//            (kSubstepTableErrorDb), and the rule that chooses K from them (substep_count).
+// OBJECT:    the measured errors e(K) of each piano's 88 keys at four sample rates with K = 1 to 8 steps in a
+//            sample (kSubstepTableErrorDb), and the rule that chooses K from them (substep_count).
 // INVARIANT: an entry that nobody measured is a NaN, never a number; the rule gives 1 to k_max, and never
 //            fewer steps than the measured errors ask for.
 // ENFORCED:  test: test_substep.cpp's "Sub-stepping: the selection rule over the measured table";
@@ -24,8 +24,10 @@
 //   K = min { K <= k_max : e(K) <= e_tol }.
 //
 // The tolerance is an argument, so another one needs no new measurement. The table does: it holds for the
-// strings, hammers, felts and the board it was measured with, and the tool has to run again when they change.
+// strings, hammers, felts and the board it was measured with, so every piano has its own, and the tool has to
+// run again when they change.
 
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/config.hpp"
 
 namespace bdsm {
@@ -38,20 +40,24 @@ inline constexpr double kSubstepDefaultTolDb = 1.0;  ///< e_tol unless one asks 
 /// The sample rates it was measured at [Hz], in its order.
 inline constexpr double kSubstepTableRatesHz[kSubstepTableRates] = {44100.0, 48000.0, 88200.0, 96000.0};
 
-/// e(K) [dB], [rate][note - 21][K - 1]; a NaN where nobody measured. Generated (data/substep_table_data.cpp).
-extern const float kSubstepTableErrorDb[kSubstepTableRates][kSubstepTableNotes][kSubstepTableKMax];
+/// e(K) [dB], [piano][rate][note - 21][K - 1], the pianos in PianoModel's order; a NaN where nobody measured.
+/// Generated (data/substep_table_data.cpp).
+extern const float kSubstepTableErrorDb[kPianoModels][kSubstepTableRates][kSubstepTableNotes]
+                                       [kSubstepTableKMax];
 /// The tool's floor [dB]: a key whose e(1) is within it was not measured with more steps.
 extern const double kSubstepTableFloorDb;
 
 /// Which of the table's sample rates fs is, or -1 for another one.
 [[nodiscard]] int substep_table_rate(double fs) noexcept;
 
-/// e(K) of a key [dB], for K = `substeps` at the sample rate fs. A NaN for a rate or a note that the table
-/// does not have, for K outside 1 to kSubstepTableKMax, and where nobody measured.
-[[nodiscard]] double substep_error_db(int midi_note, double fs, int substeps) noexcept;
+/// e(K) of a piano's key [dB], for K = `substeps` at the sample rate fs. A NaN for a rate or a note that the
+/// table does not have, for K outside 1 to kSubstepTableKMax, and where nobody measured.
+[[nodiscard]] double substep_error_db(int midi_note, double fs, int substeps,
+                                      PianoModel model = PianoModel::grand_211) noexcept;
 
-/// How many steps a key takes: the smallest K from 1 to k_max whose error is within e_tol_db, or k_max where
-/// none is. k_max counts as 1 below 1 and as kSubstepTableKMax above it. 1 for a note without a row.
+/// How many steps a piano's key takes: the smallest K from 1 to k_max whose error is within e_tol_db, or
+/// k_max where none is. k_max counts as 1 below 1 and as kSubstepTableKMax above it. 1 for a note without a
+/// row.
 ///
 /// A key within the tool's floor has e(1) alone and takes 1. For a tolerance finer than that number it takes
 /// k_max, since the table cannot say how many would do; measure again with a lower floor for such tolerances.
@@ -61,6 +67,7 @@ extern const double kSubstepTableFloorDb;
 ///
 /// A key runs sub-stepped from K = 2 on; for K = 1 its specification says 0 (StringKeySpec::substeps).
 [[nodiscard]] int substep_count(int midi_note, double fs, double e_tol_db = kSubstepDefaultTolDb,
-                                int k_max = kSubstepTableKMax) noexcept;
+                                int k_max = kSubstepTableKMax,
+                                PianoModel model = PianoModel::grand_211) noexcept;
 
 }  // namespace bdsm

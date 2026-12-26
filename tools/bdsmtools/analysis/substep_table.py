@@ -1,14 +1,14 @@
 # -- Analysis / Sub-step table: how wrong a strike is, computed with K steps per sample ------------
 # OBJECT:    the generator of core/src/assemblies/data/substep_table_data.cpp: for each of the 88
-#            keys and four sample rates it measures e(K) [dB], the error in a loud strike's spectrum
-#            when the key takes K steps per sample (K = 1 to 8), and writes the numbers as a C++
-#            table.
+#            keys of each piano and four sample rates it measures e(K) [dB], the error in a loud
+#            strike's spectrum when the key takes K steps per sample (K = 1 to 8), and writes the
+#            numbers as a C++ table.
 # INVARIANT: e(K) compares two renders of the same key at the same sample rate, at K steps and at
 #            16; an entry that was not measured is written as such (N, a NaN), never as a number;
 #            the file is formatted by the repository's style wherever it is written, if the
 #            project's clang-format is installed; select() chooses as the core does.
 # ENFORCED:  test: tests/python/test_substep.py: test_the_table_is_current (the stored table, the
-#            top octave measured again at every rate, within 0.01 dB),
+#            top octave measured again, within 0.01 dB),
 #            test_select_matches_bdsmcore_at_every_key_and_rate,
 #            test_band_error_uses_bands_within_40_db_of_the_loudest and
 #            test_the_generated_table_is_formatted_wherever_it_is_written (byte for byte).
@@ -74,17 +74,18 @@ A7 and B7, and one with a reference at K = 4, which understated the error up to 
 The key that is measured is the piano's own, as far as it is built: bdsmcore.BridgeKey, with the
 tables' strings, unison, hammer and hammer width, on a bridge that moves in two axes, vertical and
 horizontal, on the board stand-in (an analytic plate in the soundboard's place, 81 modes below 1.5
-kHz). Above 1.5 kHz the board is a resistance at each piece of the bridge (the high-band elements),
-and what it absorbs rings on in a feedback delay network (FDN). The sound is the first of two
-virtual mics'.
+kHz, its bridges laid through that piano's strings). Above 1.5 kHz the board is a resistance at
+each piece of the bridge (the high-band elements), and what it absorbs rings on in a feedback delay
+network (FDN). The sound is the first of two virtual mics'. Every piano (bdsmcore.PianoModel) is
+measured for itself: the same hammer meets other strings there.
 
 From a measurement to the core
 ------------------------------
     measure_key   one key at one rate: 9 renders, K = 16 first, then 1 to 8
-    measure       many keys and rates, in worker processes
-    cpp_source    the C++ file: float kSubstepTableErrorDb[rate][note - 21][K - 1]
+    measure       many keys and rates of a piano, in worker processes
+    cpp_source    the C++ file: float kSubstepTableErrorDb[piano][rate][note - 21][K - 1]
     clang_format  the repository's formatting, so that a new table differs only in its numbers
-    main          all of it, and a line per rate with the keys that 1 dB sub-steps
+    main          all of it, and a line per piano and rate with the keys that 1 dB sub-steps
 
 A key whose e(1) is at most the floor (0.05 dB by default) needs no sub-steps at any tolerance above
 the floor: its other seven renders are skipped, and e(1) is stored alone.
@@ -92,7 +93,7 @@ the floor: its other seven renders are skipped, and e(1) is stored alone.
 When to run it again: whenever the tables of the hammers, the felts, the strings or the board
 change, or the code that steps the contact. Nothing in the core notices a stale table, and
 test_the_table_is_current notices one only where it measures again, from C7 to C8, and only past
-0.01 dB: a new felt at C4 makes the rows between C3 and C5 stale, and the test passes. The whole
+0.01 dB: a new felt at C4 makes the rows between C3 and C5 stale, and the test passes. A piano's
 table takes about two minutes in six processes on the project's M2 Pro. The measurement does not
 read the stored table, so an old one cannot spoil a new one.
 
@@ -117,6 +118,7 @@ from pathlib import Path
 import numpy as np
 
 BANDS_HZ = (250, 500, 1000, 2000, 4000, 8000, 12000, 16000)  # the seven bands' edges, as ladders.py
+MODELS = ("grand_211", "grand_274")  # the pianos: bdsmcore.PianoModel's names, in its order
 RATES = (44100, 48000, 88200, 96000)  # the table's sample rates [Hz], in the core's order
 NOTES = tuple(range(21, 109))  # MIDI notes A0 to C8
 K_MAX = 8  # the most sub-steps the table offers
@@ -132,21 +134,25 @@ REPO = Path(__file__).resolve().parents[3]  # the repository, from tools/bdsmtoo
 # ==================================================================================================
 
 
-def render(note: int, fs: int, k: int, seconds: float = SECONDS) -> np.ndarray:
+def render(
+    note: int, fs: int, k: int, model: str = MODELS[0], seconds: float = SECONDS
+) -> np.ndarray:
     """Mic 0 of one ff strike of the piano's key (overview) at host rate fs, sub-stepped k times.
 
-    note is the MIDI note (21 to 108), fs in Hz, k the steps per sample (1: the host rate); returns
-    seconds * fs samples, from the strike on. The key's values are default_piano_key's, its two
+    note is the MIDI note (21 to 108), fs in Hz, k the steps per sample (1: the host rate), model
+    the piano; returns seconds * fs samples, from the strike on. The key's values are
+    default_piano_key's, its two
     polarizations 0.3 cent apart included (default_bridge_key would put them together). RuntimeError
     when the key refuses the strike."""
     # Imported here: the rest of the module, select() above all, works without the compiled engine.
     import bdsmcore
 
-    spec = bdsmcore.default_piano_key(int(note), float(fs))
+    piano = getattr(bdsmcore.PianoModel, model)
+    spec = bdsmcore.default_piano_key(int(note), float(fs), piano)
     # 0 steps the key at the host rate. 1 would be legal: the same step computed by the sub-stepped
     # code, which the tests use to compare the two.
     spec.substeps = int(k) if k >= 2 else 0
-    key = bdsmcore.BridgeKey(spec)
+    key = bdsmcore.BridgeKey(spec, model=piano)
     if not key.strike_velocity(float(VELOCITY)):
         raise RuntimeError(f"note {note}: the key refused the strike")
     return np.asarray(key.render(round(seconds * fs))["out"], dtype=np.float64)
@@ -177,41 +183,49 @@ def band_error_db(levels: np.ndarray, ref: np.ndarray, within_db: float = WITHIN
     return float(np.max(np.abs(levels[use] - ref[use])))
 
 
-def measure_key(note: int, fs: int, floor_db: float = FLOOR_DB) -> list[float | None]:
+Row = list[float | None]  # e(1) .. e(K_MAX) [dB] of one key at one rate; None: not measured
+Table = dict[int, dict[int, Row]]  # one piano's: {rate: {note: row}}
+
+
+def measure_key(note: int, fs: int, floor_db: float = FLOOR_DB, model: str = MODELS[0]) -> Row:
     """e(1) .. e(K_MAX) [dB] of one key at fs (e(2) on None when e(1) <= floor_db)."""
-    ref = band_levels_db(render(note, fs, K_REF), fs)
-    errors: list[float | None] = [band_error_db(band_levels_db(render(note, fs, 1), fs), ref)]
+    ref = band_levels_db(render(note, fs, K_REF, model), fs)
+    errors: Row = [band_error_db(band_levels_db(render(note, fs, 1, model), fs), ref)]
     if errors[0] <= floor_db:
         return errors + [None] * (K_MAX - 1)
     for k in range(2, K_MAX + 1):
-        errors.append(band_error_db(band_levels_db(render(note, fs, k), fs), ref))
+        errors.append(band_error_db(band_levels_db(render(note, fs, k, model), fs), ref))
     return errors
 
 
-def _job(args: tuple[int, int, float]) -> tuple[int, int, list[float | None]]:
+def _job(args: tuple[int, int, float, str]) -> tuple[int, int, Row]:
     """measure_key for a worker process: one argument in, and the key's place back with its row."""
-    fs, note, floor_db = args
-    return fs, note, measure_key(note, fs, floor_db)
+    fs, note, floor_db, model = args
+    return fs, note, measure_key(note, fs, floor_db, model)
 
 
 def measure(
-    rates: Iterable[int], notes: Iterable[int], floor_db: float = FLOOR_DB, jobs: int = 6
-) -> dict[int, dict[int, list[float | None]]]:
-    """e(K) rows ({rate: {note: [e(1) .. e(K_MAX)]}}) of the given keys and rates, measured as the
-    generated table is (measure_key), in `jobs` worker processes.
+    rates: Iterable[int],
+    notes: Iterable[int],
+    floor_db: float = FLOOR_DB,
+    jobs: int = 6,
+    model: str = MODELS[0],
+) -> Table:
+    """The rows of the given keys and rates of one piano, measured as the generated table is
+    (measure_key), in `jobs` worker processes.
 
     Processes, one key at a time in each: no two renders share anything, so the numbers do not
     depend on jobs. test_the_table_is_current calls this too, so that the test and the generator
     cannot measure differently."""
-    work = [(fs, note, floor_db) for fs in rates for note in notes]
-    table: dict[int, dict[int, list[float | None]]] = {}
+    work = [(fs, note, floor_db, model) for fs in rates for note in notes]
+    table: Table = {}
     with ProcessPoolExecutor(max_workers=max(1, min(jobs, len(work)))) as pool:
         for fs, note, errors in pool.map(_job, work):
             table.setdefault(fs, {})[note] = errors
     return table
 
 
-def select(errors: list[float | None], e_tol_db: float, k_max: int = K_MAX) -> int:
+def select(errors: Row, e_tol_db: float, k_max: int = K_MAX) -> int:
     """The selection rule of bdsm::substep_count on one key's stored e(K).
 
     errors: e(1) .. e(K_MAX) [dB], None where not measured; e_tol_db: the tolerance [dB]. The
@@ -237,9 +251,9 @@ def _data_header(floor_db: float) -> list[str]:
     """The lines of the generated file's header block (docs/CODE-DOCS.md 1): the title ruled out to
     column 110, then each field with its text in one column."""
     fields = {
-        "OBJECT": "kSubstepTableErrorDb, the error e(K) [dB] of 88 keys at four sample rates with "
-        f"K = 1 to {K_MAX} steps in a sample, and the floor it was measured to. Generated by "
-        "tools/bdsmtools/analysis/substep_table.py: do not edit.",
+        "OBJECT": "kSubstepTableErrorDb, the error e(K) [dB] of each piano's 88 keys at four "
+        f"sample rates with K = 1 to {K_MAX} steps in a sample, and the floor it was measured to. "
+        "Generated by tools/bdsmtools/analysis/substep_table.py: do not edit.",
         "INVARIANT": f"every number is measured: a strike at velocity {VELOCITY}, {SECONDS} s of "
         f"its sound, the bands from {BANDS_HZ[0]} Hz to {BANDS_HZ[-1]} Hz that lie within "
         f"{WITHIN_DB:g} dB of the loudest, against the same strike with K = {K_REF}. N, a NaN, was "
@@ -261,12 +275,12 @@ def _data_header(floor_db: float) -> list[str]:
     return lines
 
 
-def cpp_source(table: dict[int, dict[int, list[float | None]]], floor_db: float) -> str:
+def cpp_source(tables: dict[str, Table], floor_db: float) -> str:
     """The generated substep_table_data.cpp, before formatting.
 
-    table: measure()'s rows. The file is always whole, 4 rates by 88 keys by 8 values, whatever the
-    table holds: what is missing is written as N, a NaN, which the core reads as not measured.
-    Values are rounded to 0.0001 dB."""
+    tables: measure()'s rows by piano. The file is always whole, every piano's 4 rates by 88 keys
+    by 8 values, whatever the tables hold: what is missing is written as N, a NaN, which the core
+    reads as not measured. Values are rounded to 0.0001 dB."""
     lines = [
         *_data_header(floor_db),
         "",
@@ -282,16 +296,19 @@ def cpp_source(table: dict[int, dict[int, list[float | None]]], floor_db: float)
         "",
         f"const double kSubstepTableFloorDb = {floor_db!r};",
         "",
-        "const float kSubstepTableErrorDb[kSubstepTableRates][kSubstepTableNotes]"
+        "const float kSubstepTableErrorDb[kPianoModels][kSubstepTableRates][kSubstepTableNotes]"
         "[kSubstepTableKMax] = {",
     ]
-    for fs in RATES:
-        lines.append(f"    {{  // {fs} Hz")
-        for note in NOTES:
-            row = table.get(fs, {}).get(note, [None] * K_MAX)
-            cells = ", ".join("N" if e is None else f"{e:.4f}f" for e in row)
-            lines.append(f"        {{{cells}}},  // {note}")
-        lines.append("    },")
+    for model in MODELS:
+        lines.append(f"  {{  // {model}")
+        for fs in RATES:
+            lines.append(f"    {{  // {fs} Hz")
+            for note in NOTES:
+                row = tables.get(model, {}).get(fs, {}).get(note, [None] * K_MAX)
+                cells = ", ".join("N" if e is None else f"{e:.4f}f" for e in row)
+                lines.append(f"        {{{cells}}},  // {note}")
+            lines.append("    },")
+        lines.append("  },")
     lines += ["};", "", "}  // namespace bdsm", ""]
     return "\n".join(lines)
 
@@ -329,14 +346,15 @@ def main(argv: list[str] | None = None) -> int:
     """Measure what the options name, write the table to --out, and print the keys that a tolerance
     of 1 dB sub-steps, with their K. Returns 0.
 
-    --rates and --notes choose what is measured, not what is written: the rest of the file becomes
-    N. So a partial run belongs in a scratch file; at the default --out it would erase most of the
-    stored table. --bootstrap writes a file of N alone. The core does not compile without the file,
-    and measuring needs the compiled core: that is the way in when there is no table yet."""
+    --models, --rates and --notes choose what is measured, not what is written: the rest of the file
+    becomes N. So a partial run belongs in a scratch file; at the default --out it would erase most
+    of the stored table. --bootstrap writes a file of N alone. The core does not compile without the
+    file, and measuring needs the compiled core: that is the way in when there is no table yet."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument(
         "--out", type=Path, default=REPO / "core/src/assemblies/data/substep_table_data.cpp"
     )
+    ap.add_argument("--models", default=",".join(MODELS))
     ap.add_argument("--rates", default=",".join(str(r) for r in RATES))
     ap.add_argument("--notes", default="21-108", help="first-last MIDI note")
     ap.add_argument("--floor-db", type=float, default=FLOOR_DB)
@@ -347,15 +365,17 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     rates = [int(r) for r in args.rates.split(",")]
     lo, hi = (int(v) for v in args.notes.split("-"))
-    table: dict[int, dict[int, list[float | None]]] = {fs: {} for fs in RATES}
+    tables: dict[str, Table] = {}
     if not args.bootstrap:
-        table.update(measure(rates, range(lo, hi + 1), args.floor_db, args.jobs))
-    args.out.write_text(cpp_source(table, args.floor_db))
+        for model in args.models.split(","):
+            tables[model] = measure(rates, range(lo, hi + 1), args.floor_db, args.jobs, model)
+    args.out.write_text(cpp_source(tables, args.floor_db))
     clang_format(args.out)
-    for fs in rates:
-        chosen = {n: select(e, 1.0) for n, e in sorted(table[fs].items())}
-        picked = {n: k for n, k in chosen.items() if k >= 2}
-        print(f"{fs} Hz, e_tol 1 dB: {len(picked)} keys sub-stepped: {picked}")
+    for model, table in tables.items():
+        for fs in rates:
+            chosen = {n: select(e, 1.0) for n, e in sorted(table[fs].items())}
+            picked = {n: k for n, k in chosen.items() if k >= 2}
+            print(f"{model}, {fs} Hz, e_tol 1 dB: {len(picked)} keys sub-stepped: {picked}")
     return 0
 
 

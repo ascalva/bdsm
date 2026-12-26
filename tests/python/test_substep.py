@@ -24,26 +24,45 @@ def test_band_error_uses_bands_within_40_db_of_the_loudest() -> None:
     assert st.band_error_db(lv, ref) == pytest.approx(0.5)
 
 
-def test_select_matches_bdsmcore_at_every_key_and_rate() -> None:
+def stored_row(model: str, fs: int, note: int) -> st.Row:
+    """e(1) .. e(K_MAX) [dB] of a key as the core has them, None where nobody measured."""
+    piano = getattr(bdsmcore.PianoModel, model)
+    row = [
+        bdsmcore.substep_error_db(note, float(fs), k, model=piano) for k in range(1, st.K_MAX + 1)
+    ]
+    return [None if math.isnan(e) else e for e in row]
+
+
+def test_the_tool_knows_every_piano() -> None:
+    """MODELS are the engine's pianos, in its order, which is the table's first index."""
+    pianos = sorted(bdsmcore.PianoModel.__members__.items(), key=lambda item: int(item[1]))
+    assert tuple(name for name, _ in pianos) == st.MODELS
+
+
+@pytest.mark.parametrize("model", st.MODELS)
+def test_select_matches_bdsmcore_at_every_key_and_rate(model: str) -> None:
+    piano = getattr(bdsmcore.PianoModel, model)
     for fs in st.RATES:
         for note in st.NOTES:
-            errors = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
-            stored = [None if math.isnan(e) else e for e in errors]
+            stored = stored_row(model, fs, note)
             for tol in (0.5, 1.0, 2.0):
-                assert st.select(stored, tol) == bdsmcore.substep_count(note, float(fs), tol), (
-                    fs,
-                    note,
-                    tol,
-                )
+                k = bdsmcore.substep_count(note, float(fs), tol, model=piano)
+                assert st.select(stored, tol) == k, (fs, note, tol)
 
 
 TOP_OCTAVE = tuple(range(96, 109))  # C7-C8: sub-stepped at every table rate
 
 
-def test_the_table_is_current() -> None:
-    """A re-measurement of the top octave (C7-C8) at the four table rates, every stored e(K), by
-    the generator's own measurement, equals the stored table within 0.01 dB: the table was
-    generated from today's key and sub-stepping code (regenerate it when either changes).
+@pytest.mark.parametrize(
+    "model,rates",
+    [("grand_211", st.RATES), ("grand_274", (48000,))],
+    ids=["grand_211", "grand_274"],
+)
+def test_the_table_is_current(model: str, rates: tuple[int, ...]) -> None:
+    """A re-measurement of the top octave (C7-C8), every stored e(K), by the generator's own
+    measurement, equals the stored table within 0.01 dB: the table was generated from today's key
+    and sub-stepping code (regenerate it when either changes). The first piano at the four table
+    rates; the second, whose rows come from the same code, at 48 kHz.
 
     The keys whose e(K) the sub-stepping code moves most. The table generated at 5a6d36c went
     stale with the review fixes' float acceptance (e492d81): 7 rows moved by 0.010-0.031 dB, all
@@ -52,18 +71,15 @@ def test_the_table_is_current() -> None:
     until the switch to double (80610cb); the default bdsmcore, double since, re-measures every row
     of it (MIDI 21-108, the four rates) within 0.00053 dB, and selects the same K at every key and
     rate for e_tol 0.25, 0.5, 1 and 2 dB. About 90 s of renders, run in parallel processes."""
-    measured = st.measure(st.RATES, TOP_OCTAVE, jobs=os.cpu_count() or 1)
-    worst = 0.0
-    for fs in st.RATES:
+    measured = st.measure(rates, TOP_OCTAVE, jobs=os.cpu_count() or 1, model=model)
+    for fs in rates:
         for note in TOP_OCTAVE:
-            stored = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
+            stored = stored_row(model, fs, note)
             got = measured[fs][note]
-            assert [e is None for e in got] == [math.isnan(e) for e in stored], (fs, note)
+            assert [e is None for e in got] == [s is None for s in stored], (fs, note)
             for k, (e, s) in enumerate(zip(got, stored, strict=True), start=1):
                 if e is not None:
                     assert e == pytest.approx(s, abs=0.01), (fs, note, k)
-                    worst = max(worst, abs(e - s))
-    assert worst <= 0.01
 
 
 def test_the_generated_table_is_formatted_wherever_it_is_written(tmp_path: Path) -> None:
@@ -72,13 +88,12 @@ def test_the_generated_table_is_formatted_wherever_it_is_written(tmp_path: Path)
     tracked file. clang-format's default style lookup starts from the formatted file's directory,
     so a table written to a scratch directory used to come out in the fallback style."""
     pytest.importorskip("clang_format", reason="no clang-format wheel (dev group)")
-    table: dict[int, dict[int, list[float | None]]] = {}
-    for fs in st.RATES:
-        for note in st.NOTES:
-            row = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
-            table.setdefault(fs, {})[note] = [None if math.isnan(e) else e for e in row]
+    tables = {
+        model: {fs: {note: stored_row(model, fs, note) for note in st.NOTES} for fs in st.RATES}
+        for model in st.MODELS
+    }
     out = tmp_path / "substep_table_data.cpp"
-    out.write_text(st.cpp_source(table, st.FLOOR_DB))
+    out.write_text(st.cpp_source(tables, st.FLOOR_DB))
     st.clang_format(out)
     assert (
         out.read_text() == (st.REPO / "core/src/assemblies/data/substep_table_data.cpp").read_text()

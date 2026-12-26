@@ -54,7 +54,7 @@ PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
     key.damper = default_piano_damper(note, model);
     // One contact step per sample where the table finds that accurate enough: such a key stays at the host
     // rate (0), it is not sub-stepped by 1.
-    const int substeps = substep_count(note, fs);
+    const int substeps = substep_count(note, fs, kSubstepDefaultTolDb, kSubstepTableKMax, model);
     key.substeps = substeps >= 2 ? substeps : 0;
   }
   spec.board = default_board_standin(model);  // its bridges are the same table's
