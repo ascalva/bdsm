@@ -580,6 +580,14 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
     c.near.bank.set_state(0, 0.0, 0.0);
     CHECK(c.blocks.enter());
   }
+  SECTION("a change of a string that waits for the next step") {
+    SmallCluster c;
+    REQUIRE(c.in_blocks() == Status::ok);
+    REQUIRE(c.owned.cluster.stage_string_update(0) == Status::ok);
+    CHECK_FALSE(c.blocks.enter());
+    REQUIRE(c.owned.cluster.apply_host_updates() == Status::ok);
+    CHECK(c.blocks.enter());
+  }
   SECTION("a hammer that a spring will throw") {
     SmallCluster c(false);
     bdsm::ModeCoeffs sprung;
@@ -736,6 +744,28 @@ TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[bl
   CHECK(b.in_blocks > 0);
   CHECK((a.board[0] == b.board[0]));
   CHECK((a.board[1] == b.board[1]));
+}
+
+/// clear() and reset() bring back a piano whose motion is no longer made of numbers (piano.hpp promises it),
+/// from blocks as well, whose tables have places behind the last partial that nobody would think of. (Found
+/// by a review on 2026-12-25.)
+TEST_CASE("A piano in blocks is healed of a state that is no number", "[blocks][piano]") {
+  const bool reset = GENERATE(false, true);
+  OwnedPiano p(with_blocks(piano_of({48, 60})));
+  const std::vector<Event> note{note_on(0, 60, 100)};
+  (void)play(*p.piano, note, 9600);
+  p->leave_blocks();
+  auto& bank = const_cast<bdsm::ModalBank<double>&>(p->string(p->key_of(60), 0, 0).bank());
+  bank.set_state(0, std::nan(""), 0.0);
+  (void)play(*p.piano, {}, 64);
+  REQUIRE(p->in_blocks());
+  REQUIRE(std::isnan(p->energy()));
+  reset ? p->reset() : p->clear();
+  CHECK(p->energy() == 0.0);
+  const Played again = play(*p.piano, note, 9600);
+  CHECK(again.ticks_in_blocks > 0);
+  CHECK(std::all_of(again.board[0].begin(), again.board[0].end(), [](double x) { return std::isfinite(x); }));
+  CHECK(p->energy() > 0.0);
 }
 
 /// Below 44.1 kHz not every damper keeps its touches. Such a piano is built all the same and goes sample by
