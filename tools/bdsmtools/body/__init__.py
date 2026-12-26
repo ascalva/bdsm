@@ -6,7 +6,7 @@
 # SEE:       wood.py, layers.py, stack.py (what a square meter of a board resists and weighs);
 #            triangle.py, mesh.py (what moves in the plane); model.py, modes.py (the equations and
 #            their solution); board_mesh.py, soundboard.py, pianos.py (a board from its parts, and
-#            a certain one from its file);
+#            a certain one from its file); table.py (what the engine reads of it, and the command);
 #            bindings/python/body_matrix.cpp (the C++ part); ADR-0010; docs/CODE-DOCS.md.
 """A piano's body by finite elements.
 
@@ -24,6 +24,7 @@ vibrate, in which shapes, and what each of them loses. That goes in steps, one f
     board_mesh.py a soundboard cut into triangles along its ribs and bridges
     soundboard.py a soundboard from its parts, and what the strings and the losses need of it
     pianos.py     a certain piano's soundboard, from its file of numbers in pianos/
+    table.py      the engine's table of it: with the strings behind the bridge, the loss, the air
 
 The sums over thousands of triangles, and the sparse equations, are done by bdsmbody, a small module
 in C++ (bindings/python/body_matrix.cpp).

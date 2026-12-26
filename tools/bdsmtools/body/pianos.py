@@ -17,7 +17,7 @@ grain, 38 degrees on the concert grand, so a drawing of the piano has been turne
     panel     thickness in the middle and at the edge; the outline; the line where the rim holds it
     ribs      of each its place, its width, and from where to where it has its full height
     bridges   the middle lines of both, their width and heights; the bend that joins them
-    strings   for each of the 88 keys how many there are, and where they cross the bridge
+    strings   for each key how many, how long, how tight, and where they cross the bridge
     woods     of the panel, the ribs, the bridges
 
 Three shapes are formulas and not lists of points.
@@ -62,6 +62,7 @@ import math
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -183,13 +184,17 @@ def distance_m(polygon_m: np.ndarray, x_m: float, y_m: float) -> float:
 
 
 class Piano:
-    """One piano's body, from its file."""
+    """One piano's body, from the numbers of its file."""
 
-    def __init__(self, name: str):
-        """name: such as "grand_274"."""
+    def __init__(self, numbers: dict[str, Any]):
+        self.numbers = numbers  # everything the file says
+        self.name = numbers["name"]
+
+    @classmethod
+    def read(cls, name: str) -> Piano:
+        """The one of a file in pianos/, such as "grand_274"."""
         with (FOLDER / f"{name}.json").open() as file:
-            self.numbers = json.load(file)  # everything the file says
-        self.name = name
+            return cls(json.load(file))
 
     @property
     def grain_rad(self) -> float:
@@ -277,6 +282,17 @@ class Piano:
 
     # -- The strings -------------------------------------------------------------------------------
 
+    def along_the_strings(self) -> tuple[np.ndarray, np.ndarray]:
+        """Two directions in the board's axes: along the strings, away from the hammers, and across
+        them, toward the highest key."""
+        c, s = math.cos(self.grain_rad), math.sin(self.grain_rad)
+        return np.array([c, s]), np.array([-s, c])
+
+    def pulls(self) -> tuple[np.ndarray, np.ndarray]:
+        """For each string its speaking length [m] and how hard it is pulled [N]."""
+        given, (key, _) = self.numbers["strings"], self.strings()
+        return np.array(given["speaking_m"])[key], np.array(given["tension_n"])[key]
+
     def strings(self) -> tuple[np.ndarray, np.ndarray]:
         """For each string its key, 0 to 87, and its number among the key's strings, from 0."""
         count = self.numbers["strings"]["count"]
@@ -288,8 +304,7 @@ class Piano:
         (4), which add up to 1 (overview)."""
         given = self.numbers["strings"]
         place, count = np.array(given["place_m"]), given["count"]
-        c, s = math.cos(self.grain_rad), math.sin(self.grain_rad)
-        turned = np.array([[c, s], [-s, c]])  # from the board's axes to the piano's
+        turned = np.array(self.along_the_strings())  # from the board's axes to the piano's
         place = place @ turned.T  # now X along the piano and its strings, Y across them
         first_treble = given["first_treble_key"]
         points, weights = np.polynomial.legendre.leggauss(4)
