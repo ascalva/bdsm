@@ -676,6 +676,16 @@ bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
 # samples, a block ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on threads.
 bdsm_add_test(test_live_board test_live_board.cpp)
 bdsm_add_threaded_test(test_live_blocks test_live_blocks.cpp)
+# Work that is due later, by a group of threads of its own (rt/ahead_job.hpp), and the live board's pass as such
+# work (assemblies/live_pass.hpp): on the test pool with its seeded disturbances (the probe's shim), and on the
+# engine's offline pool. RUN_SERIAL and in the tsan label, like the test pool's own cases.
+foreach(t test_ahead_job test_live_pass)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+endforeach()
 bdsm_add_test(test_high_band test_high_band.cpp)
 bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)

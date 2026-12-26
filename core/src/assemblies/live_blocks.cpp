@@ -260,6 +260,15 @@ void LiveBlocks::lay_out(const LiveBoard& b, int i, Next& next) noexcept {
   });
 }
 
+/// P twice, over the rows that each panel's patterns move, and the units' shares added up.
+int LiveBlocks::cost_of_band(int b) const noexcept {
+  const BandAt& x = band_[at(b)];
+  int products = 0;
+  const RowPanel* y = &row_panel_[x.panel];
+  each_panel(x.patterns, [&](int, int w) noexcept { products += (y++)->rows * w; });
+  return kSamples * (2 * products + x.units * (x.patterns + listening_));
+}
+
 /// Column by column for the unit's own modes; what fills it up is zero.
 void LiveBlocks::fill(const LiveBoard& b, const LiveBand& x, const Unit& u) noexcept {
   const std::size_t modes = at(u.modes);
