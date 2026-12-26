@@ -312,9 +312,8 @@ class Piano:
         feet = []
         for bridge in (slice(0, first_treble), slice(first_treble, len(place))):
             x, y = place[bridge].T
-            lean = np.gradient(
-                x, y
-            )  # of the bridge: how far it goes on along X from string to string
+            # How the bridge leans here: dX/dY along it.
+            lean = np.gradient(x, y)
             # The way across the bridge toward the hammers, where X is smaller.
             step = np.stack([np.gradient(x), np.gradient(y)], axis=1)
             across = np.stack([-step[:, 1], step[:, 0]], axis=1) / np.hypot(*step.T)[:, None]
