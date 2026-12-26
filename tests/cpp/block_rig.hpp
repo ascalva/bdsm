@@ -3,10 +3,10 @@
 // OBJECT:    a key's first string as the key builds it, with or without its damper; the string's step in 32
 //            digits, partial by partial and small step by small step (ExactString, and ExactDamped under a
 //            felt); states such as a hammer leaves, and moves of a bridge.
-// INVARIANT: the exact steps share nothing with the code under test but la::Dd: they step the partials one by
-//            one from the bank's own coefficients.
-// ENFORCED:  by construction; test_dd.cpp checks la::Dd; exact/exact_step.hpp is a second step of this
-//            kind, for the whole piano.
+// INVARIANT: the exact steps share nothing with the code under test: they step the partials one by one from
+//            the bank's own coefficients, in the tests' own numbers of 32 digits.
+// ENFORCED:  by construction; test_gate.cpp checks those numbers (exact/dd.hpp); exact/exact_step.hpp is a
+//            second step of this kind, for the whole piano.
 // SEE:       its users, test_block_strings.cpp (free strings) and test_block_dampers.cpp (strings under a
 //            damper); cb_string.hpp and junctions/substep.hpp (the steps that are repeated here).
 
@@ -24,16 +24,17 @@
 #include "bdsm/assemblies/dampers.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/string_key.hpp"
-#include "bdsm/la/dd.hpp"
 #include "bdsm/resonators/cb_string.hpp"
 #include "bdsm/resonators/string_modes.hpp"
 #include "bdsm/rt/arena.hpp"
+
+#include "exact/dd.hpp"
 
 namespace blockrig {
 
 using bdsm::CBString;
 using bdsm::Status;
-using bdsm::la::Dd;
+using Dd = bdsmtest::exact::dd;
 
 inline constexpr double kFs = 48000.0;
 /// The long cases at their full length: every build but one without NDEBUG (the sanitizers' preset).
