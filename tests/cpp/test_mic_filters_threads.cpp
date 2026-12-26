@@ -5,9 +5,8 @@
 // INVARIANT: the threads wait for each other only where the overview says they must: a group's units for its
 //            prepare(), its finish() for its units, join() for all groups, begin() for the round before.
 // ENFORCED:  ctest, from this file, under ThreadSanitizer too (the label tsan).
-// SEE:       mic_filters.hpp (the pieces, the tables' owners); test_mic_filters.cpp (that the bits are
-// right);
-//            mic_filters_fixture.hpp.
+// SEE:       mic_filters.hpp (the pieces, the tables' owners); test_mic_filters.cpp (that the bits are the
+//            right ones); mic_filters_fixture.hpp.
 //
 // Why it matters. Two pieces that write to the same number would be heard once in a while as a click that
 // nobody can repeat. ThreadSanitizer sees such a pair whether or not it does harm in that run.

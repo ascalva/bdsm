@@ -95,6 +95,15 @@ class BetweenSamples {
     return Status::ok;
   }
 
+  /// What each of the kTaps samples from `whole - kBefore` on counts for the signal at `whole + part`, 0 <=
+  /// part < 1: w[kTaps]. For somebody who reads many signals at one place.
+  void weights(double part, double* w) const noexcept BDSM_NONBLOCKING {
+    const double at = part * kSteps;
+    const int s = static_cast<int>(at);
+    const double *a = table_ + static_cast<std::ptrdiff_t>(s) * kTaps, *b = a + kTaps;
+    for (int i = 0; i < kTaps; ++i) w[i] = fmadd(at - s, b[i] - a[i], a[i]);
+  }
+
   /// The signal in the ring x at the place `whole + part`, 0 <= part < 1: whole counts samples as the ring
   /// does. Real-time safe.
   [[nodiscard]] double read(const double* x, std::size_t mask, std::int64_t whole,
