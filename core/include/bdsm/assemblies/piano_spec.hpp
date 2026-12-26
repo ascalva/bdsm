@@ -153,6 +153,10 @@ struct PianoSpec {
   int max_participants = 0;
   /// How many pieces the board's passes are cut into for them (assembly_process.hpp). 1 and 1: whole.
   BoardRanges board_ranges;
+  /// The strings go in blocks of 16 samples while no hammer is in flight (ADR-0017; piano.hpp, "In blocks"):
+  /// much less work, and a sound that differs in the last digits only. Off, the default: always sample by
+  /// sample. Not on a full board. It asks for some 12 MB more.
+  bool blocks = false;
 
   // -- Sleep ------------------------------------------------------------------------------------------------
   /// The piano goes to rest, and stops stepping, once nothing it still holds can be heard any more, however

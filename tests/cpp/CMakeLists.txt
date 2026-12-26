@@ -676,6 +676,9 @@ target_compile_definitions(test_mode_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRE
 bdsm_add_test(test_full_board test_full_board.cpp)
 # One string on the full board against the continuous equations: ADR-0004's treble gate.
 bdsm_add_test(test_treble_gate test_treble_gate.cpp)
+# The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
+# parts on threads.
+bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
 bdsm_add_test(test_high_band test_high_band.cpp)
 bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)
@@ -735,6 +738,11 @@ target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 bdsm_test_executable(test_gate test_gate.cpp)
 target_include_directories(test_gate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 catch_discover_tests(test_gate DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
+# Strings and bridge in blocks (junctions/cluster_blocks.hpp; ADR-0017's step 5) on pianos of seven keys, put
+# through the gate too. The whole piano's runs are hidden: test_cluster_blocks "[.gate]".
+bdsm_test_executable(test_cluster_blocks test_cluster_blocks.cpp)
+target_include_directories(test_cluster_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+catch_discover_tests(test_cluster_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),

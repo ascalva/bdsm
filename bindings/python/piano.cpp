@@ -601,6 +601,7 @@ void bind_specs(py::module_& m) {
       .def_readwrite("case_gain", &bdsm::PianoSpec::case_gain)
       .def_readwrite("mic_gain_per_pa", &bdsm::PianoSpec::mic_gain_per_pa)
       .def_readwrite("output_gain", &bdsm::PianoSpec::output_gain)
+      .def_readwrite("blocks", &bdsm::PianoSpec::blocks)
       .def_readwrite("sleep", &bdsm::PianoSpec::sleep)
       .def_readwrite("sleep_bound_dbfs", &bdsm::PianoSpec::sleep_bound_dbfs)
       .def_readwrite("sleep_hold_s", &bdsm::PianoSpec::sleep_hold_s)
