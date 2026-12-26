@@ -1,8 +1,7 @@
 #pragma once
 // -- Plugin / MicStrip: one microphone's controls in the window ---------------------------------------------
 // OBJECT:    MicStrip, a column of controls for one microphone: whether it is on, its kind and pattern, a
-// menu
-//            of listed places, its loudness, its place between the loudspeakers, its trim, and three
+//            menu of listed places, its loudness, its place between the loudspeakers, its trim, and three
 //            switches.
 // INVARIANT: what the host may automate (level, pan, trim, mute) goes through the host's parameters and
 //            nothing else; the rest goes through give(), as a whole MicSetup, and what a link shares goes to
