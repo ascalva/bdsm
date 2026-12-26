@@ -1,5 +1,5 @@
-# -- Mics / Bands: what the board answers to the sound field, above 1.7 kHz ------------------------
-# OBJECT:    for three bands of frequencies between 1.7 and 14 kHz: which functions of the board's
+# -- Mics / Bands: what the board answers to the sound field, where sound goes straight -----------
+# OBJECT:    for the bands of frequencies between 1.7 and 14 kHz: which functions of the board's
 #            face a microphone can hear, and how each pattern of the bridges moves them.
 # INVARIANT: the numbers depend on the body and on the air's density alone: not on the lid, the
 #            microphone or a sample rate. In every group of 16 frequencies the functions that are
@@ -7,9 +7,9 @@
 #            trial places that counts the neediest ones most.
 # ENFORCED:  test: tests/python/test_mics_bands.py.
 # SEE:       ADR-0007 3.2 (image sources) and 13 (the method, and how far it is off); patterns.py;
-#            packing.py (the bytes); air.py (the same below 1.7 kHz); core's output/mic_builder.hpp,
-#            which works out the field and multiplies.
-"""The board's half of a microphone's filters above 1.7 kHz.
+#            packing.py (the bytes); air.py (the same below); core's output/mic_builder.hpp, which
+#            works out the field and multiplies.
+"""The board's half of a microphone's filters, high up.
 
 What a microphone hears of a force on the bridges is an integral over the board. The board's face
 moves up and down with the acceleration A(x, y), and every piece of it sends sound to the
@@ -19,7 +19,7 @@ Then the microphone hears
 
     integral over the board of rho A(x, y) p(x, y) dx dy        (A counted towards the strings)
 
-rho the density of the air [kg/m^3]. Above some 1.7 kHz p is easy to find for any place: sound runs
+rho the density of the air [kg/m^3]. High enough p is easy to find for any place: sound runs
 straight and is reflected at the lid, the rim and the floor as in mirrors, so p is the sum of a few
 image sources. A microphone that also hears the air's motion (kinds.py) hears each of them with the
 factor A - B cos(angle between the sound's way and its aim). The engine works all that out for each
@@ -67,6 +67,12 @@ over half a cosine of the logarithm of the frequency. The numbers here are witho
     1      3,700-4,200 ... 7,400-8,200     32 ms    -30 dB
     2      7,400-8,200 ... 12,880-14,000   21 ms    -32 dB
 
+A board with an outline of its own does without band 0. Its waves are as short as the air's or
+shorter, so most of it cancels, and what is left comes from where the sound field changes fast: from
+the edges of the shadows that lid and rim throw. A mirror's shadow has a sharp edge, a real one has
+not. At 2 to 3.5 kHz the straight ways are off by as much as the sound itself for such a board
+(ADR-0007 13, 26 December 2026), so there the air's own solution goes on up to band 1 (air.py).
+
 The top band keeps nearly all functions, 7,900 to 9,100 of 9,359 for ADR-0007's board. Its waves are
 so short that the sound at a place far away comes from a few functions only, and from others in each
 direction. Twenty places do not find them all. With -28 dB instead of -32 the band would be 4 %
@@ -82,6 +88,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from bdsmtools.fem.board_standin import SOUND_SPEED_M_S
+from bdsmtools.mics.outline import inside
 from bdsmtools.mics.packing import TILE, tiles
 from bdsmtools.mics.patterns import Patterns
 from bdsmtools.mics.shapes import MicsError, Shapes
@@ -163,20 +170,42 @@ class Cells:
     y_m: np.ndarray  # (ny)
     along: np.ndarray  # (I, nx): sin(i pi x / a) times the cell's length, i = 1 .. I
     across: np.ndarray  # (J, ny): sin(j pi y / b) times the cell's width
+    board: np.ndarray  # (nx, ny): how much of each cell is board, 0 to 1
 
     @classmethod
-    def cut(cls, cells: tuple[int, int], sides_m: tuple[float, float], most: np.ndarray) -> Cells:
-        """most: the largest i and the largest j that are wanted."""
+    def cut(
+        cls,
+        cells: tuple[int, int],
+        sides_m: tuple[float, float],
+        most: np.ndarray,
+        outline_m: np.ndarray | None = None,
+    ) -> Cells:
+        """most: the largest i and the largest j that are wanted. outline_m: the board's corners, or
+        None if it fills the rectangle."""
         (nx, ny), (a, b) = cells, sides_m
         x, y = (np.arange(nx) + 0.5) * a / nx, (np.arange(ny) + 0.5) * b / ny
         i, j = np.arange(1, most[0] + 1), np.arange(1, most[1] + 1)
         along = np.sin(np.outer(i, x) * math.pi / a) * (a / nx)
-        return cls(x, y, along, np.sin(np.outer(j, y) * math.pi / b) * (b / ny))
+        across = np.sin(np.outer(j, y) * math.pi / b) * (b / ny)
+        return cls(x, y, along, across, _share_inside(cells, sides_m, outline_m))
 
     def on_functions(self, pressure: np.ndarray, half_waves: np.ndarray) -> np.ndarray:
         """F (frequencies, functions) of a pressure difference (frequencies, nx, ny)."""
-        whole = self.along @ pressure @ self.across.T
+        whole = self.along @ (self.board * pressure) @ self.across.T
         return whole[:, half_waves[:, 0] - 1, half_waves[:, 1] - 1]
+
+
+def _share_inside(
+    cells: tuple[int, int], sides_m: tuple[float, float], outline_m: np.ndarray | None
+) -> np.ndarray:
+    """How much of each cell lies inside the outline, from 4 x 4 points in each."""
+    if outline_m is None:
+        return np.ones(cells)
+    (nx, ny), (a, b), fine = cells, sides_m, 4
+    x = (np.arange(fine * nx) + 0.5) * a / (fine * nx)
+    y = (np.arange(fine * ny) + 0.5) * b / (fine * ny)
+    points = inside(outline_m, x[:, None], y[None]).astype(float)
+    return points.reshape(nx, fine, ny, fine).mean(axis=(1, 3))
 
 
 def direct_sound(place_m: np.ndarray, freq_hz: np.ndarray, cells: Cells) -> np.ndarray:
@@ -224,9 +253,9 @@ def candidates(shapes: Shapes, band: Band) -> np.ndarray:
     size = np.abs(amount[:, top]).max(axis=1)
     strong = size > 0.15 * size.max()  # functions that such a mode is mostly made of
     most = 2.2 * half_waves[strong].max(axis=0)
-    inside = ((half_waves / most) ** 2).sum(axis=1) <= 1.0
+    long_enough = ((half_waves / most) ** 2).sum(axis=1) <= 1.0
     seen = (half_waves < np.array(band.cells)).all(axis=1)
-    return np.flatnonzero(inside & seen)
+    return np.flatnonzero(long_enough & seen)
 
 
 def _brought(answer: np.ndarray, fields: np.ndarray) -> np.ndarray:
@@ -298,7 +327,8 @@ def work_out(shapes: Shapes, patterns: Patterns, band: Band) -> BandAnswer:
     count = patterns.upto(band.edge_hz[3], TILE)
     wanted = candidates(shapes, band)
     half_waves = shapes.face.half_waves[wanted]
-    cells = Cells.cut(band.cells, shapes.face.sides_m, half_waves.max(axis=0))
+    most = half_waves.max(axis=0)
+    cells = Cells.cut(band.cells, shapes.face.sides_m, most, shapes.outline_m)
     functions, steps, powers = [], [], []
     raw = bytearray()  # it grows in place: 400 MB in pieces would need twice the room to be joined
     for start in range(0, band.count, GROUP):

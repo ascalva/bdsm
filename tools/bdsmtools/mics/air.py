@@ -1,12 +1,13 @@
-# -- Mics / Air: what the board sounds like around the piano, below 2.1 kHz ------------------------
-# OBJECT:    for two grids of frequencies up to 2.1 kHz: the point sources that stand for the piano,
-#            and what each mode of the board and each pattern of its bridges gives to them.
+# -- Mics / Air: what the board sounds like around the piano, as far up as sound bends -------------
+# OBJECT:    for two or three grids of frequencies, up to 2.1 or 4.2 kHz: the point sources that
+#            stand for the piano, and what each mode of the board and each pattern of its bridges
+#            gives to them.
 # INVARIANT: at every frequency of a grid the sources' sound for a force on a pattern is that of all
 #            the board's modes, to the rounding of 16 bits: those that are stepped one by one and
-#            all others together. The shares of the two grids and of the bands above add up to 1.
+#            all others together. The shares of the grids and of the bands above add up to 1.
 # ENFORCED:  test: tests/python/test_mics_air.py.
 # SEE:       fields.py (the sources, from the solver of the air); shapes.py; patterns.py;
-#            packing.py (the bytes); bands.py (what takes over above 1.7 kHz); ADR-0007 13; core's
+#            packing.py (the bytes); bands.py (what takes over above); ADR-0007 13; core's
 #            output/mic_builder.hpp, which makes the filters of it.
 """A board and the air around it, joined for the microphones.
 
@@ -37,8 +38,10 @@ What all other modes do at that frequency is smooth and short. They are too high
 resonance there, and answer like a mass or like a spring. Theirs is one matrix, `rest`, with R in
 it: a row for each pattern and a column for each channel.
 
-The two grids
--------------
+The grids
+---------
+For a board that fills its rectangle:
+
     grid     frequencies                 modes that it steps   its share of the sound
     fine     6.25 Hz apart, to 594 Hz    all below 750 Hz      1 up to 500 Hz, none from 600 Hz on
     wide     12.5 Hz apart, to 2,088 Hz  350 to 3,000 Hz       the rest, up to where the bands begin
@@ -48,6 +51,26 @@ cost little. A grid steps the modes that can ring in its stretch or close to it.
 into each other as the bands' do (bands.fade_in()): from the fine to the wide grid between 500 and
 600 Hz, and to the first band between 1,706 and 2,100 Hz. They are listed in the file, but are not
 in its matrices.
+
+For a board with an outline of its own the grids reach up to 4.2 kHz, because the straight ways of
+the first band are not good enough for it (bands.py says why):
+
+    fine     6.25 Hz apart, to 594 Hz    all below 750 Hz      as above
+    wide     12.5 Hz apart, to 1,688 Hz  350 to 2,400 Hz       none from 1,700 Hz on
+    high     25 Hz apart, to 4,175 Hz    none                  the rest, up to where band 1 begins
+
+Folding the high grid
+---------------------
+Up there a mode has rung out in less than the 40 ms that belong to steps of 25 Hz, so none has to be
+stepped by itself. Then nothing stands between the sources' strengths and the patterns, and both
+matrices become one before they are written:
+
+    sum_c U_sc rest_qc = sum over the few d of U'_sd rest'_qd
+
+A place can tell some 450 channels apart at 4 kHz, but the board has only 96 patterns there, so 96
+channels are enough. A few less are taken: the singular value decomposition finds the strongest
+combinations of sources and patterns, and what lies 60 dB below them together is left out. That
+saves four fifths of the file and of the engine's work.
 """
 
 from __future__ import annotations
@@ -63,9 +86,8 @@ from bdsmtools.mics.packing import BLOCK, blocks
 from bdsmtools.mics.patterns import Patterns
 from bdsmtools.mics.shapes import MicsError, Shapes
 
-STEPPED_TO_HZ = 3000.0  # the modes below it are in the board's file, to be stepped one by one
-_FINE_TO_WIDE_HZ = (500.0, 600.0)
-_WIDE_TO_BANDS_HZ = BANDS[0].edge_hz[:2]
+FOLDED_DB = -60.0  # what the few channels of a folded grid may leave out
+SAME_M = 1e-5  # two outlines whose corners lie no farther apart than this are one
 
 
 @dataclass(frozen=True)
@@ -74,24 +96,48 @@ class Grid:
 
     name: str
     step_hz: float
-    stepped_hz: tuple[float, float]  # the modes between these are stepped one by one
+    # It fades in from the first to the second frequency and out from the third to the fourth, as a
+    # band does; (0, 0, ...) for the lowest, which has all from 0 Hz on.
+    edge_hz: tuple[float, float, float, float]
+    stepped_hz: tuple[float, float] | None  # the modes between these are stepped one by one
 
     def share(self, freq_hz: np.ndarray) -> np.ndarray:
         """How much of the sound it gives at each frequency."""
-        wide = fade_in(freq_hz, *_FINE_TO_WIDE_HZ)
-        if self.name == "fine":
-            return 1.0 - wide
-        return wide * (1.0 - fade_in(freq_hz, *_WIDE_TO_BANDS_HZ))
+        low, full, falls, end = self.edge_hz
+        rise = fade_in(freq_hz, low, full) if full > 0.0 else 1.0
+        return rise * (1.0 - fade_in(freq_hz, falls, end))
 
     @property
     def numbers(self) -> np.ndarray:
         """The numbers of its frequencies, which lie at number x step_hz: all above zero that have
         a share."""
-        n = np.arange(1, round(_WIDE_TO_BANDS_HZ[1] / self.step_hz) + 1)
+        n = np.arange(1, round(self.edge_hz[3] / self.step_hz) + 1)
         return n[self.share(n * self.step_hz) > 1e-9]
 
 
-GRIDS = (Grid("fine", 6.25, (0.0, 750.0)), Grid("wide", 12.5, (350.0, STEPPED_TO_HZ)))
+_FINE = Grid("fine", 6.25, (0.0, 0.0, 500.0, 600.0), (0.0, 750.0))
+# For a board that fills its rectangle, and for one with an outline of its own.
+GRIDS = (_FINE, Grid("wide", 12.5, (500.0, 600.0, *BANDS[0].edge_hz[:2]), (350.0, 3000.0)))
+OUTLINED_GRIDS = (
+    _FINE,
+    Grid("wide", 12.5, (500.0, 600.0, 1500.0, 1700.0), (350.0, 2400.0)),
+    Grid("high", 25.0, (1500.0, 1700.0, *BANDS[1].edge_hz[:2]), None),
+)
+
+
+def grids_of(shapes: Shapes) -> tuple[Grid, ...]:
+    """The grids that a board needs."""
+    return GRIDS if shapes.outline_m is None else OUTLINED_GRIDS
+
+
+def stepped_to_hz(grids: tuple[Grid, ...]) -> float:
+    """The modes below this are in the board's file, to be stepped one by one."""
+    return max(grid.stepped_hz[1] for grid in grids if grid.stepped_hz is not None)
+
+
+def patterns_to_hz(grids: tuple[Grid, ...]) -> float:
+    """All patterns that a sound up to this needs have a row in every grid."""
+    return max(stepped_to_hz(grids), grids[-1].edge_hz[3])
 
 
 class SourceSets:
@@ -133,12 +179,12 @@ class GridAnswer:
 
     grid: Grid
     wave: np.ndarray  # (F, 2): k and mu at each frequency
-    modes: tuple[int, int]  # the stepped ones: the first, and how many
+    modes: tuple[int, int]  # the stepped ones: the first, and how many; (0, 0) in a folded grid
     sources: list[int]  # which set of sources each frequency has
     channels: list[int]  # how many channels
     # Each a list of bytes and one of steps, frequency after frequency (packing.blocks()):
     strength: tuple[np.ndarray, np.ndarray]  # U: [eight channels][source]
-    mode: tuple[np.ndarray, np.ndarray]  # Z: [eight stepped modes][channel]
+    mode: tuple[np.ndarray, np.ndarray] | None  # Z: [eight stepped modes][channel]
     rest: tuple[np.ndarray, np.ndarray]  # all other modes: [eight patterns][channel]
 
     def arrays(self, number: int) -> dict[str, np.ndarray]:
@@ -155,8 +201,8 @@ class GridAnswer:
             name + "channels": np.array(self.channels, dtype=float),
         }
         for what in ("strength", "mode", "rest"):
-            raw, step = getattr(self, what)
-            out |= {name + what: raw, f"{name}{what}_step": step}
+            if (packed := getattr(self, what)) is not None:
+                out |= {name + what: packed[0], f"{name}{what}_step": packed[1]}
         return out
 
 
@@ -166,19 +212,42 @@ def _joined(parts: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.
     return np.concatenate(raw), np.concatenate(step)
 
 
+def check_boards(shapes: Shapes, fields: Fields) -> None:
+    """Raises MicsError unless the air was solved around this board: the same rectangle and the same
+    outline in it."""
+    if not np.allclose(shapes.face.sides_m, fields.sides_m):
+        raise MicsError(
+            f"the air was solved around a board of {fields.sides_m} m, this one has "
+            f"{shapes.face.sides_m}"
+        )
+    ours, theirs = shapes.outline_m, fields.outline_m
+    if ours is None and theirs is None:
+        return
+    if ours is None or theirs is None or ours.shape != theirs.shape:
+        raise MicsError("the air was solved around a board of another outline")
+    if not np.allclose(ours, theirs, rtol=0.0, atol=SAME_M):
+        raise MicsError("the air was solved around a board of another outline")
+
+
+def _folded(strength: np.ndarray, rest: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The sources' strengths (sources, channels) and what every pattern gives to the channels
+    (patterns, channels) for as few channels as the two together need (overview)."""
+    u, s, v = np.linalg.svd(strength @ rest.T, full_matrices=False)
+    left_out = np.sqrt(np.cumsum(s[::-1] ** 2)[::-1]) / np.linalg.norm(s)  # if one stops before it
+    count = max(1, int((left_out > 10.0 ** (FOLDED_DB / 20.0)).sum()))
+    return u[:, :count] * s[:count], v[:count].T
+
+
 def work_out(
     shapes: Shapes, patterns: Patterns, fields: Fields, grid: Grid, sets: SourceSets
 ) -> GridAnswer:
     """One grid's part of the file (overview). sets gets the sources that are new.
 
     Raises MicsError if the fields are another board's or lack a frequency of the grid."""
-    if not np.allclose(shapes.face.sides_m, fields.sides_m):
-        raise MicsError(
-            f"the air was solved around a board of {fields.sides_m} m, this one has "
-            f"{shapes.face.sides_m}"
-        )
-    motion = patterns.motion[: patterns.upto(STEPPED_TO_HZ, BLOCK)]
-    low, high = np.searchsorted(shapes.freq_hz, grid.stepped_hz)
+    check_boards(shapes, fields)
+    motion = patterns.motion[: patterns.upto(patterns_to_hz(grids_of(shapes)), BLOCK)]
+    folds = grid.stepped_hz is None
+    low, high = (0, 0) if folds else np.searchsorted(shapes.freq_hz, grid.stepped_hz)
     others = np.r_[0:low, high : len(shapes.freq_hz)]
     wave, which, channels, strength, mode, rest = [], [], [], [], [], []
     for number in grid.numbers:
@@ -186,12 +255,15 @@ def work_out(
         solution = fields.at(freq)
         sounds = mode_sounds(shapes, solution)
         moved = motion[:, others] * shapes.response(freq)[0, others]
+        of_sources, of_patterns = solution.strength, moved @ sounds[:, others].T
+        if folds:
+            of_sources, of_patterns = _folded(of_sources, of_patterns)
         wave.append((solution.wave_per_m, solution.loss_per_m))
         which.append(sets.number_of(solution.source))
-        channels.append(len(solution.channel))
-        strength.append(blocks(solution.strength.T))
+        channels.append(of_sources.shape[1])
+        strength.append(blocks(of_sources.T))
         mode.append(blocks(sounds[:, low:high].T))
-        rest.append(blocks(moved @ sounds[:, others].T))
+        rest.append(blocks(of_patterns))
     return GridAnswer(
         grid,
         np.array(wave),
@@ -199,6 +271,6 @@ def work_out(
         which,
         channels,
         _joined(strength),
-        _joined(mode),
+        None if folds else _joined(mode),
         _joined(rest),
     )
