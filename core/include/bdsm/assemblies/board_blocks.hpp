@@ -535,6 +535,15 @@ struct BoardBlockAudit {
   double state_gap = 0.0;
 };
 
+/// What one sample did with the board's energy [J], for whoever audits sample by sample
+/// (BoardBlocks::audit_sample).
+struct BoardSampleAudit {
+  double energy = 0.0;              ///< in modes and elements after it
+  double dissipated = 0.0;          ///< what they lost in it
+  double element_dissipated = 0.0;  ///< the elements' part of that
+  double gross_work = 0.0;          ///< the scale for rounding: T sum |e| max(|f|, |f+|)
+};
+
 /// A board's modes in blocks of B samples (the file's overview). Built from a BoardSource at plan time; it
 /// owns no memory, its columns lie in the arena. One block at a time: part(p) for every p on any threads,
 /// begin(), then B times free_moves and push on one thread. Neither copied nor shared while a block is under
