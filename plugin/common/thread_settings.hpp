@@ -41,6 +41,12 @@
 // report say. Each is a ceiling that the pool's safety rules may lower for a while (participation.hpp). With
 // one participant there is nobody to share with, so there is no pool then.
 //
+// The second group. An instrument may have work that is done ahead of the samples, by a group of threads of
+// its own on other cores (engine.hpp): the piano on the live soundboard has it, and works best with three
+// workers there. The preference speaks of the first group, whose threads share the samples. The second one
+// gets what the instrument asks for, as far as the cores go that the first and the host leave: 3 beside 4 on
+// an M2 Pro, none beside 7. With `threads = off` it gets none either: one thread is what the user asked for.
+//
 // Which pool. A host that plays live calls from a real-time thread and waits for every block, so its workers
 // must be real time too and must not sleep inside a block: the real-time pool. A host that renders to a file
 // says so (isNonRealtime()) and calls from an ordinary thread: the offline pool, whose workers may sleep.
@@ -241,18 +247,21 @@ struct PoolPlan {
   bool clusters = false;                                         ///< more than one cluster has cores for
   pools::ThreadClass workers = pools::ThreadClass::interactive;  ///< the workers' class
   bool rules = true;                                             ///< the rules act (off: the test mode)
+  int ahead = 0;  ///< the second group's workers; 0: no such group
   bool operator==(const PoolPlan&) const = default;
 };
 
-/// The plan for `settings` on `machine`, for a host that renders `offline` or plays live.
+/// The plan for `settings` on `machine`, for a host that renders `offline` or plays live, and for an
+/// instrument that has work for `ahead` workers of a second group.
 [[nodiscard]] constexpr PoolPlan plan_for(const ThreadSettings& settings, const pools::Topology& machine,
-                                          bool offline) noexcept {
+                                          bool offline, int ahead = 0) noexcept {
   PoolPlan plan;
   if (settings.test.mode != TestPool::Mode::none) {
     plan.pool = settings.test.mode == TestPool::Mode::offline ? PoolKind::offline : PoolKind::realtime;
     plan.participants = std::clamp(settings.test.participants, 1, kMostThreads);
     plan.asked = plan.participants;
     plan.exactly = true;
+    plan.ahead = std::clamp(ahead, 0, plan.participants - 1);  // as many workers as the first group at most
     if (settings.test.mode == TestPool::Mode::realtime) plan.workers = pools::ThreadClass::realtime;
     plan.rules = false;
     return plan;
@@ -274,6 +283,7 @@ struct PoolPlan {
   if (plan.participants == 1) return plan;  // nobody to share with
   plan.exactly = plan.asked > 0;
   plan.clusters = plan.participants > machine.cluster_cores;
+  plan.ahead = std::clamp(spare - plan.participants, 0, std::clamp(ahead, 0, kMostThreads - 1));
   plan.pool = offline ? PoolKind::offline : PoolKind::realtime;
   plan.workers = offline ? pools::ThreadClass::interactive : pools::ThreadClass::realtime;
   return plan;

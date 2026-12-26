@@ -29,10 +29,12 @@
 //
 // A front end's calls, in order:
 //
-//   off the audio thread:  prepare(sample_rate_hz, max_block[, &executor])
-//                          the instrument's bind_executor<Wait>(executor), if it has jobs (below)
+//   off the audio thread:  prepare(sample_rate_hz, max_block[, &executor[, &ahead]])
+//                          the instrument's bind_executor<Wait>(executor), if it has jobs (below), and its
+//                          bind_ahead<Wait>(ahead), if it has work ahead (below)
 //   audio thread, per block:
 //     set_participants(count, rule)              the block's participants, at most or exactly
+//     set_participants_ahead(count)              and those of the second group, at most
 //     set_param(index or ID, value, offset)...   host parameters (params(), by stable string ID)
 //     push_midi(bytes, size, offset)...          raw MIDI 1.0 messages
 //     process([in_l, in_r,] out_l, out_r, n)
@@ -71,8 +73,9 @@
 //   process(n), on the audio thread
 //     choose P, the block's participants          this thread and P - 1 workers
 //     executor.begin_block(id, P)                 may wake its workers, once, if P > 1
+//     ahead.begin_block(id, Q)                    the second group's likewise, if there is one (below)
 //     per sub-block: events, tick, render()       the instrument's jobs, each for at most P
-//     executor.end_block()                        the workers may sleep again
+//     executor.end_block(), ahead.end_block()     the workers may sleep again
 //     the safety limiter on both outputs
 //
 // How P is chosen. The front end says at most how many (set_participants(count)): its preference, and what
@@ -93,6 +96,16 @@
 // Should the executor refuse the block (its last one is still open: a bug somewhere), the block runs with one
 // participant and is counted (refused_blocks()): slower, never silent, the same bits. The facade closes only
 // what it opened, so the next blocks are refused too until that one is closed by whoever left it open.
+//
+// The second group of threads. Some work is not due with the present samples but a little later, such as how
+// a soundboard will move in its next few samples (rt/ahead_job.hpp). An instrument may have that done by an
+// executor of its own, `ahead`, whose threads sit on other cores and go on with it while the first group
+// shares the samples; a round of it may last over a block's end. The front end hands this executor over at
+// prepare() as well, says how many threads it is worth having (threads_ahead()), and how many a block may
+// have (set_participants_ahead()). The facade opens a block on it behind the first group's: macOS gives the
+// cores away in the order of waking, and the samples that are due now go first (ADR-0012 6.2). That is a
+// second wake in a block. Whoever comes late to this work, or not at all, changes no sample: the audio thread
+// then does it itself, and takes longer.
 //
 // An instrument derives from Engine and implements the protected hooks. The facade calls them per event, per
 // control tick, per block and per sub-block (1 to kControlPeriod samples), never per sample. The raw MIDI
@@ -168,7 +181,14 @@ class Engine {
   /// inside one; jobs run on it once the instrument's bind_executor has bound them (the overview), until the
   /// next prepare(). It must outlive the engine, or the next prepare() that succeeds; and no other engine may
   /// be processing on it at the same time (rt/executor.hpp: one caller per executor).
-  Status prepare(double sample_rate_hz, int max_block, rt::Executor* executor = nullptr) noexcept;
+  ///
+  /// `ahead`: the same for the second group of threads (the overview), null for none; another one than
+  /// `executor`. The instrument then does that work on the calling thread.
+  Status prepare(double sample_rate_hz, int max_block, rt::Executor* executor = nullptr,
+                 rt::Executor* ahead = nullptr) noexcept;
+  /// How many workers of a second group the instrument has work for, as the next prepare() will build it; 0:
+  /// none. A front end asks before that prepare().
+  [[nodiscard]] virtual int threads_ahead() const noexcept { return 0; }
   /// The last prepare() succeeded.
   [[nodiscard]] bool prepared() const noexcept { return prepared_; }
   /// The sample rate of the last prepare() whose arguments were accepted; 0 before the first.
@@ -188,7 +208,13 @@ class Engine {
   /// next process() reads it once.
   void set_participants(int count, Count rule = Count::at_most) noexcept BDSM_NONBLOCKING {
     const int c = count > 1 ? count : 1;
-    participants_.store(rule == Count::exactly ? -c : c, std::memory_order_relaxed);
+    now_.choice.store(rule == Count::exactly ? -c : c, std::memory_order_relaxed);
+  }
+  /// The same for the second group: how many participants its blocks may have, this thread among them (which
+  /// takes part only where a piece is late), so 1 for none of its workers. A ceiling always; the instrument
+  /// asks for fewer where it has less to do. The default is no ceiling. Any thread.
+  void set_participants_ahead(int count) noexcept BDSM_NONBLOCKING {
+    ahead_.choice.store(count > 1 ? count : 1, std::memory_order_relaxed);
   }
 
   /// Sets entry `index` of params() (exposed or reserved) to sanitize(value), taking effect at `offset` in
@@ -237,9 +263,13 @@ class Engine {
   [[nodiscard]] int queued_events() const noexcept { return queued_; }
   /// Blocks opened on an executor since construction: unchanged by a process() that had nothing to share or
   /// was refused, so a front end knows whether the executor's report on its last block is news.
-  [[nodiscard]] std::uint64_t opened_blocks() const noexcept BDSM_NONBLOCKING { return block_id_; }
+  [[nodiscard]] std::uint64_t opened_blocks() const noexcept BDSM_NONBLOCKING { return now_.opened; }
   /// Blocks the executor refused to open, since construction (the overview): each ran with one participant.
-  [[nodiscard]] std::uint64_t refused_blocks() const noexcept { return refused_blocks_; }
+  [[nodiscard]] std::uint64_t refused_blocks() const noexcept { return now_.refused; }
+  /// Both numbers for the second group's executor.
+  [[nodiscard]] std::uint64_t opened_blocks_ahead() const noexcept BDSM_NONBLOCKING { return ahead_.opened; }
+  /// And its refusals.
+  [[nodiscard]] std::uint64_t refused_blocks_ahead() const noexcept { return ahead_.refused; }
 
   /// The safety limiter on both outputs: its knee and ceiling, and its statistics since prepare() or reset()
   /// (samples above the knee, non-finite samples, their peak).
@@ -278,13 +308,22 @@ class Engine {
   /// starts, before its events (threads on demand; the overview). Asked once per block, only of an instrument
   /// with jobs and never under Count::exactly; a value outside 1 .. cap is clamped. The default: all of them.
   [[nodiscard]] virtual int on_block_participants(int cap) noexcept BDSM_NONBLOCKING { return cap; }
+  /// The instrument has work bound to ahead(): its blocks are opened there too. The default: it has none.
+  [[nodiscard]] virtual bool has_work_ahead() const noexcept BDSM_NONBLOCKING { return false; }
+  /// The participants that work needs in this block, of at most `cap`, by what sounds as it starts; 1 wakes
+  /// nobody. Asked once per block, of an instrument with work ahead only. The default: all of them.
+  [[nodiscard]] virtual int on_block_participants_ahead(int cap) noexcept BDSM_NONBLOCKING { return cap; }
 
   // -- What an instrument may ask ---------------------------------------------------------------------------
 
   /// prepare()'s executor; null: none.
-  [[nodiscard]] rt::Executor* executor() const noexcept BDSM_NONBLOCKING { return executor_; }
+  [[nodiscard]] rt::Executor* executor() const noexcept BDSM_NONBLOCKING { return now_.executor; }
   /// In render(): the participants of this block, the most a job in it may ask for.
-  [[nodiscard]] int block_participants() const noexcept BDSM_NONBLOCKING { return block_participants_; }
+  [[nodiscard]] int block_participants() const noexcept BDSM_NONBLOCKING { return now_.participants; }
+  /// prepare()'s second executor; null: none.
+  [[nodiscard]] rt::Executor* ahead() const noexcept BDSM_NONBLOCKING { return ahead_.executor; }
+  /// In render(): the participants of this block on it.
+  [[nodiscard]] int block_participants_ahead() const noexcept BDSM_NONBLOCKING { return ahead_.participants; }
 
  private:
   /// A queued event: a MIDI message (param < 0) or a parameter change.
@@ -296,13 +335,29 @@ class Engine {
     float value = 0.0F;                   ///< a change's sanitized value
   };
 
+  /// A group of threads, and the blocks that the facade opens on it.
+  struct Group {
+    rt::Executor* executor = nullptr;  ///< whose threads they are; null: none
+    std::uint64_t opened = 0;          ///< blocks opened there: the next one's id, never reused
+    std::uint64_t refused = 0;         ///< and refused
+    int participants = 1;              ///< the present block's
+    bool open = false;                 ///< the present block is open there
+    /// The front end's choice in one word, so that the audio thread never reads half of it: the count,
+    /// negative for Count::exactly.
+    std::atomic<int> choice{std::numeric_limits<int>::max()};
+  };
+
   /// Queues `ev` in order of offset; false, and counted, if the queue is full.
   bool enqueue(const Event& ev) noexcept BDSM_NONBLOCKING;
   /// Hands `ev` to the instrument's hook.
   void dispatch(const Event& ev) noexcept BDSM_NONBLOCKING;
-  /// Chooses the block's participants and opens it on the executor (the overview's table). False if there is
-  /// no block to close: nothing to share, or the executor's refusal, counted.
-  bool open_block(int n) noexcept BDSM_NONBLOCKING;
+  /// Chooses the block's participants in both groups and opens it there (the overview's table), where there
+  /// is something to share.
+  void open_blocks(int n) noexcept BDSM_NONBLOCKING;
+  /// A block of `participants` on g's executor; one participant if it refuses, which is counted.
+  static void open(Group& g, int participants) noexcept BDSM_NONBLOCKING;
+  /// Closes the present block on g, if one is open there.
+  static void close(Group& g) noexcept BDSM_NONBLOCKING;
 
   std::span<const ParamSpec> params_;              ///< the instrument's table
   std::array<float, kMaxParams> values_{};         ///< each entry's value after every queued change
@@ -318,13 +373,8 @@ class Engine {
   bool prepared_ = false;                          ///< prepared()
   std::uint64_t sample_time_ = 0;                  ///< sample_time()
   std::uint64_t dropped_events_ = 0;               ///< dropped_events()
-  rt::Executor* executor_ = nullptr;               ///< executor()
-  std::uint64_t block_id_ = 0;        ///< the next opened block's id, never reused: opened_blocks()
-  int block_participants_ = 1;        ///< block_participants()
-  std::uint64_t refused_blocks_ = 0;  ///< refused_blocks()
-  /// set_participants()'s choice in one word, so that the audio thread never reads half of it: the count,
-  /// negative for Count::exactly.
-  std::atomic<int> participants_{std::numeric_limits<int>::max()};
+  Group now_;                                      ///< the threads that share the samples due now: executor()
+  Group ahead_;                                    ///< and those that work ahead of them: ahead()
 };
 
 }  // namespace bdsm::engine
