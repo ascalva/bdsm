@@ -355,6 +355,29 @@ TEST_CASE("Audited blocks close their energy balance", "[blocks][audit]") {
   }
 }
 
+/// Whoever asks for the energy between two blocks, or has one of them audited, changes no bit of what
+/// follows.
+TEST_CASE("Asking and auditing change no bit", "[blocks][audit]") {
+  const bdsm::PianoSpec spec = with_blocks(piano_of(kKeys));
+  Player a(spec), b(spec);
+  const Scene scene = held(kKeys, 48000.0);
+  std::vector<double> speeds[2];
+  for (Player* p : {&a, &b}) {
+    play_lead(*p, scene, 2);
+    PianoBlocks& blocks = blocks_of(*p);
+    blocks.leave();
+    REQUIRE(blocks.enter());
+    const auto keep = [&](int) noexcept {
+      for (int r = 0; r < blocks.rows(); ++r) speeds[p == &b].push_back(blocks.row_speed(r));
+    };
+    for (int i = 0; i < 40; ++i) {
+      if (p == &b && i % 3 == 1) CHECK(blocks.energy() > 0.0);
+      p == &b&& i % 5 == 2 ? blocks.run<true>(keep) : blocks.run(keep);
+    }
+  }
+  CHECK(speeds[0] == speeds[1]);
+}
+
 // ===========================================================================================================
 // LV2: no drift
 // ===========================================================================================================

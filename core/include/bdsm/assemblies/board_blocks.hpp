@@ -94,9 +94,9 @@
 // For the simplified board as it is, blocks of 4 on the spine's own thread cost that thread as much as blocks
 // of 16 whose parts others take. The block length is a template argument, so that a piano can choose.
 //
-// Not here: the strings and the solution of the bridge (cluster.hpp; ADR-0017's step 5 brings its form for
-// blocks); blocks that run one block ahead on threads of their own, as ADR-0012's live board needs them;
-// changes inside a block; sleep. Nothing uses this file yet: it is ADR-0017's step 3.
+// Not here: the strings and the solution of the bridge (junctions/cluster_blocks.hpp, which runs these blocks
+// inside its own longer ones); blocks that run one block ahead on threads of their own, as ADR-0012's live
+// board needs them; changes inside a block; sleep.
 
 #include <cmath>
 #include <concepts>
@@ -749,7 +749,7 @@ class BoardBlocks {
     for (int k = 0; k < modes; k += kChunk)
       slow(p, k) ? head<B, true>(c + k, z + k) : head<B, false>(c + k, z + k);
     hear<B>(phi, modes, heard_, z, &share_[at(p * heard_ * B)]);
-    if (block_ == 0) speeds(phi, modes, heard_, c + kV * kPart, &anew_[at(p * heard_ * 2)]);
+    if (reads_anew()) speeds(phi, modes, heard_, c + kV * kPart, &anew_[at(p * heard_ * 2)]);
   }
 
   /// The parts' shares together, in the order of the parts: the rows' free moves of the block and their
@@ -769,7 +769,7 @@ class BoardBlocks {
     // 2. Once a control tick, the speeds that are carried from the forces are made anew from the modes.
     //    What a row was last said to do (flow_) stays, so that the correction is in its next move and is
     //    handed on.
-    if (block_ == 0) {
+    if (reads_anew()) {
       correction_ = 0.0;
       for (int i = 0; i < heard_; ++i) {
         double hi = 0.0, lo = 0.0;
@@ -872,11 +872,11 @@ class BoardBlocks {
     alignas(64) double z[kPart * B];
     if (started_) take_in<Audit>(p, z);
   }
-  /// After finish(p) for every part: the state is the block's end, and audit() tells of it.
+  /// After finish(p) for every part: the state is the block's end, and audit() tells of it. The blocks that
+  /// follow have the same bits as if nobody had asked.
   void settle() noexcept BDSM_NONBLOCKING {
     close_books();
     started_ = false;
-    block_ = 0;
     m_ = B;
   }
 
@@ -950,6 +950,9 @@ class BoardBlocks {
     return slow_[at((p * kPart + k) / board_blocks_detail::kChunk)] != 0;
   }
 
+  /// The coming block makes the rows' speeds anew from the modes: once a control tick, and after the state
+  /// has been set from outside.
+  [[nodiscard]] bool reads_anew() const noexcept BDSM_NONBLOCKING { return block_ == 0 || !known_; }
   /// The modes of part p that are worked on: all, or in the last part as many chunks as it needs.
   [[nodiscard]] int width(int p) const noexcept BDSM_NONBLOCKING { return p + 1 < parts_ ? kPart : last_; }
   /// The state is new: no block before the next one, and the rows' speeds have to be read from the modes.

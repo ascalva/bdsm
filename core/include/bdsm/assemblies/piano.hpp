@@ -10,11 +10,11 @@
 //            does, bit for bit until its second stroke and to rounding from then on (between strokes the
 //            hammer is held here, and its distances carry another rounding); the output does not depend on
 //            how the stream is split into blocks, bit for bit (every event acts at its sample, control ticks
-//            fall on the absolute sample count), nor on how many threads step it; with Audit every step's
-//            balance (the cluster and the FDN, the FDN's input booked as outside work) closes to the
-//            cluster's own bound, and every joule a throw brings leaves through a named book; asleep, its
-//            output has the bits of a piano at rest that is still stepped, and what it left out when it fell
-//            asleep could not have been heard; what the audio thread calls allocates nothing.
+//            fall on the absolute sample count; but see "In blocks"), nor on how many threads step it; with
+//            Audit every step's balance (the cluster and the FDN, the FDN's input booked as outside work)
+//            closes to the cluster's own bound, and every joule a throw brings leaves through a named book;
+//            asleep, its output has the bits of a piano at rest that is still stepped, and what it left out
+//            when it fell asleep could not have been heard; what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_piano.cpp's "one key of the piano is a BridgeKey, bit for bit", "the piano's bits do
 //            not depend on how the stream is split into blocks", "a performance closes its energy books step
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_piano_jobs.cpp
@@ -165,19 +165,22 @@
 // asleep has no jobs: nothing is stepped.
 //
 // In blocks (PianoSpec::blocks, off by default; ADR-0017). A string that no hammer strikes meets nothing but
-// the bridge and its damper, and then it can be taken 16 samples at a time, which costs a fraction of the
-// step above: a third to a quarter of the time. Where the spec asks for it the piano keeps the strings' and
-// the board's tables for that (blocks_, board_blocks_), and plays a control tick in blocks when it is calm:
-// no hammer in flight, no damper to be moved, nobody recording a key or an energy, no audit, no jobs. Then
+// the bridge and its damper, and then it can be taken 16 samples at a time. That costs a quarter of the step
+// above while all strings ring, and less than half of it with every damper down. Where the spec asks for it
+// the piano keeps the strings' and the board's tables for that (blocks_, board_blocks_), and plays a control
+// tick in blocks when it is calm: no hammer in flight, no damper to be moved, nobody recording a key or an
+// energy, no audit, no jobs.
 //
 //   the first calm tick        the motion goes from the cluster into the tables (ClusterBlocks::enter)
 //   every calm tick            two blocks; after each of their samples the network and the mics, as ever
-//   a throw, a damper, a stop  it goes back (leave_blocks), and the step goes on where the blocks stopped
+//   any other                  it goes back (leave_blocks), and the step goes on where the blocks stopped
 //
-// It is the same step, rounded in another order: a render in blocks differs from one without in the last
-// digits. Between two such ticks the cluster's parts hold an earlier motion, not the present one. energy()
-// and string_energy() know that; whoever wants to read a string or the board itself asks for leave_blocks()
-// first.
+// It is the same step, rounded in another order: a render in blocks differs from one without in its last
+// digits. (So, for now, do two renders in blocks whose buffers cut the ticks in different places, because a
+// tick that comes in two pieces goes sample by sample. ADR-0017's step 6a lets a block stop where a buffer
+// ends, and then buffers change no bit again.) Between two such ticks the cluster's parts hold an earlier
+// motion, not the present one. energy() and string_energy() know that; whoever wants to read a string or the
+// board itself asks for leave_blocks() first.
 //
 // Not here: what a string, a felt, a damper or the board is (the files above); the parameters a host moves
 // while playing, smoothed (the engine facade's instrument, step A9; the bound that sleep is decided by takes

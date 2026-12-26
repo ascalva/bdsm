@@ -602,7 +602,7 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
   const double fs = engine.cluster().fs();
   std::vector<std::pair<std::string, int>> stretches{{"1 ms", static_cast<int>(std::lround(0.001 * fs))},
                                                      {"20 ms", static_cast<int>(std::lround(0.020 * fs))}};
-  while (!stretches.empty() && stretches.back().second >= scene.length) stretches.pop_back();
+  while (!stretches.empty() && 1.05 * stretches.back().second >= scene.length) stretches.pop_back();
   const double seconds = scene.length / fs;
   char whole[32];
   if (seconds < 1.0)
