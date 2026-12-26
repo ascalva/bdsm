@@ -61,6 +61,20 @@
 //             costs").
 //   after     after every sample whatever listens: the microphones, the network behind the board.
 //
+// A body that solves. The live board (assemblies/live_body.hpp) has a row for every string's end, 472 of
+// them, and a matrix between all of these would be too large to multiply by in every sample. But it knows a
+// shorter way. So it is told Z once and R in every sample, and finds d and e itself (SolvesInChunks). It does
+// that in chunks of eight keys: what a chunk's rows have to do before the solution and after it needs no
+// other chunk. With such a body a sample is
+//
+//   each chunk   its struck keys' small steps; R of its rows; what that comes to for the body
+//   the body     its solution
+//   each chunk   the forces; its rows' motion; its struck keys' moves
+//
+// so several threads can take the chunks (cluster_chunks_job.hpp). The rows in here are the body's seats
+// then: a chunk's stand one after the other, one string on each, some empty; only whoever asks from outside
+// still counts them as the cluster does.
+//
 // run(n) takes n samples, whatever n is: the bridge goes on from where the last call left it, and wherever a
 // block is complete the next one begins. So a buffer may end inside a block, and nothing depends on where.
 //
@@ -176,34 +190,65 @@ namespace bdsm {
 // What the strings stand on, and the books of a block
 // ===========================================================================================================
 
-/// The body under the strings in blocks, as BoardBlocks is one (board_blocks.hpp says what each function
-/// does): its rows are the ports of the cluster's host bank, in the bank's order.
-template <class B, class T>
-concept BodyInBlocks = requires(B& b, const B& c, const ModalBank<T>& from, ModalBank<T>& to, const double* e,
-                                double* a, int i) {
-  { B::kSamples } -> std::convertible_to<int>;
+/// A body that finds its motion and the strings' forces itself, in chunks of rows (the overview's "A body
+/// that solves"): LiveBody says what each function does. Its chunks are of kChunkSeats seats, and a seat is a
+/// row in here.
+template <class B>
+concept SolvesInChunks = requires(B& b, const B& c, const double* x, int i) {
+  { B::kChunkSeats } -> std::convertible_to<int>;
+  { b.take_strings(x) } -> std::same_as<Status>;
+  { c.built() } -> std::same_as<bool>;
+  { c.chunks() } -> std::same_as<int>;
+  { c.seats() } -> std::same_as<int>;
+  { c.seat_of(i) } -> std::same_as<int>;
+  { c.later_pieces() } -> std::same_as<int>;
+  { c.ahead() } -> std::same_as<int>;
+  { c.forces() } -> std::same_as<const double*>;
+  { c.flows() } -> std::same_as<const double*>;
+  { c.moves() } -> std::same_as<const double*>;
+  b.turn();
+  b.open_ahead();
+  b.gather(i, x);
+  b.solve();
+  b.spread(i);
+  b.heard();
+  b.soon(i);
+  b.offer();
+  b.later(i);
+};
+/// A body whose rows are solved in here, with the cluster's matrix: BoardBlocks (board_blocks.hpp says what
+/// each function does).
+template <class B>
+concept SolvedInRows = requires(B& b, const B& c, const double* e, double* a, int i) {
   { c.ready() } -> std::same_as<bool>;
-  { c.rows() } -> std::same_as<int>;
-  { c.fits(from) } -> std::same_as<bool>;
   { c.parts() } -> std::same_as<int>;
-  { c.flow(i) } -> std::same_as<double>;
   { c.move(i) } -> std::same_as<double>;
-  { c.energy() } -> std::same_as<double>;
-  b.load(from);
-  c.store(to);
   b.part(i);
-  b.begin();
   b.free_moves(a);
   b.push(e);
   b.finish(i);
   b.settle();
-  b.stop();
-  // What the last sample did with its energy (BoardSampleAudit).
-  { c.audit_sample().energy } -> std::convertible_to<double>;
-  { c.audit_sample().dissipated } -> std::convertible_to<double>;
-  { c.audit_sample().element_dissipated } -> std::convertible_to<double>;
-  { c.audit_sample().gross_work } -> std::convertible_to<double>;
 };
+/// The body under the strings in blocks, of one kind or the other: its rows are the ports of the cluster's
+/// host bank, in the bank's order.
+template <class B, class T>
+concept BodyInBlocks = (SolvesInChunks<B> || SolvedInRows<B>) &&
+                       requires(B& b, const B& c, const ModalBank<T>& from, ModalBank<T>& to, int i) {
+                         { B::kSamples } -> std::convertible_to<int>;
+                         { c.rows() } -> std::same_as<int>;
+                         { c.fits(from) } -> std::same_as<bool>;
+                         { c.flow(i) } -> std::same_as<double>;
+                         { b.energy() } -> std::same_as<double>;
+                         b.load(from);
+                         c.store(to);
+                         b.begin();
+                         b.stop();
+                         // What the last sample did with its energy (BoardSampleAudit).
+                         { b.audit_sample().energy } -> std::convertible_to<double>;
+                         { b.audit_sample().dissipated } -> std::convertible_to<double>;
+                         { b.audit_sample().element_dissipated } -> std::convertible_to<double>;
+                         { b.audit_sample().gross_work } -> std::convertible_to<double>;
+                       };
 
 /// The books of an audited sample (the overview's "The audit"). Energies in joules.
 struct ClusterBlocksAudit {
@@ -237,6 +282,9 @@ struct ClusterBlocksAudit {
 /// Shares a stretch of these blocks among threads (cluster_blocks_job.hpp).
 template <class T, class Body, int B>
 class ClusterBlocksJob;
+/// The same on a body that solves in chunks (cluster_chunks_job.hpp).
+template <class T, class Body, int B>
+class ClusterChunksJob;
 
 /// The strings and the bridge of one cluster in blocks of B samples: the overview at the top of this file.
 ///
@@ -247,12 +295,14 @@ class ClusterBlocksJob;
 template <class T, class Body, int B>
 class ClusterBlocks {
   friend class ClusterBlocksJob<T, Body, B>;
+  friend class ClusterChunksJob<T, Body, B>;
   static_assert(BodyInBlocks<Body, T>);
   static_assert(kControlPeriod % B == 0 && B % Body::kSamples == 0,
                 "the body's blocks divide a block, and blocks divide a control tick");
 
  public:
-  static constexpr int kBlock = B;  ///< the samples in a block
+  static constexpr int kBlock = B;                       ///< the samples in a block
+  static constexpr bool kSolves = SolvesInChunks<Body>;  ///< the body finds the bridge's motion
 
   // =========================================================================================================
   // Plan time
@@ -269,17 +319,19 @@ class ClusterBlocks {
     return BlockKey<B>::required_bytes(size);
   }
   /// Arena bytes for everything else: `strings` strings, `felts` contacts of hammers (the sub-stepped keys'
-  /// included), on `rows` rows of a body with `ports` ports, and `keys` hammers that are made as the overview
-  /// says ("What may move"), whether their strings turn out to keep their touches or not. init() takes these,
-  /// string_bytes() of every string and key_bytes() of every such hammer, exactly.
+  /// included), on `rows` rows (a body's seats, if it solves in chunks) of a body with `ports` ports, and
+  /// `keys` hammers that are made as the overview says ("What may move"), whether their strings turn out to
+  /// keep their touches or not. init() takes these, string_bytes() of every string and key_bytes() of every
+  /// such hammer, exactly.
   static std::size_t fixed_bytes(int strings, int felts, int rows, int ports, int keys) noexcept {
     const std::size_t n = at(strings), r = at(padded(rows));
     return Arena::bytes_for<BlockString<B>>(n) + Arena::bytes_for<BlockDampedString<B>>(n) +
            Arena::bytes_for<Member>(n) + Arena::bytes_for<Piece>(n) + Arena::bytes_for<Felt>(at(felts)) +
            Arena::bytes_for<Key>(at(keys)) + Arena::bytes_for<int>(at(keys)) + Arena::bytes_for<int>(n) +
-           Arena::bytes_for<int>(at(rows)) + kRowColumns * Arena::bytes_for<double>(r) +
-           Arena::bytes_for<double>(r * r) + kBlockColumns * Arena::bytes_for<double>(kB * r) +
-           2 * Arena::bytes_for<Sums>(n) + 2 * Arena::bytes_for<double>(at(ports));
+           Arena::bytes_for<int>(at(rows)) + kRowColumns * Arena::bytes_for<double, kRowAlign>(r) +
+           (kSolves ? 0 : Arena::bytes_for<double>(r * r)) +
+           kBlockColumns * Arena::bytes_for<double, kRowAlign>(kB * r) + 2 * Arena::bytes_for<Sums>(n) +
+           2 * Arena::bytes_for<double>(at(ports));
   }
 
   /// Makes the tables of every string of `cluster`, which is prepared, and of its bridge on `body`, which has
@@ -297,7 +349,7 @@ class ClusterBlocks {
     keys_ = 0;
     drop();
     out_ = out_of_reach_m;
-    if (!cluster.prepared_ || cluster.n_hosts_ != 1 || cluster.n_junctions_ != 0 || !body.ready())
+    if (!cluster.prepared_ || cluster.n_hosts_ != 1 || cluster.n_junctions_ != 0 || !built(body))
       return Status::invalid_argument;
     const auto& host = cluster.hosts_[0];
     ModalBank<T>& bank = *cluster.banks_[at(host.bank)];
@@ -306,21 +358,28 @@ class ClusterBlocks {
       if (cluster.strings_[at(i)].hidx < 0) return Status::invalid_argument;
     cluster_ = &cluster, body_ = &body, bank_ = &bank;
     strings_ = cluster.n_strings_, rows_ = host.count, loaded_ = host.loaded;
+    if constexpr (kSolves) rows_ = body.seats();
     stride_ = padded(rows_);
     T_ = cluster.T_, h_ = 0.5 * cluster.T_;
     if (const Status s = carve(arena); s != Status::ok) return s;
-    // 1. The rows, and on each its strings in the cluster's order, cut into pieces.
+    // 1. The rows, and on each its strings in the cluster's order, cut into pieces. A body that solves hears
+    //    how they answer to a move.
+    for (int& port : port_) port = kNoPort;
+    for (int j = 0; j < host.count; ++j) port_[at(row_of_host(j))] = port_of_host(j);
     int k = 0;
     pieces_ = 0;
     for (int r = 0; r < rows_; ++r) {
-      port_[at(r)] = cluster.host_port_list_[at(host.first + r)];
       const int first = k;
       for (int i = 0; i < strings_; ++i)
-        if (cluster.strings_[at(i)].hidx == host.first + r) {
+        if (row_of_host(cluster.strings_[at(i)].hidx - host.first) == r) {
           where_[at(i)] = k;
           member_[at(k++)] = member_of(i, r);
         }
       cut(r, first, k - first);
+    }
+    if constexpr (kSolves) {
+      for (int j = 0; j < host.count; ++j) body_push_[at(port_of_host(j))] = cluster.ZH_[at(host.first + j)];
+      if (const Status s = body.take_strings(body_push_.data()); s != Status::ok) return s;
     }
     // 2. Their tables, in the order in which a block visits them: first the free ones, which a piano with its
     //    pedal down goes through one after the other, then the damped ones.
@@ -367,13 +426,14 @@ class ClusterBlocks {
     // 1. The body. Its rows' speeds are known once its first block has begun.
     body_->load(*from.banks_[at(cluster_->hosts_[0].bank)]);
     begin_body();
-    for (int r = 0; r < rows_; ++r) speed_[at(r)] = body_->flow(port_[at(r)]);
-    take_matrix(from);
+    for (int r = 0; r < rows_; ++r) speed_[at(r)] = on_board(r) ? body_->flow(port_[at(r)]) : 0.0;
+    if constexpr (!kSolves) take_matrix(from);
     // 2. The strings, and with the first one of each row the row's place. (Strings of weight 1 on one row
     //    have the same place to the last bit. Others may differ by a rounding: that stays theirs. Where no
     //    string stands the body knows it.)
+    const ModalBank<T>& host = *from.banks_[at(cluster_->hosts_[0].bank)];
     for (int r = 0; r < rows_; ++r) {
-      place_[at(r)] = from.banks_[at(cluster_->hosts_[0].bank)]->port_displacement(port_[at(r)]);
+      place_[at(r)] = on_board(r) ? static_cast<double>(host.port_displacement(port_[at(r)])) : 0.0;
       rest_[at(r)] = bias_[at(r)] = 0.0;
     }
     for (int i = strings_ - 1; i >= 0; --i)
@@ -420,8 +480,13 @@ class ClusterBlocks {
   /// complete that is settle(). Inside one every string walks: O(partials) for each sample since its start.
   void stop() noexcept BDSM_NONBLOCKING {
     if (starting_ > 0) next_block();  // a hammer that has been thrown since the last sample goes in first
-    if (m_ == B) return settle();
-    if (!member_[0].due && spines_ == 0) return;
+    const bool inside = m_ < B && (member_[0].due || spines_ > 0);
+    if (!inside) {
+      settle();
+      // settle() leaves a body that solves where its passes have brought it, blocks before the strings.
+      if constexpr (kSolves) body_->stop(), begun_ = false;
+      return;
+    }
     for (Member& m : member_) {
       (void)walk_to(m, m_);
       if (m.form == Form::struck)
@@ -591,6 +656,7 @@ class ClusterBlocks {
       if constexpr (Audit) body_before = body_->energy();
       sample<Audit>(m_);
       ++m_;
+      if constexpr (kSolves) answers_cut_ = answers_cut_ && m_ > 1;  // the first sample has seen to it
       if constexpr (Audit) book_sample(body_before);
       after(s);
     }
@@ -668,13 +734,13 @@ class ClusterBlocks {
     return table_of(member_[at(where_[at(s)])]);
   }
   /// Row r's speed after the last sample [m/s]. Rows as the cluster numbers them (Cluster::host_bank_port).
-  [[nodiscard]] double row_speed(int r) const noexcept BDSM_NONBLOCKING { return speed_[at(r)]; }
+  [[nodiscard]] double row_speed(int r) const noexcept BDSM_NONBLOCKING { return speed_[at(row_of_host(r))]; }
   /// Its place then [m].
-  [[nodiscard]] double row_place(int r) const noexcept BDSM_NONBLOCKING { return place_[at(r)]; }
+  [[nodiscard]] double row_place(int r) const noexcept BDSM_NONBLOCKING { return place_[at(row_of_host(r))]; }
   /// The strings' force on it in that sample [N].
-  [[nodiscard]] double row_force(int r) const noexcept BDSM_NONBLOCKING { return -pull_[at(r)]; }
-  /// The bridge's rows.
-  [[nodiscard]] int rows() const noexcept { return rows_; }
+  [[nodiscard]] double row_force(int r) const noexcept BDSM_NONBLOCKING { return -pull_[at(row_of_host(r))]; }
+  /// The bridge's rows, as the cluster numbers them.
+  [[nodiscard]] int rows() const noexcept { return kSolves ? cluster_->hosts_[0].count : rows_; }
   /// The cluster's strings.
   [[nodiscard]] int strings() const noexcept { return strings_; }
   /// The body under the strings.
@@ -688,7 +754,8 @@ class ClusterBlocks {
   // =========================================================================================================
 
   static constexpr auto kB = static_cast<std::size_t>(B);
-  static constexpr int kLane = 4;  ///< rows are filled up to a multiple of this, so that vectors fit
+  static constexpr int kLane = 4;    ///< rows are filled up to a multiple of this, so that vectors fit
+  static constexpr int kStrip = 24;  ///< rows of a chunk whose short sums go side by side
   using Vec = simd::vec<double, simd::chunk_width<double, kLane>()>;
   static constexpr int kW = Vec::width;
 
@@ -829,6 +896,9 @@ class ClusterBlocks {
 
   static constexpr std::size_t kRowColumns = 15;   ///< arrays of a number for each row
   static constexpr std::size_t kBlockColumns = 4;  ///< arrays of B numbers for each row
+  /// How they are aligned. On a body that solves the rows go to different threads by chunks of 48: with each
+  /// array on a cache line of its own no two chunks share one.
+  static constexpr std::size_t kRowAlign = kSolves ? Arena::kMaxAlign : alignof(double);
   /// A row with more partials than this is cut into pieces that have fewer. On the piano the longest of 38
   /// pieces is then 3.4% of all partials (the longest of 32 rows: 7.2%). The plan fixes the pieces and they
   /// fix the order of the sums: the bits are the same whoever takes them.
@@ -850,11 +920,11 @@ class ClusterBlocks {
                                          &z_,     &alone_,  &pull_,   &load_,   &delta_,
                                          &later_, &place0_, &speed0_, &walked_, &struck_};
     static_assert(std::size(by_row) == kRowColumns);
-    for (std::span<double>* x : by_row) *x = arena.alloc<double>(r);
-    my_ = arena.alloc<double>(r * r);
+    for (std::span<double>* x : by_row) *x = arena.alloc<double, kRowAlign>(r);
+    if constexpr (!kSolves) my_ = arena.alloc<double>(r * r);
     std::span<double>* const by_block[] = {&answers_, &moves_, &pushes_, &row_moves_};
     static_assert(std::size(by_block) == kBlockColumns);
-    for (std::span<double>* x : by_block) *x = arena.alloc<double>(kB * r);
+    for (std::span<double>* x : by_block) *x = arena.alloc<double, kRowAlign>(kB * r);
     piece_answers_ = arena.alloc<Sums>(n);
     piece_pushes_ = arena.alloc<Sums>(n);
     body_free_ = arena.alloc<double>(at(body_->rows()));
@@ -862,6 +932,27 @@ class ClusterBlocks {
     return arena.failed() ? Status::out_of_memory : Status::ok;
   }
 
+  /// The body has been built. (One that solves is ready only when it knows the strings.)
+  [[nodiscard]] static bool built(const Body& b) noexcept {
+    if constexpr (kSolves)
+      return b.built();
+    else
+      return b.ready();
+  }
+  static constexpr int kNoPort = -1;  ///< a row's port in port_: it is an empty seat of the body
+  /// Row r is one of the board's.
+  [[nodiscard]] bool on_board(int r) const noexcept BDSM_NONBLOCKING { return port_[at(r)] != kNoPort; }
+  /// The host's port behind its row j, as the cluster numbers its rows.
+  [[nodiscard]] int port_of_host(int j) const noexcept BDSM_NONBLOCKING {
+    return cluster_->host_port_list_[at(cluster_->hosts_[0].first + j)];
+  }
+  /// The row in here that is this row j of the cluster's.
+  [[nodiscard]] int row_of_host(int j) const noexcept BDSM_NONBLOCKING {
+    if constexpr (kSolves)
+      return body_->seat_of(port_of_host(j));
+    else
+      return j;
+  }
   /// The cluster's string i, which stands on row r.
   [[nodiscard]] Member member_of(int i, int r) const noexcept {
     const auto& slot = cluster_->strings_[at(i)];
@@ -1241,7 +1332,7 @@ class ClusterBlocks {
   void next_block() noexcept BDSM_NONBLOCKING {
     change_places();
     for (int p = 0; p < pieces_; ++p) visit(p);
-    open_block();
+    if constexpr (!kSolves) open_block();  // else each chunk opens its part with the first sample
   }
   /// Before the pieces' visits, on one thread: the struck keys take their last block into their strings; one
   /// whose hammer has been caught gives them back to their pieces; and the keys of the hammers that have been
@@ -1331,6 +1422,8 @@ class ClusterBlocks {
     std::array<double, Key::kFelts> gaps{};
     for (int c = 0; c < key.spine.felts(); ++c) gaps[at(c)] = felt_of(key, c).gap;
     key.spine.enter(places.data(), speeds.data(), gaps.data());
+    if constexpr (kSolves)  // these moves are laid out by rows only at the block's end (ends_after)
+      for (int q = 0; q < key.rows; ++q) by_row(key.row[at(q)], passed);
     key.spine.catch_up(passed);
     // 3. Out of their pieces: from the present sample on in this block, and in the next ones.
     for (int s = 0; s < key.spine.strings(); ++s) {
@@ -1435,8 +1528,10 @@ class ClusterBlocks {
       if (m.form != Form::struck) take_tail(m);
       if constexpr (Compare) apart = std::fmax(apart, table_of(m).walk_apart());
     }
-    for (int p = 0; p < body_->parts(); ++p) body_->finish(p);
-    body_->settle();
+    if constexpr (!kSolves) {  // one that solves finds its energies by walks, wherever its passes are
+      for (int p = 0; p < body_->parts(); ++p) body_->finish(p);
+      body_->settle();
+    }
     at_an_edge();
     return apart;
   }
@@ -1450,7 +1545,8 @@ class ClusterBlocks {
   }
   /// The body's next block begins: its modes take in the forces of the one before and run ahead.
   void begin_body() noexcept BDSM_NONBLOCKING {
-    for (int p = 0; p < body_->parts(); ++p) body_->part(p);
+    if constexpr (!kSolves)
+      for (int p = 0; p < body_->parts(); ++p) body_->part(p);
     body_->begin();
   }
   /// The same at its turn within a block (enter() has begun the very first one).
@@ -1472,6 +1568,14 @@ class ClusterBlocks {
       for (int j = 0; j < J; ++j) y[j] = simd::fmadd(Vec::load(h + j * kW), Vec::load(d + j * kW), y[j]);
     }
     for (int j = 0; j < J; ++j) simd::store(&later_[at(r0 + j * kW)], y[j]);
+  }
+  /// R of the rows from r on, a vector of them: K (u + h v) + p + the short sums + s, with what the ends
+  /// stand off their rows. push: the pieces' p in this sample.
+  [[nodiscard]] Vec pull_if_still(int r, const double* push) const noexcept BDSM_NONBLOCKING {
+    const Vec there = simd::fmadd(Vec::broadcast(h_), Vec::load(&speed_[at(r)]), Vec::load(&place_[at(r)]));
+    const Vec partials =
+        simd::add(simd::add(Vec::load(push + r), Vec::load(&later_[at(r)])), Vec::load(&struck_[at(r)]));
+    return simd::fmadd(Vec::load(&spring_[at(r)]), there, simd::add(Vec::load(&bias_[at(r)]), partials));
   }
   /// d = a - M Y (Z a + R) for I rows from r0 on: column by column, as the cluster does it
   /// (Cluster::host_free_phase), so that each row's sum is a chain over the columns in their order.
@@ -1498,9 +1602,20 @@ class ClusterBlocks {
   /// Sample m of the block: the overview's "One sample of the bridge".
   template <bool Audit>
   void sample(int m) noexcept BDSM_NONBLOCKING {
-    for (int i = 0; i < spines_; ++i) step_key<Audit>(key_[at(spine_[at(i)])], m);
-    bridge(m);
-    for (int i = 0; i < spines_; ++i) move_key(key_[at(spine_[at(i)])], m);
+    if constexpr (kSolves) {
+      const int chunks = body_->chunks(), pieces = body_->later_pieces();
+      for (int c = 0; c < chunks; ++c) ends_before<Audit>(c, m);
+      body_->offer();
+      for (int p = 0; p < pieces; ++p) body_->later(p);
+      body_->solve();
+      for (int p = 0; p < pieces; ++p) body_->soon(p);
+      for (int c = 0; c < chunks; ++c) ends_after(c, m);
+      body_->heard();
+    } else {
+      for (int i = 0; i < spines_; ++i) step_key<Audit>(key_[at(spine_[at(i)])], m);
+      bridge(m);
+      for (int i = 0; i < spines_; ++i) move_key(key_[at(spine_[at(i)])], m);
+    }
   }
   /// A struck key's part before the bridge: its small steps, and all that its strings push on their rows.
   template <bool Audit>
@@ -1530,13 +1645,8 @@ class ClusterBlocks {
     // 2. R (pull_) and Z a + R (load_). A row without strings has zeros for all of it.
     in_strips([&]<int I>(int r) noexcept BDSM_NONBLOCKING { short_sum<I>(m, r); });
     const double* const push = sample_of(pushes_, m);
-    const Vec half = Vec::broadcast(h_);
     for (int r = 0; r < stride_; r += kW) {
-      const Vec there = simd::fmadd(half, Vec::load(&speed_[at(r)]), Vec::load(&place_[at(r)]));
-      const Vec partials =
-          simd::add(simd::add(Vec::load(push + r), Vec::load(&later_[at(r)])), Vec::load(&struck_[at(r)]));
-      const Vec pull =
-          simd::fmadd(Vec::load(&spring_[at(r)]), there, simd::add(Vec::load(&bias_[at(r)]), partials));
+      const Vec pull = pull_if_still(r, push);
       simd::store(&pull_[at(r)], pull);
       simd::store(&load_[at(r)], simd::fmadd(Vec::load(&z_[at(r)]), Vec::load(&alone_[at(r)]), pull));
     }
@@ -1560,6 +1670,89 @@ class ClusterBlocks {
     }
   }
 
+  // -- A sample's rows on a body that solves, a chunk at a time ---------------------------------------------
+
+  /// f(key) for every struck key that stands on chunk c, in their order: a key's rows are all in one chunk.
+  template <class F>
+  void each_struck(int c, F&& f) noexcept BDSM_NONBLOCKING {
+    for (int i = 0; i < spines_; ++i) {
+      Key& key = key_[at(spine_[at(i)])];
+      if (key.row[0] / Body::kChunkSeats == c) f(key);
+    }
+  }
+  /// Chunk c's part of sample m before the body's solution, with a block's beginning in its first one: the
+  /// struck keys' small steps; R of the chunk's rows (pull_), as bridge() puts it together; and that to the
+  /// body. It writes nothing that belongs to another chunk.
+  template <bool Audit>
+  void ends_before(int c, int m) noexcept BDSM_NONBLOCKING
+    requires kSolves
+  {
+    constexpr int kRows = Body::kChunkSeats;
+    static_assert(kRows % kStrip == 0);
+    const int first = c * kRows, end = first + kRows;
+    if (m == 0) open_rows_of(first, end);
+    std::fill_n(&struck_[at(first)], kRows, 0.0);
+    each_struck(c, [this, m](Key& key) noexcept BDSM_NONBLOCKING {
+      if (m == 0) open_key(key);
+      step_key<Audit>(key, m);
+      for (int q = 0; q < key.rows; ++q) struck_[at(key.row[at(q)])] += key.push[at(q)];
+    });
+    for (int r = first; r < end; r += kStrip) short_sum<kStrip>(m, r);
+    const double* const push = sample_of(pushes_, m);
+    for (int r = first; r < end; r += kW) simd::store(&pull_[at(r)], pull_if_still(r, push));
+    body_->gather(c, pull_.data());
+  }
+  /// ... and its part after it: the forces, how the rows have moved, and that to the struck keys. In a
+  /// block's last sample the moves are laid out for the strings' tails.
+  void ends_after(int c, int m) noexcept BDSM_NONBLOCKING
+    requires kSolves
+  {
+    constexpr int kRows = Body::kChunkSeats;
+    const int first = c * kRows, end = first + kRows;
+    body_->spread(c);
+    const double *const e = body_->forces(), *const v = body_->flows(), *const d = body_->moves();
+    double* const moved = sample_of(moves_, m);
+    const Vec half = Vec::broadcast(h_);
+    for (int r = first; r < end; r += kW) {
+      simd::store(&pull_[at(r)], simd::neg(Vec::load(e + r)));
+      simd::store(moved + r, Vec::load(d + r));
+      const Vec v1 = Vec::load(v + r), u0 = Vec::load(&place_[at(r)]);
+      const Vec step = simd::fmadd(half, simd::add(Vec::load(&speed_[at(r)]), v1), Vec::load(&rest_[at(r)]));
+      const Vec u = simd::add(u0, step);
+      simd::store(&rest_[at(r)], simd::sub(step, simd::sub(u, u0)));
+      simd::store(&place_[at(r)], u);
+      simd::store(&speed_[at(r)], v1);
+    }
+    if (m == B - 1)
+      for (int r = first; r < end; ++r) by_row(r, B);
+    each_struck(c, [this, m](Key& key) noexcept BDSM_NONBLOCKING { move_key(key, m); });
+  }
+  /// open_rows() for the rows from `first` to `end`, on each of which stands one string at most, and so one
+  /// piece.
+  void open_rows_of(int first, int end) noexcept BDSM_NONBLOCKING {
+    const auto rows = at(end - first);
+    const std::span<const Piece> all = piece_.first(at(pieces_));
+    const auto begins = std::lower_bound(all.begin(), all.end(), first,
+                                         [](const Piece& a, int row) noexcept { return a.row < row; });
+    const int p = static_cast<int>(begins - all.begin());
+    int last = p;
+    bool moved = answers_cut_;
+    for (; last < pieces_ && piece_[at(last)].row < end; ++last) moved = moved || piece_[at(last)].moved;
+    for (int n = 0; n < B; ++n) {
+      double *const pushes = sample_of(pushes_, n), *const answers = sample_of(answers_, n);
+      std::fill_n(pushes + first, rows, 0.0);
+      for (int q = p; q < last; ++q) pushes[piece_[at(q)].row] += piece_pushes_[at(q)].x[n];
+      if (!moved) continue;
+      std::fill_n(answers + first, rows, 0.0);
+      for (int q = p; q < last; ++q) answers[piece_[at(q)].row] += piece_answers_[at(q)].x[n];
+    }
+  }
+  /// Row r's moves in the block's first `samples` samples, side by side for its strings' tables.
+  void by_row(int r, int samples) noexcept BDSM_NONBLOCKING {
+    double* const to = row_of(row_moves_, r);
+    for (int n = 0; n < samples; ++n) to[n] = sample_of(moves_, n)[r];
+  }
+
   // =========================================================================================================
   // The walk and the audit
   // =========================================================================================================
@@ -1574,9 +1767,8 @@ class ClusterBlocks {
       m.walked = 0;
     }
     BlockWalk w;
-    const double* const moves = row_of(row_moves_, m.row);
     for (; m.walked < n; ++m.walked) {
-      const double d = moves[m.walked];
+      const double d = sample_of(moves_, m.walked)[m.row];
       if (m.form == Form::struck)
         w = m.spine->walk(m.walked, d, m.u, m.v);
       else if (m.form == Form::damped)
@@ -1669,7 +1861,7 @@ class ClusterBlocks {
   Body* body_ = nullptr;           ///< its host in blocks (not owned)
   ModalBank<T>* bank_ = nullptr;   ///< the host itself
   int strings_ = 0;                ///< the cluster's strings
-  int rows_ = 0;                   ///< the bridge's rows: the cluster's host rows
+  int rows_ = 0;                   ///< the bridge's rows: the cluster's host rows, or a solving body's seats
   int loaded_ = 0;                 ///< of them the first, on which strings stand (HostSlot::loaded)
   int stride_ = 0;                 ///< rows_, filled up to whole vectors
   int pieces_ = 0;                 ///< the pieces that the rows' strings are cut into
