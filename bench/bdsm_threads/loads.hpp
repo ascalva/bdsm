@@ -386,14 +386,17 @@ inline constexpr std::array<int, bdsm::PianoSpec::kKeys> kEveryNote = [] {
 /// A tenth of a second.
 inline constexpr int kStrikeAgain = 4800;
 /// The plays: nothing; eight keys ringing, struck once, in the warm-up; the loud chord, on strings that still
-/// ring from the last one; those eight keys under a pedal that never rests; every key at once, which no
-/// pianist does, for the most a step can hold; and T19's two performances (ADR-0002 9.6: eight notes a second
-/// with the pedal; twenty a second, loud, and ten-note chords).
+/// ring from the last one; those eight keys under a pedal that never rests; the eight keys held and the loud
+/// chord again, both without the pedal, when the dampers lie on all other strings; every key at once, which
+/// no pianist does, for the most a step can hold; and T19's two performances (ADR-0002 9.6: eight notes a
+/// second with the pedal; twenty a second, loud, and ten-note chords).
 inline constexpr PianoPlay kPianoPlays[] = {
     {.name = "rest", .notes = {}, .pedal = false},
     {.name = "ring", .notes = kEightNotes, .velocity = 100},
     {.name = "chord", .notes = kEightNotes, .velocity = 127, .every = kStrikeAgain},
     {.name = "pedal", .notes = kEightNotes, .velocity = 100, .flutter = true},
+    {.name = "held", .notes = kEightNotes, .velocity = 100, .pedal = false},
+    {.name = "dry", .notes = kEightNotes, .velocity = 127, .every = kStrikeAgain, .pedal = false},
     {.name = "all", .notes = kEveryNote, .velocity = 127, .every = kStrikeAgain},
     {.name = "typical", .notes = {}, .pedal = false, .file = "t19_typical.mid"},
     {.name = "dense", .notes = {}, .pedal = false, .file = "t19_dense.mid"},
