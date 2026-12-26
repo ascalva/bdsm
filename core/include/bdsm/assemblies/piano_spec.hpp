@@ -156,8 +156,8 @@ struct PianoSpec {
   BoardRanges board_ranges;
   /// The strings go in blocks of 16 samples wherever this piano can (ADR-0017; piano.hpp, "In blocks"): much
   /// less work, and a sound that differs in the last digits only. It cannot on a full board that is no live
-  /// one, nor below 44.1 kHz; it then goes sample by sample, as Piano::blocks_ready() tells. Off: always sample
-  /// by sample, the form that the accuracy gate holds blocks against. Blocks take some 21 MB.
+  /// one, nor below 44.1 kHz; it then goes sample by sample, as Piano::blocks_ready() tells. Off: always
+  /// sample by sample, the form that the accuracy gate holds blocks against. Blocks take some 21 MB.
   bool blocks = true;
   /// With blocks: a string whose damper rests on it goes by the partials that it has together with the felt
   /// (ADR-0017, question 2; resonators/own_partials.hpp), for a third of the work and the same sound. It asks
