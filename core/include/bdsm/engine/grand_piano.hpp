@@ -188,6 +188,9 @@ class GrandPiano final : public Engine {
   static constexpr int kMostThreadsAhead = 7;
   /// How many blocks of four samples ahead they are: what three workers need (with four, one would do).
   static constexpr int kBlocksAhead = 2;
+  /// The first group's threads with which a piano on the live board still keeps up (the overview): it takes
+  /// 58 to 67 % of a buffer's time on four, 73 on three, and on two it would take more than there is.
+  static constexpr int kThreadsNeeded = 3;
   /// The live board's level over the simplified one's, a factor on the pressure (the overview): 2.5 dB.
   static constexpr double kLiveLevel = 1.34;
   /// The same for the movable microphones as a new project has them: 8 dB less, since they stand closer.
@@ -232,6 +235,8 @@ class GrandPiano final : public Engine {
   [[nodiscard]] bool on_live_board() const noexcept { return live_ != nullptr; }
   /// kThreadsAhead for a piano on the live board, 0 for one on the simplified one.
   [[nodiscard]] int threads_ahead() const noexcept override { return table_.empty() ? 0 : kThreadsAhead; }
+  /// kThreadsNeeded for a piano on the live board; on the simplified one a thread alone keeps up.
+  [[nodiscard]] int threads_needed() const noexcept override { return table_.empty() ? 1 : kThreadsNeeded; }
 
   /// Off the audio thread, right after prepare(rate, max_block, &executor): the piano's steps are shared
   /// among that executor's threads from the next process() on, waiting as Wait says. Refused, nothing

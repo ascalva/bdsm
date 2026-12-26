@@ -86,9 +86,10 @@ Stereo alone(const std::vector<std::byte>& file) {
 // Method: a performance through the facade in three block sizes, and through a live piano alone in one call.
 TEST_CASE("GrandPiano, live: the live piano's own samples", "[grand_piano][live]") {
   GrandPiano grand(&few_keys);
-  CHECK(grand.threads_ahead() == 0);
+  CHECK((grand.threads_ahead() == 0 && grand.threads_needed() == 1));
   grand.use_live_board(board());
   CHECK(grand.threads_ahead() == GrandPiano::kThreadsAhead);
+  CHECK(grand.threads_needed() == GrandPiano::kThreadsNeeded);
   REQUIRE(grand.prepare(kFs, 512) == Status::ok);
   REQUIRE((grand.on_live_board() && grand.piano() == nullptr && grand.live_piano() != nullptr));
   const Stereo ref = alone(board());
