@@ -3009,10 +3009,11 @@ PriorityRun priority_run(int p, const PoolTiming& timing, double seconds) {
 // priority_run at P = min(3, cores) with the production timing for BDSM_P6_PRIORITY_S seconds (10 by default;
 // the plan's 60 s run is made by hand), then with rest_after 60 s for 4 s, up to three times until a worker
 // lost its priority. In CI (the CI variable set), where the VM's vCPUs can be taken from the guest, both are
-// reported, not checked. So is the control in a sanitizer's or a debug build: there the caller's slower
-// calls between two blocks can outlast the library's 4 us poll, and the workers sleep in that gap on their
-// own (measured under ThreadSanitizer: 6-8 times a second, at most 0.8 s of processor time apart), so
-// nothing is demoted with or without the rule.
+// reported, not checked. So are the control and the number of rests in a sanitizer's or a debug build: there
+// the caller's slower calls between two blocks can outlast the library's 4 us poll, and the workers sleep in
+// that gap on their own (measured under ThreadSanitizer: 6-8 times a second, at most 0.8 s of processor time
+// apart; on a crowded Mac so often that no rest was due in 10 s), so nothing is demoted with or without the
+// rule.
 TEST_CASE("realtime pool, macOS: back-to-back blocks keep every worker at real-time priority 97",
           "[rt_pool][priority][tsan]") {
   const int p = std::min(3, max_spin_p());
@@ -3022,20 +3023,21 @@ TEST_CASE("realtime pool, macOS: back-to-back blocks keep every worker at real-t
   const PriorityRun with = priority_run(p, PoolTiming{}, seconds);
   PoolTiming never;
   never.rest_after_s = 60.0;
-  const bool control = !ci && kSlow <= 1.0;  // the control is checked, not only reported
+  const bool quick = kSlow <= 1.0;    // the build is
+  const bool control = !ci && quick;  // the control is checked, not only reported
   PriorityRun without = priority_run(p, never, 4.0);
   for (int k = 0; k < 2 && control && without.lowest >= 97; ++k) without = priority_run(p, never, 4.0);
   const char* note = "";
   if (ci) {
     note = " (CI: reported, not checked)";
   } else if (!control) {
-    note = " (a slow build: the control reported, not checked)";
+    note = " (a slow build: the control and the rests reported, not checked)";
   }
   WARN("priority run at P = " << p << ": " << seconds << " s, " << with.blocks << " blocks back to back, "
                               << with.samples << " samples, rests " << with.rests << ", lowest priority "
                               << with.lowest << "; without the rest rule, 4 s: rests " << without.rests
                               << ", lowest priority " << without.lowest << note);
-  CHECK(with.rests > 0);
+  if (quick) CHECK(with.rests > 0);
   CHECK(without.rests == 0);
   if (!ci) CHECK(with.lowest >= 97);
   if (control) CHECK(without.lowest < 97);  // a worker that never blocks is demoted
