@@ -731,6 +731,11 @@ target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 bdsm_test_executable(test_gate test_gate.cpp)
 target_include_directories(test_gate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 catch_discover_tests(test_gate DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
+# Strings and bridge in blocks (junctions/cluster_blocks.hpp; ADR-0017's step 5) on pianos of seven keys, put
+# through the gate too. The whole piano's runs are hidden: test_cluster_blocks "[.gate]".
+bdsm_test_executable(test_cluster_blocks test_cluster_blocks.cpp)
+target_include_directories(test_cluster_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+catch_discover_tests(test_cluster_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),

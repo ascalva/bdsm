@@ -139,11 +139,12 @@ class BlockString : public BlockPartials {
   /// engaged, and steps, sample_s and weight are what a step can have (1 to CBString::kMaxSteps; positive;
   /// finite). Again after every change of the string's coefficients. Plan time.
   template <class T>
-  Status build(const CBString<T>& string, int steps, double sample_s, double weight) noexcept {
+  Status build(const CBString<T>& string, int steps, double sample_s, double weight,
+               bool lifted = false) noexcept {
     const ModalBank<T>& bank = string.bank();
-    if (partials_ == 0 || !string.prepared() || string.dashpot_engaged() || bank.modes() != partials_ ||
-        steps < 1 || steps > CBString<T>::kMaxSteps || !(sample_s > 0.0) || !std::isfinite(sample_s) ||
-        !std::isfinite(weight))
+    if (partials_ == 0 || !string.prepared() || (string.dashpot_engaged() && !lifted) ||
+        bank.modes() != partials_ || steps < 1 || steps > CBString<T>::kMaxSteps || !(sample_s > 0.0) ||
+        !std::isfinite(sample_s) || !std::isfinite(weight))
       return Status::invalid_argument;
     take(string, steps, sample_s, weight);
     slow_ = make_block_tables<B>(source_, table_, std::span<double, B>(answers_));

@@ -688,18 +688,20 @@ class BoardBlocks {
     }
     start_anew();
   }
-  /// Give the state back to that bank. Between blocks, after settle(). Not for the audio thread: the bank
-  /// makes its ports' flows anew for every mode that it is given.
+  /// Give the state back to that bank. Between blocks, after settle(). O(modes rows).
   template <class T>
-  void store(ModalBank<T>& bank) const noexcept {
-    for (int i = 0; i < modes_; ++i) bank.set_state(i, position(i), velocity(i));
-    for (int k = 0; k < elements(); ++k)
-      bank.set_element_state(k, element_[kPlace][at(k)], element_[kSpeed][at(k)]);
+  void store(ModalBank<T>& bank) const noexcept BDSM_NONBLOCKING {
+    bank.set_states([this](int n) noexcept BDSM_NONBLOCKING { return position(n); },
+                    [this](int n) noexcept BDSM_NONBLOCKING { return velocity(n); });
+    bank.set_element_states([this](int k) noexcept BDSM_NONBLOCKING { return element_[kPlace][at(k)]; },
+                            [this](int k) noexcept BDSM_NONBLOCKING { return element_[kSpeed][at(k)]; });
   }
 
   /// Mode n's place [m] and speed [m/s] at the start of the block under way (after settle(): now).
-  [[nodiscard]] double position(int n) const noexcept { return part_columns(n / kPart)[n % kPart]; }
-  [[nodiscard]] double velocity(int n) const noexcept {
+  [[nodiscard]] double position(int n) const noexcept BDSM_NONBLOCKING {
+    return part_columns(n / kPart)[n % kPart];
+  }
+  [[nodiscard]] double velocity(int n) const noexcept BDSM_NONBLOCKING {
     return part_columns(n / kPart)[board_blocks_detail::kV * kPart + n % kPart];
   }
   /// Put mode n at place q [m] with speed v [m/s]. Between blocks, after settle() or before the first.
