@@ -129,6 +129,15 @@ struct MadeBand {
     }
     measure();
   }
+  /// Only its first groups of frequencies, with an end of its own [Hz].
+  void keep(int groups, double out_hz, double end_hz) {
+    frequencies = groups * kGroup, edge_hz[2] = out_hz, edge_hz[3] = end_hz;
+    const auto g = static_cast<std::size_t>(groups);
+    const std::size_t entries = entry[g];
+    waves.resize(g), entry.resize(g);
+    step.resize(entries), power.resize(entries),
+        bytes.resize(entries * static_cast<std::size_t>(2 * patterns));
+  }
   /// The waves of frequency f.
   [[nodiscard]] const std::vector<std::array<int, 2>>& at(int f) const {
     return waves[static_cast<std::size_t>(f / kGroup)];

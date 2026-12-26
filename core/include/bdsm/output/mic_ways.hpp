@@ -33,11 +33,11 @@
 //              on to the target. The shadows on the last mirror are thrown on too: what was dark there has
 //              nothing to pass on.
 //
-//        eye *              The cone from the eye through the lit part of the mirror meets the board in
-//           / \             one polygon. A wall in between takes a bite out of it.
+//        eye *                 The cone from the eye through the lit part of the mirror meets the board in
+//           / \                one polygon. A wall in between takes a bite out of it.
 //      ____/___\____ mirror
-//         /  __ \           wall
-//        /  /  \ \
+//         /  __ \              the wall
+//        /  /  \ \             and its shadow
 //   ____/__/____\_\___ board
 //
 // If a shadow covers all of the lit part, the beam ends there. All polygons are convex, and every cut is one

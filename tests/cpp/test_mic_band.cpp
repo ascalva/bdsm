@@ -186,6 +186,17 @@ TEST_CASE("one wave of the board over an endless mirror", "[mic_band]") {
   }
 }
 
+// A band of 48 frequencies needs so few numbers a second that the first sound's bump begins before the window
+// does. What is before the beginning is the window's end, and must come back from there.
+TEST_CASE("a sound at the window's beginning", "[mic_band]") {
+  MadeBand known(0, 16, 1, 26, {17, 9});
+  known.keep(3, 2300.0, 2780.0);
+  Made m(known);
+  const MicShot shot = shot_at({0.9, 0.7, 0.3}, {0.3, -0.2, -0.9}, 0.5, false);
+  m.run(shot);
+  CHECK(off(m, known, shot, 9) < 0.01);
+}
+
 // Many waves at random: now the band leaves out those that this place hardly hears, up to the shares that are
 // written in mic_band.cpp: -32, -27 and -21 dB, which are 2.5, 4.5 and 9 percent; and -28, -20 and -15 dB, 4,
 // 10 and 18 percent, while the hand moves. Measured: 2.6, 3.7 and 9.8 % at rest, 4.2, 12 and 17 % moving (25
@@ -242,6 +253,32 @@ TEST_CASE("two curves are a pattern", "[mic_band]") {
       off_by += std::norm(turned.spectrum(q, hz) - right), size += std::norm(right);
     }
     CHECK(std::sqrt(off_by / size) < 1e-3);
+
+    // And one that delays by 0.3 ms, by another angle at each frequency: every frequency has to take its own
+    // entry, also while the hand moves and every second one is left out.
+    constexpr double kLater = 3e-4;  // [s]
+    for (std::size_t f = 0; f < curves.size() / 4; ++f) {
+      const Complex turn = std::polar(1.0, -2.0 * kPi * kLater * known.hz(static_cast<int>(f)));
+      curves[4 * f] = static_cast<float>(0.7 * turn.real()),
+                 curves[4 * f + 1] = static_cast<float>(0.7 * turn.imag());
+      curves[4 * f + 2] = static_cast<float>(0.3 * turn.real()),
+                     curves[4 * f + 3] = static_cast<float>(0.3 * turn.imag());
+    }
+    for (const bool moving : {false, true}) {
+      CAPTURE(moving);
+      MicShot plain = shot_at({1.2, 0.5, 0.45}, {0.5, 0.1, -1.0}, 0.7, moving);
+      ideal.run(plain);
+      shot.moving = moving;
+      turned.run(shot);
+      off_by = size = 0.0;
+      for (int f = 0; f < known.frequencies; f += 20)
+        for (int q = 0; q < known.patterns; ++q) {
+          const double at = known.hz(f);
+          const Complex right = std::polar(1.0, -2.0 * kPi * kLater * at) * ideal.spectrum(q, at);
+          off_by += std::norm(turned.spectrum(q, at) - right), size += std::norm(right);
+        }
+      CHECK(std::sqrt(off_by / size) < 1e-3);
+    }
   }
 }
 

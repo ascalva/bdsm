@@ -14,6 +14,7 @@
 // could be wrong.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -209,7 +210,8 @@ TEST_CASE("a point is in a region when its way is free", "[mic_ways]") {
 }
 
 // The cover of all cells times a cell's size is the region's area. Here the regions are known: a microphone
-// over an endless board sees all of it, once, and a small plate between them takes a shadow out.
+// over an endless board sees all of it, once, and a small plate between them takes a shadow out. So the
+// middle of what is lit is known in every cell as well.
 TEST_CASE("the cells of a region add up to its area", "[mic_ways]") {
   // A plate of 20 x 10 cm half-way between: its shadow is 40 x 20 cm.
   Made m({0, 0, 0, 2.0, 0, 0, 0, 1.0, 0, 0.85, 0.42, 0.5, 0.2, 0, 0, 0, 0.1, 0});
@@ -224,7 +226,14 @@ TEST_CASE("the cells of a region add up to its area", "[mic_ways]") {
     const int ny = nx / 2;
     const float dx = 2.0F / static_cast<float>(nx), dy = 1.0F / static_cast<float>(ny);
     Row row(ny);
-    double area = 0.0, x = 0.0, y = 0.0;  // of what is lit: its size, and its middle
+    double area = 0.0, x = 0.0, y = 0.0;   // of what is lit: its size, and its middle
+    double most_off = 0.0, largest = 0.0;  // the middle in a cell, against the true one [cells]
+    // How much of the shadow, from a to b, lies in the cell from `at` to `at + 1`, and the middle of that
+    // part.
+    const auto dark = [](double a, double b, int at) -> std::array<double, 2> {
+      const double from = std::max(a, static_cast<double>(at)), to = std::min(b, at + 1.0);
+      return {std::max(to - from, 0.0), 0.5 * (from + to) - at - 0.5};
+    };
     for (int i = 0; i < nx; ++i) {
       m.ways.cover(straight, i, dx, dy, ny, row.c);
       for (int j = row.c.first; j < row.c.last; ++j) {
@@ -234,8 +243,19 @@ TEST_CASE("the cells of a region add up to its area", "[mic_ways]") {
         area += s;
         x += s * (i + 0.5 + static_cast<double>(row.x[at])) * static_cast<double>(dx);
         y += s * (j + 0.5 + static_cast<double>(row.y[at])) * static_cast<double>(dy);
+        const auto [wide, x_middle] = dark(0.75 * nx / 2.0, 1.15 * nx / 2.0, i);
+        const auto [high, y_middle] = dark(0.37 * ny, 0.57 * ny, j);
+        const double left = 1.0 - wide * high;
+        if (left < 0.1) continue;
+        const double right_x = -wide * high * x_middle / left, right_y = -wide * high * y_middle / left;
+        most_off = std::max({most_off, std::abs(static_cast<double>(row.x[at]) - right_x),
+                             std::abs(static_cast<double>(row.y[at]) - right_y)});
+        largest = std::max({largest, std::abs(right_x), std::abs(right_y)});
       }
     }
+    CHECK(largest > 0.24);  // the shadow's edges run through the middles of cells
+    // The four lines see an edge along y to within an eighth of a cell, and the middle moves half as far.
+    CHECK(most_off < 0.063);
     // 2 m^2 less 0.08; the shadow lies round (0.95, 0.47), so the middle of the rest moves the other way. The
     // four lines of a row see an edge along y to within an eighth of a cell.
     const double lit = 1.92;
