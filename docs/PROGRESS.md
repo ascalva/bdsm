@@ -228,6 +228,132 @@ one; pytest 1,495 passed and 4 skipped on Linux, 1,494 and 5 on the Mac.
 - Open questions: none.
 - Renders: none; a difference of 3e-12 of the peak cannot be heard.
 
+### The live piano's microphones, on the board's threads (ADR-0007, section 13) — PR #113, merged with #116
+
+The microphones that one can move (#103) hear the live piano now. Their filters get the forces on its bridges, and the threads that work ahead for the
+live board compute them in the gaps between its passes. The plug-in does not have them yet.
+
+**What** (`core/include/bdsm/`):
+- *`rt/ahead_job.hpp`*: a job can stand behind another one of the same threads. Whoever asks for either gets what the first has, and one short unit of
+  the second only when the first has nothing.
+- *`assemblies/mic_rounds.hpp`*: the filters' rounds as such a job, so that the audio thread opens it once in 64 samples and need not come by in
+  between.
+- *`assemblies/live_microphones.hpp`*: what an instrument calls, `begin_buffer()` before the piano's `process()` and `take()` after it.
+- *`Piano::set_listener()`*: somebody is told the force of every string's end on the live board after every sample, also while the piano sleeps.
+
+**Numbers,** us a sample on four threads for the strings and four for the board (M2 Pro beside other work, medians; at 48 kHz 17.2 is the limit):
+
+| | no microphone | one | four |
+| --- | --- | --- | --- |
+| at rest, dampers down | 15.7 | 16.1 | 16.1 |
+| at rest, pedal down | 11.9 | 12.4 | 12.3 |
+| the two buffers in which ten hard notes are struck, dampers | 17.4 | 17.6 | 17.7 |
+| ... pedal | 14.1 | 14.4 | 14.5 |
+
+So four microphones cost the audio thread 0.4 us. On one core they cost 7, and with three threads for the board, which leave no gaps, a blow takes 16
+to 19: with microphones one wants the fourth. All of this was measured before damped strings went by their own partials (#112), which takes some 3.5
+us off every scene with dampers.
+
+**How close:** the forces that a listener is told, given to the board written out mode by mode, make the piano's own sound to 1e-11 of the loudest.
+The filters behind the piano sound as filters that are fed with each string's end by itself, to 1e-12. On two groups of threads the bits are those of
+one.
+
+**Tests:** `test_live_microphones` (4 cases), `test_mic_rounds` (2), more in `test_ahead_job`; twelve planted defects in the jobs' order, all found.
+
+### The whole piano on the live soundboard, on two groups of threads (ADR-0012, step 4) — PR #109, merged with #116
+
+The strings stand on the live soundboard, and the whole piano plays on it in blocks. One group of threads has the strings; a second one has the
+board's modes and works ahead. It is what a plug-in can play with the large board. The plug-in's setting and the scene's key for it are not there yet.
+
+**What** (`core/include/bdsm/`):
+- *`assemblies/piano.hpp`*: `Piano<T, LiveBodyAhead>`, built from a live board's table. `bind_board_executor()` gives it the second group of threads.
+- *`junctions/cluster_blocks.hpp`*, "A body that solves": the strings' blocks on a body that finds the bridge's motion itself. What a sample does at
+  the strings' ends goes by chunks of eight keys, each of which needs no other.
+- *`junctions/cluster_chunks_job.hpp`*: a sample as two phases that threads share. First the ends, from the solution of one sample straight to the
+  inputs of the next; then the solution, on one thread, and beside it what earlier forces do later.
+- `bdsm_threads --parts live` plays it by MIDI, on a made-up board of the real one's size.
+
+**Numbers,** us a sample (the table of record with its air, 2,383 modes, 236 strings; M2 Pro beside other work, medians; at 48 kHz 17.2 is the limit):
+
+| | one core | the strings' four threads and three for the board | and four |
+| --- | --- | --- | --- |
+| at rest, dampers down | 99 | 16.6 | 15.7 |
+| at rest, pedal down | 72 | 12.7 | 12.0 |
+| the two buffers in which ten hard notes are struck, dampers | 110 | 18.5 | 17.5 |
+| ... pedal | 91 | 15.5 | 14.2 |
+| *with damped strings by their own partials (#112):* any scene | 80 | 12.7 | 12.1 |
+| ... the two buffers of a blow | | 15.2 | 14.1 |
+
+**How close:** over a second of playing, against the same piano in numbers of 32 digits, 3.5e-14 of the largest at the bridge, 3.0e-14 in the sound
+and 3.9e-14 in the forces, where the engine's own step has 1.9e-10, 2.5e-10 and 9e-11. The accuracy gate passes: the largest ratio anywhere is 0.83 of
+the engine's own error, the limit 1.1. With threads the bits are those of one thread: in whole performances on two groups that come and go, and in
+17,593 orders in which two threads can share a few samples.
+
+**Found on the way:** on x86 without a fused multiply-add the board of #107 was 1.04e-13 of the largest speed away from the board written out, and the
+test allows 1e-13. The tables of the keys' own modes above 10 kHz, and of the free speeds ahead, were stepped in doubles, and their roundings came
+back in every sample with the same sign. They are made with 32 digits now. The median error over 168 made boards fell from 3.8e-14 to 5.4e-15 there.
+
+**Tests:** `test_piano_live` (12 cases) and more in `test_grand_piano`; 40 planted defects, all found but four that change nothing.
+
+### Damped strings by their own partials (ADR-0017, step 9; point 7 of its section 8) — PR #112, merged with #116
+
+A string on which a damper lies still is a linear thing like any other: it has partials, only others than the free string's. They are found once, with
+32 digits, when the piano is built. A string that goes by them has no damper left to compute and costs what a free one costs; computing the dampers
+was two thirds of all the strings' work. It is the same step, with the felt pulling as hard as ever, in other coordinates. It is on wherever the
+strings go in blocks (`PianoSpec::own_partials`).
+
+**When.** A string goes over some blocks after its damper has come to rest. It comes back when the damper moves or the hammer is thrown. A pedal that
+is pressed needs 4.7 ms to the first damper; the strings are told at the next tick that it will get there, and come back a tenth at a time. When a
+string changes over depends on its damper and its own motion alone, so the bits are the same for any buffers and any threads.
+
+**What** (`core/include/bdsm/`):
+- *`resonators/own_partials.hpp`*: finds the partials, checks them by their sum, their product and by adding them up to the whole string, and changes
+  the coordinates both ways; `BlockOwnString` is such a string in blocks.
+- *`junctions/cluster_blocks.hpp`*: the fourth form of a string, and `felt_moves()`, the one place that decides which form a string has.
+
+**How exact.** The gate, for all 88 keys at 44.1, 48 and 96 kHz, forty starts a scene, every damped string by its own partials from the first block
+on: at most 0.53 (the bridge), 0.08 (the felts' forces), 0.13 (the microphones) and 0.50 (the state at the end) of the engine's own rounding error,
+where 1.1 is the limit. With the pedal down and up eleven times in half a second 0.44, 0.22 (the microphones) and 0.37.
+
+**What it costs,** us a sample on the simplified board (M2 Pro at 48 kHz, least times, dampers computed → own partials):
+
+| | one core | four threads |
+| --- | --- | --- |
+| eight keys held without the pedal | 23.3 → 10.4 | 7.0 → 3.5 |
+| the buffer of 128 in which they are struck | 30.5 → 18.7 | 9.8 → 7.4 |
+| the dearest such buffer after a quick press of the pedal | 27.3 → 27.8 | 8.1 → 10.5 |
+| the dearest after the pedal comes up | 28.6 → 30.4 | 8.9 → 10.0 |
+| at rest, kept awake | 25.3 → 10.3 | 7.7 → 3.4 |
+| ten hard blows without the pedal, the first 128 samples | 47.7 → 27.3 | |
+
+The tables ask for 33 MB more, and for half a second when the piano is built.
+
+**Tests:** `test_own_partials` (8 cases), `test_own_in_blocks` (9); `BM_BlockOwn`, `BM_OwnChange` and `BM_OwnPartials` are new.
+
+### The live board under the strings, its modes on threads of their own (ADR-0012, steps 3 and 4) — PR #107, merged with #116
+
+The live soundboard as what the strings stand on, and the passes over its modes on a group of threads of their own. The piano on it is #109's.
+
+**What** (`core/include/bdsm/`):
+- *`assemblies/live_body.hpp`*: finds in each sample the one motion on which the 472 ends of the strings and the board agree. It does so in the
+  board's 128 rows, because a matrix between all the ends would be too large to multiply by. Every force acts in its own sample.
+- *`assemblies/own_blocks.hpp`*: the broad modes above 10 kHz that each key has to itself, in blocks of four samples.
+- *`rt/ahead_job.hpp`*: work that is due later, done by a group of threads of its own. *`assemblies/live_pass.hpp`* and *`live_ahead.hpp`* are the
+  board's passes as such work, up to two blocks ahead.
+- *`assemblies/full_board.hpp`*: the live board written out for every string, for offline renders. `bdsmcore.FullBoard` takes the live table too.
+
+**Numbers,** us a sample (M2 Pro beside other work, the least of the runs): the passes over the board's modes take 29.5 on one core, 10.3 on three
+threads and 8.3 on four. The board under 236 strings takes 40, 48 and 55 on one core with none, one and two blocks of look-ahead; sample by sample it
+would take some 250.
+
+**How close:** the ends' speeds and the sound are those of the board written out to 7e-14 of the largest, the forces to 1.2e-13, at three sample rates
+and at the real board's size. Every sample's energy closes to 2e-15. With threads the bits are those of one, whoever comes, however late. A table made
+by the tool of #94 goes through the engine and sounds as the tool reads it, 1e-6 apart.
+
+**Tests:** `test_live_body` (7 cases), `test_live_pass` (6), `test_ahead_job` (16), `test_live_board_core.py`; 82 planted defects, all found but two
+that change nothing. Two reviews: the threads' protocol (17.8 million rounds in random orders) and the mathematics (9,000 random boards against 32
+digits).
+
 ### The microphones that one plays with, in the core, and the tool that makes their files (ADR-0007, section 13) — PR #103, #100
 
 One takes a microphone with the mouse, moves it while notes ring, and hears it move. The part of this that runs in the core is there now, and
