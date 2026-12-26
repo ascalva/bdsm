@@ -3,7 +3,9 @@
 //            the factor of assemblies/dampers.hpp that the last one sets.
 // INVARIANT: a piano turned before it plays is the piano built with those numbers, bit for bit; one turned
 //            while it plays takes them at the next throw, release or control tick, never in the middle of a
-//            hammer's flight, and its energy books stay closed; a number out of range changes nothing.
+//            hammer's flight, and its energy books stay closed; a number out of range changes nothing. All of
+//            it holds for a piano that goes sample by sample and for one in blocks, and both take a number at
+//            the same moment.
 // ENFORCED:  test: this file, in the default test run.
 // SEE:       piano.hpp ("What may be turned while it plays"); control_layer.hpp (the parameters' own rules);
 //            test_grand_piano.cpp (a host's parameters, which end in these calls); test_piano.cpp (una corda,
@@ -15,6 +17,10 @@
 // to the same instrument, a description with other numbers and a call, and the first case holds one against
 // the other. It is the strictest thing to ask, and needs no second opinion about what the numbers mean: that
 // is tested where the numbers live. The other cases look at the moment of the change.
+//
+// A piano in blocks (ADR-0017) carries its strings, felts and dampers in tables of its own, so whatever is
+// turned has to reach those as well. So the cases run both ways, but for the one that reads what the dampers
+// have applied to the cluster's strings: in blocks that is an earlier state.
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +34,7 @@
 
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
@@ -65,9 +72,10 @@ At cc(std::int64_t t, int controller, int value) {
 /// Key index of a note.
 int index_of(int note) { return note - bdsm::PianoSpec::kLowestNote; }
 
-/// The default piano with kNotes only.
-std::unique_ptr<bdsm::PianoSpec> small_piano() {
+/// The default piano with kNotes only, in blocks or sample by sample.
+std::unique_ptr<bdsm::PianoSpec> small_piano(bool blocks) {
   auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
+  spec->blocks = blocks;
   for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
     spec->keys[k].present =
         std::find(kNotes.begin(), kNotes.end(), bdsm::PianoSpec::kLowestNote + k) != kNotes.end();
@@ -87,6 +95,7 @@ struct Rig {
   explicit Rig(const bdsm::PianoSpec& spec)
       : arena(std::make_unique<bdsm::HeapArena>(bdsm::Piano<T>::required_bytes(spec))) {
     REQUIRE(piano->init(*arena, spec) == bdsm::Status::ok);
+    REQUIRE(piano->blocks_ready() == spec.blocks);
   }
   bdsm::Piano<T>* operator->() { return piano.get(); }
 
@@ -193,11 +202,14 @@ const Turn kUsual{"the usual ones", [](bdsm::PianoSpec& s) {
 // piano built with those numbers: the same samples, bit for bit, whatever it played before. And each number
 // is heard in the piece, so the comparison sees it. Method: for each of the six and for all at once, a new
 // piano of that description against one of the usual description that has played something else, is turned,
-// reset, and plays the piece; the same with the reset first; and the usual piano as the control.
+// reset, and plays the piece; the same with the reset first; and the usual piano as the control. All of it
+// sample by sample and in blocks.
 TEMPLATE_TEST_CASE("a piano turned before it plays is the one built so, bit for bit", "[piano][A9]", double,
                    float) {
   using T = TestType;
-  const auto usual = small_piano();
+  const bool blocks = GENERATE(false, true);
+  INFO("in blocks: " << blocks);
+  const auto usual = small_piano(blocks);
   REQUIRE(usual->control.pedals[0].role == bdsm::PedalRole::lift);
   Rig<T> untouched(*usual);
   untouched.play(piece(), kPiece);
@@ -230,7 +242,7 @@ TEMPLATE_TEST_CASE("a piano turned before it plays is the one built so, bit for 
 // of the key's contacts, for a host-rate key and one in sub-steps, after two shifted throws with a change of
 // the felt between them, and after an ordinary one.
 TEST_CASE("the shifted hammer's felt changes from one throw to the next", "[piano][A9][B3]") {
-  const auto spec = small_piano();
+  const auto spec = small_piano(GENERATE(false, true));
   Rig<double> rig(*spec);
   const auto softness = [&](int note) {  // the felt's force over the ordinary one's, on the last string
     const int k = index_of(note);
@@ -254,7 +266,7 @@ TEST_CASE("the shifted hammer's felt changes from one throw to the next", "[pian
 // Method: the coefficient that the cluster has taken for each string (DamperDriver::applied) against the
 // string's full one, before the tick, after it, and after a release.
 TEST_CASE("the dampers' strength acts from the next tick on", "[piano][A9][B11]") {
-  const auto spec = small_piano();
+  const auto spec = small_piano(false);
   Rig<double> rig(*spec);
   const auto share = [&](int note) {  // of the string's full coefficient
     const int s = rig->string_index(index_of(note), 0, 0);
@@ -286,11 +298,41 @@ TEST_CASE("the dampers' strength acts from the next tick on", "[piano][A9][B11]"
   CHECK(rig->dampers().blocked_strings() == 0);
 }
 
+// Claim: a piano in blocks takes each number at the moment at which one that goes sample by sample takes it.
+// Method: both play the piece, and every 370 samples, which is hardly ever a tick or a block's edge, both are
+// turned: to one of the six numbers' other values, then back, one after the other. The pressures at the first
+// microphone agree to rounding, over the loudest one. Measured on 2026-12-25: 1.6e-12 Pa apart, the loudest
+// 1.4 Pa; and 0.04 Pa apart when a change of the dampers' strength was kept from the blocks.
+TEST_CASE("a piano in blocks is turned at the same moments", "[piano][A9]") {
+  Rig<double> by_sample(*small_piano(false));
+  Rig<double> in_blocks(*small_piano(true));
+  const std::vector<At> script = piece();
+  constexpr int kStretch = 370;
+  int turned = 0;
+  for (int at = 0; at + kStretch <= kPiece; at += kStretch, ++turned) {
+    const Turn& t = kSingle[static_cast<std::size_t>(turned / 2) % std::size(kSingle)];
+    for (Rig<double>* const rig : {&by_sample, &in_blocks}) {
+      (turned % 2 == 0 ? t : kUsual).turn(*rig->piano);
+      rig->play(script, kStretch);
+    }
+    if (at > 0) CHECK(in_blocks->in_blocks());
+  }
+  double loudest = 0.0;
+  double off = 0.0;
+  for (const int part : {0, 1})
+    for (std::size_t s = 0; s < by_sample.exact[part].size(); ++s) {
+      loudest = std::max(loudest, std::fabs(by_sample.exact[part][s]));
+      off = std::max(off, std::fabs(by_sample.exact[part][s] - in_blocks.exact[part][s]));
+    }
+  INFO("off by " << off << " Pa, the loudest " << loudest << " Pa");
+  CHECK(off <= 1e-10 * loudest);
+}
+
 // Claim: a stronger damper stills its strings sooner. Method: the energy left in C3's strings 0.15 s after
 // the damper has fallen, for five strengths. Measured on 2026-12-25, at strengths 0, 0.25, 0.5, 1 and 2: 16,
 // 0.71, 0.092, 0.0023 and 0.00010 mJ, so each step leaves less than a seventh of the last.
 TEST_CASE("a stronger damper stills a string sooner", "[piano][A9]") {
-  const auto spec = small_piano();
+  const auto spec = small_piano(GENERATE(false, true));
   Rig<double> rig(*spec);
   double last = std::numeric_limits<double>::infinity();
   for (const double strength : {0.0, 0.25, 0.5, 1.0, 2.0}) {
@@ -307,7 +349,7 @@ TEST_CASE("a stronger damper stills a string sooner", "[piano][A9]") {
 // Claim: another half-pedal curve acts on a pedal that is held, with the next tick. Method: the pedal at half
 // its travel, where the usual curve has the dampers half lifted, and a curve that has them clear there.
 TEST_CASE("the half pedal's curve acts on a pedal that is held", "[piano][A9][B12]") {
-  const auto spec = small_piano();
+  const auto spec = small_piano(GENERATE(false, true));
   Rig<double> rig(*spec);
   rig.play({cc(0, 64, 64)}, 9600);
   const int d = rig->control().damper_of(36);
@@ -325,7 +367,7 @@ TEST_CASE("the half pedal's curve acts on a pedal that is held", "[piano][A9][B1
 // audited step, and every 700 samples other numbers, their extremes among them. Measured on 2026-12-25:
 // 1.8e-15 at the worst step, and 2.2e-15 J off the books of 3.5 J that went through.
 TEST_CASE("the energy books close while a piano is turned", "[piano][A9][T3]") {
-  const auto spec = small_piano();
+  const auto spec = small_piano(GENERATE(false, true));
   Rig<double> rig(*spec);
   const std::vector<At> script = piece();
   const double strengths[] = {4.0, 0.0, 1.0, 0.3, 2.0};
@@ -358,7 +400,7 @@ TEST_CASE("the energy books close while a piano is turned", "[piano][A9][T3]") {
 TEST_CASE("a piano refuses what is out of range", "[piano][A9]") {
   constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
   constexpr double kInf = std::numeric_limits<double>::infinity();
-  const auto spec = small_piano();
+  const auto spec = small_piano(GENERATE(false, true));
   Rig<double> asked(*spec);
   Rig<double> left_alone(*spec);
   asked.play(piece(), 3000);

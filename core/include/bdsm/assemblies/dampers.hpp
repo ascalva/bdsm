@@ -287,6 +287,11 @@ class DamperDriver {
   [[nodiscard]] double applied(int string) const noexcept {
     return driven(string) ? applied_[static_cast<std::size_t>(string)] : 0.0;
   }
+  /// The coefficient that its damper's last set_engagement asked for [kg/s], which it has once its commit has
+  /// run: for whoever carries the string's motion elsewhere meanwhile (the piano in blocks).
+  [[nodiscard]] double wanted(int string) const noexcept BDSM_NONBLOCKING {
+    return string >= 0 && string < n_strings_ ? target_[static_cast<std::size_t>(string)] : 0.0;
+  }
   /// Commits the hook made (each sets one string's dashpot), and those of them whose
   /// set_dashpot refused the c (the string could not take it any more at the tick: it is then
   /// blocked from the next frame on, not staged again at every tick).

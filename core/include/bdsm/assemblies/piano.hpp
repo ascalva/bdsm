@@ -1422,7 +1422,7 @@ class Piano {
     // What the cluster has to know if the motion comes back to it while the hammer flies.
     for (int i = 0; i < u; ++i) {
       key.away[i] = i < missed;
-      if (una_corda != key.soft)
+      if (una_corda || key.soft)
         (void)contacts_of(k).set_contact_law(key.contact[i], una_corda ? key.soft_law : key.law);
     }
     key.soft = una_corda;
@@ -1443,7 +1443,7 @@ class Piano {
     for (int d = 0; d < n; ++d) {
       const int k = spec_.control.damper_key[d] - kLowestNote;
       (void)dampers_.set_engagement(d, held_[k] ? 0.0 : f.engagement[d]);
-      if (blocks_.inside()) set_felts_in_blocks(d, k);
+      if (blocks_.inside()) set_felts_in_blocks(k);
     }
     if (has_case_ && spec_.pedal_lyre) land_pedals(f);
     if (!asleep_ && spec_.sleep && --look_in_ <= 0) look();
@@ -1451,13 +1451,13 @@ class Piano {
     if (asleep_) (void)cluster_.apply_host_updates();
   }
 
-  /// Damper d's strength as the driver now has it, on the strings of its key k, for the block that begins at
+  /// Key k's damper as strong as its driver now has it, on each of its strings, for the block that begins at
   /// this tick. (The cluster has it staged, and takes it when the motion comes back: leave_blocks.)
-  void set_felts_in_blocks(int d, int k) noexcept BDSM_NONBLOCKING {
+  void set_felts_in_blocks(int k) noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < unison(k); ++i)
       for (int pol = 0; pol < kPolarizations; ++pol) {
         const int s = keys_[k].string[i][pol];
-        (void)blocks_.set_damper(s, dampers_.engagement(d) * dampers_.full(s));
+        (void)blocks_.set_damper(s, dampers_.wanted(s));
       }
   }
 
