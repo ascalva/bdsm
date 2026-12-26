@@ -10,9 +10,8 @@
 //            the last has the piano's sleep off: what is timed is the step.
 // ENFORCED:  by nothing here; the piano's correctness is test_piano.cpp's.
 // SEE:       piano.hpp; junctions/cluster_blocks.hpp (strings in blocks); bdsm_threads/loads.hpp (PianoLoad:
-// the piano on several threads); bench_core.cpp
-//            (BM_BridgeKey, one key); bench_dampers.cpp (BM_DamperTypical, the strings and the board alone);
-//            substep_table.hpp (the selection rule);
+//            the piano on several threads); bench_core.cpp (BM_BridgeKey, one key); bench_dampers.cpp
+//            (BM_DamperTypical, the strings and the board alone); substep_table.hpp (the selection rule);
 //            docs/PROGRESS.md (the measured numbers).
 //
 //   BM_Piano<T>/v, one iteration = one block of 32 samples (v = 4: the 12 blocks of 8 ms):
@@ -36,10 +35,9 @@
 //     v = 3  the same ten while the pedal goes up and down without a rest, 43 ms a way: every damper presses
 //            otherwise in every tick.
 //   BM_PianoBlows/b/c/n/p: ten keys struck together at velocity 127, the first n samples after it (128 or
-//            384), b as above,
-//            with the pedal down (p = 1) or up, when the dampers lie on all other strings; the 50 ms up to
-//            the next blow are untimed. c, the keys: ten_keys.hpp, where BM_BlockKeys (bench_blocks.cpp) has
-//            them too: the same blows by themselves, in blocks.
+//            384), b as above, with the pedal down (p = 1) or up, when the dampers lie on all other strings;
+//            the 50 ms up to the next blow are untimed. c, the keys: ten_keys.hpp, where BM_BlockKeys
+//            (bench_blocks.cpp) has them too: the same blows by themselves, in blocks.
 //   BM_PianoTolerance/d/v: v = 0, 1 or 4 as above, the sub-steps of every key chosen for a tolerance of d
 //            tenths of a decibel (substep_count; the piano's own is 10, kSubstepDefaultTolDb).
 //

@@ -923,8 +923,8 @@ TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals
   plays_without_allocating(piano.get());
 }
 
-// The same playing with the strings in blocks wherever nothing strikes: into the blocks, out of them, and all
-// that the piano tells of itself meanwhile.
+// The same playing with the strings in blocks: into them, out of them with hammers in flight and without, and
+// all that the piano tells of itself meanwhile.
 TEST_CASE("T5 no allocation in the piano with its strings in blocks", "[rt][T5][piano][blocks]") {
   const auto spec = four_keys();
   spec->blocks = true;
@@ -935,6 +935,7 @@ TEST_CASE("T5 no allocation in the piano with its strings in blocks", "[rt][T5][
   plays_without_allocating(piano.get());
   // A note, its hammer caught, and then calm: buffers that end inside a block, a pedal that moves every
   // damper, an audit, the queries that have to look inside a block, and the way out of the middle of one.
+  // Then blows: the hammers handed back while they fly, taken in again, one of them thrown again.
   std::vector<float> l(480), r(480);
   bdsm::TimedMidi pedal;
   pedal.size = 3;
@@ -951,11 +952,24 @@ TEST_CASE("T5 no allocation in the piano with its strings in blocks", "[rt][T5][
   const double energy = piano->energy() + piano->key_energy(piano->key_of(64));
   piano->process<false>(nullptr, 0, l.data(), r.data(), 480);
   piano->leave_blocks();
+  const bool outside = !piano->in_blocks();
+  bdsm::TimedMidi blow;
+  blow.size = 3;
+  blow.bytes[0] = 0x90, blow.bytes[1] = 64, blow.bytes[2] = 100;
+  piano->process<false>(nullptr, 0, l.data(), r.data(), 64);
+  for (int b = 0; b < 3; ++b) {
+    blow.offset = 3 + 7 * b;
+    piano->process<false>(&blow, 1, l.data(), r.data(), 45);
+    if (b == 1) piano->leave_blocks();
+    piano->process<true>(nullptr, 0, l.data(), r.data(), 45);
+  }
+  const bool again = piano->in_blocks();
   g_watch = false;
   CHECK(g_allocs.load() == 0);
   CHECK(inside);
   CHECK(energy > 0.0);
-  CHECK_FALSE(piano->in_blocks());
+  CHECK(outside);
+  CHECK(again);
 }
 
 // The same playing on a full board, where the bridge has a place for each string: other sizes, the same
