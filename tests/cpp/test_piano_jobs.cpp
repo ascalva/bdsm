@@ -840,21 +840,27 @@ const std::vector<At>& two_blows() {
   return script;
 }
 
-/// A hammer that is caught while another one is on its strings: the two blows, laid so that the catch comes
-/// after the last sample but one of a block, and the sample after which it comes.
+/// A hammer that is caught while another one is on its strings: two blows, laid so that the first hammer's
+/// catch comes after the last sample but one of a block; and the sample after which it comes. The first is a
+/// key at the host's rate, whose hammer is heard to land.
 std::pair<std::vector<At>, int> caught_before_an_edge(const bdsm::PianoSpec& spec) {
   Twin<double> p(*serial_of(spec), 1);
-  const int high = p->key_of(84), low = p->key_of(48);
-  for (int d = 0; d < bdsm::kControlPeriod; ++d) {
-    const std::vector<At> script = {on(d, 84, 110), on(d + 110, 48, 110)};
+  const int first = p->key_of(48), second = p->key_of(84);
+  // The sample after which the first hammer is caught, and whether the other one flies then.
+  const auto play_to_the_catch = [&](const std::vector<At>& script) -> std::pair<int, bool> {
     p->reset();
-    for (int s = 0; s < 600; ++s) {
-      const bool flew = p->in_flight(high);
+    for (int s = 0; s < 4000; ++s) {
+      const bool flew = p->in_flight(first);
       p.call<true>(script, 0, 1, Asked{});
-      if (!flew || p->in_flight(high)) continue;
-      if (s % bdsm::kControlPeriod == 14 && p->in_flight(low)) return {script, s};
-      break;
+      if (flew && !p->in_flight(first)) return {s, p->in_flight(second)};
     }
+    return {0, false};
+  };
+  const int flight = play_to_the_catch({on(0, 48, 110)}).first;
+  for (int d = 0; d < bdsm::kControlPeriod; ++d) {
+    const std::vector<At> script = {on(d, 48, 110), on(d + flight - 20, 84, 110)};
+    const auto [at, other] = play_to_the_catch(script);
+    if (at % bdsm::kControlPeriod == 14 && other) return {script, at};
   }
   return {{}, 0};
 }

@@ -313,8 +313,8 @@ struct OwnedPiano {
 // ===========================================================================================================
 
 /// From the engine's state, 40 times in each scene: the blocks are nowhere farther from the exact step than
-/// the engine. (Measured on 2026-12-25, whole piano, 48 kHz: 0.3 to 0.6 of its distance for the bridge, 0.1
-/// for the microphones, 0.2 to 0.5 for the state.)
+/// the engine. (Measured on 2026-12-25, whole piano, 44.1 to 96 kHz: 0.1 to 0.6 of its distance for the
+/// bridge, 0.1 for the microphones, at most 0.4 for the state.)
 TEST_CASE("Strings in blocks pass the gate", "[blocks][gate]") {
   Rule rule;
   if (!kFull) rule.starts = 2;
@@ -720,6 +720,12 @@ TEST_CASE("A small cluster in blocks goes as it does step by step", "[blocks]") 
 /// strikes.
 struct SmallKey {
   static constexpr double kFs = 48000.0;
+  // String c of the key in direction t is number 2 c + t; the fifth is the other one.
+  static constexpr std::array<double, 5> kF0{196.0, 196.3, 195.6, 196.1, 294.0};  ///< [Hz]
+  static constexpr std::array<int, 5> kRow{0, 2, 0, 1, 0};                        ///< where each stands
+  static constexpr std::array<double, 5> kWeight{0.7, 1.0, -0.4, 1.0, 1.0};       ///< and by what weight
+  /// How fast a felt closes per speed of its string in either direction (cos and sin of 0.12).
+  static constexpr std::array<double, 2> kShare{-0.9928086358538663, -0.11971220728891936};
   bdsmtest::OwnedBank<double> board{6, 3, kFs}, hammer{1, 1, kFs};
   std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> strings;
   bdsmtest::OwnedCluster<double> owned;
@@ -751,26 +757,20 @@ struct SmallKey {
     hammer.bank.prepare();
     bdsm::Cluster<double>& c = owned.cluster;
     const int ib = c.add_bank(&board.bank), ih = c.add_bank(&hammer.bank);
-    // f0, row and weight: string c of the key in direction t is number 2 c + t.
-    const struct {
-      double f0;
-      int row;
-      double weight;
-    } plan[5] = {{196.0, 0, 0.7}, {196.3, 2, 1.0}, {195.6, 0, -0.4}, {196.1, 1, 1.0}, {294.0, 0, 1.0}};
-    for (const auto& [f0, row, weight] : plan) {
+    for (std::size_t s = 0; s < 5; ++s) {
       bdsm::StringPhysics p;
       p.length_m = 0.6, p.core_diameter_m = 1.0e-3;
-      p.tension_n = bdsm::string_tension_for_f0(p, f0);
+      p.tension_n = bdsm::string_tension_for_f0(p, kF0[s]);
       strings.push_back(
           std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_bank_modes(p, kFs), 1, kFs));
       const double strike[1] = {0.12};
       REQUIRE(bdsm::configure_cb_string(strings.back()->str, p, strike, kFs) == Status::ok);
-      REQUIRE(c.add_string(&strings.back()->str, ib, row, weight) >= 0);
+      REQUIRE(c.add_string(&strings.back()->str, ib, kRow[s], kWeight[s]) >= 0);
     }
     for (int u = 0; u < 2; ++u) {
       const bdsm::Term on[3] = {{c.bank_port(ih, 0), 1.0},
-                                {c.string_port(2 * u, 0), -std::cos(0.12)},
-                                {c.string_port(2 * u + 1, 0), -std::sin(0.12)}};
+                                {c.string_port(2 * u, 0), kShare[0]},
+                                {c.string_port(2 * u + 1, 0), kShare[1]}};
       REQUIRE(c.add_contact(on, felt) == u);
     }
     REQUIRE(c.prepare() == Status::ok);
@@ -866,6 +866,46 @@ TEST_CASE("A hammer strikes in a small cluster as it does step by step", "[block
   b.blocks.run(64, beside);
   CHECK(off < 1e-11 * most);
   CHECK(std::fabs(b.blocks.hammer_speed(0) - a.hammer.bank.velocity(0)) < 1e-11);
+}
+
+/// By how much farther a felt hangs from one of its strings than from the next is given by the plan. After a
+/// thousand blows it is still that number, but for the rounding of the strings' places: what the sums of a
+/// flight have rounded in the two distances is gone with it. (Handed on from blow to blow it was a random
+/// walk, 6e-16 m here. The minute of playing above showed it, on 2026-12-25: its errors grew with the root
+/// of the time.)
+TEST_CASE("A thousand blows leave the felts as far from their strings as the plan has them", "[blocks]") {
+  SmallKey key;
+  auto& blocks = key.blocks;
+  const bdsm::Cluster<double>& cluster = key.owned.cluster;
+  const bdsm::CBString<double>& string = key.strings[0]->str;
+  // How far felt u would be closed with its two strings at 0.
+  const auto apart = [&](int u) {
+    double strings = 0.0;
+    for (int t = 0; t < 2; ++t) {
+      const bdsm::BlockPartials& partials = blocks.string(2 * u + t);
+      double x =
+          string.psi(0) * SmallKey::kWeight[at(2 * u + t)] * blocks.row_place(SmallKey::kRow[at(2 * u + t)]);
+      for (int n = 0; n < partials.partials(); ++n)
+        x = std::fma(key.strings[at(2 * u + t)]->str.bank().weight(0, n), partials.position(n), x);
+      strings = std::fma(SmallKey::kShare[at(t)], x, strings);
+    }
+    return blocks.compression(cluster, u) - strings;
+  };
+  REQUIRE(blocks.enter());
+  blocks.run(16, [](int) noexcept {});
+  blocks.settle();
+  const double plan = apart(1) - apart(0);
+  CHECK(std::fabs(plan + 0.001) < 1e-9);
+  for (int blow = 0; blow < (kFull ? 1000 : 50); ++blow) {
+    blocks.strike(0, 0.5 + 0.01 * (blow * 37 % 150), 0, key.felt);
+    int samples = 0;
+    for (; !blocks.clear(0, 1e-3) && samples < 4800; ++samples) blocks.run(1, [](int) noexcept {});
+    REQUIRE(samples < 4800);
+    (void)blocks.hold(0);
+    blocks.run(32 - blocks.position(), [](int) noexcept {});
+  }
+  blocks.settle();
+  CHECK(std::fabs(apart(1) - apart(0) - plan) < 1e-17);
 }
 
 /// What blocks cannot take is refused at plan time, and then nothing is ready; a hammer on its way that
@@ -1234,21 +1274,25 @@ TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[bl
   CHECK((a.board[1] == b.board[1]));
 }
 
-/// A reset with a hammer in the air: its key's strings stand in a block of their own that nobody closes any
-/// more. The next blow on that key, inside a block and on strings that ring along under their damper, finds
-/// the damper on them all the same, and the piano gives a new one's bits. (Found on 2026-12-25 by playing a
-/// performance twice.)
+/// The same with a hammer in the air, before, in and behind its contact: the strings of its key then stand in
+/// the middle of a block of their own that nobody closes any more. The next blow on that key, inside a block
+/// and on strings that ring along under their damper, must find the damper on them in the samples before it,
+/// and the piano gives a new one's bits. (Found by the pools session on 2026-12-25, by playing a performance
+/// twice: the damper was refused, because the table was still at the block from before the reset.)
 TEST_CASE("A reset with a hammer in the air leaves nothing behind in the blocks", "[blocks][piano]") {
   const bdsm::PianoSpec spec = with_blocks(piano_of({48, 60}));
   OwnedPiano used(spec), fresh(spec);
-  const int in_the_air = GENERATE(5, 40, 150);  // samples after the blow: before, in and behind the contact
-  CAPTURE(in_the_air);
+  const int in_the_air = GENERATE(5, 40, 150);  // samples since the blow
+  const bool sound_off = GENERATE(false, true);
+  CAPTURE(in_the_air, sound_off);
   (void)play(*used.piano, {note_on(103, 60, 100)}, 103 + in_the_air);
-  REQUIRE(used->in_blocks());
+  REQUIRE(used->in_flight(used->key_of(60)));
+  if (sound_off) used->clear();
   used->reset();
   const std::vector<Event> notes{note_on(0, 48, 110), note_on(1609, 60, 100), note_off(2400, 60)};
-  const Played a = play(*used.piano, notes, 6400), b = play(*fresh.piano, notes, 6400);
-  CHECK(b.in_blocks == 6400);
+  const int n = kFull ? 6400 : 2400;
+  const Played a = play(*used.piano, notes, n), b = play(*fresh.piano, notes, n);
+  CHECK(b.in_blocks == n);
   CHECK((a.board[0] == b.board[0]));
   CHECK((a.board[1] == b.board[1]));
 }
