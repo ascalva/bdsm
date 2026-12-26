@@ -360,7 +360,7 @@ TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
     REQUIRE(player.ready());
     play_lead(player, scene, 1);
     PianoBlocks& blocks = blocks_of(player);
-    blocks.leave();  // the lead may have ended in blocks
+    piano_in(player).leave_blocks();  // the lead may have ended in blocks, under dampers that moved
     REQUIRE(blocks.enter());
     const double first = blocks.energy();
     double lost = 0.0, balance = 0.0, by_string = 0.0, pushes = 0.0, apart = 0.0;
@@ -401,7 +401,7 @@ TEST_CASE("Asking, auditing and cutting change no bit", "[blocks][audit]") {
   for (Player* p : {&a, &b}) {
     play_lead(*p, scene, 2);
     PianoBlocks& blocks = blocks_of(*p);
-    blocks.leave();
+    piano_in(*p).leave_blocks();
     REQUIRE(blocks.enter());
     const auto keep = [&](int) noexcept {
       for (int r = 0; r < blocks.rows(); ++r) speeds[p == &b].push_back(blocks.row_speed(r));
@@ -434,7 +434,7 @@ TEST_CASE("The strings' ends never drift from the bridge", "[blocks]") {
   const Scene scene = ringing(kKeys, 48000.0);
   play_lead(player, scene, 0);
   PianoBlocks& blocks = blocks_of(player);
-  blocks.leave();
+  piano_in(player).leave_blocks();
   REQUIRE(blocks.enter());
   const auto& body = blocks.body();
   std::vector<dd> sum;
@@ -578,6 +578,14 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
     CHECK_FALSE(c.blocks.enter());
     CHECK_FALSE(c.blocks.inside());
     c.near.bank.set_state(0, 0.0, 0.0);
+    CHECK(c.blocks.enter());
+  }
+  SECTION("a change of a string that waits for the next step") {
+    SmallCluster c;
+    REQUIRE(c.in_blocks() == Status::ok);
+    REQUIRE(c.owned.cluster.stage_string_update(0) == Status::ok);
+    CHECK_FALSE(c.blocks.enter());
+    REQUIRE(c.owned.cluster.apply_host_updates() == Status::ok);
     CHECK(c.blocks.enter());
   }
   SECTION("a hammer that a spring will throw") {
@@ -736,6 +744,28 @@ TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[bl
   CHECK(b.in_blocks > 0);
   CHECK((a.board[0] == b.board[0]));
   CHECK((a.board[1] == b.board[1]));
+}
+
+/// clear() and reset() bring back a piano whose motion is no longer made of numbers (piano.hpp promises it),
+/// from blocks as well, whose tables have places behind the last partial that nobody would think of. (Found
+/// by a review on 2026-12-25.)
+TEST_CASE("A piano in blocks is healed of a state that is no number", "[blocks][piano]") {
+  const bool reset = GENERATE(false, true);
+  OwnedPiano p(with_blocks(piano_of({48, 60})));
+  const std::vector<Event> note{note_on(0, 60, 100)};
+  (void)play(*p.piano, note, 9600);
+  p->leave_blocks();
+  auto& bank = const_cast<bdsm::ModalBank<double>&>(p->string(p->key_of(60), 0, 0).bank());
+  bank.set_state(0, std::nan(""), 0.0);
+  (void)play(*p.piano, {}, 64);
+  REQUIRE(p->in_blocks());
+  REQUIRE(std::isnan(p->energy()));
+  reset ? p->reset() : p->clear();
+  CHECK(p->energy() == 0.0);
+  const Played again = play(*p.piano, note, 9600);
+  CHECK(again.in_blocks > 0);
+  CHECK(std::all_of(again.board[0].begin(), again.board[0].end(), [](double x) { return std::isfinite(x); }));
+  CHECK(p->energy() > 0.0);
 }
 
 /// Below 44.1 kHz not every damper keeps its touches. Such a piano is built all the same and goes sample by
