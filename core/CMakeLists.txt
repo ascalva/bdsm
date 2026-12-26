@@ -32,7 +32,7 @@ add_library(bdsm::core ALIAS bdsm_core)
 # Nor are the tables of strings in blocks (block_tables.hpp), which only the piano will use.
 if(NOT BDSM_EMBEDDED)
   target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/data/unison_table_data.cpp)
-  target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp)
+  target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp src/resonators/block_touch.cpp)
 endif()
 
 target_include_directories(bdsm_core PUBLIC
