@@ -66,6 +66,15 @@
 // first use, so their page faults, and ThreadSanitizer's system calls, in a region are their own:
 // exact_syscalls() and exact_faults() say which builds count only the code under test.
 //
+// Linux's own page faults. The kernel moves pages of memory from place to place to make room for large ones,
+// and takes pages back when memory runs short. The next use of such a page faults, in whatever thread that
+// is, though the thread did nothing wrong. On 26 December 2026 BDSM Piano's blocks were run again and again
+// on GitHub's machine, and the kernel's books read before and after each instance. Of the 110 instances in
+// which it had moved nothing none had a fault. Of 124 in which it had, with the page cache full, 9 had some;
+// and of 48 with the kernel told to compact its memory all the time, 27. So a test that finds a fault asks
+// pages_moved() whether it may have been the kernel's, and looks at another instance if so
+// (realtime_pool_fixture.hpp's run_rt_instances).
+//
 // The tests' names carry the label P1.1a, the step of ADR-0003's plan that built the probe.
 #include <array>
 #include <atomic>
@@ -122,6 +131,11 @@ struct ThreadCounts {
            parks_in_region == 0 && extra_wakes == 0 && extra_parks == 0;
   }
 };
+
+/// How many pages of memory Linux has moved or taken back since it started, by its own books (/proc/vmstat):
+/// the overview says why a test wants to know. 0 on a system that keeps no such books. It reads a file, so
+/// not in a region.
+[[nodiscard]] std::uint64_t pages_moved();
 
 /// The task-wide counts over the windows (macOS), less each window's calibrated baseline.
 struct WindowCounts {

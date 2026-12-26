@@ -917,6 +917,7 @@ void plays_without_allocating(bdsm::Piano<bdsm::sample_t>* piano) {
 TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals, audit, clear, reset, sleep",
           "[rt][T5][piano]") {
   const auto spec = four_keys();
+  spec->blocks = false;  // sample by sample; the next case is the piano as it comes
   bdsm::HeapArena arena(bdsm::Piano<bdsm::sample_t>::required_bytes(*spec));
   auto piano = std::make_unique<bdsm::Piano<bdsm::sample_t>>();
   REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
@@ -927,7 +928,6 @@ TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals
 // all that the piano tells of itself meanwhile.
 TEST_CASE("T5 no allocation in the piano with its strings in blocks", "[rt][T5][piano][blocks]") {
   const auto spec = four_keys();
-  spec->blocks = true;
   bdsm::HeapArena arena(bdsm::Piano<bdsm::sample_t>::required_bytes(*spec));
   auto piano = std::make_unique<bdsm::Piano<bdsm::sample_t>>();
   REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
