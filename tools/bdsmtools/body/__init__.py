@@ -1,0 +1,18 @@
+# -- Body / Package: a piano's body, computed from its shape and its wood --------------------------
+# OBJECT:    the body of a piano, computed from its shape and its wood: the soundboard with its ribs
+#            and bridges, cut into triangles, and every mode of it (ADR-0010).
+# INVARIANT: none of its own; it exists so that its parts have a name.
+# ENFORCED:  structural (no code).
+# SEE:       wood.py, layers.py, stack.py (what a square meter of a board resists and weighs);
+#            triangle.py (what moves in the plane); ADR-0010; docs/CODE-DOCS.md.
+"""A piano's body by finite elements.
+
+A soundboard is a thin panel with ribs glued under it and bridges on top. How it moves is decided by
+its shape and its woods alone, so its modes can be calculated: at which frequencies it likes to
+vibrate, in which shapes, and what each of them loses. That goes in steps, one file each:
+
+    wood.py       how stiff wood is, along the grain and across, and what it loses
+    layers.py     what a square meter of a pile of layers resists and weighs
+    stack.py      the pile at one place of a soundboard: bridge, panel, rib
+    triangle.py   polynomials on a triangle, and the integrals of their products
+"""
