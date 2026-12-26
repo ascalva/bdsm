@@ -360,7 +360,7 @@ TEST_CASE("Audited samples close their energy balance", "[blocks][audit]") {
     REQUIRE(player.ready());
     play_lead(player, scene, 1);
     PianoBlocks& blocks = blocks_of(player);
-    blocks.leave();  // the lead may have ended in blocks
+    piano_in(player).leave_blocks();  // the lead may have ended in blocks, under dampers that moved
     REQUIRE(blocks.enter());
     const double first = blocks.energy();
     double lost = 0.0, balance = 0.0, by_string = 0.0, pushes = 0.0, apart = 0.0;
@@ -401,7 +401,7 @@ TEST_CASE("Asking, auditing and cutting change no bit", "[blocks][audit]") {
   for (Player* p : {&a, &b}) {
     play_lead(*p, scene, 2);
     PianoBlocks& blocks = blocks_of(*p);
-    blocks.leave();
+    piano_in(*p).leave_blocks();
     REQUIRE(blocks.enter());
     const auto keep = [&](int) noexcept {
       for (int r = 0; r < blocks.rows(); ++r) speeds[p == &b].push_back(blocks.row_speed(r));
@@ -434,7 +434,7 @@ TEST_CASE("The strings' ends never drift from the bridge", "[blocks]") {
   const Scene scene = ringing(kKeys, 48000.0);
   play_lead(player, scene, 0);
   PianoBlocks& blocks = blocks_of(player);
-  blocks.leave();
+  piano_in(player).leave_blocks();
   REQUIRE(blocks.enter());
   const auto& body = blocks.body();
   std::vector<dd> sum;
