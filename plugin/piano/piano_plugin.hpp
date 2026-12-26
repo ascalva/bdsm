@@ -41,8 +41,10 @@
 //   set_mics()     kept for the project; given to the engine at once, or if a prepare is under way then by
 //                  the timer's next look
 
+#include <array>
 #include <cstddef>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -61,6 +63,8 @@ namespace bdsm::plugin::piano {
 class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
  public:
   using Processor<bdsm::engine::GrandPiano>::Processor;
+  /// The timer first: on_look() and choose_plan() use what goes next.
+  ~GrandProcessor() override { end_watch(); }
   /// The live board's table from this file, whatever the environment and the build say (tests).
   void set_live_board_file(const juce::File& file) { board_file_ = file; }
   /// The microphones' files from this folder, whatever the environment says (tests).
@@ -71,9 +75,19 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   void set_mics(const MicSetup& setup);
   /// The project's microphones.
   [[nodiscard]] MicSetup mics() const;
-  /// Four movable microphones hear the piano now: not on the simplified board, nor without their files. For
-  /// the message thread.
-  [[nodiscard]] bool has_mics() noexcept { return concrete_engine().microphones() != nullptr; }
+  /// Four movable microphones hear the piano now: not on the simplified board, nor without their files, nor
+  /// while a prepare is under way. Any thread but the audio thread.
+  [[nodiscard]] bool has_mics();
+  /// Where microphone `mic` is heard now, as far as the audio thread has said; nothing before the first
+  /// block with it. For the message thread.
+  [[nodiscard]] std::optional<output::MicHeard> heard(int mic);
+  /// The nearest place to `place` at which a microphone may be; the same place while there is nobody to ask.
+  /// Any thread but the audio thread.
+  [[nodiscard]] output::Vec3 allowed(output::Vec3 place);
+  /// What plays, and why not more: a line for a window. Any thread but the audio thread.
+  [[nodiscard]] std::string what_plays() const;
+  /// The piano's own window (piano_editor.hpp).
+  juce::AudioProcessorEditor* createEditor() override;
 
  protected:
   /// The parameter `soundboard`, turned into a table for the engine or none, and the microphones' files for
@@ -83,8 +97,8 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// The live board without microphones, if the engine refused them; the simplified board, if it refused
   /// that.
   std::string choose_simpler_plan() override;
-  /// The microphones' helpers leave.
-  void engine_goes() override { helpers_.stop(); }
+  /// The microphones' helpers leave, and what was heard is no longer.
+  void engine_goes() override { helpers_.stop(), heard_ = {}; }
   /// The project's microphones to the engine, and with time enough their filters made and the helpers back.
   void engine_comes(bool ordinary) override;
   /// Microphones that a prepare kept from the engine, and helpers that it could not start.
@@ -101,15 +115,19 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   [[nodiscard]] juce::File mic_folder() const;
   /// The project's microphones to the engine, and the helpers told. Between prepares.
   void give_mics();
+  /// `line` is what plays now; returned as well.
+  std::string plays(std::string line);
 
   juce::File board_file_;          ///< set_live_board_file(); none: the environment's or the built-in one
   juce::File mic_folder_;          ///< set_mic_folder(); none: the environment's or the user's
   std::vector<std::byte> board_;   ///< the live board's table, for as long as the engine may read it
   MicFiles mic_files_;             ///< its microphones' files, likewise
-  mutable std::mutex mics_mutex_;  ///< for the two below; the audio thread never takes it
+  mutable std::mutex mics_mutex_;  ///< for the three below; the audio thread never takes it
   MicSetup mics_;                  ///< the project's microphones
   bool mics_wait_ = false;         ///< the engine doesn't know of them yet
-  MicHelpers helpers_;             ///< last: they leave the engine before anything of this goes
+  std::string plays_;              ///< what_plays()
+  std::array<std::optional<output::MicHeard>, engine::MicRig::kMics> heard_{};  ///< between prepares
+  MicHelpers helpers_;  ///< last: they leave the engine before anything of this goes
 };
 
 #if defined(BDSM_PIANO_GRAND)

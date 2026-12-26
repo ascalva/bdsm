@@ -306,7 +306,8 @@ double apart(const Stereo& a, const Stereo& b, std::size_t from = 0) {
 // ===========================================================================================================
 
 // Claim: the usual rig is ADR-0007's: small omnis, two over the hammers looking down, two in the audience
-// looking at the middle of the board; all on, the nearest heard first; and every place may be taken.
+// looking at the middle of the board; all on, the nearest heard first; and every place of the list may be
+// taken.
 TEST_CASE("grand microphones: the usual rig", "[grand_piano][mics]") {
   const MicRig rig = usual_rig();
   CHECK(rig.travel == MicTravel::nearest_first);
@@ -320,8 +321,15 @@ TEST_CASE("grand microphones: the usual rig", "[grand_piano][mics]") {
     const Vec3 to = rig.stand[m].at.place + rig.stand[m].at.aim;
     CHECK(bdsm::output::length(to - Vec3{1.05, 0.725, 0.0}) < 1e-12);
   }
+  // The listed spots, too: a microphone may stand at each of them, and looks where it says.
   const std::unique_ptr<GrandPiano> grand = with_microphones();
-  for (const auto& s : rig.stand) CHECK(grand->microphones()->allowed(s.at.place) == s.at.place);
+  for (int spot = 0; spot < bdsm::engine::kMicSpots; ++spot)
+    for (const int side : {-1, 0, 1}) {
+      const auto there = bdsm::engine::place_at(static_cast<bdsm::engine::MicSpot>(spot), side);
+      CAPTURE(spot, side);
+      CHECK(grand->microphones()->allowed(there.place) == there.place);
+      CHECK(bdsm::output::length(there.aim) > 0.5);
+    }
 }
 
 // Claim: what comes out is the sum of the overview: for each microphone the board through its own filter and

@@ -15,8 +15,8 @@
 //
 //   "microphones": {
 //     "travel": "nearest first",            or "real", "aligned"
-//     "linked": [true, true],               the pairs a and b: whether the two move together in the window
-//     "a1": {"place_m": [0.45, 0.65, 0.28], in the piano's frame (mic_rig.hpp)
+//     "linked": [true, true],               the pairs a and b: whether a hand in the window has the two at
+//     once "a1": {"place_m": [0.45, 0.65, 0.28], in the piano's frame (mic_rig.hpp)
 //            "aim": [0.0, 0.0, -1.0],       the way it points, of any length but zero
 //            "kind": "small omni",          or another of kMicKindNames
 //            "pressure": 1.0,               for the kind "ideal": 1 an omni, 0.5 a cardioid, 0 a figure-8
@@ -27,6 +27,7 @@
 // Level, pan, trim and mute are parameters, and stand in "params" with the others.
 
 #include <array>
+#include <cstddef>
 #include <string_view>
 
 #include <juce_core/juce_core.h>
@@ -48,8 +49,28 @@ inline constexpr std::array<std::string_view, engine::MicRig::kMics> kMicNames{"
 
 /// The microphones of a project.
 struct MicSetup {
-  engine::MicRig rig = engine::usual_rig();                        ///< where they stand, and what they are
-  std::array<bool, engine::MicRig::kMics / 2> linked{true, true};  ///< the pairs that move together
+  engine::MicRig rig = engine::usual_rig();  ///< where they stand, and what they are
+  /// The pairs whose two microphones move, turn and change their kind together (ADR-0007 6).
+  std::array<bool, engine::MicRig::kMics / 2> linked{true, true};
+
+  /// Microphone `mic` is linked with its partner, mic ^ 1.
+  [[nodiscard]] constexpr bool is_linked(int mic) const noexcept {
+    return linked[static_cast<std::size_t>(mic / 2)];
+  }
+  /// Microphone `mic`.
+  [[nodiscard]] constexpr engine::MicStand& stand(int mic) noexcept {
+    return rig.stand[static_cast<std::size_t>(mic)];
+  }
+  /// The same, to read.
+  [[nodiscard]] constexpr const engine::MicStand& stand(int mic) const noexcept {
+    return rig.stand[static_cast<std::size_t>(mic)];
+  }
+  /// f(stand, m) for microphone `mic`, and for its partner if they are linked.
+  template <class F>
+  constexpr void both(int mic, F&& f) {
+    f(stand(mic), mic);
+    if (is_linked(mic)) f(stand(mic ^ 1), mic ^ 1);
+  }
 
   /// Whether nothing differs.
   friend constexpr bool operator==(const MicSetup&, const MicSetup&) noexcept = default;
