@@ -372,7 +372,9 @@ def test_air_that_is_not_the_recipes_or_the_boards_is_refused(made, tmp_path):
 
 
 def test_the_command(made, tmp_path, monkeypatch, capsys):
-    """It writes the table, a file beside it with the motion, and does not compute it twice."""
+    """It writes the table, a file beside it with the motion, and does not compute it twice. The
+    numbers are those of the fixture's run, but not to the last bit: the solver's threads add up in
+    any order."""
     slices, _, whole, motion = made
     monkeypatch.setattr(table, "MESHES", COARSE)
     call = [str(tmp_path), "grand_274", "--slices", str(slices), "--face"]
@@ -381,9 +383,11 @@ def test_the_command(made, tmp_path, monkeypatch, capsys):
     assert path.name.startswith("board-grand_274-0.42k-")
     written = mode_table.read(path)
     for name, array in whole.arrays.items():
-        np.testing.assert_array_equal(written[name], array)
+        close = 1e-9 * np.abs(array).max()
+        np.testing.assert_allclose(written[name], array, rtol=0.0, atol=close)
     with np.load(path.with_name(f"{path.stem}-face.npz")) as face:
-        np.testing.assert_array_equal(face["down"], motion.down)
+        close = 1e-6 * np.abs(motion.down).max()
+        np.testing.assert_allclose(face["down"], motion.down, rtol=0.0, atol=close)
         np.testing.assert_array_equal(face["places_m"], motion.places_m)
         assert float(face["area_m2"]) == table.GRID_M**2
     capsys.readouterr()
