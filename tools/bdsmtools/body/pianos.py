@@ -14,19 +14,29 @@ A file in pianos/ describes the body of one instrument. Its parts have the names
 *board's axes*: x along the panel's grain, y along the ribs. A grand's strings run askew to its
 grain, 38 degrees on the concert grand, so a drawing of the piano has been turned by that angle.
 
-    panel     thickness in the middle and at the edge; the outline; the line where the rim holds it
+    panel     thickness in the middle and at the edge; the outline; the line where the rim holds it;
+              its crown
     ribs      of each its place, its width, and from where to where it has its full height
     bridges   the middle lines of both, their width and heights; the bend that joins them
-    strings   for each key how many, how long, how tight, and where they cross the bridge
+    strings   for each key how many, how long, how tight, how thick their steel is, and where they
+              cross the bridge
     woods     of the panel, the ribs, the bridges
 
-Three shapes are formulas and not lists of points.
+Four shapes are formulas and not lists of points.
 
 *The panel* gets thinner toward the edge of the board. At the distance d from it the thickness is
 
     t = edge + (middle - edge) s^2 (3 - 2 s) ,        s = d / band, 1 at most,
 
 a smooth step from one thickness to the other.
+
+*The crown* has the same curvature everywhere, given in the piano's own axes, X along the strings
+away from the hammers and Y across them:
+
+    c = 1/2 (across Y^2 + 2 twist X Y + along X^2) ,      z = c grows away from the strings.
+
+X and Y count from the middle of the board. The strings are taken as parallel to the plane that
+touches the crown there.
 
 *A rib* gets lower toward its ends. A distance d past the place where its full height ends,
 
@@ -53,12 +63,19 @@ seen from the hammers. Its force is spread over the next 10 mm of wood along the
 a single point would sink into the calculated wood without end as the triangles get smaller. The
 strings of one key lie 4 mm apart. So each string has four places on the bridge and four weights,
 those of a Gauss rule over its 10 mm, and what it feels of the board is the mean over them.
+
+What the strings hold behind the bridge
+---------------------------------------
+From the bridge every string goes on to its hitch pin in the iron frame. Along itself it is as stiff
+as its steel: k = E A / l for a piece of length l whose steel has the section A. A bass string's
+copper is wound around it and carries nothing. These are the soundboard's ties.
 """
 
 from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -66,7 +83,7 @@ from typing import Any
 
 import numpy as np
 
-from bdsmtools.body.soundboard import Bridge, Curve, Panel, Rib, Soundboard
+from bdsmtools.body.soundboard import Bridge, Curve, Panel, Rib, Soundboard, Ties
 from bdsmtools.body.wood import STIFFNESSES, Wood
 
 FOLDER = Path(__file__).parent / "pianos"
@@ -221,7 +238,23 @@ class Piano:
             return edge + (middle - edge) * s * s * (3.0 - 2.0 * s)
 
         shape = np.array(given["held_m"]) if held else outline
-        return Panel(shape, thickness_m, self.wood("panel"))
+        return Panel(shape, thickness_m, self.wood("panel"), self._crown(outline))
+
+    def _crown(self, outline_m: np.ndarray) -> Callable[[float, float], float]:
+        """Where the panel's middle surface lies, over the place [m] (overview, "The crown")."""
+        given = self.numbers["panel"]["crown"]
+        axes = np.array(self.along_the_strings())
+        twist = given["twist_per_m"]
+        curved = np.array([[given["along_per_m"], twist], [twist, given["across_per_m"]]])
+        bend = axes.T @ curved @ axes  # in the board's axes
+        middle = 0.5 * (outline_m.min(axis=0) + outline_m.max(axis=0))
+
+        def crown_m(x: float, y: float) -> float:
+            """c, zero in the middle of the rectangle around the board."""
+            off = np.array([x, y]) - middle
+            return float(0.5 * off @ bend @ off)
+
+        return crown_m
 
     def ribs(self) -> list[Rib]:
         """The ribs, in the order of the file."""
@@ -273,12 +306,13 @@ class Piano:
         degree: int,
         edge: str = "held",
         with_scipy: bool = False,
+        ties: Ties | None = None,
     ) -> Soundboard:
         """The whole board as a body (soundboard.py). With the edge "free" it is the board before it
         is glued into the rim, with the part that lies on the rim later."""
         panel = self.panel(held=edge != "free")
         parts = panel, self.ribs(), self.bridges()
-        return Soundboard(*parts, along_m, across_m, degree, edge, with_scipy)
+        return Soundboard(*parts, along_m, across_m, degree, edge, with_scipy, ties)
 
     # -- The strings -------------------------------------------------------------------------------
 
@@ -292,6 +326,14 @@ class Piano:
         """For each string its speaking length [m] and how hard it is pulled [N]."""
         given, (key, _) = self.numbers["strings"], self.strings()
         return np.array(given["speaking_m"])[key], np.array(given["tension_n"])[key]
+
+    def ties(self, behind_m: np.ndarray, youngs_pa: float) -> Ties:
+        """What the strings hold by the steel of their parts behind the bridge (overview).
+        behind_m: how long that is, for each string. youngs_pa: the steel's modulus E."""
+        (feet, share), (key, _) = self.feet(), self.strings()
+        section_m2 = 0.25 * math.pi * np.array(self.numbers["strings"]["core_m"])[key] ** 2
+        along, _ = self.along_the_strings()
+        return Ties(feet, share, key, along, youngs_pa * section_m2 / behind_m)
 
     def strings(self) -> tuple[np.ndarray, np.ndarray]:
         """For each string its key, 0 to 87, and its number among the key's strings, from 0."""

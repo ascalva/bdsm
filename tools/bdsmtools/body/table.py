@@ -44,10 +44,18 @@ C = W^T K^-1 W with the strings' places W. The engine takes away what the modes 
 carries the rest as a spring.
 
 **The strings behind the bridge.** Every string goes on from the bridge to its hitch pin. The engine
-does not have that part. As long as it is short against its own waves it is a spring, tension over
-length, k = T / l, and it holds the bridge up and down and to the side. So the body gets these
-springs. With the modes' motion P at the strings' places (one column for each mode), a push there
-of -k P q leads to
+does not have that part. As long as it is short against its own waves it is a spring, and a very
+different one along itself and across.
+
+*Along itself* it is as stiff as its steel, k = E A / l, a million newtons per meter and more. Its
+waves are fast in this direction, so that is right up to 4 kHz for the longest and 21 kHz for the
+shortest, where a quarter of a wave fits in. These springs belong to the body itself and are in all
+of its modes and in its give at rest (Piano.ties). They hold the top of the bridge, while the board
+under it still moves up and down: the lowest modes rise by a tenth and more.
+
+*Across* it is held by its tension only, k = T / l, some 170 times softer, and that holds the bridge
+up and down and to the side. With the modes' motion P at the strings' places (one column for each
+mode), a push there of -k P q leads to
 
     q'' + (diag(omega^2) + P^T diag(k) P) q = forces ,
 
@@ -68,6 +76,7 @@ away and be left, for some pushes, with a spring that gives less than nothing.)
 
 **What the board loses.** Wood, glue and rim together take 2.5% of a mode's energy in each radian,
 at every frequency: that is the loss that agrees with measurements on a real board (ADR-0010 3.3).
+The part of its energy that is in the strings' springs loses nothing.
 What a mode loses as sound comes on top, and with --air it does.
 
 **The air** makes the low modes slower and takes energy from them (bdsmtools.air.fold). FOLDER holds
@@ -119,12 +128,10 @@ from bdsmtools.fem.board_standin import (
 )
 from bdsmtools.fem.board_table import AirAnswers, AirSpec, spring_below
 
-GENERATOR = "bdsmtools.body.table 2"  # raise the number when the same recipe gives other numbers
+GENERATOR = "bdsmtools.body.table 3"  # raise the number when the same recipe gives other numbers
 
 GRID_M = 0.01  # of the places at which the panel's motion is kept
 SHORTEST_RAD_M = 160.0  # the air sees that motion in waves down to these: 2 cm from node to node
-BESIDE_M = 2.0e-3  # as far as this a string's place may be moved to lie on the bridge's triangles
-STEP_M = 2.5e-4  # in steps of this
 AT_ONCE = 32  # solutions for the give at rest
 
 
@@ -159,6 +166,7 @@ class BodyTableSpec:
     loss: float = 0.025  # of wood, glue and rim together, at every frequency
     behind: float = 1.0 / 3.0  # length of a string behind the bridge, in parts of the speaking one
     behind_m: tuple[float, float] = (0.06, 0.30)  # but no shorter and no longer than this
+    steel_pa: float = 202.0e9  # Young's modulus of the strings, the engine's
     springs_to_hz: float = 3000.0  # the modes up to here are mixed by the springs behind the bridge
     mics: tuple[MicSpec, ...] = DEFAULT_MICS
     air_density_kg_m3: float = AIR_DENSITY_KG_M3
@@ -208,7 +216,7 @@ class Asked:
     @property
     def name(self) -> str:
         """The same for the same questions, and only then: finished slices hold their answers."""
-        together = hashlib.sha256()
+        together = hashlib.sha256(b"rows, face, ties")
         for part in (self.unknowns, self.weights, self.face):
             together.update(part.tobytes())
         return together.hexdigest()[:16]
@@ -217,7 +225,7 @@ class Asked:
     def of(cls, piano: Piano, board: Soundboard, face: np.ndarray) -> Asked:
         """For one of the piano's boards, on whatever mesh."""
         feet, share = piano.feet()
-        feet = _onto_the_bridges(board, feet, piano.strings()[0])
+        feet = board.onto_the_bridges(feet, piano.strings()[0])
         count, points = feet.shape[:2]
         along, across = piano.along_the_strings()
         # Of each foot the rows for the board's own three directions, then their mixtures.
@@ -239,9 +247,14 @@ class Asked:
         return np.stack([shapes[:, u] @ w for u, w in pairs], axis=1)
 
     def keep(self, shapes: np.ndarray) -> dict[str, np.ndarray]:
-        """Of some modes the strings' rows and the face, a row for each mode (modes.py's Keep)."""
-        face = self.board.model.sample(shapes, self.face, W)
-        return {"rows": self._under_the_strings(shapes), "face": face.astype(np.float32)}
+        """Of some modes the strings' rows, the face, and what the ties hold of lambda, a row for
+        each mode (modes.py's Keep)."""
+        model = self.board.model
+        return {
+            "rows": self._under_the_strings(shapes),
+            "face": model.sample(shapes, self.face, W).astype(np.float32),
+            "ties": model.spring_energy(shapes),
+        }
 
     def give_at_rest(self) -> np.ndarray:
         """How far each row's place moves if a row is pushed with 1 N [m/N]: W^T K^-1 W."""
@@ -256,24 +269,6 @@ class Asked:
             out.append(self._under_the_strings(model.solve(pushes)))
         whole = np.concatenate(out)
         return 0.5 * (whole + whole.T)
-
-
-def _onto_the_bridges(board: Soundboard, feet: np.ndarray, key: np.ndarray) -> np.ndarray:
-    """The strings' places, those moved that lie beside the bridge: its triangles have straight
-    edges and follow its curve to a millimeter or so. They go toward the middle of their key's."""
-    feet = feet.copy()
-    middle = np.array([feet[key == k].mean(axis=(0, 1)) for k in key])
-    way = middle[:, None] - feet
-    way /= np.maximum(np.linalg.norm(way, axis=2, keepdims=True), 1e-12)
-    start = feet.copy()
-    for step in range(round(BESIDE_M / STEP_M) + 1):
-        triangles, _, _ = board.mesh.locate(feet.reshape(-1, 2))
-        beside = (board.bridge[triangles] < 0).reshape(feet.shape[:2])
-        if not beside.any():
-            return feet
-        feet[beside] = (start + (step + 1) * STEP_M * way)[beside]
-    strings = np.flatnonzero(beside.any(axis=1))
-    raise ValueError(f"strings {strings.tolist()} press beside their bridge")
 
 
 def _on_the_rectangle(piano: Piano, places_m: np.ndarray) -> np.ndarray:
@@ -380,7 +375,14 @@ def make_table(
         raise answers.AirError("the air's answers are not the ones that the recipe names")
     piano = Piano(spec.piano)
     face = grid(piano.panel().outline_m)
-    board = piano.soundboard(spec.mesh.along_m, spec.mesh.across_m, spec.mesh.degree)
+    length_m, tension_n = piano.pulls()
+    behind_m = np.clip(spec.behind * length_m, *spec.behind_m)
+    board = piano.soundboard(
+        spec.mesh.along_m,
+        spec.mesh.across_m,
+        spec.mesh.degree,
+        ties=piano.ties(behind_m, spec.steel_pa),
+    )
     asked = Asked.of(piano, board, face)
     say(f"{board.model.count} unknowns, modes up to {spec.up_to_hz:.0f} Hz")
     folder = None if slices is None else slices / asked.name
@@ -391,12 +393,12 @@ def make_table(
     with around():
         compliance = asked.give_at_rest()
 
-    decay_per_s = math.pi * spec.loss * freq_hz
+    in_the_wood = 1.0 - kept["ties"] / (2.0 * math.pi * freq_hz) ** 2
+    decay_per_s = math.pi * spec.loss * freq_hz * in_the_wood
     state = _Board(freq_hz, decay_per_s, kept["rows"].T, kept["face"].T, compliance)
     del kept
-    say(f"the strings behind the bridge; the lowest mode without them {freq_hz[0]:.1f} Hz")
-    length_m, tension_n = piano.pulls()
-    springs = tension_n / np.clip(spec.behind * length_m, *spec.behind_m)
+    say(f"the strings' tension behind the bridge; the lowest mode without it {freq_hz[0]:.1f} Hz")
+    springs = tension_n / behind_m
     hold(state, np.concatenate([springs, springs]), spec.springs_to_hz)
     say(f"with them {state.freq_hz[0]:.1f} Hz")
     places_m = _on_the_rectangle(piano, face)
