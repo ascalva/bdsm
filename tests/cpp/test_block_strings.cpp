@@ -1,8 +1,9 @@
 // -- Tests / strings in blocks: against the string's own step, against 32 digits, and in the piano ------
 // OBJECT:    the tests of block_tables.hpp and block_kernels.hpp: a free string that takes 8 or 16 samples
 //            in one visit, beside the same string sample by sample.
-// INVARIANT: the reference is never the code under test: ExactString steps the partials one by one with 32
-//            digits from the bank's own coefficients, and the engine's strings step themselves.
+// INVARIANT: the reference is never the code under test: ExactString (block_rig.hpp) steps the partials one
+// by
+//            one with 32 digits from the bank's own coefficients, and the engine's strings step themselves.
 // ENFORCED:  by construction (ExactString shares only la::Dd with the tables' maker, and test_dd.cpp
 //            checks that).
 // SEE:       block_tables.hpp, block_kernels.hpp (what is tested); ADR-0017 3.2 (how far blocks may differ
@@ -47,6 +48,7 @@
 #include "bdsm/resonators/string_modes.hpp"
 #include "bdsm/rt/arena.hpp"
 
+#include "block_rig.hpp"
 #include "rt_probe.hpp"
 
 namespace {
@@ -56,50 +58,24 @@ using bdsm::BlockString;
 using bdsm::CBString;
 using bdsm::Status;
 using bdsm::la::Dd;
-
-constexpr double kFs = 48000.0;
-/// The long cases at their full length: every build but one without NDEBUG (the sanitizers' preset).
-#ifdef NDEBUG
-constexpr bool kFull = true;
-#else
-constexpr bool kFull = false;
-#endif
-
-/// The block lengths, as types for the template cases.
-struct Eight {
-  static constexpr int B = 8;
-};
-struct Sixteen {
-  static constexpr int B = 16;
-};
+using blockrig::bridge_moves;
+using blockrig::Eight;
+using blockrig::ExactString;
+using blockrig::host_rate_notes;
+using blockrig::impedance;
+using blockrig::keys;
+using blockrig::KeyString;
+using blockrig::kFs;
+using blockrig::kFull;
+using blockrig::largest;
+using blockrig::sample_notes;
+using blockrig::Sixteen;
+using blockrig::state_error;
+using blockrig::strike;
 
 // ===========================================================================================================
 // The strings
 // ===========================================================================================================
-
-/// The piano's default keys at 48 kHz.
-const bdsm::PianoSpec& keys() {
-  static const auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
-  return *spec;
-}
-
-/// The first string of a key, built as the key builds it, its damper off. A sub-stepped key's string runs at
-/// steps times the rate.
-struct KeyString {
-  explicit KeyString(int note) {
-    const bdsm::StringKeySpec& key = keys().keys[note - bdsm::PianoSpec::kLowestNote].key;
-    steps = std::max(key.substeps, 1);
-    const bdsm::StringPhysics p = bdsm::StringKey<double>::polarized(key, 0, 0);
-    const int modes = bdsm::string_bank_modes(p, kFs);
-    arena = std::make_unique<bdsm::HeapArena>(CBString<double>::required_bytes(modes, 2));
-    REQUIRE(string.init(*arena, modes, 2, steps * kFs) == Status::ok);
-    const double at[2] = {key.hammer.strike_position, 0.13};
-    REQUIRE(bdsm::configure_cb_string(string, p, at, kFs) == Status::ok);
-  }
-  std::unique_ptr<bdsm::HeapArena> arena;
-  CBString<double> string;
-  int steps = 1;  ///< small steps in a sample
-};
 
 /// A BlockString of `s`, at weight w, with its memory.
 template <int B>
@@ -112,140 +88,6 @@ struct Blocks {
   bdsm::HeapArena arena;
   BlockString<B> string;
 };
-
-/// The string's step with 32 digits, partial by partial and small step by small step, from the bank's own
-/// coefficients: what both the engine and the blocks round.
-struct ExactString {
-  ExactString(const CBString<double>& s, int steps_, double weight) : steps(steps_), w(weight) {
-    const auto& b = s.bank();
-    for (int n = 0; n < b.modes(); ++n) {
-      c_q.push_back(b.c_q(n)), delta.push_back(b.delta(n)), y0.push_back(b.y0(n)), mass.push_back(b.mass(n));
-      end.push_back(b.weight(s.beta_port(), n));
-    }
-    q.assign(c_q.size(), Dd(0.0)), v.assign(c_q.size(), Dd(0.0));
-    h = 0.5 * b.step();
-  }
-  /// What the string pushes on its row in this sample if the row's speed stays: w (sum M v after - before) /
-  /// T. Then the sample, in which the row's speed changes by d.
-  Dd step(double d) {
-    Dd push = 0.0;
-    for (std::size_t n = 0; n < q.size(); ++n) {
-      Dd a = q[n], b = v[n];
-      small_steps(n, a, b);
-      push += Dd(w) * Dd(end[n]) / T * (b - v[n]);
-      if (steps == 1) {
-        // The engine's step at the host's rate: the end's change is a push on the partials, -M_n w d / T.
-        const Dd u = -(Dd(y0[n]) * Dd(end[n]) * Dd(w) * Dd(d) / T);
-        q[n] = a + Dd(h) * u;
-        v[n] = b + u;
-      } else {
-        const Dd kick = -(Dd(0.5) * Dd(w) * Dd(d) * Dd(end[n]) / Dd(mass[n]));
-        v[n] = v[n] + kick;
-        small_steps(n, q[n], v[n]);
-        v[n] = v[n] + kick;
-      }
-    }
-    return push;
-  }
-  void small_steps(std::size_t n, Dd& a, Dd& b) const {
-    for (int j = 0; j < steps; ++j) {
-      const Dd b1 = b - Dd(c_q[n]) * (a + Dd(h) * b) - Dd(delta[n]) * b;
-      a = a + Dd(h) * (b + b1);
-      b = b1;
-    }
-  }
-  std::vector<double> c_q, delta, y0, mass, end;
-  std::vector<Dd> q, v;
-  double h = 0.0;
-  const Dd T = Dd(1.0 / kFs);
-  int steps = 1;
-  double w = 1.0;
-};
-
-/// What a string's end gives way at once in a sample, Z^(K) [kg/s] (substep.hpp, "The hybrid relation"): its
-/// bare mass, its spring, and what the partials take up of a jump.
-double impedance(const KeyString& key) {
-  const ExactString x(key.string, key.steps, 1.0);
-  Dd taken = 0.0;
-  for (std::size_t n = 0; n < x.q.size(); ++n) {
-    Dd q = 0.0, v = 1.0;
-    x.small_steps(n, q, v);
-    taken += Dd(x.end[n]) * Dd(x.end[n]) / Dd(x.mass[n]) * (Dd(1.0) - v);
-  }
-  return kFs * (key.string.schur_mass() + 0.5 * taken.hi) + 0.25 * key.string.boundary_stiffness() / kFs;
-}
-
-/// A state such as a hammer leaves: every partial moving, the higher ones less.
-void strike(std::mt19937_64& rng, const CBString<double>& s, std::vector<double>& q, std::vector<double>& v) {
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
-  const int N = s.bank().modes();
-  q.assign(static_cast<std::size_t>(N), 0.0), v = q;
-  for (int n = 0; n < N; ++n) {
-    const double omega = std::sqrt(s.bank().stiffness(n) / s.bank().mass(n));
-    const double loud = 0.5 / (1.0 + std::pow(omega / 9000.0, 2.0));
-    q[static_cast<std::size_t>(n)] = loud * u(rng) / omega;
-    v[static_cast<std::size_t>(n)] = loud * u(rng);
-  }
-}
-
-/// The changes of a bridge row's speed: a few tones of a millimeter a second, and some noise.
-std::vector<double> bridge_moves(std::mt19937_64& rng, int samples) {
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
-  double f[4], a[4], p[4];
-  for (int i = 0; i < 4; ++i)
-    f[i] = 100.0 * std::pow(60.0, 0.5 + 0.5 * u(rng)), a[i] = 1e-3 * u(rng), p[i] = 3.0 * u(rng);
-  std::vector<double> d(static_cast<std::size_t>(samples));
-  double before = 0.0;
-  for (int m = 0; m < samples; ++m) {
-    double now = 1e-6 * u(rng);
-    for (int i = 0; i < 4; ++i) now += a[i] * std::sin(6.283185307179586 * f[i] * (m + 1) / kFs + p[i]);
-    d[static_cast<std::size_t>(m)] = now - before;
-    before = now;
-  }
-  return d;
-}
-
-/// The largest magnitude of a run's pushes or states, for a relative error.
-double largest(const std::vector<double>& x) {
-  double m = 0.0;
-  for (double y : x) m = std::max(m, std::fabs(y));
-  return m;
-}
-
-/// The error of a state against the exact one, both partials' places and speeds in it: the square root of the
-/// energy of the difference (up to a factor).
-template <class Q, class V>
-double state_error(const ExactString& x, Q&& q, V&& v) {
-  double e = 0.0;
-  for (std::size_t n = 0; n < x.q.size(); ++n) {
-    const double k = x.c_q[n] / x.y0[n];
-    const double dq = (x.q[n] - Dd(q(static_cast<int>(n)))).hi;
-    const double dv = (x.v[n] - Dd(v(static_cast<int>(n)))).hi;
-    e += k * dq * dq + x.mass[n] * dv * dv;
-  }
-  return std::sqrt(e);
-}
-
-/// The small steps in a sample of a key's strings.
-int steps_of(int note) { return std::max(keys().keys[note - bdsm::PianoSpec::kLowestNote].key.substeps, 1); }
-/// The keys whose strings run at the host's rate.
-std::vector<int> host_rate_notes() {
-  std::vector<int> notes;
-  for (int note = 21; note <= 108; ++note)
-    if (steps_of(note) == 1) notes.push_back(note);
-  return notes;
-}
-/// Every octave's A from the bottom, C8, and the first key of every number of small steps that the table has.
-std::vector<int> sample_notes() {
-  std::vector<int> notes = {21, 33, 45, 57, 69, 81, 93, 108};
-  for (int k = 1; k <= 16; ++k)
-    for (int note = 21; note <= 108; ++note)
-      if (steps_of(note) == k) {
-        notes.push_back(note);
-        break;
-      }
-  return notes;
-}
 
 }  // namespace
 

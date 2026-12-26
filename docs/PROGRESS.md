@@ -181,14 +181,168 @@ below): ADR-0016's step is built (an entry of its own below); ADR-0013 and ADR-0
 and M9.
 
 **ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
-samples, after ADR-0016's step and in place of step P4. Nothing of it is built before the measurement on several cores on the
-morning of 24 December.
+samples, after ADR-0016's step and in place of step P4. Nothing of it was built before the measurement on several cores on the
+morning of 24 December. Built since then, each by itself and used by nothing yet (entries below): the gate, the free strings, the
+simplified board, and the strings under their dampers.
 
 **ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
 for microphones and lid are a new step M4b right after it.
 
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
+
+### The microphones that one plays with: how they follow the hand (ADR-0007, section 13), 2026-12-25
+
+You put playing live first on 24 December, microphones included. ADR-0007 filters every string by itself and needs ten seconds for a new
+place, so a microphone that one drags needs another way. It is found, tried with programs beside the engine, and written down as ADR-0007's
+section 13. Documents only; the filters for the core follow in a pull request of their own, then the program that makes their tables.
+
+**How.** The filters take the forces from the live board's 184 points, as at most 176 patterns of the two bridges. A new place gets its
+filters from two files made beforehand, 500 MB for the board and 200 MB for the state of the lid: below 2 kHz the solved air, pressed into a
+few hundred channels; above, the straight ways found as areas and not point by point, and only those waves of the board that this place hears.
+
+| | one microphone | four |
+| --- | --- | --- |
+| for each sample on one core, at rest | 3.3 to 3.6 us, 17 % | 6.5 us, 31 % |
+| more while one of them moves | 1.1 us | 0.6 to 1.3 us |
+| in the background for each new place, one performance core | 36 to 56 ms while the hand moves, 57 to 100 ms at rest | the same |
+
+Fastest rounds on a busy Mac (load 25 to 60). With section 4's filters it was 6.7 and 12.2 us.
+
+**How right** (against the exact filters at ten places, 88 keys, an omni, a cardioid and two real kinds): the error is -33 to -38 dB below 350 Hz,
+-26 to -29 at 2.8 to 5.6 kHz, -15 to -18 at 9 to 11 kHz. A single partial is typically 0.1 dB off up to 2.8 kHz, 0.3 at 5.6 to 9 and 0.8 at 10; a third
+of an octave less than 0.1 dB up to 5.6 kHz, 0.3 at 10. While the hand moves the same up to 3.7 kHz, above it -10 to -17 dB, 1 to 1.5 dB at a partial.
+
+**Left out live, for now:** the strings' own sound. Close over the strings the octave of 16 kHz loses up to 5 dB without it. A render has it.
+
+**Evidence:** `artifacts/adr0007/live/` (`INDEX.md` names the scripts). **To listen to:** `artifacts/adr0007/listen/moving/9_a_cardioid_that_moves.wav`, a small
+cardioid that travels from over the hammers along the strings, over the open side and out to 2 m while the passage plays, with 229 tables in 21
+seconds. No clicks: above 16.5 kHz the fades leave less than -127 dBFS.
+
+### The full board with its air: the folding (ADR-0008 4.1, its question 1) — on `m3/air-fold` (PR #90)
+
+You approved on 2026-12-23 that the strings feel the air with the next table of the full board. This is the step that puts it
+there: `uv run python -m bdsmtools.fem.board_table DIR --air FOLDER` with the lid on its long stick, `--lid half` or `--lid off`
+for two other states. The engine and the table's format do not change. Python only, NumPy and SciPy, no new dependency.
+
+**What** (`tools/bdsmtools/air/`):
+- *`answers.py`*: what the air answers when a board moves, one file for each lid, and its values on a body's modes.
+- *`fold.py`*: a body's modes, those answers and the places where strings pull go in; the modes of the two together come out.
+  Below 1 kHz body and air are solved together, and real modes are fitted to the result, the tones that ring held at their
+  pitch and decay. Above, each mode gets an air of its own. The body need not be today's plate: a board of another outline
+  hands its modes over from points (`Face.sampled`), and its loss may be that of the wood alone, with the air on top.
+  ADR-0010's board needs both.
+- *`board_table`*: `--air` and `--lid`. A table without air is what it was, name and bytes. One with air names the files that it
+  was made with by their SHA-256.
+- *`check_fold.py`*: the check on the real board, run by hand, because its data is not in the repository.
+
+**What the tool checks each time:** the answers reach far enough and know the board's motion; every mode loses energy, so Re Y
+is positive at every row; no string's end has less than a third of its true resistance; the ends' motion is off by at most 15 %
+in the median in every third of an octave, and that of the whole board as the air sees it by 30; the spring below the modes is
+the bare board's. If one fails, it says so and there is no table.
+
+**On ADR-0008's board** (`check_fold`, the board to 3 kHz, 468 rows, against board and air solved together at the solver's own
+frequencies). How far the strings' ends are off when pushed up and down, for the middle string and for one in ten:
+
+| | modes below 1 kHz (64 without air) | 63 Hz | 99 Hz | 157 Hz | 250 Hz | 397 Hz | 630 Hz | 1 kHz |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| lid on its long stick | 85 | 2, 3 % | 6, 32 % | 6, 9 % | 6, 15 % | 7, 10 % | 4, 6 % | 4, 6 % |
+| on the short one | 96 | 3, 7 % | 11, 33 % | 7, 10 % | 10, 16 % | 7, 12 % | 6, 8 % | 6, 9 % |
+| no lid | 86 | 1, 2 % | 4, 19 % | 3, 7 % | 4, 10 % | 6, 9 % | 5, 6 % | 4, 6 % |
+
+Around 100 Hz three tones lie closer together than they are wide and radiate as one. No small set of modes with real shapes
+moves every string's end as they do. The resistance of a string's end is never below 0.42 of the true one and lies between 0.89
+and 1.38 of it eight times in ten. The five lowest tones that ring have ADR-0008's pitches within 0.9 % and its decays within 7
+(its bridges were drawn a little differently then). The spring below the modes is the bare board's to 6e-13. Folding takes one and a
+half to three minutes on one core, on top of the board.
+
+How long the notes ring, on the whole table (7,835 modes) with the middle string of each key hung on it: of 1,401 partials below 795
+Hz under the three lids, eight in ten ring 0.90 to 1.08 times as long as on the true board (the ADR asks for 0.75 to 1.25), the worst
+0.59 and 1.38 times; nine pitches in ten are within half a cent.
+
+**On today's board** (glued foot, bridge pins, the Steinway B's 236 strings on bridges of 32 x 50 and 28 x 25
+mm; to 3 kHz; the tool's own report, lid on its long stick): 94 modes in place of 68, the rows' ends off by 1 to 7 % in the median and
+one in ten by 14 % at worst, the whole board as the air sees it by 12 % at worst; the lowest tone falls from 40.0 to 34.6 Hz.
+
+**Tests** (46 cases in 12 s: `test_air_answers.py`, `test_air_fold.py`, `test_air_board_table.py`). Small bodies, with airs
+made up so that the answer is known by other means: one mode by hand; an air that only weighs, which is an eigenproblem; an air
+with a tone of its own, where seven tones have to be found on six modes; three modes that radiate as one; and a plate in an
+endless wall, its air from Rayleigh's integral, against body and air solved at each frequency (4 % off in the median, 7 at most
+at the rows). Of 105 defects planted one at a time the tests find 102. The other three change nothing that a small board shows:
+which motions the search fits and which follow from them; a second mode for tones whose shape is far from real, which brings the
+error on the real board from 5.8 to 5.5 %; and a shortcut.
+
+**What two independent looks found, and what is mended.** A reviewer planted and read: ringing tones were free to move in the fit
+(one lost a fifth of its loss), the air from 1.0 to 1.2 kHz was twice as strong as solved, a mode at the band's edge could be lost,
+patterns that the answers lack were left out in silence. The run on the default board then showed a tone that could not be found
+because it lay right above one of the frequencies at which the air was solved. Each has a test now.
+
+**Not in the repository:** the air's answers, 200 MB for each lid, and the program that solves for them. So a table with air cannot
+be made again from the repository alone until that program comes, with the microphones. The shut lid waits for it too: the air under it
+has sharp tones, for which the file has no form yet.
+
+**The full board's table of record** (24 December) was made with this step before it came to `main`: 10,143 modes up to 21.6 kHz, the lowest
+at 34.6 Hz, 39.9 without the air.
+
+The whole Python suite: 1,099 passed, 5 skipped. No C++ line changes, so there is no benchmark.
+### Strings under their dampers in blocks: the pulls without the partials (ADR-0017, step 4) — PR #88
+
+A damper pulls at all partials of its string at once, as hard as the string moves under it, in every small step. So these partials could not run
+ahead by themselves as a free string's do. But only one number per felt point and small step ties them together, and those numbers can be found
+without the partials: how the points would move if no felt were there, and what one pull does at the points later on. The second is always the same.
+So a block of 16 samples now goes like this: the partials run ahead alone, a few short sums give the felt's pulls, and at the block's end the pulls
+and the bridge's moves are taken into the partials. It is the engine's own step in another order, small steps and both felt points included.
+**Nothing uses this yet, and the piano plays as before;** step 5 will.
+
+**New files.**
+
+| File | What it holds |
+| --- | --- |
+| `resonators/block_touch.hpp`, `.cpp` | the two loops over the partials when something acts on a string at one to three places, in any number of small steps up to 8; the tables, in 32 digits; the short sums. A hammer on its strings (step 6b) can use them as they are |
+| `junctions/block_damper.hpp` | `BlockDampedString`: the felt's pulls, the damped string's answers to the bridge, a felt that moves, what it takes, energy and audit |
+| `resonators/block_partials.hpp` | what `BlockString` and it have in common: the state, its way to and from the engine's string, the energy. `BlockString` derives from it, nothing else in it has changed |
+
+**A pedal that moves.** The felt's strength may change at a control tick. The block before the tick is finished with the old strength, and the tables that
+depend on it, some hundred numbers a string, are made anew. When a damper leaves its string, the state goes over to a free string's table by a copy.
+
+**Tests** (13 cases, 42,744 assertions). The limits are ADR-0017's.
+
+| Question | Limit | Found |
+| --- | --- | --- |
+| a block against the string's own small steps in 32 digits, 1 to 5 small steps, one point and two, a hundredth to a hundred times the damper's strength: pushes, pulls, states | 2e-14, 2e-14, 1e-13 of the largest | 6.0e-15, 4.8e-15, 2.0e-14 |
+| the same under a pedal that lifts, half-pedals and drops the damper: pushes, states | 2e-14, 1e-13 | 1.2e-15, 6.8e-16 |
+| the error after 1, 20 and 100 ms, as a multiple of the engine's own rounding error (strings at the host's rate, mean of 40, 40 and 8 starts) | 1.1 | 0.33 to 0.84 |
+| the same for 34 of the piano's strings under their dampers, small steps among them, after 100 ms | 1.1 | 0.22, the worst string 0.98 |
+| the 306 strings that lie under dampers while ten notes are held, a second beside the engine: places, speeds | 7e-12 of the largest | 2.2e-13, 1.0e-13 |
+| their energies against the engine's | 1e-9 of their own | 2.6e-13 |
+| the balance of energy in every sample of an audited block, the felt's loss in it | 1e-13 | 1.7e-15 |
+
+The vector width changes no bit, refused calls change nothing, and the audio path allocates nothing. ctest 1196 of 1196, pytest 1053 passed
+and 5 skipped.
+
+**Benchmarks** (`bench_blocks.cpp`, medians of seven on one thread, under the lock, every partial in motion: the 358 strings of the piano that have a
+damper, 19,550 partials, 138 of the strings in two or more small steps, every felt with two points):
+
+| µs per sample at 48 kHz | Blocks of 8 | Blocks of 16 |
+| --- | --- | --- |
+| the dampers at rest on their strings | 24.0 | 21.9 |
+| every damper moving at every control tick | 25.6 | 25.9 |
+
+ADR-0017 had counted 31 and 34 for all strings with their dampers, at one point per felt; the prototype's second point would have added 6. What makes
+the difference: the pulls are not solved anew in each block, small step after small step, where each waits for the one before. They come from the
+damper's answer to a unit, a row of numbers made once for each strength, and are then plain sums of products (less than half the time). One recursion,
+on the partials' speeds, serves both felt points and the bridge. And the bridge's jump between two samples joins the small step after it.
+
+**What it means for the piano**, by the rule of ADR-0017 5.1 (four threads do the work of three and a half beside the bridge; the simplified board,
+microphones and the rest as counted there; an estimate until step 5 plays):
+
+| µs per sample; 17.2 is safe | Today, one core | In blocks, one core | In blocks, four cores | Left |
+| --- | --- | --- | --- | --- |
+| At rest, every damper on its string | 48.7 | 26 | 9 | 8 |
+| The same while the pedal moves | | 30 | 10 | 7 |
+
+- Open questions: none.
+- Renders: none, since nothing sounds different.
 
 ### The simplified board in blocks of samples (ADR-0017, step 3) — PR #84
 
