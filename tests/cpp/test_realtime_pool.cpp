@@ -539,7 +539,10 @@ TEST_CASE("timed spin: the counter's rate against the clock; it never decreases"
                    << calibrated << " Hz over 10 ms");
   CHECK(std::abs(measured / info.hz - 1.0) < 0.005);
   CHECK(std::abs(calibrated / info.hz - 1.0) < 0.005);
-  CHECK(bdsm::pools::spin_rate() > 1e5);  // the fallback's rate: at least 100,000 checks a second
+  // The fallback's rate: a check at least every 100 us, which any build on any machine makes. (GitHub's
+  // slowest runner made 84,577 a second under the address sanitizer on 2026-12-25; this Mac makes 4e7 to 9e7
+  // in release.)
+  CHECK(bdsm::pools::spin_rate() > 1e4);
 }
 
 // Claim: a wait met within the lazy checks reads no counter (the overview's lazy timing), whatever the
