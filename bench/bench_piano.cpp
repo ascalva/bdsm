@@ -1,13 +1,15 @@
 // -- Benchmarks / Piano: what the whole instrument costs per sample, on one thread --------------------------
 // OBJECT:    BM_Piano, the default piano of 88 keys (piano.hpp) rendering blocks of 32 samples, one control
 //            period, at 48 kHz: at rest, while eight keys ring, the same with the energy audit, with every
-//            key ringing, in the first 8 ms of a fortissimo chord, and asleep; and BM_PianoTolerance, three
-//            of these at other tolerances of the sub-stepping's selection rule.
+//            key ringing, in the first 8 ms of a fortissimo chord, and asleep; BM_PianoCalm, scenes in which
+//            nothing strikes, sample by sample and with the strings in blocks; and BM_PianoTolerance, three
+//            of BM_Piano's at other tolerances of the sub-stepping's selection rule.
 // INVARIANT: report only: no entry of baseline.json gates it, since the serial piano is known to be slower
 //            than real time and what will make it fast (the parallel step) is still to come. Every case but
 //            the last has the piano's sleep off: what is timed is the step.
 // ENFORCED:  by nothing here; the piano's correctness is test_piano.cpp's.
-// SEE:       piano.hpp; bdsm_threads/loads.hpp (PianoLoad: the piano on several threads); bench_core.cpp
+// SEE:       piano.hpp; junctions/cluster_blocks.hpp (strings in blocks); bdsm_threads/loads.hpp (PianoLoad:
+// the piano on several threads); bench_core.cpp
 //            (BM_BridgeKey, one key); bench_dampers.cpp (BM_DamperTypical, the strings and the board alone);
 //            substep_table.hpp (the selection rule);
 //            docs/PROGRESS.md (the measured numbers).
@@ -25,6 +27,11 @@
 //     v = 4  the first 8 ms of the chord at velocity 127 under the pedal, the hammers' flights and contacts;
 //            the 142 ms up to the next chord are untimed.
 //     v = 5  asleep: not stepped any more (piano.hpp, "Sleep"); the control layer, the case and zeros.
+//   BM_PianoCalm/b/v: b = 0 sample by sample, b = 1 in blocks of 16 (PianoSpec::blocks), timed half a second
+//            after the last strike:
+//     v = 0  at rest, as BM_Piano/0;
+//     v = 1  all 88 keys ringing under the pedal, as BM_Piano/3;
+//     v = 2  ten keys held (C2 to E5) without the pedal, the dampers on all other strings.
 //   BM_PianoTolerance/d/v: v = 0, 1 or 4 as above, the sub-steps of every key chosen for a tolerance of d
 //            tenths of a decibel (substep_count; the piano's own is 10, kSubstepDefaultTolDb).
 //
@@ -74,8 +81,10 @@ struct Instrument {
   float out0[kBlock] = {};
   float out1[kBlock] = {};
 
-  explicit Instrument(benchmark::State& state, double tolerance_db = 0.0, bool sleep = false) {
+  explicit Instrument(benchmark::State& state, double tolerance_db = 0.0, bool sleep = false,
+                      bool blocks = false) {
     spec->sleep = sleep;
+    spec->blocks = blocks;
     for (int k = 0; k < bdsm::Piano<T>::kKeys; ++k) {
       int& substeps = spec->keys[k].key.substeps;
       if (tolerance_db > 0.0) {  // one step a sample is the host's rate, which a spec writes as 0
@@ -143,6 +152,17 @@ void time_strikes(benchmark::State& state, Instrument<T>& p) {
   p.report(state, kFirstBlocks);
 }
 
+/// The pedal down, then every key struck at velocity 100, a block apart.
+template <class T>
+void strike_every_key(Instrument<T>& p) {
+  const bdsm::TimedMidi pedal = message(0xB0, 64, 127);
+  p.block(&pedal, 1);
+  for (int k = 0; k < bdsm::Piano<T>::kKeys; ++k) {
+    const bdsm::TimedMidi on = message(0x90, bdsm::kSubstepTableFirstNote + k, 100);
+    p.block(&on, 1);
+  }
+}
+
 template <class T>
 void BM_Piano(benchmark::State& state) {
   bdsm::DenormalGuard guard;
@@ -152,17 +172,11 @@ void BM_Piano(benchmark::State& state) {
     case 2:
       time_blocks<true>(state, p, true);
       return;
-    case 3: {  // every key, a block apart
-      const bdsm::TimedMidi pedal = message(0xB0, 64, 127);
-      p.block(&pedal, 1);
-      for (int k = 0; k < bdsm::Piano<T>::kKeys; ++k) {
-        const bdsm::TimedMidi on = message(0x90, bdsm::kSubstepTableFirstNote + k, 100);
-        p.block(&on, 1);
-      }
+    case 3:
+      strike_every_key(p);
       for (int b = 0; b < kStrikeBlocks / 2; ++b) p.block();
       time_blocks<false>(state, p, false);
       return;
-    }
     case 4:
       time_strikes(state, p);
       return;
@@ -176,6 +190,23 @@ void BM_Piano(benchmark::State& state) {
   }
 }
 BENCHMARK(BM_Piano<bdsm::sample_t>)->DenseRange(0, 5)->MinTime(2.0)->Unit(benchmark::kMicrosecond);
+
+void BM_PianoCalm(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  const bool blocks = state.range(0) == 1;
+  Instrument<bdsm::sample_t> p(state, 0.0, false, blocks);
+  if (p.piano == nullptr) return;
+  if (state.range(1) == 1) strike_every_key(p);
+  if (state.range(1) == 2)
+    for (const int note : {36, 43, 48, 52, 55, 60, 64, 67, 72, 76}) {
+      const bdsm::TimedMidi on = message(0x90, note, 100);
+      p.block(&on, 1);
+    }
+  for (int b = 0; b < kStrikeBlocks; ++b) p.block();
+  if (p.piano->in_blocks() != blocks) state.SkipWithError("the piano goes in the other form");
+  time_blocks<false>(state, p, false);
+}
+BENCHMARK(BM_PianoCalm)->ArgsProduct({{0, 1}, {0, 1, 2}})->MinTime(2.0)->Unit(benchmark::kMicrosecond);
 
 void BM_PianoTolerance(benchmark::State& state) {
   bdsm::DenormalGuard guard;

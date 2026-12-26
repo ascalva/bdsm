@@ -14,8 +14,7 @@
 //            forms; what init refuses); structural (move() is the board's own difference of speeds); static:
 //            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0017 3 and Appendix A (why blocks, what may happen in one, the derivations); cluster.hpp
-// (the
-//            step, and the bridge's solution, the overview's step 2); resonators/block_tables.hpp and
+//            (the step; its overview's step 2 is the bridge's solution); resonators/block_tables.hpp and
 //            junctions/block_damper.hpp (a string's tables); assemblies/board_blocks.hpp (the body's);
 //            assemblies/piano.hpp (who goes in blocks, and when).
 //
@@ -47,7 +46,8 @@
 // One block, run():
 //
 //   strings   every string: the last block's moves into its state (the tail), then what it will push in this
-//             block (the head). One visit to its numbers. Row by row, so that threads could share the rows.
+//             block (the head). One visit to its numbers. The strings of a row go in pieces, each with sums
+//             of its own, which the row then adds up in their order: so any thread could take any piece.
 //   bridge    B times: a from the body, R by the short sum, d by the matrix, e to the body, which moves; its
 //             rows' moves are kept for the next visit. The body runs in blocks of its own length, a divisor
 //             of B: for few modes shorter blocks cost less (board_blocks.hpp, "What it costs").
@@ -64,8 +64,9 @@
 //
 // What must be at rest. Everything else that a cluster can hold: each hammer (its bank stands still), each
 // felt (open), known efforts (none). Then nothing but the bridge touches a string, or a damper that lies on
-// it. enter() asks for the hammers; that the felts are open and stay open is the caller's to know. (The piano
-// holds a caught hammer out of its strings' reach.) While the motion is in here, nobody may step the cluster.
+// it. enter() asks for hammers and efforts; that the felts are open and stay open is the caller's to know.
+// (The piano holds a caught hammer out of its strings' reach.) While the motion is in here, nobody may step
+// the cluster.
 //
 // Dampers. A string under its damper has tables of its own (BlockDampedString), which hold the felt's answer
 // as well; lifted, it goes as a free one. Which of the two, and how hard the felt presses, is read at enter()
@@ -135,6 +136,13 @@ concept BodyInBlocks = requires(B& b, const B& c, const ModalBank<T>& from, Moda
   b.push(e);
   b.finish(i);
   b.settle();
+  // With the books of an audited block (BoardBlockAudit).
+  b.template part<true>(i);
+  b.template push<true>(e);
+  b.template finish<true>(i);
+  { c.audit().dissipated } -> std::convertible_to<double>;
+  { c.audit().element_dissipated } -> std::convertible_to<double>;
+  { c.audit().gross_work } -> std::convertible_to<double>;
 };
 
 /// What an audited block did with the energy (the overview's "The audit"). Energies in joules.
@@ -198,10 +206,10 @@ class ClusterBlocks {
   static std::size_t fixed_bytes(int strings, int felts, int rows, int ports) noexcept {
     const std::size_t n = at(strings), r = at(padded(rows));
     return Arena::bytes_for<BlockString<B>>(n) + Arena::bytes_for<BlockDampedString<B>>(n) +
-           Arena::bytes_for<Member>(n) + Arena::bytes_for<Felt>(at(felts)) + Arena::bytes_for<int>(at(rows)) +
-           Arena::bytes_for<int>(at(rows) + 1) + kRowColumns * Arena::bytes_for<double>(r) +
+           Arena::bytes_for<Member>(n) + Arena::bytes_for<Piece>(n) + Arena::bytes_for<Felt>(at(felts)) +
+           Arena::bytes_for<int>(at(rows)) + kRowColumns * Arena::bytes_for<double>(r) +
            Arena::bytes_for<double>(r * r) + kBlockColumns * Arena::bytes_for<double>(kB * r) +
-           2 * Arena::bytes_for<double>(at(ports));
+           2 * Arena::bytes_for<double>(kB * n) + 2 * Arena::bytes_for<double>(at(ports));
   }
 
   /// Makes the tables of every string of `cluster`, which is prepared, and of its bridge on `body`, which has
@@ -225,20 +233,21 @@ class ClusterBlocks {
     stride_ = padded(rows_);
     T_ = cluster.T_, h_ = 0.5 * cluster.T_;
     if (const Status s = carve(arena); s != Status::ok) return s;
-    // 1. The rows, and on each its strings in the cluster's order: every sum over them has that order.
-    for (int r = 0; r < rows_; ++r) port_[at(r)] = cluster.host_port_list_[at(host.first + r)];
+    // 1. The rows, and on each its strings in the cluster's order, cut into pieces.
     int k = 0;
+    pieces_ = 0;
     for (int r = 0; r < rows_; ++r) {
-      first_[at(r)] = k;
+      port_[at(r)] = cluster.host_port_list_[at(host.first + r)];
+      const int first = k;
       for (int i = 0; i < strings_; ++i)
         if (cluster.strings_[at(i)].hidx == host.first + r) member_[at(k++)] = member_of(i, r);
+      cut(r, first, k - first);
     }
-    first_[at(rows_)] = k;
     // 2. Their tables, in the order in which a block visits them: first the free ones, which a piano with its
     //    pedal down goes through one after the other, then the damped ones.
-    for (Member& m : member_)
+    for (const Member& m : member_)
       if (const Status s = build_free(arena, m); s != Status::ok) return s;
-    for (Member& m : member_)
+    for (const Member& m : member_)
       if (const Status s = build_damped(arena, m); s != Status::ok) return s;
     // 3. The hammers' felts, the cluster's own and each sub-stepped key's.
     k = 0;
@@ -262,13 +271,13 @@ class ClusterBlocks {
   // =========================================================================================================
 
   /// Takes the motion over from the cluster as it stands between two steps. False, changing nothing, if a
-  /// hammer moves. O(partials), and for a damper whose strength has changed since it was last in here its
-  /// answers (BlockDampedString::set_strength). Audio thread.
+  /// hammer moves or a known effort waits for the next step. O(partials), and for a damper whose strength has
+  /// changed since it was last in here its answers (BlockDampedString::set_strength). Audio thread.
   bool enter() noexcept BDSM_NONBLOCKING { return enter(*cluster_); }
   /// The same from another cluster of the same plan, whose motion this one then carries on (leave() writes
   /// into its own). For tests that compare two forms of the step from one state.
   bool enter(const Cluster<T>& from) noexcept BDSM_NONBLOCKING {
-    if (!ready_ || !hammers_rest(from)) return false;
+    if (!ready_ || !only_strings_move(from)) return false;
     // 1. The body. Its rows' speeds are known once its first block has begun.
     body_->load(*from.banks_[at(cluster_->hosts_[0].bank)]);
     begin_body();
@@ -277,27 +286,27 @@ class ClusterBlocks {
     take_matrix(from);
     // 2. The strings, and with the first one of each row the row's place. (Strings of weight 1 on one row
     //    have the same place to the last bit. Others may differ by a rounding: that stays theirs.)
-    for (int r = 0; r < rows_; ++r) {
-      place_[at(r)] = rest_[at(r)] = bias_[at(r)] = 0.0;
-      bool placed = false;
-      for (Member& m : on_row(r)) {
-        const Held s = held_by(from, m.string);
-        if (!placed && m.weight != 0.0) place_[at(r)] = s.end->u_b / m.weight, placed = true;
-        m.offset = s.end->u_b - m.weight * place_[at(r)];
-        bias_[at(r)] = fmadd(m.weight * m.own->boundary_stiffness(), m.offset, bias_[at(r)]);
-        const double held = m.weight * speed_[at(r)] - s.frame;
-        m.damped = s.strength > 0.0;
-        if (m.damped) {
-          BlockDampedString<B>& table = damped_[at(m.string)];
-          if (table.strength() != s.strength) (void)table.set_strength(s.strength);
-          table.abandon();
-          table.load_state(*s.string, held);
-        } else {
-          free_[at(m.string)].load_state(*s.string, held);
-        }
+    for (int r = 0; r < rows_; ++r) place_[at(r)] = rest_[at(r)] = bias_[at(r)] = 0.0;
+    for (int i = strings_ - 1; i >= 0; --i)
+      if (const Member& m = member_[at(i)]; m.weight != 0.0)
+        place_[at(m.row)] = held_by(from, m.string).end->u_b / m.weight;
+    for (Member& m : member_) {
+      const Held s = held_by(from, m.string);
+      m.offset = s.end->u_b - m.weight * place_[at(m.row)];
+      bias_[at(m.row)] = fmadd(m.weight * m.own->boundary_stiffness(), m.offset, bias_[at(m.row)]);
+      const double held = m.weight * speed_[at(m.row)] - s.frame;
+      m.damped = s.strength > 0.0;
+      if (m.damped) {
+        BlockDampedString<B>& table = damped_[at(m.string)];
+        if (table.strength() != s.strength) (void)table.set_strength(s.strength);
+        table.abandon();
+        table.load_state(*s.string, held);
+      } else {
+        free_[at(m.string)].load_state(*s.string, held);
       }
     }
-    sum_answers();
+    for (int p = 0; p < pieces_; ++p) answers_of(p);
+    gather(piece_answers_, answers_);
     // 3. The felts' distances, less what the parts' places make of them.
     for (Felt& f : felt_) {
       const Cluster<T>& c = f.group < 0 ? from : *from.groups_[at(f.group)]->fast();
@@ -347,10 +356,9 @@ class ClusterBlocks {
   void run(After&& after) noexcept BDSM_NONBLOCKING {
     if constexpr (Audit) open_books();
     // 1. Every string once: the last block's moves, and what it pushes in this one.
-    for (int r = 0; r < rows_; ++r) visit(r);
+    for (int p = 0; p < pieces_; ++p) visit(p);
     pending_ = false;
-    for (int m = 0; m < B; ++m)
-      for (int r = 0; r < rows_; ++r) sample_of(pushes_, m)[r] = row_of(row_pushes_, r)[m];
+    gather(piece_pushes_, pushes_);
     // 2. The bridge, sample by sample.
     for (int m = 0; m < B; ++m) {
       if (m % Body::kSamples == 0) next_of_body<Audit>();
@@ -362,8 +370,8 @@ class ClusterBlocks {
   }
 
   /// Takes the last block's moves into the state, where they wait for the next one: then strings and body
-  /// stand at the block's end. Somebody who asks for the state calls it; the next block costs one visit more.
-  /// Nothing to do twice.
+  /// stand at the block's end. Somebody who asks for the state calls it; the next block costs one visit more,
+  /// and its bits are the same. Nothing to do twice.
   void settle() noexcept BDSM_NONBLOCKING {
     if (!pending_) return;
     for (const Member& m : member_) {
@@ -433,6 +441,13 @@ class ClusterBlocks {
     double offset = 0.0;         ///< its end's place less w times the row's [m]: a rounding, or 0
     bool damped = false;         ///< its damper lies on it: it goes by its damped tables
   };
+  /// Some strings of one row, neighbours in member_, that are visited one after the other and have sums of
+  /// their own.
+  struct Piece {
+    int row = 0;    ///< their row
+    int first = 0;  ///< the first of them in member_
+    int count = 0;  ///< how many
+  };
   /// A hammer's felt on a string or two, open.
   struct Felt {
     int group = -1;    ///< its sub-stepped key's group in the cluster, or -1: the cluster's own contact
@@ -456,9 +471,9 @@ class ClusterBlocks {
   [[nodiscard]] double* sample_of(std::span<double> x, int m) const noexcept BDSM_NONBLOCKING {
     return x.data() + at(m) * at(stride_);
   }
-  /// The strings of row r.
-  [[nodiscard]] std::span<Member> on_row(int r) const noexcept BDSM_NONBLOCKING {
-    return member_.subspan(at(first_[at(r)]), at(first_[at(r + 1)] - first_[at(r)]));
+  /// The strings of piece p.
+  [[nodiscard]] std::span<const Member> in_piece(int p) const noexcept BDSM_NONBLOCKING {
+    return member_.subspan(at(piece_[at(p)].first), at(piece_[at(p)].count));
   }
 
   // =========================================================================================================
@@ -466,7 +481,11 @@ class ClusterBlocks {
   // =========================================================================================================
 
   static constexpr std::size_t kRowColumns = 13;   ///< arrays of a number for each row
-  static constexpr std::size_t kBlockColumns = 7;  ///< arrays of B numbers for each row
+  static constexpr std::size_t kBlockColumns = 5;  ///< arrays of B numbers for each row
+  /// A row with more partials than this is cut into pieces that have fewer. On the piano the longest of 38
+  /// pieces is then 3.4% of all partials (the longest of 32 rows: 7.2%). The plan fixes the pieces and they
+  /// fix the order of the sums: the bits are the same whoever takes them.
+  static constexpr int kPiecePartials = 700;
 
   /// Every array but the tables', at the sizes of the cluster: what fixed_bytes() counts.
   Status carve(Arena& arena) noexcept {
@@ -477,17 +496,18 @@ class ClusterBlocks {
     damped_ = arena.alloc<BlockDampedString<B>>(n);
     member_ = arena.alloc<Member>(n);
     felt_ = arena.alloc<Felt>(at(felts));
+    piece_ = arena.alloc<Piece>(n);  // at most a string each
     port_ = arena.alloc<int>(at(rows_));
-    first_ = arena.alloc<int>(at(rows_) + 1);
     std::span<double>* const by_row[] = {&place_, &rest_, &speed_, &spring_, &bias_,   &z_,     &alone_,
                                          &pull_,  &load_, &delta_, &later_,  &place0_, &speed0_};
     static_assert(std::size(by_row) == kRowColumns);
     for (std::span<double>* x : by_row) *x = arena.alloc<double>(r);
     my_ = arena.alloc<double>(r * r);
-    std::span<double>* const by_block[] = {&answers_,   &moves_,      &pushes_, &row_answers_,
-                                           &row_moves_, &row_pushes_, &walked_};
+    std::span<double>* const by_block[] = {&answers_, &moves_, &pushes_, &row_moves_, &walked_};
     static_assert(std::size(by_block) == kBlockColumns);
     for (std::span<double>* x : by_block) *x = arena.alloc<double>(kB * r);
+    piece_answers_ = arena.alloc<double>(kB * n);
+    piece_pushes_ = arena.alloc<double>(kB * n);
     body_free_ = arena.alloc<double>(at(body_->rows()));
     body_push_ = arena.alloc<double>(at(body_->rows()));
     return arena.failed() ? Status::out_of_memory : Status::ok;
@@ -508,6 +528,22 @@ class ClusterBlocks {
     }
     return m;
   }
+  /// The `count` strings of row r from member_[first] on into as many pieces as kPiecePartials asks for, of
+  /// about the same number of partials.
+  void cut(int r, int first, int count) noexcept {
+    const auto partials = [this](int i) noexcept { return member_[at(i)].own->bank().modes(); };
+    int all = 0;
+    for (int i = first; i < first + count; ++i) all += partials(i);
+    const int pieces = (all + kPiecePartials - 1) / kPiecePartials;
+    int done = 0;  // partials in the row's strings so far
+    for (int j = 1, i = first; i < first + count; ++j) {
+      Piece& p = piece_[at(pieces_++)];
+      p = Piece{r, i, 0};
+      do {
+        done += partials(i++), ++p.count;
+      } while (i < first + count && (j == pieces || done * pieces < j * all));
+    }
+  }
   /// A string's tables without its damper, and its share of its row's stiffness.
   Status build_free(Arena& arena, const Member& m) noexcept {
     BlockString<B>& table = free_[at(m.string)];
@@ -521,16 +557,19 @@ class ClusterBlocks {
     if (points == 0) return Status::ok;
     BlockDampedString<B>& table = damped_[at(m.string)];
     if (const Status s = table.init(arena, m.own->bank().modes(), m.steps, points); s != Status::ok) return s;
-    return table.build(*m.own, T_, m.weight);
+    if (const Status s = table.build(*m.own, T_, m.weight); s != Status::ok) return s;
+    return table.set_strength(held_by(*cluster_, m.string).strength);  // which enter() then finds
   }
 
   // =========================================================================================================
   // Reading a cluster
   // =========================================================================================================
 
-  /// Every bank of c but the bridge's stands still, and so do its sub-stepped keys' hammers.
-  [[nodiscard]] bool hammers_rest(const Cluster<T>& c) const noexcept BDSM_NONBLOCKING {
+  /// Every bank of c but the bridge's stands still, its sub-stepped keys' hammers too, and nobody has given
+  /// an effort for the next step.
+  [[nodiscard]] bool only_strings_move(const Cluster<T>& c) const noexcept BDSM_NONBLOCKING {
     const auto still = [](const Cluster<T>& k, int but) noexcept BDSM_NONBLOCKING {
+      if (k.bank_ext_pending_ || k.string_ext_pending_) return false;
       for (int b = 0; b < k.n_banks_; ++b) {
         const ModalBank<T>& bank = *k.banks_[at(b)];
         for (int n = 0; b != but && n < bank.modes(); ++n)
@@ -602,26 +641,23 @@ class ClusterBlocks {
   // The parts of a block
   // =========================================================================================================
 
-  /// Every row's answers h_l: its strings', added up in their order, those under a damper with the felt's in
-  /// them.
-  void sum_answers() noexcept BDSM_NONBLOCKING {
-    for (int r = 0; r < rows_; ++r) {
-      double* const y = row_of(row_answers_, r);
-      std::fill_n(y, kB, 0.0);
-      for (const Member& m : on_row(r)) {
-        const auto& h = m.damped ? damped_[at(m.string)].answers() : free_[at(m.string)].answers();
-        for (std::size_t l = 0; l < kB; ++l) y[l] += h[l];
-      }
-      for (int l = 0; l < B; ++l) sample_of(answers_, l)[r] = y[l];
+  /// The answers h_l of piece p: its strings', those under a damper with the felt's in them.
+  void answers_of(int p) noexcept BDSM_NONBLOCKING {
+    double* const y = row_of(piece_answers_, p);
+    std::fill_n(y, kB, 0.0);
+    for (const Member& m : in_piece(p)) {
+      const auto& h = m.damped ? damped_[at(m.string)].answers() : free_[at(m.string)].answers();
+      for (std::size_t l = 0; l < kB; ++l) y[l] += h[l];
     }
   }
-  /// Every string of row r: the last block's moves into its state, and its pushes in the coming block into
-  /// the row's. It touches nothing of any other row.
-  void visit(int r) noexcept BDSM_NONBLOCKING {
+  /// Every string of piece p: the last block's moves into its state, and its pushes in the coming block into
+  /// the piece's. It writes nothing that belongs to another piece.
+  void visit(int p) noexcept BDSM_NONBLOCKING {
+    const int r = piece_[at(p)].row;
     const double* const moves = row_of(row_moves_, r);
-    double* const pushes = row_of(row_pushes_, r);
+    double* const pushes = row_of(piece_pushes_, p);
     std::fill_n(pushes, kB, 0.0);
-    for (const Member& m : on_row(r)) {
+    for (const Member& m : in_piece(p)) {
       if (m.damped) {
         BlockDampedString<B>& s = damped_[at(m.string)];
         if (pending_) s.tail(moves);
@@ -631,6 +667,15 @@ class ClusterBlocks {
         if (pending_) s.tail(moves);
         s.head(pushes);
       }
+    }
+  }
+  /// The pieces' B numbers added up for each row, in the order of the pieces, and laid out by samples.
+  void gather(std::span<const double> pieces, std::span<double> by_sample) noexcept BDSM_NONBLOCKING {
+    for (double& x : by_sample) x = 0.0;
+    for (int p = 0; p < pieces_; ++p) {
+      const double* const x = pieces.data() + at(p) * kB;
+      const int r = piece_[at(p)].row;
+      for (int m = 0; m < B; ++m) sample_of(by_sample, m)[r] += x[m];
     }
   }
   /// The body's next block begins: its modes take in the forces of the one before and run ahead.
@@ -733,6 +778,7 @@ class ClusterBlocks {
   // The audit
   // =========================================================================================================
 
+  /// The energy of string m [J], strings and body settled.
   [[nodiscard]] double energy_of(const Member& m) const noexcept BDSM_NONBLOCKING {
     const double u = fmadd(m.weight, place_[at(m.row)], m.offset);
     const double v = m.weight * speed_[at(m.row)];
@@ -801,6 +847,7 @@ class ClusterBlocks {
   int rows_ = 0;                   ///< the bridge's rows: the cluster's host rows
   int loaded_ = 0;                 ///< of them the first, on which strings stand (HostSlot::loaded)
   int stride_ = 0;                 ///< rows_, filled up to whole vectors
+  int pieces_ = 0;                 ///< the pieces that the rows' strings are cut into
   double T_ = 0.0;                 ///< the sample [s]
   double h_ = 0.0;                 ///< half of it
   bool ready_ = false;             ///< ready()
@@ -811,7 +858,7 @@ class ClusterBlocks {
   std::span<BlockString<B>> free_;          ///< per string of the cluster its tables, no damper on it
   std::span<BlockDampedString<B>> damped_;  ///< ... and under its damper (uninitialized without one)
   std::span<Member> member_;                ///< the strings, row by row
-  std::span<int> first_;                    ///< per row its first string in member_, and the end of the last
+  std::span<Piece> piece_;                  ///< the first pieces_ of them: all pieces, row by row
   std::span<Felt> felt_;                    ///< the hammers' felts
   std::span<int> port_;                     ///< per row its port of the host
 
@@ -827,11 +874,13 @@ class ClusterBlocks {
 
   std::span<double> my_;  ///< M Y, column by column with stride_ [m/(N s)]
 
-  // B numbers for each row: by samples (stride_ apart) for the bridge, by rows (B apart) for the strings.
-  std::span<double> answers_, row_answers_;  ///< h_l, l = 0 .. B - 1 (h_0 = 0) [N s/m]
-  std::span<double> moves_, row_moves_;      ///< the block's moves d [m/s]
-  std::span<double> pushes_, row_pushes_;    ///< the heads' pushes p [N]
-  std::span<double> walked_;                 ///< an audit's: the strings' pulls sample by sample [N]
+  // B numbers for each row, laid out by samples (stride_ apart) for the bridge.
+  std::span<double> answers_;                       ///< h_l, l = 0 .. B - 1 (h_0 = 0) [N s/m]
+  std::span<double> pushes_;                        ///< the heads' pushes p [N]
+  std::span<double> moves_;                         ///< the block's moves d [m/s]
+  std::span<double> walked_;                        ///< an audit's: the strings' pulls sample by sample [N]
+  std::span<double> row_moves_;                     ///< the moves again, each row's one after the other
+  std::span<double> piece_answers_, piece_pushes_;  ///< B numbers for each piece: its share of h and p
 
   std::span<double> body_free_, body_push_;  ///< a and e by the host's ports
   ClusterBlockAudit audit_;                  ///< last_audit()

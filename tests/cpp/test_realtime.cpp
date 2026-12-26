@@ -923,6 +923,32 @@ TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals
   plays_without_allocating(piano.get());
 }
 
+// The same playing with the strings in blocks wherever nothing strikes: into the blocks, out of them, and all
+// that the piano tells of itself meanwhile.
+TEST_CASE("T5 no allocation in the piano with its strings in blocks", "[rt][T5][piano][blocks]") {
+  const auto spec = four_keys();
+  spec->blocks = true;
+  bdsm::HeapArena arena(bdsm::Piano<bdsm::sample_t>::required_bytes(*spec));
+  auto piano = std::make_unique<bdsm::Piano<bdsm::sample_t>>();
+  REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
+  REQUIRE(piano->blocks_ready());
+  plays_without_allocating(piano.get());
+  // A note, its hammer caught, and then calm: the queries that have to settle the strings, and the way out.
+  std::vector<float> l(480), r(480);
+  g_allocs = 0;
+  g_watch = true;
+  for (int b = 0; b < 10; ++b) piano->process<false>(nullptr, 0, l.data(), r.data(), 480);
+  const bool inside = piano->in_blocks();
+  const double energy = piano->energy() + piano->key_energy(piano->key_of(64));
+  piano->process<false>(nullptr, 0, l.data(), r.data(), 480);
+  piano->leave_blocks();
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(inside);
+  CHECK(energy > 0.0);
+  CHECK_FALSE(piano->in_blocks());
+}
+
 // The same playing on a full board, where the bridge has a place for each string: other sizes, the same
 // lines.
 TEST_CASE("T5 no allocation in the piano on a full board", "[rt][T5][piano][full_board]") {
