@@ -3,7 +3,7 @@
 //            samples through the facade, on one thread and on two groups of them; when the board changes and
 //            when the piano is kept; what it says to a table that is none; and what it asks of the memory.
 // INVARIANT: the piano these cases compare with is built and played here, with no part of the facade in it
-//            (Alone); the board is made up (made_live_board.hpp) for the strings of a few keys; every wait
+//            (grand_live_fixture.hpp); the board is made up for the strings of a few keys; every wait
 //            for a thread is bounded, and a case that runs a pool does so under the watchdog.
 // ENFORCED:  test (these cases); those with threads in the tsan label, RUN_SERIAL (tests/cpp/CMakeLists.txt).
 // SEE:       grand_piano.hpp ("The live soundboard"); test_grand_piano.cpp (everything that does not depend
@@ -22,27 +22,19 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "bdsm/assemblies/live_ahead.hpp"
-#include "bdsm/assemblies/live_board.hpp"
-#include "bdsm/assemblies/piano.hpp"
-#include "bdsm/assemblies/piano_spec.hpp"
-#include "bdsm/assemblies/piano_strings.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/engine/grand_piano.hpp"
 #include "bdsm/engine/piano_params.hpp"
-#include "bdsm/rt/arena.hpp"
-#include "bdsm/tables/mode_table.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "engine_fixture.hpp"
-#include "made_live_board.hpp"
+#include "grand_live_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
 #include "rt_probe.hpp"
 #include "watchdog.hpp"
 
 namespace {
 
-using bdsm::PianoSpec;
 using bdsm::Status;
 using bdsm::engine::GrandPiano;
 using bdsmtest::block_pool::guard;
@@ -54,116 +46,33 @@ using bdsmtest::engine::kFs;
 using bdsmtest::engine::note_off;
 using bdsmtest::engine::note_on;
 using bdsmtest::engine::play;
-using bdsmtest::engine::sort_score;
 using bdsmtest::engine::Stereo;
 using bdsmtest::engine::Timed;
+using bdsmtest::grand_live::Alone;
+using bdsmtest::grand_live::board;
+using bdsmtest::grand_live::board_for;
+using bdsmtest::grand_live::check_same;
+using bdsmtest::grand_live::few_keys;
+using bdsmtest::grand_live::g_described;
+using bdsmtest::grand_live::kNotes;
+using bdsmtest::grand_live::kPerformance;
+using bdsmtest::grand_live::messages;
+using bdsmtest::grand_live::performance;
+using bdsmtest::grand_live::render;
 using bdsmtest::rt_pool::kBoundS;
 using bdsmtest::rt_pool::rt_participants;
 using bdsmtest::rt_pool::rt_timing;
 using bdsmtest::rt_pool::RtPool;
-using LivePiano = GrandPiano::LivePiano;
 namespace pp = bdsm::engine::piano::param;
 
-// ===========================================================================================================
-// A small live piano, and what is played on it
-// ===========================================================================================================
-
-/// The keys: one string, two, three, and one without a damper.
-constexpr std::array<int, 4> kNotes{24, 36, 60, 100};
-
-/// How many descriptions few_keys() has given: how many pianos were built from it.
-int g_described = 0;
-
-/// The default piano with those keys only, its microphones turned down: a made-up board is louder than a
-/// piano, and the facade's limiter has to stay out of what is compared.
-PianoSpec few_keys(double fs) noexcept {
-  ++g_described;
-  PianoSpec spec = bdsm::default_piano_spec(fs);
-  spec.blocks = true;
-  spec.mic_gain_per_pa *= 0.01;
-  for (int k = 0; k < PianoSpec::kKeys; ++k)
-    spec.keys[k].present =
-        std::find(kNotes.begin(), kNotes.end(), PianoSpec::kLowestNote + k) != kNotes.end();
-  return spec;
-}
-
-/// The file of a made live board (seed: which one) with a place for every string of these keys.
-std::vector<std::byte> board_for(std::span<const int> notes, unsigned seed) {
-  const PianoSpec spec = bdsm::default_piano_spec(kFs);
-  bdsmtest::MadeLive::Size size;
-  size.note.clear(), size.unison.clear();
-  for (const int note : notes)
-    for (int i = 0; i < spec.keys[note - PianoSpec::kLowestNote].key.unison; ++i) {
-      size.note.push_back(static_cast<std::uint8_t>(note));
-      size.unison.push_back(static_cast<std::uint8_t>(i));
-    }
-  return bdsmtest::MadeLive(seed, size).table().file();
-}
-/// The one that most cases play on.
-const std::vector<std::byte>& board() {
-  static const std::vector<std::byte> file = board_for(kNotes, 3);
-  return file;
-}
-
-/// How long performance() is [samples].
-constexpr std::uint64_t kPerformance = 5000;
-
-/// A chord, the sustain pedal, a hammer thrown again, everything still at once, a start from rest.
-std::vector<Timed> performance() {
-  std::vector<Timed> s{note_on(0, 36, 70), note_on(5, 60, 60),    note_on(37, 100, 80), cc(300, 64, 127),
-                       note_off(420, 60),  note_on(760, 60, 50),  note_on(800, 60, 70), cc(1300, 64, 0),
-                       note_off(1301, 36), note_on(1500, 24, 80), cc(2600, 120, 0),     note_on(2700, 36, 60),
-                       cc(2900, 67, 127),  note_on(3000, 60, 60), note_off(4000, 36)};
-  sort_score(s);
-  return s;
-}
-
-/// The same samples, bit for bit, on both channels, and something to hear.
-void check_same(const Stereo& a, const Stereo& b) {
-  CHECK(first_difference(a.l, b.l) == b.l.size());
-  CHECK(first_difference(a.r, b.r) == b.r.size());
-  float peak = 0.0F;
-  for (const float x : b.l) peak = std::max(peak, std::fabs(x));
-  INFO("the loudest sample " << peak);
-  CHECK((peak > 1e-4F && peak < 0.8F));
-}
-
-/// The live piano with nothing around it, as GrandPiano describes it: what the cases compare with.
+/// The performance on the live piano alone, in one call: what the cases compare with.
 Stereo alone(const std::vector<std::byte>& file) {
-  PianoSpec spec = few_keys(kFs);
-  spec.high_band = spec.fdn = false;
-  spec.board_ahead = GrandPiano::kBlocksAhead, spec.board_participants = 1;
-  spec.mic_gain_per_pa *= GrandPiano::kLiveLevel;
-  bdsm::ModeTable table;
-  REQUIRE(table.open(file) == Status::ok);
-  bdsm::HeapArena of_board(bdsm::LiveBoard::required_bytes(table));
-  bdsm::LiveBoard live;
-  REQUIRE(live.init(of_board, table, kFs) == Status::ok);
-  bdsm::HeapArena of_strings(bdsm::PianoStringTable::required_bytes(spec));
-  bdsm::PianoStringTable strings;
-  REQUIRE(bdsm::make_piano_strings(spec, of_strings, strings) == Status::ok);
-  bdsm::HeapArena arena(LivePiano::required_bytes(spec, strings, live));
-  const auto piano = std::make_unique<LivePiano>();
-  REQUIRE(piano->init(arena, spec, strings, live) == Status::ok);
-  std::vector<bdsm::TimedMidi> events;
-  for (const Timed& t : performance()) {
-    bdsm::TimedMidi m;
-    m.offset = static_cast<std::int32_t>(t.t);
-    m.size = static_cast<std::uint8_t>(t.size);
-    std::copy(t.b.begin(), t.b.end(), m.bytes);
-    events.push_back(m);
-  }
+  const Alone by_itself(file);
+  const std::vector<bdsm::TimedMidi> events = messages(performance());
   Stereo out{std::vector<float>(kPerformance), std::vector<float>(kPerformance)};
-  piano->process(events.data(), static_cast<int>(events.size()), out.l.data(), out.r.data(),
-                 static_cast<int>(kPerformance));
+  by_itself.piano->process(events.data(), static_cast<int>(events.size()), out.l.data(), out.r.data(),
+                           static_cast<int>(kPerformance));
   return out;
-}
-
-/// The performance through a prepared instrument in blocks of `block` samples.
-Stereo render(GrandPiano& grand, int block = 256) {
-  const Stereo side{std::vector<float>(kPerformance), std::vector<float>(kPerformance)};
-  const auto nothing = [](int /*n*/) {};
-  return play(grand, performance(), side, [block] { return block; }, nothing, nothing);
 }
 
 }  // namespace

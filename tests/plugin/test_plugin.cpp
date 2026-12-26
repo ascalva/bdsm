@@ -51,12 +51,37 @@ constexpr int kBlock = 256;
 constexpr bool kStub = std::is_same_v<bdsm::plugin::piano::PianoEngine, bdsm::engine::StubPiano>;
 
 // Never rename, reorder or remove one (params.hpp): hosts store these with every project.
-constexpr std::array<std::string_view, 15> kHostIds{
-    "output_gain_db",       "touch_gamma",           "hammer_speed_min_mps",
-    "hammer_speed_max_mps", "damper_strength_scale", "damper_ramp_min_s",
-    "damper_ramp_max_s",    "half_pedal_bite",       "half_pedal_width",
-    "una_corda_felt_scale", "sostenuto_mode",        "case_noise_level_db",
-    "high_band_level_db",   "sidechain_monitor",     "soundboard"};
+constexpr std::array<std::string_view, 31> kHostIds{"output_gain_db",
+                                                    "touch_gamma",
+                                                    "hammer_speed_min_mps",
+                                                    "hammer_speed_max_mps",
+                                                    "damper_strength_scale",
+                                                    "damper_ramp_min_s",
+                                                    "damper_ramp_max_s",
+                                                    "half_pedal_bite",
+                                                    "half_pedal_width",
+                                                    "una_corda_felt_scale",
+                                                    "sostenuto_mode",
+                                                    "case_noise_level_db",
+                                                    "high_band_level_db",
+                                                    "sidechain_monitor",
+                                                    "soundboard",
+                                                    "mic_a1_level_db",
+                                                    "mic_a1_pan",
+                                                    "mic_a1_trim_ms",
+                                                    "mic_a1_mute",
+                                                    "mic_a2_level_db",
+                                                    "mic_a2_pan",
+                                                    "mic_a2_trim_ms",
+                                                    "mic_a2_mute",
+                                                    "mic_b1_level_db",
+                                                    "mic_b1_pan",
+                                                    "mic_b1_trim_ms",
+                                                    "mic_b1_mute",
+                                                    "mic_b2_level_db",
+                                                    "mic_b2_pan",
+                                                    "mic_b2_trim_ms",
+                                                    "mic_b2_mute"};
 
 constexpr std::uint32_t fourcc(const char (&c)[5]) {
   return (static_cast<std::uint32_t>(static_cast<unsigned char>(c[0])) << 24U) |
@@ -95,7 +120,9 @@ TEST_CASE("BDSM Piano: the host parameters are the table's exposed entries, by s
     CHECK(spec.id == kHostIds[next]);
     CHECK(p->getParameterID() == to_juce(kHostIds[next]));
     CHECK(p == proc->host_param(spec.id));
-    CHECK(p->getVersionHint() == (spec.id == "soundboard" ? 2 : bdsm::engine::piano::kTableVersion));
+    CHECK(p->getVersionHint() == (spec.id == "soundboard"       ? 2
+                                  : spec.id.starts_with("mic_") ? 3
+                                                                : bdsm::engine::piano::kTableVersion));
     CHECK(p->isAutomatable() == (spec.id != "soundboard"));  // the instrument is built from it
     CHECK(p->getName(64) == to_juce(spec.name));
     CHECK(p->getLabel() == to_juce(spec.unit));

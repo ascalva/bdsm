@@ -1,7 +1,7 @@
 #pragma once
 // -- Engine / BDSM Piano's parameters: the table, version 1 -------------------------------------------------
-// OBJECT:    kParams, every parameter of the BDSM Piano plugin: 14 that a host sees and 6 IDs kept for later;
-//            param, their places in it by name; the choices of the one parameter that is a menu.
+// OBJECT:    kParams, every parameter of the BDSM Piano plugin: those that a host sees and 6 IDs kept for
+//            later; param, their places in it by name; the choices of the parameters that are menus.
 // INVARIANT: the exposed entries never change (params.hpp's rules: a host's automation and a saved project
 //            depend on every number here); the enum's order is the table's; the defaults are the control
 //            layer's own (TouchCurve, ReleaseRamp, LiftCurve, SostenutoMode).
@@ -39,6 +39,11 @@
 //                                (ADR-0012), whose every mode up to 10 kHz is the computed board's. A choice
 //                                of what is built (ParamSpec::plan_time): the front end hands the live
 //                                board's table to GrandPiano::use_live_board() and prepares again
+//   mic_<which>_level_db, _pan,  what a mixing desk has for each of the four movable microphones, the pairs a
+//     _trim_ms, _mute            and b with a left and a right one (ADR-0007 6): its level, its place between
+//                                the loudspeakers (-1 left, 1 right), how much later it is heard than its
+//                                distance says, and whether it is heard at all. Where it stands and what it
+//                                is belongs to the project, not to the host (mic_rig.hpp)
 //
 // The reserved entries, version 0, hold IDs for parameters that change the strings and the board while they
 // sound: tension, stiffness, the unisons' detuning, where the hammer strikes, the board's wood and the
@@ -48,8 +53,9 @@
 //
 // Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry; on the live board
 // high_band_level_db has nothing to move, because that board has modes where the simplified one has the
-// network. The stub (stub_piano.hpp: a sine per key, for tests and to look at a host without the piano)
-// applies output_gain_db and sidechain_monitor and stores the rest.
+// network, and the microphones' entries have only something to move where there are movable microphones. The
+// stub (stub_piano.hpp: a sine per key, for tests and to look at a host without the piano) applies
+// output_gain_db and sidechain_monitor and stores the rest.
 
 #include <array>
 #include <string_view>
@@ -86,8 +92,34 @@ enum : int {
   board_material,           ///< reserved: the board's wood
   segment_resistance_kg_s,  ///< reserved: the resistance at each bridge segment [kg/s]
   soundboard,               ///< an index into kSoundboards: what the piano is built on
+  mic_a1_level_db,          ///< the first microphone's level [dB]; three more, then the same for the others
+  mic_a1_pan,               ///< its place between the loudspeakers, -1 to 1
+  mic_a1_trim_ms,           ///< how much later it is heard [ms]
+  mic_a1_mute,              ///< whether it is not heard
+  mic_a2_level_db,          ///< the second one's: the pair a's right microphone
+  mic_a2_pan,               ///< -
+  mic_a2_trim_ms,           ///< -
+  mic_a2_mute,              ///< -
+  mic_b1_level_db,          ///< the third one's: the pair b's left microphone
+  mic_b1_pan,               ///< -
+  mic_b1_trim_ms,           ///< -
+  mic_b1_mute,              ///< -
+  mic_b2_level_db,          ///< the fourth one's
+  mic_b2_pan,               ///< -
+  mic_b2_trim_ms,           ///< -
+  mic_b2_mute,              ///< -
   count                     ///< how many there are
 };
+/// The entries that each microphone has, in this order from mic_a1_level_db on, microphone after microphone.
+enum : int {
+  mic_level_db,  ///< its level
+  mic_pan,       ///< its pan
+  mic_trim_ms,   ///< its trim
+  mic_mute,      ///< its mute
+  mic_entries,   ///< how many it has
+  kMics = 4      ///< microphones with entries
+};
+static_assert(count == mic_a1_level_db + kMics * mic_entries);
 }  // namespace param
 
 /// The plugin version that exposed the version-1 entries: their version hint (ParamSpec::version).
@@ -151,6 +183,39 @@ inline constexpr std::array<ParamSpec, param::count> kParams{{
   // Version 2: what came after the first exposed table.
   {.id = "soundboard", .name = "Soundboard", .unit = "", .kind = ParamKind::choice,
    .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 2, .choices = kSoundboards, .plan_time = true},
+  // Version 3: the movable microphones (ADR-0007). The pair b stands farther away and 4 dB lower.
+  {.id = "mic_a1_level_db", .name = "Mic A Left Level", .unit = "dB",
+   .min = -60.0F, .max = 24.0F, .def = 0.0F, .step = 0.1F, .version = 3},
+  {.id = "mic_a1_pan", .name = "Mic A Left Pan", .unit = "",
+   .min = -1.0F, .max = 1.0F, .def = -1.0F, .version = 3},
+  {.id = "mic_a1_trim_ms", .name = "Mic A Left Trim", .unit = "ms",
+   .min = -10.0F, .max = 10.0F, .def = 0.0F, .step = 0.01F, .version = 3},
+  {.id = "mic_a1_mute", .name = "Mic A Left Mute", .unit = "", .kind = ParamKind::toggle,
+   .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 3},
+  {.id = "mic_a2_level_db", .name = "Mic A Right Level", .unit = "dB",
+   .min = -60.0F, .max = 24.0F, .def = 0.0F, .step = 0.1F, .version = 3},
+  {.id = "mic_a2_pan", .name = "Mic A Right Pan", .unit = "",
+   .min = -1.0F, .max = 1.0F, .def = 1.0F, .version = 3},
+  {.id = "mic_a2_trim_ms", .name = "Mic A Right Trim", .unit = "ms",
+   .min = -10.0F, .max = 10.0F, .def = 0.0F, .step = 0.01F, .version = 3},
+  {.id = "mic_a2_mute", .name = "Mic A Right Mute", .unit = "", .kind = ParamKind::toggle,
+   .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 3},
+  {.id = "mic_b1_level_db", .name = "Mic B Left Level", .unit = "dB",
+   .min = -60.0F, .max = 24.0F, .def = -4.0F, .step = 0.1F, .version = 3},
+  {.id = "mic_b1_pan", .name = "Mic B Left Pan", .unit = "",
+   .min = -1.0F, .max = 1.0F, .def = -1.0F, .version = 3},
+  {.id = "mic_b1_trim_ms", .name = "Mic B Left Trim", .unit = "ms",
+   .min = -10.0F, .max = 10.0F, .def = 0.0F, .step = 0.01F, .version = 3},
+  {.id = "mic_b1_mute", .name = "Mic B Left Mute", .unit = "", .kind = ParamKind::toggle,
+   .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 3},
+  {.id = "mic_b2_level_db", .name = "Mic B Right Level", .unit = "dB",
+   .min = -60.0F, .max = 24.0F, .def = -4.0F, .step = 0.1F, .version = 3},
+  {.id = "mic_b2_pan", .name = "Mic B Right Pan", .unit = "",
+   .min = -1.0F, .max = 1.0F, .def = 1.0F, .version = 3},
+  {.id = "mic_b2_trim_ms", .name = "Mic B Right Trim", .unit = "ms",
+   .min = -10.0F, .max = 10.0F, .def = 0.0F, .step = 0.01F, .version = 3},
+  {.id = "mic_b2_mute", .name = "Mic B Right Mute", .unit = "", .kind = ParamKind::toggle,
+   .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 3},
 }};
 // clang-format on
 

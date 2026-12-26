@@ -187,8 +187,9 @@ catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS 
 # The piano behind the facade (core/include/bdsm/engine/grand_piano.hpp; ADR-0002's step A9) against the piano alone:
 # its samples, its levels, when it builds and when it keeps, its sleep. The cases with threads run it on both
 # pools, in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
-# test_grand_piano_live: the same instrument on the live soundboard, with a second group of threads.
-foreach(t test_grand_piano test_grand_piano_live)
+# test_grand_piano_live: the same instrument on the live soundboard, with a second group of threads;
+# test_grand_microphones: heard by its movable microphones.
+foreach(t test_grand_piano test_grand_piano_live test_grand_microphones)
   bdsm_pools_test_executable(${t} ${t}.cpp)
   target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(${t} PRIVATE bdsm_rt_probe)
@@ -713,6 +714,7 @@ bdsm_add_test(test_mic_desk test_mic_desk.cpp)
 bdsm_add_test(test_bridge test_bridge.cpp)
 # The full board (ADR-0004): the reader of the generator's tables, on a small one that the Python writer made
 # (data/mode_table_sample.bdsmt), and the board that the engine makes of a table.
+bdsm_add_test(test_sha256 test_sha256.cpp)
 bdsm_add_test(test_mode_table test_mode_table.cpp)
 target_compile_definitions(test_mode_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 bdsm_add_test(test_full_board test_full_board.cpp)

@@ -1,0 +1,670 @@
+// -- Tests / GrandMicrophones: a piano with microphones, against the same thing put together by hand --------
+// OBJECT:    engine/grand_microphones.hpp and mic_rig.hpp, through GrandPiano (use_microphones, set_mic_rig,
+//            the microphones' parameters): what the four microphones make of a performance; how their travel
+//            times count; the case at their places; when they sleep; a microphone that is moved; and what
+//            belongs to which soundboard.
+// INVARIANT: the sound that these cases compare with is made here (ByHand): the live piano without a facade,
+//            the filters and tables that have tests of their own, and the overview's formulas written out
+//            sample by sample. The files are made up; nothing is read from the disk.
+// ENFORCED:  test (these cases); those with threads in the tsan label, RUN_SERIAL (tests/cpp/CMakeLists.txt).
+// SEE:       grand_microphones.hpp (the formulas); grand_live_fixture.hpp (the piano); mic_files_fixture.hpp
+//            (the files); test_live_microphones.cpp, test_mic_builder.cpp, test_mic_placer.cpp and
+//            test_mic_desk.cpp (the parts).
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <random>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include "bdsm/assemblies/live_microphones.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/grand_microphones.hpp"
+#include "bdsm/engine/grand_piano.hpp"
+#include "bdsm/engine/mic_rig.hpp"
+#include "bdsm/engine/piano_params.hpp"
+#include "bdsm/output/mic_builder.hpp"
+#include "bdsm/output/mic_filters.hpp"
+#include "bdsm/output/mic_placer.hpp"
+#include "bdsm/output/mic_plan.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/tables/mode_table.hpp"
+#include "bdsm/tables/sha256.hpp"
+
+#include "block_pool_fixture.hpp"
+#include "engine_fixture.hpp"
+#include "grand_live_fixture.hpp"
+#include "mic_files_fixture.hpp"
+#include "realtime_pool_fixture.hpp"
+#include "rt_probe.hpp"
+#include "watchdog.hpp"
+
+namespace {
+
+using bdsm::Status;
+using bdsm::engine::GrandMicrophones;
+using bdsm::engine::GrandPiano;
+using bdsm::engine::MicRig;
+using bdsm::engine::MicTravel;
+using bdsm::engine::usual_rig;
+using bdsm::output::MicBuilder;
+using bdsm::output::MicFilters;
+using bdsm::output::MicHeard;
+using bdsm::output::MicPlacer;
+using bdsm::output::MicPlan;
+using bdsm::output::Vec3;
+using bdsmtest::block_pool::guard;
+using bdsmtest::block_pool::kSlow;
+using bdsmtest::block_pool::TimeBound;
+using bdsmtest::engine::cc;
+using bdsmtest::engine::kFs;
+using bdsmtest::engine::note_off;
+using bdsmtest::engine::note_on;
+using bdsmtest::engine::play;
+using bdsmtest::engine::Stereo;
+using bdsmtest::engine::Timed;
+using bdsmtest::grand_live::Alone;
+using bdsmtest::grand_live::board;
+using bdsmtest::grand_live::board_for;
+using bdsmtest::grand_live::check_same;
+using bdsmtest::grand_live::few_keys;
+using bdsmtest::grand_live::kNotes;
+using bdsmtest::grand_live::kPerformance;
+using bdsmtest::grand_live::messages;
+using bdsmtest::grand_live::performance;
+using bdsmtest::grand_live::render;
+using bdsmtest::rt_pool::kBoundS;
+using bdsmtest::rt_pool::rt_participants;
+using bdsmtest::rt_pool::rt_timing;
+using bdsmtest::rt_pool::RtPool;
+namespace pp = bdsm::engine::piano::param;
+
+constexpr int kMics = MicRig::kMics;
+/// i as an index.
+constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
+
+// ===========================================================================================================
+// The files, and the microphones by hand
+// ===========================================================================================================
+
+/// The microphones' two files for the made live board in `live`: the small piano of mic_files_fixture.hpp,
+/// with that board's 34 points and a random share for each of them in the 48 patterns. A pattern moves the
+/// points of one run.
+struct MicBytes {
+  explicit MicBytes(const std::vector<std::byte>& live) {
+    mic_fixture::MadeFiles made;
+    std::mt19937 rng(23);
+    std::normal_distribution<double> d;
+    for (int p = 0; p < run.back(); ++p)
+      for (int q = 0; q < kPatterns; ++q)
+        weight.push_back(p >= run[at(q % 4)] && p < run[at(q % 4 + 1)] ? d(rng) : 0.0);
+    const bdsm::Sha256 mark = bdsm::sha256(live);
+    for (bdsmtest::MadeTable* const t : {&made.board, &made.air})
+      t->bytes("microphones.board", std::vector<std::uint8_t>(mark.begin(), mark.end()));
+    made.board.numbers("run.first", run.size(), 1, std::vector<double>(run.begin(), run.end()));
+    made.board.numbers("pattern.weight", at(run.back()), kPatterns, weight);
+    board = made.board.file(), air = made.air.file();
+  }
+  static constexpr int kPatterns = 48;
+  std::vector<int> run{0, 4, 17, 21, 34};  ///< MadeLive::Size's points
+  std::vector<double> weight;
+  std::vector<std::byte> board, air;
+};
+/// Those for the board that most cases play on.
+const MicBytes& files() {
+  static const MicBytes made(board());
+  return made;
+}
+
+/// The output's level in all cases [dB]: made-up filters are louder than real ones, and the facade's limiter
+/// has to stay out of what is compared.
+constexpr double kOutputDb = -14.0;
+
+/// What a case sets besides the rig: a number for each microphone, as the parameters have them.
+struct Desk {
+  std::array<double, kMics> level_db{0.0, 0.0, -4.0, -4.0};
+  std::array<double, kMics> pan{-1.0, 1.0, -1.0, 1.0};
+  std::array<double, kMics> trim_ms{};
+  std::array<bool, kMics> mute{};
+  double case_db = 0.0;
+  /// To an instrument that has not played yet, so that all of it holds from the first sample on: the levels
+  /// by themselves, the trims by the settle() that a front end calls after a prepare.
+  void give(GrandPiano& grand) const {
+    for (int m = 0; m < kMics; ++m) {
+      const int first = pp::mic_a1_level_db + m * pp::mic_entries;
+      REQUIRE(grand.set_param(first + pp::mic_level_db, static_cast<float>(level_db[at(m)])));
+      REQUIRE(grand.set_param(first + pp::mic_pan, static_cast<float>(pan[at(m)])));
+      REQUIRE(grand.set_param(first + pp::mic_trim_ms, static_cast<float>(trim_ms[at(m)])));
+      REQUIRE(grand.set_param(first + pp::mic_mute, mute[at(m)] ? 1.0F : 0.0F));
+    }
+    REQUIRE(grand.set_param(pp::case_noise_level_db, static_cast<float>(case_db)));
+    grand.reset();
+    REQUIRE(grand.microphones()->settle() == Status::ok);
+  }
+};
+
+/// The piano without a facade, its four microphones set up by hand, and the overview's formulas.
+struct ByHand {
+  ByHand(const MicRig& rig, const Desk& desk) : rig_(rig), desk_(desk), alone_(board()) {
+    REQUIRE((of_board_.open(files().board) == Status::ok && of_air_.open(files().air) == Status::ok));
+    // 1. The filters, the builder and the tables.
+    MicPlan::Spec cut;
+    cut.sample_rate = kFs, cut.patterns = MicBuilder::patterns(of_board_);
+    room(MicPlan::required_bytes(cut), [&](bdsm::Arena& a) { return plan_.init(a, cut); });
+    room(MicBuilder::required_bytes(of_board_, of_air_, plan_),
+         [&](bdsm::Arena& a) { return builder_.init(a, of_board_, of_air_, plan_); });
+    MicFilters::Spec spec;
+    spec.plan = &plan_, spec.pattern = files().weight, spec.run = files().run;
+    spec.mics = kMics, spec.tables = kMics + 1, spec.most_delay = kMost, spec.most_block = 64;
+    room(bdsm::LiveMicrophones::required_bytes(alone_.live, spec, 1),
+         [&](bdsm::Arena& a) { return mics_.init(a, *alone_.piano, alone_.live, spec, 1); });
+    std::vector<std::byte> scratch(builder_.scratch() + 64);
+    std::byte* const s = scratch.data() + (64 - reinterpret_cast<std::uintptr_t>(scratch.data()) % 64) % 64;
+    REQUIRE(placer_.init(builder_, mics_.filters(), s) == Status::ok);
+    for (int m = 0; m < kMics; ++m) {
+      REQUIRE(placer_.make(m, rig.stand[at(m)].at, 0, s));
+      REQUIRE(placer_.heard(m, heard_[at(m)]));
+    }
+    // 2. The tables' ways, known once a round has taken them; then the rule for them.
+    MicFilters& f = mics_.filters();
+    const std::vector<double> nothing(at(alone_.piano->listener_inputs()));
+    while (!f.full()) f.put(nothing.data());
+    f.begin(), f.run();
+    double nearest = 1e9;
+    for (int m = 0; m < kMics; ++m)
+      if (rig.stand[at(m)].on) nearest = std::min(nearest, f.way(m));
+    for (int m = 0; m < kMics; ++m) {
+      const double off = rig.travel == MicTravel::nearest_first ? nearest
+                         : rig.travel == MicTravel::aligned     ? f.way(m)
+                                                                : 0.0;
+      way_[at(m)] = std::clamp(f.way(m) - off + desk.trim_ms[at(m)] * kFs / 1000.0, 0.0, double{kMost});
+      moved_[at(m)] = way_[at(m)] - f.way(m);
+      f.set_offset(m, way_[at(m)] - f.way(m));
+      f.set_on(m, rig.stand[at(m)].on);
+    }
+    mics_.clear();
+    mics_.listen_to(*alone_.piano);
+  }
+
+  /// `samples` samples of `score`.
+  Stereo play(const std::vector<Timed>& score, std::uint64_t samples) {
+    // 1. Each microphone's board, and the case at the piano's own two.
+    std::array<std::vector<double>, kMics> heard;
+    for (auto& h : heard) h.resize(samples);
+    std::array<std::vector<double>, 2> knocks{std::vector<double>(samples), std::vector<double>(samples)};
+    const std::vector<bdsm::TimedMidi> all = messages(score);
+    std::size_t next = 0;
+    for (std::uint64_t t = 0; t < samples; t += 64) {
+      const int n = static_cast<int>(std::min<std::uint64_t>(64, samples - t));
+      std::vector<bdsm::TimedMidi> now;
+      for (; next < all.size() && static_cast<std::uint64_t>(all[next].offset) < t + 64; ++next) {
+        now.push_back(all[next]);
+        now.back().offset -= static_cast<std::int32_t>(t);
+      }
+      bdsm::PianoTelemetry record;
+      for (std::size_t j = 0; j < 2; ++j) record.case_noise[j] = &knocks[j][t];
+      mics_.begin_buffer(1);
+      alone_.piano->process(now.data(), static_cast<int>(now.size()), nullptr, nullptr, n, &record);
+      std::array<double*, kMics> out{};
+      for (std::size_t m = 0; m < kMics; ++m) out[m] = &heard[m][t];
+      mics_.take(out.data(), n);
+    }
+    // 2. The desk: two numbers for each microphone.
+    bool solo = false;
+    for (const auto& s : rig_.stand) solo = solo || s.solo;
+    Stereo sum{std::vector<float>(samples), std::vector<float>(samples)};
+    std::vector<double> left(samples), right(samples);
+    for (int m = 0; m < kMics; ++m) {
+      const auto& stand = rig_.stand[at(m)];
+      if (desk_.mute[at(m)] || (solo && !stand.solo)) continue;
+      const double g = std::pow(10.0, desk_.level_db[at(m)] / 20.0) * (stand.flipped ? -1.0 : 1.0);
+      const double angle = (1.0 + desk_.pan[at(m)]) * 0.25 * 3.14159265358979323846;
+      const std::vector<double> p = with_case(m, heard[at(m)], knocks[at(m % 2)]);
+      for (std::size_t t = 0; t < samples; ++t)
+        left[t] += g * std::cos(angle) * p[t], right[t] += g * std::sin(angle) * p[t];
+    }
+    const double full = alone_.spec.mic_gain_per_pa / GrandPiano::kLiveLevel * GrandPiano::kMicsLevel *
+                        std::pow(10.0, kOutputDb / 20.0);
+    for (std::size_t t = 0; t < samples; ++t)
+      sum.l[t] = static_cast<float>(full * left[t]), sum.r[t] = static_cast<float>(full * right[t]);
+    return sum;
+  }
+  /// How far microphone m is from the middle of the case [m]: 1.45 m before the middle of the board, 15 cm
+  /// below it.
+  [[nodiscard]] double from_case(int m) const {
+    const Vec3 p = heard_[at(m)].setting.place;
+    return std::hypot(p.x - (0.5 * mic_fixture::kBoardLong - 1.45), p.y - 0.5 * mic_fixture::kBoardWide,
+                      p.z + 0.15);
+  }
+  [[nodiscard]] double way(int m) const { return way_[at(m)]; }
+
+ private:
+  static constexpr int kMost = 1920;  ///< GrandMicrophones::kFarthestS at 48 kHz [samples]
+
+  /// p = board + (r_0 / r) p_0(t - (r - r_0) / c), as loud and as late as the board's sound was made.
+  std::vector<double> with_case(int m, std::vector<double> p, const std::vector<double>& knocks) const {
+    if (!rig_.stand[at(m)].on) return p;
+    const int j = m % 2;
+    const double r = from_case(m), r0 = alone_.piano->case_noise().description().mic_distance_m[j];
+    const double gain = std::pow(10.0, desk_.case_db / 20.0) * heard_[at(m)].gain * r0 / std::max(r, 0.3);
+    // The piano gives its own microphone's sound late already. The board's sound comes 8 samples later than
+    // its way says, because a delay reads between samples; so does this one.
+    const double late = r / 343.0 * kFs + moved_[at(m)] - alone_.piano->case_delay(j);
+    const auto behind = static_cast<std::size_t>(std::round(std::clamp(late, 0.0, double{kMost}))) + 8;
+    for (std::size_t t = behind; t < p.size(); ++t) p[t] += gain * knocks[t - behind];
+    return p;
+  }
+  /// `make(arena)` in an arena of its own.
+  template <class Make>
+  void room(std::size_t bytes, Make&& make) {
+    REQUIRE(bytes > 0);
+    memory_.push_back(std::make_unique<bdsm::HeapArena>(bytes));
+    REQUIRE(make(*memory_.back()) == Status::ok);
+  }
+
+  MicRig rig_;
+  Desk desk_;
+  Alone alone_;
+  bdsm::ModeTable of_board_, of_air_;
+  std::vector<std::unique_ptr<bdsm::HeapArena>> memory_;
+  MicPlan plan_;
+  MicBuilder builder_;
+  bdsm::LiveMicrophones mics_;
+  MicPlacer placer_;
+  std::array<MicHeard, kMics> heard_{};
+  std::array<double, kMics> way_{}, moved_{};
+};
+
+/// An instrument with microphones, ready to play its first sample.
+std::unique_ptr<GrandPiano> with_microphones(const MicRig& rig = usual_rig()) {
+  auto grand = std::make_unique<GrandPiano>(&few_keys);
+  grand->use_live_board(board());
+  grand->use_microphones(files().board, files().air);
+  grand->set_mic_rig(rig);
+  REQUIRE(grand->prepare(kFs, 512) == Status::ok);
+  REQUIRE(grand->microphones() != nullptr);
+  REQUIRE(grand->microphones()->settle() == Status::ok);
+  REQUIRE(grand->set_param(pp::output_gain_db, static_cast<float>(kOutputDb)));
+  grand->reset();  // it acts before the first sample
+  return grand;
+}
+
+/// A helper's work until there is nothing left to do.
+void help(GrandMicrophones& mics) {
+  std::vector<std::byte> room(mics.scratch_bytes() + 64);
+  std::byte* const s = room.data() + (64 - reinterpret_cast<std::uintptr_t>(room.data()) % 64) % 64;
+  int pieces = 0;
+  while (mics.work(s) == MicPlacer::Work::done) REQUIRE(++pieces < 100000);
+}
+
+/// The loudest sample of both channels from `from` on.
+double loudest(const Stereo& x, std::size_t from = 0) {
+  double most = 0.0;
+  for (std::size_t i = from; i < x.l.size(); ++i)
+    most = std::max({most, std::fabs(static_cast<double>(x.l[i])), std::fabs(static_cast<double>(x.r[i]))});
+  return most;
+}
+/// The largest difference between two of them from `from` on.
+double apart(const Stereo& a, const Stereo& b, std::size_t from = 0) {
+  double most = 0.0;
+  for (std::size_t i = from; i < a.l.size(); ++i)
+    most = std::max({most, std::fabs(static_cast<double>(a.l[i]) - static_cast<double>(b.l[i])),
+                     std::fabs(static_cast<double>(a.r[i]) - static_cast<double>(b.r[i]))});
+  return most;
+}
+
+}  // namespace
+
+// ===========================================================================================================
+// The sound
+// ===========================================================================================================
+
+// Claim: the usual rig is ADR-0007's: small omnis, two over the hammers looking down, two in the audience
+// looking at the middle of the board; all on, the nearest heard first; and every place may be taken.
+TEST_CASE("grand microphones: the usual rig", "[grand_piano][mics]") {
+  const MicRig rig = usual_rig();
+  CHECK(rig.travel == MicTravel::nearest_first);
+  for (const auto& s : rig.stand) {
+    CHECK((s.on && !s.flipped && !s.solo && s.at.even && s.at.kind == bdsm::output::MicKind::small_omni));
+  }
+  CHECK((rig.stand[0].at.place == Vec3{0.45, 0.65, 0.28} && rig.stand[1].at.place == Vec3{0.45, 0.95, 0.28}));
+  CHECK((rig.stand[0].at.aim == Vec3{0.0, 0.0, -1.0} && rig.stand[1].at.aim == Vec3{0.0, 0.0, -1.0}));
+  CHECK((rig.stand[2].at.place == Vec3{0.70, 3.45, 0.80} && rig.stand[3].at.place == Vec3{1.10, 3.45, 0.80}));
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  for (const auto& s : rig.stand) CHECK(grand->microphones()->allowed(s.at.place) == s.at.place);
+}
+
+// Claim: what comes out is the sum of the overview: for each microphone the board through its own filter and
+// the case's knocks by 1 / r and by the way they have to go, both moved by the rule for the travel times and
+// the trim; then level, pan, polarity, mute and solo. Method: four settings that between them use every
+// switch and every rule, a microphone close to the case among them, against ByHand, to a millionth of the
+// loudest sample (the instrument's output is a float).
+TEST_CASE("grand microphones: the filters' own sound at the desk", "[grand_piano][mics]") {
+  MicRig rig = usual_rig();
+  Desk desk;
+  const int which = GENERATE(0, 1, 2, 3);
+  if (which == 1) {  // as far as they stand; a level, a pan, a trim and a polarity
+    rig.travel = MicTravel::real;
+    desk.level_db = {-6.0, 3.5, 0.0, -12.0}, desk.pan = {-0.4, 0.3, 0.0, 1.0},
+    desk.trim_ms = {0.0, 0.5, 3.0, 0.0};
+    desk.mute[1] = true, rig.stand[0].flipped = true;
+  } else if (which == 2) {  // all at once; one is off, one would have to come before its string
+    rig.travel = MicTravel::aligned;
+    rig.stand[2].on = false, desk.trim_ms = {0.0, -2.0, 0.0, 7.0}, desk.case_db = 9.0;
+  } else if (which == 3) {  // the nearest one off, two alone, one at the keyboard
+    rig.stand[0].on = false, rig.stand[1].solo = rig.stand[3].solo = true;
+    rig.stand[1].at.place = {-0.35, 0.70, 0.10}, rig.stand[3].at.even = false;
+    rig.stand[3].at.pressure = 0.5, desk.pan = {0.0, -0.7, 0.0, 0.6};
+  }
+  CAPTURE(which);
+  ByHand hand(rig, desk);
+  if (which == 3) CHECK(hand.from_case(1) < 0.3);  // so near that the case gets no louder
+  const Stereo ref = hand.play(performance(), kPerformance);
+  const double most = loudest(ref);
+  CAPTURE(most, hand.way(0), hand.way(1), hand.way(2), hand.way(3));
+  REQUIRE((most > 1e-3 && most < 0.8));
+  const std::unique_ptr<GrandPiano> grand = with_microphones(rig);
+  desk.give(*grand);
+  const Stereo got = render(*grand);
+  CHECK(apart(got, ref) < 1e-6 * most);
+}
+
+// Claim: a microphone's sound is late by what its place, the rule and its trim say. Method: one hard note;
+// the first sample above a thousandth of the loudest, with one microphone alone at two distances.
+TEST_CASE("grand microphones: how the travel times count", "[grand_piano][mics]") {
+  const std::vector<Timed> note{note_on(0, 60, 110)};
+  const auto first = [&](MicTravel travel, double trim_ms) {
+    MicRig rig = usual_rig();
+    rig.travel = travel;
+    for (int m = 0; m < 3; ++m) rig.stand[at(m)].solo = false;
+    rig.stand[3].solo = true;  // 2 m from the rim; the others stand nearer and are on
+    Desk desk;
+    desk.trim_ms[3] = trim_ms, desk.case_db = -60.0;
+    const std::unique_ptr<GrandPiano> grand = with_microphones(rig);
+    desk.give(*grand);
+    const Stereo side{std::vector<float>(4000), std::vector<float>(4000)};
+    const auto nothing = [](int /*n*/) {};
+    const Stereo out = play(*grand, note, side, [] { return 256; }, nothing, nothing);
+    const double floor = 1e-3 * loudest(out);
+    int t = 0;
+    while (std::fabs(static_cast<double>(out.r[at(t)])) < floor) ++t;
+    return t;
+  };
+  const int real = first(MicTravel::real, 0.0), nearest = first(MicTravel::nearest_first, 0.0),
+            aligned = first(MicTravel::aligned, 0.0);
+  // The ways in whole samples: 2.15 m, and 28 cm for the pair over the hammers. The filters begin 72 samples
+  // after the force, so that pair is late in "real", and in "nearest first" everybody with it.
+  const double far = std::floor(std::hypot(2.0, 0.80) / 343.0 * kFs), near = std::floor(0.28 / 343.0 * kFs);
+  CAPTURE(real, nearest, aligned, far, near);
+  CHECK(std::fabs((nearest - aligned) - (far - near)) <= 2.0);
+  CHECK(std::fabs((real - aligned) - (far - 72.0)) <= 2.0);
+  CHECK(first(MicTravel::nearest_first, 4.0) == nearest + 192);  // 4 ms more
+}
+
+// Claim: the samples do not depend on the host's blocks. Method: the performance, with a level, a pan, a trim
+// and a mute that move in the middle of it, in blocks of 512, 100, 7 and lengths by chance; the parameters
+// stand in the score, at their own samples.
+TEST_CASE("grand microphones: the same bits whatever the blocks", "[grand_piano][mics][identity]") {
+  std::vector<Timed> score = performance();
+  using bdsmtest::engine::set;
+  score.push_back(set(1000, pp::mic_a1_level_db, -9.0F));
+  score.push_back(set(1111, pp::mic_b1_trim_ms, 2.5F));
+  score.push_back(set(1717, pp::mic_a2_pan, -0.5F));
+  score.push_back(set(3003, pp::mic_b2_mute, 1.0F));
+  score.push_back(set(3300, pp::case_noise_level_db, 6.0F));
+  bdsmtest::engine::sort_score(score);
+  const Stereo side{std::vector<float>(kPerformance), std::vector<float>(kPerformance)};
+  const auto nothing = [](int /*n*/) {};
+  const auto in_blocks = [&](auto&& length) {
+    const std::unique_ptr<GrandPiano> grand = with_microphones();
+    return play(*grand, score, side, length, nothing, nothing);
+  };
+  const Stereo ref = in_blocks([] { return 512; });
+  std::mt19937 rng(3);
+  check_same(in_blocks([] { return 100; }), ref);
+  check_same(in_blocks([] { return 7; }), ref);
+  check_same(in_blocks([&] { return static_cast<int>(rng() % 300); }), ref);
+}
+
+// Claim: nor on the threads. With the strings on one pool, and the board's passes and the microphones' rounds
+// on another, the samples are those of one thread, however many threads each block has; workers of both did
+// some of it. Method: as test_grand_piano_live.cpp's case of this kind.
+TEST_CASE("grand microphones: the same bits on two groups of threads",
+          "[grand_piano][mics][identity][tsan]") {
+  const int cores = rt_participants(5);
+  if (cores < 3) SKIP("fewer than three cores: no room for a worker in each group");
+  const Stereo ref = render(*with_microphones());
+  const int first = cores >= 4 ? 3 : 2, second = cores - first + 1;  // the caller is in both
+  RtPool now(first, rt_timing());
+  RtPool later(second, rt_timing());
+  bool realtime = false;
+  REQUIRE(bdsmtest::rt_pool::start_workers(now, first - 1, realtime));
+  REQUIRE(bdsmtest::rt_pool::start_workers(later, second - 1, realtime));
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  REQUIRE(grand->prepare(kFs, 600, &now, &later) == Status::ok);
+  REQUIRE(grand->bind_executor<RtPool::Wait>(now) == Status::ok);
+  REQUIRE(grand->bind_ahead<RtPool::Wait>(later) == Status::ok);
+  REQUIRE(grand->microphones()->settle() == Status::ok);
+  bdsmtest::Watchdog wd = guard("the microphones' threads", later);
+  std::mt19937 rng(29);
+  std::uint64_t by_second = 0;
+  const TimeBound on(5.0 * kBoundS * kSlow);
+  const Stereo side{std::vector<float>(kPerformance), std::vector<float>(kPerformance)};
+  do {
+    const Stereo got = play(
+        *grand, performance(), side, [&] { return 1 + static_cast<int>(rng() % 600); },
+        [&](int /*n*/) {
+          grand->set_participants(1 + static_cast<int>(rng() % static_cast<unsigned>(first)));
+          grand->set_participants_ahead(1 + static_cast<int>(rng() % static_cast<unsigned>(second)));
+        },
+        [&](int /*n*/) {
+          for (std::size_t w = 1; w < at(second); ++w) by_second += later.last_block().units[w];
+          wd.tick();
+        });
+    check_same(got, ref);
+    grand->reset();
+  } while (by_second == 0 && on.left());
+  CHECK(by_second > 0);
+  REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // without either; the pools may go
+  check_same(render(*grand), ref);
+}
+
+// ===========================================================================================================
+// What changes while it plays, and what sleeps
+// ===========================================================================================================
+
+// Claim: a microphone that is moved, turned, or changed for another kind while notes ring is heard at its new
+// place soon after, without a jump on the way; and then the sound is the one it would have had from the
+// start, since the notes go on and only the filters are other ones. shown() tells where it is heard. Method:
+// a chord that is held; the rig changes after 1/6 s, a helper works between two blocks; 0.3 s later against
+// ByHand with the new rig from the first sample on, and in between no step from sample to sample larger than
+// twice the largest elsewhere.
+TEST_CASE("grand microphones: a place that changes while it plays", "[grand_piano][mics]") {
+  const std::vector<Timed> chord{note_on(0, 36, 90), note_on(10, 60, 100), note_on(20, 24, 80)};
+  constexpr std::uint64_t kSamples = 30000;
+  constexpr std::size_t kChange = 8192, kThere = kChange + 14400;
+  MicRig then = usual_rig();
+  then.stand[0].at.place = {1.2, 0.5, 0.35};
+  then.stand[1].at.aim = {0.3, -1.0, 0.2}, then.stand[1].at.kind = bdsm::output::MicKind::small_cardioid;
+  then.stand[2].on = false, then.stand[3].flipped = true;
+  const Stereo ref = ByHand(then, Desk{}).play(chord, kSamples);
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  MicHeard heard;
+  for (int m = 0; m < kMics; ++m) (void)grand->microphones()->shown(m, heard);
+  const Stereo side{std::vector<float>(kSamples), std::vector<float>(kSamples)};
+  std::uint64_t t = 0;
+  const Stereo got = play(
+      *grand, chord, side, [] { return 256; },
+      [&](int n) {
+        if (t == kChange) grand->set_mic_rig(then), help(*grand->microphones());
+        t += static_cast<std::uint64_t>(n);
+      },
+      [](int /*n*/) {});
+  const double most = loudest(ref, kThere);
+  REQUIRE((most > 1e-4 && loudest(got) < 0.8));
+  CHECK(apart(got, ref, kThere) < 1e-6 * loudest(ref));
+  double before = 0.0, during = 0.0;
+  for (std::size_t i = 1; i < kThere; ++i) {
+    double& step = i < kChange ? before : during;
+    step = std::max(step, std::fabs(static_cast<double>(got.l[i]) - static_cast<double>(got.l[i - 1])));
+  }
+  CAPTURE(before, during);
+  CHECK(during < 2.0 * before);
+  // Where they are heard: only those that have a new table say so.
+  REQUIRE(grand->microphones()->shown(0, heard));
+  CHECK((heard.setting.place == then.stand[0].at.place && heard.best));
+  REQUIRE(grand->microphones()->shown(1, heard));
+  CHECK(heard.setting.kind == bdsm::output::MicKind::small_cardioid);
+  CHECK_FALSE((grand->microphones()->shown(0, heard) || grand->microphones()->shown(3, heard)));
+}
+
+// Claim: when the piano has fallen asleep the microphones ring on for as long as their filters are, and then
+// sleep too; asleep they give silence, wake when a table comes, and hear the next note from its first sample
+// on, as a new instrument would. Method: a short note, everything still, until awake() ends; the time it
+// took; a place that changes; another note against the same one on a fresh instrument (the filters' blocks
+// lie otherwise, so not to the bit).
+TEST_CASE("grand microphones: asleep they cost nothing, and wake", "[grand_piano][mics]") {
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  GrandMicrophones& mics = *grand->microphones();
+  CHECK_FALSE(mics.awake());
+  std::array<float, 480> l{}, r{};
+  const auto push = [](GrandPiano& g, std::array<std::uint8_t, 3> m, int offset) {
+    REQUIRE(g.push_midi(m.data(), 3, offset));
+  };
+  push(*grand, {0x90, 60, 80}, 5);
+  grand->process(l.data(), r.data(), 480);
+  CHECK(mics.awake());
+  push(*grand, {0x80, 60, 64}, 0),
+      push(*grand, {0xB0, 120, 0}, 1);  // the key is up, or its strings ring along
+  int blocks = 0, asleep = 0;
+  while (mics.awake() && blocks < 1000) {
+    grand->process(l.data(), r.data(), 480);
+    ++blocks;
+    if (grand->live_piano()->asleep()) ++asleep;
+  }
+  CAPTURE(blocks, asleep);
+  REQUIRE_FALSE(mics.awake());
+  // The response's three seconds and some 0.4 s for delays and fades, in blocks of 10 ms.
+  CHECK((asleep >= 300 && asleep <= 350));
+  for (int b = 0; b < 3; ++b) {
+    grand->process(l.data(), r.data(), 480);
+    CHECK(std::all_of(l.begin(), l.end(), [](float x) { return x == 0.0F; }));
+    CHECK(std::all_of(r.begin(), r.end(), [](float x) { return x == 0.0F; }));
+  }
+  // Somebody moves a microphone: they wake until it has arrived.
+  MicRig rig = usual_rig();
+  rig.stand[3].at.place.x = 1.3;
+  grand->set_mic_rig(rig);
+  help(mics);
+  grand->process(l.data(), r.data(), 480);
+  CHECK(mics.awake());
+  MicHeard heard;
+  CHECK((mics.shown(3, heard) && heard.setting.place.x == 1.3));
+  for (int b = 0; b < 35; ++b) grand->process(l.data(), r.data(), 480);
+  CHECK_FALSE(mics.awake());
+  // A note.
+  const std::unique_ptr<GrandPiano> fresh = with_microphones(rig);
+  std::array<float, 480> fl{}, fr{};
+  push(*grand, {0x90, 36, 90}, 100), push(*fresh, {0x90, 36, 90}, 100);
+  double most = 0.0, off = 0.0;
+  for (int b = 0; b < 20; ++b) {
+    grand->process(l.data(), r.data(), 480);
+    fresh->process(fl.data(), fr.data(), 480);
+    for (std::size_t i = 0; i < 480; ++i) {
+      most = std::max(most, std::fabs(static_cast<double>(fl[i])));
+      off = std::max(
+          {off, std::fabs(static_cast<double>(l[i] - fl[i])), std::fabs(static_cast<double>(r[i] - fr[i]))});
+    }
+  }
+  CAPTURE(most, off);
+  CHECK((most > 1e-4 && off < 1e-6 * most));
+}
+
+// Claim: a prepare() keeps the piano and its microphones, and a settle() after it makes what a project has
+// changed since, so that a render has it from its first sample on. Method: a rig set between two renders,
+// without a helper, against an instrument that had it from the beginning.
+TEST_CASE("grand microphones: a render has the rig from its first sample on", "[grand_piano][mics]") {
+  MicRig rig = usual_rig();
+  rig.stand[1].at.place = {1.6, 1.0, 0.3}, rig.travel = MicTravel::real;
+  const Stereo ref = render(*with_microphones(rig));
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  const GrandMicrophones* const mics = grand->microphones();
+  const Stereo usual = render(*grand);
+  CHECK(apart(usual, ref) > 1e-3 * loudest(ref));
+  grand->set_mic_rig(rig);
+  REQUIRE(grand->prepare(kFs, 128) == Status::ok);
+  CHECK(grand->microphones() == mics);  // kept
+  REQUIRE(grand->microphones()->settle() == Status::ok);
+  check_same(render(*grand), ref);
+}
+
+// ===========================================================================================================
+// Which files, and the memory
+// ===========================================================================================================
+
+// Claim: the files have to belong to the soundboard that the piano stands on: others are named by misfit()
+// and refused by prepare(); without a live board, or without files, there are no microphones and the board's
+// own two play. Method: the files for another board, one array missing, half a file, the two in the wrong
+// order; then a piano that is given good ones again.
+TEST_CASE("grand microphones: refusals", "[grand_piano][mics]") {
+  const MicBytes& good = files();
+  CHECK(GrandMicrophones::misfit(board(), good.board, good.air) == nullptr);
+  const std::vector<std::byte> other = board_for(kNotes, 4);
+  CHECK(std::string(GrandMicrophones::misfit(other, good.board, good.air)) == "microphones.board");
+  CHECK(GrandMicrophones::misfit(board(), good.air, good.board) != nullptr);
+  CHECK(GrandMicrophones::misfit(board(), std::span(good.board).first(good.board.size() / 2), good.air) !=
+        nullptr);
+
+  GrandPiano grand(&few_keys);
+  grand.use_microphones(good.board, good.air);
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);  // the simplified board
+  CHECK(grand.microphones() == nullptr);
+  grand.use_live_board(other);
+  CHECK(grand.prepare(kFs, 512) == Status::invalid_argument);
+  CHECK_FALSE(grand.prepared());
+  grand.use_microphones({}, {});
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  CHECK((grand.on_live_board() && grand.microphones() == nullptr));
+  grand.use_live_board(board());
+  grand.use_microphones(good.board, good.air);
+  REQUIRE(grand.set_param(pp::output_gain_db, static_cast<float>(kOutputDb)));
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  REQUIRE(grand.microphones() != nullptr);
+  REQUIRE(grand.microphones()->settle() == Status::ok);
+  check_same(render(grand), render(*with_microphones()));
+}
+
+// Claim: nothing the audio thread calls allocates: notes, parameters, a rig that changes with new tables, a
+// reset. Method: T5's hook on operator new; the helper works while the hook doesn't watch.
+TEST_CASE("T5 grand microphones: no allocation on the audio thread", "[grand_piano][mics][rt][T5]") {
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  std::array<float, 256> l{}, r{};
+  MicRig rig = usual_rig();
+  bdsmtest::rt::g_allocs = 0;
+  for (int b = 0; b < 60; ++b) {
+    if (b % 20 == 7) {
+      rig.stand[at(b / 20)].at.place.z += 0.1, rig.stand[3].on = !rig.stand[3].on;
+      grand->set_mic_rig(rig);
+      help(*grand->microphones());
+    }
+    bdsmtest::rt::g_watch = true;
+    const std::array<std::uint8_t, 3> on{0x90,
+                                         static_cast<std::uint8_t>(kNotes[static_cast<std::size_t>(b) % 4]),
+                                         static_cast<std::uint8_t>(b % 3 == 2 ? 0 : 80)};
+    (void)grand->push_midi(on.data(), 3, (b * 37) % 256);
+    (void)grand->set_param(pp::mic_a1_level_db + b % (kMics * pp::mic_entries), static_cast<float>(b % 3),
+                           60);
+    grand->process(l.data(), r.data(), 256);
+    if (b == 30) grand->reset();
+    bdsmtest::rt::g_watch = false;
+  }
+  CHECK(bdsmtest::rt::g_allocs.load() == 0);
+}
