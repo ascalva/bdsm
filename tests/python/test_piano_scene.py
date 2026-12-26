@@ -317,6 +317,7 @@ GOOD = {
     "sleep off": _with("assembly.sleep", {"enabled": False}),
     "double": _with("assembly.precision", "double"),
     "a piano by its name": _with("assembly.model", "grand_211"),
+    "the concert grand by its name": _with("assembly.model", "grand_274"),
     "flat plate": _with("assembly.board.plate", {"crown_radius_m": 0, "loss_factor": 0}),
     "pedals and notes": _with(
         "events",
