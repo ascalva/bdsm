@@ -367,6 +367,9 @@ class LiveBody {
   [[nodiscard]] double pressure(int j) const noexcept BDSM_NONBLOCKING {
     return board_.pressure(j) + own_.pressure(j);
   }
+  /// What the elements above the modes would be driven with, by BoardBlocks's name for it: this board has
+  /// none.
+  [[nodiscard]] std::span<const double> element_drive() const noexcept BDSM_NONBLOCKING { return {}; }
   /// The modes below the split, for what they tell of themselves.
   [[nodiscard]] const LiveBlocks& board() const noexcept { return board_; }
 

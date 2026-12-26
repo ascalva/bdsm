@@ -82,6 +82,7 @@ class LiveBodyAhead : private LiveBody {
   using LiveBody::spread;
 
   // What the last sample left.
+  using LiveBody::element_drive;
   using LiveBody::flow;
   using LiveBody::flows;
   using LiveBody::force;
