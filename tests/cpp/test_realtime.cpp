@@ -933,12 +933,21 @@ TEST_CASE("T5 no allocation in the piano with its strings in blocks", "[rt][T5][
   REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
   REQUIRE(piano->blocks_ready());
   plays_without_allocating(piano.get());
-  // A note, its hammer caught, and then calm: the queries that have to settle the strings, and the way out.
+  // A note, its hammer caught, and then calm: buffers that end inside a block, a pedal that moves every
+  // damper, an audit, the queries that have to look inside a block, and the way out of the middle of one.
   std::vector<float> l(480), r(480);
+  bdsm::TimedMidi pedal;
+  pedal.size = 3;
+  pedal.bytes[0] = 0xB0, pedal.bytes[1] = 64;
   g_allocs = 0;
   g_watch = true;
   for (int b = 0; b < 10; ++b) piano->process<false>(nullptr, 0, l.data(), r.data(), 480);
   const bool inside = piano->in_blocks();
+  for (int b = 0; b < 40; ++b) {
+    pedal.bytes[2] = static_cast<std::uint8_t>(b < 20 ? 6 * b : 6 * (39 - b));
+    piano->process<false>(&pedal, 1, l.data(), r.data(), 37);
+  }
+  piano->process<true>(nullptr, 0, l.data(), r.data(), 45);
   const double energy = piano->energy() + piano->key_energy(piano->key_of(64));
   piano->process<false>(nullptr, 0, l.data(), r.data(), 480);
   piano->leave_blocks();

@@ -95,11 +95,11 @@ class ClusterBlocksJob {
   void reset() noexcept { plan_.reset(); }
   [[nodiscard]] bool bound() const noexcept BDSM_NONBLOCKING { return plan_.bound(); }
 
-  /// The next `samples` samples, whole blocks, as one job of at most `participants` threads from
-  /// `sample_time` on. hooks.capture(s) follows sample s on the thread that solves the bridge, and copies
-  /// what the outputs need of it; hooks.trail(s) makes them behind it, sample after sample, on whichever
-  /// thread takes that on. Only while the blocks are inside(). Refused as rt::JobPlan::run refuses: nothing
-  /// has run.
+  /// The next `samples` samples, as many as rt::JobPlan takes, as one job of at most `participants` threads
+  /// from `sample_time` on; a block may be under way at either end. hooks.capture(s) follows sample s on the
+  /// thread that solves the bridge, and copies what the outputs need of it; hooks.trail(s) makes them behind
+  /// it, sample after sample, on whichever thread takes that on. Only while the blocks are inside(). Refused
+  /// as rt::JobPlan::run refuses: nothing has run.
   template <class Hooks>
   Status run(int samples, int participants, std::uint64_t sample_time,
              Hooks& hooks) noexcept BDSM_NONBLOCKING {
@@ -161,16 +161,14 @@ class ClusterBlocksJob {
   static int step(void* ctx, int sample, int stage, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& job = *static_cast<ClusterBlocksJob*>(ctx);
     Blocks& b = *job.blocks_;
-    const int m = sample % B;
-    if (m == 0) {
-      if (stage == 0) return 0;
-      b.pending_ = false;
-      b.gather(b.piece_pushes_, b.pushes_);
+    if (b.m_ % B == 0) {
+      if (stage == 0) return 0;  // the strings: a phase
+      b.open_block();
     }
-    if (m % Body::kSamples == 0) b.template next_of_body<false>();
-    b.template sample<false>(m);
+    if (b.m_ % Body::kSamples == 0) b.next_of_body();
+    b.sample(b.m_);
+    ++b.m_;
     job.capture_(job.hooks_, sample);
-    if (m == B - 1) b.pending_ = true;
     return rt::kSampleEnd;
   }
 

@@ -118,6 +118,53 @@ class BlockPartials {
   }
 
   // ---------------------------------------------------------------------------------------------------------
+  // The walk: the state inside a block, when somebody asks for it
+  // ---------------------------------------------------------------------------------------------------------
+  // A copy of the state that goes through the open block sample by sample beside the table (the kinds of
+  // string have the step, walk()). It costs what a string costs that is stepped, and the table does not
+  // notice.
+
+  /// The walk begins at the table's state.
+  void begin_walk() noexcept BDSM_NONBLOCKING {
+    for (int n = 0; n < partials_; ++n) {
+      const auto i = static_cast<std::size_t>(n);
+      walk_q_[i] = position(n);
+      walk_v_[i] = velocity(n);
+    }
+  }
+  /// Partial n's place [m], and its speed as seen from the string's end [m/s], where the walk is.
+  [[nodiscard]] double walk_position(int n) const noexcept BDSM_NONBLOCKING {
+    return walk_q_[static_cast<std::size_t>(n)];
+  }
+  [[nodiscard]] double walk_velocity(int n) const noexcept BDSM_NONBLOCKING {
+    return walk_v_[static_cast<std::size_t>(n)];
+  }
+  /// energy() where the walk is, with the end there at place u_b [m] and speed v_b [m/s].
+  [[nodiscard]] double walk_energy(double u_b, double v_b) const noexcept BDSM_NONBLOCKING {
+    return stored([this](int n) noexcept BDSM_NONBLOCKING { return walk_position(n); },
+                  [this](int n) noexcept BDSM_NONBLOCKING { return walk_velocity(n); }, u_b, v_b);
+  }
+  /// How far the walk's state lies from the table's: the square root of the energy of the difference over the
+  /// energy of the partials (0 if they are at rest).
+  [[nodiscard]] double walk_apart() const noexcept BDSM_NONBLOCKING {
+    double off = 0.0;
+    double all = 0.0;
+    for (int n = 0; n < partials_; ++n) {
+      const auto i = static_cast<std::size_t>(n);
+      const double dq = walk_q_[i] - position(n);
+      const double dv = walk_v_[i] - velocity(n);
+      const double k = stiffness(n);
+      off += source_.mass[i] * dv * dv + k * dq * dq;
+      all += source_.mass[i] * velocity(n) * velocity(n) + k * position(n) * position(n);
+    }
+    return all > 0.0 ? std::sqrt(off / all) : 0.0;
+  }
+  /// The table's state is from now on the walk's: for a string that leaves its block before the block's end.
+  void take_walk() noexcept BDSM_NONBLOCKING {
+    for (int n = 0; n < partials_; ++n) set_state(n, walk_position(n), walk_velocity(n));
+  }
+
+  // ---------------------------------------------------------------------------------------------------------
   // Queries
   // ---------------------------------------------------------------------------------------------------------
 
@@ -223,39 +270,9 @@ class BlockPartials {
     return 0.5 * (own + m_bb_ * v_b * v_b + k_bb_ * u_b * u_b) + v_b * momentum;
   }
 
-  /// Sets an audit's walking state to the table's.
-  void begin_walk() noexcept BDSM_NONBLOCKING {
-    for (int n = 0; n < partials_; ++n) {
-      const auto i = static_cast<std::size_t>(n);
-      walk_q_[i] = position(n);
-      walk_v_[i] = velocity(n);
-    }
-  }
-  /// H of the audit's walking state.
-  [[nodiscard]] double walk_energy(double u_b, double v_b) const noexcept BDSM_NONBLOCKING {
-    return stored([this](int n) noexcept BDSM_NONBLOCKING { return walk_q_[static_cast<std::size_t>(n)]; },
-                  [this](int n) noexcept BDSM_NONBLOCKING { return walk_v_[static_cast<std::size_t>(n)]; },
-                  u_b, v_b);
-  }
-  /// How far the walking state lies from the table's: the square root of the energy of the difference over
-  /// the energy of the partials (0 if they are at rest).
-  [[nodiscard]] double walk_apart() const noexcept BDSM_NONBLOCKING {
-    double off = 0.0;
-    double all = 0.0;
-    for (int n = 0; n < partials_; ++n) {
-      const auto i = static_cast<std::size_t>(n);
-      const double dq = walk_q_[i] - position(n);
-      const double dv = walk_v_[i] - velocity(n);
-      const double k = stiffness(n);
-      off += source_.mass[i] * dv * dv + k * dq * dq;
-      all += source_.mass[i] * velocity(n) * velocity(n) + k * position(n) * position(n);
-    }
-    return all > 0.0 ? std::sqrt(off / all) : 0.0;
-  }
-
   std::span<double> table_;   ///< the chunks of columns, the state among them
   BlockSource source_;        ///< the bank's numbers, and the string's place in the sample
-  std::span<double> walk_q_;  ///< an audit's walking state: places [m]
+  std::span<double> walk_q_;  ///< the walk's state: places [m]
   std::span<double> walk_v_;  ///< and speeds [m/s]
   double m_bb_ = 0.0;         ///< the end's mass M_bb [kg]
   double k_bb_ = 0.0;         ///< the end's stiffness K_bb [N/m]
@@ -265,6 +282,14 @@ class BlockPartials {
   int chunks_ = 0;            ///< of the table
   int slow_ = 0;              ///< the first of them, by differences
   bool built_ = false;        ///< build() has succeeded
+};
+
+/// One sample of a string's walk: the terms of its balance H+ - H = T reaction end_speed - dissipated - felt.
+struct BlockWalk {
+  double dissipated = 0.0;  ///< the partials' loss, >= 0 [J]
+  double felt = 0.0;        ///< what a damper on the string took, >= 0 [J]
+  double reaction = 0.0;    ///< Rbar, the force of the bridge on the string's end [N]
+  double end_speed = 0.0;   ///< vbar_b, the mean speed of the string's end [m/s]
 };
 
 /// One block of a string taken sample by sample: what the balance needs, per sample
