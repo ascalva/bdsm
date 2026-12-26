@@ -26,10 +26,9 @@ option(BDSM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware sm
 option(BDSM_WERROR "Treat warnings as errors" OFF)
 option(BDSM_BUILD_PLUGINS "Build the JUCE plugins (BDSM Piano) and, with BDSM_BUILD_TESTS, their tests; fetches JUCE" OFF)
 # What the BDSM Piano plug-in plays (ADR-0002's step A9). grand: the whole piano, engine/grand_piano.hpp. stub: a quiet
-# sine per key, engine/stub_piano.hpp, which stands in for it until the piano is fast enough to be played (ADR-0017).
-# On that day this default becomes grand, and nothing else changes.
-set(BDSM_PIANO_ENGINE "stub" CACHE STRING "What the BDSM Piano plug-in plays: stub (a sine per key) or grand (the piano)")
-set_property(CACHE BDSM_PIANO_ENGINE PROPERTY STRINGS stub grand)
+# sine per key, engine/stub_piano.hpp, to look at MIDI, parameters and threads without it.
+set(BDSM_PIANO_ENGINE "grand" CACHE STRING "What the BDSM Piano plug-in plays: grand (the piano) or stub (a sine per key)")
+set_property(CACHE BDSM_PIANO_ENGINE PROPERTY STRINGS grand stub)
 if(NOT BDSM_PIANO_ENGINE MATCHES "^(stub|grand)$")
   message(FATAL_ERROR "BDSM_PIANO_ENGINE is '${BDSM_PIANO_ENGINE}': stub or grand")
 endif()
