@@ -429,19 +429,24 @@ TEST_CASE("block pool: the timing resolved: defaults by kind, clamps, NaN", "[po
   CHECK(spin.spin_cap_s == bdsm::pools::kSpinPoolSpinCapS);
   CHECK(spin.rest_after_s == bdsm::pools::kRestAfterS);
   CHECK(spin.rest_min_s == bdsm::pools::kRestMinS);
+  CHECK(spin.give_up_s == bdsm::pools::kGiveUpS);
   CHECK(resolved_timing(PoolTiming{}, true).spin_cap_s == bdsm::pools::kParkingSpinCapS);
-  const PoolTiming bad = resolved_timing(PoolTiming{nan, -1.0, nan}, true);
+  const PoolTiming bad = resolved_timing(PoolTiming{nan, -1.0, nan, nan}, true);
   CHECK(bad.spin_cap_s == bdsm::pools::kParkingSpinCapS);
   CHECK(bad.rest_after_s == bdsm::pools::kRestAfterS);
   CHECK(bad.rest_min_s == bdsm::pools::kRestMinS);
-  const PoolTiming high = resolved_timing(PoolTiming{1e9, 1e9, 1e9}, false);
+  CHECK(bad.give_up_s == bdsm::pools::kGiveUpS);
+  CHECK(resolved_timing(PoolTiming{0.0, 0.0, 0.0, 0.0}, false).give_up_s == bdsm::pools::kGiveUpS);
+  const PoolTiming high = resolved_timing(PoolTiming{1e9, 1e9, 1e9, 1e9}, false);
   CHECK(high.spin_cap_s == bdsm::pools::kMaxTimingS);
   CHECK(high.rest_after_s == bdsm::pools::kMaxTimingS);
   CHECK(high.rest_min_s == bdsm::pools::kMaxTimingS);  // at most rest_after
-  const PoolTiming low = resolved_timing(PoolTiming{1e-12, 1e-12, 0.5}, false);
+  CHECK(high.give_up_s == bdsm::pools::kMaxTimingS);
+  const PoolTiming low = resolved_timing(PoolTiming{1e-12, 1e-12, 0.5, 1e-12}, false);
   CHECK(low.spin_cap_s == bdsm::pools::kMinSpinCapS);
   CHECK(low.rest_after_s == bdsm::pools::kMinRestAfterS);
   CHECK(low.rest_min_s == bdsm::pools::kMinRestAfterS);  // clamped below rest_after
+  CHECK(low.give_up_s == bdsm::pools::kMinGiveUpS);
   CHECK(resolved_timing(PoolTiming{0.01, 0.2, 0.0}, false).rest_min_s == 0.0);
   // A pool keeps what it resolved; its maximum is clamped into 1 .. 64.
   CHECK(OfflinePool(4, PoolTiming{nan, 0.5, 1e-3}).timing().rest_after_s == 0.5);

@@ -179,7 +179,7 @@ Met same_bits(Pool& pool, int p, int counts) {
 }  // namespace
 
 // Claim: the stub's job has the serial render's bits on the real-time pool, the sum's own and not only the
-// output's, at every count of participants up to min(8, the cores) (a pure spin never runs above them), for
+// output's, at every count of participants up to rt_participants(8) (realtime_pool_fixture.hpp), for
 // every block size up to 4,096 between them (an eighth of the sizes under ThreadSanitizer) and any split,
 // with a new choice of participants before every block; and the workers played some of it. Method: same_bits
 // per count.
@@ -195,8 +195,8 @@ TEST_CASE("engine jobs: the serial render's bits on the real-time pool",
   }
 }
 
-// Claim: and on the offline pool, whose participants park when they wait, at every count up to 8, more than
-// the cores included. Method: as above.
+// Claim: and on the offline pool, whose participants park when they wait, at every count up to max_p()
+// (BDSM_P3_MAX_P, or 4), more than the cores included. Method: as above.
 TEST_CASE("engine jobs: the serial render's bits on the offline pool", "[engine_jobs][identity][W13][tsan]") {
   const int counts = bdsmtest::block_pool::max_p();
   for (int p = 1; p <= counts; ++p) {

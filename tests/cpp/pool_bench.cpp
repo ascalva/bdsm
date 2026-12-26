@@ -14,7 +14,9 @@
 // INVARIANT: it reports and judges nothing: it exits 0 after its rounds (1 for a bad argument, 2 if a pool
 //            refuses to start); every wait it makes for a worker is bounded, so a worker that never
 //            comes is counted as missing, never waited for; each round runs every configuration once,
-//            in the same order, and its 1-minute load is printed with it.
+//            in the same order, and its 1-minute load is printed with it; its real-time threads are never
+//            more than a program of ours may have, and paced blocks that are far behind end the tool
+//            (run_guard.hpp).
 // ENFORCED:  test: ctest's pool_bench_smoke runs "--smoke" in every C++ test run (in the tsan label: it
 //            makes threads), so the tool keeps building and running in every configuration; static: its
 //            job functions are BDSM_NONBLOCKING and compile under -Werror=function-effects, their clock
@@ -60,7 +62,7 @@
 //                per second per worker; the workers' blocks lost to rests
 //
 // P6.2's, on the timed spin and the real-time pool RealtimePool<TimedSpin>, at P = 2-4 (--rt-workers,
-// where P fits the usable CPUs):
+// where P fits the usable CPUs, and on a Mac 6 at most):
 //
 //   name         what one sample is                                            samples per round
 //   a wait       the mean time of --waits waits of 8, 100 or 1,000 checks,     1 per policy and
@@ -135,6 +137,7 @@
 #include "bdsm/rt/sync.hpp"
 
 #include "job_fixture.hpp"
+#include "run_guard.hpp"
 
 namespace {
 
@@ -794,13 +797,14 @@ std::unique_ptr<bdsm::pools::RealtimePool<bdsm::pools::TimedSpin>> start_realtim
 /// time), one job at P = W + 1 whose participant 0 waits for every worker, the block's end, then quiesce().
 /// Between two blocks every worker parks (once per block), so begin_block wakes unless a worker has not yet
 /// counted itself. Timed: begin_block, and the last worker's entry into the job from begin_block's start,
-/// each apart by whether the block woke. A block that overruns its period starts the next at once (a loaded
-/// machine). False if the pool refused to start.
+/// each apart by whether the block woke. After a block that overruns its period (a loaded machine) the next
+/// begins as soon as the caller has slept for 200 us. False if the pool refused to start.
 bool paced_from_here(int workers, int period, int blocks, int round, Report& report) {
   const double period_s = static_cast<double>(period) / kRateHz;
   bool realtime = false;
   auto pool = start_realtime(workers, period_s, realtime);
   if (!pool) return false;
+  bdsmtest::RunGuard guard("bdsm_pool_bench", blocks * period_s);  // its thread is to be an ordinary one
   const bool granted = realtime && take_class(audio_class(period_s));
   const std::string c = std::to_string(period) + " samples, W = " + std::to_string(workers) +
                         (granted    ? ""
@@ -811,10 +815,13 @@ bool paced_from_here(int workers, int period, int blocks, int round, Report& rep
   int woke = 0;
   std::int64_t next = stamp_ns() + period_ns;
   for (int b = 0; b < blocks; ++b) {
-    const std::int64_t asleep = next - stamp_ns() - 200'000;
-    if (asleep > 0) std::this_thread::sleep_for(std::chrono::nanoseconds(asleep));
+    // The caller sleeps before every block, a late one too: so do the workers then, and the machine has a
+    // pause in each block however heavy the blocks are (run_guard.hpp's second rule).
+    const std::int64_t asleep = std::max<std::int64_t>(next - stamp_ns() - 200'000, 200'000);
+    std::this_thread::sleep_for(std::chrono::nanoseconds(asleep));
     while (stamp_ns() < next) bdsm::rt::cpu_relax();
-    next = std::max(next + period_ns, stamp_ns());
+    const std::int64_t over = next + period_ns;  // when this block should be over
+    next = std::max(over, stamp_ns());
     a.clear(workers, kArrivalLimitNs);
     const std::int64_t t0 = stamp_ns();
     const Status begun = pool->begin_block(static_cast<std::uint64_t>(b), workers + 1);
@@ -823,6 +830,7 @@ bool paced_from_here(int workers, int period, int blocks, int round, Report& rep
     (void)pool->run(bdsm::rt::Job{&arrival_fn, &a}, workers + 1);
     pool->end_block();
     pool->quiesce();  // every worker out of fn: `a` is final
+    guard.block(1e-9 * static_cast<double>(stamp_ns() - over));
     const bool wake = pool->last_block().wakes > 0;
     if (wake) ++woke;
     report.add(wake ? "paced: begin_block with a wake, us" : "paced: begin_block without a wake, us", c,
@@ -852,10 +860,13 @@ bool paced(int workers, int period, int blocks, int round, Report& report) {
 }
 
 /// P6.2's measurements in one round, in a fixed order. False if a pool refused to start.
-bool realtime_measurements(const Settings& s, int usable_cpus, int round, Report& report) {
+bool realtime_measurements(const Settings& s, int round, Report& report) {
   per_wait(s.waits, round, report);
   for (const int w : s.rt_workers) {
-    if (w + 1 > usable_cpus) continue;  // every spinning participant needs a CPU of its own
+    if (!bdsmtest::realtime_threads_fit(w + 1)) {
+      std::fprintf(stderr, "bdsm_pool_bench: %d real-time workers are left out (run_guard.hpp)\n", w);
+      continue;
+    }
     if (!synth_configuration(w, s.synth_blocks, round, report)) return false;
     for (const int period : kPeriods) {
       if (!paced(w, period, s.paced_blocks, round, report)) return false;
@@ -972,6 +983,7 @@ int main(int argc, char** argv) {
     usage();
     return 1;
   }
+  bdsmtest::one_program_at_a_time("bdsm_pool_bench");
   const bdsm::pools::Topology t = bdsm::pools::read_topology();
   std::printf("bdsm_pool_bench: the block pools' report-only numbers (the P6 plan, P6.1 and P6.2)%s\n",
               s.smoke ? ", smoke run" : "");
@@ -1003,7 +1015,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     }
-    if (!realtime_measurements(s, t.usable_cpus, round, report)) {
+    if (!realtime_measurements(s, round, report)) {
       std::fprintf(stderr, "bdsm_pool_bench: the real-time pool refused to start\n");
       return 2;
     }

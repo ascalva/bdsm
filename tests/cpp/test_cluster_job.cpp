@@ -57,7 +57,7 @@
 //     P_max-th solve with runs to spare: at the solve after it, it must not run again either.
 //   Executors: the serial executor with SerialSync and with SpinWait, one of 8 whose workers never
 //   come (participant 0 claims every unit, in each cap's preferred order), and, in the tsan label, the
-//   test pool's threads at P = 2 .. 8 (4 under ThreadSanitizer, as test_pool.hpp's max_spin_p says)
+//   test pool's threads at P = 2 .. max_twin_p() (4, or what BDSM_P3_MAX_P says, 8 at most)
 //   with the hooked spin policy and every seeded control (late, absent and delayed workers, a perturbed
 //   claim order, the straggler).
 // - The input log (the API tier): each refusal as documented, staging nothing; a job refused for an
@@ -1480,16 +1480,16 @@ TEMPLATE_TEST_CASE(
 // the workers take from it (rt/job.hpp's rule R9), the job path still gives the serial step's bits on
 // PlanScene, on the chord, without misses and with each kind of them (ChordTwin's Misses), and on the eight
 // keys (CapTwin), the chords' board split 4 x 5 and their host-rate strings units at even P, at P = 2 ..
-// max_twin_p() (8, or 4 under
-// ThreadSanitizer unless BDSM_P3_MAX_P says more; never above the cores) with a random cap per job; and every
-// phase of the plan opened (check_phases_opened: G0's, G6's and the runs' among them), the workers ran units
-// of every kind (check_workers_share), and, where they are made to miss, the host's solve failed in a sample
-// its groups' passes solved again and the groups' failed. No race (ThreadSanitizer, in the tsan label), no
-// hang (the watchdog). Method: lockstep() as above, 1,200 samples per scene and P, float and double.
+// max_twin_p() (4, or what BDSM_P3_MAX_P says, 8 at most; never above the cores) with a random cap per job;
+// and every phase of the plan opened (check_phases_opened: G0's, G6's and the runs' among them), the workers
+// ran units of every kind (check_workers_share), and, where they are made to miss, the host's solve failed in
+// a sample its groups' passes solved again and the groups' failed. No race (ThreadSanitizer, in the tsan
+// label), no hang (the watchdog). Method: lockstep() as above, 1,200 samples per scene and P, float and
+// double.
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool's threads",
                    "[cluster][job][tsan]", float, double) {
   using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
-  const int max_p = max_twin_p();  // 4 under TSan, BDSM_P3_MAX_P = 8 under ci_local.sh tsan
+  const int max_p = max_twin_p();
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   PhaseUnits by_workers{};
   for (int P = 2; P <= max_p; ++P) {
@@ -1890,7 +1890,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with wide boards",
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with its parts split, threads",
                    "[cluster][job][tsan]", float, double) {
   using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
-  const int max_p = max_twin_p();  // 4 under TSan, BDSM_P3_MAX_P = 8 under ci_local.sh tsan
+  const int max_p = max_twin_p();
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   PhaseUnits by_workers{};
   const std::pair<int, int> splits[] = {{3, 2}, {12, 6}};
@@ -2634,13 +2634,13 @@ TEMPLATE_TEST_CASE("the trailing output unit gives the serial loop's outputs, se
   }
 }
 
-// Claim: the same with the test pool's threads, P = 2 .. max_twin_p() (8, or 4 under ThreadSanitizer;
-// never above the cores), a worker taking the unit and trailing the driver through its captures: with
+// Claim: the same with the test pool's threads, P = 2 .. max_twin_p() (4, or what BDSM_P3_MAX_P says, 8 at
+// most; never above the cores), a worker taking the unit and trailing the driver through its captures: with
 // every seeded control (workers late, absent, delayed, a perturbed claim order, the straggler), with one
 // worker inside a job at a time, and with every worker held until the caller has left (caller_first: the
-// caller takes the unit itself, so it cannot wait on a worker that has not come: no hang); some job's
-// unit ran on a worker, none under caller_first. No race (ThreadSanitizer, in the tsan label), no hang
-// (the watchdog). Method: trailing_lockstep() over 900 samples per P and mode.
+// caller takes the unit itself, so it cannot wait on a worker that has not come: no hang); some job's unit
+// ran on a worker, none under caller_first. No race (ThreadSanitizer, in the tsan label), no hang (the
+// watchdog). Method: trailing_lockstep() over 900 samples per P and mode.
 TEMPLATE_TEST_CASE("the trailing output unit gives the serial loop's outputs with the test pool's threads",
                    "[cluster][job][trailing][tsan]", float, double) {
   using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
