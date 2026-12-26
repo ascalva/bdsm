@@ -21,7 +21,8 @@
     bridged_board.py    the full soundboard (ADR-0004): plate and bridges together, their modes, and
                         what every string's place on the bridge does
     near_field.py       what the modes send to a microphone, near or far
-    board_table.py      the command that computes the full board and writes its table
+    board_table.py      the command that computes the full board, with its air (bdsmtools.air) if
+                        one wants it, and writes its table
     mode_table.py       the table's file (.bdsmt), for this body and any other
 
 Not implemented yet: the finite elements (FEM), with the library scikit-fem, at milestone M10
