@@ -237,7 +237,9 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
     // From this thread, which never attached to the probe: on Linux the workers would inherit its filter.
     proc->prepareToPlay(48000.0, Scenes::kMax);
     for (int w = 1; w < participants; ++w) REQUIRE(obs.attached(w));
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the workers park, their first calls made
+    // The workers park, their first calls made. Each instance begins at another moment of JUCE's timers.
+    static int instances = 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20 + 13 * (instances++ % 7)));
     std::atomic<int> blocks{0};
     REQUIRE(probe.spawn(0, [&] {
       const auto all_worked = [&] {
@@ -284,10 +286,13 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
 // parks at most once per block, outside it. Method: the probe around each call of processBlock() and, through
 // the pool's observer, around each worker's block. On macOS the calls and faults are the process's, counted
 // where there is no worker; one that recurs in its block in every fresh instance is the block's own
-// (realtime_pool_fixture.hpp's run_rt_instances), any other is another thread's, such as JUCE's timers'. The
-// first instance of all, whose code has run nowhere in this process yet, takes no fault either, since its
-// prepare has read the binary's pages: checked where faults are counted by thread, and printed on macOS,
-// where another thread's could be among them (none so far, here and in CI).
+// (realtime_pool_fixture.hpp's run_rt_instances), any other is another thread's, such as JUCE's timers'. (A
+// block of the whole piano takes milliseconds on one thread, so the timers wake in three or four of the 42
+// blocks of every instance. Up to six are compared therefore, and no two begin at the same moment of the
+// timers. Linux counts by thread and needs none of this.) The first instance of all, whose code has run
+// nowhere in this process yet, takes no fault either, since its prepare has read the binary's pages: checked
+// where faults are counted by thread, and printed on macOS, where another thread's could be among them (none
+// so far, here and in CI).
 TEST_CASE("T5 every thread of BDSM Piano's blocks", "[plugin][pool][rt][T5]") {
   std::vector<std::string> modes{"realtime-normal"};
   if (realtime_granted()) modes.push_back("realtime");
@@ -297,31 +302,33 @@ TEST_CASE("T5 every thread of BDSM Piano's blocks", "[plugin][pool][rt][T5]") {
       const std::string text = mode + ":" + std::to_string(p);
       INFO(text);
       PoolReport report;
-      const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_rt_instances([&] {
-        const RtRun run = count_threads(text, p, p == 1, report);
-        INFO(bdsm::plugin::json_line(report));
-        CHECK(run.refused == 0);
-        CHECK(report.full == report.blocks);
-        CHECK(report.blocks > static_cast<std::uint64_t>(run.blocks));  // the flooded blocks have parts
-        CHECK(report.pages > 0);  // of this binary, read before the first block
-        for (int q = 0; q < p; ++q) {
-          const ThreadCounts& t = run.threads[static_cast<std::size_t>(q)];
-          INFO(run.text[static_cast<std::size_t>(q)]);
-          CHECK(t.attached);
-          if (Probe::counts_allocations()) CHECK((t.allocations == 0 && t.frees == 0));
-          CHECK(t.extra_wakes + t.extra_parks + t.parks_in_region == 0);
-          if (q == 0) {
-            CHECK(t.regions == run.blocks);
-            CHECK(t.wakes == static_cast<long>(report.wakes));
-            CHECK((t.wakes > 0) == (p > 1));
-          } else {
-            CHECK((t.regions > 0 && t.wakes == 0));
-          }
-          // A wake is one system call on Linux; the workers' parks are outside their regions.
-          if (Probe::exact_syscalls() && t.syscalls >= 0) CHECK(t.syscalls <= t.wakes_in_region);
-        }
-        return run;
-      });
+      const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_rt_instances(
+          [&] {
+            const RtRun run = count_threads(text, p, p == 1, report);
+            INFO(bdsm::plugin::json_line(report));
+            CHECK(run.refused == 0);
+            CHECK(report.full == report.blocks);
+            CHECK(report.blocks > static_cast<std::uint64_t>(run.blocks));  // the flooded blocks have parts
+            CHECK(report.pages > 0);  // of this binary, read before the first block
+            for (int q = 0; q < p; ++q) {
+              const ThreadCounts& t = run.threads[static_cast<std::size_t>(q)];
+              INFO(run.text[static_cast<std::size_t>(q)]);
+              CHECK(t.attached);
+              if (Probe::counts_allocations()) CHECK((t.allocations == 0 && t.frees == 0));
+              CHECK(t.extra_wakes + t.extra_parks + t.parks_in_region == 0);
+              if (q == 0) {
+                CHECK(t.regions == run.blocks);
+                CHECK(t.wakes == static_cast<long>(report.wakes));
+                CHECK((t.wakes > 0) == (p > 1));
+              } else {
+                CHECK((t.regions > 0 && t.wakes == 0));
+              }
+              // A wake is one system call on Linux; the workers' parks are outside their regions.
+              if (Probe::exact_syscalls() && t.syscalls >= 0) CHECK(t.syscalls <= t.wakes_in_region);
+            }
+            return run;
+          },
+          5);
       for (const ThreadCounts& t : all.fresh().threads) {
         if (Probe::exact_faults() && t.faults >= 0) CHECK(t.faults == 0);
       }
