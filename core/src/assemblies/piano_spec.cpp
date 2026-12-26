@@ -16,6 +16,7 @@
 
 #include "bdsm/assemblies/piano_spec.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include "bdsm/assemblies/live_blocks.hpp"
@@ -25,6 +26,12 @@
 
 namespace bdsm {
 
+// ===========================================================================================================
+// The default piano, and what is changed in a piano as a whole
+// ===========================================================================================================
+
+/// Key by key from the tables, each string of a key a wire of its own; then the board, its high band and the
+/// case. The fields' own defaults are the rest.
 PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
   PianoSpec s;
   s.fs = fs;
@@ -55,6 +62,7 @@ PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
   return s;
 }
 
+/// The note's row of the table, all its offsets stretched alike. Strings that the key doesn't have get 0.
 void set_unison(PianoKeySpec& key, int unison, double detuning_cents) noexcept {
   const UnisonRow& row = unison_row(key.key.midi_note);
   const double scale = detuning_cents / kUnisonDetuningCents;  // 1 at the default, so the table's own digits
@@ -67,6 +75,7 @@ void set_unison(PianoKeySpec& key, int unison, double detuning_cents) noexcept {
   }
 }
 
+/// A key's strings are equally long as far as the bridge is concerned, so the first one speaks for them.
 void set_board_keys(PianoSpec& spec) noexcept {
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
     if (!spec.keys[i].present) continue;
@@ -75,6 +84,8 @@ void set_board_keys(PianoSpec& spec) noexcept {
   }
 }
 
+/// The control layer's map comes whole from its own maker, for a keyboard that is damped up to `note`; then
+/// each key gets the felt of its note, or loses it.
 void set_highest_damped_note(PianoSpec& spec, int note) noexcept {
   const ControlSpec map =
       piano_control_spec(PianoSpec::kLowestNote, PianoSpec::kLowestNote + PianoSpec::kKeys - 1, note);
@@ -96,6 +107,12 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept {
   }
 }
 
+// ===========================================================================================================
+// What no piano can be
+// ===========================================================================================================
+
+/// In five parts, of which each may count on what those before it have found right: the control layer's notes
+/// are known to be keys before the dampers are looked up by them.
 const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
   if (key != nullptr) *key = -1;
   if (!(spec.fs > 0.0 && spec.fs <= StringKeySpec::kMaxFsHz)) return "fs";
@@ -135,8 +152,9 @@ const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
   if (present == 0) return "keys";
 
   // 3. The instrument's own numbers.
-  if (!(spec.damper_strength >= 0.0 && spec.damper_strength <= PianoSpec::kMaxDamperStrength))
-    return "damper_strength";
+  const auto strength_ok = [](double c) { return c >= 0.0 && c <= PianoSpec::kMaxDamperStrength; };
+  if (!strength_ok(spec.damper_strength)) return "damper_strength";
+  if (!strength_ok(spec.own_partials_strength)) return "own_partials_strength";
   if (!(spec.una_corda_felt_scale > 0.0 && spec.una_corda_felt_scale <= 1.0)) return "una_corda_felt_scale";
   if (spec.fdn && !spec.high_band) return "fdn";  // nothing would drive it
   if (!(spec.pedal_travel_m >= 0.0 && spec.pedal_travel_m <= 1.0)) return "pedal_travel_m";
