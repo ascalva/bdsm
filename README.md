@@ -51,6 +51,13 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   (`docs/adr/0017-the-live-piano.md`). The full soundboard and movable microphones come next.
   `-DBDSM_PIANO_ENGINE=stub` builds the plugin with a quiet sine per key instead, to look at
   MIDI, parameters and threads alone.
+- The soundboard is a parameter of the plugin, `Soundboard`, saved with the project: `Simplified`
+  (in a new project) or `Live`, on which every mode of a computed board up to 10 kHz sounds. The
+  live board is a table of 3 MB that `tools/bdsmtools` computes and the repository doesn't hold.
+  Build one in with `-DBDSM_LIVE_BOARD_FILE=<table>.bdsmt`, or name one in the environment
+  variable `BDSM_PIANO_LIVE_BOARD`. Without one the simplified board plays, and the log says
+  so. Changing the board ends the notes and takes up to two seconds. The live board wants eight
+  performance cores: a second group of threads works out its motion ahead of the strings.
 - The bundles stay in `build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/`
   (`VST3/`, `AU/`, `Standalone/`). The build never copies a plugin into a system plug-in
   folder: to try one in a host, add that folder to the host's search paths.

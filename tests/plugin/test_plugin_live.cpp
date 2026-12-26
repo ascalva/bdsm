@@ -5,17 +5,19 @@
 // INVARIANT: it judges nothing: its one case is hidden ("[.live]") and reports; it reads no user's settings.
 // ENFORCED:  review: the numbers.
 // SEE:       bench/bdsm_threads (the piano's jobs alone, without the plug-in around them);
-// test_plugin_pool.cpp
-//            (whether the pool decides as it should); host_fixture.hpp (the audio thread).
+//            test_plugin_pool.cpp (whether the pool decides as it should); host_fixture.hpp (the audio
+//            thread).
 //
 // Everything a player's block has in it is in these: JUCE's buffers and MIDI, the parameters, the pool's
 // wake, the instrument, the limiter. What is not: the audio device, its driver, and whatever else the host
 // does.
 //
-//   BDSM_LIVE_MIDI     the performance, a MIDI file (tests/python/data/t19_dense.mid)
-//   BDSM_LIVE_S        how long [s] (20); a performance that is over begins again
-//   BDSM_LIVE_BLOCK    the host's block [samples] (256), at 48 kHz
-//   BDSM_LIVE_THREADS  the plug-in's thread setting ("auto")
+//   BDSM_LIVE_MIDI        the performance, a MIDI file (tests/python/data/t19_dense.mid)
+//   BDSM_LIVE_S           how long [s] (20); a performance that is over begins again
+//   BDSM_LIVE_BLOCK       the host's block [samples] (256), at 48 kHz
+//   BDSM_LIVE_THREADS     the plug-in's thread setting ("auto")
+//   BDSM_LIVE_SOUNDBOARD  the project's (0: the simplified one; 1: the live one, whose table the plug-in has
+//                         built in or finds by BDSM_PIANO_LIVE_BOARD)
 
 #include <algorithm>
 #include <atomic>
@@ -45,6 +47,8 @@ namespace {
 
 using bdsm::plugin::EngineProcessor;
 using bdsm::plugin::test::make_piano;
+using bdsm::plugin::test::param;
+using bdsm::plugin::test::set_plain;
 using bdsm::plugin::test::SettingsFile;
 using bdsmtest::host::AudioThread;
 using bdsmtest::host::ThreadClass;
@@ -78,6 +82,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   const int block = std::atoi(setting("BDSM_LIVE_BLOCK", "256").c_str());
   const double seconds = std::atof(setting("BDSM_LIVE_S", "20").c_str());
   const std::string threads = setting("BDSM_LIVE_THREADS", "auto");
+  const double soundboard = std::atof(setting("BDSM_LIVE_SOUNDBOARD", "0").c_str());
   const std::vector<bdsmbench::TimedMessage> music = bdsmbench::read_midi_file(file, kRate);
   REQUIRE_FALSE(music.empty());
   REQUIRE(block > 0);
@@ -86,6 +91,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   settings.write(threads);
   const std::unique_ptr<EngineProcessor> proc = make_piano();
   proc->set_settings_file(settings.file());
+  set_plain(param(*proc, "soundboard"), static_cast<float>(soundboard));
   proc->prepareToPlay(kRate, block);
   const auto blocks = static_cast<std::size_t>(seconds * kRate / block);
   const std::chrono::duration<double> period(block / kRate);
@@ -129,10 +135,9 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   };
   const auto late = std::count_if(sorted.begin(), sorted.end(), [](double x) { return x > 1.0; });
   std::printf(
-      "%s, blocks of %d, threads \"%s\": of a block's period p50 %.1f%%, p90 %.1f%%, p99 %.1f%%, p99.9 "
-      "%.1f%%, "
-      "the longest %.1f%%; %td of %zu late; peak %.3f; %s\n",
-      file.c_str(), block, threads.c_str(), at(0.5), at(0.9), at(0.99), at(0.999), at(1.0), late,
+      "%s, soundboard %g, blocks of %d, threads \"%s\": of a block's period p50 %.1f%%, p90 %.1f%%, "
+      "p99 %.1f%%, p99.9 %.1f%%, the longest %.1f%%; %td of %zu late; peak %.3f; %s\n",
+      file.c_str(), soundboard, block, threads.c_str(), at(0.5), at(0.9), at(0.99), at(0.999), at(1.0), late,
       sorted.size(), static_cast<double>(loudest), bdsm::plugin::json_line(proc->thread_report()).c_str());
   CHECK(loudest > 0.0F);
 }
