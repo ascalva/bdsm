@@ -39,12 +39,14 @@ class MadeTable {
     if (!x.empty()) std::memcpy(raw.data(), x.data(), raw.size());
     put({name, 1, rows, cols, raw});
   }
-  /// An array of bytes.
-  void bytes(const std::string& name, const std::vector<std::uint8_t>& x) {
+  /// An array of bytes, rows x cols, or a vector of them.
+  void bytes(const std::string& name, std::size_t rows, std::size_t cols,
+             const std::vector<std::uint8_t>& x) {
     std::vector<std::byte> raw(x.size());
     for (std::size_t i = 0; i < x.size(); ++i) raw[i] = std::byte{x[i]};
-    put({name, 2, x.size(), 1, raw});
+    put({name, 2, rows, cols, raw});
   }
+  void bytes(const std::string& name, const std::vector<std::uint8_t>& x) { bytes(name, x.size(), 1, x); }
   /// The array of that name without its last row.
   void shorten(const std::string& name) {
     for (Array& a : arrays_)

@@ -184,6 +184,15 @@ bdsm_pools_test_executable(test_engine_jobs test_engine_jobs.cpp)
 target_link_libraries(test_engine_jobs PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 
+# The piano behind the facade (core/include/bdsm/engine/grand_piano.hpp; ADR-0002's step A9) against the piano alone:
+# its samples, its levels, when it builds and when it keeps, its sleep. The cases with threads run it on both
+# pools, in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
+bdsm_pools_test_executable(test_grand_piano test_grand_piano.cpp)
+target_link_libraries(test_grand_piano PRIVATE bdsm_rt_probe)
+catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
 # A plug-in instance's threads, without a plug-in (plugin/common/{worker_pool,thread_settings}.hpp, which use
 # no JUCE; the P6 plan, P6.5): the settings and the plan they give, the caller's class read from outside
 # (pools' caller_class.hpp), the binary's pages (page_touch.hpp), and a WorkerPool with a stub piano or a
@@ -698,6 +707,13 @@ bdsm_add_test(test_treble_gate test_treble_gate.cpp)
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
 # parts on threads.
 bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
+# Products with symmetric matrices of which half is stored, shared out by strips (la/symmetric_strips.hpp,
+# header-only): what a push on the live board does some samples later. One case runs its strips on threads.
+bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
+# The live board (ADR-0012): from its table to one sample rate (assemblies/live_board.hpp), and in blocks of four
+# samples, a block ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on threads.
+bdsm_add_test(test_live_board test_live_board.cpp)
+bdsm_add_threaded_test(test_live_blocks test_live_blocks.cpp)
 bdsm_add_test(test_high_band test_high_band.cpp)
 bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)
