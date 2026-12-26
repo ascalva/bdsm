@@ -290,8 +290,8 @@ struct OwnedPiano {
 // ===========================================================================================================
 
 /// From the engine's state, 40 times in each scene: the blocks are nowhere farther from the exact step than
-/// the engine. (Measured on 2026-12-25, whole piano, 48 kHz: 0.3 to 0.6 of its distance for the bridge, 0.1
-/// for the microphones, 0.2 to 0.5 for the state.)
+/// the engine. (Measured on 2026-12-25, whole piano, 44.1 to 96 kHz: 0.1 to 0.6 of its distance for the
+/// bridge, 0.1 for the microphones, at most 0.4 for the state.)
 TEST_CASE("Strings in blocks pass the gate", "[blocks][gate]") {
   Rule rule;
   if (!kFull) rule.starts = 2;
