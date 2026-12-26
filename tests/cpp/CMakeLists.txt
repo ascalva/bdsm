@@ -538,6 +538,7 @@ else()
 endif()
 
 bdsm_add_test(test_modal_bank test_modal_bank.cpp)
+bdsm_add_test(test_damper_pair test_damper_pair.cpp)
 # Free strings that take 8 or 16 samples in one visit (resonators/block_tables.hpp, block_kernels.hpp; ADR-0017),
 # against the step in 32 digits, CBString and the whole piano.
 bdsm_add_test(test_block_strings test_block_strings.cpp)

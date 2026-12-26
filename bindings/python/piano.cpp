@@ -535,7 +535,11 @@ void bind_specs(py::module_& m) {
       .def_readwrite("position", &bdsm::DamperKeySpec::position)
       .def_readwrite("width_m", &bdsm::DamperKeySpec::width_m)
       .def_readwrite("t60_s", &bdsm::DamperKeySpec::t60_s)
-      .def_readwrite("compensate_warping", &bdsm::DamperKeySpec::compensate_warping);
+      .def_readwrite("compensate_warping", &bdsm::DamperKeySpec::compensate_warping)
+      .def_readwrite(
+          "two_points", &bdsm::DamperKeySpec::two_points,
+          "The string feels the felt at two points, its average motion and what that leaves; False: "
+          "at one that has the loss of both.");
   py::class_<bdsm::PianoKeySpec>(m, "PianoKeySpec")
       .def_readwrite("key", &bdsm::PianoKeySpec::key,
                      "Its StringKeySpec: strings, unison, detunes, hammer, sub-steps")
@@ -649,6 +653,7 @@ py::dict string_row(const bdsm::PianoSpec& spec, int note, int unison, int polar
   d["boundary_kg"] = array(row.boundary_kg);
   d["hammer"] = array(row.hammer);
   d["damper"] = array(row.damper);
+  d["damper_rest"] = array(row.damper_rest);
   d["pickup"] = array(row.pickup);
   d["boundary_mass_kg"] = row.boundary_mass_kg;
   d["boundary_stiffness_n_m"] = row.boundary_stiffness_n_m;
