@@ -14,12 +14,14 @@
 //            balance (the cluster and the FDN, the FDN's input booked as outside work) closes to the
 //            cluster's own bound, and every joule a throw brings leaves through a named book; asleep, its
 //            output has the bits of a piano at rest that is still stepped, and what it left out when it fell
-//            asleep could not have been heard; what the audio thread calls allocates nothing.
+//            asleep could not have been heard; a value turned before a reset makes the piano built with it,
+//            bit for bit; what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_piano.cpp's "one key of the piano is a BridgeKey, bit for bit", "the piano's bits do
 //            not depend on how the stream is split into blocks", "a performance closes its energy books step
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_piano_jobs.cpp
 //            (a performance through jobs against the serial one, bit for bit); test_piano_full_board.cpp
 //            (every string at its own place, held against the segments); test_piano_sleep.cpp (sleep);
+//            test_piano_turned.cpp (what a player may turn);
 //            test_realtime.cpp's "T5 no allocation in the piano: ..."; static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it, and at run time CI's rtsan
 //            job.
@@ -162,9 +164,16 @@
 // itself (the live set, ADR-0003 4.4: cluster_live.hpp), so a chord costs what its own keys cost. And a piano
 // asleep has no jobs: nothing is stepped.
 //
-// Not here: what a string, a felt, a damper or the board is (the files above); the parameters a host moves
-// while playing, smoothed (the engine facade's instrument, step A9; the bound that sleep is decided by takes
-// the spec's gains, so a gain that moves must bring its largest value there); tuning (milestone 4).
+// What may be turned while it plays (set_control_params and the three calls after it): how velocities become
+// speeds and times, where in its travel the pedal lifts the dampers, how strong they are, how soft the
+// shifted hammer's felt is, what the sostenuto catches. None of it touches a string's or the board's own
+// numbers, so it costs nothing worth naming: a new number for the next event or the next tick, and for the
+// dampers one tick in which all of them move. Nothing is smoothed: what a player hears of a change is the
+// next note, or dampers that press harder, and either starts from the motion that is there.
+//
+// Not here: what a string, a felt, a damper or the board is (the files above); the levels that a host moves
+// (the engine facade's instrument, grand_piano.hpp; the bound that sleep is decided by takes the spec's
+// gains, so a gain that moves must bring its largest value there); tuning (milestone 4).
 
 #include <bit>
 #include <cmath>
@@ -427,6 +436,52 @@ class Piano {
     return true;
   }
 
+  // =========================================================================================================
+  // What a player may turn: on the audio thread, between process() calls
+  // =========================================================================================================
+  // The spec has the first values and init() goes back to them; clear() and reset() leave them as they are. A
+  // value out of range changes nothing and returns false, and so does any value for a piano that is not
+  // ready(). Set before a reset(), or after it and before the first event, they make the piano that a spec
+  // with these values makes, bit for bit (test_piano_turned.cpp).
+
+  /// Another touch, other fall times of the dampers and another sostenuto (ControlParams) from the present
+  /// sample on: the next throw, release or catch goes by them. A damper on its way down keeps its ramp.
+  bool set_control_params(const ControlParams& params) noexcept BDSM_NONBLOCKING {
+    return ready_ && control_.set_params(params);
+  }
+  /// Another half-pedal curve, for every pedal that lifts dampers, from the next control tick on.
+  bool set_half_pedal(const LiftCurve& curve) noexcept BDSM_NONBLOCKING {
+    if (!ready_ || !curve.valid()) return false;
+    for (int i = 0; i < spec_.control.num_pedals; ++i) {
+      const PedalSpec& pedal = spec_.control.pedals[i];
+      if (pedal.role == PedalRole::lift) (void)control_.set_pedal_curve(i, curve, pedal.smoothing_s);
+    }
+    return true;
+  }
+  /// The felt of a shifted hammer from the next throw on, as the factor in (0, 1] on the force of the normal
+  /// one (PianoSpec::una_corda_felt_scale). A hammer in flight keeps the felt it was thrown with. O(keys).
+  bool set_una_corda_felt(double scale) noexcept BDSM_NONBLOCKING {
+    if (!ready_ || !(scale > 0.0 && scale <= 1.0)) return false;
+    for (int k = 0; k < kKeys; ++k)
+      if (keys_[k].present) keys_[k].soft_law = soft_law(k, scale);
+    return true;
+  }
+  /// Every damper's strength from the next control tick on: a factor in [0, PianoSpec::kMaxDamperStrength] on
+  /// what the spec gives it. The tick that takes it moves every damper that is on its strings, and so costs
+  /// what one of a moving pedal costs. At sample 0, before the first note, the dampers are laid down anew at
+  /// once, so that no rounding of a change tells such a piano from one built with that strength.
+  bool set_damper_strength(double factor) noexcept BDSM_NONBLOCKING {
+    if (!ready_ || !(factor <= PianoSpec::kMaxDamperStrength)) return false;
+    if (factor == dampers_.strength()) return true;
+    if (!dampers_.set_strength(factor)) return false;
+    if (still_ && control_.now() == 0) lay_dampers();
+    return true;
+  }
+
+  // =========================================================================================================
+  // Stopping
+  // =========================================================================================================
+
   /// Everything still, at once: strings, board, network and case at rest, hammers back at the catch distance.
   /// The energy it takes away is booked as cleared, but for the case's: the case begins again, with impacts
   /// under way or to come dropped and its own books (CaseNoise::books()) at zero. Keys, pedals and dampers
@@ -454,11 +509,7 @@ class Piano {
     books_ = PianoBooks{};
     wake();
     look_in_ = hold_ticks_;
-    // Every damper back on its strings. A damper that moved has updated the bridge's block in place, which
-    // leaves that update's rounding in it: the blocks are built again from the strings as they now stand.
-    for (int d = 0; d < dampers_.dampers(); ++d) (void)dampers_.set_engagement(d, 1.0);
-    (void)cluster_.apply_host_updates();
-    (void)cluster_.refresh_hosts();
+    lay_dampers();
   }
 
   // =========================================================================================================
@@ -1065,9 +1116,7 @@ class Piano {
     Key& key = keys_[k];
     Cluster<T>& cc = contacts_of(k);
     key.law = h.felt_law();
-    HammerSpec soft = h;
-    soft.felt_force_1mm_n *= spec_.una_corda_felt_scale;
-    key.soft_law = soft.felt_law();
+    key.soft_law = soft_law(k, spec_.una_corda_felt_scale);
     const int hammer_port = cc.bank_port(hammer_bank, 0);
     for (int i = 0; i < unison(k); ++i) {
       const int v = cc.string_port(substepped(k) ? fast_string(i, 0) : key.string[i][0], 0);
@@ -1078,6 +1127,13 @@ class Piano {
       if (key.contact[i] < 0) return Status::out_of_memory;
     }
     return Status::ok;
+  }
+
+  /// The felt of key k's hammer where a shifted one strikes: the normal felt with `scale` times its force.
+  [[nodiscard]] ContactLaw soft_law(int k, double scale) const noexcept BDSM_NONBLOCKING {
+    HammerSpec soft = spec_.keys[k].key.hammer;
+    soft.felt_force_1mm_n *= scale;
+    return soft.felt_law();
   }
 
   /// The damper driver over the control layer's dampers, each engaged on every string of its key.
@@ -1203,8 +1259,9 @@ class Piano {
     //    of travel away. A missed string goes out of reach. Every contact is open after this.
     const double gap = 2.0 * speed / spec_.fs;
     for (int i = 0; i < u; ++i) set_compression(k, i, compression(k, i) - nearest - gap, i < first);
-    // 4. The felt it meets them with, now that no felt stores energy.
-    if (una_corda != key.soft) {
+    // 4. The felt it meets them with, now that no felt stores energy. A shifted hammer's is given anew at
+    //    every throw, because set_una_corda_felt() may have changed it since the last.
+    if (una_corda || key.soft) {
       for (int i = 0; i < u; ++i)
         (void)cc.set_contact_law(key.contact[i], una_corda ? key.soft_law : key.law);
       key.soft = una_corda;
@@ -1265,6 +1322,14 @@ class Piano {
   void wake() noexcept BDSM_NONBLOCKING {
     asleep_ = was_silent_ = false;
     heard_ = 0.0;
+  }
+
+  /// Every damper on its strings. A damper that moved has updated the bridge's block in place, which leaves
+  /// that update's rounding in it: the blocks are built again from the strings as they then stand.
+  void lay_dampers() noexcept BDSM_NONBLOCKING {
+    for (int d = 0; d < dampers_.dampers(); ++d) (void)dampers_.set_engagement(d, 1.0);
+    (void)cluster_.apply_host_updates();
+    (void)cluster_.refresh_hosts();
   }
 
   /// The pedals that reached a stop since the last tick, as impacts into the case. A pedal's position runs

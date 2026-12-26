@@ -1,7 +1,7 @@
 // -- Engine / GrandPiano: building the piano, and the mix of what its microphones hear ----------------------
 // OBJECT:    grand_piano.hpp's functions: the piano built for a sample rate, or kept (on_prepare, build); its
-//            messages, samples and threads (on_midi, render, on_block_participants); and the levels, with the
-//            sum they stand in (on_param, mix).
+//            messages, samples and threads (on_midi, render, on_block_participants); its parameters
+//            (on_param); and the sum that the levels among them stand in (mix).
 // INVARIANT: at the default levels mix() does the operations of the piano's own sum (Piano::render) on the
 //            same numbers in the same order; a piano is only ever replaced after its executor's workers have
 //            left it.
@@ -27,6 +27,12 @@ namespace param = piano::param;
 
 /// A level this close to its target [a factor] has arrived: 240 dB below full scale.
 constexpr double kArrived = 1.0e-12;
+
+/// The decimal number that a host's float stands for (the overview's "Digits").
+double decimal(float value) noexcept BDSM_NONBLOCKING {
+  constexpr double kPlaces = 1.0e6;
+  return std::round(static_cast<double>(value) * kPlaces) / kPlaces;
+}
 
 /// The factor of a level in decibels.
 double factor(double level_db) noexcept BDSM_NONBLOCKING { return std::pow(10.0, level_db / 20.0); }
@@ -85,6 +91,7 @@ Status GrandPiano::build(double sample_rate_hz, int threads) noexcept {
   arena_.reset(new (std::nothrow) HeapArena(bytes));
   piano_.reset(new (std::nothrow) Piano<sample_t>);
   if (arena_ == nullptr || piano_ == nullptr) return Status::out_of_memory;
+  controls_ = spec.control.params;  // for what no parameter of the table sets; the facade replays the rest
   return piano_->init(*arena_, spec, strings);
 }
 
@@ -106,23 +113,68 @@ void GrandPiano::on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
 }
 
 void GrandPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
+  const double v = decimal(value);
   switch (index) {
+    // The levels of the mix, which are this file's.
     case param::output_gain_db:
-      gain_.target = factor(static_cast<double>(value));
+      gain_.target = factor(v);
       break;
     case param::high_band_level_db:
-      high_band_.target = factor(static_cast<double>(value));
+      high_band_.target = factor(v);
       break;
     case param::case_noise_level_db:
-      knocks_.target = factor(static_cast<double>(value));
+      knocks_.target = factor(v);
       break;
     case param::sidechain_monitor:
-      monitor_.target = value >= 0.5F ? 1.0 : 0.0;
+      monitor_.target = v >= 0.5 ? 1.0 : 0.0;
+      break;
+    // How velocities become speeds and times, and what the sostenuto catches: one set of numbers, given
+    // whole.
+    case param::touch_gamma:
+      controls_.touch.gamma = v;
+      break;
+    case param::hammer_speed_min_mps:
+      controls_.touch.v_min_mps = v;
+      break;
+    case param::hammer_speed_max_mps:
+      controls_.touch.v_max_mps = v;
+      break;
+    case param::damper_ramp_min_s:
+      controls_.release.fast_s = v;
+      break;
+    case param::damper_ramp_max_s:
+      controls_.release.slow_s = v;
+      break;
+    case param::sostenuto_mode:
+      controls_.sostenuto_mode = v >= 0.5 ? SostenutoMode::keys_down : SostenutoMode::mechanical;
+      break;
+    // Where the pedal lifts, how soft the shifted hammer is, how strong the dampers are.
+    case param::half_pedal_bite:
+      half_pedal_.bite = v;
+      give_half_pedal();
+      break;
+    case param::half_pedal_width:
+      half_pedal_.width = v;
+      give_half_pedal();
+      break;
+    case param::una_corda_felt_scale:
+      (void)piano_->set_una_corda_felt(v);
+      break;
+    case param::damper_strength_scale:
+      (void)piano_->set_damper_strength(v);
       break;
     default:
-      return;  // the facade keeps it (the overview's "Not yet here")
+      return;  // a reserved entry: the facade keeps it
   }
+  (void)piano_->set_control_params(controls_);
   if (fresh_) settle_levels();
+}
+
+void GrandPiano::give_half_pedal() noexcept BDSM_NONBLOCKING {
+  LiftCurve curve = half_pedal_;
+  const double half = 0.5 * curve.width;  // at most half the travel: the parameter ends at 1
+  curve.bite = std::fmin(std::fmax(curve.bite, half), 1.0 - half);
+  (void)piano_->set_half_pedal(curve);
 }
 
 double GrandPiano::Level::step(double a) noexcept BDSM_NONBLOCKING {
