@@ -182,8 +182,9 @@ and M9.
 
 **ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
 samples, after ADR-0016's step and in place of step P4. Nothing of it was built before the measurement on several cores on the
-morning of 24 December. Built since then, each by itself and used by nothing yet (entries below): the gate, the free strings, the
-simplified board, and the strings under their dampers.
+morning of 24 December. Built since then (entries below): the gate, the free strings, the simplified board, the strings under
+their dampers, the struck keys, and the whole piano made of them, on one thread or on several. It plays in blocks when it is asked
+to (`PianoSpec::blocks`, off); left are blocks by default, and damped strings by their own partials.
 
 **ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
 for microphones and lid are a new step M4b right after it.
@@ -237,6 +238,65 @@ placer, 48 of 50 in the filters (the other two do no harm) and 42 of 42 in the t
 #103's: the Python tests on the Mac got no machine and ran here, 1196 passed.
 
 **Left out live, for now:** the strings' own sound (the octave of 16 kHz close over the strings), the averaging over a wide diaphragm, the lid's other states.
+### ADR-0010, step 1: a soundboard computed from its shape and its wood, and its table for the engine — PR #102
+
+`tools/bdsmtools/body` calculates a soundboard from what one can measure on it with a ruler and look up in a table of woods: the outline
+and the thickness of the panel, the ribs, the bridges and their pins, the kinds of wood. It gives every mode up to a frequency, how the
+top of the bridge moves under each string, and what the wood loses. The concert grand of the ADR is there as such a file of numbers
+(`pianos/grand_274.json`), with the source of each. The command
+
+    uv run python -m bdsmtools.body.table DIR grand_274 --slices FOLDER --air FOLDER
+
+makes of it the table that the engine reads, in one night. **No scene plays the concert grand yet.** Its table has been computed, in the
+night to 26 December; its 243 strings come with the piano session's pull request, and the choice of a piano by a scene is the step
+after. A scaled board for the Steinway B gets a file of its own only if you choose it (question 35).
+
+**How it goes.** The board is cut into a few thousand triangles along the edges of its ribs and bridges. Through the thickness the layers
+of wood are settled beforehand, in two small matrices for each kind of place; in the plane every motion is a polynomial of fifth or
+sixth degree in each triangle. That gives one large set of equations, 133,000 numbers for the B's board on a coarse mesh and 770,000 for
+the concert grand's on a fine one. Its modes are found 120 at a time, and counted: a factorization for one frequency tells exactly how many
+modes lie below it. Two neighboring stretches must agree on that count, or the search fails. The low modes come from a coarser mesh
+than the high ones; the two are joined by the modes' numbers. The equations are solved by the sparse solver
+that is part of macOS, through a small C++ module of its own (`bdsmbody`, 400 lines); elsewhere SciPy's does it, and the tests run both.
+No new dependency.
+
+**From modes to the table.** The parts of the strings behind the bridge hold it like springs, which raises the concert grand's lowest mode
+from 59 to 70 Hz; the air then lowers it to 63. Wood, glue and rim take 2.5% of a mode's energy in each radian. The air is folded in with ADR-0008's tool, and what a mode loses as sound comes on top.
+Between its ribs a board has shorter waves than the air's solver knows. For them `Answers.and_shorter()` has a closed form, that of an endless
+plate; the solver's own shortest forty patterns lie 4% from it in the median. `--face` writes the panel's motion on a grid of 1 cm, from
+which ADR-0007's microphones are made.
+
+**How right it is** (ADR-0010 section 10, its tests 1 to 4 and 8; all in the test suite):
+
+| Held against | Result | Allowed |
+| --- | --- | --- |
+| A plate of spruce whose modes have a formula, near 1, 3 and 8 kHz | within 0.001, 0.01 and 0.5% | the same |
+| The same piece of soundboard as solid wood, median of 169 modes: below 1 kHz, to 3, to 5, to 8 | +1.5, +1.5, +0.9, +0.4% | 2% |
+| A strip with one tapered rib, against a side view calculated in another way | first three modes within 1.3% | 1.5% |
+| A free board with tapered ribs | six motions at 0 Hz, the next above 60 | six |
+| Weight of the assembled board against volume times density | within 0.3% | |
+| Every piece of rib and bridge, pulled along itself, against its wood along the grain | above 99% | 99% |
+| Frequencies with 10% more stiffness, as the shares predict them | within 0.1% | 0.1% |
+| Modes below any frequency, against the count | equal | equal |
+| The concert grand from its file: weight, against two that were weighed (13.70 and 14.09 kg) | 13.6 kg | 2% |
+| ... its first three modes in the rim, against 59, 84 and 113 to 120 Hz measured | 59, 87 and 124 Hz | 10% |
+
+It is also the prototype behind the ADR's numbers, written anew: for both grands the same triangles to the last bit, and frequencies, the
+bridge's motion and the woods' shares within 1e-8, once the prototype's rounding of thicknesses is taken out (with it, within 1e-3).
+
+**The concert grand's whole table** has 13,152 modes with their air, up to 21.6 kHz, and 82 MB. The listening files of question 34 were
+made with a first table, 3,419 modes up to 10.5 kHz on the prototype's mesh. In the whole one the bridge moves as easily as there: within
+1% in every band from 50 Hz to 9.5 kHz, as the median of the 243 strings. *One seam shows.* The finer mesh puts every mode 0.7% lower than
+the coarser one does (143 modes held against each other; 2% are allowed). The two meet just below 10 kHz by the modes' numbers, so none
+is lost and none is there twice, but for 70 Hz the modes stand twice as close as they should: 95 between 9.9 and 10 kHz, where there
+should be 54. To lower the coarser mesh's modes by what they are off would even that out, without computing one again.
+
+**What it costs.** One thread on a busy Mac: the concert grand on the coarsest mesh (195,000 numbers) is put together in 10 s, and 40 of
+its modes take 23 s. Its whole table took five and a half hours: 41 minutes for the modes up to 10 kHz, on a mesh of 442,000 numbers; four
+hours and 40 minutes for those above, on one of 769,000; 7 minutes for the strings behind the bridge, the air and the microphones.
+
+**Tests:** 186, one of them slow (the solid wood, half a minute). 191 defects planted by hand, some of them in the piano's file: all found but
+one that changes nothing. No engine code changes.
 
 ### ADR-0012, step 1: the live board's table, with the instrument's air in it — PR #94
 
@@ -292,6 +352,11 @@ to F#6 and within 0.35 dB up to A7; its last three keys are 0.5 to 0.7 dB softer
 it too. (A first comparison with a recorded Steinway B, University of Iowa Musical Instrument Samples, had our bass 4 dB too loud on both.
 It compared microphones at different places and blows of different strength. With both made equal, our keys below C4 stand 0.6 dB softer
 against those above than the Steinway's, give or take 1.4.)
+
+**On music** (added on 2026-12-26): the first 13.4 seconds of the C major prelude, played on both tables by the same strings and
+hammers. In every octave up to 8 kHz the live board is as loud as the full one within 0.05 dB, and what differs between the two sounds
+lies 40 dB below them on the whole: 61 dB in the lowest two octaves, 25 around 8 kHz. From 11 to 17 kHz, where the live board has
+its broad modes, the level is the same too, but only on the whole: in stretches of 50 ms it is off by 0.9 dB in the median.
 
 **Tests:** 41 on a made-up board: what the fitted weights leave out against the matrix itself, stepped modes against a simulation, coupled
 strings against exact poles, the halo against a closed form, errors put in by hand. 56 planted defects, all found. No engine code
@@ -423,6 +488,138 @@ has sharp tones, for which the file has no form yet.
 at 34.6 Hz, 39.9 without the air.
 
 The whole Python suite: 1,099 passed, 5 skipped. No C++ line changes, so there is no benchmark.
+
+### Struck keys in blocks: the piano never leaves them any more (ADR-0017, step 6b, the wiring) — PR #104, merged with #108
+
+A string whose hammer is near cannot run ahead, because how hard the felt pushes depends on where the string is at that moment. The hammers session's
+`BlockKey` (PR #101) follows such a key on a few hundred numbers. Here it takes its place in the whole piano: while a hammer is near, its key goes sample
+by sample between two solutions of the bridge, and all other strings stay in their blocks. The option `PianoSpec::blocks` is still off.
+
+**What:**
+- *A blow at any sample.* The key takes its strings as they stood at the block's start, goes through the samples since then once more on its few numbers,
+  and is there. What the strings had said they would push is taken off the bridge's sums from that sample on. No other string notices.
+- *The way back.* When the hammer is caught, the strings go back among the others with the next block, and if the damper lies on them, into its tables at once.
+- *Everything the piano plays* goes this way: notes again while the hammer flies, the una corda pedal, dampers that fall under a felt, a chord on one sample. Even a
+  piano that wakes or has been stilled between two ticks begins in blocks.
+- *Out and in* works with hammers in flight as well, felts pressed or not.
+
+**Is it the same sound?** Again nearer to the exact result than the engine's own step, by two times at least and by a hundred at most. Forty starts and more in each
+scene, the error of the blocks over the engine's own (the limit is 1.1), the largest of the three rates 44.1, 48 and 96 kHz:
+
+| | Bridge, 1 ms | Bridge, 20 ms | Felts' forces, 20 ms | Microphones, 20 ms | State at the end |
+| --- | --- | --- | --- | --- | --- |
+| three keys struck at once | 0.43 | 0.34 | 0.08 | 0.10 | 0.19 |
+| ... and let go within a millisecond | 0.48 | 0.38 | 0.07 | 0.10 | 0.21 |
+| ... at any sample of a tick, every fourth time with the left pedal | 0.23 | 0.05 | 0.01 | 0.03 | 0.04 |
+| ... three times in 40 ms | 0.26 | 0.03 | 0.01 | 0.02 | 0.02 |
+
+**Found on the way**, each mended and with a test that fails without the mend:
+- *The gate:* a hammer at rest is held a metre away from its strings, so that the step leaves it alone. Beside a metre a double tells two distances apart to 1e-16 m only,
+  and that was the largest error of a blow. The metre is kept apart now. (The engine still has it: its errors in playing are some thousand times those of the blocks.)
+- *A minute of playing beside the step with 32 digits:* the blocks' error grew with the root of the time. How much farther a felt hangs from one string of a key than from the
+  next was measured anew after every blow, with that flight's roundings. It is the plan's number, and stays that now. Over a minute the blocks' error is 1.4e-15 of the
+  loudness in the first ten seconds and 0.9e-15 in the last ten; the engine's own grows from 3.3e-12 to 8.8e-12.
+- *Pools, with their threads:* a reset with a hammer in the air left that key's block open, so that its damper was refused; and a hammer that was handed back to the old step in flight
+  and then caught in blocks flew off again at the next occasion, so that the piano never fell asleep.
+- *Two reviewers,* one with 5,000 random clusters, one with 553 random performances (12 minutes of music) and 69 streams played eight ways each: the blow, the bits and
+  the books held. Around them they found that a piano which is built again wrote into its old memory at the next `clear()` or `reset()`; that a key of more than eight small steps
+  a sample made the whole piano go without blocks, not just that key; and some orders of calls that no piano makes. Everything is mended, with a test each. With new seeds their programs find nothing on the present
+  code: 4,800 random clusters, 110 random performances, 51 streams played eight ways each.
+
+**Tests** (`test_cluster_blocks.cpp`, 25 cases with steps 5 and 6a, 7,540 assertions beside the gate)
+
+| Question | Limit | Found |
+| --- | --- | --- |
+| all 88 hammers at five strengths: when each felt meets its string, leaves it and comes back to it (23 do at full force) | the engine's samples | the same samples |
+| music with notes, releases and pedals against a piano without blocks, at the board | 1e-10 of the loudest sample | 2e-11 |
+| the felts' forces, sample by sample | 1e-9 of the largest | 2e-12 |
+| the balance of energy in every audited sample, all strings, hammers and the board | 1e-12 | 1e-15; string by string 4e-15 |
+| buffers of any length, recorded, audited or neither, with blows at any sample | the same bits | the same bits |
+| how far each felt hangs from its string after a thousand blows | 1e-17 m from the plan | the same number |
+
+GitHub's jobs for PR #108 judged this pull request, PR #97 and #101, which went to `main` with it: 1,282 C++ tests with GCC and with Clang, 1,279 in the float build, 1,277 under the address and undefined-behaviour sanitizers, 1,268 under RealtimeSanitizer, and 1,140 Python tests, all passed.
+
+**What it costs:** ten hammers at full force on one sample (`BM_PianoBlows`, one core of the M2 Pro at 48 kHz, the quiet Mac). Under the pedal the first 128
+samples take 17.5 µs each, where the piano sample by sample takes 60.8; with the dampers down 29.3 instead of 70.7. Over the first 8 ms it is
+13.3 instead of 48.3, and 25.2 instead of 57.3. On four threads step 8's program threw ten hammers anew in every buffer of 256 samples, in the same
+night: 5.5 µs a sample under the pedal and 9.8 with the dampers down (15.5 and 27.4 on one core), where 17.2 are safe. All 88 at once take 15.5 (44.8 on
+one core; in one of three rounds 20.4). The keys' tables take 8.9 MB, so the whole piano asks for 28.4 MB in blocks and for 6.9 without.
+
+- Open questions: none.
+- Renders: none, since the option is off and nothing sounds different.
+
+### The whole piano in blocks: ringing, held, at rest, and under a pedal that moves (ADR-0017, steps 5 and 6a) — PR #97, merged with #108
+
+The three parts of steps 2 to 4 play together now. While no hammer is in flight, every string of the piano is visited once in 16 samples: it takes in
+what the bridge did in the last 16 and says what it will push in the next. In between only the bridge goes on, sample by sample, with the soundboard under it.
+That is an option of the piano's description, `PianoSpec::blocks`, and it is **off**: `main` plays as before, bit for bit. A hammer in flight still takes
+the whole piano back to single samples; step 6b ends that. The files to read are `core/include/bdsm/junctions/cluster_blocks.hpp` and "In blocks" in
+`assemblies/piano.hpp`.
+
+**What:** `ClusterBlocks`, made from a prepared cluster and its board in blocks.
+- *In and out.* It takes the motion over between two samples, carries it on, and gives it back at any sample: every partial, the board's modes, the
+  strings' ends, and how far each resting hammer is from its strings, which nobody has followed in between.
+- *The strings* go in 38 pieces of at most 700 partials, each with sums of its own that the bridge adds up in one order. So the threads of step 8 can
+  share the pieces out without changing a bit. *The board* goes in blocks of 4 inside the strings' 16, which costs least for its 81 modes.
+- *Dampers.* A new strength counts from the next block on, and a control tick (32 samples) is always the edge of one. A damper that lifts or comes down
+  takes its string from one kind of table into the other by a copy; one that presses harder or less, a half pedal, has its answers made anew.
+- *Buffers* may end anywhere in a block. The bridge goes on where it stopped, so the same music gives the same bits for buffers of any length.
+- *Questions inside a block.* A string stands in its table at the block's start. Whoever wants to know it now (its energy, its pickup, how far a resting
+  hammer is) gets it from a *walk*: a copy of its state that takes the block's samples one by one, as the engine's step does. The table does not notice.
+- *The energy balance* is kept in every sample, by the same walks, with the piano's own books. An audited piano gives the bits of one that is not.
+
+**Is it the same sound?** The gate says it is nearer to the exact result than the engine's own step. The candidate is a piano that gets the same MIDI as
+the engine and decides by itself, so what it does at a tick is judged as well. The whole piano, 40 starts and more in each scene, the error of the blocks
+over the engine's own (the limit is 1.1), the largest of the three rates 44.1, 48 and 96 kHz:
+
+| | Bridge, 1 ms | Bridge, 20 ms | Microphones, 20 ms | State at the end |
+| --- | --- | --- | --- | --- |
+| ringing under the pedal | 0.34 | 0.38 | 0.08 | 0.39 |
+| held, the other strings damped | 0.53 | 0.41 | 0.10 | 0.42 |
+| at rest, every damper down | 0.44 | 0.34 | 0.08 | 0.25 |
+| the pedal goes down or comes up | 0.51 | 0.41 | 0.10 | 0.41 |
+
+The gate found one fault that nothing else had shown. On the way out every string's end was put on the board's own displacement. The engine adds an end's
+place up by itself, so after two seconds it stands off the board by some roundings, and taking them away is a jump of 1e-19 m: nobody could hear it,
+but it is forty times what the engine errs in 20 ms. Now an end keeps its place.
+
+**Tests** (`test_cluster_blocks.cpp`, for these two steps 18 cases, 676 assertions beside the gate):
+
+| Question | Limit | Found |
+| --- | --- | --- |
+| buffers of 1, 7, 32, 48, 512 and always other lengths, recorded, audited or neither | the same bits | the same bits |
+| the balance of energy in every audited sample, all strings and the board | 1e-12 (ADR-0017: 1e-9) | 3e-15; string by string 9e-15 |
+| what the strings push one by one against what the bridge was solved with | 1e-11 | 5e-13 |
+| after ten seconds, the bridge's moves as the strings were given them against its speed | 1e-15 of the largest | 4e-17 |
+| music with notes, releases and pedals against a piano without blocks | 1e-10 of the loudest sample | 2e-11 |
+| into the blocks and out at once | board and ends: the same bits | the same bits |
+
+What blocks cannot take is refused when the piano is built: a full board (its strings stand one by one, and its blocks come with the live board), and
+dampers that reach the bridge within a sample, which they do below 44.1 kHz. Two reviewers tried to break step 5, one the bridge and its strings on
+some 7,000 random clusters, one the piano on a thousand random performances, 16 minutes of music. Both found the same fault, a damper that kept half its
+strength after a reset under a half pedal. The others need a caller's mistake, or a state that is no number, which `clear()` did not heal in blocks. All
+are mended, each with a test, and the reviewers' programs find nothing on the present code. Step 6a went through a second
+round together with step 6b: nothing was found in it.
+ctest 1240 of 1240 on a Mac and 1216 of 1216 on Linux, pytest 1053, all at GitHub.
+
+**What it costs** (`BM_PianoCalm`, buffers of 32 samples at 48 kHz, one core of the M2 Pro, medians of three rounds on the quiet Mac; the four threads as step 8's
+program measured them in the same night; its pedal never pauses and takes 21.9 on one core):
+
+| µs per sample; 17.2 is safe | Sample by sample | In blocks | On four threads | Left |
+| --- | --- | --- | --- | --- |
+| at rest, every damper down | 47.8 | 23.5 | 7.8 | 9.4 |
+| ten keys held, the other strings damped | 49.5 | 21.4 | 6.6 | 10.6 |
+| ten notes ringing under the pedal | 40.1 | 9.5 | 3.3 | 13.9 |
+| ... while the pedal moves | 46.4 | 18.1 | 6.9 | 10.3 |
+
+Of the time in blocks the strings take 8.4 µs with every damper up and 22.3 with every damper down, the bridge with its board 1.0, the network and
+the microphones 0.15. ADR-0017 had counted 13.4 and 35.1 for the whole piano. Going into blocks takes 74 µs once and coming out 245; since step 6b nothing
+that is played asks for either. The dearest buffer of 128 samples is the one in which a quick pedal press reaches all dampers of a piano at rest: 31 µs a
+sample on one core, 8.1 on four threads (measured with step 9's pull request, #112). The tables take 12.6 MB more.
+
+- Open questions: none.
+- Renders: none, since the option is off and nothing sounds different.
+
 ### Strings under their dampers in blocks: the pulls without the partials (ADR-0017, step 4) — PR #88
 
 A damper pulls at all partials of its string at once, as hard as the string moves under it, in every small step. So these partials could not run

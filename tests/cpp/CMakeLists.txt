@@ -569,9 +569,18 @@ bdsm_add_test(test_damper_pair test_damper_pair.cpp)
 # against the step in 32 digits, CBString and the whole piano.
 bdsm_add_test(test_block_strings test_block_strings.cpp)
 target_link_libraries(test_block_strings PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_block_strings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
 # The same with a damper on them (junctions/block_damper.hpp, resonators/block_touch.hpp; ADR-0017 A.2).
 bdsm_add_test(test_block_dampers test_block_dampers.cpp)
 target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_block_dampers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+# Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
+# neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
+# rate are hidden: test_block_key "[.gate]".
+bdsm_test_executable(test_block_key test_block_key.cpp)
+target_include_directories(test_block_key PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_block_key PRIVATE bdsm_rt_probe)  # T5's hook
+catch_discover_tests(test_block_key DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 bdsm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.
@@ -727,9 +736,12 @@ bdsm_add_test(test_piano_full_board test_piano_full_board.cpp)
 bdsm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
 target_include_directories(test_piano_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_piano_jobs PRIVATE bdsm_rt_probe)
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]~[turns]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# Its jobs in blocks on threads that take turns (turns.hpp): a turn needs a free core at once, so alone.
+catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]"
+                     PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
 bdsm_add_test(test_piano_sleep test_piano_sleep.cpp)
 bdsm_add_test(test_host_updates test_host_updates.cpp)
@@ -773,6 +785,16 @@ target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 bdsm_test_executable(test_gate test_gate.cpp)
 target_include_directories(test_gate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 catch_discover_tests(test_gate DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
+# Strings and bridge in blocks (junctions/cluster_blocks.hpp; ADR-0017's step 5) on pianos of seven keys, put
+# through the gate too. The whole piano's runs are hidden: test_cluster_blocks "[.gate]".
+bdsm_test_executable(test_cluster_blocks test_cluster_blocks.cpp)
+target_include_directories(test_cluster_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# The address sanitizer's build is not optimized, and the exact step's numbers of 32 digits are then so slow that
+# one case of this file took 16 minutes on an M2 Pro and ran out of its time on a CI runner. A little optimization
+# of this one file makes that 42 seconds; the sanitizers' checks stay. (The second option: with so little of it
+# clang does not unroll the loops that the kernels ask it to, and warns of each.)
+target_compile_options(test_cluster_blocks PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
+catch_discover_tests(test_cluster_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),
