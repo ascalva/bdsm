@@ -154,10 +154,11 @@ struct PianoSpec {
   /// How many pieces the board's passes are cut into for them (assembly_process.hpp). 1 and 1: whole. In
   /// blocks the board goes along with the bridge, on one thread, whatever stands here.
   BoardRanges board_ranges;
-  /// The strings go in blocks of 16 samples (ADR-0017; piano.hpp, "In blocks"): much less work, and a sound
-  /// that differs in the last digits only. Off, the default: sample by sample. Not on a full board, nor below
-  /// 44.1 kHz (Piano::blocks_ready()). It asks for some 21 MB more.
-  bool blocks = false;
+  /// The strings go in blocks of 16 samples wherever this piano can (ADR-0017; piano.hpp, "In blocks"): much
+  /// less work, and a sound that differs in the last digits only. It cannot on a full board, nor below
+  /// 44.1 kHz; it then goes sample by sample, as Piano::blocks_ready() tells. Off: always sample by sample,
+  /// the form that the accuracy gate holds blocks against. Blocks take some 21 MB.
+  bool blocks = true;
 
   // -- Sleep ------------------------------------------------------------------------------------------------
   /// The piano goes to rest, and stops stepping, once nothing it still holds can be heard any more, however

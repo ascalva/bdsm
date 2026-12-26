@@ -144,8 +144,8 @@ std::vector<At> performance_with_rests() {
           off(8500, 55)};
 }
 
-/// The default piano with these notes only (all 88 for none), its job path for up to `threads` threads and
-/// its board split as `ranges` says.
+/// The default piano with these notes only (all 88 for none), sample by sample, its job path for up to
+/// `threads` threads and its board split as `ranges` says.
 std::unique_ptr<bdsm::PianoSpec> piano_of(std::initializer_list<int> notes, int threads,
                                           bdsm::BoardRanges ranges = {}) {
   auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(48000.0));
@@ -155,6 +155,7 @@ std::unique_ptr<bdsm::PianoSpec> piano_of(std::initializer_list<int> notes, int 
           std::find(notes.begin(), notes.end(), bdsm::PianoSpec::kLowestNote + k) != notes.end();
   spec->max_participants = threads;
   spec->board_ranges = ranges;
+  spec->blocks = false;
   return spec;
 }
 

@@ -1,12 +1,12 @@
 // -- Benchmarks / Piano: what the whole instrument costs per sample, on one thread --------------------------
-// OBJECT:    BM_Piano, the default piano of 88 keys (piano.hpp) rendering blocks of 32 samples, one control
+// OBJECT:    BM_Piano, the default piano of 88 keys (piano.hpp) rendering buffers of 32 samples, one control
 //            period, at 48 kHz: at rest, while eight keys ring, the same with the energy audit, with every
 //            key ringing, in the first 8 ms of a fortissimo chord, and asleep; BM_PianoCalm, scenes in which
-//            nothing strikes, and BM_PianoBlows, ten keys struck at full force, both sample by sample and
-//            with the strings in blocks; and BM_PianoTolerance, three of BM_Piano's at other tolerances of
-//            the sub-stepping's selection rule.
-// INVARIANT: report only: no entry of baseline.json gates it, since the serial piano is known to be slower
-//            than real time and what will make it fast (the parallel step) is still to come. Every case but
+//            nothing strikes, and BM_PianoBlows, ten keys struck at full force, both with the strings in
+//            blocks, as the default piano has them, and sample by sample; and BM_PianoTolerance, three of
+//            BM_Piano's at other tolerances of the sub-stepping's selection rule.
+// INVARIANT: report only: no entry of baseline.json gates it. On one thread the piano takes about a sample's
+//            time or more in its hard scenes; several threads (bdsm_threads) make it fast. Every case but
 //            the last has the piano's sleep off: what is timed is the step.
 // ENFORCED:  by nothing here; the piano's correctness is test_piano.cpp's.
 // SEE:       piano.hpp; junctions/cluster_blocks.hpp (strings in blocks); bdsm_threads/loads.hpp (PianoLoad:
@@ -14,10 +14,9 @@
 //            (BM_DamperTypical, the strings and the board alone); substep_table.hpp (the selection rule);
 //            docs/PROGRESS.md (the measured numbers).
 //
-//   BM_Piano<T>/v, one iteration = one block of 32 samples (v = 4: the 12 blocks of 8 ms):
-//     v = 0  at rest: no key played, and the piano kept awake: every string and the board step all the same;
-//            the host-rate keys' hammers and contacts are out of the step (the live set, cluster_live.hpp),
-//            and the sub-stepped keys take their short path (cluster_quiet.hpp).
+//   BM_Piano<T>/v, one iteration = one buffer of 32 samples (v = 4: the 12 buffers of 8 ms). Its strings go
+//   in blocks since 2026-12-26; its numbers from before that are BM_PianoCalm's with b = 0:
+//     v = 0  at rest: no key played, and the piano kept awake: every string and the board step all the same.
 //     v = 1  ringing: a chord of eight keys (C2 to E5) at velocity 100 with the sustain pedal down, struck
 //            again every half second, as BM_BridgeKey strikes its key. The strikes, whose contacts cost
 //            most, are a small part of that time: the worst block is not this number.
@@ -38,8 +37,8 @@
 //            384), b as above, with the pedal down (p = 1) or up, when the dampers lie on all other strings;
 //            the 50 ms up to the next blow are untimed. c, the keys: ten_keys.hpp, where BM_BlockKeys
 //            (bench_blocks.cpp) has them too: the same blows by themselves, in blocks.
-//   BM_PianoTolerance/d/v: v = 0, 1 or 4 as above, the sub-steps of every key chosen for a tolerance of d
-//            tenths of a decibel (substep_count; the piano's own is 10, kSubstepDefaultTolDb).
+//   BM_PianoTolerance/d/v: v = 0, 1 or 4 as in BM_Piano, the sub-steps of every key chosen for a tolerance
+//            of d tenths of a decibel (substep_count; the piano's own is 10, kSubstepDefaultTolDb).
 //
 // Each runs for two seconds, so that v = 1 holds the strikes in about the share they have in half a second.
 //
@@ -92,7 +91,7 @@ struct Instrument {
   float out1[kBlock] = {};
 
   explicit Instrument(benchmark::State& state, double tolerance_db = 0.0, bool sleep = false,
-                      bool blocks = false) {
+                      bool blocks = true) {
     spec->sleep = sleep;
     spec->blocks = blocks;
     for (int k = 0; k < bdsm::Piano<T>::kKeys; ++k) {

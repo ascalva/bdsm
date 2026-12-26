@@ -204,8 +204,10 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
 // Claim: whatever data the placeholders hold, the whole default piano can be built at the sample rates in
 // use, and its network has the samples it should. A stiffer plate once made that untrue without a word
 // (2026-12-23): it has fewer modes per hertz, and at 44.1 kHz and below its share of samples was too short
-// for the network's 32 lines; kMinNetworkSamples (bridge_key.hpp) has kept it long enough since. Method:
-// every rate from 44.1 to 96 kHz, and in optimized builds also the rarer ones, one block with a note each.
+// for the network's 32 lines; kMinNetworkSamples (bridge_key.hpp) has kept it long enough since. From 44.1
+// kHz up it goes in blocks; below that some dampers reach the bridge within a sample, and it goes sample by
+// sample. Method: every rate from 44.1 to 96 kHz, and in optimized builds also the rarer ones, one block with
+// a note each.
 TEST_CASE("the default piano builds and plays at every usual sample rate", "[piano][A5]") {
   const std::vector<double> rates =
       kFull ? std::vector<double>{22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0}
@@ -220,7 +222,9 @@ TEST_CASE("the default piano builds and plays at every usual sample rate", "[pia
     CHECK(net.lines() == 32);
     CHECK(std::fabs(net.total_delay() - std::fmax(samples, bdsm::kMinNetworkSamples)) <=
           bdsm::fdn::kLengthSlack + 0.5);
+    CHECK(r->blocks_ready() == (fs >= 44100.0));
     r.block({on(0, 60, 100)}, 64);
+    CHECK(r->in_blocks() == r->blocks_ready());
     CHECK(r->solver_failures() == 0);
   }
 }
@@ -622,6 +626,7 @@ TEMPLATE_TEST_CASE("one key of the piano is a BridgeKey, bit for bit", "[piano][
   using T = TestType;
   const int note = GENERATE(21, 30, 43, 48, 60, 72, 89, 100, 105);
   const auto spec = piano_of({note});
+  spec->blocks = false;  // a BridgeKey goes sample by sample
   spec->pickups = true;
   spec->case_noise = false;
   spec->control = bdsm::piano_control_spec(21, 108, 20);  // no dampers
@@ -720,11 +725,13 @@ TEST_CASE("a damped key with its damper lifted sounds as the BridgeKey without o
 // back must give one number per key, the same for every string but for the gaps, whatever has been played:
 // loud strikes, restrikes, una corda throws (whose missed string is out of reach by kAwayM) and catches in
 // between. It fails if a throw shifts the strings apart, a miss is not undone, a row has a wrong sign, or a
-// contact hangs on another key's string. Tolerance 1e-12 m: a held or missed one's compression is near kAwayM
-// = 1 m, where one step's sum rounds by up to 1.1e-16 m, so 28 800 steps that all rounded one way would make
-// 3e-12, and as a random walk 2e-14; measured on 2026-12-23: 1.1e-14 m.
+// contact hangs on another key's string. In blocks the motion is handed back for every look, hammers in
+// flight included. Tolerance 1e-12 m: a held or missed one's compression is near kAwayM = 1 m, where one
+// step's sum rounds by up to 1.1e-16 m, so 28 800 steps that all rounded one way would make 3e-12, and as a
+// random walk 2e-14; measured on 2026-12-23, sample by sample: 1.1e-14 m.
 TEST_CASE("every felt of a key measures the same hammer, struck, missed or caught", "[piano][A5]") {
   const auto spec = piano_of({36, 48, 60, 100});  // a pair and a triple at the host rate, two sub-stepped
+  spec->blocks = GENERATE(true, false);
   sub_step(*spec, 60);
   const double gap = 0.2e-3;
   for (const int note : {36, 48, 60, 100}) spec->keys[index_of(note)].hammer_gap_m[1] = gap;
@@ -742,6 +749,7 @@ TEST_CASE("every felt of a key measures the same hammer, struck, missed or caugh
   double worst = 0.0;
   while (rig->sample_time() < t) {
     rig.block(script, 480);
+    rig->leave_blocks();
     const bdsm::Piano<double>& p = *rig.piano;
     for (const int note : {36, 48, 60, 100}) {
       const int k = index_of(note);
@@ -782,6 +790,7 @@ TEST_CASE("every felt of a key measures the same hammer, struck, missed or caugh
 // on 2026-12-23).
 TEST_CASE("a caught hammer is held, whatever its strings do", "[piano][A5]") {
   const auto spec = piano_of({24});
+  spec->blocks = GENERATE(true, false);
   const int k = index_of(24);
   Rig<double> rig(*spec);
   const bdsm::Piano<double>& p = *rig.piano;
@@ -789,17 +798,18 @@ TEST_CASE("a caught hammer is held, whatever its strings do", "[piano][A5]") {
   constexpr int kStrokes = kFull ? 22 : 8;
   std::vector<At> script = {cc(0, 64, 127)};
   for (int i = 0; i < kStrokes; ++i) script.push_back(on(10 + i * kPeriod, 24, 127));
-  std::vector<double> gap(1);
+  std::vector<double> gap(1), speed(1);
   bdsm::PianoTelemetry tel;
   tel.note = 24;
   tel.compression = gap.data();
+  tel.hammer_velocity = speed.data();
   int moved = 0;
   double nearest = -1.0;  // the closest a string comes to where a held hammer's felt is [m]
   for (int s = 0; s < kStrokes * kPeriod; ++s) {
     rig.block(script, 1, &tel);
     if (p.in_flight(k)) continue;
     nearest = std::max(nearest, gap[0]);
-    moved += p.hammer(k).velocity(0) != 0.0 || p.cluster().contact_state(p.contact_id(k, 0)).force != 0.0;
+    moved += speed[0] != 0.0 || p.felt_force(k, 0) != 0.0;
   }
   CHECK(moved == 0);
   INFO("nearest " << nearest << " m");
@@ -811,10 +821,12 @@ TEST_CASE("a caught hammer is held, whatever its strings do", "[piano][A5]") {
 // others meet a felt whose force is 0.6 of the normal one's at every compression, a pair sounds on one
 // string, a single string stays; the pedal counts at the throw only; and the next normal throw has every
 // string back. Method: the impulse each contact gives, sample by sample (sub-stepped keys: the step's mean
-// force).
+// force); and the law of each contact, which in blocks a struck key keeps to itself (there the accuracy gate
+// judges the softer felt's forces: test_cluster_blocks.cpp, "struck at any sample").
 TEST_CASE("una corda misses the leftmost string and softens the felt, latched at the throw",
           "[piano][A5][B3]") {
   const auto spec = piano_of({24, 36, 48, 72});  // one, two, three strings; three, sub-stepped
+  const bool blocks = spec->blocks = GENERATE(true, false);
   sub_step(*spec, 72);
   Rig<double> rig(*spec);
   const bdsm::Piano<double>& p = *rig.piano;
@@ -825,8 +837,7 @@ TEST_CASE("una corda misses the leftmost string and softens the felt, latched at
       for (const int note : {24, 36, 48, 72}) {
         const int k = index_of(note);
         for (int i = 0; i < p.unison(k); ++i)
-          j[static_cast<std::size_t>(k)][static_cast<std::size_t>(i)] +=
-              p.contact_cluster(k).contact_state(p.contact_id(k, i)).force / kFs;
+          j[static_cast<std::size_t>(k)][static_cast<std::size_t>(i)] += p.felt_force(k, i) / kFs;
       }
     }
     return j;
@@ -846,6 +857,7 @@ TEST_CASE("una corda misses the leftmost string and softens the felt, latched at
     CHECK(j[static_cast<std::size_t>(k)][2] > 0.0);
   }
   for (const int note : {24, 36, 48, 72}) {
+    if (blocks) break;
     const int k = index_of(note);
     const bdsm::ContactLaw normal = spec->keys[k].key.hammer.felt_law();
     const bdsm::ContactLaw law = p.contact_cluster(k).contact_law(p.contact_id(k, p.unison(k) - 1));
@@ -862,7 +874,9 @@ TEST_CASE("una corda misses the leftmost string and softens the felt, latched at
     for (int i = 0; i < p.unison(k); ++i) {
       INFO("note " << note << " string " << i);
       CHECK(j[static_cast<std::size_t>(k)][static_cast<std::size_t>(i)] > 0.0);
-      CHECK(p.contact_cluster(k).contact_law(p.contact_id(k, i)).k == spec->keys[k].key.hammer.felt_law().k);
+      if (!blocks)
+        CHECK(p.contact_cluster(k).contact_law(p.contact_id(k, i)).k ==
+              spec->keys[k].key.hammer.felt_law().k);
     }
   }
 }
@@ -870,10 +884,12 @@ TEST_CASE("una corda misses the leftmost string and softens the felt, latched at
 // Claim (the hammer's gaps): a string hung h farther from the hammer is met h / v later. Method: the first
 // sub-step with a force on strings 0 and 1 of a sub-stepped triple whose strings 1 and 2 hang 0.1 and 0.2 mm
 // farther; thrown at about 2 m/s and at 6 m/s. The hammer has lost little speed by then, so the delay is
-// between h / v and 1.5 h / v; the sub-step is 10 us, half of the resolution at 48 kHz.
+// between h / v and 1.5 h / v; the sub-step is 10 us, half of the resolution at 48 kHz. In blocks nobody
+// outside sees the sub-steps: there the first sample with a force, twice as coarse.
 TEST_CASE("a string that hangs farther from the hammer is struck that much later", "[piano][A5]") {
   const int velocity = GENERATE(71, 127);
   const auto spec = piano_of({60});
+  const bool blocks = spec->blocks = GENERATE(true, false);
   sub_step(*spec, 60);
   const int k = index_of(60);
   spec->keys[k].hammer_gap_m[1] = 0.1e-3;
@@ -886,12 +902,16 @@ TEST_CASE("a string that hangs farther from the hammer is struck that much later
     const bdsm::SubstepGroup<double>& g = rig->cluster().substep_group(0);
     for (int i = 0; i < 3; ++i) {
       if (onset[i] >= 0.0) continue;
+      if (blocks) {
+        if (rig->felt_force(k, i) > 0.0) onset[i] = s / kFs;
+        continue;
+      }
       const bdsm::SubstepContact& c = g.run_contact(rig->contact_id(k, i));
       for (int sub = 0; sub < g.substeps() && g.contact_substeps(i) > 0 && onset[i] < 0.0; ++sub)
         if (c.F[sub] > 0.0) onset[i] = (s + static_cast<double>(sub) / g.substeps()) / kFs;
     }
   }
-  const double step = 1.0 / (kFs * spec->keys[k].key.substeps);
+  const double step = 1.0 / (kFs * (blocks ? 1 : spec->keys[k].key.substeps));
   INFO("v " << v << " m/s, onsets " << onset[0] << " " << onset[1] << " " << onset[2]);
   REQUIRE(onset[0] >= 0.0);
   for (int i = 1; i < 3; ++i) {
@@ -914,7 +934,10 @@ TEST_CASE("a note-on lifts its own damper, a note-off lets it fall", "[piano][A5
   Rig<double> held(*spec);
   Rig<double> released(*spec);
   const int k = index_of(note);
-  const auto c_of = [&](const Rig<double>& r, int key) { return r.piano->string(key, 0, 0).dashpot(); };
+  const auto c_of = [&](const Rig<double>& r, int key) {
+    r.piano->leave_blocks();  // the cluster's strings show the present then
+    return r.piano->string(key, 0, 0).dashpot();
+  };
   const double full = c_of(held, k);
   const double other = c_of(held, index_of(62));
   CHECK(full > 0.0);
@@ -946,9 +969,11 @@ TEST_CASE("a silently held key resonates with a struck one", "[piano][A5]") {
     energy[hold ? 1 : 0] = rig->key_energy(index_of(48));
     CHECK_FALSE(rig->in_flight(index_of(48)));
     if (hold) {
+      rig->leave_blocks();
       CHECK(rig->string(index_of(48), 0, 0).dashpot() == 0.0);
       CHECK(rig->hold_silently(48, false));
       rig.block({}, 64);
+      rig->leave_blocks();
       CHECK(rig->string(index_of(48), 0, 0).dashpot() > 0.0);
     }
   }
@@ -1025,6 +1050,7 @@ std::vector<At> performance() {
 TEST_CASE("a performance closes its energy books step by step", "[piano][A5][T3]") {
   const auto spec =
       kFull ? piano_of({}) : piano_of({24, 31, 36, 43, 48, 55, 60, 61, 67, 72, 84, 96, 100, 108});
+  spec->blocks = GENERATE(true, false);
   Rig<double> rig(*spec);
   const std::vector<At> script = performance();
   double least_loss = 0.0;
@@ -1058,9 +1084,11 @@ TEST_CASE("a performance closes its energy books step by step", "[piano][A5][T3]
 // into one mode of a struck string (nothing a player or a host sends is known to make one).
 TEST_CASE("a state that is not a number shows in the books", "[piano][A5][T3]") {
   const auto spec = piano_of({48});
+  spec->blocks = GENERATE(true, false);
   Rig<double> rig(*spec);
   rig.block<true>({on(0, 48, 100)}, 480);
   REQUIRE(rig->books().max_step_error <= 1e-9);
+  rig->leave_blocks();
   const bdsm::ModalBank<double>& bank = rig->string(index_of(48), 0, 0).bank();
   const_cast<bdsm::ModalBank<double>&>(bank).set_state(0, std::numeric_limits<double>::quiet_NaN(), 0.0);
   rig.block<true>({}, 480);
@@ -1100,6 +1128,7 @@ TEST_CASE("a caught hammer lands on the case with the energy it had", "[piano][A
 TEST_CASE("all sound off and reset leave a piano at rest", "[piano][A5][B25]") {
   const auto spec = piano_of({30, 48, 60, 72, 100});
   spec->pedal_lyre = false;
+  spec->blocks = GENERATE(true, false);
   const bool reset = GENERATE(false, true);
   Rig<double> rig(*spec);
   std::vector<At> script;
@@ -1177,6 +1206,7 @@ TEMPLATE_TEST_CASE("the piano's bits do not depend on how the stream is split in
                    "[piano][A5][B24]", float, double) {
   using T = TestType;
   const auto spec = piano_of({24, 36, 48, 60, 72, 84, 96, 108});
+  spec->blocks = GENERATE(true, false);
   const std::vector<At> script = performance();
   constexpr int kN = kFull ? 22000 : 4800;
   Rig<T> whole(*spec);

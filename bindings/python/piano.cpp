@@ -273,16 +273,17 @@ class PyPiano {
     return d;
   }
   /// One string's modal state (the .def below).
-  [[nodiscard]] py::dict string_state(int note, int unison, int polarization) const {
+  [[nodiscard]] py::dict string_state(int note, int unison, int polarization) {
     // The columns are gathered under the lock without the GIL, and become numpy arrays after it.
     struct State {
       std::vector<double> q, v, mass, stiffness;
       double energy = 0.0;
     };
-    const auto read = [=](const bdsm::Piano<T>& p) {
+    const auto read = [=](bdsm::Piano<T>& p) {
       State s;
       const int k = p.key_of(note);
       if (k < 0 || unison < 0 || unison >= p.unison(k) || polarization < 0 || polarization > 1) return s;
+      p.leave_blocks();  // in blocks the string's own bank stands for an earlier motion
       const bdsm::ModalBank<T>& bank = p.string(k, unison, polarization).bank();
       for (int n = 0; n < bank.modes(); ++n) {
         s.q.push_back(bank.position(n));
@@ -446,9 +447,16 @@ void bind_piano_class(py::module_& m, const char* name) {
           "string_state", &P::string_state, py::arg("note"), py::arg("unison") = 0,
           py::arg("polarization") = 0,
           "One string now (polarization 0 vertical, 1 horizontal), as a dict: q [m], v [m/s], mass [kg] and\n"
-          "stiffness [N/m] per partial, float64, the motion being relative to the string's bridge end; and\n"
+          "stiffness [N/m] per partial, float64, the motion being relative to the string's bridge end (of a\n"
+          "key in small steps the speed to the end's as the last sample held it); and\n"
           "energy [J], the whole string's, its bridge end's share included. ValueError for a string the\n"
-          "piano does not have");
+          "piano does not have. A piano whose strings go in blocks takes its motion out of them for this,\n"
+          "and back in at its next control tick: what it plays from here on differs in its last digits from\n"
+          "a render in which nobody asked")
+      .def_property_readonly(
+          "blocks_ready", [](const P& p) { return p.query([](const C& x) { return x.blocks_ready(); }); },
+          "The strings go in blocks of 16 samples (PianoSpec.blocks; not on a FullBoard, nor below 44.1 "
+          "kHz)");
 }
 
 /// A view of element i of a fixed array of the spec `self`, for Python to edit in place.
@@ -601,7 +609,9 @@ void bind_specs(py::module_& m) {
       .def_readwrite("case_gain", &bdsm::PianoSpec::case_gain)
       .def_readwrite("mic_gain_per_pa", &bdsm::PianoSpec::mic_gain_per_pa)
       .def_readwrite("output_gain", &bdsm::PianoSpec::output_gain)
-      .def_readwrite("blocks", &bdsm::PianoSpec::blocks)
+      .def_readwrite("blocks", &bdsm::PianoSpec::blocks,
+                     "The strings go in blocks of 16 samples wherever the piano can (the default): the same\n"
+                     "step, rounded in another order, for a quarter to a half of the work")
       .def_readwrite("sleep", &bdsm::PianoSpec::sleep)
       .def_readwrite("sleep_bound_dbfs", &bdsm::PianoSpec::sleep_bound_dbfs)
       .def_readwrite("sleep_hold_s", &bdsm::PianoSpec::sleep_hold_s)
