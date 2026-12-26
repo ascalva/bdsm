@@ -25,10 +25,10 @@ using output::Vec3;
 using Side = MicView::Side;
 
 // The piano of the files (mics/case.py), in its own frame [m].
-constexpr double kLong = 2.10, kWide = 1.45;            // the board, and the case around it
+constexpr double kLong = 2.10, kWide = 1.45;            // the board that fills its rectangle
 constexpr double kRimLow = -0.12, kRimHigh = 0.20;      // the rim's lower and upper edge
 constexpr double kFloor = -0.78;                        // the floor
-constexpr double kLidWide = 1.1878, kLidHigh = 1.0317;  // the open lid's free edge: its y, its z
+constexpr double kLidCos = 0.81915, kLidSin = 0.57358;  // the open lid stands at 35 degrees
 constexpr double kKeysLong = 0.36, kKeysWide = 1.222;   // the keyboard, before the case
 
 // What a view shows when it is near [m].
@@ -97,6 +97,7 @@ MicView::MicView(std::function<void(const MicSetup&)> changed,
                  std::function<output::Vec3(output::Vec3)> allowed, std::function<void(int)> chosen)
     : changed_(std::move(changed)), allowed_(std::move(allowed)), chosen_(std::move(chosen)) {
   setOpaque(true);
+  show_outline({});
 }
 
 /// The hand's own changes come back this way too, so it is told only what is new.
@@ -105,7 +106,14 @@ void MicView::show(const MicSetup& setup) {
   setup_ = setup;
   repaint();
 }
-/// Likewise.
+/// The rectangle's corners in the place of none, so that whoever draws has an outline in every case.
+void MicView::show_outline(std::vector<juce::Point<double>> corners) {
+  if (corners.size() < 3) corners = {{0.0, 0.0}, {kLong, 0.0}, {kLong, kWide}, {0.0, kWide}};
+  if (corners == outline_) return;
+  outline_ = std::move(corners);
+  repaint();
+}
+/// Told only what is new, as above.
 void MicView::show_heard(int mic, std::optional<Vec3> place) {
   std::optional<Vec3>& last = heard_[static_cast<std::size_t>(mic)];
   if (last == place) return;
@@ -315,9 +323,28 @@ void MicView::paint(juce::Graphics& g) {
   paint_words(g);
 }
 
-/// Boxes between two places, in the colors of the window. What the sound was computed for has firm edges.
+/// A closed line through all of them. Path::isEmpty() cannot say which corner is the first: JUCE calls a
+/// path empty until it has a line.
+juce::Path MicView::drawn(Side side, const std::function<Vec3(juce::Point<double>)>& place) const {
+  juce::Path line;
+  bool first = true;
+  for (const juce::Point<double>& corner : outline_) {
+    const juce::Point<float> at = to_screen(side, place(corner));
+    if (std::exchange(first, false))
+      line.startNewSubPath(at);
+    else
+      line.lineTo(at);
+  }
+  line.closeSubPath();
+  return line;
+}
+
+/// The board's outline and the lid's, and boxes between two places, in the colors of the window. What the
+/// sound was computed for has firm edges.
 void MicView::paint_piano(juce::Graphics& g, Side side) const {
   const bool front = side == Side::audience;
+  double length = 0.0, wide = 0.0;  // the rectangle around the board
+  for (const juce::Point<double>& p : outline_) length = std::max(length, p.x), wide = std::max(wide, p.y);
   // The rectangle from (x0, u0) to (x1, u1), where u is the view's other axis: z in one, y in the other.
   const auto box = [&](double x0, double u0, double x1, double u1) {
     return juce::Rectangle<float>(to_screen(side, front ? Vec3{x0, 0.0, u0} : Vec3{x0, u0, 0.0}),
@@ -332,6 +359,15 @@ void MicView::paint_piano(juce::Graphics& g, Side side) const {
   const juce::Colour edge(color::kPiano), soft(color::kLine), clear(0x00000000);
   const juce::Colour lacquer(0xff303339), ivory = juce::Colour(color::kText).withAlpha(0.75F);
   const juce::Colour lid = edge.withAlpha(0.16F);
+  const auto fill_path = [&](const juce::Path& path, juce::Colour inside, juce::Colour line, float thick) {
+    g.setColour(inside);
+    g.fillPath(path);
+    g.setColour(line);
+    g.strokePath(path, juce::PathStrokeType(thick));
+  };
+  const auto opened = [](juce::Point<double> p) {  // the lid's corner over a corner of the board
+    return Vec3{p.x, kLidCos * p.y, kRimHigh + kLidSin * p.y};
+  };
   g.setFont(juce::FontOptions(11.0F));
 
   if (front) {
@@ -341,30 +377,38 @@ void MicView::paint_piano(juce::Graphics& g, Side side) const {
     g.fillRect(in.withTop(floor));
     g.setColour(soft);
     g.drawHorizontalLine(juce::roundToInt(floor), in.getX(), in.getRight());
-    for (const double x : {0.10, 1.86}) fill(box(x, kRimLow, x + 0.10, kFloor), lacquer, soft, 1.0F);  // legs
-    fill(box(0.0, kLidHigh, kLong, kRimHigh), lid, edge.withAlpha(0.7F), 1.0F);
-    g.setColour(edge.withAlpha(0.5F));  // the stick that holds the lid
-    g.drawLine(
-        juce::Line<float>(to_screen(side, {0.62, 0.0, kRimHigh}), to_screen(side, {0.74, 0.0, kLidHigh})),
-        1.5F);
+    for (const double x : {0.10, length - 0.24})  // legs
+      fill(box(x, kRimLow, x + 0.10, kFloor), lacquer, soft, 1.0F);
+    const juce::Path raised = drawn(side, opened);
+    fill_path(raised, lid, edge.withAlpha(0.7F), 1.0F);
+    // The stick that holds the lid, a third of the way to the tail: up to the lid's free edge, or behind it.
+    g.setColour(edge.withAlpha(0.5F));
+    const juce::Point<float> foot = to_screen(side, {0.30 * length, 0.0, kRimHigh});
+    const juce::Point<float> above = to_screen(side, {0.35 * length, 0.0, kRimHigh + wide});
+    g.drawLine(raised.getClippedLine(juce::Line<float>(foot.translated(0.0F, -1.0F), above), false), 1.5F);
     fill(box(-kKeysLong, 0.02, 0.0, kRimLow), lacquer, soft, 1.0F);
-    fill(box(0.0, kRimHigh, kLong, kRimLow), lacquer, edge, 1.5F);
+    fill(box(0.0, kRimHigh, length, kRimLow), lacquer, edge, 1.5F);
     return;
   }
 
-  const double keys = 0.5 * (kWide - kKeysWide);  // the first key's edge
-  fill(box(0.0, 0.0, kLong, kWide), lacquer, clear, 0.0F);
-  // Strings: long ones in the bass, at the top, shorter and shorter to the treble.
-  g.setColour(soft);
-  for (int i = 0; i < 26; ++i) {
-    const double part = (i + 0.5) / 26.0, y = kWide * (0.06 + 0.88 * part);
-    const double end = 0.22 + 1.70 * std::pow(1.0 - part, 1.35);
-    g.drawLine(juce::Line<float>(to_screen(side, {0.10, y, 0.0}), to_screen(side, {end, y, 0.0})), 0.8F);
+  const double keys = 0.5 * (wide - kKeysWide);  // the first key's edge
+  const juce::Path rim = drawn(side, [](juce::Point<double> p) { return Vec3{p.x, p.y, 0.0}; });
+  fill_path(rim, lacquer, clear, 1.0F);
+  {
+    // Strings: long ones in the bass, at the top, shorter and shorter to the treble, and none over the rim.
+    const juce::Graphics::ScopedSaveState only_inside(g);
+    g.reduceClipRegion(rim);
+    g.setColour(soft);
+    for (int i = 0; i < 26; ++i) {
+      const double part = (i + 0.5) / 26.0, y = wide * (0.06 + 0.88 * part);
+      const double end = length * (0.105 + 0.81 * std::pow(1.0 - part, 1.35));
+      g.drawLine(juce::Line<float>(to_screen(side, {0.05 * length, y, 0.0}), to_screen(side, {end, y, 0.0})),
+                 0.8F);
+    }
   }
-  fill(box(0.0, 0.0, kLong, kLidWide), lid, edge.withAlpha(0.45F), 1.0F);
-  g.setColour(edge);
-  g.drawRect(box(0.0, 0.0, kLong, kWide), 1.5F);
-  fill(box(-kKeysLong, 0.0, 0.0, kWide), lacquer, soft, 1.0F);
+  fill_path(drawn(side, opened), lid, edge.withAlpha(0.45F), 1.0F);
+  fill_path(rim, clear, edge, 1.5F);
+  fill(box(-kKeysLong, 0.0, 0.0, wide), lacquer, soft, 1.0F);
   fill(box(-0.21, keys, -0.06, keys + kKeysWide), ivory, clear, 0.0F);
   g.setColour(juce::Colour(color::kGround).withAlpha(0.6F));
   for (int octave = 1; octave < 8; ++octave) {

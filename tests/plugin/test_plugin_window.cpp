@@ -147,6 +147,27 @@ TEST_CASE("window: a place there and back", "[grand][window]") {
   }
 }
 
+// Claim: the case is drawn around the board that the view was told of, and until then around a rectangle; and
+// a view that is told of no outline goes back to that. Method: the picture's colors where a grand piano is
+// curved in, near the audience and the tail, and in the middle of its board.
+TEST_CASE("window: the case has the board's outline", "[grand][window]") {
+  Picture p;
+  const auto color_at = [&p](double x, double y) {
+    const juce::Image image = p.view.createComponentSnapshot(p.view.getLocalBounds(), true, 1.0F);
+    const Point at = p.view.to_screen(Side::above, {x, y, 0.0});
+    return image.getPixelAt(juce::roundToInt(at.x), juce::roundToInt(at.y));
+  };
+  const juce::Colour ground(bdsm::plugin::piano::color::kPanel);
+  CHECK(color_at(1.95, 1.35) != ground);
+  p.view.show_outline({{0.0, 0.0}, {1.5, 0.0}, {1.5, 0.6}, {0.9, 0.8}, {0.2, 1.3}, {0.0, 1.3}});
+  CHECK(color_at(1.95, 1.35) == ground);  // past the tail
+  CHECK(color_at(1.2, 1.1) == ground);    // past the bend, where the rectangle would still be
+  CHECK(color_at(0.1, 1.25) != ground);
+  CHECK(color_at(1.4, 0.3) != ground);
+  p.view.show_outline({});
+  CHECK(color_at(1.95, 1.35) != ground);
+}
+
 // Claim: a microphone that is taken goes with the hand, in whole millimeters, and so does its partner if the
 // two are linked, by the same way; the coordinate that the view doesn't show stays, and so do the other two;
 // and a hand that comes back has changed nothing.
@@ -316,9 +337,12 @@ TEST_CASE("window: a strip's switches and menus", "[grand][window]") {
   CHECK(mics().stand(3).flipped);
   CHECK_FALSE(mics().stand(2).flipped);
 
-  child<juce::ComboBox>(w.editor, "Nearest first").setSelectedItemIndex(2, juce::sendNotificationSync);
+  auto& delay = child<juce::ComboBox>(w.editor, "Sound takes 2.9 ms");
+  CHECK(delay.getText() == "distance delay: from the nearest mic");
+  delay.setSelectedItemIndex(2, juce::sendNotificationSync);
   CHECK(mics().rig.travel == bdsm::engine::MicTravel::aligned);
-  child<juce::ToggleButton>(w.editor, "Every microphone").setToggleState(false, juce::sendNotificationSync);
+  child<juce::ToggleButton>(w.editor, "keep loudness when moving")
+      .setToggleState(false, juce::sendNotificationSync);
   for (int m = 0; m < MicRig::kMics; ++m) CHECK_FALSE(mics().stand(m).at.even);
 }
 

@@ -18,7 +18,8 @@
 //   |                             | A left  | A right       | B left  | B right      |
 //   +-----------------------------+   ...   |   ...         |   ...   |   ...        |
 //   | from above                  |                                                  |
-//   |                             | travel time [v]   [equally loud]   [more room]   |
+//   |                             | distance delay: ... [v]       [more of the room] |
+//   |                             | [keep loudness when moving]                      |
 //   +-----------------------------+--------------------------------------------------+
 //
 // The list of all parameters is JUCE's own, until there is a design for the rest of the piano. It is made
@@ -100,7 +101,7 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   std::array<std::unique_ptr<MicStrip>, engine::MicRig::kMics> strips_;  ///< the four strips
   std::array<juce::ToggleButton, engine::MicRig::kMics / 2> linked_;     ///< the two links
   juce::ComboBox travel_;                                                ///< how the travel times count
-  juce::ToggleButton even_{"equally loud"};                              ///< MicSetting::even, of all four
+  juce::ToggleButton even_{"keep loudness when moving"};                 ///< MicSetting::even, of all four
   juce::TextButton room_{"More of the room"};                            ///< MicView::zoom()
   std::unique_ptr<juce::AudioProcessorEditor> list_;  ///< all parameters; made when asked for
 };

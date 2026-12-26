@@ -3,11 +3,12 @@
 // OBJECT:    MicView, a picture of the piano in two views with its four microphones in it, which a hand moves
 //            and turns with the mouse.
 // INVARIANT: both views have one scale, and what is drawn of the case, the lid and the floor is what the
-//            microphones' sound was computed for; a microphone is drawn where it is set and nowhere else, and
-//            a ring where it is heard; a hand gives places in whole millimeters, or the nearest one that is
-//            allowed, and never changes the coordinate that its view doesn't show.
-// ENFORCED:  test: test_plugin_window.cpp ("... a place there and back", "... a hand moves a microphone",
-//            "... a hand turns a microphone").
+//            microphones' sound was computed for, once it is told the board's outline; a microphone is drawn
+//            where it is set and nowhere else, and a ring where it is heard; a hand gives places in whole
+//            millimeters, or the nearest one that is allowed, and never changes the coordinate that its view
+//            doesn't show.
+// ENFORCED:  test: test_plugin_window.cpp ("... a place there and back", "... the case has the board's
+//            outline", "... a hand moves a microphone", "... a hand turns a microphone").
 // SEE:       mic_rig.hpp (the piano's frame, and what stands in it); mic_setup.hpp (pairs that are linked);
 //            piano_editor.hpp (the window around it); ADR-0007 6.
 //
@@ -17,9 +18,15 @@
 //   from the audience     x to the right, z up       the floor, the case, the lid behind it
 //   from above            x to the right, y down     the audience is below the piano
 //
-// The case is a box of 2.10 m by 1.45 m, as long and as wide as the board, because that is the piano whose
-// sound the files have (tools/bdsmtools/mics/case.py). The keys, the legs, the strings and the player's bench
-// are there for the eye alone.
+// The case goes around the board without a gap, because that is the piano whose sound the files have
+// (tools/bdsmtools/mics/case.py). A board that is computed from a piano's plan has an outline, long at the
+// bass and curved in at the treble; the first one was a plate that fills its rectangle, 2.10 m by 1.45 m, and
+// that is drawn until show_outline() tells of another. The lid is the same shape once more, turned up around
+// the straight side:
+//
+//   a corner (x, y) of the outline       the open lid has it at  y cos 35, z = 0.20 + y sin 35 degrees
+//
+// The keys, the legs, the strings and the player's bench are there for the eye alone.
 //
 // A microphone appears in both views. Taken in the upper one it moves along the piano and up or down, in the
 // lower one along the piano and nearer or farther. Around it stands how much it hears of each direction that
@@ -46,6 +53,7 @@
 #include <array>
 #include <functional>
 #include <optional>
+#include <vector>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -96,6 +104,9 @@ class MicView final : public juce::Component {
 
   /// The microphones as they stand now.
   void show(const MicSetup& setup);
+  /// The board that is heard: the corners of its outline one after the other, x and y in the piano's frame
+  /// [m]. Fewer than three of them: a board that fills its rectangle (the overview).
+  void show_outline(std::vector<juce::Point<double>> corners);
   /// Where microphone `mic` is heard now; nothing: nowhere yet.
   void show_heard(int mic, std::optional<output::Vec3> place);
   /// Whether these microphones are what is heard at all; else they are drawn faintly.
@@ -146,6 +157,9 @@ class MicView final : public juce::Component {
   /// `place` in whole millimeters, or the nearest one that is allowed.
   [[nodiscard]] output::Vec3 settle(output::Vec3 place) const;
 
+  /// The outline in a view, with every corner where `place` puts it: the board as it is, or the lid.
+  [[nodiscard]] juce::Path drawn(Side side,
+                                 const std::function<output::Vec3(juce::Point<double>)>& place) const;
   /// The piano, its room and the words, in one view.
   void paint_piano(juce::Graphics& g, Side side) const;
   /// One microphone in one view.
@@ -156,6 +170,7 @@ class MicView final : public juce::Component {
   std::function<void(const MicSetup&)> changed_;                            ///< the constructor's
   std::function<output::Vec3(output::Vec3)> allowed_;                       ///< -
   std::function<void(int)> chosen_;                                         ///< -
+  std::vector<juce::Point<double>> outline_;                                ///< the board's corners
   MicSetup setup_;                                                          ///< as they stand
   std::array<std::optional<output::Vec3>, engine::MicRig::kMics> heard_{};  ///< where they are heard
   std::optional<Grip> grip_;                                                ///< what a hand has now
