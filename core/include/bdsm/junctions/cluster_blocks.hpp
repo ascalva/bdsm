@@ -119,8 +119,9 @@
 // from the modes at every control tick (board_blocks.hpp); the strings are given its differences, so that
 // their idea of the bridge never drifts from the bridge. A row's place is a sum over every sample since
 // enter(); what each addition's rounding leaves is given back at the next one. Against the step with 32
-// digits the bridge is 0.4 to 0.6 of the engine's distance away, the microphones 0.1 (2026-12-25, 40 starts;
-// ADR-0017 3.2 says why blocks round better).
+// digits the bridge is 0.1 to 0.6 of the engine's distance away, the microphones 0.1, all states after 20 ms
+// at most 0.4 (2026-12-25: the whole piano ringing, held, at rest and under a moving pedal, 40 starts each at
+// 44.1, 48 and 96 kHz; ADR-0017 3.2 says why blocks round better).
 //
 // The audit, run<true>(). Every string walks, and after each sample the books say what the step's own would:
 // the energy before and after against what partials, felts and body lost. Beside that every string must
