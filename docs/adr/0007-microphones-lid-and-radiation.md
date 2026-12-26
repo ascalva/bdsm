@@ -879,9 +879,10 @@ remember with a project, so it should be settled once.
 ## 13. The microphones that you play with (M3)
 
 Added on 2026-12-25. On 2026-12-24 you put playing live first, "with mics, full soundboard, and air included", so the
-microphones come in M3, on the live board of ADR-0012. This section says how, and what they cost. It has been tried
-with programs beside the engine, and the filters are written for the core. They are not in the engine yet. Nothing
-that was decided above changes. A render keeps the filters of section 4, one for every string.
+microphones come in M3, on the live board of ADR-0012. This section says how, and what they cost. It was tried with
+programs beside the engine first. The filters, the builder that makes them and the part that follows the hand are in
+the core now. The piano does not use them yet. Nothing that was decided above changes. A render keeps the filters of
+section 4, one for every string.
 
 ### 13.1 In short
 
@@ -892,10 +893,10 @@ the piano, over the strings, beside it, in the audience or under the board, but 
 
 | | One microphone | Four |
 | --- | --- | --- |
-| while they stand still, for each sample on one core | 3.3 to 3.6 µs | 6.5 µs |
-| the same as a share of a performance core at 48 kHz | 16 to 17 % | 31 % |
-| while one of them moves, more on the audio threads | 1.1 µs | 0.6 to 1.3 µs |
-| and on one thread in the background, for each new place | 36 to 56 ms | 36 to 56 ms |
+| while they stand still, for each sample on one core | 2.9 to 3.0 µs | 5.4 to 5.8 µs |
+| while one of them moves | 3.4 µs | 5.6 to 5.8 µs |
+| the same as a share of a performance core at 48 kHz | 14 to 16 % | 26 to 28 % |
+| and for each new place, on one performance core | 40 to 54 ms | 40 to 54 ms |
 
 Filters and builder were timed on this ADR's machine on 25 December while other programs kept it busy. Each number is
 the fastest of many rounds, for the builder the sum of its parts' fastest. With the filters of section 4 one microphone
@@ -963,6 +964,10 @@ sixth of a second goes straight into the last blocks of the filters.
 Farther away there are fewer ways. On the open side, 1.2 m from the piano, the two sums are 69 and 45 ms, and 1.4 m out
 on the other side, behind the lid, 56 and 36.
 
+These are the times of the first program. The builder in the core does the same in 71 and 49 ms at the first of these
+places and in 60 and 40 ms on the open side. All of this is for the board of this ADR with its 7,835 modes. The board of
+the instrument itself has 10,143, and there a table takes 80 ms at rest and 54 ms while the hand moves.
+
 ### 13.4 How right it is
 
 We compared these filters with the exact ones of section 4 at the ten places of this ADR, for the middle string of
@@ -1003,11 +1008,29 @@ way itself is the small bend of the pitch that a moving microphone really has. W
 second, the delay fades instead of gliding. The sound leaves the filters 1.7 ms after the string at the earliest, where
 section 4 has 1.5.
 
-The builder is a thread of its own and does not belong to the audio threads. A late table is a late change and never a
-gap in the sound. It reads some hundreds of megabytes for every table, so it should run on the Mac's efficiency cores,
-which have a cache of their own. There a table takes 107 to 157 ms on one core while the hand moves and 190 to 290 ms
-at rest. Its work comes in pieces that do not depend on each other, so two or more of these cores can share it. Then
-the tenth of a second of 13.1 is within reach. That has still to be measured.
+The builder has threads of its own, which do not belong to the audio threads. A late table is a late change and never a
+gap in the sound. The builder reads some hundreds of megabytes for every table, so it should run on the Mac's
+efficiency cores, which have a cache of their own. Its work comes in pieces that do not depend on each other, so that
+several threads can share it. However many they are, the table is the same to the last bit.
+
+| One table, 30 cm above the board | 1 thread | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| while the hand moves, on efficiency cores | 138 ms | 71 | 52 | 46 |
+| at rest, on efficiency cores | 204 ms | 107 | 77 | 80 |
+| while the hand moves, on performance cores | 52 ms | 27 | 22 | 16 |
+| at rest, on performance cores | 75 ms | 45 | 34 | 28 |
+
+How far is the sound behind the hand? We let a program drag a microphone for three seconds, with a new place every 8 ms,
+as a mouse gives them. With four threads in the background there were 15 tables in a second. When a table arrived, its
+place was 72 ms old in the median and less than 100 ms in 95 of 100 cases, which is the tenth of a second of 13.1. One
+such thread alone gets 6 tables a second, and the sound is 159 ms behind. When macOS may also use performance cores that
+are free, three threads make 43 tables in a second, 26 ms old. All of this was measured on the busy Mac.
+
+How loud a microphone is made (section 6) has to be found for every new place too, and faster than one could listen to
+music there. The program reads it off the new table. It adds up the squares of all its numbers, each with a weight for
+how much of a piano's sound lies at that frequency and how well the ear hears it, which takes 0.2 ms. We held this sum
+against a passage of piano music, played to an omni and to a cardioid at twenty places. The loudest of these is 22 dB
+above the softest. The sum was off by 0.7 dB rms and by 1.3 dB at worst.
 
 ### 13.6 What M3 has and what it leaves
 
@@ -1020,9 +1043,9 @@ the tenth of a second of 13.1 is within reach. That has still to be measured.
 | the board's sound | the strings' own sound in the live filters |
 
 The listed places of section 6 stay as a menu, but nothing has to be computed for them beforehand. The 3 GB on the
-disk and the quarter of an hour at the first start fall away. In their place there is one file for the board, 500 MB,
-and one for each state of the lid, 200 MB. Another board needs a file of its own, which is made together with its
-table.
+disk and the quarter of an hour at the first start fall away. In their place there is one file for the board, 670 MB for
+the instrument's own, and one for each state of the lid, 220 MB. Another board needs a file of its own, which is made
+together with its table.
 
 ### 13.7 Tests
 
@@ -1039,6 +1062,21 @@ the board and the floor, because it looked at the floor only every five metres. 
 kHz are 0.1 to 0.4 dB louder beside and in front of the piano and 1 to 2 dB at the player's head. Over the strings and
 at 5 m nothing changes. A single key at a single frequency moves by about 1 dB. The levels in section 3 are from
 before, and these differences are smaller than what they are used for.
+
+### 13.9 Beside the board
+
+The filters run on the same threads as the modes of the live board. There the modes come first. They have something to
+do every four samples, which is every 83 µs, and the strings wait for it. The filters have work every 64 samples only
+and can do it in between, as long as none of it takes long. In their first form some of it did. The transform of the
+longest block took 140 µs for eight patterns, and its way back 150 µs, during which the board would have had to wait.
+
+So the work of a round, that is of 64 samples, comes in units of about 5 µs now. A round has four steps: the forces onto
+the patterns, the transforms of the shortest blocks, their products with the tables, and the way back. The units of a
+step do not depend on each other, so any thread that has nothing better to do takes the next one. The longer blocks go a
+little further in every step. Their transforms advance by a pass or two at a time, several threads at one pass, and are
+done long before the block is due. With one microphone a round has about a hundred units, with four about 160. On the
+busy Mac 99 of 100 took less than 6 µs with one microphone and less than 7.5 with four, and the longest took 7 and 10
+µs. The sound is the same to the last bit, whoever does which unit, and into however many the work is cut.
 
 ## Notes and sources
 

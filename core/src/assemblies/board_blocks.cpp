@@ -33,6 +33,7 @@ struct Step {
   Dd t, p;    ///< trace and determinant of A
   Dd s;       ///< 1 + p - t = T c_q
 
+  /// The step of the mode with these coefficients, over T_s seconds.
   Step(const ModeCoeffs& m, double T_s) noexcept {
     const Dd h = 0.5 * T_s, one = 1.0;  // half of a double is a double
     gq = -Dd(m.c_q);
@@ -51,6 +52,10 @@ struct Step {
 
 }  // namespace
 
+/// One mode's column of numbers: the recursion of its speed from sample to sample, the map over a block with
+/// what its rounding leaves over, the end of its tail and the start of its head. `slow`: the forms by
+/// differences, for modes that turn little in a sample. Each number is worked out in 32 digits and rounded
+/// once.
 void make_mode(const ModeCoeffs& c, double T_s, int block, bool slow, double* out) noexcept {
   const Step m(c, T_s);
   const auto put = [out](int column, Dd x) noexcept { out[column * kPart] = x.hi; };
@@ -71,6 +76,8 @@ void make_mode(const ModeCoeffs& c, double T_s, int block, bool slow, double* ou
   put(kG1q, slow ? hq - m.gq : hq), put(kG1v, slow ? hv - m.gv : hv);
 }
 
+/// What a push on row j now makes of the speeds of the rows, and of the microphones, r samples later, for all
+/// r of a block: the sum over all modes, in 32 digits. `scratch` has two numbers for each mode.
 void make_lags(std::span<const ModeCoeffs> modes, double T_s, const double* phi, int rows, int heard,
                int block, double* scratch, double* lag) noexcept {
   const auto n = static_cast<int>(modes.size());
