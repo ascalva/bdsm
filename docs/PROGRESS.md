@@ -975,7 +975,8 @@ after them, the comparison with recordings (3.6) and the numbers with a grand's 
   eight microphones in four pairs, eight kinds, eighteen places, four states of the lid, four stereo outputs beside the main one.
 - **Cost:** 41, 58 and 103 % of a performance core for 2, 4 and 8 microphones; first sound after 1.5 ms. This brings a one-way FFT into the
   output stage. ADR-0009's pull along the strings will add up to half.
-- **When:** the stage at M4. Any place and any angle of the lid (question 2) in M4b, a step of its own right after it.
+- **When:** the stage at M4. Any place and any angle of the lid (question 2) in M4b, a step of its own right after it. (Since 2026-12-24 the
+  microphones belong to M3, up to four, movable, with their kinds and patterns: you want playing live first, "with mics, full soundboard, and air included".)
 - **Beside a recorded Steinway B** (3.6), at the places of its microphones and with its hammers' speed and felt: our notes begin as bright as the
   recorded ones, within 2 dB from 1.5 to 4.2 kHz, and they come up as quickly, within 3 dB of their full level after 3.5 ms where the Steinway's take 4.0. (By M3's microphones it
   is 0.8 ms, which makes a stroke sound sharper than it is.) Then our high partials die too fast, 8 dB between 40 and 110 ms where the Steinway's lose 3 (3 to 4.2 kHz): the
