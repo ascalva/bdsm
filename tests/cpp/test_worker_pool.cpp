@@ -76,6 +76,7 @@
 #include "host_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
 #include "thread_settings.hpp"
+#include "two_groups.hpp"
 #include "watchdog.hpp"
 #include "worker_pool.hpp"
 
@@ -260,6 +261,35 @@ TEST_CASE("thread settings: the plan on each machine", "[worker_pool][settings]"
         }
       }
     }
+  }
+  // The second group: what the instrument has work for, as far as the first one and the host leave cores; in
+  // a test mode as many workers as the first group's at most; none under "off", and none unless it asks.
+  struct Ahead {
+    Topology m;
+    ThreadPreference threads;
+    int asks, gets;
+  };
+  const Ahead second[] = {
+      {machine(8, 4, 12), {Mode::automatic, 0}, 3, 3},  {machine(8, 4, 12), {Mode::automatic, 0}, 4, 3},
+      {machine(8, 4, 12), {Mode::automatic, 0}, 1, 1},  {machine(8, 4, 12), {Mode::automatic, 0}, 0, 0},
+      {machine(8, 4, 12), {Mode::automatic, 0}, -2, 0}, {machine(8, 4, 12), {Mode::count, 2}, 3, 3},
+      {machine(8, 4, 12), {Mode::count, 6}, 3, 1},      {machine(8, 4, 12), {Mode::count, 8}, 3, 0},
+      {machine(8, 4, 12), {Mode::off, 0}, 3, 0},        {machine(4, 4, 8), {Mode::automatic, 0}, 3, 0},
+      {machine(10, 5, 14), {Mode::automatic, 0}, 4, 4}, {machine(24, 6, 32), {Mode::automatic, 0}, 99, 7}};
+  for (const Ahead& a : second) {
+    for (const bool offline : {false, true}) {
+      INFO(a.m.performance_cores << " cores, a count of " << a.threads.count << ", " << a.asks
+                                 << " asked for");
+      ThreadSettings s;
+      s.threads = a.threads;
+      CHECK(plan_for(s, a.m, offline, a.asks).ahead == a.gets);
+      CHECK(plan_for(s, a.m, offline).ahead == 0);
+    }
+  }
+  for (const int n : {1, 2, 4}) {
+    ThreadSettings s;
+    s.test = {Test::realtime, n};
+    CHECK(plan_for(s, machine(2, 2, 2), false, 3).ahead == std::min(n - 1, 3));
   }
   // Never more than the pools are built for, nor fewer than one, whatever the machine or the caller says.
   for (const bool offline : {false, true}) {
@@ -541,8 +571,10 @@ class Instance {
   int reads = 0;                   ///< how often it did
   bool offline = false;            ///< isNonRealtime()
   PoolKind kind = PoolKind::none;  ///< the pool of the last prepare
+  bool two = false;                ///< and it came with a second one
   bool in_full = false;            ///< that prepare took all its steps, by its own word
   int while_bound = 0;             ///< the count next() gave while it had the engine in its hands
+  int allowed_ahead = 0;           ///< the second group's count that next() gave last
 
   /// The host prepares it.
   void prepare(int max_block = 512, double fs = kFs) {
@@ -550,19 +582,25 @@ class Instance {
     fs_ = fs;
     const auto here = reinterpret_cast<const void*>(&in_this_binary);
     in_full = pool.prepare(
-        PrepareInfo{fs, max_block, offline, here, "BDSM test"},
+        PrepareInfo{fs, max_block, offline, here, "BDSM test", engine->threads_ahead()},
         [this] {
           ++reads;
           return settings;
         },
-        [&](auto* p) {
+        [&](auto* p, auto* ahead) {
           using Pool = std::remove_pointer_t<decltype(p)>;
           constexpr bool kLive =
               std::is_same_v<Pool, typename bdsm::plugin::WorkerPool<GroupsT, HoldsT>::Realtime>;
           kind = p == nullptr ? PoolKind::none : kLive ? PoolKind::realtime : PoolKind::offline;
           while_bound = pool.next().count;
-          if (engine->prepare(fs, max_block, p) != Status::ok) return false;
-          return p == nullptr || engine->template bind_executor<typename Pool::Wait>(*p) == Status::ok;
+          two = ahead != nullptr;
+          if (engine->prepare(fs, max_block, p, ahead) != Status::ok) return false;
+          if (p == nullptr) return true;
+          if constexpr (requires { engine->template bind_ahead<typename Pool::Wait>(*p); }) {
+            if (ahead != nullptr && engine->template bind_ahead<typename Pool::Wait>(*ahead) != Status::ok)
+              return false;
+          }
+          return engine->template bind_executor<typename Pool::Wait>(*p) == Status::ok;
         });
   }
 
@@ -581,9 +619,11 @@ class Instance {
       push(*engine, now.parts.back());
       const auto choice = pool.next();
       engine->set_participants(choice.count, choice.rule);
+      engine->set_participants_ahead(choice.ahead);
+      allowed_ahead = choice.ahead;
       const std::uint64_t before = engine->opened_blocks();
       engine->process(now.l.data() + at, now.r.data() + at, len);
-      pool.done(engine->opened_blocks());
+      pool.done(engine->opened_blocks(), engine->opened_blocks_ahead());
       participants = engine->opened_blocks() == before ? 0
                      : kind == PoolKind::offline       ? pool.offline().last_block().participants
                                                        : pool.realtime().last_block().participants;
@@ -774,6 +814,89 @@ TEST_CASE("worker pool: a live host's class goes to the workers, and then they w
 #endif
   host.run([&] { x.blocks(5); });
   CHECK(x.same_as_serial());
+}
+
+// Claim: an instrument with work ahead gets a second group of workers beside the first, and what holds for
+// the first holds for it: pending until poll() has seen the caller, then of its class; none for a caller
+// whose pool this is not, none under "off" read while it plays, none after a release; one that asks for none
+// has none. Its samples are the serial ones throughout, and the report counts its blocks. Method: the
+// instrument of two_groups.hpp in the hands of a real-time thread, then of an ordinary one.
+TEST_CASE("worker pool: a second group for the work ahead", "[worker_pool][realtime][ahead][tsan]") {
+  if (!realtime_granted()) SKIP("the system gives this process no real-time class");
+  if (plan_for(threads(2), bdsm::pools::read_topology(), false, 1).ahead < 1)
+    SKIP("too few performance cores for a second group");
+  Instance<bdsmtest::two_groups::TwoGroups> x;
+  x.settings = threads(2);
+  x.engine->wants_ahead = 1;
+  AudioThread host(ThreadClass::realtime, 128.0 / kFs);
+  bdsmtest::Watchdog wd = watch("a second group", x);
+  x.prepare();
+  REQUIRE((x.kind == PoolKind::realtime && x.two));
+  PoolReport r = x.pool.report();
+  CHECK((r.plan.ahead == 1 && r.ahead_workers == 1 && r.ahead_ready == 0));
+  host.run([&] { x.blocks(3); });  // nobody knows the caller yet
+  CHECK(x.allowed_ahead == 1);
+  CHECK(x.pool.report().ahead_wakes == 0);
+  CHECK(x.pool.poll());
+  r = x.pool.report();
+  CHECK((r.ahead_ready == 1 && r.ahead_realtime == 1));
+  host.run([&] { x.blocks(20); });
+  CHECK(x.allowed_ahead == 2);
+  r = x.pool.report();
+  CHECK((r.ahead_blocks == 23 && r.ahead_joined + r.ahead_absent == 20));
+  CHECK(bdsm::plugin::json_line(r).find("\"ahead\": 1, \"ahead_workers\": 1") != std::string::npos);
+  // "off", while it plays: nobody in either group; and back.
+  x.pool.prefer({Mode::off, 0});
+  host.run([&] { CHECK(x.blocks(2) == 1); });
+  CHECK(x.allowed_ahead == 1);
+  x.pool.prefer({Mode::count, 2});
+  host.run([&] { x.blocks(2); });
+  CHECK(x.allowed_ahead == 2);
+  // An ordinary thread calls: the group is not for it.
+  x.blocks(3);
+  CHECK(x.pool.poll());
+  x.blocks(3);
+  CHECK((x.pool.report().mismatch && x.allowed_ahead == 1));
+  CHECK(x.same_as_serial());
+  // The instrument has no such work any more; and a release leaves nobody.
+  x.engine->wants_ahead = 0;
+  host.run([&] { x.blocks(1); });
+  x.pool.poll();
+  x.prepare();
+  CHECK_FALSE(x.two);
+  CHECK((x.pool.realtime_ahead().workers() == 0 && x.pool.report().plan.ahead == 0));
+  host.run([&] { x.blocks(2); });
+  CHECK((x.allowed_ahead == 1 && x.same_as_serial()));
+  x.engine->wants_ahead = 1;
+  x.prepare();
+  REQUIRE(x.pool.realtime_ahead().workers() == 1);
+  x.pool.release();
+  CHECK(x.pool.realtime_ahead().workers() == 0);
+}
+
+// Claim: a render to a file gets a second group from the offline pool, there from the first block; a test
+// mode its own count of it; the samples are the serial ones. Method: as above, on an ordinary thread.
+TEST_CASE("worker pool: a second group for a render and in the test modes", "[worker_pool][ahead][tsan]") {
+  for (const auto& [settings, offline] :
+       {std::pair{threads(2), true}, std::pair{test_mode(Test::offline, 3), false},
+        std::pair{test_mode(Test::realtime_normal, 3), false}}) {
+    const int gets = plan_for(settings, bdsm::pools::read_topology(), offline, 2).ahead;
+    if (gets == 0) continue;  // too few cores for this one
+    Instance<bdsmtest::two_groups::TwoGroups> x;
+    x.settings = settings;
+    x.offline = offline;
+    INFO("mode " << bdsm::plugin::name_of(settings.test.mode));
+    bdsmtest::Watchdog wd = watch("a second group for a render", x);
+    x.prepare();
+    const bool on_offline = x.kind == PoolKind::offline;
+    CHECK((x.two && on_offline == (settings.test.mode != Test::realtime_normal)));
+    CHECK((on_offline ? x.pool.offline_ahead().workers() : x.pool.realtime_ahead().workers()) == gets);
+    x.blocks(30);
+    CHECK(x.allowed_ahead == gets + 1);
+    const PoolReport r = x.pool.report();
+    CHECK((r.ahead_blocks == 30 && r.ahead_workers == gets && r.ahead_ready == gets));
+    CHECK(x.same_as_serial());
+  }
 }
 
 // Claim: under "auto" the stub's light blocks take one participant and wake nobody, with the workers ready
@@ -1527,7 +1650,7 @@ TEST_CASE("worker pool: the report adds up the pool's records", "[worker_pool][r
       const auto choice = x.pool.next();
       x.engine->set_participants(choice.count, choice.rule);
       x.engine->process(l.data(), r.data(), 4096);
-      x.pool.done(x.engine->opened_blocks());
+      x.pool.done(x.engine->opened_blocks(), 0);
       both = add_up(last());
     }
     for (int b = 0; b < 400; ++b) {
@@ -1887,7 +2010,7 @@ TEST_CASE("worker pool: the rules go by the host's block", "[worker_pool][tsan]"
     const auto choice = x.pool.next();
     x.engine->set_participants(choice.count, choice.rule);
     x.engine->process(l.data(), r.data(), 32);
-    x.pool.done(x.engine->opened_blocks());
+    x.pool.done(x.engine->opened_blocks(), 0);
   };
   {
     Instance<HoldEngine> x;

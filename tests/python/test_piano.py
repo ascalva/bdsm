@@ -221,6 +221,32 @@ def test_the_split_of_a_render_changes_no_sample() -> None:
     np.testing.assert_array_equal(np.concatenate(parts, axis=1), whole)
 
 
+def test_the_default_piano_goes_in_blocks_and_sounds_as_one_that_does_not() -> None:
+    """The same notes with the strings in blocks, as the default piano has them, and sample by
+    sample: the outputs differ, but by roundings only. (Which of the two is nearer to the exact
+    step is the accuracy gate's question, in C++.) And a string's state, asked for in the middle of
+    a block, is the present one: it has the energy of the other piano's string, and its partials
+    move as those do. (Not so to a rounding where a key goes in small steps, as C7 does: there the
+    partials' speeds are counted from what the bridge did in the last sample, which only a piano
+    without blocks remembers.)"""
+    events = [(0, cc(64, 127)), (37, on(48)), (38, on(C4)), (2500, off(48)), (3000, on(C4, 120))]
+    spec = small_spec(48, C4, 96)
+    assert spec.blocks
+    blocks = bdsmcore.PianoD(spec)
+    spec.blocks = False
+    plain = bdsmcore.PianoD(spec)
+    assert blocks.blocks_ready and not plain.blocks_ready
+    a, b = (p.render(4807, events, parts=True)["board"] for p in (blocks, plain))
+    assert not np.array_equal(a, b)
+    assert np.max(np.abs(a - b)) < 1e-10 * np.max(np.abs(b))
+    assert [spec.keys[note - 21].key.substeps > 0 for note in (48, C4, 96)] == [False, False, True]
+    for note in (48, C4, 96):
+        s, t = (p.string_state(note) for p in (blocks, plain))
+        assert s["energy"] == pytest.approx(t["energy"], rel=1e-9)
+        if note != 96:
+            assert np.max(np.abs(s["v"] - t["v"])) < 1e-9 * np.max(np.abs(t["v"]))
+
+
 def test_the_books_of_an_audited_render_close() -> None:
     """Every step's energy balance, and the whole render's: what the hammers brought in is what the
     piano still holds plus every loss. The chord's worst step was off by 2.2e-15, its books by

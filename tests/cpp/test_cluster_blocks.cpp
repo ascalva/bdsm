@@ -70,9 +70,10 @@ constexpr bool kFull = false;
 /// plain strings, and C8, which has no damper.
 const std::vector<int> kKeys{36, 48, 60, 67, 76, 88, 108};
 
-/// The default piano with these keys only, or with all of them for an empty list.
+/// The default piano with these keys only, or with all of them for an empty list, sample by sample: what the
+/// same piano with_blocks() is compared with.
 bdsm::PianoSpec piano_of(const std::vector<int>& notes, double fs = 48000.0) {
-  bdsm::PianoSpec spec = bdsm::default_piano_spec(fs);
+  bdsm::PianoSpec spec = sample_by_sample(bdsm::default_piano_spec(fs));
   if (!notes.empty())
     for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
       spec.keys[k].present =

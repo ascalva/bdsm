@@ -53,6 +53,11 @@
 // The strings' ends. As on the full board, end s is string s up and down and end S + s across, S strings in
 // all, in the table's order: key by key from the bass.
 //
+// Written out (LiveAtEveryString). Multiplied together, the three matrices give every mode a weight at every
+// string's end, and the keys' own modes are modes like others that most strings don't feel. So a live board
+// can be had as a full one with half its modes. That is of no use for playing, but a cluster steps it sample
+// by sample as any board: for renders offline, and as what the form in blocks is held against.
+//
 // Plan time only, one thread at a time. Not here: the file (tables/mode_table.hpp), how the table is made
 // (tools, ADR-0012 3.4), the modes in time (live_blocks.hpp).
 
@@ -184,6 +189,10 @@ class LiveBoard {
     for (int k = 0; k < x.patterns; ++k) s = fmadd(p[k], g[k], s);
     return s;
   }
+  /// Mode n as the design was given it.
+  [[nodiscard]] const ModeGiven& given(int n) const noexcept { return given_[at(n)]; }
+  /// Where microphone j stands [m]: x and y from the board's middle, z along its normal; three numbers.
+  [[nodiscard]] const double* mic_place_m(int j) const noexcept { return mic_place_[j]; }
   /// What microphone j hears of mode n's acceleration [Pa s^2/m], for TwoAxisBridge::radiate's way of taking
   /// it (full_board.hpp, step 2).
   [[nodiscard]] double mic_acceleration(int j, int n) const noexcept {
@@ -230,10 +239,16 @@ class LiveBoard {
     }
     return s;
   }
+  /// End i's speed per speed of every mode below the split, through points, rows and patterns, into w:
+  /// modes() numbers. O(rows x patterns + modes x patterns). It works in the board's own room, so not two at
+  /// a time.
+  void speeds_of_end(int i, double* w) const noexcept;
   /// The modes that each key has of its own for each direction: the broad ones, then the give modes.
   [[nodiscard]] int own_modes() const noexcept { return static_cast<int>(own_.size()); }
   /// Own mode m's step, the same for every key and direction.
   [[nodiscard]] const ModeCoeffs& own_mode(int m) const noexcept { return own_[at(m)]; }
+  /// ... and as the design was given it.
+  [[nodiscard]] const ModeGiven& own_given(int m) const noexcept { return given_[mode_.size() + at(m)]; }
   /// End i's speed per speed of own mode m of its key and direction (L).
   [[nodiscard]] double own_weight(int i, int m) const noexcept {
     return own_weight_[at(i) * own_.size() + at(m)];
@@ -330,7 +345,7 @@ class LiveBoard {
   template <class Op>
   void each_array(const Sizes& z, Op&& op) noexcept {
     // The modes below the split, and their bands.
-    op(mode_, z.modes), op(too_much_, z.modes);
+    op(mode_, z.modes), op(too_much_, z.modes), op(given_, z.modes + z.own);
     op(band_, z.bands), op(pattern_weight_, z.weights), op(row_weight_, z.rows * z.patterns);
     // The strings. The points of all runs on all rows are more than the runs' own; what is too much is
     // little.
@@ -349,17 +364,17 @@ class LiveBoard {
     double port = 1.0;          ///< at a string, and for a speed that is heard
     double acceleration = 1.0;  ///< for an acceleration that is heard
   };
-  /// One mode of the table at the rate fs: its step c, and its level. The status is mode_design.hpp's.
-  static Status step_of(double freq_hz, double decay_per_s, double mass_kg, double fs, ModeRole role,
-                        ModeCoeffs& c, Level& level) noexcept {
-    // The table has a mode's frequency without its loss; the design wants the one at which it swings.
-    const double lost = decay_per_s / (2.0 * std::numbers::pi);
-    const double hz = std::sqrt((freq_hz - lost) * (freq_hz + lost));
-    if (const Status s = design_resonant_mode(hz, decay_per_s, mass_kg, fs, role, c); s != Status::ok)
+  /// A mode m with its frequency as the table has it, without its loss: m made as the design wants it, with
+  /// the one at which it swings; its step c at the rate fs, and its level. The status is mode_design.hpp's.
+  static Status step_of(ModeGiven& m, double fs, ModeCoeffs& c, Level& level) noexcept {
+    const double lost = m.decay_per_s / (2.0 * std::numbers::pi);
+    m.freq_hz = std::sqrt((m.freq_hz - lost) * (m.freq_hz + lost));
+    if (const Status s = design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, fs, m.role, c);
+        s != Status::ok)
       return s;
     level = {};
-    if (role == ModeRole::plain) {
-      const double x = std::numbers::pi * hz / fs;
+    if (m.role == ModeRole::plain) {
+      const double x = std::numbers::pi * m.freq_hz / fs;
       level.port = std::sqrt(1.0 + 0.25 * c.stiffness / (c.mass * fs * fs));
       level.acceleration = x / std::sin(x);
     }
@@ -376,8 +391,6 @@ class LiveBoard {
   Status take_own(const ModeTable& t) noexcept;
   /// The give modes' weights, for every key and direction.
   Status add_give(const ModeTable& t) noexcept;
-  /// End i's speed per speed of every mode, through rows and patterns, into w: modes() numbers.
-  void speeds_of_end(int i, double* w) noexcept;
   /// The overview's `missing` between the `count` strings whose ends begin at `end`, whose speeds are in
   /// scratch_: count x count numbers. above: the table's row of give for them.
   void missing_give(const TableArray& give, std::size_t above, int end, int count,
@@ -415,6 +428,7 @@ class LiveBoard {
   // The modes below the split.
   std::span<ModeCoeffs> mode_;        ///< per mode: its step
   std::span<double> too_much_;        ///< per mode: what it gives too much at rest, for a weight of 1 [m/N]
+  std::span<ModeGiven> given_;        ///< per mode, then per own mode: what its step was made from
   std::span<Band> band_;              ///< per band
   std::span<double> pattern_weight_;  ///< band after band: [modes][patterns]
   std::span<double> row_weight_;      ///< band after band: [rows][patterns]
@@ -429,6 +443,7 @@ class LiveBoard {
   std::span<double> own_weight_;             ///< [2 S][own modes]
   std::span<double> own_mic_;                ///< [mics][directions][keys][own modes] [Pa s^2/m]
   double left_out_ = 0.0, most_give_ = 0.0;  ///< see give_left_out() and most_give()
+  double mic_place_[kMaxBoardMics][3] = {};  ///< the microphones' places [m]
   // Sizes, the rate, and room for init().
   int rows_ = 0, points_ = 0, strings_ = 0, mics_ = 0;
   double fs_ = 0.0;
@@ -468,5 +483,72 @@ class LiveRows {
   const LiveBoard& board_;
 };
 static_assert(BoardSource<LiveRows>);
+
+/// The live board with every mode at every string (the overview, "Written out"), as FullBoard::init_from
+/// takes one. First come the modes below the split; then the keys' own, the present keys' one after the
+/// other, each with its modes up and down and then those across. The board must outlive it, and nobody else
+/// may use speeds_of_end() meanwhile.
+class LiveAtEveryString {
+ public:
+  /// The strings of board b, which is ready().
+  explicit LiveAtEveryString(const LiveBoard& b) noexcept : board_(b) {
+    for (int k = 0; k < LiveBoard::kKeys; ++k)
+      if (b.strings_of_key(k) > 0) key_[keys_++] = k;
+  }
+  /// GivenBoard: the sample rate [Hz].
+  [[nodiscard]] double fs() const noexcept { return board_.fs(); }
+  /// GivenBoard: the table's strings ...
+  [[nodiscard]] int strings() const noexcept { return board_.strings(); }
+  /// ... and which one belongs to a key.
+  [[nodiscard]] int string_of(int note, int unison) const noexcept { return board_.string_of(note, unison); }
+  /// GivenBoard: the modes below the split and all keys' own.
+  [[nodiscard]] int modes() const noexcept {
+    return board_.modes() + keys_ * LiveBoard::kDirections * board_.own_modes();
+  }
+  /// GivenBoard: mode n.
+  [[nodiscard]] ModeGiven mode(int n) const noexcept {
+    return n < board_.modes() ? board_.given(n) : board_.own_given(own_of(n).mode);
+  }
+  /// GivenBoard: the weights of end i, own modes of other keys and of the other direction 0.
+  void weights(int i, double* w) const noexcept {
+    board_.speeds_of_end(i, w);
+    for (int n = board_.modes(); n < modes(); ++n) {
+      const Own o = own_of(n);
+      const int first = o.direction * strings() + string_of(kBoardDescriptionLowNote + o.key, 0);
+      w[n] = i >= first && i < first + board_.strings_of_key(o.key) ? board_.own_weight(i, o.mode) : 0.0;
+    }
+  }
+  /// GivenBoard: the microphones.
+  [[nodiscard]] int mics() const noexcept { return board_.mics(); }
+  /// GivenBoard: where one stands [m] ...
+  [[nodiscard]] const double* mic_place_m(int j) const noexcept { return board_.mic_place_m(j); }
+  /// ... what it hears of mode n's acceleration ...
+  [[nodiscard]] double mic_acceleration(int j, int n) const noexcept {
+    if (n < board_.modes()) return board_.mic_acceleration(j, n);
+    const Own o = own_of(n);
+    return board_.own_mic_acceleration(j, o.direction, o.key, o.mode);
+  }
+  /// ... and of its speed: nothing of an own mode's.
+  [[nodiscard]] double mic_velocity(int j, int n) const noexcept {
+    return n < board_.modes() ? board_.mic_velocity(j, n) : 0.0;
+  }
+
+ private:
+  /// Whose own mode a mode is.
+  struct Own {
+    int key = 0, direction = 0;  ///< of a key (0 is A0) and of a direction
+    int mode = 0;                ///< which of its own modes
+  };
+  /// ... mode n, above the split.
+  [[nodiscard]] Own own_of(int n) const noexcept {
+    const int own = board_.own_modes(), i = n - board_.modes(), set = i / own;
+    return {key_[set / LiveBoard::kDirections], set % LiveBoard::kDirections, i % own};
+  }
+
+  const LiveBoard& board_;
+  int key_[LiveBoard::kKeys] = {};  ///< the keys that have strings
+  int keys_ = 0;                    ///< how many
+};
+static_assert(GivenBoard<LiveAtEveryString>);
 
 }  // namespace bdsm

@@ -25,6 +25,7 @@ namespace {
 using bdsm::engine::ParamKind;
 using bdsm::engine::ParamSpec;
 
+/// p + k, and null for a channel the host did not give.
 template <class T>
 T* offset(T* p, int k) noexcept {
   return p != nullptr ? p + k : nullptr;
@@ -40,6 +41,7 @@ float state_value(const juce::var& v, const ParamSpec& spec) {
   return spec.def;
 }
 
+/// A JSON object with nothing in it.
 juce::var empty_object() { return {new juce::DynamicObject()}; }
 
 /// The timer's rates: until a caller has been seen, and after (engine_processor.hpp's overview).
@@ -53,9 +55,11 @@ void in_this_binary() {}
 /// JUCE's wrappers hold around each; until it goes they play silence.
 class Suspended {
  public:
+  /// Returns once no block of p runs.
   explicit Suspended(juce::AudioProcessor& p) : p_(p), before_(p.isSuspended()) {
     p_.suspendProcessing(true);
   }
+  /// As it was before.
   ~Suspended() { p_.suspendProcessing(before_); }
   Suspended(const Suspended&) = delete;
   Suspended& operator=(const Suspended&) = delete;
@@ -132,12 +136,14 @@ float normalized_for(const juce::RangedAudioParameter& p, float v) {
 
 }  // namespace
 
+/// The sidechain is declared and off: a host turns it on.
 juce::AudioProcessor::BusesProperties EngineProcessor::buses_for(const PluginInfo& plugin_info) {
   auto buses = BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true);
   if (plugin_info.sidechain) buses = buses.withInput("Sidechain", juce::AudioChannelSet::stereo(), false);
   return buses;
 }
 
+/// A host parameter for each exposed entry of the engine's table, in its order; JUCE owns them.
 EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& pool_ref,
                                  const PluginInfo& plugin_info)
     : juce::AudioProcessor(buses_for(plugin_info)),
@@ -191,6 +197,8 @@ EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& p
   }
 }
 
+/// First the timer stopped under its lock, so that no callback runs; then the timer itself, which may have to
+/// be deleted on the message thread.
 EngineProcessor::~EngineProcessor() {
   {
     const std::lock_guard<std::mutex> lock(watch_->mutex);  // after a callback that runs
@@ -204,14 +212,18 @@ EngineProcessor::~EngineProcessor() {
   }
 }
 
+/// JUCE's macro of the target's name.
 const juce::String EngineProcessor::getName() const { return JucePlugin_Name; }
 
+/// By the parameter's kind: JUCE keeps each in a type of its own.
 float EngineProcessor::plain_value(const HostParam& h) noexcept {
   if (h.as_float != nullptr) return h.as_float->get();
   if (h.as_bool != nullptr) return h.as_bool->get() ? 1.0F : 0.0F;
   return static_cast<float>(h.as_choice->getIndex());
 }
 
+/// The pool goes through its six steps (worker_pool.hpp), of which reading the settings and preparing the
+/// engine are ours.
 void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   const Suspended no_blocks(*this);
   // The host's values first, so that prepare() hands them to the instrument and nothing
@@ -224,6 +236,7 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   now.sample_rate_hz = sample_rate_hz;
   now.max_block = std::max(max_block, 0);
   now.offline = isNonRealtime();
+  now.ahead = engine_.threads_ahead();
   now.image = reinterpret_cast<const void*>(&in_this_binary);
   now.name = JucePlugin_Name;
   juce::String text;
@@ -236,10 +249,10 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
         live = settings.live;
         return settings;
       },
-      [&](auto* pool) {  // the pool to run on, by its own type; null: the calling thread alone
+      [&](auto* pool, auto* ahead) {  // to run on, by their own type; null: the calling thread alone
         // On failure the engine renders silence until a prepare succeeds (engine.hpp).
-        if (engine_.prepare(sample_rate_hz, now.max_block, pool) != Status::ok) return false;
-        return pool == nullptr || bind_engine(*pool) == Status::ok;
+        if (engine_.prepare(sample_rate_hz, now.max_block, pool, ahead) != Status::ok) return false;
+        return pool == nullptr || bind_engine(*pool, ahead) == Status::ok;
       });
   if (!full) return;  // on a real-time thread: starting a timer wakes the timers' own thread
   const std::lock_guard<std::mutex> lock(watch_->mutex);
@@ -249,6 +262,7 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   watch_->startTimerHz(kSeekingHz);
 }
 
+/// The timer first: its callback asks the pool.
 void EngineProcessor::releaseResources() {
   const Suspended no_blocks(*this);
   {
@@ -262,6 +276,7 @@ void EngineProcessor::releaseResources() {
 // The threads: settings, watch and workgroups
 // ===========================================================================================================
 
+/// The folder and the name that this file's header gives.
 juce::PropertiesFile::Options EngineProcessor::settings_options() {
   juce::PropertiesFile::Options o;
   o.applicationName = JucePlugin_Name;
@@ -277,15 +292,18 @@ juce::PropertiesFile::Options EngineProcessor::settings_options() {
   return o;
 }
 
+/// A test's file, if one is set.
 juce::File EngineProcessor::settings_path() const {
   return settings_file_.value_or(settings_options().getDefaultFile());
 }
 
+/// By the plug-in's prefix; a plug-in without one reads none.
 std::string EngineProcessor::environment(const char* what) const {
   if (info_.environment.empty()) return {};
   return juce::SystemStats::getEnvironmentVariable(to_juce(info_.environment) + what, {}).toStdString();
 }
 
+/// Both sources to resolve(), and a complaint for a file that cannot be read or an entry nobody knows.
 ThreadSettings EngineProcessor::read_settings() const {
   juce::PropertiesFile::Options options = settings_options();
   options.doNotSave = true;  // the user's file: read, whatever happens here
@@ -309,6 +327,8 @@ ThreadSettings EngineProcessor::read_settings() const {
   return settings;
 }
 
+/// Nothing happens unless the file's text has changed. A file that cannot be read is looked at once more
+/// before the log hears of it, since somebody may be writing it.
 std::string EngineProcessor::look_at_settings() {
   const juce::uint32 now = juce::Time::getMillisecondCounter();
   if (!live_ || now - looked_ms_ < look_ms_) return {};
@@ -333,20 +353,25 @@ std::string EngineProcessor::look_at_settings() {
   return settings.complaint;
 }
 
+/// The lock is held for the whole callback, so the instance cannot go in the middle of it.
 void EngineProcessor::Watch::timerCallback() {
   const std::lock_guard<std::mutex> lock(mutex);
   if (owner != nullptr && isTimerRunning()) owner->watch();
 }
 
+/// 0 while it is stopped.
 int EngineProcessor::watch_period_ms() const noexcept {
   return watch_->isTimerRunning() ? watch_->getTimerInterval() : 0;
 }
 
+/// watch(), for whoever does not hold the lock.
 bool EngineProcessor::watch_threads() {
   const std::lock_guard<std::mutex> lock(watch_->mutex);
   return watch();
 }
 
+/// The pool's look at the caller, the settings', and a line in the log if either has news. Once a caller has
+/// been seen the timer goes at its slow rate.
 bool EngineProcessor::watch() {
   const bool seen = pool_.poll();
   if (seen && watch_->isTimerRunning() && watch_->getTimerInterval() < 1000 / kWatchingHz) {
@@ -364,14 +389,17 @@ bool EngineProcessor::watch() {
   return seen;
 }
 
+/// Into the pool's ring: it may come on the audio thread.
 void EngineProcessor::audioWorkgroupContextChanged([[maybe_unused]] const juce::AudioWorkgroup& workgroup) {
 #if defined(__APPLE__)
   pool_.push(workgroup);
 #endif
 }
 
+/// The engine's.
 void EngineProcessor::reset() { engine_.reset(); }
 
+/// Every other layout is refused, so that processBlock() has only these to know.
 bool EngineProcessor::isBusesLayoutSupported(const BusesLayout& layout) const {
   if (layout.outputBuses.size() != 1 || layout.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) {
     return false;
@@ -382,6 +410,7 @@ bool EngineProcessor::isBusesLayoutSupported(const BusesLayout& layout) const {
   return sidechain.isDisabled() || sidechain == juce::AudioChannelSet::stereo();
 }
 
+/// A change that finds the queue full is tried again with the next block.
 void EngineProcessor::push_changed_params() noexcept {
   for (HostParam& h : host_params_) {
     const float v = plain_value(h);
@@ -389,14 +418,17 @@ void EngineProcessor::push_changed_params() noexcept {
   }
 }
 
+/// The counts of both groups before, what the blocks saw after it.
 void EngineProcessor::render(const Channels& io, int from, int to) noexcept {
   const PluginPool::Choice choice = pool_.next();
   engine_.set_participants(choice.count, choice.rule);
+  engine_.set_participants_ahead(choice.ahead);
   engine_.process(offset(io.in_l, from), offset(io.in_r, from), offset(io.out_l, from),
                   offset(io.out_r, from), to - from);
-  pool_.done(engine_.opened_blocks());
+  pool_.done(engine_.opened_blocks(), engine_.opened_blocks_ahead());
 }
 
+/// One call of render(), or more if the engine's queue fills up with events.
 void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
   const int n = buffer.getNumSamples();
   pool_.begin_block(n, isNonRealtime());  // first: it takes the time the host called
@@ -428,6 +460,7 @@ void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
   render(io, start, n);
 }
 
+/// The whole block is played, for the instrument's state, and thrown away.
 void EngineProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
   // An instrument bypassed is silent, but it still follows MIDI and parameters, so no note
   // hangs and nothing jumps when the bypass ends. (JUCE's default would pass the sidechain
@@ -436,10 +469,12 @@ void EngineProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juc
   buffer.clear();
 }
 
+/// JUCE owns what it is given.
 juce::AudioProcessorEditor* EngineProcessor::createEditor() {
   return new juce::GenericAudioProcessorEditor(*this);
 }
 
+/// The host parameters' values by their IDs, with the schema, the scene and the last state's "meta".
 juce::String EngineProcessor::state_json() const {
   const juce::DynamicObject::Ptr params = new juce::DynamicObject();
   for (const HostParam& h : host_params_) {
@@ -457,6 +492,7 @@ juce::String EngineProcessor::state_json() const {
                               juce::JSON::FormatOptions{}.withSpacing(juce::JSON::Spacing::multiLine));
 }
 
+/// Everything is read before anything is set.
 bool EngineProcessor::load_state_json(const juce::String& json) {
   juce::var root;
   if (juce::JSON::parse(json, root).failed()) return false;
@@ -488,17 +524,20 @@ bool EngineProcessor::load_state_json(const juce::String& json) {
   return true;
 }
 
+/// The text in UTF-8, without a zero at its end.
 void EngineProcessor::getStateInformation(juce::MemoryBlock& dest) {
   const juce::String json = state_json();
   dest.replaceAll(json.toRawUTF8(), json.getNumBytesAsUTF8());
 }
 
+/// Hosts also hand over empty blocks: those are passed over.
 void EngineProcessor::setStateInformation(const void* data, int size) {
   if (data == nullptr || size <= 0) return;
   // A state that does not load leaves the plugin as it was.
   static_cast<void>(load_state_json(juce::String::fromUTF8(static_cast<const char*>(data), size)));
 }
 
+/// A search through some twenty entries, for tests.
 juce::RangedAudioParameter* EngineProcessor::host_param(std::string_view id) const noexcept {
   for (const HostParam& h : host_params_) {
     if (h.spec->id == id) return h.param;

@@ -85,6 +85,22 @@ class BlockPartials {
     *cell(kPlace, n) = q;
     *cell(kSpeed, n) = v;
   }
+  /// The places that fill up the last chunk, at rest. They are inert: every coefficient of theirs is 0, and
+  /// so is all that they push. But 0 times a move that is no number is none either. Whoever gives the string
+  /// a new state heals it of an old one like that (Piano::clear), these places included.
+  void still_the_rest() noexcept BDSM_NONBLOCKING {
+    for (int n = partials_; n < chunks_ * kBlockLanes; ++n) set_state(n, 0.0, 0.0);
+  }
+  /// Nothing in it moves or is displaced. O(1) for one that does.
+  [[nodiscard]] bool at_rest() const noexcept BDSM_NONBLOCKING {
+    int n = 0;
+    while (n < partials_ && position(n) == 0.0 && velocity(n) == 0.0) ++n;
+    return n == partials_;
+  }
+  /// Brings everything in it to rest.
+  void rest() noexcept BDSM_NONBLOCKING {
+    for (int n = 0; n < chunks_ * kBlockLanes; ++n) set_state(n, 0.0, 0.0);
+  }
   /// Takes the state of `other`, which has as many partials: the same string in another kind of table.
   void copy_state(const BlockPartials& other) noexcept BDSM_NONBLOCKING {
     for (int n = 0; n < partials_; ++n) set_state(n, other.position(n), other.velocity(n));
@@ -117,6 +133,11 @@ class BlockPartials {
   [[nodiscard]] double energy(double u_b, double v_b) const noexcept BDSM_NONBLOCKING {
     return stored([this](int n) noexcept BDSM_NONBLOCKING { return position(n); },
                   [this](int n) noexcept BDSM_NONBLOCKING { return velocity(n); }, u_b, v_b);
+  }
+
+  /// The part of energy() that the end holds by itself, the partials at rest as seen from it [J].
+  [[nodiscard]] double end_energy(double u_b, double v_b) const noexcept BDSM_NONBLOCKING {
+    return 0.5 * (m_bb_ * v_b * v_b + k_bb_ * u_b * u_b);
   }
 
   // ---------------------------------------------------------------------------------------------------------
@@ -244,12 +265,6 @@ class BlockPartials {
     schur_ = string.schur_mass();
   }
 
-  /// The places that fill up the last chunk, at rest. They are inert: every coefficient of theirs is 0, and
-  /// so is all that they push. But 0 times a move that is no number is none either. Whoever gives the string
-  /// a new state heals it of an old one like that (Piano::clear), these places included.
-  void still_the_rest() noexcept BDSM_NONBLOCKING {
-    for (int n = partials_; n < chunks_ * kBlockLanes; ++n) set_state(n, 0.0, 0.0);
-  }
   /// Where partial n's number in a column of the table is.
   [[nodiscard]] double* cell(int column, int n) const noexcept BDSM_NONBLOCKING {
     return table_.data() + n / kBlockLanes * chunk_ + column * kBlockLanes + n % kBlockLanes;

@@ -191,6 +191,7 @@ TEST_CASE("the bridge's matrix stands still while the dampers move", "[piano][lo
   const auto spec = keys_at(48000.0);
   for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) spec->keys[k].present = k % 9 == 3;
   spec->sleep = false;
+  spec->blocks = false;  // the claim is about the cluster's own step
   bdsm::HeapArena arena(bdsm::Piano<double>::required_bytes(*spec));
   auto piano = std::make_unique<bdsm::Piano<double>>();
   REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
@@ -283,6 +284,7 @@ TEST_CASE("a key is solved by itself, in one run", "[piano][local][L2]") {
     spec->keys[k].present =
         std::find(notes.begin(), notes.end(), k + bdsm::PianoSpec::kLowestNote) != notes.end();
   spec->sleep = false;
+  spec->blocks = false;  // the claim is about the cluster's own step
   bdsm::HeapArena arena(bdsm::Piano<double>::required_bytes(*spec));
   auto piano = std::make_unique<bdsm::Piano<double>>();
   REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);

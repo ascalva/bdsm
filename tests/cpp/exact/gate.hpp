@@ -88,6 +88,13 @@ struct PianoBlocksMember {
 template struct Reveal<MicNow, &bdsm::TwoAxisBridge<double>::mic_now_>;
 template struct Reveal<MicBefore, &bdsm::TwoAxisBridge<double>::mic_prev_>;
 template struct Reveal<PianoBlocksMember, &bdsm::Piano<double>::blocks_>;
+/// Which of these tags reveals the blocks of a piano of type P.
+template <class P>
+struct BlocksOf;
+template <>
+struct BlocksOf<bdsm::Piano<double>> {
+  using Tag = PianoBlocksMember;
+};
 
 // ===========================================================================================================
 // The rule
@@ -312,18 +319,34 @@ struct Inputs {
   std::vector<Hammer> hammers;
 };
 
-/// A piano of the engine that plays events and is recorded sample by sample.
-class Player {
- public:
-  static constexpr int kMics = 2;  ///< the two channels
+/// The same piano with every string sample by sample: the step that the gate measures everything else against
+/// (ADR-0017 3.2). A piano of the default spec goes in blocks.
+[[nodiscard]] inline bdsm::PianoSpec sample_by_sample(bdsm::PianoSpec spec) {
+  spec.blocks = false;
+  return spec;
+}
 
-  explicit Player(const bdsm::PianoSpec& spec)
-      : arena_(std::make_unique<bdsm::HeapArena>(bdsm::Piano<double>::required_bytes(spec))),
-        piano_(std::make_unique<bdsm::Piano<double>>()),
-        ready_(piano_->init(*arena_, spec) == bdsm::Status::ok) {}
+inline constexpr int kMics = 2;  ///< the two channels
+
+/// A piano of the engine, of type P, that plays events and is recorded sample by sample.
+template <class P>
+class PlayerOf {
+ public:
+  /// The piano of `spec` on the spec's own board ...
+  explicit PlayerOf(const bdsm::PianoSpec& spec)
+      : PlayerOf(P::required_bytes(spec),
+                 [&spec](P& piano, bdsm::Arena& arena) { return piano.init(arena, spec); }) {}
+  /// ... or the one that init(piano, arena) builds in an arena of so many bytes.
+  template <class Init>
+  PlayerOf(std::size_t bytes, Init&& init)
+      : arena_(std::make_unique<bdsm::HeapArena>(bytes)),
+        piano_(std::make_unique<P>()),
+        ready_(init(*piano_, *arena_) == bdsm::Status::ok) {}
 
   [[nodiscard]] bool ready() const { return ready_; }
-  [[nodiscard]] const bdsm::Piano<double>& piano() const { return *piano_; }
+  [[nodiscard]] const P& piano() const { return *piano_; }
+  /// The same piano, to call what the player does not.
+  [[nodiscard]] P& piano() { return *piano_; }
   [[nodiscard]] const bdsm::Cluster<double>& cluster() const { return piano_->cluster(); }
 
   /// n samples with the events that fall in them.
@@ -339,7 +362,7 @@ class Player {
     Motion out;
     const auto& host = (cluster().*reveal(ClusterHosts{}))[0];
     const bdsm::ModalBank<double>& board = *(cluster().*reveal(ClusterBanks{}))[at(host.bank)];
-    const auto& blocks = (*piano_).*reveal(PianoBlocksMember{});
+    const auto& blocks = (*piano_).*reveal(typename BlocksOf<P>::Tag{});
     for (int i = 0; i < n; ++i) {
       std::vector<bdsm::TimedMidi> midi = midi_of(inputs.events, i, 1);
       float left = 0.0F, right = 0.0F;
@@ -375,7 +398,7 @@ class Player {
   /// The felts of a key's hammer, in the order of its unison strings.
   [[nodiscard]] std::vector<FeltId> felts_of(int note) const {
     std::vector<FeltId> out;
-    const int k = note - bdsm::Piano<double>::kLowestNote;
+    const int k = note - P::kLowestNote;
     int group = -1;
     for (int g = 0; g < cluster().substep_groups(); ++g)
       if (cluster().substep_group(g).fast() == &piano_->contact_cluster(k)) group = g;
@@ -398,7 +421,7 @@ class Player {
   /// contacts.
   [[nodiscard]] Throw throw_of(const Event& e) const {
     Throw t;
-    const auto& home = piano_->contact_cluster(e.bytes[1] - bdsm::Piano<double>::kLowestNote);
+    const auto& home = piano_->contact_cluster(e.bytes[1] - P::kLowestNote);
     t.felts = felts_of(e.bytes[1]);
     t.speed_mps = piano_->spec().control.params.touch.speed_mps(bdsm::velocity14(e.bytes[2]));
     t.first = home.contact_state(t.felts[0].contact).compression < CoupledStep<dd>::kReach ? 1 : 0;
@@ -421,10 +444,12 @@ class Player {
   }
 
   std::unique_ptr<bdsm::HeapArena> arena_;
-  std::unique_ptr<bdsm::Piano<double>> piano_;
+  std::unique_ptr<P> piano_;
   bool ready_ = false;
   std::vector<double> strengths_;  ///< the dampers as last recorded
 };
+/// The piano that the gate judges by.
+using Player = PlayerOf<bdsm::Piano<double>>;
 
 /// A CoupledStep taken over from a piano's present state, with its microphones. `to_throw`: felts of hammers
 /// at rest that will be thrown.
@@ -449,7 +474,7 @@ template <class R>
     step.step();
     for (int r = 0; r < step.rows(); ++r) out.bridge.emplace_back(step.row(r));
     for (int f = 0; f < static_cast<int>(step.felts().size()); ++f) out.force.emplace_back(step.force(f));
-    for (int j = 0; j < Player::kMics; ++j) out.sound.emplace_back(step.sound(j));
+    for (int j = 0; j < kMics; ++j) out.sound.emplace_back(step.sound(j));
   }
   return out;
 }
@@ -484,7 +509,7 @@ class Candidate {
 /// The engine itself: a second piano of the same plan that plays the same notes.
 class Twin final : public Candidate {
  public:
-  explicit Twin(const bdsm::PianoSpec& spec) : player_(spec) {}
+  explicit Twin(const bdsm::PianoSpec& spec) : player_(sample_by_sample(spec)) {}
   void lead(const std::vector<Event>& events, int n) override { player_.play(events, n); }
   [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& to_throw) override {
     felts_ = take_over<dd>(engine, Order::as_listed, to_throw).felts();
@@ -681,8 +706,8 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
 // The gate
 // ===========================================================================================================
 
-/// Play `scene` on a piano of `spec` and judge `candidate` against it (the overview has the rule).
-[[nodiscard]] inline Verdict run_gate(const Scene& scene, const bdsm::PianoSpec& spec, Candidate& candidate,
+/// Play `scene` on `engine` and judge `candidate` against it (the overview has the rule).
+[[nodiscard]] inline Verdict run_gate(const Scene& scene, Player& engine, Candidate& candidate,
                                       const Rule& rule = {}) {
   constexpr int kChunk = 960;  // a run goes in stretches of at most this, so that a long one needs no memory
   struct Sums {
@@ -693,7 +718,6 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
   };
   Verdict failed;
   failed.result = Result::failed;
-  Player engine(spec);
   if (!engine.ready()) {
     failed.reasons.emplace_back("the piano could not be built");
     return failed;
@@ -822,6 +846,12 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
                 scene.name.c_str(), fs, whole);
   v.table = head + v.table;
   return v;
+}
+/// The same on a piano of `spec`.
+[[nodiscard]] inline Verdict run_gate(const Scene& scene, const bdsm::PianoSpec& spec, Candidate& candidate,
+                                      const Rule& rule = {}) {
+  Player engine(sample_by_sample(spec));
+  return run_gate(scene, engine, candidate, rule);
 }
 
 }  // namespace bdsmtest::exact

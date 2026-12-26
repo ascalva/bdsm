@@ -132,7 +132,8 @@ struct Rig {
   }
   /// What it holds could still be heard.
   [[nodiscard]] bool loud() const {
-    return !piano->loudness().silent(piano->cluster().energy(), piano->tail().energy());
+    const double network = piano->tail().energy();
+    return !piano->loudness().silent(piano->energy() - network, network);
   }
 };
 
