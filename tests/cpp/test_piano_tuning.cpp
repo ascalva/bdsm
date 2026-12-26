@@ -19,6 +19,7 @@
 
 #include "bdsm/assemblies/piano_tables.hpp"
 #include "bdsm/assemblies/piano_tuning.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
 #include "bdsm/resonators/string_modes.hpp"
 
 namespace {
@@ -109,10 +110,12 @@ StretchCurve curve_by_hand(const PianoSpec& spec) {
   return curve;
 }
 
-/// Whether all tensions of two pianos agree to the bit, and the same keys are left out.
+/// Whether all tensions of two pianos agree to the bit, their strikes take as many small steps, and the same
+/// keys are left out.
 bool same_tuning(const PianoSpec& a, const PianoSpec& b) {
   for (int i = 0; i < kKeys; ++i) {
     if (a.keys[i].present != b.keys[i].present) return false;
+    if (a.keys[i].key.substeps != b.keys[i].key.substeps) return false;
     for (int j = 0; j < StringKeySpec::kMaxUnison; ++j)
       if (a.keys[i].key.strings[j].tension_n != b.keys[i].key.strings[j].tension_n) return false;
   }
@@ -137,6 +140,7 @@ TEST_CASE("the usual tuning without a stretch gives back the default piano", "[t
   for (int i = 0; i < kKeys; ++i) {
     CHECK(spec->keys[i].present);
     CHECK(tuned.hz[i] == bdsm::midi_note_hz(kLow + i));
+    CHECK(spec->keys[i].key.substeps == before->keys[i].key.substeps);
     const StringKeySpec& key = spec->keys[i].key;
     double mean = 0.0;
     for (int j = 0; j < key.unison; ++j) mean += key.detune_cents[j] / key.unison;
@@ -180,6 +184,9 @@ TEST_CASE("the strings of every key lie around its pitch", "[tuning][piano]") {
     for (int j = 0; j < key.unison; ++j)
       tautest = std::fmax(tautest, bdsm::string_strength_share(key.strings[j]));
     CHECK(tuned.strength_share[i] == tautest);
+    const double away = cents(tuned.hz[i], 440.0 * std::exp2((kLow + i - 69) / 12.0));
+    const int steps = bdsm::tuned_substep_count(kLow + i, 48000.0, away);
+    CHECK(key.substeps == (steps > 1 ? steps : 0));
     for (int j = 1; j < key.unison; ++j) {
       const double apart =
           cents(bdsm::string_mode_freq(built(*spec, i, j), 1), bdsm::string_mode_freq(built(*spec, i, 0), 1));
@@ -189,6 +196,21 @@ TEST_CASE("the strings of every key lie around its pitch", "[tuning][piano]") {
   INFO("the largest error: " << worst << " cent");
   CHECK(worst < 1e-9);
   CHECK(bdsm::invalid_field(*spec) == nullptr);
+}
+
+// How many small steps a strike needs belongs to a pitch at a sample rate: the piano's own.
+TEST_CASE("a tuned key takes the small steps of its pitch", "[tuning][piano]") {
+  for (double fs : {44100.0, 96000.0}) {
+    auto spec = piano();
+    spec->fs = fs;
+    TunedPiano tuned;
+    REQUIRE(bdsm::tune_piano(*spec, tuning_of(Temperament::equal, 415.0, 1.0), tuned) == Status::ok);
+    for (int i = 0; i < kKeys; ++i) {
+      const double away = cents(tuned.hz[i], bdsm::midi_note_hz(kLow + i));
+      const int steps = bdsm::tuned_substep_count(kLow + i, fs, away);
+      CHECK(spec->keys[i].key.substeps == (steps > 1 ? steps : 0));
+    }
+  }
 }
 
 // The tensions that stood there play no part, nor in what order the tunings came.

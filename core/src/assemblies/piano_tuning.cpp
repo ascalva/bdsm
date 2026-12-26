@@ -12,6 +12,7 @@
 #include <cmath>
 
 #include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
 #include "bdsm/resonators/string_modes.hpp"
 
 namespace bdsm {
@@ -154,8 +155,11 @@ Status tune_piano(PianoSpec& spec, const PianoTuning& tuning, TunedPiano& tuned)
       spec.keys[i].present = false;
       continue;
     }
-    for (int j = 0; j < StringKeySpec::kMaxUnison; ++j)
-      spec.keys[i].key.strings[j].tension_n = found[i].tension_n[j];
+    StringKeySpec& key = spec.keys[i].key;
+    for (int j = 0; j < StringKeySpec::kMaxUnison; ++j) key.strings[j].tension_n = found[i].tension_n[j];
+    const int note = PianoSpec::kLowestNote + i;
+    const int steps = tuned_substep_count(note, spec.fs, 1200.0 * std::log2(hz[i] / midi_note_hz(note)));
+    key.substeps = steps >= 2 ? steps : 0;  // 0 is the host rate, which one step a sample would be too
     tuned.hz[i] = hz[i];
     tuned.strength_share[i] = found[i].strength_share;
   }

@@ -271,7 +271,8 @@ Status key_pitches(const ReferenceTuning& tuning, KeyPitches& pitches) noexcept 
   // How far a key lies above the last tonic below key 0: at or above 0, so that / and % serve.
   const auto cents_of = [&](int key) noexcept {
     const int semitones = key - tuning.tonic + 12;
-    return kOctave * (semitones / 12) + note_cents[semitones % 12];
+    const int octaves = semitones / 12;
+    return kOctave * octaves + note_cents[semitones % 12];
   };
   const double reference = cents_of(kMidiA4);
   for (int key = 0; key < KeyPitches::kKeys; ++key)

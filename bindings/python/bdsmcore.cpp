@@ -786,6 +786,10 @@ PYBIND11_MODULE(bdsmcore, m) {
         py::arg("e_tol_db") = bdsm::kSubstepDefaultTolDb, py::arg("k_max") = bdsm::kSubstepTableKMax,
         "Sub-steps of a key's hammer contact at host rate fs (ADR-0002 6.7): the least K <= k_max\n"
         "whose measured error e(K) is at most e_tol_db, from the selection table (1: the host rate)");
+  m.def("tuned_substep_count", &bdsm::tuned_substep_count, py::arg("midi_note"), py::arg("fs"),
+        py::arg("cents"),
+        "The same for a tolerance of 1 dB and strings that are tuned so many cents above their usual pitch\n"
+        "(ADR-0013 6.2): the measured K every 50 cents, the largest of the four around in between");
   m.def("substep_error_db", &bdsm::substep_error_db, py::arg("midi_note"), py::arg("fs"), py::arg("substeps"),
         "The selection table's e(K) [dB] of a key at a table rate (44.1, 48, 88.2, 96 kHz), K in\n"
         "[1, 8]: the worst octave band of an ff strike against K = 16; NaN where not measured");
