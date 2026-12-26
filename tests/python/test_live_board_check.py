@@ -284,7 +284,8 @@ def test_give_modes_carry_what_is_missing(boards):
 
 def test_masses_change_nothing(boards):
     """A table may measure each mode's coordinate in a unit of its own: with other modal masses, and
-    weights to match, both boards are the ones they were."""
+    weights to match, both boards are the ones they were. (Which way of a mode counts as positive is
+    free, as long as its strings and its microphones agree on it.)"""
     full, _, a, b, _ = boards
     root = np.random.default_rng(1).uniform(0.6, 1.7, len(full["mode.freq_hz"]))
     scaled = {n: full[n] * root for n in ("port.weight", "mic.acceleration", "mic.velocity")}
@@ -294,8 +295,9 @@ def test_masses_change_nothing(boards):
         (lc.full_board(other), a),
         (lc.live_board(lb.make_live_table(other), FS), b),
     ):
+        way = np.where((got.weight * want.weight).sum(axis=0) < 0.0, -1.0, 1.0)
         for name in ("weight", "accel", "vel"):
-            x, y = getattr(got, name), getattr(want, name)
+            x, y = way * getattr(got, name), getattr(want, name)
             # The give modes are roots of what is missing, so a rounding of 1e-16 shows as 1e-8.
             np.testing.assert_allclose(x, y, atol=1e-6 * np.abs(y).max())
 
@@ -377,6 +379,38 @@ def test_the_halo_of_one_other_string(monkeypatch):
     np.testing.assert_allclose(more, 20.0 * math.log10(1.0 + math.exp(-2.0)), rtol=1e-6)
 
 
+def test_how_strings_hear_each_other(boards, monkeypatch):
+    """Weights 2% too large make every mobility 1.02^2 - 1 = 4.04% too large, so test x gives 4.04%
+    of each Y_ij, over what the two strings have by themselves; the modes that the boards do not
+    share do not count. A string moved to its neighbor's place hears the others wrongly, and only
+    its own rows show it."""
+    _, _, full, _, _ = boards
+    freq, shared = np.array([200.0, 3000.0]), 400
+    strong = dataclasses.replace(full, weight=1.02 * full.weight)
+    strong.weight[:, shared:] = 0.0
+    error = lc.between_strings(full, strong, shared, freq)
+    g = full.weight[:, :shared]
+    for f, got in zip(freq, error, strict=True):
+        y = (g * full.answer(np.array([2.0 * math.pi * f]))[0, :shared]) @ g.T
+        own = np.sqrt(y.diagonal().real)
+        np.testing.assert_allclose(got, 0.0404 * np.abs(y) / np.outer(own, own), rtol=1e-9)
+    moved = dataclasses.replace(full, weight=full.weight.copy())
+    moved.weight[100] = full.weight[101]
+    error = lc.between_strings(full, moved, shared, freq)
+    others = np.arange(len(g)) != 100
+    assert error[:, 100].max() > 0.01 and not error[:, others][:, :, others].any()
+    v = lc.hear_each_other(full, full, shared, 10000.0)
+    assert v.measured == pytest.approx((-300.0,) * 3) and v.passed
+
+    # The verdict is taken over all pairs at the frequencies below the split, and in decibels.
+    asked = []
+    pairs = np.array([1e-3] * 60 + [1e-1] * 39 + [2.0])  # of 100, 99 are 0.1 or less
+    monkeypatch.setattr(lc, "between_strings", lambda *a: asked.append((a[2], a[3])) or pairs)
+    v = lc.hear_each_other(full, full, shared, 4000.0)
+    assert asked[0][0] == shared and list(asked[0][1]) == [60, 110, 220, 440, 880, 1500, 2500]
+    assert v.measured == pytest.approx((-60.0, -20.0, 20.0 * math.log10(2.0))) and not v.passed
+
+
 # ==================================================================================================
 # The verdicts and the command
 # ==================================================================================================
@@ -390,8 +424,8 @@ def test_a_verdict():
 
 
 def test_the_command(boards, tmp_path, capsys):
-    """It prints a line for each of the 17 limits and says by its status whether all are kept; a
-    live table of another board is refused."""
+    """It prints a line for each of the 17 limits of ADR-0012 and one for test x, and says by its
+    status whether all are kept; a live table of another board is refused."""
     full, live, *_ = boards
     a, b = tmp_path / "full.bdsmt", tmp_path / "live.bdsmt"
     mode_table.write(a, full)
@@ -399,8 +433,8 @@ def test_the_command(boards, tmp_path, capsys):
     status = lc.main([str(a), str(b)])
     lines = capsys.readouterr().out.splitlines()
     missed = sum(line.startswith("MISSED") for line in lines)
-    assert len(lines) == 18 and status == (1 if missed else 0)
-    assert lines[-1].startswith("every limit" if not missed else f"{missed} of 17")
+    assert len(lines) == 19 and status == (1 if missed else 0)
+    assert lines[-1].startswith("every limit" if not missed else f"{missed} of 18")
 
     mode_table.write(a, dataclasses.replace(full, recipe={"made": "otherwise"}))
     assert lc.main([str(a), str(b)]) == 1 and "was not made from" in capsys.readouterr().out

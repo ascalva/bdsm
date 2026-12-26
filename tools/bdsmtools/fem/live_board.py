@@ -1,7 +1,7 @@
 # -- FEM / Live board: a smaller table of the same soundboard, light enough to play live -----------
 # OBJECT:    the table of the live soundboard (ADR-0012), made from the full board's: every mode up
-#            to a split frequency, reached through some 130 patterns of the bridges' motion that all
-#            strings share, and above it a few broad modes for each key; and the command for it.
+#            to a split frequency, reached by way of some 130 points of the bridges that all strings
+#            share, and above it a few broad modes for each key; and the command for it.
 # INVARIANT: below the split every mode keeps its frequency, its decay and its mass; a string reads
 #            at most four points of its own bridge and direction, with weights that add up to one,
 #            and every push goes back by the weights that the motion came by; no number depends on a
@@ -15,8 +15,9 @@
     uv run python -m bdsmtools.fem.live_board FULL.bdsmt [--split-hz HZ] [--again] [--unchecked]
 
 writes the live board's table beside it, as FULL-live-<hash>.bdsmt, and prints how much work it is.
-First it holds the table against the full board, by tests 1 to 4 of ADR-0012's section 9
-(live_board_check.py, some ten seconds); a table that misses a limit is not written.
+First it holds the table against the full board, by tests 1 to 4 of ADR-0012's section 9 and by how
+well the strings hear each other (live_board_check.py, some ten seconds). A table that misses a
+limit is not written.
 
 Why fewer numbers will do
 -------------------------
@@ -25,7 +26,7 @@ across, and feels them all back, in every sample. That is right, and several tim
 playing live. But a bridge is a stiff bar. Even at 10 kHz it moves as a smooth wave about 11 cm
 long, while neighboring strings of the treble lie 6 mm apart. A smooth wave is known from a few
 numbers in each wavelength, so on a treble bridge of 2.1 m some fifty say how all of its 204 strings
-move. The live board carries those few. The way from the modes to the strings has three stages, and
+move. The live board carries those few. The way from the modes to the strings has four steps, and
 each is a small table of weights:
 
     modes -> a band's own patterns -> the shared rows -> points on the bridge -> strings
@@ -47,33 +48,37 @@ At any place at most four splines are not zero, and they add up to one. So strin
 s_i, reads u_i = sum_a W_ia U_a with W_ia = N_a(s_i): four numbers. The points cost little, so there
 are enough of them for the curve to be nearly exact.
 
-Rows: the patterns that all bands share
----------------------------------------
+Rows: the points that are enough
+--------------------------------
 The points could move in as many ways as there are points, but no mode of the board ever moves them
-in most of those ways: a wave shorter than 11 cm does not occur. The ways that do occur are made of
-fewer *patterns*, each of them a shape along one bridge in one direction:
+in most of those ways: a wave shorter than 11 cm does not occur. So where enough of them are known,
+the others have no choice left:
 
     U_a = sum_r B_ar y_r
 
-    y_r   how fast the bridge moves in pattern r [m/s]
-    B_ar  what pattern r is at point a
+    y_r   how fast the r-th of the known points moves [m/s]
+    B_ar  how far point a goes with it: 1 at that point itself, 0 at the other known ones, and in
+          between whatever suits the modes best
 
-These patterns are the *rows*. They are all that the board and the strings tell each other: the
-engine solves for one force at each of them in every sample, and what that costs grows with the
-square of their number. So this is the number to keep small.
+The known points are the *rows*, about two in three. They are all that the board and the strings
+tell each other: the engine solves for one force at each of them in every sample, and what that
+costs grows with the square of their number. So this is the number to keep small.
 
-Bands: fewer patterns still
----------------------------
-Slow modes have long waves. So the modes are sorted into bands of frequency, and each band moves the
-rows through a few patterns of its own:
+Bands: fewer still
+------------------
+Slow modes have long waves, and fewer points say how those go. So the modes are sorted into bands of
+frequency, and each band moves the rows through a few *patterns* of its own:
 
     y_r = sum_p L_rp z_p,    z_p = sum_n G_np v_n
 
     v_n   the velocity of mode n's coordinate
-    G_np  how much of the band's pattern p mode n makes
-    L_rp  what the band's pattern p is in the rows
+    G_np  how far mode n moves the one row that pattern p belongs to
+    z_p   so this is how fast all modes of the band together move that row
+    L_rp  the pattern: how far row r goes with it. Again 1 at its own row, 0 at the rows of the
+          band's other patterns, and in between whatever suits the band's modes best
 
-What a band costs in every sample is its modes times its patterns, once each way.
+What a band costs in every sample is its modes times its patterns, once each way. The ones in B and
+L cost nothing.
 
 Why this is safe
 ----------------
@@ -86,30 +91,40 @@ sum_i g_in f_i with the same g_in. The power that the strings give is then the p
 take, sum_i f_i u_i = sum_n (sum_i g_in f_i) v_n, whatever the numbers in W, B, L and G are. The
 shapes can be inexact, but they can neither make energy nor lose any.
 
-How the patterns are found
---------------------------
+How many, and which
+-------------------
 Write the motions of one bridge's strings in one direction as a matrix, a row for each string and a
 column for each mode, and divide each row by r_i, the size of string i's own motion (the root mean
 square of its g_in over the highest band). How fast a string dies away follows from the squares of
 its own g_in, so it is the relative error that one hears, and a string near the end of the bridge,
 which hardly moves, must be as right as one in the middle.
 
-The singular value decomposition of such a matrix lists its patterns in order of strength, and the
-first few of them are the best that so few can do: what they leave out is the sum of the squares of
-the singular values that follow. It is used twice for each bridge and direction.
+The singular value decomposition of such a matrix lists the shapes that it is made of in order of
+strength, and the first few of them are the best that so few can do: what they leave out is the sum
+of the squares of the singular values that follow. It is used twice for each bridge and direction.
 
     1. For the rows, on all bands at once, side by side, each divided by what may be left out of it.
-       As many rows are kept as bring that sum under `row_share` for all bands together, so no
-       single band can lose more.
-    2. For each band on what the rows say of it. As many patterns are kept as bring all that is lost
-       on the way, at the points, in the rows and here, under the band's limit.
+       As many shapes are kept as bring that sum under `row_share` for all bands together, so no
+       single band can lose more. There are as many rows.
+    2. For each band on what the rows say of it. As many shapes are kept as bring all that is lost
+       on the way, at the points, in the rows and here, under the band's limit. There are as many
+       patterns.
+
+So much for what the rows must be able to say. Which points stand for them is still free: r shapes
+are known from their values at almost any r points, and the weights at the strings come out the
+same. But with a bad choice the points between would follow by large weights of either sign. A good
+one exists for which no weight is larger than 1 [1], and `_choose` finds one where none is larger
+than 1.05. It is used for the rows among the points and for the patterns' rows among the rows.
 
 The band's limit is a bound on its *misfit*,
 
     sqrt( sum_in (g_in - fit)^2 / r_i^2  /  sum_in g_in^2 / r_i^2 ),
 
-under 2% for the lowest band and 22% for the highest, because the decay of a partial that sees many
-modes at once forgives more: its errors have either sign and add up like steps in random directions.
+0.3% for the lowest band and 20% for the highest. Where the modes lie far apart, one of them can be
+all that a string hears of the others, and an error in it is heard by itself. Higher up a partial
+sees many modes at once, and that forgives more: their errors have either sign and add up like steps
+in random directions.
+
 At the end the patterns of each band are filled up to a multiple of twelve and the rows to a
 multiple of four, which is what the engine's loops take at a time, with the next strongest.
 
@@ -138,6 +153,10 @@ What the engine works out by itself
 All that depends on the sample rate, as with the full table. From `key.give_above` it takes what the
 slices' modes hold, as it steps them, and carries the rest by two more modes for each key and
 direction near the end of the band (ADR-0012 3.3).
+
+[1] S. A. Goreinov, I. V. Oseledets, D. V. Savostyanov, E. E. Tyrtyshnikov, N. L. Zamarashkin, "How
+    to find a good submatrix", in Matrix Methods: Theory, Algorithms and Applications (2010),
+    247-256: the rows with the largest determinant, found by exchanging one at a time.
 """
 
 from __future__ import annotations
@@ -154,18 +173,20 @@ from typing import Any
 
 import numpy as np
 from scipy.interpolate import BSpline
+from scipy.linalg import qr
 
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.mode_table import ModeTable
 
 # Raise the number when the same recipe gives other numbers.
-GENERATOR = "bdsmtools.fem.live_board 2"
+GENERATOR = "bdsmtools.fem.live_board 3"
 
 KEYS = 88
 LOWEST_NOTE = 21  # A0
 BRIDGES = 2  # bass, treble
 AXES = 2  # vertical, across: the order of the rows in the full table
 DEGREE = 3  # of the splines: cubic, so at most four are not zero at any place
+LARGEST_WEIGHT = 1.05  # by which a point or a row may follow a chosen one (the overview's B and L)
 # One bridge in one direction is a *run*. Points, rows and patterns all stand in this order of runs,
 # (direction, bridge): vertical bass, vertical treble, across bass, across treble.
 RUNS = tuple((axis, b) for axis in range(AXES) for b in range(BRIDGES))
@@ -177,16 +198,16 @@ class LiveBoardSpec:
 
     Split, bands and slices are those of ADR-0012 3, chosen there on four boards. The misfits and
     the shares were chosen on the full board's table of 25 December 2026: as few rows as will do,
-    because the strings' processors pay for those, and patterns enough that a fifth of every limit
-    of ADR-0012 9 is to spare. Misfits larger by a tenth still keep them all; by a fifth, one is
-    missed by 6%."""
+    because the strings' processors pay for those, and patterns enough that the strings hear each
+    other at least as well as with the points of ADR-0012 3.2 (test x of live_board_check.py) and
+    that a fifth of every limit of its section 9 is to spare."""
 
     split_hz: float = 10000.0  # below: the board's modes; above: each key's own
     top_hz: float = 16500.0  # the slices end here, just above the highest partial of any string
     band_edges_hz: tuple[float, ...] = (0.0, 700.0, 1400.0, 2300.0, 3500.0, 5000.0, 6500.0, 8000.0)
     # The largest misfit of each band (overview), one for each interval above and one for the last
     # band, which ends at the split.
-    misfit: tuple[float, ...] = (0.018, 0.022, 0.033, 0.045, 0.065, 0.09, 0.13, 0.22)
+    misfit: tuple[float, ...] = (0.003, 0.005, 0.008, 0.012, 0.025, 0.05, 0.10, 0.20)
     # How much of its misfit a band may lose in the shared rows, and the last band at the points.
     # Losses add up by their squares, so these two together stay just under the whole.
     row_share: float = 0.95
@@ -239,12 +260,12 @@ def point_places(first: float, last: float, count: int) -> np.ndarray:
 
 
 # ==================================================================================================
-# The patterns
+# The rows and the patterns
 # ==================================================================================================
 
 
 def _left_out(singular: np.ndarray, whole: float) -> np.ndarray:
-    """What the first k patterns leave out, for k = 0, 1, ...: the root of the sum of squares of all
+    """What the first k shapes leave out, for k = 0, 1, ...: the root of the sum of squares of all
     that follow, out of `whole`, the root of the sum of squares of the matrix that they describe
     (which may hold more than the singular values do)."""
     kept = np.concatenate([[0.0], np.cumsum(singular**2)])
@@ -252,7 +273,7 @@ def _left_out(singular: np.ndarray, whole: float) -> np.ndarray:
 
 
 def _fewest(left_out: np.ndarray, limit: float) -> int:
-    """The smallest number of patterns that leave out no more than the limit; all of them if none
+    """The smallest number of shapes that leave out no more than the limit; all of them if none
     does."""
     enough = np.flatnonzero(left_out <= limit)
     return int(enough[0]) if len(enough) else len(left_out) - 1
@@ -268,6 +289,30 @@ def _fill(count: list[int], left_out: list[np.ndarray], multiple: int) -> None:
         count[max(free, key=lambda j: left_out[j][count[j]])] += 1
 
 
+def _choose(shapes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The places that stand for some shapes, given by their values: one row for each place, one
+    column for each shape, no more columns than rows. As many places are chosen as there are shapes,
+    in ascending order, with the weights by which every place follows them:
+    shapes = weights @ shapes[chosen]. In a chosen place's row these are a one and zeros.
+
+    A QR factorization with pivoting takes the places that say the most that the ones before do not.
+    That is nearly right. Then, as long as some place follows a chosen one by a weight w above
+    LARGEST_WEIGHT, it takes that one's place, which makes the determinant of shapes[chosen] larger
+    by the factor |w|. So no choice comes twice, and it ends."""
+    _, order = qr(shapes.T, mode="r", pivoting=True)
+    chosen = order[: shapes.shape[1]]
+    while True:
+        weights = np.linalg.solve(shapes[chosen].T, shapes.T).T
+        place, instead_of = np.unravel_index(np.abs(weights).argmax(), weights.shape)
+        if abs(weights[place, instead_of]) <= LARGEST_WEIGHT:
+            break
+        chosen[instead_of] = place
+    order = np.argsort(chosen)
+    chosen, weights = chosen[order], weights[:, order]
+    weights[chosen] = np.eye(len(chosen))  # they are that to rounding; now exactly
+    return chosen, weights
+
+
 class _Run:
     """One bridge in one direction: its strings, its points, and the full board's modes on it in the
     units in which errors count (the overview's division by r_i)."""
@@ -277,9 +322,6 @@ class _Run:
         self.size = size  # r_i
         self.relative = weight / size[:, None]  # (strings, modes)
         self.first, self.last = float(arc_m.min()), float(arc_m.max())
-        # A row that moves at 1 m/s moves the strings by 1 m/s too, as a root mean square: this
-        # factor makes it so, whatever the unit of the modes' coordinates is.
-        self.unit = math.sqrt(float((size**2).mean()) / len(size))
 
     def set_points(self, points: int, unseen: float) -> None:
         """Gives the bridge that many points, or one for each string if there are fewer strings."""
@@ -303,13 +345,13 @@ class _Run:
 
 @dataclass(frozen=True)
 class Band:
-    """One band of modes and its own patterns, which stand in the order of the runs, the strongest
-    of each run first."""
+    """One band of modes and its own patterns, in the order of their rows."""
 
     begin: int  # its first mode
     end: int  # one past its last
     counts: tuple[int, ...]  # patterns in each of the four runs
-    row_map: np.ndarray  # L: (rows, patterns); columns of length one, zero outside a pattern's run
+    row_of: np.ndarray  # the row that each pattern belongs to, ascending
+    row_map: np.ndarray  # L: (rows, patterns), zero outside a pattern's run
     weight: np.ndarray  # G: (modes, patterns)
     misfit: float  # the largest of the four runs'
 
@@ -321,6 +363,7 @@ class SharedRows:
     point_run: np.ndarray  # of each point: its run, as an index of RUNS
     point_arc_m: np.ndarray  # and where on its bridge it lies
     row_run: np.ndarray  # of each row: its run
+    row_point: np.ndarray  # and the point that it stands for
     string_map: np.ndarray  # W: (rows of the full table, points)
     point_map: np.ndarray  # B: (points, rows), zero outside a row's run
     bands: list[Band]
@@ -340,8 +383,8 @@ def _full_rows(full: ModeTable) -> tuple[np.ndarray, np.ndarray]:
 
 
 def share_rows(full: ModeTable, spec: LiveBoardSpec) -> SharedRows:
-    """Chooses the points, the shared rows and every band's patterns, and with them the weights of
-    every mode below the split (overview)."""
+    """Chooses the points, the shared rows among them and every band's patterns, and with them the
+    weights of every mode below the split (overview)."""
     edges = spec.edges_hz()
     begins = [int(n) for n in np.searchsorted(full["mode.freq_hz"], edges)]
     limits = (*spec.misfit[: len(edges) - 2], spec.misfit[-1])
@@ -377,9 +420,9 @@ def share_rows(full: ModeTable, spec: LiveBoardSpec) -> SharedRows:
         for run in pair:
             run.set_points(low, spec.unseen)
 
-    # 3. The rows: the patterns of all bands side by side, each band divided by what the rows may
+    # 3. How many rows: the shapes of all bands side by side, each band divided by what the rows may
     #    lose of it, so that a sum of one is the limit for all together.
-    shapes, left_out = [], []  # of each run: its patterns, strongest first; what they leave out
+    shapes, left_out = [], []  # of each run: its shapes, strongest first; what they leave out
     for run in runs:
         parts = []
         for begin, end, limit in bands:
@@ -393,47 +436,49 @@ def share_rows(full: ModeTable, spec: LiveBoardSpec) -> SharedRows:
     _fill(count, left_out, spec.rows_multiple)
     shapes = [u[:, :r] for u, r in zip(shapes, count, strict=True)]
 
-    # 4. W and B, put together from the four runs.
+    # 4. Which points they are, and with that W and B, put together from the four runs.
     points = [run.string_map.shape[1] for run in runs]
     at_point, at_row = np.cumsum([0, *points]), np.cumsum([0, *count])
     strings = len(full["string.note"])
     string_map = np.zeros((AXES * strings, at_point[-1]))
     point_map = np.zeros((at_point[-1], at_row[-1]))
+    row_point, shapes_at_rows = [], []  # of each run: its rows' points, and the shapes there
     for j, (axis, b) in enumerate(RUNS):
         p, r = slice(*at_point[j : j + 2]), slice(*at_row[j : j + 2])
         string_map[axis * strings + of_bridge[b], p] = runs[j].string_map
-        point_map[p, r] = runs[j].by_points @ shapes[j] / runs[j].unit
+        at_points = runs[j].by_points @ shapes[j]
+        chosen, point_map[p, r] = _choose(at_points)
+        row_point.append(at_point[j] + chosen)
+        shapes_at_rows.append(at_points[chosen])
 
     # 5. Every band's own patterns, from what the rows say of it.
     made = []
     for begin, end, limit in bands:
-        found, lost = [], []  # of each run: L, singular values and G; what the patterns leave out
+        found, lost = [], []  # of each run: the shapes and the modes' shares of them; what is lost
         for run, shape in zip(runs, shapes, strict=True):
             band = run.relative[:, begin:end]
             whole = float(np.linalg.norm(band))
             u, s, vt = np.linalg.svd(shape.T @ (run.says.T @ band), full_matrices=False)
-            found.append((u, run.unit * s[:, None] * vt))
+            found.append((u, s[:, None] * vt))
             lost.append(_left_out(s, whole) / whole)
         many = [_fewest(e, limit) for e in lost]
         _fill(many, [e / limit for e in lost], spec.patterns_multiple)
-        row_map = np.zeros((at_row[-1], sum(many)))
         at = np.cumsum([0, *many])
-        for j, (u, _) in enumerate(found):
-            row_map[slice(*at_row[j : j + 2]), slice(*at[j : j + 2])] = u[:, : many[j]]
-        made.append(
-            Band(
-                begin,
-                end,
-                tuple(many),
-                row_map,
-                np.concatenate([g[:m] for (_, g), m in zip(found, many, strict=True)]).T,
-                max(float(e[m]) for e, m in zip(lost, many, strict=True)),
-            )
-        )
+        row_of, row_map = [], np.zeros((at_row[-1], at[-1]))
+        weight = np.zeros((end - begin, at[-1]))
+        for j, ((u, modes), m) in enumerate(zip(found, many, strict=True)):
+            r, p = slice(*at_row[j : j + 2]), slice(*at[j : j + 2])
+            at_rows = shapes_at_rows[j] @ u[:, :m]
+            chosen, row_map[r, p] = _choose(at_rows)
+            row_of.append(at_row[j] + chosen)
+            weight[:, p] = (at_rows[chosen] @ modes[:m]).T
+        misfit = max(float(e[m]) for e, m in zip(lost, many, strict=True))
+        made.append(Band(begin, end, tuple(many), np.concatenate(row_of), row_map, weight, misfit))
     return SharedRows(
         np.repeat(np.arange(len(RUNS)), points),
         np.concatenate([run.place for run in runs]),
         np.repeat(np.arange(len(RUNS)), count),
+        np.concatenate(row_point),
         string_map,
         point_map,
         made,
@@ -580,11 +625,13 @@ _MEANING = {
     "point.axis": ("1", "its direction: 0 vertical, 1 across the strings"),
     "point.arc_m": ("m", "where on its bridge it lies"),
     "point.row_weight": ("1", "motion of the points per motion of the shared rows: points by rows"),
-    "row.bridge": ("1", "the bridge that each shared row is a pattern of: 0 bass, 1 treble"),
+    "row.point": ("1", "the point that each shared row stands for: in its line above, 1 and zeros"),
+    "row.bridge": ("1", "the bridge it lies on: 0 bass, 1 treble"),
     "row.axis": ("1", "its direction: 0 vertical, 1 across the strings"),
     "band.first_mode": ("1", "the first mode of each band, and one past the last band's last"),
     "band.patterns": ("1", "patterns of each band: vertical bass, treble, across bass, treble"),
     "band.misfit": ("1", "what the strings' motions miss of the band's modes, relative"),
+    "band<b>.pattern_row": ("1", "the row that each pattern belongs to: in its line, 1 and zeros"),
     "band<b>.row_weight": ("1", "motion of the rows per motion of the patterns: rows by patterns"),
     "band<b>.weight": ("1", "motion of the patterns per mode's coordinate: modes by patterns"),
     "own.freq_hz": ("Hz", "above the split: every key's own modes, one for each slice"),
@@ -625,6 +672,7 @@ def make_live_table(full: ModeTable, spec: LiveBoardSpec | None = None) -> ModeT
         "point.axis": run_axis[shared.point_run],
         "point.arc_m": shared.point_arc_m,
         "point.row_weight": shared.point_map,
+        "row.point": shared.row_point.astype(np.uint8),
         "row.bridge": run_bridge[shared.row_run],
         "row.axis": run_axis[shared.row_run],
         "band.first_mode": np.array(first),
@@ -642,6 +690,7 @@ def make_live_table(full: ModeTable, spec: LiveBoardSpec | None = None) -> ModeT
     # The patterns were found for modes of 1 kg; the weights belong to the masses of the table.
     mass = np.sqrt(full["mode.mass_kg"])
     for b, band in enumerate(shared.bands):
+        arrays[f"band{b}.pattern_row"] = band.row_of.astype(np.uint8)
         arrays[f"band{b}.row_weight"] = band.row_map
         arrays[f"band{b}.weight"] = band.weight * mass[band.begin : band.end, None]
         meaning.update({n.replace("<b>", str(b)): m for n, m in _MEANING.items() if "<b>" in n})
@@ -651,13 +700,14 @@ def make_live_table(full: ModeTable, spec: LiveBoardSpec | None = None) -> ModeT
 
 def products(live: ModeTable) -> tuple[int, int]:
     """Multiply-adds of one way through the board for one sample: between the modes and the bands'
-    patterns, and between those and the shared rows (inside the runs, where the zeros are not)."""
-    bands = len(live["band.patterns"])
-    modes = sum(live[f"band{b}.weight"].size for b in range(bands))
+    patterns, and between those and the shared rows (inside a pattern's run, and at the rows that
+    have no pattern of their own in that band; elsewhere stand zeros and ones)."""
+    patterns = live["band.patterns"].astype(int)
+    modes = sum(live[f"band{b}.weight"].size for b in range(len(patterns)))
     in_run = [
         ((live["row.axis"] == axis) & (live["row.bridge"] == bridge)).sum() for axis, bridge in RUNS
     ]
-    return modes, int((live["band.patterns"].astype(int) * in_run).sum())
+    return modes, int((patterns * (in_run - patterns)).sum())
 
 
 def main(argv: list[str] | None = None) -> int:
