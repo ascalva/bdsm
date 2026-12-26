@@ -3,8 +3,9 @@
 //            page_touch.hpp: the settings' texts, their sources and the plan each gives on a machine; the
 //            caller's class read from outside, while its thread lives and after; the pages of a binary read;
 //            the pool chosen at each prepare, its workers' class, and the participants block by block, with a
-//            stub piano or a holdable instrument as the engine; blocks that are late for good, and one that
-//            does not end; the prepare on a real-time thread; the test mode; the reports; and a random life.
+//            stub piano or a holdable instrument as the engine; blocks that are late for good, instances
+//            that leave each other no pause, and a block that does not end; the prepare on a real-time
+//            thread; the test mode; the reports; and a random life.
 // INVARIANT: every wait for a thread is bounded; a case that needs real-time threads is skipped where the
 //            system gives none (Linux without a real-time limit); each case that runs a pool does so under
 //            the watchdog.
@@ -25,8 +26,8 @@
 // time, and on a machine full of other work that is the system's doing. So a case that expects a count of a
 // live host plays on until the rules have let go of it (settled), and one that waits for a worker to do
 // something plays a block at each look, since a worker only does it at a block. In a sanitizer's build nearly
-// every block is late, by nature, and the late watch would keep the workers away from most of them: there
-// only the cases about it have one.
+// every block is late, by nature, and the late watch and the common pause would keep the workers away from
+// most of them: there only the cases about the two have them.
 
 #include <algorithm>
 #include <array>
@@ -107,7 +108,9 @@ using bdsm::plugin::TestPool;
 using bdsm::plugin::ThreadPreference;
 using bdsm::plugin::ThreadSettings;
 using bdsm::pools::CallerClass;
+using bdsm::pools::CommonPause;
 using bdsm::pools::LateRules;
+using bdsm::pools::PauseRules;
 using bdsm::pools::ThreadClass;
 using bdsm::pools::Topology;
 using bdsmtest::block_pool::HoldPoint;
@@ -132,7 +135,7 @@ constexpr double kPatienceS = kSlow == 1.0 ? 30.0 : 50.0;
 /// The late watch's values with which it never finds anything.
 LateRules no_late_rules() {
   LateRules r;
-  r.late_s = r.work_s = 1e6;
+  r.late_s = 1e6;
   return r;
 }
 
@@ -577,6 +580,7 @@ using Groups = bdsm::plugin::NoGroups;
 template <class EngineT = StubPiano, class GroupsT = Groups, class HoldsT = bdsm::pools::NoHolds>
 class Instance {
  public:
+  CommonPause never;  ///< a common pause that is never due, since it has no counter: before the pool
   bdsm::plugin::WorkerPool<GroupsT, HoldsT> pool;  ///< before the engine, and gone after it
   std::unique_ptr<EngineT> engine = std::make_unique<EngineT>();
   ThreadSettings settings;         ///< what a prepare reads
@@ -589,9 +593,11 @@ class Instance {
   int allowed_ahead = 0;           ///< the second group's count that next() gave last
   double drag_s = 0.0;             ///< each block takes so much longer, on the caller
 
-  /// Without a late watch in a sanitizer's build (the file's comment).
+  /// Without the late watch and the common pause in a sanitizer's build (the file's comment).
   Instance() {
-    if (kSlow > 1.0) pool.set_late_rules(no_late_rules());
+    if (kSlow == 1.0) return;
+    pool.set_late_rules(no_late_rules());
+    pool.set_common_pause(never);
   }
 
   /// The host prepares it.
@@ -1779,7 +1785,7 @@ TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   b.gave_up = 2;
   b.out_of_class = 1;
   CHECK(news(a, b) ==
-        "every block late for a tenth of a second: one thread for a moment (3 so far); "
+        "fell a tenth of a second behind: one thread for a while (3 so far); "
         "workers gave up their real-time class in a block that did not end (2 so far)");
   PoolReport more_of_it = b;
   more_of_it.no_pause = 70;
@@ -1817,7 +1823,7 @@ TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   u.too_late = 1;
   u.gave_up = 1;  // the one thing that happens there too
   CHECK(news(t, u) ==
-        "every block late for a tenth of a second, counted only (1 so far); "
+        "fell a tenth of a second behind, counted only (1 so far); "
         "workers gave up their real-time class in a block that did not end (1 so far)");
   u = t;
   u.lost_lines = 1;
@@ -2673,14 +2679,13 @@ struct Watched {
   int without = 0;  ///< blocks begun while they were,
   int let_in = 0;   ///< of them, those that a worker of either group was let into all the same
 };
-/// Blocks of `n` samples on the calling thread until the watch has found `rows` rows and `pauses` seconds
-/// without a pause since the prepare, and the workers are back; or for a time (then the counts tell).
+/// Blocks of `n` samples on the calling thread until the watch has found the host far behind `rows` times
+/// since the prepare, and the workers are back; or for a time (then the counts tell).
 template <class X>
-Watched played_on(X& x, int n, std::uint64_t rows, std::uint64_t pauses, int participants) {
+Watched played_on(X& x, int n, std::uint64_t rows, int participants) {
   Watched w;
   const auto& watch = x.pool.late_watch();
-  for (const TimeBound on(kPatienceS);
-       (watch.found_late() < rows || watch.found_no_pause() < pauses || watch.away()) && on.left();) {
+  for (const TimeBound on(kPatienceS); (watch.found_late() < rows || watch.away()) && on.left();) {
     const bool away = watch.away();
     const int p = x.block(n);
     if (away) {
@@ -2694,16 +2699,24 @@ Watched played_on(X& x, int n, std::uint64_t rows, std::uint64_t pauses, int par
   return w;
 }
 
+/// The common pause's values with everything fifty times as quick, but for the longest rest.
+PauseRules quick_pauses() {
+  PauseRules r;
+  r.work_s = 20e-3;
+  r.pause_s = 1e-3;
+  r.rest_s = 1e-3;
+  return r;
+}
+
 }  // namespace
 
-// Claim: a host whose blocks are late for a tenth of a second on end loses the workers of both groups for a
-// while, each time for longer, and gets them back though the blocks are as late as ever; the samples are the
-// serial ones all along. Blocks in time, with a pause after each, never cost it a worker. A second of blocks
-// in time without any pause costs a moment. The report has all of it. Method: the instrument of
+// Claim: a host whose blocks are all late, one right after the other, loses the workers of both groups for a
+// while each time that it has fallen a tenth of a second behind, each time for longer, and gets them back
+// though the blocks are as late as ever; the samples are the serial ones all along. Late blocks with a pause
+// after each, and blocks in time, never cost it a worker. The report has it. Method: the instrument of
 // two_groups.hpp in the hands of a real-time thread that spends 0.3 ms in each block of one sample (21 us),
-// under the watch's own rules, until it has found four rows; then blocks of 512 samples with 1 ms of sleep
-// between them; and, after another prepare, the same back to back, with the second and the pause made fifty
-// times shorter.
+// under the watch's own rules, until it has found four rows; then a hundred such blocks of 3 ms with 1 ms of
+// sleep after each, and as many blocks of 512 samples.
 TEST_CASE("worker pool: late for good, both groups stay away for a while",
           "[worker_pool][realtime][late][tsan]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
@@ -2722,9 +2735,9 @@ TEST_CASE("worker pool: late for good, both groups stay away for a while",
   // 1. Late for good.
   x.drag_s = 0.3e-3;
   Watched w;
-  host.run([&] { w = played_on(x, 1, 4, 0, 2); });
+  host.run([&] { w = played_on(x, 1, 4, 2); });
   wd.tick();
-  PoolReport r = x.pool.report();
+  const PoolReport r = x.pool.report();
   INFO(w.with << " blocks with the workers allowed (" << w.full << " with both participants), " << w.without
               << " without; " << bdsm::plugin::json_line(r));
   CHECK(r.too_late == 4);
@@ -2735,41 +2748,108 @@ TEST_CASE("worker pool: late for good, both groups stay away for a while",
   CHECK((r.wakes <= with && r.ahead_wakes <= with));
   if (two) CHECK((r.ahead_joined > 0 && r.ahead_joined + r.ahead_absent <= with));
   CHECK(x.same_as_serial());
-  // 2. In time, with pauses: the workers stay, but for what a busy machine makes of it.
-  x.drag_s = 0.0;
-  for (int k = 0; k < 100; ++k) {
-    host.run([&] { x.block(512); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  // 2. With pauses the workers stay: late blocks, and blocks in time.
+  for (const bool late : {true, false}) {
+    INFO((late ? "late blocks with pauses" : "blocks in time"));
+    x.drag_s = late ? 3e-3 : 0.0;
+    for (int k = 0; k < 100; ++k) {
+      host.run([&] { x.block(late ? 1 : 512); });
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(x.pool.report().too_late == 4);
   }
-  CHECK(x.pool.report().too_late == 4);
   CHECK(x.pool.report().no_pause == 0);
   CHECK(settled(x, host, 1, 2, 512) == 2);
-  // 3. In time, without a pause.
-  LateRules quick;
-  quick.work_s = 20e-3;
-  quick.pause_s = 1e-3;
-  quick.away_s = 1e-3;
-  x.pool.set_late_rules(quick);
-  x.prepare();
-  host.run([&] { x.block(); });
-  REQUIRE(x.pool.poll());
-  host.run([&] { w = played_on(x, 512, 0, 3, 2); });
-  r = x.pool.report();
-  INFO(w.with << " blocks with the workers allowed, " << w.without << " without");
-  CHECK(r.no_pause >= 3);
-  CHECK((w.without > 0 && w.let_in == 0));
-  CHECK(x.same_as_serial());
 }
 
-// Claim: in a test mode the late watch is only counted; an offline pool, whose workers are ordinary threads,
-// has none. Method: as above, late blocks for a third of a second in each, all of them at the mode's count.
+// Claim: when the workers of several instances have had no pause in common for a while, all of them stay
+// away from the blocks until they have slept long enough at once, and come back; the instances may each be
+// in time all along, so that their own late watches find nothing. With a pause after each block nobody is
+// sent away. The samples are the serial ones. A block that a host never ended is taken back at the next
+// prepare, since the others would wait for it. Method: one instance, and two that a real-time thread calls in
+// turn, with blocks of 512 samples (10.7 ms) that take far less, one right after the other, under rules
+// fifty times as quick, until there were three rests; then a hundred rounds with 1 ms of sleep after each;
+// then a block begun and not ended.
+TEST_CASE("worker pool: no pause in common, and all instances' workers sleep for a moment",
+          "[worker_pool][realtime][late][tsan]") {
+  if (!realtime_granted()) SKIP("the system gives this process no real-time class");
+  if (up_to(2) < 2) SKIP("too few performance cores for a pool");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no pause");
+  for (const std::size_t count : {std::size_t{1}, std::size_t{2}}) {
+    INFO(count << (count == 1 ? " instance" : " instances in turn"));
+    CommonPause common(bdsm::pools::counter_info().hz, quick_pauses());
+    std::array<Instance<bdsmtest::two_groups::TwoGroups>, 2> all;
+    AudioThread host(ThreadClass::realtime, 512.0 / kFs);
+    bdsmtest::Watchdog wd = watch("no pause in common", all[0]);
+    for (std::size_t i = 0; i < count; ++i) {
+      all[i].settings = threads(2);
+      all[i].engine->wants_ahead = 1;
+      all[i].pool.set_common_pause(common);
+      all[i].prepare();
+      host.run([&] { all[i].block(); });
+      REQUIRE(all[i].pool.poll());
+    }
+    std::array<int, 2> with{};     // blocks with two participants
+    std::array<int, 2> without{};  // and with one, and no worker ahead
+    host.run([&] {
+      for (const TimeBound on(kPatienceS); on.left() && (common.rests() < 3 || with[count - 1] == 0);) {
+        for (std::size_t i = 0; i < count; ++i) {
+          const int p = all[i].block(512);
+          if (p == 2) ++with[i];
+          if (p == 1 && all[i].allowed_ahead == 1) ++without[i];
+        }
+      }
+    });
+    CHECK(common.busy() == 0);
+    CHECK(common.rests() >= 3);
+    std::uint64_t told = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+      const PoolReport r = all[i].pool.report();
+      INFO("instance " << i << ": " << with[i] << " blocks with workers, " << without[i] << " without; "
+                       << bdsm::plugin::json_line(r));
+      CHECK(with[i] > 0);
+      CHECK(without[i] >= static_cast<int>(r.no_pause));
+      if (kSlow == 1.0) CHECK(r.too_late == 0);
+      CHECK(all[i].same_as_serial());
+      told += r.no_pause;
+    }
+    CHECK(told >= common.rests());  // each instance that asked while they rested counts it once
+    const std::uint64_t rests = common.rests();
+    for (int k = 0; k < 100; ++k) {
+      host.run([&] {
+        for (std::size_t i = 0; i < count; ++i) all[i].block(512);
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(common.rests() <= rests + (kSlow == 1.0 ? 0 : 100));
+    for (const TimeBound on(kPatienceS);
+         common.busy() == 0 && on.left();) {  // until the rules allow a worker
+      host.run([&] {
+        all[0].pool.begin_block(512, false);
+        (void)all[0].pool.next();
+      });
+    }
+    CHECK(common.busy() == 1);
+    all[0].prepare();
+    CHECK(common.busy() == 0);
+  }
+}
+
+// Claim: in a test mode the late watch is only counted, and the common pause is neither asked nor told; an
+// offline pool, whose workers are ordinary threads, has nothing to do with either. Method: as above, late
+// blocks for a third of a second in each, all of them at the mode's count; the common pause is one that
+// would be due after a millisecond.
 TEST_CASE("worker pool: late for good in a test mode, and in a render", "[worker_pool][late][tsan]") {
   if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no watch");
   for (const Test mode : {Test::realtime_normal, Test::offline}) {
     INFO(bdsm::plugin::name_of(mode));
+    PauseRules eager;
+    eager.work_s = 1e-3;
+    CommonPause common(bdsm::pools::counter_info().hz, eager);
     Instance<> x;
     x.settings = test_mode(mode, 2);
     x.pool.set_late_rules(LateRules{});
+    x.pool.set_common_pause(common);
     bdsmtest::Watchdog wd = watch("late in a test mode", x);
     x.prepare();
     x.drag_s = 0.3e-3;
@@ -2780,6 +2860,7 @@ TEST_CASE("worker pool: late for good in a test mode, and in a render", "[worker
     const PoolReport r = x.pool.report();
     INFO(blocks << " blocks; " << bdsm::plugin::json_line(r));
     CHECK((mode == Test::offline ? r.too_late == 0 : r.too_late >= 2));
+    CHECK((r.no_pause == 0 && common.rests() == 0));
     CHECK(x.same_as_serial());
   }
 }
@@ -2865,6 +2946,12 @@ TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
   std::mt19937 rng(20261222);
   const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
   const Folder folder;
+  PauseRules often;  // a common pause that is due often
+  often.work_s = 5e-3;
+  often.pause_s = 1e-3;
+  often.rest_s = 0.2e-3;
+  often.most_rest_s = 2e-3;
+  CommonPause eager_pause(bdsm::pools::counter_info().hz, often);
   Instance<> x;
   AudioThread ordinary(ThreadClass::interactive);
   std::unique_ptr<AudioThread> live;
@@ -2923,12 +3010,13 @@ TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
       eager.late_s = 1e-3;
       eager.away_s = 0.2e-3;
       eager.most_away_s = 2e-3;
-      eager.work_s = 5e-3;
-      eager.pause_s = 1e-3;
       x.pool.set_late_rules(eager);
     } else {
       x.pool.set_late_rules(draw(2) == 0 ? LateRules{} : no_late_rules());
     }
+    x.pool.set_common_pause(draw(3) == 0   ? eager_pause
+                            : draw(2) == 0 ? bdsm::pools::common_pause()
+                                           : x.never);
     x.drag_s = draw(4) == 0 ? 0.2e-3 : 0.0;
     if (draw(8) == 0) x.pool.release();
 #if defined(__APPLE__)

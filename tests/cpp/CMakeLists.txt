@@ -164,8 +164,9 @@ catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # class pending, matched, failed and unmatched; the budget; the block's stamps and participant 0's waits;
 # the stall detector and the adaptive cap on real blocks; the twin's bits; the probe from block one;
 # RealtimeSanitizer around a block function; W8's paced wake; the lifecycle fuzz; a block that does not end);
-# and the rules on synthetic statistics (test_participation.cpp), the late watch among them. As the block
-# pool's: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog; every case with a TIMEOUT.
+# and the rules on synthetic statistics (test_participation.cpp), the late watch and the common pause among
+# them. As the block pool's: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog; every case
+# with a TIMEOUT.
 # "[fifo]" and "[class]" run again in CI's Linux step that raises the real-time limit (the P6 plan's question
 # 8(b)); "[.worst-case]", a real-time thread on every core, runs in CI's step on a Mac and nowhere else.
 bdsm_pools_test_executable(test_realtime_pool test_realtime_pool.cpp)
@@ -199,9 +200,9 @@ catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # A plug-in instance's threads, without a plug-in (plugin/common/{worker_pool,thread_settings}.hpp, which use
 # no JUCE; the P6 plan, P6.5): the settings and the plan they give, the caller's class read from outside
 # (pools' caller_class.hpp), the binary's pages (page_touch.hpp), and a WorkerPool with a stub piano or a
-# holdable instrument on it, prepared, played, watched, late for good, released and reported. So every C++ job runs them,
-# ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE. The cases
-# with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
+# holdable instrument on it, prepared, played, watched, late for good, released and reported. So every C++ job
+# runs them, ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE.
+# The cases with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
 # TIMEOUT. "[fifo]" runs again in CI's Linux step that raises the real-time limit.
 bdsm_pools_test_executable(test_worker_pool test_worker_pool.cpp)
 target_include_directories(test_worker_pool PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)

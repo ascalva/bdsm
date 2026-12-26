@@ -273,10 +273,13 @@
 //                                      the job (timed_spin.hpp)                        gives it back
 //
 // A worker without its class is in no block: begin_block leaves it out, and it declines a block that was
-// opened just before it gave up. When it may come back the front end decides (late_watch.hpp), which also
-// keeps the workers of every group away for a while after such a block, and after many that were only a
-// little late. The audio thread goes on alone: the job code absorbs a worker that leaves. The interactive
-// workers of the other pools have no bound. The system takes their cores away whenever it needs one.
+// opened just before it gave up. When it may come back the front end decides. The audio thread goes on alone:
+// the job code absorbs a worker that leaves. The interactive workers of the other pools have no bound. The
+// system takes their cores away whenever it needs one.
+//
+// The bound holds for one block of the pool's. A front end that makes several of one block of its host's has
+// one for each, and blocks that end, but late, one right after the other, meet none. Both are the front end's
+// to look after, with the rules of late_watch.hpp, which are asked before each block and after it.
 //
 // The budget (ADR-0003 5.5). A ProcessBudget is one process-wide count of the workers every real-time
 // pool of the process may admit at once (the performance cores less one, in production): begin_block

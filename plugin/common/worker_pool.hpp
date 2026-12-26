@@ -9,18 +9,19 @@
 // INVARIANT: a choice made here never changes a sample, only who computes it and when; the real-time workers
 //            share a block only with a caller of their class, and the offline ones with an ordinary caller,
 //            as poll() last saw it (a test mode breaks this on purpose); the real-time workers of both groups
-//            stay asleep for a while when the host's blocks have been late for good, and no worker holds a
-//            core in its class in a block that does not end (but the first of these not in a test mode); a
-//            prepare on a real-time thread makes and stops no thread (but in a test mode), and waits at most
-//            for a worker on its way out of the last job; begin_block, next, done, end_block and push make no
-//            system call, take no lock and allocate nothing; the pools live as long as the instance, so an
-//            engine bound to one never outlives it.
+//            stay asleep for a while when their host has fallen far behind, and for a moment when those of
+//            the whole process have had no pause in common for a second (neither in a test mode), and no
+//            worker holds a core in its class in a block that does not end; a prepare on a real-time thread
+//            makes and stops no thread (but in a test mode), and waits at most for a worker on its way out of
+//            the last job; begin_block, next, done, end_block and push make no system call, take no lock and
+//            allocate nothing; the pools live as long as the instance, so an engine bound to one never
+//            outlives it.
 // ENFORCED:  test: test_worker_pool.cpp (each choice at prepare, the caps block by block, the class pending,
-//            matched, wrong and changing, blocks that are late for good and one that does not end, the
-//            prepare on a real-time thread, the test mode, the reports, a random life), under ThreadSanitizer
-//            and RealtimeSanitizer too; tests/plugin's pool cases (the same inside the processor); static:
-//            the audio thread's calls are BDSM_NONBLOCKING, by -Werror=function-effects in those tests;
-//            convention: declared before the engine it serves.
+//            matched, wrong and changing, blocks that are late for good, instances that leave each other no
+//            pause and a block that does not end, the prepare on a real-time thread, the test mode, the
+//            reports, a random life), under ThreadSanitizer and RealtimeSanitizer too; tests/plugin's pool
+//            cases (the same inside the processor); static: the audio thread's calls are BDSM_NONBLOCKING, by
+//            -Werror=function-effects in those tests; convention: declared before the engine it serves.
 // SEE:       ADR-0003 5.4 to 5.6 and 5.2's P6 note (the rules built here); thread_settings.hpp (the
 //            preference, the test mode and plan_for); engine.hpp (set_participants, prepare's executor);
 //            pools/: block_pool.hpp, participation.hpp, late_watch.hpp, caller_class.hpp, membership.hpp;
@@ -64,6 +65,7 @@
 //   the stall detector's   1 for a while after the audio thread waited too long for a worker
 //   the adaptive cap's     fewer, while workers come late or not at all (both: participation.hpp)
 //   the late watch's       1 while it keeps the workers away (below: late for good)
+//   the common pause's     1 while all workers of the process rest (likewise)
 //   the ready workers'     one more than the highest-numbered one in the caller's class
 //
 // and 1 if the pool in use is not the one for this caller, or if the host has turned to a render to a file,
@@ -79,10 +81,10 @@
 // a private interval of its own, on the cores that the first group leaves (plan_for). Whatever is said of the
 // workers' class, of the host's workgroup and of the interval's stamps holds for it too. Only its count is
 // simpler: all its ready workers, or none where the pool in use is not the one for this caller, where the
-// host has turned to a render without a prepare, and while the late watch keeps the workers away. The stall
-// detector and the adaptive cap do not judge it. They ask who came to a block, and a worker that is still
-// busy with the last block's rounds counts as absent although it does its work. Nor would it help to send
-// such workers away for the sound's sake: what they do not do the audio thread has to.
+// host has turned to a render without a prepare, and while the late watch or the common pause keeps the
+// workers away. The stall detector and the adaptive cap do not judge it. They ask who came to a block, and a
+// worker that is still busy with the last block's rounds counts as absent although it does its work. Nor
+// would it help to send such workers away for the sound's sake: what they do not do the audio thread has to.
 //
 // The caller's class (ADR-0003 5.6). Participants wait for one another by spinning, so a worker of a lower
 // class than its caller would hold it up, and one of a higher class could starve it. The real-time pool's
@@ -104,20 +106,24 @@
 // Late for good. The workers spin in a block and sleep between blocks. A host whose blocks are late has no
 // time between them: it calls again at once, and the workers spin on, each on a core of its own at the
 // highest priority there is, while threads that the machine cannot do without may wait for a core
-// (thread_class.hpp: what this did to a Mac). So two rules look after the machine, the sound being lost by
-// then anyway:
+// (thread_class.hpp: what this did to a Mac). So three rules look after the machine:
 //
-//   who looks, and at what                          what follows
-//   the late watch (late_watch.hpp), at the end     no worker of either group in any block, for 10 ms at
-//   first of each of the host's blocks: late ones for     and up to a second if it goes on; the audio thread
-//   plays a tenth of a second; a second without a pause   alone meanwhile, the same samples each worker,
-//   while it waits in a job: a block   it gives its class up, waits on as an ordinary thread, and a tenth of
-//   a second later than due              is in no block until poll() has given it its class again
-//   (block_pool.hpp)                                once that block is over
+//   who looks, and when                 at what                            what follows
+//   the common pause (late_watch.hpp)   a second in which the real-time    no worker in a block of any
+//   before each of the engine's         workers of the whole process had   instance until all have slept for
+//   blocks                              no pause in common                 10 ms at once
+//   the late watch (late_watch.hpp)     this host a tenth of a second      none of this instance's in a block
+//   after each of the host's blocks     behind, by late blocks without a   for 10 ms at first, and up to a
+//                                       pause between them                 second if it goes on
+//   each worker (block_pool.hpp)        its block, a tenth of a second     it gives its class up, waits on as
+//   while it waits in a job             later than due                     an ordinary thread, and is in no
+//                                                                          block until poll() has given it
+//                                                                          its class again after that block
 //
-// The first needs the end of a block and the second does not, and the first asks for a row of late blocks and
-// the second for one. A render's workers, the offline pool's, are ordinary threads that sleep while they
-// wait: neither rule is for them.
+// While the workers are away the audio thread plays alone, the same samples, only later. The first two are
+// asked between blocks and so need the end of one, which the third does not. A small overload meets the first
+// alone, and keeps its workers for 100 of 101 ms: without them it would be a large one. A render's workers,
+// the offline pool's, are ordinary threads that sleep while they wait: none of this is for them.
 //
 // The workers' workgroup (macOS). At each prepare the workers go into a private interval; a host's workgroup,
 // if one comes (push), takes them from it (membership.hpp). While they are in the interval each block needs
@@ -140,9 +146,11 @@
 // What would have is still counted: the wrong caller, the host's change of mind, a prepare on a real-time
 // thread (which takes all six steps here, once the mode is known) and, on the real-time pool, the stall
 // detector, the adaptive cap, the late watch, the interval's width and the process's budget. Threads on
-// demand is not: under an exact count the engine does not ask the instrument (engine.hpp). The real-time
-// workers get the class they declared themselves, since the caller may have none to give. What they do by
-// themselves they do here too: in a block that does not end they give the class up, and poll() gives it back.
+// demand is not: under an exact count the engine does not ask the instrument (engine.hpp). Nor is the common
+// pause, which is neither asked nor told of these blocks: it would send other instances' workers to sleep.
+// The real-time workers get the class they declared themselves, since the caller may have none to give. What
+// they do by themselves they do here too: in a block that does not end they give the class up, and poll()
+// gives it back.
 //
 // The report. Everything here that lowers a block's participants does it silently, by design; so all of it
 // is counted. A span is what runs between one full prepare and the next, or the release; a prepare on a
@@ -262,10 +270,10 @@ struct PoolReport {
   std::uint64_t stalls = 0;        ///< the stall detector's firings
   std::uint64_t lowered = 0;       ///< the adaptive cap's steps down
   std::uint64_t raised = 0;        ///< and up
-  std::uint64_t too_late = 0;  ///< the late watch sent the workers away: late blocks for a tenth of a second
-  std::uint64_t no_pause = 0;  ///< and for a moment, after a second without a pause
-  std::uint64_t gave_up = 0;   ///< workers, of both groups, that gave their class up in a block that did not
-                               ///< end, added up
+  std::uint64_t too_late = 0;      ///< the late watch sent the workers away: the host was far behind
+  std::uint64_t no_pause = 0;      ///< and the common pause for a moment, with those of all instances
+  std::uint64_t gave_up = 0;       ///< workers, of both groups, that gave their class up in a block that did
+                                   ///< not end, added up
   // The second group (the overview): its workers, and what its blocks saw. A worker that is still at the last
   // block's work as the next one comes and goes counts as absent.
   int ahead_workers = 0;           ///< workers running
@@ -431,7 +439,7 @@ struct PoolReport {
 /// What a log should say of `now`, given the report it spoke of last: a line, or nothing if nothing that
 /// matters has changed. A count of blocks never does; a rule that acted, a class refused and a workgroup lost
 /// do, as they are the only sign that a user's threads are not all at work (but for the budget's grants and
-/// the late watch's pauses of a hundredth of a second, which only the report has).
+/// the common pause's rests of a hundredth of a second, which only the report has).
 [[nodiscard]] inline std::string news(const PoolReport& last, const PoolReport& now) {
   std::string s;
   const auto say = [&s](const std::string& text) {
@@ -480,7 +488,7 @@ struct PoolReport {
   }
   more(from.stalls, now.stalls, "waited too long for a worker", ": one thread for a while");
   more(from.lowered, now.lowered, "workers came late", ": one thread fewer for a while");
-  more(from.too_late, now.too_late, "every block late for a tenth of a second", ": one thread for a moment");
+  more(from.too_late, now.too_late, "fell a tenth of a second behind", ": one thread for a while");
   if (now.gave_up > from.gave_up) {  // also in a test mode: it happened there too
     say("workers gave up their real-time class in a block that did not end (" + std::to_string(now.gave_up) +
         " so far)");
@@ -658,10 +666,16 @@ class WorkerPool {
     const PoolKind active = active_.load(std::memory_order_acquire);
     if (active == PoolKind::none) return Choice{};
     const bool live = active == PoolKind::realtime;
-    // The caller is to play alone: the wrong pool, a change of the host's mind, or late for good.
-    const bool alone = plan_.rules && (turned_.load(std::memory_order_relaxed) ||
-                                       mismatch_.load(std::memory_order_relaxed) || (live && late_.away()));
     const Allowed allowed = allowed_.load(std::memory_order_relaxed);
+    // The caller is to play alone: the wrong pool, a change of the host's mind, or for the machine's sake.
+    const bool watched = live && plan_.rules && allowed.count > 1;
+    const std::uint64_t now = !watched || first_ ? entry_ : pools::counter_now();
+    const bool rest = watched && common_->due(now);
+    if (rest && !resting_) add(span_.no_pause);
+    resting_ = rest;
+    const bool alone =
+        plan_.rules && (turned_.load(std::memory_order_relaxed) ||
+                        mismatch_.load(std::memory_order_relaxed) || rest || (live && late_.away()));
     int cap = std::min<int>(allowed.count, reachable(live ? realtime_.ready_mask() : offline_.ready_mask()));
     const bool narrow = live && width_ > 0 && width_ < allowed.count;
     if (narrow) add(span_.narrowed);
@@ -681,6 +695,10 @@ class WorkerPool {
       if (groups_.wants_stamps()) stamp(realtime_, start);
       if (ahead > 1 && groups_ahead_.wants_stamps()) stamp(realtime_ahead_, start);
     }
+    if (watched && (cap > 1 || ahead > 1)) {
+      common_->enter(now);
+      entered_ = true;
+    }
     first_ = false;
     cap_ = cap;
     return Choice{cap, allowed.exactly ? engine::Engine::Count::exactly : engine::Engine::Count::at_most,
@@ -690,6 +708,7 @@ class WorkerPool {
   /// That block of the engine is over: what it left goes to the rules and the report. `opened` and `ahead`:
   /// the engine's opened_blocks() and opened_blocks_ahead() after it.
   void done(std::uint64_t opened, std::uint64_t ahead) noexcept BDSM_NONBLOCKING {
+    if (std::exchange(entered_, false)) common_->leave(pools::counter_now());
     const PoolKind active = active_.load(std::memory_order_relaxed);
     if (active == PoolKind::none) return;
     const bool live = active == PoolKind::realtime;
@@ -708,16 +727,7 @@ class WorkerPool {
   /// for good).
   void end_block() noexcept BDSM_NONBLOCKING {
     if (active_.load(std::memory_order_relaxed) != PoolKind::realtime) return;
-    switch (late_.after_block(entry_, pools::counter_now(), period_s_, shared_)) {
-      case pools::LateWatch::Finding::too_late:
-        add(span_.too_late);
-        break;
-      case pools::LateWatch::Finding::no_pause:
-        add(span_.no_pause);
-        break;
-      case pools::LateWatch::Finding::none:
-        break;
-    }
+    if (late_.after_block(entry_, pools::counter_now(), period_s_, shared_)) add(span_.too_late);
   }
 
   /// The host's workgroup changed (macOS): the workers follow at the next block. On the audio thread, or on
@@ -805,6 +815,8 @@ class WorkerPool {
   }
   /// The late watch's values in place of LateRules' own, from the next prepare.
   void set_late_rules(const pools::LateRules& rules) noexcept { late_rules_ = rules; }
+  /// A common pause of the test's own in place of the process's; it outlives this. While no block runs.
+  void set_common_pause(pools::CommonPause& common) noexcept { common_ = &common; }
   /// The late watch: the audio thread's, or anybody's while no block runs.
   [[nodiscard]] const pools::LateWatch& late_watch() const noexcept { return late_; }
 
@@ -1011,6 +1023,7 @@ class WorkerPool {
     stall_ = pools::StallDetector{};
     adaptive_ = pools::AdaptiveCap{};
     late_ = pools::LateWatch(pools::counter_info().hz, late_rules_);
+    resting_ = false;
     warm_ticks_ = static_cast<std::uint64_t>(std::max(0.0, warm_every_s_) * pools::counter_info().hz);
     warm_for_ticks_ = static_cast<std::uint64_t>(warm_for_s_ * pools::counter_info().hz);
     hold_ticks_ = static_cast<std::uint64_t>(kWarmHoldS * pools::counter_info().hz);
@@ -1033,6 +1046,9 @@ class WorkerPool {
   /// The span is over: its line, if a folder was set and a block ran. Blocks after a release belong to no
   /// span: they have no workers by then, and a line about them would read as threads that failed.
   void end_span() {
+    // No block runs. If one was never left (the host's thread was ended in it), the other instances would
+    // wait for it whenever their workers are to rest.
+    if (std::exchange(entered_, false)) common_->leave(pools::counter_now());
     if (!std::exchange(span_open_, false)) return;
     if (settings_.report_dir.empty() || span_.host_blocks.load(std::memory_order_relaxed) == 0) return;
     if (!append_report(settings_.report_dir, json_line(report_now()))) ++lost_lines_;
@@ -1151,6 +1167,7 @@ class WorkerPool {
   Realtime realtime_ahead_;  ///< the second group's, for a live host
   Offline offline_ahead_;    ///< and for a render to a file
   pools::ProcessBudget& budget_ = pools::process_budget();  ///< what the process's real-time pools share
+  pools::CommonPause* common_ = &pools::common_pause();     ///< and the pause that they have together
 
   // The preparing thread's and the message thread's, under the lock; the audio thread reads plan_ and
   // offline_host_, which change only while it does not run.
@@ -1198,6 +1215,8 @@ class WorkerPool {
   pools::StallDetector stall_;        ///< the stall detector
   pools::AdaptiveCap adaptive_;       ///< the adaptive cap
   pools::LateWatch late_;             ///< the late watch
+  bool entered_ = false;              ///< the common pause knows of the engine's block that runs now
+  bool resting_ = false;              ///< and has sent the workers to sleep
   std::uint64_t opened_ = 0;          ///< the engine's opened_blocks() at the last one counted
   std::uint64_t opened_ahead_ = 0;    ///< and its opened_blocks_ahead()
   int cap_ = 1;                       ///< the participants next() last allowed
