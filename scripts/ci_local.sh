@@ -9,7 +9,8 @@
 #   default: lint apple gcc asan rtsan tsan float release python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
-#   lint       lint: clang-format (pinned wheel), tests/reference against its commit, ruff, clang-tidy
+#   lint       lint: clang-format (pinned wheel), tests/reference against its commit, ruff, the docs that
+#              must be there (scripts/docs_lint.py, against where the branch left origin/main), clang-tidy
 #              (Homebrew LLVM, CI: 18)
 #   apple      build-test dev entries (linux-clang, linux-gcc): dev preset, -Werror
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
@@ -157,7 +158,7 @@ mkdir -p build
 for job in "${JOBS[@]}"; do
   case "$job" in
     lint)
-      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench scripts && uv run --only-group dev ruff format --check tools tests/python bench scripts && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DBDSM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/bdsm_all_headers.cpp'" ;;
+      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench scripts && uv run --only-group dev ruff format --check tools tests/python bench scripts && python3 scripts/docs_lint.py --base \$(git merge-base HEAD origin/main) && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DBDSM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/bdsm_all_headers.cpp'" ;;
     apple)
       run apple "cmake --preset dev -DBDSM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/bdsm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
