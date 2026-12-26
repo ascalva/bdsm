@@ -148,17 +148,18 @@ std::size_t LiveBlocks::required_bytes(const LiveBoard& b, int ahead) noexcept {
   if (!b.ready() || ahead < 0 || ahead > 1) return 0;
   const Sizes z = sizes(b);
   const std::size_t rows = at(b.points()), heard = at(z.heard), lags = kB * at(1 + ahead);
-  std::size_t widest = at(z.listening);
-  for (int i = 0; i < b.bands(); ++i) widest = std::max(widest, at(padded(b.band(i).nodes, kLane)));
+
   return Arena::bytes_for<BandAt>(at(b.bands())) + Arena::bytes_for<Unit>(z.units) +
          Arena::bytes_for<ReadsFour>(at(b.bands()) * rows) + Arena::bytes_for<double>(z.columns) +
          Arena::bytes_for<double>(z.reach) + Arena::bytes_for<double>(z.weights) +
          Arena::bytes_for<double>(z.nodes * kB) + Arena::bytes_for<double>(z.share) +
-         Arena::bytes_for<Books>(z.units) + Arena::bytes_for<double>(widest * kB) +
-         Arena::bytes_for<double>(rows * kB) + 2 * Arena::bytes_for<double>(2 * rows * kB) +
-         2 * Arena::bytes_for<double>(2 * kB * heard) + Arena::bytes_for<double>(lags * heard * rows) +
-         2 * Arena::bytes_for<double>(heard) + Arena::bytes_for<double>(rows) +
-         Arena::bytes_for<double>(at(b.mics())) + Arena::bytes_for<double>(lag_scratch(b)) + Arena::kAlign;
+         Arena::bytes_for<Books>(z.units) + Arena::bytes_for<Pushes>(4 * at(b.bands()) * rows) +
+         Arena::bytes_for<std::uint32_t>(z.nodes) +
+         Arena::bytes_for<double>(at(b.bands()) * (rows + at(z.listening)) * kB) +
+         2 * Arena::bytes_for<double>(2 * rows * kB) + 2 * Arena::bytes_for<double>(2 * kB * heard) +
+         Arena::bytes_for<double>(lags * heard * rows) + 2 * Arena::bytes_for<double>(heard) +
+         Arena::bytes_for<double>(rows) + Arena::bytes_for<double>(at(b.mics())) +
+         Arena::bytes_for<double>(lag_scratch(b)) + Arena::kAlign;
 }
 
 Status LiveBlocks::init(Arena& arena, const LiveBoard& b, int ahead) noexcept {
@@ -170,8 +171,7 @@ Status LiveBlocks::init(Arena& arena, const LiveBoard& b, int ahead) noexcept {
   listening_ = z.listening, heard_ = z.heard;
   h_ = 0.5 / b.fs();
   const std::size_t rows = at(rows_), heard = at(heard_), lags = kB * at(1 + ahead);
-  std::size_t widest = at(listening_);
-  for (int i = 0; i < b.bands(); ++i) widest = std::max(widest, at(padded(b.band(i).nodes, kLane)));
+
   band_ = arena.alloc<BandAt>(at(b.bands()));
   unit_ = arena.alloc<Unit>(z.units);
   reads_ = arena.alloc<ReadsFour>(at(b.bands()) * rows);
@@ -181,8 +181,10 @@ Status LiveBlocks::init(Arena& arena, const LiveBoard& b, int ahead) noexcept {
   node_push_ = arena.alloc<double>(z.nodes * kB);
   share_ = arena.alloc<double>(z.share);
   books_ = arena.alloc<Books>(z.units);
-  together_ = arena.alloc<double>(widest * kB);
-  by_point_ = arena.alloc<double>(rows * kB);
+  pushes_ = arena.alloc<Pushes>(4 * at(b.bands()) * rows);
+  pushes_end_ = arena.alloc<std::uint32_t>(z.nodes);
+  band_sum_ = arena.alloc<double>(at(b.bands()) * (rows + at(listening_)) * kB);
+
   by_row_ = arena.alloc<double>(2 * rows * kB);
   by_sample_ = arena.alloc<double>(2 * rows * kB);
   free_ = arena.alloc<double>(2 * kB * heard);
@@ -196,14 +198,25 @@ Status LiveBlocks::init(Arena& arena, const LiveBoard& b, int ahead) noexcept {
   if (arena.failed()) return Status::out_of_memory;
   // 2. The units, one band after the other.
   Unit u;  // where the next one's numbers begin
-  std::size_t push = 0;
+  std::size_t nodes = 0;
+  std::uint32_t pushes = 0;
   int p = 0;
   for (int i = 0; i < b.bands(); ++i) {
     const LiveBand x = b.band(i);
     BandAt& to = band_[at(i)];
-    to = {padded(x.nodes, kLane), p, 0, push, at(i) * rows};
-    push += at(to.nodes) * kB;
+    to.nodes = padded(x.nodes, kLane), to.unit = p, to.units = 0;
+    to.push = nodes * kB, to.from = nodes, to.first_push = pushes;
+    to.reads = at(i) * rows, to.sum = at(i) * (rows + at(listening_)) * kB;
     for (int j = 0; j < rows_; ++j) reads_[to.reads + at(j)] = x.points[at(j)];
+    // The points' reading turned round: the pushes on each node, in the order of the points.
+    for (int r = 0; r < to.nodes; ++r) {
+      for (int j = 0; j < rows_; ++j)
+        for (int k = 0; k < 4; ++k)
+          if (const ReadsFour& y = x.points[at(j)]; y.at[k] == r && y.weight[k] != 0.0)
+            pushes_[pushes++] = {j, y.weight[k]};
+      pushes_end_[to.from + at(r)] = pushes;
+    }
+    nodes += at(to.nodes);
     each_unit(x.modes, [&](int first, int own) noexcept {
       u.band = i, u.first = x.first + first, u.own = own, u.modes = padded(own, kLane);
       unit_[at(p++)] = u;
@@ -313,14 +326,12 @@ void LiveBlocks::speeds_from_modes() noexcept BDSM_NONBLOCKING {
     alignas(64) double nu[kUnit * live_blocks_detail::kB];
     for (int n = 0; n < u.modes; ++n)
       for (int m = 0; m < live_blocks_detail::kB; ++m) nu[n * live_blocks_detail::kB + m] = v[n];
-    double* const share = &share_[u.share];
-    for (std::size_t i = 0; i < at(x.nodes + listening_) * kB; ++i) share[i] = 0.0;
-    gather_all(&weight_[u.weight], nu, x.nodes, u.modes, share);
-    gather_all(&weight_[u.weight] + x.nodes * u.modes, nu, listening_, u.modes, share + at(x.nodes) * kB);
+    share(u, x, nu);
   }
-  add_up();
-  for (std::size_t j = 0; j < at(rows_); ++j) speed_[j] = by_point_[j * kB];
-  for (std::size_t l = 0; l < 2 * at(mics_); ++l) speed_[at(rows_) + l] = together_[l * kB];
+  for (int b = 0; b < bands(); ++b) finish(b);
+  for (double& y : speed_) y = 0.0;
+  for (const BandAt& x : band_)
+    for (std::size_t i = 0; i < at(rows_ + 2 * mics_); ++i) speed_[i] += band_sum_[x.sum + i * kB];
 }
 
 // ===========================================================================================================
@@ -329,56 +340,60 @@ void LiveBlocks::speeds_from_modes() noexcept BDSM_NONBLOCKING {
 
 void LiveBlocks::prepare(int b, std::size_t from) noexcept BDSM_NONBLOCKING {
   const BandAt& x = band_[at(b)];
-  double* const e = &node_push_[x.push];
-  for (std::size_t i = 0; i < at(x.nodes) * kB; ++i) e[i] = 0.0;
-  const double* f = &by_row_[from * at(rows_) * kB];
-  for (std::size_t j = 0; j < at(rows_); ++j, f += kB) {
-    const ReadsFour& r = reads_[x.reads + j];
+  const double* const f = &by_row_[from * at(rows_) * kB];
+  double* e = &node_push_[x.push];
+  std::uint32_t i = x.first_push;
+  // Node by node, so that its sum stays in a register.
+  for (std::size_t r = 0; r < at(x.nodes); ++r, e += kB) {
     Vec y[kJ];
-    for (int i = 0; i < kJ; ++i) y[i] = Vec::load(f + i * kW);
-    for (int k = 0; k < 4; ++k) {
-      double* const to = e + r.at[k] * kB;
-      const Vec w = Vec::broadcast(r.weight[k]);
-      for (int i = 0; i < kJ; ++i) simd::store(to + i * kW, simd::fmadd(w, y[i], Vec::load(to + i * kW)));
+    for (Vec& z : y) z = Vec::zero();
+    for (const std::uint32_t end = pushes_end_[x.from + r]; i < end; ++i) {
+      const Pushes& p = pushes_[i];
+      const Vec w = Vec::broadcast(p.weight);
+      const double* const g = f + static_cast<std::ptrdiff_t>(p.point) * live_blocks_detail::kB;
+      for (int j = 0; j < kJ; ++j) y[j] = simd::fmadd(w, Vec::load(g + j * kW), y[j]);
     }
+    for (int j = 0; j < kJ; ++j) simd::store(e + j * kW, y[j]);
   }
 }
 
-void LiveBlocks::add_up() noexcept BDSM_NONBLOCKING {
-  double* const sum = together_.data();
-  const auto add_shares = [&](int first, int units, std::size_t skip, std::size_t count) noexcept {
-    for (std::size_t i = 0; i < count; ++i) sum[i] = 0.0;
-    for (int p = first; p < first + units; ++p) {
-      const Unit& u = unit_[at(p)];
-      const double* const s = &share_[u.share + (skip == 0 ? 0 : at(band_[at(u.band)].nodes) * kB)];
-      for (std::size_t i = 0; i < count; i += at(kW))
-        simd::store(sum + i, simd::add(Vec::load(sum + i), Vec::load(s + i)));
-    }
-  };
-  for (double& x : by_point_) x = 0.0;
-  for (const BandAt& x : band_) {
-    add_shares(x.unit, x.units, 0, at(x.nodes) * kB);
-    double* to = by_point_.data();
-    for (std::size_t j = 0; j < at(rows_); ++j, to += kB) {
-      const ReadsFour& r = reads_[x.reads + j];
-      for (int i = 0; i < kJ; ++i) {
-        Vec y = Vec::load(to + i * kW);
-        for (int k = 0; k < 4; ++k)
-          y = simd::fmadd(Vec::broadcast(r.weight[k]), Vec::load(sum + r.at[k] * kB + at(i * kW)), y);
-        simd::store(to + i * kW, y);
-      }
-    }
+void LiveBlocks::finish(int b) noexcept BDSM_NONBLOCKING {
+  const BandAt& x = band_[at(b)];
+  // 1. The units' shares into the first one's place: the nodes, then the listening rows.
+  const std::size_t count = at(x.nodes + listening_) * kB;
+  double* const sum = &share_[unit_[at(x.unit)].share];
+  for (int p = x.unit + 1; p < x.unit + x.units; ++p) {
+    const double* const s = &share_[unit_[at(p)].share];
+    for (std::size_t i = 0; i < count; i += at(kW))
+      simd::store(sum + i, simd::add(Vec::load(sum + i), Vec::load(s + i)));
   }
-  add_shares(0, units(), 1, at(listening_) * kB);
+  // 2. What the points read there.
+  double* to = &band_sum_[x.sum];
+  const ReadsFour* r = &reads_[x.reads];
+  for (int j = 0; j < rows_; ++j, ++r, to += kB) {
+    Vec y[kJ];
+    for (Vec& z : y) z = Vec::zero();
+    for (int k = 0; k < 4; ++k) {
+      const Vec w = Vec::broadcast(r->weight[k]);
+      const double* const g = sum + r->at[k] * live_blocks_detail::kB;
+      for (int i = 0; i < kJ; ++i) y[i] = simd::fmadd(w, Vec::load(g + i * kW), y[i]);
+    }
+    for (int i = 0; i < kJ; ++i) simd::store(to + i * kW, y[i]);
+  }
+  const double* const heard = sum + at(x.nodes) * kB;
+  for (std::size_t i = 0; i < 2 * at(mics_) * kB; ++i) to[i] = heard[i];
 }
 
 void LiveBlocks::join() noexcept BDSM_NONBLOCKING {
-  add_up();
   double* const f = &free_[slot(next_) * kB * at(heard_)];
-  for (std::size_t m = 0; m < kB; ++m) {
-    double* const to = f + m * at(heard_);
-    for (std::size_t j = 0; j < at(rows_); ++j) to[j] = by_point_[j * kB + m];
-    for (std::size_t l = 0; l < 2 * at(mics_); ++l) to[at(rows_) + l] = together_[l * kB + m];
+  for (std::size_t i = 0; i < at(rows_ + 2 * mics_); ++i) {
+    Vec y[kJ];
+    for (Vec& z : y) z = Vec::zero();
+    for (const BandAt& x : band_)
+      for (int j = 0; j < kJ; ++j) y[j] = simd::add(y[j], Vec::load(&band_sum_[x.sum + i * kB + at(j * kW)]));
+    double by_sample[kB];
+    for (int j = 0; j < kJ; ++j) simd::store(by_sample + j * kW, y[j]);
+    for (std::size_t m = 0; m < kB; ++m) f[m * at(heard_) + i] = by_sample[m];
   }
   passed_ = true;
 }

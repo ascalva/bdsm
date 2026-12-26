@@ -48,7 +48,8 @@
 //                four steps           ModalBank's: v+ = v + (c_q', delta')(q, v) + y0 phi, q+ = q + h (v +
 //                v+) nu = F (q, v)        its free speeds in the four samples that are wanted, in closed form
 //                x = G^T nu           their share at the band's nodes
-//   join()       free = sum over the bands of P x, the units' shares added in their order
+//   finish(b)    after a band's units: their shares added in their order, and read by the points
+//   join()       free = the sum over the bands, in their order
 //
 // The two products with G are nearly all of it: two multiplications for each mode and node in each sample.
 // G lies in panels of 12 nodes, because twelve nodes' four samples are what the registers hold; a unit's
@@ -234,6 +235,14 @@ struct BandAt {
   int units = 0;          ///< how many it has
   std::size_t push = 0;   ///< the forces on its nodes: [nodes][kB]
   std::size_t reads = 0;  ///< which nodes the points read: [points]
+  std::size_t from = 0;   ///< the same from the nodes' side: where the pushes on each node end, [nodes]
+  std::uint32_t first_push = 0;  ///< and where the first node's begin
+  std::size_t sum = 0;  ///< its share at the points and at the listening rows: [points, listening][kB]
+};
+/// A point that pushes a node, and with which weight.
+struct Pushes {
+  std::int32_t point = 0;
+  double weight = 0.0;
 };
 
 /// A unit's columns, each one number for each mode.
@@ -348,12 +357,13 @@ struct LiveBlockAudit {
 /// The live board's modes in blocks of four samples (the file's overview). Built from a LiveBoard at plan
 /// time; it owns no memory. The order of calls on one thread, for each block:
 ///
-///   pass()                               prepare for every band, unit for every unit, join
+///   pass()                               prepare, units and finish for every band, join
 ///   begin()
 ///   4 times: free_moves(a); solve; push(e)
 ///
 /// With look-ahead the pass for the next block may run from this block's begin() on, piece by piece on any
-/// threads: every prepare(b) before the units of band b, every unit before join(). begin() needs all of it.
+/// threads: for a band prepare(), then its units in any order, then finish(); after all bands join().
+/// begin() needs all of it.
 class LiveBlocks {
  public:
   static constexpr int kSamples = live_blocks_detail::kB;    ///< samples in a block
@@ -415,8 +425,9 @@ class LiveBlocks {
 
   [[nodiscard]] int bands() const noexcept { return static_cast<int>(band_.size()); }
   [[nodiscard]] int units() const noexcept { return static_cast<int>(unit_.size()); }
-  /// The band of unit p, whose prepare() has to be done before it.
+  /// The band of unit p. The units of a band follow each other.
   [[nodiscard]] int band_of(int p) const noexcept { return unit_[at(p)].band; }
+  [[nodiscard]] int units_of_band(int b) const noexcept { return band_[at(b)].units; }
   /// Multiply-adds of unit p in a block, some: for sharing the units out.
   [[nodiscard]] int cost_of(int p) const noexcept {
     const live_blocks_detail::Unit& u = unit_[at(p)];
@@ -438,13 +449,19 @@ class LiveBlocks {
       books_[at(p)] = Books{};
     read(u, next_ < ahead_ ? next_ : ahead_);
   }
-  /// The end of the pass, after every unit: the units' shares together, read by the points.
+  /// After band b's units: their shares together, as the points and the microphones read them.
+  void finish(int b) noexcept BDSM_NONBLOCKING;
+  /// The end of the pass, after every band.
   void join() noexcept BDSM_NONBLOCKING;
   /// The whole pass, on one thread. Audit: then audit() has the books of what it took in.
   template <bool Audit = false>
   void pass() noexcept BDSM_NONBLOCKING {
-    for (int b = 0; b < bands(); ++b) prepare(b);
-    for (int p = 0; p < units(); ++p) unit<Audit>(p);
+    for (int b = 0; b < bands(); ++b) {
+      prepare(b);
+      const live_blocks_detail::BandAt& x = band_[at(b)];
+      for (int p = x.unit; p < x.unit + x.units; ++p) unit<Audit>(p);
+      finish(b);
+    }
     join();
     if constexpr (Audit) close_books();
   }
@@ -538,8 +555,6 @@ class LiveBlocks {
   void speeds_from_modes() noexcept BDSM_NONBLOCKING;
   /// The next block is the first one: the modes stand at its start.
   void restart() noexcept BDSM_NONBLOCKING;
-  /// The units' shares, in their order, at the points (by_point_) and the listening rows (together_).
-  void add_up() noexcept BDSM_NONBLOCKING;
 
   void prepare(int b, std::size_t from) noexcept BDSM_NONBLOCKING;
   /// Unit p's modes through the block of pushes that prepare() has made ready.
@@ -563,11 +578,16 @@ class LiveBlocks {
     const BandAt& x = band_[at(u.band)];
     alignas(64) double nu[kUnit * live_blocks_detail::kB];
     read_ahead(&column_[u.column], &reach_[u.reach + static_cast<std::size_t>(blocks) * 2 * kB], u.modes, nu);
-    double* const share = &share_[u.share];
-    for (std::size_t i = 0; i < at(x.nodes + listening_) * kB; ++i) share[i] = 0.0;
+    share(u, x, nu);
+  }
+  /// What the speeds nu[n][m] of a unit's modes give its band's nodes and the listening rows.
+  void share(const live_blocks_detail::Unit& u, const live_blocks_detail::BandAt& x,
+             const double* nu) noexcept BDSM_NONBLOCKING {
+    double* const to = &share_[u.share];
+    for (std::size_t i = 0; i < at(x.nodes + listening_) * kB; ++i) to[i] = 0.0;
     const double* const g = &weight_[u.weight];
-    gather_all(g, nu, x.nodes, u.modes, share);
-    gather_all(g + x.nodes * u.modes, nu, listening_, u.modes, share + at(x.nodes) * kB);
+    live_blocks_detail::gather_all(g, nu, x.nodes, u.modes, to);
+    live_blocks_detail::gather_all(g + x.nodes * u.modes, nu, listening_, u.modes, to + at(x.nodes) * kB);
   }
   /// The energy of a unit's modes [J].
   [[nodiscard]] double energy_of(const live_blocks_detail::Unit& u) const noexcept BDSM_NONBLOCKING {
@@ -648,15 +668,16 @@ class LiveBlocks {
   // The modes' side.
   std::span<live_blocks_detail::BandAt> band_;
   std::span<live_blocks_detail::Unit> unit_;
-  std::span<ReadsFour> reads_;   ///< [bands][points]: the nodes that each point reads
-  std::span<double> column_;     ///< per unit (Unit::column)
-  std::span<double> reach_;      ///< per unit (Unit::reach)
-  std::span<double> weight_;     ///< per unit (Unit::weight)
-  std::span<double> node_push_;  ///< per band (BandAt::push)
-  std::span<double> share_;      ///< per unit (Unit::share)
-  std::span<Books> books_;       ///< per unit, audited
-  std::span<double> together_;   ///< room for join(): the largest band's nodes, or the listening rows, by kB
-  std::span<double> by_point_;   ///< and for its result: [points][kB]
+  std::span<ReadsFour> reads_;                    ///< [bands][points]: the nodes that each point reads
+  std::span<live_blocks_detail::Pushes> pushes_;  ///< [bands][4 points at most]: the same, node after node
+  std::span<std::uint32_t> pushes_end_;           ///< per band and node (BandAt::from): where its pushes end
+  std::span<double> column_;                      ///< per unit (Unit::column)
+  std::span<double> reach_;                       ///< per unit (Unit::reach)
+  std::span<double> weight_;                      ///< per unit (Unit::weight)
+  std::span<double> node_push_;                   ///< per band (BandAt::push)
+  std::span<double> share_;                       ///< per unit (Unit::share)
+  std::span<Books> books_;                        ///< per unit, audited
+  std::span<double> band_sum_;                    ///< per band (BandAt::sum)
   // Both sides'.
   std::span<double> by_row_;  ///< [2 blocks][points][kB]: the pushes, for the pass
   std::span<double> free_;    ///< [2 blocks][kB][heard]: the free speeds, from the pass
