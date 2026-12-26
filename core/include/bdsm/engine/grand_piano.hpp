@@ -16,8 +16,8 @@
 //            BDSM_NONBLOCKING, by -Wfunction-effects (an error in CI's builds); and at run time
 //            RealtimeSanitizer, in CI's rtsan jobs.
 // SEE:       engine.hpp (the facade: events, ticks, the block's threads); assemblies/piano.hpp (the
-//            instrument, its jobs and its sleep); piano_params.hpp (the parameters); stub_piano.hpp (the
-//            sines that BDSM Piano plays until this instrument is fast enough); ADR-0002's step A9.
+//            instrument, its jobs and its sleep); piano_params.hpp (the parameters); stub_piano.hpp (a
+//            sine per key: the small instrument of the facade's and the pools' tests); ADR-0002's step A9.
 //
 // The piano brings everything that makes it a piano. It decodes its own MIDI, keeps its own control ticks,
 // and knows what a pedal does to a damper. What is left for this file is to meet the host:
@@ -26,6 +26,7 @@
 //   on_prepare(rate)         lets go of the last threads; builds the piano for the rate, or keeps the one it
 //                            has if the rate is the same
 //   on_param(a level)        gives the level a new target
+//   on_param(anything else)  hands the number to the piano: what a key, a hammer, a damper or a pedal does
 //   on_midi(message)         hands it on at once: Piano::process() with one message and no samples
 //   render(n samples)        Piano::process() with n samples and no message, then the mix
 //   on_block_participants    all the threads the front end allows, or one alone while the piano sleeps
@@ -66,22 +67,35 @@
 // Threads. bind_executor() gives the piano's steps to a pool. A job is at most one sub-block long, and every
 // block's number of participants goes to the piano before each. An awake piano costs much the same whatever
 // it plays, since its whole board shakes with one string, so every block of it gets all the threads that the
-// front end allows; one that sleeps costs nothing and gets one, and nobody is woken for it. (A finer
-// prediction, by what sounds, comes with the piano in blocks: ADR-0017.)
+// front end allows; one that sleeps costs nothing and gets one, and nobody is woken for it.
+//
+// What it costs. The piano goes with its strings in blocks of 16 samples (ADR-0017). On an M2 Pro a sample
+// then takes 10 us on one thread while notes ring under the pedal, 24 with all dampers down and some 28 in
+// the hardest playing; on four threads 4 to 10 (piano.hpp, "In blocks"). At 48 kHz there are 20.8.
 //
 // Building. A prepare() at a new rate makes the piano anew: every string's modes, the coupling matrices, the
-// tables of the board. That took 0.14 to 0.24 s at 44.1 to 96 kHz on an M2 Pro (2026-12-25), on the thread
-// that prepares. It is not done in the background: a render would have to wait for it, a performance would
-// lose its first notes, and the same events would no longer give the same samples. The memory, one arena of
-// 7 MB and the piano object of 3 MB, is on the heap, held by the instrument and freed when the next one is
-// built or the instrument goes.
+// tables of the board and of the strings in blocks. That took 0.2 to 0.4 s at 44.1 to 96 kHz on an M2 Pro
+// (2026-12-25), on the thread that prepares. It is not done in the background: a render would have to wait
+// for it, a performance would lose its first notes, and the same events would no longer give the same
+// samples. The memory, one arena of 28 MB and the piano object of 4 MB, is on the heap, held by the
+// instrument and freed when the next one is built or the instrument goes.
 //
 // Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
 // test may give another description, such as a piano of a few keys, which costs a fraction.
 //
-// Not yet here: the parameters that change what a key or a pedal does (touch, damper times, half pedal,
-// sostenuto, una corda, damper strength). They are stored, and take effect once the piano has the calls for
-// them. The full soundboard and its microphones come later too (ADR-0012, ADR-0007).
+// What a player turns besides the levels: the touch, the dampers' times and strength, the half pedal, the
+// sostenuto and the una corda felt. Each is a number of the piano's own (piano.hpp, "What may be turned"),
+// and acts from its sample on without a glide: on the next note, the next release, the next control tick. Two
+// things are done to it on the way.
+//
+// - *Digits.* A host's value is a float, and 0.03 as a float is 0.0299999993. The number meant is the decimal
+//   one, so every value is taken to six places after the point. At the defaults the piano then has its own
+//   numbers, and hence its own bits.
+// - *The half pedal's ends.* The dampers rise over `width` of the pedal's travel around `bite`. A rise that
+//   began before the travel does would leave them half lifted for ever, so the bite is kept at least half the
+//   width away from either end.
+//
+// Not yet here: the full soundboard and its microphones (ADR-0012, ADR-0007).
 
 #include <array>
 #include <memory>
@@ -89,6 +103,8 @@
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/config.hpp"
+#include "bdsm/control/control_spec.hpp"
+#include "bdsm/control/curves.hpp"
 #include "bdsm/engine/engine.hpp"
 #include "bdsm/engine/piano_params.hpp"
 #include "bdsm/rt/arena.hpp"
@@ -137,7 +153,7 @@ class GrandPiano final : public Engine {
   void on_reset() noexcept BDSM_NONBLOCKING override;
   /// A message for the piano, which acts on it at its present sample.
   void on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING override;
-  /// A level begins to move to where its parameter wants it. The other parameters are only kept.
+  /// A level begins to move to where its parameter wants it; anything else is the piano's, from now on.
   void on_param(int index, float value) noexcept BDSM_NONBLOCKING override;
   /// The next n samples of the piano, at most a sub-block, mixed into both channels (the overview's "The
   /// mix"). in_l, in_r: the sidechain, or null.
@@ -171,6 +187,8 @@ class GrandPiano final : public Engine {
   Status build(double sample_rate_hz, int threads) noexcept;
   /// Every level at its target, without a glide.
   void settle_levels() noexcept BDSM_NONBLOCKING;
+  /// The half pedal as the two parameters ask, kept inside the pedal's travel (the overview), to the piano.
+  void give_half_pedal() noexcept BDSM_NONBLOCKING;
   /// The stretch's stems, the sidechain and the levels, into the outputs (the overview's "The mix").
   void mix(const float* in_l, const float* in_r, float* out_l, float* out_r, int n) noexcept BDSM_NONBLOCKING;
 
@@ -180,6 +198,8 @@ class GrandPiano final : public Engine {
   Level knocks_;             ///< case_noise_level_db: c
   Level monitor_{0.0, 0.0};  ///< sidechain_monitor, 0 or 1: m
   double smooth_ = 1.0;      ///< the part of the way a level covers in a sample
+  ControlParams controls_;   ///< touch, dampers' times and sostenuto as the last event left them
+  LiftCurve half_pedal_;     ///< and the half pedal, as the two parameters say it
   bool fresh_ = true;        ///< nothing rendered since prepare() or reset(): levels move at once
   Stems stems_;              ///< the present stretch's
 

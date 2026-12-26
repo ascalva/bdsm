@@ -1,10 +1,11 @@
 #pragma once
 // -- Plugin / Worker pool: the threads of one plug-in instance, from prepare to release --------------------
 // OBJECT:    WorkerPool<Groups>, what an instance runs its engine's jobs on: a real-time pool and an offline
-//            one (pools/), of which at most one is in use; the choice between them at each prepare; the
-//            participants each block may have; the user's choice of them, which may change while blocks run;
-//            the watch over the calling thread's scheduling class; and a report of all of it. PoolReport,
-//            that report; NoGroups, the workgroups of a system that has none.
+//            one (pools/), of which at most one is in use, and beside each a second one for work that is done
+//            ahead; the choice between them at each prepare; the participants each block may have; the user's
+//            choice of them, which may change while blocks run; the watch over the calling thread's
+//            scheduling class; and a report of all of it. PoolReport, that report; NoGroups, the workgroups
+//            of a system that has none.
 // INVARIANT: a choice made here never changes a sample, only who computes it and when; the real-time workers
 //            share a block only with a caller of their class, and the offline ones with an ordinary caller,
 //            as poll() last saw it (a test mode breaks this on purpose); a prepare on a real-time thread
@@ -39,7 +40,8 @@
 //   1  on a real-time thread: no pool, the engine serial, nothing else (below)
 //   2  the settings read, and the plan: which pool, how many participants (plan_for)
 //   3  that pool's workers stopped and started again, for this block length: a thread's period is declared
-//      anew, and a worker never changes class
+//      anew, and a worker never changes class; the second group's likewise, if the instrument has work for
+//      one
 //   4  the binary's code pages read, so that the first block finds them in memory
 //   5  the engine prepared for the pool, and its jobs bound to it (the caller's function)
 //   6  the other pool's workers stopped: only now is no job bound to it any more
@@ -67,6 +69,14 @@
 // run: it is one word that the audio thread reads at each block, so it holds from the next block on. It makes
 // and stops no worker. A choice below the workers made leaves some of them asleep; one above them gets all
 // there are, and the rest at the next prepare, which plans anew.
+//
+// The second group of threads (engine.hpp: work ahead). It is another pool of the same kind, with workers and
+// a private interval of its own, on the cores that the first group leaves (plan_for). Whatever is said of the
+// workers' class, of the host's workgroup and of the interval's stamps holds for it too. Only its count is
+// simpler: all its ready workers, or none where the pool in use is not the one for this caller or the host
+// has turned to a render without a prepare. The stall detector and the adaptive cap do not judge it. They ask
+// who came to a block, and a worker that is still busy with the last block's rounds counts as absent although
+// it does its work. Nor would it help to send such workers away: what they do not do the audio thread has to.
 //
 // The caller's class (ADR-0003 5.6). Participants wait for one another by spinning, so a worker of a lower
 // class than its caller would hold it up, and one of a higher class could starve it. The real-time pool's
@@ -225,6 +235,15 @@ struct PoolReport {
   std::uint64_t stalls = 0;        ///< the stall detector's firings
   std::uint64_t lowered = 0;       ///< the adaptive cap's steps down
   std::uint64_t raised = 0;        ///< and up
+  // The second group (the overview): its workers, and what its blocks saw. A worker that is still at the last
+  // block's work as the next one comes and goes counts as absent.
+  int ahead_workers = 0;           ///< workers running
+  int ahead_ready = 0;             ///< of them, those a block may admit
+  int ahead_realtime = 0;          ///< of them, those the system runs as real time, asked now
+  std::uint64_t ahead_blocks = 0;  ///< blocks opened there
+  std::uint64_t ahead_joined = 0;  ///< workers that came to one, added up
+  std::uint64_t ahead_absent = 0;  ///< and that did not
+  std::uint64_t ahead_wakes = 0;   ///< wakes by the audio thread
   /// One worker's part. A worker that comes just as its block ends counts it as joined, and the caller as
   /// absent.
   struct Worker {
@@ -318,6 +337,16 @@ struct PoolReport {
   number("stalls", r.stalls);
   number("lowered", r.lowered);
   number("raised", r.raised);
+  if (r.plan.ahead > 0) {
+    number("ahead", r.plan.ahead);
+    number("ahead_workers", r.ahead_workers);
+    number("ahead_ready", r.ahead_ready);
+    number("ahead_realtime", r.ahead_realtime);
+    number("ahead_blocks", r.ahead_blocks);
+    number("ahead_joined", r.ahead_joined);
+    number("ahead_absent", r.ahead_absent);
+    number("ahead_wakes", r.ahead_wakes);
+  }
   const auto each = [&](const char* k, auto member) {
     key(k);
     s += '[';
@@ -357,6 +386,7 @@ struct PoolReport {
     s += " of the " + std::to_string(plan.asked) + " asked for (one performance core stays the host's)";
   }
   if (plan.clusters) s += ", on more than one cluster of cores";
+  if (plan.ahead > 0) s += ", and " + std::to_string(plan.ahead) + " that work ahead of them";
   if (plan.pool == PoolKind::offline) {
     s += r.rendering ? ", for a render to a file" : ", for a host that calls from an ordinary thread";
   }
@@ -388,7 +418,8 @@ struct PoolReport {
     }
     if (now.refused) say("the engine refused the prepare, or its threads");
     // A prepare on a real-time thread leaves the plan and the workers as they were: nothing was asked for.
-    if (!now.serial && !now.unmatched && now.workers < now.plan.participants - 1) {
+    if (!now.serial && !now.unmatched &&
+        (now.workers < now.plan.participants - 1 || now.ahead_workers < now.plan.ahead)) {
       say("the system gave fewer threads");
     }
   }
@@ -437,11 +468,12 @@ inline bool append_report(const std::string& dir, const std::string& line) {
 
 /// The workgroups of a system that has none: every call of Membership's that WorkerPool makes, doing nothing.
 struct NoGroups {
-  struct Group {};                                                      ///< nothing a host could deliver
-  Status prepare(const char* /*name*/) noexcept { return Status::ok; }  ///< nothing
-  Status release() noexcept { return Status::ok; }                      ///< nothing
-  int reclaim() noexcept { return 0; }                                  ///< nothing
-  void push(const Group& /*group*/) noexcept BDSM_NONBLOCKING {}        ///< nothing
+  /// Nothing that a host could deliver.
+  struct Group {};
+  Status prepare(const char* /*name*/) noexcept { return Status::ok; }                 ///< nothing
+  Status release() noexcept { return Status::ok; }                                     ///< nothing
+  int reclaim() noexcept { return 0; }                                                 ///< nothing
+  void push(const Group& /*group*/) noexcept BDSM_NONBLOCKING {}                       ///< nothing
   [[nodiscard]] bool wants_stamps() const noexcept BDSM_NONBLOCKING { return false; }  ///< never
 };
 
@@ -456,6 +488,7 @@ struct PrepareInfo {
   bool offline = false;                   ///< it renders to a file: no deadline (isNonRealtime())
   const void* image = nullptr;            ///< an address in the binary whose pages to read first; null: none
   const char* name = "BDSM worker pool";  ///< the private interval's name, for macOS's own tools
+  int ahead = 0;                          ///< workers that the instrument has work for ahead of the samples
 };
 
 /// An instance's threads (the overview). Groups: the workers' workgroups, Membership<...> on macOS, NoGroups
@@ -471,11 +504,19 @@ class WorkerPool {
   struct Choice {
     int count = 1;                                                ///< participants
     engine::Engine::Count rule = engine::Engine::Count::at_most;  ///< a ceiling, or the number itself
+    int ahead = 1;  ///< participants of the second group, at most (Engine::set_participants_ahead)
   };
 
   /// No workers yet: prepare() makes them.
-  WorkerPool() : realtime_(kMostThreads), offline_(kMostThreads) {
-    if constexpr (kHasGroups) (void)realtime_.set_groups(&groups_);
+  WorkerPool()
+      : realtime_(kMostThreads),
+        offline_(kMostThreads),
+        realtime_ahead_(kMostThreads),
+        offline_ahead_(kMostThreads) {
+    if constexpr (kHasGroups) {
+      (void)realtime_.set_groups(&groups_);
+      (void)realtime_ahead_.set_groups(&groups_ahead_);
+    }
   }
   /// release(), and the report of the last span. The engine's jobs are gone already (the class comment).
   ~WorkerPool() { release(); }
@@ -485,11 +526,11 @@ class WorkerPool {
   // -- The preparing thread ---------------------------------------------------------------------------------
 
   /// Prepares the instance (the overview's six steps). `read_settings()` gives the ThreadSettings; it may
-  /// read files, and is not called on a real-time thread (but in a test mode). `bind(pool)` prepares the
-  /// engine for the pool and binds its jobs there; false if either was refused, and no pool is then used. It
-  /// is given a Realtime* or an Offline*, since a job is compiled for its pool's way of waiting (Pool::Wait);
-  /// a null one means no pool. Returns whether it took all six steps: false on a real-time thread, where
-  /// nothing else may be done either.
+  /// read files, and is not called on a real-time thread (but in a test mode). `bind(pool, ahead)` prepares
+  /// the engine for the pool and binds its jobs there, and its work ahead to the second pool; false if any of
+  /// it was refused, and no pool is then used. It is given two Realtime* or two Offline*, since a job is
+  /// compiled for its pool's way of waiting (Pool::Wait); a null one means no such pool. Returns whether it
+  /// took all six steps: false on a real-time thread, where nothing else may be done either.
   template <class ReadSettings, class Bind>
   bool prepare(const PrepareInfo& info, ReadSettings&& read_settings, Bind&& bind) {
     // 1. On a real-time thread nothing below may run. A test mode does not mind, its callers being tests; but
@@ -499,7 +540,7 @@ class WorkerPool {
     if (on_realtime) add(realtime_prepares_);
     if (on_realtime && settings_.test.mode == TestPool::Mode::none) {
       active_.store(PoolKind::none, std::memory_order_relaxed);
-      (void)bind(static_cast<Realtime*>(nullptr));
+      (void)bind(static_cast<Realtime*>(nullptr), static_cast<Realtime*>(nullptr));
       return false;
     }
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -508,27 +549,31 @@ class WorkerPool {
     settings_ = read_settings();
     machine_ = pools::read_topology();
     offline_host_ = info.offline;
-    plan_ = plan_for(settings_, machine_, info.offline || ordinary_caller_);
+    plan_ = plan_for(settings_, machine_, info.offline || ordinary_caller_, info.ahead);
     wanted_ = plan_.participants;
     active_.store(PoolKind::none, std::memory_order_relaxed);
     // 3. The pool in use, its workers new.
     if (plan_.pool == PoolKind::realtime) start_realtime(info);
     if (plan_.pool == PoolKind::offline) {
-      offline_.stop();
+      stop_offline();
       (void)offline_.start(pools::WorkerSetup{}, plan_.participants - 1);  // too few: the report says so
+      if (plan_.ahead > 0) (void)offline_ahead_.start(pools::WorkerSetup{}, plan_.ahead);
     }
     // 4. The code's pages.
     pages_ = info.image != nullptr ? pools::touch_image_pages(info.image).pages : 0;
     // 5. The engine.
+    const bool two = plan_.ahead > 0;
     const bool bound = plan_.pool == PoolKind::offline
-                           ? bind(&offline_)
-                           : bind(plan_.pool == PoolKind::realtime ? &realtime_ : nullptr);
+                           ? bind(&offline_, two ? &offline_ahead_ : nullptr)
+                           : bind(plan_.pool == PoolKind::realtime ? &realtime_ : nullptr,
+                                  plan_.pool == PoolKind::realtime && two ? &realtime_ahead_ : nullptr);
     refused_ = !bound;
     if (refused_) plan_.pool = PoolKind::none;
     if (refused_) plan_.participants = 1;
-    // 6. The pool not in use: no job is bound to it any more.
+    if (refused_) plan_.ahead = 0;
+    // 6. The pools not in use: no job is bound to them any more.
     if (plan_.pool != PoolKind::realtime) stop_realtime();
-    if (plan_.pool != PoolKind::offline) offline_.stop();
+    if (plan_.pool != PoolKind::offline) stop_offline();
     begin_span(info);
     active_.store(plan_.pool, std::memory_order_release);
     return true;
@@ -540,7 +585,7 @@ class WorkerPool {
     const std::lock_guard<std::mutex> lock(mutex_);
     end_span();
     stop_realtime();
-    offline_.stop();
+    stop_offline();
   }
 
   /// The plug-in format, for the reports. Before the first prepare.
@@ -580,15 +625,30 @@ class WorkerPool {
       if (live) cap = adaptive_.cap(stall_.cap(cap));
       if (turned_.load(std::memory_order_relaxed) || mismatch_.load(std::memory_order_relaxed)) cap = 1;
     }
-    if (live && groups_.wants_stamps()) stamp(first_ ? entry_abs_ : abs_now());
+    // The second group: every worker that is ready, but for a caller whose pool this is not.
+    int ahead = 1;
+    if (plan_.ahead > 0) {
+      ahead = std::min(plan_.ahead + 1,
+                       reachable(live ? realtime_ahead_.ready_mask() : offline_ahead_.ready_mask()));
+      if (plan_.rules &&
+          (turned_.load(std::memory_order_relaxed) || mismatch_.load(std::memory_order_relaxed)))
+        ahead = 1;
+      if (allowed.count == 1) ahead = 1;  // "off", read while it plays
+    }
+    if (live) {
+      const std::uint64_t start = first_ ? entry_abs_ : abs_now();
+      if (groups_.wants_stamps()) stamp(realtime_, start);
+      if (ahead > 1 && groups_ahead_.wants_stamps()) stamp(realtime_ahead_, start);
+    }
     first_ = false;
     cap_ = cap;
-    return Choice{cap, allowed.exactly ? engine::Engine::Count::exactly : engine::Engine::Count::at_most};
+    return Choice{cap, allowed.exactly ? engine::Engine::Count::exactly : engine::Engine::Count::at_most,
+                  ahead};
   }
 
-  /// That block of the engine is over: what it left goes to the rules and the report. `opened`: the engine's
-  /// opened_blocks() after it.
-  void done(std::uint64_t opened) noexcept BDSM_NONBLOCKING {
+  /// That block of the engine is over: what it left goes to the rules and the report. `opened` and `ahead`:
+  /// the engine's opened_blocks() and opened_blocks_ahead() after it.
+  void done(std::uint64_t opened, std::uint64_t ahead) noexcept BDSM_NONBLOCKING {
     const PoolKind active = active_.load(std::memory_order_relaxed);
     if (active == PoolKind::none) return;
     const bool live = active == PoolKind::realtime;
@@ -596,12 +656,19 @@ class WorkerPool {
       opened_ = opened;
       judge(live ? realtime_.last_block() : offline_.last_block(), live);
     }
+    if (ahead != opened_ahead_) {
+      opened_ahead_ = ahead;
+      count_ahead(live ? realtime_ahead_.last_block() : offline_ahead_.last_block());
+    }
     if (live && cold()) warm_up();
   }
 
   /// The host's workgroup changed (macOS): the workers follow at the next block. On the audio thread, or on
   /// another while no audio runs.
-  void push(const Group& group) noexcept BDSM_NONBLOCKING { groups_.push(group); }
+  void push(const Group& group) noexcept BDSM_NONBLOCKING {
+    groups_.push(group);
+    groups_ahead_.push(group);
+  }
 
   // -- The message thread -----------------------------------------------------------------------------------
 
@@ -611,6 +678,7 @@ class WorkerPool {
   bool poll() {
     const std::lock_guard<std::mutex> lock(mutex_);
     (void)groups_.reclaim();
+    (void)groups_ahead_.reclaim();
     const std::optional<pools::CallerClass> caller = caller_.read();
     if (!caller) return false;
     seen_ = caller;
@@ -625,6 +693,7 @@ class WorkerPool {
     if (wrong || !realtime || !plan_.rules) return true;  // a test mode's workers have their class
     if (!given_ || !pools::same_class(*given_, *caller)) {
       (void)realtime_.apply_caller_class(*caller);  // refused: the workers stay out, and the report says so
+      if (plan_.ahead > 0) (void)realtime_ahead_.apply_caller_class(*caller);
       given_ = caller;
     }
     return true;
@@ -656,10 +725,16 @@ class WorkerPool {
 
   // -- Tests ------------------------------------------------------------------------------------------------
 
-  /// The pools and the workgroups themselves.
+  /// The pool of a live host itself.
   [[nodiscard]] Realtime& realtime() noexcept { return realtime_; }
+  /// That of a render to a file.
   [[nodiscard]] Offline& offline() noexcept { return offline_; }
+  /// The real-time workers' workgroups.
   [[nodiscard]] Groups& groups() noexcept { return groups_; }
+  /// The second group's pool for a live host.
+  [[nodiscard]] Realtime& realtime_ahead() noexcept { return realtime_ahead_; }
+  /// And for a render.
+  [[nodiscard]] Offline& offline_ahead() noexcept { return offline_ahead_; }
   /// The warm interval's period in place of kWarmEveryS (0: off), and for how long after a shared block in
   /// place of kWarmForS, from the next prepare.
   void set_warm(double every_s, double for_s) noexcept {
@@ -687,6 +762,10 @@ class WorkerPool {
     Count stalls{0};                          ///< -
     Count lowered{0};                         ///< -
     Count raised{0};                          ///< -
+    Count ahead_blocks{0};                    ///< -
+    Count ahead_joined{0};                    ///< -
+    Count ahead_absent{0};                    ///< -
+    Count ahead_wakes{0};                     ///< -
     std::array<Count, kMostThreads> units{};  ///< Worker::units, by participant
   };
 
@@ -724,10 +803,10 @@ class WorkerPool {
   }
   BDSM_POOLS_ESCAPE_END
 
-  /// The next block of the real-time pool begins at `start` and is due with the host's (the overview: the
+  /// The next block of a real-time pool begins at `start` and is due with the host's (the overview: the
   /// workers' workgroup).
-  void stamp(std::uint64_t start) noexcept BDSM_NONBLOCKING {
-    realtime_.set_block_timing(pools::BlockTiming{std::min(start, deadline_abs_), deadline_abs_});
+  void stamp(Realtime& pool, std::uint64_t start) noexcept BDSM_NONBLOCKING {
+    pool.set_block_timing(pools::BlockTiming{std::min(start, deadline_abs_), deadline_abs_});
   }
 
   /// The private interval has gone without a block that a worker joined for longer than the warm period, not
@@ -741,7 +820,7 @@ class WorkerPool {
   }
   /// A block with no work in it, for worker 1 to join: held open until it is in, or for kWarmHoldS.
   void warm_up() noexcept BDSM_NONBLOCKING {
-    stamp(abs_now());
+    stamp(realtime_, abs_now());
     if (realtime_.begin_block(kWarmBlock, 2) != Status::ok) return;
     const std::uint64_t from = pools::counter_now();
     last_joined_ = from;  // or not joined: then the next try is a period away
@@ -782,29 +861,50 @@ class WorkerPool {
     for (std::size_t p = 0; p < span_.units.size(); ++p) add(span_.units[p], b.units[p]);
   }
 
-  /// Step 3 for the real-time pool: its workers stopped, a new private interval, and new workers.
+  /// A block of the second group into the span's counts (the overview says why no rule judges it).
+  void count_ahead(const pools::BlockStats& b) noexcept BDSM_NONBLOCKING {
+    add(span_.ahead_blocks);
+    add(span_.ahead_joined, static_cast<std::uint64_t>(std::max(b.joined, 0)));
+    add(span_.ahead_absent, static_cast<std::uint64_t>(std::max(b.absent, 0)));
+    add(span_.ahead_wakes, static_cast<std::uint64_t>(std::max(b.wakes, 0)));
+  }
+
+  /// Step 3 for the real-time pools: their workers stopped, and new ones made, the first group's before the
+  /// second one's.
   void start_realtime(const PrepareInfo& info) {
     stop_realtime();
+    start_workers(realtime_, groups_, info, plan_.participants - 1);
+    if (plan_.ahead > 0) start_workers(realtime_ahead_, groups_ahead_, info, plan_.ahead);
+  }
+  /// `workers` workers on a real-time pool that has none, in a new private interval of their own.
+  void start_workers(Realtime& pool, Groups& groups, const PrepareInfo& info, int workers) {
     if constexpr (kHasGroups) {
       // Without an interval the workers run in no workgroup until the host delivers one; the report says so.
-      if (plan_.workers == pools::ThreadClass::realtime) (void)groups_.prepare(info.name);
+      if (plan_.workers == pools::ThreadClass::realtime) (void)groups.prepare(info.name);
     }
-    realtime_.set_budget(plan_.rules ? &budget_ : nullptr);
+    pool.set_budget(plan_.rules ? &budget_ : nullptr);
     pools::WorkerSetup setup;
     setup.cls = plan_.workers;
     if (info.sample_rate_hz > 0.0 && info.max_block > 0) {
       setup.period_s = std::min(info.max_block / info.sample_rate_hz, pools::kMaxPeriodS);
     }
-    if (realtime_.start(setup, plan_.participants - 1) != Status::ok) return;  // refused: the report says so
+    if (pool.start(setup, workers) != Status::ok) return;  // refused: the report says so
     if (!plan_.rules && plan_.workers == pools::ThreadClass::realtime) {
-      (void)realtime_.apply_caller_class(own_values(setup.period_s));  // the test mode asks no caller
+      (void)pool.apply_caller_class(own_values(setup.period_s));  // the test mode asks no caller
     }
   }
 
-  /// The real-time pool's workers stopped, and the interval they were in released after them.
+  /// The real-time pools' workers stopped, and the intervals they were in released after them.
   void stop_realtime() {
     realtime_.stop();
     (void)groups_.release();
+    realtime_ahead_.stop();
+    (void)groups_ahead_.release();
+  }
+  /// The offline pools' workers stopped.
+  void stop_offline() {
+    offline_.stop();
+    offline_ahead_.stop();
   }
 
   /// The class the test mode's real-time workers declared themselves, as a caller would have it.
@@ -842,7 +942,8 @@ class WorkerPool {
     turned_.store(false, std::memory_order_relaxed);
     for (Count* c : {&span_.host_blocks, &span_.blocks, &span_.full, &span_.together, &span_.absent,
                      &span_.late, &span_.rested, &span_.wakes, &span_.turned, &span_.narrowed,
-                     &span_.short_grants, &span_.stalls, &span_.lowered, &span_.raised}) {
+                     &span_.short_grants, &span_.stalls, &span_.lowered, &span_.raised, &span_.ahead_blocks,
+                     &span_.ahead_joined, &span_.ahead_absent, &span_.ahead_wakes}) {
       c->store(0, std::memory_order_relaxed);
     }
     for (Count& c : span_.units) c.store(0, std::memory_order_relaxed);
@@ -887,6 +988,15 @@ class WorkerPool {
     };
     if (plan_.pool == PoolKind::realtime) workers(realtime_);
     if (plan_.pool == PoolKind::offline) workers(offline_);
+    const auto workers_ahead = [&r](const auto& pool) {
+      r.ahead_workers = pool.workers();
+      r.ahead_ready = pool.ready_workers();
+      for (int w = 1; w <= r.ahead_workers; ++w) {
+        if (pools::read_thread_class(pool.handle(w)).cls == pools::ThreadClass::realtime) ++r.ahead_realtime;
+      }
+    };
+    if (plan_.ahead > 0 && plan_.pool == PoolKind::realtime) workers_ahead(realtime_ahead_);
+    if (plan_.ahead > 0 && plan_.pool == PoolKind::offline) workers_ahead(offline_ahead_);
     for (std::size_t p = 0; p < r.worker.size(); ++p) r.worker[p].units = of(span_.units[p]);
     r.caller_seen = seen_.has_value();
     r.caller_realtime = seen_ && seen_->cls == pools::ThreadClass::realtime;
@@ -911,6 +1021,10 @@ class WorkerPool {
     r.stalls = of(span_.stalls);
     r.lowered = of(span_.lowered);
     r.raised = of(span_.raised);
+    r.ahead_blocks = of(span_.ahead_blocks);
+    r.ahead_joined = of(span_.ahead_joined);
+    r.ahead_absent = of(span_.ahead_absent);
+    r.ahead_wakes = of(span_.ahead_wakes);
     if constexpr (kHasGroups) {
       const WorkgroupReport g = flattened(groups_.report());
       // Only the real-time class goes into workgroups: under another plan the workers' part is an old one's.
@@ -942,9 +1056,12 @@ class WorkerPool {
     return w;
   }
 
-  Groups groups_;      ///< the workers' workgroups: before the pool whose workers use them to their end
-  Realtime realtime_;  ///< the pool of a live host
-  Offline offline_;    ///< the pool of a render to a file
+  Groups groups_;            ///< the workers' workgroups: before the pool whose workers use them to their end
+  Groups groups_ahead_;      ///< the second group's
+  Realtime realtime_;        ///< the pool of a live host
+  Offline offline_;          ///< the pool of a render to a file
+  Realtime realtime_ahead_;  ///< the second group's, for a live host
+  Offline offline_ahead_;    ///< and for a render to a file
   pools::ProcessBudget& budget_ = pools::process_budget();  ///< what the process's real-time pools share
 
   // The preparing thread's and the message thread's, under the lock; the audio thread reads plan_ and
@@ -989,6 +1106,7 @@ class WorkerPool {
   pools::StallDetector stall_;        ///< the stall detector
   pools::AdaptiveCap adaptive_;       ///< the adaptive cap
   std::uint64_t opened_ = 0;          ///< the engine's opened_blocks() at the last one counted
+  std::uint64_t opened_ahead_ = 0;    ///< and its opened_blocks_ahead()
   int cap_ = 1;                       ///< the participants next() last allowed
   bool woke_ = false;                 ///< the host's block has woken a worker
   std::uint64_t last_shared_ = 0;     ///< the counter at the last block of more than one; 0: none yet
