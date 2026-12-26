@@ -564,7 +564,9 @@ class Piano {
   // =========================================================================================================
   // Of a piano that is ready(); after a failed init() the parts may stand on an arena that is gone.
 
+  /// The last init() succeeded: there is a piano to play.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
+  /// What it was built from.
   [[nodiscard]] const PianoSpec& spec() const noexcept { return spec_; }
   /// Samples rendered since init() or reset().
   [[nodiscard]] std::int64_t sample_time() const noexcept { return control_.now(); }
@@ -578,6 +580,8 @@ class Piano {
   [[nodiscard]] bool asleep() const noexcept BDSM_NONBLOCKING { return asleep_; }
   /// What the energy left can still become at the channels, which sleep is decided by.
   [[nodiscard]] const PianoLoudness& loudness() const noexcept { return loudness_; }
+  /// Where the energy went since init() or reset(): what throws, catches and clears moved always, the losses
+  /// of audited samples only.
   [[nodiscard]] const PianoBooks& books() const noexcept { return books_; }
   /// Steps whose contact solve missed its tolerance, the sub-stepped keys' and the case's included; of
   /// strings in blocks the small steps.
@@ -716,12 +720,14 @@ class Piano {
     const FullBoard* full = nullptr;     ///< a full board, with a place for every string; null: the stand-in
     VirtualMicSpec mics[kMaxBoardMics];  ///< the microphones of d
   };
+  /// The spec's stand-in as the ground: `standin` describes it, its microphones are the spec's.
   static Ground ground_of(const PianoSpec& spec, const BoardDescription& standin) noexcept {
     Ground g;
     g.d = heard(standin);
     for (int m = 0; m < g.d.mics && m < kMaxBoardMics; ++m) g.mics[m] = spec.board.mics[m];
     return g;
   }
+  /// A full board as the ground. Its microphones stand where its table was computed for.
   static Ground ground_of(const FullBoard& board) noexcept {
     Ground g;
     g.d = heard(board.description());
@@ -817,6 +823,7 @@ class Piano {
     return b;
   }
 
+  /// The lowest key that the spec has (0 if it has none).
   static int first_key(const PianoSpec& spec) noexcept {
     for (int k = 0; k < kKeys; ++k)
       if (spec.keys[k].present) return k;
@@ -891,6 +898,7 @@ class Piano {
   static constexpr bool in_layout(const PianoStringPorts& ports) noexcept {
     return ports.count + 1 <= StringLayout<T>::kMaxPorts;
   }
+  /// Counts what a spec and its strings' table ask for: every arena size and capacity below follows from it.
   static Sizes sizes_of(const PianoSpec& spec, const PianoStringTable& strings) noexcept {
     Sizes z;
     for (int k = 0; k < kKeys; ++k) {
@@ -924,6 +932,7 @@ class Piano {
     }
     return z;
   }
+  /// The room of the host-rate strings' layout: for those that go into it (in_layout()).
   static StringLayout<T>::Capacity layout_capacity(const Sizes& z) noexcept {
     typename StringLayout<T>::Capacity c;
     c.strings = z.layout_strings;
@@ -964,6 +973,7 @@ class Piano {
     return c;
   }
 
+  /// Where in its bridge row a string of key k stands.
   [[nodiscard]] RowPart part_of(int k) const noexcept {
     const StringKeySpec& ks = spec_.keys[k].key;
     if (ks.substeps > 0) return RowPart::substepped;
@@ -1256,6 +1266,7 @@ class Piano {
   [[nodiscard]] Cluster<T>& contacts_of(int k) noexcept BDSM_NONBLOCKING {
     return substepped(k) ? fast_[k] : cluster_;
   }
+  /// Key k's hammer flies from now on, or (`on` false) it does no longer: the bit that in_flight() reads.
   void set_in_flight(int k, bool on) noexcept BDSM_NONBLOCKING {
     const std::uint64_t bit = std::uint64_t{1} << (static_cast<unsigned>(k) % 64U);
     if (on)
@@ -1491,12 +1502,17 @@ class Piano {
     float* out[kChannels];      ///< the call's channels, each nullable
     const PianoTelemetry* tel;  ///< the call's recordings, or null
 
+    /// `count` samples with nothing in between, from `offset` on in the call's buffers.
     void render(int offset, int count) noexcept BDSM_NONBLOCKING {
       piano->template render<Audit>(out, tel, offset, count);
     }
+    /// A hammer leaves its key.
     void on_throw(const HammerThrow& t) noexcept BDSM_NONBLOCKING { piano->note_on(t); }
-    void on_release(const KeyRelease& /*r*/) noexcept BDSM_NONBLOCKING {}  // the damper's ramp: the ticks'
+    /// A key goes up. Nothing to do for the piano: its damper comes down over the next ticks (on_tick).
+    void on_release(const KeyRelease& /*r*/) noexcept BDSM_NONBLOCKING {}
+    /// All sound off: everything still at once.
     void on_sound_off(std::int64_t /*time*/) noexcept BDSM_NONBLOCKING { piano->clear(); }
+    /// A control tick: where the dampers and the pedals are now.
     void on_tick(const ControlFrame& f) noexcept BDSM_NONBLOCKING { piano->tick(f); }
   };
 
@@ -1696,10 +1712,11 @@ class Piano {
   [[nodiscard]] double coupled_energy() const noexcept BDSM_NONBLOCKING {
     return blocks_.inside() ? blocks_.energy() : cluster_.energy();
   }
-  /// The network's stored energy [J], and with Audit its last step's audit; 0 and zeros without one.
+  /// The network's stored energy [J]; 0 without one.
   [[nodiscard]] double network_energy() const noexcept BDSM_NONBLOCKING {
     return tail_.ready() ? tail_.energy() : 0.0;
   }
+  /// Where its energy went in its last audited step; zeros without a network.
   [[nodiscard]] FdnAudit network_audit() const noexcept BDSM_NONBLOCKING {
     return tail_.ready() ? tail_.last_audit() : FdnAudit{};
   }
@@ -1915,6 +1932,7 @@ class Piano {
              JobRows<T>::bytes_for(static_cast<std::size_t>(modes)) +
              JobRows<double>::bytes_for(kMaxBoardMics) + Arena::bytes_for<Landing>(kKeys);
     }
+    /// Takes the rows for a board of this many modes and high-band elements from the arena.
     Status init(Arena& arena, int modes, int elements) noexcept {
       cluster = arena.alloc<ClusterCapture>(kControlPeriod);
       output = arena.alloc<OutputCapture>(kControlPeriod);
@@ -1937,23 +1955,29 @@ class Piano {
     int offset = 0;                           ///< where the stretch begins in the call's buffers
     int base = 0;                             ///< where the job begins in the stretch
 
+    /// Before the job's sample s: with Audit, the energy it begins with.
     template <bool Audit>
     void at_sample_begin(int s) noexcept BDSM_NONBLOCKING {
       if constexpr (Audit)
         piano->captures_.cluster[static_cast<std::size_t>(s)].e0 = piano->cluster_.energy();
     }
+    /// The cluster has stepped: hammers that are clear of their strings are caught, and what that took from
+    /// the motion is noted for the balance.
     template <bool Audit>
     void after_tail(int s) noexcept BDSM_NONBLOCKING {
       piano->captures_.cluster[static_cast<std::size_t>(s)].caught = piano->catch_hammers(base + s);
     }
+    /// The sample is over for the cluster: what the others need of it goes into the captures.
     template <bool Audit>
     void at_sample_end(int s) noexcept BDSM_NONBLOCKING {
       piano->template capture_sample<Audit>(*this, s);
     }
+    /// The trailing unit's part of sample s: the network and the microphones, from the captures.
     template <bool Audit>
     void trail(int s) noexcept BDSM_NONBLOCKING {
       piano->template trail_sample<Audit>(*this, s);
     }
+    /// All the job's samples are through: their balances and recordings, in order.
     template <bool Audit>
     void after_job(int samples) noexcept BDSM_NONBLOCKING {
       piano->template close_job<Audit>(*this, samples);
