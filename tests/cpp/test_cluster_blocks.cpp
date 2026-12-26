@@ -454,6 +454,57 @@ TEST_CASE("The strings' ends never drift from the bridge", "[blocks]") {
   CHECK(off < 1e-15 * most);
 }
 
+/// In and out at once is no step at all: the board and every string's end have the bits that they had, the
+/// partials' speeds to the rounding of being counted from another speed. The ends are the point here. The
+/// cluster adds their places up by themselves, so on a piano that has been played they stand off the board's
+/// own displacement by some roundings. (Found by the gate at 96 kHz on 2026-12-25, after two seconds: the way
+/// out had put them on the board, forty times the engine's error in a run of 20 ms.)
+TEST_CASE("In and out of blocks at once, nothing has moved", "[blocks]") {
+  Player player(with_blocks(piano_of(kKeys)));
+  REQUIRE(player.ready());
+  for (int i = 0; i < 3; ++i) play_lead(player, held(kKeys, 48000.0), i);
+  const bdsm::Piano<double>& piano = player.piano();
+  PianoBlocks& blocks = blocks_of(player);
+  if (blocks.inside()) blocks.leave();
+  const auto& board = piano.bridge().board();
+  std::vector<double> ends, modes, places, speeds, felts;
+  const auto read = [&] {
+    std::vector<double> e, m, x, v, d;
+    for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
+      for (int i = 0; i < piano.unison(k); ++i) {
+        d.push_back(piano.contact_cluster(k).contact_state(piano.contact_id(k, i)).compression);
+        for (int pol = 0; pol < 2; ++pol) {
+          const auto& string = piano.string(k, i, pol);
+          const int s = piano.string_index(k, i, pol);
+          e.push_back((*(player.cluster().*reveal(ClusterStrings{}))[at(s)].bd).u_b);
+          for (int n = 0; n < string.bank().modes(); ++n)
+            x.push_back(string.bank().position(n)), v.push_back(string.bank().velocity(n));
+        }
+      }
+    for (int n = 0; n < board.modes(); ++n) m.push_back(board.position(n)), m.push_back(board.velocity(n));
+    ends = e, modes = m, places = x, speeds = v, felts = d;
+  };
+  read();
+  const std::vector<double> ends0 = ends, modes0 = modes, places0 = places, speeds0 = speeds, felts0 = felts;
+  // The point of the case: some ends do stand off the board.
+  bool off_the_board = false;
+  for (int k = 0, s = 0; k < bdsm::PianoSpec::kKeys; ++k)
+    for (int i = 0; i < 2 * piano.unison(k); ++i, ++s) {
+      const int id = piano.string_index(k, i / 2, i % 2);
+      const int port = player.cluster().host_bank_port(player.cluster().string_host_row(id));
+      off_the_board = off_the_board || ends[at(s)] != board.port_displacement(port);
+    }
+  CHECK(off_the_board);
+  REQUIRE(blocks.enter());
+  blocks.leave();
+  read();
+  CHECK((ends == ends0));
+  CHECK((modes == modes0));
+  CHECK((places == places0));
+  CHECK(apart(speeds, speeds0) < 1e-15);
+  CHECK(apart(felts, felts0) < 1e-15);
+}
+
 // ===========================================================================================================
 // A cluster that is no piano
 // ===========================================================================================================
