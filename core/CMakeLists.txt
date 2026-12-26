@@ -10,6 +10,7 @@ if(MSVC)
 endif()
 
 add_library(bdsm_core STATIC
+  src/assemblies/board_blocks.cpp
   src/assemblies/board_standin.cpp
   src/assemblies/case_bank.cpp
   src/assemblies/dampers.cpp
