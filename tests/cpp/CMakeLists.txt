@@ -718,6 +718,8 @@ catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]"
                      PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
 bdsm_add_test(test_piano_sleep test_piano_sleep.cpp)
+# And what a player may turn while it plays (A9), against a piano built with those numbers.
+bdsm_add_test(test_piano_turned test_piano_turned.cpp)
 bdsm_add_test(test_host_updates test_host_updates.cpp)
 bdsm_add_test(test_dampers test_dampers.cpp)
 bdsm_add_test(test_dampers_rt test_dampers_rt.cpp)

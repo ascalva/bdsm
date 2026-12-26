@@ -34,6 +34,8 @@
 // first execution. (The plug-in's prepare reads the code's pages first, so its test judges them too, where
 // they are counted by thread: tests/plugin/test_plugin_realtime.cpp.) The next one is judged, with up to two
 // more if a window of it had a call or a fault: what counts is a block whose window had one in each of them.
+// (Two are enough where a window is short. Where it is long, another thread that wakes at intervals is in
+// some window of every instance, and a test asks for more of them, begun at different moments.)
 //
 // Not here: the cases; the pools' own fixture (block_pool_fixture.hpp).
 #include <algorithm>
@@ -333,7 +335,7 @@ inline bool any_window(const std::array<std::uint64_t, 4>& set) {
 
 /// The instances of one probe case, and what their windows say together (the overview: judging them).
 struct RtRuns {
-  std::vector<RtRun> runs;   ///< the first, reported; a fresh one, judged; then up to two more
+  std::vector<RtRun> runs;   ///< the first, reported; a fresh one, judged; then those it is compared with
   bool calls_recur = true;   ///< a block had a system call in its window in every instance after the first
   bool faults_recur = true;  ///< or a page fault (both true on Linux, where every count is the thread's own)
 
@@ -342,16 +344,16 @@ struct RtRuns {
 };
 
 /// `instance()`, which runs run_rt_instance with the test's hooks and makes the test's own checks of it, run
-/// as often as the windows need.
+/// as often as the windows need: after the one that is judged at most `more` times.
 template <class Instance>
-RtRuns run_rt_instances(Instance&& instance) {
+RtRuns run_rt_instances(Instance&& instance, int more = 2) {
   RtRuns r;
   r.runs.push_back(instance());
   r.runs.push_back(instance());
   if (!Probe::task_wide_counts()) return r;
   std::array<std::uint64_t, 4> calls = r.fresh().window.call_blocks;
   std::array<std::uint64_t, 4> faults = r.fresh().window.fault_blocks;
-  for (int again = 0; again < 2 && (any_window(calls) || any_window(faults)); ++again) {
+  for (int again = 0; again < more && (any_window(calls) || any_window(faults)); ++again) {
     r.runs.push_back(instance());
     const bdsmtest::rt::WindowCounts& w = r.runs.back().window;
     for (std::size_t i = 0; i < calls.size(); ++i) {

@@ -12,13 +12,10 @@
 // SEE:       engine_processor.hpp (everything else the plug-in is); bdsm/engine/grand_piano.hpp and
 //            stub_piano.hpp (the two engines); plugin/identity.cmake (the names and codes hosts know it by).
 //
-// The switch. BDSM Piano is made to play the whole piano, GrandPiano. That is not fast enough yet: a sample
-// of it takes 51 us on one thread of an M2 Pro, and there are 21 us for it at 48 kHz (ADR-0017 makes it fit).
-// Until it is, a build plays StubPiano, a quiet sine per key, which checks the routing and gives the threads
-// 88 keys to share. BDSM_PIANO_ENGINE in the top-level CMakeLists.txt chooses, stub or grand, and its default
-// is the one line that will change.
-//
-// The two take the same table of parameters, so a project saved with one opens with the other.
+// The switch. BDSM Piano plays the whole piano, GrandPiano. A build with BDSM_PIANO_ENGINE at stub (the
+// top-level CMakeLists.txt) plays StubPiano instead, a quiet sine per key: for a machine that is too slow for
+// the piano, and to look at MIDI, parameters and threads without it. The two take the same table of
+// parameters, so a project saved with one opens with the other.
 
 #include <string_view>
 
