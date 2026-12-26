@@ -186,6 +186,12 @@ We fold up to 1 kHz, where the typical error of the bridge's motion has grown to
 the board's modes by less than 5 cents, and from 1.1 kHz on by less than one. What it takes there is contained in
 their loss (5.1).
 
+These are the numbers of the test programs with which this ADR was written. The step that the board's table really takes
+is `tools/bdsmtools/air/fold.py`, written afterwards for the three open states of the lid. It looks for the same modes
+and differs in two ways. A tone that rings keeps its pitch and its loss, where the first fit was free to move it. And
+the bands do not end right at a mode, so that the typical error at 1 kHz is 4 to 6 %. The other errors are as
+in the table or smaller.
+
 ### 4.2 The air as a body of its own
 
 Folding fails where something between the instrument and the air changes. A drummer tunes one of the two heads. A
