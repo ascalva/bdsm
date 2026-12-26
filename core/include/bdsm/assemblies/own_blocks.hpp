@@ -316,7 +316,7 @@ class OwnBlocks {
   /// keys that have strings, key is its number on the board.
   void take_set(const LiveBoard& b, int k, int key, int direction) noexcept;
   /// The tables K_d and the microphones' for `lags` lags, from the weights and the modes' step.
-  void make_tables(int lags) noexcept;
+  void make_tables(int lags, const LiveBoard& b) noexcept;
 
   // -- Where things are -------------------------------------------------------------------------------------
 
