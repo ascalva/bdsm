@@ -199,7 +199,7 @@ catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # A plug-in instance's threads, without a plug-in (plugin/common/{worker_pool,thread_settings}.hpp, which use
 # no JUCE; the P6 plan, P6.5): the settings and the plan they give, the caller's class read from outside
 # (pools' caller_class.hpp), the binary's pages (page_touch.hpp), and a WorkerPool with a stub piano or a
-# holdable instrument on it, prepared, played, watched, released and reported. So every C++ job runs them,
+# holdable instrument on it, prepared, played, watched, late for good, released and reported. So every C++ job runs them,
 # ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE. The cases
 # with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
 # TIMEOUT. "[fifo]" runs again in CI's Linux step that raises the real-time limit.
