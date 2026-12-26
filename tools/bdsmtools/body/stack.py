@@ -146,6 +146,16 @@ class Stack:
         }
         return stiffness(self.fields, self.pile, laws)
 
+    def lost(self) -> np.ndarray:
+        """The part of C that the woods lose: in each radian of a vibration g, g^T C' g of the
+        energy in it turns into heat. Each stiffness of each wood has its loss factor."""
+        laws = {
+            number: sum(factor * layer.law(name) for name, factor in layer.wood.loss.items())
+            for number, layer in enumerate(self.pile)
+            if isinstance(layer, Layer) and layer.wood.loss
+        }
+        return stiffness(self.fields, self.pile, laws)
+
 
 def _on_a_slope(
     level: tuple[float, ...], side: int, half_m: float, part: Part, slope: tuple[float, float]
