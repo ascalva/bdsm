@@ -480,6 +480,9 @@ each note's frequency.
 
 **Order, in M4** (code sessions follow after your answers; the drums' part waits for M7):
 
+*Built on 26 December 2026:* step 1, and of step 4 the scene's block, which tunes each string by itself and leaves the
+bridge's pull in (step 2). The default piano is still tuned without a stretch.
+
 1. `core/include/bdsm/control/tuning.hpp` and its source: key pitches from every source, the two file readers, the
    stretch curve, the law and its limits. No allocation, fuzz-tested readers.
 2. The table of pulls (4.3), in the plan compiler and in `bdsmtools`.

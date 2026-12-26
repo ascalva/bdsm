@@ -1,11 +1,11 @@
 // -- Bindings / Tuning: scales, temperaments, key pitches and the stretch, for the tools --------------------
-// OBJECT:    the functions of bdsm/control/tuning.hpp and bdsm/control/scale_files.hpp in the module
-//            bdsmcore, with arrays of numpy where the core has arrays, None where it has a mark for "none",
-//            and names where it has enumerators.
+// OBJECT:    the functions of bdsm/control/tuning.hpp, bdsm/control/scale_files.hpp and
+//            bdsm/assemblies/piano_tuning.hpp in the module bdsmcore, with arrays of numpy where the core has
+//            arrays, None where it has a mark for "none", and names where it has enumerators.
 // INVARIANT: only translation; what the core refuses becomes a ValueError that names the line of a text or
 //            the field of a value.
-// ENFORCED:  test: test_tuning.py.
-// SEE:       tuning.hpp and scale_files.hpp (what everything means); bdsmcore.cpp (the module).
+// ENFORCED:  test: test_tuning.py, test_piano_tuning.py.
+// SEE:       the three headers (what everything means); bdsmcore.cpp (the module).
 
 #include "bdsm/control/tuning.hpp"
 
@@ -24,6 +24,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/control/scale_files.hpp"
 
@@ -82,27 +83,82 @@ void set_pattern(bdsm::KeyMap& map, const std::vector<std::optional<int>>& patte
   for (std::size_t i = 0; i < pattern.size(); ++i) map.entry[i] = pattern[i].value_or(bdsm::KeyMap::kSilent);
 }
 
-/// The stretch of a piano from its strings' partials.
-bdsm::StretchCurve stretch_of(const Array& cents, const std::vector<int>& partials,
-                              const std::optional<std::vector<int>>& pairs) {
-  using bdsm::PartialTable;
+/// Which partials are to meet: a pair for each octave, or None for all as they are heard.
+bdsm::StretchRule rule_of(const std::optional<std::vector<int>>& pairs) {
   using bdsm::StretchRule;
-  if (cents.ndim() != 2 || cents.shape(0) != PartialTable::kKeys ||
-      cents.shape(1) != PartialTable::kPartials || partials.size() != PartialTable::kKeys)
-    throw std::invalid_argument("need the cents of 10 partials of 88 strings, and how many each string has");
   if (pairs && pairs->size() != StretchRule::kOctaves)
     throw std::invalid_argument("need a pair of partials for each of the 76 octaves");
-  PartialTable strings;
-  for (int i = 0; i < PartialTable::kKeys; ++i) {
-    for (int n = 0; n < PartialTable::kPartials; ++n) strings.cents[i][n] = cents.at(i, n);
-    strings.partials[i] = partials[static_cast<std::size_t>(i)];
-  }
   StretchRule rule;
   for (int i = 0; pairs && i < StretchRule::kOctaves; ++i) {
     const int pair = (*pairs)[static_cast<std::size_t>(i)];
     if (pair < 0 || pair > StretchRule::kLargestPair) throw std::invalid_argument("a pair must be 0 to 4");
     rule.pair[i] = static_cast<std::uint8_t>(pair);
   }
+  return rule;
+}
+
+/// How far a tuning lies from the strings, as Python sees it.
+py::dict demand_dict(const bdsm::StringDemand& demand) {
+  py::dict d;
+  d["farthest_key"] = demand.farthest_key;
+  d["farthest_cents"] = demand.farthest_cents;
+  d["strings_stay"] = demand.strings_stay();
+  py::list beyond;
+  for (int key = 0; key < bdsm::KeyPitches::kKeys; ++key)
+    if (demand.beyond.test(key)) beyond.append(key);
+  d["beyond"] = beyond;
+  return d;
+}
+
+/// tune_piano, with what came of it as a dict.
+py::dict tune(bdsm::PianoSpec& spec, const bdsm::KeyPitches& pitches, double stretch,
+              const std::optional<std::vector<int>>& pairs,
+              const std::optional<std::vector<double>>& key_cents, bool keep_strings) {
+  bdsm::PianoTuning tuning;
+  tuning.pitches = pitches;
+  tuning.stretch = stretch;
+  tuning.rule = rule_of(pairs);
+  tuning.keep_strings = keep_strings;
+  if (key_cents) {
+    if (key_cents->size() != bdsm::PianoSpec::kKeys)
+      throw std::invalid_argument("need an offset for each of the 88 keys");
+    std::copy(key_cents->begin(), key_cents->end(), std::begin(tuning.key_cents));
+  }
+  if (const char* field = bdsm::invalid_field(tuning)) refuse("PianoTuning", field);
+  bdsm::TunedPiano tuned;
+  if (bdsm::tune_piano(spec, tuning, tuned) != bdsm::Status::ok) {
+    // The commonest reason, and the one that a flag overrules.
+    if (const bdsm::StringDemand& demand = tuned.demand; !demand.strings_stay() && !keep_strings)
+      throw std::invalid_argument("key " + std::to_string(demand.farthest_key) + " would lie " +
+                                  std::to_string(std::lround(std::fabs(demand.farthest_cents))) +
+                                  (demand.farthest_cents < 0.0 ? " cents below" : " cents above") +
+                                  " the pitch that its strings are made for, and they reach " +
+                                  std::to_string(std::lround(bdsm::kStringReachCents)) +
+                                  " (keep_strings pulls them there all the same)");
+    throw std::invalid_argument(
+        "these strings cannot be tuned: no key would have a pitch, or no octave a stretch");
+  }
+  py::dict d;
+  d["hz"] = to_numpy(tuned.hz);
+  d["strength_share"] = to_numpy(tuned.strength_share);
+  d["stretch"] = tuned.curve;
+  d["demand"] = demand_dict(tuned.demand);
+  return d;
+}
+
+/// The stretch of a piano from its strings' partials.
+bdsm::StretchCurve stretch_of(const Array& cents, const std::vector<int>& partials,
+                              const std::optional<std::vector<int>>& pairs) {
+  using bdsm::PartialTable;
+  if (cents.ndim() != 2 || cents.shape(0) != PartialTable::kKeys ||
+      cents.shape(1) != PartialTable::kPartials || partials.size() != PartialTable::kKeys)
+    throw std::invalid_argument("need the cents of 10 partials of 88 strings, and how many each string has");
+  PartialTable strings;
+  for (int i = 0; i < PartialTable::kKeys; ++i) {
+    for (int n = 0; n < PartialTable::kPartials; ++n) strings.cents[i][n] = cents.at(i, n);
+    strings.partials[i] = partials[static_cast<std::size_t>(i)];
+  }
+  const bdsm::StretchRule rule = rule_of(pairs);
   bdsm::StretchCurve curve;
   if (bdsm::solve_stretch(strings, rule, curve) != bdsm::Status::ok)
     throw std::invalid_argument("these partials say nothing about how far to stretch");
@@ -223,19 +279,21 @@ void bind_tuning(py::module_& m) {
       "The 128 pitches with the stretch on them [Hz]; amount 0 is none, 1 the curve as it is");
   m.def(
       "string_demand",
-      [](const bdsm::KeyPitches& pitches) {
-        const bdsm::StringDemand demand = bdsm::string_demand(pitches);
-        py::dict d;
-        d["farthest_key"] = demand.farthest_key;
-        d["farthest_cents"] = demand.farthest_cents;
-        d["strings_stay"] = demand.strings_stay();
-        py::list beyond;
-        for (int key = 0; key < bdsm::KeyPitches::kKeys; ++key)
-          if (demand.beyond.test(key)) beyond.append(key);
-        d["beyond"] = beyond;
-        return d;
-      },
+      [](const bdsm::KeyPitches& pitches) { return demand_dict(bdsm::string_demand(pitches)); },
       py::arg("pitches"),
       "How far these pitches lie from those that the piano's strings were made for, whether the strings can\n"
       "stay, and which keys lie beyond the strings there are");
+
+  // -- A whole piano ----------------------------------------------------------------------------------------
+  m.attr("STRENGTH_WARNING") = bdsm::kStrengthWarning;
+  m.def(
+      "tune_piano", &tune, py::arg("spec"), py::arg("pitches"), py::kw_only(), py::arg("stretch") = 1.0,
+      py::arg("pairs") = py::none(), py::arg("key_cents") = py::none(), py::arg("keep_strings") = false,
+      "Bring every string of a PianoSpec to its pitch, in place: the pitches with `stretch` times the curve\n"
+      "of its own strings on them and key_cents (88,) on top. A key that has no pitch is left out. Returns "
+      "a\n"
+      "dict: hz (88,), NaN for a key left out; strength_share (88,), the share of its wire's strength that "
+      "a\n"
+      "string bears; stretch, the StretchCurve; demand, string_demand's. ValueError for a tuning that these\n"
+      "strings do not reach, unless keep_strings is set; the spec is then as it was");
 }
