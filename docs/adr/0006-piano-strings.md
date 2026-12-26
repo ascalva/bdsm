@@ -1,8 +1,8 @@
 # ADR-0006: The piano's strings (milestone 4)
 
-- Status: accepted (2026-12-23), all seven questions as recommended (14). Nothing here is built. Amended the same day by ADR-0009: no cap on
-  the tension (2.4), what is booked for a soft string (2.8), $c$ is always the wire's own (6), shapes for drumheads (8); and by what two
-  recorded grands showed: the losses' constants (3.2, approved 2026-12-24) and the bare ends of wound strings (4.1, a minor change).
+- Status: accepted (2026-12-23), seven questions as recommended (14); an eighth is open (Q8). The losses and the bare ends are built. Amended
+  by ADR-0009 (no cap on the tension, 2.4; what is booked for a soft string, 2.8; $c$ is always the wire's own, 6; drumheads' shapes, 8) and
+  by what two recorded grands showed: the losses' constants (3.2, approved 2026-12-24) and the bare ends of wound strings (4.1, minor).
 - Decides: the force a string gains by stretching, its own losses, the pitch and number of its partials, the data a string is made of, how the
   hammer's blow reaches the partials, and one form for strings and drumheads.
 - It changes the mode discretization (2.5, 7), the port contract (2.9: a loud string no longer answers a push in exact proportion),
@@ -43,9 +43,7 @@ built, takes 75 on one thread. So it does not play live yet, with or without thi
 
 **What is certain and what is not.** The force, the rod and the partials follow from the wire's length, thickness and tension. Against an
 exact model of the wire, computed offline on eight keys from A0 to C7, the force puts the first partial of a hard blow within 0.1 cent of its
-pitch and the next five within 0.8 (2.11). How long the bare ends are was read from a recorded grand (4.1). The losses do not follow from
-anything so simple. Their form is known. Their four constants are read from two recorded grands, whose slowest partials show how much a string
-by itself can lose at most (3.2).
+pitch and the next five within 0.8 (2.11). The bare ends' lengths and the losses' four constants were read from recorded grands (4.1, 3.2).
 
 ## 2. The force of stretching
 
@@ -64,8 +62,7 @@ $E$ the steel's elasticity, $A$ the core's cross-section, $T_0$ the tension at r
 $V = \tfrac12 cS^2$. This is Kirchhoff's and Carrier's string, known since 1876 and 1945.
 
 In partials it becomes simple. The shape is a sum of sine arcs, $y = \sum_n q_n\sin(n\pi x/L) + (x/L)\,u_b$, the last term being the bridge
-end's own motion $u_b$. The slopes of different arcs cancel when they are multiplied and summed along the string (with bare ends almost, 4.1),
-so
+end's own motion $u_b$. The slopes of different arcs cancel when multiplied and summed along the string (with bare ends almost, 4.1), so
 
 $$S = \sum_{\text{directions}}\Big[\tfrac12\sum_n\kappa_n q_n^2 + \frac{u_b^2}{2L}\Big],\qquad \kappa_n=\frac{n^2\pi^2}{2L}.$$
 
@@ -310,18 +307,17 @@ fifth stands in until milestone 10 has a model of the ends themselves.
 on top. So the slowest partials of a real piano show how much a string alone can lose at most. Two programs, written independently, read the
 late decay of the partials, the first of them 5,700, from recorded notes of a Steinway B (University of Iowa, Musical Instrument Samples) and
 a Yamaha C5 (Salamander Grand Piano V3, Alexander Holm, CC BY 3.0). With the first constants most bass partials of both pianos outlived our
-string: between F1 and E2 two thirds to all of them, in every band from 0.5 to 7 kHz, fell at less than nine tenths of its rate. The 30th
-partial of the Steinway's C2 falls by 4.8 dB per second; the first constants took 8.9 from our C2 by itself, these take 5.4. They are what the
-slowest quarter of the Steinway's partials asks for. The Yamaha would have still less: its E♭2's 20th partial falls by 2.5, our string alone
-by 4.0. From G7 up, too, ours alone loses a third more than the Steinway's late notes do.
+string: between F1 and E2 two thirds to all of them, in every band from 0.5 to 7 kHz, fell at less than nine tenths of its rate. These are
+what the slowest quarter of the Steinway's partials asks for. Read again with the bare ends in (4.1), between F1 and B2 and from 1 to 3.2 kHz,
+where the string's own loss is most of it, that quarter falls at 1.07 to 1.18 times our string's own rate, the Yamaha's at less than 0.9. So
+the bass has no room for more loss. From G7 up, too, ours alone loses a third more than the Steinway's late notes do.
 
 **What speaks against them.** The first set had been fitted to the first two seconds of one piano's 88 notes (Cheng, Dixon and Mauch, 2015)
-and to five notes of a Yamaha concert grand (Lehtonen and others, 2007), and missed them by 5%. The new one misses by 16%, a little more than
-the wire without its ends did (14%): our strings, on the full board, fall at 0.82 to 0.91 of those rates, and at 0.61 in the top octave
-between 2.5 and 5 kHz, where it was 0.83 (`t9_ends_recorded.txt`). A computed Steinway (Chabassier and others, 2012) gives C#5 two to three
-and a half times our loss between 1 and 5 kHz. But up to B5 a note's first fall is mostly the bridge's doing and the unisons', and there the
-board is not right yet (ADR-0010): a string that loses too much must not stand in for it. From C6 up half to two thirds of it is the string's
-own, so there these constants are least certain.
+and to five notes of a Yamaha concert grand (Lehtonen and others, 2007), and missed them by 5%. The new one misses by 16%: our strings, on the
+full board, fall at 0.82 to 0.91 of those rates, and at 0.61 in the top octave between 2.5 and 5 kHz (`t9_ends_recorded.txt`). A computed
+Steinway (Chabassier and others, 2012) gives C#5 two to three and a half times our loss between 1 and 5 kHz. But up to B5 a note's first fall
+is mostly the bridge's doing, the unisons', and that of each string's own two tones (6, Q8), and the board is not right yet (ADR-0010): a
+string that loses too much must not stand in for them. From C6 up half to two thirds of it is the string's own: there they are least certain.
 
 ### 3.3 What changes
 
@@ -411,9 +407,30 @@ at the damper, and the pull on the bridge, and the end's mass and stiffness.
 
 **No two strings alike.** On 2026-12-23 you chose, by ear, strings that each have their own pitch and stiffness. (With every triple tuned
 alike all partials of all notes beat in one pattern.) The pitches are a fixed table, with 1.5 cents between the highest and the lowest string
-of a triple on average, as expert tuners leave a grand (*Physics Today*). The stiffness $B$ differs by 1.5% rms, about what the makers'
-tolerances for wire and length leave. A recorded Steinway B supports it: there the partials of a note swell together by 1.4 dB, here by 1.6,
-and with equal wires it would be 3.
+of a triple on average, as expert tuners leave a grand (*Physics Today*). The stiffness $B$ differs by 1.5% rms.
+
+**And none is perfect** (proposed, Q8). On both recorded grands the plain strings of a key differ in stiffness by 0.35% or less, not by 1.5.
+With that alone a note's partials swell together by 2.35 dB, the Steinway's by 1.4. Two things that every real string has keep them apart:
+
+- **Its thickness wanders,** half a micrometre rms within a centimetre or two. That shifts each partial by a number of its own, 0.1 cent rms.
+- **It has two directions of its own.** The wire is not equally stiff in every direction, and pin and notch do not hold it at the same point
+  in every direction. So it swings in two directions at right angles, each with a pitch of its own. Both lie oblique to the blow, so the
+  hammer drives both: every partial is two tones, tenths of a cent to a few cents apart, that start together and drift out of step.
+
+**The bass needs it most.** Between 0.5 and 1.6 kHz the loud bass notes of the recorded pianos fall by 5.1 and 6.1 dB per second in their
+first two seconds, ours on the full board by 3.2, though from then on they fall alike. More loss does not mend that: half as much again brings
+single strings to 5.4 at the start, but also to 5.4 later, where the recorded ones have 3.3 to 4.5. Two tones do: 5.3 at the start.
+
+The nine strings that stand alone in the recorded basses say how far apart the directions are: 0.2 mm rms in length and 2% rms in stiffness,
+25 to 65 degrees from the blow (derivations, 14). On plain wire the same numbers give the middle keys as many tones as the Yamaha's have, and
+they explain the treble. There the tones of a key spread by 3.7 and 4.7% more with every key from C5 up, to 7 and 9 cents. 0.2 mm, which is
+0.5 cent at C4 and 3.7 at C7, and a tuner who leaves the same 1.1 cents on every key make it 4.3%, to 8 cents. From C7 to F7 such notes have
+fallen by 16 dB after half a second, like the Steinway's (today 20); tuned that far apart, by 13.
+
+With all this a note's partials share a swing of 1.6 dB (today 1.7), and even the old tuning, +1, 0 and −1 cent, no longer beats in one
+pattern. It is data, drawn once for each string, but for the angle: a turned direction pulls on both axes of the bridge, where today each
+hangs on one. That is four products for each direction and sample, 0.1 µs for the whole piano, and a change of the junction contract: a string
+may hang on two ports of its host, each with its weight.
 
 Milestone 4 adds to that record $\kappa_n$ for each partial (`stretch_per_m`, in 1/m) and $1/L$ for the end (`end_stretch_per_m`). And it adds
 one record per string for what the two directions share:
@@ -423,9 +440,8 @@ one record per string for what the two directions share:
 | `stretch_stiffness_n_m` | N/m | $c$. From $EA/L$, or less if the bridge gives or the string slides over its pins |
 | `rest_tension_n`, `stretch_limit_n` | N | $T_0$, and the rise at which the tension stops growing (default $T_0$) |
 
-The formulas that fill the records get nine inputs more: the winding's diameter, the steel's shear modulus, the losses' four constants, the
-copper's bare length at either end, and by how much it stiffens the core. The factors of sections 2.5 and 7 are not data. They depend on the
-sample rate and are computed at plan time.
+The formulas that fill the records get nine inputs more: the winding's diameter, the shear modulus, the losses' four constants, the copper's
+two bare lengths and by how much it stiffens the core. The factors of 2.5 and 7 are not data: they depend on the sample rate.
 
 ## 7. How the blow reaches the partials
 
@@ -480,12 +496,11 @@ under a falling damper 4.6. In microseconds per sample, of which there are 20.8:
 | The losses, the rod, the table, the blow's factor and all others | 0 | 0 |
 
 The partials' work is taken to run 3.5 times as fast on four threads. The scalars and the repeated solutions of the bridge (0.28 µs) stay on
-one. The scalars are timed for ringing strings, some 20 ns each; for blows and falling dampers they are counted. A blow on a damped string is
-rare and costs more; it has not been timed. All this comes on top of milestone 3. There the strings alone, on a synthetic board and without
-small steps, take 33.4 µs on one thread and 14.3 on four, and 41.3 and 21.0 while eight hammers touch. The assembled piano takes 75 at rest on
-one thread and 82 with eight keys ringing; nobody has measured it on four, and two savings are still to come. Beside the strings alone the new
-partials leave 4.6 µs of a sample on four threads, enough for some 80 loud strings or 30 notes. A fortissimo passage with the pedal down can
-ask for more. This ADR sets no limit on the number of loud strings: a live one would make a render differ from what was played.
+one. A blow on a damped string is rare and costs more. All this comes on top of milestone 3. There the strings alone, on a synthetic board and
+without small steps, take 33.4 µs on one thread and 14.3 on four, and 41.3 and 21.0 while eight hammers touch. The assembled piano takes 75 at
+rest on one thread and 82 with eight keys ringing; nobody has measured it on four, and two savings are still to come. Beside the strings alone
+the new partials leave 4.6 µs of a sample on four threads, enough for some 80 loud strings or 30 notes. A fortissimo passage with the pedal
+down can ask for more. This ADR sets no limit on the number of loud strings: a live one would make a render differ from what was played.
 
 ## 10. Tests
 
@@ -498,6 +513,7 @@ ask for more. This ADR sets no limit on the number of loud strings: a live one w
 | T21, more scenes | a loud chord, a loud key with small steps and a release are bit-identical at 1, 2, 3, 4, 6 and 8 threads and for blocks of 1 to 1,024 samples |
 | New: stretch | A0, C2, G2, C3, G3, C4, C5, C6, D#6, C7 at 6 m/s, at 44.1, 48 and 96 kHz: the glide of partials 1 to 3 within 0.2 cent of a stored reference between 60 and 600 ms; the sideways share within 0.5 dB over a second, for partials within 60 dB of their peak; over the first half second the spectrum of the bridge's force from 8 to 16 kHz, smoothed over 20 Hz, no more than 0.7 dB rms further from its reference than the string without the force is from its own (plain weights miss this by 6 to 15 dB at 48 kHz on every key but C7); at most 1.02 passes per sample after the strike |
 | New: losses | with the bridge held, each partial's $T_{60}$ within 1% of the law on every key |
+| New: real strings (Q8) | every third key from C3 to C6 at 0.9 and 2.2 m/s: the partials from 1 to 8 kHz share a swing of 1.2 to 1.9 dB rms (`shim.py`'s measure, in tools/analysis); on the full board, struck at 2.2 m/s, the partials from 0.5 to 1.6 kHz of every third key from A0 to B2 fall between 0.2 and 2 s by 4.5 to 6.5 dB per second in the median; a string alone, with its axes turned, balances to $10^{-9}$ (T3) |
 | New: blow | all 88 keys at 6 m/s with today's numbers of small steps, 0.25 ms after the hammer has left, against the same key at 768 kHz: over the keys the partials' levels within 0.7 dB rms and the contact times within 0.2% rms (plain weights: 0.93 and 0.32); no contact time off by more than 0.8% |
 | New: hammers that cannot touch | the exact test runs beside the engine's bound, made as 2.9 says, on loud strings: no missed contact |
 
@@ -520,9 +536,11 @@ and on modes say what 3 and 5 say. Since the amendment there also stands:
 > With copper up to the pins they lie 33 cents below the formula at the 96th partial of A0. Where the copper of a wound string stops short of
 > the pins the rod is solved in three parts: its high partials are sharper than that and pull less on the bridge (ADR-0006 4.1).
 
-A few smaller places follow. **Tests:** T2, T3, T4, T6, T10 and T21 as section 10 words them, its four new rows as T24 to T27, and in T22 "the
-stretch force's weights: a small constant tension moves each partial's pitch as it moves the string's, within 1e-9 of the shift (1e-5 with
-losses), after a control has moved it too".
+With Q8 the inputs add "for each string the shifts of its partials, and its two directions' distance in pitch and stiffness and their angle",
+and the junction contract "a string's direction may hang on two ports of its host, with a weight for each". A few smaller places follow.
+**Tests:** T2, T3, T4, T6, T10 and T21 as section 10 words them, its four new rows as T24 to T27, and in T22 "the stretch force's weights: a
+small constant tension moves each partial's pitch as it moves the string's, within 1e-9 of the shift (1e-5 with losses), after a control has
+moved it too".
 
 **Notes in older ADRs,** a sentence each that points here: ADR-0001 section 1 (a loud string's flows are not affine) · ADR-0002 6.5 to 6.7 (a
 loud key's small steps are run again at the bridge's answer instead of superposed; the bound on closing contacts uses the string's whole
@@ -531,12 +549,11 @@ term; the same bound; the audit's places) and section 15, requirement 10 (the ru
 
 ## 12. In what order to build it
 
-The loss law comes first, then the bare ends, each by itself, in milestone 3's table of strings. They change only numbers at plan time.
-
-Then five branches. (1) The table's new fields, the rod's frequencies and the partials without the limit: no new code runs while playing; T6
-and T10 change, T8 and T9 are measured again, T21's frozen reference is taken anew once. (2) The blow's factor, with T7, its new test and the
-table of small steps again. (3) The force on the serial step, for keys without small steps: sums, scalars, bound, slower method, energy, the
-rule for soft strings; T2, T3, T4. (4) The keys with small steps, and dampers. (5) The threads, T21, the benchmarks.
+The loss law and the bare ends are in milestone 3's table of strings. Then five branches. (1) The table's new fields, the rod's frequencies
+and the partials without the limit: no new code runs while playing; T6 and T10 change, T8 and T9 are measured again, T21's frozen reference is
+taken anew once. (2) The blow's factor, with T7, its new test and the table of small steps again. (3) The force on the serial step, for keys
+without small steps: sums, scalars, bound, slower method, energy, the rule for soft strings; T2, T3, T4. (4) The keys with small steps, and
+dampers. (5) The threads, T21, the benchmarks.
 
 ## 13. What remains uncertain, and what is left out
 
@@ -544,47 +561,30 @@ rule for soft strings; T2, T3, T4. (4) The keys with small steps, and dampers. (
   ones, as ours do with hammers of about 2.4 m/s (ADR-0011). The bridge's give may take 2 to 5% off, and a wire that slides over its pins 13%
   at C2 and 50% at C7 (roadmap 5.5).
 - **The loss constants** (3.2) are read from two pianos with their bridges in them. No wound string has been measured by itself. Once the full
-  board is right, the top two octaves' loss is the first to be fitted (milestone 10).
+  board is right, the top two octaves' loss is the first to be fitted (milestone 10). Loud bass notes of the Steinway lose more than soft
+  ones, as if by friction, and the force of section 2 does not do that (derivations, 13); no law with constants is known, so it is left out.
+- **Real strings** (Q8): why their directions lie near 45 degrees nobody has shown. Pin and wood make a corner there.
 - **Bare ends** (4.1): both ends are taken as equally long. The lowest strings are probably wound twice, with an inner copper that ends
   earlier; what that does is in the stiffness found for them. A0's numbers are carried on from its neighbours.
-- **The price of a blow** on the keys with small steps (9). With ADR-0016 one run a sample looks possible instead of two to three.
 
 ## Recordings
 
-In `artifacts/adr0006/audio/`. Each file has the note as it is today, half a second of silence, and the note after the change, at the same
-gain: one key alone, on the whole soundboard, without room or case noise.
-
-- All changes: `A0_ff_all.wav`, also C2, C3, C4, C5 and C7 (6 m/s); `A0_mf_all.wav`, `C4_mf_all.wav` (2 m/s). The others: one change each.
-  `bare_*.wav`, A0 to E2 of a Steinway B: a stiffer core, then bare ends (4.1).
+In `artifacts/adr0006/audio/`, each note as it is today and after the change: `A0_ff_all.wav`, also C2, C3, C4, C5 and C7 (6 m/s),
+`A0_mf_all.wav`, `C4_mf_all.wav` (2 m/s); the others one change each; `bare_*.wav`: bare ends (4.1). For Q8 one file in `listen/question8/`.
 
 ## 14. The questions and your answers
 
-You answered all with (a) on 2026-12-23, Q2 after hearing the Prelude with three sets of losses. Its constants fitted two measured pianos
+You answered Q1 to Q7 with (a), as recommended, on 2026-12-23, Q2 after hearing the Prelude with three sets of losses. **Q1.** The stretching
+force at every sample, in the exact form of section 2, for strings and later for drumheads. Retuning at control rate would have left the
+tail's balance off by 3 to 7 dB. **Q2.** The physical loss law with a share for the ends (3.2). Its first constants fitted two measured pianos
 best. On 2026-12-24 you approved those of 3.2 in their place, read from two recorded grands, though by Q2's own yardstick they fit no better
-than (b).
+than the wire's alone. **Q3.** The rod's frequencies: free, and right. **Q4.** All partials below 16 kHz, not 96, and not the 4,800 above that
+nobody can hear. **Q5.** The same correction for the hammer's blow as for the dampers' pull. **Q6.** No force below $10^{-4}\,T_0^2/c$ (2.8).
+**Q7.** Section 11's text and the notes in the older ADRs.
 
-**Q1. Shall the engine compute the stretching force at every sample, in the exact form of section 2, for strings and later for drumheads?**
-(a) Yes, *recommended*: the only form here that keeps the energy exactly and gets both the glide and the exchange right. It brings a factor in
-the mode discretization (2.5), an exception in the port contract (2.9), and section 9's cost. (b) DESIGN.md's retuning at control rate:
-cheaper; most of the glide, but the tail's balance off by 3 to 7 dB. (c) No force: loud notes start on pitch.
-
-**Q2. Shall the physical loss law replace the fitted formula?** (a) Yes, with the wire's own constants and a share for its ends (3.2),
-*recommended*: nearest to two measured pianos. (b) Yes, with the wire's alone: notes ring a little too long. (c) Yes, with the lossy end: they
-die a fifth too soon, and what they have above 1.6 kHz twice too fast. (d) Keep $b_1 + b_2\omega^2$ until milestone 10.
-
-**Q3. Shall the partials have the rod's frequencies?** (a) Yes, *recommended*: free, and right. (b) Keep the thin wire's formula.
-
-**Q4. How many partials?** (a) All below 16 kHz, *recommended*: 22,998 instead of 18,300, 6.8 µs more on one thread and 1.9 on four. (b) At
-most 96, as now. (c) All below 0.45 of the sample rate, as the roadmap has it: 27,788, the last 4,800 of which nobody can hear.
-
-**Q5. Shall the hammer's blow take the same correction as the dampers' pull?** (a) Yes, *recommended*: on average it takes a third off the
-errors in the partials' levels, it saves an eighth of the small steps, and it closes ADR-0005's open question. (b) Leave it as it is.
-
-**Q6. May a string drop the force when it is too soft for it to matter?** (a) Yes, below $10^{-4}\,T_0^2/c$, *recommended*: less than 0.2
-cent, and beats that run a little differently (2.8). (b) Lower, at $10^{-5}$: closer still, but strings stay loud up to nine times as long.
-(c) Never.
-
-**Q7. Shall section 11's text go into DESIGN.md, and its notes into ADR-0001, 0002, 0003 and 0005?** (a) Yes, *recommended*. (b) With changes.
+**Q8, open. Shall each string get what real ones have besides, instead of the table you chose (6)?** (a) Yes, *recommended*: a bass that dies
+away as the recorded ones do, single strings that come alive, the treble's real width, and as much shimmer as now, for the right reason. (b)
+Only what is data, without the angle: the shimmer, not the bass. (c) No.
 
 ## Papers
 
