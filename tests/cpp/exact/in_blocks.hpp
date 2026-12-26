@@ -12,9 +12,6 @@
 // SEE:       gate.hpp (what a candidate is asked for); cluster_blocks.hpp (enter, run, leave); piano.hpp, "In
 //            blocks".
 //
-// Only scenes whose hammers are at rest when a run begins, so far: the blocks cannot take over a hammer in
-// flight (ADR-0017's step 6b).
-
 #include <algorithm>
 #include <utility>
 #include <vector>
@@ -62,9 +59,9 @@ class InBlocks final : public Candidate {
   /// It plays along, so that its keys, pedals and dampers are where the engine's are.
   void lead(const std::vector<Event>& events, int n) override { player_.play(events, n); }
   /// Its own motion gives way to the engine's.
-  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine) override {
+  [[nodiscard]] bool begin(const bdsm::Piano<double>& engine, const std::vector<FeltId>& resting) override {
     if (!player_.ready() || !blocks_of(player_).ready()) return false;
-    felts_ = take_over<dd>(engine).felts();
+    felts_ = take_over<dd>(engine, Order::as_listed, resting).felts();
     stayed_ = 0;
     return blocks_of(player_).enter(engine.cluster());
   }
