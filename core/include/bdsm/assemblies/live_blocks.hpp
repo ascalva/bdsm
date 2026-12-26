@@ -66,7 +66,13 @@
 // speeds from sample to sample instead, which rounds less; here that would cost a tenth of the whole, for
 // rounding that is no worse than the bank's as it is.)
 //
-// What it costs (Apple M2 Pro, one thread, us a sample; bench_live_board.cpp): COSTS.
+// What it costs, on a board of the real one's size (bench_live_board.cpp; Apple M2 Pro, one thread, us a
+// sample; the least of 60 short runs beside other programs, 2026-12-25):
+//
+//                               the pass    the samples    together
+//   without look-ahead            28.6          3.1          32
+//   a block of look-ahead         28.6          6.8          35
+//   ModalBank, sample by sample                             107
 //
 // Not here: the strings, how their ends read the rows, and the keys' own modes above the split
 // (live_board.hpp); the solution of a sample; the threads.
