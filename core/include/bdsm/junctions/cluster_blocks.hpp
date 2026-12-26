@@ -448,8 +448,14 @@ class ClusterBlocks {
       for (int c = 0; c < key.spine.felts(); ++c)
         home.set_contact_compression(felt_of(key, c).contact,
                                      key.spine.compression(c) - felt_of(key, c).held);
-      ModalBank<T>& hammer = *home.banks_[at(key.bank)];
-      hammer.set_state(0, hammer.position(0), key.spine.speed());
+    }
+    // 4. The hammers' speeds. One that was handed back in flight before, and has been caught in here since,
+    //    still has its old one out there.
+    for (int k = 0; k < keys_; ++k) {
+      const Key& key = key_[at(k)];
+      ModalBank<T>& hammer = *holder_of(*cluster_, key.group).banks_[at(key.bank)];
+      const double speed = key.in ? key.spine.speed() : 0.0;
+      if (key.spine.built() && hammer.velocity(0) != speed) hammer.set_state(0, hammer.position(0), speed);
     }
     drop();
   }

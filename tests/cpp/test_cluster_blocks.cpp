@@ -1146,6 +1146,32 @@ TEST_CASE("A piano in blocks hands its hammers back in the middle of a blow", "[
   CHECK(apart(b.board[0], a.board[0]) < 1e-10);
 }
 
+/// And such a hammer, caught when it is in blocks again, is at rest from then on, for whoever asks in there
+/// and out here: the piano holds no more energy than one that never left, and falls asleep when that one
+/// does. (Found on 2026-12-25: the cluster kept the speed that the hammer had had when it was handed back, so
+/// the next stay in blocks sent it off once more, and nobody caught it.)
+TEST_CASE("A hammer handed back in the middle of a blow is caught once", "[blocks][piano]") {
+  bdsm::PianoSpec spec = piano_of({48, 60, 84});
+  spec.sleep_bound_dbfs = -10.0;  // the piano is asleep within a second
+  OwnedPiano plain(spec), p(with_blocks(spec));
+  const std::vector<Event> notes{note_on(3, 48, 30), note_on(5, 60, 20), note_on(9, 84, 30)};
+  const std::vector<Event> off{note_off(0, 48), note_off(0, 60), note_off(0, 84)};
+  for (OwnedPiano* x : {&plain, &p}) {
+    (void)play(*x->piano, notes, 60);
+    (*x)->leave_blocks();
+    (void)play(*x->piano, off, 4000);
+  }
+  REQUIRE(p->in_blocks());
+  for (const int k : {48, 60, 84}) REQUIRE_FALSE(p->in_flight(p->key_of(k)));
+  CHECK(std::fabs(p->energy() / plain->energy() - 1.0) < 1e-6);
+  p->leave_blocks();
+  for (const int k : {48, 60, 84}) CHECK(p->hammer(p->key_of(k)).velocity(0) == 0.0);
+  CHECK(std::fabs(p->energy() / plain->energy() - 1.0) < 1e-6);
+  for (OwnedPiano* x : {&plain, &p}) (void)play(*x->piano, {}, 44000);
+  CHECK(plain->asleep());
+  CHECK(p->asleep());
+}
+
 /// clear() and reset() wherever in a block, with a hammer in flight or without; after a reset the same notes
 /// give the same bits, and after a clear() a note between two control ticks finds the piano in blocks. And
 /// it falls asleep and wakes like any other, in blocks from the first note on.
