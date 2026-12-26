@@ -1035,9 +1035,11 @@ class BlockKey {
   // Queries
   // ---------------------------------------------------------------------------------------------------------
 
-  /// Unison strings (0 until init), strings as the engine counts them, and the rows that they stand on.
+  /// The unison strings, each with a felt of the hammer; 0 until init.
   [[nodiscard]] int felts() const noexcept BDSM_NONBLOCKING { return felts_; }
+  /// The strings as the engine counts them: every direction of motion is one.
   [[nodiscard]] int strings() const noexcept BDSM_NONBLOCKING { return felts_ * kDirections; }
+  /// The rows of the bridge that they stand on.
   [[nodiscard]] int rows() const noexcept BDSM_NONBLOCKING { return rows_; }
   /// build() has succeeded since the last init().
   [[nodiscard]] bool built() const noexcept { return built_; }
@@ -1045,8 +1047,9 @@ class BlockKey {
   [[nodiscard]] bool thrown() const noexcept BDSM_NONBLOCKING { return thrown_; }
   /// Its speed, positive towards the strings [m/s].
   [[nodiscard]] double speed() const noexcept BDSM_NONBLOCKING { return speed_; }
-  /// Its kinetic energy [J], and what it would have at a speed of v [m/s].
+  /// Its kinetic energy [J].
   [[nodiscard]] double kinetic() const noexcept BDSM_NONBLOCKING { return kinetic(speed_); }
+  /// What that would be at a speed of v [m/s].
   [[nodiscard]] double kinetic(double v) const noexcept BDSM_NONBLOCKING {
     return half_ / y0_ * v * v;  // m = tau / y0
   }
@@ -1057,21 +1060,25 @@ class BlockKey {
       if (felt_[at(c)].reached) e += law_.law().potential(felt_[at(c)].d);
     return e;
   }
-  /// Of a sample m that has gone through before<true>(): what hammer and felts held at its start and at its
-  /// end, and what the felts took in it [J].
+  /// stored() at the start of sample m, which has gone through before<true>() [J].
   [[nodiscard]] double held_before(int m) const noexcept BDSM_NONBLOCKING { return held_before_[at(m)]; }
+  /// The same at that sample's end.
   [[nodiscard]] double held_after(int m) const noexcept BDSM_NONBLOCKING { return held_after_[at(m)]; }
+  /// What the felts took in that sample [J].
   [[nodiscard]] double felts_took(int m) const noexcept BDSM_NONBLOCKING { return felts_took_[at(m)]; }
-  /// Felt c's compression now [m], negative for a gap; its mean force over the last sample [N].
+  /// Felt c's compression now [m], negative for a gap.
   [[nodiscard]] double compression(int c) const noexcept BDSM_NONBLOCKING { return felt_[at(c)].d; }
+  /// Felt c's mean force over the last sample [N].
   [[nodiscard]] double force(int c) const noexcept BDSM_NONBLOCKING { return felt_[at(c)].mean; }
-  /// Since init(): evaluations of the felts' law; small steps that needed the slower way (solve_felts); and
-  /// those whose forces were not found within its rounds.
+  /// How often the felts' law has been evaluated since init().
   [[nodiscard]] std::uint64_t evaluations() const noexcept BDSM_NONBLOCKING { return evaluations_; }
+  /// The small steps since then that needed the slower way (solve_felts).
   [[nodiscard]] std::uint64_t careful() const noexcept BDSM_NONBLOCKING { return careful_; }
+  /// And those whose forces were not found within its rounds.
   [[nodiscard]] std::uint64_t misses() const noexcept BDSM_NONBLOCKING { return misses_; }
 
  private:
+  /// A container's index from an int that is not negative.
   static constexpr std::size_t at(int i) noexcept BDSM_NONBLOCKING { return static_cast<std::size_t>(i); }
 
   /// The hammer's felt on one unison string.

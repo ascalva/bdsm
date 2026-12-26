@@ -232,24 +232,29 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
 /// Results that a short sum forms at once.
 inline constexpr int kSumBlock = 8;
 
-/// Which row a short sum reads for place p and source q. Of a table that is the same both ways, one row for
-/// each pair of places (touch_pair):
+// Which row a short sum reads for place p and source q: four small types, of which it takes one.
+
+/// Of a table that is the same both ways, with one row for each pair of places (touch_pair).
 struct RowByPair {
+  /// The row of p and q.
   static constexpr int of(int p, int q) noexcept BDSM_NONBLOCKING {
     return p < q ? touch_pair(p, q) : touch_pair(q, p);
   }
 };
-/// of a table with a row for each place and each of Q sources, place by place:
+/// Of a table with a row for each place and each of Q sources, place by place.
 template <int Q>
 struct RowBySquare {
+  /// The row of p and q.
   static constexpr int of(int p, int q) noexcept BDSM_NONBLOCKING { return p * Q + q; }
 };
-/// of one with a row for each place, for the one source that there is:
+/// Of one with a row for each place, for the one source that there is.
 struct RowByPlace {
+  /// The row of p.
   static constexpr int of(int p, int /*q*/) noexcept BDSM_NONBLOCKING { return p; }
 };
-/// and of one with a row for each source, for the one place.
+/// Of one with a row for each source, for the one place.
 struct RowBySource {
+  /// The row of q.
   static constexpr int of(int /*p*/, int q) noexcept BDSM_NONBLOCKING { return q; }
 };
 
