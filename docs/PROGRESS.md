@@ -192,7 +192,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The Steinway B gets its computed soundboard (ADR-0010, question 2; your decision of 26 December) — PR #PRNUMBER
+### The Steinway B gets its computed soundboard (ADR-0010, question 2; your decision of 26 December) — PR #119
 
 You compared two passages of music on the plate and on the computed board that is scaled to the Steinway B, and chose the computed one. It
 is the piano's soundboard from now on. What this entry brings is the board as a file of numbers in the repository, and two mends in the tool
@@ -219,7 +219,7 @@ to that: from 300 Hz to 1.5 kHz it has 0.77 of the concert grand's modes, where 
 **What it still lacks.** With strings and air its lowest mode lies at 69 Hz, the recorded B's at 80: low chords ring below 75 Hz where the
 real piano is nearly silent. A real board is slightly arched, ours is flat, and an arch stiffens the lowest modes most. That is tried next.
 
-**Tests:** 104 for the tables, the search, the elements and the two pianos' files, all passed. No engine code changes, so no benchmark.
+**Tests:** the tool has 189, all passed; a dozen of them are new or changed for this. No engine code changes, so no benchmark.
 
 ### The microphones that one plays with, in the core, and the tool that makes their files (ADR-0007, section 13) — PR #103, #100
 
