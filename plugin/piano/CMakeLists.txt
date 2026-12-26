@@ -6,3 +6,8 @@ bdsm_add_plugin(BdsmPiano
   DESCRIPTION "Physical-modeling piano"
   KIND instrument
   SOURCES piano_plugin.cpp)
+# The instrument in it (BDSM_PIANO_ENGINE, the top-level CMakeLists.txt). Public: piano_plugin.hpp names its type, and
+# the tests, which read that header too, must see the same one.
+if(BDSM_PIANO_ENGINE STREQUAL "grand")
+  target_compile_definitions(BdsmPiano PUBLIC BDSM_PIANO_GRAND=1)
+endif()
