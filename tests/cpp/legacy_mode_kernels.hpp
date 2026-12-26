@@ -221,7 +221,7 @@ BDSM_ALWAYS_INLINE void step_modes(
     [[maybe_unused]] const T* BDSM_RESTRICT xp, [[maybe_unused]] const T* BDSM_RESTRICT ep, T h,
     double* BDSM_RESTRICT out_end, double* BDSM_RESTRICT out_next) noexcept BDSM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
-  static_assert(P <= 3, "the fused pass serves one to three ports");
+  static_assert(P <= 4, "the fused pass serves one to four ports");
   const T* BDSM_RESTRICT w[P];
   T x[P];
   T e[P];

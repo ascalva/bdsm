@@ -71,7 +71,7 @@
 // whether the multiply-add fuses or not (test_mode_ranges.cpp's flushed_end and flushed_free), which under
 // flush-to-zero give, on every target: end flows of -0 over the own modes and on 8 whole chunks, made +0
 // by the padding (Config::flushed_lanes: two steps with no effort); next free sums of -0, padded or not
-// (Config::flushed_next, one to three ports: the same steps); and, after a flow_now of -0, a free flow of
+// (Config::flushed_next: the same steps); and, after a flow_now of -0, a free flow of
 // beta of -0 from a free sum with a known effort over the own modes and on 8 whole chunks, made +0 by the
 // padding (Config::flushed_known, two to four ports: one step). So every path the units' sums reach holds
 // values of -0 that a unit could lose (check_set counts them).
@@ -204,7 +204,7 @@ enum class Config {
   /// on the end flows: under flush-to-zero only the padding's +0 makes the padded end flows +0, on
   /// every target, and on 8 whole chunks they are -0 on every form
   flushed_lanes,
-  /// the same on the next free sums (one to three ports): -0 under flush-to-zero, padded or not
+  /// the same on the next free sums: -0 under flush-to-zero, padded or not
   flushed_next,
   /// the same on the free sums with a known effort (two to four ports), with beta's flow_now -0: under
   /// flush-to-zero only the padding's +0 makes the padded segment's free flow of beta +0
@@ -227,7 +227,7 @@ std::vector<Step> scenario(Config cfg) {
   if (cfg == Config::flushed_lanes || cfg == Config::flushed_next) {
     // No effort: the first step's end flows (flushed_lanes) or next free sums (flushed_next) are the
     // witness (construct_flushed); the second's free pass takes the sums the fused apply precomputed
-    // (one to three ports).
+    //.
     add(Step{});
     add(Step{});
     return s;
@@ -251,7 +251,7 @@ std::vector<Step> scenario(Config cfg) {
     }
     add(k);
     add(k);
-    add(Step{});  // no effort: precomputed with one to three ports
+    add(Step{});  // no effort: precomputed
     Step e_only;
     for (double& v : e_only.e) v = 1.0;
     add(e_only);
@@ -473,7 +473,7 @@ void construct_negative_zeros(bdsm::CBString<T>& str) {
 ///     flush-to-zero flushes it to -0 whether the multiply-add fuses or not; the later modes add
 ///     +0 x (-1.5 min) = -0, and an inert slot +0 x +0 = +0. So the padded end flows are +0, those
 ///     of the own modes (per bank, or on 8 whole chunks) -0;
-///   Config::flushed_next, v = -12, 12.5, 12 (one to three ports): the fused apply's v+ = v / 2 and
+///   Config::flushed_next, v = -12, 12.5, 12: the fused apply's v+ = v / 2 and
 ///     next increment -v+ / 2, 3 min, -3.125 min, -3 min, so each lane of the next free sums adds
 ///     3 min, then -3.125 min, a sum of -0.125 min flushed to -0 fused or not, then +0 x (-3 min) =
 ///     -0; an inert slot adds +0 x -0 = -0, so next_free is -0, padded or not.
@@ -849,7 +849,7 @@ struct Tally {
   // the -0 (a sum plus +0.0) differs; with IEEE subnormals these values are subnormal, not zero.
   long flushed_end_run = 0;   ///< end flows of -0 on the layout forms (the run path's sums)
   long flushed_end_bank = 0;  ///< end flows of -0 per bank (the bank's sums, with or without the tail)
-  long flushed_next = 0;      ///< next free sums of -0 (next_free; the layout forms, one to three ports)
+  long flushed_next = 0;      ///< next free sums of -0 (next_free; the layout forms)
   long flushed_free = 0;      ///< free flows of -0 (a free sum of -0 after a flow_now of -0)
   /// free passes on a padded segment whose free flow of beta the padding's +0 made +0 after a
   /// flow_now of -0 (Config::flushed_known): a free port-range unit that skipped the padding (M23 in
@@ -929,7 +929,7 @@ void note_free(const Rig<T, P>& r, const Step& st, Tally& t) {
     finite = finite && std::isfinite(static_cast<T>(x));
     finite_double = finite_double && std::isfinite(x);
   }
-  if (P <= 3 && !st.audit && !has_ext && r.layout.segment_fresh(Rig<T, P>::kSplit)) {
+  if (!st.audit && !has_ext && r.layout.segment_fresh(Rig<T, P>::kSplit)) {
     ++t.precomputed;
     if (dv_is_stale(r)) ++t.stale_dv;
   }
@@ -940,26 +940,23 @@ void note_free(const Rig<T, P>& r, const Step& st, Tally& t) {
 }
 
 /// The reference's apply as apply_run decides it, counted after it ran (layout forms, from the rows it
-/// kept): whole in the first unit when audited, or with an effort not finite in T (x or e fused, e
-/// with four ports), and whether only the test in T takes it (not audited, and the same test on the
-/// doubles would split it).
+/// kept): whole in the first unit when audited, or with an effort not finite in T (x or e), and whether only
+/// the test in T takes it (not audited, and the same test on the doubles would split it).
 template <class T, int P>
 void note_apply(const Rig<T, P>& r, const Step& st, Tally& t) {
   const bdsm::ModalBank<T>& b = r.split().bank();
-  bool has_e = false;
   bool finite_e = true;
   bool finite_x = true;
   bool finite_e_double = true;
   bool finite_x_double = true;
   for (int a = 0; a < P; ++a) {
-    has_e = has_e || b.solved_effort(a) != 0.0;
     finite_e = finite_e && std::isfinite(static_cast<T>(b.solved_effort(a)));
     finite_x = finite_x && std::isfinite(static_cast<T>(b.external_effort(a)));
     finite_e_double = finite_e_double && std::isfinite(b.solved_effort(a));
     finite_x_double = finite_x_double && std::isfinite(b.external_effort(a));
   }
-  const bool whole_T = P <= 3 ? (!finite_x || !finite_e) : (has_e && !finite_e);
-  const bool whole_double = P <= 3 ? (!finite_x_double || !finite_e_double) : (has_e && !finite_e_double);
+  const bool whole_T = !finite_x || !finite_e;
+  const bool whole_double = !finite_x_double || !finite_e_double;
   if (st.audit || whole_T) ++t.whole_apply;
   if (!st.audit && whole_T && !whole_double) ++t.whole_apply_T[P];
 }
@@ -1142,7 +1139,7 @@ void check_ports(Set set, Tally& t) {
       check_form<T, P>(Form::layout, Config::flushed_lanes, n, some, t);
       check_form<T, P>(Form::bank_blocked, Config::flushed_lanes, n, some, t);
       check_form<T, P>(Form::bank_contig, Config::flushed_lanes, contig, some, t);
-      if constexpr (P <= 3) check_form<T, P>(Form::layout, Config::flushed_next, n, some, t);
+      check_form<T, P>(Form::layout, Config::flushed_next, n, some, t);
       if constexpr (P >= 2) {
         check_form<T, P>(Form::layout, Config::flushed_known, n, some, t);
         check_form<T, P>(Form::bank_blocked, Config::flushed_known, n, some, t);
@@ -1195,13 +1192,13 @@ void check_set(Set set, const char* section) {
   // partitions: 15), a rig of every port count runs 4 x 15 + 124 x 4 + 3 x 15 + 2 x 4 with every mode
   // partition and 5 x 15 + 8 x 4 with some. every: 6 rigs with every mode partition (the designed
   // modes and the constructed lanes of -0, on 3 forms), and 2 of one to three ports (the same two on
-  // the layout whose rows are wider: 4 x 7 + 124 x 3 + 3 x 7 + 2 x 3), and, with some, 9 of every
-  // port count (the constructed lanes on 8 whole chunks, the end lanes that flush to -0 on 6 rigs), 2
-  // of one to three ports (the next lanes: 5 x 7 + 8 x 3) and 6 of two to four (the free lanes with a
+  // the layout whose rows are wider: 4 x 7 + 124 x 3 + 3 x 7 + 2 x 3), and, with some, 11 of every
+  // port count (the constructed lanes on 8 whole chunks, the end lanes that flush to -0 on 6 rigs, the
+  // next lanes on 2) and 6 of two to four (the free lanes with a
   // known effort: 5 x 14 + 8 x 3); random: 3 rigs with some.
   if (set == Set::every)
     CHECK(t.runs == (4L * 15 + 124 * 4 + 3 * 15 + 2 * 4) * 6 + (4L * 7 + 124 * 3 + 3 * 7 + 2 * 3) * 2 +
-                        (5L * 15 + 8 * 4) * 9 + (5L * 7 + 8 * 3) * 2 + (5L * 14 + 8 * 3) * 6);
+                        (5L * 15 + 8 * 4) * 11 + (5L * 14 + 8 * 3) * 6);
   if (set == Set::random) CHECK(t.runs == (5L * 15 + 8 * 4) * 3);
   CHECK(t.precomputed > 0);
   CHECK(t.stale_dv > 0);
