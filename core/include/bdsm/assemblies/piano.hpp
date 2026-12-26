@@ -167,20 +167,24 @@
 // In blocks (PianoSpec::blocks, off by default; ADR-0017). A string that no hammer strikes meets nothing but
 // the bridge and its damper, and then it can be taken 16 samples at a time. That costs a quarter of the step
 // above while all strings ring, and less than half of it with every damper down. Where the spec asks for it
-// the piano keeps the strings' and the board's tables for that (blocks_, board_blocks_), and plays a control
-// tick in blocks when it is calm: no hammer in flight, no damper to be moved, nobody recording a key or an
-// energy, no audit, no jobs.
+// the piano keeps the strings' and the board's tables for that (blocks_, board_blocks_), and goes in blocks
+// while no hammer is in flight:
 //
-//   the first calm tick        the motion goes from the cluster into the tables (ClusterBlocks::enter)
-//   every calm tick            two blocks; after each of their samples the network and the mics, as ever
-//   any other                  it goes back (leave_blocks), and the step goes on where the blocks stopped
+//   a control tick with no hammer in flight   the motion goes from the cluster into the tables
+//                                             (ClusterBlocks::enter)
+//   every sample                              the blocks' own; then the network and the mics, as ever
+//   a control tick                            the dampers' new strengths, for the block that begins there
+//   a throw                                   the motion goes back (leave_blocks), and the step goes on where
+//                                             the blocks stopped, at any sample
 //
-// It is the same step, rounded in another order: a render in blocks differs from one without in its last
-// digits. (So, for now, do two renders in blocks whose buffers cut the ticks in different places, because a
-// tick that comes in two pieces goes sample by sample. ADR-0017's step 6a lets a block stop where a buffer
-// ends, and then buffers change no bit again.) Between two such ticks the cluster's parts hold an earlier
-// motion, not the present one. energy() and string_energy() know that; whoever wants to read a string or the
-// board itself asks for leave_blocks() first.
+// Two blocks make a tick, so what a tick changes changes between blocks; and a buffer may end inside one. So
+// the output still does not depend on how the stream is split, nor on whether anybody audits or records it.
+// It is the same step, rounded in another order: a render in blocks differs in its last digits from one
+// without. A piano with an executor does not go in blocks yet (ADR-0017's step 8).
+//
+// While it goes in blocks the cluster's parts hold an earlier motion, not the present one, and the cluster's
+// last_audit() an earlier step. energy(), string_energy(), key_energy(), the recordings and the books know
+// that; whoever wants to read a string or the board itself asks for leave_blocks() first.
 //
 // Not here: what a string, a felt, a damper or the board is (the files above); the parameters a host moves
 // while playing, smoothed (the engine facade's instrument, step A9; the bound that sleep is decided by takes
@@ -486,11 +490,13 @@ class Piano {
 
   /// The motion back from the blocks into the strings' and the board's own banks, where string(), bridge()
   /// and cluster() show it; the piano does so by itself when it has to, and goes in blocks again at the next
-  /// calm tick. Between two process() calls. Nothing if it is there already. O(partials).
+  /// tick without a hammer in flight. Between two process() calls, at any sample. Nothing if it is there
+  /// already. O(partials), inside a block times the samples since its start.
   void leave_blocks() noexcept BDSM_NONBLOCKING {
     if (!blocks_.inside()) return;
     blocks_.leave();
-    board_.prime_radiation();  // the mics' memory of the board's last speeds
+    board_.prime_radiation();             // the mics' memory of the board's last speeds
+    (void)cluster_.apply_host_updates();  // the dampers that have moved in blocks, which the ticks staged
   }
 
   // =========================================================================================================
@@ -1303,11 +1309,22 @@ class Piano {
     for (int d = 0; d < n; ++d) {
       const int k = spec_.control.damper_key[d] - kLowestNote;
       (void)dampers_.set_engagement(d, held_[k] ? 0.0 : f.engagement[d]);
+      if (blocks_.inside()) set_felts_in_blocks(d, k);
     }
     if (has_case_ && spec_.pedal_lyre) land_pedals(f);
     if (!asleep_ && spec_.sleep && --look_in_ <= 0) look();
     // No step commits what a sleeping piano's dampers were given, from the tick on at which it falls asleep.
     if (asleep_) (void)cluster_.apply_host_updates();
+  }
+
+  /// Damper d's strength as the driver now has it, on the strings of its key k, for the block that begins at
+  /// this tick. (The cluster has it staged, and takes it when the motion comes back: leave_blocks.)
+  void set_felts_in_blocks(int d, int k) noexcept BDSM_NONBLOCKING {
+    for (int i = 0; i < unison(k); ++i)
+      for (int pol = 0; pol < kPolarizations; ++pol) {
+        const int s = keys_[k].string[i][pol];
+        (void)blocks_.set_damper(s, dampers_.engagement(d) * dampers_.full(s));
+      }
   }
 
   /// Whether what the piano holds can still be heard (piano_sleep.hpp), and if two looks in a row said no,
@@ -1447,10 +1464,7 @@ class Piano {
   void play(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
             int count) noexcept BDSM_NONBLOCKING {
     int s = 0;
-    if (blocks_.ready()) {
-      if (!Audit && calm(tel, count) && play_blocks(mix, tel, offset)) return;
-      leave_blocks();
-    }
+    if (blocks_.ready() && goes_in_blocks()) return play_blocks<Audit>(mix, tel, offset, count);
     if (executor_bound()) {
       hooks_.tel = tel;
       hooks_.mix = mix;
@@ -1476,29 +1490,42 @@ class Piano {
       }
     }
   }
-  /// Whether the next `count` samples may go in blocks: a whole control tick in which nothing strikes a
-  /// string or moves a damper, and nobody asks for what only the step by itself can tell.
-  [[nodiscard]] bool calm(const PianoTelemetry* tel, int count) const noexcept BDSM_NONBLOCKING {
-    if (count != kControlPeriod || samples_to_tick(cluster_.sample_time()) != kControlPeriod) return false;
-    if ((in_flight_[0] | in_flight_[1]) != 0 || cluster_.staged_strings() > 0 || executor_bound())
+  /// Whether the next samples go in blocks. It is decided at control ticks alone, and the motion goes in
+  /// there if no hammer is in flight; it comes back with the next throw (note_on), or here when an executor
+  /// has been bound.
+  bool goes_in_blocks() noexcept BDSM_NONBLOCKING {
+    if (executor_bound()) {
+      leave_blocks();
       return false;
-    return tel == nullptr ||
-           (key_of(tel->note) < 0 && tel->energy == nullptr && tel->balance_error == nullptr);
+    }
+    if (blocks_.inside()) return true;
+    if (samples_to_tick(cluster_.sample_time()) != kControlPeriod || (in_flight_[0] | in_flight_[1]) != 0)
+      return false;
+    (void)cluster_.apply_host_updates();  // the dampers as this tick has set them, which enter() reads
+    return blocks_.enter();
   }
-  /// A calm control tick in blocks (the overview's "In blocks"), into `mix` [Pa]. False if the motion cannot
-  /// be taken over.
-  bool play_blocks(double (*mix)[kControlPeriod], const PianoTelemetry* tel,
-                   int offset) noexcept BDSM_NONBLOCKING {
-    if (!blocks_.inside() && !blocks_.enter()) return false;
-    for (int first = 0; first < kControlPeriod; first += Blocks::kBlock)
-      blocks_.run([&](int m) noexcept BDSM_NONBLOCKING {
-        step_network<false>(board_blocks_.element_drive());
-        double p[kMaxBoardMics] = {};
-        for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
-        mix_sample(p, mix, first + m, tel, offset + first + m);
-      });
-    cluster_.set_sample_time(cluster_.sample_time() + kControlPeriod);
-    return true;
+  /// `count` samples in blocks (the overview's "In blocks"), into `mix` [Pa].
+  template <bool Audit>
+  void play_blocks(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
+                   int count) noexcept BDSM_NONBLOCKING {
+    blocks_.template run<Audit>(count, [&](int s) noexcept BDSM_NONBLOCKING {
+      [[maybe_unused]] double fdn0 = 0.0;
+      if constexpr (Audit) fdn0 = network_energy();
+      step_network<Audit>(board_blocks_.element_drive());
+      double p[kMaxBoardMics] = {};
+      for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
+      mix_sample(p, mix, s, tel, offset + s);
+      [[maybe_unused]] double error = 0.0;
+      if constexpr (Audit) {
+        const ClusterBlocksAudit& a = blocks_.last_audit();
+        error = balance(a.before + fdn0, a.after + network_energy(), 0.0, a.step, network_audit());
+      }
+      if (tel != nullptr) {
+        record_key(*tel, offset + s);
+        record_step(*tel, offset + s, tel->energy != nullptr ? energy() : 0.0, error);
+      }
+    });
+    cluster_.set_sample_time(cluster_.sample_time() + count);
   }
   /// The same of a piano asleep: nothing to hear, and the cluster's clock kept.
   void sleep_through(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
@@ -1643,6 +1670,11 @@ class Piano {
       double force = 0.0;
       double d = -std::numeric_limits<double>::infinity();
       for (int i = 0; i < unison(k); ++i) {
+        if (blocks_.inside()) {  // every felt is open, and the cluster does not know by how much
+          d = std::fmax(d, blocks_.compression(contact_cluster(k), keys_[k].contact[i]) +
+                               (keys_[k].away[i] ? kAwayM : 0.0));
+          continue;
+        }
         const ContactState& cs = contact_cluster(k).contact_state(keys_[k].contact[i]);
         force += substepped(k) ? groups_[k].mean_force(keys_[k].contact[i]) : cs.force;
         d = std::fmax(d,
@@ -1653,7 +1685,12 @@ class Piano {
     }
     if (t.hammer_velocity != nullptr) t.hammer_velocity[at] = hammers_[k].velocity(0);
     if (t.key_energy != nullptr) t.key_energy[at] = key_energy(k);
-    if (t.pickup != nullptr) t.pickup[at] = spec_.pickups ? string(k, 0, 0).flow_end(1) : 0.0;
+    if (t.pickup != nullptr) t.pickup[at] = spec_.pickups ? pickup_speed(k) : 0.0;
+  }
+
+  /// The speed of key k's first string at its pickup [m/s].
+  [[nodiscard]] double pickup_speed(int k) const noexcept BDSM_NONBLOCKING {
+    return blocks_.inside() ? blocks_.port_speed(string_index(k, 0, 0), 1) : string(k, 0, 0).flow_end(1);
   }
 
   // =========================================================================================================
