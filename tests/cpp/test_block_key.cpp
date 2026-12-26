@@ -24,6 +24,7 @@
 //   a hammer that is taken away too early, or stays too long     "a hammer that comes back"
 //   what enters the strings is not what the hammer lost          "an audited block balances"
 //   the state inside a block, when somebody asks for it          "a block that ends early"
+//   what is left of a block that nobody closes                   "a dropped block leaves nothing behind"
 //   a sum whose order depends on the vectors' width              "the same bits at width 1"
 
 #include <algorithm>
@@ -124,6 +125,7 @@ struct OneKey {
   Key key;
   std::array<std::array<double, static_cast<std::size_t>(B)>, 2> moves{};
   std::array<double, 2> places{}, speeds{};  ///< of the rows, at the block's start
+  bool by_hand = false;                      ///< a sample's moves are handed to the key, not read in `moves`
 
   explicit OneKey(int note) : k(note - bdsm::PianoSpec::kLowestNote) {
     const bdsm::Piano<double>& piano = workshop();
@@ -169,6 +171,14 @@ struct OneKey {
     std::normal_distribution<double> d(0.0, 2e-4);
     for (auto& row : moves)
       for (double& x : row) x = d(rng);
+  }
+  /// Sample m of the block after the bridge. By hand, `moves` has no number for it until that is over.
+  void after(int m) {
+    if (!by_hand) return key.after(m);
+    const std::array<double, 2> now{moves[0][at(m)], moves[1][at(m)]};
+    for (auto& row : moves) row[at(m)] = std::numeric_limits<double>::quiet_NaN();
+    key.after(m, now.data());
+    for (std::size_t r = 0; r < 2; ++r) moves[r][at(m)] = now[r];
   }
   /// The rows after the first `samples` of these moves.
   void go_on(int samples = B) {
@@ -494,7 +504,7 @@ struct Story {
         }
         one.key.template before<Audit>(m);
         sample(m, k * B + m);
-        one.key.after(m);
+        one.after(m);
         if (one.key.clear(1e-3)) (void)one.key.stop();
       }
       ended(k);
@@ -650,6 +660,50 @@ TEMPLATE_TEST_CASE("keys in blocks: a block that ends early", "[blocks]", Eight,
   }
   std::printf("[blocks] B = %d, blocks that end early: off by %.1e of the largest\n", B, worst);
   CHECK(worst < 1e-12);
+}
+
+// Claim: a key whose block is dropped in its middle, its hammer in the air, as when the piano is reset, plays
+// after that as a new one does, to the bit; and it makes no difference whether it reads a sample's moves
+// where follow() said or is handed them. Method: the workshop's keys through the story, new ones and dropped
+// ones; the dropped ones' dampers lie on their strings from the story's first block on, which a string that
+// still stood in its old block would refuse.
+TEMPLATE_TEST_CASE("keys in blocks: a dropped block leaves nothing behind", "[blocks]", Eight, Sixteen) {
+  constexpr int B = TestType::B;
+  for (const int note : kWorkshop) {
+    INFO("note " << note);
+    std::vector<double> all[2];
+    for (const bool dropped : {false, true}) {
+      OneKey<B> one(note);
+      if (dropped) {
+        std::mt19937_64 other(37);
+        const std::array<double, 3> gaps{-1e-3, -2e-3, -1e-3};
+        one.stir(other);
+        one.draw(other);
+        one.key.enter(one.places.data(), one.speeds.data(), gaps.data());
+        one.key.strike(5.0);
+        for (int m = 0; m < B / 2 + 1; ++m) one.key.before(m), one.key.after(m);
+        REQUIRE(one.key.compression(0) > 0.0);
+        if (one.full > 0.0) REQUIRE(one.key.set_strength(0, 0, one.full) == Status::not_ready);
+        for (int s = 0; s < one.key.strings(); ++s) one.key.string(s / 2, s % 2).abandon();
+      }
+      one.by_hand = dropped;
+      std::mt19937_64 rng(31);
+      Story<B>::template play<false>(
+          one, rng,
+          [&](int m, int) {
+            for (int r = 0; r < 2; ++r) all[dropped].push_back(one.key.push(r, m));
+            for (int c = 0; c < one.key.felts(); ++c)
+              all[dropped].push_back(one.key.force(c)), all[dropped].push_back(one.key.compression(c));
+          },
+          [&](int) { one.key.close(); });
+      for (int s = 0; s < one.key.strings(); ++s) {
+        const auto& x = one.key.string(s / 2, s % 2);
+        for (int n = 0; n < x.partials(); ++n) all[dropped].push_back(x.position(n));
+      }
+    }
+    CHECK(std::all_of(all[0].begin(), all[0].end(), [](double x) { return std::isfinite(x); }));
+    CHECK((all[0] == all[1]));
+  }
 }
 
 // Claim: a build gives the same bits at every vector width. Method: the workshop's keys through the story at
