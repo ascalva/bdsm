@@ -89,7 +89,8 @@ class SymmetricStrips {
   template <int V>
   void add(int s, const double* m, const double* const* e, double* const* y) const noexcept BDSM_NONBLOCKING {
     static_assert(V == 1 || V == 2);
-    by_width(s, [&]<int W>(std::integral_constant<int, W>) noexcept BDSM_NONBLOCKING { strip<V, W>(s, m, e, y); });
+    by_width(
+        s, [&]<int W>(std::integral_constant<int, W>) noexcept BDSM_NONBLOCKING { strip<V, W>(s, m, e, y); });
   }
 
   /// The end of a product, when every strip is in y: x[i] += near_i + far_i of strip after strip.
@@ -130,7 +131,8 @@ class SymmetricStrips {
 
   /// add() for a strip of W rows.
   template <int V, int W>
-  void strip(int s, const double* m, const double* const* e, double* const* y) const noexcept BDSM_NONBLOCKING {
+  void strip(int s, const double* m, const double* const* e,
+             double* const* y) const noexcept BDSM_NONBLOCKING {
     constexpr int J = W / kW, L = kLane / kW;
     const int left = s * kStrip;
     const double* BDSM_RESTRICT k = m + start_of(s);
@@ -183,7 +185,8 @@ class SymmetricStrips {
       BDSM_SIMD_UNROLL
       for (int n = 0; n < J; ++n) sum[n] = simd::add(sum[n], Vec::load(far + n * kW));
     }
-    for (int n = 0; n < J; ++n) simd::store(x + left + n * kW, simd::add(Vec::load(x + left + n * kW), sum[n]));
+    for (int n = 0; n < J; ++n)
+      simd::store(x + left + n * kW, simd::add(Vec::load(x + left + n * kW), sum[n]));
   }
 
   int rows_ = 0;

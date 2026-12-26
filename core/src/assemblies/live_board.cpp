@@ -105,17 +105,19 @@ const char* LiveBoard::invalid_bands(const ModeTable& t, std::size_t modes) noex
   if (bands < 1 || bands > static_cast<std::size_t>(kMostBands) || !first.is(bands + 1, 1))
     return "band.first_mode";
   if (first.number(0) != 0.0 || first.number(bands) != static_cast<double>(modes)) return "band.first_mode";
+  for (std::size_t b = 0; b < bands; ++b)
+    if (!(first.number(b + 1) > first.number(b)) || first.number(b) != std::floor(first.number(b)))
+      return "band.first_mode";
   if (count.first == nullptr || count.numbers || count.rows != bands || count.cols != kRuns)
     return "band.patterns";
   for (std::size_t b = 0; b < bands; ++b) {
-    const double begin = first.number(b), end = first.number(b + 1);
-    if (!(end > begin) || end != std::floor(end)) return "band.first_mode";
     std::size_t patterns = 0;
     for (std::size_t k = 0; k < kRuns; ++k) patterns += count.byte(b * kRuns + k);
     if (patterns < 1) return "band.patterns";
     const int name = static_cast<int>(b);
     const TableArray g = t.find(Name(name, "weight").view()), p = t.find(Name(name, "row_weight").view());
-    if (!g.is(static_cast<std::size_t>(end - begin), patterns) || !finite(g)) return "band<b>.weight";
+    const auto in_band = static_cast<std::size_t>(first.number(b + 1) - first.number(b));
+    if (!g.is(in_band, patterns) || !finite(g)) return "band<b>.weight";
     if (!p.is(rb.rows, patterns) || !finite(p)) return "band<b>.row_weight";
     // A pattern moves the rows of its own run only: the first count[0] patterns those of run 0, and so on.
     for (std::size_t r = 0; r < rb.rows; ++r)
@@ -175,7 +177,8 @@ Status LiveBoard::init(Arena& arena, const ModeTable& t, double fs) noexcept {
     x.modes = static_cast<int>(first.number(b + 1)) - x.first;
     x.patterns = static_cast<int>(t.find(Name(static_cast<int>(b), "weight").view()).cols);
     x.start = weights, x.rows = patterns * at(rows_);
-    weights += at(x.modes) * at(x.patterns), patterns += at(x.patterns), most = std::max(most, at(x.patterns));
+    weights += at(x.modes) * at(x.patterns), patterns += at(x.patterns),
+        most = std::max(most, at(x.patterns));
   }
   pattern_weight_ = arena.alloc<double>(weights);
   row_weight_ = arena.alloc<double>(patterns * at(rows_));

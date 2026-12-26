@@ -332,16 +332,16 @@ class LiveBoard {
   Status take_own(const ModeTable& t) noexcept;
   Status add_give(const ModeTable& t) noexcept;
 
-  std::span<ModeCoeffs> mode_;             ///< per mode below the split
-  std::span<double> more_;                 ///< per mode: what it gives too much at rest, for a weight of 1 [m/N]
-  std::span<Band> band_;                   ///< per band
-  std::span<double> pattern_weight_;       ///< band after band: [modes][patterns]
-  std::span<double> row_weight_;           ///< band after band: [rows][patterns]
-  std::span<double> point_weight_;         ///< run after run: [points][rows]
-  std::span<ReadsFour> end_reads_;         ///< [2 S]
-  std::span<ModeCoeffs> own_;              ///< per own mode: the broad ones, then the give modes
-  std::span<double> own_weight_;           ///< [2 S][own modes]
-  std::span<double> own_mic_;              ///< [mics][directions][keys][own modes] [Pa s^2/m]
+  std::span<ModeCoeffs> mode_;        ///< per mode below the split
+  std::span<double> more_;            ///< per mode: what it gives too much at rest, for a weight of 1 [m/N]
+  std::span<Band> band_;              ///< per band
+  std::span<double> pattern_weight_;  ///< band after band: [modes][patterns]
+  std::span<double> row_weight_;      ///< band after band: [rows][patterns]
+  std::span<double> point_weight_;    ///< run after run: [points][rows]
+  std::span<ReadsFour> end_reads_;    ///< [2 S]
+  std::span<ModeCoeffs> own_;         ///< per own mode: the broad ones, then the give modes
+  std::span<double> own_weight_;      ///< [2 S][own modes]
+  std::span<double> own_mic_;         ///< [mics][directions][keys][own modes] [Pa s^2/m]
   std::span<double> mic_accel_, mic_vel_;  ///< [mics][modes] [Pa s^2/m], [Pa s/m]
   std::span<double> scratch_;              ///< [strings of a key][modes], then the most patterns of a band
   Run run_[kRuns] = {};
