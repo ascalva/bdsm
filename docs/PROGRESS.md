@@ -219,6 +219,35 @@ of an octave less than 0.1 dB up to 5.6 kHz, 0.3 at 10. While the hand moves the
 cardioid that travels from over the hammers along the strings, over the open side and out to 2 m while the passage plays, with 229 tables in 21
 seconds. No clicks: above 16.5 kHz the fades leave less than -127 dBFS.
 
+### The live board on one thread, in blocks of four samples (ADR-0012, step 3, first half) — PR #95
+
+The live soundboard is a smaller full board: every mode below 10 kHz, and the strings meet it in some 130 shared rows and not each at its own
+place. It is for playing; a render keeps the full one. This step reads its table and steps its modes. Nothing plays it yet.
+
+**What** (`core/include/bdsm/`):
+- *`assemblies/live_board.hpp`*: the table (#94 makes it) at one sample rate: every mode's step and level, the bands' patterns, each key's own
+  modes for what lies above 10 kHz, and two more for each key that carry what gives way at rest. A wrong array is refused by its name.
+- *`assemblies/live_blocks.hpp`*: the modes in blocks of four samples, with or without a block of look-ahead, in pieces that threads can share.
+  A push acts at once: until the modes take it in, tables say what it does at the rows.
+- *`la/symmetric_strips.hpp`*: products with symmetric matrices of which half is stored.
+
+**Numbers,** us a sample, one core of the M2 Pro, a made-up board of the real one's size (2,383 modes, 124 rows; the least of many short runs on a
+busy Mac). A sample lasts 20.8 us at 48 kHz, and ADR-0012 gives the whole piano 17.2.
+
+| | the modes | the rows | together |
+| --- | --- | --- | --- |
+| sample by sample, as the engine's bank does it | | | 107 |
+| in blocks | 28.6 | 3.1 | 32 |
+| in blocks, a block ahead | 28.6 | 6.8 | 35 |
+
+**How close:** over a second the rows' speeds are those of the bank to 4e-15 of the largest and the sound to 8e-15, at 44.1, 48 and 96 kHz;
+against the same step with 32 digits 2.4e-15 (ADR-0012 allows 1e-11). Every block closes its energy balance to 7e-16.
+
+**Tests:** `test_live_board`, `test_live_blocks`, `test_symmetric_strips`; 21 planted defects, all found; single precision, no fused
+multiply-add, no vectors (the same bits), GCC 16.
+
+**Next:** the board under the strings, and its modes on a group of threads of their own.
+
 ### The full board with its air: the folding (ADR-0008 4.1, its question 1) — on `m3/air-fold` (PR #90)
 
 You approved on 2026-12-23 that the strings feel the air with the next table of the full board. This is the step that puts it
