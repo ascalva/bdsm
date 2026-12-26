@@ -373,6 +373,67 @@ TEST_CASE("Ten calm seconds in blocks pass the gate", "[.gate]") {
   CHECK(v.result == Result::passed);
 }
 
+/// A minute of playing, notes again and again, releases, the pedal, both forms beside the exact step: no
+/// error grows. Measured by what sounds in the same second, the blocks are over the last ten seconds no
+/// farther from it than over the first ten, and never farther than the engine (ADR-0017 9, LV2). On the
+/// seven keys, with every second printed. Hidden: some twenty minutes.
+TEST_CASE("A minute of playing in blocks does not drift", "[.gate]") {
+  const bdsm::PianoSpec spec = piano_of(kKeys);
+  constexpr int kSecond = 48000, kSeconds = 60, kStretch = 960;
+  // Every 187 ms another key, held for 0.1 to 0.7 s; the pedal is down for two seconds in five.
+  std::vector<Event> music;
+  for (int i = 0; i * 8976 < (kSeconds - 1) * kSecond; ++i) {
+    const int key = kKeys[at(i * 3 % 7)], from = 100 + i * 8976 + i % 32;
+    music.push_back(note_on(from, key, 30 + i * 41 % 98));
+    music.push_back(note_off(from + 4800 + i * 7717 % 28800, key));
+  }
+  for (int i = 0; i < kSeconds; i += 5) {
+    music.push_back(pedal(i * kSecond + 1500, 127));
+    music.push_back(pedal((i + 2) * kSecond + 1507, 0));
+  }
+  Player engine(spec);
+  InBlocks blocks(spec);
+  REQUIRE(engine.ready());
+  const std::vector<FeltId> felts = engine.felts_thrown(music);
+  CoupledStep<dd> truth = take_over<dd>(engine.piano(), Order::as_listed, felts);
+  REQUIRE(truth.refusal().empty());
+  REQUIRE(blocks.begin(engine.piano(), felts));
+  // Per second the largest of the bridge's speeds, and the error of either form, rms, over it.
+  std::vector<double> error[2];
+  for (int second = 0; second < kSeconds; ++second) {
+    double peak = 0.0, sum[2] = {}, count = 0.0;
+    for (int from = second * kSecond; from < (second + 1) * kSecond; from += kStretch) {
+      Inputs inputs;
+      for (Event e : music)
+        if (e.at >= from && e.at < from + kStretch) e.at -= from, inputs.events.push_back(e);
+      const Motion form[2] = {engine.record(inputs, kStretch, felts), blocks.go(inputs, kStretch)};
+      const Motion is = follow(truth, inputs, kStretch);
+      for (std::size_t i = 0; i < is.bridge.size(); ++i) {
+        peak = std::max(peak, std::fabs(value(is.bridge[i])));
+        for (std::size_t f = 0; f < 2; ++f) {
+          const double off = value(form[f].bridge[i] - is.bridge[i]);
+          sum[f] += off * off;
+        }
+      }
+      count += static_cast<double>(is.bridge.size());
+    }
+    for (std::size_t f = 0; f < 2; ++f) error[f].push_back(std::sqrt(sum[f] / count) / peak);
+    std::printf("second %2d: largest speed %.2e m/s, errors over it %.2e and %.2e\n", second, peak,
+                error[0].back(), error[1].back());
+    std::fflush(stdout);
+  }
+  const auto mean = [](const std::vector<double>& e, int from) {
+    double all = 0.0;
+    for (int i = from; i < from + 10; ++i) all += e[at(i)] * e[at(i)];
+    return std::sqrt(all / 10.0);
+  };
+  const double first = mean(error[1], 0), last = mean(error[1], kSeconds - 10);
+  CAPTURE(first, last, mean(error[0], 0), mean(error[0], kSeconds - 10));
+  CHECK(last < 1.5 * first);
+  CHECK(first < 1.1 * mean(error[0], 0));
+  CHECK(last < 1.1 * mean(error[0], kSeconds - 10));
+}
+
 // ===========================================================================================================
 // LV3: the energy
 // ===========================================================================================================
@@ -777,7 +838,14 @@ TEST_CASE("A hammer strikes in a small cluster as it does step by step", "[block
   CHECK(off < 1e-12 * most);
   CHECK(force_off < 1e-11 * force_most);
   CHECK(std::fabs(b.blocks.energy() - stepped.energy()) < 1e-12 * stepped.energy());
-  // Back, with the hammer wherever it is, and on step by step, both.
+  // Out and in again at once, with the hammer wherever it is: nothing is lost on the way.
+  b.blocks.leave();
+  CHECK(std::fabs(cluster.energy() - stepped.energy()) < 1e-12 * stepped.energy());
+  REQUIRE(b.blocks.enter());
+  CHECK(std::fabs(b.blocks.energy() - stepped.energy()) < 1e-12 * stepped.energy());
+  b.blocks.run(5, beside);
+  CHECK(force_off < 1e-11 * force_most);
+  // Back, and on step by step, both.
   b.blocks.leave();
   CHECK(std::fabs(cluster.energy() - stepped.energy()) < 1e-12 * stepped.energy());
   CHECK(std::fabs(b.hammer.bank.velocity(0) - a.hammer.bank.velocity(0)) < 1e-11);
@@ -788,7 +856,8 @@ TEST_CASE("A hammer strikes in a small cluster as it does step by step", "[block
     CHECK(std::fabs(b.board.bank.flow_end(r) - a.board.bank.flow_end(r)) < 1e-11 * most);
   // And in again, while the twin is stepped: the blocks take over a hammer that flies.
   REQUIRE(b.blocks.enter());
-  CHECK(b.blocks.hammer_speed(0) == 0.0);  // it goes in with the first block
+  CHECK(b.blocks.hammer_speed(0) == b.hammer.bank.velocity(0));
+  CHECK(std::fabs(b.blocks.energy() - cluster.energy()) < 1e-13 * cluster.energy());
   b.blocks.run(64, beside);
   CHECK(off < 1e-11 * most);
   CHECK(std::fabs(b.blocks.hammer_speed(0) - a.hammer.bank.velocity(0)) < 1e-11);
