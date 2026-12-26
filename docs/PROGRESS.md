@@ -192,6 +192,35 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### A soundboard's crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7) — on `m3/crown-and-steel` (PR #NN)
+
+The chosen board had its lowest mode at 72 Hz, with air and strings; a recorded Steinway B has it at about 80 and is nearly silent below.
+Two things were missing in our boards, and one number was wrong.
+
+**Status:** built, waiting for your ears (LISTENING). The file of both pianos has them; no table in use is replaced by this entry.
+
+- **The crown** is the one that N. Plath measured on a Hamburg concert grand in its rim: nearly a cylinder, 14 mm high, whose crest runs
+  with the strings. It hardly touches the lowest mode (+0.7 Hz on the B's board, 3 Hz down on the concert grand's).
+- **The strings' steel.** Each string goes on behind the bridge to its hitch pin and holds the bridge there, along itself, with its steel:
+  288 MN/m for all of them together, 184 times what their tension does across. This is what raises the lowest mode.
+- **A mistake of mine.** The line along which the rim holds the concert grand's board was fitted by comparing modes without air with
+  resonances measured in air. Put right, it lies 2.4 cm outside the rim's inner edge and not 3.6.
+
+| With air | Before | Now | Measured |
+| --- | --- | --- | --- |
+| The B's board with its strings, first modes | 72, 114, 137, 173 Hz | 79, 126, 142, 180 Hz | lowest 78 to 83, next group 107 to 125 |
+| The concert grand in its rim, with the crown, no strings: seven modes | 7.2% off (rms) when held at 3.6 cm | 3.1% off at 2.4 cm | 59 to 246 Hz |
+| The concert grand with its strings, first three | | 68, 104, 150 Hz | 74, 98, 136; finished 76, 106, 149 |
+
+**Tests** (`tests/python/test_body_*.py`): twelve modes of a plate, flat, as a dome and nearly a cylinder, against shallow-shell theory,
+within 0.1%; a crowned board without a rim has six motions below 0.05 Hz; the give of a body on springs against its formula, 1e-9; the
+crown's radii, the strings' steel and the losses, from the files of both pianos. A second program, the prototype, has the first twelve
+modes of both boards at the same places within 0.12%. ctest was not run: nothing in core/ changed.
+
+**Cost:** the same as before. The springs add no unknowns, and a board with a crown takes 9 to 12 s to put together.
+
+**Open:** the concert grand's lowest mode is still 7 to 10% too low, and nothing in the board explains it. The rim as a part of the body is next.
+
 ### The Steinway B gets its computed soundboard (ADR-0010, question 2; your decision of 26 December) — PR #119
 
 You compared two passages of music on the plate and on the computed board that is scaled to the Steinway B, and chose the computed one. It
