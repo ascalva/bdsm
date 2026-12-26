@@ -287,7 +287,7 @@ template <class X>
 double apart(const std::vector<X>& a, const std::vector<X>& b) {
   double off = 0.0, most = 0.0;
   for (std::size_t i = 0; i < a.size(); ++i) {
-    const double x = a[i], y = b[i];
+    const auto x = static_cast<double>(a[i]), y = static_cast<double>(b[i]);
     off = std::max(off, std::fabs(x - y)), most = std::max(most, std::fabs(y));
   }
   return off / most;
