@@ -74,9 +74,9 @@
 //
 //   phase     kernel                            caller
 //   2 free    free_modes<T, P, HasE>            ModalBank::free_pass; StringLayout::free_run
-//   4 apply   apply_modes<T, P, HasE, false>    ModalBank::apply; StringLayout::apply_run (four ports)
+//   4 apply   apply_modes<T, P, HasE, false>    ModalBank::apply
 //   4 apply   apply_modes_audited<T, P, HasE>   ModalBank::apply<true>; StringLayout::apply_run<P, true>
-//   4 apply   step_modes<T, P, HasX, HasE>      StringLayout::apply_run (one to three ports)
+//   4 apply   step_modes<T, P, HasX, HasE>      StringLayout::apply_run
 //   2 and 4   dot_block<T, B>                   ModalBank's generic path (more than four ports)
 //   2 and 4   the range form ("The range form") StringLayout's segment units (a layout string
 //                                               in a run); ModalBank's range units (a string bank)
@@ -434,8 +434,8 @@ inline constexpr int kStepPassLiveDouble = 10;
 /// kStepPassVectors whose 2 P partial sums each (this step's flows and the next step's free sums)
 /// stay within kStepPassSums, and, in double, whose partial sums and P effort broadcasts per effort
 /// kind stay within kStepPassLiveDouble. The chunk's vectors are taken in passes of this many, each
-/// pass over every chunk of the run (step_modes says why). On NEON: double 2, 2 and 1 for one, two
-/// and three ports (of 4, 4 and 2), but 1 for the two-port step with both effort kinds; float one
+/// pass over every chunk of the run (step_modes says why). On NEON: double 2, 2, 1 and 1 for one to
+/// four ports (of 4, 4, 2 and 2), but 1 for the two-port step with both effort kinds; float one
 /// pass. That step's two vectors per pass had spilled a partial sum to the stack in every chunk,
 /// inlined into StringLayout's runs (Apple clang 21 before the block layout, LLVM clang 23 with it:
 /// docs/PROGRESS.md, P5a's question 8). Compile time. Test: "the SIMD backend is the build's
@@ -663,13 +663,14 @@ BDSM_NOINLINE double apply_modes_audited(std::size_t N, T* BDSM_RESTRICT q, T* B
 /// Tail (a step with a non-finite effort, on a segment's own modes) the run makes one pass. W and
 /// addr as in free_modes. Real-time safe.
 ///
-/// One to three ports: the fused pass reads each mode once where the two passes read it twice. Three
+/// The fused pass reads each mode once where the two passes read it twice, and touches no dv. Three
 /// ports had once measured slower fused than in two passes (13.2 against 9.8 us per 48 samples on the
 /// three-port strings of milestone M2's key; M2 is the milestone of contact and the first string),
 /// while clang unrolled the scalar kernels' four-lane loop and rebuilt it from two-lane pieces
 /// (BDSM_LANES_AS_LOOP above; the frozen copy, tests/cpp/legacy_mode_kernels.hpp, keeps the account);
-/// written with the SIMD layer, each lane loop is vectors. Four ports keep the two passes (no string
-/// has four).
+/// written with the SIMD layer, each lane loop is vectors. Four ports (a string with a hammer and a damper of
+/// two points) took the two passes until a string had them; fused, the 472 strings of a piano with such
+/// dampers take 42 us a sample instead of 54 (M2 Pro, 2026-12-25).
 template <class T, int P, bool HasX, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
 BDSM_ALWAYS_INLINE void step_modes(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
                                    const T* BDSM_RESTRICT ndk, const T* BDSM_RESTRICT ncq,
@@ -682,7 +683,7 @@ BDSM_ALWAYS_INLINE void step_modes(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RE
   // 1. The chunk's shape and the loop's constants, as in free_modes, with both effort kinds'
   //    broadcasts (0 where absent, and then never read).
   constexpr int L = lanes_for<P>();
-  static_assert(P <= 3, "the fused pass serves one to three ports");
+  static_assert(P <= 4, "the fused pass serves one to four ports");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
@@ -904,7 +905,7 @@ BDSM_ALWAYS_INLINE void port_sums(std::size_t N, int a0, const T* BDSM_RESTRICT 
   for (int b = 0; b < K; ++b) out[a0 + b] = static_cast<double>(simd::reduce_tree(acc[b]));
 }
 
-/// The fused apply's flow sums of the K ports [a0, a0 + K) of a P-port string (P <= 3) over its N
+/// The fused apply's flow sums of the K ports [a0, a0 + K) of a P-port string (P <= 4) over its N
 /// slots, from the q+ and v+ that the fused apply's mode-range units stored: out_end[a] = sum_n
 /// w_an v+_n, this step's end flows, and out_next[a] = sum_n w_an dv'_n, the next step's free sums,
 /// with dv' = increment(q+, v+) recomputed per slot from the stored values: the expression
@@ -920,7 +921,7 @@ BDSM_ALWAYS_INLINE void step_port_sums(std::size_t N, int a0, const T* BDSM_REST
                                        [[maybe_unused]] A addr) noexcept BDSM_NONBLOCKING {
   // 1. The chunk's shape, the range's weight columns and h, as in port_sums.
   constexpr int L = lanes_for<P>();
-  static_assert(P >= 1 && P <= 3 && K >= 1 && K <= P, "one to P ports of a one- to three-port string");
+  static_assert(P >= 1 && P <= 4 && K >= 1 && K <= P, "one to P ports of a one- to four-port string");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
@@ -1140,7 +1141,7 @@ BDSM_ALWAYS_INLINE void apply_mode_range(std::size_t m0, std::size_t m1, T* BDSM
   }
 }
 
-/// The fused apply's per-mode work over the slots [m0, m1) of a P-port string (P <= 3; phase 4, per
+/// The fused apply's per-mode work over the slots [m0, m1) of a P-port string (P <= 4; phase 4, per
 /// sample: a one- to three-port layout segment): this step's increment recomputed from q and v as
 /// step_modes recomputes it, the known efforts' term with HasX and then the solved efforts' with
 /// HasE, then the trapezoidal step, q+ and v+ stored: step_modes' expressions on the same values, so
@@ -1161,7 +1162,7 @@ BDSM_ALWAYS_INLINE void step_mode_range(std::size_t m0, std::size_t m1, T* BDSM_
   // 1. The chunk's shape and the loop's constants, with both effort kinds' broadcasts (+0 where
   //    absent, and then never read).
   constexpr int L = lanes_for<P>();
-  static_assert(P >= 1 && P <= 3, "the fused pass serves one to three ports");
+  static_assert(P >= 1 && P <= 4, "the fused pass serves one to four ports");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
@@ -1289,7 +1290,7 @@ BDSM_ALWAYS_INLINE void apply_port_range(std::size_t N, int a0, int a1, const T*
   }
 }
 
-/// The fused apply's sums of the ports [a0, a1) of a P-port string (P <= 3; phase 4, per sample),
+/// The fused apply's sums of the ports [a0, a1) of a P-port string (P <= 4; phase 4, per sample),
 /// each port whole, from the q+ and v+ that the fused apply's mode-range units stored: out_end[a] =
 /// sum_n w_an v+_n, this step's end flow, and out_next[a] = sum_n w_an dv'_n, the next step's free
 /// sum with dv' = (-c_q) (q+ + h v+) + (-delta) v+ recomputed per slot (detail::step_port_sums), for
@@ -1315,6 +1316,10 @@ BDSM_ALWAYS_INLINE void step_port_range(std::size_t N, int a0, int a1, const T* 
     case 3:
       if constexpr (P >= 3)
         detail::step_port_sums<T, P, 3, Tail, W>(N, a0, q, v, ndk, ncq, wp, h, out_end, out_next, addr);
+      break;
+    case 4:
+      if constexpr (P >= 4)
+        detail::step_port_sums<T, P, 4, Tail, W>(N, a0, q, v, ndk, ncq, wp, h, out_end, out_next, addr);
       break;
     default:
       break;
