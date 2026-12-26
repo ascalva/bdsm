@@ -325,6 +325,7 @@ inline constexpr int kMinMeanLength = 32;          ///< samples per line on aver
 inline constexpr int kLengthSlack = 2;             ///< line_lengths' sum is the total to this many samples
 inline constexpr double kMaxLengthSpread = 0.9;    ///< the widest spread line_lengths takes
 inline constexpr double kLengthSpreadStep = 0.01;  ///< the grid FdnTailParams::max_length_spread widens on
+inline constexpr double kMaxRateHz = 1e7;          ///< a sampling rate lies below this; chosen
 
 // -- The loss filters: one section, the stored form, the fit ------------------------------------------------
 
@@ -587,8 +588,9 @@ class FdnTail {
     // 1. Start uninitialized and unconfigured, so that every failure below leaves it so.
     initialized_ = false;
     configured_ = false;
-    // 2. Refuse before the arena is touched. Written !(x > 0) and !(x < max), so a NaN fails too.
-    if (!(max_total_delay > 0) || !(fs_hz > 0.0) || !(fs_hz < 1e7)) return Status::invalid_argument;
+    // 2. Refuse before the arena is touched. Written !(x > 0 && x < max), so a NaN fails too.
+    if (!(max_total_delay > 0)) return Status::invalid_argument;
+    if (!(fs_hz > 0.0 && fs_hz < fdn::kMaxRateHz)) return Status::invalid_argument;
     // 3. The store. An arena that fails, now or before, leaves no store at all, never a short one.
     buf_ = arena.alloc<T>(static_cast<std::size_t>(max_total_delay));
     if (arena.failed() || buf_.empty()) {
@@ -787,6 +789,14 @@ class FdnTail {
   [[nodiscard]] double target_t60(double f_hz) const noexcept;
 
  private:
+  // =========================================================================================================
+  // Internals: storing a design (plan time; fdn_tail.cpp)
+  // =========================================================================================================
+
+  /// Stores line i's loss filter: its gain, and its sections_ sections with the weights of their energy.
+  /// configure() has set the line's length, the floor and the loss factor before.
+  void store_line(int i, const fdn::LossFit& fit) noexcept;
+
   // =========================================================================================================
   // Internals: the per-sample loop
   // =========================================================================================================
