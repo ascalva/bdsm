@@ -1493,22 +1493,45 @@ class Piano {
     return tel == nullptr ||
            (key_of(tel->note) < 0 && tel->energy == nullptr && tel->balance_error == nullptr);
   }
+  /// A calm tick's outputs (play_blocks): the network and the mics on what the bridge's sample left them. In
+  /// a job the thread that solves the bridge copies that, and another makes the outputs behind it.
+  struct BlockHooks {
+    Piano* piano;
+    double (*mix)[kControlPeriod];
+    const PianoTelemetry* tel;
+    int offset;
+
+    void output(int s, std::span<const double> drives, const double* pressures) noexcept BDSM_NONBLOCKING {
+      piano->template step_network<false>(drives);
+      piano->mix_sample(pressures, mix, s, tel, offset + s);
+    }
+    void capture(int s) noexcept BDSM_NONBLOCKING {
+      const std::span<const double> u = piano->board_blocks_.element_drive();
+      const std::span<double> kept = piano->captures_.drives.row(s);
+      for (std::size_t i = 0; i < kept.size(); ++i) kept[i] = u[i];
+      const std::span<double> p = piano->captures_.pressures.row(s);
+      for (int j = 0; j < piano->board_blocks_.mics(); ++j)
+        p[static_cast<std::size_t>(j)] = piano->board_blocks_.pressure(j);
+    }
+    void trail(int s) noexcept BDSM_NONBLOCKING {
+      output(s, piano->captures_.drives.row(s), piano->captures_.pressures.row(s).data());
+    }
+  };
   /// A calm control tick in blocks (the overview's "In blocks"), into `mix` [Pa]. False if the motion cannot
   /// be taken over.
   bool play_blocks(double (*mix)[kControlPeriod], const PianoTelemetry* tel,
                    int offset) noexcept BDSM_NONBLOCKING {
     if (!blocks_.inside() && !blocks_.enter()) return false;
-    const auto after = [&](int s) noexcept BDSM_NONBLOCKING {
-      step_network<false>(board_blocks_.element_drive());
-      double p[kMaxBoardMics] = {};
-      for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
-      mix_sample(p, mix, s, tel, offset + s);
-    };
+    BlockHooks hooks{this, mix, tel, offset};
     if (!executor_bound() ||
         block_jobs_.run(kControlPeriod, jobs_.participants,
-                        static_cast<std::uint64_t>(cluster_.sample_time()), after) != Status::ok)
+                        static_cast<std::uint64_t>(cluster_.sample_time()), hooks) != Status::ok)
       for (int first = 0; first < kControlPeriod; first += Blocks::kBlock)
-        blocks_.run([&](int m) noexcept BDSM_NONBLOCKING { after(first + m); });
+        blocks_.run([&](int m) noexcept BDSM_NONBLOCKING {
+          double p[kMaxBoardMics] = {};
+          for (int j = 0; j < board_blocks_.mics(); ++j) p[j] = board_blocks_.pressure(j);
+          hooks.output(first + m, board_blocks_.element_drive(), p);
+        });
     cluster_.set_sample_time(cluster_.sample_time() + kControlPeriod);
     return true;
   }
@@ -1694,19 +1717,22 @@ class Piano {
     std::span<OutputCapture> output;    ///< [kControlPeriod]
     JobRows<double> drives;             ///< the high-band elements' drives u [sqrt(W)]
     JobRows<T> velocities;              ///< the board's mode velocities after the step
+    JobRows<double> pressures;          ///< in blocks: the board's pressure at each mic [Pa]
 
     /// The arena bytes init() takes for a board of this many modes and high-band elements.
     static std::size_t bytes_for(int modes, int elements) noexcept {
       return Arena::bytes_for<ClusterCapture>(kControlPeriod) +
              Arena::bytes_for<OutputCapture>(kControlPeriod) +
              JobRows<double>::bytes_for(static_cast<std::size_t>(elements)) +
-             JobRows<T>::bytes_for(static_cast<std::size_t>(modes));
+             JobRows<T>::bytes_for(static_cast<std::size_t>(modes)) +
+             JobRows<double>::bytes_for(kMaxBoardMics);
     }
     Status init(Arena& arena, int modes, int elements) noexcept {
       cluster = arena.alloc<ClusterCapture>(kControlPeriod);
       output = arena.alloc<OutputCapture>(kControlPeriod);
       drives.init(arena, static_cast<std::size_t>(elements));
       velocities.init(arena, static_cast<std::size_t>(modes));
+      pressures.init(arena, kMaxBoardMics);
       return arena.failed() ? Status::out_of_memory : Status::ok;
     }
   };
