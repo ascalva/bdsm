@@ -807,6 +807,7 @@ TEST_CASE("keys in blocks: refusals, and the memory is exact", "[blocks]") {
   // 2. What a key can be made of.
   const auto refused = [&](auto&& spoil) {
     std::vector<Unison> strings = good.strings;
+    if (strings.size() != 3) return false;  // for GCC, which would warn of an empty one's null pointer
     int port = 0;
     ContactLaw felt = good.felt;
     double y0 = good.y0, sample = kT;
