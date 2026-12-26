@@ -28,9 +28,14 @@ permissions:
 # CMAKE_CXX_COMPILER_LAUNCHER is set per job, only where ccache-action installs ccache:
 # CMake reads it from the environment even for project()'s compiler check, so a job
 # without ccache would fail at configure time.
+# BDSM_P3_MAX_P: the most threads that the pools' tests give a job. By themselves they take four at most, so that
+# nobody's Mac is filled with spinning threads by a plain ctest (tests/cpp/block_pool_fixture.hpp). Here they may take
+# eight, which is more than a runner has cores: the pools whose threads park are tested there too. The spinning ones
+# stop at the cores, and the tsan job sets 4.
 env:
   CMAKE_GENERATOR: Ninja
   UV_PYTHON: "3.12"
+  BDSM_P3_MAX_P: "8"
 
 # Every apt-get update first deletes the runner image's packages.microsoft.com sources: their
 # 403s failed apt-get update on PR #3, #6 and #7, and nothing here installs from them.

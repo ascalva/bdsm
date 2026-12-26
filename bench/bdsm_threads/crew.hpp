@@ -10,9 +10,12 @@
 //            repeat the first's; every block is timed from begin_block's first instruction to end_block's
 //            return, the caller's sleep and the clock's reading never inside; the caller sleeps before every
 //            block, a late one too, as a real-time thread must; a crew the system refuses says so (ready()),
-//            and a run that did not end as it is labelled, a worker outside its workgroup, fails (run()).
+//            and a run that did not end as it is labelled, a worker outside its workgroup, fails (run()); no
+//            crew has more threads than a program of ours may have in real time (fits()), and a run whose
+//            blocks are far behind ends the program.
 // ENFORCED:  test: ctest's bdsm_threads_smoke; review: the numbers are report only.
 // SEE:       machine.hpp (the clocks, the classes, the cores); main.cpp (which runs are made);
+//            tests/cpp/run_guard.hpp (the rules of a program with real-time threads, and what ends it);
 //            tests/cpp/workgroup_bench.cpp and pool_bench.cpp (the pools' own numbers, whose protocol this
 //            follows); pools/include/bdsm/pools/block_pool.hpp (the pool); pools/workgroups (the workgroups);
 //            ADR-0003 3.7, 5.6 and 5.8.
@@ -62,6 +65,7 @@
 #endif
 
 #include "bdsm_threads/machine.hpp"
+#include "run_guard.hpp"
 
 namespace bdsmbench {
 
@@ -327,10 +331,22 @@ class Crew {
  public:
   using Pool = Team::Pool;
 
+  /// Whether a crew of `participants` and `beside` further workers may be made here: with a CPU for each of
+  /// them (a pure spin on fewer would not end), and never more of them than a program may have in real time.
+  [[nodiscard]] static bool fits(int participants, int beside = 0) {
+    const int all = std::max(participants, 1) + beside;
+    return all <= cores().topology().usable_cpus &&
+           all <= (beside > 0 ? bdsmtest::kMostInTwoGroups : bdsmtest::kMostRealtimeThreads);
+  }
+
   /// `participants` of them (1: the caller alone), blocks every period_s seconds, the workers in `arm`; and
-  /// `beside` workers in a second pool, 0 for none.
+  /// `beside` workers in a second pool, 0 for none. A crew that does not fit is not made: ready() says so.
   Crew(int participants, double period_s, Arm arm, int beside = 0)
       : period_s_(period_s), team_(participants, arm) {
+    if (!fits(participants, beside)) {
+      fault_ = "more threads than this machine may have in real time";
+      return;
+    }
     if (beside > 0) beside_ = std::make_unique<Team>(beside + 1, arm);
     ready_ = start(bdsm::pools::ThreadClass::realtime);
     if (ready_ || !kMayBeOrdinary) return;
@@ -373,7 +389,8 @@ class Crew {
   /// end_block, into `log` (cleared first); before them kWarmBlocks that are paced alike and logged nowhere
   /// (work's block is negative there): the threads find their cores, and the load's data its caches. False
   /// where the system gave the caller no class or interval, a call of work returned false (the run stops
-  /// there), or a worker was outside the arm's workgroup at the end.
+  /// there), or a worker was outside the arm's workgroup at the end. Blocks that are far behind end the
+  /// program (run_guard.hpp).
   template <class Work>
   [[nodiscard]] bool run(int blocks, Work&& work, BlockLog& log) {
     log = BlockLog{};
@@ -381,8 +398,11 @@ class Crew {
     team_.open(blocks);
     if (beside_ != nullptr) beside_->open(blocks);
     bool ok = false;
-    std::thread caller([&] { ok = paced(blocks, work, log); });
-    caller.join();
+    {
+      bdsmtest::RunGuard end("bdsm_threads", (blocks + kWarmBlocks) * period_s_);
+      std::thread caller([&] { ok = paced(blocks, work, log, end); });
+      caller.join();
+    }
     team_.pool().quiesce();  // every worker out of the last block's jobs: its note is written
     log.where = placement(team_.tracks(), team_.participants(), log.blocks);
     if (beside_ != nullptr) {
@@ -418,9 +438,10 @@ class Crew {
     return ok;
   }
 
-  /// run()'s thread: the caller (the overview's table).
+  /// run()'s thread: the caller (the overview's table). `end` looks at each block, and ends the program where
+  /// they are far behind.
   template <class Work>
-  bool paced(int blocks, Work& work, BlockLog& log) {
+  bool paced(int blocks, Work& work, BlockLog& log, bdsmtest::RunGuard& end) {
     fault_ = "the system refused the caller its class or its interval";
     if (realtime_ && !take_class(audio_class(period_s_))) {
       if (team_.participants() > 1 || beside_ != nullptr || !kMayBeOrdinary) return false;
@@ -433,6 +454,7 @@ class Crew {
     const bdsm::DenormalGuard guard;  // the audio thread's floating-point mode, which the jobs carry
     const Stopwatch& watch = stopwatch();
     const std::uint64_t period = due_ticks(period_s_);
+    const double tick_s = period_s_ / static_cast<double>(period);
     const std::uint64_t rest = due_ticks(kRestS);
     double cpu = 0.0;
     std::uint64_t t_start = 0;
@@ -444,7 +466,8 @@ class Crew {
         t_start = watch.now();
       }
       // 1. Asleep until the block is due; a late one still sleeps a little, or a run of them would be one
-      //    long computation, for which macOS takes the real-time class away.
+      //    long computation, for which macOS takes the real-time class away. The workers sleep then too, so
+      //    that every core has a gap in each block, whatever the load.
       const std::uint64_t earliest = due_now() + rest;
       if (due < earliest) {
         due = earliest;
@@ -474,6 +497,7 @@ class Crew {
 #if defined(__APPLE__)
       if (cycle) (void)bdsm::pools::OsIntervalTraits::finish(host_);
 #endif
+      end.block(tick_s * static_cast<double>(static_cast<std::int64_t>(due_now() - due)));
       // 3. Its record, and the clock its core still runs at.
       if (b < 0) continue;
       log.chain_us.push_back(core_clock_us(watch));

@@ -2,11 +2,13 @@
 // OBJECT:    the processor as a host's audio thread runs it, in time: a performance from a MIDI file, block
 //            after paced block on a real-time thread, with the threads that the plug-in would take; and what
 //            each block took of its period.
-// INVARIANT: it judges nothing: its one case is hidden ("[.live]") and reports; it reads no user's settings.
+// INVARIANT: it judges nothing: its one case is hidden ("[.live]") and reports; it reads no user's settings;
+//            blocks that are far behind end the program (status 4, or 3 for one without an end).
 // ENFORCED:  review: the numbers.
 // SEE:       bench/bdsm_threads (the piano's jobs alone, without the plug-in around them);
-// test_plugin_pool.cpp
-//            (whether the pool decides as it should); host_fixture.hpp (the audio thread).
+//            test_plugin_pool.cpp (whether the pool decides as it should); host_fixture.hpp (the audio
+//            thread); run_guard.hpp (the rules of a program with real-time threads, and what ends it);
+//            worker_pool.hpp, "Late for good" (what the plug-in itself does then).
 //
 // Everything a player's block has in it is in these: JUCE's buffers and MIDI, the parameters, the pool's
 // wake, the instrument, the limiter. What is not: the audio device, its driver, and whatever else the host
@@ -40,6 +42,7 @@
 #include "engine_processor.hpp"
 #include "host_fixture.hpp"
 #include "plugin_test_util.hpp"
+#include "run_guard.hpp"
 
 namespace {
 
@@ -93,6 +96,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   float loudest = 0.0F;
   std::atomic<bool> over{false};
 
+  bdsmtest::RunGuard guard("test_plugin [.live]", seconds);
   AudioThread host(ThreadClass::realtime, period.count());
   host.start([&] {
     juce::AudioBuffer<float> buffer(2, block);
@@ -111,7 +115,9 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
       share[b] = std::chrono::duration<double>(Clock::now() - start) / period;
       loudest = std::max(loudest, buffer.getMagnitude(0, block));
       due += std::chrono::duration_cast<Clock::duration>(period);
-      if (due < Clock::now()) due = Clock::now();  // late: the next one at once
+      guard.block(std::chrono::duration<double>(Clock::now() - due).count());
+      // Late: the next one after a moment's sleep, which a host would not take, but a program of ours has to.
+      due = std::max(due, Clock::now() + std::chrono::microseconds(200));
       wait_until(due);
     }
     over = true;

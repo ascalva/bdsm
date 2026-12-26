@@ -1,7 +1,7 @@
 // -- Bench / bdsm_pools_claims: who takes which unit of a job, and what the choice costs -------------------
 // OBJECT:    bdsm_pools_claims, the program behind ADR-0003 5.4's open number on macOS (the P6 plan's P6.7),
 //            report-only: a block of the typical piano scene on a live host's thread (live_host.hpp), the
-//            units of its jobs given out in three ways (Form), at 2 to 8 participants, and at 1 for the
+//            units of its jobs given out in three ways (Form), at 2 to 6 participants, and at 1 for the
 //            scale; with the board whole and with the board split.
 // INVARIANT: it judges no time: it exits 0 after its rounds, 1 for a bad argument, 2 if the system, the pool
 //            or a job refused somewhere, or if a way computed other samples than one participant does; what
@@ -306,12 +306,12 @@ class Typical {
 
 /// The command line.
 struct Options {
-  int rounds = 12;                                     ///< interleaved rounds
-  double seconds = 6.0;                                ///< per configuration and round
-  int samples = 128;                                   ///< a block's length
-  std::vector<int> participants{2, 3, 4, 5, 6, 7, 8};  ///< the counts
-  std::vector<int> split{1, 4};                        ///< the board in so many ranges of modes and of ports
-  const char* csv = nullptr;                           ///< every round's values to this file; null: none
+  int rounds = 12;                               ///< interleaved rounds
+  double seconds = 6.0;                          ///< per configuration and round
+  int samples = 128;                             ///< a block's length
+  std::vector<int> participants{2, 3, 4, 5, 6};  ///< the counts (fits())
+  std::vector<int> split{1, 4};                  ///< the board in so many ranges of modes and of ports
+  const char* csv = nullptr;                     ///< every round's values to this file; null: none
 };
 
 /// One configuration.

@@ -62,12 +62,15 @@
 #include "bdsm/pools/escape.hpp"
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
 #include "bdsm/rt/sync.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "job_fixture.hpp"
 #include "rt_probe.hpp"
+#include "run_guard.hpp"
 
 namespace bdsmtest::rt_pool {
 
@@ -111,10 +114,11 @@ inline WorkerSetup realtime_setup(double period_s = 1156.0 / 48000.0) {
 inline CallerClass rt_caller() { return bdsmtest::block_pool::realtime_caller(128.0 / 48000.0, 1); }
 
 /// The participants, `most` at most, of a pool whose workers these cases make real time where they can: the
-/// cores, and on Linux with the class granted one fewer (block_pool.hpp's start: one CPU stays free of the
-/// pool's SCHED_FIFO threads, the caller's among them).
+/// cores, on a Mac never more than any program of ours may have (run_guard.hpp), and on Linux with the class
+/// granted one fewer (block_pool.hpp's start: one CPU stays free of the pool's SCHED_FIFO threads, the
+/// caller's among them).
 inline int rt_participants(int most) {
-  const int p = std::min(most, bdsmtest::block_pool::max_spin_p());
+  const int p = std::min({most, bdsmtest::block_pool::max_spin_p(), kMostRealtimeThreads});
   return bdsmtest::block_pool::realtime_granted()
              ? std::min(p, bdsmtest::block_pool::most_realtime_workers() + 1)
              : p;
