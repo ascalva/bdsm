@@ -660,6 +660,12 @@ class BoardBlocks {
   [[nodiscard]] int elements() const noexcept { return static_cast<int>(element_row_.size()); }
   /// How many parts a block's modes are cut into: one call of part() for each, on any thread.
   [[nodiscard]] int parts() const noexcept { return parts_; }
+  /// `bank` has as many modes, rows and elements as this board: load() and store() go through all of them.
+  /// (That they are the same modes in the same order is the caller's to know.)
+  template <class T>
+  [[nodiscard]] bool fits(const ModalBank<T>& bank) const noexcept {
+    return bank.modes() == modes_ && bank.ports() == rows_ && bank.elements() == elements();
+  }
 
   // =========================================================================================================
   // The state at a block's edge
