@@ -75,6 +75,8 @@ namespace bdsm::substep_detail {
 
 /// K at most of a quiet pass: its efforts' loops are unrolled, one copy of the pass per K. The selection rule
 /// gives the piano's sub-stepped keys 2 to 6 sub-steps at 48 kHz, those with a damper 2 (substep_table.hpp).
+/// For a string with a dashpot K stands for the number of its efforts in this file, which for a pair of
+/// points is twice the sub-steps: at most 3 of them.
 inline constexpr int kQuietMaxSteps = 6;
 
 /// The columns of a block, kIdleLanes modes of each before the next column: c_n, A_n^K's four entries, m_n
