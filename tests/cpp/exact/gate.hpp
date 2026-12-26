@@ -357,9 +357,14 @@ class Player {
       for (int r = 0; r < cluster().host_ports(); ++r)
         out.bridge.emplace_back(blocks.inside() ? blocks.row_speed(r)
                                                 : board.flow_end(cluster().host_bank_port(r)));
-      for (const FeltId& f : felts)
-        out.force.emplace_back(f.group < 0 ? cluster().contact_state(f.contact).force
-                                           : cluster().substep_group(f.group).mean_force(f.contact));
+      for (const FeltId& f : felts) {
+        if (blocks.inside())
+          out.force.emplace_back(blocks.force(
+              f.group < 0 ? cluster() : *cluster().substep_group(f.group).fast(), f.contact));
+        else
+          out.force.emplace_back(f.group < 0 ? cluster().contact_state(f.contact).force
+                                             : cluster().substep_group(f.group).mean_force(f.contact));
+      }
       for (const double p : heard) out.sound.emplace_back(p);
     }
     return out;
