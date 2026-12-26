@@ -5,10 +5,10 @@
 #            and do not import bdsmcore, the engine's Python module.
 # ENFORCED:  structural (this file imports nothing); convention for the modules.
 # SEE:       docs/DESIGN.md, "Offline Python toolchain and data formats" (the plan); ADR-0004 (the
-#            full modal board, from the generator here until finite elements replace it);
+#            full modal board, from the generator here until bdsmtools.body's replaces it);
 #            core/src/assemblies/board_standin.cpp (the C++ side of the simple board);
 #            tests/python/test_board_standin.py, test_bridged_board.py and test_mode_table.py.
-"""Modes of vibrating bodies: two soundboards now, FEM modal analysis to come (M10).
+"""Modes of vibrating bodies: two soundboards here, a third computed in bdsmtools.body.
 
     board_standin.py    the simple soundboard, on which the piano can be played live: a rectangular
                         plate whose modes are known in closed form, with bridges and mics; the
@@ -25,9 +25,8 @@
                         one wants it, and writes its table
     mode_table.py       the table's file (.bdsmt), for this body and any other
 
-Not implemented yet: the finite elements (FEM), with the library scikit-fem, at milestone M10
-(materials and calibration). They are for plates, membranes, bars and shells whose modes have no
-closed form, above all a real soundboard, with its ribs and its bridge as bodies of their own. The
-body is cut into small elements, its modes are solved for, and what the engine needs of them goes
-into the same kind of table.
+A real soundboard, with its ribs and its bridges as bodies of their own, has no closed form. It is
+cut into finite elements in bdsmtools.body (ADR-0010). Not implemented yet: the same for membranes,
+bars and shells, with the library scikit-fem, at milestone M10 (materials and calibration). What the
+engine needs of their modes goes into the same kind of table.
 """
