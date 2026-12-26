@@ -528,6 +528,38 @@ TEST_CASE("GrandPiano: kept at the same rate, built anew at another", "[grand_pi
   check_same(render(grand, score, silence(kPerformance)), at_44);
 }
 
+// Claim: a piano prepared for the dampers that the project has (use_dampers) lets every string go by its own
+// partials under them, and sounds as the piano described with those dampers; it is built anew only for
+// another strength. Method: the strength that the piano was built for, how many descriptions were asked for,
+// and the performance with dampers of 2.3 times the usual strength, bit for bit beside Piano::process() on a
+// piano described so; the control, the usual dampers, sounds otherwise.
+TEST_CASE("GrandPiano: built for the dampers it is to have", "[grand_piano][B31]") {
+  const std::vector<Timed> score = performance();
+  const Stereo usual = render(*small_grand(), score, silence(kPerformance));
+  const auto strong = std::make_unique<PianoSpec>(few_keys(kFs));
+  strong->damper_strength = 2.3;
+
+  GrandPiano grand(&few_keys);
+  g_described = 0;
+  REQUIRE(grand.set_param(pp::damper_strength_scale, 2.3F));
+  grand.use_dampers(2.3F);
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  CHECK(grand.piano()->spec().own_partials_strength == 2.3);
+  const Stereo got = render(grand, score, silence(kPerformance));
+  check_same(got, Alone(*strong).play(score, kPerformance));
+  CHECK(first_difference(got.l, usual.l) < kPerformance);
+
+  REQUIRE(grand.set_param(pp::damper_strength_scale, 1.0F));
+  grand.use_dampers(2.3F);
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  CHECK(g_described == 1);  // the parameter alone builds nothing
+  grand.use_dampers(1.0F);
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  CHECK(g_described == 2);
+  CHECK(grand.piano()->spec().own_partials_strength == 1.0);
+  check_same(render(grand, score, silence(kPerformance)), usual);
+}
+
 // Claim: a host may prepare the instrument on a small thread of its own: 512 KB of stack, what macOS gives a
 // thread unless more is asked for, hold the building of the whole piano, whose description alone is a value
 // of 47 KB. Method: such a thread prepares it; a stack that ran over would end the test here. (It takes

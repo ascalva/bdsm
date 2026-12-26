@@ -136,6 +136,7 @@ inline std::vector<float> alone(double rate, const std::vector<std::pair<int, fl
   GrandPiano engine;
   engine.use_live_board(board);
   for (const auto& [index, value] : values) REQUIRE(engine.set_param(index, value));
+  engine.use_dampers(engine.param(engine::piano::param::damper_strength_scale));  // as the plug-in does
   REQUIRE(engine.prepare(rate, kBlock) == bdsm::Status::ok);
   std::vector<float> out;
   std::array<float, kBlock> l{};

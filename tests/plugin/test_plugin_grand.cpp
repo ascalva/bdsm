@@ -137,6 +137,31 @@ TEST_CASE("BDSM Piano with the whole piano: prepared again", "[plugin][grand][B3
   CHECK(same_sound(played(*p), alone(44100.0, {})));
 }
 
+// Claim: the piano is built for the project's dampers, so that they cost no more than the usual ones: from
+// the next prepare on once a host has turned them, and at once in a project that is loaded before it. Method:
+// the strength that the piano was built for, and the samples against the engine alone.
+TEST_CASE("BDSM Piano with the whole piano: the project's dampers", "[plugin][grand][B31]") {
+  SettingsFile file;
+  file.write("off");
+  const auto p = make_grand(file);
+  p->prepareToPlay(kRate, kBlock);
+  set_plain(param(*p, "damper_strength_scale"), 2.0F);
+  (void)played(*p);
+  CHECK(p->concrete_engine().piano()->spec().own_partials_strength == 1.0);
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(p->concrete_engine().piano()->spec().own_partials_strength == 2.0);
+  const std::vector<float> want = alone(kRate, {{pp::damper_strength_scale, 2.0F}});
+  CHECK(same_sound(played(*p), want));
+
+  juce::MemoryBlock state;
+  p->getStateInformation(state);
+  const auto loaded = make_grand(file);
+  loaded->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+  loaded->prepareToPlay(kRate, kBlock);
+  CHECK(loaded->concrete_engine().piano()->spec().own_partials_strength == 2.0);
+  CHECK(same_sound(played(*loaded), want));
+}
+
 // Claim: on the plug-in's own threads the piano gives the samples it gives alone, for a render to a file and
 // in the test mode of the live pool, and its workers take part; so it does on the live board, which has a
 // second group of threads besides, where every block is opened too. Method: three participants on the offline
@@ -321,9 +346,9 @@ TEST_CASE("BDSM Piano with the whole piano: another soundboard while a host play
   CHECK(same_sound(played(*p), alone(kRate, {}, made_board())));
 }
 
-// Claim: a prepare on a real-time thread reads no file and builds no other board: the piano plays on, on the
-// one it has, and the timer's next look gives the project what it asks for. Method: an audio thread that
-// prepares.
+// Claim: a prepare on a real-time thread reads no file and builds nothing, neither another board nor a piano
+// for other dampers: the one it has plays on, and the timer's next look gives the project what it asks for.
+// Method: an audio thread that prepares.
 TEST_CASE("BDSM Piano with the whole piano: a soundboard and a prepare on the audio thread",
           "[plugin][pool][grand][board]") {
   if (!bdsmtest::block_pool::realtime_granted()) SKIP("the system gives this process no real-time class");
@@ -336,10 +361,13 @@ TEST_CASE("BDSM Piano with the whole piano: a soundboard and a prepare on the au
   const GrandPiano& engine = p->concrete_engine();
   const auto* const piano = engine.piano();
   set_plain(param(*p, "soundboard"), 1.0F);
+  set_plain(param(*p, "damper_strength_scale"), 2.0F);
   AudioThread host(ThreadClass::realtime);
   host.run([&] { p->prepareToPlay(kRate, kBlock); });
-  CHECK((engine.prepared() && engine.piano() == piano));
+  REQUIRE((engine.prepared() && engine.piano() == piano));
+  CHECK(engine.piano()->spec().own_partials_strength == 1.0);
   p->watch_threads();
-  CHECK(engine.on_live_board());
-  CHECK(same_sound(played(*p), alone(kRate, {}, made_board())));
+  REQUIRE(engine.on_live_board());
+  CHECK(engine.live_piano()->spec().own_partials_strength == 2.0);
+  CHECK(same_sound(played(*p), alone(kRate, {{pp::damper_strength_scale, 2.0F}}, made_board())));
 }

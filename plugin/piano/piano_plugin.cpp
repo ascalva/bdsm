@@ -33,9 +33,10 @@ const PluginInfo& info() noexcept {
   return kInfo;
 }
 
-/// What the engine is to stand on, from the parameter; then who hears it.
+/// The dampers that the piano is built for; what it is to stand on, from the parameter; then who hears it.
 std::string GrandProcessor::choose_plan() {
   bdsm::engine::GrandPiano& piano = concrete_engine();
+  piano.use_dampers(value_of("damper_strength_scale"));
   if (value_of("soundboard") < 0.5F) {
     piano.use_live_board({});
     piano.use_microphones({}, {});
