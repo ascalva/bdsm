@@ -84,6 +84,9 @@ At cc(std::int64_t t, int controller, int value) {
 /// The controllers it uses.
 constexpr int kSustain = 64, kSostenuto = 66, kUnaCorda = 67, kAllSoundOff = 120;
 
+/// The longest call to a piano whose strings may go in blocks [samples]: several whole control ticks.
+constexpr int kLongInBlocks = 300;
+
 /// The twelve keys of most cases. At 48 kHz those from 55 up run in sub-steps, those from 90 up have no
 /// damper; 21 has one string, 36 two, the rest three.
 constexpr std::initializer_list<int> kTwelve = {21, 36, 48, 55, 60, 64, 67, 72, 84, 91, 100, 108};
@@ -110,6 +113,24 @@ std::vector<At> performance() {
   play({cc(2500, kSostenuto, 127), off(2600, 48), cc(2900, kSostenuto, 0)});
   play({on(3000, 108, 127), on(3010, 72, 127), off(3300, 72)});
   return p;
+}
+
+/// How long performance_with_rests() is [samples].
+constexpr int kWithRests = 9000;
+
+/// A quieter one, for a piano whose strings may go in blocks: they do as soon as every hammer is back, some
+/// 15 ms after a blow, and until the next event. Notes ring under the pedal and without it, the dampers fall
+/// on them, everything is stilled at once and struck again from rest.
+std::vector<At> performance_with_rests() {
+  return {cc(0, kSustain, 127),  on(0, 36, 90),
+          on(3, 60, 80),         on(10, 84, 100),
+          on(2000, 64, 90),      off(2050, 36),
+          off(2050, 60),         on(3200, 100, 110),
+          cc(4300, kSustain, 0), off(4310, 84),
+          on(5200, 72, 60),      on(5210, 48, 100),
+          off(5900, 72),         cc(6900, kAllSoundOff, 0),
+          on(7300, 21, 90),      on(7301, 55, 70),
+          off(8500, 55)};
 }
 
 /// The default piano with these notes only (all 88 for none), its job path for up to `threads` threads and
@@ -172,6 +193,18 @@ Asked asked_of(int n) {
   a.note = kNotes[n % 6];
   if (n % 5 == 4) a.out[0] = false;
   if (n % 7 == 6) a.out[0] = a.out[1] = false;
+  return a;
+}
+
+/// The n-th call's of a piano whose strings may go in blocks: they do not while anybody watches a key or an
+/// energy, so most calls ask for the outputs alone, or for the outputs' parts beside them, as a plug-in does.
+Asked asked_in_blocks(int n) {
+  if (n % 7 == 6) return asked_of(n);
+  Asked a;
+  if (n % 2 == 1) {
+    for (const Recording r : {kBoard0, kBoard1, kFdn0, kFdn1, kCase0, kCase1}) a.recordings |= 1U << r;
+    a.out[0] = a.out[1] = n % 4 == 3;
+  }
   return a;
 }
 
@@ -319,12 +352,16 @@ struct Covered {
   int crossed = 0;  ///< calls that crossed a control tick: two jobs or more
   int throws = 0;   ///< calls in which a hammer was thrown
   int catches = 0;  ///< calls in which one was caught
+  int blocks = 0;   ///< calls after which the strings stood in blocks (piano.hpp, "In blocks")
+  int left = 0;     ///< and of these, those after which both pianos were made to leave them
 };
 
 /// The overview's comparison: `a` serial, `b` bound to `ex`, over `samples` samples from where they stand, in
 /// calls of 1 to `longest`, b's under a cap drawn from 1 to `max_cap`, each inside a block of the executor.
 /// Between two calls, now and then, what a host does to a piano off its audio path's events: a silent key
-/// down and up again. `tick` feeds a watchdog.
+/// down and up again. Pianos whose strings go in blocks are made to leave them after some calls, at the same
+/// ones, so that the states compared are the present ones (after the others they are those of the time at
+/// which the blocks began: the same too). `tick` feeds a watchdog.
 template <class T, class Tick>
 Covered lockstep(Twin<T>& a, Twin<T>& b, bdsm::rt::Executor& ex, int max_cap, const std::vector<At>& script,
                  std::size_t from, int samples, int longest, std::uint64_t seed, Tick&& tick) {
@@ -340,11 +377,13 @@ Covered lockstep(Twin<T>& a, Twin<T>& b, bdsm::rt::Executor& ex, int max_cap, co
   const std::size_t end = from + static_cast<std::size_t>(samples);
   while (k < end) {
     tick();
-    const int n =
-        static_cast<int>(std::min<std::size_t>(1 + rng() % static_cast<std::uint64_t>(longest), end - k));
-    const bool audit = (rng() & 1U) != 0;
+    int n = static_cast<int>(std::min<std::size_t>(1 + rng() % static_cast<std::uint64_t>(longest), end - k));
+    // Blocks are whole ticks: every second call ends at one, where the strings then stand in blocks.
+    if (a->blocks_ready() && (rng() & 1U) != 0)
+      n = static_cast<int>(std::min<std::size_t>((k + static_cast<std::size_t>(n) + 31) / 32 * 32, end) - k);
+    const bool audit = a->blocks_ready() ? rng() % 6 == 0 : (rng() & 1U) != 0;
     const int cap = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(max_cap));
-    const Asked asked = asked_of(cov.calls);
+    const Asked asked = a->blocks_ready() ? asked_in_blocks(cov.calls) : asked_of(cov.calls);
     if (cov.calls % 16 == 5) REQUIRE(a->hold_silently(55, true) == b->hold_silently(55, true));
     if (cov.calls % 16 == 13) REQUIRE(a->hold_silently(55, false) == b->hold_silently(55, false));
     REQUIRE(b->set_job_participants(cap) == bdsm::Status::ok);
@@ -367,6 +406,15 @@ Covered lockstep(Twin<T>& a, Twin<T>& b, bdsm::rt::Executor& ex, int max_cap, co
     const std::string wrote = first_difference(a, b);
     INFO(wrote);
     REQUIRE(wrote.empty());
+    REQUIRE(a->in_blocks() == b->in_blocks());
+    if (b->in_blocks()) {
+      ++cov.blocks;
+      if (cov.calls % 3 != 0) {
+        ++cov.left;
+        a->leave_blocks();
+        b->leave_blocks();
+      }
+    }
     const std::string state = first_state(ra, rb, a->sample_time() - 1, audit);
     INFO(state);
     REQUIRE(state.empty());
@@ -389,26 +437,34 @@ std::unique_ptr<bdsm::PianoSpec> serial_of(const bdsm::PianoSpec& spec) {
   return s;
 }
 
-/// The lockstep of the performance() on `spec` through `ex` waiting as Wait says, beside the same piano
-/// without a job path: the whole performance, then reset() and its first 400 samples again. `spec` says how
+/// The lockstep of a performance on `spec` through `ex` waiting as Wait says, beside the same piano without a
+/// job path: the whole performance, then reset() and its first 400 samples again. Played is performance(),
+/// or, by a piano whose strings may go in blocks, performance_with_rests() in longer calls. `spec` says how
 /// many threads the job path has room for.
 template <class T, class Wait, class Tick>
 void play(const bdsm::PianoSpec& spec, bdsm::rt::Executor& ex, int max_cap, std::uint64_t seed, Tick&& tick) {
   constexpr int kAgain = 400;
-  Twin<T> a(*serial_of(spec), kPerformance + kAgain);
-  Twin<T> b(spec, kPerformance + kAgain);
+  const int length = spec.blocks ? kWithRests : kPerformance;
+  const int longest = spec.blocks ? kLongInBlocks : 97;
+  Twin<T> a(*serial_of(spec), length + kAgain);
+  Twin<T> b(spec, length + kAgain);
   REQUIRE(b->template bind_executor<Wait>(ex) == bdsm::Status::ok);
   const bdsm::ClusterPlan& plan = b->cluster().job_plan();
   REQUIRE(plan.mode_ranges() == (spec.board_ranges.whole() ? 0 : spec.board_ranges.modes));
   REQUIRE(plan.port_ranges() == (spec.board_ranges.whole() ? 0 : spec.board_ranges.ports));
-  const std::vector<At> script = performance();
-  const Covered cov = lockstep(a, b, ex, max_cap, script, 0, kPerformance, 97, seed, tick);
+  const std::vector<At> script = spec.blocks ? performance_with_rests() : performance();
+  const Covered cov = lockstep(a, b, ex, max_cap, script, 0, length, longest, seed, tick);
   // What must have happened for the agreement to mean something.
-  CHECK(cov.calls > 50);
-  CHECK(cov.audited > 15);
+  CHECK(cov.calls > (spec.blocks ? 40 : 50));
+  CHECK(cov.audited > (spec.blocks ? 3 : 15));
   CHECK(cov.crossed > 30);
-  CHECK(cov.throws > 5);
-  CHECK(cov.catches > 5);
+  CHECK(cov.throws > (spec.blocks ? 4 : 5));
+  CHECK(cov.catches > (spec.blocks ? 4 : 5));
+  if (spec.blocks) {  // 7 at the least over the seeds in use (2026-12-25)
+    CHECK(cov.blocks > 4);
+    CHECK(cov.left > 1);
+    CHECK(cov.left < cov.blocks);
+  }
   CHECK(a->books().cleared > 0.0);
   CHECK(a->energy() > 0.0);
   CHECK(std::isfinite(a->energy()));
@@ -416,7 +472,8 @@ void play(const bdsm::PianoSpec& spec, bdsm::rt::Executor& ex, int max_cap, std:
   if (sizeof(T) == sizeof(double)) CHECK(a->solver_failures() == 0);
   a->reset();
   b->reset();
-  (void)lockstep(a, b, ex, max_cap, script, kPerformance, kAgain, 97, seed + 1, tick);
+  (void)lockstep(a, b, ex, max_cap, script, static_cast<std::size_t>(length), kAgain, longest, seed + 1,
+                 tick);
 }
 
 }  // namespace
@@ -558,6 +615,79 @@ TEST_CASE("a piano falls asleep and wakes through jobs as it does without them",
   (void)lockstep(a, b, lone, 4, script, kQuiet, kAfter, 97, 22, none);
   CHECK_FALSE(b->asleep());
   CHECK(b->energy() > 0.0);
+}
+
+// ===========================================================================================================
+// In blocks
+// ===========================================================================================================
+
+namespace {
+
+/// piano_of() with its strings in blocks where it is calm.
+std::unique_ptr<bdsm::PianoSpec> blocks_of(std::initializer_list<int> notes, int threads) {
+  auto spec = piano_of(notes, threads);
+  spec->blocks = true;
+  return spec;
+}
+
+}  // namespace
+
+// Claim: a piano whose strings go in blocks gives through jobs the bits that it gives without them, one
+// thread doing all the work: in the calm ticks, whose strings are visited as the job's units, and wherever
+// the piano goes into its blocks and out of them. Method: play(), float and double, SerialSync and an
+// executor whose other threads never come. Exact.
+TEMPLATE_TEST_CASE("a performance in blocks has the serial piano's bits through jobs, one thread",
+                   "[piano][job][blocks]", float, double) {
+  using bdsm::rt::SerialSync;
+  using bdsm::rt::SpinWait;
+  const auto none = [] {};
+  bdsm::rt::SerialExecutor serial;
+  bdsmtest::job::LoneExecutor lone(8);
+  play<TestType, SerialSync>(*blocks_of(kTwelve, 1), serial, 1, 71, none);
+  play<TestType, SpinWait>(*blocks_of(kTwelve, 8), lone, 8, 72, none);
+}
+
+// Claim: the same with threads, at every number of them from 2 to 8 (4 under ThreadSanitizer; never more than
+// the machine has cores), with every disturbance the test pool can make. Method: as "... several threads"
+// above, double.
+TEST_CASE("a performance in blocks has the serial piano's bits through jobs, several threads",
+          "[piano][job][blocks][tsan]") {
+  using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
+  const int max_p = std::min(8, bdsmtest::pool::max_spin_p());
+  if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  for (int P = 2; P <= max_p; ++P) {
+    INFO("P " << P);
+    typename Pool::Options o;
+    o.workers = P - 1;
+    o.controls = bdsmtest::pool::all_controls(970U + static_cast<std::uint64_t>(P));
+    Pool pool(o);
+    bdsmtest::Watchdog wd("the piano in blocks through jobs", [&pool](std::FILE* f) { pool.dump(f); });
+    play<double, typename Pool::Wait>(*blocks_of(kTwelve, P), pool, P, 80U + static_cast<std::uint64_t>(P),
+                                      [&wd] { wd.tick(); });
+  }
+}
+
+// Claim: and the whole piano, ten notes ringing under the pedal and every damper down. Method: lockstep() of
+// 4,000 samples at four threads (or the cores there are), a strike at the start, the pedal up in the middle.
+TEST_CASE("all 88 keys in blocks have the serial piano's bits through jobs", "[piano][job][blocks][tsan]") {
+  using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
+  const int P = std::min(4, bdsmtest::pool::max_spin_p());
+  if (P < 2) SKIP("one core: no worker to run beside the caller");
+  constexpr int kSamples = 4000;
+  typename Pool::Options o;
+  o.workers = P - 1;
+  o.controls = bdsmtest::pool::all_controls(990);
+  Pool pool(o);
+  bdsmtest::Watchdog wd("the whole piano in blocks through jobs", [&pool](std::FILE* f) { pool.dump(f); });
+  const auto spec = blocks_of({}, P);
+  Twin<double> a(*serial_of(*spec), kSamples);
+  Twin<double> b(*spec, kSamples);
+  REQUIRE(b->template bind_executor<typename Pool::Wait>(pool) == bdsm::Status::ok);
+  std::vector<At> script = {cc(0, kSustain, 127), cc(2600, kSustain, 0)};
+  for (const int note : {28, 35, 40, 47, 52, 59, 64, 71, 76, 83}) script.push_back(on(100, note, 100));
+  const Covered cov = lockstep(a, b, pool, P, script, 0, kSamples, kLongInBlocks, 62, [&wd] { wd.tick(); });
+  CHECK(cov.throws == 1);
+  CHECK((cov.blocks > 3 && cov.left > 1));
 }
 
 // ===========================================================================================================
