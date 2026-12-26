@@ -124,9 +124,12 @@
 // from the modes at every control tick (board_blocks.hpp); the strings are given its differences, so that
 // their idea of the bridge never drifts from the bridge. A row's place is a sum over every sample since
 // enter(); what each addition's rounding leaves is given back at the next one. Against the step with 32
-// digits the bridge is 0.1 to 0.6 of the engine's distance away, the microphones 0.1, all states after 20 ms
-// at most 0.4 (2026-12-25: the whole piano ringing, held, at rest and under a moving pedal, 40 starts each at
-// 44.1, 48 and 96 kHz; ADR-0017 3.2 says why blocks round better).
+// digits the bridge is at most 0.6 of the engine's distance away, the microphones and the felts' forces 0.1,
+// all states after 20 ms at most 0.4 (2026-12-25: the whole piano ringing, held, at rest, under a moving
+// pedal, and with chords struck, let go at once, at any sample and again within 40 ms; 40 starts each at
+// 44.1, 48 and 96 kHz; ADR-0017 3.2 says why blocks round better). And it does not grow: in a minute of
+// playing the bridge is off by 1e-15 of what sounds, in the first ten seconds as in the last, where the
+// engine's distance goes from 3e-12 to 9e-12.
 //
 // The audit, run<true>(). Every string walks, and after each sample the books say what the step's own would:
 // the energy before and after against what partials, felts and body lost. Beside that every string must
@@ -356,7 +359,7 @@ class ClusterBlocks {
   /// change of a string waits for the next step (Cluster::apply_host_updates makes the change at once).
   /// O(partials), and for a damper whose strength has changed since it was last in here its answers
   /// (BlockDampedString::set_strength). Audio thread.
-  bool enter() noexcept BDSM_NONBLOCKING { return enter(*cluster_); }
+  bool enter() noexcept BDSM_NONBLOCKING { return ready_ && enter(*cluster_); }
   /// The same from another cluster of the same plan, whose motion this one then carries on (leave() writes
   /// into its own). For tests that compare two forms of the step from one state.
   bool enter(const Cluster<T>& from) noexcept BDSM_NONBLOCKING {
