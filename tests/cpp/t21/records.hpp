@@ -1298,11 +1298,21 @@ class RecordPlan {
       s.f64n("relation.ext", P, [&](int j) { return st.ext[j]; });
       s.f64n("relation.Y", P * (K + 1), [&](int j) { return st.Y[j / (K + 1)][j % (K + 1)]; });
       s.f64n("relation.ell", K, [&](int j) { return st.ell[j]; });
-      s.f64n("relation.pij", K, [&](int j) { return st.pij[j]; });
-      s.f64n("relation.ku", K, [&](int j) { return st.ku[j]; });
-      s.f64n("relation.er", K, [&](int j) { return st.er[j]; });
-      s.f64n("relation.rbd", K, [&](int j) { return st.rbd[j]; });
-      s.f64n("relation.pj", K, [&](int j) { return st.pj[j]; });
+      const int M = st.efforts(K);  // K, or a pair's 2 K
+      s.f64n("relation.pij", M, [&](int j) { return st.pij[j]; });
+      s.f64n("relation.ku", M, [&](int j) { return st.ku[j]; });
+      s.f64n("relation.er", M, [&](int j) { return st.er[j]; });
+      s.f64n("relation.rbd", M, [&](int j) { return st.rbd[j]; });
+      s.f64n("relation.pj", M, [&](int j) { return st.pj[j]; });
+      if (st.points > 1) {  // what a pair has beside
+        constexpr int R = SubstepString<T>::kMaxSteps;
+        s.f64("relation.ydd2", st.ydd2);
+        s.f64n("relation.ell_pair", 2 * K, [&](int j) { return st.ell[(1 + j / K) * R + j % K]; });
+        s.f64("dash.other.g", st.dash.other.g);
+        s.f64("dash.other.G_d", st.dash.other.G_d);
+        s.f64("dash.other.f0", st.dash.other.f0);
+        s.f64("dash.other.s", st.dash.other.s);
+      }
       s.i64("dash.port", st.dash.port);
       s.f64("dash.c", st.dash.c);
       s.f64("dash.g", st.dash.g);
@@ -1434,6 +1444,12 @@ class RecordPlan {
     s.f64("dash.G_d", d.G_d);
     s.f64("dash.f0", d.f0);
     s.f64("dash.s", d.s);
+    if (d.pair) {
+      s.f64("dash.other.g", d.other.g);
+      s.f64("dash.other.G_d", d.other.G_d);
+      s.f64("dash.other.f0", d.other.f0);
+      s.f64("dash.other.s", d.other.s);
+    }
     s.push("bank");
     bank(s, x.bank(), audited);
     s.pop();

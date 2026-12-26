@@ -215,8 +215,8 @@
 // it reads would let a stale claim succeed or read freed memory. So every call that changes them
 // first waits for the executor's quiesce(), off the audio thread: a bound cluster's prepare() (the
 // plan and the words, rebuilt), its init() (the memory carved again, and the binding forgotten:
-// bind again after it), its assembly's init() (StringKey's, BridgeKey's and KeyChord's carve the
-// key's parts again before the cluster's init()), and the destructors (rt::JobPlan's, the cluster's
+// bind again after it), its assembly's init() (StringKey's, BridgeKey's, KeyChord's and Piano's carve
+// their parts again before the cluster's init()), and the destructors (rt::JobPlan's, the cluster's
 // last member, and the assemblies' own, before any of their parts goes). An arena a bound cluster
 // was carved from must not be freed or reset before one of them, or quiesce(), has run. In a job of several
 // clusters the same calls quiesce that job's executor (multi_cluster_job.hpp's table says what they leave
@@ -416,7 +416,9 @@ Status Cluster<T>::job_preferences(rt::JobPlan& job, std::uint32_t index, int pa
 
 template <class T>
 bool Cluster<T>::has_bank_row(int bank, int port) const noexcept BDSM_NONBLOCKING {
-  return bank >= 0 && bank < n_banks_ && port >= 0 && port < banks_[static_cast<std::size_t>(bank)]->ports();
+  return bank >= 0 && bank < n_banks_ && port >= 0 &&
+         port < banks_[static_cast<std::size_t>(bank)]->ports() &&
+         port < bank_room_[static_cast<std::size_t>(bank)];
 }
 
 template <class T>
@@ -750,7 +752,7 @@ void Cluster<T>::job_solve() noexcept BDSM_NONBLOCKING {
   //        its own bank alone, so this order and the units' give the bits of free_phase's.
   for (const int b : lists_.banks) {
     if (plan_.bank(b).role != BankRole::driver) continue;
-    banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+    banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[bank_row(b)]);
   }
   // 2. Every solver port's start-of-step flow (free_phase's step 3: after every free pass, which
   //    moves flow_now to the last end flow).
@@ -806,7 +808,7 @@ void Cluster<T>::job_banks() noexcept BDSM_NONBLOCKING {
   // reads another bank, so each bank's apply is whole in its own order, as apply<false> runs it. (Over the
   // live set's banks: a resting hammer outside it would end where it is.)
   for (const int b : lists_.banks) {
-    const double* e = &bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts];
+    const double* e = &bank_eff_[bank_row(b)];
     if (!Audit && plan_.bank(b).role == BankRole::split)
       banks_[static_cast<std::size_t>(b)]->apply_ranges_begin(e);
     else
@@ -1070,12 +1072,12 @@ void Cluster<T>::unit_free(int u) noexcept BDSM_NONBLOCKING {
       row_free<Audit>(t.index);
       break;
     case TaskKind::bank:  // a whole host bank, with its known efforts, as free_phase's step 1 runs it
-      banks_[i]->free_pass(&bank_ext_[i * kMaxBankPorts]);
+      banks_[i]->free_pass(&bank_ext_[bank_row(t.index)]);
       break;
     case TaskKind::bank_range: {  // a split bank's modes' part of that pass (R1b's port ranges finish it)
       const PlanRange& r = plan_.mode_range(t.index);
-      const auto b = static_cast<std::size_t>(r.part);
-      banks_[b]->free_modes_generic(r.begin, r.end, &bank_ext_[b * kMaxBankPorts]);
+      banks_[static_cast<std::size_t>(r.part)]->free_modes_generic(r.begin, r.end,
+                                                                   &bank_ext_[bank_row(r.part)]);
       break;
     }
     case TaskKind::string:  // a string of a row in the strings form: its R0 waits for the row's fold (R1c)
@@ -1128,8 +1130,7 @@ void Cluster<T>::unit_free_ports(int u) noexcept BDSM_NONBLOCKING {
     return;
   }
   const PlanRange& r = plan_.port_range(t.index);
-  const auto b = static_cast<std::size_t>(r.part);
-  banks_[b]->free_ports_generic(r.begin, r.end, &bank_ext_[b * kMaxBankPorts]);
+  banks_[static_cast<std::size_t>(r.part)]->free_ports_generic(r.begin, r.end, &bank_ext_[bank_row(r.part)]);
 }
 
 template <class T>
