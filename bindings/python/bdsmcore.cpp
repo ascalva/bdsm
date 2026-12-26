@@ -349,8 +349,9 @@ py::dict board_dict(const bdsm::BoardStandinSpec& spec) {
 
 /// One BridgeKey (ADR-0002 sections 4 and 5) on its own two-axis board, owned by Python: the
 /// key's strings, each polarization on its own row of the note's segment (or `segment`); the
-/// board the stand-in (board="standin", the default: board_standin.hpp, 81 modes) or the ADR
-/// draft's synthetic board (board="synthetic", for the tests that need its geometry), with
+/// board the stand-in (board="standin", the default: board_standin.hpp, 81 modes, its bridges
+/// laid through the strings of the piano `model`) or the ADR draft's synthetic board
+/// (board="synthetic", for the tests that need its geometry), with
 /// rocking scale s_r; the high-band elements of ADR-0002 section 5 (default_high_band) with
 /// every R (and k_c, m_c) as the piano has it (standin_high_band_rules), or 4M/n times
 /// high_band_scale where one is given, or no elements at 0; the FDN tail they drive
@@ -362,7 +363,7 @@ class PyBridgeKey {
  public:
   PyBridgeKey(const bdsm::StringKeySpec& key, int segment, double rocking_scale,
               std::optional<double> high_band_scale, const std::string& board, const std::string& output,
-              bool fdn, double mic_gain_per_pa, int threads)
+              bool fdn, double mic_gain_per_pa, int threads, bdsm::PianoModel model)
       : pool_(threads) {
     validate_key_spec(key);
     if (!(rocking_scale >= 0.0) || !std::isfinite(rocking_scale))
@@ -388,7 +389,7 @@ class PyBridgeKey {
     else
       throw std::invalid_argument("output must be \"mics\" or \"volume\"");
     if (board == "standin") {
-      bdsm::BoardStandinSpec bs = bdsm::default_board_standin();
+      bdsm::BoardStandinSpec bs = bdsm::default_board_standin(model);
       bs.bridges.rocking_scale = rocking_scale;
       const std::size_t board_bytes = bdsm::StandinBoard::required_bytes(bs);
       if (board_bytes == 0) throw std::invalid_argument("the board stand-in's spec is out of range");
@@ -583,11 +584,11 @@ void bind_bridge_key(py::module_& m, const char* name) {
       "row, rocking couples them; the high band rings through the FDN; two mics.\n"
       "Calls from several threads, and in a child of os.fork(), as StringKey's")
       .def(py::init<const bdsm::StringKeySpec&, int, double, std::optional<double>, const std::string&,
-                    const std::string&, bool, double, int>(),
+                    const std::string&, bool, double, int, bdsm::PianoModel>(),
            py::arg("spec"), py::arg("segment") = -1, py::arg("rocking_scale") = 1.0,
            py::arg("high_band_scale") = py::none(), py::arg("board") = "standin", py::arg("output") = "mics",
            py::arg("fdn") = true, py::arg("mic_gain_per_pa") = bdsm::kBridgeKeyMicGainPerPa,
-           py::arg("threads") = 1,
+           py::arg("threads") = 1, py::arg("model") = bdsm::PianoModel::grand_211,
            "Build the key and its board. segment -1: the note's segment. high_band_scale: the high-band\n"
            "elements' R (and k_c, m_c) as a multiple of the smooth plate's R_v = 4M/n on every segment;\n"
            "None, the default, as the piano has it (3, and 1.5 from C3 to B5); 0 removes them.\n"
@@ -596,9 +597,9 @@ void bind_bridge_key(py::module_& m, const char* name) {
            "fdn: the FDN tail the elements drive, or the key without it. mic_gain_per_pa: the mics\n"
            "output's gain, full scale per pascal (0.22: an ff C4 peaks at -7.3 dBFS; the whole piano has\n"
            "a gain of its own); the volume proxy keeps spec.output_gain.\n"
-           "threads: as StringKey's, the same output at every count. Raises ValueError naming an\n"
-           "out-of-range field or for threads outside 1..64, RuntimeError if init fails or a thread\n"
-           "cannot be made")
+           "threads: as StringKey's, the same output at every count. model: the piano whose strings\n"
+           "land on the stand-in's bridges. Raises ValueError naming an out-of-range field or for\n"
+           "threads outside 1..64, RuntimeError if init fails or a thread cannot be made")
       .def("strike", &PyBridgeKey<T>::strike, py::arg("speed_mps"))
       .def("strike_velocity", &PyBridgeKey<T>::strike_velocity, py::arg("midi_velocity"))
       .def("render", &PyBridgeKey<T>::render, py::arg("n"), py::arg("audit") = false,
@@ -747,7 +748,9 @@ PYBIND11_MODULE(bdsmcore, m) {
       });
 
   py::enum_<bdsm::PianoModel>(m, "PianoModel", "The pianos whose strings and hammers the engine knows")
-      .value("grand_211", bdsm::PianoModel::grand_211, "A grand of 211 cm, with the strings of a Steinway B");
+      .value("grand_211", bdsm::PianoModel::grand_211, "A grand of 211 cm, with the strings of a Steinway B")
+      .value("grand_274", bdsm::PianoModel::grand_274,
+             "A concert grand of 274 cm, with the strings of one built in Hamburg");
   m.def("first_treble_note", &bdsm::first_treble_note, py::arg("model") = bdsm::PianoModel::grand_211,
         "The lowest MIDI note on the long bridge of a piano");
   m.def("default_piano_key", &bdsm::default_piano_key, py::arg("midi_note"), py::arg("fs") = 48000.0,
@@ -780,9 +783,11 @@ PYBIND11_MODULE(bdsmcore, m) {
 
   m.def("substep_count", &bdsm::substep_count, py::arg("midi_note"), py::arg("fs"),
         py::arg("e_tol_db") = bdsm::kSubstepDefaultTolDb, py::arg("k_max") = bdsm::kSubstepTableKMax,
+        py::arg("model") = bdsm::PianoModel::grand_211,
         "Sub-steps of a key's hammer contact at host rate fs (ADR-0002 6.7): the least K <= k_max\n"
         "whose measured error e(K) is at most e_tol_db, from the selection table (1: the host rate)");
   m.def("substep_error_db", &bdsm::substep_error_db, py::arg("midi_note"), py::arg("fs"), py::arg("substeps"),
+        py::arg("model") = bdsm::PianoModel::grand_211,
         "The selection table's e(K) [dB] of a key at a table rate (44.1, 48, 88.2, 96 kHz), K in\n"
         "[1, 8]: the worst octave band of an ff strike against K = 16; NaN where not measured");
   py::enum_<bdsm::ModeRole>(m, "ModeRole", "Where a pole-matched mode's level is exact (ADR-0005)")

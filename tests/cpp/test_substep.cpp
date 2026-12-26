@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/assemblies/bridge_key.hpp"
 #include "bdsm/assemblies/key_chord.hpp"
@@ -504,26 +505,28 @@ TEST_CASE("Sub-stepping: the contact pulse matches the single rate at K fs", "[s
   }
 }
 
-// The selection table's rule (ADR-0002 6.7, 9.4 "Selection"): at every table rate and tolerance,
-// each key's K is the least whose stored e(K) is within e_tol (or K_max), and the rule's edges.
+// The selection table's rule (ADR-0002 6.7, 9.4 "Selection"): for every piano, at every table rate and
+// tolerance, each key's K is the least whose stored e(K) is within e_tol (or K_max), and the rule's edges.
 TEST_CASE("Sub-stepping: the selection rule over the measured table", "[substep][selection]") {
+  const auto model = GENERATE(bdsm::PianoModel::grand_211, bdsm::PianoModel::grand_274);
+  CAPTURE(static_cast<int>(model));
   for (int r = 0; r < bdsm::kSubstepTableRates; ++r) {
     const double fs = bdsm::kSubstepTableRatesHz[r];
     for (double tol : {0.25, 0.5, 1.0, 2.0}) {
       for (int note = 21; note <= 108; ++note) {
-        const int K = bdsm::substep_count(note, fs, tol);
+        const int K = bdsm::substep_count(note, fs, tol, bdsm::kSubstepTableKMax, model);
         REQUIRE(K >= 1);
         REQUIRE(K <= bdsm::kSubstepTableKMax);
-        const double e1 = bdsm::substep_error_db(note, fs, 1);
+        const double e1 = bdsm::substep_error_db(note, fs, 1, model);
         REQUIRE(!std::isnan(e1));  // every key is measured at K = 1
-        const double e = bdsm::substep_error_db(note, fs, K);
+        const double e = bdsm::substep_error_db(note, fs, K, model);
         if (std::isnan(e)) {  // e(1) alone: below the floor
           CHECK(e1 <= bdsm::kSubstepTableFloorDb);
           CHECK(K == (e1 <= tol ? 1 : bdsm::kSubstepTableKMax));
           continue;
         }
         if (K < bdsm::kSubstepTableKMax) CHECK(e <= tol);
-        for (int k = 1; k < K; ++k) CHECK(bdsm::substep_error_db(note, fs, k) > tol);
+        for (int k = 1; k < K; ++k) CHECK(bdsm::substep_error_db(note, fs, k, model) > tol);
       }
     }
   }
