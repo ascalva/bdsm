@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <vector>
 
@@ -266,6 +267,67 @@ TEST_CASE("a vector's width changes no bit", "[fft]") {
     CHECK(equal);
   };
   for (int n : {96, 128, 192, 256}) check(double{}, n), check(float{}, n);
+}
+
+// Each step cut into stretches at random places and these done in a random order, against the whole
+// transform: the same bits, there and back. Every bin of the spectrum goes to a place of its own, far from
+// its neighbors, and of some lengths only the lowest bins are wanted, as the filters do it; what lies between
+// them must not be touched.
+TEST_CASE("a transform in pieces gives the same bits", "[fft]") {
+  using Fft = bdsm::output::RealFft<double>;
+  using Samples = std::vector<double>;
+  std::mt19937 g(14);
+  // All of 0 .. things - 1, in stretches.
+  const auto in_pieces = [&g](int things, auto&& piece) {
+    std::vector<int> border{0, things};
+    for (int i = 0; i < 4; ++i) border.push_back(static_cast<int>(g() % static_cast<unsigned>(things + 1)));
+    std::sort(border.begin(), border.end());
+    std::vector<int> order{0, 1, 2, 3, 4};
+    std::shuffle(order.begin(), order.end(), g);
+    for (const int i : order)
+      piece(border[static_cast<std::size_t>(i)], border[static_cast<std::size_t>(i) + 1]);
+  };
+  for (const int n : {8, 24, 32, 128, 256, 384, 1024, 8192})
+    for (const int bins : {n / 2 + 1, n / 4 + 2, n / 4 + 1, n / 4, 1}) {
+      CAPTURE(n, bins);
+      Ready<double> r(n);
+      const Samples x = noise<double>(n, 15);
+      Samples re(static_cast<std::size_t>(n / 2 + 1) * kLanes), im(re), y(x.size()), z(x.size(), 7.0);
+      r.fft.forward(x.data(), re.data(), im.data(), r.work.data());
+      constexpr std::ptrdiff_t kNext = 40;
+      Samples there(static_cast<std::size_t>(n / 2 + 1) * static_cast<std::size_t>(kNext), 7.0);
+      std::vector<int> bin(static_cast<std::size_t>(n / 2 + 1)), place(bin.size());  // which stands where
+      std::iota(bin.begin(), bin.end(), 0);
+      std::shuffle(bin.begin(), bin.end(), g);
+      for (std::size_t i = 0; i < bin.size(); ++i)
+        place[static_cast<std::size_t>(bin[i])] = static_cast<int>(i);
+      const auto where = [&place](int k) noexcept { return place[static_cast<std::size_t>(k)] * kNext; };
+      const Fft::Spectrum<decltype(where)> to{there.data(), there.data() + 16, where, bins};
+      std::fill(r.work.begin(), r.work.end(), std::numeric_limits<double>::quiet_NaN());
+      for (int i = 0; i < r.fft.forward_steps(); ++i)
+        in_pieces(r.fft.forward_things(i, bins), [&](int first, int last) {
+          r.fft.forward_step(i, first, last, x.data(), to, r.work.data());
+        });
+      bool equal = true;
+      for (std::size_t i = 0; i < there.size(); ++i) {
+        const auto k = static_cast<std::size_t>(bin[i / static_cast<std::size_t>(kNext)]);
+        const std::size_t l = i % static_cast<std::size_t>(kNext);
+        const bool wanted = k < static_cast<std::size_t>(bins) && (l < 8 || (l >= 16 && l < 24));
+        const double right = !wanted ? 7.0 : l < 8 ? re[k * kLanes + l] : im[k * kLanes + l - 16];
+        equal = equal && same(there[i], right);
+      }
+      CHECK(equal);
+
+      r.fft.inverse(re.data(), im.data(), y.data(), r.work.data());
+      std::fill(r.work.begin(), r.work.end(), std::numeric_limits<double>::quiet_NaN());
+      for (int i = 0; i < r.fft.inverse_steps(); ++i)
+        in_pieces(r.fft.inverse_things(i), [&](int first, int last) {
+          r.fft.inverse_step(i, first, last, re.data(), im.data(), z.data(), r.work.data());
+        });
+      equal = true;
+      for (std::size_t i = 0; i < y.size(); ++i) equal = equal && same(y[i], z[i]);
+      CHECK(equal);
+    }
 }
 
 // What it refuses: lengths that are neither a power of two nor three times one, or out of range, and an arena

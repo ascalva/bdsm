@@ -4,13 +4,13 @@
 //            signals side by side, and that of n/2 complex samples; n a power of two or three times one. The
 //            tables of one length, ready to use.
 // INVARIANT: inverse(forward(x)) is x to rounding; every signal's result is that of the plain algorithm on
-//            that signal alone, bit for bit, whatever the other seven are and however wide the machine's
-//            vectors; the operations run in one fixed order; the transforms never allocate, lock or call the
+//            that signal alone, bit for bit, whatever the other seven are, however wide the machine's vectors
+//            and into however many pieces the work is cut; the transforms never allocate, lock or call the
 //            system (BDSM_NONBLOCKING), and write only to what they are given.
 // ENFORCED:  test: test_real_fft.cpp's "every bin is the direct sum's, to the bound that rounding obeys",
-//            "there and back again", "a signal's result does not depend on its neighbours" and "a vector's
-//            width changes no bit"; static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests where
-//            the compiler has it.
+//            "there and back again", "a signal's result does not depend on its neighbours", "a vector's
+//            width changes no bit" and "a transform in pieces gives the same bits"; static: BDSM_NONBLOCKING,
+//            by -Werror=function-effects in the tests where the compiler has it.
 // SEE:       ADR-0007 4.4 and 8 (what the microphones need it for, and why it is written here);
 //            simd/simd.hpp (the vectors); fp.hpp (fmadd's rounding); C. Van Loan, Computational Frameworks
 //            for the Fast Fourier Transform, 1.7 (Stockham's order).
@@ -60,6 +60,12 @@
 // Memory. Signals lie sample by sample, x[t * 8 + l]; spectra as two arrays, real and imaginary parts,
 // re[k * 8 + l]. A transform needs work() numbers of scratch space from its caller, so one RealFft serves any
 // number of threads at once, each with a scratch of its own.
+//
+// In pieces. A long transform takes a processor a tenth of a millisecond, and who shares a round of work
+// among several threads wants shorter pieces. So a transform can be done step by step: each pass is a step,
+// and so is what makes two halves of a spectrum or one spectrum of two halves. Within a step the small
+// transforms don't touch each other: any stretch of them can be done by itself, in any order and on any
+// thread, once all of the step before is done. What stands between two steps is in the scratch space.
 //
 // Bits. Within a lane it is all scalar arithmetic: sums, differences and products with fmadd as fp.hpp has
 // it. The vectors only do several lanes at once, so their width changes nothing.
@@ -119,6 +125,13 @@ class RealFft {
     turn_ = turn.data();
     part_ = part.data();
     n_ = n;
+    passes_ = 0;
+    for (int m = n / 2, s = 1; m > 1;) {
+      const int radix = m % 4 == 0 ? 4 : m % 3 == 0 ? 3 : 2;
+      m /= radix;
+      pass_[passes_++] = {radix, m, s};
+      s *= radix;
+    }
     return Status::ok;
   }
 
@@ -135,60 +148,76 @@ class RealFft {
   /// numbers. The four ranges do not overlap. Real-time safe.
   void forward(const T* BDSM_RESTRICT x, T* BDSM_RESTRICT re, T* BDSM_RESTRICT im,
                T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
-    // 1. The even samples as real parts, the odd ones as imaginary parts: the first pass reads x with a
-    //    step of two.
-    const Pair z = passes(x, x + kLanes, 2, work);
-    // 2. The two halves apart, and the bins from them, k and h - k together.
-    const int h = n_ / 2;
-    const V half = V::broadcast(T(0.5));
-    for (int k = 0; k <= h / 2; ++k) {
-      const int j = h - k;
-      const T *zr = z.re + at(k), *zi = z.im + at(k);
-      const T *yr = z.re + at(j == h ? 0 : j), *yi = z.im + at(j == h ? 0 : j);  // Z[h] is Z[0]
-      const V c = V::broadcast(part_[2 * k]), s = V::broadcast(part_[2 * k + 1]);
-      for (int l = 0; l < kLanes; l += W) {
-        const V ar = V::load(zr + l), ai = V::load(zi + l), br = V::load(yr + l), bi = V::load(yi + l);
-        const V er = mul(add(ar, br), half), ei = mul(sub(ai, bi), half);  // E[k]
-        const V pr = mul(add(ai, bi), half), pi = mul(sub(br, ar), half);  // O[k]
-        const V tr = real(pr, pi, c, s), ti = imag(pr, pi, c, s);          // u^k O[k]
-        store(re + at(k) + l, add(er, tr));
-        store(im + at(k) + l, add(ei, ti));
-        store(re + at(j) + l, sub(er, tr));
-        store(im + at(j) + l, sub(ti, ei));
-      }
-    }
+    forward(x, Spectrum<Packed>{re, im, {}, bins()}, work);
   }
-
   /// The inverse: re and im [k * 8 + l], k = 0 .. n/2, into x[t * 8 + l], scaled by 1/n. The imaginary parts
   /// of the bins 0 and n/2 belong to no real signal and count as 0 only if they are. `work` as in forward();
   /// no overlap. Real-time safe.
   void inverse(const T* BDSM_RESTRICT re, const T* BDSM_RESTRICT im, T* BDSM_RESTRICT x,
                T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
-    const int h = n_ / 2;
-    // 1. forward()'s second step backwards: Z[k] = E[k] + i O[k]. The passes below only know e^(-...), and
-    //    the inverse of a transform is the conjugate of the transform of the conjugate, so conj Z goes in.
-    T *zr = x, *zi = x + kLanes;  // into x itself, in the places from which the first pass reads
-    const V half = V::broadcast(T(0.5) / static_cast<T>(h));
-    for (int k = 0; k <= h / 2; ++k) {
-      const int j = h - k;
-      const V c = V::broadcast(part_[2 * k]), s = V::broadcast(-part_[2 * k + 1]);  // conj u^k
-      for (int l = 0; l < kLanes; l += W) {
-        const V ar = V::load(re + at(k) + l), ai = V::load(im + at(k) + l), br = V::load(re + at(j) + l),
-                bi = V::load(im + at(j) + l);
-        const V er = mul(add(ar, br), half), ei = mul(sub(ai, bi), half);  // E[k] / h
-        const V tr = mul(sub(ar, br), half), ti = mul(add(ai, bi), half);  // u^k O[k] / h
-        const V pr = real(tr, ti, c, s), pi = imag(tr, ti, c, s);          // O[k] / h
-        if (j < h) {
-          store(zr + 2 * at(j) + l, add(er, pi));
-          store(zi + 2 * at(j) + l, sub(ei, pr));
-        }
-        store(zr + 2 * at(k) + l, sub(er, pi));
-        store(zi + 2 * at(k) + l, neg(add(ei, pr)));
-      }
+    for (int i = 0; i < inverse_steps(); ++i) inverse_step(i, 0, inverse_things(i), re, im, x, work);
+  }
+
+  // -- The same in pieces (the overview) --------------------------------------------------------------------
+
+  /// Where a spectrum goes: the eight real parts of bin k to re[where(k) + l], its imaginary ones to
+  /// im[where(k) + l]. Only the first `bins` bins are written.
+  template <class Where>
+  struct Spectrum {
+    T *re, *im;   ///< where(k) counts from here
+    Where where;  ///< std::ptrdiff_t(int k): another place for each bin
+    int bins;     ///< 1 to n/2 + 1
+  };
+  /// `where` for bins that lie side by side.
+  struct Packed {
+    /// Bin k is the k-th group of eight.
+    BDSM_ALWAYS_INLINE constexpr std::ptrdiff_t operator()(int k) const noexcept BDSM_NONBLOCKING {
+      return at(k);
     }
-    // 2. The complex transform, and its conjugate back into the samples' order.
-    const Pair z = passes(x, x + kLanes, 2, work);
-    for (int t = 0; t < h; ++t)
+  };
+
+  /// forward() into any place.
+  template <class Where>
+  void forward(const T* BDSM_RESTRICT x, const Spectrum<Where>& to,
+               T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
+    for (int i = 0; i < forward_steps(); ++i) forward_step(i, 0, forward_things(i, to.bins), x, to, work);
+  }
+  /// How many steps forward() has.
+  [[nodiscard]] int forward_steps() const noexcept BDSM_NONBLOCKING { return passes_ + 1; }
+  /// Of how many things step i consists, if only the first `bins` bins are wanted.
+  [[nodiscard]] int forward_things(int i, int bins) const noexcept BDSM_NONBLOCKING {
+    const int pairs = n_ / 4 + 1;  // of a bin and its mirror image
+    return i < passes_ ? cuts(i) : bins < pairs ? bins : pairs;
+  }
+  /// The things first .. last - 1 of step i. x, `to` and `work` are the same in all of a transform's steps,
+  /// and nobody else touches `work` in between.
+  template <class Where>
+  void forward_step(int i, int first, int last, const T* BDSM_RESTRICT x, const Spectrum<Where>& to,
+                    T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
+    // The even samples are real parts, the odd ones imaginary parts: the first pass reads x with a step of
+    // two.
+    if (i < passes_)
+      pass(i, first, last, x, x + kLanes, 2, work);
+    else
+      apart(first, last, half(passes_ - 1, work), to);
+  }
+
+  /// How many steps inverse() has.
+  [[nodiscard]] int inverse_steps() const noexcept BDSM_NONBLOCKING { return passes_ + 2; }
+  /// Of how many things step i consists.
+  [[nodiscard]] int inverse_things(int i) const noexcept BDSM_NONBLOCKING {
+    if (i == 0) return n_ / 4 + 1;
+    return i <= passes_ ? cuts(i - 1) : n_ / 2;
+  }
+  /// The things first .. last - 1 of step i, as in forward_step(). x is written in the first step and in the
+  /// last, and read in the second.
+  void inverse_step(int i, int first, int last, const T* BDSM_RESTRICT re, const T* BDSM_RESTRICT im,
+                    T* BDSM_RESTRICT x, T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
+    if (i == 0) return together(first, last, re, im, x);
+    if (i <= passes_) return pass(i - 1, first, last, x, x + kLanes, 2, work);
+    // The conjugate of what the passes give, back into the samples' order.
+    const Pair z = half(passes_ - 1, work);
+    for (int t = first; t < last; ++t)
       for (int l = 0; l < kLanes; l += W) {
         store(x + 2 * at(t) + l, V::load(z.re + at(t) + l));
         store(x + 2 * at(t) + kLanes + l, neg(V::load(z.im + at(t) + l)));
@@ -200,7 +229,8 @@ class RealFft {
   /// no overlap. Real-time safe.
   void complex(T* BDSM_RESTRICT re, T* BDSM_RESTRICT im,
                T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
-    const Pair z = passes(re, im, 1, work);
+    for (int i = 0; i < passes_; ++i) pass(i, 0, cuts(i), re, im, 1, work);
+    const Pair z = half(passes_ - 1, work);
     const std::ptrdiff_t numbers = at(n_ / 2);
     for (std::ptrdiff_t i = 0; i < numbers; i += W)
       store(re + i, V::load(z.re + i)), store(im + i, V::load(z.im + i));
@@ -213,6 +243,17 @@ class RealFft {
   struct Pair {
     T *re, *im;
   };
+  /// One pass of the overview.
+  struct Pass {
+    int radix;  ///< how many numbers its small transforms have: 4, 3 or 2
+    int turns;  ///< m', how many different turns there are
+    int apart;  ///< s, how many small transforms have the same one
+  };
+  /// Which small transforms of a pass: turns p .. p_end - 1, and of each turn numbers q .. q_end - 1.
+  struct Some {
+    int p, p_end, q, q_end;
+  };
+  static constexpr int kMostPasses = 8;  ///< h = 32768 = 4^7 * 2
 
   /// The place of complex number k in an array of them, lane 0.
   static constexpr std::ptrdiff_t at(int k) noexcept { return static_cast<std::ptrdiff_t>(k) * kLanes; }
@@ -246,44 +287,118 @@ class RealFft {
     }
   }
 
-  /// The complex transform of h = n/2 numbers that lie at zr and zi, `step` places apart (in units of eight
-  /// lanes), by the passes of the overview. Returns where in `work` the result lies, one place apart.
-  Pair passes(const T* zr, const T* zi, int step, T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
-    const int h = n_ / 2;
-    Pair to{work, work + at(h)}, other{work + 2 * at(h), work + 3 * at(h)};
-    int m = h, s = 1;
-    while (m > 1) {
-      if (m % 4 == 0) {
-        fours(zr, zi, step, to, m / 4, s);
-        m /= 4, s *= 4;
-      } else if (m % 3 == 0) {
-        threes(zr, zi, step, to, m / 3, s);  // m is 3 or 6
-        m /= 3, s *= 3;
-      } else {
-        twos(zr, zi, step, to, s);  // only pairs are left: m is 2
-        m /= 2, s *= 2;
-      }
-      zr = to.re, zi = to.im, step = 1;
-      const Pair done = to;
-      to = other, other = done;
-    }
-    return other;
+  // -- The passes -------------------------------------------------------------------------------------------
+
+  /// Into how many pieces pass i can be cut: along its turns, or along the small transforms with one turn,
+  /// whichever are more.
+  [[nodiscard]] int cuts(int i) const noexcept BDSM_NONBLOCKING {
+    return pass_[i].turns > pass_[i].apart ? pass_[i].turns : pass_[i].apart;
+  }
+  /// The half of `work` that pass i writes. They take turns.
+  [[nodiscard]] Pair half(int i, T* work) const noexcept BDSM_NONBLOCKING {
+    T* const first = work + (i % 2 == 0 ? 0 : at(n_));
+    return {first, first + at(n_ / 2)};
   }
 
-  /// One pass of small transforms of four numbers: `quarter` = m' groups with a turn of their own, s in each.
-  void fours(const T* BDSM_RESTRICT zr, const T* BDSM_RESTRICT zi, int step, Pair to, int quarter,
-             int s) const noexcept BDSM_NONBLOCKING {
+  /// The pieces first .. last - 1 of pass i. The first pass reads the h = n/2 numbers at zr and zi, `step`
+  /// places apart (in units of eight lanes), every other one what the pass before it has written, one place
+  /// apart.
+  void pass(int i, int first, int last, const T* zr, const T* zi, int step,
+            T* BDSM_RESTRICT work) const noexcept BDSM_NONBLOCKING {
+    if (i > 0) {
+      const Pair from = half(i - 1, work);
+      zr = from.re, zi = from.im, step = 1;
+    }
+    const Pair to = half(i, work);
+    const Pass& its = pass_[i];
+    const Some some =
+        its.turns > its.apart ? Some{first, last, 0, its.apart} : Some{0, its.turns, first, last};
+    if (its.radix == 4) return fours(zr, zi, step, to, its.turns, its.apart, some);
+    if (its.radix == 3) return threes(zr, zi, step, to, its.turns, its.apart, some);
+    twos(zr, zi, step, to, its.apart, some);
+  }
+
+  /// The two halves of a real signal's spectrum apart, and the bins from them, k and h - k together, for k =
+  /// first .. last - 1, at most h/2. The mirror image h - k is left out where nobody wants it.
+  template <class Where>
+  void apart(int first, int last, const Pair& z, const Spectrum<Where>& to) const noexcept BDSM_NONBLOCKING {
+    const int alone = n_ / 2 - to.bins + 1;  // the first k whose mirror image is wanted
+    const int border = alone < first ? first : alone < last ? alone : last;
+    bins_from_halves<false>(first, border, z.re, z.im, to.re, to.im, to.where);
+    bins_from_halves<true>(border, last, z.re, z.im, to.re, to.im, to.where);
+  }
+  /// apart() for a stretch of k where the mirror images are wanted (Both), or for one where they are not.
+  template <bool Both, class Where>
+  BDSM_ALWAYS_INLINE void bins_from_halves(int first, int last, const T* BDSM_RESTRICT from_re,
+                                           const T* BDSM_RESTRICT from_im, T* BDSM_RESTRICT to_re,
+                                           T* BDSM_RESTRICT to_im,
+                                           Where where) const noexcept BDSM_NONBLOCKING {
+    const int h = n_ / 2;
+    const V half = V::broadcast(T(0.5));
+    for (int k = first; k < last; ++k) {
+      const int j = h - k;
+      const std::ptrdiff_t here = at(k), there = at(j == h ? 0 : j);  // Z[h] is Z[0]
+      const std::ptrdiff_t its = where(k), image = Both ? where(j) : 0;
+      const V c = V::broadcast(part_[2 * k]), s = V::broadcast(part_[2 * k + 1]);
+      for (int l = 0; l < kLanes; l += W) {
+        const V ar = V::load(from_re + here + l), ai = V::load(from_im + here + l),
+                br = V::load(from_re + there + l), bi = V::load(from_im + there + l);
+        const V er = mul(add(ar, br), half), ei = mul(sub(ai, bi), half);  // E[k]
+        const V pr = mul(add(ai, bi), half), pi = mul(sub(br, ar), half);  // O[k]
+        const V tr = real(pr, pi, c, s), ti = imag(pr, pi, c, s);          // u^k O[k]
+        store(to_re + its + l, add(er, tr));
+        store(to_im + its + l, add(ei, ti));
+        if constexpr (Both) {
+          store(to_re + image + l, sub(er, tr));
+          store(to_im + image + l, sub(ti, ei));
+        }
+      }
+    }
+  }
+
+  /// apart() backwards: Z[k] = E[k] + i O[k], for k and h - k together. The passes only know e^(-...), and
+  /// the inverse of a transform is the conjugate of the transform of the conjugate, so conj Z goes into x, at
+  /// the places from which the first pass reads.
+  void together(int first, int last, const T* BDSM_RESTRICT re, const T* BDSM_RESTRICT im,
+                T* BDSM_RESTRICT x) const noexcept BDSM_NONBLOCKING {
+    const int h = n_ / 2;
+    T *const zr = x, *const zi = x + kLanes;
+    const V half = V::broadcast(T(0.5) / static_cast<T>(h));
+    for (int k = first; k < last; ++k) {
+      const int j = h - k;
+      const V c = V::broadcast(part_[2 * k]), s = V::broadcast(-part_[2 * k + 1]);  // conj u^k
+      for (int l = 0; l < kLanes; l += W) {
+        const V ar = V::load(re + at(k) + l), ai = V::load(im + at(k) + l), br = V::load(re + at(j) + l),
+                bi = V::load(im + at(j) + l);
+        const V er = mul(add(ar, br), half), ei = mul(sub(ai, bi), half);  // E[k] / h
+        const V tr = mul(sub(ar, br), half), ti = mul(add(ai, bi), half);  // u^k O[k] / h
+        const V pr = real(tr, ti, c, s), pi = imag(tr, ti, c, s);          // O[k] / h
+        if (j < h) {
+          store(zr + 2 * at(j) + l, add(er, pi));
+          store(zi + 2 * at(j) + l, sub(ei, pr));
+        }
+        store(zr + 2 * at(k) + l, sub(er, pi));
+        store(zi + 2 * at(k) + l, neg(add(ei, pr)));
+      }
+    }
+  }
+
+  /// Some small transforms of four numbers in a pass with `quarter` = m' groups that have a turn of their
+  /// own, s in each.
+  void fours(const T* BDSM_RESTRICT zr, const T* BDSM_RESTRICT zi, int step, Pair to, int quarter, int s,
+             Some some) const noexcept BDSM_NONBLOCKING {
     const std::ptrdiff_t next = at(step), far = next * s * quarter, out = at(s);
-    for (int p = 0; p < quarter; ++p) {
+    for (int p = some.p; p < some.p_end; ++p) {
       // w^p, w^2p, w^3p: w is e^(-2 pi i s / h), so they stand at s p, 2 s p and 3 s p of the table
       const T *t1 = turn_ + 2 * static_cast<std::ptrdiff_t>(s) * p,
               *t2 = turn_ + 4 * static_cast<std::ptrdiff_t>(s) * p,
               *t3 = turn_ + 6 * static_cast<std::ptrdiff_t>(s) * p;
       const V c1 = V::broadcast(t1[0]), s1 = V::broadcast(t1[1]), c2 = V::broadcast(t2[0]),
               s2 = V::broadcast(t2[1]), c3 = V::broadcast(t3[0]), s3 = V::broadcast(t3[1]);
-      const T *ar = zr + next * s * p, *ai = zi + next * s * p;
-      T *BDSM_RESTRICT br = to.re + 4 * out * p, *BDSM_RESTRICT bi = to.im + 4 * out * p;
-      for (int q = 0; q < s; ++q, ar += next, ai += next, br += kLanes, bi += kLanes)
+      const T *ar = zr + next * (s * p + some.q), *ai = zi + next * (s * p + some.q);
+      T *BDSM_RESTRICT br = to.re + 4 * out * p + at(some.q),
+                       *BDSM_RESTRICT bi = to.im + 4 * out * p + at(some.q);
+      for (int q = some.q; q < some.q_end; ++q, ar += next, ai += next, br += kLanes, bi += kLanes)
         for (int l = 0; l < kLanes; l += W) {
           const V a0r = V::load(ar + l), a1r = V::load(ar + far + l), a2r = V::load(ar + 2 * far + l),
                   a3r = V::load(ar + 3 * far + l);
@@ -309,19 +424,19 @@ class RealFft {
     }
   }
 
-  /// The pass of threes, when h has a three in it: `third` = m' groups with a turn of their own, s in each.
-  void threes(const T* BDSM_RESTRICT zr, const T* BDSM_RESTRICT zi, int step, Pair to, int third,
-              int s) const noexcept BDSM_NONBLOCKING {
+  /// The same with threes, when h has a three in it: `third` = m' groups with a turn of their own, s in each.
+  void threes(const T* BDSM_RESTRICT zr, const T* BDSM_RESTRICT zi, int step, Pair to, int third, int s,
+              Some some) const noexcept BDSM_NONBLOCKING {
     const std::ptrdiff_t next = at(step), far = next * s * third, out = at(s);
     const V half = V::broadcast(T(0.5)), root = V::broadcast(T(0.86602540378443864676));  // sqrt(3) / 2
-    for (int p = 0; p < third; ++p) {
+    for (int p = some.p; p < some.p_end; ++p) {
       const T *t1 = turn_ + 2 * static_cast<std::ptrdiff_t>(s) * p,
               *t2 = t1 + 2 * static_cast<std::ptrdiff_t>(s) * p;
       const V c1 = V::broadcast(t1[0]), s1 = V::broadcast(t1[1]), c2 = V::broadcast(t2[0]),
               s2 = V::broadcast(t2[1]);
-      const T *ar = zr + next * s * p, *ai = zi + next * s * p;
-      T *br = to.re + 3 * out * p, *bi = to.im + 3 * out * p;
-      for (int q = 0; q < s; ++q, ar += next, ai += next, br += kLanes, bi += kLanes)
+      const T *ar = zr + next * (s * p + some.q), *ai = zi + next * (s * p + some.q);
+      T *br = to.re + 3 * out * p + at(some.q), *bi = to.im + 3 * out * p + at(some.q);
+      for (int q = some.q; q < some.q_end; ++q, ar += next, ai += next, br += kLanes, bi += kLanes)
         for (int l = 0; l < kLanes; l += W) {
           const V a0r = V::load(ar + l), a1r = V::load(ar + far + l), a2r = V::load(ar + 2 * far + l);
           const V a0i = V::load(ai + l), a1i = V::load(ai + far + l), a2i = V::load(ai + 2 * far + l);
@@ -336,11 +451,11 @@ class RealFft {
     }
   }
 
-  /// The pass of pairs that is left when h is twice a power of four, or six times one.
-  static void twos(const T* BDSM_RESTRICT zr, const T* BDSM_RESTRICT zi, int step, Pair to,
-                   int s) noexcept BDSM_NONBLOCKING {
+  /// The same with the pairs that are left when h is twice a power of four, or six times one.
+  static void twos(const T* BDSM_RESTRICT zr, const T* BDSM_RESTRICT zi, int step, Pair to, int s,
+                   Some some) noexcept BDSM_NONBLOCKING {
     const std::ptrdiff_t next = at(step), far = next * s, out = at(s);
-    for (int q = 0; q < s; ++q)
+    for (int q = some.q; q < some.q_end; ++q)
       for (int l = 0; l < kLanes; l += W) {
         const std::ptrdiff_t a = next * q + l, b = at(q) + l;
         const V ar = V::load(zr + a), ai = V::load(zi + a), cr = V::load(zr + far + a),
@@ -350,9 +465,11 @@ class RealFft {
       }
   }
 
-  int n_ = 0;                ///< samples in a transform
-  const T* turn_ = nullptr;  ///< [h][2]: e^(-2 pi i k / h), cosine and sine, for the passes
-  const T* part_ = nullptr;  ///< [h/2 + 1][2]: e^(-2 pi i k / n), for the halves of a real signal
+  int n_ = 0;                    ///< samples in a transform
+  int passes_ = 0;               ///< of the complex transform of n/2 numbers
+  Pass pass_[kMostPasses] = {};  ///< the first passes_ count
+  const T* turn_ = nullptr;      ///< [h][2]: e^(-2 pi i k / h), cosine and sine, for the passes
+  const T* part_ = nullptr;      ///< [h/2 + 1][2]: e^(-2 pi i k / n), for the halves of a real signal
 };
 
 }  // namespace bdsm::output
