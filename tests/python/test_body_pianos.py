@@ -1,0 +1,172 @@
+# -- Tests / Python: the concert grand's body from its file of numbers ----------------------------
+# OBJECT:    tests of tools/bdsmtools/body/pianos.py and of pianos/grand_274.json.
+# INVARIANT: the board that is made of the file has the size, the weight and the first modes that
+#            were published for the real one; its bridges are one piece, and every string presses on
+#            the wood of its own.
+# ENFORCED:  runtime check (the assertions of this file); the job "python" in
+#            .github/workflows/ci.yml runs them.
+# SEE:       ADR-0010 6 and 7 (what was measured on the real board, and where); test_body_board.py
+#            (soundboards in general).
+"""The file has a few thousand numbers, read off drawings and tables. A wrong one is seen where many
+of them come together: in a weight, an area, a frequency. The published ones are from N. Plath's
+dissertation (Hamburg 2019) about the building of one concert grand.
+"""
+
+import math
+
+import numpy as np
+import pytest
+
+from bdsmtools.body.modes import hertz, square
+from bdsmtools.body.pianos import APART_M, Piano, distance_m
+from bdsmtools.body.stack import W
+
+PIANO = Piano.read("grand_274")
+
+
+def area_m2(polygon: np.ndarray) -> float:
+    """Of a closed polygon."""
+    x, y = polygon.T
+    return 0.5 * abs(x @ np.roll(y, 1) - y @ np.roll(x, 1))
+
+
+def test_the_outline_and_the_panel():
+    """2.09 by 1.44 m along and across the piano, 2.05 square meters; 9 mm thick in the middle and 6
+    at the edge."""
+    outline = np.array(PIANO.numbers["panel"]["outline_m"])
+    c, s = math.cos(PIANO.grain_rad), math.sin(PIANO.grain_rad)
+    drawn = outline @ np.array([[c, -s], [s, c]])  # turned back into the drawing
+    np.testing.assert_allclose(np.ptp(drawn, axis=0), [2.09, 1.44], atol=0.01)
+    assert area_m2(outline) == pytest.approx(2.05, rel=0.01)
+    panel = PIANO.panel()
+    x, y = outline.mean(axis=0)
+    assert panel.thickness_m(x, y) == pytest.approx(0.009)
+    assert panel.thickness_m(*outline[7]) == pytest.approx(0.006)
+    held = panel.outline_m  # by the rim: 1.6 cm inside the edge along most of it
+    away = [distance_m(outline, *place) for place in held]
+    assert np.median(away) == pytest.approx(0.016, abs=0.003) and min(away) > 0.0
+
+
+def test_the_distance_from_a_line():
+    """From a square's edge: inside, outside, and beyond a corner."""
+    corners = np.array([(0, 0), (1, 0), (1, 1), (0, 1)], float)
+    for place, expected in (((0.3, 0.4), 0.3), ((0.5, -0.2), 0.2), ((1.3, 1.4), 0.5)):
+        assert distance_m(corners, *place) == pytest.approx(expected)
+
+
+def test_the_bridges_are_one_piece():
+    """Treble bridge, bass bridge and tip meet without a gap or an overlap, and together the bend is
+    a ring of the same width as they are."""
+    treble, bass, tip = PIANO.strips
+    ring, width = treble.ring, 0.0315
+    (cx, cy), inner = ring.center_m, ring.radius_m - 0.5 * width
+    end = treble.ends_m[1]
+    assert end == bass.ends_m[1] == tip.ends_m[0] < cx + inner
+    # At the dashed line the tip's edges are the outer edges of both.
+    assert tip.edges_m(end) == pytest.approx((treble.edges_m(end)[0], bass.edges_m(end)[1]))
+    for bridge, side in ((treble, -1.0), (bass, 1.0)):
+        # From the curve onto the ring, as well as the drawing's line and its circle meet. (Both run
+        # steeply there, so a millimeter across them is more along y.)
+        before, after = bridge.until_m - 1e-6, bridge.until_m + 1e-6
+        assert bridge.middle_m(before) == pytest.approx(bridge.middle_m(after), abs=3e-3)
+        np.testing.assert_allclose(bridge.edges_m(before), bridge.edges_m(after), atol=8e-3)
+        x = 0.5 * (bridge.until_m + end)
+        low, high = np.array(bridge.edges_m(x)) - cy
+        radii = np.hypot(x - cx, [low, high])
+        np.testing.assert_allclose(np.sort(radii), [inner, inner + width], atol=1e-9)
+        assert side * low > 0.0 and side * high > 0.0
+        # The grain follows it: a small step along the middle line.
+        step = bridge.middle_m(x + 1e-6) - bridge.middle_m(x - 1e-6)
+        assert math.tan(bridge.grain_rad(x)) == pytest.approx(step / 2e-6, rel=1e-4)
+    x = np.linspace(treble.ends_m[0], treble.until_m, 200)
+    assert max(treble.edges_m(v)[1] - treble.edges_m(v)[0] for v in x) < 1.6 * width
+
+
+def test_the_strings_press_on_their_bridges():
+    """243 strings, 20 keys on the bass bridge. Every one presses on 10 mm behind its front pin, all
+    of it between the edges of its own bridge, give or take the millimeters of a bridge's end. The
+    strings of a key lie 4 mm apart, measured across them."""
+    key, unison = PIANO.strings()
+    feet, weights = PIANO.feet()
+    assert len(key) == len(feet) == 243 and weights.sum() == pytest.approx(1.0)
+    assert np.all(np.diff(key) >= 0) and unison[0] == 0
+    treble, bass, _ = PIANO.strips
+    toward_tail, across = PIANO.along_the_strings()
+    along = (feet[:, 3] - feet[:, 0]) @ toward_tail
+    np.testing.assert_allclose(along, np.linalg.norm(feet[:, 3] - feet[:, 0], axis=1), rtol=1e-9)
+    for k, places in zip(key, feet, strict=True):
+        bridge = bass if k < 20 else treble
+        for x, y in places:
+            start, end = bridge.ends_m
+            low, high = bridge.edges_m(min(max(x, start), end))
+            assert start - 2e-3 < x < end + 2e-3 and low - 1e-3 < y < high + 1e-3
+    middle = np.einsum("spc,p->sc", feet, weights)
+    apart = np.abs(np.diff(middle, axis=0) @ across)[np.diff(key) == 0]
+    np.testing.assert_allclose(apart, APART_M, rtol=1e-9)
+
+
+def test_the_front_pins_stand_in_a_row():
+    """Every string's front pin stands 10 mm before the middle line of its bridge, measured across
+    the bridge: those of one key too, which lie beside each other along it. Within half a millimeter
+    but for the first key on the treble bridge, whose direction is known from one side only."""
+    key, _ = PIANO.strings()
+    feet, _ = PIANO.feet()
+    # The Gauss points lie symmetrically over the 10 mm, so the pin is half of that before their
+    # middle, toward the hammers.
+    toward_tail, _ = PIANO.along_the_strings()
+    pins = feet.mean(axis=1) - 0.005 * toward_tail
+    treble, bass, _ = PIANO.strips
+    for k, pin in zip(key, pins, strict=True):
+        bridge = bass if k < 20 else treble
+        x = np.linspace(pin[0] - 0.03, pin[0] + 0.03, 1201)
+        x = x[(x > bridge.ends_m[0]) & (x < bridge.ends_m[1])]
+        line = np.array([bridge.middle_m(v) for v in x])
+        nearest = np.hypot(x - pin[0], line - pin[1]).min()
+        assert nearest == pytest.approx(0.010, abs=1.3e-3)
+
+
+def test_the_strings_pull_as_hard_as_the_table_says():
+    """208 kN in all; the lowest string 2.03 m long, the highest 54 mm."""
+    length_m, tension_n = PIANO.pulls()
+    assert tension_n.sum() == pytest.approx(208e3, rel=1e-3)
+    assert length_m[0] == pytest.approx(2.026) and length_m[-1] == pytest.approx(0.054)
+
+
+@pytest.fixture(scope="module")
+def free_board():
+    """The board before it is glued into the rim, coarse."""
+    return PIANO.soundboard(0.09, 0.08, 3, edge="free")
+
+
+def test_the_weight_of_the_board(free_board):
+    """Two such boards were weighed, 13.70 and 14.09 kg, bridges and all. This one has 13.6."""
+    moved = np.zeros(free_board.model.count)
+    numbers = free_board.model.unknown[:, W]
+    moved[numbers[numbers >= 0]] = 1.0
+    assert moved @ free_board.model.mass_times(moved) == pytest.approx(13.6, rel=0.02)
+
+
+def test_the_first_modes_in_the_rim():
+    """ADR-0010's test 7, its first part: glued into its rim the real board has its first resonances
+    at 59, 84 and 113 to 120 Hz. This one's lie within 10% of them, and the wood takes some 1.0 to
+    1.2% of their energy in each radian."""
+    board = PIANO.soundboard(0.09, 0.08, 4)
+    values, shapes = board.model.modes_near(-square(15.0), 4)
+    np.testing.assert_allclose(hertz(values[:3]), [59.0, 84.0, 116.5], rtol=0.10)
+    losses = board.loss_factors(values, shapes)
+    assert 0.009 < losses.min() < losses.max() < 0.0125
+
+
+def test_the_strings_feel_the_board():
+    """The bridge's top can be asked for at every string's foot, or a millimeter beside it, where a
+    triangle's straight edge cuts the bridge's curve."""
+    board = PIANO.soundboard(0.09, 0.08, 3)
+    feet, _ = PIANO.feet()
+    triangles, _, _ = board.mesh.locate(feet.reshape(-1, 2))
+    on_bridge = board.bridge[triangles] >= 0
+    assert np.mean(on_bridge) > 0.98
+    unknowns, weights = board.top_rows(feet.reshape(-1, 2)[on_bridge], 2)
+    ones = np.zeros(board.model.count)
+    numbers = board.model.unknown[:, W]
+    ones[numbers[numbers >= 0]] = 1.0
+    np.testing.assert_allclose((ones[unknowns] * weights).sum(axis=1), 1.0, atol=1e-2)
