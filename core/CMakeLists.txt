@@ -33,6 +33,8 @@ add_library(bdsm::core ALIAS bdsm_core)
 if(NOT BDSM_EMBEDDED)
   target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/data/unison_table_data.cpp)
   target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp)
+  # The piano behind the facade: engine/grand_piano.hpp.
+  target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp)
 endif()
 
 target_include_directories(bdsm_core PUBLIC
