@@ -1208,6 +1208,25 @@ TEST_CASE("A reset under a half pedal leaves nothing behind in the blocks", "[bl
   CHECK((a.board[1] == b.board[1]));
 }
 
+/// A reset with a hammer in the air: its key's strings stand in a block of their own that nobody closes any
+/// more. The next blow on that key, inside a block and on strings that ring along under their damper, finds
+/// the damper on them all the same, and the piano gives a new one's bits. (Found on 2026-12-25 by playing a
+/// performance twice.)
+TEST_CASE("A reset with a hammer in the air leaves nothing behind in the blocks", "[blocks][piano]") {
+  const bdsm::PianoSpec spec = with_blocks(piano_of({48, 60}));
+  OwnedPiano used(spec), fresh(spec);
+  const int in_the_air = GENERATE(5, 40, 150);  // samples after the blow: before, in and behind the contact
+  CAPTURE(in_the_air);
+  (void)play(*used.piano, {note_on(103, 60, 100)}, 103 + in_the_air);
+  REQUIRE(used->in_blocks());
+  used->reset();
+  const std::vector<Event> notes{note_on(0, 48, 110), note_on(1609, 60, 100), note_off(2400, 60)};
+  const Played a = play(*used.piano, notes, 6400), b = play(*fresh.piano, notes, 6400);
+  CHECK(b.in_blocks == 6400);
+  CHECK((a.board[0] == b.board[0]));
+  CHECK((a.board[1] == b.board[1]));
+}
+
 /// clear() and reset() bring back a piano whose motion is no longer made of numbers (piano.hpp promises it),
 /// from blocks as well, whose tables have places behind the last partial that nobody would think of. (Found
 /// by a review on 2026-12-25.)

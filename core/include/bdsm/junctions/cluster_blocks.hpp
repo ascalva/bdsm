@@ -458,6 +458,7 @@ class ClusterBlocks {
     inside_ = begun_ = false;
     m_ = spines_ = starting_ = 0;
     for (int k = 0; k < keys_; ++k) {
+      if (key_[at(k)].in) key_[at(k)].spine.abandon();
       key_[at(k)].in = key_[at(k)].due = false;
       key_[at(k)].start = Key::Start::none;
     }
