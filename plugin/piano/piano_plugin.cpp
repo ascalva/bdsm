@@ -6,11 +6,21 @@
 
 #include "piano_plugin.hpp"
 
+#include <limits>
+#include <type_traits>
+
 namespace bdsm::plugin::piano {
 
 const PluginInfo& info() noexcept {
-  static constexpr PluginInfo kInfo{
-      .state_schema = kStateSchema, .scene = kScene, .sidechain = true, .environment = "BDSM_PIANO"};
+  // A piano rings on for as long as the pedal lets it, a minute and more in the bass, and then falls asleep
+  // and costs nothing: no host needs to cut it off. A sine of the stub's is over 50 ms after its release.
+  constexpr double kTailS =
+      std::is_same_v<PianoEngine, bdsm::engine::GrandPiano> ? std::numeric_limits<double>::infinity() : 0.0;
+  static constexpr PluginInfo kInfo{.state_schema = kStateSchema,
+                                    .scene = kScene,
+                                    .sidechain = true,
+                                    .tail_s = kTailS,
+                                    .environment = "BDSM_PIANO"};
   return kInfo;
 }
 
