@@ -10,29 +10,27 @@
 //            does, bit for bit until its second stroke and to rounding from then on (between strokes the
 //            hammer is held here, and its distances carry another rounding); the output does not depend on
 //            how the stream is split into blocks, bit for bit (every event acts at its sample, control ticks
-//            fall on the absolute sample count), nor on how many threads step it (but see "In blocks", a
-//            spec's choice that only one thread has yet); with Audit every step's balance (the cluster and
-//            the FDN, the FDN's input booked as outside work) closes to the cluster's own bound, and every
-//            joule a throw brings leaves through a named book; asleep, its output has the bits of a piano at
-//            rest that is still stepped, and what it left out when it fell asleep could not have been heard;
-//            what the audio thread calls allocates nothing.
+//            fall on the absolute sample count), nor on how many threads step it; with Audit every step's
+//            balance (the cluster and the FDN, the FDN's input booked as outside work) closes to the
+//            cluster's own bound, and every joule a throw brings leaves through a named book; asleep, its
+//            output has the bits of a piano at rest that is still stepped, and what it left out when it fell
+//            asleep could not have been heard; what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_piano.cpp's "one key of the piano is a BridgeKey, bit for bit", "the piano's bits do
 //            not depend on how the stream is split into blocks", "a performance closes its energy books step
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_piano_jobs.cpp
-//            (a performance through jobs against the serial one, bit for bit); test_piano_full_board.cpp
-//            (every string at its own place, held against the segments); test_piano_sleep.cpp (sleep);
-//            test_cluster_blocks.cpp (in blocks: the accuracy gate, the energy, to and fro, the same bits
-//            for every buffer);
-//            test_realtime.cpp's "T5 no allocation in the piano: ..."; static: BDSM_NONBLOCKING, by
-//            -Werror=function-effects in the tests wherever the compiler has it, and at run time CI's rtsan
-//            job.
+//            (a performance through jobs against the serial one, bit for bit, sample by sample and in
+//            blocks); test_piano_full_board.cpp (every string at its own place, held against the segments);
+//            test_piano_sleep.cpp (sleep); test_cluster_blocks.cpp (in blocks: the accuracy gate, the
+//            energy, to and fro, the same bits for every buffer); test_realtime.cpp's "T5 no allocation in
+//            the piano: ..."; static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever
+//            the compiler has it, and at run time CI's rtsan job.
 // SEE:       piano_spec.hpp (what it is built from); piano_strings.hpp (the strings' data); bridge_key.hpp
 //            (one key on this bridge, the model of the step below); cluster.hpp (the coupled step);
 //            control_layer.hpp, dampers.hpp, case_noise.hpp, high_band_tail.hpp (the parts it wires);
 //            full_board.hpp (the board with a place for every string); piano_sleep.hpp (what may fall
 //            asleep); ADR-0002 3.1, 4, 6.7 and 8.3 (the decisions); ADR-0003 4.2 (why the strings stand in
-//            row order); ADR-0004 (the full board); ADR-0017 and junctions/cluster_blocks.hpp (strings in
-//            blocks).
+//            row order); ADR-0004 (the full board); ADR-0017, junctions/cluster_blocks.hpp and
+//            cluster_blocks_job.hpp (strings in blocks, on one thread and on several).
 //
 // The whole instrument is one coupled system. 88 hammers, 236 strings (each two polarizations, so 472
 // Craig-Bampton strings), 69 dampers and the board meet at the bridge: 16 segments with a vertical and a
@@ -158,9 +156,9 @@
 //
 // Each is the function the serial loop calls, on the same numbers in the same order, so the bits are the
 // serial loop's however many threads there are. A piano has a job path only where its spec asks for one
-// (PianoSpec::max_participants). Nobody plays on it yet. The plug-in and bdsmrender step serially until the
-// stricter checks of the parallel step are in (the order of ADR-0003 9.1: P1.2 to P1.4 come first);
-// bench/bdsm_threads measures it.
+// (PianoSpec::max_participants). bdsmrender steps serially; whoever plays live binds a pool of real-time
+// threads to it, and has the piano in blocks ("In blocks" below), whose jobs are of another kind.
+// bench/bdsm_threads measures both.
 //
 // What rests costs little. A host-rate key whose hammer rests leaves the cluster's loops with its contacts by
 // itself (the live set, ADR-0003 4.4: cluster_live.hpp), so a chord costs what its own keys cost. And a piano
@@ -1590,6 +1588,8 @@ class Piano {
     int count;         ///< the stretch's samples
     int landings = 0;  ///< hammers caught in it so far
 
+    /// After sample s, on the thread that solves the bridge: what the outputs need of it, copied; and the
+    /// hammers that are clear of their strings, caught.
     void capture(int s) noexcept BDSM_NONBLOCKING {
       Captures& c = piano->captures_;
       const std::span<const double> u = piano->board_blocks_.element_drive();
@@ -1603,6 +1603,7 @@ class Piano {
       });
       c.landed[static_cast<std::size_t>(s)] = landings;
     }
+    /// The outputs of sample s from those copies, behind the bridge, on whichever thread has taken this on.
     void trail(int s) noexcept BDSM_NONBLOCKING {
       const Captures& c = piano->captures_;
       piano->template step_network<false>(c.drives.row(s));

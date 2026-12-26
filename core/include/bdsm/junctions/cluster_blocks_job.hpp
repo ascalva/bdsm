@@ -138,13 +138,15 @@ class ClusterBlocksJob {
     if (const Status s = plan_.init(arena, spec); s != Status::ok) return s;
     return prefer(arena, participants);
   }
-  /// Off the audio thread: the executor that the jobs run on, and no executor any more, which waits until its
-  /// workers have left the last job. reset() forgets the plan as well.
+  /// Off the audio thread, as the next two: the executor that the jobs run on, its threads waiting as Wait
+  /// says. Refused as rt::JobPlan::bind refuses.
   template <rt::WaitPolicy Wait>
   Status bind(rt::Executor& executor) noexcept {
     return plan_.template bind<Wait>(executor);
   }
+  /// No executor any more, once its workers have left the last job.
   void unbind() noexcept { plan_.unbind(); }
+  /// The same, and the plan forgotten: the arena that it stands in may go.
   void reset() noexcept { plan_.reset(); }
   /// Whether it has one.
   [[nodiscard]] bool bound() const noexcept BDSM_NONBLOCKING { return plan_.bound(); }
@@ -188,6 +190,7 @@ class ClusterBlocksJob {
   // The units
   // =========================================================================================================
 
+  /// One piece: the last block into its strings, the next one's head (ClusterBlocks::visit).
   static void visit(void* ctx, std::uint32_t piece, int /*participant*/) noexcept BDSM_NONBLOCKING {
     static_cast<ClusterBlocksJob*>(ctx)->blocks_->visit(static_cast<int>(piece));
   }
@@ -208,6 +211,7 @@ class ClusterBlocksJob {
     b.open_key(key);  // nothing if it is open
     b.template step_key<false>(key, m);
   }
+  /// The outputs of a sample whose bridge is done.
   static void trail(void* ctx, int sample, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& job = *static_cast<ClusterBlocksJob*>(ctx);
     job.trail_(job.hooks_, sample);
@@ -224,6 +228,8 @@ class ClusterBlocksJob {
     if (stage == 0) job.part_ = job.blocks_->m_ % B == 0 ? Part::close : Part::keys;
     return job.go_on(sample);
   }
+  /// From part_ on, up to the next phase that is worth opening, whose kind it returns, or to the sample's
+  /// end.
   int go_on(int sample) noexcept BDSM_NONBLOCKING {
     Blocks& b = *blocks_;
     int phase = 0;
