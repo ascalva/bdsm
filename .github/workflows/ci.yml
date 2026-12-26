@@ -431,7 +431,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # A change to a header of the core is compiled anew, 34 minutes for PR #87, which then ran out of its hour in
+    # the tests (18 to 31 minutes). With a warm ccache the job takes 25 to 45.
+    timeout-minutes: 90
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:

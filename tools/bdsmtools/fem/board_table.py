@@ -8,8 +8,8 @@
 # ENFORCED:  test: tests/python/test_bridged_board.py: test_a_table_holds_its_boards_own_numbers and
 #            test_a_small_board_table; structural (the file is named by the recipe's hash).
 # SEE:       bridged_board.py (the board); near_field.py (the microphones); mode_table.py (the
-#            file); ADR-0004 (the decision for this board, its question 1: each string its own
-#            place).
+#            file); bdsmtools.air.fold (the air on the board); ADR-0004 (the decision for this
+#            board, its question 1: each string its own place); ADR-0008 (its air).
 """Computes the soundboard with its bridges and writes the engine's table of it.
 
     uv run python -m bdsmtools.fem.board_table DIR [--plate thick|thin]
@@ -17,6 +17,7 @@
                                              [--strings FILE] [--treble-from NOTE]
                                              [--bridges BASS TREBLE]
                                              [--cap-hz HZ] [--basis X] [--along] [--again]
+                                             [--air FOLDER [--lid open|half|off]]
 
 DIR/board-<plate>-<foot>-<kHz>k-<hash>.bdsmt is the table, and the .json beside it says what is in
 it and what it was computed from. For the thick board up to 21.6 kHz, what a sample rate of 48 kHz
@@ -49,6 +50,29 @@ with a force f along such a direction drives mode n with (row's weight for n) x 
 moves the string's end by (the same weight) x (the mode's coordinate). That is the same number both
 ways, so a coupling made of these rows can neither make energy nor lose any.
 
+With its air
+------------
+Without --air the board moves in empty space. With it, the table holds the modes of the board and
+the air that hangs on it, for one state of the lid: open on its long stick, half open on the short
+one, or taken off. Below 1 kHz they take the place of the board's own modes, a third more of them,
+and the higher modes become a little heavier (bdsmtools.air.fold says how, ADR-0008 why). All arrays
+stay what they are, so the engine sees no difference in kind. What changes is the number of modes,
+mode.freq_hz and mode.decay_per_s, the weights at every row and for the microphones, and two more:
+
+    mode.bridge_share   becomes an estimate (fold.Folded.shares())
+    port.compliance     becomes the board's give at rest and a little more: as much more as the new
+                        modes hold than those that they replace. What the engine finds when it takes
+                        the modes' part away is then the board's own spring, as without air
+                        (make_table() looks after that each time)
+
+FOLDER holds what the air answers to a moving board: air-open.bdsmt, which says how much of the
+board's measured loss is sound, and the file for the lid. They are computed outside the repository
+until its solver comes (with the microphones of ADR-0007), 200 MB each. So a table with air cannot
+be made again from the repository alone. Its recipe names both files by their SHA-256, and a table
+made with other ones has another name. Nor does the same recipe give the same bytes on every
+machine: the folding ends a search at slightly different modes, whose sum is as good. Who means one
+table with air names the SHA-256 of the file itself, which the command prints.
+
 What the engine works out by itself
 -----------------------------------
 All that depends on the sample rate: which modes it carries, how it steps them, the corrections for
@@ -72,6 +96,7 @@ from typing import Any
 import numpy as np
 from numpy.polynomial.legendre import leggauss
 
+from bdsmtools.air import answers, fold
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.board_standin import (
     AIR_DENSITY_KG_M3,
@@ -88,10 +113,44 @@ from bdsmtools.fem.board_standin import (
 from bdsmtools.fem.bridge_beam import BridgeCurve, Section
 from bdsmtools.fem.bridged_board import BridgedBoard, BridgedBoardSpec, Pins, bridge_curves
 from bdsmtools.fem.near_field import mic_weights
+from bdsmtools.fem.plate_functions import PlateFunctions
 
 GENERATOR = (
     "bdsmtools.fem.board_table 1"  # raise the number when the same recipe gives other numbers
 )
+
+# How the air is folded into this board's modes. The plate stands for a real board with its ribs and
+# is much stiffer than its wood (ADR-0012, Appendix D), hence the limit on what it radiates.
+PLATE_FOLD = fold.FoldSpec(limit=fold.RadiationLimit())
+
+
+@dataclass(frozen=True)
+class AirSpec:
+    """The air in a table, as its recipe has it: which answers of the air were used, and how."""
+
+    lid: str  # the state of the lid that the table is for (answers.OPEN_LIDS)
+    answers_sha256: str  # of that lid's file
+    open_sha256: str  # of the file for the lid on its long stick, in which the loss was measured
+    folding: fold.FoldSpec = PLATE_FOLD
+    generator: str = fold.GENERATOR
+
+
+@dataclass(frozen=True)
+class AirAnswers:
+    """The two files behind an AirSpec, read."""
+
+    lid: answers.Answers  # for the lid that the table is for
+    in_the_open: answers.Answers  # for the open lid; the same object if that is the one
+
+    @classmethod
+    def read(cls, folder: Path, lid: str) -> AirAnswers:
+        """Both from a folder; raises answers.AirError, which says what is missing."""
+        in_the_open = answers.read(folder, "open")
+        return cls(in_the_open if lid == "open" else answers.read(folder, lid), in_the_open)
+
+    def spec(self) -> AirSpec:
+        """What a recipe says of them."""
+        return AirSpec(self.lid.lid, self.lid.sha256, self.in_the_open.sha256, folding=PLATE_FOLD)
 
 
 @dataclass(frozen=True)
@@ -106,16 +165,23 @@ class BoardTableSpec:
     air_density_kg_m3: float = AIR_DENSITY_KG_M3
     sound_speed_m_s: float = SOUND_SPEED_M_S
     along: bool = False  # the third row of each string too
+    air: AirSpec | None = None  # None: the board in empty space
 
     def recipe(self) -> dict[str, Any]:
-        """Every value above, and those inside, as JSON can hold them."""
-        return {"generator": GENERATOR, **dataclasses.asdict(self)}
+        """Every value above, and those inside, as JSON can hold them. A table without air does not
+        mention it, so that it keeps the name that it had before there was any."""
+        out = {"generator": GENERATOR, **dataclasses.asdict(self)}
+        if self.air is None:
+            del out["air"]
+        return out
 
     def file_name(self) -> str:
         """The table's name: what it is, for people, and the start of its recipe's hash."""
         plate = "thin" if self.board.shear is None else "thick"
+        air = "" if self.air is None else f"-air-{self.air.lid}"
         digest = mode_table.recipe_hash(self.recipe())[:12]
-        return f"board-{plate}-{self.board.foot}-{self.board.cap_hz / 1000.0:g}k-{digest}.bdsmt"
+        name = f"{plate}-{self.board.foot}{air}-{self.board.cap_hz / 1000.0:g}k"
+        return f"board-{name}-{digest}.bdsmt"
 
 
 @dataclass(frozen=True)
@@ -208,6 +274,25 @@ def _rows_of_segments(spec: BoardTableSpec, board: BridgedBoard) -> np.ndarray:
     return out
 
 
+def face_of(plate: PlateFunctions, shapes: np.ndarray) -> fold.Face:
+    """The modes' motion up and down as sums of the air's patterns, sin(i pi x / a) sin(j pi y / b):
+    the plate's functions are these, each with its share W of deflection. Two functions with the
+    same i and j (a thick plate has a bending and two shearing ones of each) become one pattern."""
+    moving = np.flatnonzero(plate.amp_w)
+    pairs = np.stack([plate.i[moving], plate.j[moving]], axis=1)
+    pairs, at = np.unique(pairs, axis=0, return_inverse=True)
+    amount = np.zeros((len(pairs), shapes.shape[1]))
+    np.add.at(amount, at.ravel(), plate.amp_w[moving, None] * shapes[moving])
+    return fold.Face(pairs, (plate.length_x_m, plate.width_y_m), amount)
+
+
+def spring_below(compliance: np.ndarray, weight: np.ndarray, freq_hz: np.ndarray) -> np.ndarray:
+    """What the modes leave of the rows' give at rest [m/N], for modes of 1 kg: the spring that the
+    engine puts in the place of the modes above the table (ADR-0004 3.3)."""
+    held = weight / (2.0 * math.pi * freq_hz)
+    return compliance - held @ held.T
+
+
 # What each array of the table means: name, unit, meaning.
 _MEANING = {
     "mode.complete_to_hz": ("Hz", "one number: every mode below it is in the table"),
@@ -232,9 +317,19 @@ _MEANING = {
 
 
 def make_table(
-    spec: BoardTableSpec, say: Callable[[str], None] = lambda _: None
+    spec: BoardTableSpec,
+    say: Callable[[str], None] = lambda _: None,
+    air: AirAnswers | None = None,
 ) -> mode_table.ModeTable:
-    """Computes the board of spec and puts its table together. say gets a line before each part."""
+    """Computes the board of spec and puts its table together. say gets a line before each part.
+
+    air: the answers that spec.air names; needed if it names any. Raises answers.AirError when they
+    are not those, or not for this board, and fold.FoldError when the modes with air do not come out
+    right."""
+    named = None if spec.air is None else (spec.air.answers_sha256, spec.air.open_sha256)
+    given = None if air is None else (air.lid.sha256, air.in_the_open.sha256)
+    if named != given:
+        raise answers.AirError("the air's answers are not the ones that the recipe names")
     say("adding up the energies of plate and bridges")
     board, at, rows = board_of(spec)
     seg_rows = _rows_of_segments(spec, board)
@@ -242,11 +337,33 @@ def make_table(
     compliance = board.static_compliance(rows)
     say("solving for the modes")
     modes = board.modes()
-    say(f"{modes.count} modes; the microphones")
+    freq, decay, share = modes.freq_hz, modes.decay_per_s, modes.bridge_share
+    weight, seg_weight = rows @ modes.shapes, seg_rows @ modes.shapes
+    on_plate = modes.shapes[: board.plate.count]
+    if air is not None:
+        say(f"{modes.count} modes; folding the air into them")
+        folded = fold.fold(
+            fold.Body(freq, decay, face_of(board.plate, on_plate), weight),
+            air.lid,
+            spec.air.folding,
+            in_the_open=air.in_the_open,
+            say=lambda line: say(f"    {line}"),
+        )
+        spring = spring_below(compliance, weight, freq)
+        # The compliance first: it needs the rows of the bare modes.
+        compliance = folded.compliance(compliance, weight)
+        weight, seg_weight = folded.rows(weight), folded.rows(seg_weight)
+        on_plate, share = folded.heard(on_plate), folded.shares(share)
+        freq, decay = folded.freq_hz, folded.decay_per_s
+        # The engine will find the spring of the board without its air, or there is no table.
+        change = np.abs(spring_below(compliance, weight, freq) - spring).max()
+        if not change < 1e-9 * np.abs(spring).max():
+            raise fold.FoldError(f"the spring below the modes has changed by {change:.1e} m/N")
+    say(f"{len(freq)} modes; the microphones")
     accel, vel = mic_weights(
         board.plate,
-        modes.shapes[: board.plate.count],
-        modes.freq_hz,
+        on_plate,
+        freq,
         spec.mics,
         spec.air_density_kg_m3,
         spec.sound_speed_m_s,
@@ -254,19 +371,19 @@ def make_table(
     mics = np.array([[m.dx_m, m.dy_m, m.z_m] for m in spec.mics])
     arrays = {
         "mode.complete_to_hz": np.array([spec.board.cap_hz]),
-        "mode.freq_hz": modes.freq_hz,
-        "mode.decay_per_s": modes.decay_per_s,
-        "mode.mass_kg": np.ones(modes.count),
-        "mode.role": np.zeros(modes.count, dtype=np.uint8),
-        "mode.bridge_share": modes.bridge_share,
+        "mode.freq_hz": freq,
+        "mode.decay_per_s": decay,
+        "mode.mass_kg": np.ones(len(freq)),
+        "mode.role": np.zeros(len(freq), dtype=np.uint8),
+        "mode.bridge_share": share,
         "string.note": at.note.astype(np.uint8),
         "string.unison": at.unison.astype(np.uint8),
         "string.bridge": at.bridge.astype(np.uint8),
         "string.arc_m": at.arc_m,
         "string.place_m": at.place_m,
-        "port.weight": rows @ modes.shapes,
+        "port.weight": weight,
         "port.compliance": compliance,
-        "segment.weight": seg_rows @ modes.shapes,
+        "segment.weight": seg_weight,
         "mic.place_m": mics,
         "mic.distance_m": np.sqrt((mics**2).sum(axis=1)),
         "mic.acceleration": accel,
@@ -331,7 +448,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--basis", type=float, help="the plate's functions go up to this many caps")
     ap.add_argument("--along", action="store_true", help="the strings' own direction as well")
     ap.add_argument("--again", action="store_true", help="compute it even if it is there")
+    ap.add_argument("--air", type=Path, metavar="FOLDER", help="with the air: its answers are here")
+    ap.add_argument("--lid", choices=answers.OPEN_LIDS, help="the lid's state (default: open)")
     a = ap.parse_args(argv)
+    if a.lid is not None and a.air is None:
+        ap.error("--lid needs --air: without its air the board knows no lid")
     board = BridgedBoardSpec(foot=a.foot, cap_hz=a.cap_hz, basis_over_cap=a.basis)
     if a.plate == "thin":
         board = dataclasses.replace(board, shear=None)
@@ -340,7 +461,14 @@ def main(argv: list[str] | None = None) -> int:
         board = dataclasses.replace(board, layout=layout)
     if a.bridges is not None:
         board = dataclasses.replace(board, bass=a.bridges[0], treble=a.bridges[1])
-    spec = BoardTableSpec(board=board, along=a.along)
+    air = None
+    if a.air is not None:
+        try:
+            air = AirAnswers.read(a.air, a.lid or "open")
+        except answers.AirError as e:
+            print(e, file=sys.stderr)
+            return 1
+    spec = BoardTableSpec(board=board, along=a.along, air=None if air is None else air.spec())
     if a.strings is not None:
         lengths, counts = read_strings(a.strings)
         spec = dataclasses.replace(spec, length_m=lengths, strings=counts)
@@ -353,7 +481,11 @@ def main(argv: list[str] | None = None) -> int:
     def say(line: str) -> None:
         print(f"{time.monotonic() - start:7.1f} s  {line}", flush=True)
 
-    table = make_table(spec, say)
+    try:
+        table = make_table(spec, say, air)
+    except (answers.AirError, fold.FoldError) as e:
+        print(e, file=sys.stderr)
+        return 1
     digest = mode_table.write(path, table)
     size = path.stat().st_size / 1e6
     say(f"wrote {path}: {len(table['mode.freq_hz'])} modes, {size:.1f} MB, sha256 {digest[:12]}")
