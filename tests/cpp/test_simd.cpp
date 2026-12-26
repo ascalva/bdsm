@@ -25,6 +25,7 @@
 #include <random>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -66,10 +67,10 @@ int first_difference(N n, R r) {
 /// Counts the operations whose native result differs from the reference's, per operation.
 struct OpTally {
   long checked = 0;
-  long add = 0, sub = 0, mul = 0, neg = 0, fmadd = 0, bit_clear = 0, abs = 0, widen = 0, narrow = 0, tree = 0,
-       memory = 0;
+  long add = 0, sub = 0, mul = 0, neg = 0, fmadd = 0, factor = 0, bit_clear = 0, abs = 0, widen = 0,
+       narrow = 0, tree = 0, memory = 0;
   long total() const {
-    return add + sub + mul + neg + fmadd + bit_clear + abs + widen + narrow + tree + memory;
+    return add + sub + mul + neg + fmadd + factor + bit_clear + abs + widen + narrow + tree + memory;
   }
 };
 
@@ -128,6 +129,14 @@ OpTally check_ops(std::uint64_t seed, int count) {
     if (first_difference(simd::mul(na, nb), simd::mul(ra, rb)) >= 0) ++t.mul;
     if (first_difference(simd::neg(na), simd::neg(ra)) >= 0) ++t.neg;
     if (first_difference(simd::fmadd(na, nb, nc), simd::fmadd(ra, rb, rc)) >= 0) ++t.fmadd;
+    // factors: a vector times one number out of memory, for each of those that one object holds
+    [&]<int... L>(std::integer_sequence<int, L...>) {
+      const simd::factors<N> f = simd::factors<N>::load(b);
+      const auto differs = [&](N x, T by) {
+        return first_difference(x, simd::fmadd(ra, R::broadcast(by), rc)) >= 0;
+      };
+      ((t.factor += differs(f.template fmadd<L>(na, nc), b[L])), ...);
+    }(std::make_integer_sequence<int, simd::factors<N>::count>{});
     if (first_difference(simd::bit_clear(na, nb), simd::bit_clear(ra, rb)) >= 0) ++t.bit_clear;
     if (first_difference(simd::abs(na), simd::abs(ra)) >= 0) ++t.abs;
     if constexpr (std::is_same_v<T, float> && W >= 4) {
@@ -199,9 +208,9 @@ void check_type(bool ftz) {
     INFO(type_name<T>() << " x" << W << (ftz ? ", flush-to-zero" : ", IEEE subnormals"));
     const OpTally t = check_ops<T, W>(ftz ? 2024 : 1203, 20000);
     INFO("argument sets " << t.checked << "; differences: add " << t.add << ", sub " << t.sub << ", mul "
-                          << t.mul << ", neg " << t.neg << ", fmadd " << t.fmadd << ", bit_clear "
-                          << t.bit_clear << ", abs " << t.abs << ", widen " << t.widen << ", narrow "
-                          << t.narrow << ", tree " << t.tree << ", load/store " << t.memory);
+                          << t.mul << ", neg " << t.neg << ", fmadd " << t.fmadd << ", factors " << t.factor
+                          << ", bit_clear " << t.bit_clear << ", abs " << t.abs << ", widen " << t.widen
+                          << ", narrow " << t.narrow << ", tree " << t.tree << ", load/store " << t.memory);
     CHECK(t.checked == 20000);
     CHECK(t.total() == 0);
     if (!ftz) check_fmadd_rule<T, W>();

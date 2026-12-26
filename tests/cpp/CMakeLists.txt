@@ -672,6 +672,13 @@ bdsm_add_test(test_treble_gate test_treble_gate.cpp)
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
 # parts on threads.
 bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
+# Products with symmetric matrices of which half is stored, shared out by strips (la/symmetric_strips.hpp,
+# header-only): what a push on the live board does some samples later. One case runs its strips on threads.
+bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
+# The live board (ADR-0012): from its table to one sample rate (assemblies/live_board.hpp), and in blocks of four
+# samples, a block ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on threads.
+bdsm_add_test(test_live_board test_live_board.cpp)
+bdsm_add_threaded_test(test_live_blocks test_live_blocks.cpp)
 bdsm_add_test(test_high_band test_high_band.cpp)
 bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)
