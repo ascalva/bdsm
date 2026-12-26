@@ -537,6 +537,13 @@ target_link_libraries(test_block_strings PRIVATE bdsm_rt_probe)  # T5's hook
 # The same with a damper on them (junctions/block_damper.hpp, resonators/block_touch.hpp; ADR-0017 A.2).
 bdsm_add_test(test_block_dampers test_block_dampers.cpp)
 target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
+# Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
+# neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
+# rate are hidden: test_block_key "[.gate]".
+bdsm_test_executable(test_block_key test_block_key.cpp)
+target_include_directories(test_block_key PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_block_key PRIVATE bdsm_rt_probe)  # T5's hook
+catch_discover_tests(test_block_key DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 bdsm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.

@@ -23,7 +23,8 @@
 //            wherever the compiler has it (clang 20+); and at run time CI's rtsan job.
 // SEE:       ADR-0001 5.3 (the law), 5.4 (the solve, and the amendment each safeguard came with);
 //            cluster.hpp (who builds the scalar problem: Cluster::contact_update, its retries, and the
-//            joint solve of several contacts); case_noise.hpp (the case's impacts take the same solve).
+//            joint solve of several contacts); case_noise.hpp (the case's impacts take the same solve);
+//            block_key.hpp (a struck key in blocks, which reads the law through SmallStepLaw).
 //
 // A piano hammer's felt is a spring that stiffens as it is squeezed, and it loses energy as it works:
 // it pushes harder while it is being compressed than while it recovers, so a strike traces a loop in
@@ -170,6 +171,18 @@
 // exactly"). The Cluster retries a lone contact so: 12 more, then a fresh solve from the passive end
 // (Cluster::contact_update_retried; ADR-0001 5.4).
 //
+// The same law with more digits (SmallStepLaw). eval() divides the difference of two potentials by the way
+// between them. At the top of a blow the felt hardly moves for some steps: the potentials then agree in up to
+// four digits, which the difference loses, and the force is right to 1e-12 only. With m the middle of the two
+// compressions and e = (d+ - d) / (2 m), the mean of k s^alpha between them is a series without differences,
+//
+//   F_el = k m^alpha (1 + sum_{j >= 1} C_j e^(2 j)),     C_j = binomial(alpha + 1, 2 j + 1) / (alpha + 1)
+//
+// whose first terms are the midpoint series of elastic(). Six of them leave less than 1e-17 as long as the
+// two compressions are within 10% of their middle, which they are but for the first and last few steps of a
+// blow. That takes one power instead of three. It is not in eval() because the engine's step is held to its
+// bits; a struck key in blocks (block_key.hpp) uses it.
+//
 // Not here: the joint solve of several contacts on shared ports, judged on their joint residual, and its
 // fallbacks (cluster.hpp: Cluster::joint_residual; ADR-0001 5.4); the retries of a lone contact's
 // missed solve (Cluster::contact_update_retried); the warm start's extrapolation from the last two
@@ -177,7 +190,9 @@
 // force's F (d+ - d) - (V(d+) - V(d)) from its own eval at the actual motion: ClusterAudit); the
 // hammer-to-string geometry and the felt's table (ADR-0001 5.2; string_key.hpp).
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 
 #include "bdsm/config.hpp"
 #include "bdsm/fp.hpp"
@@ -343,6 +358,99 @@ struct ContactLaw {
     force(d0, d1, T, f, df);
     return (f - fe) * (d1 - d0);
   }
+};
+
+// ===========================================================================================================
+// The law for small steps of one length: SmallStepLaw
+// ===========================================================================================================
+
+/// A ContactLaw prepared for steps of tau seconds, and evaluated from the way that the felt goes in the step
+/// rather than from its end: the overview's "The same law with more digits". A value of its own; it holds
+/// some twenty numbers. at() is real-time safe, and so is making one from a valid law.
+class SmallStepLaw {
+ public:
+  /// A step's force and how fast it grows with the compression at the step's end.
+  struct Push {
+    double force = 0.0;  ///< Phi(d, d + way) [N]
+    double slope = 0.0;  ///< dPhi / d way [N/m]
+  };
+
+  /// No law: at() must not be called.
+  SmallStepLaw() noexcept = default;
+  /// `law`, which is valid(), for steps of tau seconds.
+  SmallStepLaw(const ContactLaw& law, double tau) noexcept BDSM_NONBLOCKING : law_(law),
+                                                                              power_(law.alpha + 1.0),
+                                                                              drag_(law.c / law.k / tau) {
+    // C_j from C_(j-1), the binomial coefficients' own recursion; C_0 is 1. The one after the last that is
+    // kept says how far the sum may be used.
+    double c = 1.0;
+    for (std::size_t j = 0; j <= kTerms; ++j) {
+      const double i = 2.0 * static_cast<double>(j);
+      c *= (power_ - (i + 1.0)) * (power_ - (i + 2.0)) / ((i + 2.0) * (i + 3.0));
+      if (j == kTerms) break;
+      sum_[j] = c;
+      slope_[j] = (i + 2.0) * c;
+    }
+    // Any felt of a piano keeps kNear. (An exponent of 12 would not.)
+    constexpr double kOrder = 2.0 * static_cast<double>(kTerms + 1);
+    if (std::fabs(c) * std::pow(kNear, kOrder) > kLeft) near_ = std::pow(kLeft / std::fabs(c), 1.0 / kOrder);
+  }
+
+  /// The law itself.
+  [[nodiscard]] const ContactLaw& law() const noexcept BDSM_NONBLOCKING { return law_; }
+
+  /// The force of a step that takes the compression from d [m] to d + way. The same number as eval()'s phi
+  /// but for rounding, which is 1e-15 of the elastic force at most and 2e-16 in the mean, where eval()'s is
+  /// up to 1e-12 and 1e-14 in the mean. One pow call, or three at the beginning and the end of a contact.
+  /// Test: test_block_key.cpp's "the felt's law in small steps is the law, to its last digits".
+  [[nodiscard]] BDSM_ALWAYS_INLINE Push at(double d, double way) const noexcept BDSM_NONBLOCKING {
+    const double end = d + way;
+    if (d <= kOpen && end <= kOpen) return {};  // open all the time
+    double fe = 0.0;                            // F_el, and its slope with the end
+    double dfe = 0.0;
+    const double middle = fmadd(0.5, way, d);
+    if (d > 0.0 && std::fabs(way) < 2.0 * near_ * middle) [[likely]] {
+      // The series: sum is what it adds to 1, slope its derivative with e, which moves with the end by
+      // (1 - e) / (2 m), while m moves by 1/2.
+      const double by = 0.5 / middle, e = by * way;
+      const double sum = e * e * polynomial(sum_, e * e);
+      const double slope = e * polynomial(slope_, e * e);
+      const double edge = law_.k * std::pow(middle, law_.alpha);  // k m^alpha
+      fe = fmadd(edge, sum, edge);
+      dfe = by * edge * fmadd(1.0 - e, slope, fmadd(law_.alpha, sum, law_.alpha));
+    } else {
+      // Far apart, or one of them open: the quotient, which loses no more than a digit here.
+      const double before = d > 0.0 ? std::pow(d, power_) / power_ : 0.0;
+      const double after = end > 0.0 ? std::pow(end, power_) / power_ : 0.0;
+      const double edge = end > 0.0 ? std::pow(end, law_.alpha) : 0.0;
+      fe = law_.k * (after - before) / way;
+      dfe = fmadd(law_.k, edge, -fe) / way;
+    }
+    const double factor = fmadd(drag_, way, 1.0);  // 1 + lambda way / tau
+    if (factor <= 0.0 || fe <= 0.0) return {};     // coming apart too fast: no pull
+    return {fe * factor, fmadd(dfe, factor, fe * drag_)};
+  }
+
+ private:
+  static constexpr std::size_t kTerms = 6;  ///< C_1 .. C_6
+  static constexpr double kNear = 0.1;      ///< |e| up to which the series is used
+  static constexpr double kLeft = 1e-17;    ///< what it may leave out
+  static constexpr double kOpen = 1e-200;  ///< [m] a felt less compressed than this counts as open: it pushes
+                                           ///< with nothing then, and no quotient below is one of zeros
+
+  /// a_0 + a_1 x + .. + a_5 x^5, by pairs, so that a processor can do them side by side.
+  [[nodiscard]] static double polynomial(const std::array<double, kTerms>& a,
+                                         double x) noexcept BDSM_NONBLOCKING {
+    const double x2 = x * x;
+    return fmadd(fmadd(fmadd(a[5], x, a[4]), x2, fmadd(a[3], x, a[2])), x2, fmadd(a[1], x, a[0]));
+  }
+
+  ContactLaw law_;                      ///< k, alpha, c
+  double power_ = 1.0;                  ///< alpha + 1
+  double drag_ = 0.0;                   ///< lambda / tau [1/m]
+  double near_ = kNear;                 ///< kNear, or less for an exponent that needs it
+  std::array<double, kTerms> sum_{};    ///< C_j, j = 1 .. 6
+  std::array<double, kTerms> slope_{};  ///< 2 j C_j
 };
 
 // ===========================================================================================================
