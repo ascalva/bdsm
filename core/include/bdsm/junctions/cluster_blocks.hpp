@@ -197,13 +197,13 @@ concept BodyInBlocks = requires(B& b, const B& c, const ModalBank<T>& from, Moda
 
 /// The books of an audited sample (the overview's "The audit"). Energies in joules.
 struct ClusterBlocksAudit {
-  /// What was lost, and the scale that rounding follows, as the cluster's own step books them. Its contacts
-  /// are open, and nothing is given from outside: those entries are 0.
+  /// What was lost, and the scale that rounding follows, as the cluster's own step books them. Nothing is
+  /// given from outside in here: those entries are 0.
   ClusterAudit step;
-  double before = 0.0;  ///< the strings' and the body's energy before the sample
+  double before = 0.0;  ///< what strings, body, hammers and felts held before the sample
   double after = 0.0;   ///< and after it
-  /// The worst string: by how much its own balance H+ - H = T Rbar vbar_b - losses fails, over the largest of
-  /// its energy and the work in the sample.
+  /// The worst string, or struck key with its hammer and all its strings: by how much its own balance
+  /// H+ - H = T Rbar vbar_b - losses fails, over the largest of its energy and the work in the sample.
   double string_error = 0.0;
   /// The largest difference between a row's force as the bridge was solved with it and as the row's strings
   /// push it one by one, over the largest force on any row.
