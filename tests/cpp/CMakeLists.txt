@@ -161,11 +161,15 @@ catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS 
 # The piano behind the facade (core/include/bdsm/engine/grand_piano.hpp; ADR-0002's step A9) against the piano alone:
 # its samples, its levels, when it builds and when it keeps, its sleep. The cases with threads run it on both
 # pools, in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
-bdsm_pools_test_executable(test_grand_piano test_grand_piano.cpp)
-target_link_libraries(test_grand_piano PRIVATE bdsm_rt_probe)
-catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
-catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
-                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# test_grand_piano_live: the same instrument on the live soundboard, with a second group of threads.
+foreach(t test_grand_piano test_grand_piano_live)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+endforeach()
 
 # A plug-in instance's threads, without a plug-in (plugin/common/{worker_pool,thread_settings}.hpp, which use
 # no JUCE; the P6 plan, P6.5): the settings and the plan they give, the caller's class read from outside
