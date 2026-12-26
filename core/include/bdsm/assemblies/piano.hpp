@@ -10,17 +10,19 @@
 //            does, bit for bit until its second stroke and to rounding from then on (between strokes the
 //            hammer is held here, and its distances carry another rounding); the output does not depend on
 //            how the stream is split into blocks, bit for bit (every event acts at its sample, control ticks
-//            fall on the absolute sample count; but see "In blocks"), nor on how many threads step it; with
-//            Audit every step's balance (the cluster and the FDN, the FDN's input booked as outside work)
-//            closes to the cluster's own bound, and every joule a throw brings leaves through a named book;
-//            asleep, its output has the bits of a piano at rest that is still stepped, and what it left out
-//            when it fell asleep could not have been heard; what the audio thread calls allocates nothing.
+//            fall on the absolute sample count), nor on how many threads step it (but see "In blocks", a
+//            spec's choice that only one thread has yet); with Audit every step's balance (the cluster and
+//            the FDN, the FDN's input booked as outside work) closes to the cluster's own bound, and every
+//            joule a throw brings leaves through a named book; asleep, its output has the bits of a piano at
+//            rest that is still stepped, and what it left out when it fell asleep could not have been heard;
+//            what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_piano.cpp's "one key of the piano is a BridgeKey, bit for bit", "the piano's bits do
 //            not depend on how the stream is split into blocks", "a performance closes its energy books step
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_piano_jobs.cpp
 //            (a performance through jobs against the serial one, bit for bit); test_piano_full_board.cpp
 //            (every string at its own place, held against the segments); test_piano_sleep.cpp (sleep);
-//            test_cluster_blocks.cpp (in blocks: the accuracy gate, the energy, to and fro);
+//            test_cluster_blocks.cpp (in blocks: the accuracy gate, the energy, to and fro, the same bits
+//            for every buffer);
 //            test_realtime.cpp's "T5 no allocation in the piano: ..."; static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it, and at run time CI's rtsan
 //            job.

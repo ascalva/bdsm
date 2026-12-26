@@ -31,7 +31,9 @@
 //            after the last strike:
 //     v = 0  at rest, as BM_Piano/0;
 //     v = 1  all 88 keys ringing under the pedal, as BM_Piano/3;
-//     v = 2  ten keys held (C2 to E5) without the pedal, the dampers on all other strings.
+//     v = 2  ten keys held (C2 to E5) without the pedal, the dampers on all other strings;
+//     v = 3  the same ten while the pedal goes up and down without a rest, 43 ms a way: every damper presses
+//            otherwise in every tick.
 //   BM_PianoTolerance/d/v: v = 0, 1 or 4 as above, the sub-steps of every key chosen for a tolerance of d
 //            tenths of a decibel (substep_count; the piano's own is 10, kSubstepDefaultTolDb).
 //
@@ -138,6 +140,18 @@ void time_blocks(benchmark::State& state, Instrument<T>& p, bool playing) {
   p.report(state);
 }
 
+/// Blocks timed one by one, the pedal at another place in each: down in 64 of them, 43 ms, and up again.
+template <class T>
+void time_moving_pedal(benchmark::State& state, Instrument<T>& p) {
+  int block = 0;
+  for (auto _ : state) {
+    const int at = block++ % 128;
+    const bdsm::TimedMidi pedal = message(0xB0, 64, 2 * (at < 64 ? at : 127 - at));
+    p.block(&pedal, 1);
+  }
+  p.report(state);
+}
+
 /// The first kFirstBlocks blocks of a fortissimo chord, timed together, struck again and again; the rest of
 /// the 150 ms from one to the next is not timed.
 template <class T>
@@ -197,16 +211,19 @@ void BM_PianoCalm(benchmark::State& state) {
   Instrument<bdsm::sample_t> p(state, 0.0, false, blocks);
   if (p.piano == nullptr) return;
   if (state.range(1) == 1) strike_every_key(p);
-  if (state.range(1) == 2)
+  if (state.range(1) >= 2)
     for (const int note : {36, 43, 48, 52, 55, 60, 64, 67, 72, 76}) {
       const bdsm::TimedMidi on = message(0x90, note, 100);
       p.block(&on, 1);
     }
   for (int b = 0; b < kStrikeBlocks; ++b) p.block();
   if (p.piano->in_blocks() != blocks) state.SkipWithError("the piano goes in the other form");
-  time_blocks<false>(state, p, false);
+  if (state.range(1) == 3)
+    time_moving_pedal(state, p);
+  else
+    time_blocks<false>(state, p, false);
 }
-BENCHMARK(BM_PianoCalm)->ArgsProduct({{0, 1}, {0, 1, 2}})->MinTime(2.0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoCalm)->ArgsProduct({{0, 1}, {0, 1, 2, 3}})->MinTime(2.0)->Unit(benchmark::kMicrosecond);
 
 void BM_PianoTolerance(benchmark::State& state) {
   bdsm::DenormalGuard guard;
