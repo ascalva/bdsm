@@ -63,6 +63,25 @@ the impedance's series cut off after the third power, so it is good for a tone t
 and only a start for one that is gone at once. The fit in fold.py, which looks at real frequencies
 alone, has the last word on those.
 
+Shorter waves than the solver's
+-------------------------------
+The solver's patterns end where its elements are too coarse for more, at half-waves of some 9 cm (36
+rad/m). A plate that stands for a whole board has no shorter ones below 1.6 kHz, where fold.py asks.
+A board with ribs has: its panel can swing between two ribs. Air that is moved in such small cells
+runs from one cell to the next. It is stirred only close to the board, over a depth of about
+1 / kappa, 3 cm and less, and never comes to the rim, the lid or the floor. So an endless plate
+does for it. There each pattern feels itself alone, and only the mass of that layer on both faces:
+
+    Z_qq = i omega (a b / 4) 2 rho / sqrt(kappa_q^2 - k^2) ,        k = omega / c < kappa_q
+
+    kappa_q    the pattern's wavenumber [rad/m] (sines())
+    rho, c     the air's density and the speed of sound in it
+
+a b / 4 is the integral of the pattern squared. Answers.and_shorter() adds such patterns. No matrix
+is needed for them, so there can be thousands. (In the air around ADR-0010's concert grand the
+solver's own shortest forty, from 33 to 36 rad/m, differ from this formula by 4 % in the median from
+5 to 1200 Hz, and each by 12 at most.)
+
 Under a shut lid the air has tones of its own, some of them narrower than the solver's steps. A
 spline cannot hold those, and ADR-0008 uses the closed form of a box there. That comes with the
 solver, and read() refuses the shut lid until then.
@@ -70,6 +89,7 @@ solver, and read() refuses the shut lid until then.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from dataclasses import dataclass, field
@@ -82,6 +102,8 @@ from scipy.interpolate import CubicSpline
 from bdsmtools.fem import mode_table
 
 OPEN_LIDS = ("open", "half", "off")  # long stick, short stick, no lid at all
+# The short waves' closed form is used where sound has at most this part of their wavenumber.
+SLOWER = 0.8
 
 
 class AirError(ValueError):
@@ -151,11 +173,30 @@ class Answers:
     def on_modes(self, amount: np.ndarray) -> AirOnModes:
         """The impedance on modes that are made of the patterns: amount[q, n] is A_qn, how much of
         pattern q mode n holds [1/sqrt(kg)]."""
-        count = len(self.half_waves)
-        if amount.shape[0] != count:
-            raise AirError(f"{amount.shape[0]} patterns in the modes, {count} in the answers")
+        if amount.shape[0] != len(self.half_waves):
+            raise AirError(
+                f"{amount.shape[0]} patterns in the modes, {len(self.half_waves)} in the answers"
+            )
+        return AirOnModes(CubicSpline(self.freq_hz, self._on(amount), axis=0), amount.shape[1])
+
+    def and_shorter(self, half_waves: np.ndarray) -> Answers:
+        """The same answers, and those to all patterns of a list that are shorter than the solver's
+        (overview). A pattern of the list as long as the solver's, but not among them, is left out.
+        The frequencies end where sound is nearly as short as the longest of the new patterns."""
+        kappa = sines(half_waves, self.sides_m)
+        new = kappa > sines(self.half_waves, self.sides_m).max()
+        if not new.any():
+            return self
+        fits = 2.0 * math.pi * self.freq_hz / self.sound_speed_m_s < SLOWER * kappa[new].min()
+        both = np.vstack([self.half_waves, half_waves[new]])
+        given = {f.name: getattr(self, f.name) for f in dataclasses.fields(Answers)}
+        given |= {n: given[n][fits] for n in ("freq_hz", "resistance", "reactance")}
+        return _AndShorter(**given | {"half_waves": both}, solved=len(self.half_waves))
+
+    def _on(self, amount: np.ndarray) -> np.ndarray:
+        """A^T Z A at every frequency: (F, n^2, real and imaginary part)."""
+        count, n = amount.shape
         upper = np.triu_indices(count)
-        n = amount.shape[1]
         out = np.empty((len(self.freq_hz), n * n, 2))
         whole = np.zeros((count, count))
         for part, packed in enumerate((self.resistance, self.reactance)):
@@ -166,7 +207,30 @@ class Answers:
                 whole[np.diag_indices(count)] *= 0.5
                 half = amount.T @ (whole @ amount)
                 out[f, :, part] = (half + half.T).ravel()
-        return AirOnModes(CubicSpline(self.freq_hz, out, axis=0), n)
+        return out
+
+
+@dataclass(frozen=True)
+class _AndShorter(Answers):
+    """Answers.and_shorter()'s: the first patterns are the solver's, the others an endless plate's.
+    resistance and reactance are the solver's matrices alone."""
+
+    solved: int = 0
+
+    def _on(self, amount: np.ndarray) -> np.ndarray:
+        """The solver's part, and the mass of the air that the short waves move."""
+        out = super()._on(amount[: self.solved])
+        short = amount[self.solved :]
+        kappa = sines(self.half_waves[self.solved :], self.sides_m)
+        quarter = 0.25 * self.sides_m[0] * self.sides_m[1]
+        for f, freq_hz in enumerate(self.freq_hz):
+            omega = 2.0 * math.pi * freq_hz
+            depth = 1.0 / np.sqrt(kappa**2 - (omega / self.sound_speed_m_s) ** 2)
+            mass = 2.0 * self.density_kg_m3 * quarter * depth
+            # Halved and added to its transpose, so that it is symmetric to the last bit.
+            half = 0.5 * omega * (short.T * mass) @ short
+            out[f, :, 1] += (half + half.T).ravel()
+        return out
 
 
 # What each array of the file means: name, unit, meaning.
