@@ -7,6 +7,7 @@
 
 bench/bdsm_pools/gang_phase.inc
 
+bench/bench_engine.cpp
 bench/check_counters.py
 bench/compare.py
 bench/test_compare.py
@@ -34,15 +35,11 @@ core/include/bdsm/assemblies/synthetic_board.hpp
 
 core/include/bdsm/engine/stub_piano.hpp
 
-core/include/bdsm/junctions/block_damper.hpp
 core/include/bdsm/junctions/cluster.hpp
 core/include/bdsm/junctions/cluster_job.hpp
 core/include/bdsm/junctions/cluster_live.hpp
 core/include/bdsm/junctions/job_plan.hpp
 core/include/bdsm/junctions/multi_cluster_job.hpp
-
-core/include/bdsm/resonators/block_partials.hpp
-core/include/bdsm/resonators/block_touch.hpp
 
 core/include/bdsm/rt/job.hpp
 
@@ -66,7 +63,6 @@ core/src/engine/engine.cpp
 core/src/engine/stub_piano.cpp
 
 core/src/resonators/block_tables.cpp
-core/src/resonators/block_touch.cpp
 core/src/resonators/mode_design.cpp
 core/src/resonators/string_modes.cpp
 
@@ -76,8 +72,6 @@ plugin/common/engine_processor.cpp
 plugin/common/engine_processor.hpp
 plugin/common/state.cpp
 plugin/common/worker_pool.hpp
-
-plugin/piano/piano_plugin.cpp
 
 pools/header_check.cpp
 
