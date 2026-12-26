@@ -44,8 +44,8 @@
 #include "block_pool_fixture.hpp"
 #include "engine_processor.hpp"
 #include "host_fixture.hpp"
-#include "made_live_board.hpp"
 #include "piano_plugin.hpp"
+#include "plugin_grand_fixture.hpp"
 #include "plugin_test_util.hpp"
 
 namespace {
@@ -61,132 +61,21 @@ using bdsm::plugin::test::param;
 using bdsm::plugin::test::plain;
 using bdsm::plugin::test::set_plain;
 using bdsm::plugin::test::SettingsFile;
+using bdsm::plugin::test::grand::alone;
+using bdsm::plugin::test::grand::BoardFile;
+using bdsm::plugin::test::grand::Grand;
+using bdsm::plugin::test::grand::kBlock;
+using bdsm::plugin::test::grand::kBlocks;
+using bdsm::plugin::test::grand::kRate;
+using bdsm::plugin::test::grand::made_board;
+using bdsm::plugin::test::grand::make_grand;
+using bdsm::plugin::test::grand::midi_of;
+using bdsm::plugin::test::grand::played;
+using bdsm::plugin::test::grand::same_sound;
 using bdsm::pools::ThreadClass;
 using bdsmtest::host::AudioThread;
 
 namespace pp = bdsm::engine::piano::param;
-
-/// The processor under test.
-using Grand = bdsm::plugin::piano::GrandProcessor;
-
-constexpr double kRate = 48000.0;
-constexpr int kBlock = 256;
-constexpr int kBlocks = 24;  ///< the length of a performance
-
-/// BDSM Piano's description of itself in a build that plays the whole piano.
-const PluginInfo& grand_info() {
-  static const PluginInfo kInfo = [] {
-    PluginInfo i = bdsm::plugin::piano::info();
-    i.tail_s = std::numeric_limits<double>::infinity();
-    return i;
-  }();
-  return kInfo;
-}
-
-/// An instance under the settings in `file`: those of a file that is not there unless it has been written.
-std::unique_ptr<Grand> make_grand(const SettingsFile& file) {
-  auto p = std::make_unique<Grand>(grand_info());
-  p->set_settings_file(file.file());
-  return p;
-}
-
-/// Block b of a performance: a chord, the pedal, a key let go under it, single notes, the pedal up.
-juce::MidiBuffer midi_of(int b) {
-  juce::MidiBuffer m;
-  const auto on = [&m](int note, int velocity, int at) {
-    m.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity)), at);
-  };
-  if (b == 0) {
-    on(36, 80, 0);
-    on(55, 70, 17);
-    on(64, 70, 17);
-    on(96, 60, 255);
-  }
-  if (b == 3) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 40);
-  if (b == 5) m.addEvent(juce::MidiMessage::noteOff(1, 55), 100);
-  if (b % 4 == 2) on(48 + 5 * (b % 7), 50 + b, (37 * b) % kBlock);
-  if (b == 20) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 9);
-  return m;
-}
-
-/// The table of a made-up live board with a place for every string of the default piano. It is no soundboard
-/// that anybody would play, but every number of it is heard.
-const std::vector<std::byte>& made_board() {
-  static const std::vector<std::byte> file = [] {
-    const PianoSpec spec = bdsm::default_piano_spec(kRate);
-    bdsmtest::MadeLive::Size size;
-    size.note.clear(), size.unison.clear();
-    for (int k = 0; k < PianoSpec::kKeys; ++k)
-      for (int i = 0; i < spec.keys[k].key.unison; ++i) {
-        size.note.push_back(static_cast<std::uint8_t>(PianoSpec::kLowestNote + k));
-        size.unison.push_back(static_cast<std::uint8_t>(i));
-      }
-    return bdsmtest::MadeLive(5, size).table().file();
-  }();
-  return file;
-}
-
-/// It in a file, removed at the end.
-class BoardFile {
- public:
-  BoardFile() { write(made_board()); }
-  ~BoardFile() { file_.deleteFile(); }
-  BoardFile(const BoardFile&) = delete;
-  BoardFile& operator=(const BoardFile&) = delete;
-  /// These bytes in place of what is there.
-  void write(std::span<const std::byte> bytes) const {
-    REQUIRE(file_.replaceWithData(bytes.data(), bytes.size()));
-  }
-  /// Where it is.
-  [[nodiscard]] const juce::File& file() const noexcept { return file_; }
-
- private:
-  /// A name no other file has.
-  const juce::File file_ = juce::File::createTempFile("bdsmt");
-};
-
-/// The performance through a prepared instance, both channels, one after the other in each block.
-std::vector<float> played(EngineProcessor& p) {
-  std::vector<float> out;
-  juce::AudioBuffer<float> buffer(2, kBlock);
-  for (int b = 0; b < kBlocks; ++b) {
-    juce::MidiBuffer midi = midi_of(b);
-    buffer.clear();
-    p.processBlock(buffer, midi);
-    for (int c = 0; c < 2; ++c)
-      out.insert(out.end(), buffer.getReadPointer(c), buffer.getReadPointer(c) + kBlock);
-  }
-  return out;
-}
-
-/// The same from the engine alone, at `rate`, with these values of its parameters from the start, on the live
-/// board whose table is in `board`, or on the simplified one if that is empty.
-std::vector<float> alone(double rate, const std::vector<std::pair<int, float>>& values,
-                         std::span<const std::byte> board = {}) {
-  GrandPiano engine;
-  engine.use_live_board(board);
-  for (const auto& [index, value] : values) REQUIRE(engine.set_param(index, value));
-  REQUIRE(engine.prepare(rate, kBlock) == bdsm::Status::ok);
-  std::vector<float> out;
-  std::array<float, kBlock> l{};
-  std::array<float, kBlock> r{};
-  for (int b = 0; b < kBlocks; ++b) {
-    for (const juce::MidiMessageMetadata m : midi_of(b))
-      REQUIRE(engine.push_midi(m.data, m.numBytes, m.samplePosition));
-    engine.process(l.data(), r.data(), kBlock);
-    out.insert(out.end(), l.begin(), l.end());
-    out.insert(out.end(), r.begin(), r.end());
-  }
-  return out;
-}
-
-/// The same samples, bit for bit, and not silence.
-bool same_sound(const std::vector<float>& a, const std::vector<float>& b) {
-  float loudest = 0.0F;
-  for (const float x : a) loudest = std::max(loudest, std::fabs(x));
-  return loudest > 0.01F && a.size() == b.size() &&
-         std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
-}
 
 }  // namespace
 
@@ -378,7 +267,7 @@ TEST_CASE("BDSM Piano with the whole piano: a live soundboard that cannot be had
   CHECK(p->thread_report().prepares == prepares);
   board.write(made_board());
   p->prepareToPlay(kRate, kBlock);
-  CHECK(heard("BDSM Piano: the live soundboard\n"));
+  CHECK(heard("BDSM Piano: the live soundboard; no microphones to move"));
   CHECK(same_sound(played(*p), alone(kRate, {}, made_board())));
   p->prepareToPlay(0.0, kBlock);
   CHECK_FALSE(p->engine().prepared());

@@ -1,0 +1,161 @@
+#pragma once
+// -- Tests / The plug-in over the whole piano: what its test files share ------------------------------------
+// OBJECT:    an instance of the processor over GrandPiano (make_grand), a performance as a host gives it
+//            (midi_of, played), the same from the engine alone (alone), and a live board that is made up, as
+//            bytes and in a file (made_board, BoardFile).
+// INVARIANT: the engine alone knows nothing of JUCE, of threads or of files; the numbers are the same in
+//            every run; no user's settings are read.
+// ENFORCED:  by construction.
+// SEE:       test_plugin_grand.cpp and test_plugin_mics.cpp (the users); made_live_board.hpp (the board);
+//            plugin_test_util.hpp (what all of the plug-in's tests share).
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/engine/grand_piano.hpp"
+
+#include "engine_processor.hpp"
+#include "made_live_board.hpp"
+#include "piano_plugin.hpp"
+#include "plugin_test_util.hpp"
+
+namespace bdsm::plugin::test::grand {
+
+using bdsm::engine::GrandPiano;
+
+/// The processor under test.
+using Grand = bdsm::plugin::piano::GrandProcessor;
+
+inline constexpr double kRate = 48000.0;
+inline constexpr int kBlock = 256;
+inline constexpr int kBlocks = 24;  ///< the length of a performance
+
+/// BDSM Piano's description of itself in a build that plays the whole piano.
+inline const PluginInfo& grand_info() {
+  static const PluginInfo kInfo = [] {
+    PluginInfo i = bdsm::plugin::piano::info();
+    i.tail_s = std::numeric_limits<double>::infinity();
+    return i;
+  }();
+  return kInfo;
+}
+
+/// An instance under the settings in `file`: those of a file that is not there unless it has been written.
+inline std::unique_ptr<Grand> make_grand(const SettingsFile& file) {
+  auto p = std::make_unique<Grand>(grand_info());
+  p->set_settings_file(file.file());
+  return p;
+}
+
+/// Block b of a performance: a chord, the pedal, a key let go under it, single notes, the pedal up.
+inline juce::MidiBuffer midi_of(int b) {
+  juce::MidiBuffer m;
+  const auto on = [&m](int note, int velocity, int at) {
+    m.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity)), at);
+  };
+  if (b == 0) {
+    on(36, 80, 0);
+    on(55, 70, 17);
+    on(64, 70, 17);
+    on(96, 60, 255);
+  }
+  if (b == 3) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 40);
+  if (b == 5) m.addEvent(juce::MidiMessage::noteOff(1, 55), 100);
+  if (b % 4 == 2) on(48 + 5 * (b % 7), 50 + b, (37 * b) % kBlock);
+  if (b == 20) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 9);
+  return m;
+}
+
+/// The table of a made-up live board with a place for every string of the default piano. It is no soundboard
+/// that anybody would play, but every number of it is heard.
+inline const std::vector<std::byte>& made_board() {
+  static const std::vector<std::byte> file = [] {
+    const PianoSpec spec = bdsm::default_piano_spec(kRate);
+    bdsmtest::MadeLive::Size size;
+    size.note.clear(), size.unison.clear();
+    for (int k = 0; k < PianoSpec::kKeys; ++k)
+      for (int i = 0; i < spec.keys[k].key.unison; ++i) {
+        size.note.push_back(static_cast<std::uint8_t>(PianoSpec::kLowestNote + k));
+        size.unison.push_back(static_cast<std::uint8_t>(i));
+      }
+    return bdsmtest::MadeLive(5, size).table().file();
+  }();
+  return file;
+}
+
+/// It in a file, removed at the end.
+class BoardFile {
+ public:
+  BoardFile() { write(made_board()); }
+  ~BoardFile() { file_.deleteFile(); }
+  BoardFile(const BoardFile&) = delete;
+  BoardFile& operator=(const BoardFile&) = delete;
+  /// These bytes in place of what is there.
+  void write(std::span<const std::byte> bytes) const {
+    REQUIRE(file_.replaceWithData(bytes.data(), bytes.size()));
+  }
+  /// Where it is.
+  [[nodiscard]] const juce::File& file() const noexcept { return file_; }
+
+ private:
+  /// A name no other file has.
+  const juce::File file_ = juce::File::createTempFile("bdsmt");
+};
+
+/// The performance through a prepared instance, both channels, one after the other in each block.
+inline std::vector<float> played(EngineProcessor& p) {
+  std::vector<float> out;
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  for (int b = 0; b < kBlocks; ++b) {
+    juce::MidiBuffer midi = midi_of(b);
+    buffer.clear();
+    p.processBlock(buffer, midi);
+    for (int c = 0; c < 2; ++c)
+      out.insert(out.end(), buffer.getReadPointer(c), buffer.getReadPointer(c) + kBlock);
+  }
+  return out;
+}
+
+/// The same from the engine alone, at `rate`, with these values of its parameters from the start, on the live
+/// board whose table is in `board`, or on the simplified one if that is empty.
+inline std::vector<float> alone(double rate, const std::vector<std::pair<int, float>>& values,
+                                std::span<const std::byte> board = {}) {
+  GrandPiano engine;
+  engine.use_live_board(board);
+  for (const auto& [index, value] : values) REQUIRE(engine.set_param(index, value));
+  REQUIRE(engine.prepare(rate, kBlock) == bdsm::Status::ok);
+  std::vector<float> out;
+  std::array<float, kBlock> l{};
+  std::array<float, kBlock> r{};
+  for (int b = 0; b < kBlocks; ++b) {
+    for (const juce::MidiMessageMetadata m : midi_of(b))
+      REQUIRE(engine.push_midi(m.data, m.numBytes, m.samplePosition));
+    engine.process(l.data(), r.data(), kBlock);
+    out.insert(out.end(), l.begin(), l.end());
+    out.insert(out.end(), r.begin(), r.end());
+  }
+  return out;
+}
+
+/// The same samples, bit for bit, and not silence.
+inline bool same_sound(const std::vector<float>& a, const std::vector<float>& b) {
+  float loudest = 0.0F;
+  for (const float x : a) loudest = std::max(loudest, std::fabs(x));
+  return loudest > 0.01F && a.size() == b.size() &&
+         std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+}  // namespace bdsm::plugin::test::grand

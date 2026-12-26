@@ -5,7 +5,7 @@ bdsm_add_plugin(BdsmPiano
   BUNDLE_ID "${BDSM_PIANO_BUNDLE_ID}"
   DESCRIPTION "Physical-modeling piano"
   KIND instrument
-  SOURCES piano_plugin.cpp)
+  SOURCES piano_plugin.cpp mic_files.cpp mic_setup.cpp)
 # The instrument in it (BDSM_PIANO_ENGINE, the top-level CMakeLists.txt). Public: piano_plugin.hpp names its type, and
 # the tests, which read that header too, must see the same one.
 if(BDSM_PIANO_ENGINE STREQUAL "grand")

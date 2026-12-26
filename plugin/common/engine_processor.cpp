@@ -226,7 +226,7 @@ float EngineProcessor::plain_value(const HostParam& h) noexcept {
 }
 
 /// What the engine is to be built from; then the pool goes through its six steps (worker_pool.hpp), of which
-/// reading the settings and preparing the engine are ours; and once more if the engine refused.
+/// reading the settings and preparing the engine are ours; and again, with less, while the engine refuses.
 void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after another prepare, if there is one
   const Suspended no_blocks(*this);
@@ -240,6 +240,7 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   }
   // On a real-time thread the plan stays as it was, and the next look of the timer sees that it is old.
   const bool may_choose = !pools::own_class_is(pools::ThreadClass::realtime);
+  if (may_choose || sample_rate_hz != engine_.sample_rate_hz()) engine_goes();
   std::string plan;  // what the log hears of the choice
   if (may_choose) {
     for (HostParam& h : host_params_) h.planned = h.sent;
@@ -271,12 +272,13 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
         });
   };
   bool full = prepare();
-  if (may_choose && !engine_.prepared()) {
-    if (const std::string simpler = choose_simpler_plan(); !simpler.empty()) {
-      full = prepare();
-      plan = engine_.prepared() ? simpler : "";  // else it was not the plan that the engine refused
-    }
+  while (may_choose && !engine_.prepared()) {
+    const std::string simpler = choose_simpler_plan();
+    if (simpler.empty()) break;
+    full = prepare();
+    plan = engine_.prepared() ? simpler : "";  // else it was not the plan that the engine refused
   }
+  engine_comes(may_choose);
   if (!full) return;  // on a real-time thread: starting a timer wakes the timers' own thread
   if (!plan.empty()) juce::Logger::writeToLog(juce::String(JucePlugin_Name) + ": " + juce::String(plan));
   live_ = live;
@@ -413,6 +415,7 @@ bool EngineProcessor::watch() {
   told_ = now;
   if (!line.empty()) juce::Logger::writeToLog(juce::String(JucePlugin_Name) + ": " + juce::String(line));
   renew_plan();
+  on_look();
   return seen;
 }
 
@@ -511,7 +514,8 @@ juce::AudioProcessorEditor* EngineProcessor::createEditor() {
   return new juce::GenericAudioProcessorEditor(*this);
 }
 
-/// The host parameters' values by their IDs, with the schema, the scene and the last state's "meta".
+/// The host parameters' values by their IDs, with the schema, the scene and the last state's "meta", and what
+/// the plug-in adds.
 juce::String EngineProcessor::state_json() const {
   const juce::DynamicObject::Ptr params = new juce::DynamicObject();
   for (const HostParam& h : host_params_) {
@@ -525,6 +529,7 @@ juce::String EngineProcessor::state_json() const {
     const std::lock_guard<std::mutex> lock(meta_mutex_);
     root->setProperty("meta", meta_.clone());
   }
+  add_to_state(*root);
   return juce::JSON::toString(juce::var(root.get()),
                               juce::JSON::FormatOptions{}.withSpacing(juce::JSON::Spacing::multiLine));
 }
@@ -558,6 +563,7 @@ bool EngineProcessor::load_state_json(const juce::String& json) {
     if (plain_value(h) == values[i]) continue;
     h.param->setValueNotifyingHost(normalized_for(*h.param, values[i]));
   }
+  take_from_state(*state);
   renew_plan();
   return true;
 }
