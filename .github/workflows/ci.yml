@@ -220,13 +220,16 @@ jobs:
     #   51208480461) they took 30, 57 and 35. With 1,000 tests, on 2026-12-24, the first of three took 77 minutes
     #   on main and was cancelled at 90 for PR #53: runners differ by half in their speed, and its tests are 150
     #   to 230 minutes of work. The split goes by position; a list that changes deals them out anew.
-    # - Why two hours. With 1,180 tests, on 2026-12-25, the four took 44, 71, 85 and more than 90 minutes for
-    #   PR #91, 29 of them the build, which finds nothing in its cache when a header of the core has changed.
+    # - Why two and a half hours. With 1,180 tests, on 2026-12-25, the four took 44, 71, 85 and more than 90
+    #   minutes for PR #91, 29 of them the build, which finds nothing in its cache when a header of the core has
+    #   changed. With 1,313, a day later, they took 50, 90, 97 and 115 for PR #109, on runners a third slower
+    #   than PR #108's: 11.6 hours of tests, dealt out as 92, 180, 186 and 238 minutes. A fifth shard would build
+    #   everything once more; a longer limit costs nothing unless a job hangs.
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
