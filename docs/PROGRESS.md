@@ -182,8 +182,7 @@ and M9.
 
 **ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
 samples, after ADR-0016's step and in place of step P4. Nothing of it is built before the measurement on several cores on the
-morning of 24 December. Built since then, each by itself and used by nothing yet
-(entries below): the gate, the free strings, and the strings under their dampers.
+morning of 24 December.
 
 **ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
 for microphones and lid are a new step M4b right after it.
@@ -191,64 +190,6 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### Strings under their dampers in blocks: the pulls without the partials (ADR-0017, step 4) — on `m3/block-dampers`
-
-A damper pulls at all partials of its string at once, as hard as the string moves under it, in every small step. So these partials could not run
-ahead by themselves as a free string's do. But only one number per felt point and small step ties them together, and those numbers can be found
-without the partials: how the points would move if no felt were there, and what one pull does at the points later on. The second is always the same.
-So a block of 16 samples now goes like this: the partials run ahead alone, a few short sums give the felt's pulls, and at the block's end the pulls
-and the bridge's moves are taken into the partials. It is the engine's own step in another order, small steps and both felt points included.
-**Nothing uses this yet, and the piano plays as before;** step 5 will.
-
-**New files.**
-
-| File | What it holds |
-| --- | --- |
-| `resonators/block_touch.hpp`, `.cpp` | the two loops over the partials when something acts on a string at one to three places, in any number of small steps up to 8; the tables, in 32 digits; the short sums. A hammer on its strings (step 6b) can use them as they are |
-| `junctions/block_damper.hpp` | `BlockDampedString`: the felt's pulls, the damped string's answers to the bridge, a felt that moves, what it takes, energy and audit |
-| `resonators/block_partials.hpp` | what `BlockString` and it have in common: the state, its way to and from the engine's string, the energy. `BlockString` derives from it, nothing else in it has changed |
-
-**A pedal that moves.** The felt's strength may change at a control tick. The block before the tick is finished with the old strength, and the tables that
-depend on it, some hundred numbers a string, are made anew. When a damper leaves its string, the state goes over to a free string's table by a copy.
-
-**Tests** (13 cases, 42,744 assertions). The limits are ADR-0017's.
-
-| Question | Limit | Found |
-| --- | --- | --- |
-| a block against the string's own small steps in 32 digits, 1 to 5 small steps, one point and two, a hundredth to a hundred times the damper's strength: pushes, pulls, states | 2e-14, 2e-14, 1e-13 of the largest | 6.0e-15, 4.8e-15, 2.0e-14 |
-| the same under a pedal that lifts, half-pedals and drops the damper: pushes, states | 2e-14, 1e-13 | 1.2e-15, 6.8e-16 |
-| the error after 1, 20 and 100 ms, as a multiple of the engine's own rounding error (strings at the host's rate, mean of 40, 40 and 8 starts) | 1.1 | 0.33 to 0.84 |
-| the same for 34 of the piano's strings under their dampers, small steps among them, after 100 ms | 1.1 | 0.22, the worst string 0.98 |
-| the 306 strings that lie under dampers while ten notes are held, a second beside the engine: places, speeds | 7e-12 of the largest | 2.2e-13, 1.0e-13 |
-| their energies against the engine's | 1e-9 of their own | 2.6e-13 |
-| the balance of energy in every sample of an audited block, the felt's loss in it | 1e-13 | 1.7e-15 |
-
-The vector width changes no bit, refused calls change nothing, and the audio path allocates nothing. ctest 1196 of 1196, pytest 1053 passed
-and 5 skipped.
-
-**Benchmarks** (`bench_blocks.cpp`, medians of seven on one thread, under the lock, every partial in motion: the 358 strings of the piano that have a
-damper, 19,550 partials, 138 of the strings in two or more small steps, every felt with two points):
-
-| µs per sample at 48 kHz | Blocks of 8 | Blocks of 16 |
-| --- | --- | --- |
-| the dampers at rest on their strings | 24.0 | 21.9 |
-| every damper moving at every control tick | 25.6 | 25.9 |
-
-ADR-0017 had counted 31 and 34 for all strings with their dampers, at one point per felt; the prototype's second point would have added 6. What makes
-the difference: the pulls are not solved anew in each block, small step after small step, where each waits for the one before. They come from the
-damper's answer to a unit, a row of numbers made once for each strength, and are then plain sums of products (less than half the time). One recursion,
-on the partials' speeds, serves both felt points and the bridge. And the bridge's jump between two samples joins the small step after it.
-
-**What it means for the piano**, by the rule of ADR-0017 5.1 (four threads do the work of three and a half beside the bridge; the simplified board,
-microphones and the rest as counted there; an estimate until step 5 plays):
-
-| µs per sample; 17.2 is safe | Today, one core | In blocks, one core | In blocks, four cores | Left |
-| --- | --- | --- | --- | --- |
-| At rest, every damper on its string | 48.7 | 26 | 9 | 8 |
-| The same while the pedal moves | | 30 | 10 | 7 |
-
-- Open questions: none.
-- Renders: none, since nothing sounds different.
 ### The simplified board in blocks of samples (ADR-0017, step 3) — PR #84
 
 The soundboard's modes can now run a block of samples at once, while the bridge that stands on them is solved sample by sample.
