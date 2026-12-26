@@ -1,11 +1,9 @@
 #pragma once
 // -- Tests / A piano whose strings go in blocks, as a candidate for the accuracy gate -----------------------
 // OBJECT:    InBlocks, a Candidate (gate.hpp): a piano of the engine whose strings and bridge go 16 samples
-// at
-//            a time (junctions/cluster_blocks.hpp), and the way to the blocks of such a piano.
+//            at a time (junctions/cluster_blocks.hpp), and the way to the blocks of such a piano.
 // INVARIANT: it starts from the judged engine's own state, to the bit but for the partials' frame, and goes
-// on
-//            without looking at that engine again; the events of a run reach it as MIDI, so what the piano
+//            on without looking at that engine again; the events of a run reach it as MIDI, so what the piano
 //            itself does at a control tick is judged with the blocks; and so is the way out, because its
 //            state is read from its cluster at the end.
 // ENFORCED:  test: test_cluster_blocks.cpp.
