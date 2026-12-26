@@ -222,18 +222,20 @@ void forces_of(const FeltStep* f, int felts, double away, const Law<dd>& law, do
 // One small step
 // ===========================================================================================================
 
-// Claim: SmallStepLaw is ContactLaw's force and slope but for rounding, and that stays below 1e-15 of the
-// elastic force, 2e-16 in the mean; near the middle of a blow, where a felt hardly moves in a step, eval()
-// loses a hundred times as much. Method: random felts, compressions and ways over seven decades, with the
-// step's length of the host's rate and of eight small steps, against the law in 32 digits; exponents up to
-// 12, which no felt has, for the bound on the series.
+// Claim: SmallStepLaw is ContactLaw's force and slope but for rounding, and that stays below 1.5e-15 of the
+// elastic force or of the force itself, the larger of the two, 2e-16 in the mean; near the middle of a blow,
+// where a felt hardly moves in a step, eval() loses a hundred times as much. Method: random felts,
+// compressions and ways over seven decades, with the step's length of the host's rate and of eight small
+// steps, against the law in 32 digits. Among the exponents are two to which 1 cannot be added exactly, as to
+// some of the piano's (its potentials must not be raised to the sum), and three that no felt has: with the
+// last two the series goes less far.
 TEST_CASE("keys in blocks: the felt's law in small steps is the law, to its last digits",
           "[blocks][contact]") {
   std::mt19937_64 rng(5);
   std::uniform_real_distribution<double> u(0.0, 1.0);
   const int steps = kFull ? 20000 : 2000;
   for (const double tau : {kT, kT / 8.0})
-    for (const double alpha : {1.0, 1.5, 2.2, 2.6, 3.5, 5.0, 12.3}) {
+    for (const double alpha : {1.0, 1.5, 2.2, 2.6, 3.017, 3.1, 3.5, 5.0, 12.3, 13.5, 20.0}) {
       INFO("exponent " << alpha << ", steps of " << tau << " s");
       double worst = 0.0, sum = 0.0, sum_near = 0.0, engine_near = 0.0, slope = 0.0;
       int near = 0, pulls = 0;
@@ -260,7 +262,7 @@ TEST_CASE("keys in blocks: the felt's law in small steps is the law, to its last
       }
       CHECK(pulls == 0);
       CHECK(worst < (alpha < 6.0 ? 1.5e-15 : 3e-15));
-      CHECK(sum / steps < (alpha < 6.0 ? 2.5e-16 : 6e-16));
+      CHECK(sum / steps < (alpha < 6.0 ? 2.5e-16 : 8e-16));
       CHECK(slope < 2e-5);
       CHECK(near > steps / 2);
       if (alpha < 6.0) CHECK(engine_near > 30.0 * sum_near);
@@ -330,6 +332,30 @@ TEST_CASE("keys in blocks: a hammer's felts are solved", "[blocks][contact]") {
     CHECK(most < 250);
     if (kFull) CHECK(careful > 0);
   }
+
+  // A felt that comes apart just not too fast to push: its force is as little as the law's rounding allows,
+  // so no step of Newton's method need ever be small beside it. That is noticed, and at once. The ways are
+  // neighbors, one last digit after the other.
+  constexpr double kLoss = 0.8;
+  const ContactLaw lossy = ContactLaw::from_reference(60.0, 1e-3, 2.5, kLoss);
+  const SmallStepLaw apart(lossy, kT);
+  int most_apart = 0;
+  double off_apart = 0.0;
+  for (const double left : {1e-7, 1e-10, 1e-13, -1e-10}) {
+    double way = -(kT / kLoss) * (1.0 - left);
+    for (int i = 0; i < (kFull ? 1000 : 50); ++i, way = std::nextafter(way, 0.0)) {
+      const FeltStep one[kMaxHammerFelts] = {{&apart, 4e-4, way, 1.6e-6, i % 2 == 0 ? 0.0 : 1.0}, {}, {}};
+      double F[kMaxHammerFelts] = {};
+      const bdsm::FeltSolve how = bdsm::solve_felts(one, 1, 2.7e-8, F);
+      dd truth[kMaxHammerFelts];
+      forces_of(one, 1, 2.7e-8, Law<dd>(lossy), kT, truth);
+      CHECK(how.converged);
+      most_apart = std::max(most_apart, how.evaluations);
+      off_apart = std::max(off_apart, std::fabs(value(dd(F[0]) - truth[0])));
+    }
+  }
+  CHECK(most_apart < 20);
+  CHECK(off_apart < 2e-15 * apart.at(4e-4, -kT / kLoss).elastic);
 
   // A string out of the hammer's reach has no force, and changes nothing for the others.
   const SmallStepLaw law(ContactLaw::from_reference(60.0, 1e-3, 2.5, 0.1), kT);
@@ -497,7 +523,7 @@ struct Story {
         one.key.open(one.speeds.data());
       for (int m = 0; m < B; ++m) {
         if (const Blow* b = blow(k * B + m)) {
-          one.key.strike(b->speed, b->una_corda && one.size.felts > 1 ? 1 : 0);
+          one.key.strike(b->speed, b->una_corda ? 1 : 0);
           ContactLaw felt = one.felt;
           if (b->una_corda) felt.k *= 0.6, felt.c *= 0.6;
           REQUIRE(one.key.set_felt(felt));
@@ -807,6 +833,7 @@ TEST_CASE("keys in blocks: refusals, and the memory is exact", "[blocks]") {
   CHECK(refused([](Strings&, int&, ContactLaw&, double& y0, double&) { y0 = 0.0; }));
   CHECK(refused([](Strings&, int&, ContactLaw&, double& y0, double&) { y0 = kNan; }));
   CHECK(refused([](Strings&, int&, ContactLaw&, double&, double& sample) { sample = kInf; }));
+  CHECK(refused([](Strings&, int&, ContactLaw&, double&, double& sample) { sample = 0.5 * kT; }));
   CHECK(homeless.build(std::span<const Unison>(good.strings), 0, good.felt, good.y0, kT) ==
         Status::invalid_argument);
   REQUIRE(key.build(std::span<const Unison>(good.strings), 0, good.felt, good.y0, kT) == Status::ok);
@@ -840,6 +867,17 @@ TEST_CASE("keys in blocks: refusals, and the memory is exact", "[blocks]") {
   REQUIRE(one.key.compression(0) > 0.0);
   CHECK_FALSE(one.key.set_felt(one.felt));
   CHECK_FALSE(one.key.clear(0.0));
+
+  // 5. A shifted hammer misses the first string, but for a key that has no other.
+  for (const int note : {21, 33, 60}) {
+    INFO("note " << note);
+    OneKey<B> soft_pedal(note);
+    soft_pedal.key.enter(soft_pedal.places.data(), soft_pedal.speeds.data(), gaps.data());
+    soft_pedal.key.strike(3.0, 1);
+    for (int m = 0; m < B; ++m) soft_pedal.key.before(m), soft_pedal.key.after(m);
+    CHECK((soft_pedal.key.force(0) > 0.0) == (note == 21));
+    CHECK(soft_pedal.key.force(soft_pedal.key.felts() - 1) > 0.0);
+  }
 }
 
 // Claim: what a key says of itself is so: a hammer's speed and energy, its felts' compressions, whether it is
