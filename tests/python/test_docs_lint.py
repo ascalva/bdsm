@@ -60,7 +60,7 @@ def test_the_repository_meets_its_own_rules(
 ) -> None:
     # Claim: no file of the repository lacks its header block or a doc, but those on the list of old
     # files, and none of those is complete. If this fails: write what is missing, or take the
-    # completed file's line out of scripts/undocumented_files.txt.
+    # completed file's line out of docs/undocumented_files.txt.
     monkeypatch.chdir(REPO)
     status = lint.main([])
     assert status == 0, capsys.readouterr().out
@@ -323,7 +323,7 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A git repository with a complete file, an old one and the list that names it, committed."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "core").mkdir()
-    (tmp_path / "scripts").mkdir()
+    (tmp_path / "docs").mkdir()
     (tmp_path / "core/good.hpp").write_text(GOOD)
     (tmp_path / "core/old.hpp").write_text(OLD)
     (tmp_path / lint.OLD_FILES).write_text("# old\n\ncore/old.hpp\n")

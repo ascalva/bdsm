@@ -4,7 +4,7 @@
 #            file (section 1; section 7 for Python), and a doc on every type and function of the
 #            core, the pools, the plug-in and the tools (sections 4, 5 and 7).
 # INVARIANT: a file that lacks one of them is named with the line, and fails, unless
-#            scripts/undocumented_files.txt has it; against a base commit that list gains no entry,
+#            docs/undocumented_files.txt has it; against a base commit that list gains no entry,
 #            no file on it gets worse, and a file that is complete does not stay on it; a file that
 #            cannot be read fails; it only reads (git and the files).
 # ENFORCED:  test: tests/python/test_docs_lint.py (each kind of declaration with and without its
@@ -45,8 +45,8 @@ that stands right below a documented one of its name.
 
 The list of old files
 ---------------------
-Most files are older than these rules. scripts/undocumented_files.txt names those that do not meet
-them yet, and a file on it passes. The list may only get shorter: with --base REF, as CI runs it,
+Most files are older than these rules. docs/undocumented_files.txt names those that do not meet them
+yet, and a file on it passes. The list may only get shorter: with --base REF, as CI runs it,
 
 1. it has no entry that it did not have at REF;
 2. no file on it has more faults than it had at REF, so what is added to an old file is documented;
@@ -83,7 +83,9 @@ import docs_check
 CHECKED_FOLDERS = ("core/", "pools/", "plugin/", "tools/")
 # Copies of files as they were (scripts/freeze_reference.py): not ours to edit.
 COPIES = "tests/reference/"
-OLD_FILES = "scripts/undocumented_files.txt"
+# Under docs/, since only CI's lint and python jobs read it, and those run for a change of documents
+# too: a change of this list alone starts no other job (ci.yml, `changes`).
+OLD_FILES = "docs/undocumented_files.txt"
 UNREADABLE = "cannot be read"  # how the one fault of such a file begins
 
 
