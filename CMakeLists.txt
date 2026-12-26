@@ -20,7 +20,7 @@ project(bdsm_engine VERSION 0.1.0 DESCRIPTION "Physical-modeling instrument engi
 
 option(BDSM_BUILD_TESTS "Build the Catch2 test suite" ON)
 option(BDSM_BUILD_BENCH "Build the Google Benchmark suite" ON)
-option(BDSM_BUILD_PYTHON "Build the bdsmcore Python module" OFF)
+option(BDSM_BUILD_PYTHON "Build the Python modules bdsmcore and bdsmbody" OFF)
 option(BDSM_FLOAT "Use float in the audio path: the non-default float configuration (the default is double)" OFF)
 option(BDSM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
 option(BDSM_WERROR "Treat warnings as errors" OFF)
