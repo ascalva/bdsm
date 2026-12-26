@@ -1,18 +1,19 @@
 #pragma once
 // -- Engine / GrandPiano: the whole piano, as a front end plays it ------------------------------------------
-// OBJECT:    GrandPiano, the instrument BDSM Piano is made for: the piano of 88 keys on one soundboard
-//            (assemblies/piano.hpp) behind the facade. It builds the piano for the host's sample rate, hands
-//            it the MIDI messages and the samples to play, shares its steps among an executor's threads, and
-//            mixes what the microphones hear of the board, of the board's high band and of the case, at
-//            levels that a host may move while it plays.
+// OBJECT:    GrandPiano, the instrument BDSM Piano is made for: the piano of 88 keys on one of two
+//            soundboards (assemblies/piano.hpp) behind the facade. It builds the piano for the host's sample
+//            rate, hands it the MIDI messages and the samples to play, shares its steps among an executor's
+//            threads, and mixes what the microphones hear of the board, of the board's high band and of the
+//            case, at levels that a host may move while it plays.
 // INVARIANT: with every level at its default the output has the bits of Piano::process() on the same
 //            messages; it depends on absolute sample positions alone, never on the host's blocks or on the
 //            number of threads; a level glides and never jumps while the piano plays; the piano is built in
-//            prepare() only, and a prepare() at the rate it has keeps it; what the audio thread calls
-//            allocates nothing.
+//            prepare() only, and a prepare() at the rate it has, for the same board, keeps it; what the audio
+//            thread calls allocates nothing.
 // ENFORCED:  test: test_grand_piano.cpp ("GrandPiano: the piano's own samples", "... whatever the blocks",
 //            "... a level glides", "... kept at the same rate, built anew at another", "... on a pool's
-//            threads", "... asleep it wakes nobody", "T5 GrandPiano ..." for the allocations); static:
+//            threads", "... asleep it wakes nobody", "T5 GrandPiano ..." for the allocations);
+//            test_grand_piano_live.cpp (the same on the live board, with a second group of threads); static:
 //            BDSM_NONBLOCKING, by -Wfunction-effects (an error in CI's builds); and at run time
 //            RealtimeSanitizer, in CI's rtsan jobs.
 // SEE:       engine.hpp (the facade: events, ticks, the block's threads); assemblies/piano.hpp (the
@@ -83,6 +84,23 @@
 // Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
 // test may give another description, such as a piano of a few keys, which costs a fraction.
 //
+// The live soundboard (ADR-0012). Given the table of one (use_live_board), the next prepare() builds the same
+// strings, hammers and case on it: a board with every mode of the computed one below 10 kHz, some 2,400, and
+// for each key a few that stand for what lies above. It is the same instrument to the host, with three
+// differences.
+//
+// - *It takes a second group of threads* (engine.hpp, "The second group of threads"). How the board's modes
+//   will move is worked out some blocks of four samples ahead, kBlocksAhead, by kThreadsAhead workers, while
+//   the first group shares the strings. The look-ahead is a part of the piano's bits and always the same; how
+//   many workers come is not.
+// - *It costs more.* On an M2 Pro, us a sample at 48 kHz, of which there are 21: some 60 to 100 on one
+//   thread, 12 to 18 on four with three ahead.
+// - *It has no high band of its own kind.* The network that the simplified board has above its modes is left
+//   out, and high_band_level_db with it. And it takes two seconds to build, not a fifth of one.
+//
+// The table is read in prepare() and no longer needed after it. Its microphones and its level are the
+// table's: kLiveLevel brings a dense performance on both boards to the same loudness.
+//
 // What a player turns besides the levels: the touch, the dampers' times and strength, the half pedal, the
 // sostenuto and the una corda felt. Each is a number of the piano's own (piano.hpp, "What may be turned"),
 // and acts from its sample on without a glide: on the next note, the next release, the next control tick. Two
@@ -95,11 +113,16 @@
 //   began before the travel does would leave them half lifted for ever, so the bite is kept at least half the
 //   width away from either end.
 //
-// Not yet here: the full soundboard and its microphones (ADR-0012, ADR-0007).
+// Not yet here: the microphones that a player moves (ADR-0007); a change of the board while notes ring
+// (ADR-0012 8, ADR-0014 4.3): now it ends them.
 
 #include <array>
+#include <cstddef>
 #include <memory>
+#include <span>
+#include <utility>
 
+#include "bdsm/assemblies/live_ahead.hpp"
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/config.hpp"
@@ -119,9 +142,20 @@ class GrandPiano final : public Engine {
  public:
   /// Describes the piano to build for a sample rate [Hz].
   using SpecOf = PianoSpec (*)(double fs) noexcept;
+  /// The piano on the live soundboard.
+  using LivePiano = Piano<double, LiveBodyAhead>;
 
   /// The time constant of every level's smoothing [s].
   static constexpr double kSmoothingS = 0.010;
+  /// Workers that the live board's passes are worth: with three they keep ahead of the strings, and a
+  /// performance core of an M2 Pro stays the host's.
+  static constexpr int kThreadsAhead = 3;
+  /// The most that may share them.
+  static constexpr int kMostThreadsAhead = 7;
+  /// How many blocks of four samples ahead they are: what three workers need (with four, one would do).
+  static constexpr int kBlocksAhead = 2;
+  /// The live board's level over the simplified one's, a factor on the pressure (the overview).
+  static constexpr double kLiveLevel = 1.0;
 
   /// No piano yet, the parameters at their defaults, no executor. `spec_of` describes the piano that
   /// prepare() builds; of its description the gains, the bound of its sleep and the number of threads are
@@ -129,18 +163,42 @@ class GrandPiano final : public Engine {
   explicit GrandPiano(SpecOf spec_of = &standard_piano) noexcept
       : Engine(piano::kParams), spec_of_(spec_of) {}
 
+  /// Off the audio thread, before a prepare(): from that one on the piano stands on the live soundboard whose
+  /// table is in `file`, the bytes of a table's file (tables/mode_table.hpp); on the simplified one again if
+  /// `file` is empty. The bytes stay where they are until the next call or the end of the engine. A table
+  /// that is none, or none of a live board for this piano, makes that prepare() refuse (invalid_argument).
+  void use_live_board(std::span<const std::byte> file) noexcept;
+  /// The piano there is stands on a live board.
+  [[nodiscard]] bool on_live_board() const noexcept { return live_ != nullptr; }
+  /// kThreadsAhead for a piano on the live board, 0 for one on the simplified one.
+  [[nodiscard]] int threads_ahead() const noexcept override { return table_.empty() ? 0 : kThreadsAhead; }
+
   /// Off the audio thread, right after prepare(rate, max_block, &executor): the piano's steps are shared
   /// among that executor's threads from the next process() on, waiting as Wait says. Refused, nothing
   /// changing: before a prepare() with an executor (not_ready), with another one than prepare() was given
   /// (invalid_argument), or as Piano::bind_executor refuses.
   template <rt::WaitPolicy Wait>
   Status bind_executor(rt::Executor& threads) noexcept {
-    if (piano_ == nullptr || executor() == nullptr) return Status::not_ready;
-    return &threads == executor() ? piano_->bind_executor<Wait>(threads) : Status::invalid_argument;
+    if (!has_piano() || executor() == nullptr) return Status::not_ready;
+    if (&threads != executor()) return Status::invalid_argument;
+    return with_piano([&](auto& piano) { return piano.template bind_executor<Wait>(threads); });
+  }
+  /// The same for the second group's executor, prepare()'s `ahead`: the live board's passes go to its
+  /// workers. not_ready also for a piano on the simplified board, which has none.
+  template <rt::WaitPolicy Wait>
+  Status bind_ahead(rt::Executor& threads) noexcept {
+    if (live_ == nullptr || ahead() == nullptr) return Status::not_ready;
+    if (&threads != ahead()) return Status::invalid_argument;
+    const Status s = live_->bind_board_executor<Wait>(threads);
+    ahead_bound_ = s == Status::ok;
+    return s;
   }
 
-  /// The piano it plays, for tests and reports; null before the first prepare() that built one.
+  /// The piano it plays, for tests and reports; null before the first prepare() that built one, and while it
+  /// plays the one on the live board.
   [[nodiscard]] const Piano<sample_t>* piano() const noexcept { return piano_.get(); }
+  /// That one; null where there is none.
+  [[nodiscard]] const LivePiano* live_piano() const noexcept { return live_.get(); }
 
   /// default_piano_spec() of the grand of 211 cm: what BDSM Piano plays.
   static PianoSpec standard_piano(double fs) noexcept;
@@ -163,6 +221,12 @@ class GrandPiano final : public Engine {
   [[nodiscard]] bool has_jobs() const noexcept BDSM_NONBLOCKING override;
   /// All of them, or one while the piano sleeps and nothing waits for it (the overview's "Threads").
   [[nodiscard]] int on_block_participants(int cap) noexcept BDSM_NONBLOCKING override;
+  /// The live board's passes go to the second executor's threads.
+  [[nodiscard]] bool has_work_ahead() const noexcept BDSM_NONBLOCKING override { return ahead_bound_; }
+  /// All of them, or none of its workers while the piano sleeps.
+  [[nodiscard]] int on_block_participants_ahead(int cap) noexcept BDSM_NONBLOCKING override {
+    return on_block_participants(cap);
+  }
 
  private:
   /// A linear factor on its way to where a parameter wants it.
@@ -183,8 +247,25 @@ class GrandPiano final : public Engine {
   };
 
   /// Lets go of the last piano and builds one for this rate, with a job path for `threads` participants (0:
-  /// none). On failure there is none.
+  /// none). What a failure leaves behind is not ready(): on_prepare() throws it away.
   Status build(double sample_rate_hz, int threads) noexcept;
+  /// The piano of `spec` and `strings` on the live board of table_, in arena_.
+  Status build_live(PianoSpec& spec, const PianoStringTable& strings) noexcept;
+  /// One of the two is there.
+  [[nodiscard]] bool has_piano() const noexcept BDSM_NONBLOCKING {
+    return piano_ != nullptr || live_ != nullptr;
+  }
+  /// f(the piano), whichever of the two there is; there is one.
+  template <class F>
+  auto with_piano(F&& f) noexcept {
+    return live_ != nullptr ? std::forward<F>(f)(*live_) : std::forward<F>(f)(*piano_);
+  }
+  /// The same, to look at only.
+  template <class F>
+  auto with_piano(F&& f) const noexcept {
+    return live_ != nullptr ? std::forward<F>(f)(std::as_const(*live_))
+                            : std::forward<F>(f)(std::as_const(*piano_));
+  }
   /// Every level at its target, without a glide.
   void settle_levels() noexcept BDSM_NONBLOCKING;
   /// The half pedal as the two parameters ask, kept inside the pedal's travel (the overview), to the piano.
@@ -201,12 +282,18 @@ class GrandPiano final : public Engine {
   ControlParams controls_;   ///< touch, dampers' times and sostenuto as the last event left them
   LiftCurve half_pedal_;     ///< and the half pedal, as the two parameters say it
   bool fresh_ = true;        ///< nothing rendered since prepare() or reset(): levels move at once
+  double full_scale_ = 0.0;  ///< full scale per pascal at the microphones, the board's level in it: G
   Stems stems_;              ///< the present stretch's
 
+  std::span<const std::byte> table_;  ///< use_live_board()'s file; empty: the simplified board
+  bool other_board_ = false;          ///< another one than the present piano's
+  bool ahead_bound_ = false;          ///< the live board's passes are bound to ahead()
+
   // The piano stands on the arena, so it is declared after it and goes first. Its destructor waits until no
-  // worker is inside a job of it.
+  // worker is inside a job of it. At most one of the two is there.
   std::unique_ptr<HeapArena> arena_;        ///< the piano's memory
-  std::unique_ptr<Piano<sample_t>> piano_;  ///< the piano; null: none was built
+  std::unique_ptr<Piano<sample_t>> piano_;  ///< the piano on the simplified board; null: none was built
+  std::unique_ptr<LivePiano> live_;         ///< the piano on the live one; null likewise
 };
 
 }  // namespace bdsm::engine
