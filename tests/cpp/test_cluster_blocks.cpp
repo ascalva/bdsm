@@ -232,9 +232,11 @@ struct Played {
 };
 constexpr int kWatched = 60;
 /// How it is asked for its samples: in buffers of `buffer` samples, or for a negative number of 1 to that
-/// many, always other ones; recorded in full or not.
+/// many, always other ones; with one key recorded in full, or only its hammer's force, or not at all.
 struct Asked {
   int buffer = bdsm::kControlPeriod;
+  int note = kWatched;  ///< the key that is recorded
+  bool force = false;
   bool in_full = false;
 };
 template <bool Audit = false>
@@ -243,6 +245,7 @@ Played play(bdsm::Piano<double>& piano, const std::vector<Event>& events, int n,
   for (int j = 0; j < 2; ++j) p.board[j].resize(at(n)), p.out[j].resize(at(n));
   for (auto* x : {&p.energy, &p.error, &p.key_energy, &p.pickup, &p.compression, &p.force, &p.hammer})
     x->resize(asked.in_full ? at(n) : 0U);
+  if (asked.force) p.force.resize(at(n));
   for (int i = 0, turn = 0; i < n; ++turn) {
     const int count = std::min(n - i, asked.buffer > 0 ? asked.buffer : 1 + turn * 37 % -asked.buffer);
     std::vector<bdsm::TimedMidi> midi;
@@ -257,10 +260,11 @@ Played play(bdsm::Piano<double>& piano, const std::vector<Event>& events, int n,
     for (int j = 0; j < 2; ++j) t.board[j] = &p.board[j][at(i)];
     if (asked.in_full) {
       t.energy = &p.energy[at(i)], t.balance_error = &p.error[at(i)];
-      t.note = kWatched, t.key_energy = &p.key_energy[at(i)];
+      t.note = asked.note, t.key_energy = &p.key_energy[at(i)];
       t.pickup = &p.pickup[at(i)], t.compression = &p.compression[at(i)];
       t.force = &p.force[at(i)], t.hammer_velocity = &p.hammer[at(i)];
     }
+    if (asked.force) t.note = asked.note, t.force = &p.force[at(i)];
     piano.process<Audit>(midi.data(), static_cast<int>(midi.size()), &p.out[0][at(i)], &p.out[1][at(i)],
                          count, &t);
     p.in_blocks += piano.in_blocks() ? count : 0;
@@ -961,6 +965,44 @@ TEST_CASE("Recordings of a piano in blocks are those of the step", "[blocks][pia
   CHECK(apart(b.force, a.force) < 1e-9);
   CHECK(apart(b.hammer, a.hammer) < 1e-10);
   CHECK(*std::max_element(b.force.begin(), b.force.end()) > 1.0);
+}
+
+/// Every hammer of the piano at five strengths: it meets its strings, leaves them and, where it does, comes
+/// back to them in the very samples in which it does in the step (ADR-0017 9, LV6). At full force 23 of the
+/// 88 come back, up to some milliseconds later.
+TEST_CASE("Every hammer comes back when it does in the step", "[blocks][piano]") {
+  int again = 0;
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; k += kFull ? 1 : 11) {
+    const int note = bdsm::PianoSpec::kLowestNote + k;
+    CAPTURE(note);
+    const bdsm::PianoSpec spec = piano_of({note});
+    OwnedPiano plain(spec), blocks(with_blocks(spec));
+    for (const int velocity : {25, 55, 85, 105, 127}) {
+      CAPTURE(velocity);
+      std::vector<double> force[2];
+      for (OwnedPiano* p : {&plain, &blocks}) {
+        (*p)->clear();
+        const Played got = play(*p->piano, {note_on(3 + velocity % 29, note, velocity)}, 2400,
+                                {.buffer = 480, .note = note, .force = true});
+        force[p == &blocks] = got.force;
+      }
+      // Where the felts close, and where the last one opens. A hammer is thrown from exactly two samples of
+      // travel, so at the end of the second it stands on its string to a rounding, with a force of nothing
+      // or of 1e-30 N: that is no touch yet.
+      const auto touches = [](const std::vector<double>& f) {
+        std::vector<int> at_sample;
+        for (std::size_t i = 1; i < f.size(); ++i)
+          if ((f[i] > 1e-9) != (f[i - 1] > 1e-9)) at_sample.push_back(static_cast<int>(i));
+        return at_sample;
+      };
+      const std::vector<int> step = touches(force[0]), mine = touches(force[1]);
+      CHECK(step.size() >= 2);
+      CHECK(mine == step);
+      again += velocity == 127 && step.size() > 2 ? 1 : 0;
+    }
+  }
+  INFO(again << " hammers come back at full force");
+  CHECK(again > (kFull ? 10 : 0));
 }
 
 /// What a client reads of a piano in blocks is the present motion, not the one that the cluster was left
