@@ -94,9 +94,9 @@
 // For the simplified board as it is, blocks of 4 on the spine's own thread cost that thread as much as blocks
 // of 16 whose parts others take. The block length is a template argument, so that a piano can choose.
 //
-// Not here: the strings and the solution of the bridge (cluster.hpp; ADR-0017's step 5 brings its form for
-// blocks); blocks that run one block ahead on threads of their own, as ADR-0012's live board needs them;
-// changes inside a block; sleep. Nothing uses this file yet: it is ADR-0017's step 3.
+// Not here: the strings and the solution of the bridge (junctions/cluster_blocks.hpp, which runs these blocks
+// inside its own longer ones); blocks that run one block ahead on threads of their own, as ADR-0012's live
+// board needs them; changes inside a block; sleep.
 
 #include <cmath>
 #include <concepts>
@@ -535,6 +535,15 @@ struct BoardBlockAudit {
   double state_gap = 0.0;
 };
 
+/// What one sample did with the board's energy [J], for whoever audits sample by sample
+/// (BoardBlocks::audit_sample).
+struct BoardSampleAudit {
+  double energy = 0.0;              ///< in modes and elements after it
+  double dissipated = 0.0;          ///< what they lost in it
+  double element_dissipated = 0.0;  ///< the elements' part of that
+  double gross_work = 0.0;          ///< the scale for rounding: T sum |e| max(|f|, |f+|)
+};
+
 /// A board's modes in blocks of B samples (the file's overview). Built from a BoardSource at plan time; it
 /// owns no memory, its columns lie in the arena. One block at a time: part(p) for every p on any threads,
 /// begin(), then B times free_moves and push on one thread. Neither copied nor shared while a block is under
@@ -660,6 +669,12 @@ class BoardBlocks {
   [[nodiscard]] int elements() const noexcept { return static_cast<int>(element_row_.size()); }
   /// How many parts a block's modes are cut into: one call of part() for each, on any thread.
   [[nodiscard]] int parts() const noexcept { return parts_; }
+  /// `bank` has as many modes, rows and elements as this board: load() and store() go through all of them.
+  /// (That they are the same modes in the same order is the caller's to know.)
+  template <class T>
+  [[nodiscard]] bool fits(const ModalBank<T>& bank) const noexcept {
+    return bank.modes() == modes_ && bank.ports() == rows_ && bank.elements() == elements();
+  }
 
   // =========================================================================================================
   // The state at a block's edge
@@ -682,24 +697,28 @@ class BoardBlocks {
   template <class T>
   void load(const ModalBank<T>& bank) noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < modes_; ++i) set_mode_state(i, bank.position(i), bank.velocity(i));
+    // The places that fill up the last part are inert, but a push that was no number has reached them too.
+    for (int i = modes_; i < parts_ * kPart; ++i) set_mode_state(i, 0.0, 0.0);
     for (int k = 0; k < elements(); ++k) {
       element_[kPlace][at(k)] = bank.element_position(k);
       element_[kSpeed][at(k)] = bank.element_velocity(k);
     }
     start_anew();
   }
-  /// Give the state back to that bank. Between blocks, after settle(). Not for the audio thread: the bank
-  /// makes its ports' flows anew for every mode that it is given.
+  /// Give the state back to that bank. Between blocks, after settle(). O(modes rows).
   template <class T>
-  void store(ModalBank<T>& bank) const noexcept {
-    for (int i = 0; i < modes_; ++i) bank.set_state(i, position(i), velocity(i));
-    for (int k = 0; k < elements(); ++k)
-      bank.set_element_state(k, element_[kPlace][at(k)], element_[kSpeed][at(k)]);
+  void store(ModalBank<T>& bank) const noexcept BDSM_NONBLOCKING {
+    bank.set_states([this](int n) noexcept BDSM_NONBLOCKING { return position(n); },
+                    [this](int n) noexcept BDSM_NONBLOCKING { return velocity(n); });
+    bank.set_element_states([this](int k) noexcept BDSM_NONBLOCKING { return element_[kPlace][at(k)]; },
+                            [this](int k) noexcept BDSM_NONBLOCKING { return element_[kSpeed][at(k)]; });
   }
 
   /// Mode n's place [m] and speed [m/s] at the start of the block under way (after settle(): now).
-  [[nodiscard]] double position(int n) const noexcept { return part_columns(n / kPart)[n % kPart]; }
-  [[nodiscard]] double velocity(int n) const noexcept {
+  [[nodiscard]] double position(int n) const noexcept BDSM_NONBLOCKING {
+    return part_columns(n / kPart)[n % kPart];
+  }
+  [[nodiscard]] double velocity(int n) const noexcept BDSM_NONBLOCKING {
     return part_columns(n / kPart)[board_blocks_detail::kV * kPart + n % kPart];
   }
   /// Put mode n at place q [m] with speed v [m/s]. Between blocks, after settle() or before the first.
@@ -710,20 +729,35 @@ class BoardBlocks {
     known_ = false;
   }
 
-  /// The energy in modes and elements [J] at a block's edge: between begin() and the block's first push, or
-  /// after settle(). (Inside a block the modes stand at its start and the elements do not.) O(modes).
+  /// The energy in modes and elements [J] after the last push. Between two blocks and at a block's start that
+  /// is O(modes); inside a block, where the modes stand at its start, O(modes rows) for each sample since.
   [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING {
     double e = 0.0;
-    for (int i = 0; i < modes_; ++i) {
+    modes_now([&](int i, double q, double v, double /*lost*/) noexcept BDSM_NONBLOCKING {
       const ModeCoeffs& c = mode_[static_cast<std::size_t>(i)];
-      const double q = position(i), v = velocity(i);
       e += 0.5 * (c.mass * v * v + c.stiffness * q * q);
-    }
+    });
     for (std::size_t k = 0; k < element_row_.size(); ++k) {
       const double q = element_[kPlace][k], v = element_[kSpeed][k];
       e += 0.5 * (element_[kMass][k] * v * v + element_[kStiffness][k] * q * q);
     }
     return e;
+  }
+
+  /// What the last push's sample did with the energy. O(modes rows) for each sample since the block's start.
+  [[nodiscard]] BoardSampleAudit audit_sample() const noexcept BDSM_NONBLOCKING {
+    BoardSampleAudit a;
+    a.energy = energy();
+    modes_now([&](int, double, double, double lost) noexcept BDSM_NONBLOCKING { a.dissipated += lost; });
+    for (const double u : element_[kDrive]) a.element_dissipated = fmadd(T_ * u, u, a.element_dissipated);
+    a.dissipated += a.element_dissipated;
+    const double* const e = &by_sample_[at((m_ > 0 ? m_ - 1 : 0) * rows_)];
+    for (int i = 0; i < rows_; ++i) {
+      const double after = flow_[at(i)], before = after - move_[at(i)];
+      a.gross_work =
+          fmadd(T_ * std::fabs(e[i]), std::fmax(std::fabs(before), std::fabs(after)), a.gross_work);
+    }
+    return a;
   }
 
   // =========================================================================================================
@@ -747,7 +781,7 @@ class BoardBlocks {
     for (int k = 0; k < modes; k += kChunk)
       slow(p, k) ? head<B, true>(c + k, z + k) : head<B, false>(c + k, z + k);
     hear<B>(phi, modes, heard_, z, &share_[at(p * heard_ * B)]);
-    if (block_ == 0) speeds(phi, modes, heard_, c + kV * kPart, &anew_[at(p * heard_ * 2)]);
+    if (reads_anew()) speeds(phi, modes, heard_, c + kV * kPart, &anew_[at(p * heard_ * 2)]);
   }
 
   /// The parts' shares together, in the order of the parts: the rows' free moves of the block and their
@@ -767,7 +801,7 @@ class BoardBlocks {
     // 2. Once a control tick, the speeds that are carried from the forces are made anew from the modes.
     //    What a row was last said to do (flow_) stays, so that the correction is in its next move and is
     //    handed on.
-    if (block_ == 0) {
+    if (reads_anew()) {
       correction_ = 0.0;
       for (int i = 0; i < heard_; ++i) {
         double hi = 0.0, lo = 0.0;
@@ -870,11 +904,25 @@ class BoardBlocks {
     alignas(64) double z[kPart * B];
     if (started_) take_in<Audit>(p, z);
   }
-  /// After finish(p) for every part: the state is the block's end, and audit() tells of it.
+  /// After finish(p) for every part: the state is the block's end, and audit() tells of it. The blocks that
+  /// follow have the same bits as if nobody had asked.
   void settle() noexcept BDSM_NONBLOCKING {
     close_books();
     started_ = false;
-    block_ = 0;
+    m_ = B;
+  }
+
+  /// Ends the block under way after the last push, wherever that is in the block: the modes go through the
+  /// samples since its start one by one. For whoever takes the motion away in the middle of a block, on one
+  /// thread, in place of finish() and settle(). O(modes rows B).
+  void stop() noexcept BDSM_NONBLOCKING {
+    if (started_)
+      modes_now([this](int n, double q, double v, double /*lost*/) noexcept BDSM_NONBLOCKING {
+        double* const c = part_columns(n / kPart) + n % kPart;
+        c[board_blocks_detail::kQ * kPart] = q;
+        c[board_blocks_detail::kV * kPart] = v;
+      });
+    started_ = false;
     m_ = B;
   }
 
@@ -940,7 +988,7 @@ class BoardBlocks {
   [[nodiscard]] const double* part_columns(int p) const noexcept BDSM_NONBLOCKING {
     return col_.data() + at(p) * board_blocks_detail::kColumns * kPartN;
   }
-  [[nodiscard]] double* part_phi(int p) noexcept BDSM_NONBLOCKING {
+  [[nodiscard]] double* part_phi(int p) const noexcept BDSM_NONBLOCKING {
     return phi_.data() + at(p) * at(heard_) * kPartN;
   }
   /// Whether the chunk of part p that begins at its mode k goes by differences.
@@ -948,6 +996,9 @@ class BoardBlocks {
     return slow_[at((p * kPart + k) / board_blocks_detail::kChunk)] != 0;
   }
 
+  /// The coming block makes the rows' speeds anew from the modes: once a control tick, and after the state
+  /// has been set from outside.
+  [[nodiscard]] bool reads_anew() const noexcept BDSM_NONBLOCKING { return block_ == 0 || !known_; }
   /// The modes of part p that are worked on: all, or in the last part as many chunks as it needs.
   [[nodiscard]] int width(int p) const noexcept BDSM_NONBLOCKING { return p + 1 < parts_ ? kPart : last_; }
   /// The state is new: no block before the next one, and the rows' speeds have to be read from the modes.
@@ -955,6 +1006,36 @@ class BoardBlocks {
     started_ = known_ = false;
     block_ = 0;
     m_ = B;
+  }
+
+  /// f(n, q, v, lost) for every mode n where it is after the last push: its place, its speed, and what it
+  /// lost in the last sample [J] (0 at a block's start). The modes stand at the block's start; from there
+  /// each goes through the samples pushed since one by one, in the bank's arithmetic.
+  template <class F>
+  void modes_now(F&& f) const noexcept BDSM_NONBLOCKING {
+    using namespace board_blocks_detail;
+    const int samples = started_ ? m_ : 0;
+    alignas(64) double z[kPart * B];
+    for (int p = 0; p < parts_; ++p) {
+      if (samples > 0) drive<B>(part_phi(p), width(p), rows_, by_row_.data(), z);
+      const double* const c = part_columns(p);
+      const int modes = p + 1 < parts_ ? kPart : modes_ - p * kPart;
+      for (int i = 0; i < modes; ++i) {
+        const ModeCoeffs& k = mode_[at(p * kPart + i)];
+        double q = c[kQ * kPart + i], v = c[kV * kPart + i], lost = 0.0;
+        for (int m = 0; m < samples; ++m) lost = step_mode(k, z[m * kPart + i], q, v);
+        f(p * kPart + i, q, v, lost);
+      }
+    }
+  }
+  /// One sample of mode k under the force z [N], as ModalBank takes it; what it lost [J].
+  double step_mode(const ModeCoeffs& k, double z, double& q, double& v) const noexcept BDSM_NONBLOCKING {
+    const double v0 = v;
+    const double dv = fmadd(-k.c_q, fmadd(h_, v0, q), -k.delta * v0);
+    v = v0 + fmadd(k.y0, z, dv);
+    q = fmadd(h_, v0 + v, q);
+    const double mean = 0.5 * (v0 + v);
+    return T_ * k.damping * mean * mean;
   }
 
   /// The tail for part p, with z as room for the modes' forces. Audit: first the same samples one by one in
@@ -971,14 +1052,7 @@ class BoardBlocks {
       for (int i = 0; i < modes; ++i) {
         const ModeCoeffs& k = mode_[at(p * kPart + i)];
         q[i] = c[kQ * kPart + i], v[i] = c[kV * kPart + i];
-        for (int m = 0; m < B; ++m) {
-          const double v0 = v[i];
-          const double dv = fmadd(-k.c_q, fmadd(h_, v0, q[i]), -k.delta * v0);
-          v[i] = v0 + fmadd(k.y0, z[m * kPart + i], dv);
-          q[i] = fmadd(h_, v0 + v[i], q[i]);
-          const double mean = 0.5 * (v0 + v[i]);
-          lost = fmadd(T_ * k.damping * mean, mean, lost);
-        }
+        for (int m = 0; m < B; ++m) lost += step_mode(k, z[m * kPart + i], q[i], v[i]);
       }
       lost_[at(p)] = lost;
     }
