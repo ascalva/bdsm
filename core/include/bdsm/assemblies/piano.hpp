@@ -493,9 +493,11 @@ class Piano {
   }
 
   /// The motion back from the blocks into the strings' and the board's own banks, where string(), bridge()
-  /// and cluster() show it; the piano does so by itself when it has to, and goes in blocks again at the next
-  /// tick without a hammer in flight. Between two process() calls, at any sample. Nothing if it is there
-  /// already. O(partials), inside a block times the samples since its start.
+  /// and cluster() show it: places, speeds, energies, the felts' distances. What they tell of a step (forces
+  /// and rates of contacts, reactions, ports' flows, elements' drives) stays that of the cluster's own last
+  /// one. The piano does so by itself when it has to, and goes in blocks again at the next tick without a
+  /// hammer in flight. Between two process() calls, at any sample. Nothing if the motion is there already.
+  /// O(partials), inside a block times the samples since its start.
   void leave_blocks() noexcept BDSM_NONBLOCKING {
     if (!blocks_.inside()) return;
     blocks_.leave();
