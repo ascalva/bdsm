@@ -211,7 +211,7 @@ TEST_CASE("live blocks: the bank's step, sample by sample", "[live_blocks]") {
 }
 
 // Claim: the same without a microphone, with one, three and four of them; and for a board as large as the
-// real one, 2,383 modes on 132 rows. Method: as before, a tenth of a second, the large one a hundredth.
+// real one, 2,383 modes on 124 rows. Method: as before, a tenth of a second, the large one a hundredth.
 // Measured: speeds 2e-15, sound 4e-15.
 TEST_CASE("live blocks: any number of microphones, and the real board's size", "[live_blocks]") {
   const int ahead = GENERATE(0, 1);
@@ -226,7 +226,7 @@ TEST_CASE("live blocks: any number of microphones, and the real board's size", "
   }
   if (kShorter > 1) return;
   Made made(3, 48000.0, MadeLive::of_record());
-  REQUIRE((made.board.modes() == 2383 && made.board.rows() == 132));
+  REQUIRE((made.board.modes() == 2383 && made.board.rows() == 124));
   const Apart x = against_the_bank(made, ahead, 480);
   CAPTURE(ahead, x.still, x.flow, x.sound);
   CHECK(x.flow < 1e-14);
@@ -331,7 +331,7 @@ TEST_CASE("live blocks: a second of the exact step", "[live_blocks]") {
 
 // Claim: at the real board's size the blocks are nearer to the exact step than the bank is, which adds 2,383
 // modes at every row in one go, where the blocks add 64 at a time. Method: as before, 160 samples of 32
-// digits for 315,000 weights. Measured: 0.55 times the bank's error, 0.59 with look-ahead.
+// digits for 295,000 weights. Measured: 0.53 times the bank's error, 0.57 with look-ahead.
 TEST_CASE("live blocks: at the real size, nearer to the exact step than the bank", "[live_blocks]") {
   if (kShorter > 1) return;
   const int ahead = GENERATE(0, 1);

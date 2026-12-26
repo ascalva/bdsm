@@ -8,7 +8,7 @@
 // ENFORCED:  test: test_live_board.cpp (LiveBoard takes the table, and finds the plain sums).
 // SEE:       bdsm/assemblies/live_board.hpp (what the numbers mean); made_table.hpp (the file).
 //
-// A computed live board has 2,400 modes, 130 rows and a tool behind it. Here every weight is a random number,
+// A computed live board has 2,400 modes, 124 rows and a tool behind it. Here every weight is a random number,
 // so that no row, pattern or mode can be mixed up with another without a test seeing it, and the sizes are
 // chosen to be awkward: patterns that fill no panel, a band of five modes, a unit that is not full. The
 // weights are scaled so that a string's end moves about as fast as a mode does, as on a real board.
@@ -217,13 +217,14 @@ struct MadeLive {
   }
 
   /// The size of the live board made from the full table of record on 2026-12-25 (the B's glued plate with
-  /// its air): 2,383 modes below 10 kHz, 132 rows, 234,348 products of modes and patterns.
+  /// its air): 2,383 modes below 10 kHz, 124 rows, 224,988 products of modes and patterns.
   [[nodiscard]] static Size of_record() {
     Size s;
-    s.bands = {{59, {5, 14, 5, 12}},   {68, {7, 18, 6, 17}},    {108, {8, 23, 7, 22}},
-               {187, {9, 28, 9, 26}},  {309, {10, 33, 10, 31}}, {393, {9, 38, 12, 37}},
-               {479, {8, 45, 13, 42}}, {780, {9, 49, 14, 48}}};
-    for (int k = 0; k < 4; ++k) s.rows[k] = k % 2 == 0 ? 16 : 50, s.points[k] = k % 2 == 0 ? 22 : 64;
+    s.bands = {{59, {5, 13, 5, 13}},    {68, {7, 18, 6, 17}},    {108, {9, 23, 7, 21}},
+               {187, {10, 27, 9, 26}},  {309, {11, 32, 10, 31}}, {393, {12, 37, 11, 36}},
+               {479, {13, 42, 13, 40}}, {780, {13, 47, 11, 37}}};
+    constexpr int kRows[4] = {14, 47, 15, 48}, kPoints[4] = {21, 70, 21, 70};
+    for (int k = 0; k < 4; ++k) s.rows[k] = kRows[k], s.points[k] = kPoints[k];
     return s;
   }
 };

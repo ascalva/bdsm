@@ -26,7 +26,7 @@
 //   l    blocks of look-ahead, 0 or 1
 //
 // The board has the size of the one made of the full table of record on 2026-12-25, with weights made up
-// here: 2,383 modes in 8 bands, 132 rows, 234,348 products of modes and patterns. Two microphones.
+// here: 2,383 modes in 8 bands, 124 rows, 224,988 products of modes and patterns. Two microphones.
 //
 //   counter         what it says
 //   ns_per_sample   the time over 32. A sample at 48 kHz lasts 20,833 ns
