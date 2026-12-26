@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -228,36 +229,47 @@ TEST_CASE("Case bank: deterministic generation, validation and sizing", "[case]"
   CHECK(copied.air_density_kg_m3 == 1.2);
   CHECK(bdsm::validate(copied) == bdsm::Status::ok);
 
-  auto bad = [&](auto edit) {
+  // A field that no case can have: refused, the refusal names it, and no memory is asked for.
+  REQUIRE(bdsm::invalid_field(spec) == nullptr);
+  const auto refused = [&](const char* name, auto edit) {
     bdsm::CaseBankSpec s = spec;
     edit(s);
-    return bdsm::validate(s) == bdsm::Status::invalid_argument && bdsm::case_bank_bytes(s) == 0;
+    INFO(name);
+    const char* const field = bdsm::invalid_field(s);
+    REQUIRE(field != nullptr);
+    CHECK(std::string_view(field) == name);
+    CHECK(bdsm::validate(s) == bdsm::Status::invalid_argument);
+    CHECK(bdsm::case_bank_bytes(s) == 0);
   };
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.modes = 0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.modes = bdsm::CaseBankSpec::kMaxModes + 1; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.min_freq_hz = 0.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.max_freq_hz = s.min_freq_hz; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.max_freq_hz = std::nan(""); }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.freq_jitter = 1.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.freq_jitter = -0.1; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.loss_low = 0.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.loss_high = 1.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.modal_mass_kg = 0.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.keybed_ports = 1; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.keybed_ports = bdsm::CaseBankSpec::kMaxKeybedPorts + 1; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.rail_ports = 0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.rail_ports = bdsm::CaseBankSpec::kMaxRailPorts + 1; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.max_order = 0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.participation_min = 0.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.radiating_area_m2 = -1.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.centre_dx_m = std::nan(""); }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.mic_count = 0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.mic_count = bdsm::CaseBankSpec::kMaxMics + 1; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.mics[1] = {s.centre_dx_m, s.centre_dy_m, s.centre_z_m}; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.sound_speed_m_s = 0.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.air_density_kg_m3 = 0.0; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.max_order = 65; }));
-  CHECK(bad([](bdsm::CaseBankSpec& s) { s.mics[0].dx_m = std::nan(""); }));
+  using Spec = bdsm::CaseBankSpec;
+  const double nan = std::nan("");
+  refused("modes", [](Spec& s) { s.modes = 0; });
+  refused("modes", [](Spec& s) { s.modes = Spec::kMaxModes + 1; });
+  refused("min_freq_hz", [](Spec& s) { s.min_freq_hz = 0.0; });
+  refused("max_freq_hz", [](Spec& s) { s.max_freq_hz = s.min_freq_hz; });
+  refused("max_freq_hz", [&](Spec& s) { s.max_freq_hz = nan; });
+  refused("freq_jitter", [](Spec& s) { s.freq_jitter = 1.0; });
+  refused("freq_jitter", [](Spec& s) { s.freq_jitter = -0.1; });
+  refused("loss_low", [](Spec& s) { s.loss_low = 0.0; });
+  refused("loss_high", [](Spec& s) { s.loss_high = 1.0; });
+  refused("modal_mass_kg", [](Spec& s) { s.modal_mass_kg = 0.0; });
+  refused("keybed_ports", [](Spec& s) { s.keybed_ports = 1; });
+  refused("keybed_ports", [](Spec& s) { s.keybed_ports = Spec::kMaxKeybedPorts + 1; });
+  refused("rail_ports", [](Spec& s) { s.rail_ports = 0; });
+  refused("rail_ports", [](Spec& s) { s.rail_ports = Spec::kMaxRailPorts + 1; });
+  refused("max_order", [](Spec& s) { s.max_order = 0; });
+  refused("max_order", [](Spec& s) { s.max_order = 65; });
+  refused("participation_min", [](Spec& s) { s.participation_min = 0.0; });
+  refused("radiating_area_m2", [](Spec& s) { s.radiating_area_m2 = -1.0; });
+  refused("centre_dx_m", [&](Spec& s) { s.centre_dx_m = nan; });
+  refused("centre_dy_m", [&](Spec& s) { s.centre_dy_m = nan; });
+  refused("centre_z_m", [&](Spec& s) { s.centre_z_m = nan; });
+  refused("air_density_kg_m3", [](Spec& s) { s.air_density_kg_m3 = 0.0; });
+  refused("sound_speed_m_s", [](Spec& s) { s.sound_speed_m_s = 0.0; });
+  refused("mic_count", [](Spec& s) { s.mic_count = 0; });
+  refused("mic_count", [](Spec& s) { s.mic_count = Spec::kMaxMics + 1; });
+  refused("mics", [&](Spec& s) { s.mics[0].dx_m = nan; });
+  refused("mics", [](Spec& s) { s.mics[1] = {s.centre_dx_m, s.centre_dy_m, s.centre_z_m}; });
 
   // Sizing: an arena one byte short fails; a description too small for the spec is refused.
   const std::size_t bytes = bdsm::case_bank_bytes(spec);
