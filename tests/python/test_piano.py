@@ -29,8 +29,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from made_up_board import made_up_board as board_to_17k
 
 import bdsmcore
+from bdsmtools.analysis import live_board_check
 from bdsmtools.fem import board_table, mode_table
 from bdsmtools.render import cli
 from bdsmtools.render import piano as R
@@ -717,6 +719,73 @@ def test_a_scene_on_the_full_board(tmp_path: Path, monkeypatch, capsys) -> None:
     assert recipe.board.plate.thickness_m == 0.008 and recipe.file_name() != path.name
 
 
+def test_a_scene_on_the_live_board(tmp_path: Path, monkeypatch, capsys) -> None:
+    """board.model "live" plays the scene on ADR-0012's board: its table is made once from the full
+    board's, beside it, and held against it with the strings of this scene's piano. One that comes
+    out too far off is not written and not played, and the error names the limit it misses."""
+    asked: list[Any] = []
+
+    def compare(full: Any, live: Any, piano: Any) -> list[Any]:
+        asked.append(piano)
+        return [live_board_check.Verdict("1  decay time", "%", (far, 2.0), (1.0, 5.0))]
+
+    monkeypatch.setattr(R, "TABLES", tmp_path / "tables")
+    monkeypatch.setattr(board_table, "make_table", lambda recipe: board_to_17k())
+    monkeypatch.setattr(live_board_check, "compare", compare)
+    scene = {"assembly": {"type": "piano", "board": {"model": "live"}}}
+    events = [SceneEvent(0.0, "note_on", C4, 90)]
+    far = 1.5
+    with pytest.raises(SceneError, match=r"(?s)board\.model.*too far.*decay time: 1\.5 / 2 %"):
+        R.render_piano(scene, events, FS, 0.02, 2, 1)
+    assert not list((tmp_path / "tables").glob("*-live-*")) and isinstance(
+        asked[0], bdsmcore.PianoSpec
+    )
+
+    far = 0.5
+    capsys.readouterr()
+    first, _ = R.render_piano(scene, events, FS, 0.02, 2, 1)
+    assert "making the live board's table" in capsys.readouterr().err
+    spec = R.build_piano_spec(scene["assembly"], FS)
+    assert (spec.high_band, spec.fdn) == (False, False)
+    (path,) = (tmp_path / "tables").glob("*-live-*.bdsmt")
+    assert path.name.startswith(R.full_board_recipe(spec).file_name().removesuffix(".bdsmt"))
+    again, _ = R.render_piano(scene, events, FS, 0.02, 2, 1)
+    assert capsys.readouterr().err == "" and len(asked) == 2
+    assert np.array_equal(first, again) and np.max(np.abs(first)) > 0.0
+
+    piano = bdsmcore.PianoD(spec, bdsmcore.FullBoard(path.read_bytes(), float(FS)))
+    assert np.array_equal(piano.render(960, R._events_by_frame(events, FS, 960))["out"].T, first)
+
+
+def test_the_command_line_chooses_the_board(tmp_path: Path, monkeypatch, capsys) -> None:
+    """--board takes the place of the scene's board.model and leaves the rest of the board alone; a
+    scene without a soundboard refuses it."""
+    seen: list[Any] = []
+
+    def render(scene: Any, *_: Any, **__: Any) -> Any:
+        seen.append(scene["assembly"]["board"])
+        return np.zeros((10, 2)), {}
+
+    monkeypatch.setattr(cli, "render_scene", render)
+    path, out = tmp_path / "scene.json", str(tmp_path / "out.wav")
+    piano = {"type": "piano", "board": {"model": "full", "plate": {"thickness_m": 0.008}}}
+    head = {"schema": "bdsm-scene/2", "name": "board"}
+    path.write_text(json.dumps({**head, "assembly": piano}))
+    assert cli.main([str(path), "--out", out, "--board", "live"]) == 0
+    assert cli.main([str(path), "--out", out]) == 0
+    assert [b["model"] for b in seen] == ["live", "full"]
+    assert [b["plate"]["thickness_m"] for b in seen] == [0.008, 0.008]
+    path.write_text(json.dumps({**head, "assembly": {"type": "piano"}}))
+    assert cli.main([str(path), "--out", out, "--board", "standin"]) == 0
+    assert seen[-1] == {"model": "standin"}
+    capsys.readouterr()
+    key = Path(__file__).resolve().parents[2] / "scenes" / "string_key_c4.json"
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([str(key), "--out", out, "--board", "live"])
+    assert stopped.value.code == 2 and "--board" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("model", ["live", "full"])
 @pytest.mark.parametrize(
     "path,value",
     [
@@ -727,9 +796,11 @@ def test_a_scene_on_the_full_board(tmp_path: Path, monkeypatch, capsys) -> None:
         ("fdn.enabled", True),
     ],
 )
-def test_the_full_board_refuses_what_only_the_simple_one_has(path: str, value: Any) -> None:
+def test_a_computed_board_refuses_what_only_the_simple_one_has(
+    path: str, value: Any, model: str
+) -> None:
     assembly = _assembly(path, value)
-    assembly.setdefault("board", {})["model"] = "full"
+    assembly.setdefault("board", {})["model"] = model
     with pytest.raises(SceneError, match=re.escape(path)):
         R.build_piano_spec(assembly, FS)
     assembly["board"]["model"] = "standin"
