@@ -411,6 +411,30 @@ TEST_CASE("a render gets its tables from a known sample on", "[mic_placer]") {
   CHECK(s.unused() == 2);
 }
 
+// Helpers may leave in the middle of a table, wherever they are, and a render make one meanwhile, for the
+// same microphone or another. The render's table is right and stays right when the helpers go on, theirs is
+// made in the end, and no table is lost.
+TEST_CASE("a render takes over from helpers that have left", "[mic_placer]") {
+  const Files files{MadeFiles()};
+  for (const int done : {1, 5, 40, 400}) {
+    for (const int other : {0, 1}) {
+      CAPTURE(done, other);
+      Stage s(files, 2, 6);
+      MicSetting moved = along(3), still = along(8);
+      moved.even = still.even = false;
+      s.placer.ask(0, moved);
+      for (int n = 0; n < done; ++n) REQUIRE(s.placer.work(s.room) == Work::done);
+      REQUIRE(s.placer.make(other, still, 0, s.room));
+      CHECK(s.has(s.right(still, true)));
+      s.settle();
+      CHECK(s.has(s.right(still, true)));
+      if (other == 1) CHECK(s.has(s.right(moved, true)));
+      s.play(2);  // both microphones have taken their newest tables, and freed the others
+      CHECK(s.unused() == 6 - 1 - other);
+    }
+  }
+}
+
 TEST_CASE("the placer refuses what it cannot use", "[mic_placer]") {
   const Files files{MadeFiles()};
   Stage s(files, 2, 4);
