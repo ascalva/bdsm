@@ -710,6 +710,32 @@ def products(live: ModeTable) -> tuple[int, int]:
     return modes, int((patterns * (in_run - patterns)).sum())
 
 
+class TooFar(ValueError):
+    """A live table misses limits of ADR-0012, section 9: the message has a line for each."""
+
+
+def checked_table(
+    full: ModeTable, spec: LiveBoardSpec | None = None, piano: Any = None
+) -> ModeTable:
+    """make_live_table(), and its table held against the full board (live_board_check.py) for the
+    strings of a piano: a `bdsmcore.PianoSpec`, or the engine's default one. Raises TooFar for a
+    table that misses a limit."""
+    from bdsmtools.analysis import live_board_check  # it imports this module
+
+    live = make_live_table(full, spec)
+    missed = [str(v) for v in live_board_check.compare(full, live, piano=piano) if not v.passed]
+    if missed:
+        raise TooFar("\n".join(missed))
+    return live
+
+
+def path_beside(full_path: Path, full: ModeTable, spec: LiveBoardSpec | None = None) -> Path:
+    """Where the live table of the full one at full_path belongs: beside it, under its name and the
+    start of the hash of both recipes."""
+    recipe = {**(spec or LiveBoardSpec()).recipe(), "full_board": full.recipe}
+    return full_path.with_name(f"{full_path.stem}-live-{mode_table.recipe_hash(recipe)[:12]}.bdsmt")
+
+
 def main(argv: list[str] | None = None) -> int:
     """The command of the overview; returns the process's exit code."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -720,21 +746,17 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     spec = LiveBoardSpec(split_hz=a.split_hz)
     full = mode_table.read(a.full)
-    digest = mode_table.recipe_hash({**spec.recipe(), "full_board": full.recipe})[:12]
-    path = a.full.with_name(f"{a.full.stem}-live-{digest}.bdsmt")
+    path = path_beside(a.full, full, spec)
     if path.exists() and path.with_suffix(".json").exists() and not a.again:
         print(f"{path} is there already")
         return 0
     start = time.monotonic()
-    live = make_live_table(full, spec)
-    if not a.unchecked:
-        from bdsmtools.analysis import live_board_check  # it imports this module
-
-        missed = [v for v in live_board_check.compare(full, live) if not v.passed]
-        if missed:
-            print(*missed, sep="\n")
-            print(f"{path} not written: too far from the full board (ADR-0012, section 9)")
-            return 1
+    try:
+        live = make_live_table(full, spec) if a.unchecked else checked_table(full, spec)
+    except TooFar as missed:
+        print(missed)
+        print(f"{path} not written: too far from the full board (ADR-0012, section 9)")
+        return 1
     mode_table.write(path, live)
     # The same work on the full board: every mode at every string, vertically and across.
     whole = AXES * len(full["string.note"]) * len(full["mode.freq_hz"])
