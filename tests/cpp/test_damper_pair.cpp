@@ -195,7 +195,7 @@ TEST_CASE("a pair's elimination equals a monolithic solve of the step", "[damper
         b.str.hybrid_free();
         // The twin: s_p = f_p + ftilde_p + Y_p0 push - G_p delta, and (1 + hc Y) e = -hc s.
         const auto& bank = b.str.bank();
-        double s[2], m[2][2];
+        double s[2] = {}, m[2][2] = {};
         for (int p = 0; p < 2; ++p) {
           const double f0 = bank.flow_now(1 + p) + b.str.psi(1 + p) * b.str.v_b();
           const double g = bank.Y0(b.str.beta_port(), 1 + p) * kFs - b.str.psi(1 + p);

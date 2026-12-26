@@ -21,6 +21,8 @@
 
 #include "bdsm/la/dd.hpp"
 
+#include "block_maps.hpp"
+
 namespace bdsm {
 
 namespace {
@@ -28,24 +30,9 @@ namespace {
 using la::Dd;
 using la::Dd2x2;
 
-/// One small step of a partial with nothing acting on it, from the bank's own numbers (ADR-0001 2.1):
-/// v+ = v - c_q (q + h v) - delta v and q+ = q + h (v + v+). h is half a small step.
-Dd2x2 small_step(double c_q, double delta, double h) noexcept {
-  Dd2x2 a;
-  a.vq = -Dd(c_q);
-  a.vv = Dd(1.0) - Dd(c_q) * Dd(h) - Dd(delta);
-  a.qq = Dd(1.0) + Dd(h) * a.vq;
-  a.qv = Dd(h) * (Dd(1.0) + a.vv);
-  return a;
-}
-
-/// 1 + p - t of a map with trace t and determinant p: for a slow partial close to the square of its angle per
-/// sample, and here exact to 32 digits although it is a small difference.
-Dd by_difference(const Dd2x2& a) noexcept { return Dd(1.0) + (a.qq * a.vv - a.qv * a.vq) - (a.qq + a.vv); }
-
 /// The sample's map A of partial i.
 Dd2x2 sample_map(const BlockSource& s, std::size_t i) noexcept {
-  return la::power(small_step(s.c_q[i], s.delta[i], s.half), s.steps);
+  return la::power(la::small_step(s.c_q[i], s.delta[i], s.half), s.steps);
 }
 
 }  // namespace
@@ -56,7 +43,7 @@ int make_block_tables(const BlockSource& s, std::span<double> table, std::span<d
   // 1. Which chunks go by differences: all up to the last one that holds a slow partial.
   std::size_t slow = 0;
   for (std::size_t i = 0; i < partials; ++i)
-    if (by_difference(sample_map(s, i)).hi < kSlowAngle * kSlowAngle) slow = i / kBlockLanes + 1;
+    if (la::by_difference(sample_map(s, i)).hi < kSlowAngle * kSlowAngle) slow = i / kBlockLanes + 1;
 
   std::array<Dd, static_cast<std::size_t>(B)> sums{};
   const Dd w = s.weight;
@@ -87,7 +74,7 @@ int make_block_tables(const BlockSource& s, std::span<double> table, std::span<d
     // 3. The recursion's two numbers.
     const Dd t = A.qq + A.vv;
     const Dd p = A.qq * A.vv - A.qv * A.vq;
-    put(kTrace, by_differences ? -by_difference(A) : t);
+    put(kTrace, by_differences ? -la::by_difference(A) : t);
     put(kDet, by_differences ? p : -p);
 
     // 4. The map over the block, each entry as two doubles.
