@@ -754,6 +754,11 @@ catch_discover_tests(test_gate DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # through the gate too. The whole piano's runs are hidden: test_cluster_blocks "[.gate]".
 bdsm_test_executable(test_cluster_blocks test_cluster_blocks.cpp)
 target_include_directories(test_cluster_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# The address sanitizer's build is not optimized, and the exact step's numbers of 32 digits are then so slow that
+# one case of this file took 16 minutes on an M2 Pro and ran out of its time on a CI runner. A little optimization
+# of this one file makes that 42 seconds; the sanitizers' checks stay. (The second option: with so little of it
+# clang does not unroll the loops that the kernels ask it to, and warns of each.)
+target_compile_options(test_cluster_blocks PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
 catch_discover_tests(test_cluster_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
