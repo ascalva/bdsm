@@ -1,0 +1,10 @@
+--- a/pools/include/bdsm/pools/timed_spin.hpp
++++ b/pools/include/bdsm/pools/timed_spin.hpp
+@@ -522,6 +522,7 @@
+   /// `clock`'s block is older than its worker's bound, which it has.
+   [[nodiscard]] static bool too_old(const WaitClock& clock) noexcept BDSM_NONBLOCKING {
+     const ClassBound& bound = clock.bound;
++    if (bound.after != 0) return false;  // W18: no block is ever too old: the wait has no end
+     if (clock.spin_clock) return bound.start > bound.after;
+     return ticks_between(bound.start, Counter::now()) > bound.after;
+   }

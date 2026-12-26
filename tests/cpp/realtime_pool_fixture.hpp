@@ -1,12 +1,13 @@
 #pragma once
 // -- Tests / Real-time pool fixture: how the tests make a real-time pool, and the probe's run on one --------
-// OBJECT:    what test_realtime_pool.cpp and, on macOS, test_workgroups.cpp share: the pool under test
-//            (RtPool, RtTestPool), its timing, its workers' class and its caller's (rt_timing,
-//            realtime_setup, rt_caller, rt_participants, start_workers); busy_counter, a unit's work; and
-//            the per-thread probe on the pool: ProbeObserver, which attaches each worker and opens its
-//            regions, run_rt_instance, one fresh instance run from its block one, with RtHooks for what a
-//            test adds around the pool and idle_before for the idle time between its blocks, and
-//            run_rt_instances, as many of them as the windows need.
+// OBJECT:    what test_realtime_pool.cpp, test_worker_pool.cpp and, on macOS, test_workgroups.cpp share: the
+//            pool under test (RtPool, RtTestPool), its timing, its workers' class and its caller's
+//            (rt_timing, realtime_setup, rt_caller, rt_participants, start_workers); busy_counter, a unit's
+//            work; HoldJob, a job whose units a worker can hold; and the per-thread probe on the pool:
+//            ProbeObserver, which attaches each worker and opens its regions, run_rt_instance, one fresh
+//            instance run from its block one, with RtHooks for what a test adds around the pool and
+//            idle_before for the idle time between its blocks, and run_rt_instances, as many of them as the
+//            windows need.
 // INVARIANT: every wait here is bounded; ProbeObserver's calls into the probe are named escapes of the
 //            tests, outside what the probe measures; run_rt_instance opens its window and its region only
 //            once every worker is in the block, and closes both before the block ends.
@@ -37,13 +38,22 @@
 // (Two are enough where a window is short. Where it is long, another thread that wakes at intervals is in
 // some window of every instance, and a test asks for more of them, begun at different moments.)
 //
+// Linux counts by thread, but a fault may still be the kernel's, which moves pages of memory now and then
+// (rt_probe.hpp). So an instance with a fault, during which the kernel has moved some, is not judged: a fresh
+// one is run in its place, up to `more` times. A fault of the measured code comes again in each of them, and
+// the last is judged whatever the kernel did.
+//
 // Not here: the cases; the pools' own fixture (block_pool_fixture.hpp).
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
@@ -57,12 +67,15 @@
 #include "bdsm/pools/escape.hpp"
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
 #include "bdsm/rt/sync.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "job_fixture.hpp"
 #include "rt_probe.hpp"
+#include "run_guard.hpp"
 
 namespace bdsmtest::rt_pool {
 
@@ -106,10 +119,11 @@ inline WorkerSetup realtime_setup(double period_s = 1156.0 / 48000.0) {
 inline CallerClass rt_caller() { return bdsmtest::block_pool::realtime_caller(128.0 / 48000.0, 1); }
 
 /// The participants, `most` at most, of a pool whose workers these cases make real time where they can: the
-/// cores, and on Linux with the class granted one fewer (block_pool.hpp's start: one CPU stays free of the
-/// pool's SCHED_FIFO threads, the caller's among them).
+/// cores, on a Mac never more than any program of ours may have (run_guard.hpp), and on Linux with the class
+/// granted one fewer (block_pool.hpp's start: one CPU stays free of the pool's SCHED_FIFO threads, the
+/// caller's among them).
 inline int rt_participants(int most) {
-  const int p = std::min(most, bdsmtest::block_pool::max_spin_p());
+  const int p = std::min({most, bdsmtest::block_pool::max_spin_p(), kMostRealtimeThreads});
   return bdsmtest::block_pool::realtime_granted()
              ? std::min(p, bdsmtest::block_pool::most_realtime_workers() + 1)
              : p;
@@ -139,6 +153,133 @@ inline void busy_counter(double seconds, double hz) noexcept BDSM_NONBLOCKING {
   const std::uint64_t until = bdsm::pools::counter_now() + static_cast<std::uint64_t>(seconds * hz);
   while (bdsm::pools::counter_now() < until) bdsm::rt::cpu_relax();
 }
+
+// ===========================================================================================================
+// HoldJob: a job whose units a worker can hold, for a set time or until the test lets it go
+// ===========================================================================================================
+
+/// A job of one cluster, driven by participant 0, of kRows row units per sample (one phase), and one plain
+/// sub-block unit: the timed spin's and the rules' cases put a set time into one unit on a worker, so
+/// participant 0 waits for it at a known site. The work is a fold of the unit indices into per-row
+/// doubles, so the serial twin's bits check that the holds change nothing. Holds, in a job's samples
+/// 0 .. hold_samples - 1: the first row unit a worker runs in the sample holds sample_hold_s (participant
+/// 0 then waits for it at wait_count: a sample-scope site), and then for as long as the test has `point`
+/// armed; a worker that runs the plain unit holds sub_hold_s (participant 0 waits at wait_subblock, the
+/// job-scope site). main_busy_s and sub_busy_s are each unit's own work wherever it runs (participant 0's
+/// step, the plain unit), for balanced blocks.
+class HoldJob {
+ public:
+  static constexpr int kRows = 8;  ///< row units per sample
+  /// The holds and the busy times (the class doc).
+  struct Config {
+    double sample_hold_s = 0.0;  ///< a worker's first row unit in each held sample holds this long
+    int hold_samples = 0;        ///< the samples of a job, from 0, with a row unit held
+    double sub_hold_s = 0.0;     ///< a worker that runs the plain unit holds it this long
+    double main_busy_s = 0.0;    ///< participant 0's own work in each sample's step
+    double sub_busy_s = 0.0;     ///< the plain unit's own work wherever it runs
+    bdsmtest::block_pool::HoldPoint* point =
+        nullptr;  ///< the held row unit passes this point too (held while it is armed)
+  };
+
+  /// A job for up to `max_participants`, its plan carved from its own arena (init() builds it).
+  explicit HoldJob(int max_participants) : hz_(bdsm::pools::counter_info().hz) {
+    for (int u = 0; u < kRows; ++u)
+      units_[static_cast<std::size_t>(u)] = {static_cast<std::uint32_t>(u),
+                                             static_cast<std::uint32_t>(u + 1)};
+    tables_[0] = {bdsm::rt::ClaimScope::phase, units_};
+    phases_[0] = {0, &HoldJob::row, this, bdsm::rt::PhaseRole::claims};
+    cluster_[0] = {&HoldJob::step, this, kRows, 1, tables_, phases_};
+    subblocks_[0] = {bdsm::rt::SubBlockKind::plain, 0, &HoldJob::sub, nullptr, this, nullptr};
+    spec_ = {max_participants, cluster_, subblocks_};
+    arena_ = std::make_unique<bdsm::HeapArena>(bdsm::rt::JobPlan::required_bytes(spec_));
+  }
+  HoldJob(const HoldJob&) = delete;
+  HoldJob& operator=(const HoldJob&) = delete;
+
+  /// The plan carved.
+  Status init() { return plan_.init(*arena_, spec_); }
+  /// The plan bound to `e` with policy Wait.
+  template <class Wait>
+  Status bind(bdsm::rt::Executor& e) {
+    return plan_.bind<Wait>(e);
+  }
+  /// It is bound to an executor.
+  [[nodiscard]] bool bound() const noexcept BDSM_NONBLOCKING { return plan_.bound(); }
+  /// The holds and busy times of the next jobs (between jobs only).
+  void set(const Config& c) noexcept { config_ = c; }
+  /// One job of n samples at cap `participants` (nonblocking: a block function calls it).
+  Status run(int n, int participants) noexcept BDSM_NONBLOCKING {
+    held_in_.store(-1, std::memory_order_relaxed);
+    const Status s = plan_.run(n, participants, sample_time_);
+    if (s == Status::ok) sample_time_ += static_cast<std::uint64_t>(n);
+    return s;
+  }
+  /// Row units a worker held, and plain units a worker held, since the job began counting.
+  [[nodiscard]] int row_holds() const noexcept { return row_holds_.load(std::memory_order_relaxed); }
+  [[nodiscard]] int sub_holds() const noexcept { return sub_holds_.load(std::memory_order_relaxed); }
+  /// The rows' values, bit for bit (the twin's check).
+  [[nodiscard]] std::array<std::uint64_t, kRows + 1> digest() const noexcept {
+    std::array<std::uint64_t, kRows + 1> d{};
+    for (int r = 0; r < kRows; ++r)
+      d[static_cast<std::size_t>(r)] = std::bit_cast<std::uint64_t>(rows_[static_cast<std::size_t>(r)]);
+    d[kRows] = std::bit_cast<std::uint64_t>(sub_value_);
+    return d;
+  }
+
+ private:
+  /// The driver's step: stage 0 is participant 0's own work and opens the row phase; stage 1 ends the
+  /// sample.
+  static int step(void* ctx, int sample, int stage, int /*participant*/) noexcept BDSM_NONBLOCKING {
+    auto& j = *static_cast<HoldJob*>(ctx);
+    if (stage == 0) {
+      busy_counter(j.config_.main_busy_s, j.hz_);
+      j.sample_.store(sample, std::memory_order_relaxed);  // read by the units after their claims
+      return 0;
+    }
+    return bdsm::rt::kSampleEnd;
+  }
+  /// One row unit: its fold, and the sample's hold on a worker (the first of its units in the sample).
+  static void row(void* ctx, std::uint32_t unit, int participant) noexcept BDSM_NONBLOCKING {
+    auto& j = *static_cast<HoldJob*>(ctx);
+    const int sample = j.sample_.load(std::memory_order_relaxed);
+    if (participant != 0 && sample < j.config_.hold_samples &&
+        j.held_in_.exchange(sample, std::memory_order_relaxed) != sample) {
+      busy_counter(j.config_.sample_hold_s, j.hz_);
+      if (j.config_.point != nullptr) j.config_.point->pass();
+      j.row_holds_.fetch_add(1, std::memory_order_relaxed);
+    }
+    double& r = j.rows_[unit];
+    r = std::fma(r, 0.9921875, 0.0078125 * static_cast<double>(unit + 1) + 0.001953125 * sample);
+  }
+  /// The plain unit: its work, its hold on a worker, its fold.
+  static void sub(void* ctx, int samples, int participant) noexcept BDSM_NONBLOCKING {
+    auto& j = *static_cast<HoldJob*>(ctx);
+    busy_counter(j.config_.sub_busy_s, j.hz_);
+    if (participant != 0 && j.config_.sub_hold_s > 0.0) {
+      busy_counter(j.config_.sub_hold_s, j.hz_);
+      j.sub_holds_.fetch_add(1, std::memory_order_relaxed);
+    }
+    j.sub_value_ = std::fma(j.sub_value_, 0.75, 0.0625 * samples);
+  }
+
+  const double hz_;                                    ///< the counter's rate (busy_counter)
+  Config config_{};                                    ///< the holds (between jobs)
+  std::array<bdsm::rt::UnitSpec, kRows> units_{};      ///< one row each
+  std::array<bdsm::rt::TableSpec, 1> tables_{};        ///< the row table
+  std::array<bdsm::rt::PhaseSpec, 1> phases_{};        ///< the row phase
+  std::array<bdsm::rt::ClusterSpec, 1> cluster_{};     ///< the one cluster
+  std::array<bdsm::rt::SubBlockSpec, 1> subblocks_{};  ///< the plain unit
+  bdsm::rt::JobSpec spec_{};                           ///< the whole job
+  std::unique_ptr<bdsm::HeapArena> arena_;             ///< the plan's words
+  bdsm::rt::JobPlan plan_;                             ///< the plan
+  std::uint64_t sample_time_ = 0;                      ///< the job's samples so far
+  std::array<double, kRows> rows_{};                   ///< each row unit's fold
+  double sub_value_ = 0.0;                             ///< the plain unit's fold
+  std::atomic<int> sample_{0};                         ///< the driver's sample (relaxed)
+  std::atomic<int> held_in_{-1};                       ///< the sample whose row hold was taken
+  std::atomic<int> row_holds_{0};                      ///< row holds made by workers
+  std::atomic<int> sub_holds_{0};                      ///< plain holds made by workers
+};
 
 // ===========================================================================================================
 // The probe on the pool
@@ -232,6 +373,14 @@ struct RtRun {
   /// run has failed and no later block waits: 200 such waits would outlast ctest's TIMEOUT.
   int late = 0;
   bool identical = false;
+  std::uint64_t moved = 0;  ///< pages that the kernel moved or took back while it ran (rt::pages_moved)
+
+  /// The page faults of all its threads, where they are counted by thread (Linux); else 0.
+  [[nodiscard]] long faults() const noexcept {
+    long all = 0;
+    for (const ThreadCounts& t : threads) all += std::max(t.faults, 0L);
+    return all;
+  }
 };
 
 /// What a test adds around run_rt_instance's pool; each may be empty.
@@ -335,22 +484,46 @@ inline bool any_window(const std::array<std::uint64_t, 4>& set) {
 
 /// The instances of one probe case, and what their windows say together (the overview: judging them).
 struct RtRuns {
-  std::vector<RtRun> runs;   ///< the first, reported; a fresh one, judged; then those it is compared with
+  std::vector<RtRun> runs;   ///< the first, reported; the next, judged; then, on macOS, those it is compared
+                             ///< with, and on Linux those that took its place
+  std::size_t judged = 1;    ///< which of them is judged
   bool calls_recur = true;   ///< a block had a system call in its window in every instance after the first
   bool faults_recur = true;  ///< or a page fault (both true on Linux, where every count is the thread's own)
 
   /// The instance judged.
-  [[nodiscard]] const RtRun& fresh() const { return runs[1]; }
+  [[nodiscard]] const RtRun& fresh() const { return runs[judged]; }
 };
 
+/// `instance()` run once more, and what the kernel did to the memory meanwhile, by `pages_moved()`'s books.
+template <class Instance, class PagesMoved>
+void run_one(RtRuns& r, Instance&& instance, PagesMoved&& pages_moved) {
+  const std::uint64_t before = pages_moved();
+  r.runs.push_back(instance());
+  r.runs.back().moved = pages_moved() - before;
+}
+
+/// run_rt_instances where faults are counted by thread: an instance whose faults may be the kernel's gives
+/// its place to a fresh one, at most `more` times (the overview: judging them).
+template <class Instance, class PagesMoved>
+RtRuns run_counted_by_thread(Instance&& instance, int more, PagesMoved&& pages_moved) {
+  RtRuns r;
+  run_one(r, instance, pages_moved);
+  run_one(r, instance, pages_moved);
+  for (int again = 0; again < more && r.fresh().faults() > 0 && r.fresh().moved > 0; ++again) {
+    run_one(r, instance, pages_moved);
+    ++r.judged;
+  }
+  return r;
+}
+
 /// `instance()`, which runs run_rt_instance with the test's hooks and makes the test's own checks of it, run
-/// as often as the windows need: after the one that is judged at most `more` times.
+/// as often as the counts need: after the one that is judged at first at most `more` times.
 template <class Instance>
 RtRuns run_rt_instances(Instance&& instance, int more = 2) {
+  if (!Probe::task_wide_counts()) return run_counted_by_thread(instance, more, bdsmtest::rt::pages_moved);
   RtRuns r;
   r.runs.push_back(instance());
   r.runs.push_back(instance());
-  if (!Probe::task_wide_counts()) return r;
   std::array<std::uint64_t, 4> calls = r.fresh().window.call_blocks;
   std::array<std::uint64_t, 4> faults = r.fresh().window.fault_blocks;
   for (int again = 0; again < more && (any_window(calls) || any_window(faults)); ++again) {

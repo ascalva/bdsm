@@ -9,7 +9,8 @@
 #   default: lint apple gcc asan rtsan tsan float release python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
-#   lint       lint: clang-format (pinned wheel), tests/reference against its commit, ruff, clang-tidy
+#   lint       lint: clang-format (pinned wheel), tests/reference against its commit, ruff, the docs that
+#              must be there (scripts/docs_lint.py, against where the branch left origin/main), clang-tidy
 #              (Homebrew LLVM, CI: 18)
 #   apple      build-test dev entries (linux-clang, linux-gcc): dev preset, -Werror
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
@@ -32,7 +33,8 @@
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
 #              job protocol's threaded checks (P3.2's mutants' under TimedSpin too), the block pool's
 #              cases, the real-time pool's, the engine's jobs' and a plug-in instance's threads' at
-#              P = 1-8 (BDSM_P3_MAX_P=8 unless set: the 8 performance cores; CI's 4-vCPU runner sets
+#              P = 1-8 (BDSM_P3_MAX_P=8 unless set: the 8 performance cores; six at most where the
+#              workers are real time, tests/cpp/run_guard.hpp; CI's 4-vCPU runner sets
 #              4; OfflinePool's identity at P = 2 and 4), T21's Leg A in the test pool on the TSan
 #              cuts at the same P, its joint scenes (several clusters in one job), T4's random scenes
 #              and the sub-stepping configuration fuzz through jobs on threads, T21's real-time,
@@ -76,7 +78,7 @@
 #   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, under SpinWait and
 #              TimedSpin and on real clusters, P3.3's to P3.5's, twelve of all these in chosen orders and
 #              two against the frozen reference, the block pool's W1-W6, the real-time
-#              pool's W9-W10b, the engine facade's and its stub's W13 and W14, the plug-ins' pool's W17
+#              pool's W9-W10b and W18, the engine facade's and its stub's W13 and W14, the plug-ins' pool's W17
 #              and, on macOS, the workgroups' W11, W12, W15 and W16, each built from its patch and run
 #              in build/dev and build/tsan; the table in build/mutants-table.md). Local only: CI runs
 #              M6a's expected failure (tsan), W7's failed compile (every C++ job), W8's report (rtsan)
@@ -157,7 +159,7 @@ mkdir -p build
 for job in "${JOBS[@]}"; do
   case "$job" in
     lint)
-      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench scripts && uv run --only-group dev ruff format --check tools tests/python bench scripts && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DBDSM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/bdsm_all_headers.cpp'" ;;
+      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench scripts && uv run --only-group dev ruff format --check tools tests/python bench scripts && python3 scripts/docs_lint.py --base \$(git merge-base HEAD origin/main) && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DBDSM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/bdsm_all_headers.cpp'" ;;
     apple)
       run apple "cmake --preset dev -DBDSM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/bdsm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)

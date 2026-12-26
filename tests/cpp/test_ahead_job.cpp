@@ -319,9 +319,11 @@ struct Pieces {
  private:
   BDSM_POOLS_ESCAPE_BEGIN  // plays the caller and other workers, and may allocate: no audio thread is here
       void prepare(int g) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     if (at_prepare) at_prepare(g);
   }
   void unit(int p) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     log.push_back(p);
     if (order != nullptr) order->push_back(name);
     if (at_unit) at_unit(p);
@@ -335,9 +337,9 @@ struct Pieces {
 // The same numbers, whoever comes
 // ===========================================================================================================
 
-// Claim: for 1 to 8 participants (never more than cores, for they spin) every piece of every round runs once
-// and in its order, and the numbers are those of one thread. Method: rounds of 5 groups on the tests' pool
-// with every disturbance on, the pool's blocks ending between and inside rounds.
+// Claim: for 1 to max_spin_p() participants (never more than cores, for they spin) every piece of every round
+// runs once and in its order, and the numbers are those of one thread. Method: rounds of 5 groups on the
+// tests' pool with every disturbance on, the pool's blocks ending between and inside rounds.
 TEST_CASE("ahead job: the numbers of one thread, with workers that come and go", "[ahead_job][tsan]") {
   for (int p = 1; p <= bdsmtest::pool::max_spin_p(); ++p) {
     for (const unsigned seed : {1U, 2U}) {
@@ -703,7 +705,10 @@ struct ToldWait : bdsm::rt::SpinWait {
       template <class Done>
       void wait_for(const bdsm::rt::SwitchPoint& where, Done&& done,
                     bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING {
-    if (!done() && on_wait) on_wait();
+    if (!done() && on_wait) {
+      [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
+      on_wait();
+    }
     SpinWait::wait_for(where, done, progress);
   }
   BDSM_POOLS_ESCAPE_END

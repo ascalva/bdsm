@@ -23,21 +23,22 @@
 #   - A run or a program that fails is counted and named, and what is left goes on; none runs for more than
 #     LIMIT_S. The session ends with status 1 if anything failed.
 #   - The threaded runner makes a new pool and a new audio thread for every run, and records the cores they ran
-#     on (bench/bdsm_threads/main.cpp).
+#     on (bench/bdsm_threads/main.cpp). It has six real-time threads at most, and ends by itself, with status 4 or 3,
+#     where its blocks are far behind (tests/cpp/run_guard.hpp). Until 26 December 2026 the parts ran P = 7 and 8 too.
 #
 # The parts of a half:
 #   suite      every entry of bdsm_bench, 5 repetitions: bench/baseline.json's numbers
 #   pairs      two commits against their parents, builds taking turns: what P3.3 left to measure
-#   scaling    bdsm_threads: a sample at P = 1-8 beside the serial step; the workers in the pool's workgroup, in the
+#   scaling    bdsm_threads: a sample at P = 1-6 beside the serial step; the workers in the pool's workgroup, in the
 #              caller's and in none
-#   worst      bdsm_threads: blocks of 128 samples, 1,500 a run, at P = 1, 4 and 8
+#   worst      bdsm_threads: blocks of 128 samples, 1,500 a run, at P = 1, 4 and 6
 #   joins      bdsm_threads: the joins of a sample, the wake, the last worker
 #   phases     bdsm_threads: the units' work and the driver's waits by phase
 #   costs      bdsm_threads: the plan's estimates against the units' times
 #   float      bdsm_threads: scaling in float, for ADR-0003 3.6's table
-#   piano      bdsm_threads: the piano itself, all 88 keys (loads.hpp's kPianoPlays), a sample's time at P = 1-8 beside
+#   piano      bdsm_threads: the piano itself, all 88 keys (loads.hpp's kPianoPlays), a sample's time at P = 1-6 beside
 #              the serial step: at rest, ringing with its board split and in one piece, struck, its pedal moving
-#   piano-worst    its blocks at P = 1, 2, 4, 6 and 8: a loud chord ten times a second and the three blocks from
+#   piano-worst    its blocks at P = 1, 2, 4 and 6: a loud chord ten times a second and the three blocks from
 #              each strike on, the pedal, every key at once
 #   piano-t19  the first ten seconds of T19's typical performance, at the same P
 #   piano-phases   the units' work and the waits, at rest and ringing
@@ -173,14 +174,14 @@ half() {
   run suite 5 suite 0.2s @R@ "$OUT/$k-suite.json"
   run pairs 10 pairs @R@ "$OUT/$k-pair"
   run scaling 6 threads "$k-scaling" --parts scaling --arms own,host,none --rounds @R@ --seed "$k"
-  run worst 4 threads "$k-worst" --parts worst --worst-participants 1,4,8 --arms own,host,none --worst-rounds @R@ \
+  run worst 4 threads "$k-worst" --parts worst --worst-participants 1,4,6 --arms own,host,none --worst-rounds @R@ \
     --seed "$k"
   run joins 20 threads "$k-joins" --parts joins --arms own,host,none --rounds @R@ --seed "$k"
   run phases 10 threads "$k-phases" --parts phases --arms own,none --rounds @R@ --seed "$k"
   run costs 1 threads "$k-costs" --parts costs --cost-jobs 3000 --seed "$k"
   run float 10 threads "$k-float" --parts scaling --float --arms own --loads typical_rows,wired_rows,proxy_8_rows:idle \
     --rounds @R@ --seed "$k"
-  local piano="--arms own --midi $DIR/bin --seed $k" at="1,2,4,6,8"
+  local piano="--arms own --midi $DIR/bin --seed $k" at="1,2,4,6"
   # shellcheck disable=SC2086 # options and their values
   {
     run piano 8 threads "$k-piano" $piano --parts scaling --rounds @R@ \
