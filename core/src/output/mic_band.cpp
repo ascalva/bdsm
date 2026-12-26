@@ -328,9 +328,10 @@ std::size_t MicBand::required_bytes(const ModeTable& file, int number) noexcept 
   return count.bytes();
 }
 
-/// The patterns are a multiple of sixteen (missing()), so this is even.
+/// The patterns are a multiple of sixteen (missing()), so this is even. 0 for a file without the band.
 int MicBand::groups(const ModeTable& file, int number) noexcept {
-  return static_cast<int>(array_of(file, number, "patterns").number(0)) / 8;
+  const TableArray patterns = array_of(file, number, "patterns");
+  return patterns.first == nullptr ? 0 : static_cast<int>(patterns.number(0)) / 8;
 }
 
 /// The lengths first, because the transforms' depend on them; then the memory; then what the tables hold.
