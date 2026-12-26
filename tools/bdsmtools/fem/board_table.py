@@ -17,7 +17,7 @@
                                              [--strings FILE] [--treble-from NOTE]
                                              [--bridges BASS TREBLE]
                                              [--cap-hz HZ] [--basis X] [--along] [--again]
-                                             [--air FOLDER [--lid open|half|off]]
+                                             [--air FOLDER [--lid open|half|off]] [--shapes]
 
 DIR/board-<plate>-<foot>-<kHz>k-<hash>.bdsmt is the table, and the .json beside it says what is in
 it and what it was computed from. For the thick board up to 21.6 kHz, what a sample rate of 48 kHz
@@ -73,6 +73,14 @@ made with other ones has another name. Nor does the same recipe give the same by
 machine: the folding ends a search at slightly different modes, whose sum is as good. Who means one
 table with air names the SHA-256 of the file itself, which the command prints.
 
+The shapes of the modes
+-----------------------
+The engine's table says how a mode moves the strings' places, and not how it moves the rest of the
+board. The live microphones want that too (bdsmtools.mics). With --shapes the command writes a
+second file beside the table, NAME-shapes.bdsmt, with the shape of every mode as the air hears it
+(mics/shapes.py). It is 400 MB large, and no engine reads it. If the table is there already and its
+shapes are not, the board is computed again for the shapes alone and the table stays as it is.
+
 What the engine works out by itself
 -----------------------------------
 All that depends on the sample rate: which modes it carries, how it steps them, the corrections for
@@ -114,6 +122,7 @@ from bdsmtools.fem.bridge_beam import BridgeCurve, Section
 from bdsmtools.fem.bridged_board import BridgedBoard, BridgedBoardSpec, Pins, bridge_curves
 from bdsmtools.fem.near_field import mic_weights
 from bdsmtools.fem.plate_functions import PlateFunctions
+from bdsmtools.mics import shapes
 
 GENERATOR = (
     "bdsmtools.fem.board_table 1"  # raise the number when the same recipe gives other numbers
@@ -320,12 +329,13 @@ def make_table(
     spec: BoardTableSpec,
     say: Callable[[str], None] = lambda _: None,
     air: AirAnswers | None = None,
+    keep_shapes: Callable[[shapes.Shapes], None] | None = None,
 ) -> mode_table.ModeTable:
     """Computes the board of spec and puts its table together. say gets a line before each part.
 
-    air: the answers that spec.air names; needed if it names any. Raises answers.AirError when they
-    are not those, or not for this board, and fold.FoldError when the modes with air do not come out
-    right."""
+    air: the answers that spec.air names; needed if it names any. keep_shapes gets the same modes
+    with their shapes, for the microphones. Raises answers.AirError when the answers are not those,
+    or not for this board, and fold.FoldError when the modes with air do not come out right."""
     named = None if spec.air is None else (spec.air.answers_sha256, spec.air.open_sha256)
     given = None if air is None else (air.lid.sha256, air.in_the_open.sha256)
     if named != given:
@@ -359,6 +369,12 @@ def make_table(
         change = np.abs(spring_below(compliance, weight, freq) - spring).max()
         if not change < 1e-9 * np.abs(spring).max():
             raise fold.FoldError(f"the spring below the modes has changed by {change:.1e} m/N")
+    if keep_shapes is not None:
+        say(f"{len(freq)} modes; their shapes")
+        up_and_across = weight[: 2 * len(at.note)]
+        face = face_of(board.plate, on_plate)
+        density = spec.air_density_kg_m3
+        keep_shapes(shapes.Shapes(freq, decay, up_and_across, face, density, spec.recipe()))
     say(f"{len(freq)} modes; the microphones")
     accel, vel = mic_weights(
         board.plate,
@@ -412,6 +428,11 @@ def read_strings(path: Path) -> tuple[tuple[float, ...], tuple[int, ...]]:
     return lengths, counts
 
 
+def is_there(path: Path) -> bool:
+    """Whether a table and its description are there."""
+    return path.exists() and path.with_suffix(".json").exists()
+
+
 def section_mm(text: str) -> Section:
     """A bridge's section from the command line, its width and height in millimetres: "31.5x38"."""
     width, height = (float(mm) / 1000.0 for mm in text.split("x"))
@@ -450,6 +471,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--again", action="store_true", help="compute it even if it is there")
     ap.add_argument("--air", type=Path, metavar="FOLDER", help="with the air: its answers are here")
     ap.add_argument("--lid", choices=answers.OPEN_LIDS, help="the lid's state (default: open)")
+    ap.add_argument(
+        "--shapes", action="store_true", help="the modes' shapes too, for the microphones"
+    )
     a = ap.parse_args(argv)
     if a.lid is not None and a.air is None:
         ap.error("--lid needs --air: without its air the board knows no lid")
@@ -473,7 +497,10 @@ def main(argv: list[str] | None = None) -> int:
         lengths, counts = read_strings(a.strings)
         spec = dataclasses.replace(spec, length_m=lengths, strings=counts)
     path = a.dir / spec.file_name()
-    if path.exists() and path.with_suffix(".json").exists() and not a.again:
+    shapes_path = path.with_name(f"{path.stem}-shapes.bdsmt")
+    table_wanted = a.again or not is_there(path)
+    shapes_wanted = a.shapes and (a.again or not is_there(shapes_path))
+    if not table_wanted and not shapes_wanted:
         print(f"{path} is there already")
         return 0
     start = time.monotonic()
@@ -481,11 +508,20 @@ def main(argv: list[str] | None = None) -> int:
     def say(line: str) -> None:
         print(f"{time.monotonic() - start:7.1f} s  {line}", flush=True)
 
+    def keep_shapes(of_modes: shapes.Shapes) -> None:
+        digest = shapes.write(shapes_path, of_modes)
+        say(f"wrote {shapes_path}, sha256 {digest[:12]}")
+
     try:
-        table = make_table(spec, say, air)
+        table = make_table(spec, say, air, keep_shapes if shapes_wanted else None)
     except (answers.AirError, fold.FoldError) as e:
         print(e, file=sys.stderr)
         return 1
+    if not table_wanted:
+        # Another machine may have made it, and then its folding ended at modes that differ a little
+        # from these (overview). Whoever names it by its SHA-256 means the one that is there.
+        say(f"{path} was there already, and stays as it is")
+        return 0
     digest = mode_table.write(path, table)
     size = path.stat().st_size / 1e6
     say(f"wrote {path}: {len(table['mode.freq_hz'])} modes, {size:.1f} MB, sha256 {digest[:12]}")
