@@ -27,7 +27,6 @@ core/include/bdsm/assemblies/key_chord.hpp
 core/include/bdsm/assemblies/piano.hpp
 core/include/bdsm/assemblies/standin_board.hpp
 core/include/bdsm/assemblies/string_key.hpp
-core/include/bdsm/assemblies/substep_table.hpp
 
 core/include/bdsm/engine/stub_piano.hpp
 
@@ -49,9 +48,7 @@ core/src/assemblies/board_blocks.cpp
 core/src/assemblies/dampers.cpp
 core/src/assemblies/piano_spec.cpp
 core/src/assemblies/piano_tables.cpp
-core/src/assemblies/substep_table.cpp
 
-core/src/assemblies/data/substep_table_data.cpp
 core/src/assemblies/data/unison_table_data.cpp
 
 core/src/engine/engine.cpp

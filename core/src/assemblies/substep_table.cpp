@@ -1,52 +1,97 @@
-// The selection rule of top-octave sub-stepping (ADR-0002 6.7) over the generated e(K) table.
+// -- Assemblies / Sub-step table (implementation): how many steps a hammer's contact takes in a sample ------
+// OBJECT:    substep_table.hpp's functions: which of the table's sample rates a rate is
+//            (substep_table_rate), the error that was measured for a key (substep_error_db), and the number
+//            of steps that keeps the error within a tolerance (substep_count).
+// INVARIANT: substep_count returns 1 to k_max whatever it is asked, 1 for a note without a row; at the
+//            table's own rates it is the generator's select(); a tolerance that no measured entry answers
+//            takes the most steps, never fewer than are known to do. The table is only read.
+// ENFORCED:  test: test_substep.cpp's "Sub-stepping: the selection rule over the measured table" (every key,
+//            rate and four tolerances; rates and notes outside the table) and tests/python/test_substep.py's
+//            test_select_matches_bdsmcore_at_every_key_and_rate.
+// SEE:       substep_table.hpp (what the table holds, and why); data/substep_table_data.cpp (the numbers);
+//            tools/bdsmtools/analysis/substep_table.py (how they are measured); ADR-0002 6.7.
+//
+// Overview. A felt hammer leaves a top string after less than half a millisecond. Computed once in a sample,
+// a blow that short comes out too coarse, so such a key takes K steps in a sample. How wrong each key is with
+// 1 to 8 steps was measured once, at four sample rates, and stands in a table. The choice is then simple: the
+// fewest steps whose error is small enough. Only two cases need more thought, and each has a comment below: a
+// key that was not measured to the end, and a sample rate that the table does not have.
+
 #include "bdsm/assemblies/substep_table.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
 namespace bdsm {
-
-int substep_table_rate(double fs) noexcept {
-  for (int r = 0; r < kSubstepTableRates; ++r)
-    if (std::fabs(fs - kSubstepTableRatesHz[r]) <= 1e-9 * kSubstepTableRatesHz[r]) return r;
-  return -1;
-}
-
-double substep_error_db(int midi_note, double fs, int substeps) noexcept {
-  const int r = substep_table_rate(fs);
-  const int n = midi_note - kSubstepTableFirstNote;
-  if (r < 0 || n < 0 || n >= kSubstepTableNotes || substeps < 1 || substeps > kSubstepTableKMax)
-    return std::numeric_limits<double>::quiet_NaN();
-  return static_cast<double>(kSubstepTableErrorDb[r][n][substeps - 1]);
-}
-
 namespace {
 
-int select(int r, int n, double e_tol_db, int k_max) noexcept {
-  for (int k = 1; k <= k_max; ++k) {
-    const float e = kSubstepTableErrorDb[r][n][k - 1];
-    if (std::isnan(e)) return k == 1 ? 1 : k_max;  // e(1) alone stored: below the floor
-    if (static_cast<double>(e) <= e_tol_db) return k;
+/// How far a sample rate may be from one of the table's and still count as that one, as a part of it: much
+/// more than rounding makes, much less than two rates in use differ by.
+constexpr double kSameRate = 1e-9;
+
+/// The table's row for a MIDI note, or -1 for a note without one.
+int row_of(int midi_note) noexcept {
+  if (midi_note < kSubstepTableFirstNote || midi_note >= kSubstepTableFirstNote + kSubstepTableNotes)
+    return -1;
+  return midi_note - kSubstepTableFirstNote;
+}
+
+/// The fewest steps, 1 to `most`, whose error is within the tolerance [dB]; `most` where none is.
+///
+/// A key that is accurate with one step (its error lies below the tool's floor) was not measured with more,
+/// and has no number there. It takes 1. Only a tolerance finer than that one number finds it wanting, and
+/// then it takes `most`: nobody knows how many would do.
+int fewest_steps(int rate, int row, double tolerance_db, int most) noexcept {
+  for (int steps = 1; steps <= most; ++steps) {
+    const float error_db = kSubstepTableErrorDb[rate][row][steps - 1];
+    if (std::isnan(error_db)) return steps == 1 ? 1 : most;
+    if (static_cast<double>(error_db) <= tolerance_db) return steps;
   }
-  return k_max;
+  return most;
+}
+
+/// The table's rate that is nearest to fs by their ratio, so that half of a rate is as far as twice of it.
+int nearest_rate(double fs) noexcept {
+  const auto distance = [fs](int rate) { return std::fabs(std::log(fs / kSubstepTableRatesHz[rate])); };
+  int nearest = 0;
+  for (int rate = 1; rate < kSubstepTableRates; ++rate)
+    if (distance(rate) < distance(nearest)) nearest = rate;
+  return nearest;
 }
 
 }  // namespace
 
+/// Compares with each of the four.
+int substep_table_rate(double fs) noexcept {
+  for (int rate = 0; rate < kSubstepTableRates; ++rate)
+    if (std::fabs(fs - kSubstepTableRatesHz[rate]) <= kSameRate * kSubstepTableRatesHz[rate]) return rate;
+  return -1;
+}
+
+/// The table's entry as it stands, or a NaN for one it does not have.
+double substep_error_db(int midi_note, double fs, int substeps) noexcept {
+  const int rate = substep_table_rate(fs);
+  const int row = row_of(midi_note);
+  const bool stored = rate >= 0 && row >= 0 && substeps >= 1 && substeps <= kSubstepTableKMax;
+  return stored ? static_cast<double>(kSubstepTableErrorDb[rate][row][substeps - 1])
+                : std::numeric_limits<double>::quiet_NaN();
+}
+
+/// Looks the key up at the table's own rates, and works from the nearest one at any other.
 int substep_count(int midi_note, double fs, double e_tol_db, int k_max) noexcept {
-  k_max = k_max < 1 ? 1 : (k_max > kSubstepTableKMax ? kSubstepTableKMax : k_max);
-  const int n = midi_note - kSubstepTableFirstNote;
-  if (n < 0 || n >= kSubstepTableNotes || !(fs > 0.0)) return 1;
-  int r = substep_table_rate(fs);
-  if (r >= 0) return select(r, n, e_tol_db, k_max);
-  // The nearest table rate in ratio, keeping its sub-step rate K_r r.
-  r = 0;
-  for (int i = 1; i < kSubstepTableRates; ++i)
-    if (std::fabs(std::log(fs / kSubstepTableRatesHz[i])) < std::fabs(std::log(fs / kSubstepTableRatesHz[r])))
-      r = i;
-  const int kr = select(r, n, e_tol_db, kSubstepTableKMax);
-  const double k = std::ceil(kr * kSubstepTableRatesHz[r] / fs - 1e-9);
-  return k < 1.0 ? 1 : (k > k_max ? k_max : static_cast<int>(k));
+  const int most = std::clamp(k_max, 1, kSubstepTableKMax);
+  const int row = row_of(midi_note);
+  if (row < 0 || !(fs > 0.0)) return 1;
+  if (const int rate = substep_table_rate(fs); rate >= 0) return fewest_steps(rate, row, e_tol_db, most);
+
+  // A rate that the table does not have. What the contact feels is how many steps it gets in a second, so the
+  // key gets as many as at the nearest rate, or a few more: steps in a sample are whole. The 1e-9 keeps
+  // rounding from adding one where the quotient is a whole number.
+  const int nearest = nearest_rate(fs);
+  const int steps_there = fewest_steps(nearest, row, e_tol_db, kSubstepTableKMax);
+  const double steps_here = std::ceil(steps_there * kSubstepTableRatesHz[nearest] / fs - 1e-9);
+  return static_cast<int>(std::clamp(steps_here, 1.0, static_cast<double>(most)));
 }
 
 }  // namespace bdsm
