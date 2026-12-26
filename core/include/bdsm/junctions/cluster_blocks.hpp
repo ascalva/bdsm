@@ -1,9 +1,10 @@
 #pragma once
-// -- Junctions / ClusterBlocks: strings and bridge while nothing strikes, 16 samples at a time --------------
+// -- Junctions / ClusterBlocks: strings, hammers and bridge, 16 samples at a time ---------------------------
 // OBJECT:    a second way through the samples of a cluster whose strings all hang on one body: each string is
-//            visited once in a block of B samples, and in between only the bridge goes on sample by sample.
-//            It takes the motion over from the cluster, carries it on for as long as every hammer rests,
-//            under dampers that may move, and gives it back at any sample.
+//            visited once in a block of B samples, and in between only the bridge goes on sample by sample,
+//            with the keys whose hammers are near their strings. It takes the motion over from the cluster,
+//            carries it on under dampers that move and hammers that strike at any sample, and gives it back
+//            at any sample.
 // INVARIANT: the step is the cluster's own, the same equations at every sample, rounded in another order: no
 //            string is felt late by the bridge, and no move of the bridge by a string; a string's end moves
 //            with its row of the bridge exactly (it is given the differences of the row's speeds); every sum
@@ -11,15 +12,15 @@
 //            takes, nor on who asks or audits meanwhile; the audio path neither allocates nor locks nor calls
 //            the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_cluster_blocks.cpp (the accuracy gate against the step with 32 digits, on pianos,
-//            under dampers that rest and that move; the energy balance of every audited sample, and string by
-//            string; the same bits for calls of any length, asked, audited or not; to and fro between both
-//            forms, at any sample; what init refuses); structural (move() is the board's own difference of
-//            speeds); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the
-//            compiler has it.
+//            under dampers that rest and that move, with hammers thrown at any sample; the energy balance of
+//            every audited sample, string by string and key by key; the same bits for calls of any length,
+//            asked, audited or not; to and fro between both forms, at any sample; what init refuses);
+//            structural (move() is the board's own difference of speeds); static: BDSM_NONBLOCKING, by
+//            -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0017 3 and Appendix A (why blocks, what may happen in one, the derivations); cluster.hpp
 //            (the step; its overview's step 2 is the bridge's solution); resonators/block_tables.hpp and
-//            junctions/block_damper.hpp (a string's tables); assemblies/board_blocks.hpp (the body's);
-//            assemblies/piano.hpp (who goes in blocks, and when).
+//            junctions/block_damper.hpp (a string's tables); junctions/block_key.hpp (a struck key);
+//            assemblies/board_blocks.hpp (the body's); assemblies/piano.hpp (who goes in blocks, and when).
 //
 // Why. A piano has some 20,000 partials in 472 strings. The step visits every one of them in every sample,
 // 48,000 times a second, and most of the time goes into fetching their numbers from memory. But for most of
@@ -34,26 +35,30 @@
 //   d = a + Y e                      a: by how much the row's speed changes if no string pulls;
 //                                    Y: by how much per force on each row, within the sample
 //   e = -(Z d + R)                   Z: the strings' answer to the very move, of all strings on the row
-//   R = K (u + h v) + p + sum h_l d_l
+//   R = K (u + h v) + p + sum h_l d_l + s
 //        K  their ends' stiffness, the sum over the row's strings of w^2 K_bb
 //        p  what their partials push if the row keeps the speed that it had at the block's start
 //        h_l d_l  what they push now because of the row's move l samples ago in this block
+//        s  what the partials of strings push whose hammer is near, all of it: those are in neither of the
+//           two sums before ("Hammers", below)
 //
 // That is the cluster's own system (cluster.hpp, "The host elimination"), with the free reaction R put
 // together in another way, and the cluster's matrix M Y, M = (I + Y Z)^-1, solves it: d = a - M Y (Z a + R).
 // The matrix belongs to the plan: since every damper keeps its touches (ADR-0016), none of them is in Z.
 //
 //   p(m), m = 0 .. B - 1    each string's head, added up over the row's strings
-//   h_l, l = 1 .. B - 1     each string's answers, added up likewise: they change with the dampers only
+//   h_l, l = 1 .. B - 1     each string's answers, added up likewise: they change only when a damper moves or
+//                           a string goes over to its hammer or comes back
 //
 // One block:
 //
 //   strings   every string: the last block's moves into its state (the tail), then what it will push in this
 //             block (the head). One visit to its numbers. The strings of a row go in pieces, each with sums
 //             of its own, which the row then adds up in their order: so any thread could take any piece.
-//   bridge    B times: a from the body, R by the short sum, d by the matrix, e to the body, which moves; its
-//             rows' moves are kept for the next visit. The body runs in blocks of its own length, a divisor
-//             of B: for few modes shorter blocks cost less (board_blocks.hpp, "What it costs").
+//   bridge    B times: s from the struck keys, a from the body, R by the short sum, d by the matrix, e to the
+//             body, which moves; its rows' moves are kept for the next visit. The body runs in blocks of its
+//             own length, a divisor of B: for few modes shorter blocks cost less (board_blocks.hpp, "What it
+//             costs").
 //   after     after every sample whatever listens: the microphones, the network behind the board.
 //
 // run(n) takes n samples, whatever n is: the bridge goes on from where the last call left it, and wherever a
@@ -69,16 +74,38 @@
 // the step's price for the strings that are asked for; and how the motion is given back in the middle of a
 // block (stop()).
 //
-// In and out. enter() reads every string's partials from its bank, as seen from its end, and the body's
-// modes; leave() writes them back, puts the strings' ends on the bridge (Cluster::sync_boundaries) and tells
-// each hammer's felt how far from its string it now is. That distance changes with the string's motion, and
-// nobody follows it in here: the distance less the parts' places is the same number at both ends of the stay.
+// Hammers. A string whose hammer is near cannot run ahead: how hard the felt pushes depends on where the
+// string is under it at that moment. But only its key has to be followed, and that on some hundred numbers
+// (block_key.hpp). So a string has a third kind of table (SpineString, in its key's BlockKey), and while it
+// goes by that one, its key works out in every sample, before the bridge is solved, what hammer and strings
+// do to each other and all that the strings' partials push on their rows. That is s. No move of the bridge
+// reaches a felt within the sample in which it happens (ADR-0016), so every key is solved by itself, and the
+// bridge's matrix knows nothing of hammers.
 //
-// What must be at rest. Everything else that a cluster can hold: each hammer (its bank stands still), each
-// felt (open), known efforts and staged changes of strings (none). Then nothing but the bridge touches a
-// string, or a damper that lies on it. enter() asks for all of it but the felts: that they are open and stay
-// open is the caller's to know. (The piano holds a caught hammer out of its strings' reach.) While the motion
-// is in here, nobody may step the cluster.
+//   strike()   At a block's edge: the hammer's strings go over with the next block. Inside one, at sample n:
+//              the key takes their states as they stood at the block's start, goes through the samples 0 to
+//              n - 1 again on its few numbers with the moves that the bridge has made, and is there; what
+//              their heads and their answers had added to the row's sums is taken off from sample n on. No
+//              other string notices. The key's dampers lift with the throw.
+//   a sample   the key's small steps, its push into s; the bridge; the bridge's moves back to the key
+//   clear(),   Hammer and strings have parted: whoever plays catches the hammer then. Its strings stay with
+//   hold()     the key to the end of the block and go back among the others with the next: into the tables
+//              without a damper, and from there, if the damper lies on them, into its own in the same visit.
+//
+// How far a resting hammer is from its strings changes with the strings' motion, and nobody follows it: the
+// felt's distance less what the parts' places make of it is a number that stays (Felt::gap), and from it a
+// strike finds the distance when it is needed.
+//
+// In and out. enter() reads every string's partials from its bank, as seen from its end, the body's modes,
+// the felts' distances and the hammers that are in flight; leave() writes all of it back and puts the
+// strings' ends on the bridge (Cluster::sync_boundaries).
+//
+// What may move. The body, the strings, and each hammer that can strike in here: a body of one mode without a
+// spring, free to fly, with a felt on one to three strings that move in two directions each, all struck at
+// the same place, which keep the touches there (read_hammer). Everything else that a cluster can hold has to
+// be at rest: other banks, known efforts, staged changes of strings; enter() refuses while it is not. Of a
+// hammer that cannot strike in here enter() asks that it stands still, and that its felt is open and stays
+// open is the caller's to know. While the motion is in here, nobody may step the cluster.
 //
 // Dampers. A string under its damper has tables of its own (BlockDampedString), which hold the felt's answer
 // as well; lifted, it goes as a free one. enter() reads which of the two it is and how hard the felt presses.
@@ -96,16 +123,19 @@
 //
 // The audit, run<true>(). Every string walks, and after each sample the books say what the step's own would:
 // the energy before and after against what partials, felts and body lost. Beside that every string must
-// balance by itself; what the strings push one by one must be what the bridge was solved with; and where a
-// block ends, the walks' state must be the tails' (ClusterBlocksAudit).
+// balance by itself, or with its hammer and its key's other strings if they are struck; what the strings push
+// one by one must be what the bridge was solved with; and where a block ends, the walks' state must be the
+// tails' (ClusterBlocksAudit).
 //
 // What it costs (2026-12-25, Apple M2 Pro, one core, the whole piano at 48 kHz, us a sample): the strings 8.4
 // with every damper up and 22.3 with every damper down, the bridge with the simplified board 1.0; sample by
-// sample the step takes 41 and 51.
+// sample the step takes 41 and 51. Ten keys struck at once, C2 to E5, take 5 to 7 more for as long as their
+// hammers are near.
 //
-// Not here: a string that a hammer strikes (junctions/block_key.hpp, ADR-0017's step 6b); sleep (whoever
-// plays decides it, at a tick, from energy()); the threads (its step 8); more than one host body, and linear
-// junctions, which no cluster with strings in blocks has.
+// Not here: what a blow does (block_key.hpp), how fast a hammer is thrown and when it is caught (whoever
+// plays); sleep (whoever plays decides it, at a tick, from energy()); the threads (ADR-0017's step 8); loud
+// strings, whose partials feel each other (ADR-0006); more than one host body, and linear junctions, which no
+// cluster with strings in blocks has.
 
 #include <algorithm>
 #include <array>
@@ -196,9 +226,9 @@ struct ClusterBlocksAudit {
 /// The strings and the bridge of one cluster in blocks of B samples: the overview at the top of this file.
 ///
 /// Life cycle: init at plan time, from a prepared cluster and its body in blocks; then enter(), any number of
-/// run() with set_damper() and queries in between, leave(), and again. Both the cluster and the body must
-/// outlive it, as must the arena: it owns no memory. After a change of the plan's constants (a string
-/// retuned, a weight) init it again. One thread at a time; everything but init is real-time safe.
+/// run() with set_damper(), strike(), hold() and queries in between, leave(), and again. Both the cluster
+/// and the body must outlive it, as must the arena: it owns no memory. After a change of the plan's constants
+/// (a string retuned, a weight) init it again. One thread at a time; everything but init is real-time safe.
 template <class T, class Body, int B>
 class ClusterBlocks {
   static_assert(BodyInBlocks<Body, T>);
