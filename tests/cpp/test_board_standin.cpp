@@ -8,6 +8,7 @@
 #include <memory>
 #include <random>
 #include <set>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -608,33 +609,46 @@ TEST_CASE("board description: storage, regeneration and validation", "[board]") 
   bdsm::BoardStandin d2;
   CHECK(bdsm::board_standin_alloc(spec, tiny, d2) == bdsm::Status::out_of_memory);
 
-  auto bad = [](auto mutate) {
+  // A field that no board can have: refused, the refusal names it, and no memory is asked for.
+  REQUIRE(bdsm::invalid_field(bdsm::default_board_standin()) == nullptr);
+  const auto refused = [](const char* name, auto edit) {
     bdsm::BoardStandinSpec s = bdsm::default_board_standin();
-    mutate(s);
-    return bdsm::validate(s) == bdsm::Status::invalid_argument && bdsm::board_standin_bytes(s) == 0;
+    edit(s);
+    INFO(name);
+    const char* const field = bdsm::invalid_field(s);
+    REQUIRE(field != nullptr);
+    CHECK(std::string_view(field) == name);
+    CHECK(bdsm::validate(s) == bdsm::Status::invalid_argument);
+    CHECK(bdsm::board_standin_bytes(s) == 0);
   };
-  CHECK(bad([](auto& s) { s.bridges.bass_segments = 0; }));
-  CHECK(bad([](auto& s) { s.bridges.treble_segments = 11; }));                             // 17 segments
-  CHECK(bad([](auto& s) { s.bridges.bass_segments = std::numeric_limits<int>::max(); }));  // no overflow
-  CHECK(bad([](auto& s) { s.bridges.treble_segments = std::numeric_limits<int>::max(); }));
-  CHECK(bad([](auto& s) { s.bridges.first_treble_note = 22; }));
-  CHECK(bad([](auto& s) { s.bridges.first_treble_note = 108; }));
-  CHECK(bad([](auto& s) { s.bridges.margin_m = 0.8; }));
-  CHECK(bad([](auto& s) { s.bridges.bass_lever_m = -0.01; }));
-  CHECK(bad([](auto& s) { s.bridges.string_dir_x = 0.9; }));
-  CHECK(bad([](auto& s) { s.bridges.key_length_m[5] = 0.0; }));
-  CHECK(bad([](auto& s) { s.bridges.key_strings[5] = 4; }));
-  CHECK(bad([](auto& s) { s.mic_count = 0; }));
-  CHECK(bad([](auto& s) { s.mics[1].z_m = 0.0; }));
-  CHECK(bad([](auto& s) { s.sound_speed_m_s = 0.0; }));
-  CHECK(bad([](auto& s) { s.plate.thickness_m = -0.009; }));
-  CHECK(bad([](auto& s) {
-    for (double& l : s.bridges.key_length_m) l = 1.0;
-  }));
+  const int most = std::numeric_limits<int>::max();  // two of these must not overflow into a small sum
+  refused("plate", [](auto& s) { s.plate.thickness_m = -0.009; });
+  refused("bass_segments", [](auto& s) { s.bridges.bass_segments = 0; });
+  refused("treble_segments", [](auto& s) { s.bridges.treble_segments = 0; });
+  refused("treble_segments", [](auto& s) { s.bridges.treble_segments = 11; });  // 17 on both bridges
+  refused("treble_segments", [&](auto& s) { s.bridges.bass_segments = most; });
+  refused("treble_segments", [&](auto& s) { s.bridges.treble_segments = most; });
+  refused("treble_segments", [&](auto& s) { s.bridges.bass_segments = s.bridges.treble_segments = most; });
+  refused("first_treble_note", [](auto& s) { s.bridges.first_treble_note = 22; });
+  refused("first_treble_note", [](auto& s) { s.bridges.first_treble_note = 108; });
+  refused("margin_m", [](auto& s) { s.bridges.margin_m = 0.8; });
+  refused("bass_lever_m", [](auto& s) { s.bridges.bass_lever_m = -0.01; });
+  refused("treble_lever_m", [](auto& s) { s.bridges.treble_lever_m = std::nan(""); });
+  refused("rocking_scale", [](auto& s) { s.bridges.rocking_scale = -1.0; });
+  refused("string_dir", [](auto& s) { s.bridges.string_dir_x = 0.9; });
+  refused("key_length_m", [](auto& s) { s.bridges.key_length_m[5] = 0.0; });
+  refused("key_length_m", [](auto& s) {  // all alike: no telling where along x a string lands
+    for (double& length : s.bridges.key_length_m) length = 1.0;
+  });
+  refused("key_strings", [](auto& s) { s.bridges.key_strings[5] = 4; });
+  refused("mic_count", [](auto& s) { s.mic_count = 0; });
+  refused("mics", [](auto& s) { s.mics[1].z_m = 0.0; });
+  refused("air_density_kg_m3", [](auto& s) { s.air_density_kg_m3 = 0.0; });
+  refused("sound_speed_m_s", [](auto& s) { s.sound_speed_m_s = 0.0; });
   // Equal arcs leave a segment with no key when a bridge's keys cannot fill its segments: 2 bass
   // keys on 6 segments, 2 treble keys on 10.
-  CHECK(bad([](auto& s) { s.bridges.first_treble_note = 23; }));
-  CHECK(bad([](auto& s) { s.bridges.first_treble_note = 107; }));
+  refused("bass_segments", [](auto& s) { s.bridges.first_treble_note = 23; });
+  refused("treble_segments", [](auto& s) { s.bridges.first_treble_note = 107; });
   // Every layout validate() accepts gives every segment at least one key: consecutive keys,
   // bass bridge first, first_note..last_note a non-empty range.
   int accepted = 0;
