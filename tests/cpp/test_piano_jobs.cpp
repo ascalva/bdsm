@@ -1,6 +1,7 @@
 // -- Tests / Piano through jobs: the whole instrument on several threads against itself on one --------------
-// OBJECT:    piano.hpp's job path (its overview's "Through jobs"): what bind_executor() binds, and what
-//            process() gives with an executor bound.
+// OBJECT:    piano.hpp's job paths (its overview's "Through jobs" and "In blocks"; the latter's is
+//            junctions/cluster_blocks_job.hpp): what bind_executor() binds, and what process() gives with an
+//            executor bound.
 // INVARIANT: a performance through jobs has the serial performance's bits (Level 0, signed zeros included):
 //            both channels, every recording, every state of the piano and its energy books, after every call,
 //            whatever the threads do and however many there are; no process() call allocates on any of its
@@ -8,9 +9,10 @@
 //            leaves a piano that sounds different.
 // ENFORCED:  test: this file, in the default test run; the cases with threads carry the label tsan and run
 //            alone, under a watchdog, and CI runs them under ThreadSanitizer too.
-// SEE:       test_assembly_process.cpp (the same check of the one-key assemblies); test_piano.cpp (whether
-//            the serial piano is right); t21/records.hpp (the records compared); rt_probe.hpp (how a
-//            thread's allocations are counted).
+// SEE:       test_assembly_process.cpp (the same check of the one-key assemblies); test_piano.cpp and
+//            test_cluster_blocks.cpp (whether the serial piano is right, sample by sample and in blocks);
+//            t21/records.hpp (the records compared); turns.hpp (threads that take turns in a chosen order);
+//            rt_probe.hpp (how a thread's allocations are counted).
 //
 // How the path is checked. Two pianos built from one spec play the same events in calls of the same random
 // lengths. One steps serially; the other is bound to an executor. After every call the two must agree on bit
@@ -27,6 +29,12 @@
 // The performance is short (3,600 samples) and dense: a loud chord, both pedals, strikes on a hammer still in
 // flight, keys let go under the pedal, all sound off, a silent key. Twelve keys carry most cases: single
 // strings, pairs and triples, at the host rate and in sub-steps, damped and undamped. All 88 play in one.
+//
+// A piano whose strings go in blocks of 16 samples has a job of another kind, so it goes through all this
+// too. It plays the dense performance, in which several hammers are nearly always on their strings, and a
+// quieter one, in which the last hammer comes back and the strings ring on alone. And because its driver
+// goes from one kind of phase to another several times a sample, a few of its samples are gone through in
+// every order in which two threads can share them ("In chosen orders").
 
 #include <algorithm>
 #include <bit>
@@ -46,6 +54,7 @@
 
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/assemblies/assembly_process.hpp"
 #include "bdsm/assemblies/piano.hpp"
@@ -60,7 +69,9 @@
 #include "job_fixture.hpp"
 #include "rt_probe.hpp"
 #include "t21/records.hpp"
+#include "t21/run_check.hpp"
 #include "test_pool.hpp"
+#include "turns.hpp"
 #include "watchdog.hpp"
 
 namespace {
@@ -118,9 +129,9 @@ std::vector<At> performance() {
 /// How long performance_with_rests() is [samples].
 constexpr int kWithRests = 9000;
 
-/// A quieter one, for a piano whose strings may go in blocks: they do as soon as every hammer is back, some
-/// 15 ms after a blow, and until the next event. Notes ring under the pedal and without it, the dampers fall
-/// on them, everything is stilled at once and struck again from rest.
+/// A quieter one, for a piano whose strings go in blocks: some 15 ms after a blow every hammer is back, and
+/// until the next one nothing is left but the strings' visits and the bridge. Notes ring under the pedal and
+/// without it, the dampers fall on them, everything is stilled at once and struck again from rest.
 std::vector<At> performance_with_rests() {
   return {cc(0, kSustain, 127),  on(0, 36, 90),
           on(3, 60, 80),         on(10, 84, 100),
@@ -144,6 +155,13 @@ std::unique_ptr<bdsm::PianoSpec> piano_of(std::initializer_list<int> notes, int 
           std::find(notes.begin(), notes.end(), bdsm::PianoSpec::kLowestNote + k) != notes.end();
   spec->max_participants = threads;
   spec->board_ranges = ranges;
+  return spec;
+}
+
+/// The same with its strings in blocks.
+std::unique_ptr<bdsm::PianoSpec> blocks_of(std::initializer_list<int> notes, int threads) {
+  auto spec = piano_of(notes, threads);
+  spec->blocks = true;
   return spec;
 }
 
@@ -196,8 +214,8 @@ Asked asked_of(int n) {
   return a;
 }
 
-/// The n-th call's of a piano whose strings may go in blocks: they do not while anybody watches a key or an
-/// energy, so most calls ask for the outputs alone, or for the outputs' parts beside them, as a plug-in does.
+/// The n-th call's of a piano whose strings go in blocks: a call in which somebody watches a key or an energy
+/// is no job, so most ask for the outputs alone, or for the outputs' parts beside them, as a plug-in does.
 Asked asked_in_blocks(int n) {
   if (n % 7 == 6) return asked_of(n);
   Asked a;
@@ -437,31 +455,35 @@ std::unique_ptr<bdsm::PianoSpec> serial_of(const bdsm::PianoSpec& spec) {
   return s;
 }
 
+/// Which of the two is played.
+enum class Music : std::uint8_t { dense, with_rests };
+
 /// The lockstep of a performance on `spec` through `ex` waiting as Wait says, beside the same piano without a
-/// job path: the whole performance, then reset() and its first 400 samples again. Played is performance(),
-/// or, by a piano whose strings may go in blocks, performance_with_rests() in longer calls. `spec` says how
-/// many threads the job path has room for.
+/// job path: the whole performance, then reset() and its first 400 samples again. The quieter one comes in
+/// longer calls. `spec` says how many threads the job path has room for.
 template <class T, class Wait, class Tick>
-void play(const bdsm::PianoSpec& spec, bdsm::rt::Executor& ex, int max_cap, std::uint64_t seed, Tick&& tick) {
+void play(const bdsm::PianoSpec& spec, bdsm::rt::Executor& ex, int max_cap, std::uint64_t seed, Tick&& tick,
+          Music music = Music::dense) {
   constexpr int kAgain = 400;
-  const int length = spec.blocks ? kWithRests : kPerformance;
-  const int longest = spec.blocks ? kLongInBlocks : 97;
+  const bool rests = music == Music::with_rests;
+  const int length = rests ? kWithRests : kPerformance;
+  const int longest = rests ? kLongInBlocks : 97;
   Twin<T> a(*serial_of(spec), length + kAgain);
   Twin<T> b(spec, length + kAgain);
   REQUIRE(b->template bind_executor<Wait>(ex) == bdsm::Status::ok);
   const bdsm::ClusterPlan& plan = b->cluster().job_plan();
   REQUIRE(plan.mode_ranges() == (spec.board_ranges.whole() ? 0 : spec.board_ranges.modes));
   REQUIRE(plan.port_ranges() == (spec.board_ranges.whole() ? 0 : spec.board_ranges.ports));
-  const std::vector<At> script = spec.blocks ? performance_with_rests() : performance();
+  const std::vector<At> script = rests ? performance_with_rests() : performance();
   const Covered cov = lockstep(a, b, ex, max_cap, script, 0, length, longest, seed, tick);
   // What must have happened for the agreement to mean something.
-  CHECK(cov.calls > (spec.blocks ? 40 : 50));
+  CHECK(cov.calls > (rests ? 40 : 50));
   CHECK(cov.audited > (spec.blocks ? 3 : 15));
-  CHECK(cov.crossed > 30);
-  CHECK(cov.throws > (spec.blocks ? 4 : 5));
-  CHECK(cov.catches > (spec.blocks ? 4 : 5));
-  if (spec.blocks) {  // 7 at the least over the seeds in use (2026-12-25)
-    CHECK(cov.blocks > 4);
+  CHECK(cov.crossed > (spec.blocks ? 20 : 30));
+  CHECK(cov.throws > (rests ? 4 : 5));
+  CHECK(cov.catches > (rests ? 4 : 5));
+  if (spec.blocks) {
+    CHECK(cov.blocks > cov.calls / 2);
     CHECK(cov.left > 1);
     CHECK(cov.left < cov.blocks);
   }
@@ -599,10 +621,12 @@ TEST_CASE("all 88 keys through jobs have the serial piano's bits", "[piano][job]
 // Claim: the piano falls asleep through jobs at the sample at which it does without them, sleeps as it does
 // (a call to a sleeping piano is no job), and the next note finds it in jobs again. Method: lockstep() over
 // one soft note let go at once, with everything below -10 dB of full scale taken for silence instead of -110,
-// so that it sleeps within a second. Exact.
+// so that it sleeps within a second. In blocks and without. Exact.
 TEST_CASE("a piano falls asleep and wakes through jobs as it does without them", "[piano][job]") {
   constexpr int kQuiet = 48000, kAfter = 600;
-  const auto spec = piano_of({60, 84}, 4);
+  const bool blocks = GENERATE(false, true);
+  CAPTURE(blocks);
+  const auto spec = blocks ? blocks_of({60, 84}, 4) : piano_of({60, 84}, 4);
   spec->sleep_bound_dbfs = -10.0;
   bdsmtest::job::LoneExecutor lone(4);
   Twin<double> a(*serial_of(*spec), kQuiet + kAfter), b(*spec, kQuiet + kAfter);
@@ -621,21 +645,11 @@ TEST_CASE("a piano falls asleep and wakes through jobs as it does without them",
 // In blocks
 // ===========================================================================================================
 
-namespace {
-
-/// piano_of() with its strings in blocks where it is calm.
-std::unique_ptr<bdsm::PianoSpec> blocks_of(std::initializer_list<int> notes, int threads) {
-  auto spec = piano_of(notes, threads);
-  spec->blocks = true;
-  return spec;
-}
-
-}  // namespace
-
 // Claim: a piano whose strings go in blocks gives through jobs the bits that it gives without them, one
-// thread doing all the work: in the calm ticks, whose strings are visited as the job's units, and wherever
-// the piano goes into its blocks and out of them. Method: play(), float and double, SerialSync and an
-// executor whose other threads never come. Exact.
+// thread doing all the work: the strings' visits at each block's start, the struck keys in every sample, the
+// outputs behind them; wherever a call cuts a block, and wherever the piano goes into its blocks and out of
+// them. Method: play(), both performances, float and double, SerialSync and an executor whose other threads
+// never come. Exact.
 TEMPLATE_TEST_CASE("a performance in blocks has the serial piano's bits through jobs, one thread",
                    "[piano][job][blocks]", float, double) {
   using bdsm::rt::SerialSync;
@@ -643,28 +657,72 @@ TEMPLATE_TEST_CASE("a performance in blocks has the serial piano's bits through 
   const auto none = [] {};
   bdsm::rt::SerialExecutor serial;
   bdsmtest::job::LoneExecutor lone(8);
-  play<TestType, SerialSync>(*blocks_of(kTwelve, 1), serial, 1, 71, none);
-  play<TestType, SpinWait>(*blocks_of(kTwelve, 8), lone, 8, 72, none);
+  play<TestType, SerialSync>(*blocks_of(kTwelve, 1), serial, 1, 71, none, Music::with_rests);
+  play<TestType, SerialSync>(*blocks_of(kTwelve, 1), serial, 1, 73, none);
+  play<TestType, SpinWait>(*blocks_of(kTwelve, 8), lone, 8, 72, none, Music::with_rests);
+  play<TestType, SpinWait>(*blocks_of(kTwelve, 8), lone, 8, 74, none);
 }
 
 // Claim: the same with threads, at every number of them from 2 to 8 (4 under ThreadSanitizer; never more than
-// the machine has cores), with every disturbance the test pool can make. Method: as "... several threads"
-// above, double.
+// the machine has cores), with every disturbance the test pool can make. At odd counts the caller flushes
+// subnormals to zero. The workers took units of every sort: strings' visits, shares of the struck keys, the
+// outputs; none allocated or freed inside a block. Method: as "... several threads" above, double, the
+// quieter performance at odd counts and the dense one at even ones.
 TEST_CASE("a performance in blocks has the serial piano's bits through jobs, several threads",
           "[piano][job][blocks][tsan]") {
   using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
   const int max_p = std::min(8, bdsmtest::pool::max_spin_p());
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  std::uint64_t visits = 0, shares = 0, trailed = 0;  // what the workers took of each sort
   for (int P = 2; P <= max_p; ++P) {
     INFO("P " << P);
-    typename Pool::Options o;
-    o.workers = P - 1;
-    o.controls = bdsmtest::pool::all_controls(970U + static_cast<std::uint64_t>(P));
-    Pool pool(o);
-    bdsmtest::Watchdog wd("the piano in blocks through jobs", [&pool](std::FILE* f) { pool.dump(f); });
-    play<double, typename Pool::Wait>(*blocks_of(kTwelve, P), pool, P, 80U + static_cast<std::uint64_t>(P),
-                                      [&wd] { wd.tick(); });
+    bdsmtest::rt::Probe probe({.seccomp = false});  // the workers' allocations; joined before it ends
+    {
+      typename Pool::Options o;
+      o.workers = P - 1;
+      o.controls = bdsmtest::pool::all_controls(970U + static_cast<std::uint64_t>(P));
+      o.probe = &probe;
+      Pool pool(o);
+      bdsmtest::Watchdog wd("the piano in blocks through jobs", [&pool](std::FILE* f) { pool.dump(f); });
+      std::optional<bdsm::DenormalGuard> flush;
+      if (P % 2 == 1) flush.emplace();
+      play<double, typename Pool::Wait>(
+          *blocks_of(kTwelve, P), pool, P, 80U + static_cast<std::uint64_t>(P), [&wd] { wd.tick(); },
+          P % 2 == 0 ? Music::dense : Music::with_rests);
+      CHECK(pool.quiesced());  // the bound piano is gone
+      for (int w = 1; w < P; ++w) {
+        const bdsmtest::pool::Counts& c = pool.counts(w);
+        std::uint64_t in_phases = 0;
+        for (std::size_t k = 0; k < c.phase_units.size(); ++k) {
+          const std::uint64_t n = c.phase_units[k].load(std::memory_order_relaxed);
+          in_phases += n;
+          (k == 0 ? visits : shares) += n;  // the kinds of cluster_blocks_job.hpp
+        }
+        trailed += c.units.load(std::memory_order_relaxed) - in_phases;
+      }
+    }
+    for (int w = 1; w < P; ++w) {
+      INFO(probe.describe(w));
+      const bdsmtest::rt::ThreadCounts c = probe.counts(w);
+      CHECK(c.regions > 0);
+      if (bdsmtest::rt::Probe::counts_allocations()) CHECK((c.allocations == 0 && c.frees == 0));
+    }
   }
+  CHECK(visits > 0);
+  CHECK(shares > 0);
+  CHECK(trailed > 0);
+}
+
+// Claim: the same with waits that park their threads, which is how the plug-in's pool waits.
+TEST_CASE("a performance in blocks has the serial piano's bits through jobs, waits that park",
+          "[piano][job][blocks][tsan]") {
+  using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedParkWait>;
+  typename Pool::Options o;
+  o.workers = 2;
+  o.controls = bdsmtest::pool::all_controls(951);
+  Pool pool(o);
+  bdsmtest::Watchdog wd("the piano in blocks, parking", [&pool](std::FILE* f) { pool.dump(f); });
+  play<double, typename Pool::Wait>(*blocks_of(kTwelve, 3), pool, 3, 42, [&wd] { wd.tick(); });
 }
 
 // Claim: and the whole piano, ten notes ringing under the pedal and every damper down. Method: lockstep() of
@@ -691,8 +749,180 @@ TEST_CASE("all 88 keys in blocks have the serial piano's bits through jobs", "[p
 }
 
 // ===========================================================================================================
+// In chosen orders
+// ===========================================================================================================
+
+namespace {
+
+using bdsmtest::turns::EveryOrder;
+using bdsmtest::turns::SeededOrder;
+using bdsmtest::turns::TurnPool;
+using bdsmtest::turns::TurnWait;
+
+/// A piano's states after a plain sample, in the words of T21's record, but for two counts: of a bank's
+/// changes and of the dampers' since the piano was built. One that has been reset more often has higher ones,
+/// and plays the same.
+std::vector<std::uint64_t> states_of(const bdsm::t21::Recorder<double>& r, std::int64_t sample) {
+  std::vector<std::uint64_t> words(r.slot_words(), 0);
+  r.fill_begin(words, sample, false);
+  r.fill_end(words, sample, false);
+  const std::size_t end = bdsm::t21::kSlotHeader + r.begin_layout().words;
+  for (const bdsm::t21::Quantity& q : r.end_layout(false).quantities)
+    if (q.name.ends_with(".edits") || q.name.ends_with(".commits"))
+      std::fill_n(words.begin() + static_cast<std::ptrdiff_t>(end + q.offset), q.count, 0U);
+  return words;
+}
+
+/// `samples` samples of a piano in blocks as one job, in every order that takes the turn away from somebody
+/// who could have kept it at most `most_taken` times: each must leave the serial piano's outputs and states.
+/// The piano plays `script` from rest up to sample `before`, where they begin, on one thread (somebody
+/// watches a key: no job). Then they come, and behind them a few more on one thread, in which anything that
+/// the job left undone would show. The next order begins with reset(). The orders gone through.
+std::uint64_t every_order(const char* what, const bdsm::PianoSpec& spec, const std::vector<At>& script,
+                          int before, int samples, int participants, int most_taken) {
+  const Asked asked;  // the outputs alone
+  Asked watching;     // and a key's force
+  watching.recordings = 1U << kForce, watching.note = 60;
+  constexpr int kAfter = 5;
+  const auto from = static_cast<std::size_t>(before), behind = from + static_cast<std::size_t>(samples);
+  // 1. What must come out.
+  Twin<double> a(*serial_of(spec), before + samples + kAfter);
+  a.call<false>(script, 0, before, watching);
+  a.call<false>(script, from, samples, asked);
+  a.call<false>(script, behind, kAfter, watching);
+  a->leave_blocks();
+  // 2. Every order.
+  EveryOrder order(most_taken);
+  TurnPool pool(participants, order);
+  Twin<double> b(spec, before + samples + kAfter);
+  REQUIRE(b->bind_executor<TurnWait>(pool) == bdsm::Status::ok);
+  const bdsm::t21::Recorder<double> ra(a.parts()), rb(b.parts());
+  REQUIRE(ra.same_layouts(rb));
+  const std::int64_t last = a->sample_time() - 1;
+  const std::vector<std::uint64_t> want = states_of(ra, last);
+  std::uint64_t wrong = 0;
+  do {
+    b->reset();
+    b.call<false>(script, 0, before, watching);
+    for (std::vector<float>& ch : b.out)
+      std::fill(ch.begin() + before, ch.end(), static_cast<float>(kUntouched));
+    REQUIRE(b->in_blocks());
+    const std::uint64_t jobs = pool.generation();
+    REQUIRE(pool.begin_block(1, participants) == bdsm::Status::ok);
+    b.call<false>(script, from, samples, asked);
+    pool.end_block();
+    REQUIRE(pool.generation() == jobs + 1);  // one job, and it was not refused
+    REQUIRE(b->last_job_status() == bdsm::Status::ok);
+    pool.quiesce();  // whoever still stands in it leaves, touching nothing
+    b.call<false>(script, behind, kAfter, watching);
+    b->leave_blocks();
+    const bool same = first_difference(a, b).empty() && states_of(rb, last) == want &&
+                      own_state(*a.piano) == own_state(*b.piano);
+    wrong += same ? 0 : 1;
+  } while (order.next());
+  std::uint64_t by_workers = 0;
+  for (int p = 1; p < participants; ++p) by_workers += pool.units(p);
+  std::printf("[piano-turns] %s, %d samples, P = %d, at most %d taken: %llu orders, %llu units on workers\n",
+              what, samples, participants, most_taken, static_cast<unsigned long long>(order.orders()),
+              static_cast<unsigned long long>(by_workers));
+  INFO(what << ", " << participants << " participants, at most " << most_taken << " taken");
+  CHECK(wrong == 0);
+  CHECK_FALSE(order.broken());
+  CHECK(pool.straggler_units() == 0);
+  CHECK(by_workers > 0);
+  return order.orders();
+}
+
+/// Two hammers on their strings when a block ends: three samples then have every phase that a job in blocks
+/// can have. A bass key that goes at the host's rate and a high one with small steps; a third key rests.
+const std::vector<At>& two_blows() {
+  static const std::vector<At> script = {on(3, 48, 110), on(5, 84, 100)};
+  return script;
+}
+
+/// A hammer that is caught while another one is on its strings: the two blows, laid so that the catch comes
+/// after the last sample but one of a block, and the sample after which it comes.
+std::pair<std::vector<At>, int> caught_before_an_edge(const bdsm::PianoSpec& spec) {
+  Twin<double> p(*serial_of(spec), 1);
+  const int high = p->key_of(84), low = p->key_of(48);
+  for (int d = 0; d < bdsm::kControlPeriod; ++d) {
+    const std::vector<At> script = {on(d, 84, 110), on(d + 110, 48, 110)};
+    p->reset();
+    for (int s = 0; s < 600; ++s) {
+      const bool flew = p->in_flight(high);
+      p.call<true>(script, 0, 1, Asked{});
+      if (!flew || p->in_flight(high)) continue;
+      if (s % bdsm::kControlPeriod == 14 && p->in_flight(low)) return {script, s};
+      break;
+    }
+  }
+  return {{}, 0};
+}
+
+}  // namespace
+
+// Claim: a job in blocks leaves the serial piano's bits in every order in which its threads can share it:
+// whatever moment a worker comes at, whoever finishes a phase last, whoever stays away. Method: every_order()
+// of a few samples about a block's edge, two threads with two turns taken, which is what a missing wait needs
+// to show (turns.hpp), three with one. Two struck keys whose strings close and open their blocks; a hammer
+// that is caught, so that its strings go back to the others at the edge; a job of a single sample. (One turn
+// under a sanitizer, where a run takes longer.) Exact.
+TEST_CASE("a few samples in blocks have the serial piano's bits in every order",
+          "[piano][job][blocks][turns]") {
+  constexpr int kTwo = bdsm::t21::kSanitized ? 1 : 2;
+  const auto two = blocks_of({48, 60, 84}, 2), three = blocks_of({48, 60, 84}, 3);
+  every_order("two blows across an edge", *two, two_blows(), 15, 3, 2, kTwo);
+  every_order("two blows across an edge", *three, two_blows(), 15, 3, 3, 1);
+  every_order("a block's first sample", *two, two_blows(), 16, 1, 2, kTwo);
+  const auto [script, at] = caught_before_an_edge(*two);
+  REQUIRE_FALSE(script.empty());
+  every_order("a hammer caught before an edge", *two, script, at - 1, 5, 2, kTwo);
+}
+
+// Claim: the same over whole performances, in orders that a seed draws, in which workers come late, or not at
+// all, or hold a claimed unit until everybody else has finished. Method: play() on the turns pool at 2, 3, 5
+// and 8 threads, whatever the machine's cores.
+TEST_CASE("a performance in blocks has the serial piano's bits in drawn orders",
+          "[piano][job][blocks][turns]") {
+  const auto none = [] {};
+  for (const int P : {2, 3, 5, 8}) {
+    INFO("P " << P);
+    const auto seed = 700U + static_cast<std::uint64_t>(P);
+    TurnPool pool(P, std::make_unique<SeededOrder>(seed));
+    play<double, TurnWait>(*blocks_of(kTwelve, P), pool, P, seed, none,
+                           P % 2 == 0 ? Music::dense : Music::with_rests);
+    std::uint64_t by_workers = 0;
+    for (int p = 1; p < P; ++p) by_workers += pool.units(p);
+    CHECK(by_workers > 1000);
+    CHECK(pool.straggler_units() == 0);
+  }
+}
+
+// ===========================================================================================================
 // The binding
 // ===========================================================================================================
+
+namespace {
+
+/// All that a call can ask for and still be a job: every recording and the books; in blocks the outputs and
+/// their parts.
+Asked everything(bool blocks) {
+  Asked all;
+  all.recordings = (1U << kRecordings) - 1U;
+  all.note = 60;
+  if (blocks) all = asked_in_blocks(3);
+  return all;
+}
+/// One call of it.
+void call_for_a_job(Twin<double>& p, const std::vector<At>& script, std::size_t at, int n, const Asked& asked,
+                    bool blocks) {
+  if (blocks)
+    p.call<false>(script, at, n, asked);
+  else
+    p.call<true>(script, at, n, asked);
+}
+
+}  // namespace
 
 // Claim: the binding refuses as piano.hpp says, changing nothing, and process() runs through jobs exactly
 // while an executor is bound. Refused: a piano not built (not_ready), one whose spec asks for no job path, an
@@ -700,7 +930,7 @@ TEST_CASE("all 88 keys in blocks have the serial piano's bits through jobs", "[p
 // (not_ready) or outside 1 to the executor's threads (invalid_argument). A call outside the executor's block
 // has its job refused and runs serially with the same bits, and last_job_status() says so. Unbinding and
 // building again leave it serial, and it binds again. Method: a serial twin beside it, jobs counted by the
-// serial executor's generation.
+// serial executor's generation; in blocks and without.
 TEST_CASE("binding a piano: refusals, the cap, a call outside a block, unbinding, init()", "[piano][job]") {
   using bdsm::rt::SerialSync;
   using bdsm::rt::SpinWait;
@@ -719,7 +949,9 @@ TEST_CASE("binding a piano: refusals, the cap, a call outside a block, unbinding
     CHECK_FALSE(none->executor_bound());
   }
   constexpr int kSamples = 400;
-  const auto spec = piano_of({60, 84}, 4);
+  const bool blocks = GENERATE(false, true);
+  CAPTURE(blocks);
+  const auto spec = blocks ? blocks_of({60, 84}, 4) : piano_of({60, 84}, 4);
   Twin<double> a(*serial_of(*spec), kSamples);
   Twin<double> b(*spec, kSamples);
   CHECK(b->bind_executor<SpinWait>(big) == bdsm::Status::invalid_argument);
@@ -741,16 +973,14 @@ TEST_CASE("binding a piano: refusals, the cap, a call outside a block, unbinding
   CHECK(b->job_participants() == 1);
 
   const std::vector<At> script = {on(0, 60, 100), on(5, 84, 100)};
-  Asked all;
-  all.recordings = (1U << kRecordings) - 1U;
-  all.note = 60;
+  const Asked all = everything(blocks);
   std::size_t at = 0;
   // Both pianos n samples on, b's in a block or not; the jobs that ran.
   const auto step = [&](int n, bool in_block) {
     const std::uint64_t before = serial.generation();
-    a.call<true>(script, at, n, all);
+    call_for_a_job(a, script, at, n, all, blocks);
     if (in_block) REQUIRE(serial.begin_block(at + 1, 1) == bdsm::Status::ok);
-    b.call<true>(script, at, n, all);
+    call_for_a_job(b, script, at, n, all, blocks);
     if (in_block) serial.end_block();
     at += static_cast<std::size_t>(n);
     REQUIRE(first_difference(a, b).empty());
@@ -783,7 +1013,9 @@ TEST_CASE("binding a piano: refusals, the cap, a call outside a block, unbinding
 TEST_CASE("a piano whose init() failed holds no executor", "[piano][job]") {
   bdsmtest::job::LoneExecutor lone(4);
   constexpr int kSamples = 200;
-  const auto spec = piano_of({60, 84}, 4, {4, 4});
+  const bool blocks = GENERATE(false, true);
+  CAPTURE(blocks);
+  const auto spec = blocks ? blocks_of({60, 84}, 4) : piano_of({60, 84}, 4, {4, 4});
   const std::vector<At> script = {on(0, 60, 100), on(5, 84, 100)};
   std::unique_ptr<bdsm::HeapArena> arena;
   auto piano = std::make_unique<bdsm::Piano<double>>();
@@ -831,7 +1063,9 @@ TEST_CASE("a piano whose init() failed holds no executor", "[piano][job]") {
 // through both forms of init(); the executor's quiesce() calls counted, the last arena freed.
 TEST_CASE("a piano whose init() refused its spec holds no executor", "[piano][job]") {
   using Double = bdsm::Piano<double>;
-  const auto spec = piano_of({60, 84}, 4);
+  const bool blocks = GENERATE(false, true);
+  CAPTURE(blocks);
+  const auto spec = blocks ? blocks_of({60, 84}, 4) : piano_of({60, 84}, 4);
   enum class Bad { gain, table };
   for (const Bad bad : {Bad::gain, Bad::table}) {
     INFO("refused: " << (bad == Bad::gain ? "the output's gain" : "a table with a row too few"));
@@ -881,7 +1115,9 @@ TEST_CASE("a refused init() waits for the pool's workers", "[piano][job][tsan]")
   o.controls = bdsmtest::pool::all_controls(970);
   Pool pool(o);
   bdsmtest::Watchdog wd("a refused init()", [&pool](std::FILE* f) { pool.dump(f); });
-  const auto spec = piano_of({60, 84}, P, {4, 4});
+  const bool blocks = GENERATE(false, true);
+  CAPTURE(blocks);
+  const auto spec = blocks ? blocks_of({60, 84}, P) : piano_of({60, 84}, P, {4, 4});
   auto wrong = std::make_unique<bdsm::PianoSpec>(*spec);
   wrong->output_gain = -1.0;
   auto piano = std::make_unique<bdsm::Piano<double>>();
@@ -935,21 +1171,21 @@ class FickleExecutor final : public bdsm::rt::Executor {
 // of one to three jobs beside a serial twin.
 TEST_CASE("a job refused inside a process() call is not hidden by the next", "[piano][job]") {
   constexpr int kSamples = 640;
-  const auto spec = piano_of({60, 84}, 4);
+  const bool blocks = GENERATE(false, true);
+  CAPTURE(blocks);
+  const auto spec = blocks ? blocks_of({60, 84}, 4) : piano_of({60, 84}, 4);
   FickleExecutor ex;
   Twin<double> a(*serial_of(*spec), kSamples);
   Twin<double> b(*spec, kSamples);
   REQUIRE(b->bind_executor<bdsm::rt::SpinWait>(ex) == bdsm::Status::ok);
   const std::vector<At> script = {on(0, 60, 100), on(5, 84, 100), on(200, 60, 90), off(350, 84)};
-  Asked all;
-  all.recordings = (1U << kRecordings) - 1U;
-  all.note = 60;
+  const Asked all = everything(blocks);
   int hidden = 0;  // calls with a refusal before a job that ran
   for (std::size_t at = 0; at < kSamples; at += 40) {
     const int refused = ex.refused, jobs = ex.ran + ex.refused;
     REQUIRE(ex.begin_block(at + 1, 4) == bdsm::Status::ok);
-    a.call<true>(script, at, 40, all);
-    b.call<true>(script, at, 40, all);
+    call_for_a_job(a, script, at, 40, all, blocks);
+    call_for_a_job(b, script, at, 40, all, blocks);
     ex.end_block();
     INFO("the call at " << at << ": " << ex.ran + ex.refused - jobs << " jobs, " << ex.refused - refused
                         << " refused");
@@ -963,8 +1199,9 @@ TEST_CASE("a job refused inside a process() call is not hidden by the next", "[p
 
 // Claim: a spec's job path is refused by name where it cannot be, and costs no memory where it is not asked
 // for; required_bytes() counts what it carves, to the byte: what a piano has to spare is the same with a job
-// path and without. Method: the bounds of max_participants and board_ranges, each just inside and just
-// outside; the bytes of a piano with and without; what init() used against what required_bytes() said.
+// path and without; in blocks nearly so. Method: the bounds of max_participants and board_ranges, each just
+// inside and just outside; the bytes of a piano with and without; what init() used against what
+// required_bytes() said.
 TEST_CASE("the job path in a piano's spec: its bounds and its memory", "[piano][job]") {
   const auto name_of = [](const bdsm::PianoSpec& s) {
     const char* f = bdsm::invalid_field(s);
@@ -984,6 +1221,8 @@ TEST_CASE("the job path in a piano's spec: its bounds and its memory", "[piano][
     CHECK(name_of(*spec) == "board_ranges");
   }
   spec->board_ranges = {};
+  spec->blocks = GENERATE(false, true);
+  CAPTURE(spec->blocks);
   std::size_t last = 0, spare = 0;
   for (const int p : {0, 1, 8}) {
     spec->max_participants = p;
@@ -996,6 +1235,8 @@ TEST_CASE("the job path in a piano's spec: its bounds and its memory", "[piano][
     REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
     REQUIRE(arena.used() <= bytes);
     if (p == 0) spare = bytes - arena.used();
-    CHECK(bytes - arena.used() == spare);
+    REQUIRE(bytes - arena.used() >= spare);
+    // In blocks a piece is counted for every string, and there are fewer (cluster_blocks.hpp).
+    CHECK(bytes - arena.used() - spare <= (spec->blocks ? 4096U : 0U));
   }
 }

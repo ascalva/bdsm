@@ -531,7 +531,10 @@ class Piano {
   Status bind_executor(rt::Executor& executor) noexcept {
     if (!ready_) return Status::not_ready;
     if (const Status s = bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_); s != Status::ok) return s;
-    return blocks_.ready() ? block_jobs_.template bind<Wait>(executor) : Status::ok;
+    if (!blocks_.ready()) return Status::ok;
+    const Status s = block_jobs_.template bind<Wait>(executor);
+    if (s != Status::ok) unbind_executor();  // both or none
+    return s;
   }
   /// process() steps serially again. Waits until the executor's workers have left the last job.
   void unbind_executor() noexcept {
@@ -982,8 +985,9 @@ class Piano {
   /// carved again, or the arena of the last init() go.
   void give_up() noexcept {
     ready_ = false;
-    blocks_.release();
     unbind_executor();
+    block_jobs_.reset();
+    blocks_.release();
     jobs_ = AssemblyJobs{};
   }
   /// init()'s last part, on the board `g`: the checks, every part, ready().

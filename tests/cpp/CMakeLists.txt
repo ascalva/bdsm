@@ -692,9 +692,12 @@ bdsm_add_test(test_piano_full_board test_piano_full_board.cpp)
 bdsm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
 target_include_directories(test_piano_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_piano_jobs PRIVATE bdsm_rt_probe)
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]~[turns]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# Its jobs in blocks on threads that take turns (turns.hpp): a turn needs a free core at once, so alone.
+catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]"
+                     PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
 bdsm_add_test(test_piano_sleep test_piano_sleep.cpp)
 bdsm_add_test(test_host_updates test_host_updates.cpp)
