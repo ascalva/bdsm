@@ -312,5 +312,6 @@ section 6 asks for come when the case is next changed.
 
 Files older than these rules stand in `scripts/undocumented_files.txt`. That list only gets shorter:
 nothing is added to it, no file on it may get worse, and whoever completes a file takes its line out
-in the same commit. `scripts/docs_lint.py --all FILE` names what a file still lacks. Whether a doc is
-true, and whether the code can be read, no script can say; that stays with whoever reads the change.
+in the same commit (`scripts/docs_lint.py --prune` does it, also after a merge conflict in the list).
+`scripts/docs_lint.py --all FILE` names what a file still lacks. Whether a doc is true, and whether
+the code can be read, no script can say; that stays with whoever reads the change.

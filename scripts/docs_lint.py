@@ -16,7 +16,7 @@
 docs/CODE-DOCS.md says how the code is documented. Whether a comment is true and helps a reader is
 for a person to judge. Whether it is there at all is not, and this script checks that:
 
-    docs_lint.py [--base REF] [--all] [PATH ...]
+    docs_lint.py [--base REF] [--all] [--prune] [PATH ...]
 
     core/src/assemblies/case_bank.cpp:1: no header block (OBJECT, INVARIANT, ENFORCED, SEE)
     core/src/assemblies/case_bank.cpp:17: finite_positive has no doc
@@ -52,7 +52,9 @@ them yet, and a file on it passes. The list may only get shorter: with --base RE
 2. no file on it has more faults than it had at REF, so what is added to an old file is documented;
 3. a file on it that has no fault left is a fault itself: its line goes, in the same commit.
 
---all reads the files on the list like any other, and so shows what is still to do in them.
+--all reads the files on the list like any other, and so shows what is still to do in them. --prune
+takes the lines out that rule 3 names. It also settles a merge conflict in the list: take either
+side whole, then prune it.
 
 How C++ is read
 ---------------
@@ -566,6 +568,20 @@ def old_files(text: str) -> dict[str, int]:
     return {line.strip(): n for n, line in lines if line.strip() and not line.startswith("#")}
 
 
+def prune(text: str, faults: dict[str, list[Fault]]) -> str:
+    """The list of old files without the files that are complete or gone, and without the blank line
+    that a folder leaves behind when its last file goes. faults is what every file read has."""
+    kept: list[str] = []
+    for line in text.splitlines():
+        path = line.strip()
+        entry = bool(path) and not line.startswith("#")
+        if entry and not faults.get(path):
+            continue
+        if path or (kept and kept[-1]):
+            kept.append(line)
+    return "\n".join(kept).rstrip("\n") + "\n"
+
+
 class UsageError(Exception):
     """The command line or git failed; main() prints the message and exits with status 2."""
 
@@ -637,7 +653,7 @@ def _faults_of_the_list(
 
 
 def _parser() -> argparse.ArgumentParser:
-    """The command line: [--base REF] [--all] [PATH ...]."""
+    """The command line: [--base REF] [--all] [--prune] [PATH ...]."""
     parser = argparse.ArgumentParser(
         prog="docs_lint.py",
         description="Check that every source file has its header block, and every type and "
@@ -651,6 +667,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--all", action="store_true", help="also name the faults of the files on the list"
     )
+    parser.add_argument(
+        "--prune", action="store_true", help="first take finished files off the list of old ones"
+    )
     parser.add_argument("paths", nargs="*", metavar="PATH", help="read these files only")
     return parser
 
@@ -662,11 +681,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         top = Path(_git("rev-parse", "--show-toplevel").strip())
         if top.resolve() != Path.cwd().resolve():
             raise UsageError(f"run it from the repository's root, {top}")
+        if args.prune and args.paths:
+            raise UsageError("--prune reads every file: give no PATH with it")
         paths = args.paths or _sources()
         if missing := [p for p in paths if not Path(p).is_file()]:
             raise UsageError(f"no such file: {' '.join(missing)}")
         faults = {p: file_faults(p, Path(p).read_text(errors="surrogateescape")) for p in paths}
-        listed = old_files(Path(OLD_FILES).read_text()) if Path(OLD_FILES).exists() else {}
+        old = Path(OLD_FILES)
+        if args.prune and old.exists():
+            old.write_text(prune(old.read_text(), faults))
+        listed = old_files(old.read_text()) if old.exists() else {}
         reports = _faults_of_the_list(listed, faults, args.base)
     except UsageError as error:
         print(f"docs_lint.py: {error}", file=sys.stderr)

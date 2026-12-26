@@ -2,7 +2,8 @@
 # every type and function. scripts/docs_lint.py lets them pass and refuses every other file.
 #
 # This list only gets shorter. Whoever completes a file takes its line out in the same commit
-# (scripts/docs_lint.py --all FILE names what a file lacks); nothing is ever added.
+# (scripts/docs_lint.py --all FILE names what a file lacks, --prune takes the line out); nothing is
+# ever added.
 
 bench/bdsm_pools/gang_phase.inc
 
