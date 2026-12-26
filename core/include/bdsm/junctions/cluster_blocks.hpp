@@ -501,11 +501,7 @@ class ClusterBlocks {
   /// some 20 samples' work for the key's strings, else as much with the next sample.
   double strike(int k, double speed, int missed, const ContactLaw& felt) noexcept BDSM_NONBLOCKING {
     Key& key = key_[at(k)];
-    double before = 0.0;
-    if (key.in)
-      before = key.spine.stored();
-    else if (key.start != Key::Start::none)
-      before = key.spine.kinetic(key.speed);
+    const double before = energy_of(key);
     for (int s = 0; s < key.spine.strings(); ++s) string_of(key, s).strength = 0.0;
     for (int c = 0; c < key.spine.felts(); ++c) felt_of(key, c).held = c < missed ? out_ : 0.0;
     if (!key.in && m_ % B == 0) {  // between two blocks: the tick may still move the other dampers
@@ -532,7 +528,8 @@ class ClusterBlocks {
   }
   /// Hammer k's speed [m/s], towards the strings positive; 0 at rest.
   [[nodiscard]] double hammer_speed(int k) const noexcept BDSM_NONBLOCKING {
-    return key_[at(k)].in ? key_[at(k)].spine.speed() : 0.0;
+    const Key& key = key_[at(k)];
+    return key.in ? key.spine.speed() : key.start != Key::Start::none ? key.speed : 0.0;
   }
   /// The mean force of contact `contact` of `holder` in the last sample [N]; 0 for one that is open.
   [[nodiscard]] double force(const Cluster<T>& holder, int contact) const noexcept BDSM_NONBLOCKING {
@@ -583,17 +580,14 @@ class ClusterBlocks {
 
   /// How many samples of the block under way are done; 0 at its edges.
   [[nodiscard]] int position() const noexcept BDSM_NONBLOCKING { return m_ % B; }
-  /// The energy of the strings and the body [J], which is the cluster's: its hammers rest. O(partials), and
-  /// inside a block for each sample since the last question, or since the block's start.
+  /// The energy of the strings, the body, the hammers in flight and their felts [J], which is the cluster's:
+  /// what else it holds rests. O(partials), and inside a block for each sample since the last question, or
+  /// since the block's start.
   [[nodiscard]] double energy() noexcept BDSM_NONBLOCKING {
     settle();
     double e = body_->energy();
     for (Member& m : member_) e += energy_of(m);
-    for (int k = 0; k < keys_; ++k) {
-      const Key& key = key_[at(k)];
-      if (key.in) e += key.spine.stored();
-      if (key.start == Key::Start::thrown) e += key.spine.kinetic(key.speed);
-    }
+    for (int k = 0; k < keys_; ++k) e += energy_of(key_[at(k)]);
     return e;
   }
   /// The energy of string s of the cluster [J], at the same price for one string.
@@ -1471,6 +1465,15 @@ class ClusterBlocks {
         w = free_[at(m.string)].walk(d, m.u, m.v);
     }
     return w;
+  }
+  /// What the hammer of a key and its felts hold now [J]; 0 for one at rest.
+  [[nodiscard]] double energy_of(const Key& key) const noexcept BDSM_NONBLOCKING {
+    if (key.in) return key.spine.stored();
+    if (key.start == Key::Start::none) return 0.0;
+    double e = key.spine.kinetic(key.speed);  // it goes in with the next block
+    for (int c = 0; key.start == Key::Start::flying && c < key.spine.felts(); ++c)
+      if (key.pressed[at(c)] > 0.0) e += key.law.potential(key.pressed[at(c)]);
+    return e;
   }
   /// The energy of string m at the present sample [J].
   [[nodiscard]] double energy_of(Member& m) noexcept BDSM_NONBLOCKING {
