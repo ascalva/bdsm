@@ -63,10 +63,10 @@
 // nobody follows it in here: the distance less the parts' places is the same number at both ends of the stay.
 //
 // What must be at rest. Everything else that a cluster can hold: each hammer (its bank stands still), each
-// felt (open), known efforts (none). Then nothing but the bridge touches a string, or a damper that lies on
-// it. enter() asks for hammers and efforts; that the felts are open and stay open is the caller's to know.
-// (The piano holds a caught hammer out of its strings' reach.) While the motion is in here, nobody may step
-// the cluster.
+// felt (open), known efforts and staged changes of strings (none). Then nothing but the bridge touches a
+// string, or a damper that lies on it. enter() asks for all of it but the felts: that they are open and stay
+// open is the caller's to know. (The piano holds a caught hammer out of its strings' reach.) While the motion
+// is in here, nobody may step the cluster.
 //
 // Dampers. A string under its damper has tables of its own (BlockDampedString), which hold the felt's answer
 // as well; lifted, it goes as a free one. Which of the two, and how hard the felt presses, is read at enter()
@@ -271,7 +271,8 @@ class ClusterBlocks {
   // =========================================================================================================
 
   /// Takes the motion over from the cluster as it stands between two steps. False, changing nothing, if a
-  /// hammer moves (or will, from a spring that is drawn) or a known effort waits for the next step.
+  /// hammer moves (or will, from a spring that is drawn), or a known effort or a change of a string waits for
+  /// the next step (Cluster::apply_host_updates makes the change at once).
   /// O(partials), and for a damper whose strength has changed since it was last in here its answers
   /// (BlockDampedString::set_strength). Audio thread.
   bool enter() noexcept BDSM_NONBLOCKING { return enter(*cluster_); }
@@ -571,7 +572,7 @@ class ClusterBlocks {
   // =========================================================================================================
 
   /// Every bank of c but the bridge's is at rest and stays so if nothing pushes on it, its sub-stepped keys'
-  /// hammers too, and nobody has given an effort for the next step.
+  /// hammers too, and nothing waits for the next step: no effort, and no change of a string (a damper's).
   [[nodiscard]] bool only_strings_move(const Cluster<T>& c) const noexcept BDSM_NONBLOCKING {
     const auto still = [](const Cluster<T>& k, int but) noexcept BDSM_NONBLOCKING {
       if (k.bank_ext_pending_ || k.string_ext_pending_) return false;
@@ -582,7 +583,7 @@ class ClusterBlocks {
       }
       return true;
     };
-    if (!still(c, cluster_->hosts_[0].bank)) return false;
+    if (c.staged_strings() > 0 || !still(c, cluster_->hosts_[0].bank)) return false;
     for (int g = 0; g < c.n_groups_; ++g)
       if (!still(*c.groups_[at(g)]->fast(), -1)) return false;
     return true;

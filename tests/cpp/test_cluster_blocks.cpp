@@ -512,6 +512,14 @@ TEST_CASE("Blocks refuse what they cannot take", "[blocks]") {
     c.near.bank.set_state(0, 0.0, 0.0);
     CHECK(c.blocks.enter());
   }
+  SECTION("a change of a string that waits for the next step") {
+    SmallCluster c;
+    REQUIRE(c.in_blocks() == Status::ok);
+    REQUIRE(c.owned.cluster.stage_string_update(0) == Status::ok);
+    CHECK_FALSE(c.blocks.enter());
+    REQUIRE(c.owned.cluster.apply_host_updates() == Status::ok);
+    CHECK(c.blocks.enter());
+  }
   SECTION("a hammer that a spring will throw") {
     SmallCluster c(false);
     bdsm::ModeCoeffs sprung;
