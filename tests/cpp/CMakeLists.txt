@@ -53,6 +53,7 @@ bdsm_add_test(test_mic_plan test_mic_plan.cpp)
 bdsm_add_test(test_gliding_delay test_gliding_delay.cpp)
 bdsm_add_test(test_mic_filters test_mic_filters.cpp)
 bdsm_add_test(test_mic_kernels test_mic_kernels.cpp)
+bdsm_add_test(test_mic_ways test_mic_ways.cpp)
 
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
