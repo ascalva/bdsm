@@ -472,8 +472,14 @@ struct Scene {
   /// Run i's events, by samples from its start: negative ones fall into the lead.
   std::function<std::vector<Event>(int i)> play;
 
+  /// Both are whole control ticks, so that a run begins where strings in blocks have a state.
   Scene(std::string called, double fs)
-      : name(std::move(called)), lead(samples(62.5, fs)), length(samples(20.0, fs)) {}
+      : name(std::move(called)), lead(ticks(62.5, fs)), length(ticks(20.0, fs)) {}
+  /// The whole control ticks nearest to so many milliseconds, in samples.
+  [[nodiscard]] static int ticks(double ms, double fs) {
+    constexpr int n = bdsm::kControlPeriod;
+    return n * static_cast<int>(std::lround(0.001 * ms * fs / n));
+  }
   /// So many milliseconds in samples.
   [[nodiscard]] static int samples(double ms, double fs) {
     return static_cast<int>(std::lround(0.001 * ms * fs));
@@ -518,6 +524,17 @@ inline void append(std::vector<Event>& to, const std::vector<Event>& more) {
     std::vector<Event> e;
     if (i > 0) e = release(keys, i - 1, -lead);
     append(e, chord(keys, i, strike - lead));
+    return e;
+  };
+  return s;
+}
+/// Chords have been struck and let go again: every damper lies on its strings, which have all but died away.
+[[nodiscard]] inline Scene resting(const std::vector<int>& keys, double fs) {
+  Scene s("at rest, every damper down", fs);
+  s.lead = Scene::ticks(100.0, fs);  // the dampers take some 60 ms to fall
+  s.play = [keys, lead = s.lead, strike = Scene::samples(2.0, fs), up = Scene::samples(8.0, fs)](int i) {
+    std::vector<Event> e = chord(keys, i, strike - lead);
+    append(e, release(keys, i, up - lead));
     return e;
   };
   return s;

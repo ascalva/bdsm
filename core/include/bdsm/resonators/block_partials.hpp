@@ -101,8 +101,9 @@ class BlockPartials {
   /// Gives the state back to the string's bank, whose speeds count from `held` below the end's speed now.
   template <class T>
   void store_state(CBString<T>& string, double held) const noexcept BDSM_NONBLOCKING {
-    for (int n = 0; n < partials_; ++n)
-      string.bank().set_state(n, position(n), fmadd(share(n), held, velocity(n)));
+    string.bank().set_states(
+        [this](int n) noexcept BDSM_NONBLOCKING { return position(n); },
+        [this, held](int n) noexcept BDSM_NONBLOCKING { return fmadd(share(n), held, velocity(n)); });
   }
 
   // ---------------------------------------------------------------------------------------------------------

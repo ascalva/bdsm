@@ -1518,6 +1518,18 @@ class ModalBank {
     recompute_flows();
   }
 
+  /// The same for every element at once, element i at place q(i) with speed v(i) (set_states()).
+  template <class Q, class V>
+  void set_element_states(Q&& q, V&& v) noexcept BDSM_NONBLOCKING {
+    for (int i = 0; i < ne_; ++i) {
+      eq_[static_cast<std::size_t>(i)] = static_cast<T>(q(i));
+      ev_[static_cast<std::size_t>(i)] = static_cast<T>(v(i));
+    }
+    asleep_ = false;
+    edit();
+    recompute_flows();
+  }
+
   // =========================================================================================================
   // Mode state: per-mode reads and writes, loops over the modes
   // =========================================================================================================
@@ -1621,6 +1633,19 @@ class ModalBank {
     // Awake: a sleeping bank given a state must move. Left asleep, a hammer thrown with set_state
     // never moved ("set_state wakes a sleeping bank, which then moves like an awake one"). The edit
     // tells the readers of the change marks; the cached flows follow the new state.
+    asleep_ = false;
+    edit();
+    recompute_flows();
+  }
+
+  /// set_state() for every mode at once, mode n at place q(n) with speed v(n): the port flows are formed once
+  /// and not again for each mode. Real-time safe, O(N P).
+  template <class Q, class V>
+  void set_states(Q&& q, V&& v) noexcept BDSM_NONBLOCKING {
+    for (int n = 0; n < n_; ++n) {
+      q_[static_cast<std::size_t>(n)] = static_cast<T>(q(n));
+      v_[static_cast<std::size_t>(n)] = static_cast<T>(v(n));
+    }
     asleep_ = false;
     edit();
     recompute_flows();
