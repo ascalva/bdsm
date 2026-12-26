@@ -179,20 +179,15 @@ class BlockDampedString : public BlockPartials {
     for (int p = 0; p < points_; ++p)
       if (!string.keeps(port + p)) return Status::invalid_argument;
     take(string, steps_, sample_s, weight);
-    TouchSource source;
-    source.partials = &source_;
-    source.places = points_;
     for (int p = 0; p < points_; ++p) {
       const auto i = static_cast<std::size_t>(p);
       for (int n = 0; n < partials_; ++n)
         at_[i][static_cast<std::size_t>(n)] = string.bank().weight(port + p, n);
       string.levers(port + p, steps_, lever_[i].data());
       give_[i] = string.bank().Y0(port + p, port + p);
-      source.weight[i] = at_[i];
-      source.lever[i] = lever_[i];
     }
     sums_.free = free_;
-    slow_ = make_touch_tables<B>(source, table_, sums_);
+    slow_ = make_touch_tables<B>(touch_source(), table_, sums_);
     built_ = true;
     phase_ = Phase::closed;
     (void)set_strength(0.0);
@@ -344,6 +339,16 @@ class BlockDampedString : public BlockPartials {
   [[nodiscard]] int points() const noexcept { return points_; }
   /// The short sums, and their distances, for a test.
   [[nodiscard]] const TouchSums& sums() const noexcept { return sums_; }
+  /// String and felt as the last build() took them, for whoever makes other tables of them
+  /// (own_partials.hpp). Views of this object's own numbers.
+  [[nodiscard]] TouchSource touch_source() const noexcept {
+    TouchSource source;
+    source.partials = &source_;
+    source.places = points_;
+    for (std::size_t p = 0; p < static_cast<std::size_t>(points_); ++p)
+      source.weight[p] = at_[p], source.lever[p] = lever_[p];
+    return source;
+  }
 
  private:
   // ---------------------------------------------------------------------------------------------------------

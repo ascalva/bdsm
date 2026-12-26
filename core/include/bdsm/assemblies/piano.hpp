@@ -168,14 +168,16 @@
 // In blocks (PianoSpec::blocks, off by default; ADR-0017). A string that no hammer strikes meets nothing but
 // the bridge and its damper, and then it can be taken 16 samples at a time. Of a string that is being struck
 // only what happens under the felt has to be followed more closely than that. This costs a quarter of the
-// step above while all strings ring, and half of it with every damper down. Where the spec asks for it the
-// piano keeps tables of the strings, the hammers and the board for that (blocks_, board_blocks_), and plays
-// all its music with them:
+// step above, while all strings ring as well as with every damper down: a string whose damper rests on it
+// goes by the partials that it has together with the felt (PianoSpec::own_partials). Where the spec asks for
+// it the piano keeps tables of the strings, the hammers and the board for that (blocks_, board_blocks_), and
+// plays all its music with them:
 //
 //   the first control tick   the motion goes from the cluster into the tables (ClusterBlocks::enter), hammers
 //                            in flight included
 //   every sample             the blocks' own; then the network, the catches and the mics, as ever
-//   a control tick           the dampers' new strengths, for the block that begins there
+//   a control tick           the dampers' new strengths, for the block that begins there; and whether a pedal
+//                            is on its way to them (ClusterBlocks::expect_dampers)
 //   a throw                  at its own sample, inside a block or not (ClusterBlocks::strike); its damper
 //                            lifts with it
 //   after a sleep, and       from rest, at once, wherever in a tick that is
@@ -206,6 +208,7 @@
 // while playing, smoothed (the engine facade's instrument, step A9; the bound that sleep is decided by takes
 // the spec's gains, so a gain that moves must bring its largest value there); tuning (milestone 4).
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -274,7 +277,8 @@ struct PianoBooks {
   double thrown = 0.0;      ///< hammers' kinetic energy at their throws, less what each throw took away [J]
   double caught = 0.0;      ///< hammers' kinetic energy at their catches (part of it into the case) [J]
   double cleared = 0.0;     ///< what clears discarded (all sound off), the case's own energy apart [J]
-  double slept = 0.0;       ///< what it still held when it fell asleep: lost then, all at once [J]
+  double slept = 0.0;       ///< what it held when it fell asleep: lost then, all at once [J]. In blocks a
+                            ///< little more (look()), where some 1e-17 J count as silence
   double dissipated = 0.0;  ///< the cluster's losses: strings, board, felts, dampers, high band [J]
   double high_band = 0.0;   ///< of it, the board's high-band elements [J]
   double dampers = 0.0;     ///< of it, the dampers [J]
@@ -806,6 +810,7 @@ class Piano {
     const int rows = kPolarizations * d.segments;
     std::size_t b = BoardInBlocks::required_bytes(d.modes, rows, d.mics, elements) +
                     Blocks::fixed_bytes(z.strings, z.strings / kPolarizations, rows, rows, z.keys);
+    int most_own = 0;
     for (int k = 0; k < kKeys; ++k) {
       if (!spec.keys[k].present) continue;
       const StringKeySpec& ks = spec.keys[k].key;
@@ -816,11 +821,28 @@ class Piano {
           const int modes = piano_bank_modes(strings.at(k, i, pol), spec.fs);
           key.partials[static_cast<std::size_t>(kPolarizations * i + pol)] = modes;
           b += Blocks::string_bytes(modes, key.steps, key.points);
+          if (!spec.own_partials || key.points == 0) continue;
+          const bool first = pol == 0 || !one_string(strings.at(k, i, 0), strings.at(k, i, pol));
+          b += Blocks::own_bytes(modes, first);
+          most_own = most_own < modes ? modes : most_own;
         }
       b += Blocks::key_bytes(key);
     }
+    if (spec.own_partials) b += Arena::bytes_for<double>(static_cast<std::size_t>(z.strings));
+    if (most_own > 0) b += Blocks::own_work_bytes(z.strings, most_own);
     if (spec.max_participants > 0) b += BlockJobs::required_bytes(z.strings, spec.max_participants);
     return b;
+  }
+  /// Two directions of a string's motion that are the same string to the last bit: the same partials, and the
+  /// same felt on them. Their own partials under the damper are the same then.
+  static bool one_string(const PianoString& a, const PianoString& b) noexcept {
+    const auto same = [](std::span<const double> x, std::span<const double> y) noexcept {
+      return std::equal(x.begin(), x.end(), y.begin(), y.end());
+    };
+    return same(a.freq_hz, b.freq_hz) && same(a.decay_per_s, b.decay_per_s) && same(a.mass_kg, b.mass_kg) &&
+           same(a.boundary_kg, b.boundary_kg) && same(a.damper, b.damper) &&
+           same(a.damper_rest, b.damper_rest) && a.damper_psi == b.damper_psi &&
+           a.damper_rest_psi == b.damper_rest_psi && a.damper_full_kg_s == b.damper_full_kg_s;
   }
 
   /// The lowest key that the spec has (0 if it has none).
@@ -1208,7 +1230,10 @@ class Piano {
   Status build_blocks(Arena& arena, const BoardDescription& d) noexcept {
     if (!spec_.blocks) return Status::ok;
     if (Status s = board_blocks_.init(arena, BridgeSource<T>(board_, d)); s != Status::ok) return s;
-    const Status s = blocks_.init(arena, cluster_, board_blocks_, kAwayM);
+    std::span<double> resting;  // the dampers' strengths at rest, by strings
+    if (spec_.own_partials) resting = arena.alloc<double>(static_cast<std::size_t>(n_strings_));
+    for (std::size_t i = 0; i < resting.size(); ++i) resting[i] = dampers_.full(static_cast<int>(i));
+    const Status s = blocks_.init(arena, cluster_, board_blocks_, kAwayM, resting);
     if (s != Status::ok) return s == Status::invalid_argument ? Status::ok : s;
     for (int k = 0; k < kKeys; ++k)
       if (keys_[k].present) keys_[k].hammer = blocks_.hammer_of(contact_cluster(k), keys_[k].contact[0]);
@@ -1388,6 +1413,12 @@ class Piano {
       (void)dampers_.set_engagement(d, held_[k] ? 0.0 : f.engagement[d]);
       if (blocks_.inside()) set_felts_in_blocks(d, k);
     }
+    // A pedal on its way down has not reached the dampers yet: some milliseconds in which their strings can
+    // get ready one after the other.
+    bool soon = false;
+    for (int i = 0; i < f.num_pedals; ++i)
+      soon = soon || (spec_.control.pedals[i].role == PedalRole::lift && f.pedal_goal[i] > 0.0);
+    blocks_.expect_dampers(soon);
     if (has_case_ && spec_.pedal_lyre) land_pedals(f);
     if (!asleep_ && spec_.sleep && --look_in_ <= 0) look();
     // No step commits what a sleeping piano's dampers were given, from the tick on at which it falls asleep.
@@ -1409,23 +1440,25 @@ class Piano {
   /// energy, and a second look finds the energy of any that came and went. What the strings and the board
   /// lost between the two may still be on its way to the network, so the second counts what the first found
   /// (piano_sleep.hpp, "The filter between them"). The energy takes a pass over every mode, so it is asked
-  /// for only when nothing plainer says that the piano sounds: a hammer in flight, or the last sample.
+  /// for only when nothing plainer says that the piano sounds: a hammer in flight, or the last sample. And in
+  /// blocks a bound on it has to do (ClusterBlocks::energy_at_most), since the energy itself would take
+  /// longer than some buffers are long.
   void look() noexcept BDSM_NONBLOCKING {
     look_in_ = hold_ticks_;
     bool silent = false;
     if ((in_flight_[0] | in_flight_[1]) == 0 && heard_ <= loudness_.silence) {
-      const double now = coupled_energy();
+      const double now = blocks_.inside() ? blocks_.energy_at_most() : coupled_energy();
       // (Written so that a `now` that is not a number stays one, and is loud.)
       const double coupled = was_silent_ && looked_ > now ? looked_ : now;
-      silent = loudness_.silent(coupled, tail_.ready() ? tail_.energy() : 0.0);
+      silent = loudness_.silent(coupled, network_energy());
       looked_ = now;
     }
-    if (silent && was_silent_) fall_asleep();
+    if (silent && was_silent_) fall_asleep(looked_ + network_energy());
     was_silent_ = silent;
   }
-  /// Everything but the case to rest, what it held booked as lost, and no step until the next throw.
-  void fall_asleep() noexcept BDSM_NONBLOCKING {
-    books_.slept += energy();
+  /// Everything but the case to rest, what it held [J] booked as lost, and no step until the next throw.
+  void fall_asleep(double held) noexcept BDSM_NONBLOCKING {
+    books_.slept += held;
     still_strings();
     asleep_ = true;
   }

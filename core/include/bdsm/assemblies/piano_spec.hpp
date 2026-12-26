@@ -158,6 +158,11 @@ struct PianoSpec {
   /// that differs in the last digits only. Off, the default: sample by sample. Not on a full board, nor below
   /// 44.1 kHz (Piano::blocks_ready()). It asks for some 21 MB more.
   bool blocks = false;
+  /// With blocks: a string whose damper rests on it goes by the partials that it has together with the felt
+  /// (ADR-0017, question 2; resonators/own_partials.hpp), for a third of the work and the same sound. It asks
+  /// for some 33 MB more, and half a second when the piano is built. Off: its damper is computed, to compare
+  /// the two.
+  bool own_partials = true;
 
   // -- Sleep ------------------------------------------------------------------------------------------------
   /// The piano goes to rest, and stops stepping, once nothing it still holds can be heard any more, however

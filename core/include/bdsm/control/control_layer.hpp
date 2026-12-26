@@ -128,6 +128,9 @@ struct ControlFrame {
   double pedal_position[ControlSpec::kMaxPedals] = {};
   /// Per pedal: a lift pedal's lift, its position through its LiftCurve; a switch's state, 1 on or 0 off.
   double pedal_lift[ControlSpec::kMaxPedals] = {};
+  /// Per pedal: the lift that it is going to, which a lift pedal's smoothed position reaches only later: so a
+  /// sink knows that dampers will move before the first one does. A switch's is its lift.
+  double pedal_goal[ControlSpec::kMaxPedals] = {};
   Bits128 keys_down;  ///< the keys that are down
   /// The keys with a throw still to come (only with a pre-roll): their dampers are up already, and the
   /// physics can wake their strings at this tick.
@@ -649,7 +652,12 @@ class ControlLayer {
   void tick(Sink& sink) noexcept BDSM_NONBLOCKING {
     frame_.time = now_;
     pedal_lifts(now_, frame_.pedal_lift);
-    for (int i = 0; i < spec_.num_pedals; ++i) frame_.pedal_position[i] = pedal_position(i);
+    for (int i = 0; i < spec_.num_pedals; ++i) {
+      const PedalSpec& p = spec_.pedals[i];
+      frame_.pedal_position[i] = pedal_position(i);
+      frame_.pedal_goal[i] =
+          p.role == PedalRole::lift ? p.curve.lift(pedals_[i].target) : frame_.pedal_lift[i];
+    }
     Bits128 changed;
     for (int d = 0; d < spec_.num_dampers; ++d) {
       const double e = engagement_at(d, now_, frame_.pedal_lift);
