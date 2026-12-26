@@ -1,13 +1,27 @@
-// The analytic orthotropic board stand-in (ADR-0002 step I5): closed forms against
-// quadrature, the mode count, the high-band resistance, the bridge geometry, and the
-// passivity of the board description (frequency domain and a driven board bank's audit).
-// tests/python/test_board_standin.py checks the same description against the Python reference.
+// -- Tests / Board stand-in: a ribbed, crowned plate, and the piano's board that is made of it --------------
+// OBJECT:    orthotropic_plate.hpp (the modes of a plate that rests on its edges, how dense they lie, their
+//            means along a line, their sound far away) and board_standin.hpp (the bridges on that plate:
+//            where each key lands, what each piece of a bridge feels, what stands for the modes above the
+//            cap, what the microphones hear).
+// INVARIANT: a closed form agrees with the integral it stands for; no mode below the cap is missing; every
+//            key has a place inside the rim; the board only takes energy; what no board can be is refused.
+// ENFORCED:  by itself. tests/python/test_board_standin.py holds the same description against the Python
+//            reference.
+// SEE:       ADR-0002, 5.1 to 5.7 and step I5 (the stand-in and its numbers); ADR-0012, Appendix D (what
+//            the plate's stiffness was taken from); spruce_fixture.hpp (the board before that).
+//
+// Why it matters. Everything here is computed from formulas while the piano is built, and then heard with
+// every note. A wrong sign or a missing mode would not stop anything; it would only sound a little different.
+// So each formula is met by a second way to the same number: an integral done by a rule of its own
+// (gauss01), a count, a difference in place of a derivative, or a balance of energy.
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <random>
 #include <set>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -26,6 +40,7 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
+/// A board with the memory it lies in, made from `spec`, with room for `extra` more modes.
 struct OwnedBoard {
   std::unique_ptr<bdsm::HeapArena> arena;
   bdsm::BoardStandin d;
@@ -37,7 +52,7 @@ struct OwnedBoard {
   }
 };
 
-// Composite Gauss-Legendre (5 points) on [0, 1] in `panels` panels.
+/// The integral of f over [0, 1]: Gauss and Legendre's rule with 5 points in each of `panels` equal panels.
 template <class F>
 double gauss01(F&& f, int panels) {
   static constexpr double x[5] = {-0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831,
@@ -53,6 +68,8 @@ double gauss01(F&& f, int panels) {
 
 }  // namespace
 
+// Each mode's frequency is taken apart into what the bending gives and what the crown adds, and put together
+// again. That none is missing below the cap, the next mode of every row shows: it lies above.
 TEST_CASE("plate modes: closed form, order, cap and crown", "[board]") {
   const bdsm::OrthotropicPlateSpec p;
   bdsm::PlateRigidities r;
@@ -109,6 +126,8 @@ TEST_CASE("plate modes: closed form, order, cap and crown", "[board]") {
   CHECK(modes[0].freq_hz < 27.5);  // 24.0 Hz: below A0 without the crown
 }
 
+// Some tests compare with numbers that were measured on an older board. Those are only worth something while
+// the fixture still makes that board.
 TEST_CASE("the spruce fixture is the board that ADR-0002's tables were made on", "[board]") {
   // spruce_fixture.hpp: the stand-in as it was until 2026-12-23. PROGRESS.md's entry for step I5 has its
   // numbers: 227 modes up to 1.5 kHz, the lowest at 36.4 Hz, R 378.9 kg/s; C4's b1 was 0.5 per second.
@@ -134,30 +153,48 @@ TEST_CASE("the spruce fixture is the board that ADR-0002's tables were made on",
   CHECK(std::fabs(bdsmtest::old_piano_key(48, 48000.0).strings[0].length_m - 1.02) < 1e-12);
 }
 
+// A plate with a number that no plate can have is refused, the refusal names the field, and none of the
+// functions computes anything from it. Every field is spoiled.
 TEST_CASE("plate spec validation", "[board]") {
-  bdsm::OrthotropicPlateSpec p;
-  CHECK(bdsm::validate(p) == bdsm::Status::ok);
-  auto bad = [](auto mutate) {
-    bdsm::OrthotropicPlateSpec q;
-    mutate(q);
+  constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+  constexpr double kInfinite = std::numeric_limits<double>::infinity();
+  CHECK(bdsm::invalid_field(bdsm::OrthotropicPlateSpec{}) == nullptr);
+  CHECK(bdsm::validate(bdsm::OrthotropicPlateSpec{}) == bdsm::Status::ok);
+  const auto refused = [](const char* name, auto edit) {
+    INFO(name);
+    bdsm::OrthotropicPlateSpec p;
+    edit(p);
+    const char* const field = bdsm::invalid_field(p);
+    REQUIRE(field != nullptr);
+    CHECK(std::string_view(field) == name);
     bdsm::PlateRigidities r;
-    return bdsm::validate(q) == bdsm::Status::invalid_argument && bdsm::plate_mode_count(q, 1500.0) == -1 &&
-           bdsm::plate_rigidities(q, r) == bdsm::Status::invalid_argument &&
-           bdsm::plate_modal_density(q) == 0.0;
+    CHECK(bdsm::validate(p) == bdsm::Status::invalid_argument);
+    CHECK(bdsm::plate_rigidities(p, r) == bdsm::Status::invalid_argument);
+    CHECK(bdsm::plate_mode_count(p, 1500.0) == -1);
+    CHECK(bdsm::plate_modal_density(p) == 0.0);
   };
-  CHECK(bad([](auto& q) { q.thickness_m = 0.0; }));
-  CHECK(bad([](auto& q) { q.length_x_m = -1.0; }));
-  CHECK(bad([](auto& q) { q.youngs_y_pa = std::nan(""); }));
-  CHECK(bad([](auto& q) { q.rib_stiffness_factor = 0.0; }));
-  CHECK(bad([](auto& q) { q.crown_radius_m = -1.0; }));
-  CHECK(bad([](auto& q) { q.loss_factor = -0.01; }));
-  CHECK(bad([](auto& q) { q.max_freq_hz = std::numeric_limits<double>::infinity(); }));
-  CHECK(bad([](auto& q) {  // nu_xy nu_yx >= 1
-    q.youngs_y_pa = q.youngs_x_pa;
-    q.poisson_xy = 1.0;
-  }));
+  refused("length_x_m", [](auto& p) { p.length_x_m = -1.0; });
+  refused("width_y_m", [](auto& p) { p.width_y_m = kInfinite; });
+  refused("thickness_m", [](auto& p) { p.thickness_m = 0.0; });
+  refused("density_kg_m3", [](auto& p) { p.density_kg_m3 = 0.0; });
+  refused("youngs_x_pa", [](auto& p) { p.youngs_x_pa = 0.0; });
+  refused("youngs_y_pa", [](auto& p) { p.youngs_y_pa = kNan; });
+  refused("shear_xy_pa", [](auto& p) { p.shear_xy_pa = -4.9e9; });
+  refused("poisson_xy", [](auto& p) { p.poisson_xy = -0.1; });
+  refused("poisson_xy", [](auto& p) {  // nu_xy nu_yx = 1: a wood that would not resist being bent
+    p.youngs_y_pa = p.youngs_x_pa;
+    p.poisson_xy = 1.0;
+  });
+  refused("rib_stiffness_factor", [](auto& p) { p.rib_stiffness_factor = 0.0; });
+  refused("rib_mass_factor", [](auto& p) { p.rib_mass_factor = kNan; });
+  refused("crown_radius_m", [](auto& p) { p.crown_radius_m = -1.0; });
+  refused("crown_modulus_pa", [](auto& p) { p.crown_modulus_pa = 0.0; });
+  refused("loss_factor", [](auto& p) { p.loss_factor = -0.01; });
+  refused("max_freq_hz", [](auto& p) { p.max_freq_hz = kInfinite; });
 }
 
+// How many modes there are in each hertz, by three other ways: the integral by another rule, the textbook's
+// formula for a plate that is as stiff across as along, and the modes themselves, counted above the cap.
 TEST_CASE("modal density: general orthotropic integral, isotropic limit, the count above f_N", "[board]") {
   const bdsm::OrthotropicPlateSpec p;
   bdsm::PlateRigidities r;
@@ -188,6 +225,8 @@ TEST_CASE("modal density: general orthotropic integral, isotropic limit, the cou
   CHECK(std::fabs(bdsm::plate_modal_density(iso) - n_iso) <= 1e-12 * n_iso);
 }
 
+// A piece of a bridge feels the mean of a mode along a straight line. The closed form against a quadrature
+// with 256 panels, for lines drawn at random and for one without length, which is a point.
 TEST_CASE("line averages of the mode shape and its slopes are exact", "[board]") {
   const bdsm::OrthotropicPlateSpec p;
   std::vector<bdsm::PlateMode> modes(400);
@@ -222,6 +261,8 @@ TEST_CASE("line averages of the mode shape and its slopes are exact", "[board]")
   CHECK(worst <= 1e-12);
 }
 
+// Far away one hears the sum of what every spot of the plate gives off, each a little late: an integral along
+// each side. In front of the plate the halves of an even mode cancel.
 TEST_CASE("far-field factor against quadrature", "[board]") {
   const double a = 2.1;
   // Normal incidence: an odd index radiates 2 L / (m pi) per axis; any even index cancels.
@@ -249,6 +290,8 @@ TEST_CASE("far-field factor against quadrature", "[board]") {
   CHECK(worst <= 1e-13);
 }
 
+// Where everything lies: 16 pieces of bridge, each key on one of them in the order of the keyboard, with the
+// strings and lengths of the piano's own table, and all of it on the plate, inside the rim's margin.
 TEST_CASE("board description: geometry, segments and keys (B16)", "[board]") {
   const bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
   REQUIRE(bdsm::validate(spec) == bdsm::Status::ok);
@@ -312,6 +355,8 @@ TEST_CASE("board description: geometry, segments and keys (B16)", "[board]") {
   CHECK(std::fabs(d.landing_y_m[bdsm::kBoardKeys - 1] - (spec.plate.width_y_m - m)) <= 1e-12);
 }
 
+// What each piece of bridge feels of each mode, up and down and rocking, against a quadrature along the
+// piece; and the resistances that stand for all modes above the cap, against their formulas.
 TEST_CASE("board description: line-averaged and rocking weights, resistance (B17, 4.2, 5.1)", "[board]") {
   const bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
   OwnedBoard ob(spec);
@@ -395,6 +440,7 @@ TEST_CASE("board description: line-averaged and rocking weights, resistance (B17
   CHECK(std::isinf(os.d.segment[3].r_h_kg_s));
 }
 
+// Which way a bridge rocks: the sign that the case before this one takes from the same formula as the code.
 TEST_CASE("rocking weights are the cap's in-plane motion in the header's frame (4.2)", "[board]") {
   // The frame of board_standin.hpp: z = x cross y points down and the hammers strike along -z,
   // so the strings and the bridge cap are on the -z side of the board, at normal coordinate
@@ -456,6 +502,8 @@ TEST_CASE("rocking weights are the cap's in-plane motion in the header's frame (
   }
 }
 
+// What a microphone gets of each mode, against a quadrature of the sound that all spots of the plate send to
+// it; and on the other side of the plate it hears the same with the opposite sign.
 TEST_CASE("board description: radiation weights of the virtual mics (B22)", "[board]") {
   const bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
   OwnedBoard ob(spec);
@@ -506,6 +554,9 @@ TEST_CASE("board description: radiation weights of the virtual mics (B22)", "[bo
   }
 }
 
+// A board must not give more than it got. Shown twice: whatever the bridges do together at one frequency, the
+// board takes energy (the real part of its admittance is positive definite); and a bank made of it, pushed at
+// random on every port, accounts for its energy in every step and only loses it once it is left alone.
 TEST_CASE("board description is passive: parameters, port admittance, a driven board bank", "[board]") {
   const bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
   OwnedBoard ob(spec);
@@ -585,6 +636,8 @@ TEST_CASE("board description is passive: parameters, port admittance, a driven b
   CHECK(dissipated > 0.0);
 }
 
+// A description made anew in the memory it has, as a control does it; what is refused, and that each layout
+// that is not refused gives every piece of bridge at least one key.
 TEST_CASE("board description: storage, regeneration and validation", "[board]") {
   bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
   OwnedBoard ob(spec, 8);
