@@ -13,13 +13,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -369,6 +373,60 @@ TEST_CASE("BDSM Piano: a reset silences what sounds", "[plugin][B24]") {
 }
 
 // Claim: a host that prepares with a block length below zero gets an instance that plays. Method: -1.
+/// A processor that takes its time to choose its plan, and that knows whether it is still there.
+class SlowPlan final : public bdsm::plugin::Processor<bdsm::engine::StubPiano> {
+ public:
+  /// What the test and the plan know of each other. It outlives the processor.
+  struct Shared {
+    std::atomic<bool> slow{false};      ///< the next plan takes its time
+    std::atomic<bool> choosing{false};  ///< it has begun
+    std::atomic<bool> let_go{false};    ///< it may end
+    std::atomic<bool> gone{false};      ///< the processor's own part has been destroyed
+    std::atomic<bool> outlived{
+        false};  ///< which the plan has seen: it was chosen in something that was no more
+  };
+  explicit SlowPlan(Shared& shared) : Processor(bdsm::plugin::piano::info()), shared_(shared) {}
+  ~SlowPlan() override {
+    end_watch();
+    shared_.gone = true;
+  }
+
+ private:
+  std::string choose_plan() override {
+    if (!shared_.slow) return {};
+    shared_.choosing = true;
+    while (!shared_.let_go) std::this_thread::yield();
+    if (shared_.gone) shared_.outlived = true;
+    return {};
+  }
+  Shared& shared_;
+};
+
+// Claim: an instance that goes while the timer's callback prepares it anew, which for a VST3 on Linux is
+// another thread's, waits for that callback to end before anything of it goes.
+TEST_CASE("BDSM Piano: an instance that goes waits for the timer", "[plugin][pool]") {
+  SlowPlan::Shared shared;
+  auto p = std::make_unique<SlowPlan>(shared);
+  p->set_settings_file(juce::File::getSpecialLocation(juce::File::tempDirectory)
+                           .getChildFile("bdsm-tests-without-settings.settings"));
+  p->prepareToPlay(kRate, kBlock);
+  shared.slow = true;
+  set_plain(param(*p, "soundboard"), 1.0F);  // the piano is built from it: the timer's look prepares again
+  std::thread timer([at = p.get()] { (void)at->watch_threads(); });
+  while (!shared.choosing) std::this_thread::yield();
+  bool gone_early = true;
+  std::thread later([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    gone_early = shared.gone;
+    shared.let_go = true;
+  });
+  p.reset();
+  timer.join(), later.join();
+  CHECK_FALSE(gone_early);
+  CHECK(shared.gone);
+  CHECK_FALSE(shared.outlived);
+}
+
 TEST_CASE("BDSM Piano: a prepare with no block length", "[plugin][B31]") {
   const auto proc = make_piano();
   proc->prepareToPlay(kRate, -1);

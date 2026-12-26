@@ -44,6 +44,8 @@ namespace bdsm::plugin::piano {
 class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
  public:
   using Processor<bdsm::engine::GrandPiano>::Processor;
+  /// The timer first: choose_plan() uses what goes next.
+  ~GrandProcessor() override { end_watch(); }
   /// The live board's table from this file, whatever the environment and the build say (tests).
   void set_live_board_file(const juce::File& file) { board_file_ = file; }
 
