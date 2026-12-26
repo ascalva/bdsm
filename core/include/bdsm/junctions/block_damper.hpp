@@ -338,8 +338,9 @@ class BlockDampedString : public BlockPartials {
   // Queries
   // ---------------------------------------------------------------------------------------------------------
 
-  /// The small steps in a sample, and the points of the felt (0 until init).
+  /// The small steps in a sample.
   [[nodiscard]] int steps() const noexcept { return steps_; }
+  /// The points of the felt; 0 until init.
   [[nodiscard]] int points() const noexcept { return points_; }
   /// The short sums, and their distances, for a test.
   [[nodiscard]] const TouchSums& sums() const noexcept { return sums_; }
