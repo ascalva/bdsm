@@ -1,7 +1,7 @@
 // -- Tests / dampers in blocks: against 32 digits, against the engine's strings, and in the piano ----------
 // OBJECT:    the tests of junctions/block_damper.hpp and resonators/block_touch.hpp: a string under a
-// damper's
-//            felt that takes 8 or 16 samples in one visit, beside the same string sample by sample.
+//            damper's felt that takes 8, 16 or 32 samples in one visit, beside the same string sample by
+//            sample.
 // INVARIANT: the reference is never the code under test: ExactDamped (block_rig.hpp) steps the partials and
 //            finds the pulls one small step after the other with 32 digits, and the engine's strings step
 //            themselves.
@@ -22,6 +22,7 @@
 //                                                                 dampers in blocks"
 //   a sum whose order depends on the vectors' width               "the same bits at width 1"
 //   the energy, the felt's loss, or the audit                     "an audited block balances"
+//   pulls that somebody else has found, taken in or booked wrong  "pulls from outside"
 
 #include <algorithm>
 #include <array>
@@ -67,6 +68,7 @@ using blockrig::largest;
 using blockrig::Sixteen;
 using blockrig::state_error;
 using blockrig::strike;
+using blockrig::ThirtyTwo;
 
 constexpr double kT = 1.0 / kFs;
 
@@ -128,7 +130,7 @@ double off_by(const ExactDamped& exact, const S& s) {
 // every small step and the state at every block's end against the step in 32 digits. The pulls are as large
 // as the felt is strong, so they are compared with the largest of the run.
 TEMPLATE_TEST_CASE("dampers in blocks: a damped block is the string's own small steps", "[blocks][damper]",
-                   Eight, Sixteen) {
+                   Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(5);
   double worst_push = 0.0, worst_pull = 0.0, worst_state = 0.0;
@@ -195,7 +197,7 @@ TEMPLATE_TEST_CASE("dampers in blocks: a damped block is the string's own small 
 // Method: a pedal that lifts the damper, holds it half-way and drops it, a new strength every 32 samples,
 // among them 0; blocks against the step in 32 digits. In between the string goes over to a free string's
 // table and back while the damper is lifted, as it would in the piano.
-TEMPLATE_TEST_CASE("dampers in blocks: a felt that moves", "[blocks][damper]", Eight, Sixteen) {
+TEMPLATE_TEST_CASE("dampers in blocks: a felt that moves", "[blocks][damper]", Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(17);
   const std::vector<double> pedal = {1.0, 0.7, 0.3, 0.05, 0.0, 0.0, 0.0, 0.02, 0.1, 0.1, 0.1, 0.6, 1.0, 1.0};
@@ -264,16 +266,17 @@ TEMPLATE_TEST_CASE("dampers in blocks: a felt that moves", "[blocks][damper]", E
 }
 
 // Claim (ADR-0003's accuracy gate, on single strings): blocks are no further from the exact step than the
-// engine's own string under its dashpot, over 1 ms, 20 ms and a tenth of a second. Method: strings at the
+// engine's own string under its dashpot, over 1 ms (64 samples in blocks of 32), 20 ms and a tenth of a
+// second. Method: strings at the
 // host's rate, whose CBString runs by itself over the same bridge; 40 starts; the errors of the pushes and of
 // the last state, each against 32 digits, and the mean of their ratio. (Strings in small steps: the whole
 // piano, below.)
 TEMPLATE_TEST_CASE("dampers in blocks: nearer to the exact step than the engine's string", "[blocks][gate]",
-                   Eight, Sixteen) {
+                   Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(11);
   const int starts = kFull ? 40 : 4;
-  for (const int samples : {48, 960, kFull ? 4800 : 960}) {
+  for (const int samples : {B == 32 ? 64 : 48, 960, kFull ? 4800 : 960}) {
     double push_ratio = 0.0, state_ratio = 0.0;
     int runs = 0;
     for (int start = 0; start < (samples > 960 ? starts / 5 : starts); ++start) {
@@ -325,6 +328,98 @@ TEMPLATE_TEST_CASE("dampers in blocks: nearer to the exact step than the engine'
     CHECK(push_ratio <= 1.1);
     CHECK(state_ratio <= 1.1);
   }
+}
+
+// Claim: pulls that somebody else has found go into the string as they are, by the tail and by the audit's
+// walk, which finds what they took from the pull and the speed of its point: more than 0 for a felt's own,
+// and less for one that pushes the string along; the string's own pulls handed back to it leave the state
+// that it finds by itself, to the bit. Method: strings of kStrings, 12 blocks over a moving bridge, by turns
+// with pulls that go half as far again beside the felt's, with pulls of any sign, and with the felt's own;
+// the state against the step in 32 digits under the same pulls; the balance of every sample.
+TEMPLATE_TEST_CASE("dampers in blocks: pulls from outside", "[blocks][damper][energy]", Eight, Sixteen,
+                   ThirtyTwo) {
+  constexpr int B = TestType::B;
+  std::mt19937_64 rng(53);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  double worst_state = 0.0, worst_balance = 0.0, worst_loss = 0.0, least = 0.0;
+  int differ = 0;
+  for (const Which& which : kStrings) {
+    const KeyString key(which.note, which.points, which.steps);
+    INFO("note " << which.note << ", " << which.points << " points, " << key.steps << " small steps");
+    const double w = 0.7;
+    Damped<B> blocks(key, w), beside(key, w);
+    BlockDampedString<B>& s = blocks.string;
+    BlockDampedString<B>& twin = beside.string;
+    REQUIRE(s.set_strength(key.full) == Status::ok);
+    REQUIRE(twin.set_strength(key.full) == Status::ok);
+    ExactDamped exact(key.string, key.steps, w);
+    double speed = begin(rng, key, s, exact);
+    double u_b = 1e-6, v_b = w * speed;  // the end's place and speed
+    const std::vector<double> d = bridge_moves(rng, 12 * B);
+    const auto points = static_cast<std::size_t>(which.points);
+    const int F = B * key.steps;
+    for (int k = 0; k < 12; ++k) {
+      const double* moves = &d[static_cast<std::size_t>(k * B)];
+      double pushes[B] = {};
+      twin.copy_state(s);
+      s.head(speed, pushes), twin.head(speed, pushes);
+      // 1. The pulls: the small steps one after the other, in each the points beside each other.
+      s.settle(moves);
+      const double own = s.lost();
+      double most = 0.0;
+      for (int p = 0; p < which.points; ++p)
+        for (int i = 0; i < F; ++i) most = std::max(most, std::fabs(s.pull(p, i)));
+      std::vector<double> e(points * static_cast<std::size_t>(F));
+      for (int p = 0; p < which.points; ++p)
+        for (int i = 0; i < F; ++i)
+          e[points * static_cast<std::size_t>(i) + static_cast<std::size_t>(p)] =
+              k % 3 == 0   ? s.pull(p, i) * (1.0 + 0.5 * u(rng))
+              : k % 3 == 1 ? most * u(rng)
+                           : s.pull(p, i);
+      s.settle_as(e.data(), 1, points);
+      CHECK(s.lost() == 0.0);
+      CHECK(s.pull(which.points - 1, F - 1) == e.back());
+      // 2. The block, and the step in 32 digits under the same pulls.
+      bdsm::BlockAudit<B> audit;
+      s.audited_tail(moves, u_b, v_b, audit);
+      double felt = 0.0;
+      for (int m = 0; m < B; ++m) {
+        ExactDamped::Pulls now{};
+        for (int j = 0; j < key.steps; ++j)
+          for (std::size_t p = 0; p < points; ++p)
+            now[p][static_cast<std::size_t>(j)] = e[points * static_cast<std::size_t>(key.steps * m + j) + p];
+        (void)exact.step_under(moves[m], now);
+        const auto i = static_cast<std::size_t>(m);
+        const double work = kT * audit.reaction[i] * audit.end_speed[i];
+        const double lost = audit.dissipated[i] + audit.felt[i];
+        const double scale = audit.energy[i] + audit.energy[i + 1] + std::fabs(work) + audit.dissipated[i] +
+                             std::fabs(audit.felt[i]);
+        worst_balance =
+            std::max(worst_balance, std::fabs(audit.energy[i + 1] - audit.energy[i] - work + lost) / scale);
+        least = std::min(least, audit.felt[i] / scale);
+        felt += audit.felt[i];
+        u_b += 0.5 * kT * (2.0 * v_b + w * moves[m]), v_b += w * moves[m];
+      }
+      speed = exact.speed.hi;
+      worst_state = std::max({worst_state, off_by(exact, s), audit.apart});
+      // 3. The string's own pulls, handed back: the state that it finds by itself, and the felt's loss.
+      if (k % 3 != 2) continue;
+      twin.tail(moves);
+      for (int n = 0; n < s.partials(); ++n)
+        differ += s.position(n) == twin.position(n) && s.velocity(n) == twin.velocity(n) ? 0 : 1;
+      worst_loss = std::max(worst_loss, std::fabs(felt - own) / own);
+    }
+  }
+  std::printf(
+      "[blocks] B = %d, pulls from outside: states off by %.1e, balance to %.1e, a felt's own loss to %.1e; "
+      "a "
+      "pull gives up to %.0e of what is there\n",
+      B, worst_state, worst_balance, worst_loss, -least);
+  CHECK(worst_state < 1e-13);
+  CHECK(worst_balance < 1e-13);
+  CHECK(worst_loss < 1e-11);
+  CHECK(differ == 0);
+  CHECK(least < 0.0);
 }
 
 // ===========================================================================================================
@@ -492,7 +587,8 @@ TEST_CASE("dampers in blocks: the piano's dampers in blocks", "[blocks][damper][
 // chunk stay at rest. Method: the same strings twice, at the build's own width and at width 1, which is plain
 // scalar code, through 40 blocks with a felt that moves at every tick: answers, pushes, pulls and tables
 // compared bit by bit.
-TEMPLATE_TEST_CASE("dampers in blocks: the same bits at width 1", "[blocks][damper]", Eight, Sixteen) {
+TEMPLATE_TEST_CASE("dampers in blocks: the same bits at width 1", "[blocks][damper]", Eight, Sixteen,
+                   ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(31);
   int differ = 0, inert = 0, moving = 0;
@@ -668,7 +764,7 @@ TEST_CASE("dampers in blocks: a lifted damper is a free string, nothing allocate
 // the same bits as after a plain one; the walked state, and the force on the end, within rounding of the
 // block's.
 TEMPLATE_TEST_CASE("dampers in blocks: an audited block balances and changes no bit",
-                   "[blocks][damper][energy]", Eight, Sixteen) {
+                   "[blocks][damper][energy]", Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(23);
   double worst = 0.0, worst_apart = 0.0, worst_push = 0.0, worst_loss = 0.0, share = 0.0;
