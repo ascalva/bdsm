@@ -1,6 +1,6 @@
 --- a/pools/include/bdsm/pools/thread_class.hpp
 +++ b/pools/include/bdsm/pools/thread_class.hpp
-@@ -419,11 +419,11 @@
+@@ -436,11 +436,11 @@
                                                               const TimeConstraintLimits& limits) noexcept {
    TimeConstraint c;
    c.period = requested.period;

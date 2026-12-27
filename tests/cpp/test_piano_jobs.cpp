@@ -126,13 +126,13 @@ TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, one 
   play<TestType, SpinWait>(*piano_of(kTwelve, kMost), most, kMost, 16, none);
 }
 
-// Claim: the same with threads, at every number of them from 2 to 8 (4 under ThreadSanitizer; never more than
-// the machine has cores), with every disturbance the test pool can make: workers late, absent, delayed inside
-// units and between them, claiming in another order. No race (ThreadSanitizer), no hang (the watchdog). At
-// odd counts the caller flushes subnormals to zero, which the workers take from it; at even ones the board is
-// split. The workers took units, and one of them the output unit; none allocated or freed inside a block.
-// When the piano goes, the pool's workers have left the last job. Method: play(), float and double, the
-// workers under a probe. Exact.
+// Claim: the same with threads, at every number of them from 2 to 4 (or to BDSM_P3_MAX_P, 8 at most; never
+// more than the machine has cores), with every disturbance the test pool can make: workers late, absent,
+// delayed inside units and between them, claiming in another order. No race (ThreadSanitizer), no hang (the
+// watchdog). At odd counts the caller flushes subnormals to zero, which the workers take from it; at even
+// ones the board is split. The workers took units, and one of them the output unit; none allocated or freed
+// inside a block. When the piano goes, the pool's workers have left the last job. Method: play(), float and
+// double, the workers under a probe. Exact.
 TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, several threads",
                    "[piano][job][tsan]", float, double) {
   using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
@@ -257,11 +257,11 @@ TEMPLATE_TEST_CASE("a performance in blocks has the serial piano's bits through 
   play<TestType, SpinWait>(*blocks_of(kTwelve, 8), lone, 8, 74, none);
 }
 
-// Claim: the same with threads, at every number of them from 2 to 8 (4 under ThreadSanitizer; never more than
-// the machine has cores), with every disturbance the test pool can make. At odd counts the caller flushes
-// subnormals to zero. The workers took units of every sort: strings' visits, shares of the struck keys, the
-// outputs; none allocated or freed inside a block. Method: as "... several threads" above, double, the
-// quieter performance at odd counts and the dense one at even ones.
+// Claim: the same with threads, at every number of them from 2 to 4 (or to BDSM_P3_MAX_P, 8 at most; never
+// more than the machine has cores), with every disturbance the test pool can make. At odd counts the caller
+// flushes subnormals to zero. The workers took units of every sort: strings' visits, shares of the struck
+// keys, the outputs; none allocated or freed inside a block. Method: as "... several threads" above, double,
+// the quieter performance at odd counts and the dense one at even ones.
 TEST_CASE("a performance in blocks has the serial piano's bits through jobs, several threads",
           "[piano][job][blocks][tsan]") {
   using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
