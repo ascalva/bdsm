@@ -1,5 +1,5 @@
 #pragma once
-// -- Plugin / Engine processor: the processor every BDSM plug-in is, between a host and an engine ----------
+// -- Plugin / Engine processor: the processor every BDSM plug-in is, between a host and an engine -----------
 // OBJECT:    EngineProcessor, a juce::AudioProcessor over an engine (bdsm/engine/engine.hpp) and the threads
 //            that run its jobs (worker_pool.hpp): the C++ half of the plug-in template
 //            (cmake/BdsmPlugin.cmake is the CMake half); PluginInfo, what a plug-in tells it about itself;
@@ -21,7 +21,9 @@
 //   host parameters  one per exposed entry of the engine's parameter table, under the entry's stable ID and
 //                    version hint (juce::ParameterID); reserved entries get none
 //   MIDI             raw MIDI 1.0 messages with their sample offsets (Engine::push_midi), so that the
-//                    control layer can take over the decoding without a plug-in change
+//                    control layer can take over the decoding without a plug-in change; before them, at the
+//                    block's first sample, what a hand has played in the plug-in's own window
+//                    (hand_notes.hpp)
 //   buses            stereo output; an optional stereo sidechain input, disabled by default, passed to the
 //                    engine as its sidechain; VST3 hosts see it as an auxiliary bus, as there is no main
 //                    input
@@ -102,6 +104,7 @@
 #include "bdsm/engine/engine.hpp"
 #include "bdsm/engine/params.hpp"
 
+#include "hand_notes.hpp"
 #include "juce_workgroup_traits.hpp"
 #include "state.hpp"
 #include "thread_settings.hpp"
@@ -199,6 +202,11 @@ class EngineProcessor : public juce::AudioProcessor {
 
   /// The host parameter of an engine parameter ID, or nullptr (a reserved or unknown ID).
   [[nodiscard]] juce::RangedAudioParameter* host_param(std::string_view id) const noexcept;
+  /// What a hand plays in the window: the next block has it, unless that comes too late (hand_notes.hpp). The
+  /// message thread.
+  void play(const HandMessage& message) noexcept { hand_.send(message, juce::Time::getMillisecondCounter()); }
+  /// The keys and the pedal that are down now, by the host's notes and the hand's. Any thread.
+  [[nodiscard]] const KeysDown& keys_down() const noexcept { return keys_; }
   /// The engine, for tests and reports.
   [[nodiscard]] const bdsm::engine::Engine& engine() const noexcept { return engine_; }
   /// What the plug-in said of itself.
@@ -323,6 +331,8 @@ class EngineProcessor : public juce::AudioProcessor {
   [[nodiscard]] static float plain_value(const HostParam& h) noexcept;
   /// Every parameter that is not what the engine was last told, to the engine.
   void push_changed_params() noexcept;
+  /// What a hand has played in the window since the last block, to the engine.
+  void push_hand_notes() noexcept;
   /// One call of the engine, samples [from, to) of the host's block, with the participants the pool gives it.
   void render(const Channels& io, int from, int to) noexcept;
   /// watch_threads(), the timer's lock held.
@@ -350,6 +360,8 @@ class EngineProcessor : public juce::AudioProcessor {
   int max_block_ = 0;                     ///< and its longest block
   const PluginInfo info_;                 ///< what the plug-in says of itself
   std::vector<HostParam> host_params_;    ///< filled by the constructor, never resized after
+  HandNotes hand_;                        ///< from the window to the audio thread
+  KeysDown keys_;                         ///< and back
   mutable std::mutex meta_mutex_;         ///< state threads only; the audio thread never takes it
   juce::var meta_;                        ///< the "meta" object of the last loaded state
   Vst3Extensions vst3_extensions_;

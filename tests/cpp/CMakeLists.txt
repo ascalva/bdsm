@@ -85,8 +85,10 @@ bdsm_add_threaded_test(test_mic_filters_threads test_mic_filters_threads.cpp)
 # The builder of their tables, whose phases three threads share in one of its cases.
 bdsm_add_threaded_test(test_mic_builder test_mic_builder.cpp)
 # The box for the newest value (rt/newest.hpp), and what takes a hand's places from it and gives the filters their
-# tables (mic_placer.hpp): in one case each with several threads.
+# tables (mic_placer.hpp): in one case each with several threads. Between the two, the queue for messages that all
+# count (rt/spsc_queue.hpp), with a writer and a reader at once.
 bdsm_add_threaded_test(test_newest test_newest.cpp)
+bdsm_add_threaded_test(test_spsc_queue test_spsc_queue.cpp)
 bdsm_add_threaded_test(test_mic_placer test_mic_placer.cpp)
 
 # Tests of pools/ (bdsm::pools, header-only, outside the core). bdsm_test_executable's settings, with the
