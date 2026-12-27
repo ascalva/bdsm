@@ -135,7 +135,8 @@ def first_points(
     without strings.
 
     Raises ValueError for fewer points than a row reads, or more than there are strings on the
-    bridge: these could not be found; and for places that do not suit the strings."""
+    bridge: these could not be found; for places that do not suit the strings; and for a point that
+    no string would read."""
     strings, points = len(arc_m), how_many(groups)
     allowed = np.zeros((AXES * strings, points), dtype=bool)
     weight = np.zeros((AXES * strings, points))
@@ -158,6 +159,9 @@ def first_points(
             middle = float(four @ np.arange(begin, begin + READS))
             low = int(np.clip(round(middle - 1.5), 0, count - READS))
             allowed[row, first + low : first + low + READS] = True
+        unread = np.flatnonzero(~allowed[:, first : first + count].any(axis=0))
+        if len(unread):
+            raise ValueError(f"no string reads the points at {place[-1][unread].round(4)} m")
         first += count
     places = Places(
         np.array(of_bridge, dtype=np.uint8),

@@ -5,8 +5,8 @@
 #            felt that hears it late and stays as it is, is not written unless that is asked for,
 #            and then its recipe and its name are others; the same whole table, rate, choices and
 #            strings give the same file under the same name.
-# ENFORCED:  test: tests/python/test_blocks.py (what is refused, the name, and a broken file under
-#            it).
+# ENFORCED:  test: tests/python/test_blocks.py (what is refused, the options, the name, and a broken
+#            file under it).
 # SEE:       __init__.py (the way of a table through the package); table.py (the file); check.py,
 #            proof.py and felts.py (what is asked of it).
 """Makes the table with which the engine can play a full soundboard live.
@@ -16,16 +16,16 @@
         [--settings SETTINGS.json] [--scene SCENE.json] [--processes 1] [--unchecked]
 
 It works two minutes on the numbers and two on the limits, proves every mode, which takes a quarter
-of an hour on one core (`--processes` spreads this over several), and looks for five minutes at the
+of an hour on one core (`--processes` spreads this over several), and looks for half as long at the
 felts of the dampers (felts.py). The table is written beside the whole board's. `--unchecked` leaves
 out all of this but the numbers, for a trial. A table that is there already, whole and made from the
 same things, is not made again, but for `--again`.
 
 A board is stepped differently at every sample rate, so there is one table for each. `--springs row`
 is for the glued plate of ADR-0004, whose bridges do not give way under a single string; a board
-with bridges of solid wood needs `key` (design.py). The strings of the piano count in two places:
-how much resistance the closed loop asks for, and whether the limits are kept. For a piano that is
-not the engine's default one, name its scene.
+with bridges of solid wood needs `key` (design.py). The strings of the piano count in three places:
+how much resistance the closed loop asks for, whether the limits are kept, and whether their felts
+are safe. For a piano that is not the engine's default one, name its scene.
 
 What the work of playing depends on is chosen here, and the limits and the proof are asked of
 whatever was chosen:
@@ -37,7 +37,8 @@ whatever was chosen:
 - `--settings`: a file with any of the choices of design.py's `Spec`, named as there. It can also
   say where each point stands, give bands of unequal widths, and allow more or less to be lost at
   each frequency, which gives the bands fewer or more patterns. What a table was made with stands
-  in this form in the JSON file beside it, under "spec". The other options go before the file's.
+  in this form in the JSON file beside it, under "spec". The other options go before the file's; but
+  if it has bands of its own, `--band` and `--top` have no meaning and are refused.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ from bdsmtools.blocks.felts import look
 from bdsmtools.blocks.points import how_many
 from bdsmtools.blocks.proof import Proof, prove
 from bdsmtools.blocks.stepped import SteppedBoard, stepped_board
-from bdsmtools.blocks.strings import answers_of_strings, piano_of, strings_of
+from bdsmtools.blocks.strings import String, answers_of, piano_of, strings_of
 from bdsmtools.blocks.table import (
     MOST_POINTS,
     from_table,
@@ -81,7 +82,8 @@ class Made:
     table: ModeTable
     board: BlockBoard
     stepped: SteppedBoard  # the board that it is made of: without the modes above its bands
-    strings: np.ndarray  # (rows, K) how the strings answer (strings.py)
+    strings: list[String]  # what it is made for, one for each row
+    answers: np.ndarray  # (rows, K) and how they answer (`strings.answers_of`)
     said: dict[str, Any]  # what came out on the way (design.py, closing.py)
 
     def __str__(self) -> str:
@@ -93,6 +95,15 @@ class Made:
             f"{b.row_weight.shape[1]} points; patterns by band: {patterns}\n"
             f"the points lose {100.0 * s['points_lose']:.2g}% of the modes' weights; the loop asks "
             f"for {s['loop_asks']:.2g} of resistance, it has {s['share']:.2g}"
+        )
+
+
+def _points_suit(spec: Spec) -> None:
+    """Raises ValueError for a number of points that the engine cannot take."""
+    points = how_many(spec.points)
+    if points % LANES or points > MOST_POINTS:
+        raise ValueError(
+            f"{points} points: the engine takes a multiple of {LANES}, {MOST_POINTS} at most"
         )
 
 
@@ -111,25 +122,23 @@ def make(
     points does not suit the engine, if the table does not go up far enough for the rate, or if its
     strings are not the piano's."""
     spec = spec or Spec()
-    points = how_many(spec.points)
-    if points % LANES or points > MOST_POINTS:
-        raise ValueError(
-            f"{points} points: the engine takes a multiple of {LANES}, {MOST_POINTS} at most"
-        )
-    piano = piano or piano_of(None, rate_hz)
+    _points_suit(spec)
     note, bridge, arc_m = (whole[f"string.{x}"] for x in ("note", "bridge", "arc_m"))
     draft = make_draft(stepped_board(whole, rate_hz), note, bridge, arc_m, spec)
-    z = answers_of_strings(piano, note, whole["string.unison"], rate_hz)
+    piano = piano or piano_of(None, rate_hz)
+    strings = strings_of(piano, note, whole["string.unison"], rate_hz)
+    z = answers_of(strings)
     board = finished(draft, note, z, spec.resistance)
-    table = to_table(board, draft.stepped, whole, recipe_of(whole, rate_hz, spec, z, checked))
-    return Made(table, board, draft.stepped, z, draft.said)
+    recipe = recipe_of(whole, rate_hz, spec, strings, checked)
+    table = to_table(board, draft.stepped, whole, recipe)
+    return Made(table, board, draft.stepped, strings, z, draft.said)
 
 
 def proved(made: Made, every: int = 1, processes: int = 1) -> Proof:
     """The proof of energy (proof.py) for a table that was just made. It takes the numbers from the
     table and not from the board that this was made of: what is written is what is proved."""
     note, board = made.table["string.note"], from_table(made.table)
-    return prove(board, made.stepped, note, made.strings, every, processes=processes)
+    return prove(board, made.stepped, note, made.answers, every, processes=processes)
 
 
 def _points(text: str) -> tuple[int, ...]:
@@ -141,13 +150,21 @@ def _points(text: str) -> tuple[int, ...]:
 
 
 def _spec(a: argparse.Namespace) -> Spec:
-    """What the options choose: first what the file says, then the options that were given."""
+    """What the options choose: first what the file says, then the options that were given. Raises
+    ValueError for what cannot be, before anything is worked out."""
     said = json.loads(a.settings.read_text()) if a.settings else {}
     given = {"points": a.points, "springs": a.springs, "narrow_hz": a.narrow}
     if a.band is not None or a.top is not None:
+        if "bands_hz" in said:
+            raise ValueError(f"--band and --top make even bands, but {a.settings} has its own")
         width, top = Spec.bands_hz[1], Spec.bands_hz[-1]
-        given["bands_hz"] = even_bands(a.band or width, a.top or top)
-    return Spec.from_recipe(said | {k: v for k, v in given.items() if v is not None})
+        given["bands_hz"] = even_bands(
+            width if a.band is None else a.band, top if a.top is None else a.top
+        )
+    spec = Spec.from_recipe(said | {k: v for k, v in given.items() if v is not None})
+    spec.check()
+    _points_suit(spec)
+    return spec
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -171,10 +188,13 @@ def main(argv: list[str] | None = None) -> int:
     def say(what: object) -> None:
         print(f"[{time.monotonic() - start:.0f} s] {what}", flush=True)
 
-    whole, spec = mode_table.read(a.whole), _spec(a)
-    piano, checked = piano_of(a.scene, a.fs), not a.unchecked
-    z = answers_of_strings(piano, whole["string.note"], whole["string.unison"], a.fs)
-    recipe = recipe_of(whole, a.fs, spec, z, checked)
+    try:
+        spec = _spec(a)
+    except (OSError, ValueError) as why:  # a broken settings file is a ValueError
+        ap.error(str(why))
+    whole, piano, checked = mode_table.read(a.whole), piano_of(a.scene, a.fs), not a.unchecked
+    strings = strings_of(piano, whole["string.note"], whole["string.unison"], a.fs)
+    recipe = recipe_of(whole, a.fs, spec, strings, checked)
     path = path_beside(a.whole, recipe)
     if not a.again and is_there(path, recipe):
         print(f"{path} is there already")
@@ -186,8 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         say(check.as_text(steps, table))
         proof = proved(made, processes=a.processes)
         say(proof)
-        note, unison = whole["string.note"], whole["string.unison"]
-        late = look(made.stepped, strings_of(piano, note, unison, a.fs), note)
+        late = look(made.table, made.stepped, made.strings)
         say(late)
         faults = [str(v) for v in steps if not v.passed] + proof.faults + late.faults
         if faults:
