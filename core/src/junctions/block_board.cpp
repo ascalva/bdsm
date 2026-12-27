@@ -183,6 +183,7 @@ void BlockBoard<T>::carve(A& arena, const LoopTable& t) noexcept {
   time_out_ = arena.template alloc<T, kAlign>(wide * at(kCourseRow));
   rest_ = arena.template alloc<double, kAlign>(square);
   swing_ = arena.template alloc<double, kAlign>(square);
+  resistance_ = arena.template alloc<double, kAlign>(square);
   spring_points_ = arena.template alloc<float, kAlign>(square);
   row_unit_ = arena.template alloc<int>(at(c.groups) + 1);
   for (std::span<double>* x : {&cos_even_, &cos_odd_, &sin_even_, &sin_odd_, &back_cos_even_, &back_cos_odd_,
@@ -320,6 +321,7 @@ void BlockBoard<T>::read_the_rest(const LoopTable& t) noexcept {
     for (std::size_t q = 0; q < at(points_); ++q) {
       rest_[p * at(points_) + q] = x.rest.number(p, q);
       swing_[p * at(points_) + q] = x.swing.number(p, q);
+      resistance_[p * at(points_) + q] = x.point_resistance.number(p, q);
       spring_points_[p * at(points_) + q] = static_cast<float>(x.spring_points.number(p, q));
     }
   for (int i = 0; i < 2; ++i) {
@@ -340,6 +342,7 @@ void BlockBoard<T>::read_the_rest(const LoopTable& t) noexcept {
   spring_rest_ = x.spring_rest_m;
   spring_swing_ = x.spring_swing_m_per_s;
   spring_period_s_ = 1.0 / x.spring_turn_per_s;
+  spring_resistance_ = x.spring_resistance * sample_s_;
   // A row that is moved by 1 m within a block, from rest to rest: its speeds at the edges are
   // (1 - cos(2 pi j / 32)) / (32 T), and the sum of the mean speeds times T is 1.
   double before = 0.0;
@@ -1050,11 +1053,23 @@ void BlockBoard<T>::gather(int first) noexcept BDSM_NONBLOCKING {
 
 /// Half of |x|^2 over all modes, x being the state that a mode of the plain board would have: what is
 /// carried, and where the references hold it, (steady / Omega, -T/2 swinging) for a mode that feels them
-/// by 1.
+/// by 1. And what the resistances hold.
+///
+/// A resistance R gives way as long as a force is new: by T R g in a sample, g being what the references
+/// leave of the force. Once the force has become a reference this is over, and the points stand 32 T R s
+/// farther on than the modes alone would have them (s: the steady reference). So it is a spring: a force
+/// that goes slowly gets its work back, one that goes at once loses it. In a block the resistance is given
+/// T R sum((references + g) g). The mean of g is what s changes by, its swinging part is what the swinging
+/// reference w changes by, and neither meets the other or the rest of g in the sum. So this is
+///
+///     half of 32 T R (s^2 + w^2), after the block less before it,
+///     + half of 32 T R (the change of s, squared, and that of w) + T R (the rest of g, squared),
+///
+/// where the first line is what it holds, and the second what is lost, which is never negative.
 template <class T>
 double BlockBoard<T>::energy() const noexcept {
   if (!ready()) return 0.0;
-  const double back = -0.5 * sample_s_;
+  const double back = -0.5 * sample_s_, held = 0.5 * kBlock * sample_s_;
   double all = 0.0;
   // 1. The modes: the references as patterns of their band, and then as each mode feels them.
   for (const Narrow& n : narrow_) {
@@ -1089,7 +1104,12 @@ double BlockBoard<T>::energy() const noexcept {
       for (int q = 0; q < points_; ++q)
         all += 0.5 * x[p] * static_cast<double>(spring_points_[at(p * points_ + q)]) * x[q];
   }
-  // 3. The rows' own springs, group by group.
+  // 3. The resistances of the modes and the points, all in one matrix.
+  for (int p = 0; p < points_; ++p)
+    for (int q = 0; q < points_; ++q)
+      all += held * resistance_[at(p * points_ + q)] *
+             (point_steady_[at(p)] * point_steady_[at(q)] + point_swinging_[at(p)] * point_swinging_[at(q)]);
+  // 4. The rows' own springs, group by group, and the resistance that each has.
   for (const RowGroup& group : rows_->groups())
     for (int s = 0; s < 2; ++s) {
       double x[LoopTable::kUnison] = {};
@@ -1098,8 +1118,11 @@ double BlockBoard<T>::energy() const noexcept {
         x[i] =
             own_state_[2 * row + at(s)] + (s == 0 ? steady_[row] * spring_period_s_ : swinging_[row] * back);
       }
+      const std::span<const double> of = s == 0 ? steady_ : swinging_;
       for (int i = 0; i < group.rows; ++i)
-        for (int j = 0; j < group.rows; ++j) all += 0.5 * group.give[i][j] * x[i] * x[j];
+        for (int j = 0; j < group.rows; ++j)
+          all += group.give[i][j] * (0.5 * x[i] * x[j] +
+                                     held * spring_resistance_ * of[at(group.row[i])] * of[at(group.row[j])]);
     }
   return all;
 }
