@@ -1,11 +1,14 @@
 # -- Blocks / The stepped board: a whole board's modes as the engine steps them at one rate --------
 # OBJECT:    the full soundboard at one sample rate: the step of every mode that the rate can carry,
 #            its weights at the strings' places and at the microphones, and the matrix of the spring
-#            that stands for everything above.
-# INVARIANT: the numbers of the core's FullBoard and ModalBank, to rounding; the spring has no
-#            negative eigenvalue but by rounding, so nothing here can give energy.
+#            that stands for everything above; and the same board with its highest modes made a part
+#            of that spring.
+# INVARIANT: `stepped_board` has the numbers of the core's FullBoard and ModalBank, to rounding; the
+#            spring has no negative eigenvalue but by rounding, so nothing here can give energy;
+#            whatever is made spring gives at rest what it gave before.
 # ENFORCED:  test: tests/python/test_blocks.py (what bdsmcore.FullBoard says of the same table; the
-#            poles, the level at resonance and the give at rest).
+#            poles, the level at resonance and the give at rest; what a board without its highest
+#            modes does at the strings and at the microphones).
 # SEE:       core/include/bdsm/assemblies/full_board.hpp (whose three steps this file repeats, and
 #            why they are so), resonators/mode_design.hpp (a mode's step); courses.py and design.py
 #            (which make the blocks from it).
@@ -39,10 +42,28 @@ The spring. The modes above 0.45 of the sample rate are not stepped; what they g
 push is known from the table's compliance, less what the carried modes give. The engine has a mode
 at 0.449 of the rate for each principal direction of it. All of them have one step, so that only
 their sum matters: `spring` [m/N], a matrix over the rows.
+
+Fewer modes. No string has a partial above 16 kHz, so a mode that swings higher is never met at its
+resonance: it only gives way, as a spring does. A third of a grand's modes are of this kind. `below`
+makes them part of the spring, with what they give at rest, and saves the work on them. Let k be
+such a mode's stiffness, w(r) its weight in row r, both for 1 kg, and K the stiffness of the
+spring's modes. The mode's place under a slow force f on row r is w(r) f / k. A mode of the spring
+alone, of 1 kg and pushed by the same force, has the place f / K. So a microphone, which would have
+heard the mode by the number a, hears it as
+
+    sum over the rows r of  (a w(r) K / k) (what the mode of the spring in row r does),
+
+two numbers for each row and microphone, one of the acceleration and one of the speed, whatever the
+number of modes was (`row_acceleration`, `row_velocity`).
+
+On the Steinway B's board, with 4,607 of 8,006 modes left, what is then wrong with the strings'
+motion and with the sound at the microphones lies 93 dB under both at 1 kHz, and 48 dB at 8 kHz. If
+the microphones did not hear these modes at all, it would be 43 dB and 24 dB.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 
@@ -75,6 +96,10 @@ class Steps:
     def turn_per_s(self) -> np.ndarray:
         """Omega = sqrt(k / m): the energy of a mode of 1 kg is ((Omega q)^2 + v^2) / 2."""
         return np.sqrt(self.stiffness_n_m / self.mass_kg)
+
+    def take(self, n: slice) -> Steps:
+        """The same of some of the modes."""
+        return Steps(self.c_q[n], self.delta[n], self.y0[n], self.mass_kg[n], self.stiffness_n_m[n])
 
 
 def steps(
@@ -116,9 +141,11 @@ class SteppedBoard:
     hear_velocity: np.ndarray  # (N,) the same for what it reads of the speed
     mic_acceleration: np.ndarray  # (microphones, N) for 1 kg, as the engine has them
     mic_velocity: np.ndarray  # (microphones, N)
+    row_acceleration: np.ndarray  # (microphones, rows) by what they hear the spring's mode of 1 kg
+    row_velocity: np.ndarray  # that a row pushes alone: 0 but for modes that `below` made spring
     spring_step: Steps  # (1,) the step that all modes of the spring have, for 1 kg
     spring: np.ndarray  # (rows, rows) what they give at rest [m/N]
-    directions: int  # how many of them the engine has: the principal directions of `spring`
+    directions: int  # how many of them there are: the principal directions of `spring`
     refused: int  # the directions left out because they would give energy
     static_error: float  # how much too much the worst place gives because of them, as a share
 
@@ -169,7 +196,7 @@ def stepped_board(whole: ModeTable, rate_hz: float) -> SteppedBoard:
     error = -(vectors[:, refused] ** 2) @ values[refused] / np.diag(give)
     if error.max(initial=0.0) > MOST_STATIC_ERROR:
         raise ValueError("the table's port.compliance is not what its modes give at rest")
-    one = np.ones(1)
+    one, silent = np.ones(1), np.zeros((len(whole["mic.acceleration"]), rows))
     return SteppedBoard(
         rate_hz=rate_hz,
         freq_hz=freq,
@@ -180,6 +207,8 @@ def stepped_board(whole: ModeTable, rate_hz: float) -> SteppedBoard:
         hear_velocity=velocity * for_1_kg,
         mic_acceleration=whole["mic.acceleration"][:, n] * (acceleration * for_1_kg),
         mic_velocity=whole["mic.velocity"][:, n] * (velocity * for_1_kg),
+        row_acceleration=silent,
+        row_velocity=silent,
         spring_step=steps(
             SPRING_AT * rate_hz * one, SPRING_DECAY_PER_S * one, one, rate_hz, np.array([False])
         ),
@@ -187,4 +216,36 @@ def stepped_board(whole: ModeTable, rate_hz: float) -> SteppedBoard:
         directions=int(kept.sum()),
         refused=int(refused.sum()),
         static_error=float(error.max(initial=0.0)),
+    )
+
+
+def below(s: SteppedBoard, top_hz: float) -> SteppedBoard:
+    """The board whose modes from top_hz on are part of its spring (the overview, "Fewer modes"),
+    or the board itself if it has none there."""
+    # Two modes that nearly meet may stand in the other order once their losses are counted.
+    count = int(np.searchsorted(np.maximum.accumulate(s.freq_hz), top_hz))
+    if count == len(s.freq_hz):
+        return s
+    kept, cut = slice(0, count), slice(count, None)
+    # What each of them gives at rest for 1 N on a row, (rows, cut modes), and all together.
+    give = s.weight[:, cut] / s.modes.turn_per_s[cut] ** 2
+    spring = s.spring + give @ s.weight[:, cut].T
+    spring = 0.5 * (spring + spring.T)  # the two halves of a product round apart
+    least = SPRING_LEAST * np.diag(spring).max()
+    # The same beside what the spring's mode of 1 kg gives, for the microphones.
+    beside = (give * s.spring_step.turn_per_s[0] ** 2).T
+    return dataclasses.replace(
+        s,
+        freq_hz=s.freq_hz[kept],
+        modes=s.modes.take(kept),
+        level=s.level[kept],
+        weight=s.weight[:, kept],
+        hear_acceleration=s.hear_acceleration[kept],
+        hear_velocity=s.hear_velocity[kept],
+        mic_acceleration=s.mic_acceleration[:, kept],
+        mic_velocity=s.mic_velocity[:, kept],
+        row_acceleration=s.row_acceleration + s.mic_acceleration[:, cut] @ beside,
+        row_velocity=s.row_velocity + s.mic_velocity[:, cut] @ beside,
+        spring=spring,
+        directions=int((np.linalg.eigvalsh(spring) > least).sum()),
     )
