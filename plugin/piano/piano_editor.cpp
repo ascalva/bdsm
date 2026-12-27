@@ -62,15 +62,15 @@ constexpr int pair_top(int p) noexcept { return kFirstPair + p * kPairHigh; }
 
 /// Everything is there from the start, but for the list. The controls have made themselves in JUCE's own look
 /// by then: so at the end all of them hear of this one.
-PianoEditor::PianoEditor(GrandProcessor& processor)
-    : juce::AudioProcessorEditor(processor),
-      processor_(processor),
-      look_(processor.style()),
+PianoEditor::PianoEditor(GrandProcessor& piano)
+    : juce::AudioProcessorEditor(piano),
+      processor_(piano),
+      look_(piano.style()),
       tips_(this),
       view_([this](const MicSetup& s) { give(s); },
             [this](output::Vec3 place) { return processor_.allowed(place); },
             [this](int mic) { choose(mic); }),
-      keys_(processor, processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
+      keys_(piano, piano.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
   setLookAndFeel(&look_);
   setOpaque(true);
   setWantsKeyboardFocus(keys_.letters());
@@ -80,11 +80,11 @@ PianoEditor::PianoEditor(GrandProcessor& processor)
   addAndMakeVisible(keys_);
 
   setSize(kWidth, kHeight);
-  show(processor.mics());
+  show(piano.mics());
   choose(0);
   look();
   view_.fit();
-  wear(processor.style());
+  wear(piano.style());
   startTimerHz(kLooksPerS);
 }
 
