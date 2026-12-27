@@ -192,6 +192,52 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### A string under a felt that moves, both directions at once: a part of the full soundboard's strings — PR #128
+
+While the pedal moves, every damper of the piano has another strength every 32 samples. That is the dearest way to compute a string: the blocks of
+`block_damper.hpp` rest on sums that belong to one strength of the felt, so they are made anew at each step of the pedal, and every string goes through
+twice, once for each direction in which it moves. Now all partials of a string take their small steps together, the felt's pull is worked out anew in
+each of them, and both directions share one register. Another strength costs nothing then. The full soundboard needs this most: there every string meets
+the bridge in both directions, in blocks of 32. **No instrument uses it yet;** it is for the full board's loop over its strings, which comes next.
+
+**What** (`core/include/bdsm/`):
+- *`junctions/pair_damper.hpp`* (its tables are made in `core/src/junctions/pair_damper.cpp`): `PairDamper<B>`, a string under its felt in blocks of 16 or
+  32 samples. `press()` takes one string, or two in turn, through a block while the bridge keeps its speed. What the bridge did meanwhile is known only when
+  all strings have said what they push, so it is taken in afterwards: by the free string (`take_answer`), or, if the felt was at rest, together with the
+  felt's own answer (`take_rested`). `answer_moves` and `take_pulls` are for whoever has to find those pulls for a felt that moves.
+- *`resonators/pair_state.hpp`*: how both directions of a string's motion lie side by side in memory.
+
+**What it costs,** us for 32 samples and both directions on one thread (M2 Pro, the least of 30 runs, the Mac busy with other work):
+
+| | until now | blocks of 16 | blocks of 32 |
+| --- | --- | --- | --- |
+| C2, 97 partials, the pedal moves | 6.4 | 4.3 | 4.1 |
+| C2, its felt rests | 6.0 | 3.7 | 3.6 |
+| every damped string of the piano, the pedal moves | 1,055 | 592 | 515 |
+| every damped string, the felts rest | 944 | 634 | 606 |
+
+Short strings gain the most: in the top octaves a third of the time is left. Making the tables takes 0.3 ms for C2 at 16 samples and 0.5 at 32.
+
+**How exact.** It is the engine's own small step in other variables, not an approximation of it.
+- Against the same step in 32 digits, over one block: pushes, pulls and motions within 4e-14 of their largest, for felts from no strength at all to a
+  hundred times the usual one, and for strings of one, two and eight small steps a sample.
+- ADR-0017's gate, which asks that the error be no larger than the engine's own (over 1 ms, 20 ms and 0.1 s, four strengths of the felt, moves of the
+  bridge in every sample): the pushes' error is 0.45 to 0.79 of the engine's, the motion's 1.03 on average over twelve random starts (0.89 to
+  1.16); where a multiply-add rounds twice, as on x86-64 without FMA, 1.05 (0.95 to 1.20). The limit is 1.1 beyond the spread.
+- Every damped string of the piano, 153 of them, 0.2 s under a moving pedal: 2.4e-14 of the largest away from the engine's.
+- The energy: what a string loses and what its felt and its own damping take agree within 1.3e-15.
+
+One thing had to be found out. The coefficients of a small step stand in the table rounded, and a string takes the same ones in every step, so their
+rounding adds up always to the same side: after a tenth of a second that alone was between 0.7 and 8 times the engine's whole error, from key to key. The
+way out of a block makes good what is missing, with numbers worked out in 32 digits; 0.03 to 0.2 are left.
+
+**Tests:** `test_pair_damper` (19 cases); thirty planted faults, all found; the address, undefined-behavior and realtime sanitizers; GCC, Apple's and
+LLVM's compilers without a warning, for arm64 and x86-64. An independent reading of the code found ten things, all mended; the largest was that without a
+fused multiply-add the way out lost what it had made good. ctest whole on the merged tree: 1,556 cases, none failed; pytest 1,578 passed, 5 skipped.
+
+**Left for later:** a felt that moves has no table for its answer to the bridge's moves, since it would take one for each strength. The full board's loop
+finds those pulls itself.
+
 ### The microphones of the computed board: its bent outline, and the air solved exactly up to 4.7 kHz (ADR-0007, 13.10) — PR #124
 
 On 26 December you chose the soundboard that is computed from its shape and its wood, on the 27th the one with crown and steel. Its microphones are the same ones, but the two files that they are made from have to be made another way: this board has an outline of its own, and it moves in waves that are shorter than the air's.
