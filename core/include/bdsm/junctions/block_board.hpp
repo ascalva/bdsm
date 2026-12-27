@@ -9,10 +9,11 @@
 //            allocates, locks or calls the system, and the bits do not depend on which thread took which
 //            unit.
 // ENFORCED:  test: tests/cpp/test_block_board.cpp ("the far part is the plain board's", "strings and board in
-//            blocks are the loop solved sample by sample", "no energy comes out of strings and board", "what
-//            rests stays at rest", "units in any order give the same bits", and the cases of the rows that
-//            pull otherwise); that no mode can give more than it got: tools/bdsmtools/blocks/proof.py, for
-//            every table of record; static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests.
+//            blocks are the loop solved sample by sample", "no energy comes out of strings and board", "the
+//            board has what the forces gave, or less", "what rests stays at rest", "units in any order give
+//            the same bits", and the cases of the rows that pull otherwise); that no mode can give more than
+//            it got: tools/bdsmtools/blocks/proof.py, for every table of record; static: BDSM_NONBLOCKING,
+//            by -Werror=function-effects in the tests.
 // SEE:       tables/loop_table.hpp (the numbers); board_rows.hpp (rows and points); closed_loop.hpp (the
 //            loop); block_board_kernels.hpp (the inner loops); tools/bdsmtools/blocks/play.py (the same
 //            board in forty lines, slow and short) and courses.py, design.py (where its numbers come from);
@@ -226,8 +227,9 @@ class BlockBoard {
 
   // -- For the books ----------------------------------------------------------------------------------------
 
-  /// The energy in the board at a block's start [J]. After kEnd and kFar; it goes through all modes on this
-  /// thread.
+  /// The energy in the board at a block's start [J]: what the modes and the springs have, and what the
+  /// resistances hold under forces that have become references. After kEnd and kFar; it goes through all
+  /// modes on this thread.
   [[nodiscard]] double energy() const noexcept;
 
  private:
@@ -367,8 +369,9 @@ class BlockBoard {
   std::span<T> time_out_;             ///< [wide][course]: and the courses that they say
   double bump_[kBlock] = {};          ///< changes of speed that move a row by 1 m and leave it at rest [1/s]
   // The points under the references.
-  std::span<double> rest_;   ///< [P][P]: their places under steady forces [m/N]
-  std::span<double> swing_;  ///< [P][P]: their speeds at a block's start under swinging ones [m/(N s)]
+  std::span<double> rest_;        ///< [P][P]: their places under steady forces [m/N]
+  std::span<double> swing_;       ///< [P][P]: their speeds at a block's start under swinging ones [m/(N s)]
+  std::span<double> resistance_;  ///< [P][P]: the resistance in their answer [m/(N s)], for energy()
   // The spring that stands for the modes above the last one. All of these take the same step, so every point
   // has one state of them for its own forces, and a matrix joins the points on the way out. A row's own
   // spring takes that step too, with a state of its own.
@@ -382,6 +385,7 @@ class BlockBoard {
   double spring_rest_ = 0.0;               ///< its place under 1 N that stays [m]
   double spring_swing_ = 0.0;              ///< its speed at a block's start under 1 N that swings [m/s]
   double spring_period_s_ = 0.0;           ///< 1 / Omega [s]
+  double spring_resistance_ = 0.0;         ///< and its resistance [m/(N s)], for energy()
   // The transform of 64 samples, 32 of them zeros. Bins k and 32 - k take the same cosines and sines of the
   // even samples, and the same but for the sign of the odd ones; so 17 bins and two sums do for 33.
   std::span<double> cos_even_, cos_odd_, sin_even_, sin_odd_;  ///< [bin 0 .. 16][16 samples]

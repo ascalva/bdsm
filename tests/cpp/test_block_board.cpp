@@ -18,7 +18,8 @@
 // a spring and moves through a resistance, and may be pulled besides. They push back at once and later, they
 // hold the board down when all is quiet, and what they store and lose can be written down in a line. So the
 // energy of strings and board together has to fall in every block by what the resistances take, and by no
-// less.
+// less. What the board's own resistances hold is so little that a board hides it among its losses; it is
+// looked for on a board that has nothing else (OnlyResistances).
 
 #include <algorithm>
 #include <atomic>
@@ -30,6 +31,7 @@
 #include <memory>
 #include <random>
 #include <span>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -792,6 +794,103 @@ TEMPLATE_TEST_CASE("no energy comes out of strings and board", "[block_board]", 
   CHECK(worst <= 0.0);
 }
 
+/// The small board with nothing left of it but resistances at its points: its modes and springs are there,
+/// and neither hear nor say anything. So nothing else covers what the resistances do.
+struct OnlyResistances {
+  SmallBlockBoard small;  ///< the board whose numbers are written over
+  LoopTable loop;         ///< and what they are for now
+
+  /// The table for this rate, 48000 or 44100 [Hz].
+  explicit OnlyResistances(int rate_hz) : small(rate_hz) {
+    const std::size_t P = at(small.loop.counts().points);
+    const auto none = [](std::size_t, std::size_t) { return 0.0; };
+    for (int b = 0; b < small.loop.counts().bands; ++b)
+      put("band" + std::to_string(b) + ".mode_weight", none);
+    put("spring.points", none);
+    put("row.own_spring", none);
+    // 1 N moves a point at 1 cm/s, the next one at a fifth of that, and so on.
+    const auto resistance = [](std::size_t p, std::size_t q) {
+      return 0.01 * std::pow(0.2, std::fabs(static_cast<double>(p) - static_cast<double>(q)));
+    };
+    put("point.resistance", resistance);
+    // The mean speed of a sample is R times the force: the speeds at its two ends change by 2, -4, 4, -4 ..
+    // times R after a force of 1 (tools/bdsmtools/blocks/courses.py, RESISTOR_LAGS).
+    put("point.lags", [&](std::size_t i, std::size_t q) {
+      const std::size_t lag = i / P;
+      return (lag == 0 ? 2.0 : lag % 2 == 1 ? -4.0 : 4.0) * resistance(i % P, q);
+    });
+    put("point.rest", [&](std::size_t p, std::size_t q) { return K * resistance(p, q) / rate_hz; });
+    put("point.swing", [&](std::size_t p, std::size_t q) { return -2 * K * resistance(p, q); });
+    REQUIRE(loop.open(small.table) == Status::ok);
+  }
+
+ private:
+  /// Writes number(row, column) in the place of an array's numbers, in the file's own bytes.
+  template <class Number>
+  void put(const std::string& name, Number number) {
+    const bdsm::TableArray a = small.table.find(name.c_str());
+    INFO(name);
+    REQUIRE(a.rows > 0);
+    std::byte* const to = small.file.data() + (a.first - small.file.data());
+    for (std::size_t i = 0; i < a.rows; ++i)
+      for (std::size_t j = 0; j < a.cols; ++j) {
+        const double x = number(i, j);
+        std::memcpy(to + (i * a.cols + j) * sizeof x, &x, sizeof x);
+      }
+  }
+};
+
+TEMPLATE_TEST_CASE("the board has what the forces gave, or less", "[block_board]", double, float) {
+  const int rate = GENERATE(48000, 44100);
+  const OnlyResistances only(rate);
+  const LoopTable& t = only.loop;
+  const int R = t.counts().rows();
+  const double T = 1.0 / rate;
+  // Nothing answers: the forces are given, and their work is all that the board can get.
+  Rig<TestType> rig(t, Numbers(at(R * K), 0.0));
+  std::mt19937_64 rng(5);
+  const int kind = GENERATE(0, 1, 2);  // forces that stay, that swing from sample to sample, or that do both
+  double before = 0.0, most = 0.0, rise = 0.0, given = 0.0, held = 0.0;
+  for (int block = 0; block < 320; ++block) {
+    rig.board.run(BlockBoard<TestType>::kFar);
+    const double now = rig.board.energy();
+    // What it has, less what it had and got.
+    rise = std::max(rise, now - before);
+    most = std::max(most, now);
+    if (block == 120) held = now / given;
+    // The forces come in 100 blocks, stay for 50, and go in 150, so slowly that most of their work comes
+    // back. After that nothing pulls.
+    const double part = std::clamp(std::min(block / 100.0, (300 - block) / 150.0), 0.0, 1.0);
+    Numbers r(at(R * K));
+    for (int i = 0; i < R; ++i)
+      for (int m = 0; m < K; ++m) {
+        const double steady = 5.0 + i % 3, swinging = m % 2 == 0 ? 4.0 - i % 2 : i % 2 - 4.0;
+        r[at(i * K + m)] = part * ((kind != 1 ? steady : 0.0) + (kind != 0 ? swinging : 0.0));
+      }
+    rig.close(r);
+    // The work: each force times the mean speed of its row's end in that sample.
+    double work = 0.0;
+    for (int i = 0; i < R; ++i) {
+      double speed = rig.board.speeds()[i];
+      for (int m = 0; m < K; ++m) {
+        const double d = rig.board.moves()[i * K + m];
+        work += T * rig.board.forces()[i * K + m] * (speed + 0.5 * d);
+        speed += d;
+      }
+    }
+    before = now + work, given += work;
+  }
+  CAPTURE(rate, kind, most, held, rise, given);
+  // It never has more than it had and got, but for what the closed loop's floats round: a part in a billion.
+  // (On a real board the points' resistance covers that: tools/bdsmtools/blocks/closing.py.)
+  CHECK(rise < 1e-8 * most);
+  // Forces that come in 100 equal steps lose one part in 101 on the way.
+  CHECK(std::fabs(held * 101.0 / 100.0 - 1.0) < 1e-8);
+  // They go in 150 steps, and all that is lost in the end is what the two ways took.
+  CHECK(given < 0.02 * most);
+  CHECK(before < 1e-12 * most);
+}
+
 TEMPLATE_TEST_CASE("what rests stays at rest", "[block_board]", double, float) {
   const int rate = GENERATE(48000, 44100);
   const WideBlockBoard wide(rate, rate == 44100);
@@ -834,6 +933,11 @@ TEMPLATE_TEST_CASE("what rests stays at rest", "[block_board]", double, float) {
           largest(rig.signal(rig.board.moves())), largest(rig.each(rig.board.speeds())));
   CHECK(largest(place) > 1e-6);
   CHECK(apart(rig.each(rig.board.places()), place) < 1e-10 * largest(place));
+  // Under forces that stay it has half of force times place, whatever it is that gives way: modes, springs,
+  // or the resistances.
+  double kept = 0.0;
+  for (int r = 0; r < R; ++r) kept += 0.5 * rig.board.forces()[r * K] * rig.board.places()[r];
+  CHECK(std::fabs(rig.board.energy() / kept - 1.0) < 1e-9);
   CHECK(largest(rig.signal(rig.board.moves())) < 2e-15);
   CHECK(largest(rig.each(rig.board.speeds())) < 2e-15);
 }
