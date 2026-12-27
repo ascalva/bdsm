@@ -211,6 +211,7 @@ The air around the Steinway B is solved to its end: 423 frequencies up to 4.7 kH
 **A sentence put right:** section 13.5 said that the sound leaves the filters 1.7 ms after the string at the earliest. That is the front of the sound. The first sample leaves them after 1.5 ms, as section 4 has it: 72 samples at 48 kHz. Played with the real files, the front comes 8 samples later, and only a ten-thousandth of the energy comes before it.
 
 **Next:** the concert grand's air, all 423 frequencies again for its own outline. It takes about a day while the Mac is quiet, and two to three beside other work.
+
 ### A scene plays the piano's own computed soundboard, full or live (ADR-0012, section 8) — PR #129
 
     { "schema": "bdsm-scene/2", "name": "...", "assembly": { "type": "piano", "board": { "model": "live" } } }
