@@ -562,12 +562,15 @@ TEST_CASE("GrandPiano: built for the dampers it is to have", "[grand_piano][B31]
 
 // Claim: a host may prepare the instrument on a small thread of its own: 512 KB of stack, what macOS gives a
 // thread unless more is asked for, hold the building of the whole piano, whose description alone is a value
-// of 47 KB. Method: such a thread prepares it; a stack that ran over would end the test here. (It takes
-// 205 KB in an optimized build with Apple's clang, 2026-12-25; a slow build's frames are larger, so it is
-// left out.)
+// of 69 KB, and its tuning. Method: such a thread prepares it; a stack that ran over would end the test here.
+// (It takes 205 KB in an optimized build with Apple's clang, 2026-12-25; a slow build's frames are larger, so
+// it is left out.)
 TEST_CASE("GrandPiano: a small thread can prepare it", "[grand_piano][B31]") {
   if (kSlow > 1.0) SKIP("a sanitizer or a debug build: its frames say nothing about a host's");
+  bdsm::PianoTuning tuning;
+  REQUIRE(bdsm::key_pitches(bdsm::ReferenceTuning{}, tuning.pitches) == Status::ok);
   GrandPiano grand;
+  grand.use_tuning(&tuning);
   pthread_attr_t attributes;
   REQUIRE(pthread_attr_init(&attributes) == 0);
   REQUIRE(pthread_attr_setstacksize(&attributes, 512U * 1024U) == 0);
