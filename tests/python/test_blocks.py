@@ -333,15 +333,19 @@ def test_no_energy_comes_out(made: make.Made) -> None:
 
 
 def test_what_is_played_in_single_is_single(made: make.Made) -> None:
-    """Making floats of these numbers changes none of them; the spring's parts are symmetric and
-    have no negative eigenvalue."""
+    """Making floats of these numbers changes none of them. What the points answer is symmetric to
+    the bit, for the core plays one half for both; and the spring's parts have no negative
+    eigenvalue."""
     for name, x in made.table.arrays.items():
         end = name.partition(".")[2]
         if end in ("point_weight", "mode_weight") and name != "row.point_weight":
             np.testing.assert_array_equal(x, single(x))
     for name in ("mode.into", "mode.out", "mode.course", "spring.points"):
         np.testing.assert_array_equal(made.table[name], single(made.table[name]))
-    for m in (made.board.spring_points, made.board.spring_own):
+    b = made.board
+    for m in (*b.lags, b.rest, b.swing, b.point_resistance):
+        np.testing.assert_array_equal(m, m.T)
+    for m in (b.spring_points, b.spring_own):
         np.testing.assert_array_equal(m, m.T)
         assert np.linalg.eigvalsh(m)[0] > -1e-12 * np.linalg.norm(m, 2)
 
