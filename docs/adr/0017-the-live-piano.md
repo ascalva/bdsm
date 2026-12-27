@@ -445,11 +445,16 @@ off, so `main` stays playable at every step.
    2026-12-25.)
 4. **Struck keys in the spine:** a strike at any sample, hammers that come back, dampers that fall on struck strings.
    (Built 2026-12-25: with the option on, the piano plays everything in blocks.)
-5. **The gate on the whole piano, then blocks by default.** The golden digests are made anew, once.
+5. **The gate on the whole piano, then blocks by default.** The golden digests are made anew, once. (Built 2026-12-26:
+   every piano on the simplified or the live board goes in blocks from 44.1 kHz up. No digest had to be made anew: they
+   hold the step sample by sample, which stays, and the gate holds the blocks against the exact step.)
 6. **The jobs:** one parallel part per block, struck keys shared, 1 to 4 threads with the same bits. (Built 2026-12-25:
    the same bits on 1 to 8 threads.)
 7. **Damped strings by their own partials** (question 2). They change the last bits again, so this step passes the
-   gate and renews the digests once more.
+   gate and renews the digests once more. (Built 2026-12-26: a string goes over once its damper has come to rest,
+   wherever the strings go in blocks. The gate found at most 0.53 of the engine's own rounding error, with 1.1 as the
+   limit. No digest changed, for the reason given at point 5. At rest the piano takes 10.3 µs of one core instead of
+   25.3.)
 
 The live board's first half (ADR-0012, steps 1 and 2) does not depend on this and goes on beside it. Its second half
 follows step 6. Steps 1 to 6 take P4's place in milestone 3, which ends after them. The piano's budgets (A8) are
