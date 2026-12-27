@@ -15,17 +15,21 @@ bindings/python/bdsmcore.cpp
 bindings/python/case_noise.cpp
 
 core/include/bdsm/assemblies/assembly_process.hpp
+core/include/bdsm/assemblies/board_blocks.hpp
 core/include/bdsm/assemblies/board_frame.hpp
 core/include/bdsm/assemblies/board_standin.hpp
 core/include/bdsm/assemblies/bridge.hpp
 core/include/bdsm/assemblies/bridge_key.hpp
 core/include/bdsm/assemblies/case_bank.hpp
 core/include/bdsm/assemblies/case_noise.hpp
+core/include/bdsm/assemblies/dampers.hpp
 core/include/bdsm/assemblies/fdn_drive.hpp
 core/include/bdsm/assemblies/high_band_tail.hpp
 core/include/bdsm/assemblies/key_chord.hpp
+core/include/bdsm/assemblies/piano.hpp
 core/include/bdsm/assemblies/standin_board.hpp
 core/include/bdsm/assemblies/string_key.hpp
+core/include/bdsm/assemblies/substep_table.hpp
 core/include/bdsm/assemblies/synthetic_board.hpp
 
 core/include/bdsm/engine/stub_piano.hpp
@@ -42,23 +46,31 @@ core/include/bdsm/simd/simd.hpp
 
 core/include/bdsm/version.hpp
 
+core/src/assemblies/board_blocks.cpp
 core/src/assemblies/board_standin.cpp
 core/src/assemblies/case_bank.cpp
 core/src/assemblies/dampers.cpp
 core/src/assemblies/piano_spec.cpp
 core/src/assemblies/piano_tables.cpp
+core/src/assemblies/substep_table.cpp
 core/src/assemblies/synthetic_board.cpp
 
 core/src/assemblies/data/substep_table_data.cpp
 core/src/assemblies/data/unison_table_data.cpp
 
+core/src/engine/engine.cpp
 core/src/engine/stub_piano.cpp
 
+core/src/resonators/block_tables.cpp
 core/src/resonators/mode_design.cpp
+core/src/resonators/string_modes.cpp
 
 core/src/version.cpp
 
+plugin/common/engine_processor.cpp
+plugin/common/engine_processor.hpp
 plugin/common/state.cpp
+plugin/common/worker_pool.hpp
 
 pools/header_check.cpp
 
@@ -82,6 +94,7 @@ tests/cpp/legacy_dot_block.hpp
 tests/cpp/legacy_mode_kernels.hpp
 tests/cpp/legacy_substep_idle.hpp
 tests/cpp/negated_mode_kernels.hpp
+tests/cpp/rt_probe.cpp
 tests/cpp/simd_guard.cpp
 tests/cpp/t4_scenes.hpp
 tests/cpp/test_assembly_process.cpp
@@ -204,6 +217,7 @@ tools/bdsmtools/render/keyboard.py
 tools/bdsmtools/render/ladders.py
 tools/bdsmtools/render/midi.py
 tools/bdsmtools/render/piano_demo.py
+tools/bdsmtools/render/piano_scene.py
 tools/bdsmtools/render/reference.py
 tools/bdsmtools/render/scene.py
 tools/bdsmtools/render/t19.py
