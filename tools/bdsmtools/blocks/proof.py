@@ -61,10 +61,11 @@ from pathlib import Path
 import numpy as np
 
 from bdsmtools.blocks import many_digits
-from bdsmtools.blocks.closing import answers_of_strings, needed, piano_of
+from bdsmtools.blocks.closing import needed
 from bdsmtools.blocks.courses import RESISTOR_LAGS, K, courses
 from bdsmtools.blocks.design import BlockBoard, groups_of_rows
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board
+from bdsmtools.blocks.strings import answers_of_strings, piano_of
 from bdsmtools.blocks.table import from_table, made_from, strings_digest
 from bdsmtools.fem import mode_table
 
@@ -239,7 +240,7 @@ def prove(
     processes: int = 1,
 ) -> Proof:
     """The proof for a board that was made from `stepped`, with strings of these keys that answer
-    by z (closing.answers_of_strings). every, first: only every n-th mode, from the first-th on."""
+    by z (strings.py). every, first: only every n-th mode, from the first-th on."""
     chosen = itertools.islice(cases(board, stepped.modes), first, None, every)
     if processes == 1:
         least = [least_of(c) for c in chosen]

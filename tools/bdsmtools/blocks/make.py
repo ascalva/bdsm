@@ -1,23 +1,25 @@
 # -- Blocks / Make: the command that makes a block table from a whole board's ----------------------
 # OBJECT:    one call, and one command, that go the whole way from a soundboard's table to the file
 #            with which the engine plays all of it live at one sample rate.
-# INVARIANT: a table that misses one of the limits, or from which energy could be drawn, is not
-#            written unless that is asked for, and then its recipe and its name are others; the same
-#            whole table, rate, choices and strings give the same file under the same name.
+# INVARIANT: a table that misses one of the limits, or from which energy could be drawn, be it by a
+#            felt that hears it late and stays as it is, is not written unless that is asked for,
+#            and then its recipe and its name are others; the same whole table, rate, choices and
+#            strings give the same file under the same name.
 # ENFORCED:  test: tests/python/test_blocks.py (what is refused, the name, and a broken file under
 #            it).
-# SEE:       __init__.py (the way of a table through the package); table.py (the file); check.py
-#            and proof.py (what is asked of it).
+# SEE:       __init__.py (the way of a table through the package); table.py (the file); check.py,
+#            proof.py and felts.py (what is asked of it).
 """Makes the table with which the engine can play a full soundboard live.
 
     uv run python -m bdsmtools.blocks.make WHOLE.bdsmt [--fs 48000] [--springs key]
         [--points 20,20,76,84] [--band 1800] [--narrow 300] [--top 21600]
         [--settings SETTINGS.json] [--scene SCENE.json] [--processes 1] [--unchecked]
 
-It works two minutes on the numbers and two on the limits, and then proves every mode, which takes a
-quarter of an hour on one core; `--processes` spreads the proof over several. The table is written
-beside the whole board's. `--unchecked` leaves out the limits and the proof, for a trial. A table
-that is there already, whole and made from the same things, is not made again, but for `--again`.
+It works two minutes on the numbers and two on the limits, proves every mode, which takes a quarter
+of an hour on one core (`--processes` spreads this over several), and looks for five minutes at the
+felts of the dampers (felts.py). The table is written beside the whole board's. `--unchecked` leaves
+out all of this but the numbers, for a trial. A table that is there already, whole and made from the
+same things, is not made again, but for `--again`.
 
 A board is stepped differently at every sample rate, so there is one table for each. `--springs row`
 is for the glued plate of ADR-0004, whose bridges do not give way under a single string; a board
@@ -50,11 +52,13 @@ from typing import Any
 import numpy as np
 
 from bdsmtools.blocks import check
-from bdsmtools.blocks.closing import answers_of_strings, finished, piano_of
+from bdsmtools.blocks.closing import finished
 from bdsmtools.blocks.design import BlockBoard, Spec, even_bands, make_draft
+from bdsmtools.blocks.felts import look
 from bdsmtools.blocks.points import how_many
 from bdsmtools.blocks.proof import Proof, prove
 from bdsmtools.blocks.stepped import SteppedBoard, stepped_board
+from bdsmtools.blocks.strings import answers_of_strings, piano_of, strings_of
 from bdsmtools.blocks.table import (
     MOST_POINTS,
     from_table,
@@ -76,7 +80,7 @@ class Made:
     table: ModeTable
     board: BlockBoard
     stepped: SteppedBoard  # the board that it is made of: without the modes above its bands
-    strings: np.ndarray  # (rows, K) how the strings answer (closing.py)
+    strings: np.ndarray  # (rows, K) how the strings answer (strings.py)
     said: dict[str, Any]  # what came out on the way (design.py, closing.py)
 
     def __str__(self) -> str:
@@ -181,7 +185,10 @@ def main(argv: list[str] | None = None) -> int:
         say(check.as_text(steps, table))
         proof = proved(made, processes=a.processes)
         say(proof)
-        faults = [str(v) for v in steps if not v.passed] + proof.faults
+        note, unison = whole["string.note"], whole["string.unison"]
+        late = look(made.stepped, strings_of(piano, note, unison, a.fs), note)
+        say(late)
+        faults = [str(v) for v in steps if not v.passed] + proof.faults + late.faults
         if faults:
             say("\n".join([f"{path} not written:", *faults]))
             return 1

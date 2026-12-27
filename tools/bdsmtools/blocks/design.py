@@ -49,7 +49,7 @@ All in all a mode costs some 120 products in a block instead of 472 in every sam
 
 Where the bands end, the modes end. Those above, if there are any, become part of the spring before
 anything else is done (stepped.py, `below`). No string has a partial above 16 kHz, so bands up to
-16.2 kHz leave out nothing that rings, and with it a third of the work.
+16.2 kHz leave out nothing that rings and save the work on two modes of five.
 
 What the points cannot carry: the strings' own springs
 ------------------------------------------------------
