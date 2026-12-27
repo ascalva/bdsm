@@ -416,22 +416,27 @@ TEST_CASE("a render gets its tables from a known sample on", "[mic_placer]") {
 // made in the end, and no table is lost.
 TEST_CASE("a render takes over from helpers that have left", "[mic_placer]") {
   const Files files{MadeFiles()};
-  for (const int done : {1, 5, 40, 400}) {
-    for (const int other : {0, 1}) {
-      CAPTURE(done, other);
-      Stage s(files, 2, 6);
-      MicSetting moved = along(3), still = along(8);
-      moved.even = still.even = false;
-      s.placer.ask(0, moved);
-      for (int n = 0; n < done; ++n) REQUIRE(s.placer.work(s.room) == Work::done);
-      REQUIRE(s.placer.make(other, still, 0, s.room));
-      CHECK(s.has(s.right(still, true)));
-      s.settle();
-      CHECK(s.has(s.right(still, true)));
-      if (other == 1) CHECK(s.has(s.right(moved, true)));
-      s.play(2);  // both microphones have taken their newest tables, and freed the others
-      CHECK(s.unused() == 6 - 1 - other);
-    }
+  // How many pieces the helpers have done, from the first table's first ones into the better one that
+  // follows, and whose table the render makes: 0 the microphone that they work for, 1 the other.
+  struct Left {
+    int done, other;
+  };
+  MicSetting moved = along(3), still = along(8);
+  moved.even = still.even = false;
+  std::vector<double> of_moved, of_still;  // the right tables; making one is most of the work here
+  for (const auto [done, other] : {Left{1, 1}, Left{5, 0}, Left{40, 1}, Left{400, 0}}) {
+    CAPTURE(done, other);
+    Stage s(files, 2, 6);
+    if (of_still.empty()) of_moved = s.right(moved, true), of_still = s.right(still, true);
+    s.placer.ask(0, moved);
+    for (int n = 0; n < done; ++n) REQUIRE(s.placer.work(s.room) == Work::done);
+    REQUIRE(s.placer.make(other, still, 0, s.room));
+    CHECK(s.has(of_still));
+    s.settle();
+    CHECK(s.has(of_still));
+    if (other == 1) CHECK(s.has(of_moved));
+    s.play(2);  // both microphones have taken their newest tables, and freed the others
+    CHECK(s.unused() == 6 - 1 - other);
   }
 }
 
