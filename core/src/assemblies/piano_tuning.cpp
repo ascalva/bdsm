@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "bdsm/assemblies/piano_tables.hpp"
 #include "bdsm/assemblies/substep_table.hpp"
@@ -111,6 +112,14 @@ const char* invalid_field(const PianoTuning& tuning) noexcept {
   for (const double cents : tuning.key_cents)
     if (!(std::fabs(cents) <= PianoTuning::kMaxKeyCents)) return "key_cents";
   return nullptr;
+}
+
+/// By bytes, so that a key without a pitch, a NaN, is like another one.
+bool same_tuning(const PianoTuning& a, const PianoTuning& b) noexcept {
+  const auto same = [](const auto& x, const auto& y) { return std::memcmp(&x, &y, sizeof x) == 0; };
+  return same(a.pitches.hz, b.pitches.hz) && same(a.pitches.fixed_hz, b.pitches.fixed_hz) &&
+         same(a.stretch, b.stretch) && same(a.rule.pair, b.rule.pair) && same(a.key_cents, b.key_cents) &&
+         a.keep_strings == b.keep_strings;
 }
 
 /// Gathers the table of partials and hands it to solve_stretch.

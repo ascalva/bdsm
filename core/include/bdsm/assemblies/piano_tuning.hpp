@@ -43,7 +43,9 @@
 //
 // All of this is plan-time work: 0.7 ms for a piano with its stretch, 0.2 ms without (one core of an M2 Pro,
 // 26 December 2026). Not here: the pull of the bridge, by which a key sounds up to 3 cents beside the pitch
-// its strings have by themselves (ADR-0013 2.2); a change of tuning while notes ring (ADR-0013 6).
+// its strings have by themselves (ADR-0013 2.2); another tuning while the piano plays
+// (engine/grand_piano.hpp, which puts another piano in the place of the one that rings) or under notes that
+// go on (ADR-0013 6).
 
 #include <limits>
 
@@ -68,6 +70,9 @@ struct PianoTuning {
 
 /// The first field that is out of its range ("pitches", "stretch", "rule", "key_cents"), or null.
 [[nodiscard]] const char* invalid_field(const PianoTuning& tuning) noexcept;
+/// The two are one tuning, number by number and bit by bit: then they make the same piano. (Two that differ
+/// may make the same one too, as with a stretch rule that nothing asks for.)
+[[nodiscard]] bool same_tuning(const PianoTuning& a, const PianoTuning& b) noexcept;
 
 /// What a tuning made of a piano, for whoever shows it.
 struct TunedPiano {
