@@ -66,9 +66,10 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   parameters that a host can automate; the rest is saved with the project.
   They need two files made for the same board, 890 MB together, which `tools/bdsmtools/mics`
   computes and the repository doesn't hold: `<name>-microphones.bdsmt` and
-  `<name>-microphones-open.bdsmt`. The plugin looks for them in the folder `Microphones` beside its
-  settings file (below), or in the one that `BDSM_PIANO_MIC_FILES` names. Without them the board is
-  heard by two microphones of its own that stand still, and the window says what is missing.
+  `<name>-microphones-open.bdsmt`. The plugin looks for them in its own bundle, in
+  `Contents/Resources/Microphones`, and then in the folder `Microphones` beside its settings file
+  (below); `BDSM_PIANO_MIC_FILES` may name another. Without them the board is heard by two
+  microphones of its own that stand still, and the window says what is missing.
 - The strings can be tuned while the piano plays, in the window's column `TUNING`: the pitch of A4,
   one of eight temperaments on any key, how far the octaves are stretched, and a scale and a map of
   the keys from Scala's `.scl` and `.kbm` files. The old piano plays on while another one is built,
