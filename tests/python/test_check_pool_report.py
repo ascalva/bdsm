@@ -29,6 +29,7 @@ GOOD = {
     "ready": 2,
     "realtime_workers": 0,
     "class_failed": 0,
+    "out_of_class": 0,
     "pending": False,
     "unmatched": False,
     "host_blocks": 98,
@@ -38,6 +39,8 @@ GOOD = {
     "late": 1,
     "stalls": 2,
     "lowered": 0,
+    "too_late": 0,
+    "gave_up": 0,
     "lost_lines": 0,
     "joins": [0, 90, 85],
     "jobs": [0, 70, 60],
@@ -143,6 +146,21 @@ def test_the_real_time_mode_fails_without_its_class_or_its_interval(
     r = run(write(tmp_path, LIVE | change), "--expect", "VST3=realtime:3")
     assert r.returncode == 1, r.stdout + r.stderr
     assert named in r.stdout
+
+
+def test_a_worker_that_gave_its_class_up_is_not_missed(tmp_path: Path) -> None:
+    # Two workers did so in blocks that did not end, and one of them has its class again.
+    lost = {"gave_up": 2, "out_of_class": 1, "ready": 1, "realtime_workers": 1, "full": 60}
+    r = run(write(tmp_path, LIVE, LIVE | lost), "--expect", "VST3=realtime:3")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "in blocks that did not end 2 workers gave their class up" in r.stdout
+    assert (
+        "gave their class up" not in run(write(tmp_path, LIVE), "--expect", "any=realtime:3").stdout
+    )
+    # One that is missing beside it, or in a span where it did not happen, is missed.
+    for change in ({"ready": 0}, {"realtime_workers": 0}, {"gave_up": 0}, {"out_of_class": 0}):
+        r = run(write(tmp_path, LIVE | lost | change), "--expect", "VST3=realtime:3")
+        assert r.returncode == 1, change
 
 
 def test_bad_spans_among_good_ones_fail_the_run(tmp_path: Path) -> None:

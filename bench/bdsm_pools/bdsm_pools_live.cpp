@@ -90,7 +90,7 @@ struct Options {
   int rounds = 3;                                        ///< interleaved rounds
   double seconds = 5.0;                                  ///< per configuration and round
   std::vector<int> blocks{32, 64, 128, 256, 512, 1024};  ///< block lengths, samples
-  std::vector<int> workers{1, 3, 7};                     ///< worker counts
+  std::vector<int> workers{1, 3, 5};                     ///< worker counts (fits())
   std::vector<int> hogs{0};                              ///< busy threads beside (stall)
   std::string works = "load,heavy,keys";                 ///< what the blocks compute (cooldown)
   const char* csv = nullptr;                             ///< every round's values to this file; null: none
@@ -553,6 +553,7 @@ int run(const Options& o, double per_us) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  bdsmtest::one_program_at_a_time("bdsm_pools_live");
   const double per_us = Load::calibrate();
   if (!std::isfinite(per_us)) {
     std::fprintf(stderr, "bdsm_pools_live: the work could not be timed\n");

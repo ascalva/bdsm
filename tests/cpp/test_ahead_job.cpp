@@ -337,9 +337,9 @@ struct Pieces {
 // The same numbers, whoever comes
 // ===========================================================================================================
 
-// Claim: for 1 to 8 participants (never more than cores, for they spin) every piece of every round runs once
-// and in its order, and the numbers are those of one thread. Method: rounds of 5 groups on the tests' pool
-// with every disturbance on, the pool's blocks ending between and inside rounds.
+// Claim: for 1 to max_spin_p() participants (never more than cores, for they spin) every piece of every round
+// runs once and in its order, and the numbers are those of one thread. Method: rounds of 5 groups on the
+// tests' pool with every disturbance on, the pool's blocks ending between and inside rounds.
 TEST_CASE("ahead job: the numbers of one thread, with workers that come and go", "[ahead_job][tsan]") {
   for (int p = 1; p <= bdsmtest::pool::max_spin_p(); ++p) {
     for (const unsigned seed : {1U, 2U}) {
