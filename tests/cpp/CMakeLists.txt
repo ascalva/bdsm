@@ -110,8 +110,9 @@ catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 
 # The pools' platform parts (pools/include/bdsm/pools/{topology,thread_class,fork_guard}.hpp; the P6 plan,
 # P6.1): the topology's rules and fallbacks, the interactive class read back on the worker, the stack
-# touch, the scoped QoS, and the fork guard's epoch in forked children. The cases that create threads or
-# fork are in the tsan label, RUN_SERIAL; every case has a TIMEOUT. None spins, so none needs a watchdog.
+# touch, the scoped QoS, and the fork guard's epoch in forked children; and run_guard.hpp, which ends a program
+# of ours whose real-time threads are far behind. The cases that create threads or fork are in the tsan label,
+# RUN_SERIAL; every case has a TIMEOUT. None spins, so none needs a watchdog.
 bdsm_pools_test_executable(test_pool_platform test_pool_platform.cpp)
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
@@ -134,14 +135,15 @@ set_tests_properties(pool_facts_smoke PROPERTIES LABELS "tsan" TIMEOUT 120)
 # bdsm_pool_bench (pool_bench.cpp): the block pool's report-only numbers (the P6 plan, P6.1), in interleaved
 # rounds, run by hand. A tool, not a test: pool_bench_smoke runs its one tiny round (--smoke), so that it
 # keeps building and running in every configuration; in the tsan label and RUN_SERIAL (its workers spin),
-# with a TIMEOUT. Its job functions are nonblocking: -Wfunction-effects is an error here, as in the tests.
+# with a TIMEOUT; skipped where the machine was so late that the tool ended itself (status 4: run_guard.hpp). Its job
+# functions are nonblocking: -Wfunction-effects is an error here, as in the tests.
 add_executable(bdsm_pool_bench pool_bench.cpp)
 target_link_libraries(bdsm_pool_bench PRIVATE bdsm::pools bdsm_warnings)
 if(BDSM_HAS_WFUNCTION_EFFECTS)
   target_compile_options(bdsm_pool_bench PRIVATE -Werror=function-effects)
 endif()
 add_test(NAME pool_bench_smoke COMMAND bdsm_pool_bench --smoke)
-set_tests_properties(pool_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+set_tests_properties(pool_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE SKIP_RETURN_CODE 4 TIMEOUT 300)
 
 # The block pool (pools/include/bdsm/pools/block_pool.hpp: BlockPool<Wait, Holds> and OfflinePool; the P6
 # plan, P6.1) on the synthetic job, with its seams (block_pool_fixture.hpp): the serial twin's bits
@@ -161,10 +163,12 @@ catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # ports on macOS, SCHED_FIFO refused or matched on Linux) and RealtimePool<TimedSpin> (block_pool.hpp: the
 # class pending, matched, failed and unmatched; the budget; the block's stamps and participant 0's waits;
 # the stall detector and the adaptive cap on real blocks; the twin's bits; the probe from block one;
-# RealtimeSanitizer around a block function; W8's paced wake; the lifecycle fuzz); and the rules on
-# synthetic statistics (test_participation.cpp). As the block pool's: the threaded cases in the tsan label,
-# RUN_SERIAL, under the watchdog; every case with a TIMEOUT. "[fifo]" and "[class]" run again in CI's Linux
-# step that raises the real-time limit (the P6 plan's question 8(b)).
+# RealtimeSanitizer around a block function; W8's paced wake; the lifecycle fuzz; a block that does not end);
+# and the rules on synthetic statistics (test_participation.cpp), the late watch and the common pause among
+# them. As the block pool's: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog; every case
+# with a TIMEOUT.
+# "[fifo]" and "[class]" run again in CI's Linux step that raises the real-time limit (the P6 plan's question
+# 8(b)); "[.worst-case]", a real-time thread on every core, runs in CI's step on a Mac and nowhere else.
 bdsm_pools_test_executable(test_realtime_pool test_realtime_pool.cpp)
 target_link_libraries(test_realtime_pool PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_realtime_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
@@ -196,9 +200,9 @@ catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # A plug-in instance's threads, without a plug-in (plugin/common/{worker_pool,thread_settings}.hpp, which use
 # no JUCE; the P6 plan, P6.5): the settings and the plan they give, the caller's class read from outside
 # (pools' caller_class.hpp), the binary's pages (page_touch.hpp), and a WorkerPool with a stub piano or a
-# holdable instrument on it, prepared, played, watched, released and reported. So every C++ job runs them,
-# ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE. The cases
-# with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
+# holdable instrument on it, prepared, played, watched, late for good, released and reported. So every C++ job
+# runs them, ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE.
+# The cases with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
 # TIMEOUT. "[fifo]" runs again in CI's Linux step that raises the real-time limit.
 bdsm_pools_test_executable(test_worker_pool test_worker_pool.cpp)
 target_include_directories(test_worker_pool PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)
@@ -224,14 +228,15 @@ if(TARGET bdsm_pools_workgroups)
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
   # bdsm_workgroup_bench (workgroup_bench.cpp): what the workers' workgroup calls cost, report-only, run by
-  # hand; workgroup_bench_smoke runs one tiny round, so that it keeps building and running.
+  # hand; workgroup_bench_smoke runs one tiny round, so that it keeps building and running (skipped as the pool
+  # bench's).
   add_executable(bdsm_workgroup_bench workgroup_bench.cpp)
   target_link_libraries(bdsm_workgroup_bench PRIVATE bdsm::pools_workgroups bdsm_warnings)
   if(BDSM_HAS_WFUNCTION_EFFECTS)
     target_compile_options(bdsm_workgroup_bench PRIVATE -Werror=function-effects)
   endif()
   add_test(NAME workgroup_bench_smoke COMMAND bdsm_workgroup_bench --smoke)
-  set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
+  set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE SKIP_RETURN_CODE 4 TIMEOUT 120)
 endif()
 
 # The pools' lives at full length, for the nightly (the P6 plan, "CI with P6"): the cases above whose length
@@ -268,9 +273,9 @@ set_tests_properties(mutant_W7_compile PROPERTIES
 # straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
 # synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
 # case is in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), and a hang
-# ends in the watchdog's report well before the TIMEOUT. The range of participants is BDSM_P3_MAX_P:
-# by default 4 under ThreadSanitizer (CI's tsan runner has 4 vCPUs) and 8 elsewhere, never above the
-# cores for the spinning policies; scripts/ci_local.sh tsan sets 8.
+# ends in the watchdog's report well before the TIMEOUT. The range of participants is BDSM_P3_MAX_P: 4 if nobody
+# sets it, so that the suite is harmless by itself on anybody's Mac, never above the cores for the spinning
+# policies; CI and scripts/ci_local.sh tsan set 8, CI's tsan job 4 (its runner's vCPUs).
 bdsm_pools_test_executable(test_pool test_pool.cpp)
 target_link_libraries(test_pool PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_pool DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
@@ -411,9 +416,10 @@ if(BDSM_PYTHON3)
     bdsm_add_mutant(${m} test_block_pool.cpp)
   endforeach()
   # The real-time pool's (P6.2): W9 (a worker whose class failed admitted) of block_pool.hpp, W10 and W10b
-  # (the clamp without its 50 ms ceiling, without its 50 us floor) of thread_class.hpp, built from
-  # test_realtime_pool.cpp, whose cases tagged [W9] and [W10] must fail on them (scripts/mutants/run.sh).
-  foreach(m W9 W10 W10b)
+  # (the clamp without its 50 ms ceiling, without its 50 us floor) of thread_class.hpp and W18 (a worker's
+  # wait in a block that does not end, without its bound) of timed_spin.hpp, built from test_realtime_pool.cpp,
+  # whose cases tagged [W9], [W10] and [W18] must fail on them (scripts/mutants/run.sh).
+  foreach(m W9 W10 W10b W18)
     bdsm_add_mutant(${m} test_realtime_pool.cpp)
   endforeach()
   # W8, begin_block's wake outside RealtimeOff: RealtimeSanitizer reports its futex call on Linux, where it
@@ -949,11 +955,12 @@ foreach(prec double float)
                          LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
   endforeach()
   # P3's exit (P3.6): every scene's TSan cut at every P, policy and FP mode, in four parts a precision; only
-  # `ctest --preset exit-matrix` runs it.
+  # `ctest --preset exit-matrix` runs it. It wants eight threads, twice what the tests take by themselves.
   foreach(part 1 2 3 4)
     add_test(NAME T21_exit_${prec}_${part}
              COMMAND test_t21 "t21 exit: every scene\\, P\\, policy and FP mode\\, ${prec}")
-    set_tests_properties(T21_exit_${prec}_${part} PROPERTIES ENVIRONMENT "BDSM_T21_PART=${part}/4"
+    set_tests_properties(T21_exit_${prec}_${part} PROPERTIES
+                         ENVIRONMENT "BDSM_T21_MAX_P=8;BDSM_T21_PART=${part}/4"
                          LABELS "exit-matrix" RUN_SERIAL TRUE TIMEOUT 7200)
   endforeach()
 endforeach()

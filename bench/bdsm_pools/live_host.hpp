@@ -6,17 +6,18 @@
 //            keys. Block, what one block gave; and the small tools the measurements share: the clock, a
 //            thread's processor time, percentiles (Samples), and threads that keep cores busy (Hogs).
 // INVARIANT: on the host's thread, between two blocks, nothing allocates, prints or waits but for the next
-//            period (or, where it never has to wait for one, for a millisecond every half second); what it
-//            records goes into memory made and touched beforehand; every thread made here is joined by the
-//            object that made it; a system that refuses a class or a workgroup is reported (ok(),
-//            in_place()), never measured unseen.
+//            period (or, where it never has to wait for one, for five milliseconds every half second); what
+//            it records goes into memory made and touched beforehand; every thread made here is joined by
+//            the object that made it; a system that refuses a class or a workgroup is reported (ok(),
+//            in_place()), never measured unseen; no host has more threads than a program of ours may have in
+//            real time, and one whose blocks are far behind ends the program.
 // ENFORCED:  test: ctest's bdsm_pools_live_smoke runs each measurement for a moment; static: the units and
-// the
-//            observer are BDSM_NONBLOCKING, under -Werror=function-effects; review: the numbers are
+//            the observer are BDSM_NONBLOCKING, under -Werror=function-effects; review: the numbers are
 //            report-only.
 // SEE:       bdsm_pools_live.cpp and bdsm_pools_claims.cpp (the measurements; the second brings a work of its
 //            own, the piano's strings); block_pool.hpp, membership.hpp (what is measured);
-//            stub_piano.hpp (the keys); tests/cpp/workgroup_bench.cpp and pool_bench.cpp (the short
+//            stub_piano.hpp (the keys); tests/cpp/run_guard.hpp (the rules of a program with real-time
+//            threads, and what ends it); tests/cpp/workgroup_bench.cpp and pool_bench.cpp (the short
 //            report-only benches this grew from); ADR-0003 5.2 to 5.6 (the pool) and 7.5 (what a number of
 //            record carries).
 //
@@ -27,9 +28,10 @@
 // the system how fast the cores should run. So LiveHost does the same: it declares a time constraint of its
 // period, waits for each start with mach_wait_until, and drives an interval of its own. "Back to back" leaves
 // both out, for the measurement that wants workers which never sleep: the calls that drive an interval leave
-// gaps long enough to sleep in. Such a host waits for a millisecond every half second instead, or macOS would
-// take the real-time class from it after a second of computing; and so does a paced host whose blocks take
-// longer than their periods.
+// gaps long enough to sleep in. Such a host waits for five milliseconds every half second instead, or macOS
+// would take the real-time class from it after a second of computing; and so does a paced host whose blocks
+// take longer than their periods. Five, because the workers sleep then too, and whatever else the Mac has to
+// do needs a pause of that kind on every core (late_watch.hpp asks a plug-in's host for as much).
 //
 //   Where the workers are       as in
 //   ------------------------------------------------------------------------------------------------
@@ -101,6 +103,8 @@
 #include "bdsm/pools/topology.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/job.hpp"
+
+#include "run_guard.hpp"
 
 namespace bdsmbench {
 
@@ -508,6 +512,7 @@ class LiveHost {
   /// work's prepare() takes besides the pool and the setup. ok() says whether the system gave all of it.
   template <class... More>
   explicit LiveHost(const Setup& setup, const More&... more) : setup_(setup), pool_(setup.workers + 1) {
+    if (!bdsmtest::realtime_threads_fit(setup_.workers + 1)) return;
     host_ = AudioWorkIntervalCreate("bdsm_pools_live: the host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
     if (host_ == nullptr) return;
     if (setup_.where != Where::none && (groups_.prepare("bdsm_pools_live: the workers") != Status::ok ||
@@ -558,7 +563,7 @@ class LiveHost {
   /// gets what it gave; both run on that thread. `settle_s` seconds of blocks like the first come before them
   /// and are in no number (the overview). `aside()` runs on the calling thread meanwhile, again and again,
   /// until all is over. False if the system refused the thread its class or its workgroup, or if a block was
-  /// refused, which ends the run.
+  /// refused, which ends the run. Blocks that are far behind end the program (run_guard.hpp).
   bool run(std::uint64_t blocks, const std::function<Ask(std::uint64_t)>& ask,
            const std::function<void(std::uint64_t, const Block&)>& on_block, double settle_s = 0.0,
            const std::function<void()>& aside = {}) {
@@ -566,12 +571,14 @@ class LiveHost {
     const auto settle = static_cast<std::uint64_t>(settle_s / period_s());
     std::atomic<bool> playing{true};
     bool worked = false;
+    bdsmtest::RunGuard guard("bdsm_pools", period_s());
     std::thread audio([&] {
-      worked = play(settle, blocks, ask, on_block);
+      worked = play(settle, blocks, ask, on_block, guard);
       playing = false;
     });
     while (aside && playing.load()) aside();
     audio.join();
+    pool_.quiesce();  // every worker out of the last block's jobs, under guard still: this is a wait too
     return worked;
   }
   /// What the last run used.
@@ -603,9 +610,10 @@ class LiveHost {
     return pool_.last_block().joined > 0;
   }
 
-  /// run(), on the audio thread; `settle`: the first blocks, which count for nothing.
+  /// run(), on the audio thread; `settle`: the first blocks, which count for nothing; `guard` looks at every
+  /// block.
   bool play(std::uint64_t settle, std::uint64_t blocks, const std::function<Ask(std::uint64_t)>& ask,
-            const std::function<void(std::uint64_t, const Block&)>& on_block) {
+            const std::function<void(std::uint64_t, const Block&)>& on_block, bdsmtest::RunGuard& guard) {
     os_workgroup_join_token_s token{};
     if (bdsm::pools::declare_own_time_constraint(constraint()) != Status::ok ||
         os_workgroup_join(host_, &token) != 0) {
@@ -628,12 +636,13 @@ class LiveHost {
         mach_wait_until(due);
         slept = mach_absolute_time();
       } else if (mach_absolute_time() - slept > half_second) {
-        mach_wait_until(mach_absolute_time() + ticks(1e-3));
+        mach_wait_until(mach_absolute_time() + ticks(5e-3));
         slept = mach_absolute_time();
       }
       const std::uint64_t entry = mach_absolute_time();
       const bool on_time = !setup_.paced || entry - due < period / 10;
-      due = std::max(due + period, entry);  // a late block's successor does not try to catch up
+      const std::uint64_t over = (setup_.paced ? due : entry) + period;  // when this block should be over
+      due = std::max(over, entry);  // a late block's successor does not try to catch up
       if (setup_.paced) (void)os_workgroup_interval_start(host_, entry, entry + period, nullptr);
       const std::uint64_t b = k < settle ? 0 : k - settle;
       const Ask a = ask(b);
@@ -645,6 +654,8 @@ class LiveHost {
       const bdsm::pools::BlockStats stats = pool_.last_block();
       const bool joined_empty = a.warm && warm_up(entry + period);
       if (setup_.paced) (void)os_workgroup_interval_finish(host_, nullptr);
+      const std::uint64_t now = mach_absolute_time();
+      guard.block(now > over ? 1e-6 * us(now - over) : 0.0);
       if (k < settle) continue;
       on_block(b, Block{stats, us(std::max(placement_.block.begun, t0) - t0), us(end - entry), on_time,
                         placement_.block.own == 0 ? 0.0 : placement_.block.own_us / us(placement_.block.own),

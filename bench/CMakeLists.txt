@@ -14,7 +14,8 @@ target_include_directories(bdsm_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests/cpp)
 # bdsm_threads: the job path on several cores, report only, run by hand (bdsm_threads/main.cpp says what it
 # measures and how). Apart from bdsm_bench, whose entries' counters check_counters.py holds to one thread's CPU
 # time. On macOS its workers join workgroups (bdsm::pools_workgroups). bdsm_threads_smoke makes one tiny run of each
-# of its parts, so that it keeps building and running; RUN_SERIAL, since its workers spin.
+# of its parts, so that it keeps building and running; RUN_SERIAL, since its workers spin; skipped, not failed, where
+# the machine was so late that the program ended itself (status 4: tests/cpp/run_guard.hpp).
 add_executable(bdsm_threads bdsm_threads/main.cpp)
 target_link_libraries(bdsm_threads PRIVATE bdsm::pools bdsm_warnings)
 if(APPLE)
@@ -26,7 +27,7 @@ if(BDSM_HAS_WFUNCTION_EFFECTS)
 endif()
 if(BDSM_BUILD_TESTS)
   add_test(NAME bdsm_threads_smoke COMMAND bdsm_threads --smoke)
-  set_tests_properties(bdsm_threads_smoke PROPERTIES LABELS "bench" RUN_SERIAL TRUE TIMEOUT 300)
+  set_tests_properties(bdsm_threads_smoke PROPERTIES LABELS "bench" RUN_SERIAL TRUE SKIP_RETURN_CODE 4 TIMEOUT 300)
 endif()
 
 # bench_counters: the derived counters (core_share_48k and _96k, modes_per_sample_48k, items

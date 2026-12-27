@@ -7,13 +7,16 @@
 //            and the real-time half: TimeConstraint (macOS's THREAD_TIME_CONSTRAINT_POLICY values, in Mach
 //            ticks) with its clamp (clamp_time_constraint) and the pending declaration a worker starts with
 //            (pending_time_constraint); a thread's time constraint declared on itself, set and read through
-//            its port; Linux's SCHED_FIFO set through a thread's handle; and CallerClass, the class of the
-//            host's thread that the real-time pool's workers copy (read_thread_class).
+//            its port; Linux's SCHED_FIFO set through a thread's handle; CallerClass, the class of the
+//            host's thread that the real-time pool's workers copy (read_thread_class); and leave_realtime,
+//            with which a real-time worker gives its class up.
 // INVARIANT: a thread's class is chosen when it is created or as it starts, and nothing here moves a
 //            thread between the QoS and the real-time classes after it has run (ScopedInteractiveQos
 //            changes only its own thread's QoS, only inside the QoS system, and restores it; the real-time
-//            calls move a real-time worker's values within the real-time class); no function changes the
-//            scheduling of a thread that is not a pool's worker; every time constraint passed to the
+//            calls move a real-time worker's values within the real-time class), but for one way out and
+//            back: a real-time worker whose block is far too late gives its class up (leave_realtime) and
+//            gets it again from the calls that gave it first; no function changes the scheduling of a
+//            thread that is not a pool's worker; every time constraint passed to the
 //            kernel is clamped (clamp_time_constraint: 50 us <= computation <= min(constraint, 50 ms),
 //            constraint >= 50 us), so a period from 0 to beyond 8,192 samples declares a value the kernel
 //            takes; a setup that check_setup refuses, or a creation the system refuses, creates nothing and
@@ -26,6 +29,7 @@
 //            their ports" (macOS), "thread classes, Linux: the reset-on-fork flag beside a policy does not
 //            hide the class", "realtime pool, Linux: SCHED_FIFO refused without privilege
 //            (class_unmatched), matched with it" (both with SCHED_FIFO in CI's step that raises the limit),
+//            "thread classes: a real-time thread that leaves its class, and gets it again",
 //            and the mutants W10 and W10b (scripts/mutants: the clamp without its 50 ms cap, and without its
 //            50 us floor); static: none of the functions that make system calls is declared nonblocking, so
 //            -Wfunction-effects rejects a call from a nonblocking function; convention: off the audio
@@ -63,7 +67,7 @@
 // needs no privilege. (Linux threads also inherit the creator's nice value and CPU affinity, which
 // stay as they are.)
 //
-// Why a class is never changed afterwards. On macOS a thread that is given a raw priority
+// Why a class is not changed afterwards. On macOS a thread that is given a raw priority
 // (pthread_setschedparam) or a time constraint leaves the QoS system for good: "A thread so modified
 // is permanently opted-out of the QOS class system" (pthread/qos.h), and on this M2 Pro under macOS
 // 27 a thread given THREAD_TIME_CONSTRAINT_POLICY then read QOS_CLASS_UNSPECIFIED and was refused a
@@ -71,6 +75,17 @@
 // class re-creates them, and nothing in the engine ever sets a host thread's policy or priority:
 // on the host's audio thread that would be permanent. A real-time worker's values may change (the
 // caller's, below): it stays in the real-time class.
+//
+// The one way out: a worker whose block is far too late (leave_realtime). Real-time threads that spin can
+// keep every core that is running to themselves. On 26 December 2026 eight of them did that to a Mac: one
+// had lost its class and got no core any more, the other seven waited for it on the four slow cores at
+// priority 97, and the kernel's own threads that would have started the eight fast cores stand at 95. They
+// never ran, and after 91 s the kernel stopped the machine. So a real-time worker that finds its block a
+// tenth of a second late goes back to the ordinary class by itself (timed_spin.hpp says when, block_pool.hpp
+// what the pool does then). It can: thread_policy_set with the standard policy on macOS, SCHED_OTHER on
+// Linux, neither of which asks for a privilege. On macOS it is an ordinary thread outside the QoS system
+// from then on, which is where the time constraint had put it. Its class comes back through the same calls
+// that gave it the caller's.
 //
 // The real-time class, and why it starts pending. A real-time worker must run at its caller's
 // deadline: a worker with a later deadline than the host's thread loses to every other real-time
@@ -136,6 +151,8 @@
 //                                                  the pool's own start (its blocks, its report)
 //   the caller's class: declare_time_constraint    (nothing: set from outside)
 //   or set_fifo, per worker, off the audio thread
+//                                                  a block far too late: leave_realtime
+//   the class again: as above
 //   at stop: join_thread(handle)                   returns from its entry
 //
 // Not here: how many workers (topology.hpp); when a class failure leaves a worker out, or the pool at
@@ -580,6 +597,25 @@ namespace thread_class_detail {
   sched_param param{};
   param.sched_priority = priority;
   return status_from_pthread(pthread_setschedparam(t, policy, &param));
+#else
+  return Status::not_ready;
+#endif
+}
+
+/// Takes the calling thread out of the real-time class: an ordinary thread from here on, which the system
+/// may interrupt for any other (the overview: the one way out). macOS: the standard policy; Linux:
+/// SCHED_OTHER. ok, also for a thread that was not real time; not_ready if the system refused. A system
+/// call, which a real-time worker makes in a block that is lost anyway: its caller marks it as an escape.
+[[nodiscard]] inline Status leave_realtime() noexcept {
+#if defined(__APPLE__)
+  thread_standard_policy_data_t standard{};
+  const kern_return_t kr =
+      thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_STANDARD_POLICY,
+                        reinterpret_cast<thread_policy_t>(&standard), THREAD_STANDARD_POLICY_COUNT);
+  return kr == KERN_SUCCESS ? Status::ok : Status::not_ready;
+#elif defined(__linux__)
+  const sched_param none{};
+  return status_from_pthread(pthread_setschedparam(pthread_self(), SCHED_OTHER, &none));
 #else
   return Status::not_ready;
 #endif
