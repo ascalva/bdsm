@@ -204,7 +204,7 @@ class MicPlan {
   /// The samples between two blocks of the first layer. All other layers' blocks begin and end at multiples
   /// of it, so everything the filters do is done once a tick.
   [[nodiscard]] int tick() const noexcept { return layers_[0].hop; }
-  /// The first sample of the response that a filter can hold: no sound leaves the filters earlier.
+  /// The first sample of the response that a filter can hold, tick(): no sound leaves the filters earlier.
   [[nodiscard]] int start() const noexcept { return layers_[0].start; }
   /// The sample after the last one that a filter holds.
   [[nodiscard]] int end() const noexcept { return layers_[kLayers - 1].end(); }
@@ -299,6 +299,8 @@ class MicPlan {
   static constexpr int kFirstStart = 64;    ///< where the first layer begins, at 48 kHz: its block's length
   static constexpr std::size_t kUncut = 2;  ///< the layers before this one are not cut in frequency
   static constexpr int kGuard = 16;         ///< a guard is this part of a transform
+  // Who takes the sound a tick ahead of its forces relies on it (mic_filters.hpp, "Ahead").
+  static_assert(kFirstStart == kSize[0] / 2, "a round would not finish the tick behind its forces");
 
   /// top_hz() for layers that are not in a plan yet.
   static double top_hz(const Spec& s, const std::array<MicLayer, kLayers>& layers, int j, int p) noexcept {

@@ -280,6 +280,23 @@ TEST_CASE("a round is needed from its first sample on", "[mic_filters]") {
   CHECK(f.filters.needs_round(kPut - kTaken + 1));
 }
 
+// The responses begin a tick after the force. So the sound of a tick is complete before the first of its own
+// forces is there, and a host may take it then. Here it does so with every tick, while tables change and two
+// delays glide, and must get the bits of the sound that is taken in step.
+TEST_CASE("sound may be taken a tick ahead of its forces", "[mic_filters]") {
+  const Bridges b(true);
+  const Pushes pushes(b, 16000, 1000, 7);
+  std::vector<std::vector<std::vector<double>>> made;
+  for (const bool ahead : {false, true}) {
+    Filters f(b, 3, 7);
+    f.drifts = true;
+    for (int m = 0; m < 3; ++m) f.use(response(f.plan, 10 + static_cast<unsigned>(m)), m, 3.3 * m, 100 * m);
+    f.use(response(f.plan, 20), 1, 9.75, 6000);
+    made.push_back(ahead ? f.play_ahead(pushes) : f.play(pushes));
+  }
+  CHECK((made[0] == made[1]));
+}
+
 // The builder may write into a table as soon as it has borrowed it. So here it writes NaN at once, and the
 // right numbers later; one microphone is given a new table as often as there is a free one, the other keeps
 // its own. If anything could still hear a borrowed table, a NaN would reach the sound and stay in it.

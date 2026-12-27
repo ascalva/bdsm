@@ -31,8 +31,9 @@
 // busy with its board. So the round costs time and nobody waits for it.
 //
 // Nobody waits for the sound either. No microphone hears a force at once: the filters' first sound comes
-// 80 samples behind it. That is why a round can make sound that lies ahead, up to 64 samples behind the
-// last force that it knows. When b blocks are done, everything before sample heard_after(b) can be heard:
+// 72 samples behind it. That is why a round makes sound that lies ahead, up to 64 samples behind the last
+// force that it knows (mic_filters.hpp, "Ahead"). When b blocks are done, everything before sample
+// heard_after(b) can be heard:
 //
 //   b                  0     1     2     3     4   ...
 //   forces up to       0    32    64    96   128
