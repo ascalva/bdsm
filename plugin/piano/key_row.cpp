@@ -36,8 +36,8 @@ std::uint8_t data(int note) { return static_cast<std::uint8_t>(note & 0x7F); }
 
 /// All 88, without arrows at the sides. The letters come by way of the window, so that the focus never has to
 /// leave it.
-KeyRow::Keys::Keys(juce::MidiKeyboardState& state)
-    : juce::MidiKeyboardComponent(state, juce::KeyboardComponentBase::horizontalKeyboard) {
+KeyRow::Keys::Keys(juce::MidiKeyboardState& pressed)
+    : juce::MidiKeyboardComponent(pressed, juce::KeyboardComponentBase::horizontalKeyboard) {
   setAvailableRange(kLowest, kLowest + kKeys - 1);
   setScrollButtonsVisible(false);
   setBlackNoteLengthProportion(0.62F);
