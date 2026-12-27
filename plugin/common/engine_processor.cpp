@@ -556,6 +556,7 @@ void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     keys_.hear(m.data, m.numBytes);
   }
   render(io, start, n);
+  on_block_end(n);
   pool_.end_block();  // last: it takes the time the block took
 }
 

@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <numbers>
@@ -48,6 +49,7 @@
 #include "piano_plugin.hpp"
 #include "plugin_grand_fixture.hpp"
 #include "plugin_test_util.hpp"
+#include "plugin_window_fixture.hpp"
 
 namespace {
 
@@ -84,33 +86,14 @@ using bdsm::plugin::test::child;
 using bdsm::plugin::test::param;
 using bdsm::plugin::test::plain;
 using bdsm::plugin::test::set_plain;
-using bdsm::plugin::test::SettingsFile;
 using bdsm::plugin::test::grand::Grand;
 using bdsm::plugin::test::grand::kBlock;
 using bdsm::plugin::test::grand::kRate;
 using bdsm::plugin::test::grand::make_grand;
+using bdsm::plugin::test::grand::mouse;
+using bdsm::plugin::test::grand::Window;
 using Point = juce::Point<float>;
 using Corners = PianoLines::Corners;
-
-/// The pointer at `p` over `c`, with the left button, which went down at `down`.
-juce::MouseEvent mouse(juce::Component& c, Point p, Point down) {
-  const juce::Time now = juce::Time::getCurrentTime();
-  return {juce::Desktop::getInstance().getMainMouseSource(),
-          p,
-          juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-          0.0F,
-          0.0F,
-          0.0F,
-          0.0F,
-          0.0F,
-          &c,
-          &c,
-          now,
-          down,
-          now,
-          1,
-          p != down};
-}
 
 /// The views as large as in the window, and what they say.
 struct Picture {
@@ -523,14 +506,6 @@ TEST_CASE("window: a length in words", "[grand][window]") {
 // ===========================================================================================================
 // The window around it
 // ===========================================================================================================
-
-/// The window of an instance that nobody has prepared.
-struct Window {
-  SettingsFile settings;                                                     ///< none
-  std::unique_ptr<Grand> grand = make_grand(settings);                       ///< the instance
-  std::unique_ptr<juce::AudioProcessorEditor> owned{grand->createEditor()};  ///< its window
-  PianoEditor& editor = dynamic_cast<PianoEditor&>(*owned);                  ///< the same
-};
 
 // Claim: a kind, a pattern and a place from the menu go to both microphones of a linked pair, a switch only
 // to its own; and the processor has all of it at once.
@@ -1031,6 +1006,38 @@ TEST_CASE("window: as images", "[.window-image]") {
   save("paper");
   w.editor.show_sheet(PianoEditor::Sheet::parameters);
   save("parameters");
+
+  // The strings while a chord rings, the pedal down, in the same two looks.
+  w.editor.show_sheet(PianoEditor::Sheet::strings);
+  const auto play = [&](std::initializer_list<juce::MidiMessage> messages, int blocks) {
+    for (int b = 0; b < blocks; ++b) {
+      juce::MidiBuffer midi;
+      if (b == 0)
+        for (const juce::MidiMessage& m : messages) midi.addEvent(m, 0);
+      w.grand->processBlock(buffer, midi);
+      w.editor.look();
+    }
+  };
+  const auto down = [](int note, int velocity) {
+    return juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity));
+  };
+  const int half_a_second = static_cast<int>(0.5 * kRate / kBlock);
+  play({juce::MidiMessage::allNotesOff(1), juce::MidiMessage::controllerEvent(1, 64, 0)}, half_a_second);
+  play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
+  save("strings-paper");
+  w.grand->set_style(Style::blueprint);
+  play({juce::MidiMessage::controllerEvent(1, 64, 127), down(69, 96)}, half_a_second);
+  save("strings");
+  // What a new picture of the levels costs, thirty times a second: all that lies under the two parts, but
+  // nothing beside them.
+  const auto time = [&](const char* what, juce::Rectangle<int> area) {
+    const double from_ms = juce::Time::getMillisecondCounterHiRes();
+    for (int i = 0; i < kTimes; ++i) (void)w.editor.createComponentSnapshot(area, true, 2.0F);
+    std::cout << what << ": " << (juce::Time::getMillisecondCounterHiRes() - from_ms) / kTimes << " ms\n";
+  };
+  time("the strings' sheet", w.editor.getLocalBounds());
+  time("the map of the partials", w.editor.map().getBounds());
+  time("one key's bars", w.editor.bars().getBounds());
 }
 
 }  // namespace
