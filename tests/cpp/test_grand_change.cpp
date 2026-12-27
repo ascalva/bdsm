@@ -375,6 +375,7 @@ TEST_CASE("GrandPiano, a change: asleep it goes at once", "[grand_piano][change]
   const PianoTuning low = meantone(415.0);
   GrandPiano::Made made;
   REQUIRE(GrandPiano::make(grand.order(&low), made) == Status::ok);
+  CHECK(made.simple->in_blocks());  // that work is not left to the audio thread's first block with it
   REQUIRE(grand.ask_for(made) == Status::ok);
   CHECK_FALSE(grand.has_left());
   grand.process(l.data(), r.data(), 32);

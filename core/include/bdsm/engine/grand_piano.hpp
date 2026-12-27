@@ -173,7 +173,8 @@
 //   the front end's thread                        the audio thread
 //   order(): what the piano was made from,        plays
 //     but with the new tuning
-//   make(): 0.3 s, on the live board 1.5
+//   make(): 0.3 s, on the live board 1.5; the
+//     piano is then at rest in its blocks
 //   ask_for() the change                          at its next control tick the sound begins to fade
 //   waits until has_left()                        30 ms later it leaves the piano, and plays silence
 //   change(): microphones and workers let go of
@@ -342,10 +343,11 @@ class GrandPiano final : public Engine {
 
   /// What the piano there is was made from, but tuned like this; null: as its tables have it.
   [[nodiscard]] Order order(const PianoTuning* tuning) const noexcept;
-  /// Makes the piano of an order: `made` drops the one it has first. It touches no engine, so it may run
-  /// while one plays and while one is prepared; the bytes of the live board's table must stay until it
-  /// returns. Refuses as a prepare() would, and `made` is then not ready(). On an ordinary thread, for which
-  /// 512 KB of stack are enough.
+  /// Makes the piano of an order: `made` drops the one it has first. All that can be done before its first
+  /// sample is done then (Piano::enter_blocks), so that the audio thread's first block with it is no longer
+  /// than the next ones. It touches no engine, so it may run while one plays and while one is prepared; the
+  /// bytes of the live board's table must stay until it returns. Refuses as a prepare() would, and `made` is
+  /// then not ready(). On an ordinary thread, for which 512 KB of stack are enough.
   static Status make(const Order& order, Made& made) noexcept;
   /// The audio thread is to leave its piano, since this one shall take its place: ok, and has_left() will
   /// tell. invalid_argument for one that was made by another order than the present one's, but for the
