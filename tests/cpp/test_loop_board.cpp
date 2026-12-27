@@ -2,15 +2,18 @@
 // OBJECT:    the tests of junctions/loop_board.hpp: that the board of block_board.hpp does what
 //            junctions/loop_contract.hpp asks of a board.
 // INVARIANT: the laws that are tried here are the contract's own, and those that test_loop_contract.cpp tries
-//            on a board of the tests'. That the numbers are the table's is test_block_board.cpp's.
+//            on a board of the tests'. That the numbers are the table's is test_block_board.cpp's; that the
+//            table's are the engine's is tried here once from end to end.
 // ENFORCED:  by construction (each case names its comparison and where its tolerance comes from).
 // SEE:       junctions/loop_contract.hpp (the words, and the order of a block); plain_block_board.hpp (the
-//            plain board, and the strings); small_block_board.hpp (the board that is played).
+//            plain board, and the strings); dense_board.hpp (the engine's modes under the same contract);
+//            small_block_board.hpp (the board that is played).
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <random>
 #include <span>
 #include <type_traits>
@@ -18,11 +21,15 @@
 
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/full_board.hpp"
 #include "bdsm/junctions/loop_board.hpp"
 #include "bdsm/junctions/loop_contract.hpp"
 #include "bdsm/rt/arena.hpp"
 
+#include "dense_board.hpp"
 #include "plain_block_board.hpp"
 #include "small_block_board.hpp"
 
@@ -34,6 +41,8 @@ using bdsm::LoopDampers;
 using bdsm::LoopRows;
 using bdsm::LoopTable;
 using bdsm::Status;
+using bdsmtest::DenseBoard;
+using bdsmtest::SmallBlockBoard;
 using bdsmtest::WideBlockBoard;
 
 using namespace bdsmtest::blocks;
@@ -201,6 +210,102 @@ TEMPLATE_TEST_CASE("loop board: the loop may change from one block to the next",
   rig.run(Board::kFar);
   CHECK(largest(rig.copy(rig.board.free_moves())) == 0.0);
   CHECK(rig.board.energy() == 0.0);
+}
+
+/// The engine's full board from the whole table of the four keys: its modes step sample by sample, and every
+/// sample is solved for all rows at once, as the piano's clusters would do it.
+struct EngineBoard {
+  std::vector<std::byte> file = bdsmtest::data_file("small_board.bdsmt");  ///< the table
+  bdsm::ModeTable table;                                                   ///< its arrays
+  std::unique_ptr<HeapArena> plan, memory;                                 ///< what the next two stand in
+  bdsm::FullBoard board;               ///< the modes that the engine steps
+  bdsm::TwoAxisBridge<double> bridge;  ///< and the bank that has them
+  std::unique_ptr<DenseBoard> rows;    ///< the same under the contract
+
+  explicit EngineBoard(double rate_hz) {
+    REQUIRE(table.open(file) == Status::ok);
+    plan = std::make_unique<HeapArena>(bdsm::FullBoard::required_bytes(table, rate_hz));
+    REQUIRE(board.init(*plan, table, rate_hz) == Status::ok);
+    const bdsm::BoardDescription d = board.description();
+    memory = std::make_unique<HeapArena>(bdsm::TwoAxisBridge<double>::required_bytes(d));
+    REQUIRE(bridge.init(*memory, d, rate_hz) == Status::ok);
+    REQUIRE(bridge.board().set_sleep(0.0) == Status::ok);
+    rows = std::make_unique<DenseBoard>(bridge.board(), LoopRows{d.segments, 2});
+  }
+};
+
+/// Strings on a board of the contract: they know where their ends are from the moves alone.
+template <class B>
+struct Played {
+  B& board;                 ///< the board
+  Hangers strings;          ///< the strings, and what pulls them
+  Numbers speed, place;     ///< [row]: of their ends, at the block's start
+  Numbers moves;            ///< all d so far
+  double most_joule = 0.0;  ///< the most that the board had
+
+  Played(B& b, const Hangers& h) : board(b), strings(h), speed(at(h.rows())), place(speed) {
+    const Numbers z = h.answers();
+    REQUIRE(board.close_loop(LoopDampers::up, z.data()) == Status::ok);
+    board.use(LoopDampers::up);
+    run(B::kFar);
+  }
+  /// All units of a row of steps.
+  template <class Steps>
+  void run(const Steps& steps) {
+    for (const auto step : steps)
+      for (int u = 0; u < board.units(step); ++u) board.run(step, u);
+  }
+  /// One block.
+  void block() {
+    const Numbers r = strings.pulls(speed.data(), place.data());
+    board.set_pulls(r.data());
+    run(B::kClosing);
+    const double* const d = board.moves();
+    moves.insert(moves.end(), d, d + r.size());
+    for (int i = 0; i < strings.rows(); ++i)
+      for (int m = 0; m < K; ++m) {
+        const double move = d[i * K + m];
+        place[at(i)] += strings.sample_s * (speed[at(i)] + 0.5 * move), speed[at(i)] += move;
+      }
+    run(B::kFar);
+    most_joule = std::max(most_joule, board.energy());
+  }
+};
+
+TEMPLATE_TEST_CASE("loop board: strings on it do what they do on the engine's own full board", "[loop_board]",
+                   double, float) {
+  const int rate = GENERATE(48000, 44100);
+  const SmallBlockBoard small(rate);
+  const LoopTable& t = small.loop;
+  EngineBoard engine(rate);
+  Rig<TestType> rig(t);
+  REQUIRE(rig.board.rows() == engine.rows->rows());
+  Hangers strings = free_strings(t);
+  Played<LoopBoard<TestType>> ours(rig.board, strings);
+  Played<DenseBoard> theirs(*engine.rows, strings);
+  // Every row is pulled by a swell of 330 Hz that dies away, each by its own strength: low enough for the
+  // spring that stands for the highest modes at 44.1 kHz, and near the board's own modes.
+  std::mt19937_64 rng(5);
+  const Numbers strength = random_numbers(rng, strings.rows());
+  for (int block = 0; block < 40; ++block) {
+    for (int i = 0; i < strings.rows(); ++i)
+      for (int m = 0; m < K; ++m) {
+        const double now = (block * K + m) * strings.sample_s;
+        strings.pull[at(i * K + m)] = 10.0 * strength[at(i)] * std::sin(2.0 * bdsmtest::kPi * 330.0 * now) *
+                                      std::exp(-40.0 * now) * (1.0 - std::exp(-2e3 * now));
+      }
+    ours.strings.pull = theirs.strings.pull = strings.pull;
+    ours.block(), theirs.block();
+  }
+  const double off = apart(ours.moves, theirs.moves) / largest(theirs.moves);
+  const double places = apart(ours.place, theirs.place) / largest(theirs.place);
+  const double energy = std::fabs(ours.most_joule / theirs.most_joule - 1.0);
+  CAPTURE(rate, off, places, energy);
+  // What the table leaves out: four points in each direction carry what the keys do, but not quite how the
+  // strings of a key differ (small_block_board.py). The Python tool's own test allows as much.
+  CHECK(off < 1e-2);
+  CHECK(places < 1e-2);
+  CHECK(energy < 1e-2);
 }
 
 TEST_CASE("loop board: a loop that is not there is not used", "[loop_board]") {
