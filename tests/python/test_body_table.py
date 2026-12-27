@@ -1,7 +1,7 @@
 # -- Tests / Python: a computed soundboard's table for the engine ----------------------------------
 # OBJECT:    tests of tools/bdsmtools/body/table.py: each step from a shape to the table by itself,
-#            against an answer that is known, and then the whole way with the concert grand on two
-#            meshes that are far too coarse, with and without air.
+#            against an answer that is known, and then the whole way with the concert grand on a
+#            mesh that is far too coarse, with and without air.
 # INVARIANT: the table says of the board what the board itself says; the engine takes it.
 # ENFORCED:  runtime check (the assertions of this file); the job "python" in
 #            .github/workflows/ci.yml runs them.
@@ -27,9 +27,9 @@ from bdsmtools.fem.board_standin import MicSpec
 from bdsmtools.fem.board_table import AirAnswers, spring_below
 
 PIANO = Piano.read("grand_274")
-# Far too coarse, but every string has its place and every part its wood. Twice the same mesh: what
-# is made of two must then be what one gives (test_body_model.py has two different ones).
-COARSE = (MeshSpec(0.12, 0.12, 2, 260.0), MeshSpec(0.12, 0.12, 2, 420.0))
+# Far too coarse, but every string has its place and every part its wood.
+COARSE = MeshSpec(0.12, 0.12, 2)
+SPEC = BodyTableSpec(PIANO.numbers, COARSE, up_to_hz=420.0)
 
 
 # ==================================================================================================
@@ -100,6 +100,33 @@ def test_springs_mix_only_the_modes_below_their_limit():
     assert grown == pytest.approx(3e6, rel=1e-9)
 
 
+def test_what_the_modes_leave_of_the_give_is_the_bare_boards():
+    """Forty masses, of whose modes the table has thirty and the springs mix the lower ten. What the
+    thirty do not hold of the give is the same before and after, and has no direction in which the
+    board would give less than nothing. The give of springs that hold all forty would leave one."""
+    rng = np.random.default_rng(4)
+    omega = 2.0 * math.pi * np.linspace(100.0, 4000.0, 40)
+    rows, spring = rng.normal(size=(6, 40)), np.full(4, 3e6)
+    give = (rows / omega**2) @ rows.T
+    held = rows[:4]
+
+    def left(compliance: np.ndarray, board: table._Board) -> np.ndarray:
+        """What the engine carries as a spring: the give without the table's modes."""
+        return spring_below(compliance, board.rows, board.freq_hz)
+
+    board = table._Board(
+        omega[:30] / (2.0 * math.pi), np.ones(30), rows[:, :30].copy(), np.eye(30), give.copy()
+    )
+    before = left(give, board)
+    table.hold(board, spring, to_hz=1010.0)
+    assert np.all(2.0 * math.pi * board.freq_hz[:10] > omega[:10])
+    after = left(board.compliance, board)
+    np.testing.assert_allclose(after, before, atol=1e-12 * np.abs(give).max())
+    assert np.linalg.eigvalsh(after)[0] > -1e-12 * np.abs(give).max()
+    on_all = np.linalg.solve(np.diag(omega**2) + (held.T * spring) @ held, rows.T)
+    assert np.linalg.eigvalsh(left(rows @ on_all, board))[0] < -1e-3 * np.linalg.norm(before)
+
+
 def test_what_a_piston_sends_to_a_microphone():
     """On the axis of a round piston in a wall the pressure has a closed form: for the velocity v
     it is rho c v (exp(-i k z) - exp(-i k sqrt(z^2 + a^2))), the piston moving toward the
@@ -141,13 +168,15 @@ def test_the_air_sees_the_face_in_patterns():
     np.testing.assert_allclose(face.amount, same.amount, atol=2e-5)
 
 
-def test_the_meshes_that_a_limit_needs():
-    """The coarse one alone up to where it serves, both above."""
-    coarse, fine = table.MESHES
-    assert table.meshes_to(5000.0) == (dataclasses.replace(coarse, up_to_hz=5000.0),)
-    assert table.meshes_to(coarse.up_to_hz) == (coarse,)
-    assert table.meshes_to(12000.0) == (coarse, dataclasses.replace(fine, up_to_hz=12000.0))
-    assert table.meshes_to(fine.up_to_hz) == table.MESHES
+@pytest.mark.parametrize("name", ["grand_211", "grand_274"])
+def test_every_string_finds_its_bridge_on_the_tables_mesh(name):
+    """A bridge's curved edge is made of straight ones there, so that a string's place can lie a
+    little beside its triangles. None lies farther off than what may be mended."""
+    piano = Piano.read(name)
+    board = piano.soundboard(table.MESH.along_m, table.MESH.across_m, 1)
+    feet, _ = piano.feet()
+    moved = np.linalg.norm(table._onto_the_bridges(board, feet, piano.strings()[0]) - feet, axis=2)
+    assert moved.max() <= table.BESIDE_M + 1e-9 and np.mean(moved > 0.0) < 0.02
 
 
 # ==================================================================================================
@@ -157,9 +186,8 @@ def test_the_meshes_that_a_limit_needs():
 
 @pytest.fixture(scope="module")
 def coarse_board():
-    """The coarser mesh with what is asked of it, and 40 modes."""
-    mesh = COARSE[0]
-    board = PIANO.soundboard(mesh.along_m, mesh.across_m, mesh.degree)
+    """The board on this mesh with what is asked of it, and 40 modes."""
+    board = PIANO.soundboard(COARSE.along_m, COARSE.across_m, COARSE.degree)
     asked = Asked.of(PIANO, board, table.grid(PIANO.panel().outline_m))
     return board, asked, board.model.modes_near(0.0, 40)
 
@@ -221,7 +249,7 @@ def test_the_give_at_rest_is_what_a_push_does(coarse_board):
 def made(tmp_path_factory):
     """The whole way without air: the folder of the slices, what was said, the table, the motion."""
     folder, lines = tmp_path_factory.mktemp("slices"), []
-    result = make_table(BodyTableSpec(PIANO.numbers, COARSE), lines.append, slices=folder)
+    result = make_table(SPEC, lines.append, slices=folder)
     return folder, lines, *result
 
 
@@ -236,12 +264,10 @@ def assert_the_panel_moves_with_the_bridge(whole, motion) -> None:
 
 
 def test_every_mode_is_in_the_table_once(coarse_board, made):
-    """Two meshes, a slice of modes on each, and the bare board's modes from both without a gap: as
-    many as one search finds. Then the springs behind the bridge are on them."""
+    """As many as the bare board has, each once. Then the springs behind the bridge are on them."""
     _, _, (values, _) = coarse_board
     _, lines, whole, _ = made
-    assert sum(line.lstrip().startswith("-15 Hz: modes 0 to 119") for line in lines) <= 1
-    assert sum(" Hz: modes " in line for line in lines) == 2
+    assert sum(" Hz: modes 0 to 119" in line for line in lines) == 1
     bare = np.sqrt(values) / (2.0 * math.pi)
     freq = whole["mode.freq_hz"]
     assert len(freq) == np.count_nonzero(bare < 420.0) and np.all(np.diff(freq) >= 0.0)
@@ -254,8 +280,9 @@ def test_every_mode_is_in_the_table_once(coarse_board, made):
 
 def test_the_strings_behind_the_bridge_hold_it(coarse_board, made):
     """Each is a spring, its tension over a third of its speaking length, but 6 cm at least and 30
-    at most; up and down and to the side alike. The table's modes and its give are those of the bare
-    board on these 486 springs."""
+    at most; up and down and to the side alike. The table's modes are those of the bare board on
+    these 486 springs. Of the give they hold what they hold with the springs, and the rest is the
+    bare board's."""
     _, asked, (values, shapes) = coarse_board
     whole = made[2]
     length_m, tension_n = PIANO.pulls()
@@ -268,11 +295,10 @@ def test_the_strings_behind_the_bridge_hold_it(coarse_board, made):
     stiffness = np.diag(values[:modes]) + (rows[:held].T * spring) @ rows[:held]
     expected_hz = np.sqrt(np.linalg.eigvalsh(stiffness)) / (2.0 * math.pi)
     np.testing.assert_allclose(whole["mode.freq_hz"], expected_hz, rtol=1e-6)
-    # Pushed with f, the board moves by C (f - k x) at the springs: x = (1 + C k)^-1 C f.
-    bare = asked.give_at_rest()[:held, :held]
-    given = whole["port.compliance"][:held, :held]
-    expected = np.linalg.solve(np.eye(held) + bare * spring, bare)
-    np.testing.assert_allclose(given, expected, atol=1e-6 * np.abs(expected).max())
+    bare, freq = asked.give_at_rest(), np.sqrt(values[:modes]) / (2.0 * math.pi)
+    given = spring_below(whole["port.compliance"], whole["port.weight"], whole["mode.freq_hz"])
+    expected = spring_below(bare, rows, freq)
+    np.testing.assert_allclose(given, expected, atol=1e-6 * np.abs(bare).max())
 
 
 def test_the_arrays_of_the_table(made):
@@ -283,7 +309,7 @@ def test_the_arrays_of_the_table(made):
     rows, give = whole["port.weight"], whole["port.compliance"]
     assert rows.shape == (3 * count, modes) and give.shape == (3 * count, 3 * count)
     left = np.linalg.eigvalsh(spring_below(give, rows, whole["mode.freq_hz"]))
-    assert left[0] > -1e-6 * left[-1]
+    assert left[0] > -1e-9 * left[-1]
     arc, bridge = whole["string.arc_m"], whole["string.bridge"]
     assert np.count_nonzero(bridge == 0) == np.count_nonzero(PIANO.strings()[0] < 20)
     for which, long_m in ((0, 0.35), (1, 1.5)):  # as far as the drawing's bridges reach
@@ -325,7 +351,7 @@ def with_air(air: AirAnswers) -> BodyTableSpec:
     """The recipe with this air, folded into the modes below 300 Hz."""
     folding = fold.FoldSpec(to_hz=300.0, with_to_hz=400.0, loss_has_air=False)
     named = dataclasses.replace(air.spec(), folding=folding)
-    return BodyTableSpec(PIANO.numbers, COARSE, air=named)
+    return dataclasses.replace(SPEC, air=named)
 
 
 def test_with_its_air_the_board_is_slower_and_quieter(made, tmp_path):
@@ -376,10 +402,10 @@ def test_the_command(made, tmp_path, monkeypatch, capsys):
     numbers are those of the fixture's run, but not to the last bit: the solver's threads add up in
     any order."""
     slices, _, whole, motion = made
-    monkeypatch.setattr(table, "MESHES", COARSE)
-    call = [str(tmp_path), "grand_274", "--slices", str(slices), "--face"]
+    monkeypatch.setattr(table, "MESH", COARSE)
+    call = [str(tmp_path), "grand_274", "--cap-hz", "420", "--slices", str(slices), "--face"]
     assert table.main(call) == 0
-    path = tmp_path / BodyTableSpec(PIANO.numbers, COARSE).file_name()
+    path = tmp_path / SPEC.file_name()
     assert path.name.startswith("board-grand_274-0.42k-")
     written = mode_table.read(path)
     for name, array in whole.arrays.items():

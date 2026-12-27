@@ -41,14 +41,6 @@ in frequency and not in its square: the modes of a plate lie evenly there, about
 hertz. That leaves a small overlap.
 
 Shapes are long, a million numbers for each mode. Only what `keep` takes from them is stored.
-
-Two meshes
-----------
-At low frequencies the shapes are smooth, and a coarser mesh with fewer unknowns does as well in
-less time. So the low modes may come from one mesh and the high ones from a finer one. They are
-joined by their *numbers*. By frequency some would be lost: a finer mesh gives every mode a slightly
-lower frequency, by half a percent, say, and 50 Hz are a dozen modes and more. The joint lies where
-both meshes have a wide gap between two modes, so that both mean the same two.
 """
 
 from __future__ import annotations
@@ -71,7 +63,6 @@ Keep = Callable[[np.ndarray], dict[str, np.ndarray]]  # from shapes to arrays wi
 LOWEST_HZ = 15.0  # the first shift is minus the square of this
 STEP = 0.85  # how far beyond the last slice's end the next shift goes, in parts of its reach
 SAME = 1.0e-6  # two slices' values for one mode may differ by this part of it
-ALIKE = 0.02  # and two meshes' frequencies for one mode by this part
 OVERLAP = 4  # the modes that two neighbors must have in common, at least
 
 
@@ -201,45 +192,15 @@ def parts(slices: list[Slice]) -> list[tuple[Slice, int, int]]:
     return list(zip(needed, starts, [*starts[1:], needed[-1].end], strict=True))
 
 
-def joint(lower_hz: np.ndarray, higher: Slice) -> int:
-    """The number of the first mode that is taken from a finer mesh: where the smaller of the two
-    meshes' gaps below it is widest. lower_hz: the coarser mesh's modes, from number 0 on. higher:
-    a slice of the finer one that has some of the last of them too."""
-    numbers = np.arange(max(higher.first, 1) + 1, len(lower_hz))
-    if len(numbers) < OVERLAP:
-        raise RuntimeError("the finer mesh's first slice has none of the coarser one's last modes")
-    higher_hz = hertz(higher.values)[numbers - higher.first]
-    if np.abs(higher_hz / lower_hz[numbers] - 1.0).max() > ALIKE:
-        raise RuntimeError("the two meshes are not of the same body, or one is far too coarse")
-    coarse = lower_hz[numbers] - lower_hz[numbers - 1]
-    fine = higher_hz - hertz(higher.values)[numbers - 1 - higher.first]
-    return int(numbers[np.argmax(np.minimum(coarse, fine))])
-
-
 def all_modes(
-    model: Model,
-    up_to_hz: float,
-    keep: Keep,
-    coarser: tuple[np.ndarray, dict[str, np.ndarray]] | None = None,
-    **options,
+    model: Model, up_to_hz: float, keep: Keep, **options
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """The frequencies of all modes below one [Hz], and what `keep` takes from their shapes.
-
-    coarser: what this function has found on a coarser mesh of the same body, up to some lower
-    frequency. The search begins near its end then, and the result holds those modes too. (Where the
-    two meet, a mode of the finer mesh may lie a little below the last of the coarser one.)
     options: Search's."""
     search = Search(model, keep, **options)
-    if coarser is None:
-        slices = [search.slice_at(-square(LOWEST_HZ))]
-        if slices[0].first != 0 or slices[0].values[0] < slices[0].shift:
-            raise RuntimeError("a mode with less than no stiffness: the body's equations are wrong")
-        begins = 0
-    else:
-        # A quarter of a slice below the coarser mesh's last mode, so that there is much to compare.
-        near = coarser[0][max(len(coarser[0]) - options.get("count", 120) // 4, 0)]
-        slices = [search.slice_at(square(near))]
-        begins = joint(coarser[0], slices[0])
+    slices = [search.slice_at(-square(LOWEST_HZ))]
+    if slices[0].first != 0 or slices[0].values[0] < slices[0].shift:
+        raise RuntimeError("a mode with less than no stiffness: the body's equations are wrong")
     while hertz(slices[-1].reach) < up_to_hz and slices[-1].end < model.count:
         last = slices[-1]
         end, start = math.sqrt(last.reach), math.sqrt(max(last.shift, 0.0))
@@ -248,7 +209,7 @@ def all_modes(
 
     values, kept = [], []
     for part, start, end in parts(slices):
-        taken = slice(max(start, begins) - part.first, max(end, begins) - part.first)
+        taken = slice(start - part.first, end - part.first)
         values.append(part.values[taken])
         kept.append({name: array[taken] for name, array in part.kept.items()})
     together = np.concatenate(values)
@@ -256,14 +217,7 @@ def all_modes(
 
     # The last slice has no neighbor above it. One more count, at the very end, checks it.
     model.shift_to(square(up_to_hz))
-    if model.below() != begins + below:
-        raise RuntimeError(
-            f"{model.below()} modes below {up_to_hz} Hz, and {begins + below} are found"
-        )
-    frequency_hz = hertz(together[:below])
+    if model.below() != below:
+        raise RuntimeError(f"{model.below()} modes below {up_to_hz} Hz, and {below} are found")
     found = {n: np.concatenate([k[n] for k in kept])[:below] for n in kept[0]}
-    if coarser is None:
-        return frequency_hz, found
-    lower_hz, lower = coarser
-    found = {n: np.concatenate([lower[n][:begins], array]) for n, array in found.items()}
-    return np.concatenate([lower_hz[:begins], frequency_hz]), found
+    return hertz(together[:below]), found
