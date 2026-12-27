@@ -22,8 +22,7 @@
 //
 //   1. order    in a visit: what the present piano was made from, but in the new tuning
 //   2. make     outside of any visit: the piano. A prepare may come meanwhile, and builds one in the
-//   project's
-//               tuning itself; a newer wish may come; then this one is dropped unheard
+//               project's tuning itself; a newer wish may come; then this one is dropped unheard
 //   3. ask      in a visit: the audio thread is to leave its piano. If a prepare has put another piano there,
 //               for another sample rate or board, the new one doesn't fit any more: once more from 1
 //   4. change   in a visit, as soon as the audio thread has left: some milliseconds
@@ -116,8 +115,13 @@ class TuningMaker {
 
   /// The last wish is still to come true.
   [[nodiscard]] bool busy() const noexcept { return state_ == State::works; }
-  /// Such a piano could not be made: there was no memory for it. The one before plays on.
-  [[nodiscard]] bool failed() const noexcept { return state_ == State::failed; }
+  /// Such a piano could not be made. The one before plays on.
+  [[nodiscard]] bool failed() const noexcept {
+    const State now = state_;
+    return now == State::refused || now == State::no_memory;
+  }
+  /// Because there was no memory for it, and not because strings like these cannot be built.
+  [[nodiscard]] bool no_memory() const noexcept { return state_ == State::no_memory; }
 
  private:
   using GrandPiano = engine::GrandPiano;
@@ -125,9 +129,10 @@ class TuningMaker {
 
   /// What has become of the last wish.
   enum class State : std::uint8_t {
-    rests,  ///< it is done, or there was none
-    works,  ///< it is to come
-    failed  ///< it cannot be
+    rests,     ///< it is done, or there was none
+    works,     ///< it is to come
+    refused,   ///< the piano cannot be built so
+    no_memory  ///< there is no room for it
   };
   /// What came of an attempt to put a piano into its place.
   enum class Came : std::uint8_t {
@@ -150,15 +155,18 @@ class TuningMaker {
       seen = wishes_;
       const std::optional<PianoTuning> wish = wish_;
       lock.unlock();
-      const bool could = serve(wish ? &*wish : nullptr, seen, made);
+      const Status came = serve(wish ? &*wish : nullptr, seen, made);
       made.drop();
       lock.lock();
-      if (wishes_ == seen) state_ = could ? State::rests : State::failed;
+      if (wishes_ == seen)
+        state_ = came == Status::ok              ? State::rests
+                 : came == Status::out_of_memory ? State::no_memory
+                                                 : State::refused;
     }
   }
 
-  /// Wish number `number`, to its end. False if such a piano cannot be made.
-  bool serve(const PianoTuning* tuning, std::uint64_t number, GrandPiano::Made& made) {
+  /// Wish number `number`, to its end; or why such a piano cannot be made.
+  Status serve(const PianoTuning* tuning, std::uint64_t number, GrandPiano::Made& made) {
     while (!overtaken(number)) {
       GrandPiano::Order order;
       BoardBytes board;  // they stay while the piano is made, even if a prepare takes another board
@@ -168,15 +176,15 @@ class TuningMaker {
         wanted = engine.prepared() && (engine.is_asked() || !engine.has_tuning(tuning));
         if (wanted) order = engine.order(tuning), board = bytes;
       });
-      if (!wanted) return true;
+      if (!wanted) return Status::ok;
       if (!been) {
         rest(kPause);
         continue;
       }
-      if (GrandPiano::make(order, made) != Status::ok) return false;
-      if (put(tuning, number, made) == Came::done) return true;
+      if (const Status could = GrandPiano::make(order, made); could != Status::ok) return could;
+      if (put(tuning, number, made) == Came::done) return Status::ok;
     }
-    return true;
+    return Status::ok;
   }
 
   /// `made` into the place of the piano that plays: done, or a misfit.

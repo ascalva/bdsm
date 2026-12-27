@@ -69,6 +69,12 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   `<name>-microphones-open.bdsmt`. The plugin looks for them in the folder `Microphones` beside its
   settings file (below), or in the one that `BDSM_PIANO_MIC_FILES` names. Without them the board is
   heard by two microphones of its own that stand still, and the window says what is missing.
+- The strings can be tuned while the piano plays, in the window's column `TUNING`: the pitch of A4,
+  one of eight temperaments on any key, how far the octaves are stretched, and a scale and a map of
+  the keys from Scala's `.scl` and `.kbm` files. The old piano plays on while another one is built,
+  half a second on the simplified board and two on the live one; then what rings fades out in 30 ms.
+  The project keeps the tuning, the files' texts included. A scale that lies more than 300 cents
+  from what the strings are made for is refused, unless you tell them to follow all the same.
 - The bundles stay in `build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/`
   (`VST3/`, `AU/`, `Standalone/`). The build never copies a plugin into a system plug-in
   folder: to try one in a host, add that folder to the host's search paths.
@@ -144,7 +150,9 @@ plays a MIDI file on all 88 keys, with the sustain, sostenuto and una corda peda
 `tuning` block says how its strings are tuned. Empty (`{}`) it is a tuner's usual work: equal
 temperament, A4 at 440 Hz, octaves stretched as these strings ask for. `a4_hz`, `temperament` and
 `tonic` choose another tuning, `scale` and `key_map` take Scala's `.scl` and `.kbm` files, and
-`key_cents` moves single keys. Without the block the octaves are exactly 2:1.
+`key_cents` moves single keys. Without the block the octaves are exactly 2:1. On a computed
+soundboard the strings are then set as a tuner would do it, so that each key sounds at its pitch
+there although the bridge pulls it up to 3.5 cents away.
 
 A render is slower than real time: a minute of music takes about four on one core of an M2 Pro.
 

@@ -131,9 +131,11 @@ juce::File GrandProcessor::mic_folder() const {
   return settings_path().getSiblingFile(kMicFolder);
 }
 
-/// One step back at a time. What the engine is not to have goes, so that the next prepare looks for it again:
+/// One step back at a time, and each of them first in the tables' tuning: if the project's was to blame,
+/// nothing else has to go. What the engine is not to have goes, so that the next prepare looks for it again:
 /// a file may have been mended.
 std::string GrandProcessor::choose_simpler_plan() {
+  if (std::string line = put_tuning_by(); !line.empty()) return line;
   if (board_ == nullptr) return {};
   if (mic_files_.found()) {
     concrete_engine().use_microphones({}, {});
@@ -153,8 +155,11 @@ namespace {
 
 /// A tuning as the engine takes it: null for that of the strings' tables.
 const PianoTuning* for_engine(const Tuned& tuned) { return tuned.tuning ? &*tuned.tuning : nullptr; }
-/// The rate at which a tuning is looked at before anybody plays it: at all usual ones it means the same.
-constexpr double kUsualRateHz = 48000.0;
+/// Why the strings are in their tables' tuning: "the" for the log, which has a name before it, "The" for the
+/// window.
+std::string not_had(const char* the, const std::string& fault) {
+  return std::string(the) + " project's tuning cannot be had, the strings keep their usual one: " + fault;
+}
 
 }  // namespace
 
@@ -163,18 +168,36 @@ std::string GrandProcessor::choose_tuning() {
   const std::lock_guard<std::mutex> lock(tuning_mutex_);
   maker_.forget();
   loaded_ = false;
-  tuned_ = tuned_as(tuning_, rate_hz());
+  if (rate_hz() > 0.0) look_at_hz_ = rate_hz();
+  tuned_ = tuned_as(tuning_, rate_hz()), put_by_.reset();
   concrete_engine().use_tuning(for_engine(tuned_));
   if (std::exchange(told_, tuned_.fault) == tuned_.fault || tuned_.fault.empty()) return {};
-  return "the project's tuning cannot be had, the strings keep their usual one: " + tuned_.fault;
+  return not_had("the", tuned_.fault);
+}
+
+/// The log hears it at every prepare that ends so, together with the board, which may have gone a step back
+/// before.
+std::string GrandProcessor::put_tuning_by() {
+  const std::string board = what_plays();
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  std::string line;
+  if (tuned_.tuning) {
+    put_by_ = std::exchange(tuned_, Tuned{});
+    tuned_.fault = "the piano cannot be built in it";
+    line = not_had("the", tuned_.fault) + "; " + board;
+  } else if (put_by_) {
+    tuned_ = std::move(*put_by_), put_by_.reset();
+  }
+  concrete_engine().use_tuning(for_engine(tuned_));
+  return line;
 }
 
 /// Looked at first, which takes a millisecond, and for nobody to wait for.
 std::string GrandProcessor::set_tuning(const TuningSetup& setup) {
-  Tuned tuned = tuned_as(setup, kUsualRateHz);
+  Tuned tuned = tuned_as(setup, look_at_hz_);
   if (!tuned.fault.empty()) return tuned.fault;
   const std::lock_guard<std::mutex> lock(tuning_mutex_);
-  if (setup == tuning_) return {};
+  if (setup == tuning_ && !maker_.failed()) return {};  // after a failure the same wish means: once more
   tuning_ = setup, tuned_ = std::move(tuned), loaded_ = false;
   maker_.make(for_engine(tuned_));
   return {};
@@ -201,10 +224,12 @@ std::array<double, PianoSpec::kKeys> GrandProcessor::cents() const {
 /// The news before what stays.
 std::string GrandProcessor::tuning_says() const {
   if (maker_.busy()) return "The strings are being tuned. What rings goes on until they are";
-  if (maker_.failed()) return "There is no memory for a second piano: the strings stay as they were";
+  if (maker_.failed())
+    return maker_.no_memory() ? "There is no memory for a second piano: the strings stay as they were"
+                              : "The piano cannot be built in this tuning: the strings stay as they were";
   const std::lock_guard<std::mutex> lock(tuning_mutex_);
   if (tuned_.fault.empty()) return tuned_.note;
-  return "The project's tuning cannot be had, the strings keep their usual one: " + tuned_.fault;
+  return not_had("The", tuned_.fault);
 }
 
 // ===========================================================================================================
@@ -328,7 +353,7 @@ void GrandProcessor::take_from_state(const juce::DynamicObject& state) {
   set_mics(from_state(state.getProperty("microphones")));
   {
     const TuningSetup setup = tuning_from_state(state.getProperty("tuning"));
-    Tuned tuned = tuned_as(setup, kUsualRateHz);
+    Tuned tuned = tuned_as(setup, look_at_hz_);
     const std::lock_guard<std::mutex> lock(tuning_mutex_);
     tuning_ = setup, tuned_ = std::move(tuned), loaded_ = true;
     maker_.forget();

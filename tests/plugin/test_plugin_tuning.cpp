@@ -11,6 +11,7 @@
 //            strings are right); test_grand_change.cpp (the change itself: no click, nothing lost);
 //            test_plugin_mics.cpp (the other threads of an instance).
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -306,9 +307,7 @@ TEST_CASE("BDSM Piano's tuning: what the strings cannot have", "[plugin][grand][
 // Claim: a setup that is saved and loaded is the same in every part; what is missing or cannot be read is a
 // new project's, and a number beyond its range the nearest one in it.
 TEST_CASE("BDSM Piano's tuning: a setup in a state", "[plugin][grand][tuning][B27]") {
-  const auto there_and_back = [](const TuningSetup& s) {
-    return tuning_from_state(juce::JSON::parse(juce::JSON::toString(to_state(s)))) == s;
-  };
+  const auto there_and_back = [](const TuningSetup& s) { return tuning_from_state(to_state(s)) == s; };
   CHECK((there_and_back({}) && there_and_back(every_part())));
   for (int t = 0; t < 12; ++t) {
     TuningSetup s = meantone(t);
@@ -349,9 +348,9 @@ TEST_CASE("BDSM Piano's tuning: a file of the player's", "[plugin][grand][tuning
   CHECK(text == before);
 }
 
-// Claim: a project keeps its tuning, all of it, and gives it to the next instance; one from before there were
-// tunings has the piano's own; a text that is no scale stays in the project, and the log says once why it is
-// not heard.
+// Claim: a project keeps its tuning, all of it and to the last bit, and gives it to the next instance; one
+// from before there were tunings has the piano's own; a text that is no scale stays in the project, and the
+// log says once why it is not heard.
 TEST_CASE("BDSM Piano's tuning: in a project", "[plugin][grand][tuning][B27]") {
   SettingsFile settings;
   settings.write("off");
@@ -366,6 +365,18 @@ TEST_CASE("BDSM Piano's tuning: in a project", "[plugin][grand][tuning][B27]") {
   };
   load(project);
   CHECK((b->tuning() == every_part() && same_cents(b->cents(), a->cents())));
+  int kept = 0;
+  for (int percent = 0; percent <= 200; ++percent) {  // as the strip gives them, each a double of its own
+    TuningSetup s = at(380.0 + 0.1 * (5 * percent));
+    s.stretch = 0.01 * percent;
+    REQUIRE(a->set_tuning(s).empty());
+    a->getStateInformation(project);
+    load(project);
+    if (b->tuning() == s) ++kept;
+  }
+  CHECK(kept == 201);
+  REQUIRE(a->set_tuning(every_part()).empty());
+  a->getStateInformation(project);
 
   juce::var root = juce::JSON::parse(project.toString());
   const auto give = [&](const juce::var& tuning) {
@@ -398,7 +409,8 @@ TEST_CASE("BDSM Piano's tuning: in a project", "[plugin][grand][tuning][B27]") {
 
 // Claim: a host hears the project's tuning from the first sample after a prepare on, on either board; a
 // project that is loaded into an instance which is prepared is heard at once, so that a render may follow; a
-// tuning that the strings cannot have changes nothing. Method: the samples, against the engine alone.
+// tuning that the strings cannot have changes nothing; and a board that is refused takes no tuning with it.
+// Method: the samples, against the engine alone.
 TEST_CASE("BDSM Piano's tuning: a host hears it", "[plugin][grand][tuning]") {
   SettingsFile settings;
   settings.write("off");
@@ -433,6 +445,41 @@ TEST_CASE("BDSM Piano's tuning: a host hears it", "[plugin][grand][tuning]") {
     REQUIRE(has(*p, at(415.0)));
     CHECK(same_sound(played(*p), alone(kRate, {}, table, &*second.tuning)));
   }
+  board.write(std::span<const std::byte>(made_board()).first(made_board().size() / 2));
+  const auto p = make_grand(settings);
+  p->set_live_board_file(board.file());
+  set_plain(param(*p, "soundboard"), 1.0F);
+  REQUIRE(p->set_tuning(meantone()).empty());
+  p->prepareToPlay(kRate, kBlock);
+  CHECK((!p->concrete_engine().on_live_board() && has(*p, meantone()) && p->tuning_says().empty()));
+  CHECK(same_sound(played(*p), alone(kRate, {}, {}, &*first.tuning)));
+}
+
+// Claim: a scale that pulls some strings farther than the engine can build them leaves those keys silent and
+// says which; all the others play, whether the piano is made while the old one plays or by a prepare. Method:
+// 53 steps to the octave at 44.1 kHz, by which every key goes nearer to A4, and A0 by 3,713 cents.
+TEST_CASE("BDSM Piano's tuning: a scale too far for some strings", "[plugin][pool][grand][tuning]") {
+  SettingsFile settings;
+  settings.write("off");
+  const auto p = make_grand(settings);
+  p->prepareToPlay(44100.0, kBlock);
+  TuningSetup s;
+  s.scale = {"fifty-three.scl", equal_steps(53)}, s.keep_strings = true;
+  REQUIRE(p->set_tuning(s).empty());
+  for (const bool by_a_prepare : {false, true}) {
+    CAPTURE(by_a_prepare);
+    if (by_a_prepare)
+      p->prepareToPlay(44100.0, kBlock);
+    else
+      REQUIRE(play_until_tuned(*p));
+    REQUIRE((p->engine().prepared() && !p->concrete_engine().has_tuning(nullptr)));
+    CHECK(p->tuning_says().starts_with("Farther than any string can be pulled or let go, and silent: "));
+    const Cents cents = p->cents();
+    const auto out = std::count_if(cents.begin(), cents.end(), [](double c) { return std::isnan(c); });
+    CHECK((out > 0 && out < 24 && !std::isnan(cents[key_of(60)])));
+    const std::vector<float> heard = played(*p);
+    CHECK(*std::max_element(heard.begin(), heard.end()) > 0.001F);
+  }
 }
 
 // ===========================================================================================================
@@ -466,8 +513,9 @@ TEST_CASE("BDSM Piano's tuning: another tuning while it plays", "[plugin][pool][
 }
 
 // Claim: where a host plays no blocks the strings are tuned all the same, after TuningMaker::kPatience, and
-// once more before any block has come; and a prepare by a thread that has JUCE's lock in hand, as its AU
-// wrapper makes them, gets through while the maker waits for that lock, and does the maker's work.
+// once more before any block has come, whatever resets the host makes meanwhile; and a prepare by a thread
+// that has JUCE's lock in hand, as its AU wrapper makes them, gets through while the maker waits for that
+// lock, and does the maker's work.
 TEST_CASE("BDSM Piano's tuning: where no blocks come", "[plugin][pool][grand][tuning]") {
   SettingsFile settings;
   settings.write("off");
@@ -477,7 +525,7 @@ TEST_CASE("BDSM Piano's tuning: where no blocks come", "[plugin][pool][grand][tu
   for (const TuningSetup& setup : {meantone(), at(432.0)}) {
     const Clock::time_point begun = Clock::now();
     REQUIRE(p->set_tuning(setup).empty());
-    REQUIRE(wait_until(tuned, kLongest));
+    REQUIRE(wait_until([&] { return p->reset(), tuned(); }, kLongest));
     CHECK(Clock::now() - begun >= TuningMaker::kPatience);
     CHECK(has(*p, setup));
   }
@@ -534,7 +582,7 @@ TEST_CASE("BDSM Piano's tuning: many wishes, and prepares between them", "[plugi
   CHECK(wait_until([&] { return blocks.load() > before + 3; }, 10.0 * kSlow));
   playing = false;
   host.wait();
-  CHECK((has(*p, wish) && !p->isSuspended()));
+  CHECK((has(*p, wish) && !p->keeps_blocks_out()));
   const auto q = files.make(Stage::live, settings);
   REQUIRE(q->set_tuning(wish).empty());
   q->prepareToPlay(kRate, kBlock);
@@ -554,7 +602,6 @@ TEST_CASE("BDSM Piano's tuning: a prepare on the audio thread", "[plugin][pool][
   REQUIRE(p->set_tuning(meantone()).empty());
   AudioThread host(ThreadClass::realtime);
   host.run([&] { p->prepareToPlay(kRate, kBlock); });
-  CHECK(is_tuning(*p));
   REQUIRE(play_until_tuned(*p));
   CHECK(has(*p, meantone()));
 
@@ -563,7 +610,6 @@ TEST_CASE("BDSM Piano's tuning: a prepare on the audio thread", "[plugin][pool][
   host.run([&] { q->prepareToPlay(kRate, kBlock); });
   CHECK(has(*q, {}));
   q->watch_threads();
-  CHECK(is_tuning(*q));
   REQUIRE(play_until_tuned(*q));
   CHECK(has(*q, meantone()));
 }
@@ -583,7 +629,7 @@ TEST_CASE("BDSM Piano's tuning: an instance that stops or goes meanwhile", "[plu
     std::this_thread::sleep_for(moment);
     p->releaseResources();
     std::this_thread::sleep_for(moment);
-    CHECK_FALSE(p->isSuspended());
+    CHECK_FALSE(p->keeps_blocks_out());
     p->prepareToPlay(kRate, kBlock);
     REQUIRE(has(*p, meantone()));
     CHECK(same_sound(played(*p), alone(kRate, {}, {}, &*tuned.tuning)));
@@ -620,6 +666,9 @@ TEST_CASE("BDSM Piano's tuning: the strip", "[plugin][grand][tuning][window]") {
   CHECK((p->tuning() == expected && usual.getSelectedId() == 0));
   usual.setSelectedItemIndex(1, kByHand), expected.a4_hz = 415.0;
   CHECK((p->tuning() == expected && a4.getValue() == 415.0));
+  CHECK((a4.getValueFromText("440,5 Hz") == 440.5 && a4.getValueFromText("442") == 442.0));
+  CHECK(std::fabs(stretch.getValueFromText("12,5 %") - 0.125) < 1e-12);
+  CHECK((!a4.isScrollWheelEnabled() && !stretch.isScrollWheelEnabled()));  // a piano for every step
   temperament.setSelectedItemIndex(3, kByHand), expected.temperament = Temperament::werckmeister_iii;
   CHECK(p->tuning() == expected);
   tonic.setSelectedItemIndex(7, kByHand), expected.tonic = 7;

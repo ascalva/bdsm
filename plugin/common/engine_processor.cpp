@@ -589,8 +589,11 @@ juce::String EngineProcessor::state_json() const {
     root->setProperty("meta", meta_.clone());
   }
   add_to_state(*root);
-  return juce::JSON::toString(juce::var(root.get()),
-                              juce::JSON::FormatOptions{}.withSpacing(juce::JSON::Spacing::multiLine));
+  // With as many digits as tell a double from its neighbors: with JUCE's usual 15, 0.7 may come back as one
+  // of those.
+  return juce::JSON::toString(
+      juce::var(root.get()),
+      juce::JSON::FormatOptions{}.withSpacing(juce::JSON::Spacing::multiLine).withMaxDecimalPlaces(17));
 }
 
 /// Everything is read before anything is set.
