@@ -62,7 +62,7 @@ class KeyRow final : public juce::Component, private juce::MidiKeyboardState::Li
   class Keys final : public juce::MidiKeyboardComponent {
    public:
     /// Over this state.
-    explicit Keys(juce::MidiKeyboardState& state);
+    explicit Keys(juce::MidiKeyboardState& pressed);
     /// A frame, full if the key is down, and the name of each C.
     void drawWhiteNote(int note, juce::Graphics& g, juce::Rectangle<float> area, bool down, bool over,
                        juce::Colour line, juce::Colour text) override;
