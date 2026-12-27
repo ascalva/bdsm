@@ -1,6 +1,6 @@
 // -- Tests / strings in blocks: against the string's own step, against 32 digits, and in the piano ------
-// OBJECT:    the tests of block_tables.hpp and block_kernels.hpp: a free string that takes 8 or 16 samples
-//            in one visit, beside the same string sample by sample.
+// OBJECT:    the tests of block_tables.hpp and block_kernels.hpp: a free string that takes 8, 16 or 32
+//            samples in one visit, beside the same string sample by sample.
 // INVARIANT: the reference is never the code under test: ExactString (block_rig.hpp) steps the partials one
 //            by one with 32 digits from the bank's own coefficients, and the engine's strings step
 //            themselves.

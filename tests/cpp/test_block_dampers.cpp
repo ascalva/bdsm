@@ -333,9 +333,11 @@ TEMPLATE_TEST_CASE("dampers in blocks: nearer to the exact step than the engine'
 // Claim: pulls that somebody else has found go into the string as they are, by the tail and by the audit's
 // walk, which finds what they took from the pull and the speed of its point: more than 0 for a felt's own,
 // and less for one that pushes the string along; the string's own pulls handed back to it leave the state
-// that it finds by itself, to the bit. Method: strings of kStrings, 12 blocks over a moving bridge, by turns
-// with pulls that go half as far again beside the felt's, with pulls of any sign, and with the felt's own;
-// the state against the step in 32 digits under the same pulls; the balance of every sample.
+// that it finds by itself, to the bit. It makes no difference in which order the pulls stand in memory, nor
+// that the felt gets its strength for the next block before this one is over. Method: strings of kStrings,
+// 12 blocks over a moving bridge, by turns with pulls that go half as far again beside the felt's, with pulls
+// of any sign, and with the felt's own, in three orders and every other time with another strength in
+// between; the state against the step in 32 digits under the same pulls; the balance of every sample.
 TEMPLATE_TEST_CASE("dampers in blocks: pulls from outside", "[blocks][damper][energy]", Eight, Sixteen,
                    ThirtyTwo) {
   constexpr int B = TestType::B;
@@ -358,27 +360,38 @@ TEMPLATE_TEST_CASE("dampers in blocks: pulls from outside", "[blocks][damper][en
     const std::vector<double> d = bridge_moves(rng, 12 * B);
     const auto points = static_cast<std::size_t>(which.points);
     const int F = B * key.steps;
+    const auto all = static_cast<std::size_t>(F);
+    // Where the pulls stand: the points of a small step beside each other; a point's small steps beside each
+    // other; and those with a gap, for the string's other direction of motion (pair_damper.hpp).
+    struct Order {
+      std::size_t apart, every;
+    };
+    const std::array<Order, 3> orders{{{1, points}, {all, 1}, {2 * all, 2}}};
     for (int k = 0; k < 12; ++k) {
       const double* moves = &d[static_cast<std::size_t>(k * B)];
       double pushes[B] = {};
       twin.copy_state(s);
       s.head(speed, pushes), twin.head(speed, pushes);
-      // 1. The pulls: the small steps one after the other, in each the points beside each other.
+      // 1. The pulls.
       s.settle(moves);
       const double own = s.lost();
       double most = 0.0;
       for (int p = 0; p < which.points; ++p)
         for (int i = 0; i < F; ++i) most = std::max(most, std::fabs(s.pull(p, i)));
-      std::vector<double> e(points * static_cast<std::size_t>(F));
+      const Order order = orders[static_cast<std::size_t>(k / 3 % 3)];
+      const auto place = [order](std::size_t p, int i) {
+        return p * order.apart + static_cast<std::size_t>(i) * order.every;
+      };
+      std::vector<double> e(2 * points * all, std::numeric_limits<double>::quiet_NaN());
       for (int p = 0; p < which.points; ++p)
         for (int i = 0; i < F; ++i)
-          e[points * static_cast<std::size_t>(i) + static_cast<std::size_t>(p)] =
-              k % 3 == 0   ? s.pull(p, i) * (1.0 + 0.5 * u(rng))
-              : k % 3 == 1 ? most * u(rng)
-                           : s.pull(p, i);
-      s.settle_as(e.data(), 1, points);
+          e[place(static_cast<std::size_t>(p), i)] = k % 3 == 0   ? s.pull(p, i) * (1.0 + 0.5 * u(rng))
+                                                     : k % 3 == 1 ? most * u(rng)
+                                                                  : s.pull(p, i);
+      s.settle_as(e.data(), order.apart, order.every);
       CHECK(s.lost() == 0.0);
-      CHECK(s.pull(which.points - 1, F - 1) == e.back());
+      CHECK(s.pull(which.points - 1, F - 1) == e[place(points - 1, F - 1)]);
+      if (k % 2 == 1) REQUIRE(s.set_strength(0.3 * key.full) == Status::ok);
       // 2. The block, and the step in 32 digits under the same pulls.
       bdsm::BlockAudit<B> audit;
       s.audited_tail(moves, u_b, v_b, audit);
@@ -387,7 +400,7 @@ TEMPLATE_TEST_CASE("dampers in blocks: pulls from outside", "[blocks][damper][en
         ExactDamped::Pulls now{};
         for (int j = 0; j < key.steps; ++j)
           for (std::size_t p = 0; p < points; ++p)
-            now[p][static_cast<std::size_t>(j)] = e[points * static_cast<std::size_t>(key.steps * m + j) + p];
+            now[p][static_cast<std::size_t>(j)] = e[place(p, key.steps * m + j)];
         (void)exact.step_under(moves[m], now);
         const auto i = static_cast<std::size_t>(m);
         const double work = kT * audit.reaction[i] * audit.end_speed[i];
@@ -402,6 +415,7 @@ TEMPLATE_TEST_CASE("dampers in blocks: pulls from outside", "[blocks][damper][en
       }
       speed = exact.speed.hi;
       worst_state = std::max({worst_state, off_by(exact, s), audit.apart});
+      REQUIRE(s.set_strength(key.full) == Status::ok);
       // 3. The string's own pulls, handed back: the state that it finds by itself, and the felt's loss.
       if (k % 3 != 2) continue;
       twin.tail(moves);
@@ -746,6 +760,9 @@ TEST_CASE("dampers in blocks: a lifted damper is a free string, nothing allocate
   s.head(speed, pushes);
   s.tail_head(d.data(), speed, pushes);
   s.audited_tail(d.data(), 0.0, 0.0, audit);
+  s.head(speed, pushes);
+  s.settle_as(d.data(), 1, 2);
+  s.tail(d.data());
   s.store_state(key.string, 0.1);
   s.copy_state(free);
   bdsmtest::rt::g_watch = false;

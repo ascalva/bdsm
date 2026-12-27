@@ -991,10 +991,10 @@ class ClusterBlocks {
   static constexpr int kWait = 2;
   /// ... and one string in so many goes over in the same block, when a pedal has let all dampers down.
   static constexpr int kSpread = 16;
-  /// The strings come back within so many blocks when their dampers are expected to move (expect_dampers):
-  /// 3.6 ms at 44.1 kHz. A pedal that is pressed at once reaches the first damper after 4.7 ms, of which the
-  /// next control tick may take 0.7.
-  static constexpr int kWayBack = 10;
+  /// The strings come back within so many blocks, 160 samples, when their dampers are expected to move
+  /// (expect_dampers): 3.6 ms at 44.1 kHz. A pedal that is pressed at once reaches the first damper after
+  /// 4.7 ms, of which the next control tick may take 0.7.
+  static constexpr int kWayBack = 160 / B;
   static constexpr std::size_t kRowColumns = 15;   ///< arrays of a number for each row
   static constexpr std::size_t kBlockColumns = 4;  ///< arrays of B numbers for each row
   /// How they are aligned. On a body that solves the rows go to different threads by chunks of 48: with each
