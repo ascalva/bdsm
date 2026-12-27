@@ -192,7 +192,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The Steinway B's microphones have their two files, and the last numbers (ADR-0007, 13.10)
+### The Steinway B's microphones have their two files, and the last numbers (ADR-0007, 13.10) — PR #130
 
 The air around the Steinway B is solved to its end: 423 frequencies up to 4.7 kHz, 14 hours of two cores beside other work. So the two files are there from which the program makes the movable microphones for the soundboard that you chose on 27 December, the one with crown and steel. ADR-0007 13.10 has the numbers that PR #124 had left open.
 
@@ -205,6 +205,7 @@ The air around the Steinway B is solved to its end: 423 frequencies up to 4.7 kH
 | ... a microphone right at the rim, 8 cm outside the board's edge | 21 to 34 dB; typically 0.2 to 0.4 dB, one in ten by more than 0.6 to 1.5 |
 | ... above 4.7 kHz, against the same straight lines worked out in another way, ten places | 25 dB at 5 kHz to 17 at 12; typically 0.3 to 0.7 dB, one in ten by more than 0.9 to 2.9 |
 | the packed air against its own full solutions, for this board, at 160 other places | 44 to 64 dB below the sound up to 1 kHz, 33 to 41 from 1.3 to 4.7 kHz |
+| ... above 4.7 kHz while the hand moves | 16 to 18 dB up to 7.3 kHz, 9 to 11 above; typically 0.7 to 2 dB, as for the plate |
 | the builder's memory | 104 MB (91 for the plate) |
 
 **A sentence put right:** section 13.5 said that the sound leaves the filters 1.7 ms after the string at the earliest. That is the front of the sound. The first sample leaves them after 1.5 ms, as section 4 has it: 72 samples at 48 kHz. Played with the real files, the front comes 8 samples later, and only a ten-thousandth of the energy comes before it.
