@@ -129,6 +129,10 @@
 //
 //   out_j[i] = g[i] ( G s_j[i] + m[i] side_j[i] )       s the desk's sum [Pa], with c p_c in it
 //
+// Four further outputs (engine.hpp) have the microphones before the mix, for a host that mixes by itself
+// (mic_rig.hpp): G times what goes there, and neither the output's gain nor the sidechain. With the built-in
+// microphones of either board they are silent.
+//
 // Where the microphones stand and what they are is the project's (set_mic_rig), and may change while notes
 // ring; threads of the front end then make the new filters (microphones()->work()). After each prepare() the
 // front end calls microphones()->settle(), which makes at once what is missing, so that a render has the

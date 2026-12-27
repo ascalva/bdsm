@@ -11,8 +11,9 @@
 //
 // process() in order: the block's threads; then, until the last sample, the events due, a control tick if the
 // sample's index is a multiple of the period, and render() up to the next event, the next tick or the block's
-// end; the events past the end; the executors' blocks closed; the limiter over the whole block. The queue is
-// kept sorted by offset as events come in (enqueue), so the walk takes them from its front.
+// end; the events past the end; the executors' blocks closed; the limiter over the whole block, on every
+// output. The queue is kept sorted by offset as events come in (enqueue), so the walk takes them from its
+// front.
 
 #include "bdsm/engine/engine.hpp"
 
@@ -34,6 +35,11 @@ bool well_formed(const std::uint8_t* bytes, int size) noexcept BDSM_NONBLOCKING 
     if ((bytes[i] & 0x80U) != 0) return false;
   }
   return true;
+}
+
+/// Silence in n samples of x, if there is an x.
+void clear(float* x, int n) noexcept BDSM_NONBLOCKING {
+  if (x != nullptr) std::fill(x, x + n, 0.0F);
 }
 
 /// An event's offset as the queue keeps it: a negative one counts as 0.
@@ -197,19 +203,18 @@ void Engine::open_blocks(int n) noexcept BDSM_NONBLOCKING {
 }
 
 /// The walk of this file's overview.
-void Engine::process(const float* in_l, const float* in_r, float* out_l, float* out_r,
-                     int n) noexcept BDSM_NONBLOCKING {
+void Engine::process(const BlockBuffers& io, int n) noexcept BDSM_NONBLOCKING {
   if (n < 0) n = 0;
+  for (const auto& pair : io.further) clear(pair[0], n), clear(pair[1], n);
   if (!prepared_) {
-    if (out_l != nullptr) std::fill(out_l, out_l + n, 0.0F);
-    if (out_r != nullptr) std::fill(out_r, out_r + n, 0.0F);
+    clear(io.out_l, n), clear(io.out_r, n);
     queued_ = 0;
     return;
   }
   open_blocks(n);  // before the block's events: the prediction is of what sounds already
-  const bool side = in_l != nullptr || in_r != nullptr;
-  if (side && in_l == nullptr) side_l_.fill(0.0F);  // a missing sidechain channel reads as silence
-  if (side && in_r == nullptr) side_r_.fill(0.0F);
+  const bool side = io.in_l != nullptr || io.in_r != nullptr;
+  if (side && io.in_l == nullptr) side_l_.fill(0.0F);  // a missing sidechain channel reads as silence
+  if (side && io.in_r == nullptr) side_r_.fill(0.0F);
   const auto period = static_cast<std::uint64_t>(kControlPeriod);
   int e = 0;  // next queued event
   int pos = 0;
@@ -229,17 +234,19 @@ void Engine::process(const float* in_l, const float* in_r, float* out_l, float* 
     if (e < queued_) end = std::min<int>(end, static_cast<int>(queue_[static_cast<std::size_t>(e)].offset));
     end = std::min<int>(end, pos + static_cast<int>(period - phase));
     const int len = end - pos;  // 1 to kControlPeriod: every event at or before pos is out
+    const BlockBuffers here = io.from(pos);
     const float* sl = nullptr;
     const float* sr = nullptr;
     if (side) {
       // Copy first: the instrument may write the outputs before it reads the input.
-      if (in_l != nullptr) std::copy(in_l + pos, in_l + end, side_l_.begin());
-      if (in_r != nullptr) std::copy(in_r + pos, in_r + end, side_r_.begin());
+      if (here.in_l != nullptr) std::copy(here.in_l, here.in_l + len, side_l_.begin());
+      if (here.in_r != nullptr) std::copy(here.in_r, here.in_r + len, side_r_.begin());
       sl = side_l_.data();
       sr = side_r_.data();
     }
-    render(sl, sr, out_l != nullptr ? out_l + pos : discard_l_.data(),
-           out_r != nullptr ? out_r + pos : discard_r_.data(), len);
+    further_ = here.further;
+    render(sl, sr, here.out_l != nullptr ? here.out_l : discard_l_.data(),
+           here.out_r != nullptr ? here.out_r : discard_r_.data(), len);
     sample_time_ += static_cast<std::uint64_t>(len);
     pos = end;
   }
@@ -247,8 +254,9 @@ void Engine::process(const float* in_l, const float* in_r, float* out_l, float* 
   close(ahead_);
   // The output stage, once the whole block is rendered (every sidechain sample has been read,
   // so in-place buffers are safe). The limiter is memoryless: splitting the block changes nothing.
-  limiter_.process(out_l, n);
-  limiter_.process(out_r, n);
+  limiter_.process(io.out_l, n);
+  limiter_.process(io.out_r, n);
+  for (const auto& pair : io.further) limiter_.process(pair[0], n), limiter_.process(pair[1], n);
   queued_ = 0;
 }
 
