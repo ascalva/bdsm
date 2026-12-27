@@ -9,8 +9,9 @@
 //            some fifty milliseconds.
 // ENFORCED:  test: test_mic_builder.cpp's "a table is the sum of its bands and grids", "any number of
 //            workers", "at every sample rate the same sound", "a real kind takes its own curves" and "a place
-//            inside a wall is moved out". Against the exact fields of the air it was held once, on ADR-0007's
-//            files (13.4): that takes gigabytes, so it is evidence and no test.
+//            inside a wall is moved out", for a board that fills its rectangle and for one with a bent side.
+//            Against the exact fields of the air it was held once, on the files of ADR-0007 13.4 and 13.10:
+//            that takes gigabytes, so it is evidence and no test.
 // SEE:       ADR-0007 13 (what it is for, and how right it is); mic_ways.hpp, mic_band.hpp, mic_low.hpp and
 //            mic_tables.hpp (the four parts); mic_filters.hpp (who plays the table);
 //            tools/bdsmtools/mics (who makes the files).
@@ -24,7 +25,7 @@
 //      and what the sources of the solved air give, frequency by frequency     mic_low.hpp
 //   2  what the board makes of it, and how its lower modes ring
 //   3  back into time
-//   4  the three bands and two grids added up to one response for each pattern
+//   4  the bands and grids added up to one response for each pattern
 //   5  the response cut into the filters' parts                                mic_tables.hpp
 //
 // Every phase has a number of pieces that depend only on the phases before it and write to places of their
@@ -44,6 +45,11 @@
 // How long the sound was on its way is a number of its own, delay(), for the filters to delay it by. At rest
 // it is a whole number of samples, which the filters need not interpolate; while the hand moves it is exact,
 // so that two tables that fade into each other are in step.
+//
+// Two kinds of files. The first piano's plate fills its rectangle, and its sound comes from two grids and
+// three bands. A computed board has an outline, which the walls of its case follow; for it the air is solved
+// for up to 4.7 kHz, and its sound comes from three grids and the two upper bands, which begin there. So from
+// 1.7 kHz on it is either the lowest band that comes next or the third grid.
 //
 // Where a microphone may be. Within five meters of the piano on every side and up to four over the board: the
 // air was solved for that. Not nearer than kNear to a wall, where the packed sources are not exact, and not
@@ -125,6 +131,9 @@ class MicBuilder {
   [[nodiscard]] double long_m() const noexcept { return long_m_; }
   /// Its width along y, from the bass side to the side at which the lid opens [m].
   [[nodiscard]] double wide_m() const noexcept { return wide_m_; }
+  /// The corners of its outline, x and y of each in a row [m], counterclockwise: an array of the board's
+  /// file. Without a first number for a board that fills the rectangle of these two sides.
+  [[nodiscard]] TableArray outline_m() const noexcept { return outline_; }
   /// How many patterns each layer of the filters should take for this board: for MicPlan::Spec.
   [[nodiscard]] static std::array<int, MicPlan::kLayers> patterns(const ModeTable& board) noexcept;
   /// Bytes of scratch, at a multiple of 64, that a thread needs for any piece.
@@ -167,22 +176,25 @@ class MicBuilder {
   Status take_parts(Arena& arena, const ModeTable& board, const ModeTable& air, const MicPlan& plan) noexcept;
   /// Its second: the walls, the air and the kinds' curves.
   Status take_air(Arena& arena, const ModeTable& air, const Tables& t, std::size_t frequencies) noexcept;
+  /// The point of the board that is nearest to p.
+  [[nodiscard]] Vec3 on_board(Vec3 p) const noexcept;
   /// Phase 4: some samples of the response.
   void add_up(int piece) noexcept;
 
   // The parts:
   const MicPlan* plan_ = nullptr;              ///< the filters'; null before init()
   MicWays ways_;                               ///< phase 0
-  std::array<MicBand, MicBand::kBands> band_;  ///< phases 1 to 3 above 1.7 kHz
-  std::array<MicLow, MicLow::kGrids> low_;     ///< and below 2.1 kHz
+  std::array<MicBand, MicBand::kBands> band_;  ///< phases 1 to 3 where straight ways do; some may be empty
+  std::array<MicLow, MicLow::kGrids> low_;     ///< and where the air is solved for; the same
   MicTables tables_;                           ///< phase 5
   std::size_t scratch_ = 0;                    ///< scratch()
 
   // The piano and the air round it:
-  double long_m_ = 0.0, wide_m_ = 0.0;  ///< the board's sides [m]
+  double long_m_ = 0.0, wide_m_ = 0.0;  ///< the sides of the rectangle around the board [m]
+  TableArray outline_;                  ///< outline_m()
   double floor_m_ = 0.0;                ///< z of the floor [m]
   double sound_m_s_ = 0.0;              ///< c
-  double absorb_per_m_ = 0.0;           ///< the air's loss above 1.7 kHz
+  double absorb_per_m_ = 0.0;           ///< the air's loss in the bands
 
   // The microphones' curves:
   std::array<int, kParts + 1> curve_{};           ///< the frequencies of all parts before each one
