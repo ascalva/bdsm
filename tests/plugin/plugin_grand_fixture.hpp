@@ -115,15 +115,17 @@ class BoardFile {
   const juce::File file_ = juce::File::createTempFile("bdsmt");
 };
 
-/// The performance through a prepared instance, both channels, one after the other in each block.
+/// The performance through a prepared instance, all channels of its outputs, one after the other in each
+/// block.
 inline std::vector<float> played(EngineProcessor& p) {
   std::vector<float> out;
-  juce::AudioBuffer<float> buffer(2, kBlock);
+  const int channels = p.getTotalNumOutputChannels();
+  juce::AudioBuffer<float> buffer(channels, kBlock);
   for (int b = 0; b < kBlocks; ++b) {
     juce::MidiBuffer midi = midi_of(b);
     buffer.clear();
     p.processBlock(buffer, midi);
-    for (int c = 0; c < 2; ++c)
+    for (int c = 0; c < channels; ++c)
       out.insert(out.end(), buffer.getReadPointer(c), buffer.getReadPointer(c) + kBlock);
   }
   return out;

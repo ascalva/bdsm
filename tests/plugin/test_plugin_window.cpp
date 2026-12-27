@@ -2,15 +2,16 @@
 // OBJECT:    what a hand does in the window and what it shows: the three views' axes, there and back; the
 //            piano's case and its own drawing; a microphone taken and moved in each view, and turned by its
 //            arrow, alone and with its partner; a number that is typed; the strips' menus and switches; the
-//            host's parameters under the bars; a project loaded while the window is open; the two looks; the
-//            row of keys and the way of its notes. And, hidden, the window as images ("[.window-image]"), and
-//            a mouse on the keys, which needs a display ("[.window-mouse]").
+//            outputs' wiring; the host's parameters under the bars; a project loaded while the window is
+//            open; the two looks; what the host hears of all that; the row of keys and the way of its notes.
+//            And, hidden, the window as images ("[.window-image]"), and a mouse on the keys, which needs a
+//            display ("[.window-mouse]").
 // INVARIANT: but for that one no display is needed: the mouse is a call of JUCE's callbacks, and nothing is
 //            put on a screen. The microphones' sound is another file's matter (test_plugin_mics.cpp).
 // ENFORCED:  test (these cases).
-// SEE:       plugin/piano/mic_view.hpp, mic_strip.hpp, key_row.hpp and piano_editor.hpp (what is tested, and
-//            the rules); piano_lines.hpp and piano_drawing.hpp (the piano); mic_setup.hpp (what a link
-//            means); plugin/common/hand_notes.hpp (the notes' way).
+// SEE:       plugin/piano/mic_view.hpp, mic_strip.hpp, output_table.hpp, key_row.hpp and piano_editor.hpp
+//            (what is tested, and the rules); piano_lines.hpp and piano_drawing.hpp (the piano);
+//            mic_setup.hpp (what a link means); plugin/common/hand_notes.hpp (the notes' way).
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,7 @@
 #include "mic_setup.hpp"
 #include "mic_strip.hpp"
 #include "mic_view.hpp"
+#include "output_table.hpp"
 #include "piano_drawing.hpp"
 #include "piano_editor.hpp"
 #include "piano_lines.hpp"
@@ -73,6 +75,7 @@ using bdsm::plugin::piano::MicSetup;
 using bdsm::plugin::piano::MicStrip;
 using bdsm::plugin::piano::MicView;
 using bdsm::plugin::piano::mm_text;
+using bdsm::plugin::piano::OutputTable;
 using bdsm::plugin::piano::PianoEditor;
 using bdsm::plugin::piano::PianoLines;
 using bdsm::plugin::piano::Side;
@@ -615,6 +618,60 @@ TEST_CASE("window: a strip's switches and menus", "[grand][window]") {
   for (int m = 0; m < MicRig::kMics; ++m) CHECK_FALSE(mics().stand(m).at.even);
 }
 
+// Claim: a click where a microphone's line crosses an output's joins the two, and parts them again; both of a
+// linked pair do it, a microphone without its link alone; the processor has it at once; a project that is
+// loaded under the window shows its own dots. The arrow of an output that the host takes is another one.
+// Method: every crossing against what the processor has; the table as an image, before and after a host
+// switches an output on, which differs at that output's line and nowhere else.
+TEST_CASE("window: the outputs' crossings", "[grand][window]") {
+  Window w;
+  OutputTable& table = w.editor.outputs();
+  const auto agrees = [&w, &table] {
+    for (int m = 0; m < MicRig::kMics; ++m)
+      for (int o = 0; o < bdsm::engine::kMicOutputs; ++o)
+        if (table.crossing(m, o).getToggleState() != w.grand->mics().stand(m).to[static_cast<std::size_t>(o)])
+          return false;
+    return true;
+  };
+  const auto click = [&table](int mic, int out) {
+    juce::Button& c = table.crossing(mic, out);
+    c.setToggleState(!c.getToggleState(), juce::sendNotificationSync);
+  };
+  CHECK((agrees() && w.grand->mics() == MicSetup{}));
+  MicSetup want;
+  click(0, 3);
+  want.stand(0).to[3] = want.stand(1).to[3] = true;
+  CHECK((agrees() && w.grand->mics() == want));
+  click(1, 0);
+  want.stand(0).to[0] = want.stand(1).to[0] = false;
+  CHECK((agrees() && w.grand->mics() == want));
+  want.linked = {true, false};
+  w.grand->set_mics(want);
+  w.editor.look();
+  click(3, 2);
+  want.stand(3).to[2] = false;
+  CHECK((agrees() && w.grand->mics() == want));
+
+  const auto second = make_grand(w.settings);  // the usual wiring
+  REQUIRE(w.grand->load_state_json(second->state_json()));
+  w.editor.look();
+  CHECK((agrees() && w.grand->mics() == MicSetup{}));
+
+  const auto image = [&table] { return table.createComponentSnapshot(table.getLocalBounds(), true, 1.0F); };
+  const juce::Image before = image();
+  REQUIRE(w.grand->getBus(false, 2)->enable(true));
+  w.editor.look();
+  const juce::Image after = image();
+  const int line = table.crossing(0, 2).getBounds().getCentreX(), half = table.crossing(0, 2).getWidth() / 2;
+  int there = 0, elsewhere = 0;
+  for (int y = 0; y < before.getHeight(); ++y)
+    for (int x = 0; x < before.getWidth(); ++x)
+      if (before.getPixelAt(x, y) != after.getPixelAt(x, y))
+        ++(std::abs(x - line) <= half ? there : elsewhere);
+  CAPTURE(there, elsewhere);
+  CHECK((there > 50 && elsewhere == 0));
+}
+
 // Claim: a number that is typed over one of the three measures moves the microphone there, and its partner by
 // the same way; the other two measures stay; words that are no length change nothing, and the field says the
 // truth again; and where no microphone may be, it says where it is instead.
@@ -700,6 +757,44 @@ TEST_CASE("window: a project under it", "[grand][window]") {
   w.editor.look();
   CHECK(line() == "Plays: the simplified soundboard");
   CHECK(w.grand->mics() == other);
+}
+
+/// A host, as far as it hears of changes to the project that no parameter has.
+struct Hearing final : juce::AudioProcessorListener {
+  void audioProcessorParameterChanged(juce::AudioProcessor* /*p*/, int /*index*/, float /*value*/) override {}
+  void audioProcessorChanged(juce::AudioProcessor* /*p*/, const ChangeDetails& what) override {
+    if (what.nonParameterStateChanged) ++times;
+  }
+  int times = 0;  ///< how often
+};
+
+// Claim: whatever a hand changes in the window that a project keeps beside the parameters, the microphones,
+// their outputs or the look, the host hears of it, once for each time; a window that is closed right after
+// still says so; a project that the host itself loads under the window is no news to it.
+TEST_CASE("window: the host hears that the project has changed", "[grand][window]") {
+  Window w;
+  Hearing host;
+  w.grand->addListener(&host);
+  const auto looks = [&w] { w.editor.look(), w.editor.look(); };
+  looks();
+  CHECK(host.times == 0);
+  child<juce::TextButton>(w.editor.strip(0), "Solo").setToggleState(true, juce::sendNotificationSync);
+  looks();
+  CHECK(host.times == 1);
+  w.editor.outputs().crossing(2, 4).setToggleState(true, juce::sendNotificationSync);
+  looks();
+  CHECK(host.times == 2);
+  child<juce::TextButton>(w.editor, "paper").setToggleState(true, juce::sendNotificationSync);
+  looks();
+  CHECK(host.times == 3);
+  const auto second = make_grand(w.settings);
+  REQUIRE(w.grand->load_state_json(second->state_json()));
+  looks();
+  CHECK((w.grand->mics() == MicSetup{} && host.times == 3));
+  child<juce::ToggleButton>(w.editor.strip(3), "Off").setToggleState(false, juce::sendNotificationSync);
+  w.owned.reset();  // the window goes, w.editor with it
+  CHECK(host.times == 4);
+  w.grand->removeListener(&host);
 }
 
 /// How bright a color is, from 0 to 1 (WCAG 2's relative luminance).

@@ -28,12 +28,6 @@ namespace {
 using bdsm::engine::ParamKind;
 using bdsm::engine::ParamSpec;
 
-/// p + k, and null for a channel the host did not give.
-template <class T>
-T* offset(T* p, int k) noexcept {
-  return p != nullptr ? p + k : nullptr;
-}
-
 /// The value a state holds for `spec`: a number (or a bool) sanitized like the engine does,
 /// anything else its default.
 float state_value(const juce::var& v, const ParamSpec& spec) {
@@ -150,9 +144,12 @@ float normalized_for(const juce::RangedAudioParameter& p, float v) {
 
 }  // namespace
 
-/// The sidechain is declared and off: a host turns it on.
+/// Everything but the main output is declared and off: a host turns it on.
 juce::AudioProcessor::BusesProperties EngineProcessor::buses_for(const PluginInfo& plugin_info) {
+  jassert(plugin_info.further_outputs.size() <= bdsm::engine::kMostFurther);
   auto buses = BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true);
+  for (const char* const name : plugin_info.further_outputs)
+    buses = buses.withOutput(name, juce::AudioChannelSet::stereo(), false);
   if (plugin_info.sidechain) buses = buses.withInput("Sidechain", juce::AudioChannelSet::stereo(), false);
   return buses;
 }
@@ -462,13 +459,16 @@ void EngineProcessor::reset() {
 
 /// Every other layout is refused, so that processBlock() has only these to know.
 bool EngineProcessor::isBusesLayoutSupported(const BusesLayout& layout) const {
-  if (layout.outputBuses.size() != 1 || layout.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) {
-    return false;
-  }
-  if (!info_.sidechain) return layout.inputBuses.isEmpty();
-  if (layout.inputBuses.size() != 1) return false;
-  const juce::AudioChannelSet& sidechain = layout.inputBuses.getReference(0);
-  return sidechain.isDisabled() || sidechain == juce::AudioChannelSet::stereo();
+  const juce::AudioChannelSet stereo = juce::AudioChannelSet::stereo();
+  const auto off_or_stereo = [&](const juce::AudioChannelSet& set) {
+    return set.isDisabled() || set == stereo;
+  };
+  const juce::Array<juce::AudioChannelSet>& outputs = layout.outputBuses;
+  const juce::Array<juce::AudioChannelSet>& inputs = layout.inputBuses;
+  return outputs.size() == 1 + static_cast<int>(info_.further_outputs.size()) &&
+         outputs.getReference(0) == stereo && std::all_of(outputs.begin(), outputs.end(), off_or_stereo) &&
+         inputs.size() == (info_.sidechain ? 1 : 0) &&
+         std::all_of(inputs.begin(), inputs.end(), off_or_stereo);
 }
 
 /// A change that finds the queue full is tried again with the next block.
@@ -492,13 +492,32 @@ void EngineProcessor::push_hand_notes() noexcept {
 }
 
 /// The counts of both groups before, what the blocks saw after it.
-void EngineProcessor::render(const Channels& io, int from, int to) noexcept {
+void EngineProcessor::render(const bdsm::engine::BlockBuffers& io, int from, int to) noexcept {
   const PluginPool::Choice choice = pool_.next();
   engine_.set_participants(choice.count, choice.rule);
   engine_.set_participants_ahead(choice.ahead);
-  engine_.process(offset(io.in_l, from), offset(io.in_r, from), offset(io.out_l, from),
-                  offset(io.out_r, from), to - from);
+  engine_.process(io.from(from), to - from);
   pool_.done(engine_.opened_blocks(), engine_.opened_blocks_ahead());
+}
+
+/// A block has the channels of all buses that are on, one bus behind the other, and its inputs in the same
+/// channels as its outputs: input bus 0, the only one, is the sidechain, output bus 0 the main output.
+bdsm::engine::BlockBuffers EngineProcessor::buffers_in(juce::AudioBuffer<float>& block) const noexcept {
+  const int channels = block.getNumChannels();
+  const int inputs = info_.sidechain ? std::min(getTotalNumInputChannels(), channels) : 0;
+  const int outputs = std::min(getTotalNumOutputChannels(), channels);
+  bdsm::engine::BlockBuffers io;
+  if (inputs > 0) io.in_l = block.getReadPointer(0);
+  if (inputs > 1) io.in_r = block.getReadPointer(1);
+  if (outputs > 0) io.out_l = block.getWritePointer(0);
+  if (outputs > 1) io.out_r = block.getWritePointer(1);
+  for (std::size_t j = 0; j < info_.further_outputs.size(); ++j) {
+    const int bus = 1 + static_cast<int>(j);
+    if (getChannelCountOfBus(false, bus) != 2) continue;  // off
+    const int first = getChannelIndexInProcessBlockBuffer(false, bus, 0);
+    if (first + 1 < outputs) io.further[j] = {block.getWritePointer(first), block.getWritePointer(first + 1)};
+  }
+  return io;
 }
 
 /// One call of render(), or more if the engine's queue fills up with events.
@@ -506,17 +525,8 @@ void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
   const int n = buffer.getNumSamples();
   pool_.begin_block(n, isNonRealtime());  // first: it takes the time the host called
   const bdsm::DenormalGuard denormals;
-  const int channels = buffer.getNumChannels();
-  // Input bus 0 is the sidechain, the only input bus; output bus 0 is the stereo output. The
-  // buffer is in place: the sidechain's channels are the output's.
-  const int inputs = info_.sidechain ? std::min(getTotalNumInputChannels(), channels) : 0;
-  const int outputs = std::min(getTotalNumOutputChannels(), channels);
-  Channels io;
-  if (inputs > 0) io.in_l = buffer.getReadPointer(0);
-  if (inputs > 1) io.in_r = buffer.getReadPointer(1);
-  if (outputs > 0) io.out_l = buffer.getWritePointer(0);
-  if (outputs > 1) io.out_r = buffer.getWritePointer(1);
-  for (int c = 2; c < channels; ++c) buffer.clear(c, 0, n);  // nothing renders these
+  const bdsm::engine::BlockBuffers io = buffers_in(buffer);
+  for (int c = 2; c < buffer.getNumChannels(); ++c) buffer.clear(c, 0, n);  // some that nothing renders
 
   push_changed_params();
   push_hand_notes();

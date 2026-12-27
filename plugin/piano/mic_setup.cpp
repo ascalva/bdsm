@@ -48,6 +48,19 @@ void read(const juce::var& v, std::span<const std::string_view> names, Enum& to)
   if (it != names.end()) to = static_cast<Enum>(it - names.begin());
 }
 
+/// The outputs that are named in a list, and no others, if `v` is a list. A name that nobody knows is passed
+/// over.
+void read(const juce::var& v, std::array<bool, engine::kMicOutputs>& to) {
+  const juce::Array<juce::var>* const names = v.getArray();
+  if (names == nullptr) return;
+  to.fill(false);
+  for (const juce::var& name : *names) {
+    std::size_t out = to.size();
+    read(name, kMicOutputNames, out);
+    if (out < to.size()) to[out] = true;
+  }
+}
+
 /// One microphone.
 juce::var to_state(const MicStand& s) {
   const juce::DynamicObject::Ptr o = new juce::DynamicObject();
@@ -59,6 +72,10 @@ juce::var to_state(const MicStand& s) {
   o->setProperty("on", s.on);
   o->setProperty("flipped", s.flipped);
   o->setProperty("solo", s.solo);
+  juce::Array<juce::var> outputs;
+  for (std::size_t i = 0; i < s.to.size(); ++i)
+    if (s.to[i]) outputs.add(to_juce(kMicOutputNames[i]));
+  o->setProperty("outputs", outputs);
   return juce::var(o.get());
 }
 
@@ -76,6 +93,7 @@ void read(const juce::var& v, MicStand& s) {
   read(v.getProperty("on", {}), s.on);
   read(v.getProperty("flipped", {}), s.flipped);
   read(v.getProperty("solo", {}), s.solo);
+  read(v.getProperty("outputs", {}), s.to);
 }
 
 }  // namespace

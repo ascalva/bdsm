@@ -1,15 +1,15 @@
 #pragma once
 // -- Plugin / PianoEditor: BDSM Piano's window, an engineer's drawing of it ---------------------------------
 // OBJECT:    PianoEditor, the plug-in's window: a sheet with a frame and a title block. The first sheet has
-//            the piano in three views with its microphones, their table and a row of keys, the second one
-//            JUCE's list of all parameters.
+//            the piano in three views with its microphones, their table, the outputs they go to and a row of
+//            keys, the second one JUCE's list of all parameters.
 // INVARIANT: the window keeps nothing: what it shows is the processor's and the host's, asked for thirty
 //            times a second and at every change of its own, so a window that is closed and opened again, or a
 //            project that is loaded under it, shows what is; it never waits for a prepare.
 // ENFORCED:  test: test_plugin_window.cpp.
-// SEE:       mic_view.hpp (the views); mic_strip.hpp (a microphone in the table); key_row.hpp (the keys);
-//            sheet.hpp (frame, title, notes); look.hpp (its two looks); piano_plugin.hpp (what the processor
-//            does with the microphones); ADR-0007 6.
+// SEE:       mic_view.hpp (the views); mic_strip.hpp (a microphone in the table); output_table.hpp (which one
+//            goes where); key_row.hpp (the keys); sheet.hpp (frame, title, notes); look.hpp (its two looks);
+//            piano_plugin.hpp (what the processor does with the microphones); ADR-0007 6.
 //
 //   +-1-----------2-----------3-----------4-----------5-----------6-----------7-----------8-+
 //   | BDSM PIANO [sheet 1][sheet 2]           [blueprint][paper]  soundboard [v]  output --- |
@@ -20,7 +20,7 @@
 //   | plan                    | the parts                              PAIR B  [x] linked    |
 //   |                         |                                        BL, BR                |
 //   C                         |                                        distance delay [v]    C
-//   |                         |                                        NOTES                 |
+//   |                         |                                        OUTPUTS, NOTES        |
 //   | keys, sustain pedal                                              title block           |
 //   +-1-----------2-----------3-----------4-----------5-----------6-----------7-----------8-+
 //
@@ -47,6 +47,7 @@
 #include "mic_setup.hpp"
 #include "mic_strip.hpp"
 #include "mic_view.hpp"
+#include "output_table.hpp"
 
 namespace bdsm::plugin::piano {
 
@@ -79,6 +80,8 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   [[nodiscard]] MicView& view() noexcept { return view_; }
   /// A strip, for tests.
   [[nodiscard]] MicStrip& strip(int mic) noexcept { return *strips_[static_cast<std::size_t>(mic)]; }
+  /// The outputs' wiring, for tests.
+  [[nodiscard]] OutputTable& outputs() noexcept { return outputs_; }
   /// The row of keys, for tests.
   [[nodiscard]] KeyRow& keys() noexcept { return keys_; }
 
@@ -93,6 +96,9 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   void timerCallback() override { look(); }
   /// A hand has changed the microphones: everybody hears of it.
   void give(const MicSetup& setup);
+  /// The host hears that the project is no longer as it was saved, once the hand has let go; else a host may
+  /// close it without a question. A parameter's changes it sees by itself.
+  void tell_host();
   /// All of the window's parts show this setup.
   void show(const MicSetup& setup);
   /// Microphone `mic` is the chosen one.
@@ -111,6 +117,7 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   Look look_;                         ///< goes last: the controls use it
   juce::TooltipWindow tips_;          ///< what the controls say about themselves
   MicSetup setup_;                    ///< as it is shown
+  bool untold_ = false;               ///< a hand has changed something that tell_host() has not told yet
   Sheet sheet_ = Sheet::arrangement;  ///< show_sheet()'s
 
   std::array<juce::TextButton, 2> sheets_;                         ///< in Sheet's order
@@ -126,6 +133,7 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   std::array<juce::ToggleButton, engine::MicRig::kMics / 2> linked_;     ///< the two links
   juce::ComboBox travel_;                                                ///< how the travel times count
   juce::ToggleButton even_{"keep loudness when moving"};                 ///< MicSetting::even, of all four
+  OutputTable outputs_;                                                  ///< which one goes where
   juce::TextButton room_{"more of the room"};                            ///< MicView::zoom()
   KeyRow keys_;                                                          ///< to play with the mouse
   std::unique_ptr<juce::AudioProcessorEditor> list_;  ///< all parameters; made when asked for
