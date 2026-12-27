@@ -178,11 +178,19 @@ inline constexpr std::size_t kSharingGranule = 128;
 #endif
 
 // Inline a small kernel into every caller, or keep one out of line so that every caller runs
-// the same machine code.
+// the same machine code. BDSM_KERNEL_LAMBDA is what a lambda inside such a kernel has after its
+// parameters, [&](int i) BDSM_KERNEL_LAMBDA { ... }: inlined like the kernel, noexcept, nonblocking
+// (GCC and clang want the first of these marks in different places).
 #if defined(_MSC_VER) && !defined(__clang__)
 #define BDSM_ALWAYS_INLINE __forceinline
 #define BDSM_NOINLINE __declspec(noinline)
+#define BDSM_KERNEL_LAMBDA noexcept
 #else
 #define BDSM_ALWAYS_INLINE [[gnu::always_inline]] inline
 #define BDSM_NOINLINE [[gnu::noinline]]
+#if defined(__clang__)
+#define BDSM_KERNEL_LAMBDA __attribute__((always_inline)) noexcept BDSM_NONBLOCKING
+#else
+#define BDSM_KERNEL_LAMBDA noexcept __attribute__((always_inline))
+#endif
 #endif
