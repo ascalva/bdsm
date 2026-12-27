@@ -586,6 +586,12 @@ bdsm_add_test(test_own_partials test_own_partials.cpp)
 target_link_libraries(test_own_partials PRIVATE bdsm_rt_probe)  # T5's hook
 target_include_directories(test_own_partials PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
 target_compile_options(test_own_partials PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
+# Both directions of a string in one pass (resonators/pair_string.hpp, pair_body.hpp): the strings of the full
+# soundboard, 32 samples at a time.
+bdsm_add_test(test_pair_string test_pair_string.cpp)
+target_link_libraries(test_pair_string PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_pair_string PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+target_compile_options(test_pair_string PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
 # Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
 # neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
 # rate are hidden: test_block_key "[.gate]".

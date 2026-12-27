@@ -139,6 +139,8 @@ OpTally check_ops(std::uint64_t seed, int count) {
         return first_difference(x, simd::fmadd(ra, R::broadcast(by), rc)) >= 0;
       };
       ((t.factor += differs(f.template fmadd<L>(na, nc), b[L])), ...);
+      const auto apart = [&](N x, T by) { return first_difference(x, simd::mul(ra, R::broadcast(by))) >= 0; };
+      ((t.factor += apart(f.template mul<L>(na), b[L])), ...);
       if constexpr (std::is_same_v<T, double>) {  // the same numbers out of floats, widened
         float s[W];
         for (int i = 0; i < W; ++i) s[i] = static_cast<float>(b[i]);

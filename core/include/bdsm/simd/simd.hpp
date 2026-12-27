@@ -761,9 +761,9 @@ BDSM_ALWAYS_INLINE V fmadd(V a, V b, V c) noexcept BDSM_NONBLOCKING {
 
 /// Neighboring numbers in memory that a kernel multiplies whole vectors by, one after the other: the weights
 /// of a row, with one of these for every `count` of them. fmadd<L>(a, c) is a * x[L] + c, to the last bit
-/// what fmadd(a, V::broadcast(x[L]), c) gives. NEON multiplies by one lane of a register, so there two
-/// numbers come with one load (an eighth faster in the soundboard's products, 2026-12-25); elsewhere each is
-/// broadcast, count = 1.
+/// what fmadd(a, V::broadcast(x[L]), c) gives, and mul<L>(a) is a * x[L]. NEON multiplies by one lane of a
+/// register, so there two numbers come with one load (an eighth faster in the soundboard's products,
+/// 2026-12-25); elsewhere each is broadcast, count = 1.
 template <vector_type V>
 struct factors {
   static constexpr int count = 1;  ///< the numbers that one object holds
@@ -773,6 +773,12 @@ struct factors {
   BDSM_ALWAYS_INLINE static factors load(const U* p) noexcept BDSM_NONBLOCKING {
     static_assert(sizeof(U) <= sizeof(typename V::value_type), "nothing is rounded here");
     return {V::broadcast(static_cast<V::value_type>(*p))};
+  }
+  /// a * p[L].
+  template <int L>
+  BDSM_ALWAYS_INLINE V mul(V a) const noexcept BDSM_NONBLOCKING {
+    static_assert(L == 0);
+    return simd::mul(a, x);
   }
   /// a * p[L] + c.
   template <int L>
@@ -792,6 +798,11 @@ struct factors<f64x2> {
   BDSM_ALWAYS_INLINE static factors load(const U* p) noexcept BDSM_NONBLOCKING {
     return {f64x2::load(p).v};
   }
+  /// a * p[L], L = 0 or 1.
+  template <int L>
+  BDSM_ALWAYS_INLINE f64x2 mul(f64x2 a) const noexcept BDSM_NONBLOCKING {
+    return {vmulq_laneq_f64(a.v, x, L)};
+  }
   /// a * p[L] + c, L = 0 or 1.
   template <int L>
   BDSM_ALWAYS_INLINE f64x2 fmadd(f64x2 a, f64x2 c) const noexcept BDSM_NONBLOCKING {
@@ -806,6 +817,11 @@ struct factors<f32x4> {
   float32x4_t x;                   ///< all of them
   /// p[0] to p[3].
   BDSM_ALWAYS_INLINE static factors load(const float* p) noexcept BDSM_NONBLOCKING { return {vld1q_f32(p)}; }
+  /// a * p[L], L = 0 to 3.
+  template <int L>
+  BDSM_ALWAYS_INLINE f32x4 mul(f32x4 a) const noexcept BDSM_NONBLOCKING {
+    return {vmulq_laneq_f32(a.v, x, L)};
+  }
   /// a * p[L] + c, L = 0 to 3.
   template <int L>
   BDSM_ALWAYS_INLINE f32x4 fmadd(f32x4 a, f32x4 c) const noexcept BDSM_NONBLOCKING {
