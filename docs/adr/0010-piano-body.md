@@ -251,8 +251,8 @@ and none was there twice, but 95 modes stood between 9.9 and 10 kHz where there 
   Both lengths are assumed. The table keeps the third direction too, along the string, for ADR-0009.
 - **The strings behind the bridge.** Every string goes on from the bridge to its hitch pin. The engine doesn't have
   that part. It holds the bridge like a spring (the string's tension over its length), and it is part of the body
-  here. I assume a third of the speaking length, from 6 to 30 cm. Since 26 December 2026 it also holds the bridge along
-  itself, by its steel (section 6).
+  here. I assume a third of the speaking length, from 6 to 30 cm. Since 26 December 2026 it ends 3 cm before the edge
+  of the wood at the latest, and it also holds the bridge along itself, by its steel (section 6).
 - **The strings that sound** are not in the body. The engine's strings push back at the bridge themselves. In the
   body's modes they would be counted twice.
 - **What lies above the last mode** still gives way a little under a slow push. The table holds the board's complete
@@ -351,13 +351,13 @@ and got 88 Hz both times.) The strings press the board down with about 1.8 kN, b
 of the first eight modes by more than 0.3 Hz.
 
 *The strings' steel.* Between the bridge and its hitch pin every string is a short rod of steel. All of them together
-hold the bridge along themselves with 313 MN/m; across themselves, by their tension, they hold it with 1.8. So the top of
+hold the bridge along themselves with 314 MN/m; across themselves, by their tension, they hold it with 1.8. So the top of
 the bridge can hardly move in the strings' direction, and every motion in which it rocks that way gets stiffer. With
 air, arch and the whole strings, their speaking parts too, the first three modes lie at 68, 104 and 150 Hz. Measured
 were 74, 98 and 136 with strings and frame, and 76, 106 and 149 on the finished piano.
 
 *The speaking parts* of the strings have the same steel: 143 MN/m here, and 138 on the board for the Steinway B, where
-288 lie behind the bridge. It is counted nowhere yet. The body leaves it out, because the engine's strings are to bring
+300 lie behind the bridge. It is counted nowhere yet. The body leaves it out, because the engine's strings are to bring
 it themselves (ADR-0009 6.2), and that is not built. It does little. On the Steinway B's board it moves the first two
 modes by 0.4 and 1.0 Hz. The power that five notes from A0 to C6 can give to that board, up and down, changes by at most
 0.4 dB in every band up to 500 Hz; nobody has looked above that. The speaking parts' *pull* is in the engine's strings
@@ -369,16 +369,21 @@ Hz, so that every first mode with strings in this section stands about 1 Hz too 
 
 | The first mode with air, arch and strings | Ends three quarters as long | As assumed | Half as long again |
 | --- | --- | --- | --- |
-| The board for the Steinway B; recorded: 78 to 83 Hz | 82 Hz | 79 Hz | 76 Hz |
-| This one; measured: 74 Hz, on the finished piano 76 | 71 Hz | 68 Hz | 65 Hz |
+| The board for the Steinway B; recorded: 78 to 83 Hz | 82.0 Hz | 79.5 Hz | 76.8 Hz |
+| This one; measured: 74 Hz, on the finished piano 76 | 70.6 Hz | 68.1 Hz | 65.5 Hz |
 
-(Computed on the coarser mesh for trying things out. The finished table of the Steinway B's board, on the finer one, has
-77.5 Hz where this has 79.)
+(Computed on the coarser mesh for trying things out. On the finer one, which the finished tables have, the Steinway B's
+board has 78 Hz where this has 79.5.)
 
-The dissertation's pictures don't show the hitch pins, but its drawing sets a limit, because the pins stand before the
-rim. For six keys here and for eighteen on the Steinway B's board, all of them the lowest ones on their bridge, there
-are only 12 to 29 cm where I assume 30. That is not corrected; it would raise the Steinway B's first mode by less than 1
-Hz. For the upper 35 notes of this model a rebuilder gives the lengths of their own new design, from a quarter of the
+The dissertation's pictures don't show the hitch pins, but the drawings set a limit, because the pins stand before the
+rim. So no silent end goes farther than 3 cm before the edge of the wood, along its string from its own place on the
+bridge. That shortens five strings here, those of the five lowest keys, to 26 cm at the least, and thirty on the
+Steinway B's board, those of its ten lowest keys and of the six lowest on the treble bridge, to 14 cm at the least.
+All of them had 30 cm before, and some ended beyond the wood's edge. On the Steinway B's board the correction raises
+the lowest mode by half a hertz, and how easily the strings' places move changes by less than 0.3 dB in every third of
+an octave from 80 to 800 Hz (mean over all strings). Here it moves the first three modes by less than 0.1 Hz.
+
+For the upper 35 notes of this model a rebuilder gives the lengths of their own new design, from a quarter of the
 speaking length to all of it ([Overs](https://overspianos.com.au/testa.html)). The assumed ones are 0.7 to 1.3 times
 theirs, and equal to them in the median. For the tenor and the bass I found no numbers.
 
@@ -600,7 +605,7 @@ The concert grand, and where its numbers come from:
 | Where the strings cross the bridge | 88 places through 15 published ones; 20 keys on the bass bridge | published: Table 4.2 |
 | How they press on it | from the front pin, 10 mm before the middle, over 10 mm | assumed |
 | The strings themselves | 243, for every key the length, the wire, the winding and the pull; 208 kN in all | published: [a scaling table of a Hamburg grand of 2.74 m](https://www.moypiano.com/ptg/pianotech.php/2011-July/037900.html); it fits this bridge (below). The engine has a smaller piano's 234 strings today |
-| The strings behind the bridge | a third of the speaking length, 6 to 30 cm; on a real piano every key has its own. The lowest mode hangs on it, by 3 Hz up or down (section 6) | assumed; in the upper 35 notes a rebuilder's lengths lie around it |
+| The strings behind the bridge | a third of the speaking length, 6 to 30 cm, and at most to 3 cm before the edge of the wood; on a real piano every key has its own. The lowest mode hangs on it, by 3 Hz up or down (section 6) | assumed; in the upper 35 notes a rebuilder's lengths lie around it |
 | The rim | holds the board 1.6 cm inside its edge; since 26 December 2026 2.8 cm | fitted to the first three modes; then to seven, with air (section 6) |
 | The arch | left out until step 2; the real one is about 15 mm high in the rim. Since 26 December 2026: radius 14.8 m across the strings, 88 m along them, a little twisted | published; one drawn cross-section (Fig. 6.2) has 10 mm. Then the whole surface (Fig. A.9), its mean curvature |
 | Spruce and maple, stiffness and weight | the averages of the Wood Handbook | published. A good board differs: the Fazioli's panel is a third stiffer along the grain |
@@ -659,7 +664,7 @@ speaking strings, the strings feel this board's resonances at:
 | --- | --- |
 | Recorded on a Steinway B | the lowest at 78 to 83, the next group at 107 to 125 |
 | This board as it was chosen | 71.5, 111.5, 135.5, 170.5 |
-| With arch and steel | 77.5, 123, 139, 174 |
+| With arch and steel | 78, 124, 139, 175 |
 
 So the lowest one reaches the lower end of the recorded ones, and the second stands at the upper end of its group instead
 of in its middle. The board takes up much less below 72 Hz than above it, where the real one is nearly silent: 14 dB
