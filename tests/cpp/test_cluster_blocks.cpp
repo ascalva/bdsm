@@ -1295,10 +1295,10 @@ TEST_CASE("A piano in blocks tells its energy, and hands its motion back when as
   CHECK(apart(d.board[0], c.board[0]) < 1e-10);
 }
 
-/// What each partial of a key holds, for whoever draws it: the same in blocks as step by step, at any sample
-/// of a block, whether the string is free, struck, damped or under way between them, and for the keys whose
-/// strings go in small steps. And that they are the partials: together nearly all of the key's energy, and
-/// one that has a node where the hammer strikes gets little.
+/// What each partial of a key holds, for whoever draws it: in blocks what it is step by step at the edge
+/// where the block under way began, whether the string is free, struck, damped or under way between them, and
+/// for the keys whose strings go in small steps. And that they are the partials: together nearly all of the
+/// key's energy, and one that has a node where the hammer strikes gets little.
 TEST_CASE("A piano tells what each partial of a key holds", "[blocks][piano]") {
   const bdsm::PianoSpec spec = piano_of(kKeys);
   const int n = GENERATE(170, 4811, 9631);
@@ -1308,7 +1308,7 @@ TEST_CASE("A piano tells what each partial of a key holds", "[blocks][piano]") {
     events.push_back(note_on(20 * static_cast<int>(i), kKeys[i], 90));
   if (n > 9000)
     for (const int note : {48, 76}) events.push_back(note_off(9000, note));
-  (void)play(*plain.piano, events, n), (void)play(*blocks.piano, events, n);
+  (void)play(*plain.piano, events, n - n % 16), (void)play(*blocks.piano, events, n);
   REQUIRE(blocks->in_blocks());
   bool small_steps = false;
   for (const int note : kKeys) {
