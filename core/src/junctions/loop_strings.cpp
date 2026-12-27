@@ -1,0 +1,530 @@
+// -- Junctions / LoopStrings: the lists of a block, and the making of all strings ---------------------------
+// OBJECT:    the bodies of LoopStrings: its arrays, which strings and which struck keys stand on which
+//            lists and in which unit, what a unit does with them, and in which block a string changes its
+//            partials when a pedal moves.
+// INVARIANT: that of loop_strings.hpp. A unit writes its strings' motions and their lines of r or dr, a
+//            struck key's also whether its hammer is still near, and nothing else; what units share they
+//            only read.
+// ENFORCED:  test: test_loop_strings.cpp, test_loop_key.cpp.
+// SEE:       loop_strings.hpp (the overview: read it first); loop_string.cpp (what one string does);
+//            loop_key.cpp (what a struck key does).
+
+#include "bdsm/junctions/loop_strings.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <numeric>
+#include <span>
+
+namespace bdsm {
+
+namespace {
+
+/// An index, as the containers want it.
+constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
+
+/// Rows of 32 numbers begin on cache lines of their own.
+constexpr std::size_t kRowAlign = Arena::kMaxAlign;
+
+/// The block out of `blocks` in which `share` (0 to 1) of a work is reached, if every block does `ratio`
+/// times what the one before it did.
+int block_of(double share, int blocks, double ratio) noexcept {
+  double all = 0.0, one = 1.0;
+  for (int i = 0; i < blocks; ++i, one *= ratio) all += one;
+  double done = 0.0;
+  one = 1.0;
+  for (int i = 0; i < blocks; ++i, one *= ratio) {
+    done += one / all;
+    if (share < done) return i;
+  }
+  return blocks - 1;
+}
+
+}  // namespace
+
+// ===========================================================================================================
+// Plan time
+// ===========================================================================================================
+
+/// Declared in the header.
+bool LoopStrings::fits(std::span<const LoopKeySource> keys) noexcept {
+  for (const LoopKeySource& key : keys) {
+    if (key.unisons < 1 || key.unisons > kLoopUnison) return false;
+    const bool damped = key.string[0].damper > 0.0;
+    for (int i = 0; i < key.unisons; ++i) {
+      const LoopStringSource& s = key.string[at(i)];
+      if (s.direction[0] == nullptr || s.direction[1] == nullptr || (s.damper > 0.0) != damped) return false;
+      if (LoopString::required_bytes(s.direction[0]->bank().modes(), key.steps, damped) == 0) return false;
+    }
+    if (key.hammer.port >= 0 && LoopKey::required_bytes(key) == 0) return false;
+  }
+  return !keys.empty();
+}
+
+/// Declared in the header.
+std::size_t LoopStrings::required_bytes(std::span<const LoopKeySource> keys) noexcept {
+  if (!fits(keys)) return 0;
+  std::size_t strings = 0, bytes = 0;
+  for (const LoopKeySource& key : keys) {
+    for (int i = 0; i < key.unisons; ++i, ++strings) {
+      const LoopStringSource& s = key.string[at(i)];
+      bytes += LoopString::required_bytes(s.direction[0]->bank().modes(), key.steps, s.damper > 0.0);
+    }
+    bytes += LoopKey::required_bytes(key);  // 0 for a key without a hammer
+  }
+  const std::size_t rows = strings * at(kPairDirections);
+  return bytes + Arena::bytes_for<String>(strings) + Arena::bytes_for<Hammer>(keys.size()) +
+         Arena::bytes_for<Key>(keys.size()) +
+         Arena::bytes_for<LoopKey::Throw>(keys.size() * at(LoopKey::kMostThrows)) +
+         Arena::bytes_for<bool>(keys.size()) + 2 * Arena::bytes_for<int>(strings) +
+         2 * Arena::bytes_for<int>(keys.size()) + Arena::bytes_for<int>(at(kMostUnits) + 1) +
+         Arena::bytes_for<int>(rows) + 2 * Arena::bytes_for<double, kRowAlign>(rows * at(kLoopBlock));
+}
+
+/// Declared in the header: the room for one string after the other is the longest one's.
+std::size_t LoopStrings::scratch(std::span<const LoopKeySource> keys) noexcept {
+  std::size_t most = 0;
+  if (fits(keys))
+    for (const LoopKeySource& key : keys)
+      for (int i = 0; i < key.unisons; ++i)
+        most = std::max(most, LoopString::scratch(key.string[at(i)].direction[0]->bank().modes()));
+  return most;
+}
+
+/// Declared in the header.
+Status LoopStrings::init(Arena& arena, std::span<const LoopKeySource> keys) noexcept {
+  string_ = {};
+  key_ = {};
+  if (!fits(keys)) return Status::invalid_argument;
+  std::size_t strings = 0;
+  for (const LoopKeySource& key : keys) strings += at(key.unisons);
+  const std::size_t rows = strings * at(kPairDirections);
+  const std::span<String> string = arena.alloc<String>(strings);
+  hammer_ = arena.alloc<Hammer>(keys.size());
+  const std::span<Key> key = arena.alloc<Key>(keys.size());
+  throw_ = arena.alloc<LoopKey::Throw>(keys.size() * at(LoopKey::kMostThrows));
+  near_ = arena.alloc<bool>(keys.size());
+  key_of_ = arena.alloc<int>(strings);
+  listed_string_ = arena.alloc<int>(strings);
+  listed_key_ = arena.alloc<int>(keys.size());
+  struck_key_ = arena.alloc<int>(keys.size());
+  unit_ = arena.alloc<int>(at(kMostUnits) + 1);
+  irregular_row_ = arena.alloc<int>(rows);
+  r_ = arena.alloc<double, kRowAlign>(rows * at(kLoopBlock));
+  dr_ = arena.alloc<double, kRowAlign>(rows * at(kLoopBlock));
+  if (arena.failed()) return Status::out_of_memory;
+  int s = 0;
+  for (std::size_t k = 0; k < keys.size(); ++k) {
+    key[k] = {.first = s, .strings = keys[k].unisons, .damped = keys[k].string[0].damper > 0.0};
+    for (int i = 0; i < keys[k].unisons; ++i, ++s) {
+      const LoopStringSource& from = keys[k].string[at(i)];
+      key_of_[at(s)] = static_cast<int>(k);
+      if (const Status status = string[at(s)].string.init(arena, from.direction[0]->bank().modes(),
+                                                          keys[k].steps, from.damper > 0.0);
+          status != Status::ok)
+        return status;
+    }
+    if (keys[k].hammer.port < 0) continue;
+    if (const Status status = hammer_[k].key.init(arena, keys[k]); status != Status::ok) return status;
+  }
+  string_ = string;
+  key_ = key;
+  return Status::ok;
+}
+
+/// Declared in the header.
+Status LoopStrings::build(std::span<const LoopKeySource> keys, double sample_s,
+                          std::span<la::Dd> scratch) noexcept {
+  if (keys.empty() || keys.size() != key_.size() || !fits(keys)) return Status::invalid_argument;
+  for (std::size_t k = 0; k < keys.size(); ++k) {
+    Key& key = key_[k];
+    LoopKey& hammer = hammer_[k].key;
+    if (keys[k].unisons != key.strings || (keys[k].string[0].damper > 0.0) != key.damped ||
+        (keys[k].hammer.port >= 0) != (hammer.rows() > 0))
+      return Status::invalid_argument;
+    key.reached = 0.0;
+    std::array<LoopString*, kLoopUnison> strings{};
+    for (int i = 0; i < key.strings; ++i) {
+      const LoopStringSource& from = keys[k].string[at(i)];
+      LoopString& string = string_[at(key.first + i)].string;
+      if (const Status s =
+              string.build(*from.direction[0], *from.direction[1], sample_s, from.damper, scratch);
+          s != Status::ok)
+        return s;
+      key.reached = std::fmax(key.reached, string.reached());
+      strings[at(i)] = &string;
+    }
+    key.share = key.then = key.damped ? 1.0 : 0.0;
+    if (hammer.rows() == 0) continue;
+    std::array<int, LoopKey::kRows> key_rows{};
+    (void)rows_of(static_cast<int>(k), key_rows.data());
+    if (const Status s = hammer.build(keys[k], strings, key_rows, sample_s); s != Status::ok) return s;
+  }
+  turns();
+  cut();
+  loop_ = told_loop_ = LoopDampers::down;
+  clear();
+  return Status::ok;
+}
+
+/// Declared in the header. A string changes its partials in a time that goes with the square of their
+/// number. While the change of all strings is under way, those that go by small steps cost more than
+/// those that go by their own partials. So blocks take equally long if on the way back each block has
+/// less of the changes than the one before, for more and more strings step through; and on the way over
+/// each has more. The two ratios come from the times that all strings of the piano took in the study for
+/// ADR-0021: 28 us a sample for all changes back, 36 for all changes over, and 7.7 for what small steps
+/// cost more.
+void LoopStrings::turns() noexcept {
+  constexpr double kFewer = 0.79;  // 28 / (28 + 7.7)
+  constexpr double kMore = 1.27;   // 1 + 7.7 / (36 - 7.7)
+  const auto work = [this](int s) {
+    const double partials = string(s).partials();
+    return string(s).damped() ? partials * partials : 0.0;
+  };
+  double all = 0.0;
+  for (int s = 0; s < strings(); ++s) all += work(s);
+  if (!(all > 0.0)) return;
+  // Neighbours in this order stand far from each other on the bridge: so each unit of `finish` gets some
+  // of the changes in every block, and no unit many. The stride only has to have no divisor in common
+  // with S.
+  int stride = 97;
+  while (std::gcd(stride, strings()) != 1) ++stride;
+  double done = 0.0;
+  for (int i = 0; i < strings(); ++i) {
+    const int s = static_cast<int>(static_cast<long long>(i) * stride % strings());
+    const double share = (done + 0.5 * work(s)) / all;  // of the changes, up to the middle of this string's
+    string_[at(s)].string.set_turns(block_of(share, LoopString::kSpread, kMore),
+                                    block_of(share, kWayBack, kFewer));
+    done += work(s);
+  }
+}
+
+/// Declared in the header. The long strings of the bass come first in the list, so no thread finds one of
+/// them at its end, when the others have nothing left to do.
+void LoopStrings::cut() noexcept {
+  int all = 0;
+  for (int s = 0; s < strings(); ++s) all += string(s).partials();
+  units_ = 0;
+  unit_[0] = 0;
+  for (int s = 0, partials = 0; s < strings(); ++s) {
+    partials += string(s).partials();
+    if (partials * kMostUnits < all && s + 1 < strings()) continue;
+    unit_[at(++units_)] = s + 1;
+    partials = 0;
+  }
+}
+
+/// Declared in the header.
+void LoopStrings::answers(LoopDampers which, double* out) const noexcept {
+  for (int s = 0; s < strings(); ++s)
+    for (int d = 0; d < kPairDirections; ++d) string(s).answers(which, out + kLoopBlock * rows().row(s, d));
+}
+
+/// Declared in the header.
+int LoopStrings::rows_of(int key, int* out) const noexcept {
+  const Key& of = key_[at(key)];
+  int n = 0;
+  for (int i = 0; i < of.strings; ++i)
+    for (int d = 0; d < kPairDirections; ++d) out[n++] = rows().row(of.first + i, d);
+  return n;
+}
+
+/// Declared in the header.
+void LoopStrings::set_local(int key, LoopDampers which, const double* answers) noexcept {
+  if (LoopKey& hammer = hammer_[at(key)].key; hammer.rows() > 0) hammer.set_local(which, answers);
+}
+
+// ===========================================================================================================
+// Events
+// ===========================================================================================================
+
+/// Declared in the header.
+void LoopStrings::expect_dampers(Lift lift) noexcept BDSM_NONBLOCKING {
+  lift_ = lift;
+  warned_ = lift == Lift::soon ? std::min(warned_ + 1, kWayBack) : 0;
+}
+
+/// Declared in the header.
+bool LoopStrings::strike(int key, int sample, double speed, bool una_corda) noexcept BDSM_NONBLOCKING {
+  Key& of = key_[at(key)];
+  LoopKey::Throw* const blow = &throw_[at(key * LoopKey::kMostThrows)];
+  if (hammer(key).rows() == 0 || of.throws == LoopKey::kMostThrows || sample < 0 || sample >= kLoopBlock ||
+      !(speed > 0.0) || !std::isfinite(speed) || (of.throws > 0 && sample < blow[of.throws - 1].sample))
+    return false;
+  blow[of.throws++] = {.sample = sample, .speed = speed, .una_corda = una_corda};
+  of.then = 0.0;
+  return true;
+}
+
+/// Declared in the header.
+LoopDampers LoopStrings::choose_loop() const noexcept BDSM_NONBLOCKING {
+  for (std::size_t k = 0; k < key_.size(); ++k) {
+    const Key& key = key_[k];
+    if (key.damped && key.share == 1.0 && key.throws == 0 && !near_[k]) return LoopDampers::down;
+  }
+  return LoopDampers::up;
+}
+
+/// Declared in the header.
+bool LoopStrings::asked(const Key& key) const noexcept BDSM_NONBLOCKING {
+  if (!key.damped) return false;
+  if (loop_ == LoopDampers::up) return asks_ == Asks::all && key.share > 0.0;
+  return key.share != 1.0 && (asks_ == Asks::all || key.reached > kReached);
+}
+
+/// Declared in the header.
+void LoopStrings::clear() noexcept BDSM_NONBLOCKING {
+  for (String& s : string_) s.string.clear();
+  for (std::size_t k = 0; k < key_.size(); ++k) {
+    if (hammer_[k].key.rows() > 0) hammer_[k].key.clear();
+    near_[k] = key_[k].in = false;
+    key_[k].throws = 0;
+    key_[k].share = key_[k].then;
+    key_[k].told = kNever;
+  }
+  lift_ = Lift::none;
+  outlook_ = {};
+  warned_ = irregular_ = calm_irregular_ = listed_ = listed_keys_ = struck_ = blocks_ = 0;
+}
+
+/// Declared in the header.
+void LoopStrings::set_state(int s, const double* state, const std::array<double, kPairDirections>& place,
+                            const std::array<double, kPairDirections>& speed) noexcept BDSM_NONBLOCKING {
+  string_[at(s)].string.set_state(state, place, speed);
+  key_[at(key_of_[at(s)])].told = kNever;
+}
+
+// ===========================================================================================================
+// The lists
+// ===========================================================================================================
+
+/// Declared in the header.
+int LoopStrings::begin(LoopPhase phase) noexcept BDSM_NONBLOCKING {
+  if (phase == LoopPhase::pulls) return begin_pulls();
+  if (phase == LoopPhase::finish) return begin_finish();
+  return struck_ + (calm_irregular_ + kRowsAUnit - 1) / kRowsAUnit;
+}
+
+/// Declared in the header.
+int LoopStrings::begin_pulls() noexcept BDSM_NONBLOCKING {
+  listed_ = listed_keys_ = struck_ = irregular_ = 0;
+  const bool other_loop = loop_ != told_loop_;
+  told_loop_ = loop_;
+  for (int k = 0; k < keys(); ++k) {
+    Key& key = key_[at(k)];
+    key.in = near_[at(k)] || key.throws > 0;
+    // 1. A struck key: it goes in, or its damper presses otherwise than it was told when the block before
+    //    ended.
+    if (key.in) {
+      struck_key_[at(struck_++)] = k;
+      if (!near_[at(k)] || key.share != key.told) listed_key_[at(listed_keys_++)] = k;
+      key.told = key.share;
+      continue;
+    }
+    // 2. Whose word does not hold any more. The strings are only looked at if something has changed for
+    //    their key, for they lie in other threads' caches.
+    if (other_loop || key.share != key.told) {
+      key.told = key.share;
+      for (int s = key.first; s < key.first + key.strings; ++s)
+        if (!string(s).stands(key.share * string(s).full(), loop_)) listed_string_[at(listed_++)] = s;
+    }
+    // 3. Who will be asked.
+    if (asked(key)) irregular_ += rows_of(k, &irregular_row_[at(irregular_)]);
+  }
+  calm_irregular_ = irregular_;
+  for (int i = 0; i < struck_; ++i)
+    irregular_ += rows_of(struck_key_[at(i)], &irregular_row_[at(irregular_)]);
+  return listed_keys_ + (listed_ + kStringsAUnit - 1) / kStringsAUnit;
+}
+
+/// Declared in the header. The units may still be at it when the events of a later block come in. So they
+/// go by `told` and `in`, which stand still, and not by `share`. The blows of this block have been
+/// struck.
+int LoopStrings::begin_finish() noexcept BDSM_NONBLOCKING {
+  for (Key& key : key_) {
+    key.told = key.share = key.then;
+    key.throws = 0;
+  }
+  outlook_ = {.loop = loop_, .lifting = lift_ != Lift::none, .warned = warned_};
+  blocks_ = (blocks_ + 1) % kLooks;
+  return struck_ + units_;
+}
+
+/// Declared in the header. In the list of `deviation` the struck keys come first, among the rows they
+/// stand behind the calm ones.
+void LoopStrings::rows_of_unit(int unit, int& first, int& count) const noexcept BDSM_NONBLOCKING {
+  if (unit >= struck_) {
+    first = (unit - struck_) * kRowsAUnit;
+    count = std::min(kRowsAUnit, calm_irregular_ - first);
+    return;
+  }
+  first = calm_irregular_;
+  for (int i = 0; i < unit; ++i) first += hammer(struck_key_[at(i)]).rows();
+  count = hammer(struck_key_[at(unit)]).rows();
+}
+
+// ===========================================================================================================
+// The units
+// ===========================================================================================================
+
+/// Declared in the header.
+void LoopStrings::run_unit(LoopPhase phase, int unit) noexcept BDSM_NONBLOCKING {
+  if (phase == LoopPhase::pulls)
+    pulls_unit(unit);
+  else if (phase == LoopPhase::deviation)
+    deviation_unit(unit);
+  else
+    finish_unit(unit);
+}
+
+/// Declared in the header.
+void LoopStrings::pulls_unit(int unit) noexcept BDSM_NONBLOCKING {
+  if (unit < listed_keys_) {
+    const int k = listed_key_[at(unit)];
+    LoopKey& hammer = hammer_[at(k)].key;
+    near_[at(k)] ? hammer.open(key_[at(k)].told, r_.data()) : hammer.go_in(key_[at(k)].told, r_.data());
+    near_[at(k)] = true;
+    return;
+  }
+  const int first = (unit - listed_keys_) * kStringsAUnit;
+  int waiting = -1;
+  for (int i = first; i < std::min(first + kStringsAUnit, listed_); ++i) {
+    const int s = listed_string_[at(i)];
+    LoopString& x = string_[at(s)].string;
+    x.change(key_[at(key_of_[at(s)])].told * x.full(), loop_, lift_ != Lift::none);
+    waiting = say(waiting, s);
+  }
+  say_last(waiting);
+}
+
+/// Declared in the header.
+void LoopStrings::deviation_unit(int unit) noexcept BDSM_NONBLOCKING {
+  if (unit < struck_) {
+    const int k = struck_key_[at(unit)];
+    const std::span<const LoopKey::Throw> blows =
+        throw_.subspan(at(k * LoopKey::kMostThrows), at(key_[at(k)].throws));
+    hammer_[at(k)].key.ask(loop_, blows, d_, r_.data(), dr_.data());
+    return;
+  }
+  int first = 0, count = 0;
+  rows_of_unit(unit, first, count);
+  // A string's two rows stand together, the first of them up and down: its number is the string's.
+  for (int i = first; i < first + count; i += kPairDirections) {
+    const int s = irregular_row_[at(i)];
+    string_[at(s)].string.ask(loop_, lines(d_, s), lines(r_.data(), s), lines(dr_, s));
+  }
+}
+
+/// Declared in the header.
+void LoopStrings::finish_unit(int unit) noexcept BDSM_NONBLOCKING {
+  if (unit < struck_) return finish_key(struck_key_[at(unit)]);
+  LoopOutlook next = outlook_;
+  const int end = unit_[at(unit - struck_ + 1)];
+  int waiting = -1;
+  for (int s = unit_[at(unit - struck_)]; s < end; ++s) {
+    if (s + 1 < end && !key_of(s + 1).in) string(s + 1).fetch();
+    if (key_of(s).in) continue;  // its key's unit has it
+    LoopString& x = string_[at(s)].string;
+    x.take(loop_, lines(d_, s));
+    next.look = (blocks_ + s) % kLooks == 0;
+    x.turn(key_of(s).told * x.full(), next);
+    waiting = say(waiting, s);
+  }
+  say_last(waiting);
+}
+
+/// Declared in the header.
+void LoopStrings::finish_key(int k) noexcept BDSM_NONBLOCKING {
+  LoopKey& hammer = hammer_[at(k)].key;
+  const Key& key = key_[at(k)];
+  hammer.take(loop_, d_);
+  if (hammer.near()) return hammer.open(key.told, r_.data());
+  // The hammer has been caught: calm strings again, which have just been struck and will not sleep.
+  hammer.leave();
+  near_[at(k)] = false;
+  int waiting = -1;
+  for (int s = key.first; s < key.first + key.strings; ++s) {
+    LoopString& x = string_[at(s)].string;
+    x.turn(key.told * x.full(), outlook_);
+    waiting = say(waiting, s);
+  }
+  say_last(waiting);
+}
+
+/// Declared in the header.
+int LoopStrings::say(int waiting, int s) noexcept BDSM_NONBLOCKING {
+  LoopString& x = string_[at(s)].string;
+  if (!x.steps_through()) {
+    x.pull(lines(r_, s));
+    return waiting;
+  }
+  if (waiting < 0) return s;
+  LoopString::pull(string_[at(waiting)].string, lines(r_, waiting), x, lines(r_, s));
+  return -1;
+}
+
+/// Declared in the header.
+void LoopStrings::say_last(int waiting) noexcept BDSM_NONBLOCKING {
+  if (waiting >= 0) string_[at(waiting)].string.pull(lines(r_, waiting));
+}
+
+// ===========================================================================================================
+// Queries
+// ===========================================================================================================
+
+/// Declared in the header.
+double LoopStrings::energy() const noexcept {
+  double all = 0.0;
+  for (int k = 0; k < keys(); ++k)
+    if (struck(k)) all += hammer(k).energy();
+  for (int s = 0; s < strings(); ++s)
+    for (int d = 0; d < kPairDirections && !struck(key_of_[at(s)]); ++d) all += string(s).energy(d);
+  return all;
+}
+
+/// Declared in the header.
+double LoopStrings::energy_at_most(double enough) const noexcept BDSM_NONBLOCKING {
+  for (const bool near : near_)
+    if (near) return std::numeric_limits<double>::infinity();
+  double all = 0.0;
+  for (const String& s : string_) {
+    all += s.string.energy_at_most();
+    if (!(all <= enough)) break;  // so written that what is no number ends it, too
+  }
+  return all;
+}
+
+/// Declared in the header.
+double LoopStrings::brought() const noexcept BDSM_NONBLOCKING {
+  double all = 0.0;
+  for (int i = 0; i < struck_; ++i) all += hammer(struck_key_[at(i)]).brought();
+  return all;
+}
+
+/// Declared in the header.
+void LoopStrings::free_state(int s, double* state) const noexcept BDSM_NONBLOCKING {
+  const int k = key_of_[at(s)];
+  struck(k) ? hammer(k).free_state(s - key_[at(k)].first, state) : string(s).free_state(state);
+}
+
+/// Declared in the header.
+LoopStrings::Census LoopStrings::census() const noexcept {
+  Census c;
+  for (int s = 0; s < strings(); ++s) {
+    const LoopString& x = string(s);
+    if (struck(key_of_[at(s)]))
+      ++c.struck;
+    else if (x.asleep())
+      ++c.asleep;
+    else if (x.form() == LoopString::Form::free)
+      ++c.free;
+    else
+      ++(x.form() == LoopString::Form::own ? c.own : c.pressed);
+  }
+  return c;
+}
+
+}  // namespace bdsm
