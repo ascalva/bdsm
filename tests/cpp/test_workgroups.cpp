@@ -2047,8 +2047,8 @@ MovingRun moving_identity(int p, std::uint64_t seed) {
 // Claim: Level 0 with the workers in workgroups: whatever the membership does under the jobs, their bits are
 // the serial twin's. Workers in the interval, in a workgroup and in none, in one block; joins, starts and
 // finishes failing at random; the ring moved every third block and reclaimed all the while; and no rule of
-// libdispatch broken in any of it. Method: moving_identity at every P up to min(8, cores) (4 under
-// ThreadSanitizer); each of these is checked to have happened at every P of 3 or more.
+// libdispatch broken in any of it. Method: moving_identity at every P up to rt_participants(8), or (4)
+// under ThreadSanitizer; each of these is checked to have happened at every P of 3 or more.
 TEST_CASE("workgroups: the twin's bits at every P with the membership moving and calls failing",
           "[workgroups][identity][tsan]") {
   const int top = rt_participants(kTsan ? 4 : 8);

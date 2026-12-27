@@ -29,9 +29,11 @@
 //   two_product(a, b)  p = a b rounded,   and e with p + e = a b exactly
 //
 // Each operation below adds up such errors and brings the pair back into this form. It costs some 10 to 30
-// operations instead of one, which is nothing at plan time: all strings of the piano take 11 ms.
+// operations instead of one, which is little at plan time: the tables of all strings of the piano take 11 ms,
+// and what they need under resting dampers (own_partials.hpp) half a second.
 //
-// Not here: comparison, roots and functions, because no table needs them; arithmetic on the audio thread.
+// Not here: comparison (of the leading halves, where a table needs it), other functions than the square root;
+// arithmetic on the audio thread.
 
 #include <cmath>
 
@@ -108,6 +110,13 @@ struct Dd {
 
 /// a = a + b.
 inline Dd& operator+=(Dd& a, Dd b) noexcept { return a = a + b; }
+
+/// The square root of a; 0 for a <= 0. One step of Newton's method from the double's root doubles its digits.
+[[nodiscard]] inline Dd sqrt(Dd a) noexcept {
+  if (!(a.hi > 0.0)) return {};
+  const double r = std::sqrt(a.hi);
+  return quick_two_sum(r, (a - two_product(r, r)).hi / (2.0 * r));
+}
 
 // ===========================================================================================================
 // 2 x 2 matrices: a map of a partial's place and speed

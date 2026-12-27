@@ -6,18 +6,19 @@
 foreach(program IN ITEMS bdsm_pools_live bdsm_pools_claims)
   add_executable(${program} ${program}.cpp)
   target_link_libraries(${program} PRIVATE bdsm::pools_workgroups bdsm_warnings)
+  target_include_directories(${program} PRIVATE ${PROJECT_SOURCE_DIR}/tests/cpp)  # run_guard.hpp; the claims' scene
   if(BDSM_HAS_WFUNCTION_EFFECTS)
     target_compile_options(${program} PRIVATE -Werror=function-effects)
   endif()
-  # A moment of every measurement, so that the program keeps building and running.
+  # A moment of every measurement, so that the program keeps building and running; skipped where the machine was so
+  # late that the program ended itself (status 4: run_guard.hpp).
   if(BDSM_BUILD_TESTS)
     add_test(NAME ${program}_smoke COMMAND ${program} --smoke)
-    set_tests_properties(${program}_smoke PROPERTIES LABELS "bench" RUN_SERIAL TRUE TIMEOUT 300)
+    set_tests_properties(${program}_smoke PROPERTIES LABELS "bench" RUN_SERIAL TRUE SKIP_RETURN_CODE 4 TIMEOUT 300)
   endif()
 endforeach()
 
 # The claims' scene is T21's library's (tests/cpp/t21), as bdsm_bench's are.
-target_include_directories(bdsm_pools_claims PRIVATE ${PROJECT_SOURCE_DIR}/tests/cpp)
 # Its static gang needs a participant that runs its own units without claiming them, which the engine's job code
 # has no way to do, and is not to have one for a measurement. So this program alone is built with a copy of
 # rt/job.hpp that has gang_phase.inc after the line below, on an include path before the core's. A change of the

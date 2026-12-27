@@ -59,8 +59,7 @@ def test_the_repository_meets_its_own_rules(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Claim: no file of the repository lacks its header block or a doc, but those on the list of old
-    # files, and none of those is complete. If this fails: write what is missing, or take the
-    # completed file's line out of docs/undocumented_files.txt.
+    # files. If this fails: write what is missing; the output names it.
     monkeypatch.chdir(REPO)
     status = lint.main([])
     assert status == 0, capsys.readouterr().out
@@ -318,6 +317,13 @@ GOOD = _header("//") + "/// Doc.\nint f();\n"
 OLD = "int f();\n"  # two faults: no header block, and no doc on f
 
 
+def _commit(message: str) -> None:
+    """Commits everything in the current directory, under a name made up for these tests."""
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]
+    for command in (["add", "-A"], [*who, "commit", "-q", "-m", message]):
+        subprocess.run(["git", *command], check=True, capture_output=True)
+
+
 @pytest.fixture
 def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A git repository with a complete file, an old one and the list that names it, committed."""
@@ -327,9 +333,8 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "core/good.hpp").write_text(GOOD)
     (tmp_path / "core/old.hpp").write_text(OLD)
     (tmp_path / lint.OLD_FILES).write_text("# old\n\ncore/old.hpp\n")
-    who = ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]
-    for command in (["init", "-q"], ["add", "-A"], [*who, "commit", "-q", "-m", "base"]):
-        subprocess.run(["git", *command], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q"], check=True, capture_output=True)
+    _commit("base")
     return tmp_path
 
 
@@ -372,18 +377,32 @@ def test_an_old_file_does_not_get_worse(
     assert status == 1 and "with 3 faults where HEAD has 2" in out
 
 
-def test_a_completed_file_leaves_the_list(
+def test_a_finished_file_still_on_the_list_is_counted_and_no_fault(
     repository: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Claim: a file that has all its docs may not stay on the list, nor may one that is gone.
-    (repository / "core/old.hpp").write_text(GOOD)
+    # Claim: the line of a file that is complete or gone may stay behind, so that no two pull
+    # requests make main fail together, each of them right by itself; the last line counts it.
+    old = repository / "core/old.hpp"
+    assert "finished" not in _run(capsys)[1]
+    old.write_text(GOOD)
     status, out = _run(capsys)
-    assert status == 1 and "core/old.hpp has all its docs now" in out
-    (repository / "core/old.hpp").unlink()
+    assert status == 0 and "1 files on the list of old ones, 1 of them finished" in out
+    old.unlink()
     status, out = _run(capsys)
-    assert status == 1 and "core/old.hpp is not there" in out
-    (repository / lint.OLD_FILES).write_text("# nothing left\n")
-    assert _run(capsys)[0] == 0
+    assert status == 0 and "1 of them finished" in out
+
+
+def test_a_complete_file_stays_complete_while_it_is_on_the_list(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Claim: the line that stays behind is no way round the check: what the file lacks later is a
+    # fault, though the list still names it.
+    old = repository / "core/old.hpp"
+    old.write_text(GOOD)
+    _commit("complete, and its line stays on the list")
+    old.write_text(GOOD + "int g();\n\nint h();\n")
+    status, out = _run(capsys)
+    assert status == 1 and "core/old.hpp:1: an old file, but with 2 faults where HEAD has 0" in out
 
 
 def test_prune_takes_finished_files_off_the_list(

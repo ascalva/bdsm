@@ -26,9 +26,9 @@
 // Sizes. BDSM_T21_RANDOM_SCENES: scenes over the four cases (100; 30 under a sanitizer; 1,000 in fuzz-full);
 // half of them plain in double, a quarter plain in float, the rest with keys, in double and float at 3 to 2.
 // A scene runs 2,400 host steps (12,000 from 1,000 scenes up), a plain one 1,200 under a sanitizer.
-// BDSM_T21_MAX_P as in test_t21.cpp (8; 4 under ThreadSanitizer). A failure's report gives the settings that
-// run its scene alone, at its case's P and policy: BDSM_T21_RANDOM_SEED with BDSM_T21_RANDOM_SCENES, which
-// sets a scene's length, and BDSM_T21_MAX_P, which the P in turn come from.
+// BDSM_T21_MAX_P as in test_t21.cpp (4 if neither it nor BDSM_P3_MAX_P is set). A failure's report gives the
+// settings that run its scene alone, at its case's P and policy: BDSM_T21_RANDOM_SEED with
+// BDSM_T21_RANDOM_SCENES, which sets a scene's length, and BDSM_T21_MAX_P, which the P in turn come from.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -218,7 +218,7 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
 }  // namespace
 
 // Claim: T4's random clusters give the serial step's bits, every sample and at the end, through jobs of 1-32
-// samples on the test pool at each P of 2 .. BDSM_T21_MAX_P (8; 4 under ThreadSanitizer) by turns, whatever
+// samples on the test pool at each P of 2 .. BDSM_T21_MAX_P by turns, whatever
 // is split in their plans, whatever policy the pool runs, each job at a cap of its own; no race
 // (ThreadSanitizer, in the tsan label), no hang (the candidate's watchdog). Method: run_lockstep against the
 // scene stepped as T4 steps it. Exact bits, no tolerance.

@@ -20,11 +20,18 @@ project(bdsm_engine VERSION 0.1.0 DESCRIPTION "Physical-modeling instrument engi
 
 option(BDSM_BUILD_TESTS "Build the Catch2 test suite" ON)
 option(BDSM_BUILD_BENCH "Build the Google Benchmark suite" ON)
-option(BDSM_BUILD_PYTHON "Build the bdsmcore Python module" OFF)
+option(BDSM_BUILD_PYTHON "Build the Python modules bdsmcore and bdsmbody" OFF)
 option(BDSM_FLOAT "Use float in the audio path: the non-default float configuration (the default is double)" OFF)
 option(BDSM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
 option(BDSM_WERROR "Treat warnings as errors" OFF)
 option(BDSM_BUILD_PLUGINS "Build the JUCE plugins (BDSM Piano) and, with BDSM_BUILD_TESTS, their tests; fetches JUCE" OFF)
+# What the BDSM Piano plug-in plays (ADR-0002's step A9). grand: the whole piano, engine/grand_piano.hpp. stub: a quiet
+# sine per key, engine/stub_piano.hpp, to look at MIDI, parameters and threads without it.
+set(BDSM_PIANO_ENGINE "grand" CACHE STRING "What the BDSM Piano plug-in plays: grand (the piano) or stub (a sine per key)")
+set_property(CACHE BDSM_PIANO_ENGINE PROPERTY STRINGS grand stub)
+if(NOT BDSM_PIANO_ENGINE MATCHES "^(stub|grand)$")
+  message(FATAL_ERROR "BDSM_PIANO_ENGINE is '${BDSM_PIANO_ENGINE}': stub or grand")
+endif()
 set(BDSM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined', 'realtime' or 'thread'")
 # The SIMD layer's instruction-set level (core/include/bdsm/simd/simd.hpp; ADR-0003 2.5 and 6.2):
 # one per build, chosen here, never at run time. native: the target's floor (NEON on arm64, SSE2

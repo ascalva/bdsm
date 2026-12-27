@@ -165,9 +165,11 @@ inline int cores() {
   const unsigned n = std::thread::hardware_concurrency();
   return n == 0 ? 1 : static_cast<int>(n);
 }
-/// The largest P the threaded checks run: BDSM_P3_MAX_P, else 4 under ThreadSanitizer (CI's runner has 4
-/// vCPUs) and 8 elsewhere; 1 to 16 (the participants Recorder keeps, as the test pool's probe does).
-inline int max_p() { return std::clamp(env_int("BDSM_P3_MAX_P", kTsan ? 4 : 8), 1, 16); }
+/// The largest P the threaded checks run: BDSM_P3_MAX_P if it is set, else 4; 1 to 16 (the participants
+/// Recorder keeps, as the test pool's probe does). Four, so that a suite which nobody told anything leaves a
+/// Mac most of its cores: its threads spin, and some of them in real time (thread_class.hpp tells what too
+/// many of those have done). CI sets 8, which adds counts above its runners' cores for the pools that park.
+inline int max_p() { return std::clamp(env_int("BDSM_P3_MAX_P", 4), 1, 16); }
 /// The largest P a spin pool runs: never above the cores, where a pure spin can stall.
 inline int max_spin_p() { return std::min(max_p(), cores()); }
 

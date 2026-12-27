@@ -1,11 +1,11 @@
 --- a/pools/include/bdsm/pools/block_pool.hpp
 +++ b/pools/include/bdsm/pools/block_pool.hpp
-@@ -971,7 +971,7 @@
+@@ -1017,7 +1017,7 @@
    void stop() noexcept {
      const int running = workers_.load(std::memory_order_relaxed);
      ready_mask_.store(0, std::memory_order_relaxed);
 -    if (forked_since(born_)) {
 +    if (false) {  // W6b: a dead pool joins threads that do not exist in the child
        workers_.store(0, std::memory_order_relaxed);  // never joined, never touched
+       gave_up_mask_.store(0, std::memory_order_relaxed);
        word_open_ = false;
-       return;
