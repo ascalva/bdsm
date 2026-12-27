@@ -192,6 +192,77 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### A scene plays the piano's own computed soundboard, full or live (ADR-0012, section 8) — PR #129
+
+    { "schema": "bdsm-scene/2", "name": "...", "assembly": { "type": "piano", "board": { "model": "live" } } }
+
+or `bdsmrender scene.json --board live`, which takes the place of whatever the scene says. The first render makes the live board's table
+from the full board's, holds it against that one with the strings of the scene's piano, and keeps it beside it. Then the engine plays the
+live board written out for every string, so what one hears and measures here is what the plug-in will play. It takes half the full board's
+time.
+
+*Which computed board* the key `body` says. `"own"`, the default, is the piano's own: for the Steinway B the one with crown and steel that
+you chose on 27 December (the entry below). Its numbers are the model's, so a scene that gives a plate's sizes or microphones with it is
+refused by name. `"plate"` is the board of ADR-0004. The own board's table takes hours, and a render never makes it: it looks in
+`tables/generated` for the one of today's numbers, whole and with its air, and says how to make it if there is none. A live board of the
+plate that misses one of ADR-0012's limits is refused by name. That of the own board holds 10 of 18; it is played as a first version, and
+the render that makes it prints which ones it misses. On music it is as loud as the whole board within 0.2 dB up to 8 kHz, and the
+difference of the two lies 34 dB below the music (ADR-0012, section 9).
+
+**Status:** built. The simple board stays what a scene gets that names none, under its old name `"standin"`: the own board's table is no
+part of the repository (50 MB).
+
+**Tests:** a scene on the live board made, kept, refused and played again to the bit; the piano's own board found, or not taken when it is
+of older numbers, of an older tool, cut off or without air; the option of the command line; the fields that a computed board would leave
+without effect.
+
+### The Steinway B's soundboard gets a crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7; your decision of 27 December) — PR #122
+
+The board chosen on 26 December has its lowest resonance at 71.5 Hz, with air and strings; a recorded Steinway B has it at about 80 and is
+nearly silent below.
+Two things were missing in our boards, and one number was wrong.
+
+**Status:** you compared the two on 27 December, by two passages of music, and chose the board with crown and steel. It is the Steinway B's
+soundboard from now on, in the place of the one of 26 December (PR #119, below). The concert grand's file has both, too. The B's new tables,
+whole and live, are made with this tool and come next; the plug-in and the offline scene take them then.
+**Renders to listen to:** `artifacts/m3/boards/ears/moonlight_crown_and_steel.wav` and `prelude_crown_and_steel.wav`: a recorded Yamaha C5
+first, then the board of 26 December, then the board with crown and steel, equally loud. They have the board as it was before one last
+correction, which gives the bass strings behind the bridge no more length than the case has room for. It raises the lowest resonance from
+77.5 to 78 Hz and changes no third of an octave above it by as much as 0.3 dB.
+
+- **The crown** is the one that N. Plath measured on a Hamburg concert grand in its rim: nearly a cylinder, 14 mm high, whose crest runs
+  with the strings. It hardly touches the lowest mode (+0.7 Hz on the B's board, 3 Hz down on the concert grand's).
+- **The strings' steel.** Each string goes on behind the bridge to its hitch pin and holds the bridge there, along itself, with its steel:
+  300 MN/m for all of them together, 186 times what their tension does across. This is what raises the lowest mode.
+  How long these ends are is assumed (a third of the speaking length, 6 to 30 cm, and at most to 3 cm before the edge of the wood): with
+  ends three quarters as long, or half as long again, the B's lowest resonance lies 3 Hz higher or lower.
+- **A mistake of mine.** The line along which the rim holds the concert grand's board was fitted by comparing modes without air with
+  resonances measured in air. Put right, it lies 2.4 cm outside the rim's inner edge and not 3.6.
+
+| With air | Before | Now | Measured |
+| --- | --- | --- | --- |
+| The B's board with its strings, first resonances of the finished table | 71.5, 111.5, 135.5, 170.5 Hz | 78, 124, 139, 175 Hz | lowest 78 to 83, next group 107 to 125 |
+| ... the power it takes up below 72 Hz, over that from 72 to 260 | −3 dB | −14 dB | nearly silent |
+| The concert grand in its rim, with the crown, no strings: seven modes | 7.2% off (rms) when held at 3.6 cm | 3.1% off at 2.4 cm | 59 to 246 Hz |
+| The concert grand with its strings, first three, on the same fine mesh | | 67, 102, 147 Hz | 74, 98, 136; finished 76, 106, 149 |
+
+**Tests** (`tests/python/test_body_*.py`): twelve modes of a plate, flat, as a dome and nearly a cylinder, against shallow-shell theory,
+within 0.1%; a crowned board without a rim has six motions below 0.05 Hz; the give of a body on springs against its formula, 1e-9; the
+crown's radii, the strings' steel and the losses, from the files of both pianos. A second program, the prototype, has the first twelve
+modes of both boards at the same places within 0.12%. ctest was not run: nothing in core/ changed.
+
+**Cost:** the same as before. The springs add no unknowns, and a board with a crown takes 9 to 12 s to put together.
+
+**The rim, and the bass that seemed to ring too long.** A case of curved wooden beams around the concert grand's board brings the computed
+bridge no nearer to the measured one (6.4 to 8.3 dB rms apart; 5.4 to 5.8 with a rim that stands still), so the rim stays a held line until
+M10. And the partials below 300 Hz, which took only half as much from the strings as two recorded grands ask for, did so only in our sums:
+these had one key's strings on the board. With all other strings on the bridge, dampers down, as the engine always has them, the board of
+26 December takes 0.98 (below 150 Hz) and 0.85 (to 300 Hz) of what the recordings ask for, instead of 0.54 and 0.52, and 16 single notes of the
+engine agree. So no loss was added.
+
+**Open:** the concert grand's lowest mode is still 7 to 12% too low, and neither the board nor the rim explains it. The steel of the
+strings' speaking parts is counted nowhere until ADR-0009 is built; on the B's board it moves the first two modes by 0.4 and 1.0 Hz.
+
 ### The microphones of the computed board: its bent outline, and the air solved exactly up to 4.7 kHz (ADR-0007, 13.10) — PR #124
 
 On 26 December you chose the soundboard that is computed from its shape and its wood, on the 27th the one with crown and steel. Its microphones are the same ones, but the two files that they are made from have to be made another way: this board has an outline of its own, and it moves in waves that are shorter than the air's.
