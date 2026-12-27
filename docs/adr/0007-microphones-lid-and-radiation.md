@@ -1130,6 +1130,11 @@ can replace the straight lines later without a change to the program.
 mm off the true line, and the rim follows it with a wall for each side. A finer drawing changes nothing that one could
 measure. A microphone slides along these walls when one drags it, and the plug-in can draw them.
 
+**Behind another board.** The filters ask the piano only for the force at the end of every string. So they work the same
+behind the live board of ADR-0012 and behind a larger one. Which points of the bridges such a force goes to, and in what
+shares, stands in the microphones' own file (`string.point`, `string.point_weight`). A board that has other points can
+therefore use the same two files.
+
 **How right it is.** Up to 2.4 kHz the finished filters have been held against the solution of the air itself, at nine
 places, for all strings, as an omni and as a cardioid. The errors are what the filters add of their own.
 
