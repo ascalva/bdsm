@@ -32,8 +32,9 @@ PIANO = Piano.read("grand_274")
 COARSE = MeshSpec(0.12, 0.12, 2)
 SPEC = BodyTableSpec(PIANO.numbers, COARSE, up_to_hz=420.0)
 # Of every string there is a third of its speaking length behind the bridge, but 6 cm at least and
-# 30 at most.
+# 30 at most, and its end stays 3 cm inside the edge of the wood.
 BEHIND_M = np.array([0.3 if m > 0.9 else 0.06 if m < 0.18 else m / 3.0 for m in PIANO.pulls()[0]])
+BEHIND_M = np.minimum(BEHIND_M, PIANO.room_m() - 0.03)
 
 
 # ==================================================================================================
@@ -305,6 +306,7 @@ def test_the_strings_behind_the_bridge_hold_it(coarse_board, made):
     _, asked, (values, shapes) = coarse_board
     whole = made[2]
     assert BEHIND_M.min() == 0.06 and BEHIND_M.max() == 0.3 and len(set(BEHIND_M)) > 30
+    assert 0.25 < BEHIND_M[0] < 0.26 and np.count_nonzero(BEHIND_M[:20] < 0.3) == 5
     spring = np.tile(PIANO.pulls()[1] / BEHIND_M, 2)
     held = len(spring)
     modes = len(whole["mode.freq_hz"])

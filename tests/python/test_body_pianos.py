@@ -182,6 +182,28 @@ def test_the_smaller_board_has_the_strings_that_the_engine_plays():
 
 
 @BOTH
+def test_the_room_behind_the_bridge(piano):
+    """From its place on the bridge a string can go on along itself until it is above the edge of
+    the wood, and not before. Another program, written apart from this one, has the same for the
+    first keys of the treble bridge. For the lowest it has 28.6 and 16.2 cm, because it lets the
+    bass strings run at a slant, as they do; here all strings run one way."""
+    key, _ = piano.strings()
+    feet, weights = piano.feet()
+    along, _ = piano.along_the_strings()
+    outline = np.array(piano.numbers["panel"]["outline_m"])
+    place, room = np.einsum("spc,p->sc", feet, weights), piano.room_m()
+    for p, m in zip(place, room, strict=True):
+        assert distance_m(outline, *(p + m * along)) < 1e-9
+        between = [distance_m(outline, *(p + f * m * along)) for f in np.linspace(0.02, 0.98, 25)]
+        assert min(between) > 1e-3 * m
+    lowest = {"grand_274": 0.286, "grand_211": 0.162}[piano.name]
+    assert room[0] == pytest.approx(lowest, rel=0.04)
+    if piano is SMALLER:
+        assert room[key == 20].mean() == pytest.approx(0.171, abs=2e-3)
+        assert room[key == 23].mean() == pytest.approx(0.258, abs=2e-3)
+
+
+@BOTH
 def test_the_strings_hold_the_bridge_with_their_steel(piano):
     """With 10 cm of every string behind the bridge: the highest, of 0.78 mm or so, holds it along
     itself with a million newtons per meter. A bass string's copper counts for nothing, so its

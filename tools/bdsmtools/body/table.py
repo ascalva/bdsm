@@ -45,7 +45,9 @@ carries the rest as a spring.
 
 **The strings behind the bridge.** Every string goes on from the bridge to its hitch pin. The engine
 does not have that part. As long as it is short against its own waves it is a spring, and a very
-different one along itself and across.
+different one along itself and across. How long it is differs from key to key and is assumed here: a
+third of the speaking length, 6 cm at least and 30 at most, and no more than there is room for, up
+to 3 cm before the edge of the board's wood.
 
 *Along itself* it is as stiff as its steel, k = E A / l, a million newtons per meter and more. Its
 waves are fast in this direction, so that is right up to 4 kHz for the longest and 21 kHz for the
@@ -166,6 +168,7 @@ class BodyTableSpec:
     loss: float = 0.025  # of wood, glue and rim together, at every frequency
     behind: float = 1.0 / 3.0  # length of a string behind the bridge, in parts of the speaking one
     behind_m: tuple[float, float] = (0.06, 0.30)  # but no shorter and no longer than this
+    pins_in_m: float = 0.03  # and its hitch pin at least so far inside the edge of the wood
     steel_pa: float = 202.0e9  # Young's modulus of the strings, the engine's
     springs_to_hz: float = 3000.0  # the modes up to here are mixed by the springs behind the bridge
     mics: tuple[MicSpec, ...] = DEFAULT_MICS
@@ -376,7 +379,8 @@ def make_table(
     piano = Piano(spec.piano)
     face = grid(piano.panel().outline_m)
     length_m, tension_n = piano.pulls()
-    behind_m = np.clip(spec.behind * length_m, *spec.behind_m)
+    room_m = piano.room_m() - spec.pins_in_m
+    behind_m = np.clip(np.minimum(spec.behind * length_m, room_m), *spec.behind_m)
     board = piano.soundboard(
         spec.mesh.along_m,
         spec.mesh.across_m,
