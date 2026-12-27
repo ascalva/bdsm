@@ -192,6 +192,85 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The tunings in the plug-in, and a piano that is in tune on its soundboard (ADR-0013) — PR #NNN
+
+Until now only a scene could ask for a tuning. In BDSM Piano you can now choose one while it plays, and the project keeps it.
+
+**What you can do** (the window's column "TUNING"):
+- *A4* from 380 to 480 Hz, by hand or from a list of the usual ones; eight *temperaments*, each on any key; the *stretch* of the octaves, from none to
+  twice what these strings ask for. A new project starts as the piano was: 440 Hz, equal, no stretch.
+- *A scale of your own* from a `.scl` file, and a map of the keys from a `.kbm`. The project keeps their texts, so the files may go afterwards.
+- A change is heard about half a second later on the simplified soundboard, and some two seconds later on the live one (four to five while the Mac was
+  busy with other work). Until then the old piano plays on. Then what rings fades out in 30 ms and the new one takes over. If you choose something else
+  meanwhile, only the last choice is made.
+- A scale that lies farther than 300 cents from what the strings are made for is refused, and the window says which key lies how far away. A switch
+  pulls the strings there all the same. Keys whose strings could not follow that far are silent, and the window names them.
+
+**How** (`plugin/piano/`, `plugin/common/`, `core/include/bdsm/`):
+- *`engine/grand_piano.hpp`*: a piano takes a tuning before it is built, and another piano may take its place while it plays. The audio thread is asked
+  to leave the old one; it fades it out, and answers. Then the two change places, which takes about half a millisecond.
+- *`tuning_maker.hpp`*: the thread that builds the other piano. If the host sends no blocks it makes the change by itself after a second.
+- *`tuning_setup.*`, `tuning_strip.*`*: what a project keeps, what it means for the 88 keys, and the controls.
+- *`block_gate.hpp`*: keeps a host's blocks out while the instance is rebuilt. JUCE has a lock for that, but its wrapper for Audio Units also prepares
+  the plug-in with that lock in hand, when a host turns to rendering offline. If the plug-in was just rebuilding itself for another soundboard, both
+  waited for each other for ever. Now nobody waits for JUCE's lock.
+
+**In tune on its soundboard** (`assemblies/bridge_pull.hpp`). Every string used to be tuned as if its ends were held. But the bridge gives way a little,
+and so a key sounds up to 3.5 cents beside its strings' pitch, one flat and the next sharp, by where the board's next strong mode lies. A tuner hears
+that and turns the pin until the key is right. The engine now does the same for a computed board, from the board's own modes, in 0.15 s. Heard on the
+Steinway B's board, all 88 keys struck alone at 440 Hz, in cents beside the pitch that they should have:
+
+| | median key | 95% of the keys | worst key |
+| --- | --- | --- | --- |
+| tuned by the strings alone | 0.44 | 2.64 | 3.54 (A7) |
+| tuned as it sounds | 0.16 | 0.62 | 0.90 (Eb5) |
+
+On the simplified soundboard nothing changes. In a scale far from what the strings are made for, a string may be at the end of its reach and cannot
+follow. Such a key keeps its strings' pitch; at first the whole piano was refused then. Of 19 equal scales with 5 to 96 steps to the octave, at 44.1 and
+48 kHz, all are built, and what is left of the pull is at most 0.01 cent, but for three keys at the end of their reach.
+
+**Played live, a tuning every 8 seconds** (the plug-in on the Steinway B's board with its four microphones, a dense performance, blocks of 256 samples,
+4 + 3 threads, 60 s, on a busy Mac): with no change none of 10,688 buffers was late. With the changes six were, each of them the new piano's first: it went
+into its blocks of 16 samples there, on one thread. Now that is done before the new piano is handed over, and its first buffer takes no more work than any
+other (275 to 282 million instructions, the next one 277 to 281). The same run with this mend, and one with rests in which the piano falls asleep, are
+still to come; their numbers will stand here.
+
+**No late buffer when the piano falls asleep, wakes or is reset.** When nothing of it can be heard any longer, a piano goes to rest, and the next
+note wakes it. On the live soundboard either took the audio thread longer than a buffer of 256 samples has left over: a crackle some 10 to 20 s after
+the last key was up, and one more with the next note. A reset, which some hosts ask for whenever they stop, took a sixth of a second. Nearly all of it
+was adding up zeros. On the Steinway B's board, one thread, the least of 3 to 24 times:
+
+| | before | after |
+| --- | --- | --- |
+| it falls asleep (with the 32 samples in which it does) | 3.9 ms | 0.8 ms |
+| a note wakes it, at the worst place in a control tick | 5.3 ms | 0.9 ms |
+| all sound off while it rings | 7.3 ms | 1.3 ms |
+| a reset | 152 ms | 0.1 ms |
+| for comparison: 32 samples while it rings | 2.2 ms | 2.2 ms |
+
+What one hears is the same to the last bit: 80 s of notes, pedals, rests, all sound off and resets at drawn samples give the same bytes before and
+after, on both boards.
+
+**For the window:** `Piano::partial_energies()` says how much energy each partial of a key holds; the sheet "strings and tuning" draws it.
+
+**A fresh look** by an agent which had not written the plug-in's part found seven faults, all mended, with tests:
+- a scale with very many steps to the octave could leave the instrument silent: the lowest strings, pulled up by three octaves, cannot be built;
+- a host's reset during a change could have crashed it;
+- some positions of the stretch came back from a project off by their last digit; a comma in "440,5" was passed over; the mouse's wheel built a new
+  piano at every step; after a failure the same file did nothing; and one test could fail by chance.
+
+**Tests:** new are those of a piano that takes another's place (`test_grand_change`, 11 cases), of the bridge's pull (`test_bridge_pull`, 8), of the gate
+(`test_block_gate`, 4) and of the plug-in's tunings (`test_plugin_tuning`, 14); nine other files have new cases. Everything that touches the last
+changes passes in the core (twelve programs), and in the plug-in all 57 cases without threads. Of its 41 with threads 40 passed; the other one counts what
+the audio thread asks of the system, found 20 calls on a Mac at work with other things, and has a better form in this pull request. ThreadSanitizer has
+nothing to say. The whole suites run on the branch that joins this with the window's new sheet; their numbers stand in the pull request.
+
+**To listen to:** `artifacts/bridge-pulls/bach_wide_strings_then_as_it_sounds.wav`: the same 19 s of Bach on the Steinway B's board, first tuned by the
+strings alone, then as it sounds, with one second of nothing between.
+
+**Left for later:** a change of tuning under which the notes ring on, strings that are made for a scale far from theirs, and MTS-ESP (a library that would
+let another program say the tuning; a dependency, so your decision).
+
 ### The microphones of the computed board: its bent outline, and the air solved exactly up to 4.7 kHz (ADR-0007, 13.10) — PR #124
 
 On 26 December you chose the soundboard that is computed from its shape and its wood, on the 27th the one with crown and steel. Its microphones are the same ones, but the two files that they are made from have to be made another way: this board has an outline of its own, and it moves in waves that are shorter than the air's.
