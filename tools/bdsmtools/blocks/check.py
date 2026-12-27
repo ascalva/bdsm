@@ -73,10 +73,10 @@ import numpy as np
 
 from bdsmtools.analysis import live_board_check as limits
 from bdsmtools.analysis.live_board_check import Board, ModalBoard, Partials, Verdict
-from bdsmtools.blocks.closing import piano_of
 from bdsmtools.blocks.courses import BUMP, EDGE_SWING, MEAN, SWING, K
 from bdsmtools.blocks.play import ears_of
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, stepped_board
+from bdsmtools.blocks.strings import piano_of
 from bdsmtools.blocks.table import MOST, from_table, made_from
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.live_board import AXES, LOWEST_NOTE

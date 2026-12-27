@@ -389,7 +389,7 @@ def _digest(raw: bytes) -> str:
 
 
 def strings_digest(z: np.ndarray) -> str:
-    """One number for how the strings answer (closing.answers_of_strings). In single precision, so
+    """One number for how the strings answer (strings.py). In single precision, so
     that it does not change with the last digits, in which two machines may differ."""
     return _digest(np.ascontiguousarray(z, dtype="<f4").tobytes())
 
