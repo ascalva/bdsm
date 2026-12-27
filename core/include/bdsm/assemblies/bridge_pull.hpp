@@ -40,6 +40,10 @@
 // The pull is that of the strings as they are left, not as they were found: a few cents further on the board
 // answers a little otherwise. So tune_on_board looks again at the strings that it has moved, kRounds times.
 //
+// A string that a scale has already taken to the end of its reach may not follow: one with hardly any tension
+// left goes no lower, and one that is pulled up by three octaves goes no higher (piano_tuning.hpp). Its key
+// then stays as its strings are tuned, a few cents beside, rather than not to sound at all.
+//
 // The formula is a first order, for a bridge that moves little beside the string. Where the partial of a key
 // lies on a strong mode of the board, the two share their motion and there is no single frequency; the
 // formula is then off by some cents, in partial 1 of a few bass keys mostly, which hardly count for the
@@ -76,7 +80,7 @@ struct BridgePull {
   static constexpr double kMostCents = 50.0;
 
   /// How far beside its strings' own pitch each key sounds [cent], A0 first: below 0 it is flat. 0 for a key
-  /// that is left out.
+  /// that is left out, and from tune_on_board for one that it had to leave as it was.
   double cents[kKeys] = {};
 };
 
@@ -95,7 +99,8 @@ struct BridgePull {
 
 /// Set the strings of every key so that the key sounds on this board at the pitch that its strings have now
 /// by themselves; `pull` says what was taken out. Once, after tune_piano or on a piano as it was described:
-/// a second time would take it out again. Refuses what bridge_pull does.
+/// a second time would take it out again. A key whose strings cannot follow stays as it was, with a pull of
+/// 0. Refuses what bridge_pull does.
 [[nodiscard]] Status tune_on_board(PianoSpec& spec, const LiveBoard& board, BridgePull& pull) noexcept;
 /// The same on a full board.
 [[nodiscard]] Status tune_on_board(PianoSpec& spec, const FullBoard& board, BridgePull& pull) noexcept;

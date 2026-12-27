@@ -27,6 +27,7 @@
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_strings.hpp"
+#include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/resonators/mode_design.hpp"
 #include "bdsm/resonators/string_modes.hpp"
 #include "bdsm/rt/arena.hpp"
@@ -375,6 +376,53 @@ TEST_CASE("Bridge pull: a bridge that does not move", "[bridge_pull]") {
   REQUIRE(bdsm::tune_on_board(*spec, held.live, pull) == Status::ok);
   for (const double cents : pull.cents) CHECK(cents == 0.0);
   CHECK(std::memcmp(spec.get(), asked.get(), sizeof(PianoSpec)) == 0);
+}
+
+TEST_CASE("Bridge pull: a string at the end of its reach keeps its pitch", "[bridge_pull]") {
+  int stayed = 0, followed = 0;
+  for (const int note : kNotes) {
+    const auto asked = piano();
+    StringKeySpec& key = asked->keys[key_of(note)].key;
+    const StringKeySpec made = key;
+    // Its strings so many cents beside the pitch that they were made for.
+    const auto go = [&](double by) {
+      for (int j = 0; j < StringKeySpec::kMaxUnison; ++j) {
+        const double f1_hz = bdsm::string_mode_freq(made.strings[j], 1) * std::exp2(by / 1200.0);
+        key.strings[j].tension_n = bdsm::string_tension_for_f1(made.strings[j], f1_hz);
+      }
+    };
+    for (const double side : {-12000.0, 12000.0}) {
+      // The last pitch on this side at which the engine can still build the key, to a millionth of a cent.
+      double good = 0.0, beyond = side;
+      while (std::fabs(beyond - good) > 1e-6) {
+        const double half = 0.5 * (good + beyond);
+        go(half);
+        (bdsm::key_can_sound(key, kFs) ? good : beyond) = half;
+      }
+      go(good);
+
+      auto spec = std::make_unique<PianoSpec>(*asked);
+      BridgePull there, taken;
+      REQUIRE(bdsm::bridge_pull(*asked, board(), there) == Status::ok);
+      REQUIRE(bdsm::tune_on_board(*spec, board(), taken) == Status::ok);
+      const int k = key_of(note);
+      INFO("note " << note << ", " << good << " cent from its pitch: pulled by " << there.cents[k]);
+      CHECK(alike_but_for_tensions(*spec, *asked));
+      CHECK(bdsm::key_can_sound(spec->keys[k].key, kFs));
+      if (there.cents[k] * side < 0.0) {  // to make up for it the strings would have to go farther
+        CHECK(taken.cents[k] == 0.0);
+        CHECK(std::memcmp(&spec->keys[k].key, &key, sizeof key) == 0);
+        ++stayed;
+      } else {
+        CHECK(taken.cents[k] != 0.0);
+        ++followed;
+      }
+      for (const int other : kNotes)  // the piano's other keys have what they need all the same
+        if (other != note) CHECK(taken.cents[key_of(other)] != 0.0);
+    }
+  }
+  CHECK(stayed >= 12);  // else the board is one that says little here
+  CHECK(followed >= 3);
 }
 
 TEST_CASE("Bridge pull: what is refused leaves everything as it was", "[bridge_pull]") {

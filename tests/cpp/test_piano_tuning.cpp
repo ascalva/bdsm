@@ -440,6 +440,12 @@ TEST_CASE("a string that is pulled too far is left out", "[tuning][piano]") {
       }
       CHECK(spec->keys[i].present == each);
       CHECK(std::isnan(tuned.hz[i]) == !each);
+      // key_can_sound says the same of the key at those tensions, whether it is in the piano or not.
+      StringKeySpec moved = key;
+      const double f1_hz = tuning.pitches.hz[kLow + i] * std::exp2(-mean / 1200.0);
+      for (StringPhysics& string : moved.strings)
+        string.tension_n = bdsm::string_tension_for_f1(string, f1_hz);
+      CHECK(bdsm::key_can_sound(moved, fs) == each);
       out += each ? 0 : 1;
     }
     CHECK((out > 0) == some_out);

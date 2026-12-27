@@ -105,6 +105,12 @@ struct TunedPiano {
 [[nodiscard]] Status piano_stretch(const PianoSpec& spec, const StretchRule& rule,
                                    StretchCurve& curve) noexcept;
 
+/// Whether the engine can build all strings of this key, each with its own offset in the unison, at sample
+/// rate fs [Hz]: each is taut, has a first partial for which the rate leaves room, and some mass left at its
+/// end (the overview's two ends of how far a string can go). Plan time, a tenth of a millisecond for a wound
+/// string.
+[[nodiscard]] bool key_can_sound(const StringKeySpec& key, double fs) noexcept;
+
 /// Tune every string of a piano: its keys' strings get their tensions and the keys their `substeps`, and a
 /// key that has no pitch, or one that its strings cannot have, is left out (`present` false). A key that was
 /// left out stays so: start from the piano's own spec, not from one that another scale has gone over.

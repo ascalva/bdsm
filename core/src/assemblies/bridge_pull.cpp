@@ -1,8 +1,8 @@
 // -- Assemblies / Bridge pull (implementation): the board's give under each key, and the strings set by it --
 // OBJECT:    bridge_pull.hpp's functions, over two views of a board: what they need of a live one and of a
 //            full one is the same, each mode's step and how much it moves the strings of a key.
-// INVARIANT: all keys are done before the first string is touched, so a refusal has changed nothing; the
-//            board is only read.
+// INVARIANT: every key's pull is known before the first string is touched, and nothing is refused after that,
+//            so a refusal has changed nothing; the board is only read.
 // ENFORCED:  test: test_bridge_pull.cpp (bridge_pull.hpp says what for).
 // SEE:       bridge_pull.hpp (the formula and what its letters mean).
 
@@ -11,9 +11,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <span>
 
+#include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/fp.hpp"
 #include "bdsm/resonators/mode_design.hpp"
 #include "bdsm/resonators/string_modes.hpp"
@@ -115,8 +117,8 @@ double give(const Ground& ground, double hz) noexcept {
   return im / (2.0 * std::numbers::pi * hz);
 }
 
-/// By how much the bridge pulls this string's key [cent]: each partial's pull, and their mean by weight. NaN
-/// for a string that has no first partial.
+/// By how much the bridge pulls this string's key [cent]: each partial's pull, and their mean by weight, no
+/// more than kMostCents. NaN for a string that has no first partial.
 double pull_of(const StringPhysics& string, const Ground& ground) noexcept {
   double sum = 0.0, weights = 0.0;
   for (int n = 1; n <= BridgePull::kPartials; ++n) {
@@ -129,14 +131,9 @@ double pull_of(const StringPhysics& string, const Ground& ground) noexcept {
     const double weight = pitch_weight(n, partial.freq_hz);
     sum += weight * cents, weights += weight;
   }
-  return sum / weights;
-}
-
-/// The same string so many cents higher or lower.
-StringPhysics moved(const StringPhysics& string, double cents) noexcept {
-  StringPhysics other = string;
-  other.tension_n = string_tension_for_f1(string, string_mode_freq(string, 1) * std::exp2(cents / 1200.0));
-  return other;
+  const double cents = sum / weights;
+  if (!std::isfinite(cents)) return std::numeric_limits<double>::quiet_NaN();
+  return std::clamp(cents, -BridgePull::kMostCents, BridgePull::kMostCents);
 }
 
 /// The one string that stands for a key's: its first, at the pitch around which they lie.
@@ -180,22 +177,30 @@ Status find_pulls(const PianoSpec& spec, const View& board, int rounds, BridgePu
     const Ground ground{step, share, spec.fs};
     const StringPhysics string = middle_string(key);
     double cents = pull_of(string, ground);
-    for (int i = 0; i < rounds; ++i) cents = pull_of(moved(string, -cents), ground);
-    if (!std::isfinite(cents)) return Status::invalid_argument;
-    found.cents[k] = std::clamp(cents, -BridgePull::kMostCents, BridgePull::kMostCents);
+    if (!std::isfinite(cents)) return Status::invalid_argument;  // the string as it is has no pitch
+    // From here on a NaN says that the string has no pitch where it would have to go. It passes through every
+    // further round, and tune_on() then finds that the key cannot sound there.
+    for (int i = 0; i < rounds; ++i) cents = pull_of(string_detuned(string, -cents), ground);
+    found.cents[k] = cents;
   }
   pull = found;
   return Status::ok;
 }
 
-/// The pulls, and then the pins.
+/// The pulls, and then the pins. A key whose strings cannot follow keeps the pitch that they have.
 template <class View>
 Status tune_on(PianoSpec& spec, const View& board, BridgePull& pull) noexcept {
   BridgePull found;
   if (const Status s = find_pulls(spec, board, BridgePull::kRounds, found); s != Status::ok) return s;
-  for (int k = 0; k < kKeys; ++k)
-    if (spec.keys[k].present && found.cents[k] != 0.0)
-      for (StringPhysics& string : spec.keys[k].key.strings) string = moved(string, -found.cents[k]);
+  for (int k = 0; k < kKeys; ++k) {
+    if (!spec.keys[k].present || found.cents[k] == 0.0) continue;
+    StringKeySpec key = spec.keys[k].key;
+    for (StringPhysics& string : key.strings) string = string_detuned(string, -found.cents[k]);
+    if (key_can_sound(key, spec.fs))
+      spec.keys[k].key = key;
+    else
+      found.cents[k] = 0.0;
+  }
   pull = found;
   return Status::ok;
 }

@@ -109,6 +109,13 @@ KeyTensions key_tensions(const StringKeySpec& key, double hz, double fs, bool fa
 
 }  // namespace
 
+/// Nobody knows here how far they have gone, so the mass at the end is asked for each time.
+bool key_can_sound(const StringKeySpec& key, double fs) noexcept {
+  for (int j = 0; j < key.unison; ++j)
+    if (!can_sound(string_detuned(key.strings[j], key.detune_cents[j]), fs, true)) return false;
+  return true;
+}
+
 /// Each bound is written so that a NaN fails it, but for the pitches, where a NaN is a key without one.
 const char* invalid_field(const PianoTuning& tuning) noexcept {
   for (const double hz : tuning.pitches.hz)
