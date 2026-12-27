@@ -171,8 +171,10 @@ differences that can be heard:
 
 One thing does not fit into two curves. A diaphragm 26 mm wide averages over short waves, so that a published plot has
 it 17 dB down at 60° to the side at 16 kHz. For this the program needs the field at seven points of the diaphragm
-instead of one, which comes with free placement (M4b). Until then the large condenser is too bright from the side
-above 10 kHz.
+instead of one, which comes with free placement (M4b). Until then the large condenser is too bright for sound that
+arrives along its diaphragm. The averaging that is left out would take away 1 dB there at 4 kHz, 3 dB at 7 and 7 dB at
+10. (Corrected on 2026-12-27; it said "above 10 kHz" here. Between 2 and 10 kHz the side of the large condenser has been
+compared with published values for the cardioid only, and with the widest curve of three.)
 
 There are eight kinds, named by what they are instead of by brands.
 
@@ -675,6 +677,12 @@ microphones that can be moved while one plays, with their kinds and patterns, be
 moved microphone is heard at once is in section 13. The rest stays where it was:
 the other four microphones, the four states of the lid and the outputs of their own in M4, any angle of the lid in M4b.
 What follows is the plan as it was accepted on 2026-12-23.
+
+**Note, 2026-12-27.** The kinds of 2.3 are curves drawn through published plots. Once the full piano of M3 is in, they
+are to follow from the dimensions of real capsules instead: the diaphragm and its tension, the gap behind it, the holes
+and the chamber of the backplate, the rear opening, and the body. This gets a design of its own before any code, and it
+comes before the rest of what is listed here for M4. What has been solved for the air and the board stays as it is,
+because a kind enters only when the table of a microphone is built.
 
 At M3 nothing changes. The two microphones of today keep their pair of weights per mode (ADR-0004, question 4).
 
