@@ -804,7 +804,7 @@ bool paced_from_here(int workers, int period, int blocks, int round, Report& rep
   bool realtime = false;
   auto pool = start_realtime(workers, period_s, realtime);
   if (!pool) return false;
-  bdsmtest::RunGuard guard("bdsm_pool_bench", blocks * period_s);  // its thread is to be an ordinary one
+  bdsmtest::RunGuard guard("bdsm_pool_bench", period_s);  // its thread is to be an ordinary one
   const bool granted = realtime && take_class(audio_class(period_s));
   const std::string c = std::to_string(period) + " samples, W = " + std::to_string(workers) +
                         (granted    ? ""

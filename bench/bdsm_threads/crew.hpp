@@ -397,16 +397,15 @@ class Crew {
     if (beside_ != nullptr) beside_->open(blocks);
     bool ok = false;
     {
-      bdsmtest::RunGuard end("bdsm_threads", (blocks + kWarmBlocks) * period_s_);
+      bdsmtest::RunGuard end("bdsm_threads", period_s_);
       std::thread caller([&] { ok = paced(blocks, work, log, end); });
       caller.join();
+      // Every worker out of the last block's jobs: its note is written. Still under guard: a wait too.
+      team_.pool().quiesce();
+      if (beside_ != nullptr) beside_->pool().quiesce();
     }
-    team_.pool().quiesce();  // every worker out of the last block's jobs: its note is written
     log.where = placement(team_.tracks(), team_.participants(), log.blocks);
-    if (beside_ != nullptr) {
-      beside_->pool().quiesce();
-      log.apart = apart(beside_->tracks(), beside_->participants() - 1, log.blocks);
-    }
+    if (beside_ != nullptr) log.apart = apart(beside_->tracks(), beside_->participants() - 1, log.blocks);
     if (ok && !(team_.grouped() && (beside_ == nullptr || beside_->grouped()))) {
       fault_ = "a worker was outside its workgroup";
       ok = false;

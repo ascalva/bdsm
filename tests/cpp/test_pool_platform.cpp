@@ -785,10 +785,11 @@ TEST_CASE("fork guard: a child of fork() reads the epoch one more, and its paren
 // ===========================================================================================================
 
 // Claim: a program under the run guard ends by itself, each time with the status that says why: at a block
-// that is late by more than a tenth of a second, at a run that is over its time, and at a block that does not
-// end; and it goes on while its blocks are in time, or late by a little less. Method: a child for each,
-// forked from this process of one thread, whose words go nowhere. The run over its time was planned to last
-// for 30 s less than nothing, so that the half minute it may be behind leaves it no time at all.
+// that is late by more than a tenth of a second, at the one with which all so far have taken half a minute
+// longer than they play, wherever in the run that is, and at a block that does not end; and it goes on while
+// its blocks are in time, or late by a little less. Method: a child for each, forked from this process of one
+// thread, whose words go nowhere. Nobody waits for half a minute: the blocks of the late run play for 10 s
+// less than nothing each, so that the third one is the one too many.
 TEST_CASE("run guard: a program that is far behind ends by itself", "[run_guard][fork][tsan]") {
   using bdsmtest::RunGuard;
   const auto status_of = [](void (*program)()) {
@@ -803,19 +804,23 @@ TEST_CASE("run guard: a program that is far behind ends by itself", "[run_guard]
     return wait_child(pid);
   };
   CHECK(status_of([] {
-          RunGuard guard("a test", 1.0);
+          RunGuard guard("a test", 2.5e-3);
           for (int b = 0; b < 100; ++b) guard.block(b % 2 == 0 ? -1.0 : 0.999 * RunGuard::kLateS);
         }) == 0);
   CHECK(status_of([] {
-          RunGuard guard("a test", 1.0);
+          RunGuard guard("a test", 2.5e-3);
           guard.block(1.001 * RunGuard::kLateS);
         }) == RunGuard::kLateStatus);
   CHECK(status_of([] {
-          RunGuard guard("a test", -RunGuard::kBehindS);
-          guard.block(0.0);
+          RunGuard guard("a test", -RunGuard::kBehindS / 3.0);
+          for (int b = 0; b < 2; ++b) guard.block(0.0);
+        }) == 0);
+  CHECK(status_of([] {
+          RunGuard guard("a test", -RunGuard::kBehindS / 3.0);
+          for (int b = 0; b < 3; ++b) guard.block(0.0);
         }) == RunGuard::kLateStatus);
   CHECK(status_of([] {
-          RunGuard guard("a test", 1.0);
+          RunGuard guard("a test", 2.5e-3);
           guard.block(0.0);
           for (;;) pause();
         }) == 3);
