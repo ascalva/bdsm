@@ -15,8 +15,8 @@
 //
 //   "microphones": {
 //     "travel": "nearest first",            or "real", "aligned"
-//     "linked": [true, true],               the pairs a and b: whether a hand in the window has the two at
-//     once "a1": {"place_m": [0.45, 0.65, 0.28], in the piano's frame (mic_rig.hpp)
+//     "linked": [true, true],               whether a hand has both of a pair at once: a, b
+//     "a1": {"place_m": [0.02, 0.58, 0.28], in the piano's frame (mic_rig.hpp)
 //            "aim": [0.0, 0.0, -1.0],       the way it points, of any length but zero
 //            "kind": "small omni",          or another of kMicKindNames
 //            "pressure": 1.0,               for the kind "ideal": 1 an omni, 0.5 a cardioid, 0 a figure-8

@@ -46,7 +46,6 @@ core/include/bdsm/version.hpp
 core/src/assemblies/board_standin.cpp
 core/src/assemblies/case_bank.cpp
 core/src/assemblies/dampers.cpp
-core/src/assemblies/piano_spec.cpp
 core/src/assemblies/piano_tables.cpp
 core/src/assemblies/substep_table.cpp
 core/src/assemblies/synthetic_board.cpp
@@ -169,9 +168,7 @@ tests/embedded/firmware_job.cpp
 tests/embedded/firmware_multi.cpp
 tests/embedded/firmware_smoke.cpp
 
-tests/plugin/plugin_test_util.hpp
 tests/plugin/test_main.cpp
-tests/plugin/test_plugin.cpp
 tests/plugin/vst3_bus_info.cpp
 
 tests/python/test_bdsmcore_bindings.py

@@ -60,6 +60,18 @@
 
 namespace bdsm::plugin::piano {
 
+/// The soundboard that the microphones hear, for a window.
+struct BoardShape {
+  /// The corners of its outline one after the other, x and y in the piano's frame [m]; none for a board that
+  /// fills its rectangle, or while no microphones play.
+  std::vector<juce::Point<double>> outline;
+  /// What the listed places need to know of the piano (mic_rig.hpp).
+  engine::PianoPlan plan = engine::kSteinwayB;
+
+  /// Whether nothing differs.
+  friend bool operator==(const BoardShape&, const BoardShape&) = default;
+};
+
 /// The processor with the whole piano in it, on the soundboard that the project asks for (above).
 class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
  public:
@@ -85,6 +97,9 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// The nearest place to `place` at which a microphone may be; the same place while there is nobody to ask.
   /// Any thread but the audio thread.
   [[nodiscard]] output::Vec3 allowed(output::Vec3 place);
+  /// The board that the microphones hear, or a BoardShape that says nothing while there are none; nothing
+  /// while a prepare is under way. Any thread but the audio thread.
+  [[nodiscard]] std::optional<BoardShape> shape();
   /// What plays, and why not more: a line for a window. Any thread but the audio thread.
   [[nodiscard]] std::string what_plays() const;
   /// The piano's own window (piano_editor.hpp).

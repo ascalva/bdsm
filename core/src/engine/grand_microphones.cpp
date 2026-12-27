@@ -172,6 +172,26 @@ void GrandMicrophones::find_case() noexcept {
   }
 }
 
+/// Only a board that is computed from a piano's plan has an outline, and on all of these the hammers strike
+/// along its front edge. Half-way along it, a line across the board leaves it for the last time at the open
+/// side.
+PianoPlan GrandMicrophones::plan() const noexcept {
+  PianoPlan p = kPlate;
+  p.long_m = builder_.long_m(), p.wide_m = p.side_m = builder_.wide_m();
+  const TableArray corner = builder_.outline_m();
+  if (corner.rows < 3) return p;
+  p.strike_m = kSteinwayB.strike_m, p.side_m = 0.0;
+  const double half = 0.5 * p.long_m;
+  for (std::size_t i = 0; i < corner.rows; ++i) {
+    const std::size_t j = i + 1 < corner.rows ? i + 1 : 0;
+    const double x0 = corner.number(i, 0), x1 = corner.number(j, 0);
+    if ((x0 < half) == (x1 < half)) continue;
+    const double part = (half - x0) / (x1 - x0);
+    p.side_m = std::fmax(p.side_m, corner.number(i, 1) + part * (corner.number(j, 1) - corner.number(i, 1)));
+  }
+  return p;
+}
+
 /// The filters' job lets go of the threads, and the piano of the filters.
 void GrandMicrophones::leave() noexcept {
   if (piano_ != nullptr) mics_.leave(*piano_);

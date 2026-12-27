@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
+#include <utility>
 
 #include "piano_plugin.hpp"
 #include "state.hpp"
@@ -170,6 +172,10 @@ void PianoEditor::choose(int mic) {
 /// What a project that is loaded, a prepare or the helpers have changed.
 void PianoEditor::look() {
   if (const MicSetup now = processor_.mics(); !(now == setup_)) show(now);
+  if (std::optional<BoardShape> board = processor_.shape(); board) {
+    for (const auto& strip : strips_) strip->show_plan(board->plan);
+    view_.show_outline(std::move(board->outline));  // each keeps to itself whether that is news
+  }
   const bool plays = processor_.has_mics();
   view_.show_playing(plays);
   for (int m = 0; m < engine::MicRig::kMics; ++m) {

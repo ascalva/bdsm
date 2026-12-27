@@ -24,9 +24,9 @@ namespace bdsmtest {
 /// The files (the overview): the small piano of mic_files_fixture.hpp, with the 34 points of a MadeLive and a
 /// random share for each of them in the 48 patterns. A pattern moves the points of one run.
 struct MicBytes {
-  /// For the live board whose table's file is `live`.
-  explicit MicBytes(const std::vector<std::byte>& live) {
-    mic_fixture::MadeFiles made;
+  /// For the live board whose table's file is `live`. `bent`: of the piano whose board has a bent side.
+  explicit MicBytes(const std::vector<std::byte>& live, bool bent = false) {
+    mic_fixture::MadeFiles made(61, bent);
     std::mt19937 rng(23);
     std::normal_distribution<double> d;
     const auto of_run = [this](int p, std::size_t k) { return p >= run[k] && p < run[k + 1]; };

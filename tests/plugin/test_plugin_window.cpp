@@ -331,6 +331,15 @@ TEST_CASE("window: a strip's switches and menus", "[grand][window]") {
   CHECK(mics().stand(0).at.place == place_at(MicSpot::tail, 0).place);
   CHECK(mics().stand(1).at.place == place_at(MicSpot::under, 1).place);
 
+  // On another piano the same words mean other places: for a microphone that stood at a listed place of the
+  // last one the menu has no name any more, and it leads to the new one's.
+  constexpr bdsm::engine::PianoPlan kLonger{2.09, 1.44, 0.02, 0.94};
+  a_left.show_plan(kLonger);
+  CHECK(spot.getSelectedItemIndex() == -1);
+  spot.setSelectedItemIndex(static_cast<int>(MicSpot::tail), juce::sendNotificationSync);
+  CHECK(mics().stand(0).at.place == place_at(MicSpot::tail, 0, kLonger).place);
+  CHECK_FALSE(mics().stand(0).at.place == place_at(MicSpot::tail, 0).place);
+
   child<juce::TextButton>(a_left, "Solo").setToggleState(true, juce::sendNotificationSync);
   child<juce::TextButton>(b_right, "Polarity").setToggleState(true, juce::sendNotificationSync);
   CHECK(mics().stand(0).solo);

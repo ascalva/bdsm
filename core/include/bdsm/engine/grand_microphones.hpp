@@ -157,6 +157,11 @@ class GrandMicrophones {
   bool shown(int mic, output::MicHeard& to) noexcept { return shown_[at(mic)].take(to); }
   /// The nearest place to `place` at which a microphone may be. Any thread.
   [[nodiscard]] output::Vec3 allowed(output::Vec3 place) const noexcept { return placer_.allowed(place); }
+  /// The corners of the soundboard's outline in the piano's frame, x and y of each in a row [m]; none for a
+  /// board that fills its rectangle. They lie in the board's file. Any thread.
+  [[nodiscard]] TableArray outline_m() const noexcept { return builder_.outline_m(); }
+  /// What the listed places need to know of this piano. Any thread.
+  [[nodiscard]] PianoPlan plan() const noexcept;
   /// A helper's next piece of work (MicPlacer::work), with scratch_bytes() of its own at a multiple of 64.
   /// Any number of threads, but not the audio thread.
   Placer::Work work(std::byte* scratch) noexcept { return placer_.work(scratch); }

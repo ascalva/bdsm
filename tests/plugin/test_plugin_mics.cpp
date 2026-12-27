@@ -190,6 +190,32 @@ TEST_CASE("BDSM Piano's microphones: a host hears them", "[plugin][grand][mics]"
   CHECK(same_sound(played(*p), alone_with(other_setup().rig)));
 }
 
+// Claim: a window learns the outline and the measures of the board that the microphones hear, corner by
+// corner, and goes back to the usual piano when there are no microphones. Method: files of the small piano
+// whose board has a bent side.
+TEST_CASE("BDSM Piano's microphones: the board's shape for a window", "[plugin][grand][mics]") {
+  using bdsm::plugin::piano::BoardShape;
+  SettingsFile settings;
+  settings.write("off");
+  const BoardFile board;
+  const Folder folder;
+  const mic_fixture::MadeWalls bent = mic_fixture::bent_piano();
+  folder.write_pair("bent", MicBytes(made_board(), true));
+  const auto p = with_folder(settings, board, folder);
+  CHECK(p->shape() == BoardShape{});
+  p->prepareToPlay(kRate, kBlock);
+  REQUIRE(p->has_mics());
+  const std::optional<BoardShape> shape = p->shape();
+  REQUIRE(shape.has_value());
+  REQUIRE(2 * shape->outline.size() == bent.line.size());
+  for (std::size_t i = 0; i < shape->outline.size(); ++i)
+    CHECK((shape->outline[i].x == bent.line[2 * i] && shape->outline[i].y == bent.line[2 * i + 1]));
+  CHECK((shape->plan.long_m == 2.10 && shape->plan.strike_m == bdsm::engine::kSteinwayB.strike_m));
+  set_plain(param(*p, "soundboard"), 0.0F);
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(p->shape() == BoardShape{});
+}
+
 // Claim: where the files cannot be had the live board's own two microphones play, and the log says what is
 // missing, once; a later prepare finds files that have come. Method: no folder, an empty one, one file
 // without the other, a pair for another board, the right ones; the environment's folder.
