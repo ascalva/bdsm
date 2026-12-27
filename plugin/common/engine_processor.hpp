@@ -251,9 +251,9 @@ class EngineProcessor : public juce::AudioProcessor {
   virtual Status bind_engine(PluginPool::Realtime& pool, PluginPool::Realtime* ahead) noexcept = 0;
   virtual Status bind_engine(PluginPool::Offline& pool, PluginPool::Offline* ahead) noexcept = 0;
 
-  /// Before each prepare that is not on a real-time thread: the engine told what to build itself from, by the
-  /// parameters that say so (the overview). It may read files. What the log should hear of it; empty:
-  /// nothing.
+  /// Before each prepare that is not on a real-time thread, nor at a rate that no engine takes: the engine
+  /// told what to build itself from, by the parameters that say so (the overview). It may read files, and let
+  /// go of those that the engine had until now. What the log should hear of it; empty: nothing.
   virtual std::string choose_plan() { return {}; }
   /// The engine has refused to be prepared like that. If it has been told something simpler instead, and is
   /// to be prepared once more: what the log should hear of it; empty: there is nothing simpler. Asked again
