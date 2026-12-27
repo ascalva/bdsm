@@ -48,7 +48,7 @@ import numpy as np
 
 from .keyboard import message
 from .overrides import apply_overrides, apply_string_overrides
-from .piano_scene import piano_config
+from .piano_scene import OCTAVES, TONICS, piano_config
 from .scene import SceneError, SceneEvent, frame_index
 
 STRETCH_S = 0.1  # one Piano.render call: about a third of a second of work
@@ -133,6 +133,82 @@ def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
             apply(key, one, path)
 
 
+def _listed(keys: list[int]) -> str:
+    """MIDI notes in a row, for a sentence."""
+    return ", ".join(map(str, keys))
+
+
+def _tune(spec: Any, tuning: dict[str, Any] | None) -> None:
+    """The strings' tensions, by the scene's tuning; without one they stay as the piano's tables and
+    the scene's strings have them. Says on stderr which keys are left out, and which strings bear
+    more than a real wire should."""
+    import bdsmcore
+
+    if tuning is None:
+        return
+    where = "$.assembly.tuning"
+
+    def text_of(name: str) -> bytes:
+        if "file" in tuning[name]:
+            raise SceneError(f"{where}.{name}.file: only load_scene reads a scene's files")
+        return tuning[name]["text"].encode("utf-8")
+
+    if "scale" in tuning or "key_map" in tuning:
+        try:
+            equal = [100.0 * step for step in range(1, 13)]
+            cents = bdsmcore.read_scl(text_of("scale")) if "scale" in tuning else equal
+            key_map = bdsmcore.KeyMap()  # the scale begins on middle C, at 261.63 Hz
+            if "key_map" in tuning:
+                key_map = bdsmcore.read_kbm(text_of("key_map"))
+            if "tonic" in tuning:
+                key_map.middle = 60 + TONICS.index(tuning["tonic"])
+            if "a4_hz" in tuning:
+                key_map.reference_key, key_map.reference_hz = 69, tuning["a4_hz"]
+            pitches = bdsmcore.scale_pitches(cents, key_map)
+            if "a4_hz" in tuning:
+                pitches.fixed_hz = tuning["a4_hz"]  # the stretch leaves the A4 that one sets alone
+        except ValueError as e:  # the reader's words: which text, the line and the reason
+            raise SceneError(f"{where}: {e}") from None
+    else:
+        pitches = bdsmcore.temperament_pitches(
+            tuning["temperament"], TONICS.index(tuning["tonic"]), tuning["a4_hz"]
+        )
+    key_cents = [tuning["key_cents"].get(21 + i, 0.0) for i in range(88)]
+    try:
+        tuned = bdsmcore.tune_piano(
+            spec,
+            pitches,
+            stretch=tuning["stretch"],
+            pairs=[OCTAVES.index(tuning["octaves"])] * 76,
+            key_cents=key_cents,
+            keep_strings=tuning["keep_strings"],
+        )
+    except ValueError as e:
+        raise SceneError(f"{where}: {e}") from None
+
+    left_out = [21 + i for i, hz in enumerate(tuned["hz"]) if np.isnan(hz)]
+    without = [key for key in left_out if np.isnan(pitches.hz[key])]
+    beyond = [key for key in left_out if key not in without]
+    if without:
+        print(f"bdsmrender: note: no pitch for the keys {_listed(without)}", file=sys.stderr)
+    if beyond:
+        print(
+            f"bdsmrender: note: the keys {_listed(beyond)} are left out: their strings cannot have "
+            "the pitch, at any tension or at this sample rate",
+            file=sys.stderr,
+        )
+    share, limit = tuned["strength_share"], bdsmcore.STRENGTH_WARNING
+    too_taut = [21 + int(i) for i in np.flatnonzero(share > limit)]
+    if too_taut:
+        most = int(np.nanargmax(share))
+        print(
+            f"bdsmrender: note: the strings of the keys {_listed(too_taut)} are pulled with more "
+            f"than {limit:.0%} of what their wires bear, key {21 + most} with {share[most]:.0%}: "
+            "real ones would soon break",
+            file=sys.stderr,
+        )
+
+
 # What the engine's refusal of a part means in the scene's own fields, for the parts it makes from
 # several of them.
 _REFUSED = {
@@ -174,6 +250,7 @@ def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
     cfg = piano_config(assembly)
     spec = bdsmcore.default_piano_spec(float(fs), getattr(bdsmcore.PianoModel, cfg["model"]))
     _set_keys(spec, cfg["keys"])
+    _tune(spec, cfg.get("tuning"))
     spec.set_board_keys()  # the bridges where the strings now end
 
     touch = spec.control.params.touch

@@ -1,6 +1,6 @@
 // -- Tests / dd: numbers with twice the digits, against results known to all of them -------------------
-// OBJECT:    the tests of bdsm/la/dd.hpp: the errors of a sum and of a product, the four operations, and
-//            the powers of a 2 x 2 matrix.
+// OBJECT:    the tests of bdsm/la/dd.hpp: the errors of a sum and of a product, the four operations, the
+//            square root, and the powers of a 2 x 2 matrix.
 // INVARIANT: every comparison is exact, or within 16 u^2 (u = 2^-53), the bound that the file states.
 // ENFORCED:  by construction (the exact cases compare with ==; kBound is that bound).
 // SEE:       bdsm/la/dd.hpp (what is tested).
@@ -15,7 +15,7 @@
 //      them exactly, and the pair must hold every bit.
 //   2. A constant with known digits. e = 1 + 1/1! + 1/2! + ... uses the sum and the quotient 28 times over,
 //      and its first 32 digits are in every table.
-//   3. Identities: (a / b) b = a, (a + b) - a = b where 32 digits suffice and 16 do not.
+//   3. Identities: (a / b) b = a, (a + b) - a = b, sqrt(a)^2 = a where 32 digits suffice and 16 do not.
 //   4. A power of a matrix against the product written out factor by factor, and against a rotation, whose
 //      sixteenth power is known: a map that turns by an eighth of a circle is the identity after eight
 //      steps.
@@ -102,7 +102,12 @@ TEST_CASE("dd: the operations undo each other to 32 digits", "[dd]") {
     CHECK(distance((a + b) - a, b) <= 2.0 * kBound * (a.hi + b.hi));
     CHECK(distance((a - b) + b, a) <= 2.0 * kBound * (a.hi + b.hi));
     CHECK(distance(a * b, b * a) <= 2.0 * kBound * a.hi * b.hi);
+    const Dd large = a * Dd(k % 2 == 0 ? 0x1p301 : 0x1p-301), r = sqrt(large);
+    CHECK(normalized(r));
+    CHECK(distance(r * r, large) <= 4.0 * kBound * large.hi);
   }
+  CHECK(sqrt(Dd(0.0)).hi == 0.0);
+  CHECK(sqrt(Dd(-1.0)).hi == 0.0);
   const Dd near = Dd(1.0) + Dd(1e-20);
   CHECK((near - Dd(1.0)).hi == 1e-20);  // in double the difference would be 0
   CHECK(distance((near * near - Dd(1.0)) / Dd(1e-20), Dd(2.0)) < 1e-10);
@@ -123,9 +128,7 @@ TEST_CASE("dd: the power of a map is the map repeated", "[dd]") {
     CHECK(distance(got.vv, want.vv) < 1e-29);
     want = x * want;
   }
-  // cos and sin of an eighth of a circle are both sqrt(1/2): Newton's step on the double doubles its digits.
-  const double s0 = std::sqrt(0.5);
-  const Dd s = Dd(s0) + (Dd(0.5) - Dd(s0) * Dd(s0)) / Dd(2.0 * s0);
+  const Dd s = sqrt(Dd(0.5));  // cos and sin of an eighth of a circle
   Dd2x2 turn;
   turn.qq = s, turn.qv = -s, turn.vq = s, turn.vv = s;
   const Dd2x2 half = power(turn, 4);
