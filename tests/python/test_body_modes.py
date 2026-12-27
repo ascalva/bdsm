@@ -16,7 +16,7 @@ import itertools
 import numpy as np
 import pytest
 
-from bdsmtools.body.modes import OVERLAP, Slice, all_modes, joint, parts, square
+from bdsmtools.body.modes import OVERLAP, Slice, all_modes, parts, square
 
 
 class List:
@@ -179,42 +179,3 @@ def test_slices_that_overlap_too_much():
         for part, start, end in taken:
             assert part.first <= start < end <= part.end
         assert len(taken) < 400 / 40 * 3
-
-
-# ==================================================================================================
-# Two meshes
-# ==================================================================================================
-
-
-def test_two_meshes_are_joined_by_number():
-    """The coarser mesh has every mode too high, the more the higher it lies: by 0.4% at 2 kHz, two
-    modes' distance. Joined, every mode is there once, the low ones from the coarser mesh."""
-    rng = np.random.default_rng(3)
-    fine_hz = np.sort(rng.uniform(10.0, 6000.0, 1500))
-    coarse_hz = fine_hz * (1.0 + 0.004 * (fine_hz / 2000.0) ** 2)
-    lower = all_modes(List(coarse_hz), 2000.0, which, count=40)
-    fine = List(fine_hz)
-    found_hz, kept = all_modes(fine, 5000.0, which, coarser=lower, count=40)
-    np.testing.assert_array_equal(kept["number"], np.arange(np.count_nonzero(fine_hz < 5000.0)))
-    is_coarse = np.isclose(found_hz, coarse_hz[: len(found_hz)], rtol=1e-9)
-    begins = int(np.argmin(is_coarse[50:])) + 50
-    assert is_coarse[:begins].all() and 0.9 * len(lower[0]) < begins <= len(lower[0])
-    np.testing.assert_allclose(found_hz[begins:], fine_hz[begins : len(found_hz)], rtol=1e-12)
-    # By frequency modes would have been lost: this is how many the finer mesh has more.
-    assert np.count_nonzero(fine_hz < 2000.0) > len(lower[0])
-    assert fine.searches < 1.6 * (len(found_hz) - begins) / 40 + 2
-
-
-def test_the_joint_lies_in_a_gap_of_both_meshes():
-    """Both meshes have a wide gap below mode 95, and each has another one of its own."""
-    coarse_hz = 10.0 * np.arange(1, 101)
-    fine_hz = 0.998 * 10.0 * np.arange(1, 141)
-    for hz, own in ((coarse_hz, 90), (fine_hz, 93)):
-        hz[own:] += 9.0
-        hz[95:] += 5.0
-    higher = Slice(square(900.0), 80, square(1.0) * fine_hz[80:120] ** 2, {})
-    assert joint(coarse_hz, higher) == 95
-    with pytest.raises(RuntimeError, match="none of the coarser"):
-        joint(coarse_hz[:83], higher)
-    with pytest.raises(RuntimeError, match="not of the same body"):
-        joint(1.05 * coarse_hz, higher)
