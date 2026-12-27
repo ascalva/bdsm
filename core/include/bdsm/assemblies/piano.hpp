@@ -124,7 +124,10 @@
 // (piano_sleep.hpp: a bound no state of that energy exceeds). Two looks in a row that say no, and it falls
 // asleep: strings, board, network and hammers go to rest at once, what they held is booked as lost
 // (PianoBooks::slept), and from then on a sample is a zero. The next note wakes it, from rest, at its own
-// sample.
+// sample. Both happen on the audio thread between two samples, with nobody to help, so neither may take long,
+// and what stands still is not added up for them: on the live board the 32 samples in which the piano falls
+// asleep take a quarter of the instructions of 32 that sound, and so does a note that wakes it at the worst
+// place in a control tick (2026-12-27).
 //
 // It sleeps as a whole or not at all. Strings that slept one by one would save nothing: the board shakes all
 // of them as long as one sounds, and a string that stops answering changes how the others decay, so none may
@@ -642,12 +645,11 @@ class Piano {
 
   /// The motion into the blocks now, instead of in the next process() call, whose first control tick would
   /// take it there. That reads every string's partials and tables and begins the board's first blocks: some
-  /// three hundredths of the work of 256 samples, but all of it on the thread that asks, before any other can
-  /// help. So whoever makes a piano for the audio thread does it first (GrandPiano::make). What is
-  /// played then has the same bits either way. True if the motion is in blocks. False: the next sample does
-  /// not begin a control tick, or the piano sleeps, or it has no blocks (blocks_ready()), or what moves
-  /// cannot go in yet (ClusterBlocks::enter). Between two process() calls. O(partials + modes times the
-  /// bridges' ports).
+  /// hundredth of the work of 256 samples, but all of it on the thread that asks, before any other can help.
+  /// So whoever makes a piano for the audio thread does it first (GrandPiano::make). What is played then has
+  /// the same bits either way. True if the motion is in blocks. False: the next sample does not begin a
+  /// control tick, or the piano sleeps, or it has no blocks (blocks_ready()), or what moves cannot go in yet
+  /// (ClusterBlocks::enter). Between two process() calls. O(partials + modes times the bridges' ports).
   bool enter_blocks() noexcept BDSM_NONBLOCKING {
     return ready_ && !asleep_ && blocks_.ready() && goes_in_blocks();
   }
@@ -1755,12 +1757,15 @@ class Piano {
     heard_ = 0.0;
   }
 
-  /// Every damper on its strings. A damper that moved has updated the bridge's block in place, which leaves
-  /// that update's rounding in it: the blocks are built again from the strings as they then stand.
+  /// Every damper on its strings. One that reaches the bridge has updated the bridge's block in place when it
+  /// moved, which leaves that update's rounding in it: the block is built again from the strings as they then
+  /// stand. One that keeps its touches (ADR-0016), as all do in a piano that goes in blocks, is not in the
+  /// block at all: that is still the one that was built, and to build it again would take 0.16 s on the live
+  /// board (2026-12-27), on the audio thread of a host that resets there.
   void lay_dampers() noexcept BDSM_NONBLOCKING {
     for (int d = 0; d < dampers_.dampers(); ++d) (void)dampers_.set_engagement(d, 1.0);
     (void)cluster_.apply_host_updates();
-    (void)cluster_.refresh_hosts();
+    if (cluster_.host_updates() > 0) (void)cluster_.refresh_hosts();
   }
 
   /// The pedals that reached a stop since the last tick, as impacts into the case. A pedal's position runs
@@ -1920,14 +1925,13 @@ class Piano {
   /// A piano at rest goes in blocks at once, anywhere in a control tick, instead of at the next one: when it
   /// wakes, when it has been stilled, and when its first note comes on its first sample. Else a note before
   /// that tick would begin sample by sample. Blocks begin at ticks, so the samples since the last one are
-  /// gone through again; nothing moves in them. (On the first sample there are none, and what moves already
+  /// passed over again; nothing moves in them. (On the first sample there are none, and what moves already
   /// goes in with it.)
   void go_in_blocks_at_rest() noexcept BDSM_NONBLOCKING {
     if (asleep_ || !blocks_.ready() || blocks_.inside()) return;
     (void)cluster_.apply_host_updates();
     if (!blocks_.enter()) return;
-    const int since = kControlPeriod - samples_to_tick(cluster_.sample_time());
-    blocks_.run(since, [](int) noexcept BDSM_NONBLOCKING {});
+    blocks_.stay_at_rest(kControlPeriod - samples_to_tick(cluster_.sample_time()));
   }
   /// The outputs of a stretch in blocks as a job makes them. The thread that solves the bridge copies what
   /// they need of a sample (capture): the high-band elements' drives, the pressure at each mic, and which

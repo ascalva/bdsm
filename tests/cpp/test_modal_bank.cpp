@@ -777,6 +777,40 @@ TEST_CASE("set_state wakes a sleeping bank, which then moves like an awake one",
   CHECK(ob.bank.position(1) != 2e-6);
 }
 
+// clear() writes the flows of a bank at rest and does not add them up. They are to the bit what the sum over
+// the modes gives, 0 and not -0, with weights of either sign and with one-port elements: a bank that is given
+// a state of zeros afterwards, which does add them up, has the same.
+TEST_CASE("a cleared bank has the flows of nothing, to the bit", "[mode]") {
+  constexpr int kModes = 21, kPorts = 5, kElements = 2;
+  const double fs = 48000.0;
+  bdsmtest::OwnedBank<double> ob(kModes, kPorts, fs, kElements);
+  configure_sleep_bank(ob.bank, fs, 8.0);
+  bdsm::ModeCoeffs spring;
+  REQUIRE(bdsm::design_bilinear_mode(0.01, 300.0, 1e6, fs, spring) == bdsm::Status::ok);
+  for (int i = 0; i < kElements; ++i) REQUIRE(ob.bank.set_element(i, 1 + i, spring) == bdsm::Status::ok);
+  ob.bank.prepare();
+  bool negative = false;
+  for (int n = 0; n < kModes; ++n) {
+    negative = negative || ob.bank.weight(1, n) < 0.0;
+    ob.bank.set_state(n, 1e-6 * (n - 7), 0.02 * (11 - n));
+  }
+  for (int i = 0; i < kElements; ++i) ob.bank.set_element_state(i, -1e-6, 0.5);
+  REQUIRE(negative);
+  for (int p = 0; p < kPorts; ++p) REQUIRE(ob.bank.flow_end(p) != 0.0);
+  const auto nothing = [&] {
+    int others = 0;
+    for (int p = 0; p < kPorts; ++p)
+      for (const double f : {ob.bank.flow_now(p), ob.bank.flow_end(p)})
+        others += f == 0.0 && !std::signbit(f) ? 0 : 1;
+    return others == 0;
+  };
+  ob.bank.clear();
+  CHECK(nothing());
+  CHECK(ob.bank.energy() == 0.0);
+  ob.bank.set_state(0, 0.0, 0.0);
+  CHECK(nothing());
+}
+
 // ADR-0001 section 8 (corrected): the default quiet threshold of port p is the effort
 // that puts the sleep energy into its driving point in one step from rest,
 // sqrt(2 E_sleep / (T Y0_pp)); each port has its own.

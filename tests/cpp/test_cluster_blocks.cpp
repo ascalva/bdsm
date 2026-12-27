@@ -1448,6 +1448,37 @@ TEST_CASE("A piano in blocks is stilled, reset, put to sleep and woken", "[block
   CHECK(apart(f.board[0], e.board[0]) < 1e-10);
 }
 
+/// Samples in which nothing moves are passed over (ClusterBlocks::stay_at_rest): wherever in a control tick a
+/// piano is stilled, its blocks then stand as if they had made every sample since the tick, and the notes
+/// after it have the same bits, under dampers that lie as under a half pedal. (A piano that a note wakes goes
+/// the same way.)
+TEST_CASE("Samples of a piano at rest need not be made", "[blocks][piano]") {
+  const bdsm::PianoSpec spec = with_blocks(piano_of({48, 60}));
+  OwnedPiano passed(spec), made(spec);
+  PianoBlocks& blocks = (*made.piano).*reveal(PianoBlocksMember{});
+  const int half = GENERATE(0, 60);
+  for (int n = 0; n < bdsm::kControlPeriod; n += kFull ? 1 : 5) {
+    CAPTURE(half, n);
+    for (OwnedPiano* const p : {&passed, &made}) {
+      (*p)->reset();
+      (void)play(*p->piano, {pedal(0, half), note_on(0, 60, 100)}, 640 + n);
+      (*p)->clear();
+    }
+    // The other one's blocks are entered once more, and make them.
+    REQUIRE(blocks.enter());
+    blocks.run(n, [](int) noexcept {});
+    REQUIRE(blocks.position() == n % PianoBlocks::kBlock);
+    const std::vector<Event> notes{note_on(0, 60, 90), note_on(7, 48, 60), note_off(300, 60), pedal(320, 0)};
+    const Played a = play(*passed.piano, notes, 960), b = play(*made.piano, notes, 960);
+    CHECK(a.in_blocks == 960);
+    CHECK(b.in_blocks == 960);
+    for (int j = 0; j < 2; ++j) {
+      CHECK((a.board[j] == b.board[j]));
+      CHECK((a.out[j] == b.out[j]));
+    }
+  }
+}
+
 /// enter_blocks(), which the engine asks for before it hands a new piano to the audio thread: the first
 /// sample then finds the blocks begun, and the bits are those of a piano that goes in with it, a new one or
 /// one that has been reset. Notes, a half pedal and stronger dampers that come between the two count from the

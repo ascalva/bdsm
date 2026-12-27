@@ -1637,22 +1637,14 @@ class Cluster {
   /// sync_boundaries() with nothing changed changes nothing".
   void sync_boundaries() noexcept BDSM_NONBLOCKING {
     for (int s = 0; s < n_strings_; ++s) {
-      StringSlot& ss = strings_[static_cast<std::size_t>(s)];
-      if (ss.sub >= 0) {  // its host-rate record; the group's fast side follows its change
-        SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(ss.sub)];
-        if (g.holder_ != this) continue;  // not this cluster's group (now): its records are not ours
-        const ModalBank<T>& host = *banks_[static_cast<std::size_t>(ss.host)];
-        const double vb = ss.w * host.flow_end(ss.host_port);
-        substep_carry(g, ss.sub_str, vb - ss.sbd->v_b);
-        ss.sbd->u_b = ss.w * host.port_displacement(ss.host_port);
-        ss.sbd->v_b = ss.sbd->v_b_now = vb;
-      } else if (ss.host >= 0) {
-        const ModalBank<T>& host = *banks_[static_cast<std::size_t>(ss.host)];
-        ss.s->set_boundary_state(ss.w * host.port_displacement(ss.host_port),
-                                 ss.w * host.flow_end(ss.host_port));
-      } else {
-        ss.s->set_boundary_state(0.0, 0.0);
+      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (!puts_boundary(ss)) continue;
+      if (ss.host < 0) {
+        put_boundary(ss, 0.0, 0.0);
+        continue;
       }
+      const ModalBank<T>& host = *banks_[static_cast<std::size_t>(ss.host)];
+      put_boundary(ss, host.port_displacement(ss.host_port), host.flow_end(ss.host_port));
     }
   }
 
@@ -1671,17 +1663,21 @@ class Cluster {
   /// presses again. Nothing is booked: a caller that keeps books takes energy() first. Only the groups this
   /// cluster holds are stilled (sync_boundaries' rule). For a state that may go unheard, or one that must not
   /// be carried on: a piano that falls asleep, is reset, or holds a number that is not finite. Real-time
-  /// safe, O(modes + strings x ports). Test: test_cluster_rest.cpp.
+  /// safe, O(modes + ports + strings): it writes zeros and adds nothing up. Test: test_cluster_rest.cpp.
   void rest() noexcept BDSM_NONBLOCKING {
     // 1. The banks; the groups with their fast clusters' own banks, strings and contacts.
     for (int b = 0; b < n_banks_; ++b) banks_[static_cast<std::size_t>(b)]->clear();
     for (int g = 0; g < n_groups_; ++g)
       if (groups_[static_cast<std::size_t>(g)]->holder_ == this)
         substep_rest(*groups_[static_cast<std::size_t>(g)]);
-    // 2. The host-rate strings' modes, then every boundary onto its host, which stands still.
+    // 2. The host-rate strings' modes, then every boundary onto its host as sync_boundaries() does it. That
+    //    would ask each host where its ports are, a sum over the modes for every string: 2.7 ms on the live
+    //    board (2026-12-27), of a buffer's 5.3. But the hosts stand still, at 0.
     for (int s = 0; s < n_strings_; ++s)
       if (const StringSlot& ss = strings_[static_cast<std::size_t>(s)]; ss.sub < 0) ss.s->bank_.clear();
-    sync_boundaries();
+    for (int s = 0; s < n_strings_; ++s)
+      if (const StringSlot& ss = strings_[static_cast<std::size_t>(s)]; puts_boundary(ss))
+        put_boundary(ss, 0.0, 0.0);
     // 3. The springs and the contacts; and nothing waits for the next step.
     for (int j = 0; j < n_junctions_; ++j) junctions_[static_cast<std::size_t>(j)].x = 0.0;
     for (int c = 0; c < n_contacts_; ++c) {
@@ -2225,8 +2221,9 @@ class Cluster {
   /// that failed otherwise (no factor).
   [[nodiscard]] double host_min_pivot() const noexcept { return host_min_pivot_; }
   /// Incremental host updates (changed rows) since each block's last full build, summed over
-  /// the host blocks.
-  [[nodiscard]] int host_updates() const noexcept {
+  /// the host blocks. 0: every block is to the bit what refresh_hosts() would build, unless a host bank's
+  /// table has changed since.
+  [[nodiscard]] int host_updates() const noexcept BDSM_NONBLOCKING {
     int n = 0;
     for (int h = 0; h < n_hosts_; ++h) n += hosts_[static_cast<std::size_t>(h)].updates;
     return n;
@@ -5567,12 +5564,30 @@ class Cluster {
   /// executor before anything else of the cluster goes.
   rt::JobPlan job_;
 
-  // -- Helpers: a slot's Z, holding groups ------------------------------------------------------------------
+  // -- Helpers: a slot's Z and boundary, holding groups -----------------------------------------------------
 
   /// A string slot's Z for its host row: the string's own, or a sub-stepped string's Z^(K) from its
   /// host-rate record (build_hosts, row_impedance).
   [[nodiscard]] double slot_z(const StringSlot& ss) const noexcept BDSM_NONBLOCKING {
     return ss.sub >= 0 ? ss.sbd->Z : ss.s->Z();
+  }
+  /// Whether this cluster puts the string's boundary on its host: not that of a string whose group another
+  /// cluster holds, or none (sync_boundaries).
+  [[nodiscard]] bool puts_boundary(const StringSlot& ss) const noexcept BDSM_NONBLOCKING {
+    return ss.sub < 0 || groups_[static_cast<std::size_t>(ss.sub)]->holder_ == this;
+  }
+  /// The string's boundary, or a sub-stepped one's host-rate record, onto a host whose port is at the place x
+  /// [m] and has the speed f [m/s]: 0 and 0 for a string without a host. The group's fast side follows its
+  /// record.
+  void put_boundary(const StringSlot& ss, double x, double f) noexcept BDSM_NONBLOCKING {
+    if (ss.sub < 0) {
+      ss.s->set_boundary_state(ss.w * x, ss.w * f);
+      return;
+    }
+    const double vb = ss.w * f;
+    substep_carry(*groups_[static_cast<std::size_t>(ss.sub)], ss.sub_str, vb - ss.sbd->v_b);
+    ss.sbd->u_b = ss.w * x;
+    ss.sbd->v_b = ss.sbd->v_b_now = vb;
   }
   /// init(): the groups this cluster holds and their fast clusters (owner_) take configuration calls
   /// again. Walks the list of held groups (held_groups_) through the groups, which must still exist, as
