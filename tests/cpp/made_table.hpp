@@ -52,6 +52,11 @@ class MadeTable {
     for (Array& a : arrays_)
       if (a.name == name) a.raw.resize(a.raw.size() / a.rows * (a.rows - 1)), --a.rows;
   }
+  /// The array of that name with another number in its last place.
+  void spoil(const std::string& name, double x) {
+    for (Array& a : arrays_)
+      if (a.name == name) std::memcpy(a.raw.data() + a.raw.size() - sizeof x, &x, sizeof x);
+  }
   /// The table without the array of that name.
   void drop(const std::string& name) {
     std::erase_if(arrays_, [&](const Array& a) { return a.name == name; });

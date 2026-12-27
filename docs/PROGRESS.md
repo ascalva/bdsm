@@ -192,6 +192,33 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The microphones of the computed board: its bent outline, and the air solved exactly up to 4.7 kHz (ADR-0007, 13.10) — PR #124
+
+On 26 December you chose the soundboard that is computed from its shape and its wood, on the 27th the one with crown and steel. Its microphones are the same ones, but the two files that they are made from have to be made another way: this board has an outline of its own, and it moves in waves that are shorter than the air's.
+
+**What**
+- *`tools/bdsmtools/mics`* takes a table of `bdsmtools.body` with its face file (`--body`). Board, lid and rim have the piano's outline, drawn with 13 corners that are 11 mm off at most, so the case has 16 flat walls instead of 7. The air's file has a third grid of frequencies, from 1.5 to 4.7 kHz, and the board's file one band less.
+- *`output/mic_ways`* follows the sound between walls of any outline: a hull with bites for what a wall shows, convex pieces for what it hides. *`mic_low`* has a grid that steps no modes. *`mic_builder`* opens both kinds of files, refuses pairs that do not belong together, and gives the plug-in the outline to draw (`outline_m()`).
+- The board's file says by itself which points of the bridges every string's end pushes. So the same two files serve the full board too, whose points are others.
+- The plate's files work as before: of 600 tables at 300 places 592 are the same to the last bit, and the other 8 stand at places that are pushed out of a wall and lie 4e-16 m elsewhere now.
+
+**Why.** At 2 kHz the air's waves are 17 cm long. The plate moves in waves of 24 cm there, but half of the computed board's motion lies in waves shorter than 15. Such short waves cancel in the air, and what is left comes to a good part from the edges of board, case and lid, where sound bends. Straight lines from the board to the microphone know nothing of that. Held against exact solutions at eight pitches from 1.7 to 4 kHz, they miss nearly as much as the sound itself: one string at one pitch is typically 3.6 dB off, one in ten by more than 10. All strings together are right within 1 or 2 dB. So the air is solved exactly up to 4.7 kHz, beyond the own tone of the highest string, once for this outline and this position of the lid. That takes two cores a night, and other wood or a crown in the same case need no new one.
+
+**Numbers**
+
+| | |
+| --- | --- |
+| the finished filters against the exact air, 80 Hz to 2.4 kHz, nine places | error 34 to 51 dB below the sound; one string at one pitch typically 0.02 to 0.1 dB off, one in ten by more than 0.1 to 0.4 |
+| ... above 4.7 kHz, against the same straight lines worked out in another way, ten places | 25 dB at 5 kHz to 17 at 12; typically 0.3 to 0.7 dB, one in ten by more than 0.9 to 2.8 |
+| ... the straight lines themselves above 4.7 kHz | as ADR-0007 3.2 says: an octave within some 2 dB, a single partial typically 3 to 4 dB off |
+| one place for the plate, one performance core, before and after (two runs each, load 11 to 15) | at rest 81.6, 77.8 → 79.8, 81.9 ms; while the hand moves 55.2, 52.9 → 54.4, 54.8 ms |
+| the search for the straight ways alone | 1.44 → 0.86 ms at rest, 0.60 → 0.39 ms while the hand moves |
+| the builder's memory | 83 → 91 MB |
+
+**Tests:** ctest whole on the merged tree (`main` with the guard, 7de85ddb): 1,535 passed in 7 and 5 minutes, one skipped as in every release build, warnings as errors; pytest whole: 1,600 passed, 5 skipped. After that came only the documents of PR #123 and the two arrays for the points, with the microphones' 78 Python tests once more; ruff and docs_lint clean. An independent check of the code found nothing wrong for the two pianos, and ten smaller things, which are mended: what a damaged file or an odd outline could do, limits that no test held, and four comments with wrong numbers.
+
+**What comes next.** The air is being solved from 3.8 to 4.7 kHz while this is written. Behind it, by themselves, come the piano's two files for the board with crown and steel, the numbers for that stretch, the size of the files and the time for a place; then the air of the concert grand, which takes about a day.
+
 ### The first build to play by hand — `main` at 7de85ddb, 27 December
 
 The plug-in as VST3, as Audio Unit and as a program by itself, with the simplified soundboard, a page of plain words and a prelude by Bach for someone without

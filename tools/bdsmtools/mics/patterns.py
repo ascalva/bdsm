@@ -84,6 +84,8 @@ class Points:
     read: np.ndarray  # (2 S, P): how far a string's end moves when a point moves by 1
     arc_m: np.ndarray  # (P) where on its bridge each point lies
     first: np.ndarray  # (R + 1) int: the points of run r are first[r] .. first[r + 1] - 1
+    four: np.ndarray  # (2 S, 4) int: the points of read's row that are not 0, as the table has them
+    share: np.ndarray  # (2 S, 4): their numbers in read; so much of an end's force each one gets
 
     @classmethod
     def of_live_table(cls, arrays: dict[str, np.ndarray]) -> Points:
@@ -99,7 +101,7 @@ class Points:
         new = np.flatnonzero(np.diff(run)) + 1
         if len(new) + 1 != len(np.unique(run)):
             raise MicsError("the points of one bridge and direction do not lie side by side")
-        return cls(read, arc, np.r_[0, new, len(arc)])
+        return cls(read, arc, np.r_[0, new, len(arc)], which, arrays["string.point_weight"])
 
     def runs(self) -> list[tuple[np.ndarray, np.ndarray]]:
         """For each run its strings' ends and its points, as indices. An end that reads no point
