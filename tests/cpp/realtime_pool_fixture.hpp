@@ -35,8 +35,11 @@
 // first execution. (The plug-in's prepare reads the code's pages first, so its test judges them too, where
 // they are counted by thread: tests/plugin/test_plugin_realtime.cpp.) The next one is judged, with up to two
 // more if a window of it had a call or a fault: what counts is a block whose window had one in each of them.
-// (Two are enough where a window is short. Where it is long, another thread that wakes at intervals is in
-// some window of every instance, and a test asks for more of them, begun at different moments.)
+//
+// Two more are enough where a window is short. Where it is long, another thread that wakes at intervals is in
+// some window of every instance, and on a busy machine, which makes every block longer, in most of them. So a
+// test may ask for more, and beyond that instances are compared until chance alone would not have left a
+// block any more (Recurring). Only a call of the measured code outlives that.
 //
 // Linux counts by thread, but a fault may still be the kernel's, which moves pages of memory now and then
 // (rt_probe.hpp). So an instance with a fault, during which the kernel has moved some, is not judged: a fresh
@@ -478,9 +481,48 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
   return out;
 }
 
-inline bool any_window(const std::array<std::uint64_t, 4>& set) {
-  return (set[0] | set[1] | set[2] | set[3]) != 0;
+/// A set of blocks: block b is bit b % 64 of word b / 64 (rt_probe.hpp's WindowCounts).
+using BlockSet = std::array<std::uint64_t, 4>;
+
+/// How many blocks are in `set`.
+inline int size_of(const BlockSet& set) {
+  int n = 0;
+  for (const std::uint64_t word : set) n += std::popcount(word);
+  return n;
 }
+
+/// Whether there is one.
+inline bool any_window(const BlockSet& set) { return size_of(set) > 0; }
+
+/// So few blocks left by chance count as none: one false alarm in a thousand judgments at most.
+inline constexpr double kNoChance = 1e-3;
+/// Where the comparing ends, whatever chance says [instances].
+inline constexpr int kMostInstances = 40;
+
+/// The blocks that had a call (or a fault) in every instance compared so far, and how many there would be if
+/// all those calls were another thread's. Such a thread does not know which block is running. If it was in a
+/// third of an instance's windows, a block is among them with chance 1/3, and among those of n instances with
+/// the product of their n shares; times the number of blocks, that is what chance alone would have left. A
+/// call of the measured code comes in its block every time, and is still there when chance has left nothing.
+class Recurring {
+ public:
+  /// Nothing is compared yet: every one of the `blocks` blocks may be one of them.
+  explicit Recurring(long blocks) : by_chance_(static_cast<double>(blocks)) { left_.fill(~std::uint64_t{0}); }
+
+  /// One more instance, which had a call in the blocks `in` of its `windows` windows.
+  void compare(const BlockSet& in, long windows) {
+    for (std::size_t i = 0; i < left_.size(); ++i) left_[i] &= in[i];
+    if (windows > 0) by_chance_ *= static_cast<double>(size_of(in)) / static_cast<double>(windows);
+  }
+  /// Whether a block is left.
+  [[nodiscard]] bool any() const { return any_window(left_); }
+  /// Whether one is left that chance alone could have left: one more instance will tell.
+  [[nodiscard]] bool undecided() const { return any() && by_chance_ > kNoChance; }
+
+ private:
+  BlockSet left_{};   ///< any()'s blocks; before the first comparison all bits
+  double by_chance_;  ///< how many blocks chance alone would have left
+};
 
 /// The instances of one probe case, and what their windows say together (the overview: judging them).
 struct RtRuns {
@@ -516,27 +558,38 @@ RtRuns run_counted_by_thread(Instance&& instance, int more, PagesMoved&& pages_m
   return r;
 }
 
-/// `instance()`, which runs run_rt_instance with the test's hooks and makes the test's own checks of it, run
-/// as often as the counts need: after the one that is judged at first at most `more` times.
+/// run_rt_instances where calls and faults are counted for the whole process: after the instance that is
+/// judged at first `more` others while a block has a call or a fault in all of them, and then on, to
+/// kMostInstances at most, while that may be chance.
 template <class Instance>
-RtRuns run_rt_instances(Instance&& instance, int more = 2) {
-  if (!Probe::task_wide_counts()) return run_counted_by_thread(instance, more, bdsmtest::rt::pages_moved);
+RtRuns run_counted_by_process(Instance&& instance, int more) {
   RtRuns r;
   r.runs.push_back(instance());
   r.runs.push_back(instance());
-  std::array<std::uint64_t, 4> calls = r.fresh().window.call_blocks;
-  std::array<std::uint64_t, 4> faults = r.fresh().window.fault_blocks;
-  for (int again = 0; again < more && (any_window(calls) || any_window(faults)); ++again) {
+  Recurring calls(r.fresh().window.windows), faults(r.fresh().window.windows);
+  const auto compare = [&calls, &faults](const bdsmtest::rt::WindowCounts& w) {
+    calls.compare(w.call_blocks, w.windows);
+    faults.compare(w.fault_blocks, w.windows);
+  };
+  compare(r.fresh().window);
+  const auto unsettled = [&](int again) {
+    return again < more ? calls.any() || faults.any() : calls.undecided() || faults.undecided();
+  };
+  for (int again = 0; again < kMostInstances && unsettled(again); ++again) {
     r.runs.push_back(instance());
-    const bdsmtest::rt::WindowCounts& w = r.runs.back().window;
-    for (std::size_t i = 0; i < calls.size(); ++i) {
-      calls[i] &= w.call_blocks[i];
-      faults[i] &= w.fault_blocks[i];
-    }
+    compare(r.runs.back().window);
   }
-  r.calls_recur = any_window(calls);
-  r.faults_recur = any_window(faults);
+  r.calls_recur = calls.any();
+  r.faults_recur = faults.any();
   return r;
+}
+
+/// `instance()`, which runs run_rt_instance with the test's hooks and makes the test's own checks of it, run
+/// as often as this system's way of counting needs, with `more` as each of the two says.
+template <class Instance>
+RtRuns run_rt_instances(Instance&& instance, int more = 2) {
+  if (Probe::task_wide_counts()) return run_counted_by_process(instance, more);
+  return run_counted_by_thread(instance, more, bdsmtest::rt::pages_moved);
 }
 
 }  // namespace bdsmtest::rt_pool

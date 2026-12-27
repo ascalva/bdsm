@@ -41,6 +41,7 @@
 #include "bdsm/rt/executor.hpp"
 #include "bdsm/rt/sync.hpp"
 
+#include "coverage_loop.hpp"
 #include "test_pool.hpp"
 #include "watchdog.hpp"
 
@@ -426,17 +427,26 @@ TEST_CASE("ahead job: the workers go over to the second round", "[ahead_job][tsa
 
 // Claim: a worker that was called for one round and wakes up in a later one takes nothing of the old one,
 // and does no harm in the new one. Method: every other call holds the worker before its first unit until the
-// next round is out; the pieces check that each of them runs once and in its order.
+// next round is out; the pieces check that each of them runs once and in its order. A busy machine may give
+// the workers no core during the planned rounds, which last a few milliseconds, and then nobody was held: so
+// the rounds go on, checked alike, until somebody was (coverage_loop.hpp).
 TEST_CASE("ahead job: a straggler takes nothing", "[ahead_job][tsan]") {
+  if (bdsmtest::pool::max_spin_p() < 2) return;  // no worker, nobody to hold
   Controls c;
   c.seed = 5;
   c.straggle = 0.5;
   TestPool<HookedSpinWait> ex({.workers = std::min(3, bdsmtest::pool::max_spin_p() - 1), .controls = c});
-  against_alone(ex, 4, kRounds, false);
+  const auto held = [&ex] {
+    std::uint64_t sum = 0;
+    for (int w = 1; w < ex.max_participants(); ++w)
+      sum += ex.counts(w).straggles.load(std::memory_order_relaxed);
+    return sum;
+  };
+  const bdsmtest::CoverageLoop loop(1);
+  for (int k = 0; loop.more(k, [&held] { return held() > 0; }); ++k)
+    against_alone(ex, 4 + static_cast<unsigned>(k), kRounds, false);
   ex.quiesce();
-  std::uint64_t held = 0;
-  for (int w = 1; w < ex.max_participants(); ++w) held += ex.counts(w).straggles;
-  CHECK(held > 0);
+  CHECK(held() > 0);
 }
 
 // Claim: the workers do the whole round if the caller gives them the time, and the caller does it if there

@@ -43,6 +43,19 @@ So at every height they are a matrix B(z) times the list g of all fields with th
 
     g = (f_1, df_1/dx, df_1/dy,  f_2, df_2/dx, ...) ,      e = B(z) g .
 
+A crown
+-------
+A soundboard is not quite flat: its middle surface z = c(x, y) is a very shallow dome, a few
+millimeters high over more than a meter. A piece of it that climbs by dc/dx per meter gets longer
+when its upper end moves up further than its lower one. So the strains in the plane also contain
+the slopes of the motion up and down, each times the slope that the surface has there:
+
+    e_xx = du_x/dx + dc/dx du_z/dx ,      e_yy = du_y/dy + dc/dy du_z/dy ,
+    g_xy = du_x/dy + du_y/dx + dc/dx du_z/dy + dc/dy du_z/dx .
+
+That is the theory of shallow shells (Marguerre 1938). It leaves out the squares of the slopes, here
+a few thousandths. A crowned board can't move up and down as a whole without being stretched.
+
 Energy
 ------
 With the stress D e of wood.py, a square meter of the pile holds the elastic energy 1/2 g^T C g, and
@@ -164,9 +177,14 @@ def through(heights_m: Sequence[float]) -> list[tuple[float, ...]]:
 # ==================================================================================================
 
 
-def strains(fields: Sequence[Field], layer: int, z_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def strains(
+    fields: Sequence[Field],
+    layer: int,
+    z_m: np.ndarray,
+    crown: tuple[float, float] = (0.0, 0.0),
+) -> tuple[np.ndarray, np.ndarray]:
     """At some heights of one layer: B, (heights, 6, 3 F), the strains per field and slope
-    (overview), and the profiles phi, (heights, F)."""
+    (overview), and the profiles phi, (heights, F). crown: the slopes dc/dx and dc/dy."""
     b = np.zeros((len(z_m), 6, 3 * len(fields)))
     phi = np.zeros((len(z_m), len(fields)))
     for a, f in enumerate(fields):
@@ -179,13 +197,17 @@ def strains(fields: Sequence[Field], layer: int, z_m: np.ndarray) -> tuple[np.nd
         # The slope of phi f along x, over (f, df/dx, df/dy), and along y.
         o = 3 * a
 
-        def slope_x(strain: int, o: int = o, p: np.ndarray = p, p_x: np.ndarray = p_x) -> None:
-            b[:, strain, o] += p_x
-            b[:, strain, o + 1] += p
+        def slope_x(
+            strain: int, times: float = 1.0, o: int = o, p: np.ndarray = p, p_x: np.ndarray = p_x
+        ) -> None:
+            b[:, strain, o] += times * p_x
+            b[:, strain, o + 1] += times * p
 
-        def slope_y(strain: int, o: int = o, p: np.ndarray = p, p_y: np.ndarray = p_y) -> None:
-            b[:, strain, o] += p_y
-            b[:, strain, o + 2] += p
+        def slope_y(
+            strain: int, times: float = 1.0, o: int = o, p: np.ndarray = p, p_y: np.ndarray = p_y
+        ) -> None:
+            b[:, strain, o] += times * p_y
+            b[:, strain, o + 2] += times * p
 
         if f.component == 0:
             slope_x(XX)
@@ -199,6 +221,10 @@ def strains(fields: Sequence[Field], layer: int, z_m: np.ndarray) -> tuple[np.nd
             b[:, ZZ, o] += through_height
             slope_x(XZ)
             slope_y(YZ)
+            slope_x(XX, crown[0])
+            slope_y(YY, crown[1])
+            slope_y(XY, crown[0])
+            slope_x(XY, crown[1])
     return b, phi
 
 
@@ -210,14 +236,17 @@ def _heights(layer: Layer | Weight) -> tuple[np.ndarray, np.ndarray]:
 
 
 def stiffness(
-    fields: Sequence[Field], pile: Sequence[Layer | Weight], laws: dict[int, np.ndarray]
+    fields: Sequence[Field],
+    pile: Sequence[Layer | Weight],
+    laws: dict[int, np.ndarray],
+    crown: tuple[float, float] = (0.0, 0.0),
 ) -> np.ndarray:
     """C of the overview, (3 F, 3 F), from the laws D of the layers that have one, by their numbers
     in the pile. Its units are N/m, N and N m, as its fields are lengths or angles."""
     total = np.zeros((3 * len(fields), 3 * len(fields)))
     for number, d in laws.items():
         z_m, share_m = _heights(pile[number])
-        b, _ = strains(fields, number, z_m)
+        b, _ = strains(fields, number, z_m, crown)
         total += np.einsum("q,qia,ij,qjb->ab", share_m, b, d, b, optimize=True)
     return total
 
@@ -234,8 +263,10 @@ def mass(fields: Sequence[Field], pile: Sequence[Layer | Weight]) -> np.ndarray:
 
 
 def section(
-    fields: Sequence[Field], pile: Sequence[Layer | Weight]
+    fields: Sequence[Field],
+    pile: Sequence[Layer | Weight],
+    crown: tuple[float, float] = (0.0, 0.0),
 ) -> tuple[np.ndarray, np.ndarray]:
     """C and m of a pile: its stiffness by its own woods, and its mass."""
     laws = {number: x.law() for number, x in enumerate(pile) if isinstance(x, Layer)}
-    return stiffness(fields, pile, laws), mass(fields, pile)
+    return stiffness(fields, pile, laws, crown), mass(fields, pile)
