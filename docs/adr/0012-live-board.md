@@ -706,6 +706,32 @@ them.
 
 **Amended 2026-12-23 by ADR-0017 (not built yet).** Test 9 is run with the strings in blocks; P4 is not built.
 
+**Added 2026-12-27: the Steinway B's own board.** The numbers above are the thick plate's. A piano's own board is now
+the one computed for it (section 8), and the B's, with its crown and the steel of the strings behind the bridge
+(ADR-0010), has a live table: 1,972 modes on 100 shared points, 166,000 products a sample. It is a first version. The
+tool checks 18 limits: the 17 of tests 1 to 4, and one on how strongly any string feels any other. This table holds
+ten of them:
+
+| Test | The B's live table | Limits | |
+| --- | --- | --- | --- |
+| 1, decay below 8 kHz, from 8 to 10, above | 0.6 / 2.4%, 1.4 / 5.7%, 3.5 / 10%; C6 to C8 1.7 / 4.5%, 3.6 / 9%, 5 / 12% | as above | all six held |
+| 2, pitch | 0.17 cent | 0.2 | held |
+| 3, energy after a blow, below 8 kHz and from 8 to 10 | 0.85 / 7%, 2.6 / 10%; C6 to C8 2.5 / 11%, 4.4 / 12% | 1 / 5%, 2 / 10%; 1 / 5%, 4 / 15% | all four missed |
+| 3, sound after a blow | 1.1 / 14%; C6 to C8 3.3 / 17% | 1 / 5%; 2 / 12% | both missed |
+| 4, levels below 8 kHz, and the halo | 0.32 / 1.7 dB, C6 to C8 0.31 / 1.8 dB; 0.08 dB | as above | all three held |
+| 4, levels from 8 to 10 kHz | 1.2 / 4.5 dB | 1 / 5 dB | missed |
+| any string at any other: median, 95 of 100, worst | -47 / -26 / 11 dB | -49 / -28 / 5 dB | missed |
+
+The cause is one: a bridge of solid wood gives way under each string by itself, and the strings of a key, which stand
+4 mm apart, feel that. The table has two broad modes for each key to stand for it, and a key with three strings needs
+three. (With three, a table of the same board without its crown held 14 limits.) The bridge of the thick plate is
+stiffer there. The table stays as it is, to be played with while the full board is being made fast enough.
+
+**On music** the misses are small. The first 13 s of a prelude, all strings with their dampers, were played on both
+tables. The live board is as loud as the whole one within 0.02 dB in every octave from 63 Hz to 2 kHz, 0.12 dB louder
+at 4 kHz, 0.16 dB softer at 8 kHz and 0.55 dB softer at 14 kHz. In stretches of 50 ms, 95 of 100 lie within 0.5 dB up
+to 2 kHz, 0.8 dB at 4 kHz, 0.9 dB at 8 kHz and 2.1 dB at 14 kHz. The difference of the two lies 34 dB below the music.
+
 ## 10. What changes in the approved texts
 
 Appendix B has every sentence that changes, with its new text. In short: ADR-0003 2.1 names the live board as the one
