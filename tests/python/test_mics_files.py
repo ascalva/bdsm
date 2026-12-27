@@ -129,7 +129,7 @@ def test_the_files_of_a_board_with_an_outline(tmp_path):
     assert set(air) >= {"wall.cut", "outline.corner", "outline.corners", "outline.bites"}
     assert air["wall.corner"].shape == (9, 9)
     assert air["air2.modes"].tolist() == [0.0, 0.0] and "air2.mode" not in air
-    freq = [band.freq_hz for band in bands.BANDS[1:]]
+    freq = [band.freq_hz for band in bands.OUTLINED_BANDS]
     freq += [air[f"air{g}.frequency"] * air[f"air{g}.step_hz"] for g in range(3)]
     for name, curves in kinds.table(np.concatenate(freq)).items():
         np.testing.assert_array_equal(air[name], curves)
@@ -255,14 +255,17 @@ def test_shapes_that_cannot_be_a_bodys(tmp_path):
 
 
 def test_fields_that_cannot_be_a_sound(tmp_path):
-    """A lid that nobody knows, frequencies out of order, another speed of sound at one of them, and
-    bytes that are fewer than the counts say."""
+    """A lid that nobody knows, frequencies out of order, another speed of sound at one of them, a
+    source nowhere, a loss that is no number, and bytes that are fewer than the counts say."""
     around = mics_piano.sound_around()
-    s = around.solutions
+    s, nan = around.solutions, float("nan")
+    nowhere = dataclasses.replace(s[1], source=np.where(s[1].source == s[1].source[0], nan, 1.0))
     faults = {
         "closed": {"lid": "closed"},
         "do not ascend": {"solutions": [s[1], s[0], *s[2:]]},
         "another speed": {"solutions": [dataclasses.replace(s[0], wave_per_m=1.0), *s[1:]]},
+        "6.25 Hz a number": {"solutions": [dataclasses.replace(s[0], loss_per_m=nan), *s[1:]]},
+        "12.5 Hz a number": {"solutions": [s[0], nowhere, *s[2:]]},
     }
     for sentence, fault in faults.items():
         path = fields.write(tmp_path, dataclasses.replace(around, **fault))

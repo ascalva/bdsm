@@ -14,7 +14,9 @@ import mics_piano
 import numpy as np
 import pytest
 
+from bdsmtools.body.pianos import Piano
 from bdsmtools.mics import case
+from bdsmtools.mics.body import outline_of
 from bdsmtools.mics.outline import area_m2
 from bdsmtools.mics.shapes import MicsError
 
@@ -75,3 +77,17 @@ def test_a_board_with_an_outline():
     assert sum(areas[2:]) == pytest.approx(area_m2(outline))
     assert areas[0] - areas[1] == pytest.approx(area_m2(outline))
     assert len(case.case_of("off", sides, outline).corner) == 8
+
+
+def test_what_the_engine_has_no_room_for():
+    """A round board, whose hull has a corner for each wall of its rim; and one with teeth, whose
+    walls are too many. The boards of both pianos have room: 16 walls and 20."""
+    turn = np.linspace(0.0, 2.0 * math.pi, 400, endpoint=False)
+    disk = 0.7 + 0.7 * np.stack([np.cos(turn), np.sin(turn)], 1)
+    with pytest.raises(MicsError, match="the engine has room for"):
+        case.case_of("off", (1.4, 1.4), disk)
+    teeth = [(2.0 - 0.1 * k, 1.0 if k % 2 == 0 else 0.5) for k in range(21)]
+    with pytest.raises(MicsError, match="makes 26 walls"):
+        case.case_of("open", (2.0, 1.0), np.array([(0.0, 0.0), (2.0, 0.0), *teeth]))
+    grand = outline_of(Piano.read("grand_274"))
+    assert len(case.case_of("open", tuple(grand.max(axis=0)), grand).corner) == 20

@@ -30,10 +30,9 @@
 #include "bdsm/tables/mode_table.hpp"
 
 #include "made_table.hpp"
+#include "mic_walls_fixture.hpp"
 
 namespace mic_fixture {
-
-inline constexpr double kBoardLong = 2.10, kBoardWide = 1.45;  ///< the board's sides [m]
 
 /// Random numbers, the same ones in every run.
 class Dice {
@@ -100,10 +99,11 @@ struct MadeBand {
     }
     measure();
   }
-  /// The same waves at all frequencies, and answers that follow a formula.
+  /// The same waves at all frequencies, and answers that follow a formula. `after_grid`: band 1 begins where
+  /// the high grid ends, and not where band 0 does.
   MadeBand(int number_, int count_patterns, const std::vector<std::array<int, 2>>& its_waves,
-           const Answer& formula)
-      : MadeBand(number_, count_patterns) {
+           const Answer& formula, bool after_grid = false)
+      : MadeBand(number_, count_patterns, after_grid) {
     for (int f = 0; f < frequencies; f += kGroup) {
       entry.push_back(step.size());
       waves.push_back(its_waves);
@@ -191,11 +191,13 @@ struct MadeBand {
 
  private:
   /// The lengths that tools/bdsmtools/mics/bands.py has.
-  MadeBand(int number_, int count_patterns) : number(number_), patterns(count_patterns) {
+  MadeBand(int number_, int count_patterns, bool after_grid = false)
+      : number(number_), patterns(count_patterns) {
     const double windows[3] = {1024.0 / 24000.0, 1536.0 / 48000.0, 1024.0 / 48000.0};
-    const std::array<double, 4> edges[3] = {{1706.0, 2100.0, 3700.0, 4200.0},
-                                            {3700.0, 4200.0, 7400.0, 8200.0},
-                                            {7400.0, 8200.0, 12880.0, 14000.0}};
+    const std::array<double, 4> edges[3] = {
+        {1706.0, 2100.0, 3700.0, 4200.0},
+        {after_grid ? 4200.0 : 3700.0, after_grid ? 4700.0 : 4200.0, 7400.0, 8200.0},
+        {7400.0, 8200.0, 12880.0, 14000.0}};
     const auto b = static_cast<std::size_t>(number);
     window_s = windows[b], edge_hz = edges[b];
     first = 2 * static_cast<int>(std::floor(edge_hz[0] * window_s / 2.0));
@@ -272,35 +274,43 @@ struct MadeModes {
   }
 };
 
-/// One grid of the air below 2.1 kHz with a few sources: what they give a channel, what a channel drives, and
-/// what it does to the patterns at once, drawn at random but following one formula at all frequencies, so
-/// that a test can ask for any frequency between those of the grid.
+/// One grid of the solved air with a few sources: what they give a channel, what a channel drives, and what
+/// it does to the patterns at once, drawn at random but following one formula at all frequencies, so that a
+/// test can ask for any frequency between those of the grid.
 struct MadeGrid {
-  int number = 0;                  ///< 0 or 1
-  double step_hz = 0.0;            ///< from one frequency to the next
-  int first = 1, frequencies = 0;  ///< the number of the first frequency; how many
-  int sources = 0, channels = 0;   ///< how many
-  int first_mode = 0, modes = 0;   ///< that this grid steps
-  int patterns = 0;                ///< a multiple of 8
-  int set = 0;                     ///< the number of its set of sources
+  int number = 0;                   ///< 0: the fine one, 1: the wide one, 2: the high one
+  double step_hz = 0.0;             ///< from one frequency to the next
+  std::array<double, 4> edge_hz{};  ///< between which it fades in and out; the fine one begins at zero
+  int first = 0, frequencies = 0;   ///< the number of the first frequency; how many
+  int sources = 0, channels = 0;    ///< how many
+  int first_mode = 0, modes = 0;    ///< that this grid steps
+  int patterns = 0;                 ///< a multiple of 8
+  int set = 0;                      ///< the number of its set of sources
   double floor_m = -0.78, loss_per_m = 0.1;
   std::vector<double> source;                  ///< [source][6]
   std::vector<std::complex<double>> strength;  ///< [channel][source]
   std::vector<std::complex<double>> drive;     ///< [mode][channel]
   std::vector<std::complex<double>> rest;      ///< [pattern][channel], times stiff(hz)
 
+  /// `to_high`: the wide grid ends where the high one begins, and not where the lowest band does.
   MadeGrid(int number_, const MadeModes& board, int first_mode_, int modes_, int sources_, int channels_,
-           std::uint32_t start)
+           std::uint32_t start, bool to_high = false)
       : number(number_),
         step_hz(number_ == 0 ? 6.25 : 12.5),
-        frequencies(number_ == 0 ? 95 : 127),
         sources(sources_),
         channels(channels_),
         first_mode(first_mode_),
         modes(modes_),
         patterns(board.patterns),
         set(number_) {
-    if (number == 1) first = 41;
+    const std::array<double, 4> edges[3] = {
+        {0.0, 0.0, 500.0, 600.0},
+        {500.0, 600.0, to_high ? 1500.0 : 1706.0, to_high ? 1700.0 : 2100.0},
+        {1500.0, 1700.0, 4200.0, 4700.0}};
+    edge_hz = edges[static_cast<std::size_t>(number)];
+    // All frequencies at which it has a share.
+    first = static_cast<int>(std::floor(edge_hz[0] / step_hz)) + 1;
+    frequencies = static_cast<int>(std::ceil(edge_hz[3] / step_hz)) - first;
     Dice dice(start);
     const auto any = [&] { return std::complex<double>(dice.between(-1.0, 1.0), dice.between(-1.0, 1.0)); };
     for (int s = 0; s < sources; ++s) {
@@ -314,15 +324,15 @@ struct MadeGrid {
     for (int i = 0; i < patterns * channels; ++i) rest.push_back(any());
   }
   /// How strongly the higher modes answer at `hz`: far below its own frequency a mode is a spring, whose
-  /// acceleration grows with the square of the frequency. In the wide grid it is left out.
+  /// acceleration grows with the square of the frequency. In the other grids it is left out.
   [[nodiscard]] double stiff(double hz) const { return number == 0 ? hz * hz / 9e4 : 1.0; }
-  /// How much of the sound at `hz` is this grid's: the fine one's end, the wide one's beginning and end.
+  /// How much of the sound at `hz` is this grid's.
   [[nodiscard]] double share(double hz) const {
     const auto up = [&](double a, double b) {
       const double x = std::clamp(std::log(std::max(hz, 1e-9) / a) / std::log(b / a), 0.0, 1.0);
       return 0.5 - 0.5 * std::cos(3.14159265358979323846 * x);
     };
-    return number == 0 ? 1.0 - up(500.0, 600.0) : up(500.0, 600.0) * (1.0 - up(1706.0, 2100.0));
+    return (number == 0 ? 1.0 : up(edge_hz[0], edge_hz[1])) * (1.0 - up(edge_hz[2], edge_hz[3]));
   }
   /// Its arrays, into the air's file.
   void put(bdsmtest::MadeTable& t) const {
@@ -351,34 +361,20 @@ struct MadeGrid {
     t.numbers(name + "set", count, 1, std::vector<double>(count, set));
     t.numbers(name + "channels", count, 1, std::vector<double>(count, channels));
     t.bytes(name + "strength", raw(u.numbers)), t.numbers(name + "strength_step", u.step.size(), 1, u.step);
-    t.bytes(name + "mode", raw(v.numbers)), t.numbers(name + "mode_step", v.step.size(), 1, v.step);
+    if (modes > 0)
+      t.bytes(name + "mode", raw(v.numbers)), t.numbers(name + "mode_step", v.step.size(), 1, v.step);
     t.bytes(name + "rest", raw(r.numbers)), t.numbers(name + "rest_step", r.step.size(), 1, r.step);
   }
 };
 
-/// The walls of a piano with its lid on the long stick [m], nine numbers for each: the board, the four sides
-/// of the rim, the floor and the lid.
-inline const std::vector<double> kPianoWalls{
-    0,          0,          0,          kBoardLong, 0,
-    0,          0,          kBoardWide, 0,  // the board
-    0,          0,          -0.12,      kBoardLong, 0,
-    0,          0,          0,          0.32,  // the rim, bass side
-    0,          kBoardWide, -0.12,      kBoardLong, 0,
-    0,          0,          0,          0.32,  // treble side
-    0,          0,          -0.12,      0,          kBoardWide,
-    0,          0,          0,          0.32,  // front
-    kBoardLong, 0,          -0.12,      0,          kBoardWide,
-    0,          0,          0,          0.32,  // tail
-    -60,        -60,        -0.78,      120,        0,
-    0,          0,          120,        0,  // the floor
-    0,          0,          0.2,        kBoardLong, 0,
-    0,          0,          1.1878,     0.8317};  // the lid, hinged on the bass side, 35 degrees open
-
 /// Both files of a small piano that sounds as real ones do in one respect: everything dies away by two
 /// percent of its energy in each radian or more. Twelve modes ring below 1.4 kHz; above 1.7 kHz ten waves of
 /// the board answer in smooth resonances, the same ones in all bands.
+///
+/// `bent`: a piano whose board has a bent side. Its sound comes from three grids and the two upper bands.
 struct MadeFiles {
-  explicit MadeFiles(std::uint32_t start = 61) : modes(tones(), decays(), 40, start) {
+  explicit MadeFiles(std::uint32_t start = 61, bool bent = false)
+      : walls(bent ? bent_piano() : box_piano()), modes(tones(), decays(), 40, start) {
     Dice dice(start + 1);
     std::vector<std::array<int, 2>> waves;
     for (int n = 0; n < 10; ++n) waves.push_back({dice.whole(1, 50), dice.whole(1, 50)});
@@ -393,10 +389,11 @@ struct MadeFiles {
       const std::complex<double> iw(0.0, hz / at), pole(-0.0125, 1.0);  // eta 0.025
       return size[static_cast<std::size_t>(48 * n + q)] * iw * iw / ((iw - pole) * (iw - std::conj(pole)));
     };
-    for (int b = 0; b < 3; ++b) bands.emplace_back(b, b == 0 ? 32 : 48, waves, answer);
+    for (int b = bent ? 1 : 0; b < 3; ++b) bands.emplace_back(b, b == 0 ? 32 : 48, waves, answer, bent);
     grids.emplace_back(0, modes, 0, 7, 9, 5, start + 2);
-    grids.emplace_back(1, modes, 5, 7, 13, 11, start + 3);
+    grids.emplace_back(1, modes, 5, 7, 13, 11, start + 3, bent);
     grids[1].set = 3;  // any numbers will do
+    if (bent) grids.emplace_back(2, modes, 0, 0, 10, 14, start + 4);
 
     const std::vector<std::uint8_t> which(32, static_cast<std::uint8_t>(start));
     for (bdsmtest::MadeTable* const t : {&board, &air}) {
@@ -409,7 +406,14 @@ struct MadeFiles {
     for (const MadeBand& b : bands) b.put(board);
     air.numbers("air.sound_m_s", 1, 1, {343.0});
     air.numbers("air.absorb_per_m", 1, 1, {0.02});
-    air.numbers("wall.corner", kPianoWalls.size() / 9, 9, kPianoWalls);
+    air.numbers("wall.corner", walls.corner.size() / 9, 9, walls.corner);
+    if (bent) {
+      board.numbers("board.outline_m", walls.line.size() / 2, 2, walls.line);
+      air.numbers("wall.cut", walls.cut.size(), 1, walls.cut);
+      air.numbers("outline.corner", walls.polygon.size() / 2, 2, walls.polygon);
+      air.numbers("outline.corners", walls.corners.size(), 1, walls.corners);
+      air.numbers("outline.bites", 1, 1, {static_cast<double>(walls.bites)});
+    }
     for (const MadeGrid& g : grids) g.put(air);
     // One kind of microphone, whose two curves are flat: a cardioid. The others are missing.
     std::size_t frequencies = 0;
@@ -419,9 +423,10 @@ struct MadeFiles {
     for (std::size_t f = 0; f < frequencies; ++f) curves.insert(curves.end(), {0.5, 0.0, 0.5, 0.0});
     air.numbers("kind.small_cardioid", frequencies, 4, curves);
   }
+  MadeWalls walls;
   MadeModes modes;
-  std::vector<MadeBand> bands;
-  std::vector<MadeGrid> grids;
+  std::vector<MadeBand> bands;  ///< those that are there
+  std::vector<MadeGrid> grids;  ///< the same
   bdsmtest::MadeTable board, air;
 
  private:

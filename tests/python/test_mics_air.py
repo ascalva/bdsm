@@ -18,7 +18,7 @@ import mics_piano
 import numpy as np
 import pytest
 
-from bdsmtools.mics import air, bands, make, patterns
+from bdsmtools.mics import air, bands, patterns
 from bdsmtools.mics.shapes import MicsError
 
 PLACES = np.array([[0.30, 0.35, 0.90], [0.45, 1.90, 0.55], [0.5, 0.2, -0.5]])
@@ -32,7 +32,7 @@ def joined(outline: bool):
     found = patterns.find(points, board.strings, board.freq_hz)
     sets = air.SourceSets()
     stepped = board.freq_hz < (2400.0 if outline else 3000.0)
-    low = found.upto(4200.0 if outline else 3000.0, 8)
+    low = found.upto(4700.0 if outline else 3000.0, 8)
     arrays = {
         "mode.decay_per_s": board.decay_per_s[stepped],
         "mode.angular_per_s": board.damped_per_s[stepped],
@@ -111,7 +111,7 @@ def test_a_response_from_the_file_is_that_of_all_modes(which, number, request):
     ("which", "ends"),
     [
         ("piano", ((593.75, 95), (2087.5, 127))),
-        ("bent", ((593.75, 95), (1687.5, 95), (4175.0, 107))),
+        ("bent", ((593.75, 95), (1687.5, 95), (4687.5, 255))),
     ],
 )
 def test_the_shares_add_up_to_one(which, ends, request):
@@ -122,7 +122,7 @@ def test_the_shares_add_up_to_one(which, ends, request):
     grids = air.grids_of(board)
     freq = np.arange(6.25, 12880.0, 6.25)
     whole = sum(grid.share(freq) for grid in grids)
-    for band in make.bands_of(board).values():
+    for band in bands.bands_of(board).values():
         in_low, in_high, out_low, out_high = band.edge_hz
         rises, falls = bands.fade_in(freq, in_low, in_high), bands.fade_in(freq, out_low, out_high)
         whole = whole + rises * (1.0 - falls)

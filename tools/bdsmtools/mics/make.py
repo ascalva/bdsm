@@ -188,13 +188,6 @@ def _both(live_sha256: str, sides_m: tuple[float, float]) -> dict[str, np.ndarra
     }
 
 
-def bands_of(board: shapes.Shapes) -> dict[int, bands.Band]:
-    """The bands that a board needs, by their numbers: all three if it fills its rectangle. With an
-    outline of its own it has the air's own answer in the place of band 0 (bands.py)."""
-    first = 0 if board.outline_m is None else 1
-    return {number: band for number, band in enumerate(bands.BANDS) if number >= first}
-
-
 def board_recipe(board: shapes.Shapes, live_sha256: str) -> dict[str, Any]:
     """What the board's file is made from."""
     return {
@@ -204,7 +197,7 @@ def board_recipe(board: shapes.Shapes, live_sha256: str) -> dict[str, Any]:
         "patterns": {"edges_hz": list(patterns.EDGES_HZ), "miss_db": list(patterns.MISS_DB)},
         "layers_to_hz": list(LAYERS_TO_HZ),
         "stepped_to_hz": air.stepped_to_hz(air.grids_of(board)),
-        "bands": [dataclasses.asdict(b) for b in bands_of(board).values()],
+        "bands": [dataclasses.asdict(b) for b in bands.bands_of(board).values()],
         "trial_places_m": bands.trial_places(board.face.sides_m).tolist(),
     }
 
@@ -229,7 +222,7 @@ def board_file(
     }
     if board.outline_m is not None:
         arrays["board.outline_m"] = board.outline_m
-    for number, band in bands_of(board).items():
+    for number, band in bands.bands_of(board).items():
         arrays |= bands.work_out(board, found, band).arrays(number)
     recipe = board_recipe(board, live_sha256)
     return mode_table.ModeTable(arrays, _meaning(arrays, _BOARD), recipe)
@@ -260,7 +253,8 @@ def air_file(
         raise MicsError(f"the air's floor lies at {around.floor_m} m, the case's at {case.FLOOR_M}")
     sets, grids = air.SourceSets(), air.grids_of(board)
     answers = [air.work_out(board, found, around, grid, sets) for grid in grids]
-    freq = [b.freq_hz for b in bands_of(board).values()] + [g.numbers * g.step_hz for g in grids]
+    freq = [band.freq_hz for band in bands.bands_of(board).values()]
+    freq += [grid.numbers * grid.step_hz for grid in grids]
     arrays = _both(live_sha256, board.face.sides_m) | {
         "air.sound_m_s": np.array([around.sound_m_s]),
         # The loss does not change with the frequency from 300 Hz on: the last one is that of all

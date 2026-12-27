@@ -130,7 +130,7 @@ def sound_around(lid: str = "open", outline: bool = False) -> Fields:
     # The last function is one in which this board does not move: it has no 40 half-waves.
     known = np.array([(i, j) for i in range(1, 7) for j in range(1, 6)] + [(40, 1)])
     fine, wide = 6.25 * np.arange(1, 97), 12.5 * np.arange(49, 136 if outline else 172)
-    high = 25.0 * np.arange(68, 168) if outline else []
+    high = 12.5 * np.arange(136, 376) if outline else []
     out = []
     for f in np.concatenate([fine, wide, high]):
         source, channels = sets[int(f > 1000.0)], 3 + int(f) // 160

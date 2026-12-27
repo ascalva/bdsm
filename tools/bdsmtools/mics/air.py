@@ -1,5 +1,5 @@
 # -- Mics / Air: what the board sounds like around the piano, as far up as sound bends -------------
-# OBJECT:    for two or three grids of frequencies, up to 2.1 or 4.2 kHz: the point sources that
+# OBJECT:    for two or three grids of frequencies, up to 2.1 or 4.7 kHz: the point sources that
 #            stand for the piano, and what each mode of the board and each pattern of its bridges
 #            gives to them.
 # INVARIANT: at every frequency of a grid the sources' sound for a force on a pattern is that of all
@@ -52,23 +52,25 @@ into each other as the bands' do (bands.fade_in()): from the fine to the wide gr
 600 Hz, and to the first band between 1,706 and 2,100 Hz. They are listed in the file, but are not
 in its matrices.
 
-For a board with an outline of its own the grids reach up to 4.2 kHz, because the straight ways of
-the first band are not good enough for it (bands.py says why):
+For a board with an outline of its own the grids reach up to 4.7 kHz, because straight ways are not
+good enough for it below that (bands.py says why):
 
     fine     6.25 Hz apart, to 594 Hz    all below 750 Hz      as above
     wide     12.5 Hz apart, to 1,688 Hz  350 to 2,400 Hz       none from 1,700 Hz on
-    high     25 Hz apart, to 4,175 Hz    none                  the rest, up to where band 1 begins
+    high     12.5 Hz apart, to 4,688 Hz  none                  the rest, up to where band 1 begins
 
 Folding the high grid
 ---------------------
-Up there a mode has rung out in less than the 40 ms that belong to steps of 25 Hz, so none has to be
-stepped by itself. Then nothing stands between the sources' strengths and the patterns, and both
-matrices become one before they are written:
+Steps of 12.5 Hz give a response 80 ms, of which 60 lie behind the first sound. The air needs that
+up here too, since it rings between lid, board and floor: after 30 ms about a hundredth of the
+energy is still to come, and from there on it loses some 6 dB in every 10 ms. The board's modes have
+rung out by then, so none has to be stepped by itself. Then nothing stands between the sources'
+strengths and the patterns, and both matrices become one before they are written:
 
     sum_c U_sc rest_qc = sum over the few d of U'_sd rest'_qd
 
-A place can tell some 450 channels apart at 4 kHz, but the board has only 96 patterns there, so 96
-channels are enough. A few less are taken: the singular value decomposition finds the strongest
+A place can tell some 450 channels apart at 4 kHz, but the board has only 104 patterns there, so
+104 channels are enough. Some fewer are taken: the singular value decomposition finds the strongest
 combinations of sources and patterns, and what lies 60 dB below them together is left out. That
 saves four fifths of the file and of the engine's work.
 """
@@ -80,7 +82,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from bdsmtools.air.fold import Face
-from bdsmtools.mics.bands import BANDS, fade_in
+from bdsmtools.mics.bands import BANDS, OUTLINED_BANDS, fade_in
 from bdsmtools.mics.fields import Fields, Solution
 from bdsmtools.mics.packing import BLOCK, blocks
 from bdsmtools.mics.patterns import Patterns
@@ -121,7 +123,7 @@ GRIDS = (_FINE, Grid("wide", 12.5, (500.0, 600.0, *BANDS[0].edge_hz[:2]), (350.0
 OUTLINED_GRIDS = (
     _FINE,
     Grid("wide", 12.5, (500.0, 600.0, 1500.0, 1700.0), (350.0, 2400.0)),
-    Grid("high", 25.0, (1500.0, 1700.0, *BANDS[1].edge_hz[:2]), None),
+    Grid("high", 12.5, (1500.0, 1700.0, *OUTLINED_BANDS[0].edge_hz[:2]), None),
 )
 
 

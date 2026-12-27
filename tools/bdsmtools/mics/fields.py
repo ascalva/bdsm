@@ -1,7 +1,7 @@
-# -- Mics / Fields: the sound around the piano below 2.1 kHz, for every place at once --------------
+# -- Mics / Fields: the sound around the piano where it bends, for every place at once -------------
 # OBJECT:    what the solver of the air leaves for the microphones: at each of some 220 frequencies
-#            the sound outside of every motion of the board, as the field of one to three thousand
-#            point sources; and the file that holds it.
+#            up to 2.1 kHz, or 420 up to 4.7 kHz, the sound outside of every motion of the board, as
+#            the field of some hundred to some thousand point sources; and the file that holds it.
 # INVARIANT: it is the sound of the case, the lid, the floor and the air; of a board it holds the
 #            outline, and how closely each of its functions is drawn. So one file serves all boards
 #            of one outline that are about as stiff. A file that cannot be such a field is refused
@@ -12,8 +12,9 @@
 #            of the air's push on the board); case.py (the box).
 """The sound outside the piano, in a form that is quick to evaluate anywhere.
 
-Below 1.7 kHz sound bends round the lid and the rim, and no mirror describes it. There the air is
-solved with boundary elements, for one state of the lid. One solution gives the pressure everywhere
+Sound bends round the lid and the rim, and up to some kilohertz no mirror describes it. So far the
+air is solved with boundary elements, for one state of the lid. How far that has to be depends on
+the board (bands.py): to 2.1 kHz or to 4.7. One solution gives the pressure everywhere
 for every motion of the board, but asking it for a new place takes far too long to follow a hand. So
 the solution is put into another form:
 
@@ -232,9 +233,12 @@ def check(fields: Fields, name: str) -> None:
         inside = s.strength.shape == (len(s.source), len(s.channel))
         if not inside or s.channel.shape[1] != len(s.half_waves):
             raise MicsError(f"{name}: at {s.freq_hz:g} Hz its matrices do not belong together")
-        if not (np.isfinite(s.strength).all() and np.isfinite(s.channel).all()):
+        numbers = ([s.freq_hz, s.wave_per_m, s.loss_per_m], s.source, s.strength, s.channel)
+        if not all(np.isfinite(x).all() for x in numbers):
             raise MicsError(f"{name}: at {s.freq_hz:g} Hz a number in it is not finite")
-        if not math.isclose(2.0 * math.pi * s.freq_hz / s.wave_per_m, fields.sound_m_s):
+        if not s.wave_per_m > 0.0 or not math.isclose(
+            2.0 * math.pi * s.freq_hz / s.wave_per_m, fields.sound_m_s
+        ):
             raise MicsError(f"{name}: at {s.freq_hz:g} Hz it has another speed of sound")
     if fields.outline_m is not None:
         check_outline(fields.outline_m, fields.sides_m, name)

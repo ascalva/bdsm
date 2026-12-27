@@ -100,7 +100,8 @@ def test_a_convex_board_has_no_bites():
 
 
 def test_what_is_no_outline():
-    """Clockwise, a line there and back, and one that crosses itself."""
+    """Clockwise, a line there and back, one that crosses itself, and three that touch themselves: a
+    corner on another side, two corners in one place, and one corner twice in a row."""
     corner = np.array([(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)])
     for wrong in (corner[::-1], corner[:2]):
         with pytest.raises(MicsError, match="counterclockwise"):
@@ -109,3 +110,7 @@ def test_what_is_no_outline():
     assert area_m2(star) > 0.0
     with pytest.raises(MicsError, match="crosses itself"):
         Outline.of(star)
+    box = [(0, 0), (4, 0), (4, 2), (0, 2)]
+    for more in ([(2, 0)], [(2, 0.1), (2.5, 1), (2, 0.1)], [(3, 2)]):
+        with pytest.raises(MicsError, match="touches itself"):
+            Outline.of(np.array([*box[:3], (3, 2), *more, (1, 2), box[3]], float))
