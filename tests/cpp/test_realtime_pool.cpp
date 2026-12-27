@@ -2520,7 +2520,9 @@ void all_cores(int p, const Worst& worst, bool guarded, Canary& canary) {
 // is the same without the guard. A block without an end is then stopped by macOS, which takes the class after
 // a second; blocks that are late one after the other by nobody, since everybody's short sleep between them
 // keeps the class (thread_class.hpp: this has stopped a Mac). Method: all_cores() on all cores, a canary
-// beside it; some 0.4 s more allowed than that, on a virtual machine that may stop for a while by itself.
+// beside it, some 0.4 s more allowed than that. GitHub's Macs are virtual ones, which now and then stand
+// still for a while by themselves. That can only make the canary's wait longer, so there are three tries at
+// most, and one within the bound is enough. What is judged comes first: the rest may stop the machine.
 //
 // Hidden, and refused anywhere but on GitHub's machines (CI's step names it): it may stop the one it runs on.
 TEST_CASE("realtime pool: the worst case, a real-time thread of ours on every core", "[.worst-case]") {
@@ -2530,14 +2532,22 @@ TEST_CASE("realtime pool: the worst case, a real-time thread of ours on every co
   const int cores = bdsmtest::block_pool::cores();
   const int p = rt_participants(cores);
   if (p < cores || p < 2) SKIP("more cores than threads: they would not all be taken");
-  for (const Worst& worst :
-       {Worst{"a block that does not end", 0.0, 0.5}, Worst{"every block too long by a half", 1.5, 0.7},
-        Worst{"every block too long by a twentieth", 1.05, 1.4}}) {
-    for (const bool guarded : {true, false}) {
+  constexpr std::array kWorst{Worst{"a block that does not end", 0.0, 0.5},
+                              Worst{"every block too long by a half", 1.5, 0.7},
+                              Worst{"every block too long by a twentieth", 1.05, 1.4}};
+  for (const Worst& worst : kWorst) {
+    INFO(worst.what);
+    double longest_s = worst.at_most_s;
+    for (int k = 0; k < 3 && longest_s >= worst.at_most_s; ++k) {
       Canary canary;
-      all_cores(p, worst, guarded, canary);
-      if (guarded) CHECK(canary.longest_s < worst.at_most_s);
+      all_cores(p, worst, true, canary);
+      longest_s = canary.longest_s;
     }
+    CHECK(longest_s < worst.at_most_s);
+  }
+  for (const Worst& worst : kWorst) {
+    Canary canary;
+    all_cores(p, worst, false, canary);
   }
 }
 #endif

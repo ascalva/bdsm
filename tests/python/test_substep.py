@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import math
 import os
+import random
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +68,53 @@ def test_the_table_is_current() -> None:
     assert worst <= 0.01
 
 
+def test_the_table_by_pitch_is_current() -> None:
+    """The second table, measured again at six pitches of every fifth key, each key at a rate of its
+    own turn: the stored K keeps the error within the tolerance and one step less does not (but for
+    0.01 dB, by which another compiler may differ). At the usual pitch it is the first table's K."""
+    pitches = (-1500, -300, -100, 100, 300, 1500)
+    work = [
+        (note, st.RATES[i % len(st.RATES)], cents)
+        for i, note in enumerate(range(21, 109, 5))
+        for cents in pitches
+    ]
+    with ProcessPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        errors = list(pool.map(_errors_around_the_stored_k, work))
+    for (note, fs, cents), (with_k, with_less) in zip(work, errors, strict=True):
+        assert with_k <= st.TOLERANCE_DB + 0.01, (note, fs, cents)
+        assert with_less > st.TOLERANCE_DB - 0.01, (note, fs, cents)
+    for fs in st.RATES:
+        for note in st.NOTES:
+            usual = bdsmcore.tuned_substep_count(note, float(fs), 0.0)
+            assert usual == bdsmcore.substep_count(note, float(fs)), (note, fs)
+
+
+def test_tuned_strikes_between_the_measured_pitches() -> None:
+    """TU11 (ADR-0013 10): every key struck at a pitch drawn by lot, within 300 cents of its usual
+    one, with the K that the core gives it there. The table cannot promise 1 dB between its pitches.
+    Of 528 such strikes at 48 kHz 6 missed it, by 0.5 dB at most (measured 2026-12-26)."""
+    draw = random.Random(13)
+    work = [(note, 48000, draw.uniform(-300.0, 300.0)) for note in st.NOTES]
+    with ProcessPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        errors = [with_k for with_k, _ in pool.map(_errors_around_the_stored_k, work)]
+    assert max(errors) <= 1.6
+    assert sum(e > st.TOLERANCE_DB for e in errors) <= 3
+
+
+def _errors_around_the_stored_k(at: tuple[int, int, float]) -> tuple[float, float]:
+    """e(K) and e(K - 1) [dB] of a key at a rate, tuned away by so many cents, with K the core's
+    number. e(0), and e(K) of the most steps there are, count as they should be."""
+    note, fs, cents = at
+    steps = bdsmcore.tuned_substep_count(note, float(fs), float(cents))
+    ref = st.band_levels_db(st.render(note, fs, st.K_REF, cents=cents), fs)
+
+    def error(k: int) -> float:
+        return st.band_error_db(st.band_levels_db(st.render(note, fs, k, cents=cents), fs), ref)
+
+    with_k = error(steps) if steps < st.K_MAX else 0.0
+    return with_k, error(steps - 1) if steps > 1 else math.inf
+
+
 def test_the_generated_table_is_formatted_wherever_it_is_written(tmp_path: Path) -> None:
     """The generator formats its output with the repository's .clang-format wherever --out puts
     it: the stored table, written and formatted outside the repository, is byte-identical to the
@@ -73,12 +122,17 @@ def test_the_generated_table_is_formatted_wherever_it_is_written(tmp_path: Path)
     so a table written to a scratch directory used to come out in the fallback style."""
     pytest.importorskip("clang_format", reason="no clang-format wheel (dev group)")
     table: dict[int, dict[int, list[float | None]]] = {}
+    by_pitch: dict[int, dict[int, list[int]]] = {}
     for fs in st.RATES:
         for note in st.NOTES:
             row = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
             table.setdefault(fs, {})[note] = [None if math.isnan(e) else e for e in row]
+            by_pitch.setdefault(fs, {})[note] = [
+                bdsmcore.tuned_substep_count(note, float(fs), float(cents))
+                for cents in st.PITCHES_CENTS
+            ]
     out = tmp_path / "substep_table_data.cpp"
-    out.write_text(st.cpp_source(table, st.FLOOR_DB))
+    out.write_text(st.cpp_source(table, st.FLOOR_DB, by_pitch))
     st.clang_format(out)
     assert (
         out.read_text() == (st.REPO / "core/src/assemblies/data/substep_table_data.cpp").read_text()
