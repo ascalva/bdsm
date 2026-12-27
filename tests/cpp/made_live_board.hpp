@@ -8,7 +8,7 @@
 // ENFORCED:  test: test_live_board.cpp (LiveBoard takes the table, and finds the plain sums).
 // SEE:       bdsm/assemblies/live_board.hpp (what the numbers mean); made_table.hpp (the file).
 //
-// A computed live board has 2,400 modes, 124 rows and a tool behind it. Here every weight is a random number,
+// A computed live board has 2,400 modes, 128 rows and a tool behind it. Here every weight is a random number,
 // so that no row, pattern or mode can be mixed up with another without a test seeing it, and the sizes are
 // chosen to be awkward: patterns that fill no panel, a band of five modes, a unit that is not full. The
 // weights are scaled so that a string's end moves about as fast as a mode does, as on a real board.
@@ -39,6 +39,11 @@ struct MadeLive {
     std::vector<BandSize> bands = {{5, {3, 4, 2, 3}}, {9, {2, 3, 0, 2}}, {70, {5, 9, 6, 10}}};
     int rows[4] = {3, 10, 3, 10};
     int points[4] = {4, 13, 4, 13};
+    /// Each row is one of the points itself, as the tool has it; else every point is a mixture of rows.
+    bool rows_are_points = false;
+    /// Along a bridge the strings follow each other as the points do, as on a piano; else they stand
+    /// anywhere.
+    bool strings_in_order = false;
     std::vector<std::uint8_t> note = {21, 40, 40, 60, 60, 60, 108};
     std::vector<std::uint8_t> unison = {0, 0, 1, 0, 1, 2, 0};
     int slices = 5;           ///< broad modes of each key
@@ -100,10 +105,18 @@ struct MadeLive {
         for (int axis = 0; axis < 2; ++axis)
           if (i < size.points[2 * axis + bridge]) run_of_point.push_back(2 * axis + bridge);
     points = static_cast<int>(run_of_point.size());
-    for (int j = 0; j < points; ++j)
-      for (int r = 0; r < rows; ++r)
-        point_row_weight.push_back(
-            run_of_point[cast(j)] == run_of_row[cast(r)] ? 0.5 * g(rng) / std::sqrt(rows / 4.0) : 0.0);
+    int first_row[4] = {0, size.rows[0], size.rows[0] + size.rows[1], rows - size.rows[3]}, seen[4] = {};
+    for (int j = 0; j < points; ++j) {
+      const int k = run_of_point[cast(j)], i = seen[k]++;
+      // Row r stands at its run's point r P / R, rounded down.
+      int itself = -1;
+      for (int r = 0; size.rows_are_points && r < size.rows[k]; ++r)
+        if (r * size.points[k] / size.rows[k] == i) itself = first_row[k] + r;
+      for (int r = 0; r < rows; ++r) {
+        const double w = k == run_of_row[cast(r)] ? 0.5 * g(rng) / std::sqrt(rows / 4.0) : 0.0;
+        point_row_weight.push_back(itself < 0 ? w : r == itself ? 1.0 : 0.0);
+      }
+    }
     // 3. The strings' ends: four points of one run, the last string only two.
     const int strings = static_cast<int>(size.note.size());
     for (int axis = 0; axis < 2; ++axis)
@@ -112,7 +125,11 @@ struct MadeLive {
         std::vector<std::uint8_t> of;
         for (int j = 0; j < points; ++j)
           if (run_of_point[cast(j)] == run) of.push_back(static_cast<std::uint8_t>(j));
-        const std::size_t at = cast(s) * 5 % (of.size() - 3);
+        int before = 0, all = 0;  // strings on this bridge: those nearer to the bass, and how many
+        for (int o = 0; o < strings; ++o)
+          if ((size.note[cast(o)] < 50) == (size.note[cast(s)] < 50)) before += o < s ? 1 : 0, ++all;
+        const std::size_t at = size.strings_in_order ? cast(before) * (of.size() - 3) / cast(all)
+                                                     : cast(s) * 5 % (of.size() - 3);
         for (std::size_t k = 0; k < 4; ++k) {
           const bool used = s + 1 < strings || k < 2;
           string_point.push_back(used ? of[at + k] : std::uint8_t{0});
@@ -213,18 +230,29 @@ struct MadeLive {
     t.numbers("key.give_above", 2 * 88, 9, give_above);
     t.numbers("mic.acceleration", m, n, mic_accel);
     t.numbers("mic.velocity", m, n, mic_vel);
+    std::vector<double> place;  // of microphone j: j, j + 0.25 and j + 0.5 m
+    for (int j = 0; j < 3 * size.mics; ++j) place.push_back(j / 3 + 0.25 * (j % 3));
+    t.numbers("mic.place_m", m, 3, place);
     return t;
   }
 
   /// The size of the live board made from the full table of record on 2026-12-25 (the B's glued plate with
-  /// its air): 2,383 modes below 10 kHz, 124 rows, 224,988 products of modes and patterns.
+  /// its air; the tool's third version): 2,383 modes below 10 kHz, 128 rows, 184 points, 216,336 products of
+  /// modes and patterns, 14 modes of its own for each key and direction; and a grand's 236 strings.
   [[nodiscard]] static Size of_record() {
     Size s;
-    s.bands = {{59, {5, 13, 5, 13}},    {68, {7, 18, 6, 17}},    {108, {9, 23, 7, 21}},
+    s.bands = {{59, {6, 16, 7, 19}},    {68, {7, 18, 6, 17}},    {108, {9, 23, 7, 21}},
                {187, {10, 27, 9, 26}},  {309, {11, 32, 10, 31}}, {393, {12, 37, 11, 36}},
-               {479, {13, 42, 13, 40}}, {780, {13, 47, 11, 37}}};
-    constexpr int kRows[4] = {14, 47, 15, 48}, kPoints[4] = {21, 70, 21, 70};
+               {479, {13, 42, 13, 40}}, {780, {11, 38, 11, 36}}};
+    constexpr int kRows[4] = {15, 49, 15, 49}, kPoints[4] = {21, 71, 21, 71};
     for (int k = 0; k < 4; ++k) s.rows[k] = kRows[k], s.points[k] = kPoints[k];
+    s.rows_are_points = s.strings_in_order = true;
+    s.slices = 14;
+    s.note.clear(), s.unison.clear();
+    for (int key = 0; key < 88; ++key)
+      for (int i = 0; i < (key < 8 ? 1 : key < 20 ? 2 : 3); ++i)
+        s.note.push_back(static_cast<std::uint8_t>(21 + key)),
+            s.unison.push_back(static_cast<std::uint8_t>(i));
     return s;
   }
 };
