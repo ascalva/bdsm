@@ -12,7 +12,7 @@
 //            small step and its sample); ../resonators/block_touch.cpp (the same string by sums over time);
 //            la/dd.hpp.
 //
-// The order of the work. One pass over the partials (steps 2a to 2d) writes each one's columns and adds its
+// The order of the work. One pass over the partials (steps 2a to 2e) writes each one's columns and adds its
 // part to what the points hear of a push and of a move of the row. Then the felt's own numbers are known (3),
 // and the resting felt's answer to a move can be worked out, pull after pull (4). A second pass (5) lets the
 // move go through every partial once more, now with those pulls beside it: what is left at the end is what
@@ -79,6 +79,7 @@ class Maker {
     for (std::size_t i = 0; i < partials; ++i) {
       put_step(i);
       put_ways(i);
+      put_row(i);
       put_moves(i);
       hear(i);
     }
@@ -101,6 +102,7 @@ class Maker {
     std::fill(out_.back.data.begin(), out_.back.data.end(), 0.0);
     std::fill(out_.left.begin(), out_.left.end(), 0.0);
     out_.give = {}, out_.lever = {}, out_.carried = {}, out_.gives_fast = {}, out_.answers = {};
+    out_.row_to_points = {}, out_.row_to_held = 0.0;
   }
 
   /// Rounds x into a column of partial i, and returns it as it stands there now.
@@ -171,7 +173,19 @@ class Maker {
     put(i, kPairSpeedZ, out.vv);
   }
 
-  /// 2c. The row's moves on the free string: six columns of a free string's table, whose maker writes them
+  /// 2c. A move of the row for press(): what it has left in the partial at the end of its sample, by the way
+  /// in, and the partial's part of what that adds to the points' speeds and to the momentum against the end.
+  void put_row(std::size_t i) noexcept {
+    const SampleStep sample = sample_step(s_, i);
+    const Dd v = put(i, kPairRowV, get(i, kPairIn) * sample.bv);
+    put(i, kPairRowZ, get(i, kPairBendQ) * sample.bq + get(i, kPairBendV) * sample.bv);
+    row_to_points_[0] += get(i, kPairAtOne) * v;
+    row_to_points_[1] += get(i, kPairAtTwo) * v;
+    // At one small step a sample the slow partials' part of the push is a sum of its own.
+    if (s_.steps > 1 || !in_first(i, out_.slow)) row_to_held_ += get(i, kPairEnd) * v;
+  }
+
+  /// 2d. The row's moves on the free string: six columns of a free string's table, whose maker writes them
   /// into a chunk of its own first.
   void put_moves(std::size_t i) noexcept {
     std::array<double, at(kBlockChunk)> table{};
@@ -187,7 +201,7 @@ class Maker {
     copy(kPairMoveBeforeQ, kBeforeQ), copy(kPairMoveBeforeV, kBeforeV);
   }
 
-  /// 2d. A push of 1 N at a point in a small step has left (h, 1) y0 w_p in the partial, and a move of the
+  /// 2e. A push of 1 N at a point in a small step has left (h, 1) y0 w_p in the partial, and a move of the
   /// row by 1 m/s what sample_step() says. Both run on alone, and the points hear twice the mean speed.
   void hear(std::size_t i) noexcept {
     const Dd2x2 A = small_step(s_, i);
@@ -207,11 +221,13 @@ class Maker {
     }
   }
 
-  /// 3. The felt's numbers for press().
+  /// 3. The felt's numbers for press(), and the row's.
   void put_felt() noexcept {
+    out_.row_to_held = row_to_held_.hi;
     for (int p = 0; p < source_.places; ++p) {
       out_.give[at(p)] = give_[at(p)].hi;
       out_.gives_fast[at(p)] = gives_fast_[at(p)].hi;
+      out_.row_to_points[at(p)] = row_to_points_[at(p)].hi;
       for (int j = 0; j < s_.steps; ++j) {
         out_.lever[at(p)][at(j)] = (Dd(2.0) * lever(p, j)).hi;
         out_.carried[at(p)][at(j)] = (lever(p, j) / Dd(static_cast<double>(s_.steps))).hi;
@@ -282,8 +298,10 @@ class Maker {
   PairTables<B>& out_;         ///< the table
   double resting_;             ///< the felt's strength at rest [kg/s]
 
-  std::array<Dd, kPairPoints> give_{};        ///< Y_p so far
-  std::array<Dd, kPairPoints> gives_fast_{};  ///< sum E W_p over the fast partials so far
+  std::array<Dd, kPairPoints> give_{};           ///< Y_p so far
+  std::array<Dd, kPairPoints> gives_fast_{};     ///< sum E W_p over the fast partials so far
+  std::array<Dd, kPairPoints> row_to_points_{};  ///< what a move of the row adds to S_p, so far
+  Dd row_to_held_ = 0.0;                         ///< and to the momentum against the end
   /// What a point hears f + 1 small steps after a push of 1 N at a point [s/kg]: a row for each pair of
   /// points (touch_pair).
   std::array<Row, kPairPoints*(kPairPoints + 1) / 2> heard_{};
