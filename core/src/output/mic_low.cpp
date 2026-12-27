@@ -28,6 +28,8 @@ constexpr int kTaps = 16, kBefore = 7;
 constexpr double kBeta = 8.0;
 /// The slow samples may lie so many ways between those at 48 kHz; more would be a strange step of the grid.
 constexpr int kMostPhases = 960;
+/// A grid without modes ends with its window: over so many of its slow samples it fades out.
+constexpr int kFade = 32;
 
 /// The array `<name><number>.<rest>` or `<name><number>` of the file.
 TableArray array_of(const ModeTable& file, const char* name, int number, const char* rest) noexcept {
@@ -39,6 +41,12 @@ TableArray array_of(const ModeTable& file, const char* name, int number, const c
   whole[at++] = static_cast<char>('0' + number % 10);
   std::strncpy(whole + at, rest, sizeof whole - 1 - at);
   return file.find(whole);
+}
+
+/// How many sources a set has; 0 if there is no such set, or if it cannot be one.
+int sources_of(const ModeTable& file, int set) noexcept {
+  const TableArray s = array_of(file, "source", set, "");
+  return s.is(s.rows, 6) && s.rows <= 1 << 16 ? static_cast<int>(s.rows) : 0;
 }
 
 /// Whether x is a whole number from least to most.
@@ -92,7 +100,7 @@ const char* MicModes::missing() const noexcept {
     if (m > 0 && undamped(its) < kRounding * undamped(its - 1)) return "mode.angular_per_s";
   }
   if (!pattern.is(decay.rows, pattern.cols) || pattern.cols == 0 || pattern.cols % 8 != 0 ||
-      pattern.cols > 4096)
+      pattern.cols > 4096 || !pattern.within(kMicMost))
     return "mode.pattern";
   return nullptr;
 }
@@ -128,10 +136,9 @@ struct MicLow::Arrays {
         rest(array_of(file, "air", number, ".rest")),
         rest_step(array_of(file, "air", number, ".rest_step")) {}
 
-  /// How many sources the set of frequency f has; 0 if there is no such set.
+  /// How many sources the set of frequency f has.
   [[nodiscard]] int sources(const ModeTable& file, std::size_t f) const noexcept {
-    const TableArray s = array_of(file, "source", count_at(set, f), "");
-    return s.is(s.rows, 6) && s.rows <= 1 << 16 ? static_cast<int>(s.rows) : 0;
+    return sources_of(file, count_at(set, f));
   }
 };
 
@@ -155,8 +162,10 @@ struct MicLow::Shape {
     while (size * step < kOver * top) size *= 2;
     rate = size * step;
     phases = phases_of(rate);
-    steps = std::max(static_cast<int>(std::ceil((samples + kLead) * rate / kMicRate)) + kTaps - kBefore + 1,
-                     size + 1);
+    // Modes ring on behind the window, to the end of what is asked for, and ringing() wants to see the first
+    // sample there. Without modes nothing follows but the zeros that the last weights may ask for.
+    const int all = static_cast<int>(std::ceil((samples + kLead) * rate / kMicRate)) + kTaps - kBefore + 1;
+    steps = modes > 0 ? std::max(all, size + 1) : std::min(all, size + kTaps);
     int last_set = 0;
     first_set = 1 << 20;
     for (std::size_t f = 0; f < count; ++f) {
@@ -167,14 +176,17 @@ struct MicLow::Shape {
     }
     sets = last_set - first_set + 1;
     for (int s = 0; s < sets; ++s)
-      source_numbers += 6 * 8 *
-                        static_cast<std::size_t>(
-                            eights(static_cast<int>(array_of(file, "source", first_set + s, "").rows)));
+      source_numbers += 6 * 8 * static_cast<std::size_t>(eights(sources_of(file, first_set + s)));
   }
 };
 
-/// First the frequencies; then the sources and channels at each, and with them how long the long arrays have
-/// to be; last whether the slow samples ever lie between those at kMicRate as they did before.
+/// A grid says its step first of all.
+bool MicLow::there(const ModeTable& air, int number) noexcept {
+  return array_of(air, "air", number, ".step_hz").first != nullptr;
+}
+
+/// First the frequencies; then the sets of sources; then the channels at each frequency, and with them how
+/// long the long arrays have to be; last the slow samples.
 const char* MicLow::missing(const ModeTable& air, const MicModes& modes, int number) noexcept {
   const Arrays a(air, number);
   if (!a.floor.is(1, 1) || !(std::abs(a.floor.number(0)) < 100.0)) return "air.floor_m";
@@ -187,17 +199,25 @@ const char* MicLow::missing(const ModeTable& air, const MicModes& modes, int num
       return "frequency";
   const double top = a.frequency.number(count - 1) * a.step.number(0);
   if (top * kOver > kMicRate / 2.0) return "frequency";
-  if (!a.wave.is(count, 2)) return "wave";
-  if (!a.share.is(count, 1)) return "share";
-  if (!a.modes.is(2, 1) || !whole(a.modes.number(0), 0.0, 4096.0) || !whole(a.modes.number(1), 1.0, 4096.0) ||
+  if (!a.wave.is(count, 2) || !a.wave.within(kMicMost)) return "wave";
+  if (!a.share.is(count, 1) || !a.share.within(kMicMost)) return "share";
+  if (!a.modes.is(2, 1) || !whole(a.modes.number(0), 0.0, 4096.0) || !whole(a.modes.number(1), 0.0, 4096.0) ||
       a.modes.number(0) + a.modes.number(1) > modes.modes())
     return "modes";
-  // 2. The sources and channels at each, and whether the long arrays are as long as they say.
+  // 2. The sets of sources. take_sources() copies all from the lowest that is used to the highest, so those
+  //    between have to be there too, whether a frequency uses them or not.
   if (!a.set.is(count, 1)) return "set";
+  int lowest = 999, highest = 0;
+  for (std::size_t f = 0; f < count; ++f) {
+    if (!whole(a.set.number(f), 0.0, 999.0)) return "set";
+    lowest = std::min(lowest, count_at(a.set, f)), highest = std::max(highest, count_at(a.set, f));
+  }
+  for (int s = lowest; s <= highest; ++s)
+    if (sources_of(air, s) == 0 || !array_of(air, "source", s, "").within(kMicMost)) return "set";
+  // 3. The channels at each frequency, and whether the long arrays are as long as they say.
   if (!a.channels.is(count, 1)) return "channels";
   std::size_t strengths = 0, channels = 0, blocks = 0;  // complex numbers in eights; channels; blocks of them
   for (std::size_t f = 0; f < count; ++f) {
-    if (!whole(a.set.number(f), 0.0, 999.0) || a.sources(air, f) == 0) return "set";
     if (!whole(a.channels.number(f), 1.0, 1 << 16)) return "channels";
     const auto its = static_cast<std::size_t>(eights(count_at(a.channels, f)));
     blocks += its, channels += static_cast<std::size_t>(count_at(a.channels, f));
@@ -209,12 +229,17 @@ const char* MicLow::missing(const ModeTable& air, const MicModes& modes, int num
   const auto stepped = static_cast<std::size_t>(eights(count_at(a.modes, 1)));
   const auto patterns = static_cast<std::size_t>(modes.groups());
   if (!bytes_are(a.strength, strengths)) return "strength";
-  if (!a.strength_step.is(blocks, 1)) return "strength_step";
-  if (!bytes_are(a.drive, stepped * channels)) return "mode";
-  if (!a.drive_step.is(stepped * count, 1)) return "mode_step";
+  if (!a.strength_step.is(blocks, 1) || !a.strength_step.within(kMicMost)) return "strength_step";
+  // A grid that steps no modes has nothing that drives them.
+  if (stepped == 0 ? a.drive.first != nullptr : !bytes_are(a.drive, stepped * channels)) return "mode";
+  if (stepped == 0 ? a.drive_step.first != nullptr : !a.drive_step.is(stepped * count, 1)) return "mode_step";
+  if (!a.drive_step.within(kMicMost)) return "mode_step";
   if (!bytes_are(a.rest, patterns * channels)) return "rest";
-  if (!a.rest_step.is(patterns * count, 1)) return "rest_step";
-  if (phases_of(Shape(air, a, modes, 1).rate) > kMostPhases) return "step_hz";
+  if (!a.rest_step.is(patterns * count, 1) || !a.rest_step.within(kMicMost)) return "rest_step";
+  // 4. The slow samples: they must lie between those at kMicRate as they did before some time, and there must
+  //    be enough of them before the first sample that add() may be asked for.
+  const double rate = Shape(air, a, modes, 1).rate;
+  if (phases_of(rate) > kMostPhases || (kLead + kEarliest) * rate < kBefore * kMicRate) return "step_hz";
   return nullptr;
 }
 
@@ -340,7 +365,7 @@ void MicLow::take_sources(const ModeTable& air, const Shape& s, const Tables& t)
   float* to = t.source;
   for (int n = 0; n < s.sets; ++n) {
     const TableArray set = array_of(air, "source", s.first_set + n, "");
-    const std::size_t wide = 8 * static_cast<std::size_t>(eights(static_cast<int>(set.rows)));
+    const std::size_t wide = 8 * static_cast<std::size_t>(eights(sources_of(air, s.first_set + n)));
     t.set[n] = to;
     for (std::size_t x = 0; x < 6; ++x, to += wide)
       for (std::size_t i = 0; i < wide; ++i)
@@ -539,6 +564,12 @@ void MicLow::ring(int piece, std::byte* scratch) noexcept {
     const int g = piece - mode_groups_;
     const float* const from = rest_ + 2 * bins * g * 8;
     to_t_.inverse(from, from + 8 * bins, s.x, s.work);
+    if (modes_ == 0)  // the board itself still sounds a little where the window ends
+      for (int k = std::max(size_ - kFade, 0); k < size_; ++k) {
+        const double left = (size_ - k - 0.5) / kFade;
+        const Eight fade = Eight::of(static_cast<float>(0.5 - 0.5 * std::cos(kPi * left)));
+        (fade * Eight::load(s.x + 8 * k)).store(s.x + 8 * k);
+      }
     const std::ptrdiff_t apart = static_cast<std::ptrdiff_t>(groups_) * 8;
     for (int k = 0; k < within; ++k) Eight::load(s.x + 8 * k).store(time_ + k * apart + 8 * g);
     for (int k = within; k < steps_; ++k) Eight::zero().store(time_ + k * apart + 8 * g);
@@ -574,6 +605,7 @@ void MicLow::join(int piece) noexcept {
 void MicLow::add(int t, float* to) const noexcept {
   const int at = t + kLead, phase = at % phases_;
   const int k = static_cast<int>(std::floor(at * rate_ / kMicRate + 1e-9)) - kBefore;
+  if (modes_ == 0 && k >= size_) return;  // the window is over, and no mode rings on
   const float* const w = between_ + static_cast<std::ptrdiff_t>(kTaps) * phase;
   const std::ptrdiff_t apart = static_cast<std::ptrdiff_t>(groups_) * 8;
   const float* const from = time_ + k * apart;
@@ -586,6 +618,7 @@ void MicLow::add(int t, float* to) const noexcept {
 
 /// Two samples of a mode that nothing drives say how it goes on for ever.
 void MicLow::ringing(std::complex<double>* a) const noexcept {
+  if (modes_ == 0) return;
   const int k = size_;  // the first sample that nothing drives
   const std::ptrdiff_t apart = static_cast<std::ptrdiff_t>(mode_groups_) * 8;
   const double from_first =
