@@ -17,6 +17,7 @@ table takes minutes to compute, this one a tenth of a second.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 
 import numpy as np
 
@@ -29,8 +30,11 @@ def wave_length_m(freq_hz: np.ndarray) -> np.ndarray:
     return 0.106 * (freq_hz / 10000.0) ** -0.64
 
 
-def made_up_board() -> ModeTable:
-    """The table (overview)."""
+def made_up_board(
+    to_hz: float = 17000.0, every_hz: float = 19.0, notes: Iterable[int] = range(21, 109)
+) -> ModeTable:
+    """The table (overview), or one like it: with modes up to another frequency, farther apart, or
+    with the strings of these keys only."""
     rng = np.random.default_rng(20261223)
     unisons = bs.default_unisons()
     note = np.repeat(np.arange(21, 109), unisons)
@@ -40,7 +44,8 @@ def made_up_board() -> ModeTable:
     place = 0.014 * (note - 21) + 0.004 * (unison - 0.5 * (unisons[note - 21] - 1))
     arc = np.where(bridge == 0, place - place[0], place - place[bridge == 1].min())
 
-    freq = np.sort(np.arange(40.0, 17000.0, 19.0) + rng.uniform(-8.0, 8.0, 893))
+    freq = np.arange(40.0, to_hz, every_hz)
+    freq = np.sort(freq + rng.uniform(-8.0, 8.0, len(freq)))
     omega = 2.0 * math.pi * freq
     k = 2.0 * math.pi / wave_length_m(freq)
     rows = np.zeros((2, len(note), len(freq)))
@@ -55,18 +60,20 @@ def made_up_board() -> ModeTable:
     weight = rows.reshape(2 * len(note), len(freq))
     more = rng.normal(0.0, 1.0e-5, (2 * len(note), 40))  # what gives way beyond the modes
     held = weight / omega
+    kept = np.flatnonzero(np.isin(note, list(notes)))
+    rows = np.concatenate([kept, kept + len(note)])
     arrays = {
-        "mode.complete_to_hz": np.array([17000.0]),
+        "mode.complete_to_hz": np.array([to_hz]),
         "mode.freq_hz": freq,
         "mode.decay_per_s": 0.01 * omega,
         "mode.mass_kg": np.ones(len(freq)),
         "mode.role": np.zeros(len(freq), dtype=np.uint8),
-        "string.note": note.astype(np.uint8),
-        "string.unison": unison.astype(np.uint8),
-        "string.bridge": bridge,
-        "string.arc_m": arc,
-        "port.weight": weight,
-        "port.compliance": held @ held.T + more @ more.T,
+        "string.note": note[kept].astype(np.uint8),
+        "string.unison": unison[kept].astype(np.uint8),
+        "string.bridge": bridge[kept],
+        "string.arc_m": arc[kept],
+        "port.weight": weight[rows],
+        "port.compliance": (held @ held.T + more @ more.T)[np.ix_(rows, rows)],
         "mic.place_m": np.array([[0.3, 0.0, 2.5], [-0.3, 0.0, 2.5]]),
         "mic.distance_m": np.array([2.52, 2.52]),
         "mic.acceleration": rng.normal(0.0, 0.05, (2, len(freq))),

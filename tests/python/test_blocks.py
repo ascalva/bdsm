@@ -1,0 +1,566 @@
+# -- Tests / Blocks: the full soundboard in blocks of 32 samples -----------------------------------
+# OBJECT:    tests of the package bdsmtools.blocks: the board as the engine steps it, a mode's
+#            courses, the points, the numbers that are played, the loop, the file, the limits, the
+#            proof of energy and the command.
+# INVARIANT: every check goes against something worked out in another way: the core, one mode or a
+#            whole board stepped sample by sample, double precision against 60 digits, a tone that
+#            is played against the formula for it.
+# ENFORCED:  pytest (CI, required).
+# SEE:       bdsmtools/blocks/__init__.py (the way of a table through the package);
+#            made_up_board.py (the boards that the tests are made on).
+"""The full soundboard in blocks.
+
+A small made-up board does for most of it: eleven keys, 29 strings, a mode every 150 Hz. How close
+the table of a real board comes is check.py's work, and that it cannot give energy proof.py's, for
+every table that is made; the tests here are about the tools.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import math
+
+import numpy as np
+import pytest
+from made_up_board import made_up_board
+
+from bdsmtools.analysis import live_board_check as limits
+from bdsmtools.blocks import check, closing, make, many_digits, points, proof, table
+from bdsmtools.blocks.courses import (
+    BUMP,
+    EDGE_SWING,
+    HELD,
+    MEAN,
+    RESISTOR,
+    STEADY,
+    SWING,
+    BlockSystem,
+    Courses,
+    K,
+    courses,
+    missing_resistance,
+)
+from bdsmtools.blocks.design import BlockBoard, Spec, groups_of_rows, make_draft, single
+from bdsmtools.blocks.play import Player
+from bdsmtools.blocks.stepped import SteppedBoard, Steps, stepped_board, steps
+from bdsmtools.fem import mode_table
+from bdsmtools.fem.mode_table import ModeTable
+
+FS = 48000.0
+T = 1.0 / FS
+NOTES = (22, 30, 36, 42, 48, 57, 66, 75, 84, 93, 102)
+SPEC = Spec(points=(4, 4, 12, 12))
+
+
+def small_board(every_hz: float = 150.0) -> ModeTable:
+    """Eleven keys on a board with modes up to 21.7 kHz."""
+    return made_up_board(21700.0, every_hz, NOTES)
+
+
+@pytest.fixture(scope="module")
+def whole() -> ModeTable:
+    """The small board's own table."""
+    return small_board()
+
+
+@pytest.fixture(scope="module")
+def made(whole: ModeTable) -> make.Made:
+    """And what is made of it."""
+    return make.make(whole, FS, SPEC)
+
+
+# ==================================================================================================
+# The stepped board
+# ==================================================================================================
+
+
+def test_the_core_carries_the_same_modes() -> None:
+    """bdsmcore.FullBoard says how many modes it steps, how many directions its spring has and how
+    many it refused: the same as here, for the whole made-up piano."""
+    import bdsmcore
+
+    whole = made_up_board()
+    rate = 36000.0  # the table ends at 17 kHz
+    said = bdsmcore.FullBoard(mode_table.to_bytes(whole.arrays), rate).report
+    ours = stepped_board(whole, rate)
+    assert said["carried"] == len(ours.freq_hz)
+    assert said["spring"] == ours.directions
+    assert said["refused"] == ours.refused
+    assert said["static_error"] == pytest.approx(ours.static_error, abs=1e-9)
+
+
+def test_a_mode_keeps_its_frequency_its_decay_and_its_level(whole: ModeTable) -> None:
+    """The step's poles are those of the mode; at its resonance a mode alone answers as the table's
+    does, whatever the trapezoidal rule would make of it."""
+    s = stepped_board(whole, FS)
+    c = courses(s.modes, FS)
+    sigma = whole["mode.decay_per_s"][: len(s.freq_hz)]
+    pole = np.linalg.eigvals(c.step)
+    pole = pole[np.arange(len(pole)), pole.imag.argmax(axis=1)]
+    np.testing.assert_allclose(np.abs(pole), np.exp(-sigma * T), rtol=1e-12)
+    np.testing.assert_allclose(np.angle(pole), 2.0 * math.pi * s.freq_hz * T, rtol=1e-9)
+    board, full = check.as_stepped(s), limits.full_board(whole)
+    for n in (0, 40, 80):  # 40 Hz, 6 kHz, 12 kHz: all below the strings' last partial
+        omega = np.array([2.0 * math.pi * s.freq_hz[n]])
+        level = abs(board.answer(omega)[0, n] / full.answer(omega)[0, n])
+        assert level == pytest.approx(1.0, abs=1e-3)
+
+
+def test_at_rest_the_stepped_board_gives_what_the_table_says(whole: ModeTable) -> None:
+    """Modes and spring together. Where the stepped modes alone give more than the table says, no
+    spring can take it back: nowhere more than the board reports."""
+    s = stepped_board(whole, FS)
+    held = s.weight / s.modes.turn_per_s
+    give = whole["port.compliance"]
+    more = held @ held.T + s.spring - give
+    assert np.linalg.eigvalsh(more)[0] > -1e-12 * give.max()
+    assert (np.diag(more) / np.diag(give)).max() == pytest.approx(s.static_error, abs=1e-10)
+    assert s.static_error < 0.02
+
+
+def test_a_table_that_ends_too_low_is_refused() -> None:
+    """At 48 kHz every mode up to 21.6 kHz is needed."""
+    with pytest.raises(ValueError, match="needs them up to 21600"):
+        stepped_board(made_up_board(notes=NOTES), FS)
+
+
+# ==================================================================================================
+# One mode over a block
+# ==================================================================================================
+
+
+def some_modes() -> Steps:
+    """Three modes of unlike masses: low, in the middle, and one that is exact at rest."""
+    f = np.array([55.0, 3210.0, 20100.0])
+    exact = np.array([False, False, True])
+    return steps(f, np.array([4.0, 60.0, 500.0]), np.array([1.0, 0.3, 2.0]), FS, exact)
+
+
+def step_by_step(s: Steps, n: int, force: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Speeds and places at the edges of the samples: mode n from rest under this force."""
+    q, v, h = 0.0, 0.0, 0.5 * T
+    speed, place = [0.0], [0.0]
+    for f in force:
+        after = v - s.c_q[n] * (q + h * v) - s.delta[n] * v + s.y0[n] * f
+        q, v = q + h * (v + after), after
+        speed.append(v)
+        place.append(q)
+    return np.array(speed), np.array(place)
+
+
+def in_blocks(
+    c: Courses, n: int, into: np.ndarray, out: np.ndarray, force: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """What `step_by_step` returns, for a mode of 1 kg, block by block and without anchors: the
+    speeds at the 33 edges of every block, (blocks, K + 1), and the places at the blocks' starts."""
+    xi, phi, sigma = np.zeros(2), 0.0, 0.0
+    speeds, places = [], []
+    for g in force.reshape(-1, K):
+        g = g - phi - sigma * SWING
+        said = out[n] @ xi
+        near = [sum(c.speeds[j - 1 - i, n] * g[i] for i in range(j)) for j in range(K + 1)]
+        speeds.append(said[: K + 1] + near + c.swing[n] * sigma * EDGE_SWING)
+        places.append(said[K + 1] * K * T + c.rest[n] * phi)
+        xi = c.block_step[n] @ xi + into[n] @ g
+        phi, sigma = phi + g @ STEADY / K, sigma + g @ SWING / K
+    return np.array(speeds), np.array(places)
+
+
+def rough(c: Courses, by: float) -> tuple[np.ndarray, np.ndarray]:
+    """The courses with an error, as patterns would leave one."""
+    rng = np.random.default_rng(2)
+    return tuple(x * (1.0 + by * rng.normal(size=x.shape)) for x in (c.into, c.out))
+
+
+def test_blocks_of_a_mode_are_its_steps() -> None:
+    """Six blocks with the exact courses, references and all, against 192 steps."""
+    s = some_modes()
+    c = courses(s, FS)
+    force = np.random.default_rng(1).normal(size=6 * K)
+    for n in range(3):
+        speed, place = step_by_step(s, n, force)
+        speeds, places = in_blocks(c, n, c.into, c.out, force)
+        own = 1.0 / s.mass_kg[n]
+        for b in range(6):
+            np.testing.assert_allclose(speeds[b] * own, speed[b * K : (b + 1) * K + 1], atol=1e-12)
+        np.testing.assert_allclose(places * own, place[: 6 * K : K], atol=1e-14)
+
+
+def test_steady_and_swinging_forces_meet_no_error() -> None:
+    """With courses that are wrong by a tenth, a mode under both forces still ends where it
+    belongs: displaced by the one, swinging with the other."""
+    s = some_modes()
+    c = courses(s, FS)
+    into, out = rough(c, 0.1)
+    force = np.tile(2.0 * STEADY + 3.0 * SWING, 120)  # 80 ms: 347 dB down for the last mode
+    speeds, places = in_blocks(c, 2, into, out, force)
+    assert places[-1] * s.turn_per_s[2] ** 2 == pytest.approx(2.0, rel=1e-10)
+    np.testing.assert_allclose(speeds[-1], -1.5 * T * EDGE_SWING, atol=1e-10 * T)
+
+
+def test_the_bump_and_the_resistance() -> None:
+    """The bump moves a row by one and leaves it still. A resistance's mean speeds are the
+    forces."""
+    assert (MEAN @ BUMP).sum() == pytest.approx(1.0, abs=1e-14)
+    assert max(abs(BUMP[0]), abs(BUMP[K])) < 1e-16
+    np.testing.assert_allclose(MEAN @ RESISTOR, np.eye(K), atol=1e-12)
+    np.testing.assert_allclose(HELD @ HELD, HELD, atol=1e-14)
+
+
+def test_the_missing_resistance_is_enough_and_not_too_much() -> None:
+    """With exact courses nothing is missing. With rough ones the 60 digits say that a little more
+    than what is found is enough, and that a little less is not."""
+    s = some_modes()
+    c = courses(s, FS)
+    assert missing_resistance(c, c.into, c.out).max() < 1e-9
+    into, out = rough(c, 1e-4)
+    r = missing_resistance(c, into, out)
+    n = 1
+    assert r[n] > 1e-8
+    five = np.array([s.c_q[n], s.delta[n], s.y0[n], s.mass_kg[n], s.stiffness_n_m[n]])
+    held: list[bool] = []
+    for share in (1.05, 0.9):
+        pivots = many_digits.balance(
+            five, np.eye(K), np.eye(K + 2), into[n], out[n].T, share * r[n], FS
+        )
+        held.append(min(pivots) > 0)
+    assert held == [True, False]
+
+
+def test_60_digits_and_double_have_the_same_system() -> None:
+    """The proof looks at the system that BlockSystem writes down."""
+    s = some_modes()
+    c = courses(s, FS)
+    into, out = rough(c, 1e-3)
+    r = 1e-6
+    double = BlockSystem(c, into, out, np.full(3, r * T))
+    for n in range(3):
+        five = np.array([s.c_q[n], s.delta[n], s.y0[n], s.mass_kg[n], s.stiffness_n_m[n]])
+        with many_digits.many_digits():
+            found = many_digits.system(five, np.eye(K), np.eye(K + 2), into[n], out[n].T, r, FS)
+        for many, few in zip(found[:4], (double.A, double.B, double.C, double.D), strict=True):
+            many = np.array(many, dtype=float)
+            np.testing.assert_allclose(many, few[n], atol=1e-10 * np.abs(few[n]).max())
+
+
+# ==================================================================================================
+# The points
+# ==================================================================================================
+
+
+def test_a_row_reads_four_points_of_its_own(whole: ModeTable) -> None:
+    """Neighbors, on its own bridge and in its own direction, and to begin with a spline's weights,
+    which add up to 1."""
+    bridge, counts = whole["string.bridge"], (4, 4, 12, 12)
+    allowed, weight = points.first_points(whole["string.arc_m"], bridge, counts)
+    begins = np.array([0, 4, 8, 20])
+    for r, which in enumerate(allowed):
+        at = np.flatnonzero(which)
+        assert len(at) == points.READS
+        assert (np.diff(at) == 1).all()
+        group = 2 * int(bridge[r % len(bridge)]) + r // len(bridge)
+        assert begins[group] <= at[0] and at[-1] < begins[group] + counts[group]
+    np.testing.assert_allclose(weight.sum(axis=1), 1.0, rtol=1e-12)
+    assert (weight[~allowed] == 0.0).all()
+
+
+# ==================================================================================================
+# What is played
+# ==================================================================================================
+
+
+def engine(s: SteppedBoard, force: np.ndarray) -> np.ndarray:
+    """The rows' speeds at the edges of the samples, (rows, samples + 1), sample by sample as the
+    engine steps the full board."""
+    m, x, h = s.modes, s.spring_step, 0.5 * T
+    gain = m.y0 * m.mass_kg
+    q, v = np.zeros((2, len(gain)))
+    Q, V = np.zeros((2, len(force)))
+    out = np.zeros((len(force), force.shape[1] + 1))
+    for i, f in enumerate(force.T):
+        after = v - m.c_q * (q + h * v) - m.delta * v + gain * (s.weight.T @ f)
+        q, v = q + h * (v + after), after
+        after = V - x.c_q * (Q + h * V) - x.delta * V + x.y0 * f
+        Q, V = Q + h * (V + after), after
+        out[:, i + 1] = s.weight @ v + s.spring_weights @ V
+    return out
+
+
+def play(board: BlockBoard, force: np.ndarray) -> tuple[np.ndarray, Player]:
+    """The same as the blocks play it, and the player at the end."""
+    p = Player(board)
+    d = [p.block(f) for f in np.split(force, force.shape[1] // K, axis=1)]
+    return np.cumsum(np.column_stack([np.zeros(len(force)), *d]), axis=1), p
+
+
+def test_the_blocks_play_the_engines_board(made: make.Made) -> None:
+    """Tones that swell and fall on six rows: 40 dB below the loudest row, or better. A steady push:
+    the rows come to stand where the engine's do."""
+    rows, blocks = len(made.board.row_weight), 40
+    t = np.arange(blocks * K) * T
+    force = np.zeros((rows, len(t)))
+    for r, hz in ((0, 55.0), (5, 220.0), (9, 1000.0), (16, 3300.0), (20, 220.0), (30, 5000.0)):
+        force[r] = np.sin(2.0 * math.pi * hz * t) * np.exp(-t * 40.0) * (1.0 - np.exp(-t * 2000.0))
+    true, got = engine(made.stepped, force), play(made.board, force)[0]
+    assert np.abs(got - true).max() < 1e-2 * np.abs(true).max()
+    push = np.zeros((rows, len(t)))
+    push[3] = 1.0
+    true, (got, player) = engine(made.stepped, push), play(made.board, push)
+    place = T * (true[:, :-1] + 0.5 * np.diff(true, axis=1)).sum(axis=1)
+    assert np.abs(player.place - place).max() < 2e-3 * np.abs(place).max()
+
+
+def test_no_energy_comes_out(made: make.Made) -> None:
+    """From rest, whatever the forces: noise, steady, swinging, and forces against the rows' own
+    motion. The work done on the board is never negative."""
+    rng = np.random.default_rng(4)
+    rows = len(made.board.row_weight)
+    p, work, greatest = Player(made.board), 0.0, 0.0
+    for b in range(120):
+        kinds = (rng.normal(size=K), 5.0 * STEADY, 5.0 * SWING, STEADY)
+        force = np.outer(rng.normal(size=rows), kinds[b // 30])
+        if b // 30 == 3:  # brakes, as strings do that take back what they gave
+            force = np.outer(-50.0 * p.speed, STEADY)
+        before = p.speed
+        speed = np.cumsum(np.column_stack([before, p.block(force)]), axis=1)
+        work += T * float((force * (speed @ MEAN.T)).sum())
+        greatest = max(greatest, work)
+        assert work > 0.0
+    assert work < 0.95 * greatest  # some of it did come back
+
+
+def test_what_is_played_in_single_is_single(made: make.Made) -> None:
+    """Making floats of these numbers changes none of them; the spring's parts are symmetric and
+    have no negative eigenvalue."""
+    for name, x in made.table.arrays.items():
+        end = name.partition(".")[2]
+        if end in ("point_weight", "mode_weight") and name != "row.point_weight":
+            np.testing.assert_array_equal(x, single(x))
+    for name in ("mode.into", "mode.out", "mode.course", "spring.points"):
+        np.testing.assert_array_equal(made.table[name], single(made.table[name]))
+    for m in (made.board.spring_points, made.board.spring_own):
+        np.testing.assert_array_equal(m, m.T)
+        assert np.linalg.eigvalsh(m)[0] > -1e-12 * np.linalg.norm(m, 2)
+
+
+def test_springs_of_rows_or_of_keys(whole: ModeTable, made: make.Made) -> None:
+    """The kind "row" has one number for each row, "key" a matrix within each key and direction."""
+    s = stepped_board(whole, FS)
+    strings = (whole["string.note"], whole["string.bridge"], whole["string.arc_m"])
+    by_row = make_draft(s, *strings, dataclasses.replace(SPEC, springs="row")).spring_own
+    np.testing.assert_array_equal(by_row, np.diag(np.diag(by_row)))
+    by_key = made.board.spring_own
+    inside = np.zeros(by_key.shape, dtype=bool)
+    for g in groups_of_rows(whole["string.note"]):
+        inside[np.ix_(g, g)] = True
+    assert (by_key[~inside] == 0.0).all() and np.count_nonzero(by_key) > len(by_key)
+    with pytest.raises(ValueError, match="springs"):
+        make_draft(s, *strings, dataclasses.replace(SPEC, springs="none"))
+
+
+# ==================================================================================================
+# The loop with the strings
+# ==================================================================================================
+
+
+def test_the_closed_loop_solves_its_equation(made: make.Made) -> None:
+    """G + h * s * G = h, lag by lag; and s is S' z S where a row has no spring of its own."""
+    note, z = made.table["string.note"], made.strings
+    bare = dataclasses.replace(made.board, spring_own=np.zeros_like(made.board.spring_own))
+    s = closing.through_own_springs(bare, note, z)
+    S = made.board.row_weight
+    for m in (0, 7, 31):
+        np.testing.assert_allclose(s[m], (S.T * z[:, m]) @ S, atol=1e-12 * np.abs(s[m]).max())
+    s = closing.through_own_springs(made.board, note, z)
+    h = made.board.lags
+    G, _ = closing.closed_loop(h, s)
+    for m in range(K):
+        u = [sum(h[i] @ s[k - i] for i in range(k + 1)) for k in range(m + 1)]
+        made_up = G[m] + sum(u[m - i] @ G[i] for i in range(m + 1))
+        np.testing.assert_allclose(made_up, h[m], atol=1e-11 * np.abs(h[0]).max())
+
+
+def test_a_string_answers_with_its_impedance(made: make.Made) -> None:
+    """Over a block, before a wave comes back from the hammer's end, a string holds against a steady
+    speed with about its wave impedance: that of note 28, from its mass and tension."""
+    import bdsmcore
+
+    string = bdsmcore.piano_string(bdsmcore.default_piano_spec(FS), 28, 0, 0)
+    mass = string["boundary_mass_kg"] * 3.0  # the end of a string that is held feels a third of it
+    impedance = math.sqrt(mass * string["boundary_stiffness_n_m"])
+    after = made.strings[0][4:].mean()
+    assert after == pytest.approx(impedance, rel=0.3)
+
+
+def test_the_rounding_norm_is_the_largest_singular_value() -> None:
+    """error_norm against the matrix written out, for six points."""
+    rng = np.random.default_rng(6)
+    n = 6
+    fall = np.exp(-0.2 * np.arange(K))[:, None, None]
+    h = rng.normal(size=(K, n, n)) * fall * 0.1
+    h = h + h.transpose(0, 2, 1)
+    h[0] += 3.0 * np.eye(n)
+    u = rng.normal(size=(K, n, n)) * fall * 0.05
+    error = rng.normal(size=(2 * K, n, n)) * 1e-6
+    error = error + error.transpose(0, 2, 1)
+    size = np.diag(1.0 / np.sqrt(0.5 * np.diag(h[0])))
+
+    def over_lags(x: np.ndarray, circular: bool = False) -> np.ndarray:
+        """Sums over lags as one matrix over 32 samples; the error's go round in 64."""
+        out = np.zeros((K * n, K * n))
+        for m in range(K):
+            for i in range(K):
+                if circular or m >= i:
+                    out[m * n : (m + 1) * n, i * n : (i + 1) * n] = x[m - i]
+        return out
+
+    one, each = np.eye(K * n), np.kron(np.eye(K), size)
+    loop, turned = over_lags(u), over_lags(u.transpose(0, 2, 1))
+    sums = np.kron(np.tril(np.ones((K, K))), np.eye(n))
+    whole = each @ sums @ (one + loop) @ over_lags(error, True) @ (one + turned) @ each
+    largest = np.linalg.norm(whole, 2)
+    assert closing.error_norm(h, error, u) == pytest.approx(largest, rel=0.02)
+
+
+def test_the_resistance_covers_what_the_loop_asks_for(made: make.Made, whole: ModeTable) -> None:
+    """The share that was chosen is twice what the free strings ask for, or the least there is; one
+    that is too small is refused."""
+    said = made.said
+    assert said["loop_asks"] <= said["share"]
+    assert said["share"] >= min(closing.LEAST_SHARE, 2.0 * said["loop_asks"])
+    s = stepped_board(whole, FS)
+    strings = (whole["string.note"], whole["string.bridge"], whole["string.arc_m"])
+    draft = make_draft(s, *strings, dataclasses.replace(SPEC, springs="row"))
+    with pytest.raises(ValueError, match="resistance"):
+        closing.finished(draft, strings[0], made.strings, 1e-9)
+
+
+# ==================================================================================================
+# The file
+# ==================================================================================================
+
+
+def test_a_table_is_read_as_it_was_written(made: make.Made, tmp_path) -> None:
+    """Every number of the board, bit for bit, through the file and back; and every array has its
+    meaning."""
+    path = tmp_path / "board.bdsmt"
+    mode_table.write(path, made.table)
+    back = table.from_table(mode_table.read(path))
+    flat = [dataclasses.asdict(b) for b in (made.board, back)]
+
+    def same(a: object, b: object) -> bool:
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        if isinstance(a, list | tuple):
+            return len(a) == len(b) and all(map(same, a, b))
+        return np.array_equal(a, b)
+
+    assert same(*flat)
+    assert all(unit and says for unit, says in made.table.meaning.values())
+    assert made.table.meaning.keys() == made.table.arrays.keys()
+
+
+def test_another_table_is_refused(whole: ModeTable) -> None:
+    """The whole board's own table is no block table."""
+    with pytest.raises(ValueError, match="blocks of 32"):
+        table.from_table(whole)
+
+
+# ==================================================================================================
+# The check and the proof
+# ==================================================================================================
+
+
+def test_the_check_knows_what_a_long_tone_does() -> None:
+    """A tone is played on a board whose modes die away fast, until nothing is left of its
+    beginning. Rows and microphones then do what check.Blocks says, to rounding."""
+    whole = small_board(400.0)
+    whole.arrays["mode.decay_per_s"] = np.full(len(whole["mode.freq_hz"]), 200.0)
+    made = make.make(whole, FS, SPEC)
+    board = check.Blocks(made.table, made.stepped.level)
+    ears = made.table["mic.acceleration"], made.table["mic.velocity"]
+    rng = np.random.default_rng(7)
+    rows = np.arange(len(made.board.row_weight))
+    for hz in (130.0, 7000.0):
+        omega = 2.0 * math.pi * hz
+        shape = rng.normal(size=len(rows)) + 1j * rng.normal(size=len(rows))
+        real, imaginary = Player(made.board, ears), Player(made.board, ears)
+        for b in range(200):  # 133 ms: 230 dB down
+            tone = np.exp(1j * omega * T * (np.arange(K) + b * K))
+            force = shape[:, None] * tone
+            before = real.speed + 1j * imaginary.speed
+            d = real.block(force.real) + 1j * imaginary.block(force.imag)
+        speed = np.column_stack([before, before[:, None] + np.cumsum(d, axis=1)]) @ MEAN.T
+        moves = (speed * tone.conj()).mean(axis=1)
+        says = board.mobility(rows, omega) @ shape
+        np.testing.assert_allclose(moves, says, atol=1e-9 * np.abs(says).max())
+        heard = ((real.pressure + 1j * imaginary.pressure) * tone.conj()).mean(axis=1)
+        says = board.sound(rows, omega) @ shape
+        np.testing.assert_allclose(heard, says, atol=1e-9 * np.abs(says).max())
+
+
+def test_the_proof_finds_what_is_wrong(made: make.Made) -> None:
+    """The board as it was made passes (every tenth mode). A slow mode with one number off by a
+    millionth, a spring that pushes back, a changed lag and too little resistance at the points are
+    each found."""
+    whole = make.proved(made, every=10)
+    assert whole.faults == [] and whole.looked_at == math.ceil(made.board.modes / 10)
+    note, b = made.table["string.note"], made.board
+
+    def faults(board: BlockBoard) -> list[str]:
+        """What the proof says of a changed board, with its first mode looked at."""
+        return proof.prove(board, made.stepped, note, made.strings, every=b.modes).faults
+
+    changed = copy.deepcopy(b)
+    changed.bands[0].into[0, 0, 0] *= 1.0 + 1e-6
+    assert faults(changed) == ["1 modes can give energy, the first is 0"]
+    lifted = b.spring_points - 1.1 * np.linalg.eigvalsh(b.spring_points)[-1] * np.eye(32)
+    said = faults(dataclasses.replace(b, spring_points=lifted))
+    assert any("negative eigenvalue" in x for x in said)
+    lags = b.lags.copy()
+    lags[3, 0, 0] += 1e-9 * np.abs(b.lags[3]).max()
+    assert faults(dataclasses.replace(b, lags=lags)) == [
+        "the points' matrices are not those of the modes"
+    ]
+    less = b.point_resistance - np.diag(0.4 * made.said["share"] * np.diag(b.lags[0]))
+    said = faults(dataclasses.replace(b, point_resistance=less))
+    assert "the closed loop's rounding is not covered" in said
+
+
+# ==================================================================================================
+# The command
+# ==================================================================================================
+
+
+def test_the_command_writes_only_what_holds(
+    whole: ModeTable, made: make.Made, tmp_path, monkeypatch, capsys
+) -> None:
+    """A missed limit: nothing is written. All of them held: the table stands beside the whole
+    board's, under a name that says its rate, and a second call finds it there."""
+    source = tmp_path / "small.bdsmt"
+    mode_table.write(source, whole)
+    ask = [str(source), "--points", "4,4,12,12", "--every", "100"]
+    held = limits.Verdict("a limit", "%", (1.0,), (2.0,))
+    missed = limits.Verdict("a limit", "%", (3.0,), (2.0,))
+    monkeypatch.setattr(make, "make", lambda *_: made)  # it takes some seconds
+    monkeypatch.setattr(check, "compare", lambda *_: ([missed], [held]))
+    assert make.main(ask) == 1
+    assert "not written" in capsys.readouterr().out
+    assert not list(tmp_path.glob("*-blocks-*"))
+    monkeypatch.setattr(check, "compare", lambda *_: ([held], [missed]))
+    assert make.main(ask) == 0
+    (path,) = tmp_path.glob("small-blocks-48k-*.bdsmt")
+    assert mode_table.read(path).recipe["full_board"] == whole.recipe
+    assert make.main(ask) == 0
+    assert "is there already" in capsys.readouterr().out
+
+
+def test_points_that_cannot_be(whole: ModeTable) -> None:
+    """The engine takes them eight at a time; a row reads four; and a bridge with eight strings has
+    no room for twelve points."""
+    for counts, why in (((4, 4, 12, 13), "multiple of 8"), ((3, 5, 12, 12), "3 points")):
+        with pytest.raises(ValueError, match=why):
+            make.make(whole, FS, Spec(points=counts))
+    with pytest.raises(ValueError, match="12 points for the 8 strings"):
+        make.make(whole, FS, Spec(points=(12, 4, 12, 12)))
