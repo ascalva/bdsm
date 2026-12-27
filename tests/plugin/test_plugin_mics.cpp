@@ -334,6 +334,43 @@ TEST_CASE("BDSM Piano's microphones: a microphone that is moved", "[plugin][pool
   CHECK(same_sound(played(*p), alone_with(setup.rig)));
 }
 
+// Claim: a sample rate that no engine takes silences the instance and costs it nothing else. The engine then
+// keeps its microphones, which read their files at any time, so the files stay; and the next prepare plays as
+// ever. Method: 0 Hz and a gigahertz after a good prepare; the board's outline, which is read from its file;
+// a microphone at another place, for which the helpers read both files from the timer's next look on; then a
+// good prepare, against an instance that has never had another.
+TEST_CASE("BDSM Piano's microphones: a sample rate that nobody takes", "[plugin][grand][mics]") {
+  SettingsFile settings;
+  settings.write("off");
+  const BoardFile board;
+  const Folder folder;
+  folder.write_pair("bent", MicBytes(made_board(), true));
+  const auto p = with_folder(settings, board, folder);
+  p->prepareToPlay(kRate, kBlock);
+  REQUIRE(p->has_mics());
+  const auto corners = [&p] {
+    const auto shape = p->shape();
+    return shape ? shape->outline.size() : 0;
+  };
+  const std::size_t want = corners();
+  REQUIRE(want > 0);
+  MicSetup moved;
+  for (const double rate : {0.0, 1e9}) {
+    p->prepareToPlay(rate, kBlock);
+    CHECK_FALSE(p->concrete_engine().prepared());
+    CHECK((p->has_mics() && corners() == want));
+    moved.rig.stand[0].at.place.x += 0.05;
+    p->set_mics(moved);
+    p->watch_threads();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the helpers at work
+  }
+  p->prepareToPlay(kRate, kBlock);
+  const auto other = with_folder(settings, board, folder);
+  other->set_mics(moved);
+  other->prepareToPlay(kRate, kBlock);
+  CHECK(same_sound(played(*p), played(*other)));
+}
+
 // Claim: a prepare on a real-time thread, which JUCE's AU wrapper may make, keeps the microphones and their
 // filters, makes nothing, and the instance goes on working afterwards. Method: such a prepare; the samples;
 // a change after it.
