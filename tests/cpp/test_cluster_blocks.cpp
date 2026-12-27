@@ -1295,6 +1295,57 @@ TEST_CASE("A piano in blocks tells its energy, and hands its motion back when as
   CHECK(apart(d.board[0], c.board[0]) < 1e-10);
 }
 
+/// What each partial of a key holds, for whoever draws it: the same in blocks as step by step, at any sample
+/// of a block, whether the string is free, struck, damped or under way between them, and for the keys whose
+/// strings go in small steps. And that they are the partials: together nearly all of the key's energy, and
+/// one that has a node where the hammer strikes gets little.
+TEST_CASE("A piano tells what each partial of a key holds", "[blocks][piano]") {
+  const bdsm::PianoSpec spec = piano_of(kKeys);
+  const int n = GENERATE(170, 4811, 9631);
+  OwnedPiano plain(spec), blocks(with_blocks(spec));
+  std::vector<Event> events;
+  for (std::size_t i = 0; i < kKeys.size(); ++i)
+    events.push_back(note_on(20 * static_cast<int>(i), kKeys[i], 90));
+  if (n > 9000)
+    for (const int note : {48, 76}) events.push_back(note_off(9000, note));
+  (void)play(*plain.piano, events, n), (void)play(*blocks.piano, events, n);
+  REQUIRE(blocks->in_blocks());
+  bool small_steps = false;
+  for (const int note : kKeys) {
+    INFO("note " << note << " at sample " << n);
+    const int k = plain->key_of(note);
+    small_steps = small_steps || spec.keys[k].key.substeps > 0;
+    std::array<double, 256> step{}, block{};
+    block.fill(1.0);  // it is not added to
+    const int partials = plain->partial_energies(k, step);
+    REQUIRE(partials > 0);
+    REQUIRE(partials < static_cast<int>(step.size()));
+    CHECK(blocks->partial_energies(k, block) == partials);
+    double most = 0.0, all = 0.0, off = 0.0;
+    for (std::size_t i = 0; i < step.size(); ++i) {
+      most = std::fmax(most, step[i]), all += step[i];
+      off = std::fmax(off, std::fabs(block[i] - step[i]));
+      if (static_cast<int>(i) >= partials) CHECK(step[i] == 0.0);
+      CHECK(step[i] >= 0.0);
+    }
+    CHECK(off < 1e-10 * most);
+    if (n > 4000) CHECK(std::fabs(all - plain->key_energy(k)) < 0.05 * all);
+    // Only as far as there is room, and those the same.
+    std::array<double, 3> few{};
+    CHECK(plain->partial_energies(k, few) == 3);
+    CHECK(few == std::array<double, 3>{step[0], step[1], step[2]});
+  }
+  CHECK(small_steps);
+  // E5's hammer strikes near a tenth of the string, where the tenth partial has a node.
+  std::array<double, 16> e5{};
+  const int k = plain->key_of(76);
+  REQUIRE(std::fabs(10.0 * spec.keys[k].key.hammer.strike_position - 1.0) < 0.02);
+  (void)plain->partial_energies(k, e5);
+  if (n == 4811) CHECK(e5[9] < 0.1 * std::fmin(e5[8], e5[10]));
+  CHECK(plain->partial_energies(k - 1, e5) == 0);  // a key that is not in this piano
+  CHECK(e5 == std::array<double, 16>{});
+}
+
 /// The motion back in the middle of a blow, just before the felts meet the strings, while they are pressed
 /// and when the hammers are on their way back: the cluster goes on with it, and at the next tick the blocks
 /// take the hammers over in flight.

@@ -810,6 +810,20 @@ class Piano {
     return modes + 0.5 * st.slow.schur_mass * st.slow.v_b * st.slow.v_b +
            0.5 * st.slow.k_bb * st.slow.u_b * st.slow.u_b;
   }
+  /// What each partial of key k holds [J], summed over its strings and the two ways in which each of them
+  /// swings: `to` from the first partial on, 0 behind the last. How many it has set, the partials of the
+  /// string that has the most, or as many as there is room for; 0 for a key left out.
+  ///
+  /// A partial's energy is that of its swing between the string's two ends, m v^2 / 2 + k q^2 / 2, as seen
+  /// from the end on the bridge. What the bridge's own motion gives the string is in none of them, so they
+  /// add up to key_energy() only while the bridge is at rest; as a rule nearly. O(modes), like key_energy().
+  int partial_energies(int k, std::span<double> to) const noexcept BDSM_NONBLOCKING {
+    std::fill(to.begin(), to.end(), 0.0);
+    int most = 0;
+    for (int i = 0; i < unison(k); ++i)
+      for (int pol = 0; pol < 2; ++pol) most = std::max(most, add_partial_energies(k, i, pol, to));
+    return std::min(most, static_cast<int>(to.size()));
+  }
   /// The mean force of key k's felt on unison string i over the last sample [N].
   [[nodiscard]] double felt_force(int k, int i) const noexcept BDSM_NONBLOCKING {
     const int c = keys_[k].contact[i];
@@ -2342,6 +2356,28 @@ class Piano {
     }
   }
 
+  /// partial_energies() for one string polarization, added to `to`. How many partials the string has.
+  ///
+  /// Out of blocks the bank's speeds are counted from the string's end at the host's rate. A sub-stepped
+  /// key's count from the mean speed of that end in the sample, vhat, so what the end has gained on it since
+  /// is taken off, each partial's share of it (BlockPartials::load_state).
+  int add_partial_energies(int k, int i, int pol, std::span<double> to) const noexcept BDSM_NONBLOCKING {
+    if (blocks_.inside()) return blocks_.add_partial_energies(keys_[k].string[i][pol], to);
+    const CBString<T>& str = string(k, i, pol);
+    double held = 0.0;
+    if (substepped(k)) {
+      const SubstepString<T>& st = group_string(k, i, pol);
+      held = st.slow.v_b - st.vhat;
+    }
+    const ModalBank<T>& bank = str.bank();
+    const int n = std::min(bank.modes(), static_cast<int>(to.size()));
+    for (int m = 0; m < n; ++m) {
+      const double mass = bank.mass(m), q = bank.position(m);
+      const double v = bank.velocity(m) - bank.weight(str.beta_port(), m) / mass * held;
+      to[static_cast<std::size_t>(m)] += 0.5 * (mass * v * v + bank.stiffness(m) * q * q);
+    }
+    return bank.modes();
+  }
   /// The group entry of a sub-stepped key's string (its slow record and held flow). The group lists the
   /// strings in the order they were attached, which is the row order's.
   [[nodiscard]] const SubstepString<T>& group_string(int k, int i, int pol) const noexcept BDSM_NONBLOCKING {
