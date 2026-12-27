@@ -43,6 +43,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "bdsm/assemblies/bridge_pull.hpp"
 #include "bdsm/assemblies/full_board.hpp"
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
@@ -122,6 +123,26 @@ class PyFullBoard {
   std::unique_ptr<bdsm::HeapArena> arena_;  ///< the board's memory, about 70 MB
   bdsm::FullBoard board_;
 };
+
+/// A pull as an array of 88 numbers, if the core has found one.
+py::array_t<double> pull_array(bdsm::Status s, const bdsm::BridgePull& pull) {
+  if (s == bdsm::Status::invalid_argument)
+    throw std::invalid_argument(
+        "the board is for another sample rate, or has no place for one of this piano's strings, or a string "
+        "has no pitch");
+  check_status(s, "bridge_pull");
+  return py::array_t<double>(bdsm::BridgePull::kKeys, pull.cents);
+}
+
+/// bridge_pull and tune_on_board of assemblies/bridge_pull.hpp.
+py::array_t<double> bridge_pull(const bdsm::PianoSpec& spec, const PyFullBoard& board) {
+  bdsm::BridgePull pull;
+  return pull_array(bdsm::bridge_pull(spec, board.board(), pull), pull);
+}
+py::array_t<double> tune_on_board(bdsm::PianoSpec& spec, const PyFullBoard& board) {
+  bdsm::BridgePull pull;
+  return pull_array(bdsm::tune_on_board(spec, board.board(), pull), pull);
+}
 
 /// Throws std::invalid_argument (ValueError) naming the field a piano of sample type T refuses `spec` for, on
 /// its own board or on `board` where there is one.
@@ -724,6 +745,14 @@ void bind_piano(py::module_& m) {
           "What became of the table: carried (its modes, all below 0.45 fs), spring (the modes that\n"
           "stand for those above), refused (directions left out because they would give energy),\n"
           "static_error (how much too much the worst place gives at rest because of them, as a share)");
+  m.def(
+      "bridge_pull", &bridge_pull, py::arg("spec"), py::arg("board"),
+      "By how many cents the board pulls each key of a PianoSpec away from the pitch that its strings have\n"
+      "by themselves (88,): below 0 the key sounds flat; 0 for one that is left out. ValueError for a spec\n"
+      "at another sample rate, or with a string for which the board has no place");
+  m.def("tune_on_board", &tune_on_board, py::arg("spec"), py::arg("board"),
+        "Set the strings of a PianoSpec, in place, so that each key sounds on this board at the pitch that\n"
+        "they have by themselves now. Once, after tune_piano. Returns the pull that was taken out (88,)");
   m.def("piano_string", &string_row, py::arg("spec"), py::arg("note"), py::arg("unison") = 0,
         py::arg("polarization") = 0,
         "One string of a piano as data: the row of its string table (piano_strings.hpp) as a dict of arrays, "

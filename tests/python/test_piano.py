@@ -408,10 +408,12 @@ _BY_HAND: dict[str, Any] = {
 }
 
 # What stands beside a field that decides nothing by itself: the fields of a tuning are judged on a
-# piano that is tuned too, and a tonic with a temperament that has one.
+# piano that is tuned too, a tonic with a temperament that has one, and the pull on a board that
+# has it.
 _BESIDE: dict[str, dict[str, Any]] = {
     "tuning": {"tuning": {}},
     "tuning.tonic": {"tuning": {"temperament": "vallotti"}},
+    "tuning.as_it_sounds": {"tuning": {}, "board": {"model": "full"}},
 }
 
 
@@ -469,11 +471,12 @@ def test_the_scenes_fields_are_all_listed() -> None:
 def test_every_scene_field_reaches_the_spec(path: str, value: Any) -> None:
     """One field changed in the scene changes the spec the piano is built from, or is one of those
     named as not built yet. precision picks the class instead of a field (a test below), model names
-    the only piano there is, and keep_strings decides whether a far scale is refused
-    (test_piano_tuning.py)."""
+    the only piano there is, keep_strings decides whether a far scale is refused
+    (test_piano_tuning.py), and as_it_sounds is done when the board is there (a test below)."""
     default = snapshot(R.build_piano_spec(_without(path), FS))
     changed = snapshot(R.build_piano_spec(_assembly(path, value), FS))
-    if path in R.NOT_BUILT or path in ("precision", "model", "tuning.keep_strings"):
+    elsewhere = ("precision", "model", "tuning.keep_strings", "tuning.as_it_sounds")
+    if path in R.NOT_BUILT or path in elsewhere:
         assert changed == default
     else:
         assert changed != default, path
@@ -735,6 +738,53 @@ def test_a_scene_on_the_full_board(tmp_path: Path, monkeypatch, capsys) -> None:
     thinner = {**assembly, "board": {"model": "full", "plate": {"thickness_m": 0.008}}}
     recipe = R.full_board_recipe(R.build_piano_spec(thinner, FS))
     assert recipe.board.plate.thickness_m == 0.008 and recipe.file_name() != path.name
+
+
+def test_a_scene_is_tuned_as_it_sounds_on_the_full_board(tmp_path: Path, monkeypatch) -> None:
+    """With a tuning, the strings of a scene on the full board are set beside their pitches by what
+    that board pulls them: the render is the one of a piano tuned so by hand. as_it_sounds false
+    leaves the pull in, and without a tuning nothing is touched."""
+    monkeypatch.setattr(R, "TABLES", tmp_path / "tables")
+    monkeypatch.setattr(board_table, "make_table", lambda recipe: made_up_board())
+    events = [SceneEvent(0.0, "note_on", C4, 90)]
+    message = R._events_by_frame(events, FS, 960)
+
+    def scene(**assembly: Any) -> dict[str, Any]:
+        return {"assembly": {"type": "piano", "board": {"model": "full"}, **assembly}}
+
+    def by_hand(spec: Any) -> np.ndarray:
+        return bdsmcore.PianoD(spec, R.full_board(spec, FS)).render(960, message)["out"].T
+
+    tuned = scene(tuning={"stretch": 0.5})
+    spec = R.build_piano_spec(tuned["assembly"], FS)
+    left = by_hand(spec)
+    board = R.full_board(spec, FS)
+    there = bdsmcore.bridge_pull(spec, board)
+    before = [key.key.strings[0].mode_freq(1) for key in spec.keys]
+    taken = bdsmcore.tune_on_board(spec, board)
+    after = [key.key.strings[0].mode_freq(1) for key in spec.keys]
+    assert np.allclose(1200.0 * np.log2(np.divide(before, after)), taken, atol=1e-6)
+    largest = np.max(np.abs(taken))
+    assert largest > 0.5 and np.max(np.abs(taken - there)) < 0.2 * largest
+    assert np.allclose(bdsmcore.bridge_pull(spec, board), taken, atol=0.05)
+    sound, _ = R.render_piano(tuned, events, FS, 0.02, 2, 1)
+    assert np.array_equal(sound, by_hand(spec)) and not np.array_equal(sound, left)
+
+    kept = scene(tuning={"stretch": 0.5, "as_it_sounds": False})
+    assert np.array_equal(R.render_piano(kept, events, FS, 0.02, 2, 1)[0], left)
+    plain = scene()
+    bare = by_hand(R.build_piano_spec(plain["assembly"], FS))
+    assert np.array_equal(R.render_piano(plain, events, FS, 0.02, 2, 1)[0], bare)
+
+    other = bdsmcore.default_piano_spec(44100.0)
+    with pytest.raises(ValueError, match="another sample rate"):
+        bdsmcore.tune_on_board(other, board)
+
+
+def test_the_simple_board_has_no_pull_to_take_out() -> None:
+    """as_it_sounds is refused by its name where nobody would read it."""
+    with pytest.raises(SceneError, match=r"tuning\.as_it_sounds: only the board model 'full'"):
+        R.build_piano_spec({"type": "piano", "tuning": {"as_it_sounds": True}}, FS)
 
 
 @pytest.mark.parametrize(

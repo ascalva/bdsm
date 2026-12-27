@@ -155,10 +155,16 @@
 //   began before the travel does would leave them half lifted for ever, so the bite is kept at least half the
 //   width away from either end.
 //
-// Which tuning. Without one the strings have the tensions of their tables: equal temperament at 440 Hz, each
-// string for itself. With one (use_tuning) every string is brought to its pitch before the piano is built
-// (piano_tuning.hpp), so a tuned piano is built, played and put to sleep like any other. The tuning belongs
-// to the project, like the places of the microphones. It is no parameter: nothing lies between two scales.
+// Which tuning. Without one the strings have the tensions of their tables: equal temperament at 440 Hz. With
+// one (use_tuning) every string is brought to its pitch before the piano is built (piano_tuning.hpp), so a
+// tuned piano is built, played and put to sleep like any other. The tuning belongs to the project, like the
+// places of the microphones. It is no parameter: nothing lies between two scales.
+//
+// Either way that is the pitch of the strings with both ends held. The bridge moves, and pulls each key
+// aside: on the board computed for the Steinway B by 0.5 cent on the median key and by up to 3.4 in the top
+// octave, where all are flat. A tuner listens to the sound. So on the live board the strings are set as far
+// to the other side (bridge_pull.hpp), whatever the tuning, and each key sounds at its pitch. On the
+// simplified board, whose pulls are as large, they are left where they are.
 //
 // Another piano while it plays. A tuning is in every mode of every string, so another tuning takes another
 // piano. A thread of the front end makes it beside the one that plays, and then the two change places
@@ -202,7 +208,6 @@
 #include "bdsm/assemblies/live_ahead.hpp"
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
-#include "bdsm/assemblies/piano_strings.hpp"
 #include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/control/control_spec.hpp"
@@ -467,8 +472,9 @@ class GrandPiano final : public Engine {
   /// Both null: without them, for a piano that others are going to hear.
   static Status make(const Order& order, Made& made, const MicRig* rig,
                      std::unique_ptr<GrandMicrophones>* mics) noexcept;
-  /// Its part for a live board: the piano of `spec` and `strings`, whose gains are set already.
-  static Status make_live(PianoSpec& spec, const PianoStringTable& strings, Made& made, const MicRig* rig,
+  /// Its part for a live board: the piano of `spec`, whose gains are set already, and whose strings are still
+  /// tuned each for itself.
+  static Status make_live(PianoSpec& spec, Made& made, const MicRig* rig,
                           std::unique_ptr<GrandMicrophones>* mics) noexcept;
   /// The piano of an order is heard by movable microphones.
   [[nodiscard]] static bool with_microphones(const Order& o) noexcept {
