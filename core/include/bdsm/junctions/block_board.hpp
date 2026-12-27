@@ -4,10 +4,10 @@
 //            of the wood around each string's pins, taken from block to block; and in each block the loop
 //            with the strings, closed: they say how they would pull if their ends kept their speed, and they
 //            get how their ends move and how they pull in the end.
-// INVARIANT: no mode is left out or replaced. Under forces that stay the same the board stays where it is.
-//            The energy in it grows by no more than the strings' work. Between init() and the end nothing
-//            allocates, locks or calls the system, and the bits do not depend on which thread took which
-//            unit.
+// INVARIANT: no mode of the table is left out or replaced. Under forces that stay the same the board stays
+//            where it is. The energy in it grows by no more than the strings' work. Between init() and the
+//            end nothing allocates, locks or calls the system, and the bits do not depend on which thread
+//            took which unit.
 // ENFORCED:  test: tests/cpp/test_block_board.cpp ("the far part is the plain board's", "strings and board in
 //            blocks are the loop solved sample by sample", "no energy comes out of strings and board", "the
 //            board has what the forces gave, or less", "what rests stays at rest", "units in any order give
@@ -21,8 +21,10 @@
 //
 // The full soundboard has some 8,000 modes and is met by 236 strings, each with two directions of its end.
 // Stepped sample by sample, every string's end pushes every mode and hears every mode, 48,000 times a second:
-// about 8 million multiplications a sample. Over a block of 32 samples the same motion can be had with a
-// tenth of them, some 800,000. Nothing is simplified for that. It is only said in fewer words.
+// about 8 million multiplications a sample. No string has a partial above 16 kHz, so a table may count the
+// modes above 16.2 kHz, two of five, to the spring that stands for all that is higher still. The other 4,600
+// ring, every one of them. Over a block of 32 samples their motion can be had with a fifteenth of the work,
+// some 500,000 multiplications a sample. Nothing is simplified for that. It is only said in fewer words.
 //
 // A block
 // -------
@@ -44,8 +46,8 @@
 // A mode turns over 32 samples by an angle, and shrinks a little; that is one 2 x 2 matrix, and exact. The
 // work is in what the modes hear and say. Three things make it short:
 //
-//   along the bridges   the bridges are stiff bars. 200 points carry the motion of all rows, and the modes
-//                       of a band of 1.8 kHz bend them in 60 to 110 patterns only.
+//   along the bridges   the bridges are stiff bars. 176 points carry the motion of all rows, and the modes
+//                       of a band of 1.8 kHz bend them in 58 to 110 patterns only.
 //   in time             modes that lie within 300 Hz stay together for the two thirds of a millisecond that a
 //                       block lasts. What they hear of 32 forces, and what they say about 34 numbers, takes 6
 //                       or 8 patterns in time.

@@ -11,7 +11,7 @@
 //            boards, and where energy counts); made_live_board.hpp (the same idea for the live board).
 //
 // What it is for. The boards in small_block_board.hpp are physics, and small: 8 points or 24, two directions,
-// 14 modes a copy. A computed board has 200 points and 8,000 modes, and the loops that play it take them in
+// 14 modes a copy. A computed board has 176 points and 4,600 modes, and the loops that play it take them in
 // panels, tiles, pieces and strips, with something left over at every end. For a test of that, the numbers
 // only have to differ from each other, so that no row, pattern or mode can be mixed up with another without a
 // change in what comes out. And for a benchmark only the sizes count (MadeLoop::grand).
@@ -59,18 +59,17 @@ class MadeLoop {
     std::vector<Band> bands{};   ///< and the bands
   };
 
-  /// The size of the Steinway B's board as it was computed on 2026-12-27: 236 strings, 200 points, 8,006
-  /// modes in 12 bands. (For 48 kHz.)
+  /// The size of the Steinway B's board of 2026-12-27 with the tool's usual settings (design.py, `Spec`): 236
+  /// strings, 176 points, and its 4,607 modes up to 16.2 kHz in 9 bands. (For 48 kHz.)
   static Size grand() {
     Size size;
-    size.low_note = 21, size.points = 200, size.mics = 2;
+    size.low_note = 21, size.points = 176, size.mics = 2;
     for (int key = 0; key < 88; ++key) size.strings.push_back(key < 8 ? 1 : key < 20 ? 2 : 3);
     size.bands = {{58, 8, {14, 28, 28, 27, 28, 32}},       {65, 8, {32, 35, 40, 39, 44, 45}},
                   {74, 6, {48, 47, 54, 53, 64, 62}},       {81, 6, {70, 66, 68, 75, 75, 79}},
                   {88, 6, {79, 83, 81, 83, 86, 88}},       {97, 6, {92, 96, 96, 104, 106, 107}},
-                  {96, 6, {110, 116, 117, 123, 124, 124}}, {111, 6, {128, 126, 133, 129, 131, 140}},
-                  {94, 6, {136, 140, 138, 142, 144, 152}}, {102, 6, {160, 160, 174, 177, 179, 176}},
-                  {97, 6, {179, 177, 175, 184, 189, 198}}, {93, 6, {203, 206, 208, 218, 216, 220}}};
+                  {96, 6, {110, 116, 117, 123, 124, 124}}, {110, 6, {128, 126, 133, 129, 131, 140}},
+                  {92, 6, {136, 140, 138, 142, 144, 152}}};
     return size;
   }
 

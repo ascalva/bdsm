@@ -507,8 +507,8 @@ inline void solve_forward(const Answers<N>& by, const LoopSpring& spring, Lanes<
 // ===========================================================================================================
 // It is stored from its diagonal down, in tiles of 4 x 4 points, strip below strip: strip i has the tiles
 // 0 .. i, and a tile has four columns, each with 4 real parts and then 4 imaginary ones. One reading of a
-// tile serves its rows and, turned over, its columns. So a matrix of 200 points, 40,000 complex numbers, is
-// read as 20,400, and the way to memory is what this product costs.
+// tile serves its rows and, turned over, its columns. So a matrix of 176 points, 30,976 complex numbers, is
+// read as 15,840, and the way to memory is what this product costs.
 //
 // Whatever the numbers of x are, the answers y are doubles. With x in floats a sum runs in floats inside one
 // tile only, and the tiles' sums are added as doubles: a product passes five roundings and not fifty. What

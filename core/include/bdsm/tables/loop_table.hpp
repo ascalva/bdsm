@@ -15,12 +15,13 @@
 //
 // The full soundboard has some 8,000 modes, and each of the 236 strings meets it with the two directions of
 // its end: 472 rows. Stepped sample by sample every row pushes every mode. Over 32 samples at once it can be
-// had with a fraction of the work, and nothing is left out, neither a mode nor its frequency nor its decay.
-// The Python tool finds the numbers for that; this file knows how they are ordered:
+// had with a fraction of the work, and every mode that is played keeps its frequency and its decay. (Those
+// above a table's last band are part of its spring: no string has a partial up there.) The Python tool finds
+// the numbers for that; this file knows how they are ordered:
 //
 //   row      one direction of one string's end. Row s is string s up and down, row S + s the same string
 //            across, S strings in all, key by key from the bass.
-//   point    the bridges are stiff bars, so some 200 places along them carry the motion of all rows. A row
+//   point    the bridges are stiff bars, so some 180 places along them carry the motion of all rows. A row
 //            reads four points of its bridge, in rising order, and pushes them by the same weights.
 //   band     modes of 1.8 kHz. They bend the bridges in some 100 patterns, and in time, over a block, in 12.
 //   narrow   300 Hz of a band. Its modes run so much alike for 32 samples that 6 or 8 mixtures of the band's

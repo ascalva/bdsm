@@ -12,7 +12,7 @@
 //            closed_loop.hpp (who uses it).
 //
 // The bridges are stiff bars. What 236 strings feel of them, each in two directions, can be told by the
-// motion of some 200 places along them, the points: a row reads the four points around it, w_1 .. w_4 of
+// motion of some 180 places along them, the points: a row reads the four points around it, w_1 .. w_4 of
 // each, and a string's force goes to the same four points by the same numbers. That is what makes the
 // exchange fair: the work that a string does on its row is the work that arrives at the points.
 //
