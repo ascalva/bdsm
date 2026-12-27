@@ -5,12 +5,13 @@
 //            in step and the felt's pull is worked out anew in every small step, for both directions of the
 //            string's motion together; and four ways to take in what the bridge did in the block.
 // INVARIANT: press() is the engine's own string under its dashpot (cb_string.hpp at the host's rate, or a
-//            sub-stepped key's fast string) on a row that keeps its speed, exactly in exact arithmetic, for
-//            any strength c >= 0 of the felt that is constant over the block; with take_rested() likewise for
-//            a felt at its resting strength and any moves of the row; the felt only takes energy; the two
-//            directions never mix; two strings taken together have the bits of one after the other, and the
-//            build's registers those of the scalar reference (simd::ref); the audio-path functions never
-//            allocate, lock or call the system (BDSM_NONBLOCKING).
+//            sub-stepped key's fast string) on a row that keeps its speed, or moves as press() is told,
+//            exactly in exact arithmetic, for any strength c >= 0 of the felt that is constant over the
+//            block; with take_rested() likewise for a felt at its resting strength and moves that become
+//            known only afterwards; the felt only takes energy; the two directions never mix; two strings
+//            taken together have the bits of one after the other, and the build's registers those of the
+//            scalar reference (simd::ref); the audio-path functions never allocate, lock or call the system
+//            (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_pair_damper.cpp (against the step in 32 digits; the way out by itself; its rounding
 //            against that of the engine's string; beside the engine's piano; the energy; the bits; refusals);
 //            test_simd.cpp (the products by a coefficient, the sums with their rests); structural (the
@@ -112,9 +113,9 @@
 // correction of a whole block too, though it has not gone through all of it. Over a tenth of a second that
 // leaves 0.03 to 0.2 of the engine's error (measured).
 //
-// The bridge's moves. press() lets the row keep the speed that it has at the block's start. What the bridge
-// does beyond that, the change d(m) of the row's speed in each sample, is known only when all strings of the
-// piano have said what they push. So the moves reach the string afterwards, at its next visit:
+// The bridge's moves. By itself press() lets the row keep the speed that it has at the block's start. What
+// the bridge does beyond that, the change d(m) of the row's speed in each sample, is known only when all
+// strings of the piano have said what they push. So the moves reach the string afterwards, at its next visit:
 //
 //   take_answer    what the moves have left in the string if no felt lay on it
 //   take_rested    what they have left in it with the felt at its resting strength on it: one table does both
@@ -124,7 +125,21 @@
 // For a felt at rest press() and take_rested() are the exact string. For one that moves there is no such
 // table, because it would take one for each strength. take_answer() is exact there for a move in the block's
 // last sample; of the others it leaves out what the felt would have pulled against them within the block.
-// Whoever needs that finds those pulls and hands them to take_pulls().
+// Whoever needs that finds those pulls and hands them to take_pulls(), or lets the string go through the
+// block once more with the moves in it.
+//
+// press() with moves. A bridge that is solved a block at a time (loop_contract.hpp) asks a string under such
+// a felt: how would you push if I moved like this? Then press() is told the moves (Block::moves), and they
+// are a part of the string's own steps. A move of the row by d comes at the end of its sample, for all
+// partials alike as on a free string: as seen from the string's end, each has a place b_q d and a speed b_v d
+// more (SampleStep in block_maps.hpp). In the two numbers of a small step that is
+//
+//   V+ = V + (b_v / r) d,      Z+ = Z - (c_q / r) (b_q + h b_v) d
+//
+// after the sample's push has been taken and before the next U is formed, so that H_p hears of it by itself.
+// S_p and the momentum against the end each get a number of the table times d, and the points hear a row that
+// is faster by d from the next sample on. It is two multiply-adds more for each partial and direction in a
+// sample, whatever the felt does: no table for each strength, no second pass for the pulls.
 //
 // Two strings in turn. A small step needs the sums of the one before, and at the end of a pass over a short
 // string the processor waits for them. press(a, b) takes the samples of two strings in turn, so that one
@@ -135,7 +150,7 @@
 // both directions, where block_damper.hpp under a moving pedal takes 5.4, and one of the top octaves 1.0
 // instead of 3.4; the moves another 0.1 to 1 us. Making the tables takes half a millisecond for a hundred
 // partials.
-// They hold 176 bytes a partial, and for take_rested() another 16 for each sample of a block, 512 at B = 32.
+// They hold 192 bytes a partial, and for take_rested() another 16 for each sample of a block, 512 at B = 32.
 // Times: bench/bench_blocks.cpp.
 //
 // Which strings. Those of BlockDampedString, whose points all keep their touches: every damper of the piano.
@@ -176,6 +191,8 @@ enum PairColumn : int {
   kPairAtTwo,        ///< W_2, at the second; 0 if there is none
   kPairEnd,          ///< E = w M r / T, the push on the row for a growth of V by one [N/sqrt(W)]
   kPairLoss,         ///< -delta
+  kPairRowV,         ///< b_v / r, what a move of the row by one adds to V at its sample's end [sqrt(kg/s)],
+  kPairRowZ,         ///< and -(c_q / r) (b_q + h b_v), what it adds to Z
   kPairIn,           ///< the way in: 1 / r, the V of a speed of one [sqrt(kg/s)]
   kPairBendQ,        ///< -c_q / r, the Z of a place of one
   kPairBendV,        ///< -h c_q / r, and of a speed of one
@@ -214,6 +231,12 @@ struct PairTables {
   std::array<std::array<double, kMaxTouchSteps>, kPairPoints> carried{};
   /// If K = 1: sum E W_p over the fast partials, what a pull adds to the momentum that they hold.
   std::array<double, kPairPoints> gives_fast{};
+  /// What a move of the row by one adds at its sample's end to the speeds S_p of the points: the sum over the
+  /// partials of W_p times kPairRowV.
+  std::array<double, kPairPoints> row_to_points{};
+  /// And to the momentum that press() carries from sample to sample: the sum of E times kPairRowV over all
+  /// partials if K > 1, over the fast ones if K = 1 [kg/s].
+  double row_to_held = 0.0;
 
   /// The resting felt's pulls r small steps after the end of the sample in which the row's speed changed by
   /// one, a row for each point [kg/s].
@@ -347,15 +370,28 @@ class PairDamper {
     PairPulls pulls;               ///< gets the felt's pulls, small_steps() of them for each point
     /// [2 B], up and across in turn: what the string pushes on its row in each sample is added here [N].
     double* pushes = nullptr;
+    /// [2 B], up and across in turn: by how much the row's speed changes in each sample [m/s], as far as that
+    /// is known already. Pulls, pushes and the motion at the end are then those over a row that moves so.
+    /// nullptr: the row keeps its speed.
+    const double* moves = nullptr;
   };
 
-  /// Takes one string through a block under its felt, while its row keeps its speed.
+  /// Takes one string through a block under its felt.
   BDSM_NOINLINE static void press(const Block& a) noexcept BDSM_NONBLOCKING {
-    a.felt->steps_ == 1 ? run<true>(a) : run<false>(a);
+    if (a.moves != nullptr)
+      a.felt->steps_ == 1 ? run<true, true>(a) : run<false, true>(a);
+    else
+      a.felt->steps_ == 1 ? run<true, false>(a) : run<false, false>(a);
   }
-  /// press(a) and press(b), and faster than one after the other: the overview's "Two strings in turn". The
-  /// two may push on one row; their motions and their pulls must lie apart.
+  /// press(a) and press(b), and faster than one after the other: the overview's "Two strings in turn". (With
+  /// moves they do go one after the other.) The two may push on one row; their motions and their pulls must
+  /// lie apart.
   BDSM_NOINLINE static void press(const Block& a, const Block& b) noexcept BDSM_NONBLOCKING {
+    if (a.moves != nullptr || b.moves != nullptr) {
+      press(a);
+      press(b);
+      return;
+    }
     if (a.felt->steps_ == 1)
       b.felt->steps_ == 1 ? run<true, true>(a, b) : run<true, false>(a, b);
     else
@@ -366,8 +402,8 @@ class PairDamper {
   // The audio path: the row's moves
   // ---------------------------------------------------------------------------------------------------------
   // moves [2 B], up and across in turn: by how much the row's speed changed in each sample of the block
-  // [m/s]; press() was given its speed before them. The motion goes from `from` to `to`, which may be the
-  // same array.
+  // [m/s], beyond what press() was told of it. The motion goes from `from` to `to`, which may be the same
+  // array.
 
   /// Adds what the moves have left in the string, as though no felt had answered them.
   BDSM_NOINLINE void take_answer(const double* moves, const double* from,
@@ -487,7 +523,8 @@ class PairDamper {
     };
     // The levers of every small step are in the resting felt's answers, `back`.
     return finite(tables_.columns) && finite(tables_.back.data) && finite(tables_.left) &&
-           finite(tables_.answers) && finite(tables_.give) && finite(tables_.gives_fast);
+           finite(tables_.answers) && finite(tables_.give) && finite(tables_.gives_fast) &&
+           finite(tables_.row_to_points) && std::isfinite(tables_.row_to_held);
   }
 
   // ---------------------------------------------------------------------------------------------------------
@@ -617,27 +654,27 @@ class PairDamper {
     ends_block      ///< the last of all: no pull follows, so nothing is summed for one, and V is left, not U
   };
 
-  /// One string's block. HostRate: it takes one small step a sample, K = 1.
-  template <bool HostRate>
+  /// One string's block. HostRate: it takes one small step a sample, K = 1. Moves: its row moves.
+  template <bool HostRate, bool Moves>
   static void run(const Block& a) noexcept BDSM_NONBLOCKING {
     Walk w;
     a.felt->template start<HostRate>(a, w);
-    for (int m = 0; m < B - 1; ++m) a.felt->template sample<HostRate, false>(m, a, w);
-    a.felt->template sample<HostRate, true>(B - 1, a, w);
+    for (int m = 0; m < B - 1; ++m) a.felt->template sample<HostRate, Moves, false>(m, a, w);
+    a.felt->template sample<HostRate, Moves, true>(B - 1, a, w);
     a.felt->stop(w);
   }
-  /// Two strings' blocks, sample by sample in turn.
+  /// Two strings' blocks, sample by sample in turn, over rows that keep their speed.
   template <bool HostRateA, bool HostRateB>
   static void run(const Block& a, const Block& b) noexcept BDSM_NONBLOCKING {
     Walk wa, wb;
     a.felt->template start<HostRateA>(a, wa);
     b.felt->template start<HostRateB>(b, wb);
     for (int m = 0; m < B - 1; ++m) {
-      a.felt->template sample<HostRateA, false>(m, a, wa);
-      b.felt->template sample<HostRateB, false>(m, b, wb);
+      a.felt->template sample<HostRateA, false, false>(m, a, wa);
+      b.felt->template sample<HostRateB, false, false>(m, b, wb);
     }
-    a.felt->template sample<HostRateA, true>(B - 1, a, wa);
-    b.felt->template sample<HostRateB, true>(B - 1, b, wb);
+    a.felt->template sample<HostRateA, false, true>(B - 1, a, wa);
+    b.felt->template sample<HostRateB, false, true>(B - 1, b, wb);
     a.felt->stop(wa);
     b.felt->stop(wb);
   }
@@ -703,11 +740,14 @@ class PairDamper {
   // press(): a sample
   // ---------------------------------------------------------------------------------------------------------
 
-  /// Sample m of the block, the last one or not: its K small steps, and what the string pushes on its row.
-  template <bool HostRate, bool LastSample>
+  /// Sample m of the block, the last one or not: its K small steps, what the string pushes on its row, and
+  /// the row's move, if it moves.
+  template <bool HostRate, bool Moves, bool LastSample>
   BDSM_ALWAYS_INLINE void sample(int m, const Block& a, Walk& w) const noexcept BDSM_NONBLOCKING {
     const V held = w.held;
     const V held_next = w.held_next;
+    V move = V::zero();
+    if constexpr (Moves) move = V::load(a.moves + kPairDirections * m);
     V share = V::zero();  // of the pulls: K = 1, what the fast partials get; K > 1, what the end carries
     const int steps = HostRate ? 1 : steps_;
     for (int j = 0; j < steps; ++j) {
@@ -721,9 +761,9 @@ class PairDamper {
         simd::store(a.pulls.at(p, m * steps + j), e[p]);
       });
       if (j < steps - 1)
-        step<HostRate, Place::within_sample>(e, w);
+        step<HostRate, false, Place::within_sample>(e, move, w);
       else
-        step<HostRate, LastSample ? Place::ends_block : Place::ends_sample>(e, w);
+        step<HostRate, Moves, LastSample ? Place::ends_block : Place::ends_sample>(e, move, w);
     }
     V push;
     if constexpr (HostRate) {
@@ -735,6 +775,19 @@ class PairDamper {
     }
     double* const at = a.pushes + kPairDirections * m;
     simd::store(at, simd::add(V::load(at), push));
+    if constexpr (Moves && !LastSample) move_row(move, w);
+  }
+
+  /// The row has moved at the end of a sample. The partials have it already (step_chunk()); here is what they
+  /// come to in the points' speeds and in the momentum against the end, and what the points hear of the row
+  /// itself in the next sample.
+  BDSM_ALWAYS_INLINE void move_row(V move, Walk& w) const noexcept BDSM_NONBLOCKING {
+    w.held = simd::fmadd(V::broadcast(tables_.row_to_held), move, w.held);
+    for (std::size_t p = 0; p < kPairPoints; ++p) {
+      w.speed[p] = simd::fmadd(V::broadcast(tables_.row_to_points[p]), move, w.speed[p]);
+      for (std::size_t j = 0; j < static_cast<std::size_t>(steps_); ++j)
+        w.lever[j][p] = simd::fmadd(V::broadcast(tables_.lever[p][j]), move, w.lever[j][p]);
+    }
   }
 
   /// The felt's pulls e in small step j of a sample, and the points' speeds after it.
@@ -746,16 +799,17 @@ class PairDamper {
     });
   }
 
-  /// One small step of all partials under the pulls e, and the sums that come of it.
-  template <bool HostRate, Place Here>
-  BDSM_ALWAYS_INLINE void step(const V (&e)[kPairPoints], Walk& w) const noexcept BDSM_NONBLOCKING {
+  /// One small step of all partials under the pulls e, and the sums that come of it. Moves: it ends a sample,
+  /// and the row moves by `move` then.
+  template <bool HostRate, bool Moves, Place Here>
+  BDSM_ALWAYS_INLINE void step(const V (&e)[kPairPoints], V move, Walk& w) const noexcept BDSM_NONBLOCKING {
     Sum free[kPairPoints], held, gained;
     // For the push all partials add the same thing if K > 1; if K = 1, slow and fast ones have a sum each.
     Sum& of_slow = HostRate ? gained : held;
     for (int c = 0; c < tables_.slow; ++c)
-      step_chunk<HostRate, true, Here>(chunk(c), w.state + c * kPairChunk, e, free, of_slow);
+      step_chunk<HostRate, true, Moves, Here>(chunk(c), w.state + c * kPairChunk, e, move, free, of_slow);
     for (int c = tables_.slow; c < chunks_; ++c)
-      step_chunk<HostRate, false, Here>(chunk(c), w.state + c * kPairChunk, e, free, held);
+      step_chunk<HostRate, false, Moves, Here>(chunk(c), w.state + c * kPairChunk, e, move, free, held);
     if constexpr (HostRate) w.gained = gained.all();
     if constexpr (HostRate && Here != Place::ends_block) w.held_next = held.all();
     if constexpr (!HostRate && Here != Place::within_sample) w.held = held.all();
@@ -768,12 +822,14 @@ class PairDamper {
   /// The small step of a chunk: the overview's two kinds.
   ///
   /// `end` gets what the push needs: if K = 1, E (-delta V + Z) of a slow partial and E U+ of a fast one; if
-  /// K > 1, E V+ in a sample's last small step. A value is stored before it is used for the last time: then
-  /// that last multiply-add may take its register, and nothing has to be copied.
-  template <bool HostRate, bool Slow, Place Here>
+  /// K > 1, E V+ in a sample's last small step; the row's move comes after that. A value is stored before it
+  /// is used for the last time: then that last multiply-add may take its register, and nothing has to be
+  /// copied.
+  template <bool HostRate, bool Slow, bool Moves, Place Here>
   BDSM_ALWAYS_INLINE static void step_chunk(const double* BDSM_RESTRICT c, double* BDSM_RESTRICT state,
-                                            const V (&e)[kPairPoints], Sum (&free)[kPairPoints],
+                                            const V (&e)[kPairPoints], V move, Sum (&free)[kPairPoints],
                                             Sum& end) noexcept BDSM_NONBLOCKING {
+    constexpr bool kKeepsSpeed = Slow || Here == Place::ends_block;  // V is left, not U
     each<kGroups>([&](int j) BDSM_KERNEL_LAMBDA {
       const int n = j * kGroup;
       const Factors keep = factors(c, kPairKeep, n);
@@ -797,9 +853,14 @@ class PairDamper {
         v = fmadd(keep, old, fmadd(at_two, e[1], fmadd(at_one, e[0], bend)));
       }
       if constexpr (!HostRate && Here != Place::within_sample) end.of(j) = fmadd(to_end, v, end.of(j));
-      if constexpr (Slow || Here == Place::ends_block) store(speeds, v);
-      // 2. The bend.
-      const Group z = fmadd(turn, v, bend);
+      if constexpr (kKeepsSpeed && !Moves) store(speeds, v);
+      // 2. The bend; and the row's move, which adds to both.
+      Group z = fmadd(turn, v, bend);
+      if constexpr (Moves) {
+        v = fmadd(factors(c, kPairRowV, n), move, v);
+        z = fmadd(factors(c, kPairRowZ, n), move, z);
+        if constexpr (kKeepsSpeed) store(speeds, v);
+      }
       store(bends, z);
       // 3. What the speed will be next if nothing pulls, and what the points hear of that.
       if constexpr (Here != Place::ends_block) {
