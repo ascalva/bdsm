@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <string>
@@ -114,8 +115,9 @@ std::unique_ptr<Grand> with_folder(const SettingsFile& settings, const BoardFile
   return p;
 }
 
-/// The performance from the engine alone, heard by these microphones.
-std::vector<float> alone_with(const MicRig& rig) {
+/// The performance from the engine alone, heard by these microphones: the main output's two channels in each
+/// block, then those of the microphones' own outputs `further`, 0 the first.
+std::vector<float> alone_with(const MicRig& rig, std::initializer_list<std::size_t> further = {}) {
   GrandPiano engine;
   engine.use_live_board(made_board());
   engine.use_microphones(files().board, files().air);
@@ -124,13 +126,16 @@ std::vector<float> alone_with(const MicRig& rig) {
   REQUIRE(engine.prepare(kRate, kBlock) == Status::ok);
   REQUIRE(engine.microphones()->settle() == Status::ok);
   std::vector<float> out;
-  std::array<float, kBlock> l{}, r{};
+  std::vector<std::array<float, kBlock>> channel(2 + 2 * further.size());
+  bdsm::engine::BlockBuffers io{.out_l = channel[0].data(), .out_r = channel[1].data()};
+  std::size_t next = 2;
+  for (const std::size_t j : further)
+    io.further[j] = {channel[next].data(), channel[next + 1].data()}, next += 2;
   for (int b = 0; b < kBlocks; ++b) {
     for (const juce::MidiMessageMetadata m : midi_of(b))
       REQUIRE(engine.push_midi(m.data, m.numBytes, m.samplePosition));
-    engine.process(l.data(), r.data(), kBlock);
-    out.insert(out.end(), l.begin(), l.end());
-    out.insert(out.end(), r.begin(), r.end());
+    engine.process(io, kBlock);
+    for (const std::array<float, kBlock>& c : channel) out.insert(out.end(), c.begin(), c.end());
   }
   return out;
 }
@@ -146,6 +151,7 @@ MicSetup other_setup() {
   s.rig.stand[2].on = false;
   s.rig.stand[2].at.kind = MicKind::ideal, s.rig.stand[2].at.pressure = 0.5;
   s.rig.stand[3].at.even = false, s.rig.stand[3].solo = true;
+  s.rig.stand[0].to = {false, true, false, false, true}, s.rig.stand[1].to = {};
   s.linked = {false, true};
   return s;
 }
@@ -188,6 +194,33 @@ TEST_CASE("BDSM Piano's microphones: a host hears them", "[plugin][grand][mics]"
   set_plain(param(*p, "soundboard"), 1.0F);
   p->prepareToPlay(kRate, kBlock);
   CHECK(same_sound(played(*p), alone_with(other_setup().rig)));
+}
+
+// Claim: a host that switches on some of the microphones' own outputs has in each of them the very samples of
+// the engine's, in the channels that JUCE keeps for it; the main output is what it was; and what is off takes
+// no channel. That holds with a sidechain too, whose channels lie in the main output's. Method: two of the
+// four on, in the second one a microphone more than usual; against the engine alone.
+TEST_CASE("BDSM Piano's microphones: outputs of their own", "[plugin][grand][mics]") {
+  SettingsFile settings;
+  settings.write("off");
+  const BoardFile board;
+  const Folder folder;
+  folder.write_pair("mine", files());
+  const auto p = with_folder(settings, board, folder);
+  MicSetup setup;
+  setup.rig.stand[1].to[4] = true;
+  p->set_mics(setup);
+  for (const int bus : {2, 4}) REQUIRE(p->getBus(false, bus)->enable(true));  // "Output 5-6", "Output 9-10"
+  p->prepareToPlay(kRate, kBlock);
+  REQUIRE((p->has_mics() && p->getTotalNumOutputChannels() == 6));
+  const std::vector<float> want = alone_with(setup.rig, {1, 3});
+  CHECK(same_sound(played(*p), want));
+  REQUIRE(p->getBus(true, 0)->enable(true));
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(same_sound(played(*p), want));  // it is not heard: its parameter is at 0
+  for (const int bus : {2, 4}) REQUIRE(p->getBus(false, bus)->enable(false));
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(same_sound(played(*p), alone_with(setup.rig)));
 }
 
 // Claim: a window learns the outline and the measures of the board that the microphones hear, corner by
@@ -367,13 +400,16 @@ TEST_CASE("BDSM Piano's microphones: in a project", "[plugin][grand][mics][B27]"
   CHECK(b->mics() == MicSetup{});
   REQUIRE(b->load_state_json(R"({"schema": "bdsm-piano-state/1", "microphones": {
       "travel": "real", "linked": [false], "c7": {},
-      "a1": {"place_m": [1, 2.5, "high"], "aim": [0, 0, 0], "kind": "tin can", "pressure": 7, "solo": 1},
+      "a1": {"place_m": [1, 2.5, "high"], "aim": [0, 0, 0], "kind": "tin can", "pressure": 7, "solo": 1,
+             "outputs": "main"},
+      "a2": {"outputs": ["7-8", "main", "11-12", 3]},
       "b2": {"place_m": [2, 0.25, 1], "kind": "ribbon", "on": false}}})"));
   MicSetup want;
   want.rig.travel = MicTravel::real;
   want.linked = {false, true};
   want.rig.stand[3].at.place = {2.0, 0.25, 1.0}, want.rig.stand[3].at.kind = MicKind::ribbon;
   want.rig.stand[3].on = false;
+  want.rig.stand[1].to = {true, false, false, true, false};
   CHECK(b->mics() == want);
   REQUIRE(b->load_state_json(R"({"schema": "bdsm-piano-state/1", "microphones": 3})"));
   CHECK(b->mics() == MicSetup{});

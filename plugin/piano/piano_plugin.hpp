@@ -42,6 +42,10 @@
 //   set_mics()     kept for the project; given to the engine at once, or if a prepare is under way then by
 //                  the timer's next look
 //
+// The outputs. Besides the main one, which has the mix, there are four stereo outputs that a host may switch
+// on (ADR-0007 6). They carry the microphones that the project sends there, before level, pan and mute
+// (mic_rig.hpp), and are silent while no movable microphones play.
+//
 // The window (piano_editor.hpp) has two looks, and the project keeps which one it has, beside "params":
 //
 //   "window": {"look": "blueprint"}       or "paper"; anything else, or nothing, means the blueprint
@@ -170,8 +174,8 @@ inline constexpr std::string_view kStateSchema = "bdsm-piano-state/1";     ///< 
 inline constexpr std::string_view kScene = "builtin:grand-placeholder/1";  ///< PluginInfo::scene
 
 /// BDSM Piano's PluginInfo: state schema 1 (no migrations yet: no older state exists; each
-/// later schema appends its step to the list), the built-in scene, the sidechain bus, and how long its
-/// engine goes on sounding.
+/// later schema appends its step to the list), the built-in scene, the sidechain bus, the microphones' four
+/// outputs, and how long its engine goes on sounding.
 [[nodiscard]] const PluginInfo& info() noexcept;
 
 }  // namespace bdsm::plugin::piano

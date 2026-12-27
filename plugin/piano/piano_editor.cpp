@@ -34,10 +34,11 @@ constexpr int kTableTop = 62;                // and its upper one
 constexpr int kPairHead = 20, kPairGap = 8;  // the line over a pair of strips, and the room between two pairs
 constexpr int kFirstPair = kTableTop + 42;   // the first of those lines
 constexpr int kPairHigh = kPairHead + 2 * MicStrip::kHeight + kPairGap;
-const Box kTitle{kTable, 702, MicStrip::kWidth, 130};  // the title block
-const Box kNotes{kTable, 596, MicStrip::kWidth, 98};   // the notes over it
-const Box kList{32, 84, 780, 668};                     // all parameters
-constexpr int kRow = 22;                               // a control's height
+const Box kOutputs{kTable, 426, OutputTable::kWidth, OutputTable::kHeight};  // the outputs' wiring
+const Box kTitle{kTable, 702, MicStrip::kWidth, 130};                        // the title block
+const Box kNotes{kTable, 596, MicStrip::kWidth, 98};                         // the notes over it
+const Box kList{32, 84, 780, 668};                                           // all parameters
+constexpr int kRow = 22;                                                     // a control's height
 
 /// The ways to count the travel times as the menu has them, in MicTravel's order: "distance delay: ...". (A
 /// project keeps shorter names, kMicTravelNames, which never change.)
@@ -70,6 +71,7 @@ PianoEditor::PianoEditor(GrandProcessor& processor)
       view_([this](const MicSetup& s) { give(s); },
             [this](output::Vec3 place) { return processor_.allowed(place); },
             [this](int mic) { choose(mic); }),
+      outputs_([this](const MicSetup& s) { give(s); }),
       keys_(processor, processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
   setLookAndFeel(&look_);
   setOpaque(true);
@@ -91,6 +93,7 @@ PianoEditor::PianoEditor(GrandProcessor& processor)
 /// The controls let go of the look before it goes.
 PianoEditor::~PianoEditor() {
   stopTimer();
+  tell_host();
   setLookAndFeel(nullptr);
 }
 
@@ -111,6 +114,7 @@ void PianoEditor::make_top() {
       if (!styles_[i].getToggleState()) return;
       processor_.set_style(static_cast<Style>(i));
       wear(static_cast<Style>(i));
+      untold_ = true;
     };
     for (auto* const pair : {&sheets_, &styles_}) {
       (*pair)[i].setClickingTogglesState(true);
@@ -143,7 +147,7 @@ void PianoEditor::make_top() {
     addAndMakeVisible(*c);
 }
 
-/// Four strips, two links, and two controls for all of the microphones.
+/// Four strips, two links, two controls for all of the microphones, and where they go.
 void PianoEditor::make_table() {
   for (int m = 0; m < engine::MicRig::kMics; ++m) {
     auto& strip = strips_[static_cast<std::size_t>(m)];
@@ -182,6 +186,7 @@ void PianoEditor::make_table() {
     give(to);
   };
   addAndMakeVisible(even_);
+  addAndMakeVisible(outputs_);
 }
 
 // ===========================================================================================================
@@ -192,6 +197,15 @@ void PianoEditor::make_table() {
 void PianoEditor::give(const MicSetup& setup) {
   show(setup);
   processor_.set_mics(setup);
+  untold_ = true;
+}
+
+/// Not at every step of a hand on its way: thirty times a second would be too often for some hosts.
+void PianoEditor::tell_host() {
+  if (!untold_ || isMouseButtonDownAnywhere()) return;
+  untold_ = false;
+  processor_.updateHostDisplay(
+      juce::AudioProcessorListener::ChangeDetails{}.withNonParameterStateChanged(true));
 }
 
 /// Without a word to anybody.
@@ -199,6 +213,7 @@ void PianoEditor::show(const MicSetup& setup) {
   setup_ = setup;
   view_.show(setup);
   for (const auto& strip : strips_) strip->show(setup);
+  outputs_.show(setup);
   constexpr auto kQuiet = juce::dontSendNotification;
   for (std::size_t p = 0; p < linked_.size(); ++p) linked_[p].setToggleState(setup.linked[p], kQuiet);
   travel_.setSelectedItemIndex(static_cast<int>(setup.rig.travel), kQuiet);
@@ -236,11 +251,16 @@ void PianoEditor::look() {
     const std::optional<output::MicHeard> heard = processor_.heard(m);
     view_.show_heard(m, heard ? std::optional(heard->setting.place) : std::nullopt);
   }
+  OutputTable::Outputs used{};
+  for (std::size_t o = 0; o < used.size(); ++o)
+    used[o] = processor_.getChannelCountOfBus(false, static_cast<int>(o)) > 0;
+  outputs_.show_used(used);
   const juce::String line = to_juce(processor_.what_plays());
   plays_.setText(line.isEmpty() ? juce::String("Nothing yet: the host has not begun") : "Plays: " + line,
                  juce::dontSendNotification);
   plays_.setColour(juce::Label::textColourId, color_of(*this, plays ? Ink::soft : Ink::text));
   keys_.look();
+  tell_host();
   // Letters go nowhere while the window is in front but none of its parts has the focus.
   if (keys_.letters() && isShowing()) {
     const juce::Component* const has = getCurrentlyFocusedComponent();
@@ -253,7 +273,7 @@ void PianoEditor::look() {
 /// f(component) for everything that the second sheet doesn't have.
 template <class F>
 void PianoEditor::each_of_arrangement(F&& f) {
-  f(view_), f(travel_), f(even_), f(room_);
+  f(view_), f(travel_), f(even_), f(outputs_), f(room_);
   for (const auto& strip : strips_) f(*strip);
   for (juce::ToggleButton& link : linked_) f(link);
 }
@@ -351,6 +371,7 @@ void PianoEditor::resized() {
   const int under = pair_top(2) + 4;
   travel_.setBounds(kTable, under, 236, kRow);
   even_.setBounds(kTable + 262, under, 180, kRow);
+  outputs_.setBounds(kOutputs);
   if (list_ != nullptr) list_->setBounds(kList);
 }
 
