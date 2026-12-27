@@ -2,7 +2,8 @@
 // OBJECT:    substep_table.hpp's functions: a look into the generated tables, and from a table's sample rate
 //            to the one that is asked for.
 // INVARIANT: both ways to a K end in the same step, at_rate, so they treat a sample rate alike; a piano is
-//            looked up under its own number only (errors_of, steps_of).
+//            looked up under its own number, and one that the tables do not have never reaches them
+//            (place_of).
 // ENFORCED:  test: test_substep.cpp, tests/python/test_substep.py (substep_table.hpp says what for).
 // SEE:       substep_table.hpp (the rule); data/substep_table_data.cpp (the numbers).
 
@@ -21,15 +22,18 @@ using PianoErrors = float[kSubstepTableRates][kSubstepTableNotes][kSubstepTableK
 /// One piano's K by pitch: a line of digits for each rate and key.
 using PianoSteps = char[kSubstepTableRates][kSubstepTableNotes][kSubstepTablePitches + 1];
 
-/// The errors of a piano's keys.
-const PianoErrors& errors_of(PianoModel model) noexcept {
-  return kSubstepTableErrorDb[static_cast<std::size_t>(model)];
+/// A piano's place in the tables. A number that is no piano has none and counts as the first one, as it does
+/// in the tables of strings: default_piano_spec reads both before anyone can refuse what it makes.
+std::size_t place_of(PianoModel model) noexcept {
+  const auto place = static_cast<std::size_t>(model);
+  return place < static_cast<std::size_t>(kPianoModels) ? place : 0;
 }
 
+/// The errors of a piano's keys.
+const PianoErrors& errors_of(PianoModel model) noexcept { return kSubstepTableErrorDb[place_of(model)]; }
+
 /// The K of a piano's keys by pitch.
-const PianoSteps& steps_of(PianoModel model) noexcept {
-  return kSubstepsByPitch[static_cast<std::size_t>(model)];
-}
+const PianoSteps& steps_of(PianoModel model) noexcept { return kSubstepsByPitch[place_of(model)]; }
 
 }  // namespace
 
