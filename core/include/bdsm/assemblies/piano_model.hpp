@@ -22,7 +22,9 @@
 
 namespace bdsm {
 
-/// The pianos whose strings and hammers the engine knows. A scene names the one it plays.
+/// The pianos whose strings and hammers the engine knows. A scene names the one it plays. A number that is
+/// none of them counts as the first one in every table, and Piano::invalid_field refuses a specification with
+/// it.
 enum class PianoModel : std::uint8_t {
   grand_211,  ///< a grand of 211 cm, with the strings of a Steinway B
   grand_274,  ///< a concert grand of 274 cm, with the strings of one built in Hamburg

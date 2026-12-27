@@ -228,6 +228,7 @@ TEST_CASE("the concert grand is a valid spec with its own strings, and plays", "
   Rig<double> r(*spec);
   r.block({on(0, 21, 100), on(0, 45, 100), on(0, 60, 100), on(0, 84, 100), on(0, 108, 100)}, 4800);
   CHECK(r->solver_failures() == 0);
+  CHECK(peak(r.out) > 0.01F);  // it did sound
 }
 
 // Claim: whatever data the placeholders hold, the whole default piano can be built at the sample rates in
@@ -495,6 +496,8 @@ TEST_CASE("the piano refuses what it cannot build, naming the field and the key"
   refused([](bdsm::PianoSpec& s) { s.fs = 0.0; }, "fs", -1);
   refused([](bdsm::PianoSpec& s) { s.fs = 44100.0; }, "fs", 0);  // the keys are at 48 kHz
   refused([](bdsm::PianoSpec& s) { s.model = bdsm::PianoModel{bdsm::kPianoModels}; }, "model", -1);
+  refused([](bdsm::PianoSpec& s) { s = bdsm::default_piano_spec(48000.0, bdsm::PianoModel{200}); }, "model",
+          -1);
   refused(
       [](bdsm::PianoSpec& s) {
         for (bdsm::PianoKeySpec& k : s.keys) k.present = false;

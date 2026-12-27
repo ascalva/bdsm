@@ -116,7 +116,7 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept {
 
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
     DamperKeySpec& damper = spec.keys[i].key.damper;
-    if (!damper.has_damper) damper = default_piano_damper(PianoSpec::kLowestNote + i);
+    if (!damper.has_damper) damper = default_piano_damper(PianoSpec::kLowestNote + i, spec.model);
     damper.has_damper = PianoSpec::kLowestNote + i <= note;
     if (damper.has_damper) fit_felt(damper, spec.keys[i].key);
   }

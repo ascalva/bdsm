@@ -566,6 +566,13 @@ TEST_CASE("Sub-stepping: the selection rule over the measured table", "[substep]
   CHECK(bdsm::substep_count(105, std::numeric_limits<double>::quiet_NaN()) == 1);
   CHECK(bdsm::substep_table_rate(48000.0 * (1.0 + 1e-12)) == 1);
   CHECK(bdsm::substep_table_rate(48000.0 * (1.0 + 1e-6)) == -1);
+  // A number that is no piano counts as the first one.
+  constexpr bdsm::PianoModel kNoPiano{200};
+  CHECK(bdsm::substep_error_db(105, 48000.0, 1, kNoPiano) == bdsm::substep_error_db(105, 48000.0, 1));
+  CHECK(bdsm::substep_count(105, 48000.0, 1.0, bdsm::kSubstepTableKMax, kNoPiano) ==
+        bdsm::substep_count(105, 48000.0));
+  CHECK(bdsm::tuned_substep_count(105, 48000.0, 130.0, kNoPiano) ==
+        bdsm::tuned_substep_count(105, 48000.0, 130.0));
 }
 
 // The table by pitch (ADR-0013 6.2): for every piano, at its own pitches its digits, between two the largest
