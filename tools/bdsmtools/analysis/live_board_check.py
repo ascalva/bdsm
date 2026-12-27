@@ -608,7 +608,8 @@ def _worst(pairs: list[tuple[float, float]]) -> tuple[float, float]:
 
 def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
     """All four tests with their limits (ADR-0012 9). Where a limit covers several bands, directions
-    or microphones, the worst of them counts."""
+    or microphones, the worst of them counts. The limits on the sound are left out for a board
+    without microphones."""
     out = []
     top = p.key >= TOP_KEYS
     decay, pitch = one_string(p, full, live)
@@ -639,6 +640,7 @@ def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
     largest = float(np.abs(pitch[:, p.freq_hz < 10000.0]).max())
     out.append(Verdict("2  pitch below 10 kHz, the largest error", "cent", (largest,), (0.2,)))
 
+    listened = len(full.sound(np.zeros(1, dtype=int), 1000.0)) > 0
     blow = after_a_blow(p, full, live)
     blow_top = blow["key"] >= TOP_KEYS
     blow_all = np.ones(len(blow["key"]), dtype=bool)
@@ -650,6 +652,8 @@ def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
         (blow_all, "every key", 0.0, 8000.0, "sound", (1.0, 5.0)),
         (blow_top, "C6 to C8", 0.0, 8000.0, "sound", (2.0, 12.0)),
     ):
+        if what == "sound" and not listened:
+            continue
         q = keys & (blow["freq_hz"] >= low) & (blow["freq_hz"] < high)
         x = 100.0 * blow[what][q]
         # For the energy the worst of 20, 40 and 60 dB; the sound's microphones count together.
@@ -657,6 +661,8 @@ def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
         where = f"{low / 1e3:g} to {high / 1e3:g} kHz, {name}"
         out.append(Verdict(f"3  after a blow, {what}, {where}", "%", got, limit))
 
+    if not listened:
+        return out
     level = levels(p, full, live)
     level_top = level["key"] >= TOP_KEYS
     level_all = np.ones(len(level["key"]), dtype=bool)

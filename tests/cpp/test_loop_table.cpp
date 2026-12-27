@@ -205,6 +205,30 @@ TEST_CASE("loop table: a block of a mode is 32 samples of its frequency and its 
   }
 }
 
+// Claim: the few numbers of LoopSpring say what the 32 lags say. Method: a force of 1 N in sample 0, and one
+// of -2 N in sample 3; the speeds after them by the sum over the lags, and by the numbers carried along from
+// sample to sample. Tolerance: ten times the largest difference measured, 3e-14 of the largest change.
+TEST_CASE("loop table: the spring's answer goes on by its rule") {
+  const int rate = GENERATE(48000, 44100);
+  const SmallBlockBoard board(rate);
+  const bdsm::LoopArrays& a = board.loop.arrays();
+  const bdsm::LoopSpring& s = a.spring_in_time;
+  const auto force = [](int m) { return m == 0 ? 1.0 : m == 3 ? -2.0 : 0.0; };
+  double x = 0.0, before = 0.0, left = 0.0;  // x(m), x(m - 1), and what the resistance leaves, all in a force
+  double worst = 0.0, largest = 0.0;
+  for (int m = 0; m < LoopTable::kBlock; ++m) {
+    double sum = 0.0;
+    for (int l = 0; l <= m; ++l) sum += a.spring_lags.number(at(l)) * force(m - l);
+    worst = std::fmax(worst, std::fabs(s.now * force(m) + x + left - sum));
+    largest = std::fmax(largest, std::fabs(sum));
+    const double next = s.turn * x - s.fade * before + s.first * force(m) + s.second * force(m - 1);
+    before = x, x = next;
+    left = -(left + s.resistance * force(m));
+  }
+  CAPTURE(rate, worst / largest);
+  CHECK(worst < 3e-13 * largest);
+}
+
 // ===========================================================================================================
 // What is refused
 // ===========================================================================================================
@@ -287,6 +311,12 @@ TEST_CASE("loop table: what cannot be is refused by name") {
   }
   const double other = std::nextafter(named(arrays, "row.own_spring").numbers.at(1), 1.0);
   CHECK(with("row.own_spring", 1, other) == "row.own_spring");
+  // The spring's lags are one mode's, so no single one of them can be another. Neither can its resistance.
+  for (const std::size_t lag : {1, 2, 17, 31}) {
+    CAPTURE(lag);
+    CHECK(with("spring.lags", lag, 1.0001 * named(arrays, "spring.lags").numbers.at(lag)) == "spring.lags");
+  }
+  CHECK(with("spring.resistance", 0, 1e-3) == "spring.lags");
   // One digit more than a float has, and a number that no float can hold. (spring.points is asked on its
   // diagonal, where it is its own mirror image.)
   for (const std::string name :

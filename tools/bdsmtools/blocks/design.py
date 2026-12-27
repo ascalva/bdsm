@@ -89,6 +89,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,7 +97,7 @@ import numpy as np
 
 from bdsmtools.blocks.courses import RESISTOR_LAGS, Courses, K, courses, missing_resistance
 from bdsmtools.blocks.points import Group, Places, first_points, fit_points
-from bdsmtools.blocks.stepped import SteppedBoard, below
+from bdsmtools.blocks.stepped import MODES_END, SteppedBoard, below
 from bdsmtools.fem.live_board import AXES
 
 TIME_PATTERNS = 12  # of a band
@@ -142,7 +143,10 @@ def not_negative(a: np.ndarray) -> np.ndarray:
 
 
 def even_bands(width_hz: float, top_hz: float) -> tuple[float, ...]:
-    """The edges of bands of one width from 0 to top_hz; the last one may be narrower."""
+    """The edges of bands of one width from 0 to top_hz; the last one may be narrower. Raises
+    ValueError if there can be none."""
+    if not (0.0 < width_hz < math.inf and 0.0 < top_hz < math.inf):
+        raise ValueError(f"bands of {width_hz:g} Hz up to {top_hz:g} Hz")
     return (*np.arange(0.0, top_hz * (1.0 - 1e-9), width_hz).tolist(), float(top_hz))
 
 
@@ -155,7 +159,7 @@ class Spec:
     # many, spread evenly, or the place of each along the bridge [m].
     points: tuple[Group, ...] = (20, 20, 76, 84)
     # Where the bands begin and end, from 0 on [Hz]. The modes from the last edge on are made part
-    # of the spring.
+    # of the spring, and so are those from 0.45 of the sample rate on, wherever the bands end.
     bands_hz: tuple[float, ...] = even_bands(1800.0, 21600.0)
     narrow_hz: float = 300.0  # the width of the narrow bands in them
     # The share of a mode's weights that may be lost, from each frequency on [Hz]. It says how many
@@ -166,10 +170,15 @@ class Spec:
     resistance: float | None = None
 
     def recipe(self) -> dict[str, Any]:
-        """The same as plain values that JSON can hold."""
-        points = [g if isinstance(g, int) else [float(x) for x in g] for g in self.points]
-        lists = {"bands_hz": list(self.bands_hz), "misfit": [list(x) for x in self.misfit]}
-        return dataclasses.asdict(self) | {"points": points} | lists
+        """The same as plain values that JSON can hold, and the same ones for the same choices: 300
+        and 300.0 are written alike, for a table's name depends on it."""
+        return dataclasses.asdict(self) | {
+            "points": [g if isinstance(g, int) else [float(x) for x in g] for g in self.points],
+            "bands_hz": [float(x) for x in self.bands_hz],
+            "narrow_hz": float(self.narrow_hz),
+            "misfit": [[float(x) for x in pair] for pair in self.misfit],
+            "resistance": None if self.resistance is None else float(self.resistance),
+        }
 
     @classmethod
     def from_recipe(cls, said: dict[str, Any]) -> Spec:
@@ -268,7 +277,7 @@ class BlockBoard:
     """Every number that is played for the board (the overview). P points, N modes."""
 
     rate_hz: float
-    top_hz: float  # there are modes up to here; what the whole board has above is in the spring
+    top_hz: float  # the modes end here; what the whole board has above is in the spring
     places: Places  # where the points stand
     row_weight: np.ndarray  # (rows, P) S: four numbers in each row
     bands: tuple[Band, ...]
@@ -407,7 +416,7 @@ def make_draft(
         stepped=stepped,
         courses=c,
         spring_courses=courses(stepped.spring_step, stepped.rate_hz),
-        top_hz=float(edges[-1]),
+        top_hz=min(float(edges[-1]), MODES_END * stepped.rate_hz),
         places=places,
         row_weight=S,
         bands=tuple(bands),

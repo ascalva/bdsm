@@ -57,6 +57,23 @@
 
 namespace bdsm {
 
+/// How the spring's answer to a force goes on from sample to sample. `spring_lags` says how much faster a
+/// mode of the spring moves l samples after 1 N. It swings and dies away as any mode does, so from the second
+/// sample on each number follows from the two before it; and its resistance leaves a speed behind that turns
+/// its sign in every sample:
+///
+///     lags(l) = x(l) + resistance (-1)^l  for l > 0,      x(l) = turn x(l - 1) - fade x(l - 2)  for l > 2
+///
+/// So what all forces of a block so far do in a sample is a few numbers carried along, and no sum over them.
+struct LoopSpring {
+  double now = 0.0;         ///< lags(0): what a force does in its own sample [m/(N s)]
+  double first = 0.0;       ///< x(1)
+  double second = 0.0;      ///< x(2) - turn x(1)
+  double turn = 0.0;        ///< [1]
+  double fade = 0.0;        ///< [1]
+  double resistance = 0.0;  ///< [m/(N s)]
+};
+
 /// How many of everything a block table has (the overview's words).
 struct LoopCounts {
   int strings = 0;     ///< S
@@ -132,7 +149,8 @@ struct LoopArrays {
   TableArray spring_into;      ///< [2][2]: state x pattern [m/(N s)]
   TableArray spring_out;       ///< [2][2]: the same for how it is seen
   TableArray spring_step;      ///< [2][2]: the state after a block
-  TableArray spring_lags;  ///< [K]: change of speed l samples after 1 N, for 1 kg, its resistance included
+  TableArray spring_lags;     ///< [K]: change of speed l samples after 1 N, for 1 kg, its resistance included
+  LoopSpring spring_in_time;  ///< the same lags, one from the other
   double spring_turn_per_s = 0.0;     ///< Omega
   double spring_resistance = 0.0;     ///< [T]
   double spring_rest_m = 0.0;         ///< the place under a steady force of 1 N
@@ -160,6 +178,9 @@ class LoopTable {
   static constexpr int kMostModes = 1 << 20;  ///< and so would these, or as many microphones
   static constexpr int kKeys = 88;            ///< keys, A0 to C8
   static constexpr int kLowNote = 21;         ///< the MIDI note of the first
+  /// How well LoopSpring has to give back the spring's lags, as a part of the largest. The tables made so far
+  /// come to 3e-14.
+  static constexpr double kLagsExact = 1e-11;
 
   /// Whether the table is one for blocks, and not a whole or a live board's.
   [[nodiscard]] static bool is_loop(const ModeTable& t) noexcept {
@@ -493,12 +514,50 @@ class LoopTable {
     if (!(a.spring_resistance > 0.0)) return "spring.resistance";
     if (const char* wrong = take(t, "spring.rest", 1, 1, one)) return wrong;
     a.spring_rest_m = one.number(0);
+    if (!lags_go_on(a)) return "spring.lags";
     if (const char* wrong = take(t, "spring.swing", 1, 1, one)) return wrong;
     a.spring_swing_m_per_s = one.number(0);
     if (const char* wrong = take_symmetric(t, "point.lags", K * P, P, a.lags)) return wrong;
     if (const char* wrong = take_symmetric(t, "point.rest", P, P, a.rest)) return wrong;
     if (const char* wrong = take_symmetric(t, "point.swing", P, P, a.swing)) return wrong;
     return take_symmetric(t, "point.resistance", P, P, a.point_resistance);
+  }
+
+  /// Finds a.spring_in_time, and says whether it gives back a.spring_lags: whether these are the answer of
+  /// one mode with a resistance.
+  bool lags_go_on(LoopArrays& a) const noexcept {
+    // 1. A resistance R gives the mean speed R f in the sample of the force f and none after it. So the speed
+    //    at the end of that sample is 2 R f, and from then on it turns its sign: it changes by 4 R f, back
+    //    and forth.
+    LoopSpring s;
+    s.resistance = 4.0 * a.spring_resistance / rate_hz_;
+    double x[kBlock] = {};
+    for (int l = 0; l < kBlock; ++l)
+      x[l] = a.spring_lags.number(at(l)) - (l % 2 == 0 ? s.resistance : -s.resistance);
+    // 2. The two numbers that come closest to x(l + 2) = turn x(l + 1) - fade x(l) in the whole block.
+    double aa = 0.0, ab = 0.0, bb = 0.0, ac = 0.0, bc = 0.0;
+    for (int l = 1; l + 2 < kBlock; ++l) {
+      aa += x[l + 1] * x[l + 1], ab += x[l + 1] * x[l], bb += x[l] * x[l];
+      ac += x[l + 1] * x[l + 2], bc += x[l] * x[l + 2];
+    }
+    const double det = aa * bb - ab * ab;
+    if (det > 0.0) {
+      s.turn = (ac * bb - bc * ab) / det;
+      s.fade = (ac * ab - bc * aa) / det;
+    }
+    s.now = a.spring_lags.number(0);
+    s.first = x[1];
+    s.second = x[2] - s.turn * x[1];
+    a.spring_in_time = s;
+    // 3. The way through the block with them.
+    double largest = 0.0, worst = 0.0, one = x[1], two = x[2];
+    for (int l = 3; l < kBlock; ++l) {
+      const double next = s.turn * two - s.fade * one;
+      worst = std::fmax(worst, std::fabs(next - x[l]));
+      one = two, two = next;
+    }
+    for (const double& number : x) largest = std::fmax(largest, std::fabs(number));
+    return worst <= kLagsExact * largest;
   }
 
   // =========================================================================================================

@@ -44,9 +44,9 @@ at 0.449 of the rate for each principal direction of it. All of them have one st
 their sum matters: `spring` [m/N], a matrix over the rows.
 
 Fewer modes. No string has a partial above 16 kHz, so a mode that swings higher is never met at its
-resonance: it only gives way, as a spring does. A third of a grand's modes are of this kind. `below`
-makes them part of the spring, with what they give at rest, and saves the work on them. Let k be
-such a mode's stiffness, w(r) its weight in row r, both for 1 kg, and K the stiffness of the
+resonance: it only gives way, as a spring does. Two of five of a grand's modes are of this kind.
+`below` makes them part of the spring, with what they give at rest, and saves the work on them. Let
+k be such a mode's stiffness, w(r) its weight in row r, both for 1 kg, and K the stiffness of the
 spring's modes. The mode's place under a slow force f on row r is w(r) f / k. A mode of the spring
 alone, of 1 kg and pushed by the same force, has the place f / K. So a microphone, which would have
 heard the mode by the number a, hears it as

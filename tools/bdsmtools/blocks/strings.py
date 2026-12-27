@@ -1,7 +1,7 @@
 # -- Blocks / Strings: a piano's strings as the core steps them, seen from the bridge --------------
 # OBJECT:    a String, one string in one direction at one sample rate, with the felt of its damper;
-#            its walk through a block of 32 samples; and how all strings of a piano answer their
-#            ends.
+#            its walk through a block of 32 samples; all strings of a piano, and how they answer
+#            their ends.
 # INVARIANT: the numbers of the core's strings (piano_strings.hpp, cb_string.hpp, substep.hpp), to
 #            rounding; in a sample in which the bridge's speed changes, a felt feels nothing of it.
 # ENFORCED:  test: tests/python/test_blocks.py (the answers against the strings' own equations; the
@@ -158,7 +158,8 @@ def string_of(piano: Any, note: int, unison: int, axis: int, rate_hz: float) -> 
     key, T = piano.keys[note - LOWEST_NOTE], 1.0 / rate_hz
     small = max(1, key.key.substeps)  # 0 for a key without small steps
     row = bdsmcore.piano_string(piano, note, unison, axis)
-    # 1. The partials: the string's own below half the rate, and the first above them, moved.
+    # 1. The partials: the string's own that the core keeps, all below 0.45 of the rate, and the
+    #    first above them, moved.
     kept = row["modes_kept"]
     n, own = slice(0, kept + 1), np.arange(kept + 1) < kept
     freq = np.where(own, row["freq_hz"][n], np.minimum(row["freq_hz"][n], ADDED_AT * rate_hz))
@@ -202,15 +203,20 @@ def string_of(piano: Any, note: int, unison: int, axis: int, rate_hz: float) -> 
 
 
 def piano_of(scene: Path | None, rate_hz: float) -> Any:
-    """The piano (a `bdsmcore.PianoSpec`) of this scene file; the engine's default one for None."""
+    """The piano (a `bdsmcore.PianoSpec`) of this scene file; the engine's default one for None. Its
+    dampers have their own strength, whatever factor the scene puts on it: a player can change that
+    factor at any time, so felts.py asks for all of them."""
     import bdsmcore
 
     if scene is None:
-        return bdsmcore.default_piano_spec(rate_hz)
-    from bdsmtools.render.piano import build_piano_spec
-    from bdsmtools.render.scene import load_scene
+        piano = bdsmcore.default_piano_spec(rate_hz)
+    else:
+        from bdsmtools.render.piano import build_piano_spec
+        from bdsmtools.render.scene import load_scene
 
-    return build_piano_spec(load_scene(scene)["assembly"], round(rate_hz))
+        piano = build_piano_spec(load_scene(scene)["assembly"], round(rate_hz))
+    piano.damper_strength = 1.0
+    return piano
 
 
 def strings_of(piano: Any, note: np.ndarray, unison: np.ndarray, rate_hz: float) -> list[String]:
@@ -229,11 +235,8 @@ def strings_of(piano: Any, note: np.ndarray, unison: np.ndarray, rate_hz: float)
     ]
 
 
-def answers_of_strings(
-    piano: Any, note: np.ndarray, unison: np.ndarray, rate_hz: float
-) -> np.ndarray:
-    """(rows, K) z: by how much less each row's string pulls, l samples after the row's speed has
-    changed by 1 m/s [N s/m]. The strings are the piano's, with no felt on them, as `strings_of`
-    has them."""
+def answers_of(strings: list[String]) -> np.ndarray:
+    """(strings, K) z: by how much less each pulls its end, l samples after the end's speed has
+    changed by 1 m/s [N s/m], with no felt on it."""
     first = np.eye(K)[:, :1]
-    return np.array([s.walk(first).pull[:, 0] for s in strings_of(piano, note, unison, rate_hz)])
+    return np.array([s.walk(first).pull[:, 0] for s in strings])
