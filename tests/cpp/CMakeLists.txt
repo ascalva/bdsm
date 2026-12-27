@@ -222,6 +222,15 @@ catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]
 catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 
+# The gate that keeps a host's blocks out of a plug-in's instance while it is rebuilt (plugin/common/
+# block_gate.hpp, which needs no JUCE either): step by step, and at full speed on four threads, in the tsan
+# label, RUN_SERIAL. A closing side that waits for ever ends in the TIMEOUT.
+bdsm_pools_test_executable(test_block_gate test_block_gate.cpp)
+target_include_directories(test_block_gate PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)
+catch_discover_tests(test_block_gate DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+catch_discover_tests(test_block_gate DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+
 # The real-time pool's macOS workgroups (pools/workgroups: work_interval.hpp, workgroup_ring.hpp,
 # membership.hpp; the P6 plan, P6.3), macOS only: the platform's rules on real intervals, one start and one
 # finish per block, the driver, the errors, the teardown orders and the clock on a pretend libdispatch

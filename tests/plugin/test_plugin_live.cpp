@@ -32,9 +32,8 @@
 //   BDSM_LIVE_CORES       set: on which cores each group of threads was as its blocks began, counted by four:
 //                         on an M2 Pro 0 to 3 are the slow ones, 4 to 7 and 8 to 11 the two fast clusters
 //   BDSM_LIVE_TUNINGS     another tuning every so many seconds (0: none), as a hand at the window's strip
-//   asks
-//                         for it: BDSM_LIVE_THREADS' blocks beside a thread that makes a piano. A line for
-//                         each says when it was asked for and when it was there, on the trace's clock
+//                         asks for it: the blocks beside a thread that makes a piano. A line for each says
+//                         when it was asked for and when it was there, on the trace's clock
 //   BDSM_LIVE_TRACE       a file for a line per block: when it began [s], its messages, what it took of its
 //                         period, and, read at its end, the audio thread's core and that core's clock [MHz].
 //                         A performance's late blocks come in patterns, and the pattern names the cause
