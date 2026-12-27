@@ -192,6 +192,84 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The piano can be tuned: scales, temperaments, stretched octaves, and a scene's `tuning` (ADR-0013) — PR #120
+
+Until now the engine knew one tuning: every string on equal temperament with A4 at 440 Hz, every octave exactly 2:1. A scene can now ask for another:
+
+```json
+"assembly": { "type": "piano", "tuning": { "a4_hz": 415, "temperament": "werckmeister_iii" } }
+```
+
+An empty block, `{}`, is what a tuner does by default: equal temperament, with the octaves stretched as these strings want them. Without the block the
+piano is what it was, bit for bit. In the plug-in one cannot choose a tuning yet.
+
+**What** (`core/include/bdsm/`, `tools/bdsmtools/render/`):
+- *`control/scale_files.hpp`*: reads the two files in which most software exchanges tunings, Scala's `.scl` (a scale) and `.kbm` (which key plays
+  which of its steps). These texts come from outside. A reader takes one whole or refuses it, with the reason and the line, and then the tuning that
+  was there stays.
+- *`control/tuning.hpp`*: the pitch of each key, from a reference between 380 and 480 Hz and one of eight temperaments in any key, or from a scale and
+  its map. Then the stretch, a curve over the keyboard: it is computed from how sharp the strings' partials are, so that in each octave the partials
+  which one hears beat as slowly as they can.
+- *`resonators/string_modes.hpp`*: the tension that brings a chosen partial of a string to a chosen frequency, how sharp a partial is, and what share
+  of its strength a wire bears.
+- *`assemblies/piano_tuning.hpp`*: a whole piano. Each string gets its tension, a unison lies around its key's pitch however wide it is, and a key
+  without a pitch is left out. A string that would have to go more than 300 cents from what it is made for, its own offset in the unison counted, is
+  refused, unless the scene says `keep_strings`.
+- *`assemblies/substep_table.hpp`*: how finely a strike is computed. A key takes one or more small steps per sample while its hammer is near, as many
+  as keep a hard strike within 1 dB in every band. That was measured at each key's usual pitch. Now it is measured at 61 pitches, from 1500 cents
+  below it to 1500 above, for every key at four sample rates, and a tuned key takes the number of its own pitch.
+- *`piano_scene.py`, `scene.py`, `piano.py`*: the scene's block, described field by field in the schema. A scale's file is looked for in the scene's
+  folder. The user reads on the command line which keys have no pitch, which have one that their strings cannot take, and which wires bear more than
+  80% of their strength.
+
+**The stretch of today's strings**, in cents from equal temperament:
+
+| A0 | E1 | A1 | E2 | A2 | A3 | C4 | C5 | C6 | C7 | C8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| -26.7 | -12.5 | -7.7 | -5.1 | -2.8 | -1.0 | -0.8 | +0.5 | +3.6 | +9.9 | +29.3 |
+
+ADR-0013 has a table of its own for the strings of 22 December (A0 -12.7, C7 +14.5, C8 +44.8). The piano has had a Steinway B's strings since then,
+whose wound basses are stiffer and whose top strings are less stiff. From A4 to C7 the second partial of the lower key misses the first of the upper
+by 8.9 cents without the stretch (rms) and by 0.7 with it. The wires bear 0.25 to 0.58 of their strength.
+
+**How right:**
+- *The pitches:* every temperament lies within the rounding of its published table (0.0005 cent; 0.05 where the table has one decimal), and the keys
+  of eight maps lie where the tests of another program expect them.
+- *The strings:* every string, tuned by each of its partials 1 to 8 in sixteen tunings, stretched and not, comes within 1e-14 of its target (TU2 asks
+  for 1e-9). Partial 8 can be tuned up to G7 and partial 7 up to A7; above that even a slack string is too sharp, and the request is refused.
+- *The stretch* agrees within 1e-9 cent with a second solution in Python that shares no line with it.
+- *The sound:* A1 and A4 were played at 415 and at 440 Hz. Their ninth to sixteenth partials moved by what their strings alone do, within 0.1 cent in
+  the median. Lower partials do not show that: a mode of the board that lies near moves them by up to 25 cents, and by another amount in each tuning.
+- *The small steps* (TU11): every key was struck as hard as it goes at 24 pitches drawn by lot within 300 cents, six at each sample rate. 12 of the
+  2,112 strikes are more than 1 dB off in a band, by 1.5 dB at most. The ADR asks for 1 dB everywhere, which a table with a pitch every 50 cents
+  cannot promise in between. With the number of the usual pitch 159 would be off, the worst by 8.2 dB (C8 at 88.2 kHz).
+- *Damaged files:* two readers, one in C++ and one in Python, agree on texts damaged at random (3,000 in every run, 800,000 once), both on which are
+  refused and on every number in the others. 20,000 more go through the C++ reader in every run, also under the address and undefined-behaviour
+  sanitizers, and twenty million every night.
+- *The tests:* 215 faults were planted in the new code, one at a time. The tests found 212. Two of the others change no result, and the third only
+  shows in a table with gaps.
+- *A fresh look* by an agent which had not written the code found four faults, mended here with tests: a string's own offset in its unison did not
+  count for how far it goes and what its wire bears; a remark that sticks to a value (`700.0cents`), which the format allows, was refused; a key was
+  said to have no pitch when its strings could not take it; and one sentence about numbers promised too much.
+
+**Cost,** all of it while the piano is set up (M2 Pro, one core): 0.7 ms for a piano with its stretch, 0.2 ms without.
+
+**Tests:** `test_scale_files` (9 cases), `test_tuning` (16), `test_piano_tuning` (12), one more in `test_substep`; `test_tuning.py` (6),
+`test_piano_tuning.py` (31), 36 more in `test_piano_scene.py` and `test_piano.py`, and two in `test_substep.py`. The random scenes of `test_piano.py`
+draw tunings too: 300 tuned ones were played once, of which 205 sounded with their energy kept and 95 were refused in words. On this Mac, merged with
+`main`: ctest 1,500 of 1,500, pytest 1,569 passed and 5 skipped.
+
+**To listen to** (`artifacts/adr0013/listen2/`, the whole piano on the simplified board, dry): `bach_three_tunings.wav` has the first seven bars of
+Bach's prelude in C (BWV 846) in equal temperament as the piano has it today, in Werckmeister III at A4 = 415 Hz, and in quarter-comma meantone, whose
+thirds are pure. `bach_wide_plain_stretched.wav` has four bars doubled two octaves below and above, first with every octave exactly 2:1, then
+stretched. Measured in the files, the notes lie within 0.6 cent of where their tunings put them (for each note the median of the partials that no
+other note comes near).
+
+**Left for later:**
+- *The bridge's pull* on each key's pitch (0.6 cent on the median key, 2.6 on C8), strings that follow a scale which lies far from theirs, a change of
+  tuning while notes ring, the plug-in's settings, and MTS-ESP.
+- *The stretch as the default piano's own.* Every reference render changes with it, so it is a step of its own.
+
 ### The piano goes in blocks by default (ADR-0017, step 7; point 5 of its section 8) — PR #116
 
 `PianoSpec::blocks` is on. Every piano on the simplified board now plays its strings 16 samples at a time, from 44.1 kHz up: the tests',
