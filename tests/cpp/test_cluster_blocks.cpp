@@ -1448,6 +1448,48 @@ TEST_CASE("A piano in blocks is stilled, reset, put to sleep and woken", "[block
   CHECK(apart(f.board[0], e.board[0]) < 1e-10);
 }
 
+/// enter_blocks(), which the engine asks for before it hands a new piano to the audio thread: the first
+/// sample then finds the blocks begun, and the bits are those of a piano that goes in with it, a new one or
+/// one that has been reset. Notes, a half pedal and stronger dampers that come between the two count from the
+/// first block on. It goes in only where a control tick begins, awake, and with blocks; else nothing changes.
+TEST_CASE("A piano may go in blocks before its first sample", "[blocks][piano]") {
+  const bool reset = GENERATE(false, true);
+  const double strength = GENERATE(1.0, 1.7);
+  CAPTURE(reset, strength);
+  const bdsm::PianoSpec spec = with_blocks(piano_of(kKeys));
+  OwnedPiano early(spec), late(spec);
+  if (reset)
+    for (OwnedPiano* const p : {&early, &late})
+      (void)play(*p->piano, {pedal(0, 60), note_on(100, 60, 100)}, 1000), (*p)->reset();
+  CHECK_FALSE(early->in_blocks());
+  REQUIRE(early->enter_blocks());
+  CHECK(early->in_blocks());
+  CHECK(early->enter_blocks());  // it is there
+  CHECK(early->energy() == 0.0);
+  REQUIRE(early->set_damper_strength(strength));
+  REQUIRE(late->set_damper_strength(strength));
+
+  const std::vector<Event> notes{pedal(0, 60),       note_on(0, 60, 100), note_on(0, 48, 40),
+                                 note_off(2000, 60), pedal(2400, 0),      note_on(3000, 60, 90)};
+  const int n = kFull ? 24000 : 4800;
+  const Played a = play(*early.piano, notes, n), b = play(*late.piano, notes, n);
+  CHECK(a.in_blocks == n);
+  CHECK(b.in_blocks == n);
+  for (int j = 0; j < 2; ++j) {
+    CHECK((a.board[j] == b.board[j]));
+    CHECK((a.out[j] == b.out[j]));
+  }
+
+  (void)play(*early.piano, {}, 5);  // into a tick
+  early->leave_blocks();
+  CHECK_FALSE(early->enter_blocks());
+  CHECK_FALSE(early->in_blocks());
+  (void)play(*early.piano, {}, 64);
+  CHECK(early->in_blocks());
+  OwnedPiano plain(piano_of(kKeys));
+  CHECK_FALSE(plain->enter_blocks());
+}
+
 /// The same reset under a half pedal, with the strings in blocks and one under way: the dampers come back at
 /// full strength, in the blocks' tables as well, and the piano gives a new one's bits. (Found by a review on
 /// 2026-12-25: the tables kept the half strength.)

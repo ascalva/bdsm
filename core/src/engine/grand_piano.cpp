@@ -170,9 +170,16 @@ void GrandPiano::Made::swap(Made& other) noexcept {
   live.swap(other.live);
 }
 
-/// Without microphones: those that there are will hear it.
+/// Without microphones: those that there are will hear it. And in its blocks already: else the audio thread
+/// would take it there in its first block, alone, which on the live board is 4 ms of work on top of the
+/// block's own, and that block would come too late.
 Status GrandPiano::make(const Order& order, Made& made) noexcept {
-  return make(order, made, nullptr, nullptr);
+  if (const Status s = make(order, made, nullptr, nullptr); s != Status::ok) return s;
+  if (made.live != nullptr)
+    (void)made.live->enter_blocks();
+  else
+    (void)made.simple->enter_blocks();
+  return Status::ok;
 }
 
 /// The spec in its tuning and with the gains that its sleep goes by, the strings' table, the memory, the
