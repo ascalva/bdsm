@@ -233,8 +233,8 @@ TEST_CASE("t21 joint: several clusters in one job, the serial executors, float",
   serial_executors<float>();
 }
 
-// Claim: the same with the test pool's threads at every P of 1 .. BDSM_T21_MAX_P (8; 4 under
-// ThreadSanitizer), each of them on every joint scene: no difference in any member, no race (ThreadSanitizer,
+// Claim: the same with the test pool's threads at every P of 1 .. pool_max_p(), each of them on every joint
+// scene: no difference in any member, no race (ThreadSanitizer,
 // in the tsan label), no hang (the candidate's watchdog); the claimed drivers and the whole clusters ran on
 // the caller in some jobs and on workers in others, and no member's clock was short when run() returned.
 // Method: run_joint, the policies and precisions in turn. Exact bits, no tolerance.

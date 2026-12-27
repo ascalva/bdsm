@@ -347,7 +347,8 @@ def load_scene(path: str | Path) -> dict[str, Any]:
     (float or integer literals) and a name that stands twice in one object are rejected while
     parsing, so neither validator ever sees them. Raises SceneError for text that is not such JSON,
     is nested too deeply to read, or does not match the schema, and OSError when the file cannot be
-    read."""
+    read. A file that a piano names (a scale's) is read too, and its text stands in the scene that
+    comes back, in place of its path from the scene's folder: SceneError when it cannot be."""
     raw = Path(path).read_bytes()
     try:
         text = raw.decode("utf-8")
@@ -365,6 +366,10 @@ def load_scene(path: str | Path) -> dict[str, Any]:
         raise SceneError(f"not valid JSON: {e.msg} at line {e.lineno} column {e.colno}") from None
     except RecursionError:  # json and the validators recurse once per level of nesting
         raise SceneError("arrays or objects nested too deeply to read") from None
+    if scene["assembly"]["type"] == "piano":
+        from .piano_scene import with_file_texts  # piano_scene imports this module
+
+        scene["assembly"] = with_file_texts(scene["assembly"], Path(path).parent)
     return scene
 
 

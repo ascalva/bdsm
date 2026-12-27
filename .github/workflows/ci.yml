@@ -28,9 +28,14 @@ permissions:
 # CMAKE_CXX_COMPILER_LAUNCHER is set per job, only where ccache-action installs ccache:
 # CMake reads it from the environment even for project()'s compiler check, so a job
 # without ccache would fail at configure time.
+# BDSM_P3_MAX_P: the most threads that the pools' tests give a job. By themselves they take four at most, so that
+# nobody's Mac is filled with spinning threads by a plain ctest (tests/cpp/block_pool_fixture.hpp). Here they may take
+# eight, which is more than a runner has cores: the pools whose threads park are tested there too. The spinning ones
+# stop at the cores, and the tsan job sets 4.
 env:
   CMAKE_GENERATOR: Ninja
   UV_PYTHON: "3.12"
+  BDSM_P3_MAX_P: "8"
 
 # Every apt-get update first deletes the runner image's packages.microsoft.com sources: their
 # 403s failed apt-get update on PR #3, #6 and #7, and nothing here installs from them.
@@ -189,6 +194,16 @@ jobs:
           echo "ulimit -r: $(ulimit -r)"
           build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[fifo],[class]"
           build/${{ matrix.preset }}/tests/cpp/test_worker_pool "[fifo]"
+      # The worst case for the pool's real-time threads, here because this Mac is nobody's: one of them on each of
+      # its cores, and a block that does not end, or blocks that are all late. An ordinary thread must get a core
+      # again after a tenth of a second, 0.3 s or a second (test_realtime_pool.cpp says when which). The same
+      # without the pool's guard is run too, for three seconds, and reported. On 2026-12-26 such threads stopped
+      # the Mac that BDSM is written on. Skipped, it fails. It runs after a failed test too: its numbers are
+      # wanted in any case, and a Mac may take hours to come.
+      - name: The worst case, a real-time thread on every core (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        run: build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[.worst-case]"
 
   # The same on a Mac, if the run needs one (changes above). Apple silicon only: no Intel Mac runs this work
   # (PROGRESS.md open question 27).
@@ -226,13 +241,16 @@ jobs:
     #   51208480461) they took 30, 57 and 35. With 1,000 tests, on 2026-12-24, the first of three took 77 minutes
     #   on main and was cancelled at 90 for PR #53: runners differ by half in their speed, and its tests are 150
     #   to 230 minutes of work. The split goes by position; a list that changes deals them out anew.
-    # - Why two hours. With 1,180 tests, on 2026-12-25, the four took 44, 71, 85 and more than 90 minutes for
-    #   PR #91, 29 of them the build, which finds nothing in its cache when a header of the core has changed.
+    # - Why two and a half hours. With 1,180 tests, on 2026-12-25, the four took 44, 71, 85 and more than 90
+    #   minutes for PR #91, 29 of them the build, which finds nothing in its cache when a header of the core has
+    #   changed. With 1,313, a day later, they took 50, 90, 97 and 115 for PR #109, on runners a third slower
+    #   than PR #108's: 11.6 hours of tests, dealt out as 92, 180, 186 and 238 minutes. A fifth shard would build
+    #   everything once more; a longer limit costs nothing unless a job hangs.
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
@@ -664,15 +682,16 @@ jobs:
         with:
           key: plugins-${{ matrix.name }}
       # JUCE's Linux packages for the modules the plugins use (docs/Linux Dependencies.md in
-      # JUCE 9.0.6), without WebKit or curl (JUCE_WEB_BROWSER=0, JUCE_USE_CURL=0), and Xvfb so
-      # pluginval's editor tests have a display.
+      # JUCE 9.0.6), without WebKit or curl (JUCE_WEB_BROWSER=0, JUCE_USE_CURL=0), Xvfb so
+      # pluginval's editor tests have a display, and gdb to say where a crash was
+      # (scripts/pluginval_linux.py).
       - name: Install ninja, JUCE's build dependencies and Xvfb (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update
           sudo apt-get install -y ninja-build libasound2-dev libfreetype-dev libfontconfig1-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
-            libxrender-dev libxi-dev xvfb
+            libxrender-dev libxi-dev xvfb gdb
       - name: Install ninja (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja
