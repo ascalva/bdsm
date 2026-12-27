@@ -230,10 +230,17 @@ follow. Such a key keeps its strings' pitch; at first the whole piano was refuse
 48 kHz, all are built, and what is left of the pull is at most 0.01 cent, but for three keys at the end of their reach.
 
 **Played live, a tuning every 8 seconds** (the plug-in on the Steinway B's board with its four microphones, a dense performance, blocks of 256 samples,
-4 + 3 threads, 60 s, on a busy Mac): with no change none of 10,688 buffers was late. With the changes six were, each of them the new piano's first: it went
-into its blocks of 16 samples there, on one thread. Now that is done before the new piano is handed over, and its first buffer takes no more work than any
-other (275 to 282 million instructions, the next one 277 to 281). The same run with this mend, and one with rests in which the piano falls asleep, are
-still to come; their numbers will stand here.
+4 + 3 threads, 60 s). At first six of 10,688 buffers were late, and without the changes none. Each of the six was the new piano's first, by half its
+time: it went into its blocks of 16 samples there, on one thread. Now that is done before the new piano is handed over, and its first buffer takes no
+more work than any other (275 to 282 million instructions, the next one 277 to 281). The same run since then, twice, with 14 changes: no buffer late,
+the new piano's first one 0.86 to 0.97 of its time. (The first run was on a Mac with a load of 70, these two at 12 to 17.)
+
+**Played live, with rests in which it falls asleep** (quiet chords without the pedal, one every 16 s, else the same, 100 s): six times asleep and six
+notes that wake it, none of these buffers late, 0.98 of its time at most. With the code from before the next paragraph's mend it was late every time,
+four and four, by 5 to 54%. Three other buffers of 17,813 were late, by 3% at most, while the strings rang on under their dampers. That is the dearest
+state of the piano: a buffer takes 78% of its time in the median, against 66 to 68 with the pedal down, as it is all the time in the dense performance
+that we have measured with so far. So with 256 samples the live board has little left over when somebody plays without the pedal, and on 3 + 3 threads,
+as after a worker that kept a buffer waiting, one buffer in ten is late (520 of 5,344; under the pedal none).
 
 **No late buffer when the piano falls asleep, wakes or is reset.** When nothing of it can be heard any longer, a piano goes to rest, and the next
 note wakes it. On the live soundboard either took the audio thread longer than a buffer of 256 samples has left over: a crackle some 10 to 20 s after
@@ -261,8 +268,8 @@ after, on both boards.
 
 **Tests:** new are those of a piano that takes another's place (`test_grand_change`, 11 cases), of the bridge's pull (`test_bridge_pull`, 8), of the gate
 (`test_block_gate`, 4) and of the plug-in's tunings (`test_plugin_tuning`, 14); nine other files have new cases. Everything that touches the last
-changes passes in the core (twelve programs), and in the plug-in all 57 cases without threads. Of its 41 with threads 40 passed; the other one counts what
-the audio thread asks of the system, found 20 calls on a Mac at work with other things, and has a better form in this pull request. ThreadSanitizer has
+changes passes in the core (twelve programs), and in the plug-in all 57 cases without threads and all 41 with them. (Once before, "T5 every thread
+of BDSM Piano's blocks" counted 20 calls of the system on a Mac at work with other things; it has a better form in this pull request.) ThreadSanitizer has
 nothing to say. The whole suites run on the branch that joins this with the window's new sheet; their numbers stand in the pull request.
 
 **To listen to:** `artifacts/bridge-pulls/bach_wide_strings_then_as_it_sounds.wav`: the same 19 s of Bach on the Steinway B's board, first tuned by the
