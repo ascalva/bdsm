@@ -31,6 +31,7 @@ import numpy as np
 import pytest
 
 import bdsmcore
+from bdsmtools.body.pianos import Piano
 from bdsmtools.fem import board_table, mode_table
 from bdsmtools.render import cli
 from bdsmtools.render import piano as R
@@ -168,6 +169,20 @@ def test_a_string_of_the_table_as_data() -> None:
     for note, unison in ((20, 0), (109, 0), (21, 1), (C4, 3), (C4, -1)):
         with pytest.raises(ValueError, match=r"no key for note|no string"):
             bdsmcore.piano_string(spec, note, unison)
+
+
+def test_the_concert_grand_has_the_strings_that_its_board_is_computed_from() -> None:
+    """One published list was read twice, into the engine's tables and into the numbers of the
+    computed soundboard (bdsmtools/body/pianos/grand_274.json). Key by key they have as many
+    strings, of the same length, with the same pull but for 1.6%: the engine counts the wire's
+    stiffness in, which holds up a part of the pitch."""
+    board = Piano.read("grand_274").numbers["strings"]
+    model = bdsmcore.PianoModel.grand_274
+    keys = [bdsmcore.default_piano_key(21 + k, float(FS), model) for k in range(88)]
+    assert [key.unison for key in keys] == board["count"]
+    strings = [key.strings[0] for key in keys]
+    np.testing.assert_allclose([s.length_m for s in strings], board["speaking_m"], rtol=1e-9)
+    np.testing.assert_allclose([s.tension_n for s in strings], board["tension_n"], rtol=2e-2)
 
 
 # --------------------------------------------------------------------------- a render

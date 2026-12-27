@@ -194,16 +194,17 @@ constexpr StringRow kStrings211[kKeys] = {
 // listed them, in the table of a scaling program, for the pianotech list (5 July 2011,
 // https://www.moypiano.com/ptg/pianotech.php/2011-July/037900.html). 243 strings pull with 208 kN; the
 // maker's figure is 202. They fit the bridge of another such grand, which was measured while it was built:
-// with these lengths all its hammers stand in one line, to a centimetre (ADR-0010, section 7). With the steel
-// of the table above the plain strings have the stiffness that others measured on four concert grands, to 3%
-// from F2 to C6.
+// with these lengths the hammers of the 15 keys that were measured there stand in one straight line, 1.0 cm
+// from it on average (rms) and 1.9 cm at most (ADR-0010, section 7). With the steel of the table above the
+// plain strings have the stiffness that others measured on four concert grands, to 3% (rms) from F2 to C6.
 //
-// What the list does not say of the copper: how much of a string it leaves bare, and how much it stiffens the
-// core. The bare ends are as long as those of the grand of 211 cm, key by key (16 to 22 mm). The stiffening
-// is the one that gives the strings, over their partials 1 to 40, the inharmonicity measured on those four
-// (the medians; F. Rigaud, thesis, Telecom ParisTech 2013, tel-01078150, appendix D, and J. Jaatinen and J.
-// Patynen, J. Acoust. Soc. Am. 152(2), 1146, 2022), evened out over the keys. So the strings stand within 7%
-// rms of the four pianos' median, and so do the four.
+// The copper. For its bare ends the list has 13 mm at both ends of every wound string, which looks like the
+// program's default; so here they are as long as those of the grand of 211 cm, key by key (16 to 22 mm). How
+// much the copper stiffens the core it does not say: the stiffening is the one that gives the strings, over
+// their partials 1 to 40, the inharmonicity measured on those four (the medians; F. Rigaud, thesis, Telecom
+// ParisTech 2013, tel-01078150, appendix D, and J. Jaatinen and J. Patynen, J. Acoust. Soc. Am. 152(2), 1146,
+// 2022), evened out over the keys. So the strings stand within 7% rms of the four pianos' median, and so do
+// the four.
 //
 // Approved by the owner, 2026-12-24 (ADR-0010, question 1).
 //
@@ -304,8 +305,9 @@ constexpr StringRow kStrings274[kKeys] = {
 // ===========================================================================================================
 // The hammers' masses are placeholders (to be calibrated at M10): 11 g at A0, 8 at C4, 4.5 at C8, evenly
 // between the Cs. Their widths span ADR-0001 9.17's 1 to 2 cm, narrowing toward the treble. A felt lies on
-// the string up to 0.75 of the way to its near end, at most, so from D7 up it is 1.5 times as wide as the
-// strike point is far from the end (4.5 mm at C8).
+// the string up to 0.75 of the way to its near end, at most: from D7 up it is 1.5 times as wide as the strike
+// point of the grand of 211 cm is far from the end (4.5 mm at C8). The concert grand's strings are longer up
+// there, and it reaches 0.67 to 0.73 of the way.
 //
 // The felts. A real row of hammers runs on evenly, from soft in the bass to hard in the treble, whatever each
 // one strikes. So the table has the force of the whole hammer, in newtons at 1 mm of compression: 50 at A0,
