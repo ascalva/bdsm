@@ -14,10 +14,10 @@
 //   a block   BlockBoard takes the forces of a block at its end (kEnd) and says at the beginning of the next
 //             one how the rows move by themselves (kFar). Nothing lies between the two, so for the contract
 //             they are one: this kFar begins with BlockBoard's kEnd.
-//   loops     the contract speaks of loops by what the dampers do. Each is a ClosedLoop here, some 8 MB for a
-//             grand's 200 points, and both are kept, for between two blocks the piano goes from one to the
+//   loops     the contract speaks of loops by what the dampers do. Each is a ClosedLoop here, some 6 MB for a
+//             grand's 176 points, and both are kept, for between two blocks the piano goes from one to the
 //             other.
-//   closing   to make a loop takes a LoopCloser, 33 MB more. It stays, so that a piano can be tuned again.
+//   closing   to make a loop takes a LoopCloser, 26 MB more. It stays, so that a piano can be tuned again.
 //
 // When a loop is safe. The table of a loop is rounded, and rounding could make energy. What pays for it is a
 // resistance at the points, which is part of the board's table. How much it takes was worked out for free
