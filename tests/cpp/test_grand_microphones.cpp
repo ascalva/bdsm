@@ -262,10 +262,11 @@ struct ByHand {
 };
 
 /// An instrument with microphones, ready to play its first sample.
-std::unique_ptr<GrandPiano> with_microphones(const MicRig& rig = usual_rig()) {
+std::unique_ptr<GrandPiano> with_microphones(const MicRig& rig = usual_rig(),
+                                             const MicBytes& its_files = files()) {
   auto grand = std::make_unique<GrandPiano>(&few_keys);
   grand->use_live_board(board());
-  grand->use_microphones(files().board, files().air);
+  grand->use_microphones(its_files.board, its_files.air);
   grand->set_mic_rig(rig);
   REQUIRE(grand->prepare(kFs, 512) == Status::ok);
   REQUIRE(grand->microphones() != nullptr);
@@ -305,30 +306,65 @@ double apart(const Stereo& a, const Stereo& b, std::size_t from = 0) {
 // The sound
 // ===========================================================================================================
 
-// Claim: the usual rig is ADR-0007's: small omnis, two over the hammers looking down, two in the audience
-// looking at the middle of the board; all on, the nearest heard first; and every place of the list may be
-// taken.
+// Claim: the usual rig is ADR-0007's on the Steinway B's board: small omnis, two over the hammers looking
+// down, two in the audience looking at the middle of the board, to a centimeter; all on, the nearest heard
+// first.
 TEST_CASE("grand microphones: the usual rig", "[grand_piano][mics]") {
   const MicRig rig = usual_rig();
   CHECK(rig.travel == MicTravel::nearest_first);
   for (const auto& s : rig.stand) {
     CHECK((s.on && !s.flipped && !s.solo && s.at.even && s.at.kind == bdsm::output::MicKind::small_omni));
   }
-  CHECK((rig.stand[0].at.place == Vec3{0.45, 0.65, 0.28} && rig.stand[1].at.place == Vec3{0.45, 0.95, 0.28}));
+  CHECK((rig.stand[0].at.place == Vec3{0.02, 0.58, 0.28} && rig.stand[1].at.place == Vec3{0.02, 0.88, 0.28}));
   CHECK((rig.stand[0].at.aim == Vec3{0.0, 0.0, -1.0} && rig.stand[1].at.aim == Vec3{0.0, 0.0, -1.0}));
-  CHECK((rig.stand[2].at.place == Vec3{0.70, 3.45, 0.80} && rig.stand[3].at.place == Vec3{1.10, 3.45, 0.80}));
+  CHECK((rig.stand[2].at.place == Vec3{0.40, 3.32, 0.80} && rig.stand[3].at.place == Vec3{0.80, 3.32, 0.80}));
   for (const std::size_t m : {std::size_t{2}, std::size_t{3}}) {
     const Vec3 to = rig.stand[m].at.place + rig.stand[m].at.aim;
-    CHECK(bdsm::output::length(to - Vec3{1.05, 0.725, 0.0}) < 1e-12);
+    CHECK(bdsm::output::length(to - Vec3{0.7485, 0.6615, 0.0}) < 0.01);
   }
-  // The listed spots, too: a microphone may stand at each of them, and looks where it says.
-  const std::unique_ptr<GrandPiano> grand = with_microphones();
-  for (int spot = 0; spot < bdsm::engine::kMicSpots; ++spot)
+}
+
+// Claim: an instrument knows the measures of the piano that its microphones' files are of, and every listed
+// place of that piano may be taken: the one over the hammers is where they strike, the one at the open side a
+// quarter of a meter outside it, the audience's two meters from the rim. A board whose outline is a
+// millimeter off has the same places. Method: the small piano, once with a board that fills its rectangle and
+// once with a bent one; and the Steinway B by its numbers.
+TEST_CASE("grand microphones: the listed places of three pianos", "[grand_piano][mics]") {
+  using bdsm::engine::kMicSpots;
+  using bdsm::engine::MicSpot;
+  using bdsm::engine::PianoPlan;
+  using bdsm::engine::place_at;
+  const bool bent = GENERATE(false, true);
+  CAPTURE(bent);
+  const MicBytes its_files(board(), bent);
+  const std::unique_ptr<GrandPiano> grand = with_microphones(usual_rig(), its_files);
+  const GrandMicrophones& mics = *grand->microphones();
+  const PianoPlan plan = mics.plan();
+  CHECK((plan.long_m == 2.10 && plan.wide_m == 1.45));
+  CHECK(mics.outline_m().rows == (bent ? 8 : 0));
+  // Half-way along the bent board its side runs from (0.76, 0.86) to (1.60, 0.75).
+  CHECK(plan.strike_m == (bent ? 0.02 : 0.45));
+  CHECK(std::abs(plan.side_m - (bent ? 0.86 - 0.11 * 0.29 / 0.84 : 1.45)) < 1e-12);
+
+  for (int spot = 0; spot < kMicSpots; ++spot)
     for (const int side : {-1, 0, 1}) {
-      const auto there = bdsm::engine::place_at(static_cast<bdsm::engine::MicSpot>(spot), side);
+      const auto there = place_at(static_cast<MicSpot>(spot), side, plan);
       CAPTURE(spot, side);
-      CHECK(grand->microphones()->allowed(there.place) == there.place);
+      CHECK(mics.allowed(there.place) == there.place);
       CHECK(bdsm::output::length(there.aim) > 0.5);
+    }
+  CHECK(std::abs(place_at(MicSpot::hammers, 0, plan).place.x - plan.strike_m) < 0.0051);
+  CHECK(std::abs(place_at(MicSpot::open_side, 0, plan).place.y - plan.side_m - 0.25) < 0.0051);
+  CHECK(std::abs(place_at(MicSpot::audience, 0, plan).place.y - plan.wide_m - 2.0) < 0.0051);
+
+  // The Steinway B's outline as its file has it, against the rounded numbers of the usual rig.
+  constexpr PianoPlan kFile{1.49721542, 1.32320685, 0.02, 0.87147366};
+  for (int spot = 0; spot < kMicSpots; ++spot)
+    for (const int side : {-1, 0, 1}) {
+      const auto one = place_at(static_cast<MicSpot>(spot), side),
+                 other = place_at(static_cast<MicSpot>(spot), side, kFile);
+      CAPTURE(spot, side);
+      CHECK((one.place == other.place && one.aim == other.aim));
     }
 }
 
@@ -375,7 +411,7 @@ TEST_CASE("grand microphones: how the travel times count", "[grand_piano][mics]"
     MicRig rig = usual_rig();
     rig.travel = travel;
     for (int m = 0; m < 3; ++m) rig.stand[at(m)].solo = false;
-    rig.stand[3].solo = true;  // 2 m from the rim; the others stand nearer and are on
+    rig.stand[3].solo = true;  // in the audience; the pair over the hammers is nearer, and on
     Desk desk;
     desk.trim_ms[3] = trim_ms, desk.case_db = -60.0;
     const std::unique_ptr<GrandPiano> grand = with_microphones(rig);
@@ -390,9 +426,12 @@ TEST_CASE("grand microphones: how the travel times count", "[grand_piano][mics]"
   };
   const int real = first(MicTravel::real, 0.0), nearest = first(MicTravel::nearest_first, 0.0),
             aligned = first(MicTravel::aligned, 0.0);
-  // The ways in whole samples: 2.15 m, and 28 cm for the pair over the hammers. The filters begin 72 samples
-  // after the force, so that pair is late in "real", and in "nearest first" everybody with it.
-  const double far = std::floor(std::hypot(2.0, 0.80) / 343.0 * kFs), near = std::floor(0.28 / 343.0 * kFs);
+  // The ways in whole samples: from this piano's rim to the audience, some 2 m, and 28 cm for the pair over
+  // the hammers. The filters begin 72 samples after the force, so that pair is late in "real", and in
+  // "nearest first" everybody with it.
+  const Vec3 there = usual_rig().stand[3].at.place;
+  const double far = std::floor(std::hypot(there.y - mic_fixture::kBoardWide, there.z) / 343.0 * kFs),
+               near = std::floor(0.28 / 343.0 * kFs);
   CAPTURE(real, nearest, aligned, far, near);
   CHECK(std::fabs((nearest - aligned) - (far - near)) <= 2.0);
   CHECK(std::fabs((real - aligned) - (far - 72.0)) <= 2.0);

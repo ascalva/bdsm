@@ -2,10 +2,12 @@
 // -- Engine / MicRig: where the microphones stand, and what a project keeps of them -------------------------
 // OBJECT:    MicStand, one microphone as a player has set it up: its place, aim, kind and pattern, and its
 //            switches; MicRig, all of them, with the one choice that concerns them together, how their travel
-//            times count; usual_rig(), what a new project has; and the listed spots, places to choose from.
+//            times count; usual_rig(), what a new project has; and the listed spots, places to choose from,
+//            which are worked out for the piano that plays from four of its measures (PianoPlan).
 // INVARIANT: plain values, compared field by field; every number is in the piano's frame and in SI units; the
-//            usual rig stays what it is, since a project that says nothing of its microphones means it.
-// ENFORCED:  test: test_grand_microphones.cpp ("the usual rig").
+//            usual rig stays what it is, since a project that says nothing of its microphones means it; a
+//            listed place and its aim are whole centimeters.
+// ENFORCED:  test: test_grand_microphones.cpp ("the usual rig", "the listed places of three pianos").
 // SEE:       ADR-0007 6 (what each microphone has, and which part of it is the host's and which the
 //            project's); mic_placer.hpp (MicSetting: a place, and what stands there); mic_desk.hpp (levels
 //            and pans, which are the host's); grand_microphones.hpp (who takes a rig).
@@ -15,17 +17,34 @@
 // It belongs to the project, because a host could not say it well: a place is three numbers that only mean
 // something together, and each of them asks for a new filter.
 //
-// The piano's frame, in meters. The corner of the soundboard at the keyboard's bass end is zero.
+// The piano's frame, in meters. Zero is the corner at the keyboard's bass end of the rectangle around the
+// soundboard. The numbers are those of the piano's board, scaled to a Steinway B (ADR-0010 7).
 //
-//   x   along the strings, away from the keyboard          the board ends at 2.10
-//   y   from the bass side to the treble side,             ... at 1.45; the lid opens there, and the
+//   x   along the strings, away from the keyboard          the board ends at 1.50
+//   y   from the bass side to the treble side,             ... at 1.32; the lid opens there, and the
 //       where the audience sits                                audience hears the piano from there
 //   z   up from the board                                  strings at 0.08, the rim's top at 0.20, the floor
 //                                                          at -0.78
 //
-// The usual rig is ADR-0007's: a spaced pair of small omnis over the hammers, looking down, and another pair
-// two meters away in the audience, looking at the middle of the board. All four are made as loud as the usual
-// microphone one meter away; how much each pair has in the mix is its level, a parameter.
+// Another piano, other places. Half-way to the tail is not the same point on a concert grand as on a small
+// one, and the first piano's plate even begins 45 cm before its hammers, while on a real board they strike at
+// its front edge. So a listed place is a rule, and what it needs of a piano is its plan: how long and how
+// wide the rectangle around the board is, where the hammers strike, and where the open side runs.
+//
+//        y ^                              audience: 2 m from the rim
+//     wide |____
+//          |    \                         open side: 25 cm outside the rim, half-way along the board
+//     side |.....\______.....o
+//          |            \__
+//          | o             \              hammers: over the line where they strike
+//          |        o       |             tail: half-way from there to the tail, over the bass strings
+//        --+-+--------------+-----> x     under: below the middle; player: 90 cm before the hammers
+//          strike           long
+//
+// The usual rig is ADR-0007's, on the piano's own board: a spaced pair of small omnis over the hammers,
+// looking down, and another pair two meters away in the audience, looking at the middle of the board. All
+// four are made as loud as the usual microphone one meter away; how much each pair has in the mix is its
+// level, a parameter.
 
 #include <array>
 #include <cstddef>
@@ -68,6 +87,21 @@ struct MicRig {
 // Places to choose from
 // ===========================================================================================================
 
+/// What the listed places need to know of a piano, in its frame [m] (the overview).
+struct PianoPlan {
+  double long_m = 0.0;    ///< the rectangle around the soundboard: along the strings
+  double wide_m = 0.0;    ///< and across them
+  double strike_m = 0.0;  ///< the x at which the hammers strike
+  double side_m = 0.0;    ///< the y of the board's open side, half-way along it
+
+  /// Whether nothing differs.
+  friend constexpr bool operator==(const PianoPlan&, const PianoPlan&) noexcept = default;
+};
+/// The piano's own board, scaled to a Steinway B.
+inline constexpr PianoPlan kSteinwayB{1.497, 1.323, 0.02, 0.871};
+/// The first piano's plate, which fills its rectangle: a test case now.
+inline constexpr PianoPlan kPlate{2.10, 1.45, 0.45, 1.45};
+
 /// The spots of ADR-0007 6, each with a left, a middle and a right place: the outer ones for a spaced pair,
 /// the middle one for a microphone by itself.
 enum class MicSpot : std::uint8_t {
@@ -80,42 +114,53 @@ enum class MicSpot : std::uint8_t {
 };
 inline constexpr int kMicSpots = 6;  ///< how many there are
 
-/// Where a microphone stands at a spot, and which way it looks. `side`: -1 the left place, 0 the middle one,
-/// 1 the right one. Left and right are the bass and the treble side over and under the board and for the
-/// player, and the audience's own beside it. The numbers are short decimal ones, which a project can hold
-/// exactly.
+/// Where a microphone stands, and which way it looks.
 struct MicPlace {
   output::Vec3 place;  ///< [m]
   output::Vec3 aim;    ///< of any length
 };
-/// The place (MicPlace).
-[[nodiscard]] constexpr MicPlace place_at(MicSpot spot, int side) noexcept {
-  constexpr output::Vec3 kDown{0.0, 0.0, -1.0};
-  const auto one_of = [side](MicPlace left, MicPlace middle, MicPlace right) {
-    return side < 0 ? left : side > 0 ? right : middle;
-  };
+
+namespace mic_rig_detail {
+/// x in whole centimeters: the nearest double to a short decimal number, which a project can hold exactly.
+/// So two files of one board, whose outlines differ by a hair, have the same listed places.
+constexpr double in_cm(double x) noexcept {
+  return static_cast<double>(static_cast<long long>(x * 100.0 + (x < 0.0 ? -0.5 : 0.5))) / 100.0;
+}
+/// All three.
+constexpr output::Vec3 in_cm(output::Vec3 a) noexcept { return {in_cm(a.x), in_cm(a.y), in_cm(a.z)}; }
+}  // namespace mic_rig_detail
+
+/// Where a microphone stands at a spot of the piano with this plan, and which way it looks. `side`: -1 the
+/// left place, 0 the middle one, 1 the right one. Left and right are the bass and the treble side over and
+/// under the board and for the player, and the audience's own beside it. The distances are those of
+/// ADR-0007's listening examples.
+[[nodiscard]] constexpr MicPlace place_at(MicSpot spot, int side,
+                                          const PianoPlan& plan = kSteinwayB) noexcept {
+  using mic_rig_detail::in_cm;
+  using output::Vec3;
+  constexpr Vec3 kDown{0.0, 0.0, -1.0}, kUp{0.0, 0.0, 1.0}, kToTheStrings{1.0, 0.0, -0.30};
+  const double s = side < 0 ? -1.0 : side > 0 ? 1.0 : 0.0;
+  const Vec3 middle{0.5 * plan.long_m, 0.5 * plan.wide_m, 0.0};  // of the board
+  const double bass = plan.wide_m / 3.0;  // so far from the bass side the long strings run
+  const auto to_the_middle = [&](Vec3 place) { return MicPlace{in_cm(place), in_cm(middle - in_cm(place))}; };
   switch (spot) {
     case MicSpot::hammers:
-      return one_of({{0.45, 0.65, 0.28}, kDown}, {{0.45, 0.80, 0.28}, kDown}, {{0.45, 0.95, 0.28}, kDown});
+      return {in_cm({plan.strike_m, 0.55 * plan.wide_m + 0.15 * s, 0.28}), kDown};
     case MicSpot::tail:
-      return one_of({{1.30, 0.30, 0.28}, kDown}, {{1.30, 0.50, 0.28}, kDown}, {{1.30, 0.70, 0.28}, kDown});
+      return {in_cm({0.5 * (plan.strike_m + plan.long_m), bass + 0.20 * s, 0.28}), kDown};
     case MicSpot::open_side:
-      return one_of({{0.85, 1.70, 0.40}, {0.20, -0.975, -0.40}}, {{1.05, 1.70, 0.40}, {0.0, -0.975, -0.40}},
-                    {{1.25, 1.70, 0.40}, {-0.20, -0.975, -0.40}});
+      return to_the_middle({middle.x + 0.20 * s, plan.side_m + 0.25, 0.40});
     case MicSpot::audience:
-      return one_of({{0.70, 3.45, 0.80}, {0.35, -2.725, -0.80}}, {{0.90, 3.45, 0.80}, {0.15, -2.725, -0.80}},
-                    {{1.10, 3.45, 0.80}, {-0.05, -2.725, -0.80}});
+      return to_the_middle({middle.x - 0.15 + 0.20 * s, plan.wide_m + 2.0, 0.80});
     case MicSpot::player:
-      return one_of({{-0.45, 0.635, 0.45}, {1.0, 0.0, -0.30}}, {{-0.45, 0.725, 0.45}, {1.0, 0.0, -0.30}},
-                    {{-0.45, 0.815, 0.45}, {1.0, 0.0, -0.30}});
+      return {in_cm({plan.strike_m - 0.90, middle.y + 0.09 * s, 0.45}), kToTheStrings};
     case MicSpot::under:
       break;
   }
-  constexpr output::Vec3 kUp{0.0, 0.0, 1.0};
-  return one_of({{1.20, 0.45, -0.40}, kUp}, {{1.20, 0.60, -0.40}, kUp}, {{1.20, 0.75, -0.40}, kUp});
+  return {in_cm({middle.x, bass + 0.15 * s, -0.40}), kUp};
 }
 
-/// What a new project has (the overview): places in meters, as ADR-0007's listening examples had them.
+/// What a new project has (the overview), on the Steinway B's board.
 [[nodiscard]] constexpr MicRig usual_rig() noexcept {
   MicRig rig;
   const auto stand = [&rig](std::size_t m, MicSpot spot, int side) {

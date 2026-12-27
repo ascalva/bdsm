@@ -194,6 +194,22 @@ output::Vec3 GrandProcessor::allowed(output::Vec3 place) {
   return place;
 }
 
+/// Copied out of the board's file, which may go with the next prepare.
+std::optional<BoardShape> GrandProcessor::shape() {
+  std::optional<BoardShape> is;
+  (void)between_prepares([&] {
+    is.emplace();
+    const bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones();
+    if (there == nullptr) return;
+    is->plan = there->plan();
+    const TableArray corner = there->outline_m();
+    is->outline.reserve(corner.rows);
+    for (std::size_t i = 0; i < corner.rows; ++i)
+      is->outline.emplace_back(corner.number(i, 0), corner.number(i, 1));
+  });
+  return is;
+}
+
 /// JUCE owns it.
 juce::AudioProcessorEditor* GrandProcessor::createEditor() { return new PianoEditor(*this); }
 

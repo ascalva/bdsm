@@ -73,11 +73,11 @@ double number_of(const juce::String& text) {
 /// The levels that are marked beside the fader [dB].
 constexpr std::array<int, 7> kMarks{24, 12, 0, -12, -24, -36, -48};
 
-/// The spot at which a microphone stands and looks as the list has it, or -1.
-int spot_of(const output::MicSetting& s) {
+/// The spot of this piano at which a microphone stands and looks as the list has it, or -1.
+int spot_of(const output::MicSetting& s, const engine::PianoPlan& plan) {
   for (int spot = 0; spot < engine::kMicSpots; ++spot)
     for (const int side : {-1, 0, 1}) {
-      const engine::MicPlace there = engine::place_at(static_cast<MicSpot>(spot), side);
+      const engine::MicPlace there = engine::place_at(static_cast<MicSpot>(spot), side, plan);
       if (there.place == s.place && there.aim == s.aim) return spot;
     }
   return -1;
@@ -105,9 +105,8 @@ void MicStrip::go_to(int spot) {
   MicSetup to = setup_;
   const bool alone = !to.is_linked(mic_) && !to.stand(mic_ ^ 1).on;
   to.both(mic_, [&](MicStand& s, int m) {
-    const engine::MicPlace there = engine::place_at(static_cast<MicSpot>(spot), alone        ? 0
-                                                                                : m % 2 == 0 ? -1
-                                                                                             : 1);
+    const int side = alone ? 0 : m % 2 == 0 ? -1 : 1;
+    const engine::MicPlace there = engine::place_at(static_cast<MicSpot>(spot), side, plan_);
     s.at.place = there.place, s.at.aim = there.aim;
   });
   if (!(to == setup_)) give_(to);
@@ -208,12 +207,19 @@ void MicStrip::show(const MicSetup& setup) {
   // The slider has two decimal places, the project may have more: only a hand rounds them.
   pattern_.setValue(s.at.kind == MicKind::ideal ? s.at.pressure : MicView::pressure_of(s.at), kQuiet);
   pattern_.setEnabled(s.at.kind == MicKind::ideal);
-  if (const int spot = spot_of(s.at); spot >= 0)
+  if (const int spot = spot_of(s.at, plan_); spot >= 0)
     spot_.setSelectedItemIndex(spot, kQuiet);
   else
     spot_.setSelectedId(0, kQuiet);
   solo_.setToggleState(s.solo, kQuiet);
   flip_.setToggleState(s.flipped, kQuiet);
+}
+
+/// A microphone that stood at a listed place of one piano may stand at none of the next.
+void MicStrip::show_plan(const engine::PianoPlan& plan) {
+  if (plan == plan_) return;
+  plan_ = plan;
+  show(setup_);
 }
 
 /// With a line around it.
