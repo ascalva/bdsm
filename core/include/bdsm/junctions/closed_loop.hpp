@@ -52,9 +52,9 @@
 //
 //     (1 + u(0)) G(m) = h(m) - sum over i < m of u(m - i) G(i)
 //
-// Some 200 points and 32 lags make four thousand million multiplications, a third of a second on one core. So
-// it is cut into steps and units that helpers can share (LoopCloser), and it is not for a thread that has a
-// block to deliver.
+// For 176 points and 32 lags that is three thousand million multiplications, a quarter of a second on one
+// core. So it is cut into steps and units that helpers can share (LoopCloser), and it is not for a thread
+// that has a block to deliver.
 //
 // Why spectra. G * p is a sum over the lags for every pair of points. A transform turns it into one product
 // with a matrix per frequency: p, 32 samples and 32 zeros behind them, becomes 33 complex numbers for each
@@ -171,8 +171,8 @@ class ClosedLoop {
 /// All at once: close(loop, z). Shared among helpers: begin(loop, z), then the steps 0 .. steps() - 1 one
 /// after the other, the units 0 .. units(step) - 1 of each in any order on any threads, and finish().
 ///
-/// It keeps the board's lags and has room for three tables of their size, and for q and z' of every group: 34
-/// MB for 200 points and 472 rows. A piano needs one of it, however many loops it makes.
+/// It keeps the board's lags and has room for three tables of their size, and for q and z' of every group: 26
+/// MB for 176 points and 472 rows. A piano needs one of it, however many loops it makes.
 class LoopCloser {
  public:
   static constexpr int kBlock = LoopTable::kBlock;  ///< lags
