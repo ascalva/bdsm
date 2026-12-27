@@ -1,35 +1,43 @@
 #pragma once
 // -- Plugin / BDSM Piano: the plug-in target over the piano engine ------------------------------------------
 // OBJECT:    PianoEngine, the engine BDSM Piano plays; PianoProcessor, the processor over it; info(), what
-// the
-//            plug-in tells the processor about itself; and createPluginFilter(), JUCE's entry point.
+//            the plug-in tells the processor about itself; and createPluginFilter(), JUCE's entry point.
 // INVARIANT: the state's schema, the scene's name and the environment's prefix, once released, keep their
-//            meaning: projects and scripts hold them.
+//            meaning: projects and scripts hold them; the parameters, the state and the threads are the same
+//            whichever engine plays.
 // ENFORCED:  test: tests/plugin/test_plugin.cpp (the state's schema and scene), test_plugin_pool.cpp (the
-//            environment); review for a change.
-// SEE:       engine_processor.hpp (everything else the plug-in is); bdsm/engine/stub_piano.hpp;
-//            plugin/identity.cmake (the names and codes hosts know it by).
+//            environment), test_plugin_grand.cpp (the whole piano in the processor, whichever is chosen
+//            here); review for a change.
+// SEE:       engine_processor.hpp (everything else the plug-in is); bdsm/engine/grand_piano.hpp and
+//            stub_piano.hpp (the two engines); plugin/identity.cmake (the names and codes hosts know it by).
 //
-// Until the plug-in takes the piano (bdsm/assemblies/piano.hpp; ADR-0002's step A9) the engine is StubPiano,
-// a quiet sine per key that checks the routing and gives the threads 88 keys to share; swapping it is a
-// change of PianoEngine alone.
+// The switch. BDSM Piano plays the whole piano, GrandPiano. A build with BDSM_PIANO_ENGINE at stub (the
+// top-level CMakeLists.txt) plays StubPiano instead, a quiet sine per key: for a machine that is too slow for
+// the piano, and to look at MIDI, parameters and threads without it. The two take the same table of
+// parameters, so a project saved with one opens with the other.
 
 #include <string_view>
 
+#include "bdsm/engine/grand_piano.hpp"
 #include "bdsm/engine/stub_piano.hpp"
 
 #include "engine_processor.hpp"
 
 namespace bdsm::plugin::piano {
 
-using PianoEngine = bdsm::engine::StubPiano;    ///< the instrument
+#if defined(BDSM_PIANO_GRAND)
+using PianoEngine = bdsm::engine::GrandPiano;  ///< the instrument
+#else
+using PianoEngine = bdsm::engine::StubPiano;  ///< the instrument
+#endif
 using PianoProcessor = Processor<PianoEngine>;  ///< the plug-in's processor, with the engine in it
 
 inline constexpr std::string_view kStateSchema = "bdsm-piano-state/1";     ///< PluginInfo::state_schema
 inline constexpr std::string_view kScene = "builtin:grand-placeholder/1";  ///< PluginInfo::scene
 
 /// BDSM Piano's PluginInfo: state schema 1 (no migrations yet: no older state exists; each
-/// later schema appends its step to the list), the built-in scene, the sidechain bus.
+/// later schema appends its step to the list), the built-in scene, the sidechain bus, and how long its
+/// engine goes on sounding.
 [[nodiscard]] const PluginInfo& info() noexcept;
 
 }  // namespace bdsm::plugin::piano

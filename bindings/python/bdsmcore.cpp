@@ -39,6 +39,7 @@ namespace py = pybind11;
 
 void bind_case_noise(py::module_& m);  // case_noise.cpp
 void bind_piano(py::module_& m);       // piano.cpp
+void bind_tuning(py::module_& m);      // tuning.cpp
 
 namespace {
 
@@ -685,7 +686,10 @@ PYBIND11_MODULE(bdsmcore, m) {
       .def("mode_decay", &bdsm::string_mode_decay, py::arg("n"))
       .def("mode_count", &bdsm::string_mode_count, py::arg("fs"))
       .def("tension_for_f0", &bdsm::string_tension_for_f0, py::arg("f0_hz"))
-      .def("tension_for_f1", &bdsm::string_tension_for_f1, py::arg("f1_hz"));
+      .def("tension_for_f1", &bdsm::string_tension_for_f1, py::arg("f1_hz"))
+      .def("tension_for_partial", &bdsm::string_tension_for_partial, py::arg("n"), py::arg("f_hz"))
+      .def("partial_cents", &bdsm::string_partial_cents, py::arg("n"))
+      .def_property_readonly("strength_share", &bdsm::string_strength_share);
 
   py::class_<bdsm::HammerSpec>(m, "HammerSpec")
       .def(py::init<>())
@@ -786,6 +790,10 @@ PYBIND11_MODULE(bdsmcore, m) {
         py::arg("model") = bdsm::PianoModel::grand_211,
         "Sub-steps of a key's hammer contact at host rate fs (ADR-0002 6.7): the least K <= k_max\n"
         "whose measured error e(K) is at most e_tol_db, from the selection table (1: the host rate)");
+  m.def("tuned_substep_count", &bdsm::tuned_substep_count, py::arg("midi_note"), py::arg("fs"),
+        py::arg("cents"), py::arg("model") = bdsm::PianoModel::grand_211,
+        "The same for a tolerance of 1 dB and strings that are tuned so many cents above their usual pitch\n"
+        "(ADR-0013 6.2): the measured K every 50 cents, the largest of the four around in between");
   m.def("substep_error_db", &bdsm::substep_error_db, py::arg("midi_note"), py::arg("fs"), py::arg("substeps"),
         py::arg("model") = bdsm::PianoModel::grand_211,
         "The selection table's e(K) [dB] of a key at a table rate (44.1, 48, 88.2, 96 kHz), K in\n"
@@ -907,4 +915,5 @@ PYBIND11_MODULE(bdsmcore, m) {
 
   bind_case_noise(m);
   bind_piano(m);  // after the specs it shares with the keys and the board
+  bind_tuning(m);
 }

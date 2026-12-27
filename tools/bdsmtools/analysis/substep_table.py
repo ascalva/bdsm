@@ -1,14 +1,16 @@
 # -- Analysis / Sub-step table: how wrong a strike is, computed with K steps per sample ------------
 # OBJECT:    the generator of core/src/assemblies/data/substep_table_data.cpp: for each of the 88
 #            keys of each piano and four sample rates it measures e(K) [dB], the error in a loud
-#            strike's spectrum when the key takes K steps per sample (K = 1 to 8), and writes the
-#            numbers as a C++ table.
+#            strike's spectrum when the key takes K steps per sample (K = 1 to 8), and the K that
+#            the key needs when its strings are tuned up to 1500 cents away; and writes both as C++
+#            tables.
 # INVARIANT: e(K) compares two renders of the same key at the same sample rate, at K steps and at
 #            16; an entry that was not measured is written as such (N, a NaN), never as a number;
 #            the file is formatted by the repository's style wherever it is written, if the
 #            project's clang-format is installed; select() chooses as the core does.
 # ENFORCED:  test: tests/python/test_substep.py: test_the_table_is_current (the stored table, the
-#            top octave measured again, within 0.01 dB),
+#            top octave measured again at every rate, within 0.01 dB),
+#            test_the_table_by_pitch_is_current (keys all over the keyboard, tuned away),
 #            test_select_matches_bdsmcore_at_every_key_and_rate,
 #            test_band_error_uses_bands_within_40_db_of_the_loudest and
 #            test_the_generated_table_is_formatted_wherever_it_is_written (byte for byte).
@@ -71,31 +73,45 @@ that one of them decides its level, and the blow's spectrum has gaps, where a sm
 blow's length changes a partial by a lot. ADR-0002 6.7 rejected a rule from a few keys, which missed
 A7 and B7, and one with a reference at K = 4, which understated the error up to twofold.
 
-The key that is measured is the piano's own, as far as it is built: bdsmcore.BridgeKey, with the
-tables' strings, unison, hammer and hammer width, on a bridge that moves in two axes, vertical and
-horizontal, on the board stand-in (an analytic plate in the soundboard's place, 81 modes below 1.5
-kHz, its bridges laid through that piano's strings). Above 1.5 kHz the board is a resistance at
-each piece of the bridge (the high-band elements), and what it absorbs rings on in a feedback delay
-network (FDN). The sound is the first of two virtual mics'. Every piano (bdsmcore.PianoModel) is
-measured for itself: the same hammer meets other strings there.
+Strings that are tuned away
+---------------------------
+A string at another pitch meets its hammer in another way, so a key may need another K when the
+piano is tuned (ADR-0013 6.2). The second table has it: K for e_tol = 1 dB, with every string's
+first partial moved by -1500 to +1500 cents, in steps of 50. It holds one digit per pitch and not
+the errors, which would be a file of half a megabyte; so another tolerance needs a new measurement.
+Between its pitches the core takes the largest K of the four around (tuned_substep_count()).
+
+The key that is measured
+------------------------
+It is the piano's own, as far as it is built: bdsmcore.BridgeKey, with the tables' strings, unison,
+hammer and hammer width, on a bridge that moves in two axes, vertical and horizontal, on the board
+stand-in (an analytic plate in the soundboard's place, 81 modes below 1.5 kHz, its bridges laid
+through that piano's strings). Above 1.5 kHz the board is a resistance at each piece of the bridge
+(the high-band elements), and what it absorbs rings on in a feedback delay network (FDN). The sound
+is the first of two virtual mics'. Every piano (bdsmcore.PianoModel) is measured for itself: the
+same hammer meets other strings there.
 
 From a measurement to the core
 ------------------------------
-    measure_key   one key at one rate: 9 renders, K = 16 first, then 1 to 8
-    measure       many keys and rates of a piano, in worker processes
-    cpp_source    the C++ file: float kSubstepTableErrorDb[piano][rate][note - 21][K - 1]
-    clang_format  the repository's formatting, so that a new table differs only in its numbers
-    main          all of it, and a line per piano and rate with the keys that 1 dB sub-steps
+    measure_key       one key at one rate: 9 renders, K = 16 first, then 1 to 8
+    measure           many keys and rates of a piano, in worker processes
+    steps_needed      one key at one rate and pitch: K = 16 first, then 1, 2 ... until one will do
+    measure_by_pitch  many keys and rates of a piano, each at all 61 pitches
+    cpp_source        the C++ file: float kSubstepTableErrorDb[piano][rate][note - 21][K - 1] and
+                      char kSubstepsByPitch[piano][rate][note - 21][pitch]
+    clang_format      the repository's formatting, so that a new table differs only in its numbers
+    main              all of it, and a line per piano and rate with the keys that 1 dB sub-steps
 
 A key whose e(1) is at most the floor (0.05 dB by default) needs no sub-steps at any tolerance above
 the floor: its other seven renders are skipped, and e(1) is stored alone.
 
 When to run it again: whenever the tables of the hammers, the felts, the strings or the board
-change, or the code that steps the contact. Nothing in the core notices a stale table, and
-test_the_table_is_current notices one only where it measures again, from C7 to C8, and only past
-0.01 dB: a new felt at C4 makes the rows between C3 and C5 stale, and the test passes. A piano's
-table takes about two minutes in six processes on the project's M2 Pro. The measurement does not
-read the stored table, so an old one cannot spoil a new one.
+change, or the code that steps the contact. Nothing in the core notices a stale table, and the tests
+notice one only where they measure again: test_the_table_is_current from C7 to C8, past 0.01 dB,
+and test_the_table_by_pitch_is_current every fifth key at six pitches, where a small change of the
+error often leaves the K as it was. A new felt at C4 alone may pass them both. On the project's M2
+Pro a piano's first table takes about two minutes in six processes and its second twenty in nine.
+The measurement does not read the stored tables, so an old one cannot spoil a new one.
 
 Not here: the choice of K for a key (substep_count, core/src/assemblies/substep_table.cpp), which
 also serves sample rates other than the four; the sub-stepping itself
@@ -127,23 +143,30 @@ VELOCITY = 127  # MIDI velocity of the strike: the loudest, a hammer at 6 m/s
 SECONDS = 0.5  # of sound per render, from the strike on
 WITHIN_DB = 40.0  # bands further than this below the loudest do not count
 FLOOR_DB = 0.05  # e(1) at or below it: the key is not measured further
+TOLERANCE_DB = 1.0  # e_tol of the table by pitch, the core's default (ADR-0002, question 8)
+PITCHES_CENTS = tuple(range(-1500, 1501, 50))  # how far the strings are tuned away [cent]
 REPO = Path(__file__).resolve().parents[3]  # the repository, from tools/bdsmtools/analysis/
 
 # ==================================================================================================
-# The measurement: one render, its band levels, a key's e(K)
+# The measurement: one render, its band levels, a key's e(K), and its K at other pitches
 # ==================================================================================================
 
 
 def render(
-    note: int, fs: int, k: int, model: str = MODELS[0], seconds: float = SECONDS
+    note: int,
+    fs: int,
+    k: int,
+    seconds: float = SECONDS,
+    cents: float = 0.0,
+    model: str = MODELS[0],
 ) -> np.ndarray:
     """Mic 0 of one ff strike of the piano's key (overview) at host rate fs, sub-stepped k times.
 
-    note is the MIDI note (21 to 108), fs in Hz, k the steps per sample (1: the host rate), model
-    the piano; returns seconds * fs samples, from the strike on. The key's values are
-    default_piano_key's, its two
-    polarizations 0.3 cent apart included (default_bridge_key would put them together). RuntimeError
-    when the key refuses the strike."""
+    note is the MIDI note (21 to 108), fs in Hz, k the steps per sample (1: the host rate), cents
+    how far above its usual pitch each string is tuned, model the piano; returns seconds * fs
+    samples, from the strike on. The key's values are default_piano_key's, its two polarizations
+    0.3 cent apart included (default_bridge_key would put them together). RuntimeError when the key
+    refuses the strike."""
     # Imported here: the rest of the module, select() above all, works without the compiled engine.
     import bdsmcore
 
@@ -152,6 +175,11 @@ def render(
     # 0 steps the key at the host rate. 1 would be legal: the same step computed by the sub-stepped
     # code, which the tests use to compare the two.
     spec.substeps = int(k) if k >= 2 else 0
+    if cents != 0.0:  # at 0 the tensions stay as they are, bit for bit
+        strings = spec.strings
+        for s in strings:
+            s.tension_n = s.tension_for_f1(s.mode_freq(1) * 2.0 ** (cents / 1200.0))
+        spec.strings = strings
     key = bdsmcore.BridgeKey(spec, model=piano)
     if not key.strike_velocity(float(VELOCITY)):
         raise RuntimeError(f"note {note}: the key refused the strike")
@@ -185,17 +213,51 @@ def band_error_db(levels: np.ndarray, ref: np.ndarray, within_db: float = WITHIN
 
 Row = list[float | None]  # e(1) .. e(K_MAX) [dB] of one key at one rate; None: not measured
 Table = dict[int, dict[int, Row]]  # one piano's: {rate: {note: row}}
+PitchTable = dict[int, dict[int, list[int]]]  # ... {rate: {note: [K at each of PITCHES_CENTS]}}
 
 
 def measure_key(note: int, fs: int, floor_db: float = FLOOR_DB, model: str = MODELS[0]) -> Row:
     """e(1) .. e(K_MAX) [dB] of one key at fs (e(2) on None when e(1) <= floor_db)."""
-    ref = band_levels_db(render(note, fs, K_REF, model), fs)
-    errors: Row = [band_error_db(band_levels_db(render(note, fs, 1, model), fs), ref)]
+    ref = band_levels_db(render(note, fs, K_REF, model=model), fs)
+    errors: Row = [band_error_db(band_levels_db(render(note, fs, 1, model=model), fs), ref)]
     if errors[0] <= floor_db:
         return errors + [None] * (K_MAX - 1)
     for k in range(2, K_MAX + 1):
-        errors.append(band_error_db(band_levels_db(render(note, fs, k, model), fs), ref))
+        errors.append(band_error_db(band_levels_db(render(note, fs, k, model=model), fs), ref))
     return errors
+
+
+def steps_needed(note: int, fs: int, cents: float, model: str = MODELS[0]) -> int:
+    """The least K <= K_MAX with e(K) <= TOLERANCE_DB, or K_MAX, of a key whose strings are tuned
+    away by so many cents."""
+
+    def levels(k: int) -> np.ndarray:
+        return band_levels_db(render(note, fs, k, cents=cents, model=model), fs)
+
+    ref = levels(K_REF)
+    for k in range(1, K_MAX):
+        if band_error_db(levels(k), ref) <= TOLERANCE_DB:
+            return k
+    return K_MAX
+
+
+def _pitch_job(args: tuple[int, int, str]) -> tuple[int, int, list[int]]:
+    """One key of the table by pitch for a worker process: its K at each of PITCHES_CENTS."""
+    fs, note, model = args
+    return fs, note, [steps_needed(note, fs, cents, model) for cents in PITCHES_CENTS]
+
+
+def measure_by_pitch(
+    rates: Iterable[int], notes: Iterable[int], jobs: int = 6, model: str = MODELS[0]
+) -> PitchTable:
+    """The table by pitch of the given keys and rates of one piano, in `jobs` worker processes, one
+    key at a time in each."""
+    work = [(fs, note, model) for fs in rates for note in notes]
+    table: PitchTable = {}
+    with ProcessPoolExecutor(max_workers=max(1, min(jobs, len(work)))) as pool:
+        for fs, note, steps in pool.map(_pitch_job, work):
+            table.setdefault(fs, {})[note] = steps
+    return table
 
 
 def _job(args: tuple[int, int, float, str]) -> tuple[int, int, Row]:
@@ -252,19 +314,21 @@ def _data_header(floor_db: float) -> list[str]:
     column 110, then each field with its text in one column."""
     fields = {
         "OBJECT": "kSubstepTableErrorDb, the error e(K) [dB] of each piano's 88 keys at four "
-        f"sample rates with K = 1 to {K_MAX} steps in a sample, and the floor it was measured to. "
-        "Generated by tools/bdsmtools/analysis/substep_table.py: do not edit.",
+        f"sample rates with K = 1 to {K_MAX} steps in a sample, and the floor it was measured to; "
+        f"kSubstepsByPitch, the K that each of them needs for {TOLERANCE_DB:g} dB with its strings "
+        "tuned away. Generated by tools/bdsmtools/analysis/substep_table.py: do not edit.",
         "INVARIANT": f"every number is measured: a strike at velocity {VELOCITY}, {SECONDS} s of "
         f"its sound, the bands from {BANDS_HZ[0]} Hz to {BANDS_HZ[-1]} Hz that lie within "
         f"{WITHIN_DB:g} dB of the loudest, against the same strike with K = {K_REF}. N, a NaN, was "
         f"not measured: the key's e(1) is within the floor of {floor_db:g} dB already.",
         "ENFORCED": "test: tests/python/test_substep.py's test_the_table_is_current (C7 to C8, "
-        "measured again) and test_the_generated_table_is_formatted_wherever_it_is_written.",
-        "SEE": "substep_table.hpp (what the table is for, and the rule that reads it); "
+        "measured again), test_the_table_by_pitch_is_current (keys all over the keyboard, tuned "
+        "away) and test_the_generated_table_is_formatted_wherever_it_is_written.",
+        "SEE": "substep_table.hpp (what the tables are for, and the rules that read them); "
         "tools/bdsmtools/analysis/substep_table.py (the measurement).",
     }
     title = (
-        "// -- Assemblies / Sub-step table (data): how wrong a strike is with K steps in a sample "
+        "// -- Assemblies / Small steps (data): how wrong a strike is with K of them in a sample "
     )
     lines = [title.ljust(110, "-")]
     for name, text in fields.items():
@@ -275,12 +339,13 @@ def _data_header(floor_db: float) -> list[str]:
     return lines
 
 
-def cpp_source(tables: dict[str, Table], floor_db: float) -> str:
+def cpp_source(tables: dict[str, Table], floor_db: float, by_pitch: dict[str, PitchTable]) -> str:
     """The generated substep_table_data.cpp, before formatting.
 
-    tables: measure()'s rows by piano. The file is always whole, every piano's 4 rates by 88 keys
-    by 8 values, whatever the tables hold: what is missing is written as N, a NaN, which the core
-    reads as not measured. Values are rounded to 0.0001 dB."""
+    tables: measure()'s rows by piano; by_pitch: measure_by_pitch()'s. The file is always whole,
+    every piano's 4 rates by 88 keys by 8 values and by 61 pitches, whatever the tables hold: what
+    is missing of the first is written as N, a NaN, which the core reads as not measured, and of the
+    second as K_MAX, which is right for every key and only slow. Values are rounded to 0.0001 dB."""
     lines = [
         *_data_header(floor_db),
         "",
@@ -307,6 +372,25 @@ def cpp_source(tables: dict[str, Table], floor_db: float) -> str:
                 row = tables.get(model, {}).get(fs, {}).get(note, [None] * K_MAX)
                 cells = ", ".join("N" if e is None else f"{e:.4f}f" for e in row)
                 lines.append(f"        {{{cells}}},  // {note}")
+            lines.append("    },")
+        lines.append("  },")
+    lines += [
+        "};",
+        "",
+        f"// The K that a key needs for {TOLERANCE_DB:g} dB with its strings tuned away, from "
+        f"{PITCHES_CENTS[0]} to {PITCHES_CENTS[-1]} cents",
+        f"// in steps of {PITCHES_CENTS[1] - PITCHES_CENTS[0]}: one digit each.",
+        "const char kSubstepsByPitch[kPianoModels][kSubstepTableRates][kSubstepTableNotes]"
+        "[kSubstepTablePitches + 1] = {",
+    ]
+    for model in MODELS:
+        lines.append(f"  {{  // {model}")
+        for fs in RATES:
+            lines.append(f"    {{  // {fs} Hz")
+            for note in NOTES:
+                not_measured = [K_MAX] * len(PITCHES_CENTS)
+                steps = by_pitch.get(model, {}).get(fs, {}).get(note, not_measured)
+                lines.append(f'        "{"".join(str(k) for k in steps)}",  // {note}')
             lines.append("    },")
         lines.append("  },")
     lines += ["};", "", "}  // namespace bdsm", ""]
@@ -343,13 +427,14 @@ def clang_format(path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Measure what the options name, write the table to --out, and print the keys that a tolerance
-    of 1 dB sub-steps, with their K. Returns 0.
+    """Measure what the options name, write both tables to --out, and print the keys that a
+    tolerance of 1 dB sub-steps, with their K. Returns 0.
 
     --models, --rates and --notes choose what is measured, not what is written: the rest of the file
-    becomes N. So a partial run belongs in a scratch file; at the default --out it would erase most
-    of the stored table. --bootstrap writes a file of N alone. The core does not compile without the
-    file, and measuring needs the compiled core: that is the way in when there is no table yet."""
+    becomes N, and 8 in the table by pitch. So a partial run belongs in a scratch file; at the
+    default --out it would erase most of the stored tables. --bootstrap writes a file of these
+    alone. The core does not compile without the file, and measuring needs the compiled core: that
+    is the way in when there is no table yet."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument(
         "--out", type=Path, default=REPO / "core/src/assemblies/data/substep_table_data.cpp"
@@ -360,16 +445,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--floor-db", type=float, default=FLOOR_DB)
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument(
-        "--bootstrap", action="store_true", help="write an all-N table without measuring"
+        "--bootstrap", action="store_true", help="write tables of N and 8 without measuring"
     )
     args = ap.parse_args(argv)
     rates = [int(r) for r in args.rates.split(",")]
     lo, hi = (int(v) for v in args.notes.split("-"))
+    notes = range(lo, hi + 1)
     tables: dict[str, Table] = {}
+    by_pitch: dict[str, PitchTable] = {}
     if not args.bootstrap:
         for model in args.models.split(","):
-            tables[model] = measure(rates, range(lo, hi + 1), args.floor_db, args.jobs, model)
-    args.out.write_text(cpp_source(tables, args.floor_db))
+            tables[model] = measure(rates, notes, args.floor_db, args.jobs, model)
+            by_pitch[model] = measure_by_pitch(rates, notes, args.jobs, model)
+    args.out.write_text(cpp_source(tables, args.floor_db, by_pitch))
     clang_format(args.out)
     for model, table in tables.items():
         for fs in rates:

@@ -758,7 +758,9 @@ TEST_CASE("BDSM Piano's threads: the timer goes on watching", "[plugin][pool]") 
 }
 
 // Claim: the preference reaches each block as it was meant: under "auto" silence wakes nobody, although the
-// workers are ready. (test_worker_pool.cpp has the rest.) Method: blocks without a note, on the matched pool.
+// workers are ready. (test_worker_pool.cpp has the rest.) Method: blocks without a note, on the matched pool,
+// once the instrument has had a quarter of a second to see that nothing sounds: the whole piano looks every
+// 50 ms, and believes it when two looks agree.
 TEST_CASE("BDSM Piano's threads: under auto silence wakes nobody", "[plugin][pool]") {
   if (!live_pool("auto")) SKIP("no real-time pool on this machine");
   Hosted h;
@@ -770,9 +772,14 @@ TEST_CASE("BDSM Piano's threads: under auto silence wakes nobody", "[plugin][poo
   CHECK(h.proc->watch_threads());
   CHECK(h.report().ready > 0);
   host.run([&] {
+    for (int b = 0; b < 100; ++b) h.block(128, 0);
+  });
+  const PoolReport before = h.report();
+  host.run([&] {
     for (int b = 0; b < 20; ++b) h.block(128, 0);
   });
-  CHECK((h.report().blocks == 21 && h.report().wakes == 0));
+  const PoolReport after = h.report();
+  CHECK((after.blocks == before.blocks + 20 && after.wakes == before.wakes));
 }
 
 // Claim: a host that turns to rendering without a prepare, as JUCE's VST3 wrapper may at any block, has one
@@ -1096,14 +1103,15 @@ TEST_CASE("BDSM Piano's threads: the report names the format", "[plugin][pool]")
 }
 
 // Claim: several instances play at once, each with its own threads and its own right samples. Method: three
-// instances, each on an audio thread of its own.
+// instances, each on an audio thread of its own, with one worker: six real-time threads together, the most
+// that a program of ours has on a Mac (run_guard.hpp).
 TEST_CASE("BDSM Piano's threads: three instances at once", "[plugin][pool]") {
   std::array<Hosted, 3> h;
   std::vector<std::unique_ptr<AudioThread>> hosts;
   bdsmtest::Watchdog wd = watch("three instances", h[0]);
   for (Hosted& x : h) {
     hosts.push_back(std::make_unique<AudioThread>(live_class()));
-    x.settings.write("3");
+    x.settings.write("2");
     x.prepare();
   }
   for (std::size_t i = 0; i < h.size(); ++i) hosts[i]->run([&, i] { h[i].block(); });
