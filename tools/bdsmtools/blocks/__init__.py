@@ -1,4 +1,4 @@
-# -- Blocks: the full soundboard, played in blocks of 32 samples -----------------------------------
+# -- Tools / blocks: the full soundboard, played in blocks of 32 samples ---------------------------
 # OBJECT:    the package that makes, from a whole soundboard's table, the numbers with which the
 #            engine can play every mode of it live, and that proves them.
 # INVARIANT: every mode that the engine steps for the full board is in a block table, at its own
