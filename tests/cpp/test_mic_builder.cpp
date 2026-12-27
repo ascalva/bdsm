@@ -7,6 +7,9 @@
 //
 // The parts have tests of their own. Here they are made once more, one by one, for the same place, and their
 // responses are added up by hand; what the builder's table sounds like must be that sum.
+//
+// Two pianos: one whose board fills its rectangle, with two grids and three bands, and one with a bent side,
+// with three grids and two bands.
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +24,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/output/mic_builder.hpp"
 #include "bdsm/output/real_fft.hpp"
@@ -132,9 +136,13 @@ Complex spectrum(const std::vector<double>& h, std::size_t patterns, std::size_t
 //
 // Three times: at rest, while the hand moves, and for a kind whose curves jump from each frequency to the
 // next, so that a part that read another one's stretch of them would sound of something else. Such curves
-// make tones that last longer than a board's, and the table cuts them off: 4e-5 of the loudest sample.
+// make tones that last longer than a board's, and the table cuts them off: 4e-5 of the loudest sample, and
+// 2e-4 for the bent piano, whose third grid has such tones up to 4.7 kHz (they are missing from 50 ms after
+// the first sound on, 26 December 2026).
 TEST_CASE("a table is the sum of its bands and grids", "[mic_builder]") {
-  MadeFiles made;
+  const bool bent = GENERATE(false, true);
+  CAPTURE(bent);
+  MadeFiles made(61, bent);
   int all = 0;
   for (const auto& band : made.bands) all += band.frequencies;
   for (const auto& grid : made.grids) all += grid.frequencies;
@@ -159,11 +167,12 @@ TEST_CASE("a table is the sum of its bands and grids", "[mic_builder]") {
     shot.place = r.place, shot.aim = (1.0 / length(r.aim)) * r.aim;
     shot.pressure = 0.4, shot.motion = 0.6, shot.moving = moving;
     shot.curves = round == 2 ? curves.data() : nullptr;
-    const double way = length(Vec3{0.0, 1.9 - mic_fixture::kBoardWide, 0.7}) / kSound * 48000.0;
+    const double way = length(shot.place - made.walls.nearest(shot.place)) / kSound * 48000.0;
     CHECK(std::abs(m.builder.way() - (moving ? way : std::floor(way))) < 1e-9);
     CHECK(delay == m.builder.way() - (m.plan.start() + 8));
     shot.first_s = m.builder.way() / 48000.0,
-    shot.straight_m = length(Vec3{0.0, 1.9 - (mic_fixture::kBoardWide - 0.3), 0.7});
+    shot.straight_m =
+        length(shot.place - made.walls.nearest({shot.place.x, mic_fixture::kBoardWide - 0.3, 0.0}));
     shot.sound_m_s = kSound, shot.absorb_per_m = 0.02;
 
     // Each part's response from 8 samples before the first sound on, one after the other, [sample][pattern].
@@ -175,9 +184,11 @@ TEST_CASE("a table is the sum of its bands and grids", "[mic_builder]") {
     };
     HeapArena ways_memory(MicWays::required_bytes());
     MicWays ways;
-    REQUIRE(ways.init(ways_memory, mic_fixture::kPianoWalls) == Status::ok);
+    REQUIRE(ways.init(ways_memory, made.walls.corner, made.walls.outline()) == Status::ok);
     ways.find(shot.place, shot.aim);
     for (int b = 0; b < MicBand::kBands; ++b) {
+      REQUIRE(MicBand::there(files.board, b) == (b > 0 || !bent));
+      if (!MicBand::there(files.board, b)) continue;
       HeapArena memory(MicBand::required_bytes(files.board, b));
       MicBand band;
       REQUIRE(band.init(memory, files.board, b) == Status::ok);
@@ -199,6 +210,8 @@ TEST_CASE("a table is the sum of its bands and grids", "[mic_builder]") {
     }
     const MicModes modes(files.board);
     for (int n = 0; n < MicLow::kGrids; ++n) {
+      REQUIRE(MicLow::there(files.air, n) == (n < 2 || bent));
+      if (!MicLow::there(files.air, n)) continue;
       HeapArena memory(MicLow::required_bytes(files.air, modes, n, kSamples));
       MicLow low;
       REQUIRE(low.init(memory, files.air, modes, n, kSamples) == Status::ok);
@@ -236,7 +249,7 @@ TEST_CASE("a table is the sum of its bands and grids", "[mic_builder]") {
         most = std::max(most, std::abs(x));
       }
     CHECK(most > 0.0);
-    CHECK(wrong < (round == 2 ? 1e-4 : 1e-5) * most);
+    CHECK(wrong < (round < 2 ? 1e-5 : bent ? 3e-4 : 1e-4) * most);
   }
 }
 
@@ -266,7 +279,7 @@ TEST_CASE("a real kind takes its own curves", "[mic_builder]") {
 
 // Three threads take the pieces of each phase as they come, and wait for each other at its end.
 TEST_CASE("any number of workers", "[mic_builder][tsan]") {
-  const MadeFiles made;
+  const MadeFiles made(61, GENERATE(false, true));
   const Files files(made);
   Made one(files, 44100.0), many(files, 44100.0);
   MicRequest r;
@@ -295,6 +308,29 @@ TEST_CASE("any number of workers", "[mic_builder][tsan]") {
     same = same && one.table[i] == many.table[i], written = written && std::isfinite(one.table[i]);
   CHECK(same);
   CHECK(written);
+}
+
+// One builder for one piano after the other. The first has a band that the second has not, the second a grid
+// and walls with an outline: nothing of them may stay behind.
+TEST_CASE("a builder takes another piano's files", "[mic_builder]") {
+  const MadeFiles made[2] = {MadeFiles(61, false), MadeFiles(61, true)};
+  const Files files[2] = {Files(made[0]), Files(made[1])};
+  Made alone[2] = {Made(files[0], 48000.0), Made(files[1], 48000.0)};
+  MicRequest r;
+  r.place = {1.2, 0.6, 0.5}, r.aim = {0.2, 0.0, -1.0}, r.pressure = 0.5;
+  MicBuilder builder;
+  for (const int which : {0, 1, 0, 1}) {
+    CAPTURE(which);
+    Made& right = alone[which];
+    const ModeTable &board = files[which].board, &air = files[which].air;
+    HeapArena memory(MicBuilder::required_bytes(board, air, right.plan));
+    REQUIRE(builder.init(memory, board, air, right.plan) == Status::ok);
+    CHECK(memory.used() == MicBuilder::required_bytes(board, air, right.plan));
+    CHECK(builder.scratch() == right.builder.scratch());
+    std::vector<double> table(right.table.size(), std::numeric_limits<double>::quiet_NaN());
+    CHECK(builder.build(r, table, right.scratch()) == right.builder.build(r, right.table, right.scratch()));
+    CHECK(table == right.table);
+  }
 }
 
 // Eight tones up to 11 kHz, in the spectra of the tables for three rates. Measured against the loudest: 5e-4
@@ -332,21 +368,26 @@ TEST_CASE("at every sample rate the same sound", "[mic_builder]") {
 // Four hundred places at random in and round the case, against the distance to the walls that looking at many
 // points of each gives. Where a microphone may be, it stays.
 TEST_CASE("a place inside a wall is moved out", "[mic_builder]") {
-  const MadeFiles made;
+  const MadeFiles made(61, GENERATE(false, true));
   const Files files(made);
   Made m(files, 48000.0);
+  CHECK((m.builder.outline_m().first == nullptr) == made.walls.line.empty());
+  CHECK(2 * m.builder.outline_m().rows == made.walls.line.size());
+  const std::vector<double>& walls = made.walls.corner;
   const auto nearest = [&](Vec3 p) {  // the distance to the nearest wall, by looking at many points of each
     double least = 1e9;
-    for (std::size_t w = 0; w < mic_fixture::kPianoWalls.size() / 9; ++w) {
-      const double* const c = &mic_fixture::kPianoWalls[9 * w];
-      if (w == 5) {
+    for (std::size_t w = 0; w < walls.size() / 9; ++w) {
+      const double* const c = &walls[9 * w];
+      if (c[3] > 100.0) {
         least = std::min(least, p.z - c[2]);  // the floor
         continue;
       }
+      const bool cut = !made.walls.cut.empty() && made.walls.cut[w] != 0.0;
       constexpr int kMany = 200;
       for (int i = 0; i <= kMany; ++i)
         for (int j = 0; j <= kMany; ++j) {
           const double u = static_cast<double>(i) / kMany, v = static_cast<double>(j) / kMany;
+          if (cut && !made.walls.holds(u * mic_fixture::kBoardLong, v * mic_fixture::kBoardWide)) continue;
           least = std::min(least, length(p - Vec3{c[0] + u * c[3] + v * c[6], c[1] + u * c[4] + v * c[7],
                                                   c[2] + u * c[5] + v * c[8]}));
         }
@@ -360,8 +401,7 @@ TEST_CASE("a place inside a wall is moved out", "[mic_builder]") {
     CAPTURE(p.x, p.y, p.z);
     const Vec3 is = m.builder.allowed(p);
     CHECK(nearest(is) >= MicBuilder::kNear * (1.0 - 1e-6));
-    CHECK_FALSE((is.x > 0.0 && is.x < 2.1 && is.y > 0.0 && is.y < 1.45 && is.z > -MicBuilder::kNear &&
-                 is.z < MicBuilder::kOverBoard));
+    CHECK_FALSE((made.walls.holds(is.x, is.y) && is.z > -MicBuilder::kNear && is.z < MicBuilder::kOverBoard));
     const Vec3 again = m.builder.allowed(is);
     CHECK(length(again - is) < 1e-9);  // it may stay there
     if (length(is - p) > 0.0) ++moved;
@@ -373,12 +413,16 @@ TEST_CASE("a place inside a wall is moved out", "[mic_builder]") {
   CHECK((m.builder.allowed(good).x == good.x && m.builder.allowed(good).y == good.y &&
          m.builder.allowed(good).z == good.z));
   CHECK((far.x == mic_fixture::kBoardLong + 5.0 && far.y == -5.0 && far.z == -0.78 + 0.08));
+  // Beside the bent side, still in the rectangle, there is neither a board nor a string: at a height that no
+  // microphone may have over the board it may stand here.
+  const Vec3 beside{1.5, 1.2, 0.02}, there = m.builder.allowed(beside);
+  CHECK((there.x == beside.x && there.y == beside.y && there.z == beside.z) == !made.walls.line.empty());
 }
 
 // missing() names what is wrong, and init() refuses the same files.
 TEST_CASE("files that do not belong together are refused", "[mic_builder]") {
-  const auto refused = [](const auto& spoil) -> std::string {
-    MadeFiles made;
+  const auto refused = [](const auto& spoil, bool bent = false) -> std::string {
+    MadeFiles made(61, bent);
     spoil(made);
     const Files files(made);
     const char* const name = MicBuilder::missing(files.board, files.air);
@@ -409,5 +453,47 @@ TEST_CASE("files that do not belong together are refused", "[mic_builder]") {
           m.air.shorten("wall.corner"), m.air.numbers("wall.corner", 1, 9, {0, 0, 0, 0, 1.45, 0, 2.1, 0, 0});
         }) == "wall.corner");
   CHECK(refused([](MadeFiles& m) { m.air.shorten("kind.small_cardioid"); }) == "kind.small_cardioid");
+  // From 1.7 kHz on the first band or the third grid, one of them.
+  CHECK(refused([](MadeFiles& m) { m.board.drop("band0.window_s"); }) == "window_s");
+  CHECK(refused([](MadeFiles& m) { m.air.drop("air2.step_hz"); }, true) == "window_s");
+  CHECK(refused([](MadeFiles& m) { m.bands[0].number = 0, m.bands[0].put(m.board); }, true) ==
+        "air2.step_hz");
+  CHECK(refused([](MadeFiles& m) { m.air.drop("air2.rest"); }, true) == "rest");
+  // What is left of a band that is not there is not looked at, and counts for nothing.
+  CHECK(refused([](MadeFiles& m) { m.board.numbers("band0.frequencies", 1, 1, {77.0}); }, true).empty());
+  // An outline that one of the files does not know of, or knows only a part of.
+  CHECK(refused([](MadeFiles&) {}, true).empty());
+  CHECK(refused([](MadeFiles& m) { m.board.drop("board.outline_m"); }, true) == "board.outline_m");
+  for (const std::string name : {"wall.cut", "outline.corner", "outline.corners", "outline.bites"}) {
+    CAPTURE(name);
+    CHECK(refused([&](MadeFiles& m) { m.air.drop(name); }, true) == name);
+  }
+  constexpr std::size_t kParts = MicWays::kMostParts, kCorners = MicWays::kMostCorners;
+  CHECK(refused(
+            [](MadeFiles& m) {
+              m.air.numbers("outline.corners", kParts + 2, 1, std::vector<double>(kParts + 2, 3.0));
+            },
+            true) == "outline.corners");
+  CHECK(refused(
+            [](MadeFiles& m) {
+              const std::size_t rows = m.walls.corners.size() * kCorners + 1;
+              m.air.numbers("outline.corner", rows, 2, std::vector<double>(2 * rows, 0.0));
+            },
+            true) == "outline.corner");
+  for (const double bites : {-1.0, 0.5, kParts + 1.0}) {
+    CAPTURE(bites);
+    CHECK(refused([&](MadeFiles& m) { m.air.numbers("outline.bites", 1, 1, {bites}); }, true) ==
+          "outline.bites");
+  }
+  // Numbers that are none, or without end.
+  using Limits = std::numeric_limits<double>;
+  for (const double x : {Limits::quiet_NaN(), Limits::infinity()}) {
+    CAPTURE(x);
+    CHECK(refused([&](MadeFiles& m) { m.board.spoil("board.outline_m", x); }, true) == "board.outline_m");
+    for (const std::string name : {"wall.corner", "wall.cut", "outline.corner", "kind.small_cardioid"}) {
+      CAPTURE(name);
+      CHECK(refused([&](MadeFiles& m) { m.air.spoil(name, x); }, true) == name);
+    }
+  }
   CHECK(bdsm::output::curves_of(MicKind::ideal) == nullptr);
 }
