@@ -72,6 +72,21 @@ mean, and this estimate has no bound there.
 
 A string for which the first is not below 1 is named. There, that a pedal which changes in the worst
 order is safe is not proved. Whoever wants the proof lets these few felts be solved with the others.
+
+What came out for the Steinway B
+--------------------------------
+27 December 2026. The board with all modes and without those above 16.2 kHz (stepped.py, `below`):
+
+                                       48 kHz                      44.1 kHz
+                              all modes    to 16.2 kHz    all modes    to 16.2 kHz
+    keys that are named       78 to 87     77 to 89       76 to 86     76 to 87
+    the most, in any order    2.1          2.7            2.1          2.5
+    the most, steady          0.71         0.90           0.64         0.75
+
+Without its highest modes the board takes a fifth less in its softest direction, for then the spring
+has more of the give, and its resistance falls as its give grows. The bound for any order is far
+away: a felt that knew what comes, and pressed only in the blocks where that gives, gave less than a
+hundredth of it in a trial (test_blocks.py).
 """
 
 from __future__ import annotations
