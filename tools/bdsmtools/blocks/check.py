@@ -3,7 +3,7 @@
 #            and the command that holds a table against them.
 # INVARIANT: the block board is read from its table alone, and answers as it is played: lags,
 #            patterns, references, anchors and resistances together; nothing is taken from the way
-#            it was made.
+#            it was made; and it is held against the whole board, whatever it leaves out.
 # ENFORCED:  test: tests/python/test_blocks.py (the answer to a tone against play.py's, block after
 #            block).
 # SEE:       bdsmtools.analysis.live_board_check (the tests and the limits, which are the same for
@@ -22,9 +22,12 @@ them against the board as its table describes it. The steps themselves are not q
 allowed, and of 2.2% where 2% is). So the second list says how far the engine is from the physics,
 and the first how far the blocks are from the engine.
 
+Both lists are for a table with any number of points, whatever its bands. The board that it is held
+against always has all its modes, also those that the table has made part of its spring.
+
 Test x counts two strings at a frequency only if both have a partial at or below it. Below its
 lowest partial a string hears nothing, and the board's mobility there may be next to nothing too, so
-that the smallest error looks large beside it.
+that the smallest error looks large beside it. It looks at the modes that both boards have.
 
 A long tone in blocks
 ---------------------
@@ -46,7 +49,8 @@ end
 with 34 numbers that depend on w alone. The speeds v(j) come from four sources: the states xi at the
 block's start, through the patterns; the forces of the same block, through the lags; and the two
 references. `_Tones` says, for some frequencies, by what each source is to be multiplied; also for
-the microphones, which hear the modes as they are, without J and X.
+the microphones, which hear the modes as they are, without J and X, and the modes that are part of
+the spring by the mode of its step that each row's force pushes alone.
 
 Modes and the rest
 ------------------
@@ -69,9 +73,10 @@ import numpy as np
 
 from bdsmtools.analysis import live_board_check as limits
 from bdsmtools.analysis.live_board_check import Board, ModalBoard, Partials, Verdict
-from bdsmtools.blocks.closing import piano_of
 from bdsmtools.blocks.courses import BUMP, EDGE_SWING, MEAN, SWING, K
+from bdsmtools.blocks.play import ears_of
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, stepped_board
+from bdsmtools.blocks.strings import piano_of
 from bdsmtools.blocks.table import MOST, from_table, made_from
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.live_board import AXES, LOWEST_NOTE
@@ -90,12 +95,24 @@ class SteppedModes(ModalBoard):
     """The full board as the engine steps it sample by sample (stepped.py)."""
 
     spring_step: tuple[float, float]  # W^2 and D of the one step that the spring's modes have
+    row_accel: np.ndarray  # (microphones, rows) SteppedBoard.row_acceleration
+    row_vel: np.ndarray
+
+    def _spring(self, omega: np.ndarray) -> np.ndarray:
+        """What one mode of the spring, of 1 kg, answers."""
+        w = self.bent(omega)
+        stiffness, damping = self.spring_step
+        return 1j * w / (stiffness - w * w + 1j * damping * w)
 
     def beside(self, a: Any, b: Any, omega: np.ndarray) -> np.ndarray | float:
         """The spring: `spring` has the products of its modes' weights."""
-        w = self.bent(omega)
-        stiffness, damping = self.spring_step
-        return 1j * w / (stiffness - w * w + 1j * damping * w) * self.spring[a, b]
+        return self._spring(omega) * self.spring[a, b]
+
+    def heard_beside(self, rows: np.ndarray, omega: np.ndarray) -> np.ndarray | float:
+        """The modes that `stepped.below` made part of the spring; nothing on a board that has all
+        of them."""
+        read = 1j * self.bent(omega) * self.row_accel[:, rows] + self.row_vel[:, rows]
+        return self._spring(omega) * read
 
     def heard(self, omega: np.ndarray) -> list[np.ndarray]:
         """A microphone gets (v+ - v) / T and (v+ + v) / 2, whose quotient is j W."""
@@ -121,6 +138,8 @@ def as_stepped(s: SteppedBoard) -> SteppedModes:
         accel=s.mic_acceleration / s.level,
         vel=s.mic_velocity / s.level,
         spring_step=(float(of_spring[0][0]), float(of_spring[1][0])),
+        row_accel=s.row_acceleration,
+        row_vel=s.row_velocity,
     )
 
 
@@ -162,16 +181,24 @@ class _Tones:
         still = [(self.phi * place)[:, 0], self.sigma[:, 0] * (edge @ EDGE_SWING)]
         return seen, np.stack(near + still, axis=1)
 
+    def heard(self) -> list[tuple[np.ndarray, np.ndarray]]:
+        """What a microphone meets, as `read` gives it, without anchors: the change of the speeds in
+        a sample, over T, and their mean."""
+        no_place = np.zeros((len(self.turn), 1))
+        change = np.diff(np.eye(K + 1), axis=0) / self.T
+        return [self.read(self.back @ x, no_place) for x in (change, MEAN)]
+
 
 class Blocks(Board):
     """The full board as a block table plays it."""
 
     def __init__(self, table: ModeTable, level: np.ndarray) -> None:
         """level: the engine's weights over the whole board's table's, mode by mode
-        (stepped.py), so that `weight` can be compared with that table's."""
+        (stepped.py), so that `weight` can be compared with that table's. The table may have fewer
+        modes than there are levels."""
         b = from_table(table)
         n, S, L, D = b.modes, b.row_weight, b.spring_points, b.spring_own
-        s = b.spring
+        s, level = b.spring, level[: b.modes]
         self.T = 1.0 / b.rate_hz
         engine = S @ b.weights()
         self.weight, self.level = engine / level, level
@@ -206,8 +233,8 @@ class Blocks(Board):
             ]
         )
         # And the spring's state, for all its modes together.
-        self.spring, self.spring_part = S @ L @ S.T + D, s
-        self.accel, self.vel = table["mic.acceleration"], table["mic.velocity"]
+        self.spring, self.spring_part, self.spring_own = S @ L @ S.T + D, s, of_spring
+        self.accel, self.vel, *self.of_rows = ears_of(table)
         assert self.weight.shape[1] == n
 
     @staticmethod
@@ -240,28 +267,34 @@ class Blocks(Board):
         """A microphone hears the modes themselves, without anchors: the change of their speeds in a
         sample, over T, and the mean."""
         tones = _Tones(np.atleast_1d(omega), self.T)
-        no_place = np.zeros((len(tones.turn), 1))
-        change, mean = self._modes(
-            tones,
-            [
-                tones.read(tones.back @ x, no_place)
-                for x in (np.diff(np.eye(K + 1), axis=0) / self.T, MEAN)
-            ],
-        )
+        change, mean = self._modes(tones, tones.heard())
         return [
             (change * a + mean * v) / self.level for a, v in zip(self.accel, self.vel, strict=True)
         ]
 
-    def beside(self, a: Any, b: Any, omega: np.ndarray) -> np.ndarray | float:
-        """The spring and all resistances."""
-        omega, s = np.asarray(omega), self.spring_part
-        tones = _Tones(omega.ravel(), self.T)
-        seen, beside = tones.work()
+    def _spring(self, tones: _Tones, seen: np.ndarray) -> np.ndarray:
+        """What a reading (`_Tones.read`) takes of the state of one mode of the spring, of 1 kg,
+        under a unit force: (F,)."""
+        s = self.spring_part
         push = (tones.left @ s.time_in) @ s.into.T
         state = self._state(tones.turn[:, 0], s.block_step, push.T)
         shown = (seen @ s.time_out) @ s.out.T
-        spring = shown[:, 0] * state[0] + shown[:, 1] * state[1]
-        out = spring.reshape(omega.shape) * self.spring[a, b]
+        return shown[:, 0] * state[0] + shown[:, 1] * state[1]
+
+    def heard_beside(self, rows: np.ndarray, omega: np.ndarray) -> np.ndarray | float:
+        """The modes that are part of the spring, by the one mode that each row pushes alone."""
+        tones = _Tones(np.atleast_1d(omega), self.T)
+        out: np.ndarray | float = 0.0
+        for number, (seen, beside) in zip(self.of_rows, tones.heard(), strict=True):
+            out = out + number[:, rows] * (self._spring(tones, seen) + beside @ self.spring_own)
+        return out
+
+    def beside(self, a: Any, b: Any, omega: np.ndarray) -> np.ndarray | float:
+        """The spring and all resistances."""
+        omega = np.asarray(omega)
+        tones = _Tones(omega.ravel(), self.T)
+        seen, beside = tones.work()
+        out = self._spring(tones, seen).reshape(omega.shape) * self.spring[a, b]
         for factor, part in zip(beside.T, self.rest, strict=True):
             out = out + factor.reshape(omega.shape) * part[a, b]
         return out

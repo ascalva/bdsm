@@ -23,7 +23,7 @@ In a block the strings do on the board the work
 
     W = T * sum over rows and samples of  force * mean speed.
 
-The board plays references, patterns, anchors, lags and resistances over 200 points, but all of it
+The board plays references, patterns, anchors, lags and resistances over its points, but all of it
 is linear, and the same for every row. So the rows' speeds fall apart into a sum: every mode n moves
 the rows by its weights w_n and is pushed by w_n' e, as if it were alone, with its own references,
 anchors and resistance. W falls apart in the same way. It is therefore enough to prove four things:
@@ -61,10 +61,11 @@ from pathlib import Path
 import numpy as np
 
 from bdsmtools.blocks import many_digits
-from bdsmtools.blocks.closing import answers_of_strings, needed, piano_of
+from bdsmtools.blocks.closing import needed
 from bdsmtools.blocks.courses import RESISTOR_LAGS, K, courses
 from bdsmtools.blocks.design import BlockBoard, groups_of_rows
-from bdsmtools.blocks.stepped import SteppedBoard, Steps, stepped_board
+from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board
+from bdsmtools.blocks.strings import answers_of_strings, piano_of
 from bdsmtools.blocks.table import from_table, made_from, strings_digest
 from bdsmtools.fem import mode_table
 
@@ -239,7 +240,7 @@ def prove(
     processes: int = 1,
 ) -> Proof:
     """The proof for a board that was made from `stepped`, with strings of these keys that answer
-    by z (closing.answers_of_strings). every, first: only every n-th mode, from the first-th on."""
+    by z (strings.py). every, first: only every n-th mode, from the first-th on."""
     chosen = itertools.islice(cases(board, stepped.modes), first, None, every)
     if processes == 1:
         least = [least_of(c) for c in chosen]
@@ -291,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         print("the table was made for other strings; the loop is closed with the scene's here")
     proof = prove(
         board,
-        stepped_board(whole, board.rate_hz),
+        below(stepped_board(whole, board.rate_hz), board.top_hz),
         note,
         z,
         a.every,

@@ -2,8 +2,8 @@
 // -- Tables / LoopTable: the full soundboard's numbers for blocks of 32 samples, from a .bdsmt file ---------
 // OBJECT:    a view of one block table: how many points, bands, modes and microphones the full board has when
 //            it goes from block to block, and where in the file the numbers of each lie.
-// INVARIANT: open() accepts only a table whose arrays are all there, in shapes that belong together, with
-//            finite numbers, symmetric where the board's answers are, with nothing in the columns that
+// INVARIANT: open() accepts only a table that has every array of LoopArrays, in shapes that belong together,
+//            with finite numbers, symmetric where the board's answers are, with nothing in the columns that
 //            nobody plays, and with indices that point inside. What is played in single precision is the
 //            same number as a float. So whoever copies the numbers out needs no checks of his own. The
 //            table is neither changed nor kept: the caller's bytes must outlive the view.
@@ -29,7 +29,7 @@
 //            and show it.
 //   spring   everything above the last mode gives way as a spring does. One matrix over the points says how
 //            much; and what a string's pin gives way by itself, which no point can carry, is a small matrix
-//            for each key.
+//            for each key. The microphones hear of it what each row's force makes of it.
 //
 // And for the forces of the block itself, `lags`: how the points move l = 0 .. 31 samples after a push,
 // modes, spring and all. With it the loop between strings and board is closed (who plays the board does that;
@@ -43,7 +43,8 @@
 // the numbers in the file.
 //
 // Plan time only: nothing here is for the audio thread, and nothing allocates. Not here: how a block goes
-// (the board's own class), and which strings the piano has.
+// (the board's own class), and which strings the piano has. Nor does this file read what the table says of
+// itself to people and tools: where its points stand, and from where to where its bands go.
 
 #include <cmath>
 #include <cstddef>
@@ -118,10 +119,12 @@ struct LoopArrays {
   TableArray hear_acceleration;  ///< [N]: a microphone's number for the whole board's mode, times this
   TableArray hear_velocity;      ///< [N]: the same for what it hears of the mode's speed
   // The microphones.
-  TableArray mic_place_m;       ///< [M][3]
-  TableArray mic_distance_m;    ///< [M]
-  TableArray mic_acceleration;  ///< [M][N]: pressure per change of speed over T [Pa s^2/m]
-  TableArray mic_velocity;      ///< [M][N]: and per mean speed of a sample [Pa s/m]
+  TableArray mic_place_m;           ///< [M][3]
+  TableArray mic_distance_m;        ///< [M]
+  TableArray mic_acceleration;      ///< [M][N]: pressure per change of speed over T [Pa s^2/m]
+  TableArray mic_velocity;          ///< [M][N]: and per mean speed of a sample [Pa s/m]
+  TableArray mic_row_acceleration;  ///< [M][rows]: the same for what each row's force makes of the spring,
+  TableArray mic_row_velocity;      ///< as if it pushed one mode of the spring's step, of 1 kg, by itself
   // The spring: modes that all take one step.
   TableArray spring_points;    ///< [P][P] (f): what the points have of them [1/kg]; symmetric
   TableArray spring_time_in;   ///< [K][2]: their patterns in time, in ...
@@ -462,7 +465,10 @@ class LoopTable {
     if (const char* wrong = take(t, "mic.distance_m", M, 1, a.mic_distance_m)) return wrong;
     if (const char* wrong = take(t, "mic.place_m", M, 3, a.mic_place_m)) return wrong;
     if (const char* wrong = take(t, "mic.acceleration", M, N, a.mic_acceleration)) return wrong;
-    return take(t, "mic.velocity", M, N, a.mic_velocity);
+    if (const char* wrong = take(t, "mic.velocity", M, N, a.mic_velocity)) return wrong;
+    const std::size_t R = at(counts_.rows());
+    if (const char* wrong = take(t, "mic.row_acceleration", M, R, a.mic_row_acceleration)) return wrong;
+    return take(t, "mic.row_velocity", M, R, a.mic_row_velocity);
   }
 
   /// The spring, and the whole board at the points.

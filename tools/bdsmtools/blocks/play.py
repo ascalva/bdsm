@@ -28,7 +28,9 @@ A block, in the order of `Player.block`:
 
 A microphone hears the modes themselves, without the anchors: of every mode the change of its speed
 in a sample, over T, and its mean speed, each times a number of its own. What a mode does within the
-block of a force is its `course`.
+block of a force is its `course`. The modes that were made part of the spring it hears by the rows:
+each row's force pushes one mode of the spring's step, the same that its strings' own springs are
+made of, and this is heard like any other mode.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ import numpy as np
 
 from bdsmtools.blocks.courses import BUMP, EDGE_SWING, MEAN, STEADY, SWING, K
 from bdsmtools.blocks.design import Band, BlockBoard
+from bdsmtools.fem.mode_table import ModeTable
 
 
 def _over_lags(answer: Callable[[int, np.ndarray], np.ndarray], x: np.ndarray) -> np.ndarray:
@@ -50,12 +53,22 @@ def _over_lags(answer: Callable[[int, np.ndarray], np.ndarray], x: np.ndarray) -
     return out
 
 
+Ears = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+
+
+def ears_of(table: ModeTable) -> Ears:
+    """By what numbers the microphones of a block table hear: the modes' acceleration and speed, and
+    those of the mode that each row pushes alone; one line for each microphone."""
+    names = ("acceleration", "velocity", "row_acceleration", "row_velocity")
+    a, v, row_a, row_v = (table[f"mic.{name}"] for name in names)
+    return a, v, row_a, row_v
+
+
 class Player:
     """The board at rest, and then block after block."""
 
-    def __init__(self, board: BlockBoard, ears: tuple[np.ndarray, np.ndarray] | None = None):
-        """Everything at rest. ears: the table's `mic.acceleration` and `mic.velocity`, one row for
-        each microphone, if these are to be heard."""
+    def __init__(self, board: BlockBoard, ears: Ears | None = None):
+        """Everything at rest. ears: the microphones, if these are to be heard (`ears_of`)."""
         self.board, self.ears = board, ears
         rows, points = board.row_weight.shape
         self.modes = np.zeros((board.modes, 2))  # xi of every mode
@@ -82,7 +95,7 @@ class Player:
             self.modes[n] = np.einsum("nij,nj->ni", b.block_step[n], xi) + into
         if self.ears is not None:
             n = slice(band.first, band.last)
-            course, acceleration, velocity = b.course[n], *(x[:, n] for x in self.ears)
+            course, acceleration, velocity = b.course[n], *(x[:, n] for x in self.ears[:2])
             own = band.mode_weight @ (band.point_weight.T @ swinging) * course[:, K]
             speeds = seen[:, : K + 1] + np.outer(own, EDGE_SWING)
             speeds[:, 1:] += np.cumsum(
@@ -109,12 +122,19 @@ class Player:
         points[:, : K + 1] += np.outer(b.swing @ swinging, EDGE_SWING)
         points[:, K + 1] += b.rest @ steady / (K * T)
         change = S @ _over_lags(lambda i, f: b.lags[i] @ f, at_points)
-        # 4. The rows, and their own springs.
-        rows = S @ points + D @ (self.own @ s.out @ s.time_out.T)
+        # 4. The rows, and their own springs: what one mode of the spring's step does under each
+        #    row's force alone, and how these move the rows of a key.
+        alone = self.own @ s.out @ s.time_out.T
         self.own = self.own @ s.block_step.T + g @ s.time_in @ s.into.T
-        rows[:, : K + 1] += np.outer(D @ self.swing, s.swing * EDGE_SWING)
-        rows[:, K + 1] += D @ self.steady * s.rest / (K * T)
-        change += D @ _over_lags(lambda i, f: s.lags[i] * f, g)
+        alone[:, : K + 1] += np.outer(self.swing, s.swing * EDGE_SWING)
+        alone[:, K + 1] += self.steady * s.rest / (K * T)
+        after = _over_lags(lambda i, f: s.lags[i] * f, g)
+        rows = S @ points + D @ alone
+        change += D @ after
+        if self.ears is not None:
+            speeds = alone[:, : K + 1].copy()
+            speeds[:, 1:] += np.cumsum(after, axis=1)
+            self.pressure += self.ears[2] @ np.diff(speeds) / T + self.ears[3] @ (speeds @ MEAN.T)
         # 5. The anchors.
         d = np.diff(rows[:, : K + 1], axis=1) + change
         jump = rows[:, 0] - self.speed

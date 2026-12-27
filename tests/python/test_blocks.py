@@ -1,7 +1,8 @@
 # -- Tests / Blocks: the full soundboard in blocks of 32 samples -----------------------------------
-# OBJECT:    tests of the package bdsmtools.blocks: the board as the engine steps it, a mode's
-#            courses, the points, the numbers that are played, the loop, the file, the limits, the
-#            proof of energy and the command.
+# OBJECT:    tests of the package bdsmtools.blocks: the board as the engine steps it, with and
+#            without its highest modes, a mode's courses, the points, the numbers that are played,
+#            the loop, the strings and their felts, the file, the limits, the proof of energy and
+#            the commands.
 # INVARIANT: every check goes against something worked out in another way: the core, one mode or a
 #            whole board stepped sample by sample, double precision against 60 digits, a tone that
 #            is played against the formula for it.
@@ -20,18 +21,20 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 import math
 import re
 from pathlib import Path
 
 import numpy as np
 import pytest
+import scipy.linalg
 import small_block_board as cores
 from made_up_board import made_up_board
 
 from bdsmtools.analysis import live_board_check as limits
 from bdsmtools.analysis.live_board_check import full_board
-from bdsmtools.blocks import check, closing, make, many_digits, points, proof, table
+from bdsmtools.blocks import check, closing, felts, make, many_digits, points, proof, table
 from bdsmtools.blocks.courses import (
     BUMP,
     EDGE_SWING,
@@ -46,16 +49,34 @@ from bdsmtools.blocks.courses import (
     courses,
     missing_resistance,
 )
-from bdsmtools.blocks.design import BlockBoard, Spec, groups_of_rows, make_draft, single
-from bdsmtools.blocks.play import Player
-from bdsmtools.blocks.stepped import SteppedBoard, Steps, stepped_board, steps
+from bdsmtools.blocks.design import (
+    BlockBoard,
+    Spec,
+    even_bands,
+    groups_of_rows,
+    make_draft,
+    single,
+)
+from bdsmtools.blocks.play import Player, ears_of
+from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board, steps
+from bdsmtools.blocks.strings import String, piano_of, string_of, strings_of
 from bdsmtools.fem import mode_table
+from bdsmtools.fem.live_board import LOWEST_NOTE
 from bdsmtools.fem.mode_table import ModeTable
 
 FS = 48000.0
 T = 1.0 / FS
 NOTES = (22, 30, 36, 42, 48, 57, 66, 75, 84, 93, 102)
 SPEC = Spec(points=(4, 4, 12, 12))
+# Other choices: no modes above 16.2 kHz, bands and narrow bands of other widths, less that may be
+# lost, and the points of the treble bridge a little closer to each other where it begins. Its
+# strings stand between 0.07 and 0.834 m.
+OTHER = Spec(
+    points=(4, 4, (0.07, 0.09, 0.14, 0.21, 0.29, 0.37, 0.46, 0.55, 0.65, 0.74, 0.8, 0.84), 12),
+    bands_hz=(0.0, 1500.0, 4000.0, 7000.0, 10000.0, 13000.0, 16200.0),
+    narrow_hz=400.0,
+    misfit=((0.0, 0.0004), (3000.0, 0.005), (10000.0, 0.03)),
+)
 
 
 def small_board(every_hz: float = 150.0) -> ModeTable:
@@ -73,6 +94,12 @@ def whole() -> ModeTable:
 def made(whole: ModeTable) -> make.Made:
     """And what is made of it."""
     return make.make(whole, FS, SPEC)
+
+
+@pytest.fixture(scope="module")
+def other(whole: ModeTable) -> make.Made:
+    """What is made of it by the other choices."""
+    return make.make(whole, FS, OTHER)
 
 
 # ==================================================================================================
@@ -128,6 +155,33 @@ def test_a_table_that_ends_too_low_is_refused() -> None:
     """At 48 kHz every mode up to 21.6 kHz is needed."""
     with pytest.raises(ValueError, match="needs them up to 21600"):
         stepped_board(made_up_board(notes=NOTES), FS)
+
+
+def test_a_board_without_its_highest_modes_moves_and_sounds_the_same(whole: ModeTable) -> None:
+    """The modes above 16.2 kHz as part of the spring. At rest the board gives what it gave before.
+    What is wrong with the rows' motion and with the sound at the microphones is 90 dB down at 1 kHz
+    and 45 dB down at 10. Without what the microphones hear of the spring it would be 32 dB at 1
+    kHz."""
+    s = stepped_board(whole, FS)
+    less = below(s, 16200.0)
+    assert below(s, 21600.0) is s
+    assert less.freq_hz[-1] < 16200.0 < s.freq_hz[len(less.freq_hz)]
+
+    def at_rest(b: SteppedBoard) -> np.ndarray:
+        held = b.weight / b.modes.turn_per_s
+        return held @ held.T + b.spring
+
+    np.testing.assert_allclose(at_rest(less), at_rest(s), atol=1e-13 * at_rest(s).max())
+    rows, size = np.arange(len(s.weight)), np.linalg.norm
+    there, ours = check.as_stepped(s), check.as_stepped(less)
+    of_none = {"row_acceleration": s.row_acceleration, "row_velocity": s.row_velocity}
+    deaf = check.as_stepped(dataclasses.replace(less, **of_none))
+    for hz, most in ((100.0, 1e-5), (1000.0, 5e-5), (10000.0, 1e-2)):
+        omega = 2.0 * math.pi * hz
+        y, heard = there.mobility(rows, omega), there.sound(rows, omega)
+        assert size(ours.mobility(rows, omega) - y) < most * size(y)
+        assert size(ours.sound(rows, omega) - heard) < most * size(heard)
+        assert size(deaf.sound(rows, omega) - heard) > 0.02 * size(heard)
 
 
 # ==================================================================================================
@@ -258,7 +312,7 @@ def test_a_row_reads_four_points_of_its_own(whole: ModeTable) -> None:
     """Neighbors, on its own bridge and in its own direction, and to begin with a spline's weights,
     which add up to 1."""
     bridge, counts = whole["string.bridge"], (4, 4, 12, 12)
-    allowed, weight = points.first_points(whole["string.arc_m"], bridge, counts)
+    allowed, weight, _ = points.first_points(whole["string.arc_m"], bridge, counts)
     begins = np.array([0, 4, 8, 20])
     for r, which in enumerate(allowed):
         at = np.flatnonzero(which)
@@ -268,6 +322,31 @@ def test_a_row_reads_four_points_of_its_own(whole: ModeTable) -> None:
         assert begins[group] <= at[0] and at[-1] < begins[group] + counts[group]
     np.testing.assert_allclose(weight.sum(axis=1), 1.0, rtol=1e-12)
     assert (weight[~allowed] == 0.0).all()
+
+
+def test_the_points_stand_where_they_are_put(whole: ModeTable) -> None:
+    """An even spread reaches from the first string to the last, and a row's own place is what its
+    four weights make of the places of its points. The same places given one by one are the same
+    points. Where more of them are put, a row reads points that are nearer."""
+    arc, bridge = whole["string.arc_m"], whole["string.bridge"]
+    allowed, weight, even = points.first_points(arc, bridge, (4, 4, 12, 12))
+    treble = arc[bridge == 1]
+    places = even.arc_m[8:20]
+    assert (even.bridge[8:20] == 1).all() and (even.direction[8:20] == 0).all()
+    assert places[0] == treble.min() and places[-1] == pytest.approx(treble.max(), rel=1e-12)
+    np.testing.assert_allclose(weight @ even.arc_m, np.tile(arc, 2), atol=1e-12)
+    again, same, _ = points.first_points(arc, bridge, (4, 4, tuple(places), 12))
+    np.testing.assert_array_equal(again, allowed)
+    np.testing.assert_allclose(same, weight, atol=1e-12)
+    denser = np.concatenate([np.linspace(treble.min(), 0.2, 8), [0.35, 0.5, 0.7, treble.max()]])
+    which, _, put = points.first_points(arc, bridge, (4, 4, tuple(denser), 12))
+    np.testing.assert_array_equal(put.arc_m[8:20], denser)
+    first = int(np.flatnonzero(bridge == 1)[0])  # the row of the bridge's first string
+
+    def reach(which: np.ndarray, there: points.Places) -> float:
+        return float(np.ptp(there.arc_m[which[first]]))
+
+    assert reach(which, put) < 0.6 * reach(allowed, even)
 
 
 # ==================================================================================================
@@ -314,6 +393,68 @@ def test_the_blocks_play_the_engines_board(made: make.Made) -> None:
     true, (got, player) = engine(made.stepped, push), play(made.board, push)
     place = T * (true[:, :-1] + 0.5 * np.diff(true, axis=1)).sum(axis=1)
     assert np.abs(player.place - place).max() < 2e-3 * np.abs(place).max()
+
+
+def test_other_choices_play_the_same_board(whole: ModeTable, other: make.Made) -> None:
+    """Points at places that are given, six bands of unequal widths with narrow bands of 400 Hz, and
+    no modes above them: the same tones as above, against the whole board, and the same distance.
+    The microphones hear all of it; what the energy asks for is there."""
+    b = other.board
+    assert [(q.low_hz, q.high_hz) for q in b.bands] == [
+        *zip(OTHER.bands_hz, OTHER.bands_hz[1:], strict=False)
+    ]
+    assert [q.high_hz - q.low_hz for q in b.bands[0].narrow] == [400.0, 400.0, 400.0, 300.0]
+    assert b.top_hz == 16200.0 and b.modes == len(other.stepped.freq_hz)
+    np.testing.assert_array_equal(b.places.arc_m[8:20], OTHER.points[2])
+    t = np.arange(40 * K) * T
+    force = np.zeros((len(b.row_weight), len(t)))
+    for r, hz in ((0, 55.0), (5, 220.0), (9, 1000.0), (16, 3300.0), (20, 220.0), (30, 5000.0)):
+        force[r] = np.sin(2.0 * math.pi * hz * t) * np.exp(-t * 40.0) * (1.0 - np.exp(-t * 2000.0))
+    true, got = engine(stepped_board(whole, FS), force), play(b, force)[0]
+    assert np.abs(got - true).max() < 1e-2 * np.abs(true).max()
+    assert make.proved(other, every=10).faults == []
+
+
+def test_a_band_loses_no_more_than_it_may(made: make.Made, other: make.Made) -> None:
+    """What the patterns leave of the modes' weights at the points: over the share that may be lost
+    at each mode's frequency, no more than the weights themselves, in the sum of squares over a
+    band; and with a pattern less it would be more."""
+    np.testing.assert_array_equal(
+        OTHER.may_lose(np.array([0.0, 2999.0, 3000.0, 16000.0])), [0.0004, 0.0004, 0.005, 0.03]
+    )
+    for x, spec in ((made, SPEC), (other, OTHER)):
+        S, stepped = x.board.row_weight, x.stepped
+        for band in x.board.bands:
+            n = slice(band.first, band.last)
+            W, may_lose = stepped.weight[:, n], spec.may_lose(stepped.freq_hz[n])
+            at_best = S @ np.linalg.lstsq(S, W, rcond=None)[0]
+            r = band.point_weight.shape[1]
+            for kept, enough in ((r, True), (r - 1, False)):
+                has = S @ band.point_weight[:, :kept] @ band.mode_weight[:, :kept].T
+                lost = (((at_best - has) / may_lose) ** 2).sum()
+                assert (lost < (1.0 + 1e-3) * (W**2).sum()) == enough or not kept
+
+
+def test_choices_that_cannot_be(whole: ModeTable) -> None:
+    """Bands that do not begin at 0 or do not rise, narrow bands of no width, no mode in any band,
+    places that do not rise or leave strings out, shares that may be lost of everything or not said
+    from 0 on; and in a file a name that is none."""
+    for bands in ((), (0.0,), (100.0, 1800.0), (0.0, 1800.0, 1800.0)):
+        with pytest.raises(ValueError, match="have to rise from 0 Hz"):
+            make.make(whole, FS, dataclasses.replace(SPEC, bands_hz=bands))
+    with pytest.raises(ValueError, match="narrow bands of 0 Hz"):
+        make.make(whole, FS, dataclasses.replace(SPEC, narrow_hz=0.0))
+    with pytest.raises(ValueError, match="no mode below 20 Hz"):
+        make.make(whole, FS, dataclasses.replace(SPEC, bands_hz=(0.0, 20.0)))
+    for shares, why in ((((0.0, 1.0),), "between 0 and 1"), (((300.0, 0.1),), "from 0 Hz on")):
+        with pytest.raises(ValueError, match=why):
+            make.make(whole, FS, dataclasses.replace(SPEC, misfit=shares))
+    even = np.linspace(0.07, 0.84, 12)
+    for places, why in ((even[::-1], "have to rise"), (0.9 * even, "points from 0.063 to 0.756 m")):
+        with pytest.raises(ValueError, match=why):
+            make.make(whole, FS, dataclasses.replace(SPEC, points=(4, 4, tuple(places), 12)))
+    with pytest.raises(ValueError, match="no such setting: band_hz"):
+        Spec.from_recipe({"band_hz": 1800.0})
 
 
 def test_no_energy_comes_out(made: make.Made) -> None:
@@ -467,17 +608,184 @@ def test_the_core_rounds_the_spectra_that_the_tool_reckons_with() -> None:
     assert found is not None and int(found[1]) == closing.FLOAT_BINS
 
 
-def test_the_strings_take_their_pianos_small_steps(whole: ModeTable, monkeypatch) -> None:
+# ==================================================================================================
+# The strings and their felts
+# ==================================================================================================
+
+
+def test_the_strings_take_their_pianos_small_steps(whole: ModeTable) -> None:
     """How often a string is stepped within a sample is said by its key, not by its pitch: a scale
     of other strings may ask for more. A key without small steps goes once."""
-    import bdsmcore
+    piano = piano_of(None, FS)
+    note = whole["string.note"]
+    there = [s.small_steps for s in strings_of(piano, note, whole["string.unison"], FS)]
+    asked = [max(1, piano.keys[n - LOWEST_NOTE].key.substeps) for n in note.tolist()]
+    assert there == asked * 2 and max(there) > 1
 
-    piano, seen = bdsmcore.default_piano_spec(FS), []
-    monkeypatch.setattr(closing, "_walk", lambda s, rate, steps: seen.append(steps) or np.zeros(K))
+
+@pytest.fixture(scope="module", params=[(30, 0), (84, 1)], ids=["30", "84 across"])
+def damped(request) -> String:
+    """A string with a felt: a long one, and a short one of two small steps a sample."""
+    note, axis = request.param
+    return string_of(piano_of(None, FS), note, 0, axis, FS)
+
+
+def driven(
+    string: String, moves: np.ndarray, strength: np.ndarray, start: tuple[np.ndarray, ...]
+) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray, ...]]:
+    """A string whose end moves so, block by block, (blocks, K, C), under a felt that hears it a
+    block late, with a strength for each block. Returns what the bridge gave the string and what the
+    felt gave it, (blocks, C) each [J], and the string's state at the end."""
+    T_small = string.period_s / string.small_steps
+    from_bridge, from_felt = [], []
+    for d, c in zip(moves, strength, strict=True):
+        mean = start[3] + MEAN[:, 1:] @ np.cumsum(d, axis=0)
+        late = string.walk(np.zeros_like(d), start, strength=c)
+        now = string.walk(d, start, pulls=late.pulled)
+        from_bridge.append(string.period_s * (now.pull * mean).sum(axis=0))
+        from_felt.append(T_small * (now.pulled * now.heard).sum(axis=(0, 1)))
+        start = now.end
+    return np.array(from_bridge), np.array(from_felt), start
+
+
+def still(string: String, cases: int) -> tuple[np.ndarray, ...]:
+    """The state of a string that does not move."""
+    return (*np.zeros((2, len(string.end_kg), cases)), *np.zeros((2, cases)))
+
+
+def alike(kg_s: float) -> felts.Takes:
+    """A board that takes this from every row at every frequency."""
+    freq = np.arange(felts.CLOSE_HZ, 0.5 * FS, felts.CLOSE_HZ)
+    return felts.Takes(freq, np.full(len(freq), kg_s))
+
+
+def test_the_books_of_a_string_balance(damped: String) -> None:
+    """Without losses of its own, a string holds what the bridge and the felt gave it, to the last
+    digits, however its end moves and the felt presses. In a sample in which the end's speed
+    changes, the felt's points feel nothing of that, in the mean over the small steps."""
+    s, small, rng = damped.steps, damped.small_steps, np.random.default_rng(11)
+    freq = np.arcsin(0.5 * np.sqrt(s.c_q * T / small)) * small / (math.pi * T)
+    own = steps(freq, 0.0 * freq, s.mass_kg, FS * small, np.zeros(len(freq), dtype=bool))
+    lossless = dataclasses.replace(damped, steps=own)
+    moves, strength = rng.normal(size=(9, K, 3)), damped.full_kg_s * rng.uniform(size=9)
+    from_bridge, from_felt, end = driven(lossless, moves, strength, still(damped, 3))
+    given = from_bridge.sum(axis=0) + from_felt.sum(axis=0)
+    np.testing.assert_allclose(lossless.energy(end), given, rtol=1e-9)
+    assert np.abs(from_felt[-1]).min() > 0.0
+    H = felts.reach(damped)
+    in_samples = H.reshape(-1, K, small, K).mean(axis=2)
+    assert H.any()
+    assert np.abs(in_samples[:, np.arange(K), np.arange(K)]).max() < 1e-12 * np.abs(H).max()
+
+
+def test_a_board_takes_at_least_its_least_resistance(whole: ModeTable) -> None:
+    """`least_resistance` against the impedance of all rows written out: no motion of all of them
+    takes less, and for a push at one row alone the board takes more. Between the frequencies that
+    were asked for counts the lower of the two beside; where none is near nothing is said."""
+    s = below(stepped_board(whole, FS), 16200.0)
+    board, rows = check.as_stepped(s), np.arange(len(s.weight))
+    for hz in (45.0, 1234.0, 15000.0, 20000.0):
+        give = board.mobility(rows, 2.0 * math.pi * hz)
+        impedance = np.linalg.inv(give)
+        least = np.linalg.eigvalsh(0.5 * (impedance + impedance.conj().T))[0]
+        r = felts.least_resistance(board, hz)
+        assert r == pytest.approx(least, rel=1e-6)
+        assert 0.0 < r < (1.0 / np.diag(give)).real.min()
+    takes = felts.Takes(
+        np.array([100.0, 105.0, 110.0, 3000.0, 3020.0, 3040.0]), np.arange(1.0, 7.0)
+    )
+    assert takes.near(np.array([[-102.5, 108.0], [3000.0, 3030.0]])).tolist() == [[1, 2], [4, 5]]
+    with pytest.raises(ValueError, match="not asked at all frequencies"):
+        takes.near(np.array([100.0, 200.0]))
+
+
+def test_no_order_of_strengths_gives_more_than_the_bound(damped: String) -> None:
+    """The worst motion of the bridge, from tones that come again after a hundred blocks: of what a
+    resistance takes from it, the felt could give back the share that `any_order` says. A felt that
+    presses with all its weight in the blocks where this gives, and not at all in the others, gives
+    something on a short string, and stays below."""
+    r, blocks = 0.7, 100
+    tones = felts.Tones.on(alike(r), FS, blocks // 2)
+    worst, H = (0.0, np.zeros(0), np.zeros(0)), felts.reach(damped)
+    for b in range(1, blocks // 2 + 1):
+        turns = b + blocks * np.arange(-K // 2, K // 2)
+        turns = turns[np.abs(turns) < felts.TONES_END * blocks * K]
+        edges = np.exp(2j * math.pi / (blocks * K) * np.outer(np.arange(K + 1), turns))
+        u, mean = H @ np.diff(edges, axis=0), MEAN @ edges
+        gives = damped.full_kg_s / (4.0 * damped.small_steps) * u.conj().T @ u
+        share, mix = scipy.linalg.eigh(gives, r * mean.conj().T @ mean)
+        worst = max(worst, (share[-1], turns, mix[:, -1]), key=lambda x: x[0])
+    share, turns, mix = worst
+    assert felts.any_order(damped, tones) == pytest.approx(share, rel=1e-9)
+    speed = np.exp(2j * math.pi / (blocks * K) * np.outer(np.arange(blocks * K + 1), turns)) @ mix
+    moves, start = np.diff(speed.real).reshape(blocks, K, 1), still(damped, 1)
+    start, given = (*start[:3], speed.real[:1]), 0.0
+    for d in moves:
+        off, on = (driven(damped, d[None], np.array([c]), start) for c in (0.0, damped.full_kg_s))
+        gives = float(on[1][0, 0])
+        given, start = given + max(gives, 0.0), (on if gives > 0.0 else off)[2]
+    taken = r * T * ((0.5 * (speed.real[1:] + speed.real[:-1])) ** 2).sum()
+    assert (given > 0.0) == (damped.small_steps > 1) and given < share * taken
+
+
+def test_a_steady_felt_gives_what_it_is_said_to_give() -> None:
+    """The tones of ten angles go on until a string, whose partials die away fast, does the same in
+    every block. What it then takes from the bridge is a form of 32 numbers for each angle, and the
+    least of all is what `steady` says: this felt feeds a bridge that takes little. It gives less
+    than one that may do as it likes, and nothing to a bridge that takes much."""
+    string, angles, blocks = string_of(piano_of(None, FS), 84, 0, 0, FS), 10, 120
+    s, small = string.steps, string.small_steps
+    freq = np.arcsin(0.5 * np.sqrt(s.c_q * T / small)) * small / (math.pi * T)
+    fast = steps(freq, 0.0 * freq + 400.0, s.mass_kg, FS * small, np.zeros(len(freq), dtype=bool))
+    string, r = dataclasses.replace(string, steps=fast), 0.01
+    tones = felts.Tones.on(alike(r), FS, angles)
+    least = 0.0
+    for b in range(1, angles + 1):
+        turns = b + 2 * angles * np.arange(-K // 2, K // 2)
+        turns = turns[np.abs(turns) < felts.TONES_END * 2 * angles * K]
+        omega = 2.0 * math.pi * turns / (2 * angles * K)
+        edges = np.exp(1j * np.outer(np.arange(blocks * K + 1), omega))
+        d = np.diff(edges, axis=0).reshape(blocks, K, -1)
+        place = 0.5j * T / np.tan(0.5 * omega) * -1.0
+        n = len(turns)
+        start = still(string, 2 * n)
+        start = (*start[:2], np.append(place.real, place.imag), np.repeat([1.0, 0.0], n))
+        end = start
+        for moves in np.concatenate([d.real, d.imag], axis=2):
+            end, before = (
+                driven(string, moves[None], np.array([0.9 * string.full_kg_s]), end)[2],
+                end,
+            )
+        late = string.walk(np.zeros((K, 2 * n)), before, strength=0.9 * string.full_kg_s)
+        pull = string.walk(moves, before, pulls=late.pulled).pull
+        pull = pull[:, :n] + 1j * pull[:, n:]
+        mean = MEAN @ edges[-K - 1 :]
+        takes, there = mean.conj().T @ pull, r * mean.conj().T @ mean
+        least = min(least, scipy.linalg.eigh(0.5 * (takes + takes.conj().T), there)[0][0])
+    says = felts.steady(string, tones, 0.9)
+    assert says == pytest.approx(-least, rel=1e-6) and says > 1.0
+    assert says < felts.any_order(string, tones)
+    assert felts.steady(string, felts.Tones.on(alike(5.0), FS, angles), 0.9) < 1.0
+
+
+def test_a_board_that_takes_nothing_is_no_board_for_late_felts(monkeypatch) -> None:
+    """One key on a board: with the losses of a soundboard its felt is safe as long as it stays as
+    it is; with next to none it is not, and is named. A key without a damper has no part in it."""
+    monkeypatch.setattr(felts, "STRENGTHS", np.array([1.0]))
+    monkeypatch.setattr(felts, "WIDE_HZ", 100.0)
+    monkeypatch.setattr(felts, "CLOSE_HZ", 25.0)
+    whole = made_up_board(21700.0, 300.0, (84, 102))
     note, unison = whole["string.note"], whole["string.unison"]
-    closing.answers_of_strings(piano, note, unison, FS)
-    asked = [max(1, piano.keys[n - closing.LOWEST_NOTE].key.substeps) for n in note.tolist()]
-    assert seen == asked * 2 and max(seen) > 1
+    strings = strings_of(piano_of(None, FS), note, unison, FS)
+    found = felts.look(stepped_board(whole, FS), strings, note)
+    assert (found.note == 84).all() and len(found.note) == 6
+    assert found.faults == []
+    whole.arrays["mode.decay_per_s"] = whole["mode.decay_per_s"] * 1e-3
+    found = felts.look(stepped_board(whole, FS), strings, note)
+    assert found.open_keys == [84] and "note 84" in found.faults[0] in str(found)
+    bare = [s for s, n in zip(strings, np.tile(note, 2), strict=True) if n == 102]
+    nothing = felts.look(stepped_board(whole, FS), bare, note[note == 102])
+    assert nothing.faults == nothing.open_keys == [] and "no dampers" in str(nothing)
 
 
 # ==================================================================================================
@@ -485,13 +793,9 @@ def test_the_strings_take_their_pianos_small_steps(whole: ModeTable, monkeypatch
 # ==================================================================================================
 
 
-def test_a_table_is_read_as_it_was_written(made: make.Made, tmp_path) -> None:
-    """Every number of the board, bit for bit, through the file and back; and every array has its
-    meaning."""
-    path = tmp_path / "board.bdsmt"
-    mode_table.write(path, made.table)
-    back = table.from_table(mode_table.read(path))
-    flat = [dataclasses.asdict(b) for b in (made.board, back)]
+def test_a_table_is_read_as_it_was_written(made: make.Made, other: make.Made, tmp_path) -> None:
+    """Every number of the board, bit for bit, through the file and back, whatever was chosen; and
+    every array has its meaning."""
 
     def same(a: object, b: object) -> bool:
         if isinstance(a, dict):
@@ -500,9 +804,13 @@ def test_a_table_is_read_as_it_was_written(made: make.Made, tmp_path) -> None:
             return len(a) == len(b) and all(map(same, a, b))
         return np.array_equal(a, b)
 
-    assert same(*flat)
-    assert all(unit and says for unit, says in made.table.meaning.values())
-    assert made.table.meaning.keys() == made.table.arrays.keys()
+    path = tmp_path / "board.bdsmt"
+    for one in (made, other):
+        mode_table.write(path, one.table)
+        back = table.from_table(mode_table.read(path))
+        assert same(*(dataclasses.asdict(b) for b in (one.board, back)))
+        assert all(unit and says for unit, says in one.table.meaning.values())
+        assert one.table.meaning.keys() == one.table.arrays.keys()
 
 
 def test_the_cores_small_board() -> None:
@@ -515,7 +823,7 @@ def test_the_cores_small_board() -> None:
     rng = np.random.default_rng(8)
     for rate, path in cores.BLOCKS.items():
         board = table.from_table(cores.read(path))
-        made = make.make(whole, float(rate), cores.SPEC)
+        made = make.make(whole, float(rate), cores.SPECS[rate])
         rows = len(board.row_weight)
         force = rng.normal(size=(rows, 8 * K)) + 1.0
         ours, today = play(board, force)[0], play(made.board, force)[0]
@@ -540,12 +848,13 @@ def test_another_table_is_refused(whole: ModeTable) -> None:
 
 def test_the_check_knows_what_a_long_tone_does() -> None:
     """A tone is played on a board whose modes die away fast, until nothing is left of its
-    beginning. Rows and microphones then do what check.Blocks says, to rounding."""
+    beginning. Rows and microphones then do what check.Blocks says, to rounding. The modes above
+    16.2 kHz are part of its spring, so that the microphones hear them by the rows."""
     whole = small_board(400.0)
     whole.arrays["mode.decay_per_s"] = np.full(len(whole["mode.freq_hz"]), 200.0)
-    made = make.make(whole, FS, SPEC)
-    board = check.Blocks(made.table, made.stepped.level)
-    ears = made.table["mic.acceleration"], made.table["mic.velocity"]
+    made = make.make(whole, FS, dataclasses.replace(SPEC, bands_hz=even_bands(1800.0, 16200.0)))
+    board, ears = check.Blocks(made.table, stepped_board(whole, FS).level), ears_of(made.table)
+    assert (ears[2] != 0.0).any()
     rng = np.random.default_rng(7)
     rows = np.arange(len(made.board.row_weight))
     for hz in (130.0, 7000.0):
@@ -659,9 +968,10 @@ def test_what_is_written_is_what_is_proved(made: make.Made) -> None:
 def test_the_command_writes_only_what_holds(
     whole: ModeTable, made: make.Made, tmp_path, monkeypatch, capsys
 ) -> None:
-    """A missed limit: nothing is written. All of them held: the table stands beside the whole
-    board's, under a name that says its rate, and a second call finds it there. A file that is cut
-    short, or that lost its description, is made again. A trial has a name of its own."""
+    """A missed limit, or a felt that feeds the piano: nothing is written. All of them held: the
+    table stands beside the whole board's, under a name that says its rate, and a second call finds
+    it there. A file that is cut short, or that lost its description, is made again. A trial has a
+    name of its own."""
     source = tmp_path / "small.bdsmt"
     mode_table.write(source, whole)
     ask = [str(source), "--points", "4,4,12,12"]
@@ -678,36 +988,53 @@ def test_the_command_writes_only_what_holds(
     monkeypatch.setattr(make, "make", quickly)
     few = make.proved(made, every=50)
     monkeypatch.setattr(make, "proved", lambda *_, **__: few)
-    monkeypatch.setattr(check, "compare", lambda *_: ([missed], [held]))
-    assert make.main(ask) == 1
-    assert "not written" in capsys.readouterr().out
-    assert not list(tmp_path.glob("*-blocks-*"))
+    safe = felts.Felts(np.array([30, 84]), np.array([0.1, 1.7]), np.array([0.0, 0.6]))
+    feeds = dataclasses.replace(safe, steady=np.array([0.0, 1.1]))
+    asked = []
+    for compared, late, why in (
+        (([missed], [held]), safe, "a limit"),
+        (([held], [held]), feeds, "feeds the piano: note 84"),
+    ):
+        monkeypatch.setattr(check, "compare", lambda *_, compared=compared: compared)
+        monkeypatch.setattr(make, "look", lambda *a, late=late: asked.append(a) or late)
+        assert make.main(ask) == 1
+        assert "not written" in (said := capsys.readouterr().out) and why in said
+        assert not list(tmp_path.glob("*-blocks-*"))
+    assert asked[0][0] is made.stepped and len(asked[0][1]) == 2 * len(asked[0][2])
     monkeypatch.setattr(check, "compare", lambda *_: ([held], [missed]))
+    monkeypatch.setattr(make, "look", lambda *_: safe)
+    times_made.clear()
     assert make.main(ask) == 0
     (path,) = tmp_path.glob("small-blocks-48k-*.bdsmt")
     back = mode_table.read(path)
     assert back.recipe["full_board"] == whole.recipe and back.recipe["checked"] is True
-    assert make.main(ask) == 0 and len(times_made) == 2
+    assert make.main(ask) == 0 and len(times_made) == 1
     assert "is there already" in capsys.readouterr().out
     path.write_bytes(path.read_bytes()[:-8])
-    assert make.main(ask) == 0 and len(times_made) == 3
+    assert make.main(ask) == 0 and len(times_made) == 2
     path.with_suffix(".json").unlink()
-    assert make.main(ask) == 0 and len(times_made) == 4
+    assert make.main(ask) == 0 and len(times_made) == 3
     assert mode_table.read(path).recipe == back.recipe
-    assert make.main([*ask, "--again"]) == 0 and len(times_made) == 5
+    assert make.main([*ask, "--again"]) == 0 and len(times_made) == 4
     assert make.main([*ask, "--unchecked"]) == 0 and times_made[-1] is False
     (trial,) = set(tmp_path.glob("small-blocks-48k-*.bdsmt")) - {path}
     assert mode_table.read(trial).recipe["checked"] is False
-    # The two commands that look at a finished table want the board that it was made from; and a
-    # proof that has not looked at every mode does not end as one that has.
+    # The commands that look at a finished table want the board that it was made from; a proof that
+    # has not looked at every mode does not end as one that has; and the felts are asked for the
+    # board that the table was made of, without the modes above its bands.
     capsys.readouterr()
     assert proof.main([str(source), str(path), "--every", "100"]) == 2
     assert "not the strings" not in capsys.readouterr().out
     other = dataclasses.replace(whole, arrays=whole.arrays | {"mic.distance_m": np.ones(2)})
     mode_table.write(tmp_path / "other.bdsmt", other)
-    for command in (proof.main, check.main):
+    for command in (proof.main, check.main, felts.main):
         assert command([str(tmp_path / "other.bdsmt"), str(path)]) == 1
         assert "was not made from" in capsys.readouterr().out
+    for late, ends_with in ((safe, 0), (feeds, 1)):
+        monkeypatch.setattr(felts, "look", lambda *a, late=late: asked.append(a) or late)
+        assert felts.main([str(source), str(path)]) == ends_with
+        assert "not bounded so: notes 84;" in capsys.readouterr().out
+        assert len(asked[-1][0].freq_hz) == made.board.modes
 
 
 def test_a_recipe_tells_tables_apart(whole: ModeTable, made: make.Made) -> None:
@@ -722,12 +1049,17 @@ def test_a_recipe_tells_tables_apart(whole: ModeTable, made: make.Made) -> None:
         table.recipe_of(whole, FS, SPEC, 1.001 * z, True),
         table.recipe_of(whole, 44100.0, SPEC, z, True),
         table.recipe_of(whole, FS, Spec(), z, True),
+        table.recipe_of(whole, FS, dataclasses.replace(SPEC, narrow_hz=200.0), z, True),
+        table.recipe_of(whole, FS, dataclasses.replace(SPEC, bands_hz=(0.0, 16200.0)), z, True),
+        table.recipe_of(whole, FS, OTHER, z, True),
         table.recipe_of(whole, FS, SPEC, z, False),
     ]
     names = {mode_table.recipe_hash(r) for r in [first, *others]}
-    assert len(names) == 6
+    assert len(names) == 9
     single = z.astype(np.float32).astype(float)
     assert table.recipe_of(whole, FS, SPEC, single, True) == first
+    for spec in (SPEC, OTHER):  # and a recipe says all that was chosen
+        assert Spec.from_recipe(json.loads(json.dumps(spec.recipe()))) == spec
 
 
 def test_points_that_cannot_be(whole: ModeTable) -> None:
@@ -746,11 +1078,13 @@ def test_points_that_cannot_be(whole: ModeTable) -> None:
         make.make(whole, FS, Spec(points=(12, 4, 12, 12)))
 
 
-def test_modes_above_the_bands_are_refused() -> None:
+def test_modes_above_the_bands_are_part_of_the_spring() -> None:
     """At 96 kHz a whole board's table may go up to 40 kHz; the bands end at 21.6."""
     high = made_up_board(23000.0, 150.0, NOTES)
-    with pytest.raises(ValueError, match="the bands end at 21600 Hz"):
-        make.make(high, 96000.0, SPEC)
+    made = make.make(high, 96000.0, SPEC)
+    assert made.table["block.top_hz"][0] == 21600.0 < high["mode.freq_hz"][-1]
+    assert made.board.modes == np.count_nonzero(high["mode.freq_hz"] < 21600.0)
+    assert (made.table["mic.row_acceleration"] != 0.0).any()
 
 
 def test_a_board_without_microphones_is_silent() -> None:
