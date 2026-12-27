@@ -202,7 +202,12 @@ TEST_CASE("BDSM Piano's microphones: the board's shape for a window", "[plugin][
   const mic_fixture::MadeWalls bent = mic_fixture::bent_piano();
   folder.write_pair("bent", MicBytes(made_board(), true));
   const auto p = with_folder(settings, board, folder);
-  CHECK(p->shape() == BoardShape{});
+  // (Part by part: of a comparison with an empty outline GCC says that it might follow a null pointer.)
+  const auto usual = [&p] {
+    const std::optional<BoardShape> is = p->shape();
+    return is.has_value() && is->outline.empty() && is->plan == BoardShape{}.plan;
+  };
+  CHECK(usual());
   p->prepareToPlay(kRate, kBlock);
   REQUIRE(p->has_mics());
   const std::optional<BoardShape> shape = p->shape();
@@ -213,7 +218,7 @@ TEST_CASE("BDSM Piano's microphones: the board's shape for a window", "[plugin][
   CHECK((shape->plan.long_m == 2.10 && shape->plan.strike_m == bdsm::engine::kSteinwayB.strike_m));
   set_plain(param(*p, "soundboard"), 0.0F);
   p->prepareToPlay(kRate, kBlock);
-  CHECK(p->shape() == BoardShape{});
+  CHECK(usual());
 }
 
 // Claim: where the files cannot be had the live board's own two microphones play, and the log says what is
