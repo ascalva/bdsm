@@ -258,19 +258,29 @@ PhysicalMode realized_physical_mode(const ModeCoeffs& c, double fs) noexcept {
 /// th = 2 pi f T, in complex double (mode_design.hpp's discrete_mobility). The update's z-transform: from
 /// q+ - q = h (v + v+) and v+ - v = -c_q q - (h c_q + delta) v + y0 u, V(z) / U(z) is
 /// y0 (z - 1) / [...], and the step mean (v + v+) / 2 multiplies it by (z + 1) / 2.
-Mobility discrete_mobility(const ModeCoeffs& c, double fs, double freq_hz) noexcept {
+Mobility discrete_mobility(const ModeCoeffs& c, double fs, const UnitCirclePoint& z) noexcept {
   const double T = 1.0 / fs;
   const double h = 0.5 * T;
-  const double th = 2.0 * kPi * freq_hz * T;
-  // z - 1 = -2 sin^2(th/2) + i sin th and z + 1 = 2 cos^2(th/2) + i sin th: no cancellation
-  // near z = 1 or z = -1.
-  const double sh = std::sin(0.5 * th);
-  const double ch = std::cos(0.5 * th);
-  const std::complex<double> zm1(-2.0 * sh * sh, std::sin(th));
-  const std::complex<double> zp1(2.0 * ch * ch, std::sin(th));
+  const std::complex<double> zm1(z.re_minus_one, z.im);
+  const std::complex<double> zp1(z.re_plus_one, z.im);
   const std::complex<double> den = 2.0 * (zm1 * (zm1 + (h * c.c_q + c.delta)) + (h * c.c_q) * zp1);
   const std::complex<double> y = c.y0 * zp1 * zm1 / den;
   return Mobility{y.real(), y.imag()};
+}
+
+/// z - 1 = -2 sin^2(th/2) + i sin th and z + 1 = 2 cos^2(th/2) + i sin th: no cancellation near z = 1 or
+/// z = -1.
+UnitCirclePoint unit_circle_point(double fs, double freq_hz) noexcept {
+  const double T = 1.0 / fs;
+  const double th = 2.0 * kPi * freq_hz * T;
+  const double sh = std::sin(0.5 * th);
+  const double ch = std::cos(0.5 * th);
+  return {-2.0 * sh * sh, 2.0 * ch * ch, std::sin(th)};
+}
+
+/// By way of its point.
+Mobility discrete_mobility(const ModeCoeffs& c, double fs, double freq_hz) noexcept {
+  return discrete_mobility(c, fs, unit_circle_point(fs, freq_hz));
 }
 
 /// The characteristic polynomial of the update matrix A below: a1 = -trace A, a2 = det A, which is

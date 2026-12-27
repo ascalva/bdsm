@@ -755,12 +755,15 @@ class ClusterBlocks {
   [[nodiscard]] double string_energy(int s) noexcept BDSM_NONBLOCKING {
     return energy_of(member_[at(where_[at(s)])]);
   }
-  /// Adds to to[n] what partial n of string s held by itself [J] as the block under way began, B samples ago
-  /// at most, as far as `to` goes (BlockPartials::add_energies). That state lies in the tables: nobody has to
-  /// walk, and it is soon enough for a picture. O(the string's partials), or their square for a string by
-  /// its own partials.
-  void add_partial_energies(int s, std::span<double> to) noexcept BDSM_NONBLOCKING {
-    state_of(member_[at(where_[at(s)])]).add_energies(to);
+  /// Adds to `to` what each partial of string s holds by itself [J], the first one first, as far as `to` goes
+  /// (BlockPartials::walk_partial_energy). How many partials the string has. The price of string_energy().
+  int add_partial_energies(int s, std::span<double> to) noexcept BDSM_NONBLOCKING {
+    Member& m = member_[at(where_[at(s)])];
+    (void)walk_to(m, m_);
+    const BlockPartials& table = table_of(m);
+    const int n = std::min(table.partials(), static_cast<int>(to.size()));
+    for (int i = 0; i < n; ++i) to[at(i)] += table.walk_partial_energy(i);
+    return table.partials();
   }
   /// How fast string s moves at its interior port `port` [m/s], at the end of the last sample
   /// (CBString::flow_end; on a sub-stepped string that one goes by the mean speed of the string's end in the

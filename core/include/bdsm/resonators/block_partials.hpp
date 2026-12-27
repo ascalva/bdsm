@@ -31,7 +31,6 @@
 //
 // Not here: the tables' coefficients, the passes over them, what acts on the string.
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -141,18 +140,6 @@ class BlockPartials {
     return 0.5 * (m_bb_ * v_b * v_b + k_bb_ * u_b * u_b);
   }
 
-  /// Adds to to[n] what partial n holds by itself [J] at a block's edge, as far as `to` goes: its two terms
-  /// in the overview's sum. What all of them leave of energy() is the string's share in the motion of its
-  /// end.
-  void add_energies(std::span<double> to) const noexcept BDSM_NONBLOCKING {
-    const int count = static_cast<int>(std::min(to.size(), static_cast<std::size_t>(partials_)));
-    for (int n = 0; n < count; ++n) {
-      const auto i = static_cast<std::size_t>(n);
-      const double q = position(n), v = velocity(n);
-      to[i] = fmadd(0.5 * source_.mass[i] * v, v, fmadd(0.5 * stiffness(n) * q, q, to[i]));
-    }
-  }
-
   // ---------------------------------------------------------------------------------------------------------
   // The walk: the state inside a block, when somebody asks for it
   // ---------------------------------------------------------------------------------------------------------
@@ -180,6 +167,12 @@ class BlockPartials {
   [[nodiscard]] double walk_energy(double u_b, double v_b) const noexcept BDSM_NONBLOCKING {
     return stored([this](int n) noexcept BDSM_NONBLOCKING { return walk_position(n); },
                   [this](int n) noexcept BDSM_NONBLOCKING { return walk_velocity(n); }, u_b, v_b);
+  }
+  /// What partial n holds by itself where the walk is [J], as seen from the string's end: m v^2 / 2 + k q^2
+  /// / 2. All partials together are walk_energy() with the end at rest.
+  [[nodiscard]] double walk_partial_energy(int n) const noexcept BDSM_NONBLOCKING {
+    const auto i = static_cast<std::size_t>(n);
+    return 0.5 * fmadd(source_.mass[i] * walk_v_[i], walk_v_[i], stiffness(n) * walk_q_[i] * walk_q_[i]);
   }
   /// How far the walk's state lies from the table's: the square root of the energy of the difference over the
   /// energy of the partials (0 if they are at rest).

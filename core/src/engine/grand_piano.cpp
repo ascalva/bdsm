@@ -20,6 +20,7 @@
 #include <new>
 #include <utility>
 
+#include "bdsm/assemblies/bridge_pull.hpp"
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/assemblies/piano_strings.hpp"
 #include "bdsm/control/control_layer.hpp"
@@ -195,14 +196,14 @@ Status GrandPiano::make(const Order& order, Made& made, const MicRig* rig,
   spec.sleep_bound_dbfs -= most_db(param::high_band_level_db);
   if (with_microphones(order)) spec.sleep_bound_dbfs -= kMicsCloserDb;
 
-  // The strings' table is needed while the piano is built and no longer.
   if (invalid_field(spec) != nullptr) return Status::invalid_argument;
+  made.touch = spec.control.params;
+  if (!order.board.empty()) return make_live(spec, made, rig, mics);
+
+  // The strings' table is needed while the piano is built and no longer.
   HeapArena table_memory(PianoStringTable::required_bytes(spec));
   PianoStringTable strings;
   if (const Status s = make_piano_strings(spec, table_memory, strings); s != Status::ok) return s;
-  made.touch = spec.control.params;
-  if (!order.board.empty()) return make_live(spec, strings, made, rig, mics);
-
   made.full_scale = spec.mic_gain_per_pa;
   const std::size_t bytes = Piano<sample_t>::required_bytes(spec, strings);
   if (bytes == 0) return Status::invalid_argument;
@@ -212,9 +213,9 @@ Status GrandPiano::make(const Order& order, Made& made, const MicRig* rig,
   return made.simple->init(*made.arena, spec, strings);
 }
 
-/// The board from its table at this rate, for as long as the piano is built; then the piano, which takes what
-/// it needs of it.
-Status GrandPiano::make_live(PianoSpec& spec, const PianoStringTable& strings, Made& made, const MicRig* rig,
+/// The board from its table at this rate, for as long as the piano is built; the strings, set by how this
+/// board pulls them; then the piano, which takes what it needs of both.
+Status GrandPiano::make_live(PianoSpec& spec, Made& made, const MicRig* rig,
                              std::unique_ptr<GrandMicrophones>* mics) noexcept {
   const Order& order = made.order;
   ModeTable table;
@@ -224,6 +225,12 @@ Status GrandPiano::make_live(PianoSpec& spec, const PianoStringTable& strings, M
   HeapArena board_memory(board_bytes);
   LiveBoard board;
   if (const Status s = board.init(board_memory, table, spec.fs); s != Status::ok) return s;
+
+  BridgePull pull;  // nobody asks for it
+  if (const Status s = tune_on_board(spec, board, pull); s != Status::ok) return s;
+  HeapArena table_memory(PianoStringTable::required_bytes(spec));
+  PianoStringTable strings;
+  if (const Status s = make_piano_strings(spec, table_memory, strings); s != Status::ok) return s;
 
   spec.blocks = true;                 // the only way in which this board keeps up
   spec.high_band = spec.fdn = false;  // it has modes for what these stand for
