@@ -37,15 +37,18 @@
 // (StringDemand). A scale that lies further away, with 19 steps to the octave for instance, asks for a piano
 // that is strung for it, which this function does not do yet: it refuses, and says which key is the farthest.
 // `keep_strings` overrules that. Then every string goes where it is told, even past what its wire would bear
-// in a real piano, but not to a pitch that its stiffness alone lies above: such a key is left out, like one
-// that has no pitch. TunedPiano says both. (A key left out has no strings at all in the engine. In a real
-// piano they would hang there muted and hold the bridge a little.)
+// in a real piano, but for two ends. Below, there is no pitch that its stiffness alone lies above. Above,
+// there is none at which the engine could not build it: a wound string that is pulled up by some three
+// octaves has no mass left at its end (string_end_share_left). Such a key is left out, like one that has no
+// pitch. TunedPiano says both. (A key left out has no strings at all in the engine. In a real piano they
+// would hang there muted and hold the bridge a little.)
 //
 // All of this is plan-time work: 0.7 ms for a piano with its stretch, 0.2 ms without (one core of an M2 Pro,
-// 26 December 2026). Not here: the pull of the bridge, by which a key sounds up to 3 cents beside the pitch
-// its strings have by themselves (bridge_pull.hpp takes it out, on a computed board); another tuning while
-// the piano plays (engine/grand_piano.hpp, which puts another piano in the place of the one that rings) or
-// under notes that go on (ADR-0013 6).
+// 26 December 2026), two or three milliseconds more where strings are pulled far. Not here: the pull of the
+// bridge, by which a key sounds up to 3.5 cents beside the pitch its strings have by themselves
+// (bridge_pull.hpp takes it out, on a computed board); another tuning while the piano plays
+// (engine/grand_piano.hpp, which puts another piano in the place of the one that rings) or under notes that
+// go on (ADR-0013 6).
 
 #include <limits>
 

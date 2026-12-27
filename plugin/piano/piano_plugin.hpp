@@ -53,7 +53,12 @@
 //
 // What the strings cannot have, set_tuning() refuses in words, and nothing changes. A project that asks for
 // such a thing (a text that is no scale) keeps it, the piano plays in the tuning of its tables, and the log
-// and the window say why.
+// and the window say why. The same if the engine should refuse to build the piano in it: a tuning is never
+// the reason for silence.
+//
+// The outputs. Besides the main one, which has the mix, there are four stereo outputs that a host may switch
+// on (ADR-0007 6). They carry the microphones that the project sends there, before level, pan and mute
+// (mic_rig.hpp), and are silent while no movable microphones play.
 //
 // The window (piano_editor.hpp) has two looks, and the project keeps which one it has, beside "params":
 //
@@ -148,8 +153,8 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// The strength of the project's dampers, for which the piano is built: it costs less then. The project's
   /// tuning. And choose_board().
   std::string choose_plan() override;
-  /// The live board without microphones, if the engine refused them; the simplified board, if it refused
-  /// that.
+  /// The piano in the tuning of its tables, if the engine refused another one; the live board without
+  /// microphones, if it refused them; the simplified board, if it refused that.
   std::string choose_simpler_plan() override;
   /// The microphones' helpers leave, and what was heard is no longer.
   void engine_goes() override { helpers_.stop(), heard_ = {}; }
@@ -173,6 +178,9 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// The project's tuning to the engine that is about to be prepared, as far as its strings can have it. What
   /// the log should hear if they cannot, once.
   std::string choose_tuning();
+  /// The engine has refused the piano in the project's tuning: the tables' one instead, and what the log
+  /// should hear. If it has refused that one too, the project's is back, and there is nothing to say.
+  std::string put_tuning_by();
   /// The live board's table read, if it isn't there: what the log should hear if it cannot be had.
   std::string read_board();
   /// The folder in which the microphones' files are looked for.
@@ -193,11 +201,15 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   std::atomic<Style> style_{Style::blueprint};                                  ///< set_style()'s
   std::array<std::optional<output::MicHeard>, engine::MicRig::kMics> heard_{};  ///< between prepares
 
-  mutable std::mutex tuning_mutex_;  ///< for the next four; the audio thread never takes it
+  mutable std::mutex tuning_mutex_;  ///< for the next five; the audio thread never takes it
   TuningSetup tuning_;               ///< the project's tuning
   Tuned tuned_;                      ///< what it comes to
+  std::optional<Tuned> put_by_;      ///< and what it came to before put_tuning_by()
   bool loaded_ = false;              ///< it came with a project, and no prepare has looked at it since
   std::string told_;                 ///< the last fault of it that the log has heard of
+  /// The sample rate at which a tuning is looked at: the last prepare's, or a usual one before the first
+  /// [Hz].
+  std::atomic<double> look_at_hz_{48000.0};
 
   // Last: these threads leave the engine before anything of this goes.
   MicHelpers helpers_;  ///< the microphones'
@@ -222,8 +234,8 @@ inline constexpr std::string_view kStateSchema = "bdsm-piano-state/1";     ///< 
 inline constexpr std::string_view kScene = "builtin:grand-placeholder/1";  ///< PluginInfo::scene
 
 /// BDSM Piano's PluginInfo: state schema 1 (no migrations yet: no older state exists; each
-/// later schema appends its step to the list), the built-in scene, the sidechain bus, and how long its
-/// engine goes on sounding.
+/// later schema appends its step to the list), the built-in scene, the sidechain bus, the microphones' four
+/// outputs, and how long its engine goes on sounding.
 [[nodiscard]] const PluginInfo& info() noexcept;
 
 }  // namespace bdsm::plugin::piano

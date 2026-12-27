@@ -47,6 +47,7 @@
 #include "piano_plugin.hpp"
 #include "plugin_grand_fixture.hpp"
 #include "plugin_test_util.hpp"
+#include "watchdog.hpp"
 
 namespace {
 
@@ -165,7 +166,8 @@ TEST_CASE("BDSM Piano with the whole piano: the project's dampers", "[plugin][gr
 // Claim: on the plug-in's own threads the piano gives the samples it gives alone, for a render to a file and
 // in the test mode of the live pool, and its workers take part; so it does on the live board, which has a
 // second group of threads besides, where every block is opened too. Method: three participants on the offline
-// pool, two on the real-time one with workers of the ordinary class, each block opened for all of them.
+// pool, two on the real-time one with workers of the ordinary class, each block opened for all of them (if
+// none came a tenth of a second too late, after which the live pool plays on without its workers).
 TEST_CASE("BDSM Piano with the whole piano: on the plug-in's threads", "[plugin][pool][grand]") {
   const BoardFile board;
   for (const bool live : {false, true}) {
@@ -181,11 +183,13 @@ TEST_CASE("BDSM Piano with the whole piano: on the plug-in's threads", "[plugin]
       p->prepareToPlay(kRate, kBlock);
       CHECK(same_sound(played(*p), want));
       const PoolReport r = p->thread_report();
-      CHECK(r.full == r.blocks);
+      if (r.too_late == 0) {
+        CHECK(r.full == r.blocks);
+        CHECK(r.ahead_blocks == (live ? r.blocks : 0));
+      }
       CHECK(r.blocks >= static_cast<std::uint64_t>(kBlocks));
       CHECK(r.plan.ahead == (live ? r.plan.participants - 1 : 0));
       CHECK(r.ahead_workers == r.plan.ahead);
-      CHECK(r.ahead_blocks == (live ? r.blocks : 0));
       CHECK((p->engine().refused_blocks() == 0 && p->engine().refused_blocks_ahead() == 0));
       CHECK((live ? p->concrete_engine().live_piano()->last_job_status()
                   : p->concrete_engine().piano()->last_job_status()) == bdsm::Status::ok);
@@ -304,9 +308,10 @@ TEST_CASE("BDSM Piano with the whole piano: a live soundboard that cannot be had
 }
 
 // Claim: the board may change while a host plays: its blocks go on, silent while the piano is built, and
-// those after are on the other board, with both groups of threads; nothing is read while it is written.
-// Method: an audio thread that calls as JUCE's wrappers do, under 6 changes, each made by the timer's look;
-// then a performance against the engine alone. ThreadSanitizer sees it in the tests' builds with it.
+// those after are on the other board, with both groups of threads; nothing is read while it is written, not
+// by a reset either. Method: an audio thread that calls as JUCE's wrappers do, with a reset now and then,
+// under 6 changes, each made by the timer's look; then a performance against the engine alone.
+// ThreadSanitizer sees it in the tests' builds with it.
 TEST_CASE("BDSM Piano with the whole piano: another soundboard while a host plays",
           "[plugin][pool][grand][board]") {
   SettingsFile file;
@@ -326,6 +331,7 @@ TEST_CASE("BDSM Piano with the whole piano: another soundboard while a host play
         const juce::ScopedLock as_a_wrapper(p->getCallbackLock());
         if (!p->isSuspended()) p->processBlock(buffer, midi);
       }
+      if (b % 16 == 7) p->reset();
       ++blocks;
       std::this_thread::sleep_for(std::chrono::microseconds(100));  // the lock is free for the other side
     }
@@ -340,10 +346,43 @@ TEST_CASE("BDSM Piano with the whole piano: another soundboard while a host play
   }
   playing = false;
   host.wait();
-  CHECK_FALSE(p->isSuspended());
+  CHECK_FALSE(p->keeps_blocks_out());
   set_plain(param(*p, "soundboard"), 1.0F);
   p->watch_threads();
   CHECK(same_sound(played(*p), alone(kRate, {}, made_board())));
+}
+
+// Claim: a host that turns to rendering offline, on which JUCE's wrapper for Audio Units prepares the
+// instance with its own lock in hand, may do so while the timer prepares it: one comes after the other, and
+// neither waits for what the other has. Method: such a thread, which begins in the middle of the timer's
+// prepare, at four changes of the soundboard; a watchdog ends the test if the two wait for each other.
+TEST_CASE("BDSM Piano with the whole piano: a prepare with JUCE's lock in hand",
+          "[plugin][pool][grand][board]") {
+  SettingsFile file;
+  file.write("off");
+  const BoardFile board;
+  const auto p = make_grand(file);
+  p->set_live_board_file(board.file());
+  p->prepareToPlay(kRate, kBlock);
+  bdsmtest::Watchdog wd("a prepare with JUCE's lock in hand", [](std::FILE*) {});
+  constexpr double kLongest = 10.0 * bdsmtest::block_pool::kSlow;
+  for (int change = 1; change <= 4; ++change) {
+    std::atomic<bool> has_it{false}, in_the_middle{false};
+    std::thread wrapper([&] {
+      const juce::ScopedLock in_hand(p->getCallbackLock());
+      has_it = true;
+      in_the_middle = bdsmtest::block_pool::wait_until([&] { return p->keeps_blocks_out(); }, kLongest);
+      p->prepareToPlay(kRate, kBlock);
+    });
+    CHECK(bdsmtest::block_pool::wait_until([&] { return has_it.load(); }, kLongest));
+    set_plain(param(*p, "soundboard"), static_cast<float>(change % 2));
+    p->watch_threads();  // the timer's look, which prepares
+    wrapper.join();
+    CHECK((in_the_middle && !p->keeps_blocks_out()));
+    CHECK(p->concrete_engine().on_live_board() == (change % 2 == 1));
+    wd.tick();
+  }
+  CHECK(same_sound(played(*p), alone(kRate, {})));
 }
 
 // Claim: an instance that is released while another thread prepares it, as the timer may, plays after the
@@ -353,11 +392,11 @@ TEST_CASE("BDSM Piano with the whole piano: a release during a prepare", "[plugi
   file.write("off");
   const auto p = make_grand(file);
   std::thread other([&] { p->prepareToPlay(kRate, kBlock); });
-  CHECK(
-      bdsmtest::block_pool::wait_until([&] { return p->isSuspended(); }, 10.0 * bdsmtest::block_pool::kSlow));
+  CHECK(bdsmtest::block_pool::wait_until([&] { return p->keeps_blocks_out(); },
+                                         10.0 * bdsmtest::block_pool::kSlow));
   p->releaseResources();
   other.join();
-  CHECK_FALSE(p->isSuspended());
+  CHECK_FALSE(p->keeps_blocks_out());
   p->prepareToPlay(kRate, kBlock);
   CHECK(same_sound(played(*p), alone(kRate, {})));
 }

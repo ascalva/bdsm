@@ -14,7 +14,8 @@
 //            threads, the settings and the reports; test_plugin_realtime.cpp: every thread's allocations and
 //            system calls in a block); RealtimeSanitizer in CI's plugins-rtsan job.
 // SEE:       DESIGN.md "Plugin shell and hosts" and "Host automation"; ADR-0003 5.4 to 5.6 (the threads);
-//            state.hpp (the state); juce_workgroup_traits.hpp (the host's workgroups).
+//            block_gate.hpp (how blocks are kept out); state.hpp (the state); juce_workgroup_traits.hpp (the
+//            host's workgroups).
 //
 // What goes where:
 //
@@ -24,20 +25,23 @@
 //                    control layer can take over the decoding without a plug-in change; before them, at the
 //                    block's first sample, what a hand has played in the plug-in's own window
 //                    (hand_notes.hpp)
-//   buses            stereo output; an optional stereo sidechain input, disabled by default, passed to the
-//                    engine as its sidechain; VST3 hosts see it as an auxiliary bus, as there is no main
-//                    input
+//   buses            stereo output; further stereo outputs, if the plug-in names any, each of them off until
+//                    a host switches it on: the engine's further outputs (engine.hpp); an optional stereo
+//                    sidechain input, disabled by default, passed to the engine as its sidechain; VST3 hosts
+//                    see it as an auxiliary bus, as there is no main input
 //   state            JSON, schema-versioned, with migrations (state.hpp)
 //   threads          the host's prepares, releases and blocks go to a WorkerPool, which says how many
 //                    participants each block of the engine may have; a timer on the message thread keeps
 //                    its watch over the calling thread's class
 //
 // Whose thread is whose. A host does not prepare, release or reset an instance while a block of it runs: that
-// is its part of the bargain. JUCE's wrappers pass a call on that breaks it, so prepareToPlay() and
-// releaseResources() suspend the processing: they wait for a block that runs, and the wrappers play silence
-// until they are done. Host parameters are JUCE's atomic objects: processBlock() reads each once per block
-// and pushes the changed ones at offset 0 (host automation applies per block and the engine smooths it). So a
-// host may load and save state from any thread while audio runs.
+// is its part of the bargain. JUCE's wrappers pass a call on that breaks it, and an instance prepares itself
+// at times, while the host plays. So every block goes through a gate (block_gate.hpp), which prepareToPlay()
+// and releaseResources() close: they wait for a block that is inside, and those that come meanwhile are
+// silent. A reset goes through it as well, and has nothing to do where it finds it closed: whoever closes it
+// leaves the engine silent anyway. Host parameters are JUCE's atomic objects: processBlock() reads each once
+// per block and pushes the changed ones at offset 0 (host automation applies per block and the engine smooths
+// it). So a host may load and save state from any thread while audio runs.
 //
 // The thread settings (thread_settings.hpp) are read at each prepare that is not on a real-time thread, from
 // the environment and from a file of the user's, which the plug-in never writes:
@@ -69,9 +73,10 @@
 // shows them, but not for automation. When one has changed, the instance is prepared again, as the host would
 // do it: the notes end, and it is silent for as long as the engine is built. A state that is loaded does that
 // at once, so that a render that follows has the engine it asks for from its first block on; any other change
-// waits for the timer's next look. choose_plan() is where a plug-in turns these entries into what its engine
-// wants, before each prepare that is not on a real-time thread; if the engine then refuses,
-// choose_simpler_plan() may offer it something it takes.
+// waits for the timer's next look. Either leaves it to a later look if a block is inside the gate for longer
+// than a moment (kMomentMs). choose_plan() is where a plug-in turns these entries into what its engine wants,
+// before each prepare that is not on a real-time thread; if the engine then refuses, choose_simpler_plan()
+// may offer it something it takes.
 //
 // What an engine may need besides. A plug-in may have threads of its own that work in its engine (the piano's
 // microphones) and a part of its project that no host parameter holds. engine_goes() and engine_comes() stand
@@ -82,10 +87,12 @@
 // editor or a thread of the plug-in's own: it never waits for a prepare that is under way, only a moment for
 // somebody else who has a word with the engine. between_blocks() keeps the audio thread out as well.
 //
-// Two locks, and one order. The timer's lock, below, and JUCE's, which its wrappers hold round every block. A
-// prepare takes both, the timer's first. But JUCE's AU wrapper prepares with its own already in hand, when a
-// host turns to rendering offline. So nobody who holds the timer's may wait for JUCE's unless it prepares:
-// between_blocks() only tries.
+// One lock, and nobody waits for JUCE's. The timer's lock, below, has the prepares, the releases and the
+// looks of the timer come one after the other. JUCE's wrappers hold another one round every block, and the
+// one for Audio Units prepares with that in hand, when a host turns to rendering offline; it then waits for
+// whoever has the timer's. So nobody who has the timer's may wait for JUCE's, or both would wait for ever.
+// That is why the gate is ours: JUCE's suspendProcessing() would take that lock. between_blocks() only tries
+// to.
 //
 // JUCE's stopTimer() does not wait for a callback that is running, and a host may release or delete an
 // instance on another thread than the message thread. So the timer is an object of its own (Watch): its
@@ -114,6 +121,7 @@
 #include "bdsm/engine/engine.hpp"
 #include "bdsm/engine/params.hpp"
 
+#include "block_gate.hpp"
 #include "hand_notes.hpp"
 #include "juce_workgroup_traits.hpp"
 #include "state.hpp"
@@ -130,6 +138,9 @@ struct PluginInfo {
   std::string_view state_schema;  ///< the current state schema, e.g. "bdsm-piano-state/1"
   std::string_view scene;         ///< the built-in scene a state names
   bool sidechain = true;          ///< declare input bus 0, a stereo sidechain, disabled by default
+  /// The names of its further stereo outputs, disabled by default, for the engine's (engine.hpp): at most
+  /// kMostFurther.
+  std::span<const char* const> further_outputs = {};
   /// How long it may still sound after the last note [s]: what a host renders on, or keeps calling it, for.
   /// Infinity: nobody can say, so the host should go on.
   double tail_s = 0.0;
@@ -160,11 +171,12 @@ class EngineProcessor : public juce::AudioProcessor {
   void prepareToPlay(double sample_rate_hz, int max_block) override;
   /// The threads and the timer stopped. A block after it, which hosts do send, plays on one thread.
   void releaseResources() override;
-  /// Silence, and time from 0 again; parameters and threads stay.
+  /// Silence, and time from 0 again; parameters and threads stay. Nothing while the instance is being
+  /// prepared.
   void reset() override;
   /// macOS: the host's audio workgroup is another one now; the workers follow at the next block.
   void audioWorkgroupContextChanged(const juce::AudioWorkgroup& workgroup) override;
-  /// Stereo out, and the sidechain, where there is one, off or stereo.
+  /// Stereo out, and the further outputs and the sidechain, where there are any, each off or stereo.
   bool isBusesLayoutSupported(const BusesLayout& layout) const override;
   /// One block of the host's: what has changed of the parameters, the MIDI, the samples.
   void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
@@ -242,6 +254,8 @@ class EngineProcessor : public juce::AudioProcessor {
   }
   /// The timer's period now [ms]; 0: it does not run (tests).
   [[nodiscard]] int watch_period_ms() const noexcept;
+  /// Blocks are silent now, since the instance is being prepared or stopped (tests).
+  [[nodiscard]] bool keeps_blocks_out() const noexcept { return gate_.closed(); }
   /// Where the user's settings are.
   [[nodiscard]] static juce::PropertiesFile::Options settings_options();
 
@@ -302,16 +316,21 @@ class EngineProcessor : public juce::AudioProcessor {
     std::forward<F>(f)();
     return true;
   }
-  /// How long between_prepares() waits for others who have a word with the engine [ms].
+  /// How long between_prepares() waits for others who have a word with the engine, and a prepare of the
+  /// instance's own for a block that is inside the gate [ms].
   static constexpr int kMomentMs = 50;
-  /// The same, while no block runs either; false also if one does. A block that comes meanwhile waits for
-  /// f(), so that has to be a matter of milliseconds.
+  /// The same, while no block runs either; false also if one does. A block that comes meanwhile through one
+  /// of JUCE's wrappers waits for f(), so that has to be a matter of milliseconds.
   template <class F>
   bool between_blocks(F&& f) {
     bool done = false;
     (void)between_prepares([&] {
-      const juce::ScopedTryLock no_block(getCallbackLock());  // tried, never waited for (the overview)
-      if (!no_block.isLocked()) return;
+      // The wrappers' lock: with it in hand the next block waits a moment, where the gate alone would silence
+      // it and lose its notes. It is tried, and never waited for (the overview).
+      const juce::ScopedTryLock wrappers(getCallbackLock());
+      if (!wrappers.isLocked()) return;
+      const BlockGate::Closed no_blocks(gate_, std::chrono::milliseconds(0));  // nor any other caller's
+      if (!no_blocks) return;
       std::forward<F>(f)();
       done = true;
     });
@@ -339,13 +358,6 @@ class EngineProcessor : public juce::AudioProcessor {
     float sent = 0.0F;     ///< the value last handed to the engine (audio thread and prepare only)
     float planned = 0.0F;  ///< the value at the last prepare that read it (under the timer's lock)
   };
-  /// A block's channels; null: the host gave none.
-  struct Channels {
-    const float* in_l = nullptr;
-    const float* in_r = nullptr;
-    float* out_l = nullptr;
-    float* out_r = nullptr;
-  };
   /// The timer (the overview): it calls watch() for as long as the instance is there.
   struct Watch final : juce::Timer {
     /// `p`'s; not running yet.
@@ -363,8 +375,10 @@ class EngineProcessor : public juce::AudioProcessor {
     bool getPluginHasMainInput() const override { return false; }
   };
 
-  /// Stereo out, and the sidechain if the plug-in has one.
+  /// Stereo out, and the further outputs and the sidechain if the plug-in has any.
   [[nodiscard]] static BusesProperties buses_for(const PluginInfo& plugin_info);
+  /// Where the engine finds the channels of a host's block.
+  [[nodiscard]] bdsm::engine::BlockBuffers buffers_in(juce::AudioBuffer<float>& block) const noexcept;
   /// The parameter's value in the engine's units, as the host has it now.
   [[nodiscard]] static float plain_value(const HostParam& h) noexcept;
   /// Every parameter that is not what the engine was last told, to the engine.
@@ -372,11 +386,12 @@ class EngineProcessor : public juce::AudioProcessor {
   /// What a hand has played in the window since the last block, to the engine.
   void push_hand_notes() noexcept;
   /// One call of the engine, samples [from, to) of the host's block, with the participants the pool gives it.
-  void render(const Channels& io, int from, int to) noexcept;
+  void render(const bdsm::engine::BlockBuffers& io, int from, int to) noexcept;
   /// watch_threads(), the timer's lock held.
   bool watch();
   /// The instance prepared once more, as it was last time, if a parameter that the engine is built from is
-  /// not what it was then, or if wants_prepare() says so. Nothing on a real-time thread, or after a release.
+  /// not what it was then, or if wants_prepare() says so. Nothing on a real-time thread, after a release, or
+  /// while a block is inside for longer than kMomentMs: the timer's next look asks again.
   void renew_plan();
   /// The thread settings now, from the environment and the file.
   [[nodiscard]] ThreadSettings read_settings() const;
@@ -388,6 +403,7 @@ class EngineProcessor : public juce::AudioProcessor {
   std::optional<juce::File> settings_file_;                        ///< set_settings_file(); none: the user's
   std::shared_ptr<Watch> watch_ = std::make_shared<Watch>(*this);  ///< the timer
   std::atomic<bool> preparing_{false};  ///< whoever has the timer's lock prepares the instance
+  BlockGate gate_;                      ///< every block goes through it
   // Under the timer's lock: the message thread's, but for a prepare, which may be another's.
   PoolReport told_;                       ///< the report the log last spoke of
   bool live_ = false;                     ///< the last prepare's settings are read live

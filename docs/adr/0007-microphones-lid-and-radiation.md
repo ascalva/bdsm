@@ -638,6 +638,16 @@ or on the floor below the board, and a contact microphone sits on the board.
 The main stereo output carries the mix. Four optional stereo outputs carry the pairs with polarity, trim and travel
 time, but before level and pan. Every host handles stereo outputs, and a single microphone is then one side of a pair.
 
+**Note, 2026-12-27.** The four outputs come in M3 already, and any microphone may go to any of them, because you asked
+for microphones whose outputs can be sent to different destinations. There is a switch for each microphone and each
+of the five outputs. At first every microphone is in the mix, pair A is on the second output as well and pair B on the
+third, so without a hand on the switches all is as said above. The left microphone of a pair is on such an output's
+left side and the right one on its right side, and two on one side are added. Mute and solo belong to the mix, like
+level and pan. A microphone may leave the mix and keep an output of its own, and one that goes nowhere is as good as
+switched off and costs nothing. The host sees the four as "Output 3-4" to "Output 9-10" and has them when it switches
+them on. The limiter works on each output by itself, and the plug-in's output level belongs to the main one alone. The
+project keeps the switches together with the places.
+
 | Parameter of each microphone | Range | When you change it |
 | --- | --- | --- |
 | kind | the eight of 2.3 | fades to new tables |
@@ -1042,6 +1052,8 @@ above the softest. The sum was off by 0.7 dB rms and by 1.3 dB at worst.
 | the main stereo output | an output for each pair |
 | the board's sound | the strings' own sound in the live filters |
 
+Since 2026-12-27 M3 has the outputs too (the note in section 6).
+
 The listed places of section 6 stay as a menu, but nothing has to be computed for them beforehand. The 3 GB on the
 disk and the quarter of an hour at the first start fall away. In their place there is one file for the board, 670 MB for
 the instrument's own, and one for each state of the lid, 220 MB. Another board needs a file of its own, which is made
@@ -1129,6 +1141,11 @@ can replace the straight lines later without a change to the program.
 **The bent case.** Board and lid have the piano's own outline now, drawn with 13 corners that are nowhere more than 11
 mm off the true line, and the rim follows it with a wall for each side. A finer drawing changes nothing that one could
 measure. A microphone slides along these walls when one drags it, and the plug-in can draw them.
+
+**Behind another board.** The filters ask the piano only for the force at the end of every string. So they work the same
+behind the live board of ADR-0012 and behind a larger one. Which points of the bridges such a force goes to, and in what
+shares, stands in the microphones' own file (`string.point`, `string.point_weight`). A board that has other points can
+therefore use the same two files.
 
 **How right it is.** Up to 2.4 kHz the finished filters have been held against the solution of the air itself, at nine
 places, for all strings, as an omni and as a cardioid. The errors are what the filters add of their own.
