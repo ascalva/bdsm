@@ -98,9 +98,9 @@
 // test may give another description, such as a piano of a few keys, which costs a fraction.
 //
 // The live soundboard (ADR-0012). Given the table of one (use_live_board), the next prepare() builds the same
-// strings, hammers and case on it: a board with every mode of the computed one below 10 kHz, some 2,400, and
-// for each key a few that stand for what lies above. It is the same instrument to the host, with four
-// differences.
+// strings, hammers and case on it: a board with every mode of the computed one below 10 kHz, 1,972 for the
+// Steinway B's, and for each key a few that stand for what lies above. It is the same instrument to the host,
+// with four differences.
 //
 // - *It takes a second group of threads* (engine.hpp, "The second group of threads"). How the board's modes
 //   will move is worked out some blocks of four samples ahead, kBlocksAhead, by kThreadsAhead workers, while
@@ -121,10 +121,10 @@
 // It takes a second and a half to build and holds 99 MB, 286 with the movable microphones (below).
 //
 // The table is read in prepare() and no longer needed after it. Its microphones are its own, and so is how
-// loud it is there: the board computed for the Steinway B is 4.2 LU under the simplified one in a dense
-// performance and 3.3 LU in a sparse one (the first 20 s of T19's two, 2026-12-26; the plate that was played
-// before it: 2.5 in both). kLiveLevel takes the mean of the two away, so that a change of the board is no
-// change of loudness. The loudest sample of the dense one is then 0.71, below the limiter's knee.
+// loud it is there: the board computed for the Steinway B, with its crown and the strings' steel, is 3.8 LU
+// under the simplified one in a dense performance and 2.9 LU in a sparse one (the first 20 s of T19's two,
+// 2026-12-27). kLiveLevel takes the mean of the two away, so that a change of the board is no change of
+// loudness. The loudest sample of the dense one is then 0.76, below the limiter's knee.
 //
 // Movable microphones (ADR-0007). Given their two files as well (use_microphones), a piano on the live board
 // is heard by four microphones that stand anywhere around it, instead of the board's own two. Everything
@@ -133,6 +133,10 @@
 // put the output's gain and the sidechain behind it:
 //
 //   out_j[i] = g[i] ( G s_j[i] + m[i] side_j[i] )       s the desk's sum [Pa], with c p_c in it
+//
+// Four further outputs (engine.hpp) have the microphones before the mix, for a host that mixes by itself
+// (mic_rig.hpp): G times what goes there, and neither the output's gain nor the sidechain. With the built-in
+// microphones of either board they are silent.
 //
 // Where the microphones stand and what they are is the project's (set_mic_rig), and may change while notes
 // ring; threads of the front end then make the new filters (microphones()->work()). After each prepare() the
@@ -240,8 +244,8 @@ class GrandPiano final : public Engine {
   /// The first group's threads with which a piano on the live board still keeps up (the overview): it takes
   /// 58 to 67 % of a buffer's time on four, 73 on three, and on two it would take more than there is.
   static constexpr int kThreadsNeeded = 3;
-  /// The live board's level over the simplified one's, a factor on the pressure (the overview): 3.8 dB.
-  static constexpr double kLiveLevel = 1.55;
+  /// The live board's level over the simplified one's, a factor on the pressure (the overview): 3.3 dB.
+  static constexpr double kLiveLevel = 1.47;
   /// The same for the movable microphones as a new project has them: 8 dB less, since they stand closer.
   static constexpr double kMicsLevel = 0.40;
   /// How much louder than at the board's own microphones a piano may be heard with movable ones [dB]: 24 for

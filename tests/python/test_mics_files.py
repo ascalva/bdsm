@@ -62,6 +62,9 @@ def test_the_boards_file(made):
     np.testing.assert_array_equal(a["board.size_m"], mics_piano.SIDES)
     np.testing.assert_array_equal(a["point.arc_m"], mics_piano.live_table()["point.arc_m"])
     np.testing.assert_array_equal(a["run.first"], [0, 12, 34, 46, 68])
+    # Whoever has no live table finds here which points a string's end pushes.
+    for name in ("string.point", "string.point_weight"):
+        np.testing.assert_array_equal(a[name], mics_piano.live_table()[name])
     points, patterns = a["pattern.weight"].shape
     layers = a["layer.patterns"]
     assert points == 68 and patterns % 16 == 0
@@ -73,7 +76,7 @@ def test_the_boards_file(made):
     listed = {
         *("microphones.version", "microphones.board", "board.size_m", "point.arc_m", "run.first"),
         *("pattern.weight", "layer.patterns", "mode.decay_per_s", "mode.angular_per_s"),
-        "mode.pattern",
+        *("mode.pattern", "string.point", "string.point_weight"),
     }
     in_a_band = ("window_s", "edge_hz", "first", "frequencies", "patterns", "functions")
     in_a_band += ("function", "answer", "step", "power")

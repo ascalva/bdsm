@@ -66,10 +66,18 @@ double farthest_offset(const StringKeySpec& key, double away) noexcept {
   return farthest;
 }
 
+/// The share of its end's mass that a string has to keep beside its partials (string_end_share_left): a
+/// hundred times what CBString asks for. For the engine builds each string twice, and the second direction in
+/// which it swings lies some tenths of a cent beside the first.
+constexpr double kLeastEndShare = 1e-4;
+
 /// Whether the engine can build a string with this tension: one that is taut, with a first partial that the
-/// sample rate leaves room for.
-bool can_sound(const StringPhysics& string, double fs) noexcept {
-  return std::isfinite(string.tension_n) && string.tension_n > 0.0 && string_mode_count(string, fs) > 0;
+/// sample rate leaves room for, and with some mass left at its end. The last is asked of a string that may
+/// have gone `far` from its pitch, since nearer there is always enough, and to ask takes a wound string a
+/// tenth of a millisecond.
+bool can_sound(const StringPhysics& string, double fs, bool far) noexcept {
+  return std::isfinite(string.tension_n) && string.tension_n > 0.0 && string_mode_count(string, fs) > 0 &&
+         (!far || string_end_share_left(string, fs) > kLeastEndShare);
 }
 
 /// What a key's strings need.
@@ -80,8 +88,8 @@ struct KeyTensions {
   bool sounds = false;          ///< false: one of them cannot have the pitch
 };
 
-/// Bring the strings of a key to hz, each beside it by its own offset.
-KeyTensions key_tensions(const StringKeySpec& key, double hz, double fs) noexcept {
+/// Bring the strings of a key to hz, each beside it by its own offset; `far` as for can_sound.
+KeyTensions key_tensions(const StringKeySpec& key, double hz, double fs, bool far) noexcept {
   KeyTensions found;
   // The build puts each string's offset on (string_detuned). With their mean taken out of the pitch before,
   // the strings then lie around it.
@@ -93,7 +101,7 @@ KeyTensions key_tensions(const StringKeySpec& key, double hz, double fs) noexcep
     found.tension_n[j] = string.tension_n;
     if (j >= key.unison) continue;  // tuned too, for a unison that is widened later, but it decides nothing
     const StringPhysics built = string_detuned(string, key.detune_cents[j]);
-    found.sounds = found.sounds && can_sound(built, fs);
+    found.sounds = found.sounds && can_sound(built, fs, far);
     found.strength_share = std::fmax(found.strength_share, string_strength_share(built));
   }
   return found;
@@ -167,12 +175,13 @@ Status tune_piano(PianoSpec& spec, const PianoTuning& tuning, TunedPiano& tuned)
   // 3. Each key's pitch, and the tensions that give it.
   double hz[kKeys] = {};
   KeyTensions found[kKeys];
+  const bool far = !tuned.demand.strings_stay();  // and one keeps them all the same
   bool any = false;
   for (int i = 0; i < kKeys; ++i) {
     hz[i] = stretched_hz(tuning.pitches, PianoSpec::kLowestNote + i, tuned.curve, tuning.stretch) *
             ratio_of(tuning.key_cents[i]);
     if (std::isnan(hz[i])) continue;  // no pitch
-    found[i] = key_tensions(spec.keys[i].key, hz[i], spec.fs);
+    found[i] = key_tensions(spec.keys[i].key, hz[i], spec.fs, far);
     any = any || (found[i].sounds && spec.keys[i].present);
   }
   if (!any) return Status::invalid_argument;

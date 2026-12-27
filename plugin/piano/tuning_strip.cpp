@@ -60,8 +60,10 @@ constexpr int kFirstFile = kFileHead + 22;             // the first one's row
 constexpr int kFootLine = kFirstFile + 3 * kStep + 3;  // over the line that says something
 constexpr int kFoot = kFootLine + 6;                   // and that one
 
-/// What stands before the unit, as a number.
-double number_of(const juce::String& text) { return text.retainCharacters("0123456789.").getDoubleValue(); }
+/// What stands before the unit, as a number. A comma is a point: half of Europe writes 440,5.
+double number_of(const juce::String& text) {
+  return text.replaceCharacter(',', '.').retainCharacters("0123456789.").getDoubleValue();
+}
 
 /// A control that has no say stands back.
 void allow(juce::Component& control, bool has_a_say) {
@@ -144,6 +146,7 @@ void TuningStrip::make_reference() {
   for (juce::Slider* const bar : {&a4_, &stretch_}) {
     bar->setSliderStyle(juce::Slider::LinearBar);
     bar->setChangeNotificationOnlyOnRelease(true);  // one piano for one change
+    bar->setScrollWheelEnabled(false);              // it would ask for one at every step
     addAndMakeVisible(*bar);
   }
   a4_.setRange(ReferenceTuning::kLowestA4Hz, ReferenceTuning::kHighestA4Hz, 0.1);
@@ -158,8 +161,7 @@ void TuningStrip::make_reference() {
   stretch_.valueFromTextFunction = [](const juce::String& text) { return 0.01 * number_of(text); };
   stretch_.setTooltip(
       "A string's partials lie a little higher than whole multiples. So a tuner widens the octaves until "
-      "they "
-      "agree, in the bass and in the treble most. 100 %: as far as these strings ask for it");
+      "they agree, in the bass and in the treble most. 100 %: as far as these strings ask for it");
   stretch_.onValueChange = [this] { change([this](TuningSetup& s) { s.stretch = stretch_.getValue(); }); };
   for (juce::Slider* const bar : {&a4_, &stretch_}) bar->updateText();
 

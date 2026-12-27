@@ -2,8 +2,9 @@
 // OBJECT:    the tests of bdsm/engine on one thread: the parameter tables and the pinned BDSM Piano table
 //            (spec map B26); the facade, through an instrument that writes down every hook call (Probe):
 //            event timing (B24), parameters by index and ID, MIDI intake, the sidechain and output buffers
-//            (B28), the safety limiter on both outputs (I8), and the block's threads, on an executor that
-//            writes down every call (RecordingExecutor); and the stub engine behind BDSM Piano, whose
+//            (B28), the further outputs, through an instrument whose samples say where they belong
+//            (Several), the safety limiter on every output (I8), and the block's threads, on an executor
+//            that writes down every call (RecordingExecutor); and the stub engine behind BDSM Piano, whose
 //            output does not depend on how a host splits the stream into blocks (B24), with the limiter
 //            idle or engaged, nor on being rendered as a job.
 // INVARIANT: no case here starts a thread; the executors run a job on the calling thread alone.
@@ -742,6 +743,132 @@ TEST_CASE("B28 Engine sidechain and output buffers: in place, one channel, none,
   CHECK(l == in_l);
   p->process(nullptr, nullptr, static_cast<int>(n));
   CHECK(p->sample_time() == t + 3 * n);
+}
+
+// ===========================================================================================================
+// Further outputs
+// ===========================================================================================================
+
+namespace {
+
+using bdsm::engine::BlockBuffers;
+using bdsm::engine::kMostFurther;
+
+/// An instrument whose samples say where they belong: each is a number made of its time, its output and its
+/// side. It fills all further outputs but the last one, and in one of them it goes past full scale.
+class Several final : public Engine {
+ public:
+  Several() noexcept : Engine(Probe::kTable) {}
+
+  static constexpr int kFilled = kMostFurther - 1;  ///< the further outputs that it fills
+  static constexpr int kLoud = 2;                   ///< the one that the limiter has to hold back
+
+  /// Its sample `t` on a side of further output `j`, or of the main one, -1. No two outputs and no two times
+  /// closer than 2,048 samples share a number at one place.
+  [[nodiscard]] static float number(int j, int side, std::uint64_t t) noexcept BDSM_NONBLOCKING {
+    const auto k = static_cast<std::uint64_t>(2 * (j + 1) + side);
+    const float x = static_cast<float>((37 * t + 101 * k) % 2048) / 4096.0F - 0.25F;
+    return j == kLoud ? 8.0F * x : x;
+  }
+
+ private:
+  bdsm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override { return bdsm::Status::ok; }
+  void on_reset() noexcept BDSM_NONBLOCKING override {}
+  void on_midi(const MidiMessage& /*m*/) noexcept BDSM_NONBLOCKING override {}
+  void on_param(int /*index*/, float /*value*/) noexcept BDSM_NONBLOCKING override {}
+  void render(const float* /*in_l*/, const float* /*in_r*/, float* out_l, float* out_r,
+              int n) noexcept BDSM_NONBLOCKING override {
+    const auto fill = [&](float* to, int j, int side) noexcept BDSM_NONBLOCKING {
+      if (to == nullptr) return;
+      for (int i = 0; i < n; ++i) to[i] = number(j, side, sample_time() + static_cast<std::uint64_t>(i));
+    };
+    fill(out_l, -1, 0), fill(out_r, -1, 1);
+    for (int j = 0; j < kFilled; ++j) fill(further(j, 0), j, 0), fill(further(j, 1), j, 1);
+  }
+};
+
+}  // namespace
+
+// Claim: a host that gives a further output two buffers finds the instrument's samples in them, each at its
+// place, however the blocks and their events cut the time, and through the limiter; an output that the
+// instrument leaves alone is silence; a side that the host does not want is not touched, and all of it leaves
+// the main output as it is. An engine that is not prepared writes silence here too. Method: Several, whose
+// numbers tell time, output and side apart, in blocks of 0 to 299 samples, each with three events somewhere.
+TEST_CASE("Engine: further outputs, where a host wants them", "[engine][B28]") {
+  constexpr std::size_t kTotal = 4096;
+  constexpr float kUntouched = 9.0F;
+  const auto of = [](int j) { return static_cast<std::size_t>(j); };
+  using Sides = std::array<std::vector<float>, 2>;
+  Sides main;
+  std::array<Sides, kMostFurther> out;
+  BlockBuffers io;
+  const auto anew = [&] {
+    for (Sides& s : out)
+      for (std::vector<float>& x : s) x.assign(kTotal, kUntouched);
+    for (std::vector<float>& x : main) x.assign(kTotal, kUntouched);
+    io = {.out_l = main[0].data(), .out_r = main[1].data()};
+    for (std::size_t j = 0; j < out.size(); ++j) io.further[j] = {out[j][0].data(), out[j][1].data()};
+  };
+  auto several = std::make_unique<Several>();
+  std::mt19937 rng(11);
+  const auto run = [&] {
+    for (std::size_t t = 0; t < kTotal;) {
+      const std::size_t n = std::min<std::size_t>(rng() % 300, kTotal - t);
+      for (int e = 0; e < 3 && n > 0; ++e) REQUIRE(several->set_param(0, 0.5F, static_cast<int>(rng() % n)));
+      several->process(io.from(static_cast<int>(t)), static_cast<int>(n));
+      t += n;
+    }
+  };
+  // How many of x's samples are not the limiter's output for the instrument's number.
+  const bdsm::output::SafetyLimiter limiter;
+  const auto wrong = [&](const std::vector<float>& x, int j, int side) {
+    std::size_t bad = 0;
+    for (std::size_t t = 0; t < kTotal; ++t)
+      bad += x[t] == limiter.limit(Several::number(j, side, t)) ? 0 : 1;
+    return bad;
+  };
+  const auto untouched = [](const std::vector<float>& x) {
+    return std::all_of(x.begin(), x.end(), [](float v) { return v == kUntouched; });
+  };
+
+  // 1. Not prepared.
+  anew();
+  several->process(io, 100);
+  for (const Sides& s : out)
+    for (const std::vector<float>& x : s) CHECK((all_zero(x.data(), 100) && x[100] == kUntouched));
+
+  // 2. All of them.
+  REQUIRE(several->prepare(kFs, 256) == bdsm::Status::ok);
+  anew();
+  run();
+  std::uint64_t over = 0;
+  for (int side = 0; side < 2; ++side) {
+    CAPTURE(side);
+    CHECK(wrong(main[of(side)], -1, side) == 0);
+    for (int j = 0; j < Several::kFilled; ++j) CHECK(wrong(out[of(j)][of(side)], j, side) == 0);
+    CHECK(all_zero(out[kMostFurther - 1][of(side)].data(), kTotal));
+    for (std::size_t t = 0; t < kTotal; ++t)
+      over += std::fabs(Several::number(Several::kLoud, side, t)) > limiter.knee() ? 1 : 0;
+  }
+  CHECK((over > 1000 && several->limiter().stats().over_knee == over));
+
+  // 3. One side of one, both of another, nothing of the rest.
+  several->reset();
+  anew();
+  io.further[0][0] = nullptr, io.further[2] = {}, io.further[3] = {};
+  run();
+  CHECK((wrong(main[0], -1, 0) == 0 && wrong(main[1], -1, 1) == 0));
+  CHECK((untouched(out[0][0]) && wrong(out[0][1], 0, 1) == 0));
+  CHECK((wrong(out[1][0], 1, 0) == 0 && wrong(out[1][1], 1, 1) == 0));
+  for (const std::size_t j : {std::size_t{2}, std::size_t{3}})
+    CHECK((untouched(out[j][0]) && untouched(out[j][1])));
+  CHECK(several->limiter().stats().over_knee == 0);  // nobody asked for the loud one
+
+  // 4. The main one alone, by the call that knows no others.
+  several->reset();
+  anew();
+  several->process(main[0].data(), main[1].data(), static_cast<int>(kTotal));
+  CHECK((wrong(main[0], -1, 0) == 0 && wrong(main[1], -1, 1) == 0));
 }
 
 TEST_CASE("I8 the facade passes each output through the safety limiter after the instrument renders",

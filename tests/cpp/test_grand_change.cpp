@@ -274,6 +274,26 @@ TEST_CASE("GrandPiano: tuned as it is told to be", "[grand_piano][tuning]") {
   check_same(render(grand, score, silence(kTotal)), want);
 }
 
+// Claim: the engine can build the piano in every tuning that tune_piano() accepts, also where a scale pulls
+// the strings as far as they go: the keys whose strings cannot be built at such pitches are left out, and the
+// others play. Method: the whole piano in many equal steps to the octave, by which A0 goes up by three
+// octaves and more, and a key in the middle that is struck.
+TEST_CASE("GrandPiano: a scale that pulls the strings far", "[grand_piano][tuning]") {
+  for (const auto [steps, fs] : {std::pair(53, 44100.0), {72, 48000.0}}) {
+    INFO(steps << " steps to the octave at " << fs << " Hz");
+    PianoTuning tuning;
+    for (int note = 0; note < bdsm::KeyPitches::kKeys; ++note)
+      tuning.pitches.hz[note] = 440.0 * std::exp2((note - 69.0) / steps);
+    tuning.pitches.fixed_hz = 440.0;
+    tuning.stretch = 0.0, tuning.keep_strings = true;
+    GrandPiano grand;
+    grand.use_tuning(&tuning);
+    REQUIRE(grand.prepare(fs, 512) == Status::ok);
+    const Stereo is = render(grand, {note_on(0, 60, 100)}, silence(4096));
+    CHECK(peak(is) > 0.001F);
+  }
+}
+
 // ===========================================================================================================
 // Another tuning while it plays
 // ===========================================================================================================
