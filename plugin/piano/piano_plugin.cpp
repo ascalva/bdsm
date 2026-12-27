@@ -19,6 +19,13 @@
 
 namespace bdsm::plugin::piano {
 
+namespace {
+
+/// The looks as a state has them, in Style's order.
+constexpr std::array<const char*, 2> kStyleNames{"blueprint", "paper"};
+
+}  // namespace
+
 /// One for all instances. Its tail depends on which engine it was built with.
 const PluginInfo& info() noexcept {
   // A piano rings on for as long as the pedal lets it, a minute and more in the bass, and then falls asleep
@@ -222,11 +229,16 @@ MicSetup GrandProcessor::mics() const {
 /// Always all of it (mic_setup.hpp).
 void GrandProcessor::add_to_state(juce::DynamicObject& state) const {
   state.setProperty("microphones", to_state(mics()));
+  const juce::DynamicObject::Ptr window = new juce::DynamicObject();
+  window->setProperty("look", kStyleNames[static_cast<std::size_t>(style())]);
+  state.setProperty("window", juce::var(window.get()));
 }
 
 /// A state from before there were microphones means the usual ones.
 void GrandProcessor::take_from_state(const juce::DynamicObject& state) {
   set_mics(from_state(state.getProperty("microphones")));
+  const juce::String look = state.getProperty("window").getProperty("look", {}).toString();
+  set_style(look == kStyleNames[1] ? Style::paper : Style::blueprint);
 }
 
 }  // namespace bdsm::plugin::piano

@@ -26,7 +26,6 @@ core/include/bdsm/assemblies/high_band_tail.hpp
 core/include/bdsm/assemblies/key_chord.hpp
 core/include/bdsm/assemblies/standin_board.hpp
 core/include/bdsm/assemblies/string_key.hpp
-core/include/bdsm/assemblies/substep_table.hpp
 core/include/bdsm/assemblies/synthetic_board.hpp
 
 core/include/bdsm/engine/stub_piano.hpp
@@ -47,7 +46,6 @@ core/src/assemblies/board_standin.cpp
 core/src/assemblies/case_bank.cpp
 core/src/assemblies/dampers.cpp
 core/src/assemblies/piano_tables.cpp
-core/src/assemblies/substep_table.cpp
 core/src/assemblies/synthetic_board.cpp
 
 core/src/assemblies/data/substep_table_data.cpp
@@ -201,7 +199,6 @@ tools/bdsmtools/render/keyboard.py
 tools/bdsmtools/render/ladders.py
 tools/bdsmtools/render/midi.py
 tools/bdsmtools/render/piano_demo.py
-tools/bdsmtools/render/piano_scene.py
 tools/bdsmtools/render/reference.py
 tools/bdsmtools/render/scene.py
 tools/bdsmtools/render/t19.py

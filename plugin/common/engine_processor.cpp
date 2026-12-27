@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <tuple>
 #include <utility>
 
 #include "bdsm/pools/thread_class.hpp"
@@ -245,6 +246,7 @@ float EngineProcessor::plain_value(const HostParam& h) noexcept {
 void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after another prepare, if there is one
   const Suspended no_blocks(*this);
+  hand_.forget(), keys_.clear();  // the engine lets go of all of them
   rate_hz_ = sample_rate_hz;
   max_block_ = max_block;
   // The host's values first, so that prepare() hands them to the instrument and nothing
@@ -452,8 +454,11 @@ void EngineProcessor::audioWorkgroupContextChanged([[maybe_unused]] const juce::
 #endif
 }
 
-/// The engine's.
-void EngineProcessor::reset() { engine_.reset(); }
+/// The engine's, which lets go of every key.
+void EngineProcessor::reset() {
+  engine_.reset();
+  keys_.clear();
+}
 
 /// Every other layout is refused, so that processBlock() has only these to know.
 bool EngineProcessor::isBusesLayoutSupported(const BusesLayout& layout) const {
@@ -472,6 +477,18 @@ void EngineProcessor::push_changed_params() noexcept {
     const float v = plain_value(h);
     if (v != h.sent && engine_.set_param(h.index, v, 0)) h.sent = v;
   }
+}
+
+/// They always fit: the engine's queue has room for four times as many as can wait here, and the parameters
+/// before them are few.
+void EngineProcessor::push_hand_notes() noexcept {
+  static_assert(HandNotes::kRoom <= bdsm::engine::Engine::kMaxEventsPerBlock / 4);
+  hand_.take([] { return juce::Time::getMillisecondCounter(); },
+             [this](const HandMessage& m) {
+               constexpr int kBytes = static_cast<int>(std::tuple_size_v<HandMessage>);
+               engine_.push_midi(m.data(), kBytes, 0);
+               keys_.hear(m.data(), kBytes);
+             });
 }
 
 /// The counts of both groups before, what the blocks saw after it.
@@ -502,6 +519,7 @@ void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
   for (int c = 2; c < channels; ++c) buffer.clear(c, 0, n);  // nothing renders these
 
   push_changed_params();
+  push_hand_notes();
   // MidiBuffer is in time order. When the engine's queue is full (engine.hpp:
   // kMaxEventsPerBlock), render up to this message first, which empties the queue.
   int start = 0;
@@ -512,6 +530,7 @@ void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
       start = pos;
     }
     engine_.push_midi(m.data, m.numBytes, pos - start);  // SysEx and malformed: refused
+    keys_.hear(m.data, m.numBytes);
   }
   render(io, start, n);
   pool_.end_block();  // last: it takes the time the block took
