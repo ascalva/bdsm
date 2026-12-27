@@ -46,6 +46,8 @@ inline constexpr std::array<std::string_view, engine::kMicTravels> kMicTravelNam
                                                                                    "aligned"};
 /// The microphones, as the state and the parameters' IDs call them.
 inline constexpr std::array<std::string_view, engine::MicRig::kMics> kMicNames{"a1", "a2", "b1", "b2"};
+/// And as the window does, on the microphones themselves: the pair's letter, then left or right.
+inline constexpr std::array<const char*, engine::MicRig::kMics> kMicSigns{"AL", "AR", "BL", "BR"};
 
 /// The microphones of a project.
 struct MicSetup {
