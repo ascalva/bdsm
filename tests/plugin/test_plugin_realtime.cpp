@@ -38,6 +38,7 @@
 
 #include "bdsm/config.hpp"
 #include "bdsm/engine/engine.hpp"
+#include "bdsm/pools/thread_class.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "piano_plugin.hpp"
@@ -242,6 +243,10 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
     std::this_thread::sleep_for(std::chrono::milliseconds(20 + 13 * (instances++ % 7)));
     std::atomic<int> blocks{0};
     REQUIRE(probe.spawn(0, [&] {
+      // A host's audio thread is never one of default priority. Left at it, this one is held for a tenth of a
+      // second in a block when the Mac has much else to compute, and the workers then give up their class, as
+      // they should. No region has begun yet, so the call counts for nothing.
+      const bdsm::pools::ScopedInteractiveQos raised;
       const auto all_worked = [&] {
         const PoolReport r = proc->thread_report();
         for (int w = 1; w < participants; ++w) {
