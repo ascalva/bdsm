@@ -32,6 +32,9 @@
 # stopped one had measured is in its file. That is no failure.
 #
 # The order. What needs the coolest and quietest machine comes first (the wake), and the busy threads last.
+#
+# Real-time threads. Every program here has six of them at most, whatever its list says, and ends by itself, with
+# status 4 or 3, where its blocks are far behind (tests/cpp/run_guard.hpp).
 set -u
 mode=${1:-}
 out=${2:-}

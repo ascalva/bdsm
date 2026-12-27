@@ -2,7 +2,8 @@
 // plan, P3.2, "Tests (the synthetic job)". Level 0 without physics: the job's units compute in floating
 // point with fixed folds, so the protocol must give its serial twin's bits at every participant count.
 // (ParkWait alone, without a pool, is test_park_wait.cpp's.)
-// - Identity at P = 1-8: SpinWait up to the cores, in plain builds and under ThreadSanitizer; ParkWait
+// - Identity at P = 1 to max_p() (below): SpinWait up to the cores, in plain builds and under
+//   ThreadSanitizer; ParkWait
 //   at every P in plain builds and at P = 2 and 4 under TSan; SerialSync at P = 1. Every worker claims
 //   units at P up to the cores (coverage, so the identity is not vacuous).
 // - No lost wake: ParkWait above the core count under the seeded controls, the watchdog on guard.
@@ -333,12 +334,12 @@ TEST_CASE("ParkWait in the test pool: the serial twin's bits at every P (TSan: P
 }
 
 // Claim: jobs of two kinds share a block and an executor (ADR-0003 15.4): whatever order they come in, a
-// JobPlan's step jobs give their serial twin's bits and a tick-kind job, with a job function of its own,
-// runs each of its units once and folds them in order; each takes the executor's next generation, so no
-// claim of one job, or of a worker late to leave it, matches another's; and each job function refuses a
-// descriptor of the other's kind, claiming nothing. Method: two_kinds() on the synthetic job and TickJob, at
-// P = 1 through the serial executor (SerialSync and SpinWait) and at P = 1 .. 8 through the test pool with
-// SpinWait (up to the cores) and ParkWait, workers claiming units of both kinds.
+// JobPlan's step jobs give their serial twin's bits and a tick-kind job, with a job function of its own, runs
+// each of its units once and folds them in order; each takes the executor's next generation, so no claim of
+// one job, or of a worker late to leave it, matches another's; and each job function refuses a descriptor of
+// the other's kind, claiming nothing. Method: two_kinds() on the synthetic job and TickJob, at P = 1 through
+// the serial executor (SerialSync and SpinWait) and at P = 1 .. max_p() through the test pool with SpinWait
+// (up to the cores) and ParkWait, workers claiming units of both kinds.
 TEST_CASE("jobs of two kinds in one block: each job's results, whatever runs beside it",
           "[pool][kinds][tsan]") {
   const int blocks = env_int("BDSM_P3_JOBS", kTsan ? 100 : 200);

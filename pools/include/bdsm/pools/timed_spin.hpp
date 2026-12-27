@@ -4,16 +4,20 @@
 //            is on this machine (CounterInfo, read once per process off the audio thread), with the spin
 //            count that replaces it where no counter is usable (spin_rate()); the wait sites a timed spin
 //            tells apart (WaitSite, wait_site()); WaitClock, one participant's record of its units and, for
-//            participant 0, its waits; and BasicTimedSpin / TimedSpin, the real-time pool's wait policy:
-//            SpinWait's spin, which reads the counter only in a wait that has outlasted kLazyChecks checks,
-//            and then times participant 0's waits on units another participant has claimed, by site.
+//            participant 0, its waits; ClassBound, how old a block may get before a real-time worker gives
+//            its class up; and BasicTimedSpin / TimedSpin, the real-time pool's wait policy: SpinWait's
+//            spin, which reads the counter only in a wait that has outlasted kLazyChecks checks, then times
+//            participant 0's waits on units another participant has claimed, by site, and ends a real-time
+//            worker's spin once its block is too old.
 // INVARIANT: a timed spin waits exactly as SpinWait does (it returns once done() holds, a cpu_relax
-//            between checks), so a job's bits under it are SpinWait's: it adds no escape, no system call,
-//            no allocation, and no acquire or release on any protocol word (its own state is per
-//            participant, written relaxed by its owner); a wait that ends within kLazyChecks checks reads
-//            no counter; only participant 0's waits at the three waiting sites are timed, and every
-//            participant's units are counted; counter_now() and every policy member are nonblocking; the
-//            counter measures durations only, never a time another clock is compared with.
+//            between checks), so a job's bits under it are SpinWait's: it adds no allocation, and no acquire
+//            or release on any protocol word (its own state is per participant, written relaxed by its
+//            owner); a wait that ends within kLazyChecks checks reads no counter; only participant 0's waits
+//            at the three waiting sites are timed, and every participant's units are counted; no worker with
+//            a bound spins in its real-time class in a block older than that (kAgeEvery spins more at most),
+//            and one that has given its class up claims nothing more in that block; until then there is no
+//            escape and no system call; counter_now() and every policy member are nonblocking; the counter
+//            measures durations only, never a time another clock is compared with.
 // ENFORCED:  static: wait_site()'s switch over rt::Switch has no default, so -Wswitch (an error under
 //            BDSM_WERROR) fails the build when the job code gains a switch point this file has not
 //            classified; static_assert(rt::WaitPolicy<TimedSpin>) and its kRealtime; every member is
@@ -21,7 +25,8 @@
 //            -Werror=function-effects (clang 20+); test: test_realtime_pool.cpp's "timed spin: ..." cases
 //            (a wait held for a set time shows in participant 0's record for its site, to the counter's
 //            resolution; waits shorter than the lazy threshold read no counter, by a counting counter; the
-//            counter's rate against steady_clock; the job-scope excess; the spin-count fallback), and the
+//            counter's rate against steady_clock; the job-scope excess; the spin-count fallback; a wait in a
+//            block that gets too old, with a bound and without), and the
 //            real-time pool's identity, TSan and RealtimeSanitizer cases, which run every job under it;
 //            P3.2's protocol mutants (M5, M6a/b, M7, M8, M9, M14, M22a/b) caught under it as under
 //            SpinWait (scripts/mutants/run.sh); review: it orders nothing (ThreadSanitizer's evidence for
@@ -29,7 +34,8 @@
 // SEE:       ADR-0003 5.2's P6 note of 2026-12-20, items (b) (the real-time pool runs TimedSpin) and (k)
 //            (the stall measure); 5.2 (the stall detector), 5.3 (spinning); rt/sync.hpp (SpinWait, the
 //            WaitPolicy concept, the switch points); block_pool.hpp (the pool that owns the records and
-//            reads them after each block); participation.hpp (what the records decide).
+//            reads them after each block); participation.hpp (what the records decide); thread_class.hpp
+//            (leave_realtime, and why it exists); late_watch.hpp (the front end's side of a late block).
 //
 // What a timed spin is for. The plugin's real-time pool runs its jobs under a pure spin: a participant
 // that waits for another's unit spins on the protocol's words, with no system call (ADR-0003 5.3). The
@@ -92,12 +98,37 @@
 // wait for work, never participant 0's: it is not timed. The total is kept for reports and never
 // decides anything: a slow but progressing unit and a descheduled holder look alike in it.
 //
+// No wait without an end. A worker that waits in a job waits for others: for a unit that one of them holds,
+// or for the audio thread to come with more work. If the system takes that other thread off its core, the
+// wait lasts as long as that does, and all this time the worker holds a core of its own at the highest
+// priority there is, perhaps the very core that the other thread would need, or one that the kernel needs
+// (thread_class.hpp: what this did to a Mac). So the wait of a real-time worker has a bound (ClassBound):
+// the age of its block. Not the length of the one wait, because where seven threads take turns on four cores
+// each wait is short, and yet nothing moves on. The age is looked at when a wait has outlasted the lazy
+// checks, and every 1,024 spins from there (kAgeEvery: 10 to 40 us). Those who hold the cores are those who
+// spin, so those who have to look do look.
+//
+//   the block is           a real-time worker that waits
+//   younger than that      spins, as before
+//   older                  gives its class up (leave_realtime: a system call), tells the pool, and waits on
+//                          as an ordinary thread, which lets others run between two looks (sched_yield).
+//                          What it holds it finishes; it claims nothing more (rt::ClaimAdvice::leave), so
+//                          that the audio thread need not wait for an ordinary thread again
+//
+// The block is lost by then in any case: the bound is a tenth of a second past the time it was due
+// (block_pool.hpp's PoolTiming::give_up_s). So nothing is lost by a system call either. The audio thread
+// itself has no bound. It is one thread, the host's, whose class nobody here may touch, and it cannot go
+// without the units it waits for; but the threads that hold them now find cores. In case the class is given
+// back while such a wait still goes on, the worker gives it up again every tenth of a second (kGiveUpAgainS).
+// Where no counter is usable the spins of the worker's long waits in the block stand for the block's age.
+//
 // Units. Every participant counts the units it begins (at unit_boundary's unit_begin), for the pool's
 // reports and the exit's checker; participant 0 alone times its waits.
 //
 // No edge. A timed spin's state is a WaitClock per participant (the pool's record) and the policy
 // object on the participant's stack, both written by their owner alone with relaxed stores; it makes no
-// acquire or release on a protocol word and calls nothing that synchronizes. So ThreadSanitizer sees
+// acquire or release on a protocol word and calls nothing that synchronizes. (A worker that gives its class
+// up says so in the pool's mask, which the job code never reads.) So ThreadSanitizer sees
 // exactly SpinWait's edges under it, and the protocol's evidence under SpinWait (above all the mutant
 // M5, a completion count stored relaxed, which only TSan catches) carries over (5.2's P6 note, item (b)).
 //
@@ -111,8 +142,11 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <sched.h>
 
 #include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/thread_class.hpp"
 #include "bdsm/rt/sync.hpp"
 
 #if defined(__x86_64__)
@@ -334,14 +368,28 @@ enum class WaitSite : std::uint8_t {
 // WaitClock: one participant's record of its units and waits
 // ===========================================================================================================
 
+/// How old a block may get before a real-time worker gives its class up (the overview: no wait without an
+/// end). A worker's own, written on its thread, but for `after`, `gave_up` and `bit`, which its pool sets
+/// before the thread starts.
+struct ClassBound {
+  /// The age: counter ticks since the block's start, or in the fallback spins in the block's long waits. 0:
+  /// no bound, which is the caller's and an ordinary worker's.
+  std::uint64_t after = 0;
+  /// The counter at the start of the block that the worker is in; in the fallback, its spins there so far.
+  std::uint64_t start = 0;
+  std::atomic<std::uint64_t>* gave_up = nullptr;  ///< the pool's mask of the workers without their class
+  std::uint64_t bit = 0;                          ///< this worker's bit there
+  bool out = false;  ///< it has given its class up in this block, and claims nothing more in it
+};
+
 /// One participant's record for its pool's current block (the overview): the units it began and, for
 /// participant 0, its timed waits. JobCall::wait_ctx points to it: a block pool hands each participant
 /// its own (block_pool.hpp's ParticipantRecord holds it). The two flags are the pool's, set before any
 /// job runs and never changed while one does; the counts are their owner's, relaxed, reset by the owner
 /// for each block (participant 0's by begin_block, on the caller), and read by the caller after the
-/// block's end. Durations are in the pool's ticks: counter ticks, or spins where spin_clock is set. Not
-/// padded: an owner keeps it on a granule of its own (ParticipantRecord does), or shares a line it
-/// alone writes.
+/// block's end. Durations are in the pool's ticks: counter ticks, or spins where spin_clock is set. A
+/// real-time worker's record holds its bound too. Not padded: an owner keeps it on a granule of its own
+/// (ParticipantRecord does), or shares a line it alone writes.
 struct WaitClock {
   bool timed = false;       ///< its waits are timed: participant 0's record (the pool sets it)
   bool spin_clock = false;  ///< durations in spins (the fallback), not counter ticks (the pool sets it)
@@ -350,6 +398,7 @@ struct WaitClock {
   std::atomic<std::uint64_t> sample_longest{0};  ///< the longest single sample-scope wait, ticks
   std::atomic<std::uint64_t> job_excess{0};      ///< the largest job-scope excess of any job in it, ticks
   std::atomic<std::uint64_t> total{0};           ///< every timed wait in it, ticks (reported only)
+  ClassBound bound;  ///< a real-time worker's: when it gives its class up; without one for all others
 
   /// Zeroes the counts for a new block (its owner, between blocks or before its first job).
   void reset() noexcept BDSM_NONBLOCKING {
@@ -368,6 +417,11 @@ struct WaitClock {
 /// The checks a wait makes before it reads the counter: 64 (the overview's lazy timing; provisional,
 /// the P6 plan's question 11(b), measured by bdsm_pool_bench at 16, 64 and 256).
 inline constexpr std::uint32_t kLazyChecks = 64;
+/// The spins between two looks at the block's age, in a worker's wait: 1,024, some 10 to 40 us of cpu_relax.
+inline constexpr std::uint32_t kAgeEvery = 1024;
+/// How long a worker that has given its class up waits before it gives it up again [s], in case somebody has
+/// given it back meanwhile.
+inline constexpr double kGiveUpAgainS = 0.1;
 
 /// The production counter: counter_now(). A test's counter (one that counts its reads) has the same
 /// static now().
@@ -394,9 +448,10 @@ class BasicTimedSpin {
     if (clock_ != nullptr && clock_->timed && !clock_->spin_clock) job_start_ = Counter::now();
   }
 
-  /// Always claim: no perturbation (SpinWait's).
+  /// Claim, as SpinWait has it; but a worker that has given its class up is to leave the job (the overview:
+  /// no wait without an end).
   [[nodiscard]] rt::ClaimAdvice before_claim(const rt::SwitchPoint& /*at*/) noexcept BDSM_NONBLOCKING {
-    return rt::ClaimAdvice::claim;
+    return clock_ != nullptr && clock_->bound.out ? rt::ClaimAdvice::leave : rt::ClaimAdvice::claim;
   }
 
   /// At a unit's start, one more unit in the record (its owner's relaxed load and store).
@@ -407,7 +462,7 @@ class BasicTimedSpin {
 
   /// Spins until done() holds, a cpu_relax between checks, as SpinWait does; done() makes the acquire
   /// loads (R7). A wait still unmet after Lazy checks, at a timed site on participant 0, is timed from
-  /// then until it ends (the overview).
+  /// then until it ends; a real-time worker's looks at the age of its block from then on (the overview).
   template <class Done>
   void wait_for(const rt::SwitchPoint& at, Done&& done,
                 rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING {
@@ -416,10 +471,15 @@ class BasicTimedSpin {
       if (done()) return;
       rt::cpu_relax();
     }
-    // 2. An untimed wait (a worker's, or a site that is not a wait on a claimed unit): SpinWait's spin.
+    // 2. An untimed wait (a worker's, or a site that is not a wait on a claimed unit): SpinWait's spin, with
+    //    a bound where the participant has one.
     const WaitSite site = wait_site(at.what);
     if (clock_ == nullptr || !clock_->timed || at.participant != 0 || site == WaitSite::none) {
-      while (!done()) rt::cpu_relax();
+      if (clock_ == nullptr || clock_->bound.after == 0) {
+        while (!done()) rt::cpu_relax();
+      } else {
+        spin_in_class(done);
+      }
       return;
     }
     // 3. Timed: in spins (the fallback), or between two counter reads.
@@ -444,6 +504,52 @@ class BasicTimedSpin {
   void relax() noexcept BDSM_NONBLOCKING { rt::cpu_relax(); }
 
  private:
+  /// The wait of a worker with a bound: SpinWait's spin for as long as its block is young enough, with a look
+  /// at the counter at once and then every kAgeEvery spins; after that the wait of an ordinary thread.
+  template <class Done>
+  void spin_in_class(Done& done) noexcept BDSM_NONBLOCKING {
+    ClassBound& bound = clock_->bound;
+    while (!bound.out && !too_old(*clock_)) {
+      for (std::uint32_t i = 0; i < kAgeEvery; ++i) {
+        if (done()) return;
+        rt::cpu_relax();
+      }
+      if (clock_->spin_clock) bound.start += kAgeEvery;
+    }
+    wait_out_of_class(done);
+  }
+
+  /// `clock`'s block is older than its worker's bound, which it has.
+  [[nodiscard]] static bool too_old(const WaitClock& clock) noexcept BDSM_NONBLOCKING {
+    const ClassBound& bound = clock.bound;
+    if (clock.spin_clock) return bound.start > bound.after;
+    return ticks_between(bound.start, Counter::now()) > bound.after;
+  }
+
+  BDSM_POOLS_ESCAPE_BEGIN
+  /// The rest of a wait in a block that is too old (the overview; a named escape of the real-time path, in a
+  /// block that is lost): the class given up, first of all and again every kGiveUpAgainS, and a yield between
+  /// two looks. The pool's mask only after the class has gone: block_pool.hpp's apply_caller_class clears a
+  /// worker's bit before it gives the class, so the two can meet in any order and the bit is never clear
+  /// while the class is gone for good.
+  template <class Done>
+  BDSM_NOINLINE void wait_out_of_class(Done& done) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const RealtimeOff off{};
+    ClassBound& bound = clock_->bound;
+    for (;;) {
+      (void)leave_realtime();
+      bound.gave_up->fetch_or(bound.bit, std::memory_order_release);
+      bound.out = true;
+      const std::int64_t until =
+          counter_detail::monotonic_ns() + static_cast<std::int64_t>(kGiveUpAgainS * 1e9);
+      while (counter_detail::monotonic_ns() < until) {
+        if (done()) return;
+        sched_yield();
+      }
+    }
+  }
+  BDSM_POOLS_ESCAPE_END
+
   /// One more in a count its owner alone writes (a relaxed load and store: no read-modify-write).
   template <class T>
   static void bump(std::atomic<T>& n) noexcept BDSM_NONBLOCKING {

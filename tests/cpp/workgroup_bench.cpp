@@ -7,7 +7,8 @@
 //            place. "--smoke" runs one tiny round (ctest's workgroup_bench_smoke).
 // INVARIANT: it reports and judges nothing: it exits 0 after its rounds (1 for a bad argument, 2 if the
 //            system gives no interval or the pool refuses to start); each round runs every configuration
-//            once, in the same order, and prints its 1-minute load.
+//            once, in the same order, and prints its 1-minute load; it has four real-time threads at most,
+//            and blocks that are far behind end it (run_guard.hpp).
 // ENFORCED:  test: ctest's workgroup_bench_smoke runs "--smoke" in every macOS test run, so the tool keeps
 //            building and running; review: the numbers are report-only.
 // SEE:       pools/workgroups/include/bdsm/pools/{work_interval.hpp, workgroup_ring.hpp, membership.hpp} (the
@@ -54,6 +55,8 @@
 #include "bdsm/pools/workgroup_ring.hpp"
 #include "bdsm/rt/job.hpp"
 #include "bdsm/rt/sync.hpp"
+
+#include "run_guard.hpp"
 
 namespace {
 
@@ -203,12 +206,15 @@ bool paced(Arm arm, int workers, int blocks, Report& report) {
   caller.cls = bdsm::pools::ThreadClass::realtime;
   caller.constraint = {t, t / 2, t};
   bool ok = pool.start(setup, workers) == Status::ok && pool.apply_caller_class(caller) == Status::ok;
+  bdsmtest::RunGuard guard("bdsm_workgroup_bench", kPeriodS);
   ok = ok && on_audio_thread([&] {
          os_workgroup_join_token_s token{};
          if (OsIntervalTraits::join(host, token) != 0) return;
          const bdsm::rt::Job nop{[](const bdsm::rt::JobCall&) noexcept BDSM_NONBLOCKING {}, nullptr};
          std::uint64_t due = mach_absolute_time() + ticks(kPeriodS);
          for (int b = 0; b < blocks; ++b, due += ticks(kPeriodS)) {
+           // Asleep until the block is due, and for a moment before a late one too (run_guard.hpp).
+           due = std::max(due, mach_absolute_time() + ticks(200e-6));
            mach_wait_until(due);
            const std::uint64_t entry = mach_absolute_time();
            const bool cycle = OsIntervalTraits::start(host, entry, entry + ticks(kPeriodS)) == 0;
@@ -221,6 +227,7 @@ bool paced(Arm arm, int workers, int blocks, Report& report) {
              bdsm::rt::cpu_relax();  // the block's own work
            pool.end_block();
            if (cycle) (void)OsIntervalTraits::finish(host);
+           guard.block(1e-6 * us(mach_absolute_time() - due) - kPeriodS);
            const bdsm::pools::BlockStats& s = pool.last_block();
            report.add("begin_block" + c, us(t1 - t0));
            if (s.joined == workers)
@@ -264,6 +271,7 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+  bdsmtest::one_program_at_a_time("bdsm_workgroup_bench");
   std::printf(
       "bdsm_workgroup_bench: the workers' workgroup calls, report-only (the P6 plan, P6.3); %d rounds "
       "of %d calls and %d blocks per configuration\n",
@@ -277,7 +285,7 @@ int main(int argc, char** argv) {
       return 2;
     }
     for (const int w : workers) {
-      if (w + 1 > static_cast<int>(std::thread::hardware_concurrency())) continue;
+      if (!bdsmtest::realtime_threads_fit(w + 1)) continue;
       for (const Arm arm : {Arm::none, Arm::own, Arm::host}) {
         if (paced(arm, w, blocks, report)) continue;
         std::fprintf(stderr, "bdsm_workgroup_bench: the pool or the system refused\n");

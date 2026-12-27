@@ -28,9 +28,14 @@ permissions:
 # CMAKE_CXX_COMPILER_LAUNCHER is set per job, only where ccache-action installs ccache:
 # CMake reads it from the environment even for project()'s compiler check, so a job
 # without ccache would fail at configure time.
+# BDSM_P3_MAX_P: the most threads that the pools' tests give a job. By themselves they take four at most, so that
+# nobody's Mac is filled with spinning threads by a plain ctest (tests/cpp/block_pool_fixture.hpp). Here they may take
+# eight, which is more than a runner has cores: the pools whose threads park are tested there too. The spinning ones
+# stop at the cores, and the tsan job sets 4.
 env:
   CMAKE_GENERATOR: Ninja
   UV_PYTHON: "3.12"
+  BDSM_P3_MAX_P: "8"
 
 # Every apt-get update first deletes the runner image's packages.microsoft.com sources: their
 # 403s failed apt-get update on PR #3, #6 and #7, and nothing here installs from them.
@@ -189,6 +194,16 @@ jobs:
           echo "ulimit -r: $(ulimit -r)"
           build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[fifo],[class]"
           build/${{ matrix.preset }}/tests/cpp/test_worker_pool "[fifo]"
+      # The worst case for the pool's real-time threads, here because this Mac is nobody's: one of them on each of
+      # its cores, and a block that does not end, or blocks that are all late. An ordinary thread must get a core
+      # again after a tenth of a second, 0.3 s or a second (test_realtime_pool.cpp says when which). The same
+      # without the pool's guard is run too, for three seconds, and reported. On 2026-12-26 such threads stopped
+      # the Mac that BDSM is written on. Skipped, it fails. It runs after a failed test too: its numbers are
+      # wanted in any case, and a Mac may take hours to come.
+      - name: The worst case, a real-time thread on every core (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        run: build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[.worst-case]"
 
   # The same on a Mac, if the run needs one (changes above). Apple silicon only: no Intel Mac runs this work
   # (PROGRESS.md open question 27).

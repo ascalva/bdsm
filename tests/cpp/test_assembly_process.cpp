@@ -954,8 +954,8 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
 // beside the caller, which runs the driver and the assemblies' hooks), the hooked spin policy and every
 // seeded control on (workers late, absent, delayed inside units and before claims, a perturbed claim
 // order, the straggler), and the caller under flush-to-zero (DenormalGuard) at odd P, which the workers
-// take from it: P = 2 .. bdsmtest::pool::max_spin_p() (8 at most, the twins' bound; 4 under ThreadSanitizer
-// unless BDSM_P3_MAX_P says more; never above the cores), a random cap per call; and the workers ran units.
+// take from it: P = 2 .. bdsmtest::pool::max_spin_p() (4, or what BDSM_P3_MAX_P says, 8 at most, the
+// twins' bound; never above the cores), a random cap per call; and the workers ran units.
 // The wired key, whose outputs trail its cluster, also, at P = 2 and 3, with every worker held until the
 // caller has left the job (caller_first: the caller takes the trailing unit itself, so it never waits on a
 // worker that has not come). The chord's board split 4 x 5 at even P, the wired key's at odd P. No race
