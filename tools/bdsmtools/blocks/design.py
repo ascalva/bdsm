@@ -67,8 +67,8 @@ Two kinds, both on what the references leave of the forces (courses.py):
 
 - each mode has three times what its patterns miss, and at least 1e-9 T for the rounding of what is
   played in double precision;
-- the points have a small share of their own answer. It covers what rounding the closed loop to
-  single precision can do to the balance of energy (closing.py, which also says how much it takes).
+- the points have a small share of their own answer. It covers what rounding the closed loop can do
+  to the balance of energy (closing.py, which also says how much it takes).
 
 What is known without the modes
 -------------------------------
@@ -317,6 +317,11 @@ def make_draft(
         raise ValueError(f'springs: "key" or "row", not {spec.springs!r}')
     # Two modes that nearly meet may stand in the other order once their losses are counted.
     freq = np.maximum.accumulate(stepped.freq_hz)
+    if freq[-1] >= BANDS * BAND_HZ:
+        raise ValueError(
+            f"a mode at {freq[-1]:.0f} Hz: the bands end at {BANDS * BAND_HZ:.0f} Hz, and what is "
+            "above has to be in the whole table's spring"
+        )
     W = stepped.weight
     # 1. The points. Every band counts alike, whatever its size, less what it may lose.
     band = np.minimum(freq // BAND_HZ, BANDS - 1).astype(int)
