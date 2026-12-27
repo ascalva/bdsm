@@ -10,8 +10,9 @@
 //            which part, nor on the vector width. No function of a block allocates, locks or calls the
 //            system (BDSM_NONBLOCKING).
 // ENFORCED:  test_board_blocks.cpp (against the bank, sample by sample; against the same step with 32 digits;
-//            the energy balance of every block; parts in any order; the refusals); static: BDSM_NONBLOCKING,
-//            by -Werror=function-effects in the tests wherever the compiler has it.
+//            the energy balance of every block; parts in any order; blocks at rest that are not made; the
+//            refusals); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the
+//            compiler has it.
 // SEE:       ADR-0017 3.1, 4 and Appendix A.1, A.3, A.4 (why blocks, and the derivations); modal_bank.hpp (a
 //            mode's step and the port contract); bridge.hpp (the board and its high-band elements);
 //            board_blocks.cpp (how the tables are made); cluster.hpp (the bridge's solution, which stands
@@ -840,6 +841,12 @@ class BoardBlocks {
     started_ = true;
     m_ = 0;
   }
+
+  /// `blocks` whole blocks of a board at rest on which nothing pushes, without making them: to be called
+  /// after the begin() that follows a clear(), or a load() of a bank at rest. Every bit after it is as if
+  /// they had been made. All that they would leave behind is the place in the control tick, by which the
+  /// rows' speeds are made anew.
+  void stay_at_rest(int blocks) noexcept BDSM_NONBLOCKING { block_ = (block_ + blocks) % kTick; }
 
   /// By how much each row's speed [m/s] changes in the block's next sample if nothing pushes on the board in
   /// it: a[i], the bank's flow_free - flow_now, for the solver. rows() values. Call it once, before push.
