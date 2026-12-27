@@ -129,6 +129,10 @@
 //
 //   out_j[i] = g[i] ( G s_j[i] + m[i] side_j[i] )       s the desk's sum [Pa], with c p_c in it
 //
+// Where a new project has them, two of them close over the hammers, they hear the piano louder than the
+// board's own two. kMicsLevel takes that away: in T19's dense performance the piano is then 0.4 LU softer
+// than on the simplified board, in the sparse one 0.3 LU louder.
+//
 // Where the microphones stand and what they are is the project's (set_mic_rig), and may change while notes
 // ring; threads of the front end then make the new filters (microphones()->work()). After each prepare() the
 // front end calls microphones()->settle(), which makes at once what is missing, so that a render has the
@@ -193,8 +197,8 @@ class GrandPiano final : public Engine {
   static constexpr int kThreadsNeeded = 3;
   /// The live board's level over the simplified one's, a factor on the pressure (the overview): 3.3 dB.
   static constexpr double kLiveLevel = 1.47;
-  /// The same for the movable microphones as a new project has them: 8 dB less, since they stand closer.
-  static constexpr double kMicsLevel = 0.40;
+  /// The same for the movable microphones as a new project has them (the overview): 7.6 dB less.
+  static constexpr double kMicsLevel = 0.61;
   /// How much louder than at the board's own microphones a piano may be heard with movable ones [dB]: 24 for
   /// a desk's level turned up all the way, 20 for a place close to the strings. Its sleep comes later by
   /// that.
