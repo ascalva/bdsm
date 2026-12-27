@@ -274,6 +274,11 @@
                     "type": "boolean",
                     "default": false,
                     "description": "Pull these strings to their pitches however far these lie. Without it, pitches more than 300 cents from those that the strings are made for are refused."
+                  },
+                  "as_it_sounds": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Only with the board model 'full'. The bridge moves with the strings and pulls each key some cents aside from the pitch that its strings have by themselves. true: the strings are set as far to the other side, so that the key sounds at its pitch, as a tuner would have it. false: the pull stays. On the simple board it always does."
                   }
                 }
               },

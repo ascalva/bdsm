@@ -775,6 +775,8 @@ bdsm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 bdsm_add_test(test_piano test_piano.cpp)
 bdsm_add_test(test_piano_tuning test_piano_tuning.cpp)
+# Each key's pitch as it sounds on a computed board (bridge_pull.hpp).
+bdsm_add_test(test_bridge_pull test_bridge_pull.cpp)
 # The piano on the full board: every string at a place of its own, held against the segments.
 bdsm_add_test(test_piano_full_board test_piano_full_board.cpp)
 # The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
