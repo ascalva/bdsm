@@ -311,16 +311,18 @@ class BlockPartials {
   bool built_ = false;        ///< build() has succeeded
 };
 
-/// One sample of a string's walk: the terms of its balance H+ - H = T reaction end_speed - dissipated - felt.
+/// One sample of a string's walk: the terms of its balance
+/// H+ - H = T reaction end_speed - dissipated - felt + struck.
 struct BlockWalk {
   double dissipated = 0.0;  ///< the partials' loss, >= 0 [J]
   double felt = 0.0;        ///< what a damper took, >= 0 if its pulls are the felt's own [J]
   double reaction = 0.0;    ///< Rbar, the force of the bridge on the string's end [N]
   double end_speed = 0.0;   ///< vbar_b, the mean speed of the string's end [m/s]
+  double struck = 0.0;      ///< what a hammer's felt did on the string; 0 where there is none [J]
 };
 
 /// One block of a string taken sample by sample: what the balance needs, per sample
-/// (BlockString::audited_tail, BlockDampedString::audited_tail).
+/// (BlockString::audited_tail, BlockDampedString::audited_tail, SpineString::audited_close).
 template <int B>
 struct BlockAudit {
   std::array<double, B + 1> energy{};  ///< H at the block's start and after each sample [J]
@@ -328,6 +330,7 @@ struct BlockAudit {
   std::array<double, B> felt{};        ///< what a damper took in each sample: BlockWalk::felt [J]
   std::array<double, B> reaction{};    ///< Rbar, the force of the bridge on the string's end [N]
   std::array<double, B> end_speed{};   ///< vbar_b, the mean speed of the string's end [m/s]
+  std::array<double, B> struck{};      ///< what a hammer's felt did on it: BlockWalk::struck [J]
   /// How far the state taken sample by sample lies from the tail's at the block's end: the square root of the
   /// energy of the difference over the energy of the partials (0 if they are at rest).
   double apart = 0.0;
