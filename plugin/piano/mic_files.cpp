@@ -12,6 +12,7 @@
 
 namespace bdsm::plugin::piano {
 
+/// The program's folder and Resources lie side by side in Contents.
 juce::File mic_folder_in_bundle(const juce::File& code) {
   return code.getParentDirectory().getSiblingFile("Resources").getChildFile(kMicFolder);
 }
