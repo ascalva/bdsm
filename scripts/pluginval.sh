@@ -8,11 +8,15 @@
 # .component the system has registered) at strictness 8. Extra options are passed on, for
 # example --skip-gui-tests or --output-dir <dir>.
 #
-# Exit status: pluginval's (0 every test passed, 1 a test failed); 2 usage, or an OS with no
-# pinned archive (nothing downloaded or run); 4 the download failed or its SHA-256 did not
-# match (the archive is deleted).
+# On Linux it runs under gdb, if there is one, and is run again if it dies of a fault that this
+# release brings with it (scripts/pluginval_linux.py).
 #
-# Environment: PLUGINVAL_DIR (default build/pluginval), PLUGINVAL_STRICTNESS (default 8).
+# Exit status: pluginval's (0 every test passed, 1 a test failed or it crashed); 2 usage, or an
+# OS with no pinned archive (nothing downloaded or run); 4 the download failed or its SHA-256
+# did not match (the archive is deleted).
+#
+# Environment: PLUGINVAL_DIR (default build/pluginval), PLUGINVAL_STRICTNESS (default 8),
+# PLUGINVAL_SILENCE_MS (default 300000): how long a test may say nothing before the run is ended.
 set -euo pipefail
 
 VERSION=v1.0.4
@@ -75,4 +79,15 @@ mkdir -p "$dir/bin"
 [ "$os" = Windows ] || chmod +x "$dir/$exe"
 
 echo "pluginval.sh: pluginval $VERSION ($os, SHA-256 checked), strictness ${PLUGINVAL_STRICTNESS:-8}: $plugin"
-"$dir/$exe" --strictness-level "${PLUGINVAL_STRICTNESS:-8}" "$@" --validate "$plugin"
+# pluginval takes a test for hung that has said nothing for 30 s, unless it is told otherwise. Its test
+# "auval" is one long silence: at this strictness Apple's auval plays 20 simulated seconds of audio, with
+# other threads at the plugin meanwhile (-stress 20). The whole piano needs more than 30 s for them on
+# GitHub's Macs. A plugin that does hang is still found, five minutes later.
+set -- "$dir/$exe" --strictness-level "${PLUGINVAL_STRICTNESS:-8}" \
+  --timeout-ms "${PLUGINVAL_SILENCE_MS:-300000}" "$@" --validate "$plugin"
+# On Linux this pluginval may crash by a fault of its own as it deletes the plugin, after its last test.
+if [ "$os" = Linux ]; then
+  python3 scripts/pluginval_linux.py "$@"
+else
+  "$@"
+fi

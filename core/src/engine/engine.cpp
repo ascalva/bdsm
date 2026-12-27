@@ -1,9 +1,9 @@
 // -- Engine / Engine: the queue, the sub-blocks and the block's threads -------------------------------------
 // OBJECT:    engine.hpp's functions: prepare() and reset(); the event queue (set_param, push_midi, enqueue,
-//            dispatch); and process(), which walks a block sub-block by sub-block inside the executor's
-//            block (open_block).
+//            dispatch); and process(), which walks a block sub-block by sub-block inside the executors'
+//            blocks (open_blocks).
 // INVARIANT: engine.hpp's: the output depends on absolute sample positions alone, never on the blocks or the
-//            participants; a block opened on the executor is closed in the same process(); nothing the audio
+//            participants; a block opened on an executor is closed in the same process(); nothing the audio
 //            thread calls allocates or blocks.
 // ENFORCED:  test: as engine.hpp says (test_engine.cpp, test_engine_jobs.cpp, test_realtime.cpp; the mutant
 //            W14 removes process()'s end_block).
@@ -11,7 +11,7 @@
 //
 // process() in order: the block's threads; then, until the last sample, the events due, a control tick if the
 // sample's index is a multiple of the period, and render() up to the next event, the next tick or the block's
-// end; the events past the end; the executor's block closed; the limiter over the whole block. The queue is
+// end; the events past the end; the executors' blocks closed; the limiter over the whole block. The queue is
 // kept sorted by offset as events come in (enqueue), so the walk takes them from its front.
 
 #include "bdsm/engine/engine.hpp"
@@ -47,25 +47,29 @@ std::uint32_t clamp_offset(int offset) noexcept BDSM_NONBLOCKING {
 // Off the audio thread
 // ===========================================================================================================
 
+/// Every value at its default. Entries past kMaxParams are left out.
 Engine::Engine(std::span<const ParamSpec> params) noexcept
     : params_(params.first(std::min<std::size_t>(params.size(), kMaxParams))) {
   for (std::size_t i = 0; i < params_.size(); ++i) values_[i] = params_[i].def;
 }
 
-Status Engine::prepare(double sample_rate_hz, int max_block, rt::Executor* executor) noexcept {
+/// The arguments, then the instrument, then every parameter's value to it; prepared only if all went well.
+Status Engine::prepare(double sample_rate_hz, int max_block, rt::Executor* executor,
+                       rt::Executor* ahead) noexcept {
   prepared_ = false;
   queued_ = 0;  // values_ already holds the queued parameter changes; the MIDI goes
   sample_time_ = 0;
   limiter_.reset_stats();
   if (!std::isfinite(sample_rate_hz) || sample_rate_hz <= 0.0 || sample_rate_hz > kMaxSampleRateHz ||
-      max_block < 0) {
+      max_block < 0 || (ahead != nullptr && ahead == executor)) {
     return Status::invalid_argument;
   }
   sample_rate_hz_ = sample_rate_hz;
   max_block_ = max_block;
-  // Before on_prepare, which sizes the instrument's jobs for it. A refusal above leaves the last one: the
-  // instrument's jobs may still be bound to it.
-  executor_ = executor;
+  // Before on_prepare, which sizes the instrument's jobs for them. A refusal above leaves the last ones: the
+  // instrument's jobs may still be bound to them.
+  now_.executor = executor;
+  ahead_.executor = ahead;
   const Status s = on_prepare(sample_rate_hz, max_block);
   if (s != Status::ok) return s;
   for (std::size_t i = 0; i < params_.size(); ++i) on_param(static_cast<int>(i), values_[i]);
@@ -77,6 +81,7 @@ Status Engine::prepare(double sample_rate_hz, int max_block, rt::Executor* execu
 // Events
 // ===========================================================================================================
 
+/// The value as the table allows it: an event for the next block, or only kept if there is no block yet.
 bool Engine::set_param(int index, float value, int offset) noexcept BDSM_NONBLOCKING {
   if (index < 0 || static_cast<std::size_t>(index) >= params_.size()) return false;
   const auto i = static_cast<std::size_t>(index);
@@ -92,15 +97,18 @@ bool Engine::set_param(int index, float value, int offset) noexcept BDSM_NONBLOC
   return enqueue(ev);
 }
 
+/// By the ID's place in the table; -1, which the other one refuses, for an ID that is not there.
 bool Engine::set_param(std::string_view id, float value, int offset) noexcept BDSM_NONBLOCKING {
   return set_param(engine::find_param(params_, id), value, offset);
 }
 
+/// Out of values_, which enqueue() keeps ahead of the queue.
 float Engine::param(int index) const noexcept BDSM_NONBLOCKING {
   if (index < 0 || static_cast<std::size_t>(index) >= params_.size()) return 0.0F;
   return values_[static_cast<std::size_t>(index)];
 }
 
+/// The message's bytes as they came: their meaning is the instrument's.
 bool Engine::push_midi(const std::uint8_t* bytes, int size, int offset) noexcept BDSM_NONBLOCKING {
   if (!prepared_ || !well_formed(bytes, size)) return false;
   Event ev;
@@ -110,6 +118,8 @@ bool Engine::push_midi(const std::uint8_t* bytes, int size, int offset) noexcept
   return enqueue(ev);
 }
 
+/// Behind every event that is due no later. A change's value goes into values_ at once, unless a change of
+/// the same entry is queued for later.
 bool Engine::enqueue(const Event& ev) noexcept BDSM_NONBLOCKING {
   if (queued_ >= kMaxEventsPerBlock) {
     ++dropped_events_;
@@ -135,6 +145,7 @@ bool Engine::enqueue(const Event& ev) noexcept BDSM_NONBLOCKING {
   return true;
 }
 
+/// A change to on_param(), a message to on_midi().
 void Engine::dispatch(const Event& ev) noexcept BDSM_NONBLOCKING {
   if (ev.param >= 0) {
     on_param(ev.param, ev.value);
@@ -151,21 +162,41 @@ void Engine::dispatch(const Event& ev) noexcept BDSM_NONBLOCKING {
 // A block
 // ===========================================================================================================
 
-bool Engine::open_block(int n) noexcept BDSM_NONBLOCKING {
-  block_participants_ = 1;
-  if (executor_ == nullptr || n <= 0 || !has_jobs()) return false;   // nothing to share: wake nobody
-  const int choice = participants_.load(std::memory_order_relaxed);  // negative: Count::exactly
-  const int cap = std::clamp(choice < 0 ? -choice : choice, 1, executor_->max_participants());
-  const int p = choice < 0 ? cap : std::clamp(on_block_participants(cap), 1, cap);
-  if (executor_->begin_block(block_id_, p) != Status::ok) {
-    ++refused_blocks_;  // its last block is still open: one participant, whose jobs run in that one
-    return false;
+/// The ids count what was opened, so a refused block uses none up.
+void Engine::open(Group& g, int participants) noexcept BDSM_NONBLOCKING {
+  g.open = g.executor->begin_block(g.opened, participants) == Status::ok;
+  if (g.open) {
+    ++g.opened;
+    g.participants = participants;
+  } else {
+    ++g.refused;  // its last block is still open: one participant, whose jobs run in that one
   }
-  ++block_id_;
-  block_participants_ = p;
-  return true;
 }
 
+/// Never a block that somebody else left open: g.open is false for it.
+void Engine::close(Group& g) noexcept BDSM_NONBLOCKING {
+  if (g.open) g.executor->end_block();
+  g.open = false;
+}
+
+/// The first group's block comes first: its threads are waited for soonest, so they are to be woken first
+/// (engine.hpp's overview, "The second group of threads").
+void Engine::open_blocks(int n) noexcept BDSM_NONBLOCKING {
+  now_.participants = ahead_.participants = 1;
+  if (n <= 0) return;  // nothing to share: wake nobody
+  if (now_.executor != nullptr && has_jobs()) {
+    const int choice = now_.choice.load(std::memory_order_relaxed);  // negative: Count::exactly
+    const int cap = std::clamp(choice < 0 ? -choice : choice, 1, now_.executor->max_participants());
+    open(now_, choice < 0 ? cap : std::clamp(on_block_participants(cap), 1, cap));
+  }
+  if (ahead_.executor != nullptr && has_work_ahead()) {
+    const int cap =
+        std::clamp(ahead_.choice.load(std::memory_order_relaxed), 1, ahead_.executor->max_participants());
+    open(ahead_, std::clamp(on_block_participants_ahead(cap), 1, cap));
+  }
+}
+
+/// The walk of this file's overview.
 void Engine::process(const float* in_l, const float* in_r, float* out_l, float* out_r,
                      int n) noexcept BDSM_NONBLOCKING {
   if (n < 0) n = 0;
@@ -175,7 +206,7 @@ void Engine::process(const float* in_l, const float* in_r, float* out_l, float* 
     queued_ = 0;
     return;
   }
-  const bool open = open_block(n);  // before the block's events: the prediction is of what sounds already
+  open_blocks(n);  // before the block's events: the prediction is of what sounds already
   const bool side = in_l != nullptr || in_r != nullptr;
   if (side && in_l == nullptr) side_l_.fill(0.0F);  // a missing sidechain channel reads as silence
   if (side && in_r == nullptr) side_r_.fill(0.0F);
@@ -212,7 +243,8 @@ void Engine::process(const float* in_l, const float* in_r, float* out_l, float* 
     sample_time_ += static_cast<std::uint64_t>(len);
     pos = end;
   }
-  if (open) executor_->end_block();  // before the output stage, which shares nothing: the workers may go
+  close(now_);  // before the output stage, which shares nothing: the workers may go
+  close(ahead_);
   // The output stage, once the whole block is rendered (every sidechain sample has been read,
   // so in-place buffers are safe). The limiter is memoryless: splitting the block changes nothing.
   limiter_.process(out_l, n);
@@ -220,6 +252,7 @@ void Engine::process(const float* in_l, const float* in_r, float* out_l, float* 
   queued_ = 0;
 }
 
+/// Queued changes of parameters are applied now, since their block will not come; queued messages go.
 void Engine::reset() noexcept BDSM_NONBLOCKING {
   sample_time_ = 0;
   limiter_.reset_stats();

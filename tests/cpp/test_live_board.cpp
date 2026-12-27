@@ -28,7 +28,9 @@
 
 #include "bdsm/assemblies/bridge.hpp"
 #include "bdsm/assemblies/full_board.hpp"
+#include "bdsm/assemblies/live_blocks.hpp"
 #include "bdsm/assemblies/live_board.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/tables/mode_table.hpp"
 
@@ -327,6 +329,111 @@ TEST_CASE("live board: rates, memory, and a full board's table", "[live_board]")
   CHECK(full.status == Status::invalid_argument);
 }
 
+// ===========================================================================================================
+// Written out
+// ===========================================================================================================
+
+// Claim: written out for every string, the live board is the same board. Its weights are the plain sums, a
+// key's own modes are felt at its own strings alone, and in time both forms move alike: the bridge that is
+// built from the one, and the rows in blocks with the keys' own modes beside them from the other. Method:
+// random pushes on all 14 ends for a tenth of a second; every end's speed and both microphones in every
+// sample, as shares of their largest values. Measured: speeds 9e-15, sound 1e-15.
+TEST_CASE("live board: written out for every string, the same board", "[live_board]") {
+  const MadeLive m(8);
+  Built x(m.table(), 48000.0);
+  REQUIRE(x.status == Status::ok);
+  const LiveBoard& b = x.board;
+  const bdsm::LiveAtEveryString every(b);
+  bdsm::HeapArena of_full(bdsm::FullBoard::required_bytes(every)), small(1 << 12);
+  bdsm::FullBoard full;
+  CHECK(full.init_from(small, every) == Status::out_of_memory);
+  CHECK_FALSE(full.ready());
+  REQUIRE(full.init_from(of_full, every) == Status::ok);
+  const int below = b.modes(), own = b.own_modes(), ends = 2 * b.strings();
+  const bdsm::BoardDescription d = full.description();
+  // Four keys have strings, each with its own modes in two directions.
+  REQUIRE((d.modes == below + 4 * 2 * own && d.segments == 7 && d.mics == 2 && full.fs() == 48000.0));
+  CHECK((full.string_of(40, 1) == 2 && full.string_of(60, 2) == 5 && full.string_of(60, 3) == -1));
+  CHECK((full.mic_place_m(1)[0] == 1.0 && full.mic_place_m(1)[2] == 1.5));
+
+  // 1. The weights.
+  const auto weight = [&d](int i, int n) {
+    const auto at = static_cast<std::size_t>(i % d.segments * d.modes + n);
+    return i < d.segments ? d.w_vertical[at] : d.w_horizontal[at];
+  };
+  double off = 0.0, most = 0.0;
+  for (int i = 0; i < ends; ++i) {
+    for (int n = 0; n < below; ++n) {
+      double s = 0.0;
+      for (int r = 0; r < b.rows(); ++r) s += b.end_weight(i, r) * b.row_weight(r, n);
+      off = std::max(off, std::fabs(weight(i, n) - s)), most = std::max(most, std::fabs(s));
+    }
+    int felt = 0;
+    for (int n = below; n < d.modes; ++n) felt += weight(i, n) != 0.0 ? 1 : 0;
+    CHECK((felt >= own - LiveBoard::kGiveModes && felt <= own));
+  }
+  CHECK(off < 1e-14 * most);
+
+  // 2. In time. One side: the bridge built from the description.
+  using Bridge = bdsm::TwoAxisBridge<double>;
+  bdsm::HeapArena of_bridge(Bridge::required_bytes(d)), of_blocks(bdsm::LiveBlocks::required_bytes(b, 1));
+  Bridge bridge;
+  REQUIRE(bridge.init(of_bridge, d, 48000.0) == Status::ok);
+  // The other: the rows in blocks, and every key's own modes, one after the other.
+  bdsm::LiveBlocks blocks;
+  REQUIRE(blocks.init(of_blocks, b, 1) == Status::ok);
+  std::vector<double> q(static_cast<std::size_t>(d.modes)), v(q.size());
+  std::vector<double> a(static_cast<std::size_t>(b.rows())), f(a.size()),
+      push(static_cast<std::size_t>(ends));
+  std::mt19937_64 rng(3);
+  std::normal_distribution<double> g;
+  const double h = 0.5 / 48000.0;
+  double apart = 0.0, fastest = 0.0, deaf = 0.0, loudest = 0.0;
+  for (int k = 0; k < 4800; ++k) {
+    for (double& y : push) y = g(rng);
+    bridge.board().free_pass(nullptr);
+    bridge.board().apply(push.data());
+    double heard[2] = {};
+    bridge.radiate(heard);
+
+    if (k % 4 == 0) blocks.pass(), blocks.begin();
+    blocks.free_moves(a.data());
+    for (int r = 0; r < b.rows(); ++r) {
+      double& y = f[static_cast<std::size_t>(r)];
+      y = 0.0;
+      for (int i = 0; i < ends; ++i) y += b.end_weight(i, r) * push[static_cast<std::size_t>(i)];
+    }
+    blocks.push(f.data());
+    double sound[2] = {blocks.pressure(0), blocks.pressure(1)};
+    std::vector<double> speed(static_cast<std::size_t>(ends));
+    for (int i = 0; i < ends; ++i)
+      for (int r = 0; r < b.rows(); ++r)
+        speed[static_cast<std::size_t>(i)] += b.end_weight(i, r) * blocks.flow(r);
+    for (int n = below; n < d.modes; ++n) {
+      const auto at = static_cast<std::size_t>(n);
+      const bdsm::ModeCoeffs& c = b.own_mode((n - below) % own);
+      double u = 0.0;
+      for (int i = 0; i < ends; ++i) u += weight(i, n) * push[static_cast<std::size_t>(i)];
+      const double v1 = v[at] + c.y0 * u - c.c_q * (q[at] + h * v[at]) - c.delta * v[at];
+      for (int j = 0; j < 2; ++j)
+        sound[j] += d.mic_accel[static_cast<std::size_t>(j * d.modes + n)] * (v1 - v[at]) * 48000.0;
+      q[at] += h * (v[at] + v1), v[at] = v1;
+      for (int i = 0; i < ends; ++i) speed[static_cast<std::size_t>(i)] += weight(i, n) * v1;
+    }
+    for (int i = 0; i < ends; ++i) {
+      const int port = i < d.segments ? bridge.vertical_port(i) : bridge.horizontal_port(i - d.segments);
+      const double y = bridge.board().flow_end(port);
+      apart = std::max(apart, std::fabs(y - speed[static_cast<std::size_t>(i)]));
+      fastest = std::max(fastest, std::fabs(y));
+    }
+    for (int j = 0; j < 2; ++j)
+      deaf = std::max(deaf, std::fabs(heard[j] - sound[j])), loudest = std::max(loudest, std::fabs(heard[j]));
+  }
+  CAPTURE(apart / fastest, deaf / loudest);
+  CHECK(apart < 1e-13 * fastest);
+  CHECK(deaf < 1e-13 * loudest);
+}
+
 // Claim: a table that is not whole, or holds what no board can, is refused by the name of its array, and
 // nothing is built. Method: every array missing, a row short, and with one wrong value, one at a time. Where
 // an array is short that gives others their size, the next one is named.
@@ -345,7 +452,7 @@ TEST_CASE("live board: a table that is no live board's is refused by name", "[li
         "string.point_weight", "point.bridge",     "point.axis",       "point.row_weight",
         "row.bridge",          "row.axis",         "band.first_mode",  "band.patterns",
         "own.freq_hz",         "own.decay_per_s",  "own.weight",       "own.mic_acceleration",
-        "key.give_above",      "mic.acceleration", "mic.velocity"})
+        "key.give_above",      "mic.acceleration", "mic.velocity",     "mic.place_m"})
     wrong.emplace_back(name, [name](MadeTable& t) { t.drop(name); });
   for (const char* what : {"weight", "row_weight"})
     wrong.emplace_back(std::string("band<b>.") + what,
@@ -369,7 +476,8 @@ TEST_CASE("live board: a table that is no live board's is refused by name", "[li
                                                         {"own.weight", "own.weight"},
                                                         {"own.mic_acceleration", "own.mic_acceleration"},
                                                         {"key.give_above", "key.give_above"},
-                                                        {"mic.acceleration", "mic.velocity"}})
+                                                        {"mic.acceleration", "mic.velocity"},
+                                                        {"mic.place_m", "mic.place_m"}})
     wrong.emplace_back(named, [it = std::string(array)](MadeTable& t) { t.shorten(it); });
   // 3. One wrong value.
   const auto numbers = [&](const char* named, const char* name, std::size_t r, std::size_t c,
