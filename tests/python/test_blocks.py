@@ -68,13 +68,14 @@ FS = 48000.0
 T = 1.0 / FS
 NOTES = (22, 30, 36, 42, 48, 57, 66, 75, 84, 93, 102)
 SPEC = Spec(points=(4, 4, 12, 12))
-# Other choices: no modes above 16.2 kHz, bands and narrow bands of other widths, and the points of
-# the treble bridge a little closer to each other where it begins. Its strings stand between 0.07
-# and 0.834 m.
+# Other choices: no modes above 16.2 kHz, bands and narrow bands of other widths, less that may be
+# lost, and the points of the treble bridge a little closer to each other where it begins. Its
+# strings stand between 0.07 and 0.834 m.
 OTHER = Spec(
     points=(4, 4, (0.07, 0.09, 0.14, 0.21, 0.29, 0.37, 0.46, 0.55, 0.65, 0.74, 0.8, 0.84), 12),
     bands_hz=(0.0, 1500.0, 4000.0, 7000.0, 10000.0, 13000.0, 16200.0),
     narrow_hz=400.0,
+    misfit=((0.0, 0.0004), (3000.0, 0.005), (10000.0, 0.03)),
 )
 
 
@@ -414,9 +415,30 @@ def test_other_choices_play_the_same_board(whole: ModeTable, other: make.Made) -
     assert make.proved(other, every=10).faults == []
 
 
+def test_a_band_loses_no_more_than_it_may(made: make.Made, other: make.Made) -> None:
+    """What the patterns leave of the modes' weights at the points: over the share that may be lost
+    at each mode's frequency, no more than the weights themselves, in the sum of squares over a
+    band; and with a pattern less it would be more."""
+    np.testing.assert_array_equal(
+        OTHER.may_lose(np.array([0.0, 2999.0, 3000.0, 16000.0])), [0.0004, 0.0004, 0.005, 0.03]
+    )
+    for x, spec in ((made, SPEC), (other, OTHER)):
+        S, stepped = x.board.row_weight, x.stepped
+        for band in x.board.bands:
+            n = slice(band.first, band.last)
+            W, may_lose = stepped.weight[:, n], spec.may_lose(stepped.freq_hz[n])
+            at_best = S @ np.linalg.lstsq(S, W, rcond=None)[0]
+            r = band.point_weight.shape[1]
+            for kept, enough in ((r, True), (r - 1, False)):
+                has = S @ band.point_weight[:, :kept] @ band.mode_weight[:, :kept].T
+                lost = (((at_best - has) / may_lose) ** 2).sum()
+                assert (lost < (1.0 + 1e-3) * (W**2).sum()) == enough or not kept
+
+
 def test_choices_that_cannot_be(whole: ModeTable) -> None:
     """Bands that do not begin at 0 or do not rise, narrow bands of no width, no mode in any band,
-    places that do not rise or leave strings out; and in a file a name that is none."""
+    places that do not rise or leave strings out, shares that may be lost of everything or not said
+    from 0 on; and in a file a name that is none."""
     for bands in ((), (0.0,), (100.0, 1800.0), (0.0, 1800.0, 1800.0)):
         with pytest.raises(ValueError, match="have to rise from 0 Hz"):
             make.make(whole, FS, dataclasses.replace(SPEC, bands_hz=bands))
@@ -424,6 +446,9 @@ def test_choices_that_cannot_be(whole: ModeTable) -> None:
         make.make(whole, FS, dataclasses.replace(SPEC, narrow_hz=0.0))
     with pytest.raises(ValueError, match="no mode below 20 Hz"):
         make.make(whole, FS, dataclasses.replace(SPEC, bands_hz=(0.0, 20.0)))
+    for shares, why in ((((0.0, 1.0),), "between 0 and 1"), (((300.0, 0.1),), "from 0 Hz on")):
+        with pytest.raises(ValueError, match=why):
+            make.make(whole, FS, dataclasses.replace(SPEC, misfit=shares))
     even = np.linspace(0.07, 0.84, 12)
     for places, why in ((even[::-1], "have to rise"), (0.9 * even, "points from 0.063 to 0.756 m")):
         with pytest.raises(ValueError, match=why):
