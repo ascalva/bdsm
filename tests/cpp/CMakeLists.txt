@@ -730,6 +730,10 @@ bdsm_add_test(test_bridge test_bridge.cpp)
 bdsm_add_test(test_mode_table test_mode_table.cpp)
 target_compile_definitions(test_mode_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 bdsm_add_test(test_full_board test_full_board.cpp)
+# The same board's numbers for blocks of 32 samples (tables/loop_table.hpp), on the small tables that the Python tool
+# made (data/small_board*.bdsmt).
+bdsm_add_test(test_loop_table test_loop_table.cpp)
+target_compile_definitions(test_loop_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 # One string on the full board against the continuous equations: ADR-0004's treble gate.
 bdsm_add_test(test_treble_gate test_treble_gate.cpp)
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
