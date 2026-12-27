@@ -41,8 +41,13 @@
 //                  sample is right; the helpers come back
 //   set_mics()     kept for the project; given to the engine at once, or if a prepare is under way then by
 //                  the timer's next look
+//
+// The window (piano_editor.hpp) has two looks, and the project keeps which one it has, beside "params":
+//
+//   "window": {"look": "blueprint"}       or "paper"; anything else, or nothing, means the blueprint
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <mutex>
 #include <optional>
@@ -54,6 +59,7 @@
 #include "bdsm/engine/stub_piano.hpp"
 
 #include "engine_processor.hpp"
+#include "look.hpp"
 #include "mic_files.hpp"
 #include "mic_helpers.hpp"
 #include "mic_setup.hpp"
@@ -102,6 +108,10 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   [[nodiscard]] std::optional<BoardShape> shape();
   /// What plays, and why not more: a line for a window. Any thread but the audio thread.
   [[nodiscard]] std::string what_plays() const;
+  /// The window looks like this from now on: the project's to keep. Any thread.
+  void set_style(Style style) noexcept { style_.store(style, std::memory_order_relaxed); }
+  /// The project's.
+  [[nodiscard]] Style style() const noexcept { return style_.load(std::memory_order_relaxed); }
   /// The piano's own window (piano_editor.hpp).
   juce::AudioProcessorEditor* createEditor() override;
 
@@ -120,9 +130,9 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   void engine_comes(bool ordinary) override;
   /// Microphones that a prepare kept from the engine, and helpers that it could not start.
   void on_look() override;
-  /// "microphones".
+  /// "microphones" and "window".
   void add_to_state(juce::DynamicObject& state) const override;
-  /// The same, or the usual ones.
+  /// The same, or the usual ones for what is missing.
   void take_from_state(const juce::DynamicObject& state) override;
 
  private:
@@ -143,6 +153,7 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   MicSetup mics_;                  ///< the project's microphones
   bool mics_wait_ = false;         ///< the engine doesn't know of them yet
   std::string plays_;              ///< what_plays()
+  std::atomic<Style> style_{Style::blueprint};                                  ///< set_style()'s
   std::array<std::optional<output::MicHeard>, engine::MicRig::kMics> heard_{};  ///< between prepares
   MicHelpers helpers_;  ///< last: they leave the engine before anything of this goes
 };
