@@ -47,5 +47,6 @@ int make_block_tables(const BlockSource& s, std::span<double> table, std::span<d
 
 template int make_block_tables<8>(const BlockSource&, std::span<double>, std::span<double, 8>) noexcept;
 template int make_block_tables<16>(const BlockSource&, std::span<double>, std::span<double, 16>) noexcept;
+template int make_block_tables<32>(const BlockSource&, std::span<double>, std::span<double, 32>) noexcept;
 
 }  // namespace bdsm

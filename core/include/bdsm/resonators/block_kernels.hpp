@@ -75,9 +75,10 @@
 // Both kinds form the same next = kTrace a + kDet b (in the tail + d(m)). A fast partial then has b = a and
 // a = next, a slow one b = next and a = a + next: an addition more.
 //
-// The map over the block. A^B is applied again and again, 3,000 times a second, and its rounding would push
-// the string the same way each time. So each of its entries is kept as a sum of two doubles, and both take
-// part in every block (map_row below: how the small one gets through the rounding of the large one).
+// The map over the block. A^B is applied again and again, 1,500 to 6,000 times a second, and its rounding
+// would push the string the same way each time. So each of its entries is kept as a sum of two doubles, and
+// both take part in every block (map_row below: how the small one gets through the rounding of the large
+// one).
 //
 // Lanes. Partials go in chunks of kBlockLanes = 8, held as J vectors of W; a chunk's columns lie together,
 // 1,280 bytes, so a visit reads memory in a straight line. A chunk's eight pushes are joined by
@@ -104,6 +105,12 @@ namespace bdsm {
 
 /// Partials in a chunk of a block table: its lanes.
 inline constexpr int kBlockLanes = 8;
+
+/// Whether a block may have b samples: a control tick of 32, a half or a quarter of one. The longer the
+/// block, the rarer the visits to the partials, and the longer the short sums in between: with a bridge
+/// that is solved sample by sample, 8 and 16 cost the same, and 32 a tenth to a fifth more (ADR-0017
+/// 3.3). Tables are made for these three (block_tables.hpp).
+[[nodiscard]] constexpr bool block_size_ok(int b) noexcept { return b == 8 || b == 16 || b == 32; }
 
 /// The columns of a chunk, kBlockLanes doubles each, in the order in which they lie. d is the row's change of
 /// speed in a sample; the overview has the formulas, and what "slow" columns hold instead.
@@ -282,7 +289,7 @@ BDSM_ALWAYS_INLINE const double* head_chunks(const double* BDSM_RESTRICT c, int 
 template <int B, int W = simd::chunk_width<double, kBlockLanes>()>
 BDSM_NOINLINE void block_tail(double* BDSM_RESTRICT table, int chunks, int slow,
                               const double* BDSM_RESTRICT moves) noexcept BDSM_NONBLOCKING {
-  static_assert(B == 8 || B == 16, "a block is half a control tick or a quarter of one");
+  static_assert(block_size_ok(B), "a block is a control tick, a half or a quarter of one");
   double* rest = detail::tail_chunks<B, true, W>(table, slow, moves);
   detail::tail_chunks<B, false, W>(rest, chunks - slow, moves);
 }
@@ -292,7 +299,7 @@ BDSM_NOINLINE void block_tail(double* BDSM_RESTRICT table, int chunks, int slow,
 template <int B, int W = simd::chunk_width<double, kBlockLanes>()>
 BDSM_NOINLINE void block_head(const double* BDSM_RESTRICT table, int chunks, int slow,
                               double* BDSM_RESTRICT pushes) noexcept BDSM_NONBLOCKING {
-  static_assert(B == 8 || B == 16, "a block is half a control tick or a quarter of one");
+  static_assert(block_size_ok(B), "a block is a control tick, a half or a quarter of one");
   double sums[B] = {};
   const double* rest = detail::head_chunks<B, true, W>(table, slow, sums);
   detail::head_chunks<B, false, W>(rest, chunks - slow, sums);
