@@ -261,6 +261,62 @@ engine agree. So no loss was added.
 
 **Open:** the concert grand's lowest mode is still 7 to 12% too low, and neither the board nor the rim explains it. The steel of the
 strings' speaking parts is counted nowhere until ADR-0009 is built; on the B's board it moves the first two modes by 0.4 and 1.0 Hz.
+### The first build to play by hand — `main` at 7de85ddb, 27 December
+
+The plug-in as VST3, as Audio Unit and as a program by itself, with the simplified soundboard, a page of plain words and a prelude by Bach for someone without
+a piano keyboard at hand. Tried on the M2 Pro: the VST3 itself, loaded by a small host of ours, in time on a real-time thread, with four threads at 48 kHz,
+while other programs were at work.
+
+| | blocks | median, of a block's time | longest, once under way | late |
+| --- | --- | --- | --- | --- |
+| dense, 64 | 22,500 | 19.0 % | 51 % | 3 |
+| dense, 128 | 45,000 | 19.0 % | 41 % | 4 |
+| typical, 128 | 45,000 | 18.6 % | 69 % | 4 |
+| the prelude, 128 | 46,500 | 18.1 % | 62 % | 1 |
+| dense, 256 | 11,250 | 17.8 % | 30 % | 1 |
+| typical, 256 | 11,250 | 17.3 % | 57 % | 2 |
+
+**Open:** all 15 late blocks are among the first ten after a start, and take up to 2.4 times the time they have. Why is not known yet. **Not tried:** Live, a sound
+device, the program by itself.
+
+### Real-time threads that cannot hold the whole Mac (ADR-0003, P6) — PR #121
+
+On 26 December a test program of the project's research stopped the Mac that BDSM is written on. It had eight real-time threads. One lost its class and
+got no core any more, the seven others waited for it with a sleep of 5 us now and then, and those sleeps switched off macOS's own protection, which
+takes the class from a real-time thread that has not slept for a second. The kernel's threads that would have woken the fast cores stand below ours. The
+plug-in's pool could in principle have done the same: a worker inside a block waited without an end, and with every block late the workers' own rests, once
+in a tenth of a second, kept the protection away.
+
+**What leads out now**
+
+| What goes wrong | What happens |
+| --- | --- |
+| One block does not end. | A worker that waits in it gives its class up by itself, at the longest block's length plus 100 ms (`timed_spin.hpp`, `block_pool.hpp`). |
+| A host has fallen 100 ms behind, with less than 5 ms of pauses between its late blocks (another instance's block in between is none). | Its workers stay away for 10 ms, then for 20, 40 and so on up to a second; the audio thread plays alone, the same samples (`LateWatch` in `late_watch.hpp`). |
+| The workers of the whole process have not slept at the same time for 5 ms in a second. | None is woken until all of them have slept for 10 ms at once (`CommonPause`). |
+| A program of ours falls behind. | It ends, with all its threads: at a block that is late by more than 100 ms, at one of two seconds, or when its blocks have taken 30 s longer than they play (`tests/cpp/run_guard.hpp`). |
+
+A block that is merely late sends nobody away. The thread of an audio device sleeps after it until the next period begins, and that is pause enough. So a heavy
+chord costs no thread, and in a host that keeps its pauses none of this ever acts.
+
+Programs of ours have six real-time threads at most on a Mac, seven where a second group works ahead, one program at a time; the tests have four.
+
+**The worst case, tried on GitHub's Mac** (never on this one): three cores, a real-time thread of ours on each, and an ordinary thread that wants a core.
+
+| | it waits at most, with the guard | without | it has a core for, with the guard | without |
+| --- | --- | --- | --- | --- |
+| a block that does not end | 106 ms | 1,007 ms | 86 % of the time | 66 % |
+| all blocks 1.5 times as long as they play | 305 ms | 290 ms | 29 % | 2.4 % |
+| all blocks 1.05 times | 443 ms | 274 ms | 3.6 % | 2.8 % |
+
+The crash itself did not come there, with or without the guard: it needs cores that sleep and wait for a thread of the kernel to wake them, and that virtual machine
+has none. Against it stands the pause in common, 5 ms in every second. That it comes is tested; that it is enough follows from macOS's priorities and was not seen.
+
+**Not covered:** other processes; the audio thread itself, which is the host's; machines without a usable counter (some x86-64 under Linux).
+
+**Tests:** on GitHub's Mac, with the tunings of #120, 1,529 ctest cases without a failure (nine are skipped there); pytest 1,499 passed; the plug-in's own
+suite 53 of 53. Thirteen planted faults in the pools, all found. ThreadSanitizer (five programs) and RealtimeSanitizer (four): no report. One turn of the
+pool's wait takes 0.52 ns as before. One test passed only on a fast Mac, which GitHub's first run showed; it has rules of its own now.
 
 ### The piano can be tuned: scales, temperaments, stretched octaves, and a scene's `tuning` (ADR-0013) — PR #120
 
@@ -530,6 +586,45 @@ by the tool of #94 goes through the engine and sounds as the tool reads it, 1e-6
 **Tests:** `test_live_body` (7 cases), `test_live_pass` (6), `test_ahead_job` (16), `test_live_board_core.py`; 82 planted defects, all found but two
 that change nothing. Two reviews: the threads' protocol (17.8 million rounds in random orders) and the mathematics (9,000 random boards against 32
 digits).
+
+### BDSM Piano plays the piano, and has room for a second group of threads (ADR-0002, step A9; ADR-0012, 6.2) — PR #96, #110, #111
+
+The plug-in played a quiet sine per key until now. It plays the piano: 88 keys, three pedals, the simplified soundboard, the strings in blocks
+of 16 samples (ADR-0017), on as many threads as the machine should give. `-DBDSM_PIANO_ENGINE=stub` still builds the sine.
+
+**What** (`core/include/bdsm/engine/`, `plugin/`):
+- *`grand_piano.hpp`* (#96): the 88 keys behind the interface through which the plug-in plays any instrument. The piano reads its own MIDI. It is built
+  in `prepare()` and not in the background: otherwise the first notes would be lost, and the same events would no longer give the same samples.
+  It falls asleep by the largest levels that a host could set, so that a knob turned up never uncovers the place where the sound was cut off.
+- *Ten parameters that a host may turn while it plays* (#110): the touch curve with its slowest and fastest hammer, how fast the dampers fall, what the
+  sostenuto catches, where the half pedal bites and how wide it is, how soft the shifted hammer's felt is, how strong the dampers are. A value takes
+  hold at the next throw, release or control tick, never in the middle of a hammer's flight, and costs nothing per sample.
+- *A second group of threads* (#111; `engine.hpp`, `thread_settings.hpp`, `worker_pool.hpp`): for work that is done ahead of the samples. The live
+  soundboard will work out in it how the board's modes move some blocks later. No instrument on `main` asks for it yet, so no thread more starts.
+
+**What it costs.** The plug-in as a host runs it: JUCE's buffers and MIDI, its own real-time threads, the limiter; a dense and a sparse performance, 20
+to 30 s each, buffers of 128 and 256 samples at 48 kHz on an M2 Pro.
+
+| | median block | longest block | late |
+| --- | --- | --- | --- |
+| four threads, beside other programs | 18 to 20 % of its time | 48 % | 0 of 32,064 |
+| four threads, on a Mac with nothing else to do | 33 to 35 % | 81 % | 0 of 21,376 |
+| one thread, the dense performance | 51 % | 99 % | |
+
+The quiet Mac is the harder case, because macOS runs the fast cores at about half their speed when there is little to do. The piano is ready 0.2 s after
+the host prepares it (0.4 s at 96 kHz) and takes 32 MB.
+
+**Is it the same piano?** Bit for bit, whatever the host's blocks are and however many threads there are (`test_grand_piano`), and with one group of threads,
+two, or a second one that changes with every block (`test_engine_jobs`). A piano that is turned before it plays is the one that was built with those numbers,
+bit for bit. One that is turned in the middle of the music gives in blocks what it gives without them, to 1.6e-12 Pa of 1.4 Pa (`test_piano_turned`).
+
+**Found on the way.** On Linux pluginval crashed behind its last test in 3 of 14 runs. A core file says where: in pluginval itself, in a fault of JUCE
+8.0.3 that JUCE mended on 4 September 2026. `scripts/pluginval_linux.py` knows that one fault by its backtrace and runs pluginval again; any other crash
+fails as before. A run of T5 on Linux found 198 page faults that were the kernel's, which had moved pages of memory; such an instance now gives its place
+to a fresh one, and the last one is judged whatever the kernel did.
+
+**Tests:** ctest in release 1,316 of 1,316 and pytest 1,139 passed for #110; ctest 1,360 of 1,360 with the second group and the live board's branch on top.
+The plug-in's own suite over the real piano: 110 of 110, 52 of 52 under RealtimeSanitizer. ThreadSanitizer: no race.
 
 ### The microphones that one plays with, in the core, and the tool that makes their files (ADR-0007, section 13) — PR #103, #100
 
@@ -830,6 +925,35 @@ at 34.6 Hz, 39.9 without the air.
 
 The whole Python suite: 1,099 passed, 5 skipped. No C++ line changes, so there is no benchmark.
 
+### The piano in blocks on several threads (ADR-0017, step 8) — PR #108
+
+The last step before the plug-in could play the piano. One thread is too slow for it: at rest, with all dampers down, a sample takes 23.4 us, and there are
+20.8 at 48 kHz. Now several threads share every stretch in blocks, whatever the buffer's length, also while dampers move and hammers strike.
+
+**How the work is shared** (`junctions/cluster_blocks_job.hpp`). A block has two kinds of work. The strings' is large and comes once, at the block's start: a
+thread takes a few neighbouring strings at a time, the longest first. The bridge's is small but comes in every sample, and each sample needs the one
+before, so one thread solves it. The struck keys lie in between: no key needs another one, so they are shared out within the sample. The network, the
+microphones and the case with its knocks follow behind the bridge on whichever thread has time.
+
+**The bits are those of one thread,** on 1 to 8 threads that come and go: whatever is added up over strings or keys is added up by one thread, in their order.
+
+**What it costs** (the whole piano on the simplified board, 48 kHz, us a sample, buffers of 128; the median of three rounds on the quiet M2 Pro on 26 December;
+17.2 is safe, 20.8 is all the time there is):
+
+| | 1 thread | 2 | 3 | 4 | left to 17.2 |
+| --- | --- | --- | --- | --- | --- |
+| at rest, all dampers down | 23.4 | 13.0 | 9.4 | 7.8 | 9.4 |
+| ten notes ringing under the pedal | 10.0 | 5.3 | 4.1 | 3.3 | 13.9 |
+| ten keys held | 21.5 | 11.8 | 8.7 | 6.6 | 10.6 |
+| a pedal that moves | 21.5 | 12.2 | 9.1 | 6.9 | 10.3 |
+| ten hard blows in every buffer, dampers down | 26.6 | 15.1 | 10.9 | 9.8 | 7.4 |
+| the same, pedal down | 14.8 | 8.9 | 6.5 | 5.5 | 11.7 |
+| all 88 keys in every buffer, which nobody can play | 44.5 | 30.2 | 24.6 | 15.5 | 1.7 |
+
+**Tests** (`test_piano_jobs`): two pianos in lockstep, one alone and one shared, compared bit for bit after every call, on 1 to 8 threads that are late, absent or
+slow on purpose; a few samples about a block's edge in every order in which two threads can share them (6,552 orders); whole performances in drawn
+orders. ThreadSanitizer: no race at 2 to 4 threads. Five planted faults, all found. ctest in release 1,292 of 1,292, pytest 1,139 passed.
+
 ### Struck keys in blocks: the piano never leaves them any more (ADR-0017, step 6b, the wiring) — PR #104, merged with #108
 
 A string whose hammer is near cannot run ahead, because how hard the felt pushes depends on where the string is at that moment. The hammers session's
@@ -960,6 +1084,28 @@ sample on one core, 8.1 on four threads (measured with step 9's pull request, #1
 
 - Open questions: none.
 - Renders: none, since the option is off and nothing sounds different.
+
+### Strings in blocks: the same accuracy where a multiply-add rounds twice (ADR-0017, step 2) — PR #91, merged with #108
+
+A block's map is kept as a sum of two doubles, the rounded one and what its rounding lost. The small one is less than half of the last digit of the product
+to which it is added. A fused multiply-add rounds the two together, so the small one takes part. Without one the product is rounded by itself first, and
+the small one was lost in every block. That is so on x86-64 as we build it, and not on Apple silicon.
+
+The error of the strings' state after a second, over the engine's own (1.1 is allowed):
+
+| | Blocks of 8 | Blocks of 16 |
+| --- | --- | --- |
+| without fusing, over a bridge that moves | 0.54 | 0.45 |
+| without fusing, over a bridge that stands still | **9.3** | **4.2** |
+| the same, mended | 0.37 | 0.23 |
+| with fusing, over a bridge that stands still | 0.44 | 0.31 |
+
+In a piano it did not show, because the bridge moves whenever a string sounds, and a thousandth of its usual motion is enough. **The mend:** where there is no
+fused multiply-add the roundings of the two products and of their sum are found exactly and added back (`simd/exact.hpp`).
+
+**What it costs** (`BM_BlockStrings`, ns for a partial and a sample, blocks of 16): with fusing 0.44 before and 0.43 after, and no bit differs; without it, tried on
+the same Mac, 0.56 and 0.76. **The test that would have found it:** the strings' accuracy test now uses the gate's own rule, with 40 strings over a bridge that
+moves and over one that stands still, on both kinds of processor.
 
 ### Strings under their dampers in blocks: the pulls without the partials (ADR-0017, step 4) — PR #88
 
