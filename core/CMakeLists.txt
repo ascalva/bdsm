@@ -18,6 +18,8 @@ add_library(bdsm_core STATIC
   src/assemblies/live_board.cpp
   src/assemblies/live_body.cpp
   src/assemblies/own_blocks.cpp
+  src/control/scale_files.cpp
+  src/control/tuning.cpp
   src/engine/engine.cpp
   src/resonators/fdn_tail.cpp
   src/resonators/mode_design.cpp
@@ -37,7 +39,8 @@ add_library(bdsm::core ALIAS bdsm_core)
 # microphones' filters (mic_filters.hpp), whose tables have 9 MB each, and the builder of those tables
 # (mic_builder.hpp), which reads files of some hundred megabytes.
 if(NOT BDSM_EMBEDDED)
-  target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/data/unison_table_data.cpp)
+  target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/piano_tuning.cpp
+    src/assemblies/data/unison_table_data.cpp)
   target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp src/resonators/block_touch.cpp src/resonators/own_partials.cpp)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
