@@ -127,14 +127,16 @@ class ChangeOver {
 
   /// The fade begins with the next sample, which is on a control tick.
   void begin_fade() noexcept BDSM_NONBLOCKING { phase_ = Phase::fades, sample_ = 0; }
-  /// n samples of it on every row (the overview's w), 1 to kControlPeriod.
-  void fade(std::span<double* const> rows, int n) noexcept BDSM_NONBLOCKING {
+  /// The next n samples of it on every row (the overview's w), 1 to kControlPeriod. An instrument whose rows
+  /// are not all there at once calls it for some after the others. Then pass().
+  void fade(std::span<double* const> rows, int n) const noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < n; ++i) {
       const double w = 1.0 - smoothstep(static_cast<double>(sample_ + i + 1) / length_);
       for (double* const row : rows) row[i] *= w;
     }
-    sample_ += n;
   }
+  /// Those n samples have gone by, on every row that is heard.
+  void pass(int n) noexcept BDSM_NONBLOCKING { sample_ += n; }
   /// The fade is over: the last sample was 0.
   [[nodiscard]] bool faded() const noexcept BDSM_NONBLOCKING { return sample_ >= length_; }
 

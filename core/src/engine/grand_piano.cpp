@@ -580,12 +580,15 @@ void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, floa
     const std::array<double*, 6> parts{record.board[0], record.board[1],      record.fdn[0],
                                        record.fdn[1],   record.case_noise[0], record.case_noise[1]};
     change_.fade(parts, n);
+    change_.pass(n);
   }
   mix(in_l, in_r, out_l, out_r, n);
 }
 
 /// The case at its level to the microphones, and behind their desk the gain and the sidechain, as in mix();
-/// then the outputs that have the microphones by themselves, as many as the host wants.
+/// then the outputs that have the microphones by themselves, as many as the host wants. Where the old piano
+/// fades, it does so behind each desk: a desk may hold a microphone back, and what it still holds would else
+/// be cut off when the fade is over.
 void GrandPiano::mix_microphones(const float* in_l, const float* in_r, float* out_l, float* out_r,
                                  int n) noexcept BDSM_NONBLOCKING {
   const bool side = in_l != nullptr && in_r != nullptr && (monitor_.now != 0.0 || monitor_.target != 0.0);
@@ -598,9 +601,10 @@ void GrandPiano::mix_microphones(const float* in_l, const float* in_r, float* ou
   // The board's own two microphones are not heard: their rows take the desk's two channels.
   double* const left = stems_.board[0].data();
   double* const right = stems_.board[1].data();
+  const std::array<double*, 2> sides{left, right};
+  const bool fades = change_.fading();
   mics_->mix(knocks.data(), left, right, n);
-  if (change_.fading())
-    change_.fade(std::array<double*, 2>{left, right}, n);  // the filters' three seconds, too
+  if (fades) change_.fade(sides, n);  // the filters' three seconds, too
   for (std::size_t i = 0; i < count; ++i) {
     const double g = gain_.step(smooth_);
     const double m = monitor_.step(smooth_);
@@ -619,11 +623,12 @@ void GrandPiano::mix_microphones(const float* in_l, const float* in_r, float* ou
     const std::array<float*, 2> to{further(j, 0), further(j, 1)};
     if (to[0] == nullptr && to[1] == nullptr) continue;
     mics_->own(j, left, right, n);
+    if (fades) change_.fade(sides, n);
     for (std::size_t s = 0; s < 2; ++s)
       if (to[s] != nullptr)
-        for (std::size_t i = 0; i < count; ++i)
-          to[s][i] = static_cast<float>(full_scale_ * (s == 0 ? left : right)[i]);
+        for (std::size_t i = 0; i < count; ++i) to[s][i] = static_cast<float>(full_scale_ * sides[s][i]);
   }
+  if (fades) change_.pass(n);
 }
 
 /// Sample by sample: the four levels one step on, the overview's sum in double, one rounding to float.
