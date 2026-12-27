@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <span>
 #include <string>
 #include <utility>
@@ -1260,6 +1261,38 @@ TEST_CASE("A key that cannot be struck in blocks is struck without them", "[bloc
   CHECK(around >= 32);
   CHECK(around < 4800);
   CHECK(beside({note_on(1, 60, 110)}) == 4800);
+}
+
+/// What each partial of a key holds is the same in blocks as sample by sample, if the latter is asked when
+/// the block began: for strings under their dampers and for others, one that is about to be struck among
+/// them. There are as many partials as the key's strings keep. Of a key that sounds they are together the
+/// key's energy to 2 % (measured: 1.2 %), and the rest is the strings' share in the motion of the bridge.
+/// (Strings that only ride on the bridge have little else.)
+TEST_CASE("A piano tells what each of its partials holds", "[blocks][piano]") {
+  const bdsm::PianoSpec spec = piano_of(kKeys);
+  const int n = GENERATE(9600, 9601, 9611, 9631);
+  const int began = (n - 1) / 16 * 16;  // a block that is complete is closed with the next sample
+  OwnedPiano plain(spec), blocks(with_blocks(spec));
+  const std::vector<Event> events{note_on(100, 60, 100), note_on(117, 67, 70), note_off(9000, 60),
+                                  pedal(9300, 70), note_on(9560, 48, 110)};
+  (void)play(*plain.piano, events, began), (void)play(*blocks.piano, events, n);
+  REQUIRE(blocks->in_blocks());
+  const double whole = plain->energy();
+  std::array<double, 128> a{}, b{};
+  for (const int note : kKeys) {
+    CAPTURE(n, note);
+    const int k = plain->key_of(note);
+    const int partials = plain->partial_energies(k, a);
+    CHECK(partials == bdsm::string_mode_count(spec.keys[k].key.strings[0], spec.fs));
+    CHECK(blocks->partial_energies(k, b) == partials);
+    double off = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) off = std::max(off, std::fabs(a[i] - b[i]));
+    CHECK(off < 1e-12 * whole);
+    const double together = std::accumulate(a.begin(), a.end(), 0.0), key = plain->key_energy(k);
+    INFO("the key holds " << key / whole << " of all, and its partials " << together / key << " of that");
+    CHECK((key < 0.01 * whole || std::fabs(together / key - 1.0) < 0.02));
+    CHECK(std::all_of(b.begin() + partials, b.end(), [](double e) { return e == 0.0; }));
+  }
 }
 
 /// What a client reads of a piano in blocks is the present motion, not the one that the cluster was left
