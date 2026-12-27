@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "bdsm/assemblies/live_blocks.hpp"
 #include "bdsm/assemblies/substep_table.hpp"
 #include "bdsm/assemblies/unison_table.hpp"
 #include "bdsm/rt/job.hpp"
@@ -36,6 +37,7 @@ namespace bdsm {
 PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
   PianoSpec spec;
   spec.fs = fs;
+  spec.model = model;
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
     const int note = PianoSpec::kLowestNote + i;
     StringKeySpec& key = spec.keys[i].key;
@@ -183,6 +185,11 @@ const char* invalid_running(const PianoSpec& spec) noexcept {
   if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
     return "max_participants";
   if (!spec.board_ranges.valid()) return "board_ranges";
+  if (spec.board_participants < 0 || spec.board_participants > rt::JobPlan::kMaxParticipants)
+    return "board_participants";
+  if (spec.board_ahead < 0 || spec.board_ahead > LiveBlocks::kMostAhead) return "board_ahead";
+  // Threads of the board's own compute it blocks ahead. With no block ahead they would have nothing to do.
+  if (spec.board_ahead == 0 && spec.board_participants > 1) return "board_ahead";
   if (!(std::isfinite(spec.sleep_bound_dbfs) && spec.sleep_bound_dbfs <= 0.0)) return "sleep_bound_dbfs";
   if (!(spec.sleep_hold_s >= PianoSpec::kMinSleepHoldS && spec.sleep_hold_s <= PianoSpec::kMaxSleepHoldS))
     return "sleep_hold_s";

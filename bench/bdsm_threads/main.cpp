@@ -1,25 +1,29 @@
 // -- Bench / bdsm_threads: the job path on several cores, report only ---------------------------------------
 // OBJECT:    bdsm_threads, a tool that measures the engine's jobs on a real-time pool as a plug-in runs them
-//            (ADR-0003 7.5; the P3 plan, P3.6), in five parts: "scaling", a sample's time at 1 to 8
+//            (ADR-0003 7.5; the P3 plan, P3.6), in six parts: "scaling", a sample's time at 1 to 6
 //            participants and on the serial step, for the loads of T21's library; "worst", the longest of
-//            many blocks as a share of their period, at 4 and 8; "joins", a job with next to no work, the
+//            many blocks as a share of their period, at 4 and 6; "joins", a job with next to no work, the
 //            wake of the workers and the last one's arrival; "costs", the plan's cost estimates against its
-//            units' times; and "phases", asked for by name, where a sample's time goes. It prints tables and,
-//            with --json, one line per run. "--smoke" makes one tiny run of each.
+//            units' times; and, asked for by name, "phases", where a sample's time goes, "board", the live
+//            board's passes on a group of threads of their own, and "live", the whole piano on that board.
+//            It prints tables and, with --json, one line per run.
+//            "--smoke" makes one tiny run of each.
 // INVARIANT: it reports and judges nothing: it exits 0 after its rounds (1 for a bad argument, 2 where a load
 //            did not build or a run was refused); each round runs every configuration once, in an order drawn
 //            anew, each on threads of its own; a run the system or a job refuses is named, counted and left
-//            out, and the rounds go on; every round prints its 1-minute load, every part but "costs", which
-//            has one thread, where its threads ran, and each run's line in the JSON file, written out once a
-//            round, holds both and the clock of the caller's core.
+//            out, and the rounds go on; but blocks that are far behind end the whole program (status 4, or 3
+//            for one without an end: tests/cpp/run_guard.hpp), and what needs more threads than a program
+//            may have in real time is not run; every round prints its 1-minute load, every part but "costs",
+//            which has one thread, where its threads ran, and each run's line in the JSON file, written out
+//            once a round, holds both and the clock of the caller's core.
 // ENFORCED:  test: ctest's bdsm_threads_smoke runs "--smoke" on every platform, so the tool keeps building
-// and
-//            running; review: its numbers are report only, so check_counters.py and bench/compare.py never
-//            see them (bdsm_bench holds the single-threaded entries they check).
-// SEE:       crew.hpp (the participants: the pool, the caller, the workgroups), loads.hpp (what they run),
-//            joins.hpp, unit_costs.hpp, phases.hpp, machine.hpp; ADR-0003 3.6 and 3.7 (the prototypes'
-//            numbers these replace), 8 (deadline and CPU); PROGRESS.md's P3.6 entry (the numbers, with their
-//            loads); tests/cpp/{pool_bench.cpp, workgroup_bench.cpp} (the pools and the workgroups alone).
+//            and running; review: its numbers are report only, so check_counters.py and bench/compare.py
+//            never see them (bdsm_bench holds the single-threaded entries they check).
+// SEE:       crew.hpp (the participants: the pools, the caller, the workgroups), loads.hpp (what they run),
+//            joins.hpp, unit_costs.hpp, phases.hpp, board.hpp, live_piano.hpp, machine.hpp; ADR-0003 3.6 and
+//            3.7 (the prototypes' numbers these replace), 8 (deadline and CPU); PROGRESS.md's P3.6 entry (the
+//            numbers, with their loads); tests/cpp/{pool_bench.cpp, workgroup_bench.cpp} (the pools and the
+//            workgroups alone).
 //
 // How a number is made. A run is one configuration: a load, a count of participants, what the workers are in
 // (crew.hpp's Arm). It makes a new pool and a new caller, paces blocks of 128 samples at 48 kHz through them,
@@ -56,12 +60,26 @@
 // and e(P), the work at one participant over the work at P. The two counter reads a unit are in its times:
 // the probed sample's time stands beside them, and "scaling" gives the plain one's.
 //
+// "board": board.hpp's live board of the real one's size. First its passes alone, by the caller (0 workers)
+// and by 1 to 4 workers of a second pool: microseconds from a pass's opening to its end, over its four
+// samples. Then plays of the board with a stand-in for the strings and for the threads that share the samples
+// with the caller: a block's time over its samples; the caller's time at the start of a block of four
+// samples, where it waits if a pass is late; the share of the passes' units that it had to do itself; and how
+// often the second pool had a group of cores to itself. All of it with the passes one block ahead and with
+// two. --beside,
+// --visits and --ahead choose the second pool's workers, the strings' part of a sample and the look-ahead.
+//
+// "live": live_piano.hpp's piano in real plays, on every pair of groups that --strings and --beside name, the
+// strings' threads and the board's workers: a block's time over its samples, of all blocks and of an attack's
+// (kAttackBlocks), and how often the board's group had cores to itself. --plays names the plays
+// (loads.hpp's kPianoPlays; "typical" and "dense" need --midi).
+//
 // Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
 // "key_beside_key" for the job of two clusters; and the piano itself, "piano:rest", ":ring", ":chord",
 // ":pedal", ":all", ":typical" and ":dense" (loads.hpp's kPianoPlays; the last two read T19's MIDI files,
-// from the folder that --midi names), or "piano_whole:..." with its board in one piece. No list has the
-// piano in it: it is asked for by name.
+// from the folder that --midi names), or "piano_whole:..." with its board in one piece, or "piano_blocks:..."
+// with its strings in blocks of 16 samples (ADR-0017). No list has the piano in it: it is asked for by name.
 
 #include <algorithm>
 #include <array>
@@ -71,6 +89,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -78,8 +97,10 @@
 
 #include "bdsm/config.hpp"
 
+#include "bdsm_threads/board.hpp"
 #include "bdsm_threads/crew.hpp"
 #include "bdsm_threads/joins.hpp"
+#include "bdsm_threads/live_piano.hpp"
 #include "bdsm_threads/loads.hpp"
 #include "bdsm_threads/machine.hpp"
 #include "bdsm_threads/phases.hpp"
@@ -106,17 +127,22 @@ struct Settings {
   std::vector<std::string> loads;        ///< scaling's, worst's and phases'; empty: each one's own list
   std::vector<std::string> cost_scenes;  ///< costs'; empty: its own list
   /// scaling's, joins' and phases' (0: the serial step, scaling's alone)
-  std::vector<int> participants{0, 1, 2, 3, 4, 5, 6, 7, 8};
-  std::vector<int> worst_participants{4, 8};  ///< worst's (0: the serial step)
-  std::vector<Arm> arms;                      ///< the workers' workgroups, in the order printed
-  int rounds = 5;                             ///< rounds of scaling, joins and phases
-  int blocks = 150;                           ///< blocks per run of scaling, joins and phases: 0.4 s
-  int worst_rounds = 3;                       ///< rounds of worst
-  int worst_blocks = 1500;                    ///< blocks per run of worst
-  int cost_jobs = 1500;                       ///< jobs of costs per scene
-  std::uint64_t seed = 1;                     ///< the rounds' orders
-  bool single = false;                        ///< the loads in float (ADR-0003 3.6's tables are float's)
-  std::FILE* json = nullptr;                  ///< one line per run, or null
+  std::vector<int> participants{0, 1, 2, 3, 4, 5, 6};
+  std::vector<int> worst_participants{4, 6};  ///< worst's (0: the serial step)
+  std::vector<int> beside{0, 1, 2, 3, 4};     ///< board's and live's: workers of the second pool
+  std::vector<int> strings{1, 4};             ///< live's: the threads that share a sample
+  std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's
+  std::vector<int> visits{3, 6};  ///< board's: the strings' visits, us a sample
+  std::vector<int> ahead{1, 2};   ///< board's and live's: how many blocks the passes run ahead
+  std::vector<Arm> arms;          ///< the workers' workgroups, in the order printed
+  int rounds = 5;                 ///< rounds of scaling, joins and phases
+  int blocks = 150;               ///< blocks per run of scaling, joins and phases: 0.4 s
+  int worst_rounds = 3;           ///< rounds of worst
+  int worst_blocks = 1500;        ///< blocks per run of worst
+  int cost_jobs = 1500;           ///< jobs of costs per scene
+  std::uint64_t seed = 1;         ///< the rounds' orders
+  bool single = false;            ///< the loads in float (ADR-0003 3.6's tables are float's)
+  std::FILE* json = nullptr;      ///< one line per run, or null
 };
 
 /// scaling's loads: the piano's strings with the board whole and split, the wired strings (the bridge's
@@ -243,6 +269,20 @@ std::string row_name(const std::string& load, const char* what) { return load + 
 // Runs
 // ===========================================================================================================
 
+/// Whether a run of `participants` threads and `beside` further workers may be made here (Crew::fits); a
+/// word, once for each such pair, if not.
+bool may_run(int participants, int beside = 0) {
+  if (Crew::fits(participants, beside)) return true;
+  static std::set<std::pair<int, int>> told;
+  if (told.insert({participants, beside}).second) {
+    std::fprintf(stderr,
+                 "bdsm_threads: runs of %d threads are left out: more than this machine has CPUs, or fast "
+                 "cores to spare, or than a program may have in real time (tests/cpp/run_guard.hpp)\n",
+                 participants + beside);
+  }
+  return false;
+}
+
 /// Every configuration of `loads` at `participants`: one arm where there are workers, else none.
 std::vector<Config> configurations(const std::vector<std::string>& loads,
                                    const std::vector<int>& participants, const std::vector<Arm>& arms) {
@@ -253,7 +293,7 @@ std::vector<Config> configurations(const std::vector<std::string>& loads,
         out.push_back({l, p, Arm::none});
         continue;
       }
-      if (p > cores().topology().usable_cpus) continue;  // a pure spin on fewer cores would not end
+      if (!may_run(p)) continue;
       for (const Arm a : arms) out.push_back({l, p, a});
     }
   return out;
@@ -628,7 +668,9 @@ bool phases(const Settings& s, Loads& loads) {
     std::fprintf(stderr, "bdsm_threads: phases needs a number of participants above 0\n");
     return false;
   }
-  const int most = std::min(participants.back(), cores().topology().usable_cpus);
+  int most = 1;  // the most of them that may run here
+  for (const int p : participants)
+    if (may_run(p)) most = std::max(most, p);
   if (!probes_keep_the_bits<T>("proxy_8_pedal", most) || !probes_keep_the_bits<T>("wired_key", most))
     return false;
   std::vector<Config> configs = configurations(names, participants, s.arms);
@@ -762,6 +804,197 @@ bool costs(const Settings& s) {
   return true;
 }
 
+/// "board" (the file comment), with the passes `ahead` blocks ahead. False where the board did not build or a
+/// run was refused.
+bool board(const Settings& s, int ahead) {
+  BoardLoad l(ahead);
+  if (!l.ready()) {
+    std::fprintf(stderr, "bdsm_threads: the live board did not build\n");
+    return false;
+  }
+  using Play = BoardLoad::Play;
+  std::vector<Play> plays;
+  for (const int w : s.beside)
+    if (may_run(1, w)) plays.push_back({w, 0.0, true});
+  for (const int w : s.beside)
+    for (const int us : s.visits)
+      if (may_run(1, w)) plays.push_back({w, static_cast<double>(us), false});
+  struct Row {
+    std::vector<double> pass, edge, block, apart, mhz;
+    std::int64_t units = 0, left = 0;
+  };
+  std::map<Play, Row> rows;
+  int refused = 0;
+  std::mt19937_64 rng(s.seed + 5);
+  std::printf("\nboard, looking %d of its blocks ahead: %d rounds of %zu runs, %d blocks each\n", ahead,
+              s.rounds, plays.size(), s.blocks);
+  for (int r = 0; r < s.rounds; ++r) {
+    std::shuffle(plays.begin(), plays.end(), rng);
+    const double load_start = load_1m();
+    for (const Play& p : plays) {
+      BlockLog log;
+      BoardLoad::Times times;
+      times.reserve(static_cast<std::size_t>(s.blocks) * kBlock / bdsm::LiveBody::kSamples);
+      const double load = load_1m();
+      const Config c{"board", 1, p.beside > 0 ? s.arms.front() : Arm::none};
+      Crew crew(1, kPeriodS, c.arm, p.beside);
+      bool ok = crew.ready() && l.bind(crew, p);
+      ok = ok && crew.run(s.blocks, [&](int b) { return l.block(crew, p, kBlock, b >= 0, times); }, log);
+      l.unbind();
+      if (!ok) {
+        complain(c, crew);
+        ++refused;
+        continue;
+      }
+      Row& row = rows[p];
+      const auto append = [](std::vector<double>& to, const std::vector<double>& from, double over) {
+        for (const double x : from) to.push_back(x / over);
+      };
+      append(row.pass, times.pass_us, bdsm::LiveBody::kSamples);
+      append(row.edge, times.edge_us, 1.0);
+      append(row.block, log.block_us, kBlock);
+      row.units += times.units, row.left += times.left;
+      row.apart.push_back(log.apart), row.mhz.push_back(log.mhz());
+      if (s.json != nullptr) {
+        json_run(s.json, "board", c, r, load, crew.realtime(), log);
+        std::fprintf(s.json,
+                     ",\"ahead\":%d,\"beside\":%d,\"visits_us\":%g,\"alone\":%s,\"apart\":%.4g,"
+                     "\"units\":%lld,\"left\":%lld",
+                     ahead, p.beside, p.visits_us, p.alone ? "true" : "false", log.apart,
+                     static_cast<long long>(times.units), static_cast<long long>(times.left));
+        json_quantiles(s.json, "pass_us", times.pass_us);
+        json_quantiles(s.json, "edge_us", times.edge_us);
+        json_quantiles(s.json, "block_us", log.block_us);
+        std::fprintf(s.json, "}\n");
+      }
+    }
+    round_done(s, r, s.rounds, load_start);
+  }
+  std::printf("\nthe passes alone, microseconds a sample\n%-8s %8s %8s %8s %8s %6s\n", "workers", "lowest",
+              "p50", "p99", "longest", "MHz");
+  for (const auto& [p, row] : rows)
+    if (p.alone)
+      std::printf("%-8d %8.2f %8.2f %8.2f %8.2f %6.0f\n", p.beside, quantile(row.pass, 0.0),
+                  quantile(row.pass, 0.5), quantile(row.pass, 0.99), quantile(row.pass, 1.0),
+                  median(row.mhz));
+  std::printf(
+      "\nplays: the second pool's workers, the strings' visits; a block over its samples; the caller at the\n"
+      "start of four samples; the passes' units left to it; the second pool apart\n"
+      "%7s %6s   %7s %7s %7s   %7s %7s %7s   %6s %6s %6s\n",
+      "workers", "visits", "p50", "p99", "longest", "p50", "p99", "longest", "left", "apart", "MHz");
+  for (const auto& [p, row] : rows) {
+    if (p.alone) continue;
+    std::printf(
+        "%7d %6.0f   %7.2f %7.2f %7.2f   %7.2f %7.2f %7.2f   %5.1f%% %5.0f%% %6.0f\n", p.beside, p.visits_us,
+        quantile(row.block, 0.5), quantile(row.block, 0.99), quantile(row.block, 1.0),
+        quantile(row.edge, 0.5), quantile(row.edge, 0.99), quantile(row.edge, 1.0),
+        100.0 * static_cast<double>(row.left) / static_cast<double>(std::max<std::int64_t>(row.units, 1)),
+        100.0 * median(row.apart), median(row.mhz));
+  }
+  return ended("board", refused);
+}
+
+/// "live" (the file comment), with the passes `ahead` blocks ahead. False where the piano or a play was not
+/// built or a run was refused.
+bool live(const Settings& s, int ahead) {
+  LivePianoLoad piano(ahead);
+  if (!piano.ready()) {
+    std::fprintf(stderr, "bdsm_threads: the live piano did not build\n");
+    return false;
+  }
+  // 1. The runs: every play with every pair of groups that the machine has cores for. A group for the board
+  //    has two workers at least: one alone takes longer for a pass than there is.
+  struct Run {
+    std::string name;
+    LivePianoLoad::Threads threads;
+    [[nodiscard]] auto operator<=>(const Run&) const = default;
+  };
+  std::vector<Run> runs;
+  for (const std::string& name : s.plays) {
+    const auto play = std::find_if(std::begin(kPianoPlays), std::end(kPianoPlays),
+                                   [&](const PianoPlay& x) { return x.name == name; });
+    if (play == std::end(kPianoPlays) || !PianoMessages(*play).ready()) {
+      std::fprintf(stderr, "bdsm_threads: no play \"%s\", or no file for it\n", name.c_str());
+      return false;
+    }
+    for (const int strings : s.strings)
+      for (const int beside : s.beside)
+        if (strings >= 1 && strings <= LivePianoLoad::kMostStrings && beside < LivePianoLoad::kMostBoard &&
+            beside != 1 && may_run(strings, beside))
+          runs.push_back({name, {strings, beside}});
+  }
+  // 2. The rounds.
+  struct Row {
+    std::vector<double> block, attack, apart, mhz;
+  };
+  std::map<Run, Row> rows;
+  int refused = 0;
+  std::mt19937_64 rng(s.seed + 6);
+  std::printf("\nlive, the board's passes %d of its blocks ahead: %d rounds of %zu runs, %d blocks each\n",
+              ahead, s.rounds, runs.size(), s.blocks);
+  for (int r = 0; r < s.rounds; ++r) {
+    std::shuffle(runs.begin(), runs.end(), rng);
+    const double load_start = load_1m();
+    for (const Run& x : runs) {
+      PianoMessages messages(*std::find_if(std::begin(kPianoPlays), std::end(kPianoPlays),
+                                           [&](const PianoPlay& p) { return p.name == x.name; }));
+      const double load = load_1m();
+      const Config c{"live:" + x.name, x.threads.strings,
+                     x.threads.strings > 1 || x.threads.beside > 0 ? s.arms.front() : Arm::none};
+      Crew crew(x.threads.strings, kPeriodS, c.arm, x.threads.beside);
+      BlockLog log;
+      std::vector<double> attack;
+      attack.reserve(static_cast<std::size_t>(s.blocks));
+      std::vector<char> in_attack(static_cast<std::size_t>(s.blocks), 0);
+      int since_strike = kAttackBlocks;
+      bool ok = crew.ready() && piano.bind(crew, x.threads);
+      ok = ok && crew.run(
+                     s.blocks,
+                     [&](int b) {
+                       bool struck = false;
+                       if (!piano.block(crew, messages, kBlock, struck)) return false;
+                       since_strike = struck ? 0 : since_strike + 1;
+                       if (b >= 0) in_attack[static_cast<std::size_t>(b)] = since_strike < kAttackBlocks;
+                       return true;
+                     },
+                     log);
+      piano.unbind();
+      if (!ok) {
+        complain(c, crew);
+        ++refused;
+        continue;
+      }
+      Row& row = rows[x];
+      for (std::size_t b = 0; b < log.block_us.size(); ++b) {
+        const double us = log.block_us[b] / kBlock;
+        row.block.push_back(us);
+        if (in_attack[b] != 0) row.attack.push_back(us), attack.push_back(us);
+      }
+      row.apart.push_back(log.apart), row.mhz.push_back(log.mhz());
+      if (s.json != nullptr) {
+        json_run(s.json, "live", c, r, load, crew.realtime(), log);
+        std::fprintf(s.json, ",\"ahead\":%d,\"beside\":%d,\"apart\":%.4g", ahead, x.threads.beside,
+                     log.apart);
+        json_quantiles(s.json, "block_us", log.block_us);
+        json_quantiles(s.json, "attack_us", attack);
+        std::fprintf(s.json, "}\n");
+      }
+    }
+    round_done(s, r, s.rounds, load_start);
+  }
+  // 3. The table.
+  std::printf(
+      "\na block over its samples, microseconds: of all blocks, and of an attack's; the board's group apart\n"
+      "%-10s %7s %5s   %7s %7s %7s   %7s %7s %7s   %6s %6s\n",
+      "play", "strings", "board", "p50", "p99", "longest", "p50", "p99", "longest", "apart", "MHz");
+  for (const auto& [x, row] : rows)
+    std::printf("%-10s %7d %5d   %7.2f %7.2f %7.2f   %7.2f %7.2f %7.2f   %5.0f%% %6.0f\n", x.name.c_str(),
+                x.threads.strings, x.threads.beside, quantile(row.block, 0.5), quantile(row.block, 0.99),
+                quantile(row.block, 1.0), quantile(row.attack, 0.5), quantile(row.attack, 0.99),
+                quantile(row.attack, 1.0), 100.0 * median(row.apart), median(row.mhz));
+  return ended("live", refused);
+}
+
 // ===========================================================================================================
 // The command line
 // ===========================================================================================================
@@ -769,14 +1002,17 @@ bool costs(const Settings& s) {
 void usage() {
   std::fprintf(
       stderr,
-      "usage: bdsm_threads [--smoke] [--parts scaling,worst,joins,costs,phases] [--loads NAME,...]\n"
+      "usage: bdsm_threads [--smoke] [--parts scaling,worst,joins,costs,phases,board,live]\n"
+      "                  [--loads NAME,...]\n"
       "                  [--participants 0,1,...] [--worst-participants 4,8] [--arms own,none,host]\n"
       "                  [--rounds N] [--blocks N] [--worst-rounds N] [--worst-blocks N]\n"
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
-      "                  [--midi FOLDER]\n"
+      "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
+      "                  [--strings 1,4] [--plays rest,ring,chord,ten]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
-      "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece).\n");
+      "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
+      "piano_blocks: for its strings in blocks).\n");
 }
 
 /// The comma-separated parts of `list`.
@@ -806,11 +1042,15 @@ bool parse(int argc, char** argv, Settings& s) {
     if (a == "--smoke") {
       // One tiny run of each part: a cluster scene, an assembly, the job of two clusters and the piano, at
       // one and two participants (one where there is no second core).
-      s.parts = {"scaling", "worst", "joins", "costs", "phases"};
+      s.parts = {"scaling", "worst", "joins", "costs", "phases", "board", "live"};
       s.loads = {"proxy_8_pedal", "wired_key", "key_beside_key", "piano:pedal"};
+      s.plays = {"ten"};
       s.cost_scenes = {"proxy_8_pedal"};
       s.participants = {0, 1, 2};
       s.worst_participants = {2};
+      s.beside = {0, 1};
+      s.visits = {1};
+      s.ahead = {2};
       s.rounds = s.worst_rounds = 1;
       s.blocks = s.worst_blocks = 2;
       s.cost_jobs = 2;
@@ -834,15 +1074,27 @@ bool parse(int argc, char** argv, Settings& s) {
     } else if (a == "--parts") {
       s.parts = split(v);
       for (const std::string& p : s.parts)
-        if (p != "scaling" && p != "worst" && p != "joins" && p != "costs" && p != "phases") return false;
+        if (p != "scaling" && p != "worst" && p != "joins" && p != "costs" && p != "phases" && p != "board" &&
+            p != "live")
+          return false;
     } else if (a == "--loads") {
       s.loads = split(v);
+    } else if (a == "--plays") {
+      s.plays = split(v);
     } else if (a == "--cost-scenes") {
       s.cost_scenes = split(v);
     } else if (a == "--participants") {
       if (!numbers(v, 0, s.participants)) return false;
     } else if (a == "--worst-participants") {
       if (!numbers(v, 0, s.worst_participants)) return false;
+    } else if (a == "--beside") {
+      if (!numbers(v, 0, s.beside)) return false;
+    } else if (a == "--strings") {
+      if (!numbers(v, 1, s.strings)) return false;
+    } else if (a == "--visits") {
+      if (!numbers(v, 0, s.visits)) return false;
+    } else if (a == "--ahead") {
+      if (!numbers(v, 1, s.ahead)) return false;
     } else if (a == "--arms") {
       s.arms.clear();
       for (const std::string& x : split(v)) {
@@ -877,6 +1129,7 @@ int main(int argc, char** argv) {
     usage();
     return 1;
   }
+  bdsmtest::one_program_at_a_time("bdsm_threads");
   std::printf(
       "bdsm_threads: the job path on several cores, report only; %s; %s; the counter's step %.3f us\n",
       s.single ? "float" : "double", cores().text().c_str(), stopwatch().resolution_us());
@@ -893,6 +1146,10 @@ int main(int argc, char** argv) {
   if (asked("joins")) ok = (s.single ? joins<float>(s) : joins<double>(s)) && ok;
   if (asked("costs")) ok = (s.single ? costs<float>(s) : costs<double>(s)) && ok;
   if (asked("phases")) ok = (s.single ? phases<float>(s, loads) : phases<double>(s, loads)) && ok;
+  for (const int ahead : s.ahead)
+    if (asked("board")) ok = board(s, ahead) && ok;
+  for (const int ahead : s.ahead)
+    if (asked("live")) ok = live(s, ahead) && ok;
   if (s.json != nullptr) std::fclose(s.json);
   return ok ? 0 : 2;
 }

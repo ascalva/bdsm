@@ -179,6 +179,104 @@
                   }
                 }
               },
+              "tuning": {
+                "type": "object",
+                "description": "How the strings are tuned (ADR-0013). Without this block they keep the tensions of the model's tables: equal temperament, A4 at 440 Hz, octaves of exactly 2:1. With it every string gets the tension that its key's pitch asks for; an empty one, {}, is what a tuner does by default: equal temperament, with the octaves stretched as these strings want them. A key left without a pitch does not play.",
+                "additionalProperties": false,
+                "properties": {
+                  "a4_hz": {
+                    "type": "number",
+                    "minimum": 380.0,
+                    "maximum": 480.0,
+                    "default": 440.0,
+                    "description": "The pitch of A4 [Hz], before the stretch, which leaves A4 where it is. Beside a scale it is read only when it is given: a scale by itself has its first note on middle C at 261.63 Hz. Not beside a key_map, which brings its own."
+                  },
+                  "temperament": {
+                    "enum": [
+                      "equal",
+                      "pythagorean",
+                      "quarter_comma_meantone",
+                      "werckmeister_iii",
+                      "kirnberger_ii",
+                      "kirnberger_iii",
+                      "vallotti",
+                      "young_ii"
+                    ],
+                    "default": "equal",
+                    "description": "How twelve notes divide the octave: alike (equal), by pure fifths (pythagorean), by pure major thirds (quarter_comma_meantone), or in one of five ways in which every key can be played and each has its own color. Not beside a scale or a key_map."
+                  },
+                  "tonic": {
+                    "enum": ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"],
+                    "default": "C",
+                    "description": "The note from which a temperament is laid out, or on which a scale begins. Equal temperament sounds alike from each. Not beside a key_map."
+                  },
+                  "scale": {
+                    "type": "object",
+                    "description": "A scale in Scala's format (.scl) in place of a temperament, with up to 2048 notes and any period. Without a key_map each key plays its next note.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "file": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The path of the file, from the folder of this scene."
+                      },
+                      "text": {
+                        "type": "string",
+                        "description": "The text of such a file itself, at most 1000000 bytes."
+                      }
+                    },
+                    "minProperties": 1,
+                    "maxProperties": 1
+                  },
+                  "key_map": {
+                    "type": "object",
+                    "description": "A keyboard map in Scala's format (.kbm): which key plays which note of the scale, which keys play nothing, and the pitch of one key. Without a scale it maps twelve equal steps.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "file": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The path of the file, from the folder of this scene."
+                      },
+                      "text": {
+                        "type": "string",
+                        "description": "The text of such a file itself, at most 1000000 bytes."
+                      }
+                    },
+                    "minProperties": 1,
+                    "maxProperties": 1
+                  },
+                  "stretch": {
+                    "type": "number",
+                    "minimum": 0.0,
+                    "maximum": 2.0,
+                    "default": 1.0,
+                    "description": "How much wider than 2:1 the octaves are: 1 as much as the partials of these strings ask for (A0 27 cents down, C8 29 up), 0 not at all, 2 twice as much."
+                  },
+                  "octaves": {
+                    "enum": ["heard", "2:1", "4:2", "6:3", "8:4"],
+                    "default": "heard",
+                    "description": "Which partials of its two notes an octave is tuned by: all that one hears, each by its weight, or one pair. The higher the pair, the wider the octave."
+                  },
+                  "key_cents": {
+                    "type": "object",
+                    "description": "Offsets of single keys [cents], by MIDI note (\"60\", 21-108), on top of all the others.",
+                    "propertyNames": {
+                      "pattern": "^(2[1-9]|[3-9][0-9]|10[0-8])$(?!\n)"
+                    },
+                    "additionalProperties": {
+                      "type": "number",
+                      "minimum": -1200.0,
+                      "maximum": 1200.0
+                    }
+                  },
+                  "keep_strings": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Pull these strings to their pitches however far these lie. Without it, pitches more than 300 cents from those that the strings are made for are refused."
+                  }
+                }
+              },
               "touch": {
                 "type": "object",
                 "description": "Touch curve (B4, TouchCurve): u = min(1, (128 vel + CC88) / (127 x 128)), v = v_min (v_max / v_min)^(u^gamma).",

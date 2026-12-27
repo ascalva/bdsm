@@ -326,6 +326,17 @@ double string_tension_for_f0(const StringPhysics& s, double f0_hz) noexcept;
 /// Tension that tunes the stiff string's first partial to f1_hz with the given geometry:
 /// T = mu (2 L f1)^2 - K, or the rod's root. Not positive when bending alone puts f_1 at or above f1_hz.
 double string_tension_for_f1(const StringPhysics& s, double f1_hz) noexcept;
+/// Tension that tunes partial n (1-based) to f_hz: T = mu (2 L f / n)^2 - K n^2, or the rod's root.
+///
+/// string_tension_for_f1 is n = 1. The bending's share grows as n^2, so for a high partial of a short string
+/// no tension is low enough (on the default piano partial 8 at eight times the pitch, from G#7 up): what
+/// comes back is then not positive, or NaN, and the caller has to refuse it. Test: test_tuning.cpp's "a
+/// chosen partial of the lone string lies where it was asked for, in every tuning".
+double string_tension_for_partial(const StringPhysics& s, int n, double f_hz) noexcept;
+/// How sharp partial n is against n times the first [cent]: 1200 log2(f_n / (n f_1)); by the formula 600
+/// log2((1 + B n^2) / (1 + B)). This is what beats in an octave of 2:1, and what a tuner stretches it for
+/// (control/tuning.hpp). NaN for a partial that the string has not got.
+double string_partial_cents(const StringPhysics& s, int n) noexcept;
 /// Linear density that tunes the stiff string's first partial to f1_hz at its tension
 /// (sizes a bass winding): mu = (T + K) / (2 L f1)^2. By the formula, also for a rod, whose first partial
 /// then lies some cents from f1_hz.
@@ -337,6 +348,14 @@ double string_mu_for_f1(const StringPhysics& s, double f1_hz) noexcept;
 /// rod gets the tension of the moved partial (string_tension_for_f1). Test: "stiff-string tuning helpers put
 /// the first partial exactly where asked" (within 1e-9 cent).
 StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept;
+/// The least strength of music wire of a diameter [Pa], by the standard ASTM A228: 2300 MPa at 0.7 mm down to
+/// 2000 at 1.6, which is where a piano's wires lie; beyond both, the end's own. From published tables, not
+/// from the standard itself (ADR-0013 14).
+double wire_strength_pa(double diameter_m) noexcept;
+/// The share of its wire's least strength that a string's tension takes: the stress in the core, T / (pi d^2
+/// / 4), over wire_strength_pa(d). A winding carries nothing. At 1 a real wire may break; the engine's does
+/// not. Test: test_tuning.cpp's "how much of their strength the wires carry".
+double string_strength_share(const StringPhysics& s) noexcept;
 /// True when every field is finite (max_freq_hz may be +inf) and in its physical range:
 /// L, T, mu and max_freq_hz > 0; d, density, E, winding mass, b1 and b2 >= 0; max_modes >= 1. With loss_law
 /// on also the density and loss_q > 0 and loss_bending, loss_winding and loss_ends_m_n >= 0. A rod needs d,

@@ -4,11 +4,11 @@
 #            file (section 1; section 7 for Python), and a doc on every type and function of the
 #            core, the pools, the plug-in and the tools (sections 4, 5 and 7).
 # INVARIANT: a file that lacks one of them is named with the line, and fails, unless
-#            docs/undocumented_files.txt has it; against a base commit that list gains no entry,
-#            no file on it gets worse, and a file that is complete does not stay on it; a file that
-#            cannot be read fails; it only reads (git and the files).
+#            docs/undocumented_files.txt has it; against a base commit that list gains no entry and
+#            no file on it gets worse; a file that cannot be read fails; it only reads (git and the
+#            files), but for --prune, which writes the list.
 # ENFORCED:  test: tests/python/test_docs_lint.py (each kind of declaration with and without its
-#            doc, each fault of a header, the list's three rules, and the repository itself).
+#            doc, each fault of a header, the list's two rules, and the repository itself).
 # SEE:       docs/CODE-DOCS.md 1, 4, 5, 7 and 10; docs_check.py, whose lexer this reads C++ with (it
 #            proves the other half: that a change of documentation changes no code).
 """Every source file has its header block, and every type and function its doc.
@@ -49,12 +49,16 @@ Most files are older than these rules. docs/undocumented_files.txt names those t
 yet, and a file on it passes. The list may only get shorter: with --base REF, as CI runs it,
 
 1. it has no entry that it did not have at REF;
-2. no file on it has more faults than it had at REF, so what is added to an old file is documented;
-3. a file on it that has no fault left is a fault itself: its line goes, in the same commit.
+2. no file on it has more faults than it had at REF, so what is added to an old file is documented,
+   and a complete file that is still on the list stays complete.
 
---all reads the files on the list like any other, and so shows what is still to do in them. --prune
-takes the lines out that rule 3 names. It also settles a merge conflict in the list: take either
-side whole, then prune it.
+--prune takes out the lines of files that are complete or gone; the last line of the output counts
+them. Such a line is no fault, because nobody could be blamed for it: when one pull request
+completes a file and another one brings the list, each is right by itself, and main would fail as
+soon as both are merged. --prune also settles a merge conflict in the list: take either side whole,
+then prune it.
+
+--all reads the files on the list like any other, and so shows what is still to do in them.
 
 How C++ is read
 ---------------
@@ -628,17 +632,11 @@ def _faults_of_the_list(
 ) -> list[Report]:
     """What is wrong with the list of old files (overview, "The list of old files"). listed is the
     list as it is now, faults what every file read has, ref the commit to compare with, if any."""
-    out = []
-    for path, line in listed.items():
-        if not Path(path).exists():
-            out.append(Report(OLD_FILES, Fault(line, f"{path} is not there: take the line out")))
-        elif path in faults and not faults[path]:
-            what = f"{path} has all its docs now: take the line out"
-            out.append(Report(OLD_FILES, Fault(line, what)))
     before = _at_commit(ref, OLD_FILES) if ref else None
     if ref is None or before is None:  # no commit to compare with, or the list is new
-        return out
+        return []
     listed_before = old_files(before)
+    out = []
     for path, line in listed.items():
         if path not in listed_before:
             what = f"{path} is new on the list: write its docs instead"
@@ -693,6 +691,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.prune and old.exists():
             old.write_text(prune(old.read_text(), faults))
         listed = old_files(old.read_text()) if old.exists() else {}
+        # What --prune would take out. Unknown with a PATH: the other files are not read then.
+        finished = 0 if args.paths else sum(not faults.get(path) for path in listed)
         reports = _faults_of_the_list(listed, faults, args.base)
     except UsageError as error:
         print(f"docs_lint.py: {error}", file=sys.stderr)
@@ -703,9 +703,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             reports += [Report(path, fault) for fault in found]
     print(*reports, sep="\n", end="\n" if reports else "")
     in_files = len({r.path for r in reports})
+    to_prune = f", {finished} of them finished (--prune takes them out)" if finished else ""
     print(
         f"docs_lint: {len(faults)} files read: {len(reports)} faults in {in_files} files; "
-        f"{len(listed)} files on the list of old ones"
+        f"{len(listed)} files on the list of old ones{to_prune}"
     )
     return 1 if reports else 0
 

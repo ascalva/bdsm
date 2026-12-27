@@ -12,12 +12,14 @@
 //            nothing; every number of the tables is worked out with 32 digits and rounded once; the kernels
 //            never allocate, lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_block_dampers.cpp ("a damped block is the string's own small steps", against the
-//            step in 32 digits; "the same bits at width 1"); static: the static_asserts on B, P and W, and
-//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+//            step in 32 digits; "the same bits at width 1"), and test_block_key.cpp for three places at once;
+//            static: the static_asserts on B, P and W, and BDSM_NONBLOCKING, by -Werror=function-effects in
+//            the tests wherever the compiler has it.
 // SEE:       ADR-0017 A.2 (a damper in a block), A.3 (the rounding); block_kernels.hpp (a free string's
 //            blocks, whose ideas and words are used here: head, tail, slow partials, chunks);
-//            junctions/block_damper.hpp (who finds the pushes of a damper's felt); junctions/substep.hpp
-//            (small steps inside a sample, and the levers); cb_string.hpp (a string between its fixed ends).
+//            junctions/block_damper.hpp and junctions/block_key.hpp (who find the pushes of a damper's felt
+//            and of a hammer's); junctions/substep.hpp (small steps inside a sample, and the levers);
+//            cb_string.hpp (a string between its fixed ends).
 //
 // The question. A damper's felt pulls at all partials of its string at once, and it pulls as hard as the
 // string moves there, in every small step. So the partials no longer run ahead by themselves: each step needs
@@ -118,8 +120,8 @@
 // The number of small steps is an argument and not part of the type: the loop over them costs nothing beside
 // what it does.
 //
-// Not here: the pushes themselves (block_damper.hpp for a felt that rests on the string; a hammer comes with
-// ADR-0017's step 6b); the bridge; free strings, which need one step a sample and half the work.
+// Not here: the pushes themselves (block_damper.hpp for a damper that rests on the string, block_key.hpp for
+// a hammer that strikes it); the bridge; free strings, which need one step a sample and half the work.
 
 #include <array>
 #include <cstddef>
@@ -230,24 +232,29 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
 /// Results that a short sum forms at once.
 inline constexpr int kSumBlock = 8;
 
-/// Which row a short sum reads for place p and source q. Of a table that is the same both ways, one row for
-/// each pair of places (touch_pair):
+// Which row a short sum reads for place p and source q: four small types, of which it takes one.
+
+/// Of a table that is the same both ways, with one row for each pair of places (touch_pair).
 struct RowByPair {
+  /// The row of p and q.
   static constexpr int of(int p, int q) noexcept BDSM_NONBLOCKING {
     return p < q ? touch_pair(p, q) : touch_pair(q, p);
   }
 };
-/// of a table with a row for each place and each of Q sources, place by place:
+/// Of a table with a row for each place and each of Q sources, place by place.
 template <int Q>
 struct RowBySquare {
+  /// The row of p and q.
   static constexpr int of(int p, int q) noexcept BDSM_NONBLOCKING { return p * Q + q; }
 };
-/// of one with a row for each place, for the one source that there is:
+/// Of one with a row for each place, for the one source that there is.
 struct RowByPlace {
+  /// The row of p.
   static constexpr int of(int p, int /*q*/) noexcept BDSM_NONBLOCKING { return p; }
 };
-/// and of one with a row for each source, for the one place.
+/// Of one with a row for each source, for the one place.
 struct RowBySource {
+  /// The row of q.
   static constexpr int of(int /*p*/, int q) noexcept BDSM_NONBLOCKING { return q; }
 };
 
@@ -308,12 +315,13 @@ void short_sums(const TimeRows& answers, int shift, int lag, const double* BDSM_
 
 namespace detail {
 
-/// The head of `chunks` chunks of one kind (Slow: by differences) from c on. flows [(F + 1) P kSumLanes]:
-/// each place's speed at every small step's edge, step by step, in the lanes of a sum; gains [B kSumLanes]:
-/// the push on the row in every sample. Both are added to. Returns where the next chunk begins.
+/// The head of `chunks` chunks of one kind (Slow: by differences) from c on, each `size` doubles long.
+/// flows [(F + 1) P kSumLanes]: each place's speed at every small step's edge, step by step, in the lanes of
+/// a sum; gains [B kSumLanes]: the push on the row in every sample. Both are added to. Returns where the next
+/// chunk begins.
 template <int B, int P, bool Slow, int W>
-BDSM_ALWAYS_INLINE const double* touch_head_chunks(const double* BDSM_RESTRICT c, int chunks, int steps,
-                                                   double* BDSM_RESTRICT flows,
+BDSM_ALWAYS_INLINE const double* touch_head_chunks(const double* BDSM_RESTRICT c, int size, int chunks,
+                                                   int steps, double* BDSM_RESTRICT flows,
                                                    double* BDSM_RESTRICT gains) noexcept BDSM_NONBLOCKING {
   using V = simd::vec<double, W>;
   constexpr int J = kBlockLanes / W;
@@ -328,7 +336,7 @@ BDSM_ALWAYS_INLINE const double* touch_head_chunks(const double* BDSM_RESTRICT c
       simd::store(sum + part * W, y);
     }
   };
-  for (int k = 0; k < chunks; ++k, c += touch_chunk(P)) {
+  for (int k = 0; k < chunks; ++k, c += size) {
     const auto column = [c](int which, int j) noexcept BDSM_NONBLOCKING {
       return V::load(lanes<W>(c, which, j));
     };
@@ -377,16 +385,16 @@ BDSM_ALWAYS_INLINE const double* touch_head_chunks(const double* BDSM_RESTRICT c
   return c;
 }
 
-/// The tail of `chunks` chunks of one kind from c on: `pushes` [P rows of `stride`] in every small step,
-/// `moves` [B] of the row in every sample. Returns where the next chunk begins.
+/// The tail of `chunks` chunks of one kind from c on, each `size` doubles long: `pushes` [P rows of `stride`]
+/// in every small step, `moves` [B] of the row in every sample. Returns where the next chunk begins.
 template <int B, int P, bool Slow, int W>
-BDSM_ALWAYS_INLINE double* touch_tail_chunks(double* BDSM_RESTRICT c, int chunks, int steps,
+BDSM_ALWAYS_INLINE double* touch_tail_chunks(double* BDSM_RESTRICT c, int size, int chunks, int steps,
                                              const double* BDSM_RESTRICT moves,
                                              const double* BDSM_RESTRICT pushes,
                                              std::size_t stride) noexcept BDSM_NONBLOCKING {
   using V = simd::vec<double, W>;
   constexpr int J = kBlockLanes / W;
-  for (int k = 0; k < chunks; ++k, c += touch_chunk(P)) {
+  for (int k = 0; k < chunks; ++k, c += size) {
     const auto column = [c](int which, int j) noexcept BDSM_NONBLOCKING {
       return V::load(lanes<W>(c, which, j));
     };
@@ -409,9 +417,8 @@ BDSM_ALWAYS_INLINE double* touch_tail_chunks(double* BDSM_RESTRICT c, int chunks
       for (int q = 1; q < P; ++q) in = simd::fmadd(at[q][j], push[q], in);
       return in;
     };
-    // 1. The running numbers through the block, small step by small step. The first one of every sample but
-    // the
-    //    first begins with the jump between the two samples.
+    // 1. The running numbers through the block, small step by small step. The first one of every sample
+    //    begins with the jump between two samples, but for the block's first sample.
     const double* e = pushes;
     for (int m = 0; m < B; ++m) {
       const V jump = V::broadcast(m > 0 ? moves[m - 1] + moves[m] : 0.0);
@@ -467,27 +474,30 @@ BDSM_ALWAYS_INLINE double* touch_tail_chunks(double* BDSM_RESTRICT c, int chunks
 ///
 /// table: `chunks` chunks of columns (TouchColumn), the first `slow` of them by differences; steps: K, 1 to
 /// kMaxTouchSteps; moves [B]: the changes of the row's speed [m/s]; pushes: P rows of K B [N], `stride`
-/// doubles apart. Out of line, as block_tail. Audio thread; one thread at a time per table.
+/// doubles apart. `places`: how many the table was made for, P at least; the pass takes its first P, and the
+/// others must have no push in this block. Out of line, as block_tail. Audio thread; one thread at a time per
+/// table.
 template <int B, int P, int W = simd::chunk_width<double, kBlockLanes>()>
 BDSM_NOINLINE void touch_tail(double* BDSM_RESTRICT table, int chunks, int slow, int steps,
                               const double* BDSM_RESTRICT moves, const double* BDSM_RESTRICT pushes,
-                              std::size_t stride) noexcept BDSM_NONBLOCKING {
+                              std::size_t stride, int places = P) noexcept BDSM_NONBLOCKING {
   static_assert(B == 8 || B == 16, "a block is half a control tick or a quarter of one");
   static_assert(P >= 1 && P <= kMaxTouchPlaces);
-  double* rest = detail::touch_tail_chunks<B, P, true, W>(table, slow, steps, moves, pushes, stride);
-  detail::touch_tail_chunks<B, P, false, W>(rest, chunks - slow, steps, moves, pushes, stride);
+  const int size = touch_chunk(places);
+  double* rest = detail::touch_tail_chunks<B, P, true, W>(table, size, slow, steps, moves, pushes, stride);
+  detail::touch_tail_chunks<B, P, false, W>(rest, size, chunks - slow, steps, moves, pushes, stride);
 }
 
 /// A touched string's head: what its P places hear and what it pushes on its row in the block to come, if
 /// nothing acts on it and the row's speed stays.
 ///
 /// flows: P rows of K B + 1, `stride` doubles apart, each place's speed as seen from the string's end at the
-/// small steps' edges [m/s], overwritten; pushes [B]: added to [N]. The table as for touch_tail; the state is
-/// only read. Audio thread.
+/// small steps' edges [m/s], overwritten; pushes [B]: added to [N]. The table and `places` as for touch_tail;
+/// the state is only read. Audio thread.
 template <int B, int P, int W = simd::chunk_width<double, kSumLanes>()>
 BDSM_NOINLINE void touch_head(const double* BDSM_RESTRICT table, int chunks, int slow, int steps,
-                              double* BDSM_RESTRICT flows, std::size_t stride,
-                              double* BDSM_RESTRICT pushes) noexcept BDSM_NONBLOCKING {
+                              double* BDSM_RESTRICT flows, std::size_t stride, double* BDSM_RESTRICT pushes,
+                              int places = P) noexcept BDSM_NONBLOCKING {
   static_assert(B == 8 || B == 16, "a block is half a control tick or a quarter of one");
   static_assert(P >= 1 && P <= kMaxTouchPlaces);
   static_assert(W <= kSumLanes);
@@ -496,8 +506,9 @@ BDSM_NOINLINE void touch_head(const double* BDSM_RESTRICT table, int chunks, int
   alignas(kCacheLine) double gain[B * kSumLanes] = {};
   const int edges = B * steps + 1;
   for (int i = 0; i < edges * P * kSumLanes; ++i) flow[i] = 0.0;
-  const double* rest = detail::touch_head_chunks<B, P, true, W>(table, slow, steps, flow, gain);
-  detail::touch_head_chunks<B, P, false, W>(rest, chunks - slow, steps, flow, gain);
+  const int size = touch_chunk(places);
+  const double* rest = detail::touch_head_chunks<B, P, true, W>(table, size, slow, steps, flow, gain);
+  detail::touch_head_chunks<B, P, false, W>(rest, size, chunks - slow, steps, flow, gain);
   // 2. Over the lanes.
   for (int i = 0; i < edges; ++i)
     for (int q = 0; q < P; ++q) {

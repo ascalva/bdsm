@@ -187,6 +187,7 @@ TEST_CASE("the sustain position is one-pole smoothed (10 ms) and sampled per tic
     INFO("tick " << T);
     CHECK(std::fabs(f.pedal_position[0] - expect) <= 1e-15);
     CHECK(f.pedal_lift[0] == bdsm::LiftCurve{}.lift(f.pedal_position[0]));
+    CHECK(f.pedal_goal[0] == 1.0);  // from the first tick on, long before the first damper moves
     CHECK(f.engagement[0] == 1.0 - f.pedal_lift[0]);
     if (static_cast<double>(T - 64) >= bdsm::ControlLayer::kSettledTimeConstants * tau)
       CHECK(f.pedal_position[0] == 1.0);
@@ -196,6 +197,7 @@ TEST_CASE("the sustain position is one-pole smoothed (10 ms) and sampled per tic
   for (std::int64_t T = 30016; T < 32000; T += 64) {
     const double expect = std::exp(-static_cast<double>(T - 30005) / tau);
     CHECK(std::fabs(r.frame_at(T).pedal_position[0] - expect) <= 1e-15);
+    CHECK(r.frame_at(T).pedal_goal[0] == 0.0);
   }
 }
 

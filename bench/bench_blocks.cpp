@@ -1,28 +1,42 @@
-// -- Benchmarks / Strings in blocks: free strings and damped ones, 8 or 16 samples in one visit ----------
+// -- Benchmarks / Strings in blocks: free ones, damped ones and struck ones, 8 or 16 samples in one visit ---
 // OBJECT:    what the piano's free strings cost on one thread: by the engine's present kernels, which visit
-//            every partial in every sample, and by the block kernels, which visit it once in B samples; and
-//            what its strings cost in blocks with their dampers on them, at rest and under a moving pedal.
+//            every partial in every sample, and by the block kernels, which visit it once in B samples; what
+//            its strings cost in blocks with their dampers on them, at rest, by the free string's partials
+//            and by their own, and under a moving pedal; and what ten keys cost while their hammers are at
+//            the strings.
 // INVARIANT: both forms move the same partials of the same strings, all of them ringing; the counters are
 //            taken over the samples moved, so entries of different block lengths can be compared.
 // ENFORCED:  structural (one Strings builds both forms); the times are held by nothing: compare.py sets
 //            them against baseline.json, and only reports unless BDSM_BENCH_STRICT=1.
 // SEE:       resonators/block_kernels.hpp (the block kernels, and why the visits are what costs);
 //            resonators/block_tables.hpp; resonators/string_layout.hpp (the present kernels' runs);
-//            junctions/block_damper.hpp, resonators/block_touch.hpp (strings under a damper); ADR-0017 2
-//            and 5.2 (where the time goes, and what was expected).
+//            junctions/block_damper.hpp, resonators/block_touch.hpp (strings under a damper);
+//            resonators/own_partials.hpp (the same by their own partials);
+//            junctions/block_key.hpp (struck keys); bench_piano.cpp (BM_PianoBlows, the same blows by the
+//            engine's present step in the whole piano); ADR-0017 2 and 5.2 (where the time goes, and what was
+//            expected).
 //
 //   BM_FreeStrings<sample_t>/s    the engine's present step: free_run and apply_run of a StringLayout,
 //                                 whose strings have the piano's three ports (hammer, damper, bridge end)
 //   BM_BlockStrings<B>/s          tail and head of a block of B samples in one visit, B = 8 and 16
 //
-//   BM_BlockDampers<B>/s          tail and head of a block of B samples of strings with a damper's felt of
-//   two
-//                                 points at rest on them, its pulls and what they push
+//   BM_BlockDampers<B>/s          tail and head of a block of B samples of strings on which a damper's felt
+//                                 rests with two points, its pulls and what they push
 //   BM_BlockPedal<B>/0            the same while every damper changes its strength at each control tick
+//   BM_BlockOwn<B>/s              strings on which a felt rests, by the partials that string and felt have
+//                                 together
+//   BM_OwnChange/w                all strings of the piano that have a damper from the free string's partials
+//                                 to their own (w = 0) and back (w = 1), once
+//   BM_OwnPartials                finding the own partials of C2 under its damper, at plan time
+//   BM_BlockKeys<B>/c/n           ten keys struck at full force, their dampers up, for the first n samples
+//                                 after the throw: the hammers' small steps and their strings' visits
 //
 //   s = 1    one string, C2, whose numbers stay in the processor's nearest memory
 //   s = 0    every string of the piano in both directions, some 20,000 partials: more than fit there, as in
 //            the piano
+//
+//   c = 0    C2 to C6; 1: G3 to E4, the dearest; 2: the ten highest; 3: the ten lowest (ten_keys.hpp)
+//   n = 128  while the felts press; n = 384, 8 ms, holds the hammers' flights back as well
 //
 // One iteration is 16 samples, or with dampers 32, from one control tick to the next. The free strings all
 // run at the host's rate here: a sub-stepped key that rests has a pass of its own today
@@ -32,11 +46,14 @@
 //
 // The counters. items_per_second counts partials moved by a sample. ns_per_partial is the time that a
 // partial takes per sample. core_share_48k is the share of a core that the entry needs in real time at
-// 48 kHz.
+// 48 kHz. Struck keys: us_a_sample, and laws, how often the felts' law is evaluated per felt that could press
+// and small step.
 //
 // Not here: the bridge, the board and the short sums that join the parts of a block (block_answer), which
-// belong to whoever solves the bridge: 32 rows of at most 15 products a sample.
+// belong to whoever solves the bridge: 32 rows of at most 15 products a sample. The struck keys' strings hang
+// on a bridge that stands still, which costs them the same as one that moves.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -46,15 +63,23 @@
 
 #include <benchmark/benchmark.h>
 
+#include "bdsm/assemblies/bridge.hpp"
 #include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/control/midi.hpp"
 #include "bdsm/junctions/block_damper.hpp"
+#include "bdsm/junctions/block_key.hpp"
+#include "bdsm/la/dd.hpp"
 #include "bdsm/resonators/block_tables.hpp"
+#include "bdsm/resonators/own_partials.hpp"
 #include "bdsm/resonators/string_layout.hpp"
 #include "bdsm/resonators/string_modes.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/denormal.hpp"
+
+#include "ten_keys.hpp"
 
 namespace {
 
@@ -284,5 +309,217 @@ void BM_BlockPedal(benchmark::State& state) {
 }
 BENCHMARK(BM_BlockPedal<8>)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockPedal<16>)->Arg(0)->Unit(benchmark::kMicrosecond);
+
+/// The damped strings again, each by its own partials as well; the two directions of motion share theirs.
+template <int B>
+struct OwnStrings : DampedStrings<B> {
+  explicit OwnStrings(bool one) : DampedStrings<B>(one) {
+    std::size_t bytes = 0, work = 0;
+    for (const auto& s : this->strings) {
+      bytes += bdsm::OwnPartials::required_bytes(s->block.partials()) +
+               bdsm::BlockOwnString<B>::required_bytes(s->block.partials());
+      work = std::max(work, bdsm::OwnPartials::scratch(s->block.partials()));
+    }
+    memory = std::make_unique<bdsm::HeapArena>(bytes);
+    std::vector<bdsm::la::Dd> scratch(work);
+    for (const auto& s : this->strings) {
+      const int n = s->block.partials();
+      const bool shared =
+          own.size() % 2 == 1 && bdsm::OwnPartials::same(this->strings[own.size() - 1]->block.touch_source(),
+                                                         s->block.touch_source());
+      if (!shared) {
+        shapes.push_back(std::make_unique<bdsm::OwnPartials>());
+        this->ok = this->ok && shapes.back()->init(*memory, n) == bdsm::Status::ok &&
+                   shapes.back()->build(s->block.touch_source(), s->full, scratch) == bdsm::Status::ok;
+      }
+      own.push_back(std::make_unique<bdsm::BlockOwnString<B>>());
+      this->ok = this->ok && own.back()->init(*memory, n) == bdsm::Status::ok &&
+                 own.back()->build(*shapes.back(), 1.0) == bdsm::Status::ok;
+      if (!this->ok) return;
+      own.back()->take(s->block, 0.0);
+    }
+  }
+  std::unique_ptr<bdsm::HeapArena> memory;                    ///< of the two below
+  std::vector<std::unique_ptr<bdsm::OwnPartials>> shapes;     ///< the own partials, for one string or two
+  std::vector<std::unique_ptr<bdsm::BlockOwnString<B>>> own;  ///< the strings by them
+};
+/// Dampers at rest on their strings, a control period of tails and next heads by the strings' own partials.
+template <int B>
+void BM_BlockOwn(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  OwnStrings<B> rig(state.range(0) == 1);
+  if (!rig.ok) {
+    state.SkipWithError("the strings were not built");
+    return;
+  }
+  const std::array<double, kSamples> d = moves();
+  std::vector<double> pushes(static_cast<std::size_t>(kRows * B), 0.0);
+  const std::size_t count_of = rig.own.size();
+  for (auto _ : state) {
+    for (int m = 0; m < bdsm::kControlPeriod; m += B)
+      for (std::size_t i = 0; i < count_of; ++i) {
+        rig.own[i]->tail(&d[static_cast<std::size_t>(m % kSamples)]);
+        rig.own[i]->head(0.0, &pushes[(i * kRows / count_of) * B]);
+      }
+    benchmark::DoNotOptimize(pushes.data());
+    benchmark::ClobberMemory();
+  }
+  count(state, rig.partials, bdsm::kControlPeriod);
+}
+BENCHMARK(BM_BlockOwn<8>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockOwn<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+/// Every damped string of the piano over to its own partials, or back.
+void BM_OwnChange(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  OwnStrings<16> rig(false);
+  if (!rig.ok) {
+    state.SkipWithError("the strings were not built");
+    return;
+  }
+  const bool back = state.range(0) == 1;
+  for (auto _ : state) {
+    for (std::size_t i = 0; i < rig.own.size(); ++i)
+      if (back)
+        rig.own[i]->give(rig.strings[i]->block, 0.0);
+      else
+        rig.own[i]->take(rig.strings[i]->block, 0.0);
+    benchmark::ClobberMemory();
+  }
+  state.counters["us_a_string"] =
+      benchmark::Counter(static_cast<double>(state.iterations()) * static_cast<double>(rig.own.size()) * 1e-6,
+                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+}
+BENCHMARK(BM_OwnChange)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+/// The plan-time work for one string, C2's, of 97 partials.
+void BM_OwnPartials(benchmark::State& state) {
+  DampedStrings<16> rig(true);
+  if (!rig.ok) {
+    state.SkipWithError("the string was not built");
+    return;
+  }
+  const auto& s = *rig.strings[0];
+  bdsm::HeapArena arena(bdsm::OwnPartials::required_bytes(s.block.partials()));
+  bdsm::OwnPartials shape;
+  std::vector<bdsm::la::Dd> scratch(bdsm::OwnPartials::scratch(s.block.partials()));
+  bool ok = shape.init(arena, s.block.partials()) == bdsm::Status::ok;
+  for (auto _ : state) ok = shape.build(s.block.touch_source(), s.full, scratch) == bdsm::Status::ok && ok;
+  if (!ok) state.SkipWithError("the own partials were not found");
+  state.counters["partials"] = s.block.partials();
+}
+BENCHMARK(BM_OwnPartials)->Unit(benchmark::kMillisecond);
+
+/// Ten keys of the piano whose strings and hammers go in blocks, each by itself, on rows that stand still.
+template <int B>
+struct StruckKeys {
+  static constexpr std::size_t kKeys = 10;
+  using Key = bdsm::BlockKey<B>;
+
+  explicit StruckKeys(const std::array<int, kKeys>& notes) {
+    // 1. A piano of these keys, which has their strings and hammers as the engine builds them.
+    const auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
+    for (auto& key : spec->keys) key.present = false;
+    for (const int note : notes) spec->keys[note - bdsm::PianoSpec::kLowestNote].present = true;
+    speed = spec->control.params.touch.speed_mps(bdsm::velocity14(127));
+    home = std::make_unique<bdsm::HeapArena>(bdsm::Piano<double>::required_bytes(*spec));
+    piano = std::make_unique<bdsm::Piano<double>>();
+    ok = piano->init(*home, *spec) == bdsm::Status::ok;
+    // 2. Each in blocks.
+    for (std::size_t i = 0; ok && i < kKeys; ++i)
+      ok = build(keys[i], arenas[i], spec->keys[notes[i] - bdsm::PianoSpec::kLowestNote].key,
+                 notes[i] - bdsm::PianoSpec::kLowestNote);
+  }
+  /// One key as the piano wires it: its two directions of motion on the rows 0 and 1.
+  bool build(Key& key, std::unique_ptr<bdsm::HeapArena>& arena, const bdsm::StringKeySpec& spec, int k) {
+    typename Key::Size size;
+    size.felts = spec.unison;
+    size.steps = spec.substeps > 1 ? spec.substeps : 1;
+    size.points = piano->string(k, 0, 0).dashpot_points();
+    const bdsm::HammerPush push = bdsm::hammer_push(spec.hammer.horizontal_fraction);
+    std::vector<typename Key::template Unison<double>> strings;
+    for (int c = 0; c < size.felts; ++c) {
+      auto& u = strings.emplace_back();
+      u.string = {&piano->string(k, c, 0), &piano->string(k, c, 1)};
+      u.row = {0, 1};
+      u.share = {-push.vertical, -push.horizontal};
+      for (std::size_t t = 0; t < 2; ++t)
+        partials += size.partials[2 * static_cast<std::size_t>(c) + t] = u.string[t]->bank().modes();
+    }
+    felts_and_steps += size.felts * size.steps;
+    arena = std::make_unique<bdsm::HeapArena>(Key::required_bytes(size));
+    key.follow(0, still.data()), key.follow(1, still.data());
+    return key.init(*arena, size) == bdsm::Status::ok &&
+           key.build(std::span<const typename Key::template Unison<double>>(strings), 0,
+                     spec.hammer.felt_law(), piano->hammer(k).y0(0), 1.0 / kFs) == bdsm::Status::ok;
+  }
+  /// Strings at rest, a block open, the hammers a thirtieth of a millimeter and more away.
+  void rest() {
+    const std::array<double, bdsm::kMaxHammerFelts * 2> none{};
+    for (Key& key : keys) {
+      for (int s = 0; s < key.strings(); ++s) {
+        auto& x = key.string(s / 2, s % 2);
+        for (int n = 0; n < x.partials(); ++n) x.set_state(n, 0.0, 0.0);
+      }
+      key.enter(none.data(), none.data(), none.data());
+    }
+  }
+  /// The throw and the `samples` after it. Returns something that depends on all of it.
+  double blow(int samples) {
+    double pushed = 0.0;
+    for (Key& key : keys) key.strike(speed);
+    for (int m = 0; m < samples; ++m) {
+      const int at = m % B;
+      for (Key& key : keys) key.before(at);
+      for (Key& key : keys) pushed += key.push(0, at) + key.push(1, at);
+      for (Key& key : keys) key.after(at);
+      if (at < B - 1) continue;
+      for (Key& key : keys) key.close(), key.open(still.data());
+    }
+    return pushed;
+  }
+  [[nodiscard]] std::uint64_t evaluations() const {
+    std::uint64_t all = 0;
+    for (const Key& key : keys) all += key.evaluations();
+    return all;
+  }
+
+  std::unique_ptr<bdsm::HeapArena> home;
+  std::unique_ptr<bdsm::Piano<double>> piano;
+  std::array<std::unique_ptr<bdsm::HeapArena>, kKeys> arenas;
+  std::array<Key, kKeys> keys;
+  std::array<double, B> still{};  ///< the rows' moves: none
+  double speed = 0.0;             ///< of the hammers at full force [m/s]
+  int partials = 0;
+  int felts_and_steps = 0;  ///< felts times small steps a sample, over the ten keys
+  bool ok = false;          ///< everything was built
+};
+/// Ten hard blows, from the throw to n samples after it.
+template <int B>
+void BM_BlockKeys(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  StruckKeys<B> rig(bench::kTenKeys[static_cast<std::size_t>(state.range(0))]);
+  if (!rig.ok) {
+    state.SkipWithError("the keys were not built");
+    return;
+  }
+  const int samples = static_cast<int>(state.range(1));
+  std::uint64_t before = 0;
+  for (auto _ : state) {
+    state.PauseTiming();
+    rig.rest();
+    if (before == 0) before = rig.evaluations();
+    state.ResumeTiming();
+    double pushed = rig.blow(samples);
+    benchmark::DoNotOptimize(pushed);
+  }
+  count(state, rig.partials, samples);
+  const double all = static_cast<double>(state.iterations()) * samples;
+  state.counters["us_a_sample"] =
+      benchmark::Counter(all * 1e-6, benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+  state.counters["laws"] = static_cast<double>(rig.evaluations() - before) / all / rig.felts_and_steps;
+  for (const auto& key : rig.keys)
+    if (key.misses() != 0) state.SkipWithError("a hammer's forces were not found");
+}
+BENCHMARK(BM_BlockKeys<8>)->ArgsProduct({{0, 1, 2, 3}, {128}})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockKeys<16>)->ArgsProduct({{0, 1, 2, 3}, {128, 384}})->Unit(benchmark::kMicrosecond);
 
 }  // namespace

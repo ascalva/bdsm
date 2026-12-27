@@ -45,6 +45,24 @@ bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
 # Numbers with twice the digits (la/dd.hpp, header-only): the tables of strings that run in blocks.
 bdsm_add_test(test_dd test_dd.cpp)
 
+# The microphones (core/include/bdsm/output): the transform of eight signals (real_fft.hpp), how a response is cut
+# into layers of blocks (mic_plan.hpp), the way to a microphone that moves (gliding_delay.hpp, all three header-only),
+# and the filters (mic_filters.hpp) against the direct sum.
+bdsm_add_test(test_real_fft test_real_fft.cpp)
+bdsm_add_test(test_mic_plan test_mic_plan.cpp)
+bdsm_add_test(test_gliding_delay test_gliding_delay.cpp)
+bdsm_add_test(test_mic_filters test_mic_filters.cpp)
+# What makes the filters' tables for a new place (mic_builder.hpp), part by part: the loops (mic_kernels.hpp), the
+# straight ways to the board (mic_ways.hpp), the bands above 1.7 kHz (mic_band.hpp), the grids below (mic_low.hpp)
+# and the cut into parts (mic_tables.hpp); the whole of it is test_mic_builder, below.
+bdsm_add_test(test_mic_kernels test_mic_kernels.cpp)
+bdsm_add_test(test_mic_ways test_mic_ways.cpp)
+bdsm_add_test(test_mic_band test_mic_band.cpp)
+bdsm_add_test(test_mic_low test_mic_low.cpp)
+bdsm_add_test(test_mic_tables test_mic_tables.cpp)
+# How loud a microphone hears the piano, read from its table (mic_level.hpp).
+bdsm_add_test(test_mic_level test_mic_level.cpp)
+
 # The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
 # threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
@@ -62,6 +80,14 @@ function(bdsm_add_threaded_test name)
 endfunction()
 bdsm_add_threaded_test(test_executor test_executor.cpp)
 bdsm_add_threaded_test(test_protocol test_protocol.cpp)
+# The microphones' filters with the pieces of a round on three threads and a builder on another.
+bdsm_add_threaded_test(test_mic_filters_threads test_mic_filters_threads.cpp)
+# The builder of their tables, whose phases three threads share in one of its cases.
+bdsm_add_threaded_test(test_mic_builder test_mic_builder.cpp)
+# The box for the newest value (rt/newest.hpp), and what takes a hand's places from it and gives the filters their
+# tables (mic_placer.hpp): in one case each with several threads.
+bdsm_add_threaded_test(test_newest test_newest.cpp)
+bdsm_add_threaded_test(test_mic_placer test_mic_placer.cpp)
 
 # Tests of pools/ (bdsm::pools, header-only, outside the core). bdsm_test_executable's settings, with the
 # core linked once, through bdsm::pools: given directly as well, libbdsm_core.a lands twice on the link
@@ -84,8 +110,9 @@ catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 
 # The pools' platform parts (pools/include/bdsm/pools/{topology,thread_class,fork_guard}.hpp; the P6 plan,
 # P6.1): the topology's rules and fallbacks, the interactive class read back on the worker, the stack
-# touch, the scoped QoS, and the fork guard's epoch in forked children. The cases that create threads or
-# fork are in the tsan label, RUN_SERIAL; every case has a TIMEOUT. None spins, so none needs a watchdog.
+# touch, the scoped QoS, and the fork guard's epoch in forked children; and run_guard.hpp, which ends a program
+# of ours whose real-time threads are far behind. The cases that create threads or fork are in the tsan label,
+# RUN_SERIAL; every case has a TIMEOUT. None spins, so none needs a watchdog.
 bdsm_pools_test_executable(test_pool_platform test_pool_platform.cpp)
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
@@ -108,14 +135,15 @@ set_tests_properties(pool_facts_smoke PROPERTIES LABELS "tsan" TIMEOUT 120)
 # bdsm_pool_bench (pool_bench.cpp): the block pool's report-only numbers (the P6 plan, P6.1), in interleaved
 # rounds, run by hand. A tool, not a test: pool_bench_smoke runs its one tiny round (--smoke), so that it
 # keeps building and running in every configuration; in the tsan label and RUN_SERIAL (its workers spin),
-# with a TIMEOUT. Its job functions are nonblocking: -Wfunction-effects is an error here, as in the tests.
+# with a TIMEOUT; skipped where the machine was so late that the tool ended itself (status 4: run_guard.hpp). Its job
+# functions are nonblocking: -Wfunction-effects is an error here, as in the tests.
 add_executable(bdsm_pool_bench pool_bench.cpp)
 target_link_libraries(bdsm_pool_bench PRIVATE bdsm::pools bdsm_warnings)
 if(BDSM_HAS_WFUNCTION_EFFECTS)
   target_compile_options(bdsm_pool_bench PRIVATE -Werror=function-effects)
 endif()
 add_test(NAME pool_bench_smoke COMMAND bdsm_pool_bench --smoke)
-set_tests_properties(pool_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+set_tests_properties(pool_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE SKIP_RETURN_CODE 4 TIMEOUT 300)
 
 # The block pool (pools/include/bdsm/pools/block_pool.hpp: BlockPool<Wait, Holds> and OfflinePool; the P6
 # plan, P6.1) on the synthetic job, with its seams (block_pool_fixture.hpp): the serial twin's bits
@@ -135,10 +163,12 @@ catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # ports on macOS, SCHED_FIFO refused or matched on Linux) and RealtimePool<TimedSpin> (block_pool.hpp: the
 # class pending, matched, failed and unmatched; the budget; the block's stamps and participant 0's waits;
 # the stall detector and the adaptive cap on real blocks; the twin's bits; the probe from block one;
-# RealtimeSanitizer around a block function; W8's paced wake; the lifecycle fuzz); and the rules on
-# synthetic statistics (test_participation.cpp). As the block pool's: the threaded cases in the tsan label,
-# RUN_SERIAL, under the watchdog; every case with a TIMEOUT. "[fifo]" and "[class]" run again in CI's Linux
-# step that raises the real-time limit (the P6 plan's question 8(b)).
+# RealtimeSanitizer around a block function; W8's paced wake; the lifecycle fuzz; a block that does not end);
+# and the rules on synthetic statistics (test_participation.cpp), the late watch and the common pause among
+# them. As the block pool's: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog; every case
+# with a TIMEOUT.
+# "[fifo]" and "[class]" run again in CI's Linux step that raises the real-time limit (the P6 plan's question
+# 8(b)); "[.worst-case]", a real-time thread on every core, runs in CI's step on a Mac and nowhere else.
 bdsm_pools_test_executable(test_realtime_pool test_realtime_pool.cpp)
 target_link_libraries(test_realtime_pool PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_realtime_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
@@ -158,12 +188,21 @@ bdsm_pools_test_executable(test_engine_jobs test_engine_jobs.cpp)
 target_link_libraries(test_engine_jobs PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 
+# The piano behind the facade (core/include/bdsm/engine/grand_piano.hpp; ADR-0002's step A9) against the piano alone:
+# its samples, its levels, when it builds and when it keeps, its sleep. The cases with threads run it on both
+# pools, in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
+bdsm_pools_test_executable(test_grand_piano test_grand_piano.cpp)
+target_link_libraries(test_grand_piano PRIVATE bdsm_rt_probe)
+catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_grand_piano DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
 # A plug-in instance's threads, without a plug-in (plugin/common/{worker_pool,thread_settings}.hpp, which use
 # no JUCE; the P6 plan, P6.5): the settings and the plan they give, the caller's class read from outside
 # (pools' caller_class.hpp), the binary's pages (page_touch.hpp), and a WorkerPool with a stub piano or a
-# holdable instrument on it, prepared, played, watched, released and reported. So every C++ job runs them,
-# ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE. The cases
-# with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
+# holdable instrument on it, prepared, played, watched, late for good, released and reported. So every C++ job
+# runs them, ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE.
+# The cases with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
 # TIMEOUT. "[fifo]" runs again in CI's Linux step that raises the real-time limit.
 bdsm_pools_test_executable(test_worker_pool test_worker_pool.cpp)
 target_include_directories(test_worker_pool PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)
@@ -189,14 +228,15 @@ if(TARGET bdsm_pools_workgroups)
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
   # bdsm_workgroup_bench (workgroup_bench.cpp): what the workers' workgroup calls cost, report-only, run by
-  # hand; workgroup_bench_smoke runs one tiny round, so that it keeps building and running.
+  # hand; workgroup_bench_smoke runs one tiny round, so that it keeps building and running (skipped as the pool
+  # bench's).
   add_executable(bdsm_workgroup_bench workgroup_bench.cpp)
   target_link_libraries(bdsm_workgroup_bench PRIVATE bdsm::pools_workgroups bdsm_warnings)
   if(BDSM_HAS_WFUNCTION_EFFECTS)
     target_compile_options(bdsm_workgroup_bench PRIVATE -Werror=function-effects)
   endif()
   add_test(NAME workgroup_bench_smoke COMMAND bdsm_workgroup_bench --smoke)
-  set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
+  set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE SKIP_RETURN_CODE 4 TIMEOUT 120)
 endif()
 
 # The pools' lives at full length, for the nightly (the P6 plan, "CI with P6"): the cases above whose length
@@ -233,9 +273,9 @@ set_tests_properties(mutant_W7_compile PROPERTIES
 # straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
 # synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
 # case is in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), and a hang
-# ends in the watchdog's report well before the TIMEOUT. The range of participants is BDSM_P3_MAX_P:
-# by default 4 under ThreadSanitizer (CI's tsan runner has 4 vCPUs) and 8 elsewhere, never above the
-# cores for the spinning policies; scripts/ci_local.sh tsan sets 8.
+# ends in the watchdog's report well before the TIMEOUT. The range of participants is BDSM_P3_MAX_P: 4 if nobody
+# sets it, so that the suite is harmless by itself on anybody's Mac, never above the cores for the spinning
+# policies; CI and scripts/ci_local.sh tsan set 8, CI's tsan job 4 (its runner's vCPUs).
 bdsm_pools_test_executable(test_pool test_pool.cpp)
 target_link_libraries(test_pool PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_pool DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
@@ -376,9 +416,10 @@ if(BDSM_PYTHON3)
     bdsm_add_mutant(${m} test_block_pool.cpp)
   endforeach()
   # The real-time pool's (P6.2): W9 (a worker whose class failed admitted) of block_pool.hpp, W10 and W10b
-  # (the clamp without its 50 ms ceiling, without its 50 us floor) of thread_class.hpp, built from
-  # test_realtime_pool.cpp, whose cases tagged [W9] and [W10] must fail on them (scripts/mutants/run.sh).
-  foreach(m W9 W10 W10b)
+  # (the clamp without its 50 ms ceiling, without its 50 us floor) of thread_class.hpp and W18 (a worker's
+  # wait in a block that does not end, without its bound) of timed_spin.hpp, built from test_realtime_pool.cpp,
+  # whose cases tagged [W9], [W10] and [W18] must fail on them (scripts/mutants/run.sh).
+  foreach(m W9 W10 W10b W18)
     bdsm_add_mutant(${m} test_realtime_pool.cpp)
   endforeach()
   # W8, begin_block's wake outside RealtimeOff: RealtimeSanitizer reports its futex call on Linux, where it
@@ -534,9 +575,24 @@ bdsm_add_test(test_damper_pair test_damper_pair.cpp)
 # against the step in 32 digits, CBString and the whole piano.
 bdsm_add_test(test_block_strings test_block_strings.cpp)
 target_link_libraries(test_block_strings PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_block_strings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
 # The same with a damper on them (junctions/block_damper.hpp, resonators/block_touch.hpp; ADR-0017 A.2).
 bdsm_add_test(test_block_dampers test_block_dampers.cpp)
 target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_block_dampers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+# A string under a damper that rests, by the partials that both have together (resonators/own_partials.hpp;
+# ADR-0017 question 2 and LV7).
+bdsm_add_test(test_own_partials test_own_partials.cpp)
+target_link_libraries(test_own_partials PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_own_partials PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+target_compile_options(test_own_partials PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
+# Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
+# neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
+# rate are hidden: test_block_key "[.gate]".
+bdsm_test_executable(test_block_key test_block_key.cpp)
+target_include_directories(test_block_key PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_block_key PRIVATE bdsm_rt_probe)  # T5's hook
+catch_discover_tests(test_block_key DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 bdsm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.
@@ -658,6 +714,13 @@ set_tests_properties(substep_config_fuzz_full_pool PROPERTIES ENVIRONMENT "BDSM_
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 bdsm_add_test(test_control test_control.cpp)
 bdsm_add_test(test_control_layer test_control_layer.cpp)
+# Tuning (ADR-0013): the readers of Scala's texts (control/scale_files.hpp), which take what comes from outside,
+# and what a tuning makes of the keys and the strings (control/tuning.hpp, string_modes.hpp). The case of
+# damaged texts tries 20,000 of them here and twenty million in fuzz-full (50 s on an M2 Pro).
+bdsm_add_test(test_scale_files test_scale_files.cpp)
+bdsm_add_test(test_tuning test_tuning.cpp)
+add_test(NAME scale_files_fuzz_full COMMAND test_scale_files "texts damaged at random are read whole or refused whole")
+set_tests_properties(scale_files_fuzz_full PROPERTIES ENVIRONMENT "BDSM_TEXT_FUZZ=20000000" LABELS "fuzz-full" TIMEOUT 7200)
 bdsm_add_test(test_engine test_engine.cpp)
 bdsm_add_test(test_board_standin test_board_standin.cpp)
 bdsm_add_test(test_safety_limiter test_safety_limiter.cpp)
@@ -672,24 +735,70 @@ bdsm_add_test(test_treble_gate test_treble_gate.cpp)
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
 # parts on threads.
 bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
+# Products with symmetric matrices of which half is stored, shared out by strips (la/symmetric_strips.hpp,
+# header-only): what a push on the live board does some samples later. One case runs its strips on threads.
+bdsm_add_threaded_test(test_symmetric_strips test_symmetric_strips.cpp)
+# Products with a full matrix in strips, both ways (la/dense_strips.hpp): from the rows of the live board to
+# the strings' ends, and back.
+bdsm_add_test(test_dense_strips test_dense_strips.cpp)
+# The live board (ADR-0012): from its table to one sample rate (assemblies/live_board.hpp), and in blocks of four
+# samples, up to two blocks ahead (assemblies/live_blocks.hpp). One case of the second runs its pieces on
+# threads.
+bdsm_add_test(test_live_board test_live_board.cpp)
+bdsm_add_threaded_test(test_live_blocks test_live_blocks.cpp)
+# The whole live board under strings, solved in its rows (assemblies/live_body.hpp, with the keys' own modes,
+# assemblies/own_blocks.hpp), against the board written out. One case runs its pieces on threads.
+bdsm_add_threaded_test(test_live_body test_live_body.cpp)
+# Work that is due later, by a group of threads of its own (rt/ahead_job.hpp), and the live board's passes as
+# such work (assemblies/live_pass.hpp, live_ahead.hpp): on the test pool with its seeded disturbances (the probe's
+# shim), and on the engine's offline pool. RUN_SERIAL and in the tsan label, like the test pool's own cases.
+foreach(t test_ahead_job test_live_pass test_mic_rounds)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+endforeach()
 bdsm_add_test(test_high_band test_high_band.cpp)
 bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 bdsm_add_test(test_piano test_piano.cpp)
+bdsm_add_test(test_piano_tuning test_piano_tuning.cpp)
 # The piano on the full board: every string at a place of its own, held against the segments.
 bdsm_add_test(test_piano_full_board test_piano_full_board.cpp)
 # The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
 # compared by T21's records (so the t21 headers), and the binding. The threaded cases run the test pool (pools/,
 # the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
-bdsm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
-target_include_directories(test_piano_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_piano_jobs PRIVATE bdsm_rt_probe)
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
-catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+# The second is the piano on the live board (ADR-0012), in blocks: against itself sample by sample, and on two
+# groups of threads against one. Their jobs in blocks also run on threads that take turns (turns.hpp): a turn
+# needs a free core at once, so alone.
+foreach(t test_piano_jobs test_piano_live)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]~[turns]" PROPERTIES TIMEOUT 600)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[turns]" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
+endforeach()
+# The accuracy gate in it has the exact step's 32 digits, which the sanitizers' unoptimized build is slow with: see
+# test_cluster_blocks.
+target_compile_options(test_piano_live PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
+
+# What a listener is told of the live piano's bridges, and the microphones' filters (ADR-0007 13) that hear it, on
+# the threads that make the board's passes.
+bdsm_pools_test_executable(test_live_microphones test_live_microphones.cpp)
+target_include_directories(test_live_microphones PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_live_microphones PRIVATE bdsm_rt_probe)
+catch_discover_tests(test_live_microphones DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_live_microphones DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
 bdsm_add_test(test_piano_sleep test_piano_sleep.cpp)
+# And what a player may turn while it plays (A9), against a piano built with those numbers.
+bdsm_add_test(test_piano_turned test_piano_turned.cpp)
 bdsm_add_test(test_host_updates test_host_updates.cpp)
 bdsm_add_test(test_dampers test_dampers.cpp)
 bdsm_add_test(test_dampers_rt test_dampers_rt.cpp)
@@ -731,6 +840,22 @@ target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 bdsm_test_executable(test_gate test_gate.cpp)
 target_include_directories(test_gate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 catch_discover_tests(test_gate DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
+# Strings and bridge in blocks (junctions/cluster_blocks.hpp; ADR-0017's step 5) on pianos of seven keys, put
+# through the gate too. The whole piano's runs are hidden: test_cluster_blocks "[.gate]".
+bdsm_test_executable(test_cluster_blocks test_cluster_blocks.cpp)
+target_include_directories(test_cluster_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# The address sanitizer's build is not optimized, and the exact step's numbers of 32 digits are then so slow that
+# one case of this file took 16 minutes on an M2 Pro and ran out of its time on a CI runner. A little optimization
+# of this one file makes that 42 seconds; the sanitizers' checks stay. (The second option: with so little of it
+# clang does not unroll the loops that the kernels ask it to, and warns of each.)
+target_compile_options(test_cluster_blocks PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
+catch_discover_tests(test_cluster_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
+# Damped strings by their own partials in the piano (resonators/own_partials.hpp in cluster_blocks.hpp; ADR-0017's
+# question 2 and LV7). The whole piano's runs are hidden: test_own_in_blocks "[.gate]".
+bdsm_test_executable(test_own_in_blocks test_own_in_blocks.cpp)
+target_include_directories(test_own_in_blocks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_own_in_blocks PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # as the file before
+catch_discover_tests(test_own_in_blocks DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 900)
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),
@@ -830,11 +955,12 @@ foreach(prec double float)
                          LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
   endforeach()
   # P3's exit (P3.6): every scene's TSan cut at every P, policy and FP mode, in four parts a precision; only
-  # `ctest --preset exit-matrix` runs it.
+  # `ctest --preset exit-matrix` runs it. It wants eight threads, twice what the tests take by themselves.
   foreach(part 1 2 3 4)
     add_test(NAME T21_exit_${prec}_${part}
              COMMAND test_t21 "t21 exit: every scene\\, P\\, policy and FP mode\\, ${prec}")
-    set_tests_properties(T21_exit_${prec}_${part} PROPERTIES ENVIRONMENT "BDSM_T21_PART=${part}/4"
+    set_tests_properties(T21_exit_${prec}_${part} PROPERTIES
+                         ENVIRONMENT "BDSM_T21_MAX_P=8;BDSM_T21_PART=${part}/4"
                          LABELS "exit-matrix" RUN_SERIAL TRUE TIMEOUT 7200)
   endforeach()
 endforeach()
