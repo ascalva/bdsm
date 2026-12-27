@@ -229,8 +229,9 @@ class BlockBoard {
 
   /// The energy in the board at a block's start [J]: what the modes and the springs have, and what the
   /// resistances hold under forces that have become references. After kEnd and kFar; it goes through all
-  /// modes on this thread.
-  [[nodiscard]] double energy() const noexcept;
+  /// modes on this thread, a third of a millisecond for a grand's 8,000: for a look now and then whether all
+  /// is quiet.
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING;
 
  private:
   static constexpr int kGroup = LoopTable::kPointGroup;       ///< points that are handled together

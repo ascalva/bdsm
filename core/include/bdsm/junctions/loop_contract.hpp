@@ -178,7 +178,8 @@ inline constexpr int kLoopPhases = 3;  ///< how many of them there are
 ///                              kBegin, kPeek, kAgain and kFinish, arrays of steps; kLong is the step of
 ///                              kFar with the most work
 ///   free_moves(), moves(), forces()   a, d, e
-///   energy()                   what its modes and springs hold [J], between two blocks
+///   energy()                   one thread, between two blocks: what its modes and springs hold [J]. Now and
+///                              then the join asks it on the audio path, so it must do nothing but sums
 ///   clear()                    at rest, between two blocks; kFar has to run once after it
 template <class B>
 concept BoardInLoop = requires(B& b, const B& c, LoopDampers which, const double* x, const int* rows, int n,

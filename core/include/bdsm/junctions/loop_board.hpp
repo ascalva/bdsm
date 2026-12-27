@@ -115,8 +115,8 @@ class LoopBoard {
   /// The loop that the board closes from the next closing on. invalid_argument if it was not made; then the
   /// one before stays.
   Status use(LoopDampers which) noexcept BDSM_NONBLOCKING { return board_.use(loops_[at(which)]); }
-  /// What the modes and the springs hold [J].
-  [[nodiscard]] double energy() const noexcept { return board_.energy(); }
+  /// What the modes and the springs hold [J] (BlockBoard::energy()).
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING { return board_.energy(); }
   /// The board at rest. kFar has to run once before the next closing.
   void clear() noexcept BDSM_NONBLOCKING { board_.clear(); }
 

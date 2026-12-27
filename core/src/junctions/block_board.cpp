@@ -1067,7 +1067,7 @@ void BlockBoard<T>::gather(int first) noexcept BDSM_NONBLOCKING {
 ///
 /// where the first line is what it holds, and the second what is lost, which is never negative.
 template <class T>
-double BlockBoard<T>::energy() const noexcept {
+double BlockBoard<T>::energy() const noexcept BDSM_NONBLOCKING {
   if (!ready()) return 0.0;
   const double back = -0.5 * sample_s_, held = 0.5 * kBlock * sample_s_;
   double all = 0.0;
