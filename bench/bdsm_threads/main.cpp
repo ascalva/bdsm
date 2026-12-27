@@ -1,11 +1,12 @@
 // -- Bench / bdsm_threads: the job path on several cores, report only ---------------------------------------
 // OBJECT:    bdsm_threads, a tool that measures the engine's jobs on a real-time pool as a plug-in runs them
-//            (ADR-0003 7.5; the P3 plan, P3.6), in six parts: "scaling", a sample's time at 1 to 6
+//            (ADR-0003 7.5; the P3 plan, P3.6), in seven parts: "scaling", a sample's time at 1 to 6
 //            participants and on the serial step, for the loads of T21's library; "worst", the longest of
 //            many blocks as a share of their period, at 4 and 6; "joins", a job with next to no work, the
 //            wake of the workers and the last one's arrival; "costs", the plan's cost estimates against its
 //            units' times; and, asked for by name, "phases", where a sample's time goes, "board", the live
-//            board's passes on a group of threads of their own, and "live", the whole piano on that board.
+//            board's passes on a group of threads of their own, "live", the whole piano on that board, and
+//            "full", the whole piano on the full soundboard in blocks of 32 samples.
 //            It prints tables and, with --json, one line per run.
 //            "--smoke" makes one tiny run of each.
 // INVARIANT: it reports and judges nothing: it exits 0 after its rounds (1 for a bad argument, 2 where a load
@@ -20,10 +21,10 @@
 //            and running; review: its numbers are report only, so check_counters.py and bench/compare.py
 //            never see them (bdsm_bench holds the single-threaded entries they check).
 // SEE:       crew.hpp (the participants: the pools, the caller, the workgroups), loads.hpp (what they run),
-//            joins.hpp, unit_costs.hpp, phases.hpp, board.hpp, live_piano.hpp, machine.hpp; ADR-0003 3.6 and
-//            3.7 (the prototypes' numbers these replace), 8 (deadline and CPU); PROGRESS.md's P3.6 entry (the
-//            numbers, with their loads); tests/cpp/{pool_bench.cpp, workgroup_bench.cpp} (the pools and the
-//            workgroups alone).
+//            joins.hpp, unit_costs.hpp, phases.hpp, board.hpp, live_piano.hpp, full_piano.hpp, machine.hpp;
+//            ADR-0003 3.6 and 3.7 (the prototypes' numbers these replace), 8 (deadline and CPU);
+//            PROGRESS.md's P3.6 entry (the numbers, with their loads); tests/cpp/{pool_bench.cpp,
+//            workgroup_bench.cpp} (the pools and the workgroups alone).
 //
 // How a number is made. A run is one configuration: a load, a count of participants, what the workers are in
 // (crew.hpp's Arm). It makes a new pool and a new caller, paces blocks of 128 samples at 48 kHz through them,
@@ -74,6 +75,13 @@
 // (kAttackBlocks), and how often the board's group had cores to itself. --plays names the plays
 // (loads.hpp's kPianoPlays; "typical" and "dense" need --midi).
 //
+// "full": full_piano.hpp's piano in the same plays, on the one group of threads that --strings names, with
+// four microphones. --table gives it the real board's table for blocks; without one the board is made up.
+// --asks says which strings are asked in a block (loop_strings.hpp, "Who is asked"). Its time is the
+// caller's: it leaves a block when the sound is there that the host wants now, while the others finish what
+// is heard later, and a block that they do not finish in time makes the next one longer. A play may be any
+// performance here: a name that ends with ".mid" is a file in --midi's folder.
+//
 // Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
 // "key_beside_key" for the job of two clusters; and the piano itself, "piano:rest", ":ring", ":chord",
@@ -99,6 +107,7 @@
 
 #include "bdsm_threads/board.hpp"
 #include "bdsm_threads/crew.hpp"
+#include "bdsm_threads/full_piano.hpp"
 #include "bdsm_threads/joins.hpp"
 #include "bdsm_threads/live_piano.hpp"
 #include "bdsm_threads/loads.hpp"
@@ -130,8 +139,10 @@ struct Settings {
   std::vector<int> participants{0, 1, 2, 3, 4, 5, 6};
   std::vector<int> worst_participants{4, 6};  ///< worst's (0: the serial step)
   std::vector<int> beside{0, 1, 2, 3, 4};     ///< board's and live's: workers of the second pool
-  std::vector<int> strings{1, 4};             ///< live's: the threads that share a sample
-  std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's
+  std::vector<int> strings{1, 4};             ///< live's and full's: the threads that share a sample
+  std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's and full's
+  std::string table;              ///< full's: the board's table for blocks, a file; empty: made up
+  std::string asks = "all";       ///< full's: which strings are asked
   std::vector<int> visits{3, 6};  ///< board's: the strings' visits, us a sample
   std::vector<int> ahead{1, 2};   ///< board's and live's: how many blocks the passes run ahead
   std::vector<Arm> arms;          ///< the workers' workgroups, in the order printed
@@ -995,6 +1006,107 @@ bool live(const Settings& s, int ahead) {
   return ended("live", refused);
 }
 
+/// "full" (the file comment). False where the piano or a play was not built or a run was refused.
+bool full(const Settings& s) {
+  using Asks = bdsm::LoopStrings::Asks;
+  FullPianoLoad piano(s.table, s.asks == "quick" ? Asks::quick : s.asks == "held" ? Asks::held : Asks::all);
+  if (!piano.ready()) {
+    std::fprintf(stderr, "bdsm_threads: the full piano did not build\n");
+    return false;
+  }
+  // 1. The runs: every play on every number of threads that the machine has cores for.
+  struct Run {
+    std::string name;
+    int threads = 1;
+    [[nodiscard]] auto operator<=>(const Run&) const = default;
+  };
+  const auto play_of = [](const std::string& name) {
+    const auto* const known = std::find_if(std::begin(kPianoPlays), std::end(kPianoPlays),
+                                           [&](const PianoPlay& x) { return x.name == name; });
+    if (known != std::end(kPianoPlays)) return *known;
+    return PianoPlay{.name = name, .notes = {}, .pedal = false, .file = name.c_str()};
+  };
+  std::vector<Run> runs;
+  for (const std::string& name : s.plays) {
+    if (!PianoMessages(play_of(name)).ready()) {
+      std::fprintf(stderr, "bdsm_threads: no play \"%s\", or no file for it\n", name.c_str());
+      return false;
+    }
+    for (const int threads : s.strings)
+      if (threads >= 1 && threads <= FullPianoLoad::kMostThreads && may_run(threads, 0))
+        runs.push_back({name, threads});
+  }
+  // 2. The rounds.
+  struct Row {
+    std::vector<double> block, attack, mhz;
+    int late = 0, blocks = 0;
+  };
+  std::map<Run, Row> rows;
+  int refused = 0;
+  std::mt19937_64 rng(s.seed + 7);
+  std::printf("\nfull, on %s, asked: %s; %d rounds of %zu runs, %d blocks each\n", piano.text().c_str(),
+              s.asks.c_str(), s.rounds, runs.size(), s.blocks);
+  for (int r = 0; r < s.rounds; ++r) {
+    std::shuffle(runs.begin(), runs.end(), rng);
+    const double load_start = load_1m();
+    for (const Run& x : runs) {
+      PianoMessages messages(play_of(x.name));
+      const double load = load_1m();
+      const Config c{"full:" + x.name, x.threads, x.threads > 1 ? s.arms.front() : Arm::none};
+      Crew crew(x.threads, kPeriodS, c.arm);
+      BlockLog log;
+      std::vector<double> attack;
+      attack.reserve(static_cast<std::size_t>(s.blocks));
+      std::vector<char> in_attack(static_cast<std::size_t>(s.blocks), 0);
+      int since_strike = kAttackBlocks;
+      bool ok = crew.ready() && piano.bind(crew, x.threads);
+      ok = ok && crew.run(
+                     s.blocks,
+                     [&](int b) {
+                       bool struck = false;
+                       if (!piano.block(messages, kBlock, struck)) return false;
+                       since_strike = struck ? 0 : since_strike + 1;
+                       if (b >= 0) in_attack[static_cast<std::size_t>(b)] = since_strike < kAttackBlocks;
+                       return true;
+                     },
+                     log);
+      piano.unbind();
+      if (!ok) {
+        complain(c, crew);
+        ++refused;
+        continue;
+      }
+      Row& row = rows[x];
+      for (std::size_t b = 0; b < log.block_us.size(); ++b) {
+        const double us = log.block_us[b] / kBlock;
+        row.block.push_back(us);
+        row.late += log.block_us[b] > 1e6 * kPeriodS ? 1 : 0;
+        if (in_attack[b] != 0) row.attack.push_back(us), attack.push_back(us);
+      }
+      row.blocks += log.blocks;
+      row.mhz.push_back(log.mhz());
+      if (s.json != nullptr) {
+        json_run(s.json, "full", c, r, load, crew.realtime(), log);
+        json_quantiles(s.json, "block_us", log.block_us);
+        json_quantiles(s.json, "attack_us", attack);
+        std::fprintf(s.json, "}\n");
+      }
+    }
+    round_done(s, r, s.rounds, load_start);
+  }
+  // 3. The table.
+  std::printf(
+      "\na block over its samples, microseconds, of which there are %.2f: of all blocks, and of an attack's\n"
+      "%-14s %7s   %7s %7s %7s %7s   %7s %7s %7s   %12s %6s\n",
+      1e6 / kFs, "play", "threads", "p50", "p99", "p99.9", "longest", "p50", "p99", "longest", "late", "MHz");
+  for (const auto& [x, row] : rows)
+    std::printf("%-14s %7d   %7.2f %7.2f %7.2f %7.2f   %7.2f %7.2f %7.2f   %5d/%6d %6.0f\n", x.name.c_str(),
+                x.threads, quantile(row.block, 0.5), quantile(row.block, 0.99), quantile(row.block, 0.999),
+                quantile(row.block, 1.0), quantile(row.attack, 0.5), quantile(row.attack, 0.99),
+                quantile(row.attack, 1.0), row.late, row.blocks, median(row.mhz));
+  return ended("full", refused);
+}
+
 // ===========================================================================================================
 // The command line
 // ===========================================================================================================
@@ -1002,13 +1114,14 @@ bool live(const Settings& s, int ahead) {
 void usage() {
   std::fprintf(
       stderr,
-      "usage: bdsm_threads [--smoke] [--parts scaling,worst,joins,costs,phases,board,live]\n"
+      "usage: bdsm_threads [--smoke] [--parts scaling,worst,joins,costs,phases,board,live,full]\n"
       "                  [--loads NAME,...]\n"
       "                  [--participants 0,1,...] [--worst-participants 4,8] [--arms own,none,host]\n"
       "                  [--rounds N] [--blocks N] [--worst-rounds N] [--worst-blocks N]\n"
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
       "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
-      "                  [--strings 1,4] [--plays rest,ring,chord,ten]\n"
+      "                  [--strings 1,4] [--plays rest,ring,chord,ten] [--table FILE]\n"
+      "                  [--asks all|held|quick]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
       "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
@@ -1042,7 +1155,7 @@ bool parse(int argc, char** argv, Settings& s) {
     if (a == "--smoke") {
       // One tiny run of each part: a cluster scene, an assembly, the job of two clusters and the piano, at
       // one and two participants (one where there is no second core).
-      s.parts = {"scaling", "worst", "joins", "costs", "phases", "board", "live"};
+      s.parts = {"scaling", "worst", "joins", "costs", "phases", "board", "live", "full"};
       s.loads = {"proxy_8_pedal", "wired_key", "key_beside_key", "piano:pedal"};
       s.plays = {"ten"};
       s.cost_scenes = {"proxy_8_pedal"};
@@ -1075,7 +1188,7 @@ bool parse(int argc, char** argv, Settings& s) {
       s.parts = split(v);
       for (const std::string& p : s.parts)
         if (p != "scaling" && p != "worst" && p != "joins" && p != "costs" && p != "phases" && p != "board" &&
-            p != "live")
+            p != "live" && p != "full")
           return false;
     } else if (a == "--loads") {
       s.loads = split(v);
@@ -1106,6 +1219,11 @@ bool parse(int argc, char** argv, Settings& s) {
       s.seed = std::strtoull(v.c_str(), nullptr, 10);
     } else if (a == "--midi") {
       PianoFiles::folder = v;
+    } else if (a == "--table") {
+      s.table = v;
+    } else if (a == "--asks") {
+      if (v != "all" && v != "held" && v != "quick") return false;
+      s.asks = v;
     } else if (a == "--json") {
       s.json = std::fopen(v.c_str(), "w");
       if (s.json == nullptr) return false;
@@ -1150,6 +1268,7 @@ int main(int argc, char** argv) {
     if (asked("board")) ok = board(s, ahead) && ok;
   for (const int ahead : s.ahead)
     if (asked("live")) ok = live(s, ahead) && ok;
+  if (asked("full")) ok = full(s) && ok;
   if (s.json != nullptr) std::fclose(s.json);
   return ok ? 0 : 2;
 }
