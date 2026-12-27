@@ -481,7 +481,7 @@ template <int B, int P, int W = simd::chunk_width<double, kBlockLanes>()>
 BDSM_NOINLINE void touch_tail(double* BDSM_RESTRICT table, int chunks, int slow, int steps,
                               const double* BDSM_RESTRICT moves, const double* BDSM_RESTRICT pushes,
                               std::size_t stride, int places = P) noexcept BDSM_NONBLOCKING {
-  static_assert(B == 8 || B == 16, "a block is half a control tick or a quarter of one");
+  static_assert(block_size_ok(B), "a block is a control tick, a half or a quarter of one");
   static_assert(P >= 1 && P <= kMaxTouchPlaces);
   const int size = touch_chunk(places);
   double* rest = detail::touch_tail_chunks<B, P, true, W>(table, size, slow, steps, moves, pushes, stride);
@@ -498,7 +498,7 @@ template <int B, int P, int W = simd::chunk_width<double, kSumLanes>()>
 BDSM_NOINLINE void touch_head(const double* BDSM_RESTRICT table, int chunks, int slow, int steps,
                               double* BDSM_RESTRICT flows, std::size_t stride, double* BDSM_RESTRICT pushes,
                               int places = P) noexcept BDSM_NONBLOCKING {
-  static_assert(B == 8 || B == 16, "a block is half a control tick or a quarter of one");
+  static_assert(block_size_ok(B), "a block is a control tick, a half or a quarter of one");
   static_assert(P >= 1 && P <= kMaxTouchPlaces);
   static_assert(W <= kSumLanes);
   // 1. The sums in lanes, for the small steps that there are.

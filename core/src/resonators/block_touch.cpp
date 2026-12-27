@@ -1,7 +1,6 @@
 // -- Resonators / block touch: the numbers of a touched string's block, with 32 digits, rounded once --------
 // OBJECT:    make_touch_tables: from a bank's coefficients and the places' weights and levers the columns
-// that
-//            block_touch.hpp's passes read, and the short sums' rows.
+//            that block_touch.hpp's passes read, and the short sums' rows.
 // INVARIANT: every number is worked out in la::Dd and rounded to double once, at the end; places beyond
 //            the last partial stay zero.
 // ENFORCED:  test: test_block_dampers.cpp ("a damped block is the string's own small steps", every row of the
@@ -32,8 +31,10 @@ namespace {
 using la::Dd;
 using la::Dd2x2;
 
-/// Most small steps in a block of 16.
-constexpr std::size_t kMostSteps = 16 * static_cast<std::size_t>(kMaxTouchSteps);
+/// Samples in the longest block that tables are made for (block_size_ok).
+constexpr std::size_t kLongest = 32;
+/// Most small steps in it.
+constexpr std::size_t kMostSteps = kLongest * static_cast<std::size_t>(kMaxTouchSteps);
 
 /// A partial's place and speed, or a change of both.
 struct Pair {
@@ -51,7 +52,7 @@ struct Sums {
   std::array<std::array<Dd, kMostSteps>, kMaxTouchPlaces> moved{};
   /// What a push of 1 N at a place has given to the end, w sum_n M_n v_n / T, r small steps after it [N/N].
   std::array<std::array<Dd, kMostSteps>, kMaxTouchPlaces> given{};
-  std::array<Dd, 16> free{};
+  std::array<Dd, kLongest> free{};
 };
 
 }  // namespace
@@ -178,5 +179,6 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
 
 template int make_touch_tables<8>(const TouchSource&, std::span<double>, const TouchSums&) noexcept;
 template int make_touch_tables<16>(const TouchSource&, std::span<double>, const TouchSums&) noexcept;
+template int make_touch_tables<32>(const TouchSource&, std::span<double>, const TouchSums&) noexcept;
 
 }  // namespace bdsm
