@@ -88,11 +88,11 @@
 // samples. The memory, 67 MB, is on the heap, held by the instrument and freed when the next one is built or
 // the instrument goes.
 //
-// On the simplified board the dampers' strength is built in. A string under its resting damper goes by the
-// partials that the two have together, which are found for one strength (PianoSpec::own_partials_strength).
-// Which one that is the front end says before it prepares (use_dampers): the project's. Under any other, as
-// when a player turns the parameter, the dampers are computed: the same sound to its last digits, for three
-// times the work at each such string.
+// The dampers' strength is built in, on either board. A string under its resting damper goes by the partials
+// that the two have together, which are found for one strength (PianoSpec::own_partials_strength). Which one
+// that is the front end says before it prepares (use_dampers): the project's. Under any other, as when a
+// player turns the parameter, the dampers are computed: the same sound to its last digits, for three times
+// the work at each such string.
 //
 // Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
 // test may give another description, such as a piano of a few keys, which costs a fraction.
@@ -100,7 +100,7 @@
 // The live soundboard (ADR-0012). Given the table of one (use_live_board), the next prepare() builds the same
 // strings, hammers and case on it: a board with every mode of the computed one below 10 kHz, 1,972 for the
 // Steinway B's, and for each key a few that stand for what lies above. It is the same instrument to the host,
-// with four differences.
+// with three differences.
 //
 // - *It takes a second group of threads* (engine.hpp, "The second group of threads"). How the board's modes
 //   will move is worked out some blocks of four samples ahead, kBlocksAhead, by kThreadsAhead workers, while
@@ -110,15 +110,34 @@
 //   thread, 12 to 18 on four with three ahead.
 // - *It has no high band of its own kind.* The network that the simplified board has above its modes is left
 //   out, and high_band_level_db with it.
-// - *Its dampers are computed.* On the simplified board a string under its resting damper goes by the
-//   partials that the two have together ("Building", above), which is a third of the work. But when a pedal
-//   goes down all those strings change over at once, in the very buffers in which the dampers move. So most
-//   buffers are cheaper and the longest is dearer, and it is the longest that has to be in time. On an M2
-//   Pro, four threads and three ahead, buffers of 128, a new pedal with a chord every 0.6 s (2026-12-26):
-//   nine buffers in ten took 59 % of their time or less instead of 75, and the longest 99 instead of 86; with
-//   the movable microphones 104 instead of 92, too late.
 //
-// It takes a second and a half to build and holds 99 MB, 286 with the movable microphones (below).
+// It takes two seconds to build and holds 104 MB, 297 with the movable microphones (below). Of these 0.6 s
+// and 33 MB are for the partials under the dampers.
+//
+// How near it comes to a buffer's end. The longest buffer has to be in time, too. Two things make long ones:
+//
+// - *A piece without the pedal.* Nearly every string has its damper on it then, and computing all of them is
+//   two thirds of the strings' work. So they go by their own partials ("Building", above).
+// - *A pedal that goes down.* Every string has to change over from its own partials to the free string's
+//   before its damper moves, a millisecond's work in all, within a few milliseconds (cluster_blocks.hpp,
+//   "Dampers at rest").
+//
+// Which of the two weighs more only a clock can tell, on a host's threads. Measured on an M2 Pro with the
+// Steinway B's board, three threads ahead, the movable microphones and buffers of 128 at 48 kHz (2026-12-27);
+// in % of a buffer's time: the median, what 99 of 100 keep below, and the longest of 7,125; then how many of
+// them were late.
+//
+//                                              by their own partials       every damper computed
+//   four threads for the strings
+//     a dense piece without the pedal            63   71   99     0          77   84   98     0
+//     every 0.6 s a chord and a new pedal        63   89   99     0          63   83   97     0
+//   three
+//     a dense piece without the pedal            76   83  110     5          95  106  123   825
+//     every 0.6 s a chord and a new pedal        75  111  126   192          74  101  120    96
+//
+// With four threads a new pedal's buffers become a little longer and none is late, and without the pedal a
+// seventh of a buffer's time comes free. Three don't get through every pedal, whichever form the strings
+// have; so it takes four (kThreadsNeeded).
 //
 // The table is read in prepare() and no longer needed after it. Its microphones are its own, and so is how
 // loud it is there: the board computed for the Steinway B, with its crown and the strings' steel, is 3.8 LU
@@ -177,7 +196,7 @@
 //   the front end's thread                        the audio thread
 //   order(): what the piano was made from,        plays
 //     but with the new tuning
-//   make(): 0.3 s, on the live board 1.5; the
+//   make(): 0.8 s, on the live board two; the
 //     piano is then at rest in its blocks
 //   ask_for() the change                          at its next control tick the sound begins to fade
 //   waits until has_left()                        30 ms later it leaves the piano, and plays silence
@@ -246,9 +265,9 @@ class GrandPiano final : public Engine {
   static constexpr int kMostThreadsAhead = 7;
   /// How many blocks of four samples ahead they are: what three workers need (with four, one would do).
   static constexpr int kBlocksAhead = 2;
-  /// The first group's threads with which a piano on the live board still keeps up (the overview): it takes
-  /// 58 to 67 % of a buffer's time on four, 73 on three, and on two it would take more than there is.
-  static constexpr int kThreadsNeeded = 3;
+  /// The first group's threads with which a piano on the live board keeps up whatever is played (the
+  /// overview, "How near it comes to a buffer's end"). On three some buffers are late at every new pedal.
+  static constexpr int kThreadsNeeded = 4;
   /// The live board's level over the simplified one's, a factor on the pressure (the overview): 3.3 dB.
   static constexpr double kLiveLevel = 1.47;
   /// The same for the movable microphones as a new project has them (the overview): 7.6 dB less.

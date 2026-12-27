@@ -48,7 +48,7 @@
 //   a prepare      builds the piano in the project's tuning. So does a project that is loaded while the
 //                  instance plays: at once, like its soundboard, so that a render has it from its first block
 //   set_tuning()   what a hand does in the window: the piano plays on, a thread of the instance's own
-//                  (tuning_maker.hpp) makes another one beside it, and the two change places, half a second
+//                  (tuning_maker.hpp) makes another one beside it, and the two change places, a second
 //                  later on the simplified board and two on the live one. What rings fades out in 30 ms
 //
 // What the strings cannot have, set_tuning() refuses in words, and nothing changes. A project that asks for

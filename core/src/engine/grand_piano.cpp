@@ -241,7 +241,6 @@ Status GrandPiano::make_live(PianoSpec& spec, Made& made, const MicRig* rig,
 
   spec.blocks = true;                 // the only way in which this board keeps up
   spec.high_band = spec.fdn = false;  // it has modes for what these stand for
-  spec.own_partials = false;          // they would make its longest buffers longer (the overview)
   spec.board_ahead = kBlocksAhead;
   spec.board_participants = 1 + kMostThreadsAhead;
   spec.mic_gain_per_pa *= kLiveLevel;  // the sleep goes by it, too

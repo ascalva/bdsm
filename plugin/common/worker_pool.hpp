@@ -78,8 +78,9 @@
 // its core. That is right for an instrument that the caller can play alone. The piano on the live board takes
 // five times as long as there is when the caller plays it alone: every block of the hold, a fifth of a second
 // at first and up to 44, would be late instead of the one. So the rules lower its count to what it needs and
-// no further. It then has a thread less to lose, and still keeps up. The two rules that look after the
-// machine (below: late for good) know no such floor.
+// no further. Where that is all it has, as for this piano on an M2 Pro, a worker that was held up costs its
+// one block and nothing else. The two rules that look after the machine (below: late for good) know no such
+// floor.
 //
 // The user's choice, read live (thread_settings.hpp: threads_read). prefer() takes a new one while blocks
 // run: it is one word that the audio thread reads at each block, so it holds from the next block on. It makes
