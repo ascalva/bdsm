@@ -23,9 +23,9 @@ import pytest
 
 import bdsmbody
 from bdsmtools.body.mesh import Mesh, rectangle
-from bdsmtools.body.model import Kind, Model
+from bdsmtools.body.model import Kind, Model, Springs
 from bdsmtools.body.modes import all_modes, hertz, square
-from bdsmtools.body.stack import RIB, TILT_X, TILT_Y, Part, Place, U, V, W, stack
+from bdsmtools.body.stack import BRIDGE, RIB, TILT_X, TILT_Y, Part, Place, U, V, W, stack
 from bdsmtools.body.wood import STIFFNESSES, Wood
 
 SPRUCE = Wood("spruce", 430.0, 11.0e9, 0.8e9, 0.5e9, 0.7e9, 0.671e9, 0.033e9)
@@ -305,6 +305,59 @@ def test_a_field_at_any_place():
     np.testing.assert_array_equal(board.sample(shape, places, TILT_X), 0.0)
 
 
+@SOLVERS
+def test_springs_from_outside(with_scipy):
+    """Three springs under the ribbed board with its edge held, each on a mixed motion of a place:
+    one of them at the edge, and one so stiff that it stops its place. With C the give of the bare
+    board at the springs s and at one more place, it becomes C - C_s (C_ss + 1/k)^-1 C_s^T. The
+    count of the modes below a frequency knows of them, and their energy is what they add to K."""
+    free, with_rib = ribbed_board()
+    edge = free.mesh.nodes_of_edges(free.mesh.border)
+    held = [(field, edge) for field in range(BRIDGE)]
+    bare = Model(free.mesh, free.kinds, with_rib, held, with_scipy)
+    bare.shift_to(0.0)
+    places = np.array([(0.21, 0.13), (0.07, 0.15), (0.0, 0.1), (0.25, 0.05)])
+    weights = np.zeros((3, 5))
+    weights[:, [U, V, W, TILT_X, TILT_Y]] = [
+        (0.0, 0.0, 1.0, 0.0, 0.0),
+        (0.8, 0.6, 0.0, 0.8 * -0.03, 0.6 * -0.03),
+        (0.0, 0.0, 1.0, 0.0, 0.0),
+    ]
+    stiffness = np.array([3.0e4, 5.0e8, 1.0e6])
+    springs = Springs(places[:3], weights, stiffness)
+    board = Model(free.mesh, free.kinds, with_rib, held, with_scipy, springs)
+    assert board.fingerprint != bare.fingerprint
+    # The motions of the three places, and the place beside them moving up and down.
+    rows = np.zeros((4, bare.count))
+    for row, place, of_fields in zip(rows, places, [*weights, weights[0]], strict=True):
+        for field, weight in enumerate(of_fields):
+            unknowns, share = bare.rows(place[None], field)
+            np.add.at(row, unknowns[0], weight * share[0])
+    assert np.all(np.abs(rows[2]) < 1e-15)  # The one at the edge moves nothing.
+    c = rows @ bare.solve(rows).T
+    board.shift_to(0.0)
+    expected = c - c[:, :2] @ np.linalg.solve(c[:2, :2] + np.diag(1.0 / stiffness[:2]), c[:2])
+    np.testing.assert_allclose(rows @ board.solve(rows).T, expected, atol=1e-9 * c.max())
+    assert abs(expected[1, 1]) < 0.02 * c[1, 1]
+
+    x = np.random.default_rng(3).normal(size=(2, bare.count))
+    more = np.einsum("ri,ri->r", x, board.stiffness_times(x) - bare.stiffness_times(x))
+    np.testing.assert_allclose(board.spring_energy(x), more, rtol=1e-9)
+    np.testing.assert_allclose(more, ((x @ rows[:3].T) ** 2) @ stiffness, rtol=1e-9)
+    assert np.all(bare.spring_energy(x) == 0.0)
+    wood = np.einsum("ri,ri->r", x, bare.stiffness_times(x))
+    own = [kind.stiffness for kind in free.kinds]
+    np.testing.assert_allclose(board.energy_share(x, own), wood, rtol=1e-12)
+
+    values, _ = bare.modes_near(0.0, 6)
+    for model in (bare, board):
+        model.shift_to(1.0001 * values[3])
+    assert board.below() < bare.below() == 4
+    values, shapes = board.modes_near(0.0, 6)
+    given = np.einsum("ri,ri->r", shapes, board.stiffness_times(shapes))
+    np.testing.assert_allclose(given, values, rtol=1e-8)
+
+
 def test_products_and_matrix_are_the_same():
     """K x and M x, summed triangle by triangle, are what the sparse matrix gives, with k and m of
     any size."""
@@ -366,6 +419,18 @@ def test_what_the_matrix_refuses():
         good.stiffness_times(np.zeros((1, 2)), np.zeros(4))
     with pytest.raises(RuntimeError, match="nothing is assembled"):
         good.lower()
+    # A spring on the first unknown, on two that no triangle holds together, and on none.
+    two = [np.array([1, 1], np.int32), np.array([0, 1], np.int32), np.zeros(18), np.zeros(2)]
+    s = np.zeros((3, 3, 1, 1))
+    number, weight, stiffness = np.array([[0, 1]], np.int32), np.array([[1.0, 0.0]]), np.ones(1)
+    held = bdsmbody.BodyMatrix(2, s, *two, number, weight, stiffness)
+    assert held.stiffness_times(np.array([[2.0, 3.0]])).tolist() == [[2.0, 0.0]]
+    with pytest.raises(ValueError, match="no triangle holds together"):
+        bdsmbody.BodyMatrix(2, s, *two, number, np.ones((1, 2)), stiffness)
+    with pytest.raises(ValueError, match="reads an unknown out of range"):
+        bdsmbody.BodyMatrix(2, s, *two, number - 1, np.ones((1, 2)), stiffness)
+    with pytest.raises(ValueError, match="each spring needs"):
+        bdsmbody.BodyMatrix(2, s, *two, number, weight, np.ones(2))
     if bdsmbody.has_solver:
         with pytest.raises(RuntimeError, match="nothing is assembled"):
             good.factorize()
