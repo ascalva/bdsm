@@ -182,7 +182,8 @@
 //
 // A prepare() in between ends the change: the piano that is there is built or kept as always, and whoever
 // wanted another one asks again. Where no blocks come, since the host has stopped or keeps the plug-in from
-// playing, the front end lets the piano go itself (leave_now). It must only be sure that none begins.
+// playing, the front end does the audio thread's part as well (change_now). It must only be sure that none
+// begins meanwhile.
 //
 // Not yet here: another board or other dampers in the same way (ADR-0012 8, ADR-0014 4.3), which end the
 // notes at a prepare() now; a tuning that moves under notes that ring (ADR-0013 6).
@@ -343,14 +344,18 @@ class GrandPiano final : public Engine {
   Status ask_for(const Made& made) noexcept;
   /// The audio thread has left it. Never, if a prepare() has come in between.
   [[nodiscard]] bool has_left() const noexcept { return change_.has_left(); }
-  /// The same at once, if it has been asked for: for a front end that knows that no process() runs nor will
-  /// begin before the change() is made.
-  void leave_now() noexcept;
+  /// A piano has been asked for, and its change() is still to come. A prepare() ends that.
+  [[nodiscard]] bool is_asked() const noexcept { return change_.asked() || change_.has_left(); }
   /// Once the audio thread has left: `made` takes the piano's place, and the old one is in `made`. The next
   /// prepare() is then for this tuning. Some milliseconds. Refused, changing nothing: not_ready before
   /// has_left(), invalid_argument as ask_for() has it. Any other status is a binding's
   /// that failed (bind_executor): the new one plays, but on too few threads.
   Status change(Made& made) noexcept;
+  /// ask_for() and change() in one, whatever has been asked for before, for a front end that knows that no
+  /// process() runs nor will begin until it returns; also where the last piano has not been taken up yet.
+  /// Refused, changing nothing: not_ready before a prepare(), invalid_argument as ask_for() has it. Any other
+  /// status is as change() has it.
+  Status change_now(Made& made) noexcept;
   /// The piano there is has this tuning, number by number; null: that of its tables.
   [[nodiscard]] bool has_tuning(const PianoTuning* tuning) const noexcept;
 

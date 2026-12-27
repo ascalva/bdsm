@@ -457,21 +457,23 @@ TEST_CASE("GrandPiano, a change: refusals", "[grand_piano][change]") {
   CHECK(GrandPiano::make(unprepared.order(&low), made) == Status::invalid_argument);  // for no rate at all
   CHECK_FALSE(made.ready());
   CHECK(unprepared.ask_for(made) == Status::not_ready);
+  CHECK(unprepared.change_now(made) == Status::not_ready);
 
   const auto grand = grand_in(nullptr);
   CHECK(grand->ask_for(made) == Status::invalid_argument);  // there is none in it
+  CHECK(grand->change_now(made) == Status::invalid_argument);
   CHECK(GrandPiano::make(grand->order(&far), made) == Status::invalid_argument);
   CHECK_FALSE(made.ready());
   REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
   CHECK(grand->change(made) == Status::not_ready);  // nobody asked
   CHECK(made.ready());
-  grand->leave_now();
-  CHECK_FALSE(grand->has_left());
+  CHECK_FALSE(grand->is_asked());
 
   GrandPiano::Order order = grand->order(&low);
   const auto refuses = [&] {
     REQUIRE(GrandPiano::make(order, second) == Status::ok);
     const bool refused = grand->ask_for(second) == Status::invalid_argument;
+    if (refused) CHECK(grand->change_now(second) == Status::invalid_argument);
     order = grand->order(&low);
     return refused;
   };
@@ -485,14 +487,51 @@ TEST_CASE("GrandPiano, a change: refusals", "[grand_piano][change]") {
   CHECK(refuses());
   CHECK_FALSE(refuses());  // the one that fits: asked for
   CHECK(grand->ask_for(made) == Status::not_ready);
-  grand->leave_now();  // no process() runs here
-  REQUIRE(grand->has_left());
-  REQUIRE(grand->change(made) == Status::ok);
+  REQUIRE(grand->change_now(made) == Status::ok);  // no process() runs here
   CHECK(grand->change(second) == Status::not_ready);
   CHECK(grand->ask_for(second) == Status::not_ready);  // not taken up yet
   check_same(render(*grand, around_a_change(), silence(kTotal)),
              render(*grand_in(&low), around_a_change(), silence(kTotal)));
   CHECK(grand->ask_for(second) == Status::ok);  // now it is over
+}
+
+// Claim: a front end whose host sends no blocks can make the change itself, wherever the host has stopped:
+// while the piano plays, with a change asked for, in the middle of the fade, once the piano has been left,
+// and with a new one that no block has taken up. The pedal that was down is down for the piano that plays in
+// the end, and that one has the bits of an instrument that was prepared with its tuning. Method: a pedal and
+// a note, the host's stop at each stage, two changes one after the other, then a score.
+TEST_CASE("GrandPiano, a change: a host that has stopped", "[grand_piano][change]") {
+  const PianoTuning low = meantone(415.0), high = meantone(443.0);
+  const std::vector<Timed> score{note_on(0, 60, 90), note_on(100, 36, 70), note_off(4000, 60)};
+  std::vector<Timed> with_pedal = score;
+  with_pedal.insert(with_pedal.begin(), cc(0, 64, 127));
+  const Stereo in_high = render(*grand_in(&high), with_pedal, silence(kTotal));
+  enum class Stage : std::uint8_t { plays, asked, fading, gone, back };
+  for (const Stage stage : {Stage::plays, Stage::asked, Stage::fading, Stage::gone, Stage::back}) {
+    INFO("stage " << static_cast<int>(stage));
+    const auto grand = grand_in(nullptr);
+    std::array<float, 480> l{}, r{};
+    const auto blocks = [&](int n) {
+      for (int b = 0; b < n; ++b) grand->process(l.data(), r.data(), 480);
+    };
+    const auto push = [&](std::array<std::uint8_t, 3> m) { REQUIRE(grand->push_midi(m.data(), 3, 0)); };
+    push({0xB0, 64, 127}), push({0x90, 48, 100});
+    blocks(1);
+    GrandPiano::Made first, second;
+    REQUIRE(GrandPiano::make(grand->order(&low), first) == Status::ok);
+    REQUIRE(GrandPiano::make(grand->order(&high), second) == Status::ok);
+    if (stage != Stage::plays) REQUIRE(grand->ask_for(first) == Status::ok);
+    if (stage == Stage::fading) blocks(1);
+    if (stage >= Stage::gone) blocks(4);
+    if (stage == Stage::back) REQUIRE(grand->change(first) == Status::ok);
+    CHECK(grand->is_asked() == (stage == Stage::asked || stage == Stage::fading || stage == Stage::gone));
+    if (stage != Stage::back) REQUIRE(grand->change_now(first) == Status::ok);
+    CHECK(grand->has_tuning(&low));
+    REQUIRE(grand->change_now(second) == Status::ok);
+    CHECK(grand->has_tuning(&high));
+    CHECK_FALSE(grand->is_asked());
+    check_same(render(*grand, score, silence(kTotal)), in_high);
+  }
 }
 
 // ===========================================================================================================
@@ -554,7 +593,11 @@ void changed_by_another_thread(Pool& pool, int p, unsigned seed) {
                      done = true;
                    })};
 
-  // 2. The audio thread: the pedal down for good, so that whatever is struck rings on.
+  // 2. The audio thread: the pedal down for good, so that whatever is struck rings on. While it has no piano
+  // a block costs nothing, and without a host's pace minutes of the score would go by before the other thread
+  // has had its turn. No more messages come than can wait: what happens to the rest is another case's.
+  constexpr int kMayWait = ChangeOver::kMostMessages - 8;
+  int waiting_now = 0;
   std::mt19937 rng(seed);
   std::vector<Timed> score;
   Stereo out;
@@ -568,7 +611,10 @@ void changed_by_another_thread(Pool& pool, int p, unsigned seed) {
       score.push_back(e);
     };
     if (t == 0) play_at(cc(0, 64, 127));
-    if (rng() % 4 == 0) {
+    if (grand.has_left()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!grand.is_asked()) waiting_now = 0;
+    if (rng() % 4 == 0 && waiting_now < kMayWait) {
+      ++waiting_now;
       const std::uint64_t when = t + rng() % static_cast<unsigned>(n);
       const int note = kNotes[rng() % kNotes.size()];
       play_at(rng() % 3 == 0 ? note_off(when, note) : note_on(when, note, 20 + static_cast<int>(rng() % 50)));

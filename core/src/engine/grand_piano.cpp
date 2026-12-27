@@ -267,11 +267,6 @@ Status GrandPiano::ask_for(const Made& made) noexcept {
   return change_.ask() ? Status::ok : Status::not_ready;
 }
 
-/// The audio thread's part, done for it: nothing sounds that could click.
-void GrandPiano::leave_now() noexcept {
-  if (change_.asked()) leave();
-}
-
 /// The new piano gets what a prepare() gives one, in the same order: its place, its parameters, its threads.
 /// The levels are not touched, the audio thread moves them on. The parameters are those of the moment at
 /// which it left; what has been turned since then it hands on itself.
@@ -290,6 +285,16 @@ Status GrandPiano::change(Made& made) noexcept {
     if (const Status s = (this->*bind_ahead_again_)(*ahead()); s != Status::ok) bound = s;
   change_.give_back();
   return bound;
+}
+
+/// The audio thread's part is done for it: nothing sounds that could click. What can be refused is refused
+/// first, for a piano that has been left is silent until another one comes.
+Status GrandPiano::change_now(Made& made) noexcept {
+  if (!prepared()) return Status::not_ready;
+  if (!made.ready() || !alike(made.order, piano_.order)) return Status::invalid_argument;
+  if (change_.is_back()) take_up();               // the last one, for which no block has come
+  if (change_.asked() || change_.ask()) leave();  // else it has been left already
+  return change(made);
 }
 
 /// What it was made from says so.
