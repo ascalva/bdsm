@@ -1161,7 +1161,7 @@ which have it for themselves at 4.7.
 
 A tenth microphone stood right at the rim beside the treble strings, 20 cm up and 8 cm outside the board's edge. The
 program lets none come nearer to a wall. From so close by, a few thousand point sources are a coarser picture of the
-piano: the error lies 21 to 34 dB below the sound, and one string at one pitch is typically 0.2 to 0.4 dB off.
+piano. The error lies 21 to 34 dB below the sound, and one string at one pitch is typically 0.2 to 0.4 dB off.
 
 Where the straight lines are used, the filters have been held against the same lines worked out in another way: over the
 11,824 points for which the board was computed, with all of its 8,006 modes, at ten places.
