@@ -7,8 +7,9 @@
 //            the bank's own coefficients, in the tests' own numbers of 32 digits.
 // ENFORCED:  by construction; test_gate.cpp checks those numbers (exact/dd.hpp); exact/exact_step.hpp is a
 //            second step of this kind, for the whole piano.
-// SEE:       its users, test_block_strings.cpp (free strings) and test_block_dampers.cpp (strings under a
-//            damper); cb_string.hpp and junctions/substep.hpp (the steps that are repeated here).
+// SEE:       its users, among them test_block_strings.cpp (free strings), test_block_dampers.cpp and
+//            test_pair_damper.cpp (strings under a damper); cb_string.hpp and junctions/substep.hpp (the
+//            steps that are repeated here).
 
 #include <algorithm>
 #include <array>
@@ -50,6 +51,9 @@ struct Eight {
 };
 struct Sixteen {
   static constexpr int B = 16;
+};
+struct ThirtyTwo {
+  static constexpr int B = 32;
 };
 
 /// The piano's default keys at 48 kHz.
