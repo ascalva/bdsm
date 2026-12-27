@@ -42,18 +42,32 @@
 //
 // Who is asked. An irregular string answers the bridge's moves otherwise than the board's loop has it. To
 // ask it means to go through the block with it once more, and to close the loop once more. Struck keys
-// are always asked. For the others there are two rules (Asks), and the overview of loop_string.hpp says
-// why neither lets any force get lost:
+// are always asked. For the others there are three rules (Asks), and the overview of loop_string.hpp says
+// why none of them lets any force get lost:
 //
 //   all     every irregular string is asked. So no string hears of the bridge late. This is how the piano
 //           plays, unless somebody says otherwise
-//   quick   for a computer that has no time for that. With the loop "down", held strings are asked if
-//           their felt would hear a move within the block that the move is in: if kReached of the move or
-//           more reaches it. In the bass the way from the bridge to the damper takes longer than a block,
-//           and there the answer would be nothing. With the loop "up" nobody is asked: felts that all
-//           press a little hear of the moves a block late
+//   held    the same with the loop "down", nobody with the loop "up". There the irregular strings are
+//           those of a pedal that moves or stands in between: a felt lies a little on every string of the
+//           piano. To ask all of them means that they go through every block twice, and that the loop is
+//           closed twice for all rows: on a grand 39 million instructions a block instead of 24, where an
+//           etude with much pedal takes 20. Not asked, the felts hear of a block's moves when it is over
+//   quick   for a computer that has no time for more. As "held", but with the loop "down" only those held
+//           strings are asked whose felt would hear a move within the block that the move is in: if
+//           kReached of the move or more reaches it. In the bass the way from the bridge to the damper
+//           takes longer than a block, and there the answer would be nothing
 //
-// The bill for "quick" is in ADR-0021, with what it does to the sound.
+// What it does to the sound: how far the forces on a grand's bridges are from those of three looks at
+// everybody, roots of the mean squares, in the first two seconds of four playings at 48 kHz.
+//
+//             an etude,     keys held      the etude, its   chords, the pedal
+//             much pedal    under chords   pedal halfway    up and down all the time
+//   all       -134 dB       -124 dB        -105 dB          -138 dB
+//   held      -134          -124           -76              -81
+//   quick     -134          -69            -76              -74
+//
+// (Why "all" is not better than that: a hammer's blow comes into the forces only with the last closing,
+// and the strings that were asked before have not heard of it. A second look brings -190 dB or less.)
 //
 // A pedal goes down. While dampers rest, their strings go by partials that they have only then. Before
 // the dampers lift, every string has to change back to its free partials, and that takes the square of
@@ -101,7 +115,7 @@ namespace bdsm {
 class LoopStrings {
  public:
   /// Which irregular strings are asked before the board closes the loop for good (the overview).
-  enum class Asks : std::uint8_t { quick, all };
+  enum class Asks : std::uint8_t { quick, held, all };
   /// What is known of a pedal that lifts the dampers (the overview, "A pedal goes down").
   enum class Lift : std::uint8_t {
     none,    ///< nothing: they stay as they are

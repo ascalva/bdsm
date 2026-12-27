@@ -358,9 +358,9 @@ TEST_CASE("full piano: on the board that is played", "[full_piano]") {
 // ===========================================================================================================
 
 // Claim: one look at everybody is enough for a sound that is right to some 1e-4; "quick", which looks at
-// fewer strings, is off by some 1e-3; and whether the rows that are asked are few or many makes no
-// difference on a board that is solved exactly, and only a rounding on the other one. Method: the piece
-// above, against eight looks.
+// fewer strings, is off by some 1e-3, and "held" lies between the two; and whether the rows that are asked
+// are few or many makes no difference on a board that is solved exactly, and only a rounding on the other
+// one. Method: the piece above, against eight looks.
 TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
   const Small small(48000.0);
   const Score score = a_short_piece();
@@ -378,10 +378,11 @@ TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
   const auto once = play(dense, {}), twice = play(dense, {.looks = 2});
   const double all = off_by(exact, once), again = off_by(exact, twice);
   const double quick = off_by(exact, play(dense, {.asks = Asks::quick}));
-  std::printf("[join] asked once off by %.2g, twice %.2g, quick %.2g\n", all, again, quick);
+  const double held = off_by(exact, play(dense, {.asks = Asks::held}));
+  std::printf("[join] asked once off by %.2g, twice %.2g, held %.2g, quick %.2g\n", all, again, held, quick);
   CHECK(all < 1e-3);
   CHECK(again < 0.1 * all);
-  CHECK(quick < 1e-2);
+  CHECK((held < 1.001 * quick && quick < 1e-2));
   CHECK(play(dense, {.few = 0}) == once);
   const auto few = play(tabled, {}), many = play(tabled, {.few = 0});
   const double ways = off_by(few, many);
@@ -534,7 +535,7 @@ TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
 
 // Claim: from one block to the next strings, hammers, felts and board together never gain more than the
 // hammers have brought in it, less what they had when they were caught. Method: the books at every
-// block's end, on both boards, with all strings asked and with "quick"; what may come on top is rounding.
+// block's end, on both boards, by all rules of who is asked; what may come on top is rounding.
 TEST_CASE("full piano: the books", "[full_piano]") {
   const Small small(48000.0);
   const Score score = a_short_piece();
@@ -558,12 +559,14 @@ TEST_CASE("full piano: the books", "[full_piano]") {
     return gain / most;
   };
   const double gains[] = {most_gain(std::type_identity<Dense>{}, Asks::all),
+                          most_gain(std::type_identity<Dense>{}, Asks::held),
                           most_gain(std::type_identity<Dense>{}, Asks::quick),
                           most_gain(std::type_identity<Tabled>{}, Asks::all),
+                          most_gain(std::type_identity<Tabled>{}, Asks::held),
                           most_gain(std::type_identity<Tabled>{}, Asks::quick)};
-  std::printf(
-      "[join] the most that comes from nowhere in a block, of the most there is: %.2g %.2g %.2g %.2g\n",
-      gains[0], gains[1], gains[2], gains[3]);
+  std::printf("[join] the most that comes from nowhere in a block, of the most there is:");
+  for (const double gain : gains) std::printf(" %.2g", gain);
+  std::printf("\n");
   for (const double gain : gains) CHECK(gain < 1e-13);
 }
 

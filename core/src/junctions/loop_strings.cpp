@@ -272,7 +272,7 @@ LoopDampers LoopStrings::choose_loop() const noexcept BDSM_NONBLOCKING {
 bool LoopStrings::asked(const Key& key) const noexcept BDSM_NONBLOCKING {
   if (!key.damped) return false;
   if (loop_ == LoopDampers::up) return asks_ == Asks::all && key.share > 0.0;
-  return key.share != 1.0 && (asks_ == Asks::all || key.reached > kReached);
+  return key.share != 1.0 && (asks_ != Asks::quick || key.reached > kReached);
 }
 
 /// Declared in the header.
