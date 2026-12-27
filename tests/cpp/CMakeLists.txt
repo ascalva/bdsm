@@ -28,6 +28,16 @@ function(bdsm_add_test name)
   catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST)
 endfunction()
 
+# The long tests take 15 to 60 minutes each: the nightly's (labelled fuzz-full), and those of P3's exit, which
+# somebody asks for (exit-matrix). Each is registered with CONFIGURATIONS long, so ctest knows it only when it is
+# called with `-C long`, as the presets of the two names do. No plain ctest can start one by mistake, whatever
+# filters it has: the presets of the usual suites leave the two labels out as well, but `ctest --test-dir` reads
+# no preset, and a -LE on the command line takes the place of a preset's. This test looks for one that got the
+# label and not the configuration.
+add_test(NAME long_tests_stay_out
+         COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -N -L "fuzz-full|exit-matrix")
+set_tests_properties(long_tests_stay_out PROPERTIES PASS_REGULAR_EXPRESSION "Total Tests: 0" TIMEOUT 120)
+
 # The per-sample region probe (ADR-0003 5.8 and 7.2; P1 step P1.1a) with T5's operator new hook:
 # its object holds a test binary's only replaceable allocation functions, so every test that links
 # it shares the one hook, which counts per thread, on every participant.
@@ -262,7 +272,7 @@ endif()
 # threaded ones (.github/workflows/ci.yml). The nightly's jobs are on Linux, so the workgroups' life runs in
 # CI's macos-pools job, every night too.
 function(bdsm_add_life name binary spec environment)
-  add_test(NAME ${name} COMMAND ${binary} ${spec})
+  add_test(NAME ${name} CONFIGURATIONS long COMMAND ${binary} ${spec})
   set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" LABELS "fuzz-full" RUN_SERIAL TRUE
                                           TIMEOUT 3600)
 endfunction()
@@ -316,7 +326,7 @@ bdsm_pools_test_executable(test_turns test_turns.cpp)
 target_link_libraries(test_turns PRIVATE bdsm_rt_probe)  # test_pool.hpp's shim
 catch_discover_tests(test_turns DISCOVERY_MODE PRE_TEST
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-add_test(NAME turns_full_pool COMMAND test_turns "turns: many jobs in drawn orders\\, their serial bits")
+add_test(NAME turns_full_pool CONFIGURATIONS long COMMAND test_turns "turns: many jobs in drawn orders\\, their serial bits")
 set_tests_properties(turns_full_pool PROPERTIES ENVIRONMENT "BDSM_TURNS_SEEDS=400"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 
@@ -685,7 +695,7 @@ bdsm_test_executable(test_fuzz test_fuzz.cpp)
 catch_discover_tests(test_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
 add_test(NAME T4_fuzz_quick COMMAND test_fuzz "[T4]")
 set_tests_properties(T4_fuzz_quick PROPERTIES ENVIRONMENT "BDSM_FUZZ_SCENES=10" LABELS "fuzz")
-add_test(NAME T4_fuzz_full_10k COMMAND test_fuzz "[T4]")
+add_test(NAME T4_fuzz_full_10k CONFIGURATIONS long COMMAND test_fuzz "[T4]")
 set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "BDSM_FUZZ_SCENES=10000" LABELS "fuzz-full")
 # ThreadSanitizer (the tsan preset runs only the tsan label, ADR-0003 7.4): the planted race must be
 # flagged (an expected failure: ctest passes it on TSan's report), and T4 runs shortened as under
@@ -724,9 +734,9 @@ target_link_libraries(test_substep_fuzz PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES LABELS "fuzz")
 catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-add_test(NAME substep_config_fuzz_full COMMAND test_substep_fuzz "[config]~[tsan]")
+add_test(NAME substep_config_fuzz_full CONFIGURATIONS long COMMAND test_substep_fuzz "[config]~[tsan]")
 set_tests_properties(substep_config_fuzz_full PROPERTIES ENVIRONMENT "BDSM_SUBSTEP_FUZZ_SEQUENCES=20000" LABELS "fuzz-full")
-add_test(NAME substep_config_fuzz_full_pool COMMAND test_substep_fuzz "[config][tsan]")
+add_test(NAME substep_config_fuzz_full_pool CONFIGURATIONS long COMMAND test_substep_fuzz "[config][tsan]")
 set_tests_properties(substep_config_fuzz_full_pool PROPERTIES ENVIRONMENT "BDSM_SUBSTEP_FUZZ_SEQUENCES=5000"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 bdsm_add_test(test_control test_control.cpp)
@@ -736,7 +746,7 @@ bdsm_add_test(test_control_layer test_control_layer.cpp)
 # damaged texts tries 20,000 of them here and twenty million in fuzz-full (50 s on an M2 Pro).
 bdsm_add_test(test_scale_files test_scale_files.cpp)
 bdsm_add_test(test_tuning test_tuning.cpp)
-add_test(NAME scale_files_fuzz_full COMMAND test_scale_files "texts damaged at random are read whole or refused whole")
+add_test(NAME scale_files_fuzz_full CONFIGURATIONS long COMMAND test_scale_files "texts damaged at random are read whole or refused whole")
 set_tests_properties(scale_files_fuzz_full PROPERTIES ENVIRONMENT "BDSM_TEXT_FUZZ=20000000" LABELS "fuzz-full" TIMEOUT 7200)
 bdsm_add_test(test_engine test_engine.cpp)
 bdsm_add_test(test_board_standin test_board_standin.cpp)
@@ -906,10 +916,10 @@ target_link_libraries(test_live_set PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 2400)
 catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-add_test(NAME live_set_full COMMAND test_live_set "[random]~[rest]~[tsan]")
+add_test(NAME live_set_full CONFIGURATIONS long COMMAND test_live_set "[random]~[rest]~[tsan]")
 set_tests_properties(live_set_full PROPERTIES ENVIRONMENT "BDSM_LIVE_SCENES=3000" LABELS "fuzz-full" TIMEOUT 7200)
 foreach(first 1 1001 2001)
-  add_test(NAME live_set_full_rest_${first} COMMAND test_live_set "[rest]")
+  add_test(NAME live_set_full_rest_${first} CONFIGURATIONS long COMMAND test_live_set "[rest]")
   set_tests_properties(live_set_full_rest_${first} PROPERTIES
                        ENVIRONMENT "BDSM_LIVE_SCENES=1000;BDSM_LIVE_SEED=${first}" LABELS "fuzz-full" TIMEOUT 7200)
 endforeach()
@@ -934,7 +944,7 @@ if(NOT BDSM_SANITIZE MATCHES "thread|realtime")
   endif()
   foreach(prec double float)
     foreach(part 1 2 3 4)
-      add_test(NAME T21_frozen_full_${prec}_${part} COMMAND test_t21_frozen
+      add_test(NAME T21_frozen_full_${prec}_${part} CONFIGURATIONS long COMMAND test_t21_frozen
                "t21 frozen: every scene against the frozen step\\, part ${part} of 4\\, ${prec}")
       set_tests_properties(T21_frozen_full_${prec}_${part} PROPERTIES
                            ENVIRONMENT "BDSM_T21_SIZE=full;BDSM_T21_SEEDS=2" LABELS "fuzz-full" TIMEOUT 7200)
@@ -962,14 +972,14 @@ catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
 foreach(prec double float)
   foreach(part 1 2 3 4)
-    add_test(NAME T21_leg_a_full_serial_${prec}_${part}
+    add_test(NAME T21_leg_a_full_serial_${prec}_${part} CONFIGURATIONS long
              COMMAND test_t21 "t21 leg A: the serial executors\\, part ${part} of 4\\, ${prec}")
     set_tests_properties(T21_leg_a_full_serial_${prec}_${part} PROPERTIES
                          ENVIRONMENT "BDSM_T21_SIZE=full;BDSM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
   endforeach()
   # The pool's runs, one scene in two a part.
   foreach(part 1 2)
-    add_test(NAME T21_leg_a_full_pool_${prec}_${part}
+    add_test(NAME T21_leg_a_full_pool_${prec}_${part} CONFIGURATIONS long
              COMMAND test_t21 "t21 leg A: the test pool's threads\\, every P and policy\\, ${prec}")
     set_tests_properties(T21_leg_a_full_pool_${prec}_${part} PROPERTIES
                          ENVIRONMENT "BDSM_T21_SIZE=full;BDSM_T21_SEEDS=8;BDSM_T21_PART=${part}/2"
@@ -978,7 +988,7 @@ foreach(prec double float)
   # P3's exit (P3.6): every scene's TSan cut at every P, policy and FP mode, in four parts a precision; only
   # `ctest --preset exit-matrix` runs it. It wants eight threads, twice what the tests take by themselves.
   foreach(part 1 2 3 4)
-    add_test(NAME T21_exit_${prec}_${part}
+    add_test(NAME T21_exit_${prec}_${part} CONFIGURATIONS long
              COMMAND test_t21 "t21 exit: every scene\\, P\\, policy and FP mode\\, ${prec}")
     set_tests_properties(T21_exit_${prec}_${part} PROPERTIES
                          ENVIRONMENT "BDSM_T21_MAX_P=8;BDSM_T21_PART=${part}/4"
@@ -1013,9 +1023,9 @@ foreach(t test_t21_joint test_t21_joint_mutants)
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
 endforeach()
 foreach(prec double float)
-  add_test(NAME T21_joint_full_serial_${prec}
+  add_test(NAME T21_joint_full_serial_${prec} CONFIGURATIONS long
            COMMAND test_t21_joint "t21 joint: several clusters in one job\\, the serial executors\\, ${prec}")
-  add_test(NAME T21_joint_full_pool_${prec}
+  add_test(NAME T21_joint_full_pool_${prec} CONFIGURATIONS long
            COMMAND test_t21_joint "t21 joint: several clusters in one job\\, the test pool's threads\\, ${prec}")
   set_tests_properties(T21_joint_full_serial_${prec} T21_joint_full_pool_${prec} PROPERTIES
                        ENVIRONMENT "BDSM_T21_SIZE=full;BDSM_T21_SEEDS=1" LABELS "fuzz-full" TIMEOUT 7200)
@@ -1030,7 +1040,7 @@ target_include_directories(test_t21_random PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_random PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_t21_random DISCOVERY_MODE PRE_TEST
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-add_test(NAME T4_threads_full_pool COMMAND test_t21_random "[random]")
+add_test(NAME T4_threads_full_pool CONFIGURATIONS long COMMAND test_t21_random "[random]")
 set_tests_properties(T4_threads_full_pool PROPERTIES ENVIRONMENT "BDSM_T21_RANDOM_SCENES=1000"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 # The cluster's jobs in chosen orders (t21/test_t21_turns.cpp, turns.hpp; the P1 plan, P1.4): small clusters in
@@ -1043,15 +1053,15 @@ bdsm_pools_test_executable(test_t21_turns t21/test_t21_turns.cpp)
 target_include_directories(test_t21_turns PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_turns PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_t21_turns DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1800)
-add_test(NAME T21_turns_full_pool_every COMMAND test_t21_turns "[every]")
+add_test(NAME T21_turns_full_pool_every CONFIGURATIONS long COMMAND test_t21_turns "[every]")
 set_tests_properties(T21_turns_full_pool_every PROPERTIES ENVIRONMENT "BDSM_TURNS_FULL=1"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
-add_test(NAME T21_turns_full_pool_joint COMMAND test_t21_turns "[joint]")
+add_test(NAME T21_turns_full_pool_joint CONFIGURATIONS long COMMAND test_t21_turns "[joint]")
 set_tests_properties(T21_turns_full_pool_joint PROPERTIES ENVIRONMENT "BDSM_T21_SEEDS=8"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 foreach(prec double float)
   foreach(part 1 2)
-    add_test(NAME T21_turns_full_pool_${prec}_${part}
+    add_test(NAME T21_turns_full_pool_${prec}_${part} CONFIGURATIONS long
              COMMAND test_t21_turns "t21 turns: every scene in drawn orders\\, part ${part} of 2\\, ${prec}")
     set_tests_properties(T21_turns_full_pool_${prec}_${part} PROPERTIES
                          ENVIRONMENT "BDSM_T21_SEEDS=8" LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
