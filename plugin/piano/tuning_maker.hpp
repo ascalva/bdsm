@@ -15,7 +15,7 @@
 //            when a prepare does its work); mic_helpers.hpp (the other threads of an instance).
 //
 // Why a thread. A tuning is in every mode of every string, so another one takes another piano, and that takes
-// 0.3 s to make, on the live board one and a half. On the message thread the window would stand still for so
+// 0.8 s to make, on the live board two seconds. On the message thread the window would stand still for so
 // long, and a prepare, which could do it as well, would end the music.
 //
 // One wish, step by step:
@@ -103,7 +103,7 @@ class TuningMaker {
     ++wishes_;
     state_ = State::rests;
   }
-  /// The thread is gone: after the piano that it is making, up to two seconds. For the instance's end.
+  /// The thread is gone: after the piano that it is making, some two seconds at most. For the instance's end.
   void stop() {
     {
       const std::lock_guard<std::mutex> lock(mutex_);
