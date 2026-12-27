@@ -50,7 +50,8 @@
 //     payload differences are listed apart and do not fail.
 //
 // Sizes come from the environment, as BDSM_FUZZ_SCENES does: BDSM_T21_SIZE (quick, tsan or full; the
-// TSan cut under a sanitizer), BDSM_T21_MAX_P (1-16; 4 under TSan, else 8), BDSM_T21_SEEDS (1-1000; 8
+// TSan cut under a sanitizer), BDSM_T21_MAX_P (1-16; 4 under TSan, else 8, but where threads
+// run, test_pool.hpp's max_p()), BDSM_T21_SEEDS (1-1000; 8
 // at full, 1 under a sanitizer, else 2) and BDSM_T21_SCENE (one scene, for localizing). A value that
 // does not parse is an error the test reports, never silently replaced.
 
