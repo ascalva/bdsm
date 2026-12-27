@@ -18,8 +18,9 @@
 namespace bdsm {
 namespace {
 
-constexpr int kFirst = 21, kLast = 108;  // A0, C8
+constexpr int kFirst = 21, kLast = 108;  ///< A0 and C8, the first row and the last
 
+/// The rows, from the bass to the treble.
 constexpr UnisonRow kRows[kLast - kFirst + 1] = {
     // pair [cent], three strings [cent], stiffness
     {0.36, {-0.28, -0.37, 0.65}, {0.020, -0.004, -0.023}},    // 21 A0
@@ -114,6 +115,7 @@ constexpr UnisonRow kRows[kLast - kFirst + 1] = {
 
 }  // namespace
 
+/// Looks it up; a note off the keyboard takes the row at that end.
 const UnisonRow& unison_row(int midi_note) noexcept {
   return kRows[std::clamp(midi_note, kFirst, kLast) - kFirst];
 }
