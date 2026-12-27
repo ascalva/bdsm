@@ -192,7 +192,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The microphones of the computed board: its bent outline, and the air solved exactly up to 4.7 kHz (ADR-0007, 13.10) — PR #NN
+### The microphones of the computed board: its bent outline, and the air solved exactly up to 4.7 kHz (ADR-0007, 13.10) — PR #124
 
 On 26 December you chose the soundboard that is computed from its shape and its wood, on the 27th the one with crown and steel. Its microphones are the same ones, but the two files that they are made from have to be made another way: this board has an outline of its own, and it moves in waves that are shorter than the air's.
 
