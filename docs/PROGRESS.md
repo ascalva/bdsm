@@ -261,6 +261,7 @@ engine agree. So no loss was added.
 
 **Open:** the concert grand's lowest mode is still 7 to 12% too low, and neither the board nor the rim explains it. The steel of the
 strings' speaking parts is counted nowhere until ADR-0009 is built; on the B's board it moves the first two modes by 0.4 and 1.0 Hz.
+
 ### The microphones of the computed board: its bent outline, and the air solved exactly up to 4.7 kHz (ADR-0007, 13.10) — PR #124
 
 On 26 December you chose the soundboard that is computed from its shape and its wood, on the 27th the one with crown and steel. Its microphones are the same ones, but the two files that they are made from have to be made another way: this board has an outline of its own, and it moves in waves that are shorter than the air's.
