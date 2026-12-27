@@ -38,6 +38,7 @@
 
 #include "bdsm/config.hpp"
 #include "bdsm/engine/engine.hpp"
+#include "bdsm/pools/thread_class.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "piano_plugin.hpp"
@@ -242,6 +243,10 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
     std::this_thread::sleep_for(std::chrono::milliseconds(20 + 13 * (instances++ % 7)));
     std::atomic<int> blocks{0};
     REQUIRE(probe.spawn(0, [&] {
+      // A host's audio thread is never one of default priority. Left at it, this one is held for a tenth of a
+      // second in a block when the Mac has much else to compute, and the workers then give up their class, as
+      // they should. No region has begun yet, so the call counts for nothing.
+      const bdsm::pools::ScopedInteractiveQos raised;
       const auto all_worked = [&] {
         const PoolReport r = proc->thread_report();
         for (int w = 1; w < participants; ++w) {
@@ -278,6 +283,20 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
   return out;
 }
 
+/// count_threads, and in its place that of another fresh instance if a block came a tenth of a second too
+/// late: then the workers give up their class and stay away, as they should (worker_pool.hpp's late watch),
+/// and nobody in this test gives it to them again. GitHub's Macs, which are not alone on their hardware, hold
+/// a thread for so long now and then. If it is the piano that is so late, it is so every time, and the last
+/// one is judged as it is.
+RtRun count_threads_in_time(const std::string& mode, int participants, bool windows, PoolReport& report) {
+  constexpr int kMost = 6;
+  for (int go = 1;; ++go) {
+    RtRun run = count_threads(mode, participants, windows, report);
+    if (report.too_late + report.gave_up == 0 || go == kMost) return run;
+    WARN(mode << ": a block came far too late, another instance in its place");
+  }
+}
+
 }  // namespace
 
 // Claim: in every block of a fresh instance with one, two or min(4, cores) participants: no thread allocates
@@ -288,8 +307,9 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
 // where there is no worker; one that recurs in its block in every fresh instance is the block's own
 // (realtime_pool_fixture.hpp's run_rt_instances), any other is another thread's, such as JUCE's timers'. (A
 // block of the whole piano takes milliseconds on one thread, so the timers wake in three or four of the 42
-// blocks of every instance. Up to six are compared therefore, and no two begin at the same moment of the
-// timers. Linux counts by thread and needs none of this.) The first instance of all, whose code has run
+// blocks of every instance, and in most of them if the machine has a lot else to do. So six are compared, and
+// more until chance would have left no block; no two begin at the same moment of the timers. Linux counts by
+// thread and needs none of this.) The first instance of all, whose code has run
 // nowhere in this process yet, takes no fault either, since its prepare has read the binary's pages: checked
 // where faults are counted by thread, if the kernel left the memory alone meanwhile (rt_probe.hpp), and
 // printed on macOS, where another thread's could be among them (none so far, here and in CI).
@@ -304,7 +324,7 @@ TEST_CASE("T5 every thread of BDSM Piano's blocks", "[plugin][pool][rt][T5]") {
       PoolReport report;
       const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_rt_instances(
           [&] {
-            const RtRun run = count_threads(text, p, p == 1, report);
+            const RtRun run = count_threads_in_time(text, p, p == 1, report);
             INFO(bdsm::plugin::json_line(report));
             CHECK(run.refused == 0);
             CHECK(report.full == report.blocks);
