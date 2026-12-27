@@ -1,13 +1,13 @@
 // -- Tests / BDSM Piano's window: the sheet of the strings, their pitches and their partials ----------------
 // OBJECT:    what the sheet "strings and tuning" shows: how far each key lies from equal temperament; where
 //            a piano's partials lie, and how bright each of them is; the map of all of them, and one key's as
-//            bars; the way of their energies from the audio thread to the window; and a piano that is played
-//            under the open sheet.
+//            bars; the way of their energies from the audio thread to the window; the strings that glow in
+//            the plan of the first sheet; and a piano that is played under the open window.
 // INVARIANT: no display is needed, and no thread but the test's: the blocks are played on it, between the
 //            window's looks. The controls of the tuning are another file's matter (test_plugin_tuning.cpp).
 // ENFORCED:  test (these cases).
-// SEE:       plugin/piano/pitch_chart.hpp, key_tables.hpp, partial_map.hpp, partial_bars.hpp and
-//            partial_watch.hpp (what is tested, and the rules); piano_editor.hpp (the sheet);
+// SEE:       plugin/piano/pitch_chart.hpp, key_tables.hpp, partial_map.hpp, partial_bars.hpp, mic_view.hpp
+//            and partial_watch.hpp (what is tested, and the rules); piano_editor.hpp (the sheets);
 //            test_plugin_realtime.cpp (that the audio thread neither allocates nor calls the system).
 
 #include <algorithm>
@@ -25,13 +25,18 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "bdsm/engine/grand_piano.hpp"
+#include "bdsm/engine/mic_rig.hpp"
 
 #include "key_tables.hpp"
 #include "look.hpp"
+#include "mic_place.hpp"
+#include "mic_view.hpp"
 #include "partial_bars.hpp"
 #include "partial_map.hpp"
 #include "partial_watch.hpp"
+#include "piano_drawing.hpp"
 #include "piano_editor.hpp"
+#include "piano_lines.hpp"
 #include "pitch_chart.hpp"
 #include "plugin_grand_fixture.hpp"
 #include "plugin_window_fixture.hpp"
@@ -39,22 +44,30 @@
 namespace {
 
 using bdsm::plugin::piano::color_of;
+using bdsm::plugin::piano::DrawnPoint;
 using bdsm::plugin::piano::Ink;
+using bdsm::plugin::piano::key_energies;
 using bdsm::plugin::piano::KeyCents;
+using bdsm::plugin::piano::KeyLevels;
 using bdsm::plugin::piano::KeyMiddles;
+using bdsm::plugin::piano::kGrand211Drawing;
 using bdsm::plugin::piano::kKeyA4;
 using bdsm::plugin::piano::kKeys;
 using bdsm::plugin::piano::kPartials;
 using bdsm::plugin::piano::LevelScale;
 using bdsm::plugin::piano::Look;
+using bdsm::plugin::piano::MicSetup;
+using bdsm::plugin::piano::MicView;
 using bdsm::plugin::piano::partial_pitches;
 using bdsm::plugin::piano::PartialBars;
 using bdsm::plugin::piano::PartialMap;
 using bdsm::plugin::piano::PartialTable;
 using bdsm::plugin::piano::PartialWatch;
 using bdsm::plugin::piano::PianoEditor;
+using bdsm::plugin::piano::PianoLines;
 using bdsm::plugin::piano::PitchChart;
 using bdsm::plugin::piano::retuned;
+using bdsm::plugin::piano::Side;
 using bdsm::plugin::test::grand::color_at;
 using bdsm::plugin::test::grand::kRate;
 using bdsm::plugin::test::grand::mouse;
@@ -180,8 +193,17 @@ TEST_CASE("strings: the scale of the levels", "[grand][window]") {
   energies[41][0] = 2.0F;
   scale.follow(energies, 0.033F);
   CHECK(scale.zero_db_j() == 2.0F);
-  for (int i = 0; i < 100; ++i) scale.follow({}, 1.0F);
+  for (int i = 0; i < 100; ++i) scale.follow(PartialTable{}, 1.0F);
   CHECK(scale.zero_db_j() == LevelScale::kLeastJ);
+
+  // A key's partials taken together: there the loudest key is 0 dB.
+  energies = {};
+  energies[40][2] = 3e-3F, energies[40][5] = 1e-3F, energies[87][0] = 4e-4F;
+  const KeyLevels keys = key_energies(energies);
+  CHECK((std::abs(keys[40] / 4e-3F - 1.0F) < 1e-6F && keys[87] == 4e-4F && keys[41] == 0.0F));
+  scale.follow(keys, 0.033F);
+  CHECK(scale.zero_db_j() == keys[40]);
+  CHECK(std::abs(scale.db(keys[87]) + 10.0F) < 1e-3F);
 }
 
 // Claim: every partial between 20 Hz and 20 kHz has a mark over its key, an octave as high everywhere. At
@@ -349,10 +371,79 @@ TEST_CASE("strings: the watch over the partials", "[grand][window]") {
   }
 }
 
+// Claim: in the plan a key's strings have the color of sound, from the agraffe to the bridge, as strong as
+// they are told to be; those that don't sound look as before, and when none does the picture is the old one
+// to the last pixel. A piano that has no drawing shows nothing.
+TEST_CASE("strings: they glow in the plan", "[grand][window]") {
+  Look look;
+  MicView view([](const MicSetup&) {}, [](bdsm::output::Vec3 p) { return p; }, [](int) {});
+  view.setLookAndFeel(&look);
+  view.setSize(780, 676);
+  PianoLines::Corners outline;
+  for (const DrawnPoint& p : kGrand211Drawing.outline) outline.emplace_back(0.001 * p.x, 0.001 * p.y);
+  constexpr float kPixels = 2.0F;
+  const auto picture = [&] { return picture_of(view, kPixels); };
+  const auto same = [](const juce::Image& a, const juce::Image& b) {
+    for (int y = 0; y < a.getHeight(); ++y)
+      for (int x = 0; x < a.getWidth(); ++x)
+        if (a.getPixelAt(x, y) != b.getPixelAt(x, y)) return false;
+    return true;
+  };
+  KeyLevels bright{};
+  const juce::Image box = picture();
+  bright.fill(1.0F);
+  view.show_strings(bright);
+  CHECK(same(picture(), box));
+  view.show_strings({});
+  REQUIRE(view.show_board(outline, bdsm::engine::kSteinwayB));
+
+  // A place on a key's strings, where no other line is near: in the middle, unless the case is cut there.
+  const juce::Image at_rest = picture();
+  const auto place = [&](int key, double part) {
+    const auto& s = kGrand211Drawing.strings[static_cast<std::size_t>(key)];
+    return view.axes().to_screen(Side::above,
+                                 {0.001 * (s.agraffe.x + part * (s.bridge.x - s.agraffe.x)),
+                                  0.001 * (s.agraffe.y + part * (s.bridge.y - s.agraffe.y)), 0.0});
+  };
+  const auto how_far = [](juce::Colour a, juce::Colour b) {
+    return std::abs(a.getRed() - b.getRed()) + std::abs(a.getGreen() - b.getGreen()) +
+           std::abs(a.getBlue() - b.getBlue());
+  };
+  const juce::Colour sound = color_of(view, Ink::sound);
+  for (const int key : {0, 12, 30, 48, 70}) {
+    CAPTURE(key);
+    bright = {};
+    at(bright, key) = 1.0F;
+    view.show_strings(bright);
+    const juce::Image lit = picture();
+    at(bright, key) = 0.5F;
+    view.show_strings(bright);
+    const juce::Image half = picture();
+    int nearest = 1000, before = 1000, between = 1000;
+    for (const double part : {0.3, 0.5, 0.7})
+      for (const float dx : {-0.5F, 0.0F, 0.5F})
+        for (const float dy : {-0.5F, 0.0F, 0.5F}) {
+          const Point p = place(key, part) + Point(dx, dy);
+          nearest = std::min(nearest, how_far(color_at(lit, kPixels, p), sound));
+          between = std::min(between, how_far(color_at(half, kPixels, p), sound));
+          before = std::min(before, how_far(color_at(at_rest, kPixels, p), sound));
+        }
+    CHECK(nearest < 40);
+    CHECK(between > nearest + 60);
+    CHECK(before > between + 40);
+    // Two octaves away nothing has changed.
+    const Point far = place(key < 44 ? key + 24 : key - 24, 0.2);
+    CHECK(color_at(lit, kPixels, far) == color_at(at_rest, kPixels, far));
+  }
+  view.show_strings({});
+  CHECK(same(picture(), at_rest));
+  view.setLookAndFeel(nullptr);
+}
+
 // Claim: with the sheet open, the map shows of a piano that is played exactly what the engine says each
 // partial holds, and the two keys that were struck have more than any other; the bars are those of the last
 // one, or of the one under the mouse. When all sound is cut off the picture is dark, and so it is when no
-// block comes any more. On another sheet nobody asks.
+// block comes any more. The first sheet asks too, for the plan; on the last one nobody does.
 TEST_CASE("strings: they light up as the piano plays", "[grand][window]") {
   constexpr int kLong = 4800;  // more than a round, so that a whole one comes after the block's end
   Window w;
@@ -371,10 +462,16 @@ TEST_CASE("strings: they light up as the piano plays", "[grand][window]") {
   const auto dark = [&] { return editor.energies() == PartialTable{}; };
   constexpr int kE2 = 40 - 21, kE5 = 76 - 21;
 
+  editor.show_sheet(PianoEditor::Sheet::parameters);
   editor.look();
   play(juce::MidiMessage::noteOn(1, 76, static_cast<juce::uint8>(90)));
   editor.look();
-  CHECK(dark());  // the first sheet is open
+  CHECK(dark());
+  editor.show_sheet(PianoEditor::Sheet::arrangement);
+  editor.look();
+  play(juce::MidiMessage::controllerEvent(1, 64, 0));
+  editor.look();
+  CHECK(energy(kE5) > 1e-6F);
 
   editor.show_sheet(PianoEditor::Sheet::strings);
   editor.look();

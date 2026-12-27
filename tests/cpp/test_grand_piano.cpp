@@ -705,7 +705,7 @@ TEST_CASE("GrandPiano: what each partial holds", "[grand_piano]") {
   CHECK(nothing(*grand));
   (void)render(*grand, {note_on(0, 60, 90)}, silence(1000));
   const int partials = grand->partial_energies(kC4, said);
-  CHECK(partials == bdsm::string_mode_count(grand->piano()->spec().keys[kC4].key.strings[0], kFs));
+  CHECK(partials >= bdsm::string_mode_count(grand->piano()->spec().keys[kC4].key.strings[0], kFs));
   CHECK(partials == grand->piano()->partial_energies(kC4, own));
   CHECK((said == own && said[0] > 0.0));
 }

@@ -91,6 +91,7 @@ using bdsm::plugin::test::grand::kBlock;
 using bdsm::plugin::test::grand::kRate;
 using bdsm::plugin::test::grand::make_grand;
 using bdsm::plugin::test::grand::mouse;
+using bdsm::plugin::test::grand::picture_of;
 using bdsm::plugin::test::grand::Window;
 using Point = juce::Point<float>;
 using Corners = PianoLines::Corners;
@@ -955,36 +956,54 @@ TEST_CASE("window: a mouse on the keys", "[.window-mouse]") {
 // To look at
 // ===========================================================================================================
 
-// Not a test: the window as images, "<BDSM_WINDOW_PNG>-blueprint.png" and so on, and how long one takes to
-// draw. With BDSM_PIANO_LIVE_BOARD and BDSM_PIANO_MIC_FILES in the environment it plays the live board, and
-// its microphones are heard.
+// Not a test: the window as images, "<BDSM_WINDOW_PNG>-blueprint.png" and so on, and how long its parts take
+// to draw. With BDSM_PIANO_LIVE_BOARD and BDSM_PIANO_MIC_FILES in the environment it plays the live board,
+// and its microphones are heard.
 TEST_CASE("window: as images", "[.window-image]") {
   const char* const prefix = std::getenv("BDSM_WINDOW_PNG");
   REQUIRE(prefix != nullptr);
   Window w;
   set_plain(param(*w.grand, "soundboard"), 1.0F);
   w.grand->prepareToPlay(kRate, kBlock);
-  juce::AudioBuffer<float> buffer(2, kBlock);
-  for (int b = 0; b < 40; ++b) {
-    juce::MidiBuffer midi = bdsm::plugin::test::grand::midi_of(b);
-    w.grand->processBlock(buffer, midi);
-  }
-  w.editor.look();
   MicView& view = w.editor.view();
-  const auto snapshot = [](juce::Component& c, float scale) {
-    return c.createComponentSnapshot(c.getLocalBounds(), true, scale);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  // So many blocks, the messages in the first one, and after each a look, as the window's timer has them.
+  const auto play = [&](std::initializer_list<juce::MidiMessage> messages, int blocks) {
+    for (int b = 0; b < blocks; ++b) {
+      juce::MidiBuffer midi;
+      if (b == 0)
+        for (const juce::MidiMessage& m : messages) midi.addEvent(m, 0);
+      w.grand->processBlock(buffer, midi);
+      w.editor.look();
+    }
+  };
+  const auto down = [](int note, int velocity) {
+    return juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity));
   };
   const auto save = [&](const char* name) {
     juce::FileOutputStream out{juce::File(juce::String(prefix) + "-" + name + ".png")};
     REQUIRE(out.openedOk());
     out.setPosition(0), (void)out.truncate();
-    REQUIRE(juce::PNGImageFormat().writeImageToStream(snapshot(w.editor, 2.0F), out));
+    REQUIRE(juce::PNGImageFormat().writeImageToStream(picture_of(w.editor, 2.0F), out));
   };
+  // What a picture of a part of the window costs, with all that lies under it but nothing beside it.
+  const auto time = [&](const char* what, juce::Rectangle<int> area, auto&& first) {
+    constexpr int kTimes = 20;
+    const double from_ms = juce::Time::getMillisecondCounterHiRes();
+    for (int i = 0; i < kTimes; ++i) {
+      first();
+      (void)w.editor.createComponentSnapshot(area, true, 2.0F);
+    }
+    std::cout << what << ": " << (juce::Time::getMillisecondCounterHiRes() - from_ms) / kTimes << " ms\n";
+  };
+  const int half_a_second = static_cast<int>(0.5 * kRate / kBlock);
+
+  // A chord, and all four microphones in sight.
+  play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
   save("blueprint");
-  const double began = juce::Time::getMillisecondCounterHiRes();
-  constexpr int kTimes = 20;
-  for (int i = 0; i < kTimes; ++i) (void)snapshot(view, 2.0F);
-  std::cout << "the three views: " << (juce::Time::getMillisecondCounterHiRes() - began) / kTimes << " ms\n";
+  time("the three views, all anew", view.getBounds(), [&] { view.fit(); });
+  time("the strings' glow in the plan",
+       view.axes().area(Side::above).getSmallestIntegerContainer() + view.getPosition(), [] {});
 
   // A hand on its way, with a microphone of the audience's pair.
   const Point from = view.axes().to_screen(Side::above, w.grand->mics().stand(2).at.place);
@@ -1007,37 +1026,17 @@ TEST_CASE("window: as images", "[.window-image]") {
   w.editor.show_sheet(PianoEditor::Sheet::parameters);
   save("parameters");
 
-  // The strings while a chord rings, the pedal down, in the same two looks.
+  // The strings' sheet in both looks: the chord again, and then the pedal and one more key.
   w.editor.show_sheet(PianoEditor::Sheet::strings);
-  const auto play = [&](std::initializer_list<juce::MidiMessage> messages, int blocks) {
-    for (int b = 0; b < blocks; ++b) {
-      juce::MidiBuffer midi;
-      if (b == 0)
-        for (const juce::MidiMessage& m : messages) midi.addEvent(m, 0);
-      w.grand->processBlock(buffer, midi);
-      w.editor.look();
-    }
-  };
-  const auto down = [](int note, int velocity) {
-    return juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity));
-  };
-  const int half_a_second = static_cast<int>(0.5 * kRate / kBlock);
-  play({juce::MidiMessage::allNotesOff(1), juce::MidiMessage::controllerEvent(1, 64, 0)}, half_a_second);
+  play({juce::MidiMessage::allNotesOff(1)}, half_a_second);
   play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
   save("strings-paper");
   w.grand->set_style(Style::blueprint);
   play({juce::MidiMessage::controllerEvent(1, 64, 127), down(69, 96)}, half_a_second);
   save("strings");
-  // What a new picture of the levels costs, thirty times a second: all that lies under the two parts, but
-  // nothing beside them.
-  const auto time = [&](const char* what, juce::Rectangle<int> area) {
-    const double from_ms = juce::Time::getMillisecondCounterHiRes();
-    for (int i = 0; i < kTimes; ++i) (void)w.editor.createComponentSnapshot(area, true, 2.0F);
-    std::cout << what << ": " << (juce::Time::getMillisecondCounterHiRes() - from_ms) / kTimes << " ms\n";
-  };
-  time("the strings' sheet", w.editor.getLocalBounds());
-  time("the map of the partials", w.editor.map().getBounds());
-  time("one key's bars", w.editor.bars().getBounds());
+  time("the strings' sheet", w.editor.getLocalBounds(), [] {});
+  time("the map of the partials", w.editor.map().getBounds(), [] {});
+  time("one key's bars", w.editor.bars().getBounds(), [] {});
 }
 
 }  // namespace

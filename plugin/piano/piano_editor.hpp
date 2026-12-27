@@ -32,8 +32,11 @@
 //   C pitches: how far each key is from equal temperament          one key's, as bars        C
 //   | keys, sustain pedal                                          notes, title block        |
 //
-// The second sheet's two charts stand over the keys, each mark and each line over its own. While that sheet
-// is open, and only then, the window asks the audio thread what every partial holds (partial_watch.hpp).
+// The second sheet's two charts stand over the keys, each mark and each line over its own.
+//
+// While one of the first two sheets is open, and only then, the window asks the audio thread what every
+// partial holds (partial_watch.hpp). The second sheet shows each of them, the first one each key's together,
+// as a glow of its strings in the plan.
 //
 // The list of all parameters is JUCE's own, until there is a design for the rest of the piano. It is made
 // when it is first asked for.
@@ -135,6 +138,8 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   void make_table();
   /// The charts of the strings, and their tuning.
   void make_strings();
+  /// look(), for the first sheet's strings.
+  void light_strings();
   /// look(), for the second sheet.
   void look_at_strings();
   /// f(component, its sheet), for every part that stands on one sheet only.
@@ -170,6 +175,7 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   PartialBars bars_;                                                     ///< one key's partials
   PartialTable energies_{};                                              ///< energies()
   LevelScale scale_;                                                     ///< how bright they are
+  LevelScale plan_scale_;                                                ///< how bright a key's strings are
   std::unique_ptr<juce::AudioProcessorEditor> list_;  ///< all parameters; made when asked for
 };
 

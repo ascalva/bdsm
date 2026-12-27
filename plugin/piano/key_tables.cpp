@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <numeric>
 
 #include "bdsm/resonators/string_modes.hpp"
 
@@ -39,11 +40,26 @@ PartialTable retuned(const PartialTable& equal, const KeyCents& cents) {
   return hz;
 }
 
-/// Up at once, down slowly, never below the least.
+/// Their sums.
+KeyLevels key_energies(const PartialTable& energies) {
+  KeyLevels all{};
+  std::transform(energies.begin(), energies.end(), all.begin(),
+                 [](const auto& key) { return std::accumulate(key.begin(), key.end(), 0.0F); });
+  return all;
+}
+
+/// By the loudest partial of all.
 void LevelScale::follow(const PartialTable& energies, float after_s) {
   float loudest = 0.0F;
-  for (const auto& key : energies)
-    for (const float e : key) loudest = std::max(loudest, e);
+  for (const auto& key : energies) loudest = std::max(loudest, *std::max_element(key.begin(), key.end()));
+  rise_or_fall(loudest, after_s);
+}
+/// By the loudest key.
+void LevelScale::follow(const KeyLevels& energies, float after_s) {
+  rise_or_fall(*std::max_element(energies.begin(), energies.end()), after_s);
+}
+/// Up at once, down slowly, never below the least.
+void LevelScale::rise_or_fall(float loudest, float after_s) {
   const float fallen = zero_ * std::pow(10.0F, -0.1F * kFallDb * after_s);
   zero_ = std::max({loudest, fallen, kLeastJ});
 }
