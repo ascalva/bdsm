@@ -725,13 +725,14 @@ def test_a_scene_on_the_full_board_of_the_plate(tmp_path: Path, monkeypatch, cap
 
 def own_board(folder: Path, board: mode_table.ModeTable, **other: Any) -> Path:
     """Puts a table into a folder that says of itself that it is grand_211's own soundboard, as the
-    tool makes it today, whole, with the air under an open lid; other: what its recipe has
-    instead."""
+    tool makes it today, whole (a board is not played by the engine otherwise), with the air under
+    an open lid; other: what its recipe has instead."""
     spec = body_table.BodyTableSpec(Piano.read("grand_211").numbers)
     recipe = {**spec.recipe(), "air": {"lid": "open"}, **other}
     path = folder / f"board-grand_211-{mode_table.recipe_hash(recipe)[:12]}.bdsmt"
     folder.mkdir(parents=True, exist_ok=True)
-    mode_table.write(path, dataclasses.replace(board, recipe=recipe))
+    arrays = {**board.arrays, "mode.complete_to_hz": np.array([21600.0])}
+    mode_table.write(path, dataclasses.replace(board, arrays=arrays, recipe=recipe))
     return path
 
 
