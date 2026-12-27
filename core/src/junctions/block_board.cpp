@@ -109,6 +109,29 @@ void swing_spring(const double (&step)[2][2], const double (&into)[2][2], const 
   x[1] = v;
 }
 
+/// What a row pulls more that is not in more_pull()'s list.
+constexpr double kNothing[kBlock] = {};
+
+/// The i-th rows of four groups, each 32 numbers, laid side by side.
+template <int N>
+void lay_in(const double* const (&rows)[kAbreast], int i, Lanes<N>& lanes) noexcept BDSM_NONBLOCKING {
+  const double *const r0 = rows[0], *const r1 = rows[1], *const r2 = rows[2], *const r3 = rows[3];
+  for (int m = 0; m < kBlock; ++m) {
+    double* const x = lanes[m][i];
+    x[0] = r0[m], x[1] = r1[m], x[2] = r2[m], x[3] = r3[m];
+  }
+}
+
+/// And back. Two lanes may go to the same place if they have the same numbers.
+template <int N>
+void lay_out(const Lanes<N>& lanes, int i, double* const (&rows)[kAbreast]) noexcept BDSM_NONBLOCKING {
+  double *const r0 = rows[0], *const r1 = rows[1], *const r2 = rows[2], *const r3 = rows[3];
+  for (int m = 0; m < kBlock; ++m) {
+    const double* const x = lanes[m][i];
+    r0[m] = x[0], r1[m] = x[1], r2[m] = x[2], r3[m] = x[3];
+  }
+}
+
 /// Zeros.
 void clear_all(std::span<double> x) noexcept BDSM_NONBLOCKING { std::fill(x.begin(), x.end(), 0.0); }
 
@@ -185,13 +208,14 @@ void BlockBoard<T>::carve(A& arena, const LoopTable& t) noexcept {
   swing_ = arena.template alloc<double, kAlign>(square);
   resistance_ = arena.template alloc<double, kAlign>(square);
   spring_points_ = arena.template alloc<float, kAlign>(square);
-  row_unit_ = arena.template alloc<int>(at(c.groups) + 1);
+  for (std::span<Abreast>* x : {&row_unit_, &asked_unit_, &changed_unit_})
+    *x = arena.template alloc<Abreast>(at(c.groups));
   for (std::span<double>* x : {&cos_even_, &cos_odd_, &sin_even_, &sin_odd_, &back_cos_even_, &back_cos_odd_,
                                &back_sin_even_, &back_sin_odd_})
     *x = arena.template alloc<double, kAlign>(at(kHalf + 1) * at(kHalf));
 
   // 4. The signals.
-  for (std::span<double>* x : {&a_, &d_, &e_, &g_, &y_, &back_, &more_seen_})
+  for (std::span<double>* x : {&a_, &d_, &e_, &g_, &y_, &held_, &back_, &more_seen_})
     *x = arena.template alloc<double, kAlign>(R * K);
   for (std::span<double>* x : {&speed_, &place_, &steady_, &swinging_, &next_steady_, &next_swinging_})
     *x = arena.template alloc<double, kAlign>(R);
@@ -338,7 +362,7 @@ void BlockBoard<T>::read_the_rest(const LoopTable& t) noexcept {
     course[kSpeed] = x.spring_time_out.number(0, at(i));
     course[kPlace] = x.spring_time_out.number(at(kPlace), at(i)) * kBlock * sample_s_;
   }
-  for (int l = 0; l < kBlock; ++l) spring_lags_[l] = x.spring_lags.number(at(l));
+  spring_in_time_ = x.spring_in_time;
   spring_rest_ = x.spring_rest_m;
   spring_swing_ = x.spring_swing_m_per_s;
   spring_period_s_ = 1.0 / x.spring_turn_per_s;
@@ -380,15 +404,28 @@ void BlockBoard<T>::cut_work(const LoopTable& t) noexcept {
     return cost(x) != cost(y) ? cost(x) > cost(y) : x < y;
   });
 
-  // The rows' steps: whole groups, until there are eight rows.
-  row_units_ = 0;
-  int rows = kRowUnit;
-  const std::span<const RowGroup> groups = rows_->groups();
-  for (std::size_t g = 0; g < groups.size(); ++g) {
-    if (rows >= kRowUnit) row_unit_[at(row_units_++)] = static_cast<int>(g), rows = 0;
-    rows += groups[g].rows;
+  // The rows' steps: all groups, four by four. (The list of those asked for is free before the first block.)
+  const int groups = rows_->counts().groups;
+  for (int g = 0; g < groups; ++g) asked_[at(g)] = g;
+  row_units_ = side_by_side(asked_.data(), groups, row_unit_);
+}
+
+/// Neighbours of the list come together, so the rows of a unit mostly lie side by side in memory.
+template <class T>
+int BlockBoard<T>::side_by_side(const int* groups, int n,
+                                std::span<Abreast> units) const noexcept BDSM_NONBLOCKING {
+  int made = 0;
+  for (int rows = LoopTable::kUnison; rows > 0; --rows) {
+    int count = kAbreast;  // in the unit that is being filled; none is yet
+    for (int k = 0; k < n; ++k) {
+      if (rows_->groups()[at(groups[k])].rows != rows) continue;
+      if (count == kAbreast) ++made, count = 0;
+      Abreast& unit = units[at(made - 1)];
+      std::fill(unit.group + count, unit.group + kAbreast, groups[k]);
+      unit.count = ++count;
+    }
   }
-  row_unit_[at(row_units_)] = static_cast<int>(groups.size());
+  return made;
 }
 
 /// With x(m) at the even samples m = 2i and at the odd ones m = 2i + 1, bin k of the transform of 64 is
@@ -470,9 +507,9 @@ int BlockBoard<T>::units(Step step) const noexcept BDSM_NONBLOCKING {
     case Step::points_some:
       return n_out_eights_;
     case Step::moves_some:
-      return (n_asked_ + kGroupUnit - 1) / kGroupUnit;
+      return n_asked_units_;
     case Step::pulls_some:
-      return (n_changed_ + kGroupUnit - 1) / kGroupUnit;
+      return n_changed_units_;
     case Step::spectra_some:
       return n_in_eights_;
   }
@@ -482,11 +519,6 @@ int BlockBoard<T>::units(Step step) const noexcept BDSM_NONBLOCKING {
 /// Finds what the unit stands for and does it.
 template <class T>
 void BlockBoard<T>::run(Step step, int unit) noexcept BDSM_NONBLOCKING {
-  const std::span<const RowGroup> groups = rows_->groups();
-  // The groups of rows in a unit of the rows' steps, and in one of the steps for some rows.
-  const bool all_rows = step == Step::rows_free || step == Step::pushes || step == Step::moves;
-  const int first = all_rows ? row_unit_[at(unit)] : 0, last = all_rows ? row_unit_[at(unit) + 1] : 0;
-  const int from = unit * kGroupUnit;
   switch (step) {
     case Step::patterns_in:
       return at(unit) < slices_.size() ? patterns_in(slices_[at(unit)]) : spring_step();
@@ -499,16 +531,18 @@ void BlockBoard<T>::run(Step step, int unit) noexcept BDSM_NONBLOCKING {
       return patterns_sum(bands_[at(unit)]);
     case Step::points_out:
       return points_out(unit * kGroup);
-    case Step::rows_free:
-      for (int k = first; k < last; ++k) {
-        const RowGroup& group = groups[at(k)];
+    case Step::rows_free: {
+      const Abreast& these = row_unit_[at(unit)];
+      for (int k = 0; k < these.count; ++k) {
+        const RowGroup& group = rows_->groups()[at(these.group[k])];
         for (int i = 0; i < group.rows; ++i) end_of_row(group.row[i]);
         for (int i = 0; i < group.rows; ++i) row_free(group, i);
       }
       return;
+    }
     case Step::pushes:
-      for (int k = first; k < last; ++k) push(groups[at(k)]);
-      return;
+    case Step::moves:
+      return run_rows(step, row_unit_[at(unit)]);
     case Step::spectra:
       return spectra(unit);
     case Step::solve:
@@ -520,20 +554,14 @@ void BlockBoard<T>::run(Step step, int unit) noexcept BDSM_NONBLOCKING {
       return solve_bin(kBins - 1, step == Step::solve_some);
     case Step::points_back:
       return from_spectrum(spectrum_of(answer_, unit), point_answer_.data() + at(unit * kGroup * kBlock));
-    case Step::moves:
-      for (int k = first; k < last; ++k) move(groups[at(k)]);
-      return;
     case Step::points_some: {
       const int eight = out_eights_[unit];
       return from_spectrum(spectrum_of(some_, eight), some_answer_.data() + at(eight * kGroup * kBlock));
     }
     case Step::moves_some:
-      for (int k = from; k < std::min(n_asked_, from + kGroupUnit); ++k) move_some(groups[at(asked_[at(k)])]);
-      return;
+      return run_rows(step, asked_unit_[at(unit)]);
     case Step::pulls_some:
-      for (int k = from; k < std::min(n_changed_, from + kGroupUnit); ++k)
-        pull_more(groups[at(changed_[at(k)])]);
-      return;
+      return run_rows(step, changed_unit_[at(unit)]);
     case Step::spectra_some:
       return spectra_some(in_eights_[unit]);
     case Step::gather:
@@ -705,32 +733,78 @@ void BlockBoard<T>::row_free(const RowGroup& group, int i) noexcept BDSM_NONBLOC
 // The closing
 // ===========================================================================================================
 
-/// The sums of d belong to what the strings know, and their forces are whole; the modes and the loop see g,
-/// what the references leave. With the references among the pulls the strings' law gives it at once:
-///
-///     g = -(r + references + z * d)
+/// The kernels are written for groups of a known size, so that nothing in them is asked twice.
 template <class T>
-void BlockBoard<T>::with_references(int row, const double* in, double* out) const noexcept BDSM_NONBLOCKING {
-  const double even = steady_[at(row)] + swinging_[at(row)], odd = steady_[at(row)] - swinging_[at(row)];
-  for (int m = 0; m < kBlock; m += 2) {
-    out[m] = in[m] + even;
-    out[m + 1] = in[m + 1] + odd;
+void BlockBoard<T>::run_rows(Step step, const Abreast& unit) noexcept BDSM_NONBLOCKING {
+  switch (rows_->groups()[at(unit.group[0])].rows) {
+    case 1:
+      return run_groups<1>(step, unit);
+    case 2:
+      return run_groups<2>(step, unit);
+    default:
+      return run_groups<3>(step, unit);
   }
 }
 
-/// y = q * (r + references + z * a): what the points feel of a group's strings if they do not answer.
+/// The four steps that solve strings behind their own springs.
 template <class T>
-void BlockBoard<T>::push(const RowGroup& group) noexcept BDSM_NONBLOCKING {
-  alignas(kCacheLine) double pull[LoopTable::kUnison][kBlock];
-  for (int i = 0; i < group.rows; ++i) {
-    const std::size_t first = at(group.row[i] * kBlock);
-    with_references(group.row[i], pulls_ + first, pull[i]);
-    add_lags(loop_->answer(group.row[i]), a_.data() + first, pull[i]);
+template <int N>
+void BlockBoard<T>::run_groups(Step step, const Abreast& unit) noexcept BDSM_NONBLOCKING {
+  if (step == Step::pushes) return push<N>(unit);
+  if (step == Step::pulls_some) return pull_more<N>(unit);
+  return move<N>(unit, step == Step::moves_some);
+}
+
+/// From the loop, row by row, to where the kernel reads it.
+template <class T>
+template <int N>
+void BlockBoard<T>::answers(const Abreast& unit, Answers<N>& by) const noexcept BDSM_NONBLOCKING {
+  for (int i = 0; i < N; ++i) {
+    const double* z[kAbreast];
+    for (int k = 0; k < kAbreast; ++k) {
+      const RowGroup& group = rows_->groups()[at(unit.group[k])];
+      z[k] = loop_->answer(group.row[i]);
+      for (int j = 0; j < N; ++j) by.settle[i][j][k] = loop_->settle(group, i, j);
+    }
+    lay_in<N>(z, i, by.z);
   }
-  for (int i = 0; i < group.rows; ++i) {
-    double* const y = y_.data() + at(group.row[i] * kBlock);
-    std::fill_n(y, kBlock, 0.0);
-    for (int j = 0; j < group.rows; ++j) add_lags(loop_->share(group, i, j), pull[j], y);
+}
+
+/// y = q * (r + references + z * a), what the points feel of the strings if they do not answer, and how the
+/// rows move under it.
+///
+/// The references are here because the modes and the loop see g, what they leave of a force. With them among
+/// the pulls the strings' law gives it at once: g = -(r + references + z * d).
+template <class T>
+template <int N>
+void BlockBoard<T>::push(const Abreast& unit) noexcept BDSM_NONBLOCKING {
+  Answers<N> by;
+  answers<N>(unit, by);
+  alignas(kCacheLine) Lanes<N> pull, move;
+  for (int i = 0; i < N; ++i) {
+    const double *r[kAbreast], *a[kAbreast];
+    double even[kAbreast], odd[kAbreast];
+    for (int k = 0; k < kAbreast; ++k) {
+      const std::size_t row = at(rows_->groups()[at(unit.group[k])].row[i]);
+      r[k] = pulls_ + row * at(kBlock), a[k] = a_.data() + row * at(kBlock);
+      even[k] = steady_[row] + swinging_[row], odd[k] = steady_[row] - swinging_[row];
+    }
+    for (int m = 0; m < kBlock; m += 2)
+      for (int k = 0; k < kAbreast; ++k) {
+        pull[m][i][k] = r[k][m] + even[k];
+        pull[m + 1][i][k] = r[k][m + 1] + odd[k];
+      }
+    lay_in<N>(a, i, move);
+  }
+  solve_forward<N>(by, spring_in_time_, pull, move);
+  for (int i = 0; i < N; ++i) {
+    double *y[kAbreast], *held[kAbreast];
+    for (int k = 0; k < kAbreast; ++k) {
+      const std::size_t row = at(rows_->groups()[at(unit.group[k])].row[i]);
+      y[k] = y_.data() + row * at(kBlock), held[k] = held_.data() + row * at(kBlock);
+    }
+    lay_out<N>(pull, i, y);
+    lay_out<N>(move, i, held);
   }
 }
 
@@ -869,52 +943,61 @@ void BlockBoard<T>::read_answer(int row, std::span<const double> answer,
   for (int m = 0; m < kBlock; ++m) back[m] = -back[m];
 }
 
-/// What the points answer is all that a group's rows have to wait for.
+/// What the points do at the rows, b, is all that these have to wait for. The strings pull by z' * b more,
+/// and their ends move by b, less what the springs give way under that. When some rows are looked at again,
+/// a further pull adds to what the points have answered before.
 template <class T>
-void BlockBoard<T>::move(const RowGroup& group) noexcept BDSM_NONBLOCKING {
-  for (int i = 0; i < group.rows; ++i)
-    read_answer(group.row[i], point_answer_, back_.data() + at(group.row[i] * kBlock));
-  finish(group);
+template <int N>
+void BlockBoard<T>::move(const Abreast& unit, bool some) noexcept BDSM_NONBLOCKING {
+  Answers<N> by;
+  answers<N>(unit, by);
+  alignas(kCacheLine) Lanes<N> pull = {}, move;
+  for (int i = 0; i < N; ++i) {
+    alignas(kCacheLine) double heard[kAbreast][kBlock];
+    const double* b[kAbreast];
+    for (int k = 0; k < kAbreast; ++k) {
+      const int row = rows_->groups()[at(unit.group[k])].row[i];
+      double* const back = back_.data() + at(row * kBlock);
+      b[k] = some ? back : heard[k];
+      if (k >= unit.count) {
+        std::copy_n(heard[k - 1], kBlock, heard[k]);  // the last group again
+        continue;
+      }
+      read_answer(row, some ? some_answer_ : point_answer_, heard[k]);
+      if (!some) continue;
+      for (int m = 0; m < kBlock; ++m) back[m] = first_look_ ? heard[k][m] : back[m] + heard[k][m];
+    }
+    lay_in<N>(b, i, move);
+  }
+  solve_forward<N>(by, spring_in_time_, pull, move);
+  for (int i = 0; i < N; ++i) {
+    alignas(kCacheLine) double pulls[kAbreast][kBlock], moves[kAbreast][kBlock];
+    lay_out<N>(pull, i, {pulls[0], pulls[1], pulls[2], pulls[3]});
+    lay_out<N>(move, i, {moves[0], moves[1], moves[2], moves[3]});
+    for (int k = 0; k < unit.count; ++k)
+      finish(rows_->groups()[at(unit.group[k])].row[i], pulls[k], moves[k]);
+  }
 }
 
-/// With b, what the points do at the rows, the strings' forces and the rows' whole moves are
-///
-///     g = -(y + z' * b),        d = a + b + give (own lags * g),        e = g + references.
-///
-/// The same numbers go to both sides of the bridge: what the strings give, the board gets.
+/// g = -(y + z' * b) and e = g + references: the same numbers go to both sides of the bridge, and what the
+/// strings give the board gets. d is the move that the string's own law has seen, so it is what belongs to
+/// these forces. And the references for the next block follow from them.
 template <class T>
-void BlockBoard<T>::finish(const RowGroup& group) noexcept BDSM_NONBLOCKING {
-  // 1. The forces, and the references that follow from them for the next block.
-  for (int i = 0; i < group.rows; ++i) {
-    const int row = group.row[i];
-    alignas(kCacheLine) double pull[kBlock];
-    std::copy_n(y_.data() + at(row * kBlock), kBlock, pull);
-    for (int j = 0; j < group.rows; ++j)
-      add_lags(loop_->seen(group, i, j), back_.data() + at(group.row[j] * kBlock), pull);
-    double* const g = g_.data() + at(row * kBlock);
-    double* const e = e_.data() + at(row * kBlock);
-    for (int m = 0; m < kBlock; ++m) g[m] = -pull[m];
-    with_references(row, g, e);
-    double even = 0.0, odd = 0.0;
-    for (int m = 0; m < kBlock; m += 2) {
-      even += e[m];
-      odd += e[m + 1];
+void BlockBoard<T>::finish(int row, const double* pulls, const double* moves) noexcept BDSM_NONBLOCKING {
+  const std::size_t first = at(row * kBlock);
+  const double *const y = y_.data() + first, *const held = held_.data() + first;
+  double *const g = g_.data() + first, *const e = e_.data() + first, *const d = d_.data() + first;
+  const double references[2] = {steady_[at(row)] + swinging_[at(row)], steady_[at(row)] - swinging_[at(row)]};
+  double sum[2] = {};  // of the even samples, and of the odd ones
+  for (int m = 0; m < kBlock; m += 2)
+    for (int odd = 0; odd < 2; ++odd) {
+      g[m + odd] = -(y[m + odd] + pulls[m + odd]);
+      e[m + odd] = g[m + odd] + references[odd];
+      d[m + odd] = held[m + odd] + moves[m + odd];
+      sum[odd] += e[m + odd];
     }
-    next_steady_[at(row)] = (even + odd) / kBlock;
-    next_swinging_[at(row)] = (even - odd) / kBlock;
-  }
-  // 2. The moves.
-  for (int i = 0; i < group.rows; ++i) {
-    const std::size_t first = at(group.row[i] * kBlock);
-    alignas(kCacheLine) double force[kBlock] = {};
-    for (int j = 0; j < group.rows; ++j) {
-      const double* const g = g_.data() + at(group.row[j] * kBlock);
-      for (int m = 0; m < kBlock; ++m) force[m] += group.give[i][j] * g[m];
-    }
-    double* const d = d_.data() + first;
-    for (int m = 0; m < kBlock; ++m) d[m] = a_[first + at(m)] + back_[first + at(m)];
-    add_lags(spring_lags_, force, d);
-  }
+  next_steady_[at(row)] = (sum[0] + sum[1]) / kBlock;
+  next_swinging_[at(row)] = (sum[0] - sum[1]) / kBlock;
 }
 
 // ===========================================================================================================
@@ -956,6 +1039,7 @@ void BlockBoard<T>::points_of(const int* groups, int n, int* strips, int& n_stri
 template <class T>
 void BlockBoard<T>::ask(const int* rows, int n) noexcept BDSM_NONBLOCKING {
   n_asked_ = groups_of(rows, n, asked_.data());
+  n_asked_units_ = side_by_side(asked_.data(), n_asked_, asked_unit_);
   points_of(asked_.data(), n_asked_, out_strips_, n_out_strips_, out_eights_, n_out_eights_);
   first_look_ = true;
 }
@@ -971,24 +1055,39 @@ void BlockBoard<T>::more_pull(const int* rows, int n, const double* dr) noexcept
     const RowGroup& group = rows_->groups()[at(changed_[at(k)])];
     for (int i = 0; i < group.rows; ++i) in_changed_[at(group.row[i])] = true;
   }
+  n_changed_units_ = side_by_side(changed_.data(), n_changed_, changed_unit_);
   points_of(changed_.data(), n_changed_, in_strips_, n_in_strips_, in_eights_, n_in_eights_);
   more_pull_ = dr;
   first_look_ = false;
 }
 
-/// q * dr, for the points and for the group itself.
+/// q * dr, for the points and for the groups themselves: pulls without a move.
 template <class T>
-void BlockBoard<T>::pull_more(const RowGroup& group) noexcept BDSM_NONBLOCKING {
-  for (int i = 0; i < group.rows; ++i) {
-    double* const seen = more_seen_.data() + at(group.row[i] * kBlock);
-    std::fill_n(seen, kBlock, 0.0);
-    for (int j = 0; j < group.rows; ++j) {
-      const int there = where_[at(group.row[j])];
-      if (there >= 0) add_lags(loop_->share(group, i, j), more_pull_ + at(there) * at(kBlock), seen);
+template <int N>
+void BlockBoard<T>::pull_more(const Abreast& unit) noexcept BDSM_NONBLOCKING {
+  Answers<N> by;
+  answers<N>(unit, by);
+  alignas(kCacheLine) Lanes<N> pull, move = {};
+  for (int i = 0; i < N; ++i) {
+    const double* dr[kAbreast];
+    for (int k = 0; k < kAbreast; ++k) {
+      const int there = where_[at(rows_->groups()[at(unit.group[k])].row[i])];
+      dr[k] = there >= 0 ? more_pull_ + at(there) * at(kBlock) : kNothing;
     }
-    double* const y = y_.data() + at(group.row[i] * kBlock);
-    for (int m = 0; m < kBlock; ++m) y[m] += seen[m];
+    lay_in<N>(dr, i, pull);
   }
+  solve_forward<N>(by, spring_in_time_, pull, move);
+  for (int i = 0; i < N; ++i)
+    for (int k = 0; k < unit.count; ++k) {
+      const std::size_t first = at(rows_->groups()[at(unit.group[k])].row[i] * kBlock);
+      double *const seen = more_seen_.data() + first, *const y = y_.data() + first;
+      double* const held = held_.data() + first;
+      for (int m = 0; m < kBlock; ++m) {
+        seen[m] = pull[m][i][k];
+        y[m] += pull[m][i][k];
+        held[m] += move[m][i][k];
+      }
+    }
 }
 
 /// The transform of what is pulled more. It is added to the pushes of all rows too, for the last solve takes
@@ -1006,18 +1105,6 @@ void BlockBoard<T>::spectra_some(int group) noexcept BDSM_NONBLOCKING {
   double* const push = spectrum_of(push_, group);
   to_spectrum(at_points, more);
   for (int i = 0; i < kBins * 2 * kGroup; ++i) push[i] += more[i];
-}
-
-/// A further pull adds to what the points have answered before.
-template <class T>
-void BlockBoard<T>::move_some(const RowGroup& group) noexcept BDSM_NONBLOCKING {
-  for (int i = 0; i < group.rows; ++i) {
-    double* const back = back_.data() + at(group.row[i] * kBlock);
-    alignas(kCacheLine) double more[kBlock];
-    read_answer(group.row[i], some_answer_, more);
-    for (int m = 0; m < kBlock; ++m) back[m] = first_look_ ? more[m] : back[m] + more[m];
-  }
-  finish(group);
 }
 
 // ===========================================================================================================

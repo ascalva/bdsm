@@ -1,14 +1,16 @@
 #pragma once
 // -- Junctions / BlockBoard's kernels: the few loops in which a board in blocks spends its time -------------
 // OBJECT:    products of small matrices; what a few modes at a time hear of a block's forces, how they swing
-//            on, and what they say about the next block; a sum over the lags inside a block; the product with
-//            a symmetric complex matrix, which is the closed loop at one frequency.
+//            on, and what they say about the next block; a sum over the lags inside a block; strings that
+//            pull at the springs of their own pins, solved from sample to sample; the product with a
+//            symmetric complex matrix, which is the closed loop at one frequency.
 // INVARIANT: every sum is added up in one order, which stands beside it, so a kernel's numbers depend neither
 //            on the width of the machine's registers nor on how a caller cuts the work. (Builds that fuse a
 //            multiply-add and builds that do not differ in the last digits: fp.hpp.) Nothing here allocates,
 //            locks or calls the system.
 // ENFORCED:  test: tests/cpp/test_block_board.cpp ("the board's kernels are the sums that they stand for",
-//            each against its loops written out, in every size that the board uses); static:
+//            each against its loops written out, in every size that the board uses; "strings behind their
+//            own springs are solved from sample to sample"); static:
 //            BDSM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
 // SEE:       block_board.hpp (the model, and who calls what); closed_loop.hpp (where the matrices of the
 //            closed loop come from); simd/simd.hpp (the registers); ADR-0012 9.
@@ -37,6 +39,7 @@
 #include "bdsm/config.hpp"
 #include "bdsm/fp.hpp"
 #include "bdsm/simd/simd.hpp"
+#include "bdsm/tables/loop_table.hpp"
 
 namespace bdsm::block_board_detail {
 
@@ -351,6 +354,150 @@ inline void add_lags(const double* BDSM_RESTRICT lag, const double* BDSM_RESTRIC
     for (int i = 0; i < 4; ++i) {
       const V all = simd::add(simd::add(sum[0][i], sum[1][i]), simd::add(sum[2][i], sum[3][i]));
       simd::store(out + m + 2 * i, simd::add(V::load(out + m + 2 * i), all));
+    }
+  }
+}
+
+// ===========================================================================================================
+// Strings behind their own springs, one sample after the other
+// ===========================================================================================================
+// The strings of a key share the give of the wood around their pins (board_rows.hpp, RowGroup). If their ends
+// are moved by c, and they pull r by themselves, how do they pull in the end, and how do the ends really
+// move?
+//
+//     P = r + z * u,      u = c - y * P,      y(l) = give lags(l)            (* : the sum over the lags)
+//
+// Over a whole block that can be solved beforehand: P = q * r + z' * c, with tables q and z' for every pair
+// of strings (closed_loop.hpp). For three strings each of them is nine sums over 32 lags. But within the
+// block time runs one way. Once all samples before m are known, sample m is three equations with three
+// unknowns, and their numbers are always the same. What is left to sum over the lags is z itself, once for
+// each string. For the springs not even that is needed: their answer goes on by a rule (LoopSpring), and what
+// all forces so far do is three numbers for each row. That is a third of the work, for the same answer.
+//
+// With s(m) for what the springs still do of the forces before, k(m) for what the strings answer to the moves
+// before, and G = give P:
+//
+//     b = c - s,     e = k + z(0) b,     G = (1 + lags(0) give z(0))^-1 give e,
+//     u = b - lags(0) G,                 P = e - lags(0) z(0) G
+//
+// Such a chain of sums keeps one unit of the processor busy and leaves three waiting. So four groups with as
+// many strings each go through it side by side, a lane for each.
+
+inline constexpr int kAbreast = 4;  ///< groups side by side
+
+/// Numbers for the rows of four groups with N rows each, one for every sample: [sample][row][group].
+template <int N>
+using Lanes = double[kBlock][N][kAbreast];
+
+/// How four groups of N strings answer.
+template <int N>
+struct Answers {
+  alignas(kCacheLine) double z[kBlock][N][kAbreast];  ///< [lag][row][group] [N s/m]
+  double settle[N][N][kAbreast];                      ///< (1 + lags(0) give z(0))^-1 give [1/kg]
+};
+
+/// pull[m + k] += sum over e = 0 .. m - 1 of z[m + k - e] move[e], for the four samples k = 0 .. 3 and m a
+/// multiple of 4; the sum is one chain, the oldest move first. For Registers registers of rows, which begin
+/// `first` numbers after the first; a sample has Row numbers.
+template <int Registers, int Row>
+BDSM_ALWAYS_INLINE void answer_moves_before(int m, int first, const double* BDSM_RESTRICT z,
+                                            const double* BDSM_RESTRICT move,
+                                            double* BDSM_RESTRICT pull) noexcept BDSM_NONBLOCKING {
+  using V = Vec<double>;
+  constexpr int kTogether = 4;
+  z += first, move += first, pull += (m * Row) + first;
+  V sum[kTogether][Registers], lag[kTogether][Registers];  // lag[l % 4] is z(l), for the four l in use
+  BDSM_SIMD_UNROLL
+  for (int k = 0; k < kTogether; ++k) {
+    BDSM_SIMD_UNROLL
+    for (int i = 0; i < Registers; ++i) {
+      sum[k][i] = V::load(pull + k * Row + 2 * i);
+      if (k > 0) lag[k][i] = V::load(z + (m + k) * Row + 2 * i);
+    }
+  }
+  for (int e = 0; e < m; e += kTogether) {
+    // From one move to the next every lag gets shorter by one: three of the four are there already, and the
+    // new one takes the place of the longest.
+    BDSM_SIMD_UNROLL
+    for (int j = 0; j < kTogether; ++j) {
+      BDSM_SIMD_UNROLL
+      for (int i = 0; i < Registers; ++i) {
+        const V x = V::load(move + (e + j) * Row + 2 * i);
+        lag[(kTogether - j) % kTogether][i] = V::load(z + (m - e - j) * Row + 2 * i);
+        BDSM_SIMD_UNROLL
+        for (int k = 0; k < kTogether; ++k)
+          sum[k][i] = simd::fmadd(lag[(kTogether + k - j) % kTogether][i], x, sum[k][i]);
+      }
+    }
+  }
+  BDSM_SIMD_UNROLL
+  for (int k = 0; k < kTogether; ++k) {
+    BDSM_SIMD_UNROLL
+    for (int i = 0; i < Registers; ++i) simd::store(pull + k * Row + 2 * i, sum[k][i]);
+  }
+}
+
+/// Solves the equations above for four groups. pull has r before and P after, move c before and u after.
+template <int N>
+inline void solve_forward(const Answers<N>& by, const LoopSpring& spring, Lanes<N>& pull,
+                          Lanes<N>& move) noexcept BDSM_NONBLOCKING {
+  using V = Vec<double>;
+  constexpr int kTogether = 4;
+  constexpr int kWide = kAbreast / kLanes<double>;  // registers of a row
+  // Registers of rows that go through the sums over the lags together. With three strings only half of them:
+  // each needs four sums and four lags, and the processor has 32 registers.
+  constexpr int kAll = N * kWide, kChunk = kAll > 4 ? kAll / 2 : kAll;
+  const V minus_now = V::broadcast(-spring.now), first = V::broadcast(spring.first);
+  const V second = V::broadcast(spring.second), turn = V::broadcast(spring.turn);
+  const V minus_fade = V::broadcast(-spring.fade);
+  // The resistance turns its sign in every sample; here the sum stays and the signs go in and out.
+  const V leaves[2] = {V::broadcast(spring.resistance), V::broadcast(-spring.resistance)};
+  V swing[N][kWide], next[N][kWide], left[N][kWide];  // s is swing + left or swing - left
+  BDSM_SIMD_UNROLL
+  for (int i = 0; i < N; ++i) {
+    BDSM_SIMD_UNROLL
+    for (int w = 0; w < kWide; ++w) swing[i][w] = next[i][w] = left[i][w] = V::zero();
+  }
+  for (int m = 0; m < kBlock; m += kTogether) {
+    // 1. What the strings answer in these four samples to all moves before them.
+    BDSM_SIMD_UNROLL
+    for (int i = 0; i < kAll; i += kChunk)
+      answer_moves_before<kChunk, N * kAbreast>(m, 2 * i, by.z[0][0], move[0][0], pull[0][0]);
+    // 2. The four samples themselves.
+    BDSM_SIMD_UNROLL
+    for (int k = 0; k < kTogether; ++k) {
+      const int now = m + k;
+      V b[N][kWide], e[N][kWide];
+      BDSM_SIMD_UNROLL
+      for (int i = 0; i < N; ++i) {
+        BDSM_SIMD_UNROLL
+        for (int w = 0; w < kWide; ++w) {
+          V known = V::load(pull[now][i] + 2 * w);
+          BDSM_SIMD_UNROLL
+          for (int j = 0; j < k; ++j)
+            known = simd::fmadd(V::load(by.z[k - j][i] + 2 * w), V::load(move[m + j][i] + 2 * w), known);
+          const V c = simd::sub(V::load(move[now][i] + 2 * w), swing[i][w]);
+          b[i][w] = k % 2 == 0 ? simd::sub(c, left[i][w]) : simd::add(c, left[i][w]);
+          e[i][w] = simd::fmadd(V::load(by.z[0][i] + 2 * w), b[i][w], known);
+        }
+      }
+      BDSM_SIMD_UNROLL
+      for (int i = 0; i < N; ++i) {
+        BDSM_SIMD_UNROLL
+        for (int w = 0; w < kWide; ++w) {
+          V force = simd::mul(V::load(by.settle[i][0] + 2 * w), e[0][w]);  // G, on row i
+          BDSM_SIMD_UNROLL
+          for (int j = 1; j < N; ++j) force = simd::fmadd(V::load(by.settle[i][j] + 2 * w), e[j][w], force);
+          const V gives = simd::mul(minus_now, force);
+          simd::store(move[now][i] + 2 * w, simd::add(b[i][w], gives));
+          simd::store(pull[now][i] + 2 * w, simd::fmadd(V::load(by.z[0][i] + 2 * w), gives, e[i][w]));
+          // The spring's answer goes on by a sample.
+          const V before = swing[i][w];
+          swing[i][w] = simd::fmadd(first, force, simd::fmadd(turn, before, next[i][w]));
+          next[i][w] = simd::fmadd(second, force, simd::mul(minus_fade, before));
+          left[i][w] = simd::fmadd(leaves[k % 2], force, left[i][w]);
+        }
+      }
     }
   }
 }
