@@ -216,7 +216,7 @@ than the case has room for. It raises the lowest resonance from 77.5 to 78 Hz an
 | The B's board with its strings, first resonances of the finished table | 71.5, 111.5, 135.5, 170.5 Hz | 78, 124, 139, 175 Hz | lowest 78 to 83, next group 107 to 125 |
 | ... the power it takes up below 72 Hz, over that from 72 to 260 | −3 dB | −14 dB | nearly silent |
 | The concert grand in its rim, with the crown, no strings: seven modes | 7.2% off (rms) when held at 3.6 cm | 3.1% off at 2.4 cm | 59 to 246 Hz |
-| The concert grand with its whole strings, first three | | 68, 104, 150 Hz | 74, 98, 136; finished 76, 106, 149 |
+| The concert grand with its strings, first three, on the same fine mesh | | 67, 102, 147 Hz | 74, 98, 136; finished 76, 106, 149 |
 
 **Tests** (`tests/python/test_body_*.py`): twelve modes of a plate, flat, as a dome and nearly a cylinder, against shallow-shell theory,
 within 0.1%; a crowned board without a rim has six motions below 0.05 Hz; the give of a body on springs against its formula, 1e-9; the
