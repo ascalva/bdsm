@@ -5,10 +5,11 @@
 //            as its row sees it; and the columns of a partial in the table that block_kernels.hpp runs,
 //            whatever kind of partial it is.
 // INVARIANT: all are the exact numbers of the stored doubles, to 32 digits, and a table's rounded once.
-// ENFORCED:  test: test_block_strings.cpp ("the tables are the exact numbers rounded once") and
-//            test_block_dampers.cpp, whose reference steps the partials without these maps.
-// SEE:       block_tables.cpp, block_touch.cpp and own_partials.cpp, which alone include it; la/dd.hpp;
-//            ADR-0001 2.1 (the step); ADR-0017 A.1 (a block's columns).
+// ENFORCED:  test: test_block_strings.cpp ("the tables are the exact numbers rounded once"), and
+//            test_block_dampers.cpp and test_pair_damper.cpp, whose reference steps the partials without
+//            these maps.
+// SEE:       block_tables.cpp, block_touch.cpp, own_partials.cpp and junctions/pair_damper.cpp, which alone
+//            include it; la/dd.hpp; ADR-0001 2.1 (the step); ADR-0017 A.1 (a block's columns).
 
 #include <array>
 #include <cstddef>

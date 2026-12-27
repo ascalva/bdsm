@@ -168,6 +168,17 @@ BDSM_ALWAYS_INLINE V map_row(V m, V dm, V x, V k, V dk, V y, V z) noexcept BDSM_
     return simd::add(s.value, simd::add(z, simd::add(s.rest, simd::add(a.rest, b.rest))));
   }
 }
+/// (m + dm) x + z likewise: a row with one large entry, and small terms z.
+template <class V>
+BDSM_ALWAYS_INLINE V map_row(V m, V dm, V x, V z) noexcept BDSM_NONBLOCKING {
+  z = simd::fmadd(dm, x, z);
+  if constexpr (kFastFma<double>) {
+    return simd::fmadd(m, x, z);
+  } else {
+    const simd::Exact<V> a = simd::two_product(m, x);
+    return simd::add(a.value, simd::add(z, a.rest));
+  }
+}
 
 /// One sample of a partial's recursion, given next = kTrace a + kDet b (+ the tail's move): the overview's
 /// table of the two kinds.

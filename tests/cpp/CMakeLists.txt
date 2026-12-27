@@ -580,6 +580,10 @@ target_include_directories(test_block_strings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 bdsm_add_test(test_block_dampers test_block_dampers.cpp)
 target_link_libraries(test_block_dampers PRIVATE bdsm_rt_probe)  # T5's hook
 target_include_directories(test_block_dampers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+# A string under a felt that moves, both of its directions at once (junctions/pair_damper.hpp).
+bdsm_add_test(test_pair_damper test_pair_damper.cpp)
+target_link_libraries(test_pair_damper PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_pair_damper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
 # A string under a damper that rests, by the partials that both have together (resonators/own_partials.hpp;
 # ADR-0017 question 2 and LV7).
 bdsm_add_test(test_own_partials test_own_partials.cpp)
