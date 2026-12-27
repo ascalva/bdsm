@@ -192,17 +192,19 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### A soundboard's crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7) — on `m3/crown-and-steel` (PR #122)
+### The Steinway B's soundboard gets a crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7; your decision of 27 December) — PR #122
 
-The chosen board has its lowest resonance at 71.5 Hz, with air and strings; a recorded Steinway B has it at about 80 and is nearly silent
-below.
+The board chosen on 26 December has its lowest resonance at 71.5 Hz, with air and strings; a recorded Steinway B has it at about 80 and is
+nearly silent below.
 Two things were missing in our boards, and one number was wrong.
 
-**Status:** built, waiting for your ears. The file of both pianos has them; no table in use is replaced by this entry.
+**Status:** you compared the two on 27 December, by two passages of music, and chose the board with crown and steel. It is the Steinway B's
+soundboard from now on, in the place of the one of 26 December (PR #119, below). The concert grand's file has both, too. The B's new tables,
+whole and live, are made with this tool and come next; the plug-in and the offline scene take them then.
 **Renders to listen to:** `artifacts/m3/boards/ears/moonlight_crown_and_steel.wav` and `prelude_crown_and_steel.wav`: a recorded Yamaha C5
-first, then the chosen board, then the board with crown and steel, equally loud. They have the board as it was before one last correction,
-which gives the bass strings behind the bridge no more length than the case has room for. It raises the lowest resonance from 77.5 to 78 Hz
-and changes no third of an octave above it by as much as 0.3 dB.
+first, then the board of 26 December, then the board with crown and steel, equally loud. They have the board as it was before one last
+correction, which gives the bass strings behind the bridge no more length than the case has room for. It raises the lowest resonance from
+77.5 to 78 Hz and changes no third of an octave above it by as much as 0.3 dB.
 
 - **The crown** is the one that N. Plath measured on a Hamburg concert grand in its rim: nearly a cylinder, 14 mm high, whose crest runs
   with the strings. It hardly touches the lowest mode (+0.7 Hz on the B's board, 3 Hz down on the concert grand's).
@@ -230,12 +232,13 @@ modes of both boards at the same places within 0.12%. ctest was not run: nothing
 **The rim, and the bass that seemed to ring too long.** A case of curved wooden beams around the concert grand's board brings the computed
 bridge no nearer to the measured one (6.4 to 8.3 dB rms apart; 5.4 to 5.8 with a rim that stands still), so the rim stays a held line until
 M10. And the partials below 300 Hz, which took only half as much from the strings as two recorded grands ask for, did so only in our sums:
-these had one key's strings on the board. With all other strings on the bridge, dampers down, as the engine always has them, the chosen
-board takes 0.98 (below 150 Hz) and 0.85 (to 300 Hz) of what the recordings ask for, instead of 0.54 and 0.52, and 16 single notes of the
-engine agree. No loss was added, and nothing changes in the piano.
+these had one key's strings on the board. With all other strings on the bridge, dampers down, as the engine always has them, the board of
+26 December takes 0.98 (below 150 Hz) and 0.85 (to 300 Hz) of what the recordings ask for, instead of 0.54 and 0.52, and 16 single notes of the
+engine agree. So no loss was added.
 
 **Open:** the concert grand's lowest mode is still 7 to 10% too low, and neither the board nor the rim explains it. The steel of the
 strings' speaking parts is counted nowhere until ADR-0009 is built; on the B's board it moves the first two modes by 0.4 and 1.0 Hz.
+
 ### The piano can be tuned: scales, temperaments, stretched octaves, and a scene's `tuning` (ADR-0013) — PR #120
 
 Until now the engine knew one tuning: every string on equal temperament with A4 at 440 Hz, every octave exactly 2:1. A scene can now ask for another:
