@@ -885,6 +885,7 @@ TEST_CASE("grand microphones: another piano in the old one's place", "[grand_pia
   const auto grand = in(nullptr);
   GrandPiano::Made made;
   REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+  CHECK(made.live->in_blocks());  // that work, 4 ms on the board of record, is not left to the audio thread
   std::uint64_t t = 0;
   int stage = 0;
   const Stereo got = play(

@@ -176,7 +176,7 @@
 // them:
 //
 //   the first control tick   the motion goes from the cluster into the tables (ClusterBlocks::enter), hammers
-//                            in flight included
+//                            in flight included; or before it, for whoever wants that done (enter_blocks)
 //   every sample             the blocks' own; then the network, the catches and the mics, as ever
 //   a control tick           the dampers' new strengths, for the block that begins there; and whether a pedal
 //                            is on its way to them (ClusterBlocks::expect_dampers)
@@ -184,6 +184,8 @@
 //                            lifts with it
 //   after a sleep, and       from rest, at once, wherever in a tick that is
 //   after a clear()
+//   a note on the very       from rest, before it is struck: the note comes before that sample's tick
+//   first sample
 //
 // The motion goes back into the cluster only when somebody wants to see it there (leave_blocks), for a key
 // that is held silently, and for the blow of a hammer that no block can follow (no key of the default piano
@@ -636,6 +638,18 @@ class Piano {
     wake();
     look_in_ = hold_ticks_;
     lay_dampers();
+  }
+
+  /// The motion into the blocks now, instead of in the next process() call, whose first control tick would
+  /// take it there. That reads every string's partials and tables and begins the board's first blocks: some
+  /// three hundredths of the work of 256 samples, but all of it on the thread that asks, before any other can
+  /// help. So whoever makes a piano for the audio thread does it first (GrandPiano::make). What is
+  /// played then has the same bits either way. True if the motion is in blocks. False: the next sample does
+  /// not begin a control tick, or the piano sleeps, or it has no blocks (blocks_ready()), or what moves
+  /// cannot go in yet (ClusterBlocks::enter). Between two process() calls. O(partials + modes times the
+  /// bridges' ports).
+  bool enter_blocks() noexcept BDSM_NONBLOCKING {
+    return ready_ && !asleep_ && blocks_.ready() && goes_in_blocks();
   }
 
   /// The motion back from the blocks into the strings' and the board's own banks, where string(), bridge()
@@ -1600,7 +1614,9 @@ class Piano {
     still_ = false;
     const bool slept = asleep_;
     wake();
-    if (slept) go_in_blocks_at_rest();
+    // Also on the very first sample, whose tick is still to come: else the hammer would fly in the cluster
+    // and be taken over from there, and its next blows would end in other digits than after enter_blocks().
+    if (slept || cluster_.sample_time() == 0) go_in_blocks_at_rest();
     if (blocks_.inside() && keys_[k].hammer >= 0) {
       if (t.damper >= 0) (void)dampers_.set_engagement(t.damper, 0.0);  // the cluster takes it later
       throw_in_blocks(k, t.speed_mps, t.una_corda);
@@ -1902,8 +1918,10 @@ class Piano {
     return blocks_.enter();
   }
   /// A piano at rest goes in blocks at once, anywhere in a control tick, instead of at the next one: when it
-  /// wakes, and when it has been stilled. Else a note before that tick would begin sample by sample. Blocks
-  /// begin at ticks, so the samples since the last one are gone through again; nothing moves in them.
+  /// wakes, when it has been stilled, and when its first note comes on its first sample. Else a note before
+  /// that tick would begin sample by sample. Blocks begin at ticks, so the samples since the last one are
+  /// gone through again; nothing moves in them. (On the first sample there are none, and what moves already
+  /// goes in with it.)
   void go_in_blocks_at_rest() noexcept BDSM_NONBLOCKING {
     if (asleep_ || !blocks_.ready() || blocks_.inside()) return;
     (void)cluster_.apply_host_updates();
