@@ -280,7 +280,7 @@ class PairString {
   /// index is known when this is compiled, and arrays of registers stay in registers.
   template <class F>
   BDSM_ALWAYS_INLINE static void each(F&& f) noexcept BDSM_NONBLOCKING {
-    [&]<int... N>(std::integer_sequence<int, N...>) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+    [&]<int... N>(std::integer_sequence<int, N...>) BDSM_KERNEL_LAMBDA {
       (f(std::integral_constant<int, N>{}), ...);
     }(std::make_integer_sequence<int, kBlockLanes>{});
   }
@@ -324,7 +324,7 @@ class PairString {
                                            V (&b)[kBlockLanes]) noexcept BDSM_NONBLOCKING {
     // s(0) = d(0); before it there was nothing.
     const V first = V::load(moves);
-    each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+    each([&](auto lane) BDSM_KERNEL_LAMBDA {
       constexpr int n = decltype(lane)::value;
       a[n] = first;
       b[n] = Slow ? first : V::zero();
@@ -332,7 +332,7 @@ class PairString {
     if constexpr (Slow) {
       for (int m = 1; m < B; ++m) {
         const V d = V::load(moves + kPairDirections * m);
-        each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+        each([&](auto lane) BDSM_KERNEL_LAMBDA {
           constexpr int n = decltype(lane)::value;
           b[n] = t.template fmadd<n>(a[n], p.template fmadd<n>(b[n], d));
           a[n] = simd::add(a[n], b[n]);
@@ -342,18 +342,18 @@ class PairString {
       for (int m = 1; m + 1 < B; m += 2) {
         const V d = V::load(moves + kPairDirections * m);
         const V e = V::load(moves + kPairDirections * (m + 1));
-        each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+        each([&](auto lane) BDSM_KERNEL_LAMBDA {
           constexpr int n = decltype(lane)::value;
           b[n] = t.template fmadd<n>(a[n], p.template fmadd<n>(b[n], d));
         });
-        each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+        each([&](auto lane) BDSM_KERNEL_LAMBDA {
           constexpr int n = decltype(lane)::value;
           a[n] = t.template fmadd<n>(b[n], p.template fmadd<n>(a[n], e));
         });
       }
       // B is even, so of the samples after the first an odd number has to be taken: the last one alone.
       const V d = V::load(moves + kPairDirections * (B - 1));
-      each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+      each([&](auto lane) BDSM_KERNEL_LAMBDA {
         constexpr int n = decltype(lane)::value;
         const V last = t.template fmadd<n>(a[n], p.template fmadd<n>(b[n], d));
         b[n] = a[n];
@@ -373,7 +373,7 @@ class PairString {
     const Column m(c, map_q);
     const Column k(c, map_v);
     if constexpr (kFastFma<double>) {
-      each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+      each([&](auto lane) BDSM_KERNEL_LAMBDA {
         constexpr int n = decltype(lane)::value;
         const V small = dk.template fmadd<n>(v[n], dm.template fmadd<n>(q[n], x[n]));
         x[n] = m.template fmadd<n>(q[n], k.template fmadd<n>(v[n], small));
@@ -381,7 +381,7 @@ class PairString {
     } else {
       // Without a fused multiply-add the products' own rests are wanted, and so the coefficients as vectors.
       static_assert(kCount == 1, "one coefficient in all lanes of each load");
-      each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+      each([&](auto lane) BDSM_KERNEL_LAMBDA {
         constexpr int n = decltype(lane)::value;
         x[n] = detail::map_row(m.of[n].x, dm.of[n].x, q[n], k.of[n].x, dk.of[n].x, v[n], x[n]);
       });
@@ -394,14 +394,14 @@ class PairString {
                                           V (&x_q)[kBlockLanes],
                                           V (&x_v)[kBlockLanes]) noexcept BDSM_NONBLOCKING {
     V q[kBlockLanes], v[kBlockLanes];
-    each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+    each([&](auto lane) BDSM_KERNEL_LAMBDA {
       constexpr int n = decltype(lane)::value;
       q[n] = V::load(from + kPairDirections * n);
       v[n] = V::load(from + kSpeeds + kPairDirections * n);
     });
     add_map(c, kMapQQ, kMapQV, kRestQQ, kRestQV, q, v, x_q);
     add_map(c, kMapVQ, kMapVV, kRestVQ, kRestVV, q, v, x_v);
-    each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+    each([&](auto lane) BDSM_KERNEL_LAMBDA {
       constexpr int n = decltype(lane)::value;
       simd::store(to + kPairDirections * n, x_q[n]);
       simd::store(to + kSpeeds + kPairDirections * n, x_v[n]);
@@ -416,7 +416,7 @@ class PairString {
     run_moves<Slow>(Column(c, kTrace), Column(c, kDet), moves, a, b);
     V x_q[kBlockLanes], x_v[kBlockLanes];
     const Column last_q(c, kLastQ), last_v(c, kLastV), before_q(c, kBeforeQ), before_v(c, kBeforeV);
-    each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+    each([&](auto lane) BDSM_KERNEL_LAMBDA {
       constexpr int n = decltype(lane)::value;
       x_q[n] = before_q.template fmadd<n>(b[n], last_q.template mul<n>(a[n]));
       x_v[n] = before_v.template fmadd<n>(b[n], last_v.template mul<n>(a[n]));
@@ -427,7 +427,7 @@ class PairString {
   BDSM_ALWAYS_INLINE static void go_chunk(const double* c, const double* from,
                                           double* to) noexcept BDSM_NONBLOCKING {
     V x_q[kBlockLanes], x_v[kBlockLanes];
-    each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+    each([&](auto lane) BDSM_KERNEL_LAMBDA {
       constexpr int n = decltype(lane)::value;
       x_q[n] = x_v[n] = V::zero();
     });
@@ -442,7 +442,7 @@ class PairString {
     V a[kBlockLanes], b[kBlockLanes];
     {
       const Column push_q(c, kPushQ), push_v(c, kPushV), next_q(c, kNextQ), next_v(c, kNextV);
-      each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+      each([&](auto lane) BDSM_KERNEL_LAMBDA {
         constexpr int n = decltype(lane)::value;
         const V q = V::load(from + kPairDirections * n);
         const V v = V::load(from + kSpeeds + kPairDirections * n);
@@ -455,7 +455,7 @@ class PairString {
     const Column t(c, kTrace), p(c, kDet);
     if constexpr (Slow) {
       // a: the push itself; b: by how much it differs from the one before.
-      each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+      each([&](auto lane) BDSM_KERNEL_LAMBDA {
         constexpr int n = decltype(lane)::value;
         const V more = a[n];
         a[n] = simd::add(b[n], more);
@@ -463,7 +463,7 @@ class PairString {
       });
       sums[1] = simd::add(sums[1], sum(a));
       for (int m = 2; m < B; ++m) {
-        each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+        each([&](auto lane) BDSM_KERNEL_LAMBDA {
           constexpr int n = decltype(lane)::value;
           b[n] = t.template fmadd<n>(a[n], p.template mul<n>(b[n]));
           a[n] = simd::add(a[n], b[n]);
@@ -473,12 +473,12 @@ class PairString {
     } else {
       sums[1] = simd::add(sums[1], sum(a));
       for (int m = 2; m < B; m += 2) {
-        each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+        each([&](auto lane) BDSM_KERNEL_LAMBDA {
           constexpr int n = decltype(lane)::value;
           b[n] = t.template fmadd<n>(a[n], p.template mul<n>(b[n]));
         });
         sums[m] = simd::add(sums[m], sum(b));
-        each([&](auto lane) BDSM_NOEXCEPT_INLINE BDSM_NONBLOCKING {
+        each([&](auto lane) BDSM_KERNEL_LAMBDA {
           constexpr int n = decltype(lane)::value;
           a[n] = t.template fmadd<n>(b[n], p.template mul<n>(a[n]));
         });

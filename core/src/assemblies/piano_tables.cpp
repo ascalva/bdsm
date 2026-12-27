@@ -8,6 +8,12 @@
 //            "the default piano is a valid spec with the tables' keys"; test_board_standin.py's comparison
 //            of the lengths with the Python reference's.
 // SEE:       piano_tables.hpp (how a key follows from its row); ADR-0002 1.1 (the decisions of 2026-12-23).
+//
+// Overview. A piano's strings and hammers are data, and here they are: one row for each key, as a maker would
+// list it, with a comment above the table on where every column comes from. default_piano_key reads a row and
+// adds what follows from it: the mass of the copper from the two wires' diameters (string_of), the felt's
+// force on one string from that of the whole hammer (hammer_of), and last of all the tension that brings each
+// string to its pitch. A second piano is a second table.
 
 #include "bdsm/assemblies/piano_tables.hpp"
 
@@ -19,6 +25,10 @@
 
 namespace bdsm {
 namespace {
+
+// ===========================================================================================================
+// What a table holds
+// ===========================================================================================================
 
 constexpr int kLowestNote = 21;  ///< A0, the first row
 constexpr int kKeys = 88;        ///< to C8
@@ -51,8 +61,9 @@ struct PianoTable {
   KeyRow key[kKeys];      ///< A0 first
 };
 
-// A grand of 211 cm.
-//
+// ===========================================================================================================
+// A grand of 211 cm
+// ===========================================================================================================
 // The strings are a Steinway B's: numbers, lengths, wires and copper from M. Matthias, Steinway Service
 // Manual (1990), as plotted in A. Bogucki, A. Wlodarczyk and P. Nurowski, "Acoustic Decaphonic Piano",
 // Archives of Acoustics 50(3), 2025, Fig. 4, doi 10.24425/aoa.2025.154818 (CC BY 4.0). Two readings of ours:
@@ -207,12 +218,65 @@ const PianoTable& piano_table(PianoModel model) noexcept {
 
 }  // namespace
 
+// ===========================================================================================================
+// What the piano asks for
+// ===========================================================================================================
+
+/// Twelve equal steps to the octave, from A4 (69).
 double midi_note_hz(int midi_note, double a4_hz) noexcept {
   return a4_hz * std::pow(2.0, (midi_note - 69) / 12.0);
 }
 
+/// Read from the piano's table.
 int first_treble_note(PianoModel model) noexcept { return piano_table(model).first_treble_note; }
 
+namespace {
+
+/// One string of a key, in tune: a row's measures, and what follows from them.
+StringPhysics string_of(const PianoTable& table, const KeyRow& row, int midi_note) noexcept {
+  StringPhysics string;
+  string.length_m = row.length_m;
+  string.core_diameter_m = row.wire_m;
+  string.youngs_pa = table.steel_pa;
+
+  // The copper. One turn of it is pi (d + w) long, and a metre of string has 1 / w turns.
+  const Winding& copper = row.copper;
+  string.winding_mass_kg_m = kWindingKgM3 * 0.25 * std::numbers::pi * std::numbers::pi * copper.wire_m *
+                             (row.wire_m + copper.wire_m);
+  // A wound string is a rod whose ends are bare. The plain ones keep the formula until milestone 4.
+  string.rod = copper.wire_m > 0.0;
+  string.bare_near_m = string.bare_bridge_m = copper.bare_share * row.length_m;
+  string.winding_stiffens = copper.stiffens;
+
+  // How it loses its energy: the law of ADR-0006 3.1, chosen by ear on 2026-12-23, its constants by the
+  // decays of two measured pianos. Until then two fitted numbers stood here, b1 0.30 per second (A0) to 1.50
+  // (C8) and b2 1e-9 s. They look fitted to whole piano tones, whose decay holds the board's share already,
+  // and here the board takes its share once more.
+  string.loss_law = true;
+
+  // Its tension, last, since the pitch depends on all of the above. The first partial of the string alone (f0
+  // sqrt(1 + B) on a plain one) is equal-tempered, not f0 of a string without stiffness. On a board, bridge
+  // coupling moves it (piano_tables.hpp).
+  string.tension_n = string_tension_for_f1(string, midi_note_hz(midi_note));
+  return string;
+}
+
+/// The key's hammer, as each of its strings meets it.
+HammerSpec hammer_of(const PianoTable& table, const KeyRow& row) noexcept {
+  HammerSpec hammer;
+  hammer.mass_kg = row.hammer_mass_kg;
+  hammer.felt_alpha = row.felt_alpha;
+  // Its strings lie side by side under one felt, and each presses into a part of its own.
+  hammer.felt_force_1mm_n = row.felt_force_1mm_n / row.strings;
+  hammer.felt_lambda_s_m = table.felt_loss_s_m;
+  hammer.strike_position = row.strike_position;
+  hammer.width_m = row.felt_width_m;
+  return hammer;
+}
+
+}  // namespace
+
+/// A row of the table made into a key: its strings, its hammer, and what a key needs that is played alone.
 StringKeySpec default_piano_key(int midi_note, double fs, PianoModel model) noexcept {
   const int note = std::clamp(midi_note, kLowestNote, kLowestNote + kKeys - 1);
   const PianoTable& table = piano_table(model);
@@ -222,52 +286,23 @@ StringKeySpec default_piano_key(int midi_note, double fs, PianoModel model) noex
   spec.midi_note = note;
   spec.fs = fs;
   spec.unison = row.strings;
+  spec.hammer = hammer_of(table, row);
 
-  // 1. One string, in tune.
-  StringPhysics sp;
-  sp.length_m = row.length_m;
-  sp.core_diameter_m = row.wire_m;
-  sp.youngs_pa = table.steel_pa;
-  // One turn of the copper is pi (d + w) long, and a metre of string has 1 / w turns.
-  const Winding& copper = row.copper;
-  sp.winding_mass_kg_m = kWindingKgM3 * 0.25 * std::numbers::pi * std::numbers::pi * copper.wire_m *
-                         (row.wire_m + copper.wire_m);
-  // A wound string is a rod whose ends are bare. The plain ones keep the formula until milestone 4.
-  sp.rod = copper.wire_m > 0.0;
-  sp.bare_near_m = sp.bare_bridge_m = copper.bare_share * row.length_m;
-  sp.winding_stiffens = copper.stiffens;
-  // The law of ADR-0006 3.1, chosen by ear on 2026-12-23; its constants by the decays of two measured pianos.
-  // Until then two fitted numbers stood here, b1 0.30 per second (A0) to 1.50 (C8) and b2 1e-9 s. They look
-  // fitted to whole piano tones, whose decay holds the board's share already, and here the board takes its
-  // share once more.
-  sp.loss_law = true;
-  // The first partial of the string alone (f0 sqrt(1 + B) on a plain one) is equal-tempered, not f0 of a
-  // string without stiffness. On a board, bridge coupling moves it (piano_tables.hpp).
-  sp.tension_n = string_tension_for_f1(sp, midi_note_hz(note));
-
-  // 2. The unison: every string of the key the same, detuned by +-1 cent around the centre string.
-  for (int i = 0; i < StringKeySpec::kMaxUnison; ++i) spec.strings[i] = sp;
+  // Every string of the key the same, detuned by +-1 cent around the centre string.
+  const StringPhysics string = string_of(table, row, note);
+  for (StringPhysics& each : spec.strings) each = string;
   spec.detune_cents[0] = 0.0;
   spec.detune_cents[1] = spec.unison >= 2 ? 1.0 : 0.0;
   spec.detune_cents[2] = spec.unison >= 3 ? -1.0 : 0.0;
 
-  // 3. The hammer.
-  spec.hammer.mass_kg = row.hammer_mass_kg;
-  spec.hammer.felt_alpha = row.felt_alpha;
-  // Its strings lie side by side under one felt, and each presses into a part of its own.
-  spec.hammer.felt_force_1mm_n = row.felt_force_1mm_n / row.strings;
-  spec.hammer.felt_lambda_s_m = piano_table(model).felt_loss_s_m;
-  spec.hammer.strike_position = row.strike_position;
-  spec.hammer.width_m = row.felt_width_m;
-
-  // 4. The key's own output, where a key is played alone.
-  // Board velocity [m/s] to digital full scale: A0 at velocity 127 peaks near -4 dBFS,
-  // the loudest key of the M2 single-string renders. One gain for every key, so relative
-  // levels stay physical.
-  spec.output_gain = 4.0;
-  // A small polarization offset lets the weakly coupled horizontal polarization reach the
-  // board, giving the two-stage decay (ADR-0001 9.5; PROGRESS.md open question).
+  // A small polarization offset lets the weakly coupled horizontal polarization reach the board, giving the
+  // two-stage decay (ADR-0001 9.5; PROGRESS.md open question).
   spec.polarization_detune_cents = 0.3;
+
+  // The key's own output, where a key is played alone: board velocity [m/s] to digital full scale. A0 at
+  // velocity 127 peaks near -4 dBFS, the loudest key of the M2 single-string renders. One gain for every key,
+  // so relative levels stay physical.
+  spec.output_gain = 4.0;
   return spec;
 }
 

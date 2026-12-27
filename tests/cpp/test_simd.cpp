@@ -132,20 +132,24 @@ OpTally check_ops(std::uint64_t seed, int count) {
     if (first_difference(simd::mul(na, nb), simd::mul(ra, rb)) >= 0) ++t.mul;
     if (first_difference(simd::neg(na), simd::neg(ra)) >= 0) ++t.neg;
     if (first_difference(simd::fmadd(na, nb, nc), simd::fmadd(ra, rb, rc)) >= 0) ++t.fmadd;
-    // factors: a vector times one number out of memory, for each of those that one object holds
+    // factors: one number out of memory in every lane, a vector times it, and plus another vector, for each
+    // of the numbers that one object holds
     [&]<int... L>(std::integer_sequence<int, L...>) {
       const simd::factors<N> f = simd::factors<N>::load(b);
-      const auto differs = [&](N x, T by) {
-        return first_difference(x, simd::fmadd(ra, R::broadcast(by), rc)) >= 0;
+      const auto differs = [&](N lanes, N product, N sum, T by) {
+        const R x = R::broadcast(by);
+        return first_difference(lanes, x) >= 0 || first_difference(product, simd::mul(ra, x)) >= 0 ||
+               first_difference(sum, simd::fmadd(ra, x, rc)) >= 0;
       };
-      ((t.factor += differs(f.template fmadd<L>(na, nc), b[L])), ...);
-      const auto apart = [&](N x, T by) { return first_difference(x, simd::mul(ra, R::broadcast(by))) >= 0; };
-      ((t.factor += apart(f.template mul<L>(na), b[L])), ...);
+      ((t.factor += differs(f.template all<L>(), f.template mul<L>(na), f.template fmadd<L>(na, nc), b[L])),
+       ...);
       if constexpr (std::is_same_v<T, double>) {  // the same numbers out of floats, widened
         float s[W];
         for (int i = 0; i < W; ++i) s[i] = static_cast<float>(b[i]);
         const simd::factors<N> g = simd::factors<N>::load(s);
-        ((t.factor += differs(g.template fmadd<L>(na, nc), static_cast<double>(s[L]))), ...);
+        ((t.factor += differs(g.template all<L>(), g.template mul<L>(na), g.template fmadd<L>(na, nc),
+                              static_cast<double>(s[L]))),
+         ...);
       }
     }(std::make_integer_sequence<int, simd::factors<N>::count>{});
     if (first_difference(simd::add_pairs(na, nb), simd::add_pairs(ra, rb)) >= 0) ++t.pairs;

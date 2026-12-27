@@ -68,10 +68,7 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
   const auto at = [](int i) noexcept { return static_cast<std::size_t>(i); };
 
   // 1. Which chunks go by differences: all up to the last one that holds a partial slow in a small step.
-  std::size_t slow = 0;
-  for (std::size_t i = 0; i < partials; ++i)
-    if (la::by_difference(la::small_step(s.c_q[i], s.delta[i], s.half)).hi < kSlowAngle * kSlowAngle)
-      slow = i / kBlockLanes + 1;
+  const int slow = slow_chunks(partials, [&s](std::size_t i) noexcept { return small_step(s, i); });
 
   Sums sums;
   const Dd one = 1.0;
@@ -82,11 +79,11 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
       table[i / kBlockLanes * static_cast<std::size_t>(touch_chunk(P)) +
             static_cast<std::size_t>(column) * kBlockLanes + i % kBlockLanes] = x.hi;
     };
-    const bool by_differences = i / kBlockLanes < slow;
+    const bool by_differences = static_cast<int>(i / kBlockLanes) < slow;
 
     // 2. The small step: the recursion's two numbers, the next speed, the map over the block as two doubles
     //    an entry.
-    const Dd2x2 A = la::small_step(s.c_q[i], s.delta[i], s.half);
+    const Dd2x2 A = small_step(s, i);
     const Dd t = A.qq + A.vv;
     const Dd p = A.qq * A.vv - A.qv * A.vq;
     put(kTouchTrace, by_differences ? -la::by_difference(A) : t);
@@ -176,7 +173,7 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
   }
   out.free[0] = 0.0;
   for (int r = 1; r < B; ++r) out.free[at(r)] = (sums.free[at(r)] - sums.free[at(r - 1)]).hi;
-  return static_cast<int>(slow);
+  return slow;
 }
 
 template int make_touch_tables<8>(const TouchSource&, std::span<double>, const TouchSums&) noexcept;

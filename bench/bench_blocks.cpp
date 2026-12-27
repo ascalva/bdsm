@@ -1,16 +1,18 @@
-// -- Benchmarks / Strings in blocks: free ones, damped ones and struck ones, 8 or 16 samples in one visit ---
+// -- Benchmarks / Strings in blocks: free ones, damped ones and struck ones, 8 to 32 samples in one visit ---
 // OBJECT:    what the piano's free strings cost on one thread: by the engine's present kernels, which visit
 //            every partial in every sample, and by the block kernels, which visit it once in B samples; what
 //            its strings cost in blocks with their dampers on them, at rest, by the free string's partials
-//            and by their own, and under a moving pedal; and what ten keys cost while their hammers are at
-//            the strings.
+//            and by their own, and under a moving pedal, there also with both directions of a string and two
+//            strings together; and what ten keys cost while their hammers are at the strings.
 // INVARIANT: both forms move the same partials of the same strings, all of them ringing; the counters are
 //            taken over the samples moved, so entries of different block lengths can be compared.
-// ENFORCED:  structural (one Strings builds both forms); the times are held by nothing: compare.py sets
-//            them against baseline.json, and only reports unless BDSM_BENCH_STRICT=1.
+// ENFORCED:  structural (one Strings builds both forms, and PairStrings takes its numbers from
+//            DampedStrings); the times are held by nothing: compare.py sets them against baseline.json, and
+//            only reports unless BDSM_BENCH_STRICT=1.
 // SEE:       resonators/block_kernels.hpp (the block kernels, and why the visits are what costs);
 //            resonators/block_tables.hpp; resonators/string_layout.hpp (the present kernels' runs);
 //            junctions/block_damper.hpp, resonators/block_touch.hpp (strings under a damper);
+//            junctions/pair_damper.hpp (the same small step by small step, for dampers that move);
 //            resonators/own_partials.hpp (the same by their own partials);
 //            junctions/block_key.hpp (struck keys); bench_piano.cpp (BM_PianoBlows, the same blows by the
 //            engine's present step in the whole piano); ADR-0017 2 and 5.2 (where the time goes, and what was
@@ -22,7 +24,11 @@
 //
 //   BM_BlockDampers<B>/s          tail and head of a block of B samples of strings on which a damper's felt
 //                                 rests with two points, its pulls and what they push
-//   BM_BlockPedal<B>/0            the same while every damper changes its strength at each control tick
+//   BM_BlockPedal<B>/s            the same while every damper changes its strength at each control tick
+//   BM_PairPedal<B>/s             these strings by PairDamper, B = 16 and 32: last block's moves of the
+//                                 bridge as the free string takes them, and the next block under the felt
+//   BM_PairDampers<B>/s           likewise with the felts at rest, whose answer to the moves comes with them
+//   BM_PairTables<B>              making PairDamper's tables of C2 under its damper, at plan time
 //   BM_BlockOwn<B>/s              strings on which a felt rests, by the partials that string and felt have
 //                                 together
 //   BM_OwnChange/w                all strings of the piano that have a damper from the free string's partials
@@ -31,7 +37,8 @@
 //   BM_BlockKeys<B>/c/n           ten keys struck at full force, their dampers up, for the first n samples
 //                                 after the throw: the hammers' small steps and their strings' visits
 //
-//   s = 1    one string, C2, whose numbers stay in the processor's nearest memory
+//   s = 1    one string, C2, whose numbers stay in the processor's nearest memory; by PairDamper in both
+//            its directions, by all others in one
 //   s = 0    every string of the piano in both directions, some 20,000 partials: more than fit there, as in
 //            the piano
 //
@@ -71,6 +78,7 @@
 #include "bdsm/control/midi.hpp"
 #include "bdsm/junctions/block_damper.hpp"
 #include "bdsm/junctions/block_key.hpp"
+#include "bdsm/junctions/pair_damper.hpp"
 #include "bdsm/la/dd.hpp"
 #include "bdsm/resonators/block_tables.hpp"
 #include "bdsm/resonators/own_partials.hpp"
@@ -308,7 +316,125 @@ void BM_BlockPedal(benchmark::State& state) {
   damped_blocks<B, true>(state);
 }
 BENCHMARK(BM_BlockPedal<8>)->Arg(0)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_BlockPedal<16>)->Arg(0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockPedal<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+
+/// The damped strings with both directions of each together. The two share their numbers; of C2 alone the
+/// second one is a copy of the first.
+template <int B>
+struct PairStrings : DampedStrings<16> {
+  explicit PairStrings(bool one) : DampedStrings<16>(one) {
+    const std::size_t each = one ? 1 : 2;  // a string's directions follow each other in `strings`
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i < strings.size(); i += each)
+      bytes += bdsm::PairDamper<B>::required_bytes(strings[i]->block.partials(), strings[i]->steps);
+    memory = std::make_unique<bdsm::HeapArena>(bytes);
+    for (std::size_t i = 0; i < strings.size(); i += each) {
+      const One& up = *strings[i];
+      const One& across = *strings[i + each - 1];
+      auto p = std::make_unique<Pair>();
+      ok = ok && p->felt.init(*memory, up.block.partials(), up.steps) == bdsm::Status::ok &&
+           p->felt.build(up.block.touch_source(), up.full) == bdsm::Status::ok;
+      if (!ok) return;
+      p->full = up.full;
+      p->state.assign(static_cast<std::size_t>(bdsm::pair_state_size(up.block.partials())), 0.0);
+      p->next = p->state;
+      bdsm::gather_pair(up.block, across.block, p->next.data());
+      pairs.push_back(std::move(p));
+    }
+    if (one) partials *= 2;
+  }
+  /// One string: its felt and the numbers of its motion, at a block's start and at its end.
+  struct Pair {
+    bdsm::PairDamper<B> felt;
+    std::vector<double> state, next;
+    double full = 0.0;  ///< the damper's strength at rest [kg/s]
+  };
+  std::unique_ptr<bdsm::HeapArena> memory;  ///< of the felts
+  std::vector<std::unique_ptr<Pair>> pairs;
+};
+
+/// A control period of the damped strings, both directions of a string and two strings at once: the bridge's
+/// moves of the last block, then the next block under the felt. `Pedal`: the felts move, and the moves go to
+/// the free string; otherwise they rest, and it takes the moves together with their answer.
+template <int B, bool Pedal>
+void pair_blocks(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  PairStrings<B> rig(state.range(0) == 1);
+  if (!rig.ok) {
+    state.SkipWithError("the strings were not built");
+    return;
+  }
+  const std::array<double, kSamples> d = moves();
+  std::array<double, 2 * bdsm::kControlPeriod> both{};
+  for (std::size_t m = 0; m < both.size() / 2; ++m) both[2 * m] = both[2 * m + 1] = d[m % kSamples];
+  std::vector<double> pushes(static_cast<std::size_t>(kRows * 2 * B), 0.0);
+  std::vector<double> pulls(static_cast<std::size_t>(2 * bdsm::PairPulls::size(B * bdsm::kMaxTouchSteps)),
+                            0.0);
+  using Felt = bdsm::PairDamper<B>;
+  const std::size_t count_of = rig.pairs.size();
+  bool up = false;
+  for (auto _ : state) {
+    for (int m = 0; m < bdsm::kControlPeriod; m += B)
+      for (std::size_t i = 0; i < count_of; i += 2) {
+        typename Felt::Block visit[2];
+        const std::size_t strings = std::min<std::size_t>(2, count_of - i);
+        for (std::size_t k = 0; k < strings; ++k) {
+          auto& s = *rig.pairs[i + k];
+          const double* row_moves = &both[static_cast<std::size_t>(2 * m)];
+          if (Pedal)
+            s.felt.take_answer(row_moves, s.next.data(), s.state.data());
+          else
+            s.felt.take_rested(row_moves, s.next.data(), s.state.data());
+          visit[k].felt = &s.felt;
+          visit[k].strength = Pedal && up ? 0.99 * s.full : s.full;
+          visit[k].from = s.state.data();
+          visit[k].to = s.next.data();
+          visit[k].pulls = {pulls.data() + k * pulls.size() / 2, s.felt.small_steps()};
+          visit[k].pushes = &pushes[((i + k) * kRows / count_of) * 2 * B];
+        }
+        if (strings == 2)
+          Felt::press(visit[0], visit[1]);
+        else
+          Felt::press(visit[0]);
+      }
+    up = !up;
+    benchmark::DoNotOptimize(pushes.data());
+    benchmark::ClobberMemory();
+  }
+  count(state, rig.partials, bdsm::kControlPeriod);
+}
+/// Dampers that move with the pedal, a string's two directions together.
+template <int B>
+void BM_PairPedal(benchmark::State& state) {
+  pair_blocks<B, true>(state);
+}
+BENCHMARK(BM_PairPedal<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PairPedal<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+/// Dampers at rest, likewise.
+template <int B>
+void BM_PairDampers(benchmark::State& state) {
+  pair_blocks<B, false>(state);
+}
+BENCHMARK(BM_PairDampers<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PairDampers<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+/// The plan-time work for one string, C2's.
+template <int B>
+void BM_PairTables(benchmark::State& state) {
+  DampedStrings<16> rig(true);
+  if (!rig.ok) {
+    state.SkipWithError("the string was not built");
+    return;
+  }
+  const auto& s = *rig.strings[0];
+  bdsm::HeapArena arena(bdsm::PairDamper<B>::required_bytes(s.block.partials(), s.steps));
+  bdsm::PairDamper<B> felt;
+  bool ok = felt.init(arena, s.block.partials(), s.steps) == bdsm::Status::ok;
+  for (auto _ : state) ok = felt.build(s.block.touch_source(), s.full) == bdsm::Status::ok && ok;
+  if (!ok) state.SkipWithError("the tables were not made");
+  state.counters["partials"] = s.block.partials();
+}
+BENCHMARK(BM_PairTables<16>)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_PairTables<32>)->Unit(benchmark::kMillisecond);
 
 /// The damped strings again, each by its own partials as well; the two directions of motion share theirs.
 template <int B>
