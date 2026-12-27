@@ -832,7 +832,11 @@ class Piano {
   ///
   /// A partial's energy is that of its swing between the string's two ends, m v^2 / 2 + k q^2 / 2, as seen
   /// from the end on the bridge. What the bridge's own motion gives the string is in none of them, so they
-  /// add up to key_energy() only while the bridge is at rest; as a rule nearly. O(modes), like key_energy().
+  /// add up to key_energy() only while the bridge is at rest; as a rule nearly.
+  ///
+  /// While the piano goes in blocks (in_blocks()) this is how it was at the edge where the strings' block
+  /// under way began, 16 samples ago at most. That is near enough for a picture, and a question costs a sixth
+  /// of one for the present sample: O(modes), and a change of coordinates for a string under its damper.
   int partial_energies(int k, std::span<double> to) const noexcept BDSM_NONBLOCKING {
     std::fill(to.begin(), to.end(), 0.0);
     int most = 0;

@@ -790,10 +790,14 @@ class ClusterBlocks {
     return energy_of(member_[at(where_[at(s)])]);
   }
   /// Adds to `to` what each partial of string s holds by itself [J], the first one first, as far as `to` goes
-  /// (BlockPartials::walk_partial_energy). How many partials the string has. The price of string_energy().
+  /// (BlockPartials::walk_partial_energy). How many partials the string has. Not of the present sample, but
+  /// of the edge at which the block under way began, B samples ago at most (or of a later one, if string s
+  /// has been asked for something else since): a picture cannot tell, and the walk to the present sample is
+  /// what a question costs, up to 0.04 ms for a damped string in the bass. Without it there are O(partials)
+  /// for a string that swings freely, and the change of coordinates for one that goes by its own partials.
   int add_partial_energies(int s, std::span<double> to) noexcept BDSM_NONBLOCKING {
     Member& m = member_[at(where_[at(s)])];
-    (void)walk_to(m, m_);
+    (void)walk_to(m, 0);
     const BlockPartials& table = table_of(m);
     const int n = std::min(table.partials(), static_cast<int>(to.size()));
     for (int i = 0; i < n; ++i) to[at(i)] += table.walk_partial_energy(i);
