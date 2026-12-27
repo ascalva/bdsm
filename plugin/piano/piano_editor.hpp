@@ -65,7 +65,7 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   };
 
   /// All of it for this processor, with the first look done and the timer begun.
-  explicit PianoEditor(GrandProcessor& processor);
+  explicit PianoEditor(GrandProcessor& piano);
   /// The timer stops; the processor keeps everything.
   ~PianoEditor() override;
   PianoEditor(const PianoEditor&) = delete;

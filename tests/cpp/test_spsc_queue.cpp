@@ -55,8 +55,8 @@ TEST_CASE("a queue between two threads", "[rt][tsan]") {
   REQUIRE(queue.init(arena, 15) == bdsm::Status::ok);
   // The slower one does something else for a while after each message.
   const auto dawdle = [](bool slow) {
-    for (volatile int i = 0; slow && i < 20; i = i + 1) {
-    }
+    [[maybe_unused]] volatile int done = 0;  // else the compiler leaves the loop out
+    for (int i = 0; slow && i < 20; ++i) done = i;
   };
   for (const int slow : {0, 1, 2}) {  // nobody, the writer, the reader
     CAPTURE(slow);
