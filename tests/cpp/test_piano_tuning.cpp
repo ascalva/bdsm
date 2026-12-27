@@ -407,6 +407,46 @@ TEST_CASE("a scale that lies far from the strings", "[tuning][piano]") {
   }
 }
 
+// So many steps to the octave that the scale rises by little from key to key: then the lowest strings are
+// pulled up by three octaves and more, farther than the engine can build them, and the highest let go by
+// almost as much. A key is left out, like one without a pitch, if one of its strings would have no mass left
+// at its end, or no tension; and no other key is.
+TEST_CASE("a string that is pulled too far is left out", "[tuning][piano]") {
+  struct Case {
+    int steps;      ///< to the octave
+    double fs;      ///< [Hz]
+    bool some_out;  ///< whether any key is left out
+  };
+  for (const auto [steps, fs, some_out] :
+       {Case{53, 44100.0, true}, {53, 48000.0, false}, {72, 44100.0, true}, {72, 48000.0, true}}) {
+    INFO(steps << " steps at " << fs << " Hz");
+    auto spec = std::make_unique<PianoSpec>(bdsm::default_piano_spec(fs));
+    const auto was = std::make_unique<PianoSpec>(*spec);
+    PianoTuning tuning = steps_of(steps);
+    tuning.keep_strings = true, tuning.stretch = 0.0;
+    TunedPiano tuned;
+    REQUIRE(bdsm::tune_piano(*spec, tuning, tuned) == Status::ok);
+    int out = 0;
+    for (int i = 0; i < kKeys; ++i) {
+      const StringKeySpec& key = was->keys[i].key;
+      double mean = 0.0;  // of the unison: that lies on the key's pitch
+      for (int j = 0; j < key.unison; ++j) mean += key.detune_cents[j] / key.unison;
+      bool each = true;  // of its strings can be built
+      for (int j = 0; j < key.unison; ++j) {
+        StringPhysics string = key.strings[j];
+        const double hz = tuning.pitches.hz[kLow + i] * std::exp2((key.detune_cents[j] - mean) / 1200.0);
+        string.tension_n = bdsm::string_tension_for_f1(string, hz);
+        each = each && string.tension_n > 0.0 && bdsm::string_end_share_left(string, fs) > 1e-4;
+      }
+      CHECK(spec->keys[i].present == each);
+      CHECK(std::isnan(tuned.hz[i]) == !each);
+      out += each ? 0 : 1;
+    }
+    CHECK((out > 0) == some_out);
+    CHECK(out < 24);
+  }
+}
+
 // Each reason to refuse, and that the piano is then as it was.
 TEST_CASE("a tuning that cannot be leaves the piano alone", "[tuning][piano]") {
   const auto before = piano();
