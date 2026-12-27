@@ -567,13 +567,21 @@ BRIDGES = Block(
 )
 
 # "standin": the simple board, 81 modes up to 1.5 kHz and elements and the network above them, the
-# strings of a stretch of bridge on one segment. "full": ADR-0004's, computed beforehand from the
-# same plate and bridges: every mode up to 21.6 kHz, a place for each string.
-BOARD_MODELS = ("standin", "full")
+# strings of a stretch of bridge on one segment. "full": computed beforehand, every mode up to
+# 21.6 kHz, a place for each string. "live": ADR-0012's, made from the full one's table: its modes
+# up to 10 kHz and a few broad ones for each key above.
+BOARD_MODELS = ("standin", "live", "full")
+
+# What a "full" board is computed of, and with it the "live" one. "own": the piano's own soundboard
+# with ribs, bridges and crown, by finite elements, from the numbers of its model in
+# bdsmtools/body/pianos (ADR-0010). "plate": ADR-0004's, a plate with two bridges glued on, whose
+# sizes board.plate and board.bridges give. The simple board is always the plate.
+BOARD_BODIES = ("own", "plate")
 
 BOARD = Block(
     {
         "model": Choice("standin", BOARD_MODELS),
+        "body": Choice("own", BOARD_BODIES),
         "plate": PLATE,
         "bridges": BRIDGES,
         "air_density_kg_m3": Number(1.204, exclusive_minimum=0),
@@ -783,9 +791,9 @@ def piano_config(assembly: dict[str, Any]) -> dict[str, Any]:
     cfg = PIANO.resolve({k: v for k, v in assembly.items() if k != "type"})
     _check_across_fields(cfg)
     _check_tuning(assembly, cfg)
-    if cfg["board"]["model"] == "full":
-        _check_full_board(assembly)
-        cfg["fdn"]["enabled"] = False  # the full board has those modes itself
+    if cfg["board"]["model"] != "standin":
+        _check_computed_board(assembly, cfg["board"]["body"])
+        cfg["fdn"]["enabled"] = False  # the board has those modes itself
     return {"type": "piano", **cfg}
 
 
@@ -794,7 +802,7 @@ def piano_defaults() -> dict[str, Any]:
     return piano_config({"type": "piano"})
 
 
-#: What only the simple board has, by its path in the assembly: of no meaning for a full board.
+#: What only the simple board has, by its path in the assembly: of no meaning for a computed board.
 STANDIN_ONLY = (
     ("board", "plate", "max_freq_hz"),
     ("board", "bridges", "bass_segments"),
@@ -807,19 +815,41 @@ STANDIN_ONLY = (
 )
 
 
-def _check_full_board(assembly: dict[str, Any]) -> None:
-    """Refuses, by its name, a field of the scene that a full board would leave without effect."""
-    for path in STANDIN_ONLY:
-        at: Any = assembly
-        for name in path:
-            at = at.get(name) if isinstance(at, dict) else None
-        if at is not None:
-            _fail(f"$.assembly.{'.'.join(path)}", "only the board model 'standin' has it")
+#: What the piano's own soundboard has in the numbers of its model: a scene can't give it.
+PLATE_ONLY = (
+    ("board", "plate"),
+    ("board", "bridges"),
+    ("board", "air_density_kg_m3"),
+    ("board", "sound_speed_m_s"),
+    ("mics",),  # the table has how each mode is heard at the default places
+)
+
+
+def _check_computed_board(assembly: dict[str, Any], body: str) -> None:
+    """Refuses, by its name, a field of the scene that a full or a live board of this body
+    (BOARD_BODIES) would leave without effect."""
+
+    def refuse(fields: tuple[tuple[str, ...], ...], why: str) -> None:
+        """Raises for the first of these that the scene has."""
+        for path in fields:
+            at: Any = assembly
+            for name in path:
+                at = at.get(name) if isinstance(at, dict) else None
+            if at is not None:
+                _fail(f"$.assembly.{'.'.join(path)}", why)
+
+    refuse(STANDIN_ONLY, "only the board model 'standin' has it")
+    if body == "own":
+        refuse(
+            PLATE_ONLY,
+            "the piano's own soundboard is computed from the numbers of its model; only the board "
+            "body 'plate' takes it (board.body)",
+        )
     if assembly.get("fdn", {}).get("enabled"):
         _fail(
             "$.assembly.fdn.enabled",
-            "must not be true with the board model 'full', which has the modes that the network "
-            "stands for itself",
+            f"must not be true with the board model {assembly['board']['model']!r}, which has the "
+            "modes that the network stands for itself",
         )
 
 
