@@ -193,6 +193,7 @@ for microphones and lid are a new step M4b right after it.
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
 ### A scene plays the piano's own computed soundboard, full or live (ADR-0012, section 8) — PR #NN
+### A scene plays the piano's own computed soundboard, full or live (ADR-0012, section 8) — PR #129
 
     { "schema": "bdsm-scene/2", "name": "...", "assembly": { "type": "piano", "board": { "model": "live" } } }
 
@@ -210,6 +211,12 @@ render that makes it prints which ones.
 
 **Status:** built. The simple board stays what a scene gets that names none, under its old name `"standin"`: the own board's table is no
 part of the repository (32 MB).
+plate that misses one of ADR-0012's limits is refused by name. That of the own board holds 10 of 18; it is played as a first version, and
+the render that makes it prints which ones it misses. On music it is as loud as the whole board within 0.2 dB up to 8 kHz, and the
+difference of the two lies 34 dB below the music (ADR-0012, section 9).
+
+**Status:** built. The simple board stays what a scene gets that names none, under its old name `"standin"`: the own board's table is no
+part of the repository (50 MB).
 
 **Tests:** a scene on the live board made, kept, refused and played again to the bit; the piano's own board found, or not taken when it is
 of older numbers, of an older tool, cut off or without air; the option of the command line; the fields that a computed board would leave
