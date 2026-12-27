@@ -3,13 +3,15 @@
 //            that hold their defaults exactly; prepare, release and the thread settings; processBlock(), a
 //            block's parameters, MIDI and samples; the timer's watch over the threads; and the state.
 // INVARIANT: engine_processor.hpp's. render() is the one place that calls the engine for samples, and it asks
-//            the pool each time how many participants the call may have.
+//            the pool each time how many participants the call may have. Whatever takes the engine apart does
+//            it with the timer's lock in hand and the gate closed, in this order.
 // ENFORCED:  test: as engine_processor.hpp says.
 // SEE:       engine_processor.hpp (what goes where, whose thread is whose); worker_pool.hpp (the threads).
 
 #include "engine_processor.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -48,22 +50,18 @@ constexpr int kWatchingHz = 2;
 /// A function of this binary's, for its address: the pool reads the binary's pages at a prepare.
 void in_this_binary() {}
 
-/// Keeps a host's blocks out of a processor while it lives. It waits for a block that runs, on the lock that
-/// JUCE's wrappers hold around each; until it goes they play silence.
-class Suspended {
+/// Up while it lives.
+class Flag {
  public:
-  /// Returns once no block of p runs.
-  explicit Suspended(juce::AudioProcessor& p) : p_(p), before_(p.isSuspended()) {
-    p_.suspendProcessing(true);
-  }
-  /// As it was before.
-  ~Suspended() { p_.suspendProcessing(before_); }
-  Suspended(const Suspended&) = delete;
-  Suspended& operator=(const Suspended&) = delete;
+  /// Up from now on.
+  explicit Flag(std::atomic<bool>& flag) noexcept : flag_(flag) { flag_ = true; }
+  /// And down.
+  ~Flag() { flag_ = false; }
+  Flag(const Flag&) = delete;
+  Flag& operator=(const Flag&) = delete;
 
  private:
-  juce::AudioProcessor& p_;  ///< the processor
-  bool before_;              ///< it was suspended already
+  std::atomic<bool>& flag_;  ///< it
 };
 
 /// The host range of a continuous entry: JUCE's linear or skewed mapping, made to hold the
@@ -242,8 +240,9 @@ float EngineProcessor::plain_value(const HostParam& h) noexcept {
 /// reading the settings and preparing the engine are ours; and again, with less, while the engine refuses.
 void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after another prepare, if there is one
-  const Suspended no_blocks(*this);
-  hand_.forget(), keys_.clear();  // the engine lets go of all of them
+  const Flag preparing(preparing_);
+  const BlockGate::Closed no_blocks(gate_);  // after the one that is inside
+  hand_.forget(), keys_.clear();             // the engine lets go of all of them
   rate_hz_ = sample_rate_hz;
   max_block_ = max_block;
   // The host's values first, so that prepare() hands them to the instrument and nothing
@@ -302,14 +301,13 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   watch_->startTimerHz(kSeekingHz);
 }
 
-/// The timer first: its callback asks the pool.
+/// The timer first: its callback asks the pool. The lock as long as the pool's threads stop, since a thread
+/// of the plug-in's own may be binding jobs to them.
 void EngineProcessor::releaseResources() {
-  const Suspended no_blocks(*this);
-  {
-    const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
-    watch_->stopTimer();
-    rate_hz_ = 0.0;
-  }
+  const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
+  const BlockGate::Closed no_blocks(gate_);
+  watch_->stopTimer();
+  rate_hz_ = 0.0;
   pool_.release();
 }
 
@@ -434,14 +432,19 @@ bool EngineProcessor::watch() {
   return seen;
 }
 
-/// By the host's present values, which it may have set from any thread.
+/// By the host's present values, which it may have set from any thread. The gate is closed here already, and
+/// for no longer than a moment: the message thread, or a host that loads a project, should not stand still
+/// because of a block that does not end. prepareToPlay() then finds nobody inside.
 void EngineProcessor::renew_plan() {
   if (pools::own_class_is(pools::ThreadClass::realtime)) return;  // the timer will see it
   const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
+  if (rate_hz_ <= 0.0) return;
   const bool changed = std::any_of(host_params_.begin(), host_params_.end(), [](const HostParam& h) {
     return h.spec->plan_time && plain_value(h) != h.planned;
   });
-  if (changed && rate_hz_ > 0.0) prepareToPlay(rate_hz_, max_block_);
+  if (!changed && !wants_prepare()) return;
+  const BlockGate::Closed no_blocks(gate_, std::chrono::milliseconds(kMomentMs));
+  if (no_blocks) prepareToPlay(rate_hz_, max_block_);
 }
 
 /// Into the pool's ring: it may come on the audio thread.
@@ -451,8 +454,12 @@ void EngineProcessor::audioWorkgroupContextChanged([[maybe_unused]] const juce::
 #endif
 }
 
-/// The engine's, which lets go of every key.
+/// The engine's, which lets go of every key. JUCE's wrappers call it on the host's thread without their lock,
+/// and so perhaps while the timer prepares the instance, or while a thread of the plug-in's own exchanges
+/// something in it.
 void EngineProcessor::reset() {
+  const BlockGate::Visit visit(gate_);
+  if (!visit) return;
   engine_.reset();
   keys_.clear();
 }
@@ -520,10 +527,16 @@ bdsm::engine::BlockBuffers EngineProcessor::buffers_in(juce::AudioBuffer<float>&
   return io;
 }
 
-/// One call of render(), or more if the engine's queue fills up with events.
+/// One call of render(), or more if the engine's queue fills up with events. Silence, and not a word to the
+/// pool, while the gate is closed.
 void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
+  const BlockGate::Visit visit(gate_);  // before anything else, and it goes as the last
+  if (!visit) {
+    buffer.clear();
+    return;
+  }
   const int n = buffer.getNumSamples();
-  pool_.begin_block(n, isNonRealtime());  // first: it takes the time the host called
+  pool_.begin_block(n, isNonRealtime());  // before the rest: it takes the time the host called
   const bdsm::DenormalGuard denormals;
   const bdsm::engine::BlockBuffers io = buffers_in(buffer);
   for (int c = 2; c < buffer.getNumChannels(); ++c) buffer.clear(c, 0, n);  // some that nothing renders
@@ -576,8 +589,11 @@ juce::String EngineProcessor::state_json() const {
     root->setProperty("meta", meta_.clone());
   }
   add_to_state(*root);
-  return juce::JSON::toString(juce::var(root.get()),
-                              juce::JSON::FormatOptions{}.withSpacing(juce::JSON::Spacing::multiLine));
+  // With as many digits as tell a double from its neighbors: with JUCE's usual 15, 0.7 may come back as one
+  // of those.
+  return juce::JSON::toString(
+      juce::var(root.get()),
+      juce::JSON::FormatOptions{}.withSpacing(juce::JSON::Spacing::multiLine).withMaxDecimalPlaces(17));
 }
 
 /// Everything is read before anything is set.

@@ -194,8 +194,9 @@ catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS 
 # its samples, its levels, when it builds and when it keeps, its sleep. The cases with threads run it on both
 # pools, in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
 # test_grand_piano_live: the same instrument on the live soundboard, with a second group of threads;
-# test_grand_microphones: heard by its movable microphones.
-foreach(t test_grand_piano test_grand_piano_live test_grand_microphones)
+# test_grand_microphones: heard by its movable microphones; test_grand_change: its tuning, and another piano in the
+# place of the one that plays (engine/change_over.hpp).
+foreach(t test_grand_piano test_grand_piano_live test_grand_microphones test_grand_change)
   bdsm_pools_test_executable(${t} ${t}.cpp)
   target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(${t} PRIVATE bdsm_rt_probe)
@@ -220,6 +221,15 @@ endif()
 catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
+# The gate that keeps a host's blocks out of a plug-in's instance while it is rebuilt (plugin/common/
+# block_gate.hpp, which needs no JUCE either): step by step, and at full speed on four threads, in the tsan
+# label, RUN_SERIAL. A closing side that waits for ever ends in the TIMEOUT.
+bdsm_pools_test_executable(test_block_gate test_block_gate.cpp)
+target_include_directories(test_block_gate PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)
+catch_discover_tests(test_block_gate DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+catch_discover_tests(test_block_gate DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
 # The real-time pool's macOS workgroups (pools/workgroups: work_interval.hpp, workgroup_ring.hpp,
 # membership.hpp; the P6 plan, P6.3), macOS only: the platform's rules on real intervals, one start and one
