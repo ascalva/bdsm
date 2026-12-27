@@ -708,6 +708,13 @@ set_tests_properties(substep_config_fuzz_full_pool PROPERTIES ENVIRONMENT "BDSM_
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 bdsm_add_test(test_control test_control.cpp)
 bdsm_add_test(test_control_layer test_control_layer.cpp)
+# Tuning (ADR-0013): the readers of Scala's texts (control/scale_files.hpp), which take what comes from outside,
+# and what a tuning makes of the keys and the strings (control/tuning.hpp, string_modes.hpp). The case of
+# damaged texts tries 20,000 of them here and twenty million in fuzz-full (50 s on an M2 Pro).
+bdsm_add_test(test_scale_files test_scale_files.cpp)
+bdsm_add_test(test_tuning test_tuning.cpp)
+add_test(NAME scale_files_fuzz_full COMMAND test_scale_files "texts damaged at random are read whole or refused whole")
+set_tests_properties(scale_files_fuzz_full PROPERTIES ENVIRONMENT "BDSM_TEXT_FUZZ=20000000" LABELS "fuzz-full" TIMEOUT 7200)
 bdsm_add_test(test_engine test_engine.cpp)
 bdsm_add_test(test_board_standin test_board_standin.cpp)
 bdsm_add_test(test_safety_limiter test_safety_limiter.cpp)
@@ -751,6 +758,7 @@ bdsm_add_test(test_wire test_wire.cpp)
 bdsm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 bdsm_add_test(test_piano test_piano.cpp)
+bdsm_add_test(test_piano_tuning test_piano_tuning.cpp)
 # The piano on the full board: every string at a place of its own, held against the segments.
 bdsm_add_test(test_piano_full_board test_piano_full_board.cpp)
 # The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
