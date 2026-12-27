@@ -18,11 +18,14 @@ What is in the file
 -------------------
 S strings; two rows for each (row s: string s up and down, row S + s: the same string across); P
 points; N modes in rising order of their frequencies; B bands; J narrow bands; M microphones; K =
-32. An (f) marks the numbers that are played in single precision: they are stored as float64 like
-all others, and lose nothing when they are made floats.
+32. All these numbers but K are the table's own: whoever reads it takes them from the arrays. An (f)
+marks the numbers that are played in single precision: they are stored as float64 like all others,
+and lose nothing when they are made floats.
 
     block.rate_hz          1            the sample rate for which all of this holds [Hz]
     block.samples          1            K
+    block.top_hz           1            here the modes end: those that the whole board has above are
+                                        in the spring [Hz]
 
     string.note, .unison, .bridge  S    bytes, and .arc_m, S: as in the whole board's table
     row.point              rows x 4     bytes: the points that a row reads
@@ -31,6 +34,8 @@ all others, and lose nothing when they are made floats.
                                         the first, second, third string of its key in the same
                                         direction [1/kg]
 
+    band.edge_hz           B x 2        from where to where each band goes [Hz]; those without modes
+                                        are not here
     band.first_mode        B + 1        the first mode of each band, and N
     band.patterns          B            r, its patterns along the bridges
     band.time_in           B K x 12     its patterns of a block's 32 forces, band below band
@@ -39,6 +44,7 @@ all others, and lose nothing when they are made floats.
     band<b>.point_weight   P x r        (f) P of design.py: points x patterns
     band<b>.mode_weight    modes x r    (f) M' of design.py: the band's modes x patterns
 
+    narrow.edge_hz         J x 2        from where to where each narrow band goes [Hz]
     narrow.first_mode      J + 1        the first mode of each narrow band, and N
     narrow.band            J            bytes: the band it lies in
     narrow.patterns        J            bytes: t, its patterns in time, 8 or 6
@@ -64,6 +70,9 @@ all others, and lose nothing when they are made floats.
     mic.acceleration       M x N        [Pa s^2/m] and mic.velocity [Pa s/m]: in each sample a
                                         microphone gets the sum over the modes of
                                         acceleration (v+ - v) / T + velocity (v+ + v) / 2
+    mic.row_acceleration, .row_velocity  M x rows  the same for one mode of the spring's step and of
+                                        1 kg behind each row, which the row's force alone pushes:
+                                        what is heard of the modes above block.top_hz
 
     spring.points          P x P        (f) L: the spring's modes at the points [1/kg]
     spring.time_in         K x 2        their one step: its two patterns in time,
@@ -76,6 +85,9 @@ all others, and lose nothing when they are made floats.
     spring.rest            1            the change of its speed; its place under a steady force [m];
     spring.swing           1            its speed at a block's start under a swinging one [m/s]
 
+    point.bridge           P            bytes: 0 the bass bridge, 1 the treble bridge
+    point.direction        P            bytes: 0 up and down, 1 across
+    point.place_m          P            where it stands along its bridge, as string.arc_m
     point.lags             K P x P      the change of speed at the points l samples after a force,
                                         lag below lag: modes, spring and resistances together
     point.rest             P x P        the points' place under steady forces [m/N]
@@ -118,13 +130,13 @@ from bdsmtools.blocks.design import (
     SpringPart,
     groups_of_rows,
 )
-from bdsmtools.blocks.points import READS
+from bdsmtools.blocks.points import READS, Places
 from bdsmtools.blocks.stepped import SteppedBoard
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.live_board import AXES
 from bdsmtools.fem.mode_table import ModeTable
 
-MADE_BY = "bdsmtools.blocks.table 2"  # a new number when the same recipe gives other numbers
+MADE_BY = "bdsmtools.blocks.table 3"  # a new number when the same recipe gives other numbers
 MOST_POINTS = 248  # a point's number is a byte, and the points come in groups of eight
 MOST = 8  # the patterns in time that a mode has room for
 UNISON = 3  # the strings that a key may have
@@ -133,6 +145,7 @@ UNISON = 3  # the strings that a key may have
 MEANING = {
     "block.rate_hz": ("Hz", "the sample rate that everything here holds for"),
     "block.samples": ("1", "samples in a block"),
+    "block.top_hz": ("Hz", "where the modes end; the whole board's above are in the spring"),
     "string.note": ("1", "MIDI note, in the order of the rows"),
     "string.unison": ("1", "which string of the key"),
     "string.bridge": ("1", "0 the bass bridge, 1 the treble bridge"),
@@ -140,12 +153,14 @@ MEANING = {
     "row.point": ("1", "the points that the row reads; rows: strings vertical, then across"),
     "row.point_weight": ("1", "by what numbers it reads them, and its force goes in"),
     "row.own_spring": ("1/kg", "the row's answer to a force on each string of its key"),
+    "band.edge_hz": ("Hz", "from where to where each band goes"),
     "band.first_mode": ("1", "the first mode of each band, and the number of modes"),
     "band.patterns": ("1", "patterns along the bridges"),
     "band.time_in": ("1", "patterns in time of the forces, 32 rows for each band"),
     "band.time_out": ("1", "patterns in time of the speeds and the place, 34 rows a band"),
     "band<b>.point_weight": ("1", "points x patterns: how each point moves with a pattern"),
     "band<b>.mode_weight": ("kg^-1/2", "the band's modes x patterns: how much a mode has of each"),
+    "narrow.edge_hz": ("Hz", "from where to where each narrow band goes"),
     "narrow.first_mode": ("1", "the first mode of each narrow band, and the number of modes"),
     "narrow.band": ("1", "the band that it lies in"),
     "narrow.patterns": ("1", "its patterns in time"),
@@ -165,6 +180,8 @@ MEANING = {
     "mic.distance_m": ("m", "how far from the board"),
     "mic.acceleration": ("Pa s^2/m", "microphones x modes, for (v+ - v) / T"),
     "mic.velocity": ("Pa s/m", "microphones x modes, for (v+ + v) / 2"),
+    "mic.row_acceleration": ("Pa s^2/m", "microphones x rows, for a mode of the spring's step"),
+    "mic.row_velocity": ("Pa s/m", "and of 1 kg that each row's force pushes alone"),
     "spring.points": ("1/kg", "the spring's modes at the points"),
     "spring.time_in": ("1", "patterns in time of its forces"),
     "spring.time_out": ("1", "of its speeds and its place"),
@@ -176,6 +193,9 @@ MEANING = {
     "spring.lags": ("m/(N s)", "its change of speed in each sample after 1 N, for 1 kg"),
     "spring.rest": ("m", "its place under a steady 1 N"),
     "spring.swing": ("m/s", "its speed at a block's start under a swinging 1 N"),
+    "point.bridge": ("1", "0 the bass bridge, 1 the treble bridge"),
+    "point.direction": ("1", "of the motion that the point carries: 0 up and down, 1 across"),
+    "point.place_m": ("m", "where it stands along its bridge"),
     "point.lags": ("m/(N s)", "the points' change of speed after 1 N, a matrix for each lag"),
     "point.rest": ("m/N", "their place under steady forces"),
     "point.swing": ("m/(N s)", "their speed at a block's start under swinging forces"),
@@ -191,7 +211,8 @@ MEANING = {
 def to_table(
     board: BlockBoard, stepped: SteppedBoard, whole: ModeTable, recipe: dict[str, Any]
 ) -> ModeTable:
-    """The file's contents for a board made from this whole table by this recipe (`recipe_of`)."""
+    """The file's contents for a board made from this whole table by this recipe (`recipe_of`).
+    stepped: the board that it was made of (`design.Draft.stepped`)."""
     S, strings = board.row_weight, len(whole["string.note"])
     # 1. The rows: four points each, and the strings' own springs key by key.
     point = np.empty((len(S), READS), dtype=np.uint8)
@@ -213,14 +234,17 @@ def to_table(
     arrays = {
         "block.rate_hz": np.array([board.rate_hz]),
         "block.samples": np.array([float(K)]),
+        "block.top_hz": np.array([board.top_hz]),
         **{f"string.{x}": whole[f"string.{x}"] for x in ("note", "unison", "bridge", "arc_m")},
         "row.point": point,
         "row.point_weight": weight,
         "row.own_spring": own,
+        "band.edge_hz": np.array([[b.low_hz, b.high_hz] for b in bands]),
         "band.first_mode": np.array([float(b.first) for b in bands] + [float(n)]),
         "band.patterns": np.array([float(b.point_weight.shape[1]) for b in bands]),
         "band.time_in": np.concatenate([b.time_in for b in bands]),
         "band.time_out": np.concatenate([b.time_out for b in bands]),
+        "narrow.edge_hz": np.array([[q.low_hz, q.high_hz] for _, q in narrow]),
         "narrow.first_mode": np.array([float(q.first) for _, q in narrow] + [float(n)]),
         "narrow.band": np.array([b for b, _ in narrow], dtype=np.uint8),
         "narrow.patterns": np.array([q.mix_in.shape[1] for _, q in narrow], dtype=np.uint8),
@@ -240,6 +264,8 @@ def to_table(
         "mic.distance_m": whole["mic.distance_m"],
         "mic.acceleration": stepped.mic_acceleration,
         "mic.velocity": stepped.mic_velocity,
+        "mic.row_acceleration": stepped.row_acceleration,
+        "mic.row_velocity": stepped.row_velocity,
         "spring.points": board.spring_points,
         "spring.time_in": s.time_in,
         "spring.time_out": s.time_out,
@@ -251,6 +277,9 @@ def to_table(
         "spring.lags": s.lags,
         "spring.rest": np.array([s.rest]),
         "spring.swing": np.array([s.swing]),
+        "point.bridge": board.places.bridge,
+        "point.direction": board.places.direction,
+        "point.place_m": board.places.arc_m,
         "point.lags": board.lags.reshape(-1, S.shape[1]),
         "point.rest": board.rest,
         "point.swing": board.swing,
@@ -296,6 +325,7 @@ def from_table(table: ModeTable) -> BlockBoard:
             at = slice(j * TIME_PATTERNS, (j + 1) * TIME_PATTERNS)
             narrow.append(
                 NarrowBand(
+                    *table["narrow.edge_hz"][j].tolist(),
                     int(inner[j]),
                     int(inner[j + 1]),
                     table["narrow.mix_in"][at, :t],
@@ -304,6 +334,8 @@ def from_table(table: ModeTable) -> BlockBoard:
             )
         bands.append(
             Band(
+                low_hz=float(table["band.edge_hz"][b, 0]),
+                high_hz=float(table["band.edge_hz"][b, 1]),
                 first=int(first),
                 last=int(last),
                 point_weight=table[f"band{b}.point_weight"],
@@ -317,6 +349,8 @@ def from_table(table: ModeTable) -> BlockBoard:
         )
     return BlockBoard(
         rate_hz=float(table["block.rate_hz"][0]),
+        top_hz=float(table["block.top_hz"][0]),
+        places=Places(table["point.bridge"], table["point.direction"], table["point.place_m"]),
         row_weight=S,
         bands=tuple(bands),
         block_step=table["mode.block_step"].reshape(n, 2, 2),
@@ -355,7 +389,7 @@ def _digest(raw: bytes) -> str:
 
 
 def strings_digest(z: np.ndarray) -> str:
-    """One number for how the strings answer (closing.answers_of_strings). In single precision, so
+    """One number for how the strings answer (strings.py). In single precision, so
     that it does not change with the last digits, in which two machines may differ."""
     return _digest(np.ascontiguousarray(z, dtype="<f4").tobytes())
 

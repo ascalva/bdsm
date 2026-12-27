@@ -134,7 +134,8 @@ class WideBlockBoard {
     for (const char* name :
          {"block.rate_hz", "block.samples", "string.arc_m", "spring.time_in", "spring.time_out",
           "spring.into", "spring.out", "spring.block_step", "spring.turn_per_s", "spring.resistance",
-          "spring.lags", "spring.rest", "spring.swing", "mic.place_m", "mic.distance_m"})
+          "spring.lags", "spring.rest", "spring.swing", "mic.place_m", "mic.distance_m",
+          "mic.row_acceleration", "mic.row_velocity"})
       out.numbers(name, one(name).rows, one(name).cols, numbers(one(name)));
     for (const char* name : {"string.note", "string.unison", "string.bridge"}) {
       std::vector<std::uint8_t> x;

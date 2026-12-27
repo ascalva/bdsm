@@ -18,6 +18,7 @@
 #include <cstring>
 #include <limits>
 #include <numbers>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -139,7 +140,7 @@ TEST_CASE("loop table: the small board's counts and strings") {
     CHECK((b->loop.strings_of(46) == 0 && b->loop.string_of(46, 0) == -1 && b->loop.string_of(45, 3) == -1));
     CHECK((b->loop.strings_of(20) == 0 && b->loop.strings_of(109) == 0));
   }
-  CHECK((high.loop.counts().modes == 18 && high.loop.counts().bands == 2));
+  CHECK((high.loop.counts().modes == 14 && high.loop.counts().bands == 2));
   CHECK((low.loop.counts().modes == 11 && low.loop.counts().bands == 1));
 }
 
@@ -220,18 +221,25 @@ TEST_CASE("loop table: the whole board's table is refused") {
 }
 
 // Claim: no array may be missing, or have a row too few, and no number may be infinite; the first of the
-// three and the last are named. Method: each array of the table in turn. (A row too few can come out as a
-// fault of the arrays beside it: nobody knows which of them is right.)
+// three and the last are named. Only those that tell people and tools what the table is may be left out.
+// Method: each array of the table in turn. (A row too few can come out as a fault of the arrays beside it:
+// nobody knows which of them is right.)
 TEST_CASE("loop table: every array is needed, whole and finite") {
   const SmallBlockBoard board(44100);
   const std::vector<Copied> arrays = all_arrays(board);
   MadeTable whole;
   for (const Copied& a : arrays) a.into(whole);
   REQUIRE(complaint(whole).empty());
+  const std::set<std::string> tells = {"block.top_hz", "band.edge_hz",    "narrow.edge_hz",
+                                       "point.bridge", "point.direction", "point.place_m"};
   for (const Copied& a : arrays) {
     CAPTURE(a.name);
     MadeTable without = whole, shorter = whole;
     without.drop(a.name);
+    if (tells.contains(a.name)) {
+      CHECK(complaint(without).empty());
+      continue;
+    }
     CHECK(complaint(without) == spoken(a.name));
     shorter.shorten(a.name);
     CHECK_FALSE(complaint(shorter).empty());
@@ -265,7 +273,7 @@ TEST_CASE("loop table: what cannot be is refused by name") {
   CHECK(with("row.point", 3, 8) == "row.point");           // there are eight, 0 to 7
   CHECK(with("row.point", 1, 0) == "row.point");           // a point read twice
   CHECK(with("band.first_mode", 1, 0) == "band.first_mode");
-  CHECK(with("band.first_mode", 2, 17) == "band.first_mode");  // and the last mode?
+  CHECK(with("band.first_mode", 2, 13) == "band.first_mode");  // and the last mode?
   CHECK(with("band.patterns", 0, 9) == "band.patterns");       // more than there are points
   CHECK(with("narrow.first_mode", 0, 1) == "narrow.first_mode");
   CHECK(with("narrow.band", 0, 1) == "narrow.first_mode");  // its modes are the other band's
