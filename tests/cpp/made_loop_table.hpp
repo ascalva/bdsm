@@ -11,7 +11,7 @@
 //            boards, and where energy counts); made_live_board.hpp (the same idea for the live board).
 //
 // What it is for. The boards in small_block_board.hpp are physics, and small: 8 points or 24, two directions,
-// 18 modes a copy. A computed board has 200 points and 8,000 modes, and the loops that play it take them in
+// 14 modes a copy. A computed board has 200 points and 8,000 modes, and the loops that play it take them in
 // panels, tiles, pieces and strips, with something left over at every end. For a test of that, the numbers
 // only have to differ from each other, so that no row, pattern or mode can be mixed up with another without a
 // change in what comes out. And for a benchmark only the sizes count (MadeLoop::grand).
@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -265,6 +266,9 @@ class MadeLoop {
     out.numbers("mic.distance_m", at(M), 1, Numbers(at(M), 1.0));
     out.numbers("mic.acceleration", at(M), at(N), many(M * N, 1e-3));
     out.numbers("mic.velocity", at(M), at(N), many(M * N, 1.0));
+    const int rows = size_.directions * std::accumulate(size_.strings.begin(), size_.strings.end(), 0);
+    out.numbers("mic.row_acceleration", at(M), at(rows), many(M * rows, 1e-3));
+    out.numbers("mic.row_velocity", at(M), at(rows), many(M * rows, 1.0));
     return out.file();
   }
 

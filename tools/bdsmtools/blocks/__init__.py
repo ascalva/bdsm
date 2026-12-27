@@ -1,10 +1,11 @@
 # -- Tools / blocks: the full soundboard, played in blocks of 32 samples ---------------------------
 # OBJECT:    the package that makes, from a whole soundboard's table, the numbers with which the
 #            engine can play every mode of it live, and that proves them.
-# INVARIANT: every mode that the engine steps for the full board is in a block table, at its own
-#            frequency, decay and level; nothing here changes the whole board's table.
+# INVARIANT: every mode that the engine steps for the full board is in a block table, up to a
+#            frequency that is chosen, each at its own frequency, decay and level, and the others by
+#            what they give at rest; nothing here changes the whole board's table.
 # ENFORCED:  test: tests/python/test_blocks.py; every table that is written has been through
-#            check.py and proof.py (make.py), or its recipe says that it has not.
+#            check.py, proof.py and felts.py (make.py), or its recipe says that it has not.
 # SEE:       docs/adr/0012 (why there is a board between the simple one and the full one, and how
 #            good it has to be: section 9); bdsmtools.fem.mode_table (the whole board's table).
 """The full soundboard, played in blocks of 32 samples.
@@ -20,16 +21,20 @@ no mode can ever give energy, proof.py proves.
 The way of a table through this package, which is also the order in which to read it:
 
     stepped.py      the whole board at one sample rate, as the engine has it when it goes sample by
-                    sample: the numbers that all others are measured by
+                    sample: the numbers that all others are measured by; and how its highest modes
+                    become a spring
     courses.py      one mode over a block of 32 samples; references, anchors, resistances
-    points.py       200 points on the bridges that carry the motion of all rows
-    design.py       patterns along the bridges and in time; every number that is played
+    points.py       the points on the bridges that carry the motion of all rows
+    design.py       what may be chosen (`Spec`); patterns along the bridges and in time; every
+                    number that is played
+    strings.py      a piano's strings, with the felts of their dampers, as the engine steps them
     closing.py      what the loop with the strings asks for, because most of it is kept in single
     play.py         the numbers at work, in plain numpy
     table.py        the file and what is in it
     check.py        the 18 limits of ADR-0012 9, and two more for the lowest octaves
     many_digits.py  the balance of energy of one mode, with 60 digits
     proof.py        the same for every mode, and for all that is not a mode
+    felts.py        what a damper can give back that hears the bridge a block late
     make.py         the command that goes all this way
 
     uv run python -m bdsmtools.blocks.make WHOLE.bdsmt
