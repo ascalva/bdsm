@@ -13,6 +13,10 @@ The board is a plate of 0.9 by 0.6 m that is held at its edges, whose modes are 
 themselves, at c ((i / a)^2 + (j / b)^2). It has 300 modes up to 15.5 kHz, where the real one has
 10,000, so everything takes seconds. Neighbors in pitch are mixed with each other, because a real
 board's modes are no single sines either.
+
+There is a second board with the same modes and an outline: OUTLINE cuts a corner off the first, and
+what lies outside of it does not sound. No real board moves like that, but nothing in the package
+asks whether it does.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ from bdsmtools.mics.shapes import Shapes
 SIDES = (0.9, 0.6)  # m
 STIFF = 21.8  # Hz m^2: c above, so that 24 half-waves along the board make 15.5 kHz
 MASS_KG = 3.0
+# The second board's corners, counterclockwise [m]: a slanted front, and a side that bends inwards.
+OUTLINE = np.array([(0.05, 0.0), (0.9, 0.0), (0.9, 0.2), (0.5, 0.35), (0.25, 0.6), (0.0, 0.6)])
 SOUND_M_S = 343.0
 FLOOR_M = -0.78
 # What stands in the place of the full board's recipe.
@@ -61,8 +67,8 @@ def strings_on(bridge: int) -> tuple[np.ndarray, np.ndarray]:
     return x0 + (x1 - x0) * along, y0 + (y1 - y0) * along
 
 
-def board() -> Shapes:
-    """The board's modes with their shapes, of 1 kg each."""
+def board(outline: bool = False) -> Shapes:
+    """The board's modes with their shapes, of 1 kg each; with OUTLINE or without."""
     i, j = np.meshgrid(np.arange(1, 25), np.arange(1, 17), indexing="ij")
     half_waves = np.stack([i.ravel(), j.ravel()], axis=1)
     freq = STIFF * ((half_waves / np.array(SIDES)) ** 2).sum(axis=1)
@@ -81,6 +87,7 @@ def board() -> Shapes:
         face=Face(half_waves, SIDES, amount.astype(np.float32)),
         air_density_kg_m3=1.204,
         about=dict(RECIPE),
+        outline_m=OUTLINE if outline else None,
     )
 
 
@@ -109,9 +116,9 @@ def live_table() -> dict[str, np.ndarray]:
     }
 
 
-def sound_around(lid: str = "open") -> Fields:
+def sound_around(lid: str = "open", outline: bool = False) -> Fields:
     """A made-up sound around the piano: a few sources in two sets, some channels, random numbers;
-    at every frequency that the two grids ask for."""
+    at every frequency that the grids ask for, around the board with OUTLINE or without."""
     rng = np.random.default_rng(2)
     complex_ = lambda *shape: rng.normal(size=shape) + 1j * rng.normal(size=shape)  # noqa: E731
     sets = []
@@ -122,9 +129,10 @@ def sound_around(lid: str = "open") -> Fields:
         sets.append(np.hstack([place, across]))
     # The last function is one in which this board does not move: it has no 40 half-waves.
     known = np.array([(i, j) for i in range(1, 7) for j in range(1, 6)] + [(40, 1)])
-    fine, wide = 6.25 * np.arange(1, 97), 12.5 * np.arange(49, 172)
+    fine, wide = 6.25 * np.arange(1, 97), 12.5 * np.arange(49, 136 if outline else 172)
+    high = 12.5 * np.arange(136, 376) if outline else []
     out = []
-    for f in np.concatenate([fine, wide]):
+    for f in np.concatenate([fine, wide, high]):
         source, channels = sets[int(f > 1000.0)], 3 + int(f) // 160
         out.append(
             Solution(
@@ -137,7 +145,8 @@ def sound_around(lid: str = "open") -> Fields:
                 channel=complex_(channels, len(known)).astype(np.complex64),
             )
         )
-    return Fields(lid, SIDES, FLOOR_M, out, {"made_by": "a test"})
+    about = {"made_by": "a test"}
+    return Fields(lid, SIDES, FLOOR_M, out, about, outline_m=OUTLINE if outline else None)
 
 
 # ==================================================================================================
@@ -187,18 +196,21 @@ def band_answer(a: dict[str, np.ndarray], number: int):
 def grid_answer(a: dict[str, np.ndarray], number: int):
     """What a grid says at each of its frequencies: a dictionary with freq, wave, share, source and
     the matrices strength (channels, sources), mode (stepped modes, channels) and rest (patterns,
-    channels), without the zeros that fill the last blocks."""
+    channels), without the zeros that fill the last blocks. A grid that steps no modes has no
+    matrix of them in the file."""
     get = lambda what: a[f"air{number}.{what}"]  # noqa: E731
     stepped, patterns = int(get("modes")[1]), a["mode.pattern"].shape[1]
-    byte, step = dict.fromkeys(("strength", "mode", "rest"), 0), {}
+    byte, step = dict.fromkeys(("strength", "rest") + (("mode",) if stepped else ()), 0), {}
     step |= byte
     out = []
     for f, n in enumerate(get("frequency")):
         source, channels = a[f"source{int(get('set')[f])}"], int(get("channels")[f])
         here = {"freq": n * get("step_hz")[0], "wave": get("wave")[f], "share": get("share")[f]}
         here["source"] = source
-        sizes = {"strength": (channels, len(source)), "mode": (stepped, channels)}
-        for what, (rows, columns) in (sizes | {"rest": (patterns, channels)}).items():
+        here["mode"] = np.zeros((0, channels))
+        sizes = {"strength": (channels, len(source)), "rest": (patterns, channels)}
+        sizes |= {"mode": (stepped, channels)} if stepped else {}
+        for what, (rows, columns) in sizes.items():
             blocks = -(-rows // 8)
             size = 4 * 8 * blocks * columns
             steps = get(f"{what}_step")[step[what] : step[what] + blocks]

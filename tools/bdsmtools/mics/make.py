@@ -9,24 +9,27 @@
 #            fem/mode_table.py (the container); this package's other modules, one for each part.
 """Makes the microphones' files of a live board.
 
-    uv run python -m bdsmtools.mics.make DIR --shapes FILE --live FILE [--fields FILE ...]
-                                         [--again]
+    uv run python -m bdsmtools.mics.make DIR (--shapes FILE | --body FILE) --live FILE
+                                         [--fields FILE ...] [--again]
 
-    --shapes   the shapes of the board's modes (fem/board_table.py writes them, with --shapes)
+    --shapes   the shapes of a plate's modes (fem/board_table.py writes them, with --shapes)
+    --body     or the table of a computed board, with the motion of its panel beside it
+               (body/table.py writes both, with --face; body.py here reads them)
     --live     the live board's table, for the points at which it feels its strings
     --fields   the sound around the piano for one state of the lid each (fields.py)
 
 DIR/<live table>-microphones.bdsmt is the board's file and DIR/<live table>-microphones-<lid>.bdsmt
 the air's, one for each --fields. A .json beside each says what is in it and what it was made from.
-A file that is there already, made from the same inputs, is not made again (--again: it is). For a
-board of 7,835 modes the board's file took 40 s on one processor, 3 GB of memory and 590 MB on the
+A file that is there already, made from the same inputs, is not made again (--again: it is). For the
+plate of 7,835 modes the board's file took 40 s on one processor, 3 GB of memory and 590 MB on the
 disk, and the air's 6 s, 3 GB and 210 MB (25 December 2026).
 
 What the engine does with them
 ------------------------------
 For a new place of a microphone it needs the response at that place to a unit force on each pattern
 of the bridges. It works out the sound field that a source at that place makes, and the files turn
-the field into the response (bands.py above 1.7 kHz, air.py below). For one pattern q it is
+the field into the response (bands.py where sound goes straight, air.py below). For one pattern q it
+is
 
     T_q(f) = sum over the bands and grids of fade x (what bands.py and air.py say)
 
@@ -42,11 +45,17 @@ The board's file
     point.arc_m            (P)      copied from the live table, as a check when the two are joined
     run.first              (R + 1)  the points of run r are run.first[r] .. run.first[r + 1] - 1
     pattern.weight         (P, Q)   a point's share in each pattern (patterns.py)
+    string.point           (2 S, 4) the four points that a string's end pushes, and
+    string.point_weight    (2 S, 4) how much of its force each of them gets: copied from the live
+                                    table, all strings down and then all across. So a board that
+                                    has other points, or none, can drive the filters too
     layer.patterns         (4)      how many patterns each layer of the filters takes
-    mode.decay_per_s       (M)      the modes below 3 kHz, which are stepped one by one
+    mode.decay_per_s       (M)      the modes that are stepped one by one: those below 3 kHz, or
+                                    below 2.4 for a board with an outline
     mode.angular_per_s     (M)      damped
     mode.pattern           (M, L)   how far each moves the first L patterns
-    band0.*, band1.*, band2.*       bands.py
+    band0.*, band1.*, band2.*       bands.py; no band 0 for a board with an outline
+    board.outline_m        (C, 2)   that outline, as it is
 
 The air's file
 --------------
@@ -54,9 +63,19 @@ The air's file
     air.sound_m_s, air.absorb_per_m, air.floor_m
     wall.corner            (W, 9)   the case's walls (case.py)
     source0, source1, ...  (n, 6)   the sets of point sources (fields.py)
-    air0.*, air1.*                  the two grids (air.py)
+    air0.*, air1.*, air2.*          the grids (air.py); air2 only for a board with an outline
     kind.*                 (F, 4)   the microphones' curves (kinds.py), at the frequencies of the
-                                    bands 0, 1, 2 and then of the grids 0, 1
+                                    bands in their order and then of the grids
+
+and for a board with an outline, drawn with few corners, in the frame of the board's rectangle:
+
+    wall.cut               (W)      1 for a wall that has the outline's form: board and lid. Theirs
+                                    is wall.corner's rectangle, side for side
+    outline.corner         (., 2)   convex polygons one after the other: the outline's hull, then
+                                    the bites that it has and the board has not, then the pieces
+                                    that make up the board (outline.py)
+    outline.corners        (.)      how many corners each has
+    outline.bites          (1)      how many bites there are
 
 Why a layer has its own number of patterns. The engine cuts a response into four layers by the time
 since the force: its beginning, and what still sounds from 5, 21 and 160 ms on. A tone dies away by
@@ -79,7 +98,7 @@ from typing import Any
 import numpy as np
 
 from bdsmtools.fem import mode_table
-from bdsmtools.mics import air, bands, case, fields, kinds, patterns, shapes
+from bdsmtools.mics import air, bands, body, case, fields, kinds, patterns, shapes
 from bdsmtools.mics.packing import BLOCK, TILE
 from bdsmtools.mics.shapes import MicsError
 
@@ -101,10 +120,13 @@ _BOARD = _BOTH | {
     "point.arc_m": ("m", "where on its bridge each point lies, as in the live board's table"),
     "run.first": ("1", "first point of each run (one bridge, one direction), and one past the end"),
     "pattern.weight": ("1", "a point's share in each pattern of the bridges, slow patterns first"),
+    "string.point": ("1", "the four points that a string's end pushes: vertical rows, then across"),
+    "string.point_weight": ("1", "and how much of its force each of them gets"),
     "layer.patterns": ("1", "how many patterns each layer of the filters takes, the first ones"),
-    "mode.decay_per_s": ("1/s", "sigma of the modes that are stepped one by one, below 3 kHz"),
+    "mode.decay_per_s": ("1/s", "sigma of the modes that are stepped one by one, the lowest ones"),
     "mode.angular_per_s": ("rad/s", "their angular frequency, with their loss"),
     "mode.pattern": ("1/sqrt(kg)", "how far each of them moves each pattern; modal mass 1 kg"),
+    "board.outline_m": ("m", "the corners of the board's outline, counterclockwise"),
 }
 _BAND = {
     "window_s": ("s", "the time that its responses cover: frequency i is i / window_s"),
@@ -120,9 +142,13 @@ _BAND = {
 }
 _AIR = _BOTH | {
     "air.sound_m_s": ("m/s", "the speed of sound"),
-    "air.absorb_per_m": ("1/m", "the pressure's loss for each metre of way above 1.7 kHz"),
+    "air.absorb_per_m": ("1/m", "the pressure's loss for each metre of a straight way"),
     "air.floor_m": ("m", "z of the floor"),
     "wall.corner": ("m", "the walls: a corner and two sides each; the board first, the lid last"),
+    "wall.cut": ("1", "1: the wall has the outline's form, not the whole rectangle's"),
+    "outline.corner": ("m", "convex polygons in the board's rectangle: hull, bites, pieces"),
+    "outline.corners": ("1", "how many corners each of them has"),
+    "outline.bites": ("1", "how many bites there are"),
 }
 _GRID = {
     "step_hz": ("Hz", "from one frequency to the next"),
@@ -168,58 +194,64 @@ def _both(live_sha256: str, sides_m: tuple[float, float]) -> dict[str, np.ndarra
     }
 
 
-def board_recipe(body: shapes.Shapes, live_sha256: str) -> dict[str, Any]:
+def board_recipe(board: shapes.Shapes, live_sha256: str) -> dict[str, Any]:
     """What the board's file is made from."""
     return {
         "generator": GENERATOR,
         "live_board_sha256": live_sha256,
-        "shapes_sha256": body.sha256,
+        "shapes_sha256": board.sha256,
         "patterns": {"edges_hz": list(patterns.EDGES_HZ), "miss_db": list(patterns.MISS_DB)},
         "layers_to_hz": list(LAYERS_TO_HZ),
-        "stepped_to_hz": air.STEPPED_TO_HZ,
-        "bands": [dataclasses.asdict(b) for b in bands.BANDS],
-        "trial_places_m": bands.trial_places(body.face.sides_m).tolist(),
+        "stepped_to_hz": air.stepped_to_hz(air.grids_of(board)),
+        "bands": [dataclasses.asdict(b) for b in bands.bands_of(board).values()],
+        "trial_places_m": bands.trial_places(board.face.sides_m).tolist(),
     }
 
 
 def board_file(
-    body: shapes.Shapes, points: patterns.Points, found: patterns.Patterns, live_sha256: str
+    board: shapes.Shapes, points: patterns.Points, found: patterns.Patterns, live_sha256: str
 ) -> mode_table.ModeTable:
     """The board's file (overview). found: the points' patterns (patterns.find()).
 
     Raises MicsError if the board's modes do not reach 14 kHz."""
-    stepped = int(np.searchsorted(body.freq_hz, air.STEPPED_TO_HZ))
-    low = found.upto(air.STEPPED_TO_HZ, BLOCK)
-    arrays = _both(live_sha256, body.face.sides_m) | {
+    grids = air.grids_of(board)
+    stepped = int(np.searchsorted(board.freq_hz, air.stepped_to_hz(grids)))
+    low = found.upto(air.patterns_to_hz(grids), BLOCK)
+    arrays = _both(live_sha256, board.face.sides_m) | {
         "point.arc_m": points.arc_m,
         "run.first": points.first.astype(float),
         "pattern.weight": found.weight,
+        "string.point": points.four.astype(float),
+        "string.point_weight": points.share,
         "layer.patterns": np.array([float(found.upto(f, TILE)) for f in LAYERS_TO_HZ]),
-        "mode.decay_per_s": body.decay_per_s[:stepped],
-        "mode.angular_per_s": body.damped_per_s[:stepped],
+        "mode.decay_per_s": board.decay_per_s[:stepped],
+        "mode.angular_per_s": board.damped_per_s[:stepped],
         "mode.pattern": found.motion[:low, :stepped].T,
     }
-    for number, band in enumerate(bands.BANDS):
-        arrays |= bands.work_out(body, found, band).arrays(number)
-    recipe = board_recipe(body, live_sha256)
+    if board.outline_m is not None:
+        arrays["board.outline_m"] = board.outline_m
+    for number, band in bands.bands_of(board).items():
+        arrays |= bands.work_out(board, found, band).arrays(number)
+    recipe = board_recipe(board, live_sha256)
     return mode_table.ModeTable(arrays, _meaning(arrays, _BOARD), recipe)
 
 
-def air_recipe(body: shapes.Shapes, around: fields.Fields, live_sha256: str) -> dict[str, Any]:
+def air_recipe(board: shapes.Shapes, around: fields.Fields, live_sha256: str) -> dict[str, Any]:
     """What the air's file is made from."""
     return {
         "generator": GENERATOR,
         "live_board_sha256": live_sha256,
-        "shapes_sha256": body.sha256,
+        "shapes_sha256": board.sha256,
         "fields_sha256": around.sha256,
         "lid": around.lid,
         "patterns": {"edges_hz": list(patterns.EDGES_HZ), "miss_db": list(patterns.MISS_DB)},
-        "grids": [dataclasses.asdict(g) for g in air.GRIDS],
+        "grids": [dataclasses.asdict(g) for g in air.grids_of(board)],
+        "outline_within_m": case.WITHIN_M if board.outline_m is not None else None,
     }
 
 
 def air_file(
-    body: shapes.Shapes, found: patterns.Patterns, around: fields.Fields, live_sha256: str
+    board: shapes.Shapes, found: patterns.Patterns, around: fields.Fields, live_sha256: str
 ) -> mode_table.ModeTable:
     """The air's file for one state of the lid (overview).
 
@@ -227,22 +259,23 @@ def air_file(
     another floor, or not at every frequency."""
     if around.floor_m != case.FLOOR_M:
         raise MicsError(f"the air's floor lies at {around.floor_m} m, the case's at {case.FLOOR_M}")
-    sets = air.SourceSets()
-    grids = [air.work_out(body, found, around, grid, sets) for grid in air.GRIDS]
-    freq = [b.freq_hz for b in bands.BANDS] + [g.numbers * g.step_hz for g in air.GRIDS]
-    arrays = _both(live_sha256, body.face.sides_m) | {
+    sets, grids = air.SourceSets(), air.grids_of(board)
+    answers = [air.work_out(board, found, around, grid, sets) for grid in grids]
+    freq = [band.freq_hz for band in bands.bands_of(board).values()]
+    freq += [grid.numbers * grid.step_hz for grid in grids]
+    arrays = _both(live_sha256, board.face.sides_m) | {
         "air.sound_m_s": np.array([around.sound_m_s]),
         # The loss does not change with the frequency from 300 Hz on: the last one is that of all
         # that lies above.
         "air.absorb_per_m": np.array([around.solutions[-1].loss_per_m]),
         "air.floor_m": np.array([around.floor_m]),
-        "wall.corner": case.walls(around.lid, body.face.sides_m),
     }
+    arrays |= case.case_of(around.lid, board.face.sides_m, board.outline_m).arrays()
     arrays |= {f"source{number}": source for number, source in enumerate(sets.sets)}
-    for number, grid in enumerate(grids):
-        arrays |= grid.arrays(number)
+    for number, answer in enumerate(answers):
+        arrays |= answer.arrays(number)
     arrays |= kinds.table(np.concatenate(freq))
-    recipe = air_recipe(body, around, live_sha256)
+    recipe = air_recipe(board, around, live_sha256)
     return mode_table.ModeTable(arrays, _meaning(arrays, _AIR), recipe)
 
 
@@ -261,7 +294,7 @@ def same_board(one: Any, other: Any) -> bool:
     return all(k in one and k in other and same_board(one[k], other[k]) for k in names)
 
 
-def read_live_table(path: Path, body: shapes.Shapes) -> tuple[patterns.Points, str]:
+def read_live_table(path: Path, board: shapes.Shapes) -> tuple[patterns.Points, str]:
     """The points of a live board's table, and its SHA-256.
 
     Raises MicsError if it is no such table, or one of another board than the shapes."""
@@ -270,7 +303,7 @@ def read_live_table(path: Path, body: shapes.Shapes) -> tuple[patterns.Points, s
         points = patterns.Points.of_live_table(live.arrays)
     except (mode_table.TableError, KeyError, OSError) as e:
         raise MicsError(f"{path}: {e}") from e
-    if not same_board(live.recipe.get("full_board"), body.about):
+    if not same_board(live.recipe.get("full_board"), board.about):
         raise MicsError(f"{path}: the shapes are those of another board than this table's")
     return points, json.loads(path.with_suffix(".json").read_text())["sha256"]
 
@@ -296,18 +329,18 @@ def run(a: argparse.Namespace, say: Callable[[str], None]) -> None:
         digest = mode_table.write(path, work())
         say(f"wrote {path}: {path.stat().st_size / 1e6:.0f} MB, sha256 {digest[:12]}")
 
-    body = shapes.read(a.shapes)
-    points, sha256 = read_live_table(a.live, body)
-    found = patterns.find(points, body.strings, body.freq_hz)
-    say(f"{len(body.freq_hz)} modes, {len(points.arc_m)} points, {found.count} patterns")
+    board = body.read(a.body) if a.shapes is None else shapes.read(a.shapes)
+    points, sha256 = read_live_table(a.live, board)
+    found = patterns.find(points, board.strings, board.freq_hz)
+    say(f"{len(board.freq_hz)} modes, {len(points.arc_m)} points, {found.count} patterns")
     # Each file is written before the next is made: they are hundreds of megabytes.
-    make_once("", board_recipe(body, sha256), lambda: board_file(body, points, found, sha256))
+    make_once("", board_recipe(board, sha256), lambda: board_file(board, points, found, sha256))
     for path in a.fields:
         around = fields.read(path)
         make_once(
             f"-{around.lid}",
-            air_recipe(body, around, sha256),
-            lambda around=around: air_file(body, found, around, sha256),
+            air_recipe(board, around, sha256),
+            lambda around=around: air_file(board, found, around, sha256),
         )
 
 
@@ -315,7 +348,9 @@ def main(argv: list[str] | None = None) -> int:
     """The command of the overview; returns the process's exit code."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("dir", type=Path, help="where the files go")
-    ap.add_argument("--shapes", type=Path, required=True, help="the shapes of the board's modes")
+    of_board = ap.add_mutually_exclusive_group(required=True)
+    of_board.add_argument("--shapes", type=Path, help="the shapes of a plate's modes")
+    of_board.add_argument("--body", type=Path, help="the table of a computed board")
     ap.add_argument("--live", type=Path, required=True, help="the live board's table")
     ap.add_argument(
         "--fields", type=Path, nargs="*", default=[], help="the sound around the piano, by lid"

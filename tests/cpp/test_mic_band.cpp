@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -186,6 +187,25 @@ TEST_CASE("one wave of the board over an endless mirror", "[mic_band]") {
   }
 }
 
+// A board that moves in waves shorter than the air's: the cells follow the file's waves, not the air alone.
+// With the cells that the air needs, 128 along this board and 96 across it, wave 150 would look like wave 106
+// and the file is refused. All that a microphone hears of so short a wave comes from the board's edges, where
+// the cells are nearly as long as half a wave: alone it comes out a quarter and a third too strong (0.24 and
+// 0.34 off). A real board does not move at its edges, and the cells put the whole of its waves 1 to 4 % off
+// (ADR-0007 13.10; 26 December 2026).
+TEST_CASE("waves shorter than the air's", "[mic_band]") {
+  for (const std::array<int, 2>& wave : {std::array<int, 2>{150, 25}, std::array<int, 2>{40, 111}}) {
+    CAPTURE(wave[0], wave[1]);
+    const MadeBand known(1, 16, 1, 21, wave);
+    Made m(known);
+    const MicShot shot = shot_at({0.9, 0.7, 0.3}, {0.3, -0.2, -0.9}, 0.5, false);
+    m.run(shot);
+    const double part = off(m, known, shot, 9);
+    CAPTURE(part);
+    CHECK(part < 0.36);
+  }
+}
+
 // A band of 48 frequencies needs so few numbers a second that the first sound's bump begins before the window
 // does. What is before the beginning is the window's end, and must come back from there.
 TEST_CASE("a sound at the window's beginning", "[mic_band]") {
@@ -338,4 +358,11 @@ TEST_CASE("a file that does not fit is refused", "[mic_band]") {
   CHECK(refused([](bdsmtest::MadeTable& t) {
           t.numbers("band2.edge_hz", 4, 1, {7400, 7400, 12000, 14000});
         }) == "edge_hz");
+  // Numbers that are none, or without end.
+  using Limits = std::numeric_limits<double>;
+  for (const double x : {Limits::quiet_NaN(), Limits::infinity()})
+    for (const std::string name : {"edge_hz", "step", "power"}) {
+      CAPTURE(name, x);
+      CHECK(refused([&](bdsmtest::MadeTable& t) { t.spoil("band2." + name, x); }) == name);
+    }
 }

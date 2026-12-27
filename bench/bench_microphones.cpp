@@ -228,7 +228,8 @@ struct Tables {
     board.numbers("layer.patterns", 4, 1, {144, 128, 96, 48});
     air.numbers("air.sound_m_s", 1, 1, {343.0});
     air.numbers("air.absorb_per_m", 1, 1, {0.1});
-    air.numbers("wall.corner", mic_fixture::kPianoWalls.size() / 9, 9, mic_fixture::kPianoWalls);
+    const std::vector<double> walls = mic_fixture::box_piano().corner;
+    air.numbers("wall.corner", walls.size() / 9, 9, walls);
     board_bytes = board.file(), air_bytes = air.file();
     bdsm::ModeTable b, a;
     if (b.open(board_bytes) != bdsm::Status::ok || a.open(air_bytes) != bdsm::Status::ok) return;

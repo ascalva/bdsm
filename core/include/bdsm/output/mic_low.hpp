@@ -1,23 +1,24 @@
 #pragma once
-// -- Output / MicLow: from the board to a microphone below 2.1 kHz, one grid of frequencies -----------------
+// -- Output / MicLow: from the board to a microphone as far up as the air is solved for, one grid -----------
 // OBJECT:    MicLow, which works out for a new place of a microphone how each pattern of the bridges is heard
-//            there at low frequencies, on one of two grids: what a set of sources round the piano gives the
-//            microphone, how that drives each of the board's lower modes, how those ring, and what all the
-//            higher modes add.
+//            there at low frequencies, on one of two or three grids of them: what a set of sources round the
+//            piano gives the microphone, how that drives each of the board's lower modes, how those ring, and
+//            what all the higher modes add.
 // INVARIANT: a mode rings as its equation says, whatever the slow rate at which it is stepped: its drive is
 //            corrected for the step beforehand. The result depends on the files and the request alone, not
 //            on how the pieces of the work are shared between threads or in which order each phase's are
 //            done. The pieces neither allocate nor lock nor call the system.
 // ENFORCED:  test: test_mic_low.cpp's "a mode rings as its equation says", "a source is a dipole and its
-//            mirror image", "the grid's own modes, and two curves" and "pieces of a grid in any order".
+//            mirror image", "a grid without modes", "the grid's own modes, and two curves" and "pieces of a
+//            grid in any order".
 // SEE:       ADR-0007 3.2, 13.3 and its derivations (the elements, and why the solution serves every place);
-//            mic_band.hpp (above 1.7 kHz); mic_kernels.hpp (the products); tools/bdsmtools/mics/air.py (who
-//            makes the file, and what its numbers mean).
+//            mic_band.hpp (the frequencies above); mic_kernels.hpp (the products);
+//            tools/bdsmtools/mics/air.py (who makes the file, and what its numbers mean).
 //
 // What is wanted is what mic_band.hpp wants: the pressure T_q(f) that the microphone hears for one newton in
-// pattern q. But below some 2 kHz sound bends round the lid's and the rim's edges and rings between them, and
-// straight ways do not tell what arrives. It has been solved for beforehand, for the board's motions one by
-// one; and what the solution says is packed into sources. A few thousand dipoles close to the piano's
+// pattern q. But below some kilohertz sound bends round the lid's and the rim's edges and rings between them,
+// and straight ways do not tell what arrives. It has been solved for beforehand, for the board's motions one
+// by one; and what the solution says is packed into sources. A few thousand dipoles close to the piano's
 // surfaces together give the same sound at any place outside as the surfaces themselves.
 //
 // The three steps, at each frequency of the grid:
@@ -29,8 +30,8 @@
 //    R from the dipole to the microphone, n its direction, and the same once more for its mirror image under
 //    the floor. A microphone that hears the air's motion takes the gradient of K_s along its aim as well.
 // 2. Channels. Most of what the elements know never reaches a microphone, however strong the strings play. At
-//    500 Hz 37 combinations of the sources hold all that does, at 2 kHz 340: the channels, a_c = sum_s U_cs
-//    K_s.
+//    500 Hz 37 combinations of the sources hold all that does, at 2 kHz some 200 to 340: the channels,
+//    a_c = sum_s U_cs K_s.
 // 3. The board. A channel drives mode m with V_mc, and the mode answers a unit force with the acceleration
 //
 //      R_m(w) = -w^2 / ((i w - s) (i w - s*)),   s = -sigma + i w_d
@@ -61,8 +62,21 @@
 // The last ringing. After the window no drive is left, and mode m is A e^(s t) + its conjugate from there on.
 // ringing() gives A, from two samples of v; the filters' last layer is made from it (mic_tables.hpp).
 //
-// Two grids. The fine one reaches from 0 to 600 Hz, the wide one from 500 to 2,100 Hz. Where they meet each
-// other, and the bands above, the file's `share` says how much of the sum each of them gives.
+// Two grids, or three. The fine one reaches from 0 to 600 Hz, the wide one from 500 Hz on. How far the air is
+// solved for depends on the board. One that moves in waves much longer than the air's sends its sound
+// straight on, and from 2.1 kHz up straight ways are good enough: there the wide grid ends (the first piano's
+// plate). A computed board moves in waves as short as the air's or shorter. Most of what it does cancels
+// itself out before the board, and what is left comes to a good part from the edges of board and lid, which
+// straight ways do not know. For such a board the wide grid ends at 1,700 Hz, and a third one, the high grid,
+// goes on to 4,700 Hz, so that the highest string's own tone lies in it as a whole (ADR-0007 13.10).
+//
+// The high grid steps no modes. There would be some 430 of them, and none rings as long as its window is: 80
+// ms, with 60 of them behind the first sound. `rest` has them all, and joins() is nothing. What needs so
+// long a window is the air, which rings between lid, board and floor up here as it does below: 30 ms after
+// the first sound about a hundredth of the energy is still to come, and in every 10 ms from there on it loses
+// some 6 dB (measured at places around the open lid, 26 December 2026).
+//
+// Where two grids meet, or a grid and a band, the file's `share` says how much of the sum each of them gives.
 //
 // Back to 48 kHz: sixteen samples of the slow rate make one, weighted by a sinc under a window.
 //
@@ -117,13 +131,17 @@ struct MicModes {
 /// those of ring(); then those of join().
 class MicLow {
  public:
-  static constexpr int kGrids = 2;   ///< grids in a file
-  static constexpr int kLead = 960;  ///< samples at kMicRate by which a window begins before the first sound
+  static constexpr int kGrids = 3;      ///< grids that a file may have; the third one may be missing
   static constexpr int kTogether = 8;   ///< frequencies in one piece of hear()
   static constexpr int kStretch = 128;  ///< samples of the slow rate in one piece of join()
+  static constexpr int kLead = 960;  ///< samples at kMicRate by which a window begins before the first sound
+  static constexpr int kEarliest = -700;  ///< the first sample that add() may be asked for
 
   // -- Plan time --------------------------------------------------------------------------------------------
 
+  /// Whether the air's file has a grid `number`. One that is not there is never init()ed: it has no pieces,
+  /// and adds nothing.
+  [[nodiscard]] static bool there(const ModeTable& air, int number) noexcept;
   /// The name of the first array of grid `number` that is missing from the air's file or does not fit the
   /// others or the modes; null if there is none.
   [[nodiscard]] static const char* missing(const ModeTable& air, const MicModes& modes, int number) noexcept;
@@ -158,14 +176,16 @@ class MicLow {
   void ring(int piece, std::byte* scratch) noexcept;
 
   /// Pieces of the third phase: a stretch of time each.
-  [[nodiscard]] int joins() const noexcept { return (steps_ + kStretch - 1) / kStretch; }
+  [[nodiscard]] int joins() const noexcept {
+    return modes_ > 0 ? (steps_ + kStretch - 1) / kStretch : 0;  // without modes there is nothing to join
+  }
   /// The modes' motion made the patterns', for a stretch of time.
   void join(int piece) noexcept;
 
   // -- The result -------------------------------------------------------------------------------------------
 
   /// Adds sample t of the responses at kMicRate, for one newton during one sample [Pa]: to[group][8]. t
-  /// counts from the first sound; it may be as low as -700, and is less than init()'s `samples`.
+  /// counts from the first sound; it is kEarliest or more, and less than init()'s `samples`.
   void add(int t, float* to) const noexcept;
   /// Adds what each stepped mode rings with once nothing drives it any more: A in A e^(s t) + its conjugate,
   /// t in seconds from the first sound, for one newton during one sample at kMicRate. a [all modes of the
