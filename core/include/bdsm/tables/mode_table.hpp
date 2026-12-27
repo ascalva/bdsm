@@ -43,6 +43,7 @@
 // Plan time only: nothing here is for the audio thread, and nothing allocates.
 
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -75,6 +76,14 @@ struct TableArray {
     double x;
     std::memcpy(&x, first + (i * cols + j) * sizeof(double), sizeof(double));
     return x;
+  }
+  /// Whether every number is finite and no larger than `most`, up or down. True for bytes, and where there is
+  /// no array.
+  [[nodiscard]] bool within(double most) const noexcept {
+    for (std::size_t i = 0; numbers && i < rows; ++i)
+      for (std::size_t j = 0; j < cols; ++j)
+        if (!(std::abs(number(i, j)) <= most)) return false;  // so written that no number fails too
+    return true;
   }
   /// Entry i of an array of bytes (i < rows, unchecked).
   [[nodiscard]] std::uint8_t byte(std::size_t i) const noexcept {
