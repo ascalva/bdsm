@@ -34,7 +34,9 @@ The way of a table through this package, which is also the order in which to rea
     check.py        the 18 limits of ADR-0012 9, and two more for the lowest octaves
     many_digits.py  the balance of energy of one mode, with 60 digits
     proof.py        the same for every mode, and for all that is not a mode
-    felts.py        what a damper can give back that hears the bridge a block late
+    growth.py       how many motions of some strings on a board grow under felts that hear the
+                    bridge a block late
+    felts.py        what such felts can give back of what the board takes
     make.py         the command that goes all this way
 
     uv run python -m bdsmtools.blocks.make WHOLE.bdsmt

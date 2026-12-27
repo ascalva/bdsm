@@ -303,10 +303,16 @@ def test_masses_change_nothing(boards):
 
 
 def test_a_board_against_itself_has_no_error(boards):
-    """All four tests give zero when the full board stands on both sides."""
+    """All four tests give zero when the full board stands on both sides. For a board without
+    microphones the limits on the sound are left out, and the others stay."""
     _, _, full, _, p = boards
-    for v in lc.verdicts(p, full, full):
+    every = lc.verdicts(p, full, full)
+    for v in every:
         assert max(v.measured) < 1e-9 and v.passed
+    deaf = dataclasses.replace(full, accel=full.accel[:0], vel=full.vel[:0])
+    of_sound = ("sound", "microphones", "halo")
+    kept = [v.what for v in every if not any(word in v.what for word in of_sound)]
+    assert [v.what for v in lc.verdicts(p, deaf, deaf)] == kept and len(kept) == len(every) - 6
 
 
 def test_one_string_feels_the_whole_board(boards):

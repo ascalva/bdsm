@@ -2,21 +2,23 @@
 # OBJECT:    for a board and the felts of a piano's dampers: how much of what the board takes a felt
 #            can give back at most, if it changes as it likes and if it stays as it is; and the
 #            command that asks this of a table.
-# INVARIANT: the bounds hold for all strings together and for every mixture of tones, for the board
-#            takes at least `Takes.kg_s` for each row, whatever the other rows do.
+# INVARIANT: the bounds hold for all strings together and for every mixture of tones below 0.45 of
+#            the sample rate, for the board takes at least `Takes.kg_s` for each row, whatever the
+#            other rows do; the count (growth.py) holds for all tones, but for one key at a time.
 # ENFORCED:  test: tests/python/test_blocks.py (the board's resistance against its impedance written
 #            out; the first bound against the tones sample by sample, and a felt that does its
 #            worst; the second against a string on which tones go on for long).
-# SEE:       strings.py (the strings and their felts); check.py (`SteppedModes`, the board as it is
-#            stepped); proof.py (the board's own balance, which this leans on);
+# SEE:       growth.py (the third question); strings.py (the strings and their felts); check.py
+#            (`Blocks`, the board as its table plays it, `SteppedModes`, as it is stepped); proof.py
+#            (the board's own balance, which this leans on);
 #            core/include/bdsm/junctions/block_damper.hpp (a felt that hears everything in time).
 r"""Late felts.
 
     uv run python -m bdsmtools.blocks.felts WHOLE.bdsmt BLOCKS.bdsmt [--scene SCENE.json]
 
-prints how much of what the board takes the felts of the dampers can give back, and ends with status
-1 if one that stays as it is can give back all of it. That takes five minutes; make.py does it for
-every table that it checks.
+prints how much of what the board takes the felts of the dampers can give back, and whether anything
+grows by it. It ends with status 1 if felts that stay as they are may feed the piano. That takes
+seven minutes for a grand's 4,600 modes; make.py does it for every table that it checks.
 
 Why they are late
 -----------------
@@ -48,17 +50,15 @@ r(f) being the least eigenvalue of the real part of its impedance Y(f)^-1 (`leas
 That each row has at least this for itself, whatever the others do, is what lets every string be
 looked at alone.
 
-Two questions
--------------
+Three questions
+---------------
 A motion that turns by the angle theta from one block to the next is a mixture of the tones
 
     f_k = (theta / 2 pi + k) rate / 32,        k = -16 .. 15.
 
 To a rule that is the same in every block these belong together, and different angles do not mix. So
 for each angle what the board takes and what a felt gives are quadratic forms of 32 numbers, and the
-largest share that the felt can give back is an eigenvalue. Tones above 0.45 of the sample rate are
-left out. Close to half the rate the bridge jumps from sample to sample and does not move in the
-mean, and this estimate has no bound there.
+largest share that the felt can give back is an eigenvalue. The first two questions are answered so:
 
 1. *A felt that presses as it likes, otherwise in every block* (`any_order`). The speed u that the
    moves d of a block bring to the felt is the string's own, u = H d, whatever the felt does. So
@@ -70,23 +70,42 @@ mean, and this estimate has no bound there.
    where 1 leaves the question open, at ten strengths. It must stay below 1: a pedal that is held
    half way down is an everyday thing.
 
-A string for which the first is not below 1 is named. There, that a pedal which changes in the worst
-order is safe is not proved. Whoever wants the proof lets these few felts be solved with the others.
+Both hold for all strings together, whatever the others do. But they say nothing of tones above 0.45
+of the sample rate. Close to half the rate the bridge jumps from sample to sample and does not move
+in the mean, and an estimate by resistances has no bound there. Hence a third:
+
+3. *Does anything grow?* The strings of one key on the board, under felts that stay as they are, and
+   nothing else on the board (`growth.Loop`). This is no estimate, and no tone is left out. It knows
+   nothing of the other strings.
+
+The strength
+------------
+A felt's own strength is that with which its key falls silent as it should. A player may choose less
+or up to four times as much (`damper_strength_scale` in piano_params.hpp). What 1 finds goes with
+the strength, so for every key there is a strength up to which no order of moves can feed the piano;
+the report gives it where it is below four. The second question is asked up to the felts' own
+strength, the third up to four times that. So nothing here depends on the strength that a scene
+begins with.
+
+A key for which the first is not below 1 at the felts' own strength is named. There, that a pedal
+which changes in the worst order is safe is not proved. Whoever wants the proof lets these few felts
+be solved with the others.
 
 What came out for the Steinway B
 --------------------------------
-27 December 2026. The board with all modes and without those above 16.2 kHz (stepped.py, `below`):
+For its board of record at 48 kHz, with 176 points and no modes above 16.2 kHz (27 December 2026):
 
-                                       48 kHz                      44.1 kHz
-                              all modes    to 16.2 kHz    all modes    to 16.2 kHz
-    keys that are named       78 to 87     77 to 89       76 to 86     76 to 87
-    the most, in any order    2.1          2.7            2.1          2.5
-    the most, steady          0.71         0.90           0.64         0.75
+- 69 keys have dampers, notes 21 to 89. For 54 of them no order of moves can feed the piano, at any
+  strength that a player may choose. The others are the short strings from note 75 on. For these it
+  is proved up to a strength between 3.5 (note 75) and 0.38 (note 80).
+- As long as they stay as they are, they give back 0.87 of what the board takes at most (note 83).
+- Nothing grows. For each of these 15 keys, at all five strengths, the count came out within 0.003
+  of 0.
 
-Without its highest modes the board takes a fifth less in its softest direction, for then the spring
-has more of the give, and its resistance falls as its give grows. The bound for any order is far
-away: a felt that knew what comes, and pressed only in the blocks where that gives, gave less than a
-hundredth of it in a trial (test_blocks.py).
+The modes above 16.2 kHz count here. With them the board takes 1.28 kg/s in its softest direction
+from 1 kHz on, without them 1.01. And the bound for any order is far above what a felt can do: one
+in test_blocks.py, which knows what comes and presses only in the blocks where that gives, gets less
+than a hundredth of it.
 """
 
 from __future__ import annotations
@@ -97,21 +116,28 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import scipy.linalg
 
-from bdsmtools.blocks.check import SteppedModes, as_stepped
+from bdsmtools.analysis.live_board_check import Board
+from bdsmtools.blocks.check import Blocks, as_stepped
 from bdsmtools.blocks.courses import MEAN, K
+from bdsmtools.blocks.growth import Held, Loop
 from bdsmtools.blocks.stepped import SteppedBoard, below, stepped_board
 from bdsmtools.blocks.strings import String, piano_of, strings_of
-from bdsmtools.blocks.table import made_from
-from bdsmtools.fem import mode_table
+from bdsmtools.blocks.table import read_both, strings_digest
+from bdsmtools.fem.live_board import AXES
+from bdsmtools.fem.mode_table import ModeTable
 
 ANGLES = 250  # from block to block, up to half a turn
 TONES_END = 0.45  # of the sample rate
-STRENGTHS = np.arange(1, 11) / 10.0  # of a felt that stays as it is, as parts of its whole one
+# Strengths, as parts of a felt's own: those of the second question and of the third, and the most
+# that a player may choose.
+STEADY_AT = np.arange(1, 11) / 10.0
+COUNT_AT = (0.25, 0.5, 1.0, 2.0, 4.0)
+STRONGEST = COUNT_AT[-1]
+NEAR_WHOLE = 0.2  # a count is as good as whole if it is no farther from it
 # Where the board is asked: every so many Hz, closer below 3 kHz, and at its own resonances there.
 CLOSE_HZ, WIDE_HZ, WIDE_FROM_HZ = 5.0, 20.0, 3000.0
 LEAST_G = 1e-12  # beside the mean of the diagonal: keeps the real part of a mobility regular
@@ -122,7 +148,7 @@ LEAST_G = 1e-12  # beside the mean of the diagonal: keeps the real part of a mob
 # ==================================================================================================
 
 
-def least_resistance(board: SteppedModes, freq_hz: float) -> float:
+def least_resistance(board: Board, freq_hz: float) -> float:
     """r(f) of the overview [kg/s]. The least eigenvalue of the real part of Y^-1 is one over the
     largest mu with (Y^H Y) u = mu G u, G being the real part of Y."""
     omega = 2.0 * math.pi * freq_hz
@@ -159,10 +185,10 @@ class Takes:
         return least
 
 
-def board_takes(stepped: SteppedBoard) -> Takes:
-    """r(f) for a board, up to half its sample rate."""
-    board, half = as_stepped(stepped), 0.5 * stepped.rate_hz
-    own = stepped.freq_hz[stepped.freq_hz < min(WIDE_FROM_HZ, half)]
+def board_takes(board: Board, modes_hz: np.ndarray, rate_hz: float) -> Takes:
+    """r(f) for a board with these modes, up to half its sample rate."""
+    half = 0.5 * rate_hz
+    own = modes_hz[modes_hz < min(WIDE_FROM_HZ, half)]
     even = [np.arange(CLOSE_HZ, min(WIDE_FROM_HZ, half), CLOSE_HZ)]
     even.append(np.arange(WIDE_FROM_HZ, half - 0.5 * WIDE_HZ, WIDE_HZ))
     freq = np.unique(np.concatenate([own, *even]))
@@ -220,27 +246,14 @@ def any_order(string: String, tones: Tones) -> float:
 
 def steady(string: String, tones: Tones, part: float) -> float:
     """The second question, for a felt with this part of its strength: 0 if it never gives."""
-    n = len(string.end_kg)
-    states = 2 * n
-    # 1. One block from every state with the bridge at rest, and what the felt pulls then; the same
-    #    for a bridge that goes on at 1 m/s or stands away from its place.
-    everything = np.eye(states + 2)
-    start = (everything[:n], everything[n:states], everything[states], everything[states + 1])
-    alone = string.walk(np.zeros((K, states + 2)), start, strength=part * string.full_kg_s)
-    # 2. The bridge's moves, which the felt does not hear.
-    moved = string.walk(np.eye(K))
-    after = np.vstack(alone.end[:2])
-    step, by_bridge = after[:, :states], np.hstack([np.vstack(moved.end[:2]), after[:, states:]])
-    seen, beside = alone.pull[:, :states], np.hstack([moved.pull, alone.pull[:, states:]])
-    # 3. The bridge's motion: its moves, its place and its speed at the block's start. A place that
+    held = Held.under(string, part * string.full_kg_s)
+    # 1. The bridge's motion: its moves, its place and its speed at the block's start. A place that
     #    turns by z from block to block is the way of a block over z - 1.
-    z = tones.turn[:, None]
-    place = tones.mean.sum(axis=1) * string.period_s / (z - 1.0)
+    way = tones.mean.sum(axis=1) * string.period_s
+    place = way / (tones.turn[:, None] - 1.0)
     bridge = np.concatenate([tones.moves, place[:, None], tones.speed[:, None]], axis=1)
-    # 4. The state that goes with it, the pull, and what the string takes: mean speed times pull.
-    state = np.linalg.solve(z[..., None] * np.eye(states) - step, by_bridge @ bridge)
-    pull = seen @ state + beside @ bridge
-    work = tones.mean.conj().transpose(0, 2, 1) @ pull * string.period_s
+    # 2. What the string takes of it: mean speed times pull.
+    work = tones.mean.conj().transpose(0, 2, 1) @ held.pull(tones.turn, bridge) * string.period_s
     takes = 0.5 * (work + work.conj().transpose(0, 2, 1))
     return max(0.0, -float(np.linalg.eigvalsh(takes)[:, 0].min()))
 
@@ -252,58 +265,93 @@ def steady(string: String, tones: Tones, part: float) -> float:
 
 @dataclass(frozen=True)
 class Felts:
-    """What was found, for each row with a felt on it."""
+    """What was found for a board, R of whose rows have a felt on them. A share is one of what the
+    board takes."""
 
-    note: np.ndarray  # its key
-    any_order: np.ndarray  # the share of the overview's first question
-    steady: np.ndarray  # of the second, the worst of STRENGTHS; 0 where the first is below 1
+    note: np.ndarray  # (R,) the row's key
+    any_order: np.ndarray  # (R,) the share of the first question, at the felt's own strength
+    steady: np.ndarray  # (R,) of the second, the worst of STEADY_AT; 0 where the first is below 1
+    growing: dict[int, list[float]]  # for the keys that the third was asked for: how many motions
+    #                                  grow at each of COUNT_AT
 
     @property
     def open_keys(self) -> list[int]:
         """The keys with a felt that could give back all that the board takes if it changed in the
-        worst order."""
+        worst order, at its own strength."""
         return np.unique(self.note[~(self.any_order < 1.0)]).tolist()
 
     @property
+    def bounded_to(self) -> dict[int, float]:
+        """For the keys for which it is less than a player may choose: the strength below which no
+        order of moves can feed the piano."""
+        most = {n: float(self.any_order[self.note == n].max()) for n in np.unique(self.note)}
+        return {int(n): 1.0 / x for n, x in most.items() if not STRONGEST * x < 1.0}
+
+    @property
     def faults(self) -> list[str]:
-        """What must not be: a felt that feeds the piano while it stays as it is."""
+        """What must not be: felts that feed the piano while they stay as they are, or of which this
+        is not known."""
         return [
-            f"a late felt that stays as it is feeds the piano: note {n}"
+            f"late felts that stay as they are may feed the piano: note {n}"
             for n in np.unique(self.note[~(self.steady < 1.0)]).tolist()
+        ] + [
+            f"under late felts of strength {strength:g} {count:.3g} motions grow: note {n}"
+            for n, counts in self.growing.items()
+            for strength, count in zip(COUNT_AT, counts, strict=True)
+            if not abs(count) < NEAR_WHOLE
         ]
 
     def __str__(self) -> str:
         """The report."""
         if not len(self.note):
             return "late felts: this piano has no dampers"
-        keys, worst = np.unique(self.note), int(np.argmax(self.any_order))
+        keys, worst = len(np.unique(self.note)), int(np.argmax(self.steady))
         lines = [
-            f"late felts: whatever their order, {len(keys) - len(self.open_keys)} of {len(keys)} "
-            f"keys give back less than the board takes; the most {self.any_order[worst]:.3g} of "
-            f"it, note {self.note[worst]}"
+            f"late felts; a strength of 1 is their own, {STRONGEST:g} the most that can be chosen",
+            f"  all strings together, tones below {TONES_END:g} of the sample rate:",
+            f"    whatever the order of their moves, {keys - len(self.bounded_to)} of {keys} keys "
+            f"give back less than the board takes",
         ]
+        if self.bounded_to:
+            some = "  ".join(f"{n}: {x:.2g}" for n, x in self.bounded_to.items())
+            lines.append(f"    the others do so up to these strengths, by note: {some}")
         if self.open_keys:
-            worst = int(np.argmax(self.steady))
             lines.append(
-                f"not bounded so: notes {' '.join(map(str, self.open_keys))}; as long as they stay "
-                f"as they are, these give back at most {self.steady[worst]:.2g} of it, note "
-                f"{self.note[worst]} (limit 1)"
+                f"    up to a strength of 1 these do too if they stay as they are: at most "
+                f"{self.steady[worst]:.2g} of it, note {self.note[worst]} (limit 1)"
+            )
+        if self.growing and not self.faults:
+            lines.append(
+                f"  one key at a time, all tones, up to a strength of {STRONGEST:g}: nothing grows "
+                f"({len(self.growing)} keys)"
             )
         return "\n".join([*lines, *self.faults])
 
 
-def look(stepped: SteppedBoard, strings: list[String], note: np.ndarray) -> Felts:
-    """Both questions for the strings that hang on this board, one for each row (`strings_of`),
-    whose keys are `note`."""
-    damped = [r for r, s in enumerate(strings) if len(s.felt) and s.full_kg_s > 0.0]
-    if not damped:
-        return Felts(*np.zeros((3, 0)))
-    tones = Tones.on(board_takes(stepped), stepped.rate_hz)
-    in_any = np.array([any_order(strings[r], tones) for r in damped])
-    held = np.zeros(len(damped))
-    for i in np.flatnonzero(~(in_any < 1.0)):
-        held[i] = max(steady(strings[damped[i]], tones, part) for part in STRENGTHS)
-    return Felts(np.tile(note, len(strings) // len(note))[damped], in_any, held)
+def look(table: ModeTable, stepped: SteppedBoard, strings: list[String]) -> Felts:
+    """The three questions for a block table, the board that it was made of, without the modes above
+    its bands, and the strings that hang on it, one for each row (`strings_of`)."""
+    key = np.tile(table["string.note"], AXES)
+    damped = np.array([len(s.felt) > 0 and s.full_kg_s > 0.0 for s in strings])
+    if not damped.any():
+        return Felts(*np.zeros((3, 0)), {})
+    # 1. The bounds. What the board takes is asked of the table: that is what will be played, and
+    #    its resistances take some more than the board that it was made of.
+    played = Blocks(table, stepped.level)
+    tones = Tones.on(board_takes(played, stepped.freq_hz, stepped.rate_hz), stepped.rate_hz)
+    ours = [strings[r] for r in np.flatnonzero(damped)]
+    share, held = np.array([any_order(s, tones) for s in ours]), np.zeros(len(ours))
+    for i in np.flatnonzero(~(share < 1.0)):
+        held[i] = max(steady(ours[i], tones, part) for part in STEADY_AT)
+    # 2. The count, on the stepped board: there a tone in the force makes one in the speed, which
+    #    growth.py asks for. In the table's it makes others too, 50 dB below.
+    found = Felts(key[damped], share, held, {})
+    board = as_stepped(stepped)
+    for n in found.bounded_to:
+        rows = np.flatnonzero(key == n)
+        loop = Loop(board, rows, [strings[r] for r in rows])
+        found.growing[n] = [loop.growing(part) for part in COUNT_AT]
+    return found
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -313,15 +361,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("blocks", type=Path, help="the block table, made from it")
     ap.add_argument("--scene", type=Path, help="the piano's scene, if it is not the default one")
     a = ap.parse_args(argv)
-    whole, table = mode_table.read(a.whole), mode_table.read(a.blocks)
-    if not made_from(table, whole):
-        print(f"{a.blocks} was not made from {a.whole}")
+    try:
+        whole, table = read_both(a.whole, a.blocks)
+    except ValueError as why:
+        print(why)
         return 1
     start, rate_hz = time.monotonic(), float(table["block.rate_hz"][0])
-    stepped = below(stepped_board(whole, rate_hz), float(table["block.top_hz"][0]))
-    note, unison = table["string.note"], table["string.unison"]
-    piano: Any = piano_of(a.scene, rate_hz)
-    found = look(stepped, strings_of(piano, note, unison, rate_hz), note)
+    piano, note, unison = piano_of(a.scene, rate_hz), table["string.note"], table["string.unison"]
+    strings = strings_of(piano, note, unison, rate_hz)
+    if strings_digest(strings) != table.recipe["strings"]:
+        print("the table was made for other strings or felts; these are the scene's")
+    found = look(
+        table, below(stepped_board(whole, rate_hz), float(table["block.top_hz"][0])), strings
+    )
     print(found)
     print(f"{time.monotonic() - start:.0f} s")
     return 1 if found.faults else 0
