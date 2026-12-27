@@ -215,12 +215,12 @@ void set_board_keys(PianoSpec& spec) noexcept;
 /// alike. A note below the keyboard leaves no damper. Everything else of spec.control stays. Plan time.
 void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 
-/// The first field of spec that has no meaning whatever the board, as a short name ("fs", "keys",
-/// "midi_note", "hammer_gap_m", "damper_strength", "una_corda_felt_scale", "control", "dampers",
-/// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain",
+/// The first field of spec that has no meaning whatever the board, as a short name ("fs", "model", "keys",
+/// "midi_note", "hammer_gap_m", "damper_strength", "una_corda_felt_scale", "control", "dampers", "fdn",
+/// "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain",
 /// "max_participants", "board_ranges", "board_participants", "board_ahead", "sleep_bound_dbfs",
-/// "sleep_hold_s"), or null; `key` (nullable) takes
-/// the key's index where the field is one of a key's, else -1. "dampers": a key whose damper no entry of
+/// "sleep_hold_s"), or null; `key` (nullable) takes the key's index where the field is one of a key's, else
+/// -1. "model": a number that is no PianoModel. "dampers": a key whose damper no entry of
 /// control.damper_key names, or an entry naming a key present without a damper. What depends on the board or
 /// the sample type (a key's strings and hammer, its segment, the high band, the case) is
 /// Piano::invalid_field's to refuse, which asks this first. Plan time.

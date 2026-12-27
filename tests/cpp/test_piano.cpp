@@ -494,6 +494,7 @@ TEST_CASE("the piano refuses what it cannot build, naming the field and the key"
   };
   refused([](bdsm::PianoSpec& s) { s.fs = 0.0; }, "fs", -1);
   refused([](bdsm::PianoSpec& s) { s.fs = 44100.0; }, "fs", 0);  // the keys are at 48 kHz
+  refused([](bdsm::PianoSpec& s) { s.model = bdsm::PianoModel{bdsm::kPianoModels}; }, "model", -1);
   refused(
       [](bdsm::PianoSpec& s) {
         for (bdsm::PianoKeySpec& k : s.keys) k.present = false;

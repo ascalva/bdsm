@@ -199,6 +199,7 @@ const char* invalid_running(const PianoSpec& spec) noexcept {
 /// All of it, in the order of the overview's parts: the first field that is wrong.
 const char* first_invalid(const PianoSpec& spec, int& key) noexcept {
   if (!(spec.fs > 0.0 && spec.fs <= StringKeySpec::kMaxFsHz)) return "fs";
+  if (static_cast<int>(spec.model) >= kPianoModels) return "model";  // no piano: there is no table for it
   bool lifted[PianoSpec::kKeys] = {};
   if (const char* field = invalid_control(spec, lifted, key)) return field;
   bool any_key = false;
