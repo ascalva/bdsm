@@ -651,7 +651,8 @@ class BoardBlocks {
     for (int k = 0; k < parts_ * kPart; k += kChunk) {
       bool slow = false;
       for (int i = k; i < k + kChunk; ++i)
-        slow = slow || (B > 1 && T_ * mode_[static_cast<std::size_t>(i)].c_q < kSlowAngle * kSlowAngle);
+        slow = slow || (B > 1 && T_ * mode_[static_cast<std::size_t>(i)].c_q <
+                                     board_blocks_detail::kSlowAngle * board_blocks_detail::kSlowAngle);
       slow_[static_cast<std::size_t>(k / kChunk)] = slow ? 1 : 0;
       for (int i = k; i < k + kChunk; ++i)
         make_mode(mode_[static_cast<std::size_t>(i)], T_, B, slow, part_columns(i / kPart) + i % kPart);

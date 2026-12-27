@@ -826,5 +826,7 @@ int make_own_table(const OwnPartials& shape, double w, std::span<double> table,
 template int make_own_table<8>(const OwnPartials&, double, std::span<double>, std::span<double, 8>) noexcept;
 template int make_own_table<16>(const OwnPartials&, double, std::span<double>,
                                 std::span<double, 16>) noexcept;
+template int make_own_table<32>(const OwnPartials&, double, std::span<double>,
+                                std::span<double, 32>) noexcept;
 
 }  // namespace bdsm
