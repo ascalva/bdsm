@@ -21,6 +21,8 @@ from __future__ import annotations
 import copy
 import dataclasses
 import math
+import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -455,6 +457,14 @@ def test_only_the_low_spectra_are_rounded() -> None:
         wrong = np.abs(np.fft.rfft(error, axis=0)).max(axis=(1, 2)) / size
         low, high = wrong[: closing.FLOAT_BINS], wrong[closing.FLOAT_BINS :]
         assert low.min() > 1e-9 and low.max() < 1e-7 and high.max() < 1e-15
+
+
+def test_the_core_rounds_the_spectra_that_the_tool_reckons_with() -> None:
+    """The first spectrum in double is written down twice, here and in the core. If only one of the
+    two is changed, a table's resistance may not cover what the core rounds."""
+    core = Path(__file__).parents[2] / "core/include/bdsm/junctions/closed_loop.hpp"
+    found = re.search(r"kFloatBins = (\d+);", core.read_text(encoding="utf-8"))
+    assert found is not None and int(found[1]) == closing.FLOAT_BINS
 
 
 def test_the_strings_take_their_pianos_small_steps(whole: ModeTable, monkeypatch) -> None:
