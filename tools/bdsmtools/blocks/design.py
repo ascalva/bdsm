@@ -1,0 +1,474 @@
+# -- Blocks / Design: the full board made small enough for blocks of 32 samples --------------------
+# OBJECT:    a BlockBoard, every number that is played for the full board in a block; and how it is
+#            made: the points on the bridges, the patterns along them and in time, every mode's own
+#            numbers and resistance, the spring, the strings' own springs, and what is known of the
+#            board without its modes.
+# INVARIANT: every mode of the stepped board is in it; the numbers that are played in single
+#            precision are rounded where they are made, before anything is worked out from them;
+#            each mode has at least three times the resistance that its patterns miss; the spring's
+#            parts have no negative eigenvalue.
+# ENFORCED:  test: tests/python/test_blocks.py (against the engine's steps in time; the parts'
+#            eigenvalues; the numbers are single ones); proof.py (the balance of energy); check.py
+#            (the limits of ADR-0012 9).
+# SEE:       stepped.py (the board that it describes); courses.py (one mode over a block, and the
+#            words references, anchors and resistance); points.py; closing.py (what the resistance
+#            at the points is for); play.py (the numbers at work); table.py (the file).
+r"""What is played for the full board in a block of 32 samples.
+
+The board has thousands of modes and 472 rows (a row: one string's end in one direction). Sample by
+sample every row pushes every mode and is moved by it, some seven million products a sample. Three
+things that are true of every soundboard make far fewer of them.
+
+1. Points
+---------
+The bridges move in smooth curves, so 200 points carry the motion of all rows (points.py): the
+matrix S, four numbers in each row.
+
+2. Patterns along the bridges
+-----------------------------
+The modes are taken in bands of 1.8 kHz. Those of one band have wave lengths that are alike, so that
+their motions at the points are made of some 60 to 110 patterns: the weights of the band's modes at
+the points are the product
+
+    Q = P M,        P: points x patterns,    M: patterns x modes,
+
+of the strongest patterns that there are. How much of a mode's weights may be lost goes by its
+frequency (MISFIT): a twentieth of a percent in the bass, some percent in the treble, where the
+strings die away by themselves and the ear is less sure.
+
+3. Patterns in time
+-------------------
+Within a block of two thirds of a millisecond the modes of one band run nearly alike too. Twelve
+patterns in time serve a band, and six or eight mixtures of them a narrow band of 300 Hz
+(courses.py). For each mode there remain 2 x 6 or 2 x 8 numbers for the way in and as many for the
+way out.
+
+All in all a mode costs some 120 products in a block instead of 472 in every sample.
+
+What the points cannot carry: the strings' own springs
+------------------------------------------------------
+Where a string stands, the bridge also gives way locally, under its pin. That is fine in space, and
+points that several strings share smear it over the neighbors. It comes from the highest modes and
+from the spring for everything above, far over their resonances, so it is itself a spring. Hence a
+part of it is given back to the strings directly:
+
+    M = S L S' + D + rest.
+
+M is what the highest modes (from 12.6 kHz up) and the spring give at rest, between all rows, less
+what the points carry of those modes; L a spring between the points; D a small matrix for each key
+and direction, between its one to three strings. L and D are found in turns, each the best without
+negative eigenvalues while the other stands still, a thousand times. On a bridge of solid wood the
+strings of a key need this to beat and die away together as they should; a thin plate does with a
+number for each row (`springs="row"`).
+
+The resistances
+---------------
+Two kinds, both on what the references leave of the forces (courses.py):
+
+- each mode has three times what its patterns miss, and at least 1e-9 T for the rounding of what is
+  played in double precision;
+- the points have a small share of their own answer. It covers what rounding the closed loop to
+  single precision can do to the balance of energy (closing.py, which also says how much it takes).
+
+What is known without the modes
+-------------------------------
+`finish` puts together what holds for all modes at once, as matrices over the points: `lags`, the
+change of speed l = 0 .. 31 samples after a force, resistances included, from the engine's own step
+and not from the patterns, so that inside a block the board is exact at the points; and what the
+references stand for, `rest`, the place under a steady force, and `swing`, the speed at the block's
+start under one that changes its sign from sample to sample.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from bdsmtools.blocks.courses import RESISTOR_LAGS, Courses, K, courses, missing_resistance
+from bdsmtools.blocks.points import first_points, fit_points
+from bdsmtools.blocks.stepped import SteppedBoard
+from bdsmtools.fem.live_board import AXES
+
+BAND_HZ = 1800.0  # the width of a band
+NARROW_HZ = 300.0  # and of the narrow bands in it
+BANDS = 12  # up to 21.6 kHz
+TIME_PATTERNS = 12  # of a band
+# How much of a mode's weights may be lost, from each frequency on [Hz]: root of a mean square.
+MISFIT_FROM_HZ = np.array([0, 300, 1800, 3600, 5400, 7200, 9000, 10800, 14400, 18000, 19800])
+MISFIT = np.array([0.0005, 0.002, 0.007, 0.015, 0.03, 0.06, 0.08, 0.12, 0.2, 0.25, 0.3])
+OWN_FROM_HZ = 12600.0  # modes from here on lend their missing give to the strings' own springs
+LEAST_RESISTANCE = 1e-9  # of every mode [T]: for the rounding of what is played in double
+SPARE = 3.0  # by how much a mode's resistance exceeds what its patterns miss
+SPRING_TURNS = 1000  # of L and D
+L_FLOOR = 1e-7  # on L's diagonal, beside its largest eigenvalue: for its rounding to single
+
+
+def narrow_patterns(low_hz: float) -> int:
+    """How many patterns in time a narrow band has that begins at this frequency. The balance of
+    energy needs eight from 600 to 1200 Hz only. But the loudest partials lie low, and what six
+    leave of them would be a hiss at the microphones above 16 kHz."""
+    return 8 if low_hz < 3600.0 else 6
+
+
+def misfit(freq_hz: np.ndarray) -> np.ndarray:
+    """The share of a mode's weights that may be lost."""
+    return MISFIT[np.searchsorted(MISFIT_FROM_HZ, freq_hz, side="right") - 1]
+
+
+def single(x: np.ndarray) -> np.ndarray:
+    """x rounded to single precision, and kept in double: the number that will be played."""
+    return np.asarray(x, dtype=np.float32).astype(float)
+
+
+def strongest(products: np.ndarray, count: int) -> np.ndarray:
+    """The `count` strongest directions of a symmetric matrix, as columns, the strongest first."""
+    return np.linalg.eigh(products)[1][:, ::-1][:, :count]
+
+
+def not_negative(a: np.ndarray) -> np.ndarray:
+    """The nearest symmetric matrix without negative eigenvalues."""
+    values, vectors = np.linalg.eigh(0.5 * (a + a.T))
+    return (vectors * np.maximum(values, 0.0)) @ vectors.T
+
+
+# ==================================================================================================
+# What is played
+# ==================================================================================================
+
+
+@dataclass(frozen=True)
+class Spec:
+    """What may be chosen. The numbers are those of the piano's two kinds of boards, 26 December
+    2026: a bridge of solid wood has springs="key", the glued plate of ADR-0004 "row"."""
+
+    # Points of the bass bridge up and down, across, of the treble bridge up and down, across.
+    points: tuple[int, ...] = (20, 20, 76, 84)
+    springs: str = "key"  # the strings' own springs: one matrix for each "key", or one per "row"
+    # The points' resistance as a share of their own answer in lag 0; None: what closing.py finds.
+    resistance: float | None = None
+
+    def recipe(self) -> dict[str, Any]:
+        """The same as plain values that JSON can hold."""
+        return dataclasses.asdict(self) | {"points": list(self.points)}
+
+
+@dataclass(frozen=True)
+class NarrowBand:
+    """300 Hz of modes with their patterns in time, t of them."""
+
+    first: int  # its modes in the board's numbering: from first to last - 1
+    last: int
+    mix_in: np.ndarray  # (TIME_PATTERNS, t) its patterns, made of the band's
+    mix_out: np.ndarray  # (TIME_PATTERNS, t)
+
+
+@dataclass(frozen=True)
+class Band:
+    """1.8 kHz of modes, r patterns along the bridges."""
+
+    first: int
+    last: int
+    point_weight: np.ndarray  # (points, r) P, single
+    mode_weight: np.ndarray  # (modes of the band, r) M', single
+    time_in: np.ndarray  # (K, TIME_PATTERNS) patterns of a block's 32 forces
+    time_out: np.ndarray  # (K + 2, TIME_PATTERNS) of the 33 speeds and the place over K T
+    into: np.ndarray  # (modes, 2, 8) how the narrow band's patterns push the state, single; behind
+    out: np.ndarray  # (modes, 2, 8)  the first t numbers zeros; which of them show each state
+    narrow: tuple[NarrowBand, ...]
+
+    def courses(self) -> tuple[np.ndarray, np.ndarray]:
+        """(modes, 2, K) and (modes, K + 2, 2): `Courses.into` and `.out` as the patterns have
+        them."""
+        into = np.empty((len(self.into), 2, K))
+        out = np.empty((len(self.out), K + 2, 2))
+        for q in self.narrow:
+            at, t = slice(q.first - self.first, q.last - self.first), q.mix_in.shape[1]
+            into[at] = self.into[at, :, :t] @ (self.time_in @ q.mix_in).T
+            out[at] = ((self.time_out @ q.mix_out) @ self.out[at, :, :t].transpose(0, 2, 1))[:]
+        return into, out
+
+
+@dataclass(frozen=True)
+class SpringPart:
+    """The one step of all the spring's modes, for 1 kg, with the two patterns that say it
+    exactly."""
+
+    time_in: np.ndarray  # (K, 2)
+    time_out: np.ndarray  # (K + 2, 2)
+    into: np.ndarray  # (2, 2) state x pattern
+    out: np.ndarray  # (2, 2) state x pattern
+    block_step: np.ndarray  # (2, 2)
+    turn_per_s: float
+    resistance: float  # [T]
+    lags: np.ndarray  # (K,) its change of speed after 1 N, its resistance included
+    rest: float  # [m] and [m/s] under the references, its resistance included
+    swing: float
+
+
+@dataclass(frozen=True)
+class BlockBoard:
+    """Every number that is played for the board (the overview). P points, N modes."""
+
+    rate_hz: float
+    row_weight: np.ndarray  # (rows, P) S: four numbers in each row
+    bands: tuple[Band, ...]
+    block_step: np.ndarray  # (N, 2, 2) each mode's 32 steps at once
+    turn_per_s: np.ndarray  # (N,) Omega
+    resistance: np.ndarray  # (N,) of each mode [T]
+    course: np.ndarray  # (N, K + 1) for the microphones: Courses.lags, .swing behind; single
+    spring: SpringPart
+    spring_points: np.ndarray  # (P, P) L: what the points weigh for the spring's modes, single
+    spring_own: np.ndarray  # (rows, rows) D: the same for the strings' own, 0 but within the keys
+    point_resistance: np.ndarray  # (P, P) all resistances together, as the points have them
+    lags: np.ndarray  # (K, P, P)
+    rest: np.ndarray  # (P, P)
+    swing: np.ndarray  # (P, P)
+
+    @property
+    def modes(self) -> int:
+        """N."""
+        return len(self.block_step)
+
+    def weights(self) -> np.ndarray:
+        """(P, N) Q = P M: the modes' weights at the points."""
+        return np.concatenate([b.point_weight @ b.mode_weight.T for b in self.bands], axis=1)
+
+
+# ==================================================================================================
+# How it is made
+# ==================================================================================================
+
+
+@dataclass
+class Draft:
+    """Everything of a BlockBoard but what waits for the resistance at the points (`finish`)."""
+
+    stepped: SteppedBoard
+    courses: Courses  # of the modes
+    spring_courses: Courses  # of the spring's one step
+    row_weight: np.ndarray
+    bands: tuple[Band, ...]
+    resistance: np.ndarray
+    spring_points: np.ndarray
+    spring_own: np.ndarray
+    said: dict[str, Any] = field(default_factory=dict)  # what came out, for the report
+
+    def weights(self) -> np.ndarray:
+        """(P, N) as BlockBoard's."""
+        return np.concatenate([b.point_weight @ b.mode_weight.T for b in self.bands], axis=1)
+
+    def finish(self, share: float) -> BlockBoard:
+        """The board with a resistance at the points of `share` of half their answer in lag 0."""
+        T = 1.0 / self.stepped.rate_hz
+        Q, c, s, L = self.weights(), self.courses, self.spring_courses, self.spring_points
+        # 1. Lag by lag what the points answer: the modes, exactly as they are stepped, the spring.
+        lags = np.stack([(Q * c.lags[k]) @ Q.T + s.lags[k, 0] * L for k in range(K)])
+        # 2. The resistances: the modes', the spring's, the points' own.
+        resistance = T * ((Q * self.resistance) @ Q.T + LEAST_RESISTANCE * L)
+        resistance += np.diag(0.5 * share * np.diag(lags[0]))
+        lags += RESISTOR_LAGS[:, None, None] * resistance
+        # 3. What the references stand for: a steady force moves the points once and for all, a
+        #    swinging one leaves them swinging, and each resistance has its part in both.
+        rest = (Q * c.rest) @ Q.T + s.rest[0] * L + K * T * resistance
+        swing = (Q * c.swing) @ Q.T + s.swing[0] * L - 2 * K * resistance
+        # 4. The spring's own step: two patterns say it all.
+        time_in, time_out = np.linalg.qr(s.into[0].T)[0], np.linalg.qr(s.out[0])[0]
+        least = LEAST_RESISTANCE * T
+        return BlockBoard(
+            rate_hz=self.stepped.rate_hz,
+            row_weight=self.row_weight,
+            bands=self.bands,
+            block_step=c.block_step,
+            turn_per_s=self.stepped.modes.turn_per_s,
+            resistance=self.resistance,
+            course=single(np.column_stack([c.lags.T, c.swing])),
+            spring=SpringPart(
+                time_in=time_in,
+                time_out=time_out,
+                into=s.into[0] @ time_in,
+                out=(time_out.T @ s.out[0]).T,
+                block_step=s.block_step[0],
+                turn_per_s=float(self.stepped.spring_step.turn_per_s[0]),
+                resistance=LEAST_RESISTANCE,
+                lags=s.lags[:, 0] + RESISTOR_LAGS * least,
+                rest=float(s.rest[0] + K * T * least),
+                swing=float(s.swing[0] - 2 * K * least),
+            ),
+            spring_points=L,
+            spring_own=self.spring_own,
+            point_resistance=resistance,
+            lags=0.5 * (lags + lags.transpose(0, 2, 1)),
+            rest=0.5 * (rest + rest.T),
+            swing=0.5 * (swing + swing.T),
+        )
+
+
+def make_draft(
+    stepped: SteppedBoard, note: np.ndarray, bridge: np.ndarray, arc_m: np.ndarray, spec: Spec
+) -> Draft:
+    """The overview's three steps and the springs, for strings of these keys on these bridges at
+    these places."""
+    if spec.springs not in ("key", "row"):
+        raise ValueError(f'springs: "key" or "row", not {spec.springs!r}')
+    # Two modes that nearly meet may stand in the other order once their losses are counted.
+    freq = np.maximum.accumulate(stepped.freq_hz)
+    W = stepped.weight
+    # 1. The points. Every band counts alike, whatever its size, less what it may lose.
+    band = np.minimum(freq // BAND_HZ, BANDS - 1).astype(int)
+    size = np.sqrt(np.bincount(band, (W**2).sum(axis=0), BANDS))
+    X = W / (misfit(freq) * size[band])
+    allowed, start = first_points(arc_m, bridge, spec.points)
+    S, lost = fit_points(X @ X.T, allowed, start)
+    # 2. The modes' weights in orthonormal coordinates of the points' space: S = V R, V'V = 1.
+    R = np.linalg.cholesky(S.T @ S).T
+    back, R_inverse = np.linalg.solve(R.T, S.T), np.linalg.inv(R)
+    X = back @ W
+    c = courses(stepped.modes, stepped.rate_hz)
+    missing = np.zeros(len(freq))
+    bands = []
+    for b in range(BANDS):
+        first, last = np.searchsorted(freq, [b * BAND_HZ, (b + 1) * BAND_HZ])
+        if last > first:
+            bands.append(_band(c, freq, W, X, R_inverse, b * BAND_HZ, first, last, missing))
+    # 3. The springs.
+    draft = Draft(
+        stepped=stepped,
+        courses=c,
+        spring_courses=courses(stepped.spring_step, stepped.rate_hz),
+        row_weight=S,
+        bands=tuple(bands),
+        resistance=np.maximum(LEAST_RESISTANCE, SPARE * missing),
+        spring_points=np.zeros((0, 0)),
+        spring_own=np.zeros((0, 0)),
+    )
+    _springs(draft, freq, R_inverse @ back, note, spec.springs)
+    draft.said |= {"points_lose": lost, "missing": missing}
+    return draft
+
+
+def _band(
+    c: Courses,
+    freq: np.ndarray,
+    W: np.ndarray,
+    X: np.ndarray,
+    R_inverse: np.ndarray,
+    low_hz: float,
+    first: int,
+    last: int,
+    missing: np.ndarray,
+) -> Band:
+    """The band that begins at low_hz, modes first to last - 1; writes into `missing` what each of
+    them misses of resistance."""
+    n = slice(first, last)
+    # 1. Along the bridges: as many of the strongest patterns as leave, all in all, no more than
+    #    the misfit allows of the modes' weights.
+    weighted = X[:, n] / misfit(freq[n])
+    values, vectors = np.linalg.eigh(weighted @ weighted.T)
+    room = (W[:, n] ** 2).sum()
+    left_out = np.searchsorted(np.cumsum(np.maximum(values, 0.0)), room, side="right")
+    U = vectors[:, ::-1][:, : len(values) - int(left_out)]
+    point_weight, mode_weight = single(R_inverse @ U), single(U.T @ X[:, n]).T
+    # 2. In time: the band's patterns, each mode's courses counted by their shape and not by their
+    #    size.
+    mine = c.take(n)
+    into = mine.into / np.sqrt((mine.into**2).sum(axis=(1, 2), keepdims=True))
+    out = mine.out / np.sqrt((mine.out**2).sum(axis=(1, 2), keepdims=True))
+    time_in = strongest(np.einsum("nik,nil->kl", into, into), TIME_PATTERNS)
+    time_out = strongest(np.einsum("nki,nli->kl", out, out), TIME_PATTERNS)
+    # 3. The narrow bands: their patterns, their modes' numbers, and what is missing then.
+    in_numbers, out_numbers = np.zeros((2, last - first, 2, 8))
+    narrow = []
+    edges = np.searchsorted(freq[n], np.arange(low_hz, low_hz + BAND_HZ + 1.0, NARROW_HZ))
+    for i, (a, b) in enumerate(itertools.pairwise(edges)):
+        if a == b:
+            continue
+        m, t = slice(a, b), narrow_patterns(low_hz + i * NARROW_HZ)
+        y = np.einsum("nik,kl->nil", into[m], time_in)
+        mix_in = strongest(np.einsum("nik,nil->kl", y, y), t)
+        y = np.einsum("kl,nki->nil", time_out, out[m])
+        mix_out = strongest(np.einsum("nik,nil->kl", y, y), t)
+        in_numbers[m, :, :t] = single(mine.into[m] @ (time_in @ mix_in))
+        out_numbers[m, :, :t] = single(np.einsum("kt,nki->nit", time_out @ mix_out, mine.out[m]))
+        narrow.append(NarrowBand(first + int(a), first + int(b), mix_in, mix_out))
+    band = Band(
+        first=int(first),
+        last=int(last),
+        point_weight=point_weight,
+        mode_weight=mode_weight,
+        time_in=time_in,
+        time_out=time_out,
+        into=in_numbers,
+        out=out_numbers,
+        narrow=tuple(narrow),
+    )
+    as_played = band.courses()
+    for q in narrow:
+        m = slice(q.first - first, q.last - first)
+        missing[q.first : q.last] = missing_resistance(
+            mine.take(m), as_played[0][m], as_played[1][m]
+        )
+    return band
+
+
+def _springs(
+    draft: Draft, freq: np.ndarray, to_points: np.ndarray, note: np.ndarray, kind: str
+) -> None:
+    """The spring at the points and the strings' own (the overview, "What the points cannot
+    carry"), into the draft. to_points: (P, rows), what the rows do as what the points do, by least
+    squares."""
+
+    def played(spring: np.ndarray) -> np.ndarray:
+        """L as it is played: in single, and with what keeps it from a negative eigenvalue."""
+        lifted = single(spring + L_FLOOR * np.linalg.norm(spring, 2) * np.eye(len(spring)))
+        return 0.5 * (lifted + lifted.T)
+
+    S, W = draft.row_weight, draft.stepped.weight
+    of_spring = draft.stepped.spring_weights
+    high = freq > OWN_FROM_HZ
+    turn2 = draft.stepped.modes.turn_per_s[high] ** 2
+    spring_turn2 = draft.stepped.spring_step.turn_per_s[0] ** 2
+    made = S @ draft.weights()[:, high]
+    L = to_points @ of_spring @ to_points.T
+    if kind == "row":
+        # Each row gets back what it misses itself: one more mode of the spring's step for it.
+        L = played(L)
+        give = ((W[:, high] ** 2 - made**2) / turn2).sum(axis=1)
+        give += (np.diag(of_spring) - np.einsum("ij,jk,ik->i", S, L, S)) / spring_turn2
+        own = np.diag(np.maximum(give, 0.0) * spring_turn2)
+    else:
+        M = (W[:, high] / turn2) @ W[:, high].T - (made / turn2) @ made.T
+        M = M * spring_turn2 + of_spring
+        # Every row counts by its own size: the light strings of the treble beside the bass.
+        size = np.sqrt(np.maximum(np.diag(M), 1e-3 * np.diag(M).max()))
+        M, A = M / np.outer(size, size), S / size[:, None]
+        back = np.linalg.pinv(A)
+        keys = [np.ix_(g, g) for g in groups_of_rows(note)]
+        L, own = played(L), np.zeros_like(M)
+        for _ in range(SPRING_TURNS):
+            rest = M - A @ L @ A.T
+            for g in keys:
+                own[g] = not_negative(rest[g])
+            L = not_negative(back @ (M - own) @ back.T)
+        L = played(L)
+        rest = M - A @ L @ A.T
+        for g in keys:
+            own[g] = not_negative(rest[g])
+        inside = own != 0.0
+        left = (rest - own) ** 2
+        draft.said["springs_leave"] = [float(np.sqrt(left[q].mean())) for q in (inside, ~inside)]
+        own *= np.outer(size, size)
+    draft.spring_points, draft.spring_own = L, 0.5 * (own + own.T)
+
+
+def groups_of_rows(note: np.ndarray) -> list[np.ndarray]:
+    """The rows of every key in one direction: first those up and down, key by key from the bass,
+    then those across."""
+    return [
+        np.flatnonzero(note == key) + axis * len(note)
+        for axis in range(AXES)
+        for key in np.unique(note)
+    ]

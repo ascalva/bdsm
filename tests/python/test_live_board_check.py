@@ -44,7 +44,7 @@ def single_mode(freq: float, decay: float) -> lc.Board:
     """A board of one mode of 1 kg whose only place moves by the mode's own coordinate."""
     stepped = lc.step(np.array([freq]), np.array([decay]), FS)
     silent = np.zeros((1, 1))
-    return lc.Board(1.0 / FS, *stepped, np.ones((1, 1)), None, silent, silent)
+    return lc.ModalBoard(1.0 / FS, *stepped, np.ones((1, 1)), None, silent, silent)
 
 
 @pytest.mark.parametrize(("freq", "decay"), [(200.0, 8.0), (3000.0, 120.0), (15000.0, 900.0)])
@@ -135,7 +135,7 @@ def at_resonance(freq: float, decay: float, weight: np.ndarray) -> lc.Board:
     modes = np.ones(weight.shape[1])
     stiffness, damping = (2.0 * math.pi * freq) ** 2 * modes, 2.0 * decay * modes
     silent = 0.0 * modes[None, :]
-    return lc.Board(0.0, stiffness, damping, modes, weight, None, modes[None, :], silent)
+    return lc.ModalBoard(0.0, stiffness, damping, modes, weight, None, modes[None, :], silent)
 
 
 def test_strings_in_tune_share_the_board():
@@ -396,11 +396,16 @@ def test_how_strings_hear_each_other(boards, monkeypatch):
         np.testing.assert_allclose(got, 0.0404 * np.abs(y) / np.outer(own, own), rtol=1e-9)
     moved = dataclasses.replace(full, weight=full.weight.copy())
     moved.weight[100] = full.weight[101]
-    error = lc.between_strings(full, moved, shared, freq)
+    error = np.array(lc.between_strings(full, moved, shared, freq))
     others = np.arange(len(g)) != 100
     assert error[:, 100].max() > 0.01 and not error[:, others][:, :, others].any()
     v = lc.hear_each_other(full, full, shared, 10000.0)
     assert v.measured == pytest.approx((-300.0,) * 3) and v.passed
+    # Strings whose lowest partial lies above a frequency do not count at it.
+    lowest = np.where(others, 50.0, 1e4)
+    left = lc.between_strings(full, moved, shared, freq, lowest)
+    assert [len(e) for e in left] == [len(g) - 1] * len(freq)
+    assert not np.array(left).any()
 
     # The verdict is taken over all pairs at the frequencies below the split, and in decibels.
     asked = []
