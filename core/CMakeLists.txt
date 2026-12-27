@@ -49,9 +49,9 @@ if(NOT BDSM_EMBEDDED)
   # The full soundboard in blocks (junctions/block_board.hpp): its tables have 40 MB.
   target_sources(bdsm_core PRIVATE src/junctions/board_rows.cpp src/junctions/closed_loop.cpp
     src/junctions/block_board.cpp)
-  # The piano's strings, felts and hammers on it (junctions/loop_strings.hpp).
+  # The piano's strings, felts and hammers on it, and what the whole of it is made from (assemblies/full_piano.hpp).
   target_sources(bdsm_core PRIVATE src/junctions/loop_string.cpp src/junctions/loop_strings.cpp
-    src/junctions/loop_key.cpp)
+    src/junctions/loop_key.cpp src/assemblies/loop_sources.cpp)
   # The piano behind the facade: engine/grand_piano.hpp.
   target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp)
 endif()

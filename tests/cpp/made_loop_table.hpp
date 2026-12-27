@@ -57,6 +57,10 @@ class MadeLoop {
     int points = 0;              ///< a multiple of 8, and at least 4 for each direction
     int mics = 1;                ///< microphones
     std::vector<Band> bands{};   ///< and the bands
+    /// By what factor all rows read and push the points less, and by its square how much less their own
+    /// springs give. With 1e-2 real strings hardly feel the board, so they ring on by themselves, whatever it
+    /// is.
+    double coupling = 1.0;
   };
 
   /// The size of the Steinway B's board of 2026-12-27 with the tool's usual settings (design.py, `Spec`): 236
@@ -150,12 +154,13 @@ class MadeLoop {
       const int gap = s % 5 == 2 && room * s / std::max(1, S - 1) < room ? 1 : 0;
       for (int i = 0; i < 4; ++i) {
         point.push_back(static_cast<std::uint8_t>(start + i + (i == 3 ? gap : 0)));
-        weight.push_back(0.3 + some(0.5));
+        weight.push_back(size_.coupling * (0.3 + some(0.5)));
       }
       // The key's own springs, [this string][the string that is pushed], from three numbers for the pairs.
       for (int w = 0; w < 3; ++w) {
         const bool there = first + w < S && note[at(first + w)] == note[at(s)];
-        own.push_back(!there ? 0.0 : w == u ? 20000.0 + 1000.0 * u : 500.0 * (u + w + r / S));
+        const double gives = !there ? 0.0 : w == u ? 20000.0 + 1000.0 * u : 500.0 * (u + w + r / S);
+        own.push_back(size_.coupling * size_.coupling * gives);
       }
     }
     out.bytes("string.note", note);

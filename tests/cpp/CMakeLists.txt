@@ -764,6 +764,25 @@ foreach(t test_loop_string test_loop_strings test_loop_key)
   target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
   target_compile_options(${t} PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
 endforeach()
+# What the whole piano in blocks takes with it: the case's knocks a block ahead (assemblies/case_ahead.hpp) and its
+# microphones (loop_microphones.hpp).
+foreach(t test_case_ahead test_loop_microphones)
+  bdsm_add_test(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)  # T5's hook
+  target_compile_definitions(${t} PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+endforeach()
+# The whole piano on the full soundboard (assemblies/full_piano.hpp) against the engine's, and whoever plays it in any
+# buffers (full_player.hpp). The cases with threads run on the test pool (the probe's shim): RUN_SERIAL and in the
+# tsan label, like the test pool's own cases.
+foreach(t test_full_piano test_full_player)
+  bdsm_pools_test_executable(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
+  target_compile_definitions(${t} PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+  target_compile_options(${t} PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 900)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+endforeach()
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
 # parts on threads.
 bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
