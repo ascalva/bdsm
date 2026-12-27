@@ -192,15 +192,17 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### A soundboard's crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7) — on `m3/crown-and-steel` (PR #NN)
+### A soundboard's crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7) — on `m3/crown-and-steel` (PR #122)
 
 The chosen board has its lowest resonance at 71.5 Hz, with air and strings; a recorded Steinway B has it at about 80 and is nearly silent
 below.
 Two things were missing in our boards, and one number was wrong.
 
-**Status:** built, waiting for your ears (LISTENING). The file of both pianos has them; no table in use is replaced by this entry.
-The takes to listen to have the board as it was before one last correction, which gives the bass strings behind the bridge no more length
-than the case has room for. It raises the lowest resonance from 77.5 to 78 Hz and changes no third of an octave above it by as much as 0.3 dB.
+**Status:** built, waiting for your ears. The file of both pianos has them; no table in use is replaced by this entry.
+**Renders to listen to:** `artifacts/m3/boards/ears/moonlight_crown_and_steel.wav` and `prelude_crown_and_steel.wav`: a recorded Yamaha C5
+first, then the chosen board, then the board with crown and steel, equally loud. They have the board as it was before one last correction,
+which gives the bass strings behind the bridge no more length than the case has room for. It raises the lowest resonance from 77.5 to 78 Hz
+and changes no third of an octave above it by as much as 0.3 dB.
 
 - **The crown** is the one that N. Plath measured on a Hamburg concert grand in its rim: nearly a cylinder, 14 mm high, whose crest runs
   with the strings. It hardly touches the lowest mode (+0.7 Hz on the B's board, 3 Hz down on the concert grand's).
