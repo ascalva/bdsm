@@ -67,11 +67,12 @@ over half a cosine of the logarithm of the frequency. The numbers here are witho
     1      3,700-4,200 ... 7,400-8,200     32 ms    -30 dB
     2      7,400-8,200 ... 12,880-14,000   21 ms    -32 dB
 
-A board with an outline of its own does without band 0. Its waves are as short as the air's or
-shorter, so most of it cancels, and what is left comes from where the sound field changes fast: from
-the edges of the shadows that lid and rim throw. A mirror's shadow has a sharp edge, a real one has
-not. At 2 to 3.5 kHz the straight ways are off by as much as the sound itself for such a board
-(ADR-0007 13, 26 December 2026), so there the air's own solution goes on up to band 1 (air.py).
+A board with an outline of its own does without band 0, and band 1 comes in later, between 4,200 and
+4,700 Hz. Its waves are as short as the air's or shorter, so most of it cancels, and what is left
+comes from where the sound field changes fast: from the edges of the shadows that lid and rim throw.
+A mirror's shadow has a sharp edge, a real one has not. From 2 to 4 kHz the straight ways are off by
+nearly as much as the sound itself for such a board (ADR-0007 13.10), so there the air's own
+solution goes on until band 1 takes over (air.py): beyond 4,186 Hz, the tone of the highest string.
 
 The top band keeps nearly all functions, 7,900 to 9,100 of 9,359 for ADR-0007's board. Its waves are
 so short that the sound at a place far away comes from a few functions only, and from others in each
@@ -83,7 +84,7 @@ larger (25 December 2026).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -129,6 +130,15 @@ BANDS = (
     Band(1536 / 48000, (3700.0, 4200.0, 7400.0, 8200.0), (128, 96), 30.0),
     Band(1024 / 48000, (7400.0, 8200.0, 12880.0, 14000.0), (192, 128), 32.0),
 )
+# Bands 1 and 2 for a board with an outline of its own.
+OUTLINED_BANDS = (replace(BANDS[1], edge_hz=(4200.0, 4700.0, *BANDS[1].edge_hz[2:])), BANDS[2])
+
+
+def bands_of(shapes: Shapes) -> dict[int, Band]:
+    """The bands that a board needs, by their numbers (overview)."""
+    if shapes.outline_m is None:
+        return dict(enumerate(BANDS))
+    return dict(enumerate(OUTLINED_BANDS, start=1))
 
 
 def fade_in(freq_hz: np.ndarray, low_hz: float, high_hz: float) -> np.ndarray:

@@ -54,6 +54,7 @@ import numpy as np
 from bdsmtools.mics.shapes import MicsError
 
 _NOTHING_M = 1e-9  # shorter than this is no side
+_TOUCH_M = 1e-6  # a corner so near to a side touches it
 
 
 def area_m2(corner_m: np.ndarray) -> float:
@@ -120,7 +121,9 @@ def _through(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def few(outline_m: np.ndarray, within_m: float) -> np.ndarray:
     """The outline with few corners (overview), counterclockwise. within_m: how far the first step
-    lets a side run from the real line; after the second it is off by about two thirds of that."""
+    lets a side run from the real line. The second one mostly brings it nearer: with 16 mm the board
+    of the Steinway B's size is off by 11 mm at most, the concert grand's by 8. But that is no
+    promise: of 3,000 outlines made up at random the worst was off by 18 mm."""
     line = np.asarray(outline_m, float)
     if area_m2(line) < 0.0:
         line = line[::-1]
@@ -171,6 +174,19 @@ def _crosses_itself(corner: np.ndarray) -> bool:
     c, d = corner[None], np.roll(corner, -1, 0)[None]
     apart = left_of(a, b, c) * left_of(a, b, d) < 0.0
     return bool((apart & (left_of(c, d, a) * left_of(c, d, b) < 0.0)).any())
+
+
+def _touches_itself(corner: np.ndarray) -> bool:
+    """Whether a corner of a polygon lies on a side other than the two that meet there."""
+    count, along = len(corner), np.roll(corner, -1, 0) - corner
+    to = corner[:, None] - corner[None]  # from where each side begins to each corner
+    size = np.maximum((along**2).sum(1), _NOTHING_M**2)
+    part = np.clip((to * along).sum(2) / size, 0.0, 1.0)
+    away = to - part[..., None] * along
+    far = np.hypot(away[..., 0], away[..., 1])  # (corner, side)
+    k = np.arange(count)
+    far[k, k] = far[k, k - 1] = np.inf
+    return bool((far < _TOUCH_M).any())
 
 
 def _is_convex(corner: np.ndarray) -> bool:
@@ -249,12 +265,15 @@ class Outline:
 
     @classmethod
     def of(cls, corner_m: np.ndarray) -> Outline:
-        """From a counterclockwise polygon. Raises MicsError if it is none, or crosses itself."""
+        """From a counterclockwise polygon. Raises MicsError if it is none, or if it crosses or
+        touches itself."""
         corner = np.asarray(corner_m, float)
         if corner.ndim != 2 or corner.shape[1] != 2 or len(corner) < 3 or area_m2(corner) <= 0.0:
             raise MicsError("an outline needs three corners or more, counterclockwise")
         if _crosses_itself(corner):
             raise MicsError("the outline crosses itself")
+        if _touches_itself(corner):
+            raise MicsError("the outline touches itself")
         on_hull = _hull(corner)
         bites = []
         for a, b in zip(on_hull, np.roll(on_hull, -1), strict=True):

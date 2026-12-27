@@ -3,7 +3,8 @@
 #            for a board of any outline.
 # INVARIANT: wall 0 is the board, in the rectangle whose corner is the origin; the lid, if there is
 #            one, is the last wall. Every wall is given as a rectangle, whose two sides stand at a
-#            right angle; board and lid have the outline's form inside theirs.
+#            right angle; board and lid have the outline's form inside theirs. The engine has room
+#            for every case that this makes.
 # ENFORCED:  test: tests/python/test_mics_case.py.
 # SEE:       ADR-0007 3.2 (the box, and what the lid does with the sound); outline.py (the outline
 #            with few corners); air/answers.py (OPEN_LIDS); core's output/mic_ways.hpp, which
@@ -52,6 +53,10 @@ RIM_BOTTOM_M = -0.12
 FLOOR_M = -0.78
 LID_DEG = {"open": 35.0, "half": 12.0, "off": None}  # how far the lid is open; None: none at all
 WITHIN_M = 0.016  # how far a flat piece of the rim may run from the outline
+# The engine's room (core's output/mic_ways.hpp: kMostWalls, kMostParts, kMostCorners).
+MOST_WALLS = 24
+MOST_POLYGONS = 64  # that all walls consist of together
+MOST_CORNERS = 12  # of each polygon of the outline
 _FLOOR_SIDE_M = 120.0  # so large that nobody hears its edges
 
 
@@ -81,7 +86,8 @@ def case_of(lid: str, sides_m: tuple[float, float], outline_m: np.ndarray | None
 
     lid: "open", "half" or "off". sides_m: of the rectangle around the board, along x and y.
     outline_m: (C, 2) the board's own corners, counterclockwise, or None if it fills the rectangle.
-    Raises MicsError for another lid."""
+    Raises MicsError for another lid, for what is no outline, and for one with so many corners that
+    the engine has no room for its walls."""
     if lid not in LID_DEG:
         raise MicsError(f"lid {lid!r}: the case is known with the lid {', '.join(LID_DEG)}")
     a, b = sides_m
@@ -109,4 +115,22 @@ def case_of(lid: str, sides_m: tuple[float, float], outline_m: np.ndarray | None
         up = [0.0, b * math.cos(turn), b * math.sin(turn)]
         out.append([0.0, 0.0, RIM_TOP_M, a, 0.0, 0.0, *up])
         cut.append(True)
-    return Case(np.array(out, dtype=float), np.array(cut) & (line is not None), line)
+    case = Case(np.array(out, dtype=float), np.array(cut) & (line is not None), line)
+    _check_room(case)
+    return case
+
+
+def _check_room(case: Case) -> None:
+    """Raises MicsError if the engine has no room for the walls. A wall with the outline's form
+    counts as many polygons as this has pieces and bites, any other wall one."""
+    if case.outline is None:
+        return
+    polygons = [case.outline.hull, *case.outline.bites, *case.outline.pieces]
+    walls, cut = len(case.corner), int(case.cut.sum())
+    parts = walls - cut + cut * (len(polygons) - 1)
+    corners = max(len(p) for p in polygons)
+    if walls > MOST_WALLS or parts > MOST_POLYGONS or corners > MOST_CORNERS:
+        raise MicsError(
+            f"the board's outline makes {walls} walls of {parts} polygons with up to {corners} "
+            f"corners; the engine has room for {MOST_WALLS}, {MOST_POLYGONS} and {MOST_CORNERS}"
+        )
