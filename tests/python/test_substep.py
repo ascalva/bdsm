@@ -7,7 +7,6 @@ from __future__ import annotations
 import math
 import os
 import random
-from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,9 @@ def test_band_error_uses_bands_within_40_db_of_the_loudest() -> None:
     ref = np.array([0.0, -10.0, -39.0, -41.0, -60.0])
     lv = ref + np.array([0.1, -0.3, 0.5, 9.0, -9.0])
     assert st.band_error_db(lv, ref) == pytest.approx(0.5)
+
+
+STORED_FILE = st.REPO / "core/src/assemblies/data/substep_table_data.cpp"
 
 
 def stored_row(model: str, fs: int, note: int) -> st.Row:
@@ -143,27 +145,52 @@ def test_the_generated_table_is_formatted_wherever_it_is_written(tmp_path: Path)
     tracked file. clang-format's default style lookup starts from the formatted file's directory,
     so a table written to a scratch directory used to come out in the fallback style."""
     pytest.importorskip("clang_format", reason="no clang-format wheel (dev group)")
-
-    def by_key(value: Callable[[str, int, int], Any]) -> dict[str, dict[int, dict[int, Any]]]:
-        """A table of value(model, fs, note), as the tool has them."""
-        return {
-            model: {fs: {note: value(model, fs, note) for note in st.NOTES} for fs in st.RATES}
-            for model in st.MODELS
-        }
-
-    def steps(model: str, fs: int, note: int) -> list[int]:
-        piano = getattr(bdsmcore.PianoModel, model)
-        return [
-            bdsmcore.tuned_substep_count(note, float(fs), float(cents), piano)
-            for cents in st.PITCHES_CENTS
-        ]
-
+    errors, by_pitch = st.stored_tables()
     out = tmp_path / "substep_table_data.cpp"
-    out.write_text(st.cpp_source(by_key(stored_row), st.FLOOR_DB, by_key(steps)))
+    out.write_text(st.cpp_source(errors, st.FLOOR_DB, by_pitch))
     st.clang_format(out)
-    assert (
-        out.read_text() == (st.REPO / "core/src/assemblies/data/substep_table_data.cpp").read_text()
-    )
+    assert out.read_text() == STORED_FILE.read_text()
+
+
+def test_a_measurement_of_one_key_keeps_every_other_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The generator, asked for one key of the second piano at one rate, changes the key's line in
+    each table and no other number of the file. What it measures is made up here. A piano that does
+    not exist is refused before anything is measured."""
+
+    def errors(
+        rates: list[int], notes: range, floor_db: float, jobs: int, model: str
+    ) -> dict[int, Any]:
+        return {fs: {note: [9.0] * st.K_MAX for note in notes} for fs in rates}
+
+    def steps(rates: list[int], notes: range, jobs: int, model: str) -> dict[int, Any]:
+        return {fs: {note: [7] * len(st.PITCHES_CENTS) for note in notes} for fs in rates}
+
+    monkeypatch.setattr(st, "measure", errors)
+    monkeypatch.setattr(st, "measure_by_pitch", steps)
+    out = tmp_path / "substep_table_data.cpp"
+    one_key = ["--models", "grand_274", "--rates", "48000", "--notes", "60-60", "--out", str(out)]
+    assert st.main(one_key) == 0
+
+    def lines(path: Path) -> list[str]:  # without the blanks, which follow the longest line near by
+        return ["".join(line.split()) for line in path.read_text().splitlines()]
+
+    now, before = lines(out), lines(STORED_FILE)
+    assert len(now) == len(before)
+    changed = [i for i, (a, b) in enumerate(zip(now, before, strict=True)) if a != b]
+    row = "{" + ",".join(["9.0000f"] * st.K_MAX) + "},//60"
+    digits = '"' + "7" * len(st.PITCHES_CENTS) + '",//60'
+    assert [now[i] for i in changed] == [row, digits]
+    for table, i in zip(("kSubstepTableErrorDb", "kSubstepsByPitch"), changed, strict=True):
+        above = before[i::-1]  # upward from the line, to the headings that it stands under
+        assert next(line for line in above if line.endswith("Hz")).endswith("//48000Hz")
+        assert next(line for line in above if "//grand_" in line).endswith("//grand_274")
+        assert table in next(line for line in above if line.startswith("const"))
+
+    monkeypatch.setattr(st, "measure", lambda *_: pytest.fail("measured all the same"))
+    with pytest.raises(SystemExit):
+        st.main(["--models", "grand_211,grand_275", "--out", str(out)])
 
 
 def test_scene_substeps_reach_the_key() -> None:

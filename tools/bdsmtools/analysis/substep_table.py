@@ -9,11 +9,12 @@
 #            the file is formatted by the repository's style wherever it is written, if the
 #            project's clang-format is installed; select() chooses as the core does.
 # ENFORCED:  test: tests/python/test_substep.py: test_the_table_is_current (the stored table, the
-#            top octave measured again at every rate, within 0.01 dB),
+#            top octave measured again, the first piano's at every rate, within 0.01 dB),
 #            test_the_table_by_pitch_is_current (keys all over the keyboard, tuned away),
 #            test_select_matches_bdsmcore_at_every_key_and_rate,
-#            test_band_error_uses_bands_within_40_db_of_the_loudest and
-#            test_the_generated_table_is_formatted_wherever_it_is_written (byte for byte).
+#            test_band_error_uses_bands_within_40_db_of_the_loudest,
+#            test_the_generated_table_is_formatted_wherever_it_is_written (byte for byte) and
+#            test_a_measurement_of_one_key_keeps_every_other_number.
 # SEE:       ADR-0002 6 (why and how a key is sub-stepped), 6.7 (this table and the rule) and
 #            section 10, question 8 (the tolerance); core/include/bdsm/assemblies/substep_table.hpp
 #            (the table as the core reads it: substep_error_db, substep_count);
@@ -68,10 +69,11 @@ e(K) follow 1 / K^2 - 1 / 16^2, which is 6% too little at K = 4 and 25% at K = 8
 shows it: in the median over its keys e(4) / e(8) is 5.0 at every rate, and not 4.
 
 Why every key is measured. The error does not follow the keyboard smoothly: at 48 kHz, without
-sub-steps, it is 3.4 dB at A7, 0.7 at A#7 and 5.8 at B7. So few partials fall into a band up there
-that one of them decides its level, and the blow's spectrum has gaps, where a small error in the
-blow's length changes a partial by a lot. ADR-0002 6.7 rejected a rule from a few keys, which missed
-A7 and B7, and one with a reference at K = 4, which understated the error up to twofold.
+sub-steps, it is 7.3 dB at A7, 1.5 at A#7 and 10.1 at B7 on the first piano, and 6.0, 1.6 and 1.9 on
+the second. So few partials fall into a band up there that one of them decides its level, and the
+blow's spectrum has gaps, where a small error in the blow's length changes a partial by a lot.
+ADR-0002 6.7 rejected a rule from a few keys, which missed A7 and B7, and one with a reference at
+K = 4, which understated the error up to twofold.
 
 Strings that are tuned away
 ---------------------------
@@ -97,6 +99,7 @@ From a measurement to the core
     measure           many keys and rates of a piano, in worker processes
     steps_needed      one key at one rate and pitch: K = 16 first, then 1, 2 ... until one will do
     measure_by_pitch  many keys and rates of a piano, each at all 61 pitches
+    stored_tables     both tables as the core has them: what a measurement leaves as it is
     cpp_source        the C++ file: float kSubstepTableErrorDb[piano][rate][note - 21][K - 1] and
                       char kSubstepsByPitch[piano][rate][note - 21][pitch]
     clang_format      the repository's formatting, so that a new table differs only in its numbers
@@ -108,10 +111,11 @@ the floor: its other seven renders are skipped, and e(1) is stored alone.
 When to run it again: whenever the tables of the hammers, the felts, the strings or the board
 change, or the code that steps the contact. Nothing in the core notices a stale table, and the tests
 notice one only where they measure again: test_the_table_is_current from C7 to C8, past 0.01 dB,
-and test_the_table_by_pitch_is_current every fifth key at six pitches, where a small change of the
-error often leaves the K as it was. A new felt at C4 alone may pass them both. On the project's M2
-Pro a piano's first table takes about two minutes in six processes and its second twenty in nine.
-The measurement does not read the stored tables, so an old one cannot spoil a new one.
+and test_the_table_by_pitch_is_current every fifth key at six pitches (two for the pianos after the
+first), where a small change of the error often leaves the K as it was. A new felt at C4 alone may
+pass them both. On the project's M2 Pro a piano's first table takes about two minutes in six
+processes and its second twenty in nine. The measurement does not read the stored tables, so an old
+one cannot spoil a new one.
 
 Not here: the choice of K for a key (substep_count, core/src/assemblies/substep_table.cpp), which
 also serves sample rates other than the four; the sub-stepping itself
@@ -309,6 +313,26 @@ def select(errors: Row, e_tol_db: float, k_max: int = K_MAX) -> int:
 # ==================================================================================================
 
 
+def stored_tables() -> tuple[dict[str, Table], dict[str, PitchTable]]:
+    """Both tables of every piano as the compiled core has them: from these cpp_source() makes the
+    stored file again. A piano that the core knows and nobody has measured yet has zeros in it."""
+    import bdsmcore  # here, as in render()
+
+    errors: dict[str, Table] = {}
+    by_pitch: dict[str, PitchTable] = {}
+    for model in MODELS:
+        piano = getattr(bdsmcore.PianoModel, model)
+        errors[model] = {fs: {} for fs in RATES}
+        by_pitch[model] = {fs: {} for fs in RATES}
+        for fs, note in itertools.product(RATES, NOTES):
+            row = [bdsmcore.substep_error_db(note, fs, k, piano) for k in range(1, K_MAX + 1)]
+            errors[model][fs][note] = [None if math.isnan(e) else e for e in row]
+            by_pitch[model][fs][note] = [
+                bdsmcore.tuned_substep_count(note, fs, cents, piano) for cents in PITCHES_CENTS
+            ]
+    return errors, by_pitch
+
+
 def _data_header(floor_db: float) -> list[str]:
     """The lines of the generated file's header block (docs/CODE-DOCS.md 1): the title ruled out to
     column 110, then each field with its text in one column."""
@@ -427,14 +451,17 @@ def clang_format(path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Measure what the options name, write both tables to --out, and print the keys that a
+    """Measure what the options name, write both tables to --out, and print the measured keys that a
     tolerance of 1 dB sub-steps, with their K. Returns 0.
 
-    --models, --rates and --notes choose what is measured, not what is written: the rest of the file
-    becomes N, and 8 in the table by pitch. So a partial run belongs in a scratch file; at the
-    default --out it would erase most of the stored tables. --bootstrap writes a file of these
-    alone. The core does not compile without the file, and measuring needs the compiled core: that
-    is the way in when there is no table yet."""
+    --models, --rates and --notes choose what is measured, and everything else in the file stays as
+    the compiled core has it: so one piano can be measured, or a few keys with a new felt, and the
+    rest is kept. A new piano is to be measured whole the first time. The floor is the whole file's,
+    so another --floor-db asks for all of it.
+
+    --bootstrap measures nothing and writes N everywhere, and 8 in the table by pitch. The core does
+    not compile without the file, and measuring needs the compiled core: that is the way in when
+    there is no table yet."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument(
         "--out", type=Path, default=REPO / "core/src/assemblies/data/substep_table_data.cpp"
@@ -448,22 +475,43 @@ def main(argv: list[str] | None = None) -> int:
         "--bootstrap", action="store_true", help="write tables of N and 8 without measuring"
     )
     args = ap.parse_args(argv)
+    if args.bootstrap:
+        args.out.write_text(cpp_source({}, args.floor_db, {}))
+        clang_format(args.out)
+        return 0
+
+    models = args.models.split(",")
     rates = [int(r) for r in args.rates.split(",")]
     lo, hi = (int(v) for v in args.notes.split("-"))
     notes = range(lo, hi + 1)
-    tables: dict[str, Table] = {}
-    by_pitch: dict[str, PitchTable] = {}
-    if not args.bootstrap:
-        for model in args.models.split(","):
-            tables[model] = measure(rates, notes, args.floor_db, args.jobs, model)
-            by_pitch[model] = measure_by_pitch(rates, notes, args.jobs, model)
+    # A wrong name is refused now and not after the first piano's half hour.
+    asked: list[tuple[str, Iterable[object], tuple[object, ...]]] = [
+        ("--models", models, MODELS),
+        ("--rates", rates, RATES),
+        ("--notes", notes, NOTES),
+    ]
+    for option, values, known in asked:
+        for value in values:
+            if value not in known:
+                ap.error(
+                    f"{option}: {value} is not in the table, which has {known[0]} to {known[-1]}"
+                )
+    if args.floor_db != FLOOR_DB and any(set(values) != set(known) for _, values, known in asked):
+        ap.error("--floor-db: the floor is the whole file's, so measure all of it")
+
+    tables, by_pitch = stored_tables()
+    for model in models:
+        errors = measure(rates, notes, args.floor_db, args.jobs, model)
+        steps = measure_by_pitch(rates, notes, args.jobs, model)
+        for fs in rates:
+            tables[model][fs].update(errors[fs])
+            by_pitch[model][fs].update(steps[fs])
     args.out.write_text(cpp_source(tables, args.floor_db, by_pitch))
     clang_format(args.out)
-    for model, table in tables.items():
-        for fs in rates:
-            chosen = {n: select(e, 1.0) for n, e in sorted(table[fs].items())}
-            picked = {n: k for n, k in chosen.items() if k >= 2}
-            print(f"{model}, {fs} Hz, e_tol 1 dB: {len(picked)} keys sub-stepped: {picked}")
+    for model, fs in itertools.product(models, rates):
+        chosen = {n: select(tables[model][fs][n], 1.0) for n in notes}
+        picked = {n: k for n, k in chosen.items() if k >= 2}
+        print(f"{model}, {fs} Hz, e_tol 1 dB: {len(picked)} keys sub-stepped: {picked}")
     return 0
 
 
