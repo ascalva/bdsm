@@ -7,7 +7,8 @@
 #            is played against the formula for it.
 # ENFORCED:  pytest (CI, required).
 # SEE:       bdsmtools/blocks/__init__.py (the way of a table through the package);
-#            made_up_board.py (the boards that the tests are made on).
+#            made_up_board.py (the boards that the tests are made on); small_block_board.py (the
+#            board that the core's tests read).
 """The full soundboard in blocks.
 
 A small made-up board does for most of it: eleven keys, 29 strings, a mode every 150 Hz. How close
@@ -23,6 +24,7 @@ import math
 
 import numpy as np
 import pytest
+import small_block_board as cores
 from made_up_board import made_up_board
 
 from bdsmtools.analysis import live_board_check as limits
@@ -273,7 +275,7 @@ def test_a_row_reads_four_points_of_its_own(whole: ModeTable) -> None:
 def engine(s: SteppedBoard, force: np.ndarray) -> np.ndarray:
     """The rows' speeds at the edges of the samples, (rows, samples + 1), sample by sample as the
     engine steps the full board."""
-    m, x, h = s.modes, s.spring_step, 0.5 * T
+    m, x, h = s.modes, s.spring_step, 0.5 / s.rate_hz
     gain = m.y0 * m.mass_kg
     q, v = np.zeros((2, len(gain)))
     Q, V = np.zeros((2, len(force)))
@@ -460,6 +462,28 @@ def test_a_table_is_read_as_it_was_written(made: make.Made, tmp_path) -> None:
     assert made.table.meaning.keys() == made.table.arrays.keys()
 
 
+def test_the_cores_small_board() -> None:
+    """The files in tests/cpp/data are what the tool makes today: the same whole board, and tables
+    that play the same but for the rounding of their single numbers. And they are good boards, as
+    near to the engine's own steps as the larger one."""
+    whole = cores.read(cores.WHOLE)
+    for name, x in cores.small_board().arrays.items():
+        np.testing.assert_allclose(whole[name], x, rtol=1e-11, err_msg=name)
+    rng = np.random.default_rng(8)
+    for rate, path in cores.BLOCKS.items():
+        board = table.from_table(cores.read(path))
+        made = make.make(whole, float(rate), cores.SPEC)
+        rows = len(board.row_weight)
+        force = rng.normal(size=(rows, 8 * K)) + 1.0
+        ours, today = play(board, force)[0], play(made.board, force)[0]
+        np.testing.assert_allclose(ours, today, atol=1e-6 * np.abs(today).max())
+        t = np.arange(40 * K) / rate
+        swells = np.sin(2.0 * math.pi * 330.0 * t) * np.exp(-t * 40.0) * (1.0 - np.exp(-t * 2e3))
+        force = np.outer(rng.normal(size=rows), swells)
+        true, ours = engine(made.stepped, force), play(board, force)[0]
+        assert np.abs(ours - true).max() < 1e-2 * np.abs(true).max()
+
+
 def test_another_table_is_refused(whole: ModeTable) -> None:
     """The whole board's own table is no block table."""
     with pytest.raises(ValueError, match="blocks of 32"):
@@ -560,7 +584,7 @@ def test_the_command_writes_only_what_holds(
 
 def test_points_that_cannot_be(whole: ModeTable) -> None:
     """The engine takes them eight at a time; a row reads four; and a bridge with eight strings has
-    no room for twelve points."""
+    no room for twelve points. (A bridge without strings needs none: the core's small board.)"""
     for counts, why in (((4, 4, 12, 13), "multiple of 8"), ((3, 5, 12, 12), "3 points")):
         with pytest.raises(ValueError, match=why):
             make.make(whole, FS, Spec(points=counts))
