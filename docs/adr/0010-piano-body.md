@@ -19,12 +19,12 @@
 
 **Two grands.** There will be two grands to choose from; you decided that on 23 December 2026. The first is a Steinway
 B, the second a concert grand. In scenes and in the plug-in they have neutral names after their length in centimeters,
-`grand_211` and `grand_274`; the makers are named only where a number comes from them. The B gets its own strings now.
-Its soundboard stays, for the time being, the plate you chose by ear (ADR-0012, question 6): a rectangle, calculated
-by a formula, with one factor on its stiffness that stands for the ribs, the curved rim and the bass bridge as well as
-one number can. The concert grand is the subject of this ADR. Its soundboard is *computed* from the shape, the ribs,
-the bridges and the wood of a real one. So its own resonances decide which notes sing and which fall fast, as on every
-real piano.
+`grand_211` and `grand_274`; the makers are named only where a number comes from them. The B has its own strings. Its
+soundboard was at first the plate you chose by ear (ADR-0012, question 6): a rectangle, calculated by a formula, with
+one factor on its stiffness that stands for the ribs, the curved rim and the bass bridge as well as one number can.
+Since 26 December 2026 it is a computed one too, scaled from the concert grand's (section 7). The concert grand is the
+subject of this ADR. Its soundboard is *computed* from the shape, the ribs, the bridges and the wood of a real one. So
+its own resonances decide which notes sing and which fall fast, as on every real piano.
 
 **What the concert grand is made of:**
 
@@ -33,7 +33,8 @@ real piano.
 | Soundboard with ribs and bridges | the drawing, the sizes and the weights of a grand built in Hamburg, published in a dissertation, with measurements on that very instrument |
 | 243 strings: length, wire, winding and pull, key by key | a published table of a Hamburg grand of 2.74 m. They belong to that bridge: with them all hammers stand in one line, to a centimeter or two (section 7) |
 | Hammers | the engine's, with its strike points for grands, which are fractions of each string's own length |
-| Rim, case, iron frame, the arch of the board | not yet: steps 2 and 3 (section 10) |
+| The arch of the board | since 26 December 2026: measured on a Hamburg concert grand, in its rim (section 6) |
+| Rim, case, iron frame | not yet: steps 2 and 3 (section 10) |
 | Lid, air, microphones | ADR-0007 and ADR-0008; they get this board's shape |
 
 **You can hear it,** as far as it is, in `artifacts/adr0010/renders/listen/`: the first eleven bars of Bach's Prelude
@@ -676,6 +677,13 @@ bridge: with ends three quarters as long, or half as long again, the lowest reso
 board, 3.6 cm outside the rim's inner edge. That was the concert grand's value until its mistake was found. The right one
 there, 2.4 cm, would put this board's lowest mode 7 Hz higher.
 
+**Decided 2026-12-27:** you heard both passages again, on this board as it was chosen and then with arch and steel, and
+chose it with them. That is the soundboard of `grand_211` from now on, offline and live. The file is the same,
+`tools/bdsmtools/body/pianos/grand_211.json`; tables made from it before this change are no longer the B's. One
+correction is younger than what you heard: the ends of thirty bass strings behind the bridge were longer than the case
+has room for. Without that the lowest resonance lies at 78 Hz instead of 77.5, and no third of an octave from 80 to
+800 Hz changes by as much as 0.3 dB.
+
 ## 8. Measuring, and fitting
 
 *(roadmap questions 12 and 15)* What a photograph can't tell, a measurement can. The more of these there are, the
@@ -771,7 +779,8 @@ approved. You answered them on 24 December 2026, all as recommended.
    under a name that says what it is. What ribs bring shows in the first millisecond of a note: on the concert grand's
    board the highs build up almost as on real grands, on the plate they stand 7 dB too high there (section 6). If you
    ever stand before a B with a ruler, its numbers replace the scaled ones. **Decided: (a).**
-   **Decided 2026-12-26:** the B keeps the scaled board (section 7).
+   **Decided 2026-12-26:** the B keeps the scaled board (section 7). **Decided 2026-12-27:** it has the arch, and the
+   steel of the strings behind the bridge (section 7).
 3. **At 96 kHz, may the computed board's modes end at 21.6 kHz, as at 48?** You approved every mode up to 43.2 kHz
    there (ADR-0004, question 5). For the computed grand these would be about 53,000 modes instead of 13,415. Computing
    them would take some 80 hours and more memory than this Mac has, and a render four times as long (all estimates).
