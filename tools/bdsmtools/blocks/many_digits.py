@@ -17,8 +17,8 @@ x = (xi, J, X, phi, sigma) and the forces e of a block,
     x+ = A x + B e,        mean speeds = C x + D e,
 
 is worked out here once more with Python's decimal numbers and plain lists. The mode's own numbers,
-the references and the lags inside the block come from the engine's coefficients; the patterns and
-the mode's two rows of numbers from the table, digit by digit as they are stored.
+the references and the lags inside the block come from the engine's coefficients; the patterns, the
+mode's two rows of numbers and its resistance from the table, digit by digit as they are stored.
 
 What is proved
 --------------
