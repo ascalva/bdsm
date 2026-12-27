@@ -89,7 +89,7 @@ Status GrandMicrophones::init(LivePiano& piano, const LiveBoard& live, std::span
                               std::span<const std::byte> board, std::span<const std::byte> air,
                               const MicRig& rig, int ahead) noexcept {
   leave();
-  piano_ = nullptr;
+  piano_ = nullptr, ready_ = false;
   if (!piano.ready() || misfit(live_file, board, air) != nullptr) return Status::invalid_argument;
   ModeTable of_board, of_air;  // opened by misfit() once: they can be
   (void)of_board.open(board), (void)of_air.open(air);
@@ -111,6 +111,7 @@ Status GrandMicrophones::init(LivePiano& piano, const LiveBoard& live, std::span
   wanted_ = rig;
   for (int m = 0; m < kMics; ++m) placer_.ask(m, rig.stand[at(m)].at);
   reset();
+  ready_ = true;
   return Status::ok;
 }
 
@@ -200,6 +201,14 @@ void GrandMicrophones::leave() noexcept {
   listening_ = false, participants_ = 1;
 }
 
+/// Where the case is and how late its knocks come (find_case) follow from the piano's description, which is
+/// the same but for the strings.
+void GrandMicrophones::move_to(LivePiano& piano) noexcept {
+  leave();
+  piano_ = &piano;
+  reset();
+}
+
 /// The placer moves a wish to the nearest place that is allowed, and says so.
 bool GrandMicrophones::stands(int m, const output::MicSetting& s) const noexcept {
   output::MicSetting there = s;
@@ -248,7 +257,7 @@ Status GrandMicrophones::settle() noexcept {
 
 /// The places to the placer, which forgets those that are overtaken; the switches into the box.
 void GrandMicrophones::arrange(const MicRig& rig) noexcept {
-  if (piano_ == nullptr) return;
+  if (!ready_) return;
   wanted_ = rig;
   for (int m = 0; m < kMics; ++m) placer_.ask(m, rig.stand[at(m)].at);
   arranged_.put(rig);

@@ -65,6 +65,8 @@
 //   the preparing thread   init(), share_threads(), leave(), settle(): no audio runs, no helper is in work()
 //   the message thread     arrange(), shown(), allowed()
 //   helper threads         work(): one table's next piece, whenever arrange() has asked for something
+//   who puts another       leave(), move_to(), share_threads(), as the audio thread has left the piano: the
+//   piano into place       message thread and the helpers go on (change_over.hpp)
 //   the audio thread       everything from "The audio thread" on
 //
 // A change of the rig. arrange() puts it into a box, which the audio thread looks into at its next tick, and
@@ -146,6 +148,12 @@ class GrandMicrophones {
   Status share_threads() noexcept { return mics_.share_threads(*piano_); }
   /// They let go of the piano and of its threads: before it loses either. The next tick listens again.
   void leave() noexcept;
+  /// They hear another piano from now on, one made from the same table and with the same case, and what
+  /// sounded is forgotten; the places, the tables and the desk stay. It writes 30 MB, some milliseconds. For
+  /// the thread that puts another piano into the place of the one that plays (grand_piano.hpp), while the
+  /// audio thread has left it; the old one must still be there. The message thread and the helpers may go on
+  /// meanwhile. share_threads() again afterwards.
+  void move_to(LivePiano& piano) noexcept;
   /// Every microphone has the table for where it stands, made on this thread if it isn't there yet (80 ms
   /// each), and what sounded is forgotten: the next sample is the first. For a front end after each
   /// prepare() on an ordinary thread: a project then has its microphones from its first sample on, and a
@@ -263,7 +271,9 @@ class GrandMicrophones {
   /// n samples of the case added to the microphones' rows.
   void add_knocks(const double* const* knocks, int n) noexcept BDSM_NONBLOCKING;
 
-  // For good, from init():
+  // From init(); only move_to() changes whom they hear, and only the preparing thread and the one that has
+  // the audio thread's part may look at that:
+  bool ready_ = false;                 ///< the last init() succeeded
   LivePiano* piano_ = nullptr;         ///< whom they hear; null: not ready
   double fs_ = 0.0;                    ///< the sample rate [Hz]
   double sound_m_s_ = 0.0;             ///< the speed of sound for the case

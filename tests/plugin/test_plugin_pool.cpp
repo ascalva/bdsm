@@ -36,6 +36,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
@@ -924,8 +925,11 @@ TEST_CASE("BDSM Piano's threads: a block's deadline", "[plugin][pool]") {
 // Claim: a host that prepares and releases while its audio thread goes on calling, which JUCE's wrappers pass
 // on, breaks nothing: each waits for the block that runs, and silence is played meanwhile; the next prepare
 // is like any other. Method: an audio thread that calls as the wrappers do (JUCE's callback lock held, no
-// block while the processing is suspended), under 100 prepares, with a release before every other one.
+// block while the processing is suspended), and one that doesn't know of that lock, each under 100 prepares,
+// with a release before every other one.
 TEST_CASE("BDSM Piano's threads: a host that prepares while its blocks run", "[plugin][pool]") {
+  const bool as_a_wrapper = GENERATE(true, false);
+  CAPTURE(as_a_wrapper);
   Hosted h;
   h.settings.write("", "offline:3");
   bdsmtest::Watchdog wd = watch("prepares among blocks", h);
@@ -937,9 +941,11 @@ TEST_CASE("BDSM Piano's threads: a host that prepares while its blocks run", "[p
     juce::AudioBuffer<float> buffer(2, 256);
     for (std::uint32_t b = 0; playing.load(); ++b) {
       juce::MidiBuffer midi = midi_of({256, 4, b});
-      {
-        const juce::ScopedLock as_a_wrapper(h.proc->getCallbackLock());
+      if (as_a_wrapper) {
+        const juce::ScopedLock wrappers(h.proc->getCallbackLock());
         if (!h.proc->isSuspended()) h.proc->processBlock(buffer, midi);
+      } else {
+        h.proc->processBlock(buffer, midi);
       }
       ++blocks;
       std::this_thread::sleep_for(std::chrono::microseconds(100));  // the lock is free for the other side
@@ -954,7 +960,7 @@ TEST_CASE("BDSM Piano's threads: a host that prepares while its blocks run", "[p
   }
   playing = false;
   host.wait();
-  CHECK_FALSE(h.proc->isSuspended());
+  CHECK_FALSE(h.proc->keeps_blocks_out());
   h.prepare();
   h.blocks(5);
   CHECK(h.report().full == 5);

@@ -2,7 +2,8 @@
 // OBJECT:    engine/grand_microphones.hpp and mic_rig.hpp, through GrandPiano (use_microphones, set_mic_rig,
 //            the microphones' parameters): what the four microphones make of a performance; how their travel
 //            times count; the case at their places; the outputs that they have besides the mix; when they
-//            sleep; a microphone that is moved; and what belongs to which soundboard.
+//            sleep; a microphone that is moved; another piano in the place of the one that they hear; and
+//            what belongs to which soundboard.
 // INVARIANT: the sound that these cases compare with is made here (ByHand): the live piano without a facade,
 //            the filters and tables that have tests of their own, and the overview's formulas written out
 //            sample by sample. The files are made up; nothing is read from the disk.
@@ -13,6 +14,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +23,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -40,6 +44,7 @@
 
 #include "block_pool_fixture.hpp"
 #include "engine_fixture.hpp"
+#include "grand_change_fixture.hpp"
 #include "grand_live_fixture.hpp"
 #include "mic_bytes_fixture.hpp"
 #include "mic_files_fixture.hpp"
@@ -819,6 +824,199 @@ TEST_CASE("grand microphones: a render has the rig from its first sample on", "[
 // ===========================================================================================================
 // Which files, and the memory
 // ===========================================================================================================
+
+// Claim: when another piano takes the place of the one that plays, the microphones go over to it: the fade is
+// on all that they still hear, their filters' three seconds too, and from the new piano's first sample on
+// their sound is the one of an instrument that was prepared with that tuning. Where they stand, their tables
+// and the desk stay; and a microphone that is moved while the audio thread has no piano is heard at its new
+// place as at any other time. Method: the performance and a change in it, in blocks of 100 and of lengths by
+// chance, against instruments that were never changed. Then a microphone that is moved and turned over in the
+// silence, whose table a helper makes a while after the new piano has come: from 0.4 s after that on a note
+// sounds as on an instrument that was set up so from the start.
+TEST_CASE("grand microphones: another piano in the old one's place", "[grand_piano][mics][change]") {
+  using namespace bdsmtest::grand_change;
+  const bdsm::PianoTuning low = meantone(415.0);
+  const std::uint64_t total = 9000;
+  std::vector<Timed> score = performance();
+  score.push_back(note_on(5500, 60, 70)), score.push_back(note_on(5900, 24, 80));
+  const Stereo side{std::vector<float>(total), std::vector<float>(total)};
+  const auto nothing = [](int /*n*/) {};
+  const auto in = [&](const bdsm::PianoTuning* tuning) {
+    auto grand = with_microphones();
+    grand->use_tuning(tuning);
+    REQUIRE(grand->prepare(kFs, 512) == Status::ok);
+    REQUIRE(grand->microphones()->settle() == Status::ok);
+    return grand;
+  };
+  std::mt19937 rng(41);
+  const auto by_chance = [&rng] { return 1 + static_cast<int>(rng() % 300); };
+  const auto hundred = [] { return 100; };
+  for (const bool chance : {false, true}) {
+    const auto grand = in(nullptr);
+    const Played p = chance ? play_change(*grand, score, side, &low, 1700, by_chance)
+                            : play_change(*grand, score, side, &low, 1700, hundred);
+    INFO("asked at " << p.asked << ", taken up at " << p.taken);
+    const std::size_t waiting = first_at(score, p.asked);
+    const std::vector<Timed> heard(score.begin(), score.begin() + static_cast<std::ptrdiff_t>(waiting));
+    const Stereo was = play(*in(nullptr), heard, side, hundred, nothing, nothing);
+    check_same(part(p.out, 0, p.fades), part(was, 0, p.fades));
+    double worst = 0.0;
+    for (std::uint64_t i = p.fades; i < p.silent; ++i) {
+      const double w =
+          1.0 - bdsm::smoothstep(static_cast<double>(i - p.fades + 1) / static_cast<double>(kFade));
+      const double full = static_cast<double>(was.l[i]);
+      worst =
+          std::max(worst, std::fabs(static_cast<double>(p.out.l[i]) - w * full) - 1.2e-7 * std::fabs(full));
+    }
+    CHECK(worst < 1e-9);
+    CHECK(loudest(part(p.out, p.silent, p.taken)) == 0.0);
+    const Stereo rest{std::vector<float>(total - p.taken), std::vector<float>(total - p.taken)};
+    check_same(part(p.out, p.taken, total),
+               play(*in(&low), heard_by_the_new(score, waiting, p.taken), rest, hundred, nothing, nothing));
+  }
+
+  // One of them moves while there is no piano, and a helper makes its table later.
+  MicRig moved = usual_rig();
+  moved.stand[1].at.place.y += 0.2, moved.stand[1].flipped = true;
+  const std::uint64_t longer = 40000;
+  const Stereo quiet{std::vector<float>(longer), std::vector<float>(longer)};
+  const std::vector<Timed> both{note_on(0, 36, 70), note_on(4000, 60, 60)};  // the change ends the first
+  const std::vector<Timed> second{both.back()};
+  const auto grand = in(nullptr);
+  GrandPiano::Made made;
+  REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+  std::uint64_t t = 0;
+  int stage = 0;
+  const Stereo got = play(
+      *grand, both, quiet, hundred,
+      [&](int /*n*/) {
+        if (t == 1000) REQUIRE(grand->ask_for(made) == Status::ok);
+      },
+      [&](int n) {
+        t += static_cast<std::uint64_t>(n);
+        if (stage == 0 && grand->has_left()) grand->set_mic_rig(moved), stage = 1;
+        if (stage == 1 && t >= 3000) {
+          REQUIRE(grand->change(made) == Status::ok);
+          stage = 2;
+        }
+        if (stage == 2 && t >= 5000) help(*grand->microphones()), stage = 3;
+      });
+  REQUIRE(stage == 3);
+  auto there = with_microphones(moved);
+  there->use_tuning(&low);
+  REQUIRE(there->prepare(kFs, 512) == Status::ok);
+  REQUIRE(there->microphones()->settle() == Status::ok);
+  const Stereo want = part(play(*there, second, quiet, hundred, nothing, nothing), 25000, longer);
+  CHECK(loudest(want) > 1e-4);
+  CHECK(apart(part(got, 25000, longer), want) < 1e-5 * loudest(want));
+}
+
+// Claim: a front end's thread may change the piano while two groups of threads play it and another thread
+// makes tables for a microphone that moves: every piano is played in blocks that are open on both executors,
+// and in the end the instrument is one that was prepared with the last tuning. Method: three changes, notes
+// and moves by chance; then the microphone goes back to its place, and four seconds later, when everything
+// has rung out, two notes sound as on an instrument that has never been changed.
+TEST_CASE("grand microphones: another piano while two groups of threads play",
+          "[grand_piano][mics][change][tsan]") {
+  using namespace bdsmtest::grand_change;
+  const int cores = rt_participants(5);
+  if (cores < 3) SKIP("fewer than three cores: no room for a worker in each group");
+  const int first = cores >= 4 ? 3 : 2, second = cores - first + 1;  // the caller is in both
+  RtPool now(first, rt_timing());
+  RtPool later(second, rt_timing());
+  bool realtime = false;
+  REQUIRE(bdsmtest::rt_pool::start_workers(now, first - 1, realtime));
+  REQUIRE(bdsmtest::rt_pool::start_workers(later, second - 1, realtime));
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  REQUIRE(grand->prepare(kFs, 600, &now, &later) == Status::ok);
+  REQUIRE(grand->bind_executor<RtPool::Wait>(now) == Status::ok);
+  REQUIRE(grand->bind_ahead<RtPool::Wait>(later) == Status::ok);
+  REQUIRE(grand->microphones()->settle() == Status::ok);
+  bdsmtest::Watchdog wd = guard("the threads of a live piano that is changed", later);
+  const TimeBound on(5.0 * kBoundS * kSlow);
+  const std::array<bdsm::PianoTuning, 2> tunings{meantone(415.0), meantone(443.0)};
+
+  // 1. The front end's two threads: one changes the piano three times, one makes the tables.
+  std::atomic<bool> stop{false}, done{false};
+  std::atomic<int> failed{0};
+  const auto rest = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
+  std::thread changes([&] {
+    for (const std::size_t to : {0U, 1U, 0U}) {
+      GrandPiano::Made made;
+      if (GrandPiano::make(grand->order(&tunings[to]), made) != Status::ok) ++failed;
+      while (!stop.load() && grand->ask_for(made) != Status::ok) rest();
+      while (!stop.load() && !grand->has_left()) rest();
+      if (stop.load()) return;
+      if (grand->change(made) != Status::ok) ++failed;
+    }
+    done = true;
+  });
+  std::thread tables([&] {
+    std::vector<std::byte> room(grand->microphones()->scratch_bytes() + 64);
+    std::byte* const s = room.data() + (64 - reinterpret_cast<std::uintptr_t>(room.data()) % 64) % 64;
+    while (!stop.load())
+      if (grand->microphones()->work(s) != MicPlacer::Work::done) rest();
+  });
+
+  // 2. The audio thread, which moves the microphone as well. (A front end's message thread would.)
+  std::mt19937 rng(77);
+  std::array<float, 600> l{}, r{};
+  Stereo out;
+  std::uint64_t t = 0, last = 0, strike = 0;
+  bool struck = false;
+  const auto push = [&](std::array<std::uint8_t, 3> m, int offset) {
+    if (!grand->push_midi(m.data(), 3, offset)) ++failed;
+  };
+  while (last == 0 || t < strike + 20000) {
+    if (last == 0 && t > 0 && (done.load() || !on.left())) {
+      last = t, strike = (t / 32 + 1) * 32 + 192000;
+      grand->set_mic_rig(usual_rig());
+      push({0xB0, 123, 0}, 0);
+    }
+    int n = 1 + static_cast<int>(rng() % 600);
+    if (last == 0 && rng() % 4 == 0)
+      push({0x90, static_cast<std::uint8_t>(kNotes[rng() % kNotes.size()]),
+            static_cast<std::uint8_t>(20 + rng() % 40)},
+           static_cast<int>(rng() % static_cast<unsigned>(n)));
+    if (last == 0 && rng() % 16 == 0) {
+      MicRig moved = usual_rig();
+      moved.stand[2].at.place.x += 0.01 * static_cast<double>(rng() % 30);
+      grand->set_mic_rig(moved);
+    }
+    if (last != 0 && !struck && t + static_cast<std::uint64_t>(n) > strike) {
+      push({0x90, 60, 70}, static_cast<int>(strike - t));
+      push({0x90, 24, 80}, static_cast<int>(strike - t));
+      struck = true;
+    }
+    grand->set_participants(1 + static_cast<int>(rng() % static_cast<unsigned>(first)));
+    grand->set_participants_ahead(1 + static_cast<int>(rng() % static_cast<unsigned>(second)));
+    grand->process(l.data(), r.data(), n);
+    out.l.insert(out.l.end(), l.begin(), l.begin() + n);
+    out.r.insert(out.r.end(), r.begin(), r.begin() + n);
+    t += static_cast<std::uint64_t>(n);
+    wd.tick();
+  }
+  stop = true;
+  changes.join(), tables.join();
+  REQUIRE((done.load() && failed.load() == 0));
+  CHECK(grand->has_tuning(tunings.data()));
+  CHECK((grand->refused_blocks() == 0 && grand->refused_blocks_ahead() == 0));
+  CHECK(grand->live_piano()->last_job_status() == Status::ok);
+
+  const auto as_prepared = with_microphones();
+  as_prepared->use_tuning(tunings.data());
+  REQUIRE(as_prepared->prepare(kFs, 512) == Status::ok);
+  REQUIRE(as_prepared->microphones()->settle() == Status::ok);
+  const Stereo side{std::vector<float>(20000), std::vector<float>(20000)};
+  const Stereo want = play(
+      *as_prepared, {note_on(0, 60, 70), note_on(0, 24, 80)}, side, [] { return 512; }, [](int /*n*/) {},
+      [](int /*n*/) {});
+  const Stereo got = part(out, strike, strike + 20000);
+  INFO("the loudest sample " << loudest(want) << ", the largest difference " << apart(got, want));
+  CHECK(loudest(want) > 1e-3);
+  CHECK(apart(got, want) < 1e-4 * loudest(want));
+  REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // without either; the pools may go
+}
 
 // Claim: the files have to belong to the soundboard that the piano stands on: others are named by misfit()
 // and refused by prepare(); without a live board, or without files, there are no microphones and the board's
