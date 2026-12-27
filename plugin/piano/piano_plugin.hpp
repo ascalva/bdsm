@@ -68,6 +68,7 @@
 #include <atomic>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -77,10 +78,12 @@
 #include "bdsm/engine/stub_piano.hpp"
 
 #include "engine_processor.hpp"
+#include "key_tables.hpp"
 #include "look.hpp"
 #include "mic_files.hpp"
 #include "mic_helpers.hpp"
 #include "mic_setup.hpp"
+#include "partial_watch.hpp"
 #include "tuning_maker.hpp"
 #include "tuning_setup.hpp"
 
@@ -140,6 +143,11 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// what follows from it; mostly nothing. A line for a window. Any thread but the audio thread.
   [[nodiscard]] std::string tuning_says() const;
 
+  /// What every partial of every key holds now [J], as far as the audio thread has said, and the order to go
+  /// on saying it (partial_watch.hpp): nothing but zeros while nobody plays. For one thread, the message
+  /// thread; while it isn't called the audio thread does nothing for it.
+  void look_at_partials(PartialTable& to) noexcept { partials_.look(to); }
+
   /// What plays, and why not more: a line for a window. Any thread but the audio thread.
   [[nodiscard]] std::string what_plays() const;
   /// The window looks like this from now on: the project's to keep. Any thread.
@@ -156,13 +164,19 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// The piano in the tuning of its tables, if the engine refused another one; the live board without
   /// microphones, if it refused them; the simplified board, if it refused that.
   std::string choose_simpler_plan() override;
-  /// The microphones' helpers leave, and what was heard is no longer.
-  void engine_goes() override { helpers_.stop(), heard_ = {}; }
+  /// The microphones' helpers leave, and what was heard and seen is no longer.
+  void engine_goes() override { helpers_.stop(), heard_ = {}, partials_.clear(); }
   /// The project's microphones to the engine, and with time enough their filters made and the helpers back.
   void engine_comes(bool ordinary) override;
   /// Microphones that a prepare kept from the engine, and helpers that it could not start; a tuning that the
   /// piano hasn't got from a prepare on a real-time thread.
   void on_look() override;
+  /// Some keys' partials, if a window looks at them.
+  void on_block_end(int samples) noexcept override {
+    partials_.after_block(samples, getSampleRate(), [this](int key, std::span<double> to) {
+      (void)concrete_engine().partial_energies(key, to);
+    });
+  }
   /// A project has been loaded, and the piano is in another tuning than its.
   bool wants_prepare() override;
   /// "microphones", "tuning" and "window".
@@ -200,6 +214,7 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   std::string plays_;              ///< what_plays()
   std::atomic<Style> style_{Style::blueprint};                                  ///< set_style()'s
   std::array<std::optional<output::MicHeard>, engine::MicRig::kMics> heard_{};  ///< between prepares
+  PartialWatch partials_;  ///< between the audio thread and a window
 
   mutable std::mutex tuning_mutex_;  ///< for the next five; the audio thread never takes it
   TuningSetup tuning_;               ///< the project's tuning

@@ -34,6 +34,9 @@
 //   BDSM_LIVE_TUNINGS     another tuning every so many seconds (0: none), as a hand at the window's strip
 //                         asks for it: the blocks beside a thread that makes a piano. A line for each says
 //                         when it was asked for and when it was there, on the trace's clock
+//   BDSM_LIVE_LOOKS       set: a window looks at the strings some 30 times a second, as on the sheet "strings
+//                         and tuning", and the audio thread reads partials after its blocks
+//                         (partial_watch.hpp)
 //   BDSM_LIVE_TRACE       a file for a line per block: when it began [s], its messages, what it took of its
 //                         period, and, read at its end, the audio thread's core and that core's clock [MHz].
 //                         A performance's late blocks come in patterns, and the pattern names the cause
@@ -71,6 +74,7 @@
 #include "bdsm_threads/midi_file.hpp"
 #include "engine_processor.hpp"
 #include "host_fixture.hpp"
+#include "key_tables.hpp"
 #include "piano_plugin.hpp"
 #include "plugin_test_util.hpp"
 #include "run_guard.hpp"
@@ -388,8 +392,12 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   // What JUCE's timer does in a host: it looks often until the plug-in has seen who calls it, then less so.
   // Until then the workers join no block (worker_pool.hpp), and a chord in the very first ones is late.
   bool seen = false;
+  const bool looks = std::getenv("BDSM_LIVE_LOOKS") != nullptr;
+  const auto partials = std::make_unique<bdsm::plugin::piano::PartialTable>();
   for (int look = 0; !over; ++look) {
     if (look % (seen ? 20 : 4) == 0) seen = proc->watch_threads();
+    if (looks && look % 6 == 0)
+      dynamic_cast<bdsm::plugin::piano::PianoProcessor&>(*proc).look_at_partials(*partials);
     hand.look(std::chrono::duration<double>(Clock::now() - begin).count());
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }

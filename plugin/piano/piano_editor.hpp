@@ -1,18 +1,20 @@
 #pragma once
 // -- Plugin / PianoEditor: BDSM Piano's window, an engineer's drawing of it ---------------------------------
-// OBJECT:    PianoEditor, the plug-in's window: a sheet with a frame and a title block. The first sheet has
-//            the piano in three views with its microphones, their table, the outputs they go to and a row of
-//            keys, the second one JUCE's list of all parameters.
+// OBJECT:    PianoEditor, the plug-in's window: three sheets, each with a frame, a title block and the row of
+//            keys. The first one has the piano in three views with its microphones, their table and the
+//            outputs they go to; the second one the strings, with their tuning and what each partial does;
+//            the third one JUCE's list of all parameters.
 // INVARIANT: the window keeps nothing: what it shows is the processor's and the host's, asked for thirty
 //            times a second and at every change of its own, so a window that is closed and opened again, or a
 //            project that is loaded under it, shows what is; it never waits for a prepare.
-// ENFORCED:  test: test_plugin_window.cpp.
+// ENFORCED:  test: test_plugin_window.cpp, test_plugin_strings.cpp (the second sheet).
 // SEE:       mic_view.hpp (the views); mic_strip.hpp (a microphone in the table); output_table.hpp (which one
-//            goes where); key_row.hpp (the keys); sheet.hpp (frame, title, notes); look.hpp (its two looks);
-//            piano_plugin.hpp (what the processor does with the microphones); ADR-0007 6.
+//            goes where); partial_map.hpp, pitch_chart.hpp, partial_bars.hpp and tuning_strip.hpp (the second
+//            sheet); key_row.hpp (the keys); sheet.hpp (frame, title, notes); look.hpp (its two looks);
+//            piano_plugin.hpp (what the processor does with all that); ADR-0007 6.
 //
 //   +-1-----------2-----------3-----------4-----------5-----------6-----------7-----------8-+
-//   | BDSM PIANO [sheet 1][sheet 2]           [blueprint][paper]  soundboard [v]  output --- |
+//   | BDSM PIANO [sheet 1][2][3]              [blueprint][paper]  soundboard [v]  output --- |
 //   A what plays now, or what is missing          [more of the room]   MICROPHONES           A
 //   | elevation               | section                                PAIR A  [x] linked    |
 //   |                         |                                        AL  kind, place, X Y Z |
@@ -23,6 +25,15 @@
 //   |                         |                                        OUTPUTS, NOTES        |
 //   | keys, sustain pedal                                              title block           |
 //   +-1-----------2-----------3-----------4-----------5-----------6-----------7-----------8-+
+//
+//   B strings and partials: a mark for each partial of each key    TUNING its controls       B
+//   |                                                                                        |
+//   |                                                              PARTIALS OF A4            |
+//   C pitches: how far each key is from equal temperament          one key's, as bars        C
+//   | keys, sustain pedal                                          notes, title block        |
+//
+// The second sheet's two charts stand over the keys, each mark and each line over its own. While that sheet
+// is open, and only then, the window asks the audio thread what every partial holds (partial_watch.hpp).
 //
 // The list of all parameters is JUCE's own, until there is a design for the rest of the piano. It is made
 // when it is first asked for.
@@ -43,11 +54,16 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "key_row.hpp"
+#include "key_tables.hpp"
 #include "look.hpp"
 #include "mic_setup.hpp"
 #include "mic_strip.hpp"
 #include "mic_view.hpp"
 #include "output_table.hpp"
+#include "partial_bars.hpp"
+#include "partial_map.hpp"
+#include "pitch_chart.hpp"
+#include "tuning_strip.hpp"
 
 namespace bdsm::plugin::piano {
 
@@ -61,11 +77,13 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   /// What it shows.
   enum class Sheet : std::uint8_t {
     arrangement,  ///< the piano and its microphones
+    strings,      ///< their tuning, and what each partial does
     parameters    ///< the list of all parameters
   };
+  static constexpr int kSheets = 3;  ///< how many there are
 
   /// All of it for this processor, with the first look done and the timer begun.
-  explicit PianoEditor(GrandProcessor& processor);
+  explicit PianoEditor(GrandProcessor& piano);
   /// The timer stops; the processor keeps everything.
   ~PianoEditor() override;
   PianoEditor(const PianoEditor&) = delete;
@@ -84,6 +102,12 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   [[nodiscard]] OutputTable& outputs() noexcept { return outputs_; }
   /// The row of keys, for tests.
   [[nodiscard]] KeyRow& keys() noexcept { return keys_; }
+  /// The map of the partials, for tests.
+  [[nodiscard]] PartialMap& map() noexcept { return map_; }
+  /// One key's, for tests.
+  [[nodiscard]] PartialBars& bars() noexcept { return bars_; }
+  /// What every partial held at the last look at the strings [J], for tests.
+  [[nodiscard]] const PartialTable& energies() const noexcept { return energies_; }
 
   void paint(juce::Graphics& g) override;               ///< the frame and all words
   void resized() override;                              ///< the overview's picture
@@ -109,9 +133,13 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   void make_top();
   /// The table, and what stands under it.
   void make_table();
-  /// The parts of the first sheet.
+  /// The charts of the strings, and their tuning.
+  void make_strings();
+  /// look(), for the second sheet.
+  void look_at_strings();
+  /// f(component, its sheet), for every part that stands on one sheet only.
   template <class F>
-  void each_of_arrangement(F&& f);
+  void each_part(F&& f);
 
   GrandProcessor& processor_;         ///< whose window it is
   Look look_;                         ///< goes last: the controls use it
@@ -120,7 +148,7 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   bool untold_ = false;               ///< a hand has changed something that tell_host() has not told yet
   Sheet sheet_ = Sheet::arrangement;  ///< show_sheet()'s
 
-  std::array<juce::TextButton, 2> sheets_;                         ///< in Sheet's order
+  std::array<juce::TextButton, kSheets> sheets_;                   ///< in Sheet's order
   std::array<juce::TextButton, 2> styles_;                         ///< in Style's
   juce::ComboBox board_;                                           ///< the soundboard
   juce::Slider output_;                                            ///< the output's level
@@ -136,6 +164,12 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   OutputTable outputs_;                                                  ///< which one goes where
   juce::TextButton room_{"more of the room"};                            ///< MicView::zoom()
   KeyRow keys_;                                                          ///< to play with the mouse
+  PartialMap map_;                                                       ///< every partial of every key
+  PitchChart chart_;                                                     ///< every key's pitch
+  TuningStrip tuning_;                                                   ///< the tuning's controls
+  PartialBars bars_;                                                     ///< one key's partials
+  PartialTable energies_{};                                              ///< energies()
+  LevelScale scale_;                                                     ///< how bright they are
   std::unique_ptr<juce::AudioProcessorEditor> list_;  ///< all parameters; made when asked for
 };
 

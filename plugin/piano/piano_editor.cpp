@@ -37,8 +37,17 @@ constexpr int kPairHigh = kPairHead + 2 * MicStrip::kHeight + kPairGap;
 const Box kOutputs{kTable, 426, OutputTable::kWidth, OutputTable::kHeight};  // the outputs' wiring
 const Box kTitle{kTable, 702, MicStrip::kWidth, 130};                        // the title block
 const Box kNotes{kTable, 596, MicStrip::kWidth, 98};                         // the notes over it
-const Box kList{32, 84, 780, 668};                                           // all parameters
-constexpr int kRow = 22;                                                     // a control's height
+const Box kMap{32, 80, 780, 436};                                            // the second sheet: partials,
+const Box kChart{32, 524, 780, 232};                                         // pitches, both over the keys,
+const Box kTuning{kTable, kTableTop, TuningStrip::kWidth, TuningStrip::kHeight};  // the tuning's controls
+const Box kBars{kTable, 386, PartialBars::kWidth, PartialBars::kHeight};          // and one key's partials
+const Box kList{32, 84, 780, 668};                                                // all parameters
+constexpr int kRow = 22;                                                          // a control's height
+constexpr double kDrawnRateHz = 48000.0;  // whose partials the map draws: at 44.1 kHz it has the same [Hz]
+
+/// What the sheets show, for the title block.
+constexpr std::array<const char*, PianoEditor::kSheets> kTitles{"general arrangement, microphones",
+                                                                "strings and tuning", "all parameters"};
 
 /// The ways to count the travel times as the menu has them, in MicTravel's order: "distance delay: ...". (A
 /// project keeps shorter names, kMicTravelNames, which never change.)
@@ -52,6 +61,14 @@ constexpr std::array<const char*, 5> kHints{
     "the ring around a microphone is where it is heard already",
     "the mouse\xe2\x80\x99s wheel shows more of the room, or less"};
 
+/// And the second one.
+constexpr std::array<const char*, 5> kStringHints{
+    "a mark is one partial of a key, over that key and as high as its pitch",
+    "its level is the energy that the key\xe2\x80\x99s strings have in it, as the piano computes them",
+    "the bars are the last key\xe2\x80\x99s, or those of the key under the mouse in the chart",
+    "a new tuning is heard after half a second to two",
+    "the tuning belongs to the project; a host saves it but does not automate it"};
+
 /// Where the line over pair `p` of the strips begins.
 constexpr int pair_top(int p) noexcept { return kFirstPair + p * kPairHigh; }
 
@@ -63,16 +80,19 @@ constexpr int pair_top(int p) noexcept { return kFirstPair + p * kPairHigh; }
 
 /// Everything is there from the start, but for the list. The controls have made themselves in JUCE's own look
 /// by then: so at the end all of them hear of this one.
-PianoEditor::PianoEditor(GrandProcessor& processor)
-    : juce::AudioProcessorEditor(processor),
-      processor_(processor),
-      look_(processor.style()),
+PianoEditor::PianoEditor(GrandProcessor& piano)
+    : juce::AudioProcessorEditor(piano),
+      processor_(piano),
+      look_(piano.style()),
       tips_(this),
       view_([this](const MicSetup& s) { give(s); },
             [this](output::Vec3 place) { return processor_.allowed(place); },
             [this](int mic) { choose(mic); }),
       outputs_([this](const MicSetup& s) { give(s); }),
-      keys_(processor, processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
+      keys_(piano, piano.wrapperType == juce::AudioProcessor::wrapperType_Standalone),
+      map_(keys_.middles(), partial_pitches(engine::GrandPiano::standard_piano(kDrawnRateHz))),
+      chart_(keys_.middles()),
+      tuning_(piano) {
   setLookAndFeel(&look_);
   setOpaque(true);
   setWantsKeyboardFocus(keys_.letters());
@@ -80,13 +100,15 @@ PianoEditor::PianoEditor(GrandProcessor& processor)
   addAndMakeVisible(view_);
   make_table();
   addAndMakeVisible(keys_);
+  make_strings();
 
   setSize(kWidth, kHeight);
-  show(processor.mics());
+  show(piano.mics());
   choose(0);
+  show_sheet(Sheet::arrangement);
   look();
   view_.fit();
-  wear(processor.style());
+  wear(piano.style());
   startTimerHz(kLooksPerS);
 }
 
@@ -97,18 +119,26 @@ PianoEditor::~PianoEditor() {
   setLookAndFeel(nullptr);
 }
 
-/// Two switches of two buttons each, and two of the host's parameters. JUCE clicks both buttons of a switch,
-/// the one that goes off first.
+/// Two switches of some buttons each, and two of the host's parameters. When one button of a switch is
+/// clicked JUCE clicks the one that goes off too, and first.
 void PianoEditor::make_top() {
-  constexpr std::array<const char*, 2> kSheets{"sheet 1   arrangement and microphones",
-                                               "sheet 2   all parameters"};
+  constexpr std::array<const char*, kSheets> kNames{
+      "sheet 1   arrangement and microphones", "sheet 2   strings and tuning", "sheet 3   all parameters"};
   constexpr std::array<const char*, 2> kStyles{"blueprint", "paper"};
-  for (std::size_t i = 0; i < 2; ++i) {
-    sheets_[i].setButtonText(kSheets[i]);
+  const auto one_of = [this](juce::TextButton& button, const char* name, int group) {
+    button.setButtonText(name);
+    button.setClickingTogglesState(true);
+    button.setRadioGroupId(group);
+    addAndMakeVisible(button);
+  };
+  for (std::size_t i = 0; i < sheets_.size(); ++i) {
+    one_of(sheets_[i], kNames[i], 1);
     sheets_[i].onClick = [this, i] {
       if (sheets_[i].getToggleState()) show_sheet(static_cast<Sheet>(i));
     };
-    styles_[i].setButtonText(kStyles[i]);
+  }
+  for (std::size_t i = 0; i < styles_.size(); ++i) {
+    one_of(styles_[i], kStyles[i], 2);
     styles_[i].setTooltip("How the drawing looks. The project keeps it");
     styles_[i].onClick = [this, i] {
       if (!styles_[i].getToggleState()) return;
@@ -116,13 +146,7 @@ void PianoEditor::make_top() {
       wear(static_cast<Style>(i));
       untold_ = true;
     };
-    for (auto* const pair : {&sheets_, &styles_}) {
-      (*pair)[i].setClickingTogglesState(true);
-      (*pair)[i].setRadioGroupId(pair == &sheets_ ? 1 : 2);
-      addAndMakeVisible((*pair)[i]);
-    }
   }
-  sheets_[0].setToggleState(true, juce::dontSendNotification);
 
   if (juce::RangedAudioParameter* const p = processor_.host_param("soundboard"); p != nullptr) {
     board_.addItemList(p->getAllValueStrings(), 1);
@@ -187,6 +211,12 @@ void PianoEditor::make_table() {
   };
   addAndMakeVisible(even_);
   addAndMakeVisible(outputs_);
+}
+
+/// They are seen when their sheet is.
+void PianoEditor::make_strings() {
+  for (juce::Component* const c : std::initializer_list<juce::Component*>{&map_, &chart_, &tuning_, &bars_})
+    addChildComponent(*c);
 }
 
 // ===========================================================================================================
@@ -260,6 +290,7 @@ void PianoEditor::look() {
                  juce::dontSendNotification);
   plays_.setColour(juce::Label::textColourId, color_of(*this, plays ? Ink::soft : Ink::text));
   keys_.look();
+  if (sheet_ == Sheet::strings) look_at_strings();
   tell_host();
   // Letters go nowhere while the window is in front but none of its parts has the focus.
   if (keys_.letters() && isShowing()) {
@@ -270,27 +301,45 @@ void PianoEditor::look() {
   }
 }
 
-/// f(component) for everything that the second sheet doesn't have.
+/// The audio thread is asked at every look, and answers fifteen times a second. The bars are those of the key
+/// under the mouse, or else of the one that was played last.
+void PianoEditor::look_at_strings() {
+  tuning_.look();
+  const KeyCents cents = processor_.cents();
+  chart_.show(cents);
+  map_.tune(cents);
+  processor_.look_at_partials(energies_);
+  scale_.follow(energies_, 1.0F / kLooksPerS);
+  map_.show(energies_, scale_);
+  const int key = map_.pointed().value_or(keys_.last());
+  const auto k = static_cast<std::size_t>(key);
+  bars_.show(key, map_.pitches()[k], energies_[k], scale_);
+}
+
+/// The top row and the keys are on every sheet, and no part of any.
 template <class F>
-void PianoEditor::each_of_arrangement(F&& f) {
-  f(view_), f(travel_), f(even_), f(outputs_), f(room_);
-  for (const auto& strip : strips_) f(*strip);
-  for (juce::ToggleButton& link : linked_) f(link);
+void PianoEditor::each_part(F&& f) {
+  for (juce::Component* const c :
+       std::initializer_list<juce::Component*>{&view_, &travel_, &even_, &outputs_, &room_})
+    f(*c, Sheet::arrangement);
+  for (const auto& strip : strips_) f(*strip, Sheet::arrangement);
+  for (juce::ToggleButton& link : linked_) f(link, Sheet::arrangement);
+  for (juce::Component* const c : std::initializer_list<juce::Component*>{&map_, &chart_, &tuning_, &bars_})
+    f(*c, Sheet::strings);
+  if (list_ != nullptr) f(*list_, Sheet::parameters);
 }
 
 /// The list is another editor of JUCE's, a child of this one.
 void PianoEditor::show_sheet(Sheet sheet) {
   sheet_ = sheet;
   sheets_[static_cast<std::size_t>(sheet)].setToggleState(true, juce::dontSendNotification);
-  const bool list = sheet == Sheet::parameters;
-  if (list && list_ == nullptr) {
+  if (sheet == Sheet::parameters && list_ == nullptr) {
     list_ = std::make_unique<juce::GenericAudioProcessorEditor>(processor);
     addChildComponent(*list_);
     list_->setBounds(kList);
     list_->sendLookAndFeelChange();
   }
-  if (list_ != nullptr) list_->setVisible(list);
-  each_of_arrangement([list](juce::Component& c) { c.setVisible(!list); });
+  each_part([sheet](juce::Component& c, Sheet of) { c.setVisible(of == sheet); });
   repaint();
 }
 
@@ -325,10 +374,10 @@ void PianoEditor::paint(juce::Graphics& g) {
   pen.words("soundboard", board_.getBounds().translated(-76, 0).withWidth(70).toFloat(), Where::centredRight,
             pen[Ink::soft], 12.0F);
 
-  const bool first = sheet_ == Sheet::arrangement;
-  paint_title(pen, kTitle.toFloat(), view_.piano(),
-              first ? "general arrangement, microphones" : "all parameters", first ? 1 : 2, 2);
-  if (!first) return;
+  const auto sheet = static_cast<std::size_t>(sheet_);
+  paint_title(pen, kTitle.toFloat(), view_.piano(), kTitles[sheet], static_cast<int>(sheet) + 1, kSheets);
+  if (sheet_ == Sheet::strings) paint_notes(pen, kNotes.toFloat(), kStringHints);
+  if (sheet_ != Sheet::arrangement) return;
   paint_notes(pen, kNotes.toFloat(), kHints);
 
   // The table's title and head.
@@ -352,9 +401,11 @@ void PianoEditor::paint(juce::Graphics& g) {
 
 /// As the overview draws it. The window has one size.
 void PianoEditor::resized() {
-  sheets_[0].setBounds(176, 28, 226, kRow), sheets_[1].setBounds(402, 28, 150, kRow);
+  sheets_[0].setBounds(176, 28, 226, kRow), sheets_[1].setBounds(402, 28, 164, kRow);
+  sheets_[2].setBounds(566, 28, 142, kRow);
   sheets_[0].setConnectedEdges(juce::Button::ConnectedOnRight);
-  sheets_[1].setConnectedEdges(juce::Button::ConnectedOnLeft);
+  sheets_[1].setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
+  sheets_[2].setConnectedEdges(juce::Button::ConnectedOnLeft);
   styles_[0].setBounds(720, 28, 74, kRow), styles_[1].setBounds(794, 28, 62, kRow);
   board_.setBounds(970, 28, 116, kRow);
   output_.setBounds(1108, 28, 160, kRow);
@@ -372,6 +423,7 @@ void PianoEditor::resized() {
   travel_.setBounds(kTable, under, 236, kRow);
   even_.setBounds(kTable + 262, under, 180, kRow);
   outputs_.setBounds(kOutputs);
+  map_.setBounds(kMap), chart_.setBounds(kChart), tuning_.setBounds(kTuning), bars_.setBounds(kBars);
   if (list_ != nullptr) list_->setBounds(kList);
 }
 

@@ -82,10 +82,11 @@
 // microphones) and a part of its project that no host parameter holds. engine_goes() and engine_comes() stand
 // round a prepare, so that such threads can leave the engine and come back; on_look() is the timer's, for
 // whatever such a prepare had to leave undone; add_to_state() and take_from_state() are its share of a
-// project, and wants_prepare() says when a part of that is something the engine is built from.
-// between_prepares() is for whoever wants to tell the engine something off the audio thread, such as an
-// editor or a thread of the plug-in's own: it never waits for a prepare that is under way, only a moment for
-// somebody else who has a word with the engine. between_blocks() keeps the audio thread out as well.
+// project, and wants_prepare() says when a part of that is something the engine is built from. on_block_end()
+// is the audio thread's look at the engine after each block, for a window. between_prepares() is for whoever
+// wants to tell the engine something off the audio thread, such as an editor or a thread of the plug-in's
+// own: it never waits for a prepare that is under way, only a moment for somebody else who has a word with
+// the engine. between_blocks() keeps the audio thread out as well.
 //
 // One lock, and nobody waits for JUCE's. The timer's lock, below, has the prepares, the releases and the
 // looks of the timer come one after the other. JUCE's wrappers hold another one round every block, and the
@@ -297,6 +298,10 @@ class EngineProcessor : public juce::AudioProcessor {
   /// (the overview's "What the instrument is built from"). Asked where those are looked at, under the timer's
   /// lock.
   [[nodiscard]] virtual bool wants_prepare() { return false; }
+  /// On the audio thread, once the engine has played all `samples` of a block and before anybody measures how
+  /// long it took: a look at the engine, for a window. It is a part of the block: it neither allocates nor
+  /// waits, and what it takes the block takes longer.
+  virtual void on_block_end(int /*samples*/) noexcept {}
   /// What the project keeps besides the parameters, added to a state that is being saved. Any thread, while
   /// blocks run.
   virtual void add_to_state(juce::DynamicObject& /*state*/) const {}
