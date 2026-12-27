@@ -60,15 +60,22 @@ the next block.
 
 How much is enough
 ------------------
-`needed` works this out for free strings, tuned as they are. Dampers and other tunings change it. In
-the research of 26 December 2026 the most that any state asked for was 1.75 times what free strings
-in the standard tuning do (dampers up and down, tuned a semitone down to a semitone up, two boards).
-So a table is given twice as much (`SPARE`).
+What a table asks for is partly chance. Nearly all of it comes from 21 to 22.5 kHz, where the
+strings' ends and the board's spring swing against each other and the loop turns a few points'
+errors up. There, a dozen roundings of tables that differ by a millionth asked for 4.4e-5 to 9.4e-5
+(the Steinway B's first board, 27 December 2026). So `needed` takes the largest of `ROUNDINGS`.
+
+It does so for free strings, tuned as they are. Dampers and other tunings make other tables: in the
+research of 26 December 2026 none of them, dampers up and down, a semitone down to a semitone up,
+asked for more than 8.4e-5 on that board. So a table is given half as much again (`SPARE`). Whoever
+closes a loop can ask `needed` for his own strings. The resistance itself costs little: with 2e-4 in
+place of 1e-4 the median error of the decay times below 8 kHz goes from 0.10 to 0.18 percent.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +87,8 @@ from bdsmtools.blocks.design import BlockBoard, Draft, groups_of_rows
 from bdsmtools.blocks.stepped import steps
 from bdsmtools.fem.live_board import AXES, LOWEST_NOTE
 
-SPARE = 2.0  # by how much the points' resistance exceeds what free strings ask for
+SPARE = 1.5  # by how much the points' resistance exceeds what free strings ask for
+ROUNDINGS = 5  # how many ways to round the closed loop are looked at
 LEAST_SHARE = 5e-5  # no table has less at the points
 # The partial that the core adds to every string, so that its touches give enough (ADR-0016): never
 # higher than this part of the sample rate, and 60 dB down in 2 ms (kAddedMaxShare, kAddedDecay).
@@ -263,17 +271,22 @@ def error_norm(h: np.ndarray, error: np.ndarray, u: np.ndarray) -> float:
     return float(found[0])
 
 
-def rounding_error(G: np.ndarray) -> np.ndarray:
-    """(2 K, P, P) what is wrong with the table when its 33 spectra are kept in single precision."""
+def rounding_errors(G: np.ndarray) -> Iterator[np.ndarray]:
+    """(2 K, P, P) what is wrong with the table when its 33 spectra are kept in single precision:
+    as they are, and then, as other samples of the same chance, moved by about a millionth."""
     F = np.fft.rfft(G, 2 * K, axis=0)
-    return np.fft.irfft(F.astype(np.complex64).astype(complex) - F, 2 * K, axis=0)
+    rng = np.random.default_rng(1)  # so that two runs say the same
+    for i in range(ROUNDINGS):
+        by = rng.normal(size=F.shape) if i > 0 else np.zeros(F.shape)
+        exact = F * (1.0 + 1e-6 * (by + by.transpose(0, 2, 1)))  # as symmetric as the table
+        yield np.fft.irfft(exact.astype(np.complex64).astype(complex) - exact, 2 * K, axis=0)
 
 
 def needed(board: BlockBoard, note: np.ndarray, z: np.ndarray) -> float:
     """The least share of resistance at the points that covers the rounding of the closed loop with
-    strings that answer by z (`answers_of_strings`)."""
+    strings that answer by z (`answers_of_strings`), for the worst of its roundings."""
     G, u = closed_loop(board.lags, through_own_springs(board, note, z))
-    return COVER * error_norm(board.lags, rounding_error(G), u)
+    return COVER * max(error_norm(board.lags, error, u) for error in rounding_errors(G))
 
 
 def finished(draft: Draft, note: np.ndarray, z: np.ndarray, share: float | None) -> BlockBoard:

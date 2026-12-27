@@ -10,11 +10,11 @@
 """Makes the table with which the engine can play a full soundboard live.
 
     uv run python -m bdsmtools.blocks.make WHOLE.bdsmt [--fs 48000] [--springs key]
-        [--points 20,20,76,84] [--scene SCENE.json] [--processes 1] [--every 1] [--unchecked]
+        [--points 20,20,76,84] [--scene SCENE.json] [--processes 1] [--unchecked]
 
 It works two minutes on the numbers and two on the limits, and then proves every mode, which takes a
-quarter of an hour on one core. `--processes` spreads the proof over several; `--every 20` looks
-only at every twentieth mode, for a trial. The table is written beside the whole board's.
+quarter of an hour on one core; `--processes` spreads the proof over several. The table is written
+beside the whole board's. `--unchecked` leaves out the limits and the proof, for a trial.
 
 A board is stepped differently at every sample rate, so there is one table for each. `--springs row`
 is for the glued plate of ADR-0004, whose bridges do not give way under a single string; a board
@@ -110,7 +110,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--springs", choices=("key", "row"), default=Spec.springs, help="see overview")
     ap.add_argument("--points", type=_points, default=Spec.points, help="see overview")
     ap.add_argument("--scene", type=Path, help="the piano's scene, if it is not the default one")
-    ap.add_argument("--every", type=int, default=1, help="prove only every n-th mode")
     ap.add_argument("--processes", type=int, default=1, help="how many cores the proof may use")
     ap.add_argument("--unchecked", action="store_true", help="write it without check and proof")
     ap.add_argument("--again", action="store_true", help="make it even if it is there")
@@ -131,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.unchecked:
         steps, table = check.compare(whole, made.table, piano)
         say(check.as_text(steps, table))
-        proof = proved(made, a.every, a.processes)
+        proof = proved(made, processes=a.processes)
         say(proof)
         faults = [str(v) for v in steps if not v.passed] + proof.faults
         if faults:

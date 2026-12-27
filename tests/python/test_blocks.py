@@ -424,11 +424,10 @@ def test_the_rounding_norm_is_the_largest_singular_value() -> None:
 
 
 def test_the_resistance_covers_what_the_loop_asks_for(made: make.Made, whole: ModeTable) -> None:
-    """The share that was chosen is twice what the free strings ask for, or the least there is; one
-    that is too small is refused."""
+    """The share that was chosen is half as much again as the free strings ask for, or the least
+    there is; one that is too small is refused."""
     said = made.said
-    assert said["loop_asks"] <= said["share"]
-    assert said["share"] >= min(closing.LEAST_SHARE, 2.0 * said["loop_asks"])
+    assert said["share"] >= max(closing.LEAST_SHARE, 0.99 * closing.SPARE * said["loop_asks"])
     s = stepped_board(whole, FS)
     strings = (whole["string.note"], whole["string.bridge"], whole["string.arc_m"])
     draft = make_draft(s, *strings, dataclasses.replace(SPEC, springs="row"))
@@ -506,6 +505,7 @@ def test_the_proof_finds_what_is_wrong(made: make.Made) -> None:
     each found."""
     whole = make.proved(made, every=10)
     assert whole.faults == [] and whole.looked_at == math.ceil(made.board.modes / 10)
+    assert "has to look at every mode" in str(whole)
     note, b = made.table["string.note"], made.board
 
     def faults(board: BlockBoard) -> list[str]:
@@ -540,10 +540,12 @@ def test_the_command_writes_only_what_holds(
     board's, under a name that says its rate, and a second call finds it there."""
     source = tmp_path / "small.bdsmt"
     mode_table.write(source, whole)
-    ask = [str(source), "--points", "4,4,12,12", "--every", "100"]
+    ask = [str(source), "--points", "4,4,12,12"]
     held = limits.Verdict("a limit", "%", (1.0,), (2.0,))
     missed = limits.Verdict("a limit", "%", (3.0,), (2.0,))
     monkeypatch.setattr(make, "make", lambda *_: made)  # it takes some seconds
+    few = make.proved(made, every=50)
+    monkeypatch.setattr(make, "proved", lambda *_, **__: few)
     monkeypatch.setattr(check, "compare", lambda *_: ([missed], [held]))
     assert make.main(ask) == 1
     assert "not written" in capsys.readouterr().out

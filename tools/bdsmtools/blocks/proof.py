@@ -73,7 +73,8 @@ Case = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, 
 class Proof:
     """What was found, in the order of the overview."""
 
-    looked_at: int  # modes
+    modes: int  # of the board
+    looked_at: int  # how many of them; a proof looks at all
     failed: list[int]  # the numbers of those that could give energy
     least_pivot: float  # over all of them; more than 0
     spring_pivot: float
@@ -104,7 +105,7 @@ class Proof:
     def __str__(self) -> str:
         """The report."""
         lines = [
-            f"{self.looked_at} modes, the least pivot {self.least_pivot:.1e}; "
+            f"{self.looked_at} of {self.modes} modes, the least pivot {self.least_pivot:.1e}; "
             f"the spring's step {self.spring_pivot:.1e} (more than 0)",
             *(
                 f"{k}: least eigenvalue over the largest {v:.1e} (limit {MOST_NEGATIVE:g})"
@@ -114,8 +115,11 @@ class Proof:
             f"points, there is {self.there:.2g}",
             f"the points' matrices are off by {self.off:.1e} (limit {MOST_OFF:g})",
         ]
-        faults = self.faults
-        return "\n".join([*lines, *(faults or ["no music can draw energy from this board"])])
+        if self.faults:
+            return "\n".join([*lines, *self.faults])
+        if self.looked_at < self.modes:
+            return "\n".join([*lines, "no fault found; a proof has to look at every mode"])
+        return "\n".join([*lines, "no music can draw energy from this board"])
 
 
 # ==================================================================================================
@@ -224,6 +228,7 @@ def prove(
         board.rate_hz,
     )
     return Proof(
+        modes=board.modes,
         looked_at=len(least),
         failed=[first + i * every for i, x in enumerate(least) if not x > 0.0],
         least_pivot=min(least, default=1.0),
