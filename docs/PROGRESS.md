@@ -211,6 +211,29 @@ The air around the Steinway B is solved to its end: 423 frequencies up to 4.7 kH
 **A sentence put right:** section 13.5 said that the sound leaves the filters 1.7 ms after the string at the earliest. That is the front of the sound. The first sample leaves them after 1.5 ms, as section 4 has it: 72 samples at 48 kHz. Played with the real files, the front comes 8 samples later, and only a ten-thousandth of the energy comes before it.
 
 **Next:** the concert grand's air, all 423 frequencies again for its own outline. It takes about a day while the Mac is quiet, and two to three beside other work.
+### A scene plays the piano's own computed soundboard, full or live (ADR-0012, section 8) — PR #129
+
+    { "schema": "bdsm-scene/2", "name": "...", "assembly": { "type": "piano", "board": { "model": "live" } } }
+
+or `bdsmrender scene.json --board live`, which takes the place of whatever the scene says. The first render makes the live board's table
+from the full board's, holds it against that one with the strings of the scene's piano, and keeps it beside it. Then the engine plays the
+live board written out for every string, so what one hears and measures here is what the plug-in will play. It takes half the full board's
+time.
+
+*Which computed board* the key `body` says. `"own"`, the default, is the piano's own: for the Steinway B the one with crown and steel that
+you chose on 27 December (the entry below). Its numbers are the model's, so a scene that gives a plate's sizes or microphones with it is
+refused by name. `"plate"` is the board of ADR-0004. The own board's table takes hours, and a render never makes it: it looks in
+`tables/generated` for the one of today's numbers, whole and with its air, and says how to make it if there is none. A live board of the
+plate that misses one of ADR-0012's limits is refused by name. That of the own board holds 10 of 18; it is played as a first version, and
+the render that makes it prints which ones it misses. On music it is as loud as the whole board within 0.2 dB up to 8 kHz, and the
+difference of the two lies 34 dB below the music (ADR-0012, section 9).
+
+**Status:** built. The simple board stays what a scene gets that names none, under its old name `"standin"`: the own board's table is no
+part of the repository (50 MB).
+
+**Tests:** a scene on the live board made, kept, refused and played again to the bit; the piano's own board found, or not taken when it is
+of older numbers, of an older tool, cut off or without air; the option of the command line; the fields that a computed board would leave
+without effect.
 
 ### The Steinway B's soundboard gets a crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7; your decision of 27 December) — PR #122
 
