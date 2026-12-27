@@ -351,9 +351,11 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
 #endif
     over = true;
   });
-  while (!over) {  // what JUCE's timer does in a host
-    (void)proc->watch_threads();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // What JUCE's timer does in a host: it looks often until the plug-in has seen who calls it, then less so.
+  // Until then the workers join no block (worker_pool.hpp), and a chord in the very first ones is late.
+  while (!over) {
+    const bool seen = proc->watch_threads();
+    std::this_thread::sleep_for(std::chrono::milliseconds(seen ? 100 : 20));
   }
   host.wait();
   for (const auto& t : tracks) t->stop();
