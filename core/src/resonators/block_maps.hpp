@@ -1,8 +1,9 @@
 #pragma once
 // -- Resonators / block maps: one step of a partial with 32 digits, for the makers of block tables ----------
 // OBJECT:    the map of a partial's small step from the bank's own coefficients; the small number by which a
-//            slow partial's recursion goes; and the columns of a partial in the table that block_kernels.hpp
-//            runs, whatever kind of partial it is.
+//            slow partial's recursion goes, and which chunks go so; a whole sample of a free string's partial
+//            as its row sees it; and the columns of a partial in the table that block_kernels.hpp runs,
+//            whatever kind of partial it is.
 // INVARIANT: all are the exact numbers of the stored doubles, to 32 digits, and a table's rounded once.
 // ENFORCED:  test: test_block_strings.cpp ("the tables are the exact numbers rounded once") and
 //            test_block_dampers.cpp, whose reference steps the partials without these maps.
@@ -15,6 +16,7 @@
 
 #include "bdsm/la/dd.hpp"
 #include "bdsm/resonators/block_kernels.hpp"
+#include "bdsm/resonators/block_partials.hpp"
 
 namespace bdsm::la {
 
@@ -38,6 +40,52 @@ namespace bdsm::la {
 }  // namespace bdsm::la
 
 namespace bdsm {
+
+/// The small step of partial i of a string.
+[[nodiscard]] inline la::Dd2x2 small_step(const BlockSource& s, std::size_t i) noexcept {
+  return la::small_step(s.c_q[i], s.delta[i], s.half);
+}
+
+/// How many chunks of a string of `partials` partials go by differences, if partial i goes by the map
+/// map_of(i): all up to the last one with a partial that this map turns by less than kSlowAngle.
+template <class MapOf>
+[[nodiscard]] int slow_chunks(std::size_t partials, MapOf&& map_of) noexcept {
+  std::size_t slow = 0;
+  for (std::size_t i = 0; i < partials; ++i)
+    if (la::by_difference(map_of(i)).hi < kSlowAngle * kSlowAngle) slow = i / kBlockLanes + 1;
+  return static_cast<int>(slow);
+}
+
+/// A sample of a free string's partial, as the string's row sees it (block_tables.hpp): x+ = map x + (bq, bv)
+/// d, with d the change of the row's speed in the sample, and a push of (gq, gv) x on the row.
+struct SampleStep {
+  la::Dd2x2 map;  ///< A, the small step taken K times
+  la::Dd bq;      ///< what a move of one leaves in the place [s]
+  la::Dd bv;      ///< and in the speed
+  la::Dd gq;      ///< what a place of one pushes [N/m]
+  la::Dd gv;      ///< and a speed of one [kg/s]
+};
+/// The sample of partial i of a string.
+[[nodiscard]] inline SampleStep sample_step(const BlockSource& s, std::size_t i) noexcept {
+  using la::Dd;
+  const Dd one = 1.0;
+  const Dd w = s.weight;
+  const Dd T = s.sample;
+  const Dd M = s.end[i];
+  SampleStep x;
+  x.map = la::power(small_step(s, i), s.steps);
+  if (s.steps == 1) {
+    x.bv = -(w * M * Dd(s.y0[i]) / T);  // as the engine's string has it, through the bank's y0
+    x.bq = x.bv * Dd(s.half);
+  } else {
+    const Dd half_share = Dd(0.5) * w * M / Dd(s.mass[i]);
+    x.bq = -(half_share * x.map.qv);
+    x.bv = -(half_share * (one + x.map.vv));
+  }
+  x.gq = w * M / T * x.map.vq;
+  x.gv = w * M / T * (x.map.vv - one);
+  return x;
+}
 
 /// Writes the coefficients of the partial in place i of a block table (all but its state), and adds its part
 /// of the string's answers to the row's moves, h(r) for r = 1 .. B - 1, to answers[r]. In a sample its state
