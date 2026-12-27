@@ -102,16 +102,16 @@ std::string GrandProcessor::read_board() {
 #endif
 }
 
-/// Beside the settings' file, unless somebody says otherwise. A path that is none finds nothing, which the
-/// log then says.
+/// The bundle's if it has one, else the one beside the settings' file, unless somebody says otherwise. A path
+/// that is none finds nothing, which the log then says.
 juce::File GrandProcessor::mic_folder() const {
   if (mic_folder_ != juce::File()) return mic_folder_;
   if (const std::string path = environment("_MIC_FILES");
       !path.empty() && juce::File::isAbsolutePath(to_juce(path)))
     return juce::File(to_juce(path));
-#if defined(BDSM_PIANO_MIC_DIR)
-  if (const juce::File built_in(BDSM_PIANO_MIC_DIR); built_in.isDirectory()) return built_in;
-#endif
+  // In a plug-in the "executable" is the plug-in's own program, not the host's.
+  const juce::File code = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+  if (const juce::File ours = mic_folder_in_bundle(code); ours.isDirectory()) return ours;
   return settings_path().getSiblingFile(kMicFolder);
 }
 
