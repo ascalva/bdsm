@@ -140,6 +140,11 @@ class Board(abc.ABC):
         """For each microphone the pressure that each mode makes there under a unit force, for 1 kg
         and before the weights: (frequencies, modes) [Pa/N]."""
 
+    def heard_beside(self, rows: np.ndarray, omega: np.ndarray) -> np.ndarray | float:
+        """The pressure that a unit force on each of these rows makes at each microphone beside the
+        modes: (microphones, rows) [Pa/N]. omega: one frequency for every row, or one for all."""
+        return 0.0
+
     def mobility(self, rows: np.ndarray, omega: float) -> np.ndarray:
         """Y between these rows at one frequency."""
         g = self.weight[rows]
@@ -149,8 +154,11 @@ class Board(abc.ABC):
     def sound(self, rows: np.ndarray, omega: float) -> np.ndarray:
         """The pressure at each microphone for a unit force at each row [Pa/N]; no rows for a board
         without microphones."""
-        heard = self.heard(np.array([omega]))
-        return np.concatenate(heard) @ self.weight[rows].T if heard else np.zeros((0, len(rows)))
+        at = np.array([omega])
+        heard = self.heard(at)
+        if not heard:
+            return np.zeros((0, len(rows)))
+        return np.concatenate(heard) @ self.weight[rows].T + self.heard_beside(rows, at)
 
 
 @dataclass(frozen=True)
@@ -471,8 +479,11 @@ def levels(p: Partials, full: Board, live: Board) -> dict[str, np.ndarray]:
         each = []
         for a in range(0, len(first), 256):  # 256 partials at a time, for the memory
             q = slice(a, a + 256)
-            weight = [board.weight[axis * strings + p.string[first[q]]] for axis in range(AXES)]
-            sent = [[(h * w).sum(axis=1) for h in board.heard(omega[q])] for w in weight]
+            heard, sent = board.heard(omega[q]), []
+            for axis in range(AXES):
+                rows = axis * strings + p.string[first[q]]
+                modes = [(h * board.weight[rows]).sum(axis=1) for h in heard]
+                sent.append(np.reshape(modes, (-1, len(rows))) + board.heard_beside(rows, omega[q]))
             each.append(np.abs(np.array(sent)) ** 2)  # axis, microphone, partial
         power.append(np.concatenate(each, axis=2))
     # Thirds of an octave around 125 Hz times a power of 2^(1/3).
