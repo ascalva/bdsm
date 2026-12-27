@@ -27,7 +27,8 @@ constexpr double kPi = 3.14159265358979323846;
 // bumps and smaller shares made no table noticeably better.
 
 /// The largest cell in each band [m]: a third of the shortest wave in the air in the lowest one, half of it
-/// in the highest, where many arrivals share a cell's error.
+/// in the highest, where many arrivals share a cell's error. A board that moves in waves shorter than the
+/// air's needs smaller ones: a cell for each half wave, and one more.
 constexpr std::array<double, MicBand::kBands> kCell{0.026, 0.0165, 0.0125};
 /// Cells that a row may have: lengths that the sums over sines have.
 constexpr std::array<int, 7> kCells{64, 96, 128, 192, 256, 384, 512};
@@ -154,13 +155,19 @@ struct MicBand::Shape {
     }
     length = at_least(kLengths, kBeside * frequencies);
     const double cell = kCell[static_cast<std::size_t>(number)] * 1.02;  // a hair more is no harm
-    nx = at_least(kCells, a.size.number(0) / cell), ny = at_least(kCells, a.size.number(1) / cell);
+    nx = at_least(kCells, std::max(a.size.number(0) / cell, most_i + 1.0));
+    ny = at_least(kCells, std::max(a.size.number(1) / cell, most_j + 1.0));
   }
   /// How many frequencies group g has.
   [[nodiscard]] int frequencies_of(int g) const noexcept {
     return std::min(kGroup, frequencies - g * kGroup);
   }
 };
+
+/// A band says its window first of all.
+bool MicBand::there(const ModeTable& file, int number) noexcept {
+  return array_of(file, number, "window_s").first != nullptr;
+}
 
 /// First each array by itself; then the long ones against the numbers that say how long they are; last
 /// whether the builder has a grid of cells and a length of history that fit the band.
@@ -177,7 +184,8 @@ const char* MicBand::missing(const ModeTable& file, int number) noexcept {
     return "window_s";
   if (!a.edge.is(4, 1)) return "edge_hz";
   if (!(a.edge.number(0) > 0.0 && a.edge.number(0) < a.edge.number(1) &&
-        a.edge.number(1) <= a.edge.number(2) && a.edge.number(2) < a.edge.number(3)))
+        a.edge.number(1) <= a.edge.number(2) && a.edge.number(2) < a.edge.number(3) &&
+        a.edge.number(3) <= kMicRate / 2.0))
     return "edge_hz";
   if (!a.first.is(1, 1) || !whole(a.first.number(0), 0.0, 1e6) || std::fmod(a.first.number(0), 2.0) != 0.0)
     return "first";
@@ -202,8 +210,11 @@ const char* MicBand::missing(const ModeTable& file, int number) noexcept {
   const auto tiles = static_cast<std::size_t>(a.patterns.number(0)) / Tiles8::kRows;
   if (a.answer.first == nullptr || a.answer.numbers || a.answer.size() != entries * tiles * Tiles8::kColumn)
     return "answer";
-  if (a.step.first == nullptr || !a.step.numbers || a.step.size() != entries) return "step";
-  if (a.power.first == nullptr || !a.power.numbers || a.power.size() != entries) return "power";
+  const auto numbers_are = [&](const TableArray& x) noexcept {
+    return x.first != nullptr && x.numbers && x.size() == entries && x.within(kMicMost);
+  };
+  if (!numbers_are(a.step)) return "step";
+  if (!numbers_are(a.power)) return "power";
   // 3. Whether the builder has a grid and a history for it.
   const Shape s(a, number);
   if (s.nx == 0 || s.ny == 0) return "board.size_m";
