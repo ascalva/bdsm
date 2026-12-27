@@ -147,8 +147,10 @@ class Board(abc.ABC):
         return y + self.beside(rows[:, None], rows, np.array(omega))
 
     def sound(self, rows: np.ndarray, omega: float) -> np.ndarray:
-        """The pressure at each microphone for a unit force at each row [Pa/N]."""
-        return np.concatenate(self.heard(np.array([omega]))) @ self.weight[rows].T
+        """The pressure at each microphone for a unit force at each row [Pa/N]; no rows for a board
+        without microphones."""
+        heard = self.heard(np.array([omega]))
+        return np.concatenate(heard) @ self.weight[rows].T if heard else np.zeros((0, len(rows)))
 
 
 @dataclass(frozen=True)

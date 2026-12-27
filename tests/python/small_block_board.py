@@ -15,7 +15,7 @@ points of each direction carry what the keys do exactly, but not how the strings
 So it is as good as a large board where these differ little, and the tests can hold it against the
 engine's own full board, made of the same whole table.
 
-The modes lie in two of the twelve bands only, for each band costs 6 kB: eleven from 40 to 840 Hz
+The modes lie in two of the twelve bands only, for each band costs 6 kB: eleven from 40 to 850 Hz
 and seven from 21.0 to 21.6 kHz, which only the table for 48 kHz has. Between them the board is a
 spring. The first band's narrow bands have eight patterns in time and the last one's six, so both
 kinds are in it, and neither number of modes is a multiple of the four or eight that a kernel takes
