@@ -373,7 +373,7 @@ Hz, so that every first mode with strings in this section stands about 1 Hz too 
 | This one; measured: 74 Hz, on the finished piano 76 | 70.6 Hz | 68.1 Hz | 65.5 Hz |
 
 (Computed on the coarser mesh for trying things out. On the finer one, which the finished tables have, the Steinway B's
-board has 78 Hz where this has 79.5.)
+board has 78 Hz where this has 79.5, and the concert grand's 67 where this has 68.)
 
 The dissertation's pictures don't show the hitch pins, but the drawings set a limit, because the pins stand before the
 rim. So no silent end goes farther than 3 cm before the edge of the wood, along its string from its own place on the
@@ -387,8 +387,8 @@ For the upper 35 notes of this model a rebuilder gives the lengths of their own 
 speaking length to all of it ([Overs](https://overspianos.com.au/testa.html)). The assumed ones are 0.7 to 1.3 times
 theirs, and equal to them in the median. For the tenor and the bass I found no numbers.
 
-*What stays open.* The lowest mode is still 7% too low without strings and 8 to 10% with them, and nothing in the board
-explains it. The rim as a part of the body (step 2) is the next thing to try.
+*What stays open.* The lowest mode is still 7% too low without strings and 8 to 10% with them (9 to 12% on the finer
+mesh), and nothing in the board explains it. The rim as a part of the body (step 2) is the next thing to try.
 
 **A rim of wood, tried on 26 December 2026.** Take the case as curved beams, with nothing in it fitted: a maple rim 8 cm
 thick and 32 cm high, the belly rail, five braces and the keybed, 172 kg on three legs, and the board glued to it where
