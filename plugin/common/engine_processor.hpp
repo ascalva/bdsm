@@ -24,9 +24,10 @@
 //                    control layer can take over the decoding without a plug-in change; before them, at the
 //                    block's first sample, what a hand has played in the plug-in's own window
 //                    (hand_notes.hpp)
-//   buses            stereo output; an optional stereo sidechain input, disabled by default, passed to the
-//                    engine as its sidechain; VST3 hosts see it as an auxiliary bus, as there is no main
-//                    input
+//   buses            stereo output; further stereo outputs, if the plug-in names any, each of them off until
+//                    a host switches it on: the engine's further outputs (engine.hpp); an optional stereo
+//                    sidechain input, disabled by default, passed to the engine as its sidechain; VST3 hosts
+//                    see it as an auxiliary bus, as there is no main input
 //   state            JSON, schema-versioned, with migrations (state.hpp)
 //   threads          the host's prepares, releases and blocks go to a WorkerPool, which says how many
 //                    participants each block of the engine may have; a timer on the message thread keeps
@@ -130,6 +131,9 @@ struct PluginInfo {
   std::string_view state_schema;  ///< the current state schema, e.g. "bdsm-piano-state/1"
   std::string_view scene;         ///< the built-in scene a state names
   bool sidechain = true;          ///< declare input bus 0, a stereo sidechain, disabled by default
+  /// The names of its further stereo outputs, disabled by default, for the engine's (engine.hpp): at most
+  /// kMostFurther.
+  std::span<const char* const> further_outputs = {};
   /// How long it may still sound after the last note [s]: what a host renders on, or keeps calling it, for.
   /// Infinity: nobody can say, so the host should go on.
   double tail_s = 0.0;
@@ -164,7 +168,7 @@ class EngineProcessor : public juce::AudioProcessor {
   void reset() override;
   /// macOS: the host's audio workgroup is another one now; the workers follow at the next block.
   void audioWorkgroupContextChanged(const juce::AudioWorkgroup& workgroup) override;
-  /// Stereo out, and the sidechain, where there is one, off or stereo.
+  /// Stereo out, and the further outputs and the sidechain, where there are any, each off or stereo.
   bool isBusesLayoutSupported(const BusesLayout& layout) const override;
   /// One block of the host's: what has changed of the parameters, the MIDI, the samples.
   void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
@@ -339,13 +343,6 @@ class EngineProcessor : public juce::AudioProcessor {
     float sent = 0.0F;     ///< the value last handed to the engine (audio thread and prepare only)
     float planned = 0.0F;  ///< the value at the last prepare that read it (under the timer's lock)
   };
-  /// A block's channels; null: the host gave none.
-  struct Channels {
-    const float* in_l = nullptr;
-    const float* in_r = nullptr;
-    float* out_l = nullptr;
-    float* out_r = nullptr;
-  };
   /// The timer (the overview): it calls watch() for as long as the instance is there.
   struct Watch final : juce::Timer {
     /// `p`'s; not running yet.
@@ -363,8 +360,10 @@ class EngineProcessor : public juce::AudioProcessor {
     bool getPluginHasMainInput() const override { return false; }
   };
 
-  /// Stereo out, and the sidechain if the plug-in has one.
+  /// Stereo out, and the further outputs and the sidechain if the plug-in has any.
   [[nodiscard]] static BusesProperties buses_for(const PluginInfo& plugin_info);
+  /// Where the engine finds the channels of a host's block.
+  [[nodiscard]] bdsm::engine::BlockBuffers buffers_in(juce::AudioBuffer<float>& block) const noexcept;
   /// The parameter's value in the engine's units, as the host has it now.
   [[nodiscard]] static float plain_value(const HostParam& h) noexcept;
   /// Every parameter that is not what the engine was last told, to the engine.
@@ -372,7 +371,7 @@ class EngineProcessor : public juce::AudioProcessor {
   /// What a hand has played in the window since the last block, to the engine.
   void push_hand_notes() noexcept;
   /// One call of the engine, samples [from, to) of the host's block, with the participants the pool gives it.
-  void render(const Channels& io, int from, int to) noexcept;
+  void render(const bdsm::engine::BlockBuffers& io, int from, int to) noexcept;
   /// watch_threads(), the timer's lock held.
   bool watch();
   /// The instance prepared once more, as it was last time, if a parameter that the engine is built from is

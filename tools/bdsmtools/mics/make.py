@@ -45,6 +45,10 @@ The board's file
     point.arc_m            (P)      copied from the live table, as a check when the two are joined
     run.first              (R + 1)  the points of run r are run.first[r] .. run.first[r + 1] - 1
     pattern.weight         (P, Q)   a point's share in each pattern (patterns.py)
+    string.point           (2 S, 4) the four points that a string's end pushes, and
+    string.point_weight    (2 S, 4) how much of its force each of them gets: copied from the live
+                                    table, all strings down and then all across. So a board that
+                                    has other points, or none, can drive the filters too
     layer.patterns         (4)      how many patterns each layer of the filters takes
     mode.decay_per_s       (M)      the modes that are stepped one by one: those below 3 kHz, or
                                     below 2.4 for a board with an outline
@@ -116,6 +120,8 @@ _BOARD = _BOTH | {
     "point.arc_m": ("m", "where on its bridge each point lies, as in the live board's table"),
     "run.first": ("1", "first point of each run (one bridge, one direction), and one past the end"),
     "pattern.weight": ("1", "a point's share in each pattern of the bridges, slow patterns first"),
+    "string.point": ("1", "the four points that a string's end pushes: vertical rows, then across"),
+    "string.point_weight": ("1", "and how much of its force each of them gets"),
     "layer.patterns": ("1", "how many patterns each layer of the filters takes, the first ones"),
     "mode.decay_per_s": ("1/s", "sigma of the modes that are stepped one by one, the lowest ones"),
     "mode.angular_per_s": ("rad/s", "their angular frequency, with their loss"),
@@ -215,6 +221,8 @@ def board_file(
         "point.arc_m": points.arc_m,
         "run.first": points.first.astype(float),
         "pattern.weight": found.weight,
+        "string.point": points.four.astype(float),
+        "string.point_weight": points.share,
         "layer.patterns": np.array([float(found.upto(f, TILE)) for f in LAYERS_TO_HZ]),
         "mode.decay_per_s": board.decay_per_s[:stepped],
         "mode.angular_per_s": board.damped_per_s[:stepped],

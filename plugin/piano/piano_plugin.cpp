@@ -34,9 +34,13 @@ const PluginInfo& info() noexcept {
   // and costs nothing: no host needs to cut it off. A sine of the stub's is over 50 ms after its release.
   constexpr double kTailS =
       std::is_same_v<PianoEngine, bdsm::engine::GrandPiano> ? std::numeric_limits<double>::infinity() : 0.0;
+  // The microphones' own, by the channels that a host counts them as.
+  static constexpr std::array<const char*, engine::kMicOutputs - 1> kFurther{"Output 3-4", "Output 5-6",
+                                                                             "Output 7-8", "Output 9-10"};
   static constexpr PluginInfo kInfo{.state_schema = kStateSchema,
                                     .scene = kScene,
                                     .sidechain = true,
+                                    .further_outputs = kFurther,
                                     .tail_s = kTailS,
                                     .environment = "BDSM_PIANO"};
   return kInfo;
