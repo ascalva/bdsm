@@ -12,9 +12,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <span>
 #include <vector>
@@ -68,8 +71,11 @@ using bdsm::plugin::piano::PianoLines;
 using bdsm::plugin::piano::PitchChart;
 using bdsm::plugin::piano::retuned;
 using bdsm::plugin::piano::Side;
+using bdsm::plugin::test::SettingsFile;
 using bdsm::plugin::test::grand::color_at;
+using bdsm::plugin::test::grand::Grand;
 using bdsm::plugin::test::grand::kRate;
+using bdsm::plugin::test::grand::make_grand;
 using bdsm::plugin::test::grand::mouse;
 using bdsm::plugin::test::grand::picture_of;
 using bdsm::plugin::test::grand::Window;
@@ -304,23 +310,34 @@ TEST_CASE("strings: the bars of one key", "[grand][window]") {
 // ===========================================================================================================
 
 /// A piano that is asked for its partials: key k's partial n holds (k + 1) x 0.001 J / (n + 1) times `loud`.
+/// And the clock of the block after which it is asked.
 struct Asked {
   float loud = 1.0F;      ///< all of it
   std::vector<int> keys;  ///< who has been asked
+  double gone = 0.0;      ///< how much of the block's time is gone
+  double each = 0.0;      ///< and how much of it a key takes
   /// GrandPiano::partial_energies() of it.
   void operator()(int key, std::span<double> to) {
-    keys.push_back(key);
+    keys.push_back(key), gone += each;
     for (std::size_t n = 0; n < to.size(); ++n) to[n] = static_cast<double>(energy(key, static_cast<int>(n)));
   }
   /// One number of it.
   [[nodiscard]] float energy(int key, int n) const {
     return loud * 1e-3F * static_cast<float>(key + 1) / static_cast<float>(n + 1);
   }
+  /// The keys asked since the last call are all 88, each once.
+  [[nodiscard]] bool once_each() {
+    std::sort(keys.begin(), keys.end());
+    bool once = keys.size() == static_cast<std::size_t>(kKeys);
+    for (int k = 0; once && k < kKeys; ++k) once = at(keys, k) == k;
+    keys.clear();
+    return once;
+  }
 };
 
 // Claim: while nobody looks the piano is asked for nothing. A look buys one round over all keys, each once, a
 // fifteenth of a second long, whether the blocks are short or long. When no block comes any more, the table
-// is dark after 15 looks, and lit again as soon as one does.
+// is dark after 15 looks, and lit again as soon as one does. Without a sample rate nothing is asked.
 TEST_CASE("strings: the watch over the partials", "[grand][window]") {
   constexpr int kRound = 3200;  // samples at 48 kHz
   for (const int block : {16, 100, 480, 4096}) {
@@ -328,34 +345,32 @@ TEST_CASE("strings: the watch over the partials", "[grand][window]") {
     PartialWatch watch;
     Asked piano;
     PartialTable table{};
+    const auto clock = [&piano] { return piano.gone; };  // it stands still
     const auto play = [&](int samples) {
-      for (int done = 0; done < samples; done += block) watch.after_block(block, kRate, std::ref(piano));
+      for (int done = 0; done < samples; done += block)
+        watch.after_block(block, kRate, clock, std::ref(piano));
     };
     play(48000);
     CHECK(piano.keys.empty());
     watch.look(table);
     CHECK(table == PartialTable{});
-    const auto once_each = [&] {
-      std::sort(piano.keys.begin(), piano.keys.end());
-      bool once = piano.keys.size() == static_cast<std::size_t>(kKeys);
-      for (int k = 0; once && k < kKeys; ++k) once = at(piano.keys, k) == k;
-      return once;
-    };
+    watch.after_block(block, 0.0, clock, std::ref(piano));  // a block at no rate has no length
+    CHECK(piano.keys.empty());
     play(kRound / 2);
     CHECK(std::abs(static_cast<int>(piano.keys.size()) - kKeys / 2) <= 1 + kKeys * block / kRound);
     play(kRound / 2 + block);
-    CHECK(once_each());
+    CHECK(piano.once_each());
     play(48000);  // nobody has looked again
-    CHECK(piano.keys.size() == static_cast<std::size_t>(kKeys));
+    CHECK(piano.keys.empty());
 
     watch.look(table);
     bool right = true;
     for (int k = 0; k < kKeys; ++k)
       for (int n = 0; n < kPartials; ++n) right = right && at(at(table, k), n) == piano.energy(k, n);
     CHECK(right);
-    piano.loud = 0.25F, piano.keys.clear();
+    piano.loud = 0.25F;
     play(kRound + block);
-    CHECK(once_each());
+    CHECK(piano.once_each());
     for (int i = 0; i <= PartialWatch::kPatience; ++i) {
       watch.look(table);
       CHECK(table[87][0] == piano.energy(87, 0));
@@ -369,6 +384,45 @@ TEST_CASE("strings: the watch over the partials", "[grand][window]") {
     watch.look(table);
     CHECK(table == PartialTable{});
   }
+}
+
+// Claim: no key is read after a block that has a quarter of its time left or less, and none after one whose
+// reading has taken 3 % of that time. What is due comes later, each key once in a round, and never more than
+// one round of it. A window that gets its keys slowly stays lit; one that gets none is dark after 15 looks,
+// and lit again with the first key. Method: a clock of our own, on which a key takes what the case says, and
+// a look before each block of 128 samples, after which 3.52 keys are due.
+TEST_CASE("strings: the watch leaves a block its time", "[grand][window]") {
+  PartialWatch watch;
+  Asked piano;
+  PartialTable table{};
+  // How many keys are read after a block that has needed `gone` of its time, when a key takes `each`.
+  const auto block = [&](double gone, double each) {
+    const std::size_t before = piano.keys.size();
+    piano.gone = gone, piano.each = each;
+    watch.look(table);
+    watch.after_block(128, kRate, [&piano] { return piano.gone; }, std::ref(piano));
+    return static_cast<int>(piano.keys.size() - before);
+  };
+  CHECK(block(0.5, 0.0) == 3);
+  CHECK(block(0.5, 0.0) == 4);
+  CHECK(block(0.75, 0.0) == 0);
+  CHECK(block(1.3, 0.0) == 0);
+  CHECK(block(0.74, 0.004) == 3);  // at 0.740, 0.744 and 0.748
+  CHECK(block(0.5, 0.02) == 2);    // at 0.50 and 0.52
+  CHECK(block(0.5, 0.2) == 1);
+  CHECK(block(0.0, 0.2) == 1);
+  for (int i = 0; i < 100; ++i) CHECK(block(0.9, 0.0) == 0);
+  CHECK(table == PartialTable{});
+  CHECK(block(0.5, 0.0) == kKeys);  // of the 352 that were due
+  CHECK(block(0.5, 0.0) == 3);
+  CHECK(table != PartialTable{});
+
+  watch.clear(), piano.keys.clear();
+  (void)block(0.5, 0.05), (void)block(0.5, 0.05);
+  bool lit = true;
+  for (int i = 2; i < kKeys; ++i) lit = block(0.5, 0.05) == 1 && table != PartialTable{} && lit;
+  CHECK(lit);
+  CHECK(piano.once_each());
 }
 
 // Claim: in the plan a key's strings have the color of sound, from the agraffe to the bridge, as strong as
@@ -440,6 +494,80 @@ TEST_CASE("strings: they glow in the plan", "[grand][window]") {
   view.setLookAndFeel(nullptr);
 }
 
+/// A piano that sounds on every key, in blocks of 128 samples, and no window but the test itself.
+struct Chord {
+  SettingsFile settings;                                ///< none
+  std::unique_ptr<Grand> grand = make_grand(settings);  ///< the instance
+  juce::AudioBuffer<float> buffer{2, 128};              ///< the block
+  PartialTable table{};                                 ///< the last look's
+
+  /// `render`: nobody waits for its blocks. Prepared as the tests do it, without JUCE's
+  /// setRateAndBufferSizeDetails(), and every key struck, a tenth of a second ago.
+  explicit Chord(bool render) {
+    grand->setNonRealtime(render);
+    grand->prepareToPlay(kRate, 128);
+    juce::MidiBuffer all;
+    for (int note = 21; note < 21 + kKeys; ++note)
+      all.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(100)), note);
+    play(all);
+    for (int i = 0; i < 40; ++i) play({});
+  }
+  /// A block with these messages.
+  void play(juce::MidiBuffer midi) { grand->processBlock(buffer, midi); }
+  /// A look: how many keys are lit.
+  int lit() {
+    grand->look_at_partials(table);
+    return static_cast<int>(std::count_if(table.begin(), table.end(), [](const auto& key) {
+      return std::any_of(key.begin(), key.end(), [](float e) { return e > 0.0F; });
+    }));
+  }
+};
+
+// Claim: a look costs no block much: after one of 128 samples three keys are read or four, and all 88 only
+// after a fifteenth of a second, also in a host that has not told JUCE its sample rate. Method: a piano that
+// sounds on every key, in a render, so that the machine's speed does not count; how many keys are lit after
+// each block that follows a look. (On 27 December 2026 all 88 were, in one block, and in the live runs every
+// such block was late.)
+TEST_CASE("strings: a few keys after each block", "[grand][window]") {
+  Chord piano(true);
+  CHECK(piano.lit() == 0);  // this is the first look
+  int before = 0;
+  int most = 0;
+  int blocks = 0;
+  for (; before < kKeys && blocks < 100; ++blocks) {
+    piano.play({});
+    const int now = piano.lit();
+    most = std::max(most, now - before), before = now;
+  }
+  CHECK((most == 3 || most == 4));
+  CHECK((blocks == 25 || blocks == 26));  // 88 keys, 3.52 a block
+}
+
+// Claim: after a block whose time is gone no key is read if somebody waits for it, and in a render they are.
+// Method: a flood of controller messages, doubled until the quickest of three blocks with it takes three
+// times what it plays; ten of these after a look, and then one more with the host rendering.
+TEST_CASE("strings: a late block reads no key", "[grand][window]") {
+  Chord piano(false);
+  juce::MidiBuffer flood;
+  flood.addEvent(juce::MidiMessage::controllerEvent(1, 3, 0), 0);
+  const auto quickest_s = [&] {
+    double s = 1.0;
+    for (int i = 0; i < 3; ++i) {
+      const auto begin = std::chrono::steady_clock::now();
+      piano.play(flood);
+      s = std::min(s, std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+    }
+    return s;
+  };
+  while (quickest_s() < 3.0 * 128 / kRate) flood.data.addArray(juce::Array<juce::uint8>(flood.data));
+  CHECK(piano.lit() == 0);  // the first look
+  for (int i = 0; i < 10; ++i) piano.play(flood);
+  CHECK(piano.lit() == 0);
+  piano.grand->setNonRealtime(true);
+  piano.play(flood);
+  CHECK(piano.lit() == 38);  // eleven blocks' worth
+}
+
 // Claim: with the sheet open, the map shows of a piano that is played exactly what the engine says each
 // partial holds, and the two keys that were struck have more than any other; the bars are those of the last
 // one, or of the one under the mouse. When all sound is cut off the picture is dark, and so it is when no
@@ -447,6 +575,7 @@ TEST_CASE("strings: they glow in the plan", "[grand][window]") {
 TEST_CASE("strings: they light up as the piano plays", "[grand][window]") {
   constexpr int kLong = 4800;  // more than a round, so that a whole one comes after the block's end
   Window w;
+  w.grand->setNonRealtime(true);  // a slow machine is to read them too
   w.grand->prepareToPlay(kRate, kLong);
   PianoEditor& editor = w.editor;
   juce::AudioBuffer<float> buffer(2, kLong);

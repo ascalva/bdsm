@@ -13,9 +13,9 @@
 //            the whole process have had no pause in common for a second (neither in a test mode), and no
 //            worker holds a core in its class in a block that does not end; a prepare on a real-time thread
 //            makes and stops no thread (but in a test mode), and waits at most for a worker on its way out of
-//            the last job; begin_block, next, done, end_block and push make no system call, take no lock and
-//            allocate nothing; the pools live as long as the instance, so an engine bound to one never
-//            outlives it.
+//            the last job; begin_block, next, done, used, end_block and push make no system call, take no
+//            lock and allocate nothing; the pools live as long as the instance, so an engine bound to one
+//            never outlives it.
 // ENFORCED:  test: test_worker_pool.cpp (each choice at prepare, the caps block by block, the class pending,
 //            matched, wrong and changing, blocks that are late for good, instances that leave each other no
 //            pause and a block that does not end, the prepare on a real-time thread, the test mode, the
@@ -32,8 +32,8 @@
 // class:
 //
 //   the preparing thread    prepare(), release(): usually the message thread, never while a block runs
-//   the audio thread        begin_block(), next(), done(), end_block(), push(): the host's, a different one
-//                           at any block
+//   the audio thread        begin_block(), next(), done(), used(), end_block(), push(): the host's, a
+//                           different one at any block
 //   the message thread      poll(), prefer(), report(): a timer's, 50 times a second until it has seen a
 //                           caller, then 2
 //
@@ -664,6 +664,7 @@ class WorkerPool {
     turned_.store(turned, std::memory_order_relaxed);
     if (turned && active_.load(std::memory_order_relaxed) != PoolKind::none) add(span_.turned);
     entry_ = pools::counter_now();
+    due_ticks_ = offline_now || !plan_.rules ? 0.0 : period_s_ * ticks_per_s_;
     shared_ = false;
     entry_abs_ = abs_now();
     deadline_abs_ = entry_abs_ + static_cast<std::uint64_t>(period_s_ * abs_per_s_);
@@ -732,6 +733,14 @@ class WorkerPool {
       count_ahead(live ? realtime_ahead_.last_block() : offline_ahead_.last_block());
     }
     if (live && cold()) warm_up();
+  }
+
+  /// How much of the time that the host's block plays is gone since it began: 1 is when it is due. For work
+  /// that can wait for a block with more time. 0 where nobody waits for the block, in a render and in a test
+  /// mode, and where there is no counter. Between begin_block() and end_block().
+  [[nodiscard]] double used() const noexcept BDSM_NONBLOCKING {
+    if (!(due_ticks_ > 0.0)) return 0.0;
+    return static_cast<double>(pools::ticks_between(entry_, pools::counter_now())) / due_ticks_;
   }
 
   /// The host's block is over, the last of the calls in it: the late watch looks at it (the overview: late
@@ -1032,16 +1041,17 @@ class WorkerPool {
     mismatch_.store(false, std::memory_order_relaxed);
     mismatch_seen_ = false;
     rate_hz_ = info.sample_rate_hz;
+    ticks_per_s_ = pools::counter_info().hz;
     const pools::MachTimebase tb = pools::mach_timebase();
     abs_per_s_ = 1e9 * static_cast<double>(tb.denom) / static_cast<double>(tb.numer);
     if constexpr (kHasGroups) width_ = groups_.interval().width();
     stall_ = pools::StallDetector{};
     adaptive_ = pools::AdaptiveCap{};
-    late_ = pools::LateWatch(pools::counter_info().hz, late_rules_);
+    late_ = pools::LateWatch(ticks_per_s_, late_rules_);
     resting_ = false;
-    warm_ticks_ = static_cast<std::uint64_t>(std::max(0.0, warm_every_s_) * pools::counter_info().hz);
-    warm_for_ticks_ = static_cast<std::uint64_t>(warm_for_s_ * pools::counter_info().hz);
-    hold_ticks_ = static_cast<std::uint64_t>(kWarmHoldS * pools::counter_info().hz);
+    warm_ticks_ = static_cast<std::uint64_t>(std::max(0.0, warm_every_s_) * ticks_per_s_);
+    warm_for_ticks_ = static_cast<std::uint64_t>(warm_for_s_ * ticks_per_s_);
+    hold_ticks_ = static_cast<std::uint64_t>(kWarmHoldS * ticks_per_s_);
     last_shared_ = 0;
     last_joined_ = 0;
     cap_ = 1;
@@ -1220,9 +1230,11 @@ class WorkerPool {
   // The audio thread's; written at prepare, while it does not run.
   double rate_hz_ = 0.0;              ///< the stream's rate
   int needed_ = 1;                    ///< PrepareInfo::needed
+  double ticks_per_s_ = 0.0;          ///< the counter's rate; 0: there is none
   double abs_per_s_ = 0.0;            ///< the interval's clock, ticks per second
   double period_s_ = 0.0;             ///< the host's block length [s]
   std::uint64_t entry_ = 0;           ///< when it called, on the counter
+  double due_ticks_ = 0.0;            ///< and how long after that the block is due; 0: whenever (used())
   bool shared_ = false;               ///< a worker of either group was admitted to one of its parts
   std::uint64_t entry_abs_ = 0;       ///< when it called, on the interval's clock
   std::uint64_t deadline_abs_ = 0;    ///< and when the block is due

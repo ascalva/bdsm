@@ -171,11 +171,12 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// Microphones that a prepare kept from the engine, and helpers that it could not start; a tuning that the
   /// piano hasn't got from a prepare on a real-time thread.
   void on_look() override;
-  /// Some keys' partials, if a window looks at them.
+  /// Some keys' partials, if a window looks at them and the block has time left. The rate is the engine's:
+  /// JUCE's getSampleRate() is 0 in a host that prepares the plug-in without telling JUCE of it.
   void on_block_end(int samples) noexcept override {
-    partials_.after_block(samples, getSampleRate(), [this](int key, std::span<double> to) {
-      (void)concrete_engine().partial_energies(key, to);
-    });
+    partials_.after_block(
+        samples, engine().sample_rate_hz(), [this] { return pool().used(); },
+        [this](int key, std::span<double> to) { (void)concrete_engine().partial_energies(key, to); });
   }
   /// A project has been loaded, and the piano is in another tuning than its.
   bool wants_prepare() override;
