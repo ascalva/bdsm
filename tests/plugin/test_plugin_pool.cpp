@@ -556,7 +556,9 @@ TEST_CASE("BDSM Piano's threads: the same samples at every setting", "[plugin][p
 // Claim: a block with more events than the engine's queue holds is played in parts, and each part is a block
 // of the pool's, with all its threads, and with the stamps that the workers' interval needs (macOS: none was
 // missing in the blocks its driver joined); the samples are those of the same parts without threads. Method:
-// blocks with three queues full of events, each after one with a single event, in the test mode.
+// blocks with three queues full of events, each after one with a single event, in the test mode. (After a
+// block that came a tenth of a second too late the live pool plays on without its workers, as it should; then
+// only the samples are judged.)
 TEST_CASE("BDSM Piano's threads: each part of a flooded block has them", "[plugin][pool]") {
   for (const char* mode : {"offline:2", "realtime:2"}) {
     if (std::strcmp(mode, "realtime:2") == 0 && !realtime_granted()) continue;
@@ -573,7 +575,7 @@ TEST_CASE("BDSM Piano's threads: each part of a flooded block has them", "[plugi
     }
     const PoolReport r = h.report();
     CHECK(r.blocks == 2 * r.host_blocks);  // one part and three
-    CHECK(r.full == r.blocks);
+    if (r.too_late == 0) CHECK(r.full == r.blocks);
     CHECK((r.groups.started > 0) == driven);
     CHECK(r.groups.unstamped == 0);
     CHECK(h.proc->engine().dropped_events() == 0);
