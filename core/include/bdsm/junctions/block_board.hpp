@@ -242,8 +242,7 @@ class BlockBoard {
   static constexpr int kSpeed = kBlock;                       ///< where the speed at the start stands in it
   static constexpr int kPlace = kBlock + 1;                   ///< and the place
   static constexpr int kCourseRow = block_board_detail::whole_registers<T>(kCourse);  ///< with T's registers
-  static constexpr int kRowUnit = 8;    ///< rows in a unit of the rows' steps, or a few more
-  static constexpr int kGroupUnit = 3;  ///< groups in a unit where only some are asked for
+  static constexpr int kAbreast = block_board_detail::kAbreast;  ///< groups of rows that go side by side
   static constexpr int kMostRows = LoopTable::kKeys * KeyRows::kMost;                      ///< of any board
   static constexpr int kMostStrips = LoopTable::kMostPoints / block_board_detail::kStrip;  ///< of its points
 
@@ -292,6 +291,13 @@ class BlockBoard {
     int last = 0;   ///< and the one behind its last
   };
 
+  /// Up to four groups with as many rows each: a unit of the rows' steps. In the closing they are solved side
+  /// by side, a lane for each (block_board_kernels.hpp); the last one stands in the lanes that are left too.
+  struct Abreast {
+    int count = 0;             ///< how many
+    int group[kAbreast] = {};  ///< which, for every lane
+  };
+
   /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
 
@@ -314,7 +320,16 @@ class BlockBoard {
   void end_of_row(int row) noexcept BDSM_NONBLOCKING;             ///< what a row brings from the last block
   void row_free(const RowGroup& group, int i) noexcept BDSM_NONBLOCKING;  ///< a of a group's row i
   // The closing.
-  void push(const RowGroup& group) noexcept BDSM_NONBLOCKING;  ///< BoardStep::pushes
+  /// One of the four steps below, by the number of rows in a group.
+  void run_rows(Step step, const Abreast& unit) noexcept BDSM_NONBLOCKING;
+  /// The same for groups of N rows.
+  template <int N>
+  void run_groups(Step step, const Abreast& unit) noexcept BDSM_NONBLOCKING;
+  /// How the strings of these groups answer, in lanes.
+  template <int N>
+  void answers(const Abreast& unit, block_board_detail::Answers<N>& by) const noexcept BDSM_NONBLOCKING;
+  template <int N>
+  void push(const Abreast& unit) noexcept BDSM_NONBLOCKING;  ///< BoardStep::pushes
   /// The transform of eight points, [point][sample] to [bin][8 real, 8 imaginary].
   void to_spectrum(const double* points, double* spectrum) const noexcept BDSM_NONBLOCKING;
   /// And back, the first 32 of the 64 samples.
@@ -328,14 +343,16 @@ class BlockBoard {
   void solve_bin(int bin, bool some) noexcept BDSM_NONBLOCKING;  ///< one of these two, by the bin's numbers
   /// What the points' answer is to a row, with its sign turned.
   void read_answer(int row, std::span<const double> answer, double* back) const noexcept BDSM_NONBLOCKING;
-  void move(const RowGroup& group) noexcept BDSM_NONBLOCKING;       ///< BoardStep::moves
-  void move_some(const RowGroup& group) noexcept BDSM_NONBLOCKING;  ///< BoardStep::moves_some
-  void finish(const RowGroup& group) noexcept BDSM_NONBLOCKING;  ///< d, g and e, from what the points answer
-  void pull_more(const RowGroup& group) noexcept BDSM_NONBLOCKING;  ///< BoardStep::pulls_some
-  void spectra(int group) noexcept BDSM_NONBLOCKING;                ///< BoardStep::spectra, for eight points
-  void spectra_some(int group) noexcept BDSM_NONBLOCKING;           ///< BoardStep::spectra_some, the same
-  /// out = in + the row's references.
-  void with_references(int row, const double* in, double* out) const noexcept BDSM_NONBLOCKING;
+  template <int N>
+  void move(const Abreast& unit, bool some) noexcept BDSM_NONBLOCKING;  ///< BoardStep::moves and moves_some
+  /// d, g and e of a row: `pulls` and `moves` are what the points' answer adds to y and to `held`.
+  void finish(int row, const double* pulls, const double* moves) noexcept BDSM_NONBLOCKING;
+  template <int N>
+  void pull_more(const Abreast& unit) noexcept BDSM_NONBLOCKING;  ///< BoardStep::pulls_some
+  void spectra(int group) noexcept BDSM_NONBLOCKING;              ///< BoardStep::spectra, for eight points
+  void spectra_some(int group) noexcept BDSM_NONBLOCKING;         ///< BoardStep::spectra_some, the same
+  /// Puts n groups side by side, those with the most rows first; returns how many units that makes.
+  int side_by_side(const int* groups, int n, std::span<Abreast> units) const noexcept BDSM_NONBLOCKING;
   /// The groups of n rows, each once.
   int groups_of(const int* rows, int n, int* groups) const noexcept BDSM_NONBLOCKING;
   /// The strips and the groups of eight points that some groups of rows read, in rising order.
@@ -364,8 +381,8 @@ class BlockBoard {
   std::span<Piece> pieces_;           ///< narrow band after narrow band, panel after panel
   std::span<int> piece_of_;           ///< [unit]: the pieces, dearest first
   std::span<Slice> slices_;           ///< [unit], dearest first
-  std::span<int> row_unit_;           ///< [unit]: its first group of rows, and behind the last unit the end
-  int row_units_ = 0;                 ///< units of the rows' steps
+  std::span<Abreast> row_unit_;       ///< [unit]: the groups of a unit of the rows' steps
+  int row_units_ = 0;                 ///< how many units
   std::span<T> time_in_;              ///< [sample][wide]: the bands' patterns of a block's forces
   std::span<T> time_out_;             ///< [wide][course]: and the courses that they say
   double bump_[kBlock] = {};          ///< changes of speed that move a row by 1 m and leave it at rest [1/s]
@@ -382,7 +399,7 @@ class BlockBoard {
   double spring_step_[2][2] = {};          ///< its state after a block from the one before
   double spring_into_[2][2] = {};          ///< [state][pattern]: how the forces push it
   double spring_out_of_[2][2] = {};        ///< [state][pattern]: with which patterns it is seen
-  double spring_lags_[kBlock] = {};        ///< its change of speed l samples after 1 N, for a give of 1
+  LoopSpring spring_in_time_;              ///< its change of speed after 1 N, sample by sample
   double spring_rest_ = 0.0;               ///< its place under 1 N that stays [m]
   double spring_swing_ = 0.0;              ///< its speed at a block's start under 1 N that swings [m/s]
   double spring_period_s_ = 0.0;           ///< 1 / Omega [s]
@@ -395,10 +412,13 @@ class BlockBoard {
   // =========================================================================================================
   // What does
   // =========================================================================================================
-  std::span<double> a_, d_, e_;          ///< [row][sample]: free moves, moves, forces
-  std::span<double> g_;                  ///< [row][sample]: what the references leave of e
-  std::span<double> y_;                  ///< [row][sample]: q * (r + z * a), and all that was pulled more
-  std::span<double> back_;               ///< [row][sample]: how the points answer
+  std::span<double> a_, d_, e_;  ///< [row][sample]: free moves, moves, forces
+  std::span<double> g_;          ///< [row][sample]: what the references leave of e
+  // What a row's string pulls and how its end moves if the points keep still: for r and a, and for all that
+  // was pulled more.
+  std::span<double> y_;                  ///< [row][sample]: q * (r + z * a)
+  std::span<double> held_;               ///< [row][sample]: a, less what its own springs give way under y
+  std::span<double> back_;               ///< [row][sample]: how the points answered in all looks so far
   std::span<double> more_seen_;          ///< [row][sample]: q * dr
   std::span<double> speed_, place_;      ///< [row]: at the block's start
   std::span<double> steady_, swinging_;  ///< [row]: this block's references [N]
@@ -413,7 +433,9 @@ class BlockBoard {
   const double* pulls_ = nullptr;                  ///< r
   const double* more_pull_ = nullptr;              ///< dr
   std::span<int> asked_, changed_;                 ///< groups of rows
-  int n_asked_ = 0, n_changed_ = 0;                ///< how many
+  std::span<Abreast> asked_unit_, changed_unit_;   ///< and these side by side
+  int n_asked_ = 0, n_changed_ = 0;                ///< how many groups
+  int n_asked_units_ = 0, n_changed_units_ = 0;    ///< and units
   std::span<int> where_;                           ///< [row]: its place in more_pull()'s list, or -1
   std::span<bool> in_changed_;                     ///< [row]: its group is one of changed_
   int in_strips_[kMostStrips] = {},

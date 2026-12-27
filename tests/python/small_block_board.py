@@ -9,7 +9,7 @@
 #            the files); core/include/bdsm/tables/mode_table.hpp (their reader in the core).
 """A soundboard small enough for the repository.
 
-The core's tests need a table to play, and that of a piano has 25 MB. These have 61 and 47 kB. The
+The core's tests need a table to play, and that of a piano has 25 MB. These have 59 and 49 kB. The
 four keys lie on the treble bridge; the lowest three have dampers, the highest has none. The four
 points of each direction carry what the keys do exactly, but not how the strings of a key differ.
 So it is as good as a large board where these differ little, and the tests can hold it against the

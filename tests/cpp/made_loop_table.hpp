@@ -245,9 +245,14 @@ class MadeLoop {
     out.numbers("spring.out", 2, 2, many(4, 1.0));
     out.numbers("spring.block_step", 2, 2, turned(1.0, 0.5));
     out.numbers("spring.turn_per_s", 1, 1, {turn});
-    out.numbers("spring.resistance", 1, 1, {1e-9});
+    const double resistance = 1e-9;
+    out.numbers("spring.resistance", 1, 1, {resistance});
+    // A mode that dies away, and what its resistance leaves behind (LoopSpring says why 2, -4, 4, -4 ..).
     Numbers spring_lags;
-    for (int l = 0; l < K; ++l) spring_lags.push_back(T * std::pow(0.8, l) * std::cos(1.3 * l));
+    for (int l = 0; l < K; ++l)
+      spring_lags.push_back(T * (std::pow(0.8, l) * std::cos(1.3 * l) + resistance * (l == 0       ? 2.0
+                                                                                      : l % 2 == 0 ? 4.0
+                                                                                                   : -4.0)));
     out.numbers("spring.lags", at(K), 1, spring_lags);
     out.numbers("spring.rest", 1, 1, {1e-10});
     out.numbers("spring.swing", 1, 1, {2e-6});

@@ -58,6 +58,7 @@ using bdsm::HeapArena;
 using bdsm::KeyRows;
 using bdsm::LoopCloser;
 using bdsm::LoopCounts;
+using bdsm::LoopSpring;
 using bdsm::LoopTable;
 using bdsm::RowGroup;
 using bdsm::Status;
@@ -218,6 +219,71 @@ void check_symmetric(std::mt19937_64& rng) {
       CHECK(few_im[at(p)] == (asked ? all_im : y0_im)[at(p)]);
     }
   }
+}
+
+/// Four groups of N strings, each with answers and a give of its own. The kernel goes from sample to sample;
+/// here what it found is put into the equations of the whole block, every sum over the lags written out:
+///
+///     P = r + z * u,      u = c - give (lags * P)
+template <int N>
+void check_forward(std::mt19937_64& rng) {
+  std::uniform_real_distribution<double> part(-1.0, 1.0);
+  LoopSpring spring;
+  spring.now = 0.9, spring.first = -1.1, spring.second = 0.4, spring.turn = -1.7, spring.fade = 0.8;
+  spring.resistance = 0.02;
+  double lags[K] = {spring.now, spring.first - spring.resistance};
+  double x1 = spring.first, x2 = spring.turn * spring.first + spring.second;
+  lags[2] = x2 + spring.resistance;
+  for (int l = 3; l < K; ++l) {
+    const double x = spring.turn * x2 - spring.fade * x1;
+    lags[l] = x + (l % 2 == 0 ? spring.resistance : -spring.resistance);
+    x1 = x2, x2 = x;
+  }
+  Answers<N> by;
+  double give[kAbreast][N][N];
+  alignas(16) Lanes<N> pull, move, P, u;
+  for (int g = 0; g < kAbreast; ++g) {
+    for (int i = 0; i < N; ++i) {
+      for (int j = 0; j <= i; ++j) give[g][i][j] = give[g][j][i] = (i == j ? 1.5 : 0.4) + 0.1 * part(rng);
+      for (int l = 0; l < K; ++l) by.z[l][i][g] = l == 0 ? 0.3 + 0.1 * part(rng) : 0.1 * part(rng);
+      for (int m = 0; m < K; ++m)
+        P[m][i][g] = pull[m][i][g] = part(rng), u[m][i][g] = move[m][i][g] = part(rng);
+    }
+    // settle: the answer to a unit at j, by putting x = give e - lags(0) give z(0) x into itself.
+    for (int j = 0; j < N; ++j) {
+      double x[N] = {};
+      for (int again = 0; again < 400; ++again) {
+        double next[N];
+        for (int i = 0; i < N; ++i) {
+          next[i] = give[g][i][j];
+          for (int k = 0; k < N; ++k) next[i] -= spring.now * give[g][i][k] * by.z[0][k][g] * x[k];
+        }
+        for (int i = 0; i < N; ++i) x[i] = 0.5 * (x[i] + next[i]);
+      }
+      for (int i = 0; i < N; ++i) by.settle[i][j][g] = x[i];
+    }
+  }
+  solve_forward<N>(by, spring, P, u);
+  double worst = 0.0;
+  for (int g = 0; g < kAbreast; ++g)
+    for (int i = 0; i < N; ++i)
+      for (int m = 0; m < K; ++m) {
+        double p = pull[m][i][g], moved = move[m][i][g];
+        for (int l = 0; l <= m; ++l) {
+          p += by.z[l][i][g] * u[m - l][i][g];
+          for (int j = 0; j < N; ++j) moved -= give[g][i][j] * lags[l] * P[m - l][j][g];
+        }
+        worst = std::fmax(worst, std::fmax(std::fabs(p - P[m][i][g]), std::fabs(moved - u[m][i][g])));
+      }
+  CAPTURE(N, worst);
+  CHECK(worst < 1e-13);
+}
+
+TEST_CASE("strings behind their own springs are solved from sample to sample", "[block_board]") {
+  std::mt19937_64 rng(20261227);
+  check_forward<1>(rng);
+  check_forward<2>(rng);
+  check_forward<3>(rng);
 }
 
 TEST_CASE("the board's kernels are the sums that they stand for", "[block_board]") {
@@ -748,10 +814,7 @@ TEST_CASE("a loop's bits do not depend on who made it", "[block_board][tsan]") {
     for (int r = 0; r < rows.counts().rows; ++r) CHECK(same(loop.answer(r), loops[0].answer(r)));
     for (const RowGroup& group : rows.groups())
       for (int i = 0; i < group.rows; ++i)
-        for (int j = 0; j < group.rows; ++j) {
-          CHECK(same(loop.share(group, i, j), loops[0].share(group, i, j)));
-          CHECK(same(loop.seen(group, i, j), loops[0].seen(group, i, j)));
-        }
+        for (int j = 0; j < group.rows; ++j) CHECK(loop.settle(group, i, j) == loops[0].settle(group, i, j));
     for (const KeyRows& key : rows.keys())
       for (int i = 0; i < key.rows; ++i)
         for (int j = 0; j < key.rows; ++j) CHECK(same(loop.local(key, i, j), loops[0].local(key, i, j)));
