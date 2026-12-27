@@ -1,6 +1,6 @@
 --- a/pools/include/bdsm/pools/block_pool.hpp
 +++ b/pools/include/bdsm/pools/block_pool.hpp
-@@ -1316,7 +1316,7 @@
+@@ -1319,7 +1319,7 @@
    /// exist in the child.
    void quiesce() noexcept override {
      if (forked_since(born_)) return;

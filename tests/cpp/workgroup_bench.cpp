@@ -206,7 +206,7 @@ bool paced(Arm arm, int workers, int blocks, Report& report) {
   caller.cls = bdsm::pools::ThreadClass::realtime;
   caller.constraint = {t, t / 2, t};
   bool ok = pool.start(setup, workers) == Status::ok && pool.apply_caller_class(caller) == Status::ok;
-  bdsmtest::RunGuard guard("bdsm_workgroup_bench", blocks * kPeriodS);
+  bdsmtest::RunGuard guard("bdsm_workgroup_bench", kPeriodS);
   ok = ok && on_audio_thread([&] {
          os_workgroup_join_token_s token{};
          if (OsIntervalTraits::join(host, token) != 0) return;
