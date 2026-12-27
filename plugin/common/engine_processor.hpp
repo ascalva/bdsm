@@ -7,8 +7,9 @@
 //            instantiates.
 // INVARIANT: it only translates: no plug-in code touches a sample; processBlock() allocates nothing, takes no
 //            lock and makes no system call but those of ADR-0003 5.8 (one wake of the workers per block of
-//            the engine; a render's pool may make a second); a loaded state only sets host parameters; the
-//            pool is built before the engine whose jobs run on it and goes after it.
+//            the engine; a render's pool may make a second) and one wake more for a second group of threads,
+//            where the instrument has work for one (ADR-0012 6.2); a loaded state only sets host parameters;
+//            the pool is built before the engine whose jobs run on it and goes after it.
 // ENFORCED:  test: tests/plugin (test_plugin.cpp: parameters, buses, MIDI, state; test_plugin_pool.cpp: the
 //            threads, the settings and the reports; test_plugin_realtime.cpp: every thread's allocations and
 //            system calls in a block); RealtimeSanitizer in CI's plugins-rtsan job.
@@ -117,31 +118,54 @@ class EngineProcessor : public juce::AudioProcessor {
   EngineProcessor& operator=(const EngineProcessor&) = delete;
   EngineProcessor(EngineProcessor&&) = delete;
   EngineProcessor& operator=(EngineProcessor&&) = delete;
+  /// Lets go of the timer, whose callback may be about to run (the overview).
   ~EngineProcessor() override;
 
   // -- juce::AudioProcessor ---------------------------------------------------------------------------------
+  /// The plug-in's name, from its CMake target.
   const juce::String getName() const override;  // NOLINT(readability-const-return-type): JUCE's signature
+  /// The settings read, the threads made, the engine built for the rate and bound to them; the timer started.
+  /// A host calls it before it plays, and whenever its rate or its block changes. No block runs meanwhile.
   void prepareToPlay(double sample_rate_hz, int max_block) override;
+  /// The threads and the timer stopped. A block after it, which hosts do send, plays on one thread.
   void releaseResources() override;
+  /// Silence, and time from 0 again; parameters and threads stay.
   void reset() override;
+  /// macOS: the host's audio workgroup is another one now; the workers follow at the next block.
   void audioWorkgroupContextChanged(const juce::AudioWorkgroup& workgroup) override;
+  /// Stereo out, and the sidechain, where there is one, off or stereo.
   bool isBusesLayoutSupported(const BusesLayout& layout) const override;
+  /// One block of the host's: what has changed of the parameters, the MIDI, the samples.
   void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
+  /// The same, and then silence: a bypassed instrument follows its keys, so that none hangs afterwards.
   void processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
   using juce::AudioProcessor::processBlock;          // the double overload (not supported)
   using juce::AudioProcessor::processBlockBypassed;  // likewise
+  /// JUCE's own list of the parameters, until the plug-in has an editor of its own.
   juce::AudioProcessorEditor* createEditor() override;
+  /// It has that one.
   bool hasEditor() const override { return true; }
+  /// An instrument: MIDI in,
   bool acceptsMidi() const override { return true; }
+  /// and none out.
   bool producesMidi() const override { return false; }
+  /// PluginInfo::tail_s.
   double getTailLengthSeconds() const override { return info_.tail_s; }
+  /// No programs, which JUCE wants said as one without a name.
   int getNumPrograms() override { return 1; }
+  /// That one.
   int getCurrentProgram() override { return 0; }
+  /// There is no other.
   void setCurrentProgram(int) override {}
+  /// It has no name.
   const juce::String getProgramName(int) override { return {}; }  // NOLINT(readability-const-return-type)
+  /// And takes none.
   void changeProgramName(int, const juce::String&) override {}
+  /// state_json(), as the bytes a host keeps in its project.
   void getStateInformation(juce::MemoryBlock& dest) override;
+  /// load_state_json() of such bytes; a state that does not load changes nothing.
   void setStateInformation(const void* data, int size) override;
+  /// What only VST3 hosts are told: that the input bus is a sidechain.
   juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &vst3_extensions_; }
 
   /// The state as JSON text (state.hpp).
@@ -157,7 +181,9 @@ class EngineProcessor : public juce::AudioProcessor {
 
   /// The host parameter of an engine parameter ID, or nullptr (a reserved or unknown ID).
   [[nodiscard]] juce::RangedAudioParameter* host_param(std::string_view id) const noexcept;
+  /// The engine, for tests and reports.
   [[nodiscard]] const bdsm::engine::Engine& engine() const noexcept { return engine_; }
+  /// What the plug-in said of itself.
   [[nodiscard]] const PluginInfo& info() const noexcept { return info_; }
 
   // -- The threads ------------------------------------------------------------------------------------------
@@ -186,10 +212,11 @@ class EngineProcessor : public juce::AudioProcessor {
   /// `engine_ref` and `pool_ref` must outlive the processor (Processor<EngineT> below arranges it).
   EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& pool_ref, const PluginInfo& plugin_info);
 
-  /// Binds the concrete engine's jobs to the pool it was just prepared for. Only the concrete type can: a job
-  /// is compiled for its pool's way of waiting, which the pool's own type names.
-  virtual Status bind_engine(PluginPool::Realtime& pool) noexcept = 0;
-  virtual Status bind_engine(PluginPool::Offline& pool) noexcept = 0;
+  /// Binds the concrete engine's jobs to the pool it was just prepared for, and its work ahead to the second
+  /// one, if there is one. Only the concrete type can: a job is compiled for its pool's way of waiting, which
+  /// the pool's own type names.
+  virtual Status bind_engine(PluginPool::Realtime& pool, PluginPool::Realtime* ahead) noexcept = 0;
+  virtual Status bind_engine(PluginPool::Offline& pool, PluginPool::Offline* ahead) noexcept = 0;
 
  private:
   /// A host parameter, the engine's entry it stands for, and what the engine was last told.
@@ -211,7 +238,9 @@ class EngineProcessor : public juce::AudioProcessor {
   };
   /// The timer (the overview): it calls watch() for as long as the instance is there.
   struct Watch final : juce::Timer {
+    /// `p`'s; not running yet.
     explicit Watch(EngineProcessor& p) noexcept : owner(&p) {}
+    /// JUCE's, on the message thread: watch(), if the instance is still there and wants it.
     void timerCallback() override;
     std::mutex mutex;        ///< held by a callback, and by the instance as it starts, stops or lets go
     EngineProcessor* owner;  ///< null: the instance has gone
@@ -219,18 +248,23 @@ class EngineProcessor : public juce::AudioProcessor {
   /// No main audio input: input bus 0, when there is one, is the sidechain, so JUCE's VST3
   /// wrapper declares it kAux (the VST3 SDK's sidechain bus type), not kMain.
   struct Vst3Extensions final : juce::VST3ClientExtensions {
+    /// It has none.
     bool getPluginHasMainInput() const override { return false; }
   };
 
+  /// Stereo out, and the sidechain if the plug-in has one.
   [[nodiscard]] static BusesProperties buses_for(const PluginInfo& plugin_info);
+  /// The parameter's value in the engine's units, as the host has it now.
   [[nodiscard]] static float plain_value(const HostParam& h) noexcept;
+  /// Every parameter that is not what the engine was last told, to the engine.
   void push_changed_params() noexcept;
   /// One call of the engine, samples [from, to) of the host's block, with the participants the pool gives it.
   void render(const Channels& io, int from, int to) noexcept;
   /// watch_threads(), the timer's lock held.
   bool watch();
-  /// The file of the thread settings, and the text of one of the environment's variables ("_THREADS").
+  /// The file of the thread settings: the user's, or set_settings_file()'s.
   [[nodiscard]] juce::File settings_path() const;
+  /// The text of one of the environment's variables (`what`: "_THREADS"), empty for none.
   [[nodiscard]] std::string environment(const char* what) const;
   /// The thread settings now, from the environment and the file.
   [[nodiscard]] ThreadSettings read_settings() const;
@@ -270,10 +304,12 @@ struct EngineStorage {
 };
 
 /// The processor a plugin target instantiates: EngineProcessor over an engine of type EngineT, which has a
-/// bind_executor<Wait>(executor) for its jobs (as StubPiano does).
+/// bind_executor<Wait>(executor) for its jobs (as StubPiano does), and a bind_ahead<Wait>(executor) if it has
+/// work for a second group of threads (Engine::threads_ahead()).
 template <class EngineT>
 class Processor final : private PoolStorage, private EngineStorage<EngineT>, public EngineProcessor {
  public:
+  /// The pool, the engine and the processor over both, in this order.
   explicit Processor(const PluginInfo& plugin_info)
       : PoolStorage{},
         EngineStorage<EngineT>{},
@@ -285,12 +321,24 @@ class Processor final : private PoolStorage, private EngineStorage<EngineT>, pub
   [[nodiscard]] PluginPool& pool() noexcept { return this->stored_pool; }
 
  private:
-  Status bind_engine(PluginPool::Realtime& pool) noexcept override { return bind(pool); }
-  Status bind_engine(PluginPool::Offline& pool) noexcept override { return bind(pool); }
-  /// The jobs, bound to `pool` under its own wait policy.
+  /// bind(), for a live host's pools
+  Status bind_engine(PluginPool::Realtime& pool, PluginPool::Realtime* ahead) noexcept override {
+    return bind(pool, ahead);
+  }
+  /// and for a render's.
+  Status bind_engine(PluginPool::Offline& pool, PluginPool::Offline* ahead) noexcept override {
+    return bind(pool, ahead);
+  }
+  /// The jobs, bound to `pool` under its own wait policy, and the work ahead to `ahead`, null for none.
   template <class Pool>
-  Status bind(Pool& pool) noexcept {
-    return this->stored_engine.template bind_executor<typename Pool::Wait>(pool);
+  Status bind(Pool& pool, Pool* ahead) noexcept {
+    using Wait = typename Pool::Wait;
+    if (const Status s = this->stored_engine.template bind_executor<Wait>(pool); s != Status::ok) return s;
+    if constexpr (requires(EngineT& e, Pool& p) { e.template bind_ahead<Wait>(p); }) {
+      return ahead == nullptr ? Status::ok : this->stored_engine.template bind_ahead<Wait>(*ahead);
+    } else {
+      return ahead == nullptr ? Status::ok : Status::invalid_argument;  // it asked for none
+    }
   }
 };
 

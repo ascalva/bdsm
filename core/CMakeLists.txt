@@ -16,6 +16,10 @@ add_library(bdsm_core STATIC
   src/assemblies/dampers.cpp
   src/assemblies/live_blocks.cpp
   src/assemblies/live_board.cpp
+  src/assemblies/live_body.cpp
+  src/assemblies/own_blocks.cpp
+  src/control/scale_files.cpp
+  src/control/tuning.cpp
   src/engine/engine.cpp
   src/resonators/fdn_tail.cpp
   src/resonators/mode_design.cpp
@@ -35,13 +39,22 @@ add_library(bdsm::core ALIAS bdsm_core)
 # microphones' filters (mic_filters.hpp), whose tables have 9 MB each, and the builder of those tables
 # (mic_builder.hpp), which reads files of some hundred megabytes.
 if(NOT BDSM_EMBEDDED)
-  target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/data/unison_table_data.cpp)
-  target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp src/resonators/block_touch.cpp)
+  target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/piano_tuning.cpp
+    src/assemblies/data/unison_table_data.cpp)
+  target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp src/resonators/block_touch.cpp src/resonators/own_partials.cpp)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
     src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp)
   # The piano behind the facade: engine/grand_piano.hpp.
   target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp)
+endif()
+# These four make the tables of a piano in blocks, with 32 digits (la/dd.hpp), when it is built. In a build
+# without any optimization, the sanitizers', that would take half a minute for every whole piano that a test
+# makes; with a little of it, three seconds.
+if(NOT MSVC)
+  set_source_files_properties(
+    src/assemblies/board_blocks.cpp src/resonators/block_tables.cpp src/resonators/block_touch.cpp
+    src/resonators/own_partials.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O1>")
 endif()
 
 target_include_directories(bdsm_core PUBLIC

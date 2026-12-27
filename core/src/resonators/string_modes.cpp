@@ -51,6 +51,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <numbers>
 
@@ -293,18 +294,19 @@ double rod_omega(const Rod& r, int n) noexcept {
   return std::numeric_limits<double>::quiet_NaN();
 }
 
-/// The tension [N] at which the rod's first partial is f1_hz: the same phase, solved for T at a given
-/// frequency. `thin_n` is the formula's tension, to start from. NaN if none is found.
-double rod_tension(Rod r, double f1_hz, double thin_n) noexcept {
-  const double w = 2.0 * kPi * f1_hz;
+/// The tension [N] at which the rod's partial n is f_hz: the same phase, solved for T at a given frequency.
+/// `thin_n` is the formula's tension, to start from. NaN if none is found.
+double rod_tension(Rod r, int n, double f_hz, double thin_n) noexcept {
+  const double target = n * kPi;
+  const double w = 2.0 * kPi * f_hz;
   const auto too_far = [&](double tension_n) {
     r.tension_n = tension_n;
-    return motion(r, w).phase - kPi;
+    return motion(r, w).phase - target;
   };
   double t0 = thin_n;
   double f0 = too_far(t0);
   // k goes nearly as 1 / sqrt(T), so the phase's square does the first step.
-  double t1 = t0 * (1.0 + f0 / kPi) * (1.0 + f0 / kPi);
+  double t1 = t0 * (1.0 + f0 / target) * (1.0 + f0 / target);
   for (int i = 0; i < kMaxSteps; ++i) {
     const double f1 = too_far(t1);
     if (f1 == 0.0 || f1 == f0) return t1;
@@ -528,11 +530,22 @@ double string_tension_for_f0(const StringPhysics& s, double f0_hz) noexcept {
   return string_mu(s) * c * c;
 }
 
-/// T = mu (2 L f1)^2 - K [N]: the flexible string's tension for f1_hz, less the bending's share, so
-/// that T + K = mu (2 L f1)^2. The rod's is found from there.
+/// Partial 1's of the next one, whose divisions and products by 1 leave every bit alone.
 double string_tension_for_f1(const StringPhysics& s, double f1_hz) noexcept {
-  const double thin_n = string_tension_for_f0(s, f1_hz) - string_bending_term_n(s);
-  return s.rod && thin_n > 0.0 ? rod_tension(rod_of(s), f1_hz, thin_n) : thin_n;
+  return string_tension_for_partial(s, 1, f1_hz);
+}
+
+/// T = mu (2 L f / n)^2 - K n^2 [N]: the tension of a flexible string whose partial n lies there, less the
+/// bending's share, so that T + K n^2 = mu (2 L f / n)^2. The rod's is found from there.
+double string_tension_for_partial(const StringPhysics& s, int n, double f_hz) noexcept {
+  const auto nn = static_cast<double>(n);
+  const double thin_n = string_tension_for_f0(s, f_hz / nn) - string_bending_term_n(s) * nn * nn;
+  return s.rod && thin_n > 0.0 ? rod_tension(rod_of(s), n, f_hz, thin_n) : thin_n;
+}
+
+/// From the frequencies, for the formula and the rod alike.
+double string_partial_cents(const StringPhysics& s, int n) noexcept {
+  return 1200.0 * std::log2(string_mode_freq(s, n) / (n * string_mode_freq(s, 1)));
 }
 
 /// mu = (T + K) / (2 L f1)^2 [kg/m]: the density that puts the stiff first partial at f1_hz at this
@@ -554,6 +567,33 @@ StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept {
   const double k = string_bending_term_n(s);
   out.tension_n = fmadd(s.tension_n + k, std::exp2(cents / 600.0), -k);
   return out;
+}
+
+// -- How much a wire bears ----------------------------------------------------------------------------------
+
+/// Straight lines through seven rows of the published tables.
+double wire_strength_pa(double diameter_m) noexcept {
+  /// One row of the tables.
+  struct Row {
+    double diameter_mm;   ///< the wire's diameter [mm]
+    double strength_mpa;  ///< the least that its strength may be [MPa]
+  };
+  constexpr Row kRows[] = {{0.7, 2300.0}, {0.8, 2250.0}, {0.9, 2200.0}, {1.0, 2150.0},
+                           {1.2, 2100.0}, {1.4, 2050.0}, {1.6, 2000.0}};
+  constexpr int kLast = static_cast<int>(std::size(kRows)) - 1;
+  const double mm = std::clamp(1e3 * diameter_m, kRows[0].diameter_mm, kRows[kLast].diameter_mm);
+  int i = 0;
+  while (i < kLast - 1 && mm > kRows[i + 1].diameter_mm) ++i;
+  const Row& thin = kRows[i];
+  const Row& thick = kRows[i + 1];
+  const double along = (mm - thin.diameter_mm) / (thick.diameter_mm - thin.diameter_mm);
+  return 1e6 * (thin.strength_mpa + along * (thick.strength_mpa - thin.strength_mpa));
+}
+
+/// The stress is the tension over the core's cross-section, pi d^2 / 4.
+double string_strength_share(const StringPhysics& s) noexcept {
+  const double d = s.core_diameter_m;
+  return s.tension_n / (0.25 * kPi * d * d) / wire_strength_pa(d);
 }
 
 // -- A felt's signs -----------------------------------------------------------------------------------------
@@ -611,6 +651,9 @@ SpanSigns choose_signs(const StringPhysics& s, double lever, Weigh&& weigh) noex
 
 }  // namespace
 
+/// choose_signs() for the root mean squares over the felt, with the felt's place as the lever. Such a weight
+/// has the sign of its average over the felt. The sign is free where that average is less than half of the
+/// weight, which happens only where the shape crosses zero under the felt; at a point (h = 0) none is.
 SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept {
   return choose_signs(s, position, [=](const StringPartial& p, double& w) noexcept {
     w = span_rms_weight(p.wave, p.phase, position, h);
