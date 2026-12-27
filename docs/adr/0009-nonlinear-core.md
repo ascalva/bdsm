@@ -332,7 +332,8 @@ that short silent end is stiffer still. The engine's strings do not have it (roa
 off the placeholder can be. Held by all the strings, that body's top gives way along them by 1 to 5 dB more than ours at A0's place, by 1 to
 10 less at E1's and C2's, and by up to 17 more at C3's to C6's, depending on the octave. So these numbers say how large the effect is, not
 where it falls. The third direction takes its numbers from ADR-0010's computed body as soon as that table exists, and from the placeholder
-height only until then; the strings' silent ends come at milestone 10. Nothing new has to be guessed meanwhile.
+height only until then; the strings' silent ends come at milestone 10. Nothing new has to be guessed meanwhile. (Since 26 December 2026
+the computed body has these silent ends itself: their pull across the strings and their steel along them, ADR-0010 6.)
 
 **On the full board** (ADR-0004) the bridge has two rows per string, 468. Offline each string gets a third one, 702 in all, as the roadmap has
 it. The live version of that board (ADR-0012) has to find room for them; until it does, it plays with ADR-0006's strings.

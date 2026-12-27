@@ -19,12 +19,12 @@
 
 **Two grands.** There will be two grands to choose from; you decided that on 23 December 2026. The first is a Steinway
 B, the second a concert grand. In scenes and in the plug-in they have neutral names after their length in centimeters,
-`grand_211` and `grand_274`; the makers are named only where a number comes from them. The B gets its own strings now.
-Its soundboard stays, for the time being, the plate you chose by ear (ADR-0012, question 6): a rectangle, calculated
-by a formula, with one factor on its stiffness that stands for the ribs, the curved rim and the bass bridge as well as
-one number can. The concert grand is the subject of this ADR. Its soundboard is *computed* from the shape, the ribs,
-the bridges and the wood of a real one. So its own resonances decide which notes sing and which fall fast, as on every
-real piano.
+`grand_211` and `grand_274`; the makers are named only where a number comes from them. The B has its own strings. Its
+soundboard was at first the plate you chose by ear (ADR-0012, question 6): a rectangle, calculated by a formula, with
+one factor on its stiffness that stands for the ribs, the curved rim and the bass bridge as well as one number can.
+Since 26 December 2026 it is a computed one too, scaled from the concert grand's (section 7). The concert grand is the
+subject of this ADR. Its soundboard is *computed* from the shape, the ribs, the bridges and the wood of a real one. So
+its own resonances decide which notes sing and which fall fast, as on every real piano.
 
 **What the concert grand is made of:**
 
@@ -33,7 +33,8 @@ real piano.
 | Soundboard with ribs and bridges | the drawing, the sizes and the weights of a grand built in Hamburg, published in a dissertation, with measurements on that very instrument |
 | 243 strings: length, wire, winding and pull, key by key | a published table of a Hamburg grand of 2.74 m. They belong to that bridge: with them all hammers stand in one line, to a centimeter or two (section 7) |
 | Hammers | the engine's, with its strike points for grands, which are fractions of each string's own length |
-| Rim, case, iron frame, the arch of the board | not yet: steps 2 and 3 (section 10) |
+| The arch of the board | since 26 December 2026: measured on a Hamburg concert grand, in its rim (section 6) |
+| Rim, case, iron frame | not yet: steps 2 and 3 (section 10) |
 | Lid, air, microphones | ADR-0007 and ADR-0008; they get this board's shape |
 
 **You can hear it,** as far as it is, in `artifacts/adr0010/renders/listen/`: the first eleven bars of Bach's Prelude
@@ -80,6 +81,10 @@ least: at A♯6 the computed bridge is 1.6 times too hard to move, and between 1
 board, 3.1 m instead of 2.1. What is still missing is the arch of the board and the strings' pressure on it, the rim's
 own motion, the frame and the air. They come in steps.
 
+**Amended 2026-12-26.** The first three rows lay a board without air beside one that was measured in air. Section 6 puts
+that right and adds the arch and the strings' steel, which were missing. With them the seven resonances of the first two
+rows lie at 55, 86, 124, 153, 175, 211 and 240 Hz, and the first three with strings at 68, 104 and 150 Hz.
+
 **What it costs.** Once, a night of computing: about seven hours on two cores, with up to 13 GB of memory (estimates).
 The table takes about 1.4 GB, nearly all of it for the microphones. This board has 13,415 modes, the plate 7,835, so a
 render takes about 1.7 times as long. And the concert grand plays *offline first*: its live board needs a little more
@@ -125,8 +130,8 @@ panel and bridges have to be calculated as what they are.
 | **Ribs**: spruce, glued under the panel across its grain, thinner toward the ends | Solid wood through their height; they bend, shear and pull at the panel's surface. Their distances are those of a real grand, from 14 cm in the middle to 10 in the treble: that gathers the modes above 1 kHz in a few of the fields between them ([Ege, Boutillon and Rébillat 2013](https://arxiv.org/abs/1212.2323)) | 1 |
 | **Bridges**: maple, 31 mm wide, 38 mm high in the treble and 52 in the bass | Solid wood through their height, along their real curve, the grain following it. The strings press on the top, so the bridge's own tilt and squeeze are in it. The bend that joins the two at the tail passes over the panel without touching it, as on the real board. The steel pins add their weight, 0.45 kg in all | 1 |
 | **The strings behind the bridge**, between it and the hitch pins | Springs that hold the bridge (section 5) | 1 |
-| **Arch and pressure**: the board is slightly arched, by one to one and a half centimeters once it is in the rim, and the strings press on it | The arch couples bending and stretching (written and tested); the pressure is a load in the wood that changes its stiffness. Both work against the rim, so the board is flat until the rim is there | 2 |
-| **Rim and case**: a massive frame of laminated hardwood | Step 1 holds the board where it lies on the rim, 1.6 cm inside its edge, in its place and against tilting (*clamped*). A real rim gives way a little; section 6 shows how much that matters. Step 2 puts the rim in as wood | 2 |
+| **Arch and pressure**: the board is slightly arched, by one to one and a half centimeters once it is in the rim, and the strings press on it | The arch couples bending and stretching (written and tested); the pressure is a load in the wood that changes its stiffness. Both work against the rim, so the board is flat until the rim is there. (Since 26 December 2026 the arch is in, as it was measured: section 6) | 2 |
+| **Rim and case**: a massive frame of laminated hardwood | Step 1 holds the board where it lies on the rim, 1.6 cm inside its edge (2.8 cm since 26 December 2026, section 6), in its place and against tilting (*clamped*). A real rim gives way a little; section 6 shows how much that matters. Step 2 puts the rim in as wood | 2 |
 | **Iron frame** | Plates and beams of cast iron, joined to the rim and to both ends of the strings | 3 |
 | **Lid, floor and air** | ADR-0007 and ADR-0008 | theirs |
 
@@ -170,7 +175,8 @@ hanging free, and 1.6 to 8% in its rim
 ([Corradi and others 2017](https://miccoli.faculty.polimi.it/preprints/soundboard-20160727.pdf)). A finished upright
 lost 1 to 3%, 2.3% on average ([Ege, Boutillon and Rébillat 2013](https://arxiv.org/abs/1212.2323)). Where the
 additional part goes is not settled: into the rim, the glue, the strings' ends or the air. So the prototype adds 2% to
-every mode, until step 2 calculates what the case takes and ADR-0008 what the air takes. The table says so. How much
+every mode, until step 2 calculates what the case takes and ADR-0008 what the air takes. (Since 26 December 2026: in
+the strung piano the additional part goes into the other strings, section 6.) The table says so. How much
 one adds is heard in the lower half of the keyboard: the typical note of the octave from C2 needs 6.2 s to fall by 20
 dB, with 1% added 7.1 and with 3% 5.2; in the octave from C3 it is 2.8, 3.1 and 2.7 s. From C4 on it hardly counts:
 there the board's resonances overlap, and how easily the bridge moves then no longer depends on how fast each of them
@@ -246,7 +252,8 @@ and none was there twice, but 95 modes stood between 9.9 and 10 kHz where there 
   Both lengths are assumed. The table keeps the third direction too, along the string, for ADR-0009.
 - **The strings behind the bridge.** Every string goes on from the bridge to its hitch pin. The engine doesn't have
   that part. It holds the bridge like a spring (the string's tension over its length), and it is part of the body
-  here. I assume a third of the speaking length, from 6 to 30 cm.
+  here. I assume a third of the speaking length, from 6 to 30 cm. Since 26 December 2026 it ends 3 cm before the edge
+  of the wood at the latest, and it also holds the bridge along itself, by its steel (section 6).
 - **The strings that sound** are not in the body. The engine's strings push back at the bridge themselves. In the
   body's modes they would be counted twice.
 - **What lies above the last mode** still gives way a little under a slow push. The table holds the board's complete
@@ -319,6 +326,85 @@ The strings behind the bridge are short and therefore stiff, and their length is
 the speaking length the first three modes lie at 69 to 74, 95 to 100 and 134 to 138 Hz. A string also holds the bridge
 along its own direction, by the stiffness of its steel. Step 1 leaves that out (it is ADR-0009's subject); with it the
 three lie at 74, 108 and 151 Hz.
+
+**Amended 2026-12-26: where the board is held, the arch, and the strings' steel.**
+
+*A mistake.* The 3.6 cm above were found by laying modes that were calculated without air beside resonances that were
+measured in it. Air moves with the board and makes it heavier: it lowers the first three modes by 8.4, 5.0 and 3.4%.
+With the air counted, and with the arch below, the board is held 2.4 cm outside the rim's inner edge, which is 2.8 cm
+inside the edge of the wood:
+
+| In the rim, no strings, with air | The seven resonances, Hz | Apart (rms) |
+| --- | --- | --- |
+| Measured with a hammer | 59, 84, 120, 151, 174, 211, 246 | |
+| Held 3.6 cm outside the rim's inner edge | 51, 80, 117, 142, 164, 199, 226 | 7.2% |
+| Held 2.4 cm outside it | 55, 86, 124, 153, 175, 211, 240 | 3.1% |
+
+(The one mode more that the measured curve doesn't show lies at 200 Hz now.)
+
+*The arch* is in the calculation now, as it was measured. The same dissertation shows how high a board stands over its
+whole surface when it is glued into its rim (Fig. A.9). It is not the cap of a sphere that I had read off one
+cross-section. It is nearly a cylinder, 14 mm high, whose crest runs with the strings from the hammers toward the tail.
+Across the strings the board bends with a radius of 14.8 m, along them with one of 88 m. The lowest mode is one long
+half wave along that crest, and this arch does not raise it: with it the first three modes lie 3 to 4 Hz lower than on
+a flat board. (The authors of the upright below calculated its lowest mode with an arch of 43 m radius and without one,
+and got 88 Hz both times.) The strings press the board down with about 1.8 kN, by less than a millimeter. That moves none
+of the first eight modes by more than 0.3 Hz.
+
+*The strings' steel.* Between the bridge and its hitch pin every string is a short rod of steel. All of them together
+hold the bridge along themselves with 314 MN/m; across themselves, by their tension, they hold it with 1.8. So the top of
+the bridge can hardly move in the strings' direction, and every motion in which it rocks that way gets stiffer. With
+air, arch and the whole strings, their speaking parts too, the first three modes lie at 68, 104 and 150 Hz. Measured
+were 74, 98 and 136 with strings and frame, and 76, 106 and 149 on the finished piano.
+
+*The speaking parts* of the strings have the same steel: 143 MN/m here, and 138 on the board for the Steinway B, where
+300 lie behind the bridge. It is counted nowhere yet. The body leaves it out, because the engine's strings are to bring
+it themselves (ADR-0009 6.2), and that is not built. It does little. On the Steinway B's board it moves the first two
+modes by 0.4 and 1.0 Hz. The power that five notes from A0 to C6 can give to that board, up and down, changes by at most
+0.4 dB in every band up to 500 Hz; nobody has looked above that. The speaking parts' *pull* is in the engine's strings
+already. With every string counted as a spring it lifts the first mode by 2.5 Hz on the Steinway B's board and by 1.9 on
+this one. A string is such a spring only far below its own pitch. Taken at the mode's own frequency it is 1.7 and 0.5
+Hz, so that every first mode with strings in this section stands about 1 Hz too high.
+
+*How long the silent ends are* is assumed, a third of the speaking length and 6 to 30 cm, and the first mode hangs on it:
+
+| The first mode with air, arch and strings | Ends three quarters as long | As assumed | Half as long again |
+| --- | --- | --- | --- |
+| The board for the Steinway B; recorded: 78 to 83 Hz | 82.0 Hz | 79.5 Hz | 76.8 Hz |
+| This one; measured: 74 Hz, on the finished piano 76 | 70.6 Hz | 68.1 Hz | 65.5 Hz |
+
+(Computed on the coarser mesh for trying things out. On the finer one, which the finished tables have, the Steinway B's
+board has 78 Hz where this has 79.5, and the concert grand's 67 where this has 68.)
+
+The dissertation's pictures don't show the hitch pins, but the drawings set a limit, because the pins stand before the
+rim. So no silent end goes farther than 3 cm before the edge of the wood, along its string from its own place on the
+bridge. That shortens five strings here, those of the five lowest keys, to 26 cm at the least, and thirty on the
+Steinway B's board, those of its ten lowest keys and of the six lowest on the treble bridge, to 14 cm at the least.
+All of them had 30 cm before, and some ended beyond the wood's edge. On the Steinway B's board the correction raises
+the lowest mode by half a hertz, and how easily the strings' places move changes by less than 0.3 dB in every third of
+an octave from 80 to 800 Hz (mean over all strings). Here it moves the first three modes by less than 0.1 Hz.
+
+For the upper 35 notes of this model a rebuilder gives the lengths of their own new design, from a quarter of the
+speaking length to all of it ([Overs](https://overspianos.com.au/testa.html)). The assumed ones are 0.7 to 1.3 times
+theirs, and equal to them in the median. For the tenor and the bass I found no numbers.
+
+*What stays open.* The lowest mode is still 7% too low without strings and 8 to 10% with them (9 to 12% on the finer
+mesh), and nothing in the board explains it. The rim as a part of the body (step 2) is the next thing to try.
+
+**A rim of wood, tried on 26 December 2026.** Take the case as curved beams, with nothing in it fitted: a maple rim 8 cm
+thick and 32 cm high, the belly rail, five braces and the keybed, 172 kg on three legs, and the board glued to it where
+the glue ends. Such a case has as many modes as were measured on the Fazioli, 22 below 191 Hz where that has 20. On this
+concert grand it is wrong. The measured curves have single peaks at 59, 84 and 120 Hz; the case splits them into six, at
+43, 58, 74, 87, 91 and 129. How far the computed curve of the struck bridge lies from the measured one, 30 to 450 Hz:
+
+| | at B3 | at F2 |
+| --- | --- | --- |
+| A rim that stands still, the board held where the glue ends | 8.2 dB rms | 8.7 |
+| The case of beams, its wood losing 4% or 2% | 6.5 to 7.0 | 7.8 to 8.3 |
+| **A rim that stands still, the board held 2.4 cm outside its inner edge** | **5.8** | **5.4** |
+
+So this rim hardly moves, and the held line says well enough what it does. The case is no answer to the lowest mode
+either, which it moves by 1 Hz at most. Rim and case as wood stay in step 2, in M10.
 
 Two other pianos fit less closely, as other shapes do. A concert grand's bare board was measured at 49, 67, 89 and, as
 the eighth, 184 Hz ([Conklin](https://www.speech.kth.se/music/5_lectures/conklin/howdoes.html)), where ours has 59,
@@ -444,6 +530,42 @@ ADR-0006's constants the concert grand's lose 20 dB a second by themselves above
 Steinway B loses 12 in all. Both recorded pianos say that a string loses less than those constants have it (23
 December). They will be set anew, and then this table and the one before change.
 
+**What the other strings take, 26 December 2026.** The falls above were calculated with the strings of one key alone on
+the board. In a piano more than two hundred others hang on the same bridges, with their dampers down. A damped string is
+no spring: what runs into it from the bridge ends in the felt. On average it takes energy as its wave impedance would,
+the pull divided by the speed of the wave: 16 kg/s at A0, 6 at A1, 2 from F2 up. All of them together make 300 kg/s at 60
+to 100 Hz and 410 at 200 to 300, where the bridge by itself has some 1,000 to 3,000.
+
+That is enough to close the gap at low frequencies. What the bridge takes from the partials of A0 to B2, over what two
+recorded grands ask for (a Steinway B and a Yamaha C5; twelve boxes of keys and frequencies, geometric mean):
+
+| The Steinway B's board | below 150 Hz | 150 to 300 Hz |
+| --- | --- | --- |
+| The strings of one key alone | 0.54 | 0.52 |
+| **All strings, dampers down** | **0.98** | **0.85** |
+| With arch and steel: one key alone; **all strings** | 0.52; **0.85** | 0.49; **0.83** |
+
+Above 300 Hz the others hardly count (1.0 to 1.15 times). The engine needs no change, because every string of a piano is
+always on its bridge there. On single notes from A0 to E1 it falls as the sum over all strings says, within 0.1 dB a
+second below 100 Hz and 0.2 up to 150 (medians); from the sum over one key it is 0.8 and 1.4 away. For the same reason a
+damped string may not be left out to save time while others sound.
+
+The concert grand's own measurement shows it too. When its bridge was struck after stringing, all strings were damped,
+and the resonances had become wider. Here are the losses in percent, read from measured and computed curves by the same
+fit, a sum of modes. (Tried on nine computed curves whose losses are known, it read 0.2 to 1.2 too much below 100 Hz.
+Above, half of its readings were within 0.1 and the worst one 1.5 too low.)
+
+| | 50 to 100 Hz | 100 to 160 | 160 to 250 | 250 to 420 |
+| --- | --- | --- | --- | --- |
+| Measured in the rim, no strings (at B3; at F2) | 5.1; 4.4 | 2.7; 1.5 | 5.1; 4.0 | 3.9; 4.9 |
+| Computed, 2.5% and each mode's sound | 3.2; 3.9 | 3.0; 3.1 | 3.2; 3.1 | 3.9; 4.7 |
+| **Measured, strung and damped (at F2)** | 20 | **7.3** | **5.2** | **4.4** |
+| Computed, the strings as springs | 3.7 | 4.1 | 3.7 | 4.1 |
+| **Computed, the strings damped** | 10 | **8.8** | **5.3** | **4.8** |
+
+So the 2.5% of section 3.3 stay for wood, glue and rim together. Only the lowest resonance of the strung piano, at 75 Hz,
+loses more than that explains.
+
 **What moves the modes.**
 
 | Change | First five modes | The first 24 modes, to 490 Hz, median |
@@ -484,9 +606,9 @@ The concert grand, and where its numbers come from:
 | Where the strings cross the bridge | 88 places through 15 published ones; 20 keys on the bass bridge | published: Table 4.2 |
 | How they press on it | from the front pin, 10 mm before the middle, over 10 mm | assumed |
 | The strings themselves | 243, for every key the length, the wire, the winding and the pull; 208 kN in all | published: [a scaling table of a Hamburg grand of 2.74 m](https://www.moypiano.com/ptg/pianotech.php/2011-July/037900.html); it fits this bridge (below). The engine has a smaller piano's 234 strings today |
-| The strings behind the bridge | a third of the speaking length, 6 to 30 cm; on a real piano every key has its own | assumed |
-| The rim | holds the board 1.6 cm inside its edge | fitted to the first three modes (section 6) |
-| The arch | left out until step 2; the real one is about 15 mm high in the rim | published; one drawn cross-section (Fig. 6.2) has 10 mm |
+| The strings behind the bridge | a third of the speaking length, 6 to 30 cm, and at most to 3 cm before the edge of the wood; on a real piano every key has its own. The lowest mode hangs on it, by 3 Hz up or down (section 6) | assumed; in the upper 35 notes a rebuilder's lengths lie around it |
+| The rim | holds the board 1.6 cm inside its edge; since 26 December 2026 2.8 cm | fitted to the first three modes; then to seven, with air (section 6) |
+| The arch | left out until step 2; the real one is about 15 mm high in the rim. Since 26 December 2026: radius 14.8 m across the strings, 88 m along them, a little twisted | published; one drawn cross-section (Fig. 6.2) has 10 mm. Then the whole surface (Fig. A.9), its mean curvature |
 | Spruce and maple, stiffness and weight | the averages of the Wood Handbook | published. A good board differs: the Fazioli's panel is a third stiffer along the grain |
 | What the woods lose | 3.3 | spruce measured, maple assumed |
 
@@ -507,7 +629,7 @@ formula. For a computed one its sizes are needed. This is what there is:
 | The panel, and the distance of the ribs | published: [9 mm in the middle, 6 at the rim](https://steinway.co.uk/?p=1821); [12.2 cm on average](https://ar5iv.arxiv.org/html/1210.3948) |
 | The bridges' width and height | the concert grand's. The paper just named calculated the impedance of both pianos from their true sizes, and the bridge's part in it differs by only 2% |
 | How stiff the ribs make it | no sizes are published, but two signs agree: that paper's curves (the plate's part in the impedance is 0.72 of the concert grand's, the modes per hertz 0.76), and the resonances that the treble notes of a recorded B have in common (the strongest near 110 and 146 Hz). Both come out about right with ribs half as high as the concert grand's, and wrong with its own. This one number, fitted and not measured, stands for their width, height and taper together |
-| The angle of the grain, how the rim holds the edge | taken from the concert grand |
+| The angle of the grain, how the rim holds the edge | taken from the concert grand. (Its edge was fitted anew on 26 December 2026; this board keeps the old value, now a fitted number of its own: below) |
 
 So its board can be *scaled*: the bridge from the B's own strings, what is not published from the concert grand. The
 file of numbers is written; once the tool stands, a night of computing makes the table (an estimate). It is honest if
@@ -534,6 +656,33 @@ the tool makes its table in two hours. The plate stays as a test case, and for c
 board still lacks beside the recorded B is named, too: its lowest mode with strings and air lies at 69 Hz, the recorded
 one's at 80, so low chords ring below 75 Hz where the real piano is nearly silent. An arch raises the lowest modes, and
 a rim that gives way changes them (step 2); the arch is tried first.
+
+**What came of it, 2026-12-26.** The arch is not what raises the lowest mode here: it moves it by less than 1 Hz. The
+steel of the strings behind the bridge does (section 6). In the finished tables, with air and with the pull of the
+speaking strings, the strings feel this board's resonances at:
+
+| | First resonances, Hz |
+| --- | --- |
+| Recorded on a Steinway B | the lowest at 78 to 83, the next group at 107 to 125 |
+| This board as it was chosen | 71.5, 111.5, 135.5, 170.5 |
+| With arch and steel | 78, 124, 139, 175 |
+
+So the lowest one reaches the lower end of the recorded ones, and the second stands at the upper end of its group instead
+of in its middle. The board takes up much less below 72 Hz than above it, where the real one is nearly silent: 14 dB
+less, against 3 dB before (mean from 40 to 72 Hz over the mean from 72 to 260, all strings pushed alike).
+
+That rests on three numbers of this board that nobody has measured. One is assumed, the length of the strings behind the
+bridge: with ends three quarters as long, or half as long again, the lowest resonance would lie 3 Hz higher or lower
+(section 6). Two are fitted: the ribs' height, half of the concert grand's, and the line along which the rim holds the
+board, 3.6 cm outside the rim's inner edge. That was the concert grand's value until its mistake was found. The right one
+there, 2.4 cm, would put this board's lowest mode 7 Hz higher.
+
+**Decided 2026-12-27:** you heard both passages again, on this board as it was chosen and then with arch and steel, and
+chose it with them. That is the soundboard of `grand_211` from now on, offline and live. The file is the same,
+`tools/bdsmtools/body/pianos/grand_211.json`; tables made from it before this change are no longer the B's. One
+correction is younger than what you heard: the ends of thirty bass strings behind the bridge were longer than the case
+has room for. Without that the lowest resonance lies at 78 Hz instead of 77.5, and no third of an octave from 80 to
+800 Hz changes by as much as 0.3 dB.
 
 ## 8. Measuring, and fitting
 
@@ -577,7 +726,7 @@ Each step ends with tables that the engine plays, so each can be heard.
 | --- | --- | --- |
 | 1 | The concert grand as the second piano: panel, ribs, bridges and the strings behind them, the edge held; its 243 strings and their strike points. The tool, the piano's file, its tables for the full and the live board. A scene names which piano it plays, `grand_211` or `grand_274`. One branch, about as large as a step of M3, and a night of computing | As soon as the full board plays the Steinway B's table (question 1) |
 | 1b | A scaled board for the Steinway B | Right after step 1 (question 2) |
-| 2 | Rim, belly rail (the beam under the strings' front ends), keybed (the shelf that carries the keys) and case as wood; the arch and the strings' pressure | M10 |
+| 2 | Rim, belly rail (the beam under the strings' front ends), keybed (the shelf that carries the keys) and case as wood (a first try says that they hardly count here, section 6); the arch (in since 26 December 2026) and the strings' pressure | M10 |
 | 3 | The iron frame, and with it a second port at each string's near end, the one by the hammer. Through it the blow gets into frame and case: at least a part of the knock that two recorded grands have in their top two octaves, and ours has 5 to 11 dB too weak | M10 |
 | 4 | The fit to a measured instrument | M10, or when there is one |
 
@@ -630,7 +779,8 @@ approved. You answered them on 24 December 2026, all as recommended.
    under a name that says what it is. What ribs bring shows in the first millisecond of a note: on the concert grand's
    board the highs build up almost as on real grands, on the plate they stand 7 dB too high there (section 6). If you
    ever stand before a B with a ruler, its numbers replace the scaled ones. **Decided: (a).**
-   **Decided 2026-12-26:** the B keeps the scaled board (section 7).
+   **Decided 2026-12-26:** the B keeps the scaled board (section 7). **Decided 2026-12-27:** it has the arch, and the
+   steel of the strings behind the bridge (section 7).
 3. **At 96 kHz, may the computed board's modes end at 21.6 kHz, as at 48?** You approved every mode up to 43.2 kHz
    there (ADR-0004, question 5). For the computed grand these would be about 53,000 modes instead of 13,415. Computing
    them would take some 80 hours and more memory than this Mac has, and a render four times as long (all estimates).
@@ -687,6 +837,13 @@ deflection then stretches the sloping surface (Marguerre): $\varepsilon_{xx}$ ga
 $\varepsilon_{yy}$ gains $\partial_y z_0\, \partial_y w$, $\gamma_{xy}$ gains
 $\partial_x z_0\, \partial_y w + \partial_y z_0\, \partial_x w$.
 
+**Amended 2026-12-26 (minor).** Both boards have the arch
+$z_0 = \tfrac12 (c_Y Y^2 + 2 c_{XY} X Y + c_X X^2)$, with $X$ along the strings and $Y$ across them, both from the
+middle of the board, and $c_Y = 0.0675$, $c_X = 0.0113$, $c_{XY} = 0.0076$ per meter. That is the mean curvature of the
+measured surface; the first eight modes agree with those of the whole surface within 0.4%. Inside a triangle the slopes
+are those of the plane through its three corners on this surface, so a board that is moved or tilted as a whole is
+strained nowhere.
+
 **A.4 The equations.** Each field is a polynomial of degree 5 or 6 in each triangle, fixed by its values at the nodes
 and continuous across edges. The integrals of products of these polynomials are computed once, exactly, on one
 reference triangle. Summed over all triangles they give $K x = \omega^2 M x$, with $x$ all the values at the nodes.
@@ -716,6 +873,12 @@ board's leave. Before, the give was that of springs under the whole body, while 
 springs. That is less by 0.04 to 0.64% of a string's own give, and it made what the modes leave slightly negative in one
 or two directions (down to $-10^{-7}$ m/N). The engine leaves such directions out, so nothing was heard of it.
 
+**Amended 2026-12-26 (minor).** The steel behind the bridge adds $\sum_s (E A_s / l_s)\, u_s u_s^\mathsf{T}$ to $K$, with
+the motion $u_s$ of the bridge's top along the string, the section $A_s$ of its steel without the copper, and
+$E = 202$ GPa. These springs are in the body's matrices from the start, so every mode and the static give have them. A
+quarter of a wave along the string fits into the longest end at 4 kHz and into the shortest at 21; up to there such an
+end is a spring. It loses nothing: a mode loses 2.5% of the energy that is not in the springs.
+
 **A.8 The method against known answers.**
 
 | Checked | Against | Result |
@@ -724,6 +887,8 @@ or two directions (down to $-10^{-7}$ m/N). The engine leaves such directions ou
 | The search | the same plate up to 1.2 kHz | all 301 modes, none twice |
 | The mesh at high frequencies | panels of 9 and 6 mm with known modes | the coarsest mesh of section 4 0.5 to 1% high at 5 kHz and 8 to 10% at 10 kHz, the second 0.3 to 0.5% at 10 kHz, the finest 0.3 to 0.4% at 21.6 kHz |
 | The arch | a shallow cap of a sphere, whose modes have a formula | 30 modes within 0.03% |
+| The arch in the tool (26 December 2026) | a plate of 0.7 by 0.48 m, once as a dome of 10 m radius and once nearly a cylinder, 50 and 6.7 m: the formula for shallow shells | 12 modes within 0.1% |
+| Springs on the body (26 December 2026) | the give of a body with three springs, calculated from the give of the bare one | $10^{-9}$ |
 | Ribs that get thinner | a strip of panel with one tapered rib, as a side view in two dimensions whose elements follow the taper (written by the reviewer) | the first three modes within 1.4% with triangles of 50 mm, 0.6% with 20 mm |
 | Motions without strain | the free board, ribs tapered | six at 0 Hz, as for any free body; the next at 15 Hz |
 | The parts put together | the stiffness of every piece of bridge and rib along its own direction, against the wood's along the grain | 0.9995 to 1 |

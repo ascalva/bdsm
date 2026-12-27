@@ -123,6 +123,7 @@ class Place:
     bridge: Part | None = None
     glued: bool = True  # False: the bridge passes over the panel without touching it
     pins_kg_m2: float = 0.0  # weight of the bridge's pins, per area of the bridge
+    crown: tuple[float, float] = (0.0, 0.0)  # how fast the panel's middle climbs along x and y
 
 
 @dataclass(frozen=True)
@@ -132,10 +133,11 @@ class Stack:
     numbers: tuple[int, ...]  # of the fields, rising
     fields: tuple[Field, ...]
     pile: tuple[Layer | Weight, ...]
+    crown: tuple[float, float] = (0.0, 0.0)  # the slope of the board there (layers.py)
 
     def section(self) -> tuple[np.ndarray, np.ndarray]:
         """The stiffness C and the mass m of a square meter (layers.py)."""
-        return section(self.fields, self.pile)
+        return section(self.fields, self.pile, self.crown)
 
     def share(self, wood: Wood, hangs_on: str) -> np.ndarray:
         """The part of C that hangs on one stiffness of one of the woods (wood.py)."""
@@ -144,7 +146,7 @@ class Stack:
             for number, layer in enumerate(self.pile)
             if isinstance(layer, Layer) and layer.wood == wood
         }
-        return stiffness(self.fields, self.pile, laws)
+        return stiffness(self.fields, self.pile, laws, self.crown)
 
     def lost(self) -> np.ndarray:
         """The part of C that the woods lose: in each radian of a vibration g, g^T C' g of the
@@ -154,7 +156,7 @@ class Stack:
             for number, layer in enumerate(self.pile)
             if isinstance(layer, Layer) and layer.wood.loss
         }
-        return stiffness(self.fields, self.pile, laws)
+        return stiffness(self.fields, self.pile, laws, self.crown)
 
 
 def _on_a_slope(
@@ -207,4 +209,4 @@ def stack(place: Place, wood: Wood, angle_rad: float = 0.0) -> Stack:
 
     numbers = tuple(sorted(profiles))
     fields = tuple(Field(COMPONENT[number], profiles[number]) for number in numbers)
-    return Stack(numbers, fields, tuple(pile))
+    return Stack(numbers, fields, tuple(pile), place.crown)
