@@ -16,8 +16,10 @@ because most of the work does not depend on the place. It is done here, once for
 state of the lid, and ends in two files.
 
     shapes.py     the board's modes with their shapes: the file that board_table.py leaves
+    body.py       the same for a computed board, from the two files that body/table.py leaves
+    outline.py    the line around such a board with few corners, and as convex polygons
     patterns.py   the few ways in which the bridges move, onto which the forces are gathered
-    bands.py      1.7 to 14 kHz, where sound goes straight: the board's answer to a sound field
+    bands.py      up to 14 kHz, where sound goes straight: the board's answer to a sound field
     fields.py     below, where sound bends round the lid: the file that the solver of the air leaves
     air.py        what the board gives to the point sources that stand for the piano there
     case.py       the walls: rim, lid and floor
