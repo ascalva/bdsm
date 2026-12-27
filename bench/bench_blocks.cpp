@@ -20,7 +20,7 @@
 //
 //   BM_FreeStrings<sample_t>/s    the engine's present step: free_run and apply_run of a StringLayout,
 //                                 whose strings have the piano's three ports (hammer, damper, bridge end)
-//   BM_BlockStrings<B>/s          tail and head of a block of B samples in one visit, B = 8 and 16
+//   BM_BlockStrings<B>/s          tail and head of a block of B samples in one visit, B = 8, 16 and 32
 //
 //   BM_BlockDampers<B>/s          tail and head of a block of B samples of strings on which a damper's felt
 //                                 rests with two points, its pulls and what they push
@@ -36,6 +36,8 @@
 //   BM_OwnPartials                finding the own partials of C2 under its damper, at plan time
 //   BM_BlockKeys<B>/c/n           ten keys struck at full force, their dampers up, for the first n samples
 //                                 after the throw: the hammers' small steps and their strings' visits
+//   BM_BlockKeyAgain<B>/c         what it costs, beside the block itself, to take these keys through a
+//                                 block once more: mark(), back() and realign(), once each
 //
 //   s = 1    one string, C2, whose numbers stay in the processor's nearest memory; by PairDamper in both
 //            its directions, by all others in one
@@ -45,8 +47,8 @@
 //   c = 0    C2 to C6; 1: G3 to E4, the dearest; 2: the ten highest; 3: the ten lowest (ten_keys.hpp)
 //   n = 128  while the felts press; n = 384, 8 ms, holds the hammers' flights back as well
 //
-// One iteration is 16 samples, or with dampers 32, from one control tick to the next. The free strings all
-// run at the host's rate here: a sub-stepped key that rests has a pass of its own today
+// One iteration is 16 samples, or with dampers and in blocks of 32 the 32 from one control tick to the next.
+// The free strings all run at the host's rate here: a sub-stepped key that rests has a pass of its own today
 // (BM_SubstepQuietLayout), somewhat cheaper than the one here. The damped strings take the small steps that
 // the piano gives them; what they cost sample by sample is in BM_Piano/0 and BM_DamperTypical/0, together
 // with their bridge.
@@ -147,10 +149,11 @@ void count(benchmark::State& state, int partials, int per_iteration = kSamples) 
       benchmark::Counter(samples / kFs, benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
 }
 
-/// The changes of the bridge's speed that drive the strings [m/s].
-std::array<double, kSamples> moves() {
-  std::array<double, kSamples> d{};
-  for (int m = 0; m < kSamples; ++m) d[static_cast<std::size_t>(m)] = 1e-6 * std::sin(0.7 * m);
+/// The changes of the bridge's speed that drive the strings, for a control period [m/s].
+using Moves = std::array<double, bdsm::kControlPeriod>;
+Moves moves() {
+  Moves d{};
+  for (std::size_t m = 0; m < d.size(); ++m) d[m] = 1e-6 * std::sin(0.7 * static_cast<double>(m));
   return d;
 }
 
@@ -166,7 +169,7 @@ void BM_FreeStrings(benchmark::State& state) {
   const int count_of = static_cast<int>(rig.strings.size());
   const std::vector<double> none(rig.strings.size() * (kPorts - 1),
                                  0.0);  // no force on hammer or damper ports
-  const std::array<double, kSamples> d = moves();
+  const Moves d = moves();
   for (auto _ : state) {
     for (int m = 0; m < kSamples; ++m) {
       const double delta = d[static_cast<std::size_t>(m)];
@@ -186,6 +189,7 @@ BENCHMARK(BM_FreeStrings<bdsm::sample_t>)->Arg(1)->Arg(0)->Unit(benchmark::kMicr
 /// to one of 32 rows.
 template <int B>
 void BM_BlockStrings(benchmark::State& state) {
+  constexpr int kRun = std::max(B, kSamples);  // samples an iteration
   bdsm::DenormalGuard guard;
   Strings<double> rig(state.range(0) == 1);
   std::size_t bytes = 0;
@@ -202,19 +206,20 @@ void BM_BlockStrings(benchmark::State& state) {
     state.SkipWithError("the strings were not built");
     return;
   }
-  const std::array<double, kSamples> d = moves();
+  const Moves d = moves();
   std::vector<double> pushes(static_cast<std::size_t>(kRows * B), 0.0);
   for (auto _ : state) {
-    for (int m = 0; m < kSamples; m += B)
+    for (int m = 0; m < kRun; m += B)
       for (std::size_t s = 0; s < blocks.size(); ++s)
         blocks[s]->tail_head(&d[static_cast<std::size_t>(m)], &pushes[(s * kRows / blocks.size()) * B]);
     benchmark::DoNotOptimize(pushes.data());
     benchmark::ClobberMemory();
   }
-  count(state, rig.partials);
+  count(state, rig.partials, kRun);
 }
 BENCHMARK(BM_BlockStrings<8>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockStrings<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockStrings<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 
 /// Every string of the piano that has a damper, or C2's first alone, in blocks of B samples with the damper
 /// at rest on it, every partial in motion.
@@ -281,7 +286,7 @@ void damped_blocks(benchmark::State& state) {
     state.SkipWithError("the strings were not built");
     return;
   }
-  const std::array<double, kSamples> d = moves();
+  const Moves d = moves();
   std::vector<double> pushes(static_cast<std::size_t>(kRows * B), 0.0);
   const std::size_t count_of = rig.strings.size();
   for (auto& s : rig.strings) s->block.head(0.0, pushes.data());
@@ -290,7 +295,7 @@ void damped_blocks(benchmark::State& state) {
     for (int m = 0; m < bdsm::kControlPeriod; m += B)
       for (std::size_t i = 0; i < count_of; ++i) {
         auto& s = *rig.strings[i];
-        const double* row_moves = &d[static_cast<std::size_t>(m % kSamples)];
+        const double* row_moves = &d[static_cast<std::size_t>(m)];
         if (Pedal && m == 0) {
           s.block.settle(row_moves);
           (void)s.block.set_strength(up ? s.full : 0.99 * s.full);
@@ -310,6 +315,7 @@ void BM_BlockDampers(benchmark::State& state) {
 }
 BENCHMARK(BM_BlockDampers<8>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockDampers<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockDampers<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 /// Dampers that move with the pedal, all of them at every tick.
 template <int B>
 void BM_BlockPedal(benchmark::State& state) {
@@ -317,6 +323,7 @@ void BM_BlockPedal(benchmark::State& state) {
 }
 BENCHMARK(BM_BlockPedal<8>)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockPedal<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockPedal<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 
 /// The damped strings with both directions of each together. The two share their numbers; of C2 alone the
 /// second one is a copy of the first.
@@ -364,9 +371,9 @@ void pair_blocks(benchmark::State& state) {
     state.SkipWithError("the strings were not built");
     return;
   }
-  const std::array<double, kSamples> d = moves();
+  const Moves d = moves();
   std::array<double, 2 * bdsm::kControlPeriod> both{};
-  for (std::size_t m = 0; m < both.size() / 2; ++m) both[2 * m] = both[2 * m + 1] = d[m % kSamples];
+  for (std::size_t m = 0; m < both.size() / 2; ++m) both[2 * m] = both[2 * m + 1] = d[m];
   std::vector<double> pushes(static_cast<std::size_t>(kRows * 2 * B), 0.0);
   std::vector<double> pulls(static_cast<std::size_t>(2 * bdsm::PairPulls::size(B * bdsm::kMaxTouchSteps)),
                             0.0);
@@ -478,13 +485,13 @@ void BM_BlockOwn(benchmark::State& state) {
     state.SkipWithError("the strings were not built");
     return;
   }
-  const std::array<double, kSamples> d = moves();
+  const Moves d = moves();
   std::vector<double> pushes(static_cast<std::size_t>(kRows * B), 0.0);
   const std::size_t count_of = rig.own.size();
   for (auto _ : state) {
     for (int m = 0; m < bdsm::kControlPeriod; m += B)
       for (std::size_t i = 0; i < count_of; ++i) {
-        rig.own[i]->tail(&d[static_cast<std::size_t>(m % kSamples)]);
+        rig.own[i]->tail(&d[static_cast<std::size_t>(m)]);
         rig.own[i]->head(0.0, &pushes[(i * kRows / count_of) * B]);
       }
     benchmark::DoNotOptimize(pushes.data());
@@ -494,6 +501,7 @@ void BM_BlockOwn(benchmark::State& state) {
 }
 BENCHMARK(BM_BlockOwn<8>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockOwn<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockOwn<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 /// Every damped string of the piano over to its own partials, or back.
 void BM_OwnChange(benchmark::State& state) {
   bdsm::DenormalGuard guard;
@@ -647,5 +655,30 @@ void BM_BlockKeys(benchmark::State& state) {
 }
 BENCHMARK(BM_BlockKeys<8>)->ArgsProduct({{0, 1, 2, 3}, {128}})->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockKeys<16>)->ArgsProduct({{0, 1, 2, 3}, {128, 384}})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockKeys<32>)->ArgsProduct({{0, 1, 2, 3}, {128, 384}})->Unit(benchmark::kMicrosecond);
+
+/// What a block more than once costs beside the block: ten keys keep its start, go back to it, and take the
+/// bridge's last word.
+template <int B>
+void BM_BlockKeyAgain(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  StruckKeys<B> rig(bench::kTenKeys[static_cast<std::size_t>(state.range(0))]);
+  if (!rig.ok) {
+    state.SkipWithError("the keys were not built");
+    return;
+  }
+  rig.rest();
+  const double* const off[2] = {rig.still.data(), rig.still.data()};
+  int strings = 0;
+  for (const auto& key : rig.keys) strings += key.strings();
+  for (auto _ : state) {
+    for (auto& key : rig.keys) key.mark(), key.back(), key.realign(off);
+    benchmark::ClobberMemory();
+  }
+  state.counters["ns_a_string"] =
+      benchmark::Counter(static_cast<double>(state.iterations()) * strings * 1e-9,
+                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+}
+BENCHMARK(BM_BlockKeyAgain<32>)->Arg(0)->Arg(3)->Unit(benchmark::kMicrosecond);
 
 }  // namespace
