@@ -1,10 +1,10 @@
 # -- Tests / Python: the pianos' bodies from their files of numbers --------------------------------
 # OBJECT:    tests of tools/bdsmtools/body/pianos.py, of pianos/grand_274.json (a concert grand) and
 #            of pianos/grand_211.json (a board for the Steinway B).
-# INVARIANT: the concert grand's board has the size, the weight and the first modes that were
-#            published for the real one; the smaller one stands to it as was published, and has the
-#            strings that the engine plays. On both the bridges are one piece, and every string
-#            presses on the wood of its own.
+# INVARIANT: the concert grand's board has the size, the crown, the weight and the first modes that
+#            were published for the real one; the smaller one stands to it as was published, and has
+#            the strings that the engine plays. On both the bridges are one piece, and every string
+#            presses on the wood of its own and holds it with its steel.
 # ENFORCED:  runtime check (the assertions of this file); the job "python" in
 #            .github/workflows/ci.yml runs them.
 # SEE:       ADR-0010 6 and 7 (what was measured on the real board, and where); test_body_board.py
@@ -49,9 +49,31 @@ def test_the_outline_and_the_panel():
     x, y = outline.mean(axis=0)
     assert panel.thickness_m(x, y) == pytest.approx(0.009)
     assert panel.thickness_m(*outline[7]) == pytest.approx(0.006)
-    held = panel.outline_m  # by the rim: 1.6 cm inside the edge along most of it
+    held = panel.outline_m  # by the rim: 2.8 cm inside the edge along most of it
     away = [distance_m(outline, *place) for place in held]
-    assert np.median(away) == pytest.approx(0.016, abs=0.003) and min(away) > 0.0
+    assert np.median(away) == pytest.approx(0.028, abs=0.003) and min(away) > 0.0
+
+
+@BOTH
+def test_the_crown(piano):
+    """Nearly a cylinder, whose crest runs with the strings: across them the board bends with a
+    radius of 14.8 m, along them with one of 88 m, and it is a little twisted. Its top is in the
+    middle, toward the strings, whose side is that of negative z."""
+    panel, outline = piano.panel(), np.array(piano.numbers["panel"]["outline_m"])
+    middle = 0.5 * (outline.min(axis=0) + outline.max(axis=0))
+    off, step = middle + np.array([0.1, 0.05]), 0.3
+    along, across = step * np.array(piano.along_the_strings())
+
+    def bent(one: np.ndarray, other: np.ndarray) -> float:
+        """The second derivative along two directions, off the middle [1/m]."""
+        plus = panel.crown_m(*(off + one + other)) + panel.crown_m(*(off - one - other))
+        minus = panel.crown_m(*(off + one - other)) + panel.crown_m(*(off - one + other))
+        return (plus - minus) / (2.0 * step) ** 2
+
+    assert 1.0 / bent(across, across) == pytest.approx(14.8, rel=0.005)
+    assert 1.0 / bent(along, along) == pytest.approx(88.0, rel=0.01)
+    assert bent(along, across) == pytest.approx(0.0076)
+    assert panel.crown_m(*middle) == 0.0 < min(panel.crown_m(*place) for place in outline)
 
 
 def test_the_distance_from_a_line():
@@ -145,8 +167,8 @@ def test_the_strings_pull_as_hard_as_the_table_says():
 
 
 def test_the_smaller_board_has_the_strings_that_the_engine_plays():
-    """For every key the same number of strings, of the same length and with the same pull: so the
-    engine's own piano plays a table of this board, string by string."""
+    """For every key the same number of strings, of the same length, with the same pull and with as
+    much steel: so the engine's own piano plays a table of this board, string by string."""
     key, unison = SMALLER.strings()
     length_m, tension_n = SMALLER.pulls()
     keys = [bdsmcore.default_piano_key(21 + k, 48000.0) for k in range(88)]
@@ -155,6 +177,47 @@ def test_the_smaller_board_has_the_strings_that_the_engine_plays():
     np.testing.assert_allclose(length_m, [s.length_m for s in own], rtol=1e-3)
     # The pull goes with the pitch, which may be tuned by some cents: 1 % is 9 of them.
     np.testing.assert_allclose(tension_n, [s.tension_n for s in own], rtol=1e-2)
+    steel_m = np.array(SMALLER.numbers["strings"]["core_m"])[key]
+    np.testing.assert_allclose(steel_m, [s.core_diameter_m for s in own], rtol=1e-3)
+
+
+@BOTH
+def test_the_room_behind_the_bridge(piano):
+    """From its place on the bridge a string can go on along itself until it is above the edge of
+    the wood, and not before. Another program, written apart from this one, has the same for the
+    first keys of the treble bridge. For the lowest it has 28.6 and 16.2 cm, because it lets the
+    bass strings run at a slant, as they do; here all strings run one way."""
+    key, _ = piano.strings()
+    feet, weights = piano.feet()
+    along, _ = piano.along_the_strings()
+    outline = np.array(piano.numbers["panel"]["outline_m"])
+    place, room = np.einsum("spc,p->sc", feet, weights), piano.room_m()
+    for p, m in zip(place, room, strict=True):
+        assert distance_m(outline, *(p + m * along)) < 1e-9
+        between = [distance_m(outline, *(p + f * m * along)) for f in np.linspace(0.02, 0.98, 25)]
+        assert min(between) > 1e-3 * m
+    lowest = {"grand_274": 0.286, "grand_211": 0.162}[piano.name]
+    assert room[0] == pytest.approx(lowest, rel=0.04)
+    if piano is SMALLER:
+        assert room[key == 20].mean() == pytest.approx(0.171, abs=2e-3)
+        assert room[key == 23].mean() == pytest.approx(0.258, abs=2e-3)
+
+
+@BOTH
+def test_the_strings_hold_the_bridge_with_their_steel(piano):
+    """With 10 cm of every string behind the bridge: the highest, of 0.78 mm or so, holds it along
+    itself with a million newtons per meter. A bass string's copper counts for nothing, so its
+    steel holds no more than three times as much."""
+    key, _ = piano.strings()
+    ties = piano.ties(np.full(len(key), 0.1), 202.0e9)
+    steel_m = np.array(piano.numbers["strings"]["core_m"])
+    highest = 202.0e9 * 0.25 * math.pi * steel_m[87] ** 2 / 0.1
+    assert ties.stiffness_n_m[-1] == pytest.approx(highest) == pytest.approx(1.0e6, rel=0.15)
+    assert 1.0 < ties.stiffness_n_m[0] / highest < 6.0
+    np.testing.assert_allclose(ties.direction, piano.along_the_strings()[0])
+    np.testing.assert_array_equal(ties.feet_m, piano.feet()[0])
+    half = piano.ties(np.full(len(key), 0.05), 202.0e9)
+    np.testing.assert_allclose(half.stiffness_n_m, 2.0 * ties.stiffness_n_m)
 
 
 @pytest.fixture(scope="module")
@@ -200,11 +263,13 @@ def test_the_smaller_board_stands_to_the_larger_as_published():
 
 def test_the_first_modes_in_the_rim():
     """ADR-0010's test 7, its first part: glued into its rim the real board has its first resonances
-    at 59, 84 and 113 to 120 Hz. This one's lie within 10% of them, and the wood takes some 1.0 to
-    1.2% of their energy in each radian."""
+    at 59, 84 and 113 to 120 Hz. It was measured in air, whose mass makes them slower by 8.4, 5.0
+    and 3.4%; this board is in empty space. Without the air's part its modes lie within 10% of the
+    real ones, and the wood takes some 1.0 to 1.2% of their energy in each radian."""
     board = PIANO.soundboard(0.09, 0.08, 4)
     values, shapes = board.model.modes_near(-square(15.0), 4)
-    np.testing.assert_allclose(hertz(values[:3]), [59.0, 84.0, 116.5], rtol=0.10)
+    in_air = hertz(values[:3]) * (1.0 - np.array([0.084, 0.050, 0.034]))
+    np.testing.assert_allclose(in_air, [59.0, 84.0, 116.5], rtol=0.10)
     losses = board.loss_factors(values, shapes)
     assert 0.009 < losses.min() < losses.max() < 0.0125
 
