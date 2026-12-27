@@ -290,6 +290,8 @@ void PianoEditor::look() {
                  juce::dontSendNotification);
   plays_.setColour(juce::Label::textColourId, color_of(*this, plays ? Ink::soft : Ink::text));
   keys_.look();
+  if (sheet_ != Sheet::parameters) processor_.look_at_partials(energies_);
+  if (sheet_ == Sheet::arrangement) light_strings();
   if (sheet_ == Sheet::strings) look_at_strings();
   tell_host();
   // Letters go nowhere while the window is in front but none of its parts has the focus.
@@ -301,14 +303,20 @@ void PianoEditor::look() {
   }
 }
 
-/// The audio thread is asked at every look, and answers fifteen times a second. The bars are those of the key
-/// under the mouse, or else of the one that was played last.
+/// The strings of a key are one line in the plan, so all that they hold is taken together.
+void PianoEditor::light_strings() {
+  KeyLevels keys = key_energies(energies_);
+  plan_scale_.follow(keys, 1.0F / kLooksPerS);
+  for (float& k : keys) k = plan_scale_.brightness(k);
+  view_.show_strings(keys);
+}
+
+/// The bars are those of the key under the mouse, or else of the one that was played last.
 void PianoEditor::look_at_strings() {
   tuning_.look();
   const KeyCents cents = processor_.cents();
   chart_.show(cents);
   map_.tune(cents);
-  processor_.look_at_partials(energies_);
   scale_.follow(energies_, 1.0F / kLooksPerS);
   map_.show(energies_, scale_);
   const int key = map_.pointed().value_or(keys_.last());
