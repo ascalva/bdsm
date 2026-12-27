@@ -734,6 +734,10 @@ bdsm_add_test(test_full_board test_full_board.cpp)
 # made (data/small_board*.bdsmt).
 bdsm_add_test(test_loop_table test_loop_table.cpp)
 target_compile_definitions(test_loop_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+# The board that plays them (junctions/block_board.hpp), its inner loops and the loop with the strings, against the
+# same board done plainly. One case runs its units on threads.
+bdsm_add_threaded_test(test_block_board test_block_board.cpp)
+target_compile_definitions(test_block_board PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 # One string on the full board against the continuous equations: ADR-0004's treble gate.
 bdsm_add_test(test_treble_gate test_treble_gate.cpp)
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
