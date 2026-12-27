@@ -23,7 +23,7 @@ to where are choices (`Spec`); the numbers in this overview are for the usual on
 
 1. Points
 ---------
-The bridges move in smooth curves, so 200 points carry the motion of all rows (points.py): the
+The bridges move in smooth curves, so 176 points carry the motion of all rows (points.py): the
 matrix S, four numbers in each row.
 
 2. Patterns along the bridges
@@ -152,20 +152,25 @@ def even_bands(width_hz: float, top_hz: float) -> tuple[float, ...]:
 
 @dataclass(frozen=True)
 class Spec:
-    """What may be chosen. The numbers are those of the piano's two kinds of boards, 26 December
-    2026: a bridge of solid wood has springs="key", the glued plate of ADR-0004 "row"."""
+    """What may be chosen. The usual numbers are those with which the Steinway B's board of record
+    holds every limit at 48 and at 44.1 kHz (27 December 2026)."""
 
     # Points of the bass bridge up and down, across, of the treble bridge up and down, across: how
-    # many, spread evenly, or the place of each along the bridge [m].
-    points: tuple[Group, ...] = (20, 20, 76, 84)
+    # many, spread evenly, or the place of each along the bridge [m]. Across, the short bass bridge
+    # needs more of them than its motion up and down: with 16 it lacks some of the give that a
+    # string feels in its own place at 60 Hz, and misses the limit for that.
+    points: tuple[Group, ...] = (16, 20, 66, 74)
     # Where the bands begin and end, from 0 on [Hz]. The modes from the last edge on are made part
-    # of the spring, and so are those from 0.45 of the sample rate on, wherever the bands end.
-    bands_hz: tuple[float, ...] = even_bands(1800.0, 21600.0)
+    # of the spring, and so are those from 0.45 of the sample rate on, wherever the bands end. No
+    # string has a partial above 16 kHz.
+    bands_hz: tuple[float, ...] = even_bands(1800.0, 16200.0)
     narrow_hz: float = 300.0  # the width of the narrow bands in them
     # The share of a mode's weights that may be lost, from each frequency on [Hz]. It says how many
     # patterns a band gets.
     misfit: tuple[tuple[float, float], ...] = MISFIT
-    springs: str = "key"  # the strings' own springs: one matrix for each "key", or one per "row"
+    # The strings' own springs: one matrix for each "key", as bridges of solid wood need it, or one
+    # number per "row", for the glued plate of ADR-0004.
+    springs: str = "key"
     # The points' resistance as a share of their own answer in lag 0; None: what closing.py finds.
     resistance: float | None = None
 

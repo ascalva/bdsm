@@ -43,7 +43,7 @@ from bdsmtools.fem.mode_table import ModeTable
 NOTES = (45, 60, 76, 93)
 SPECS = {
     48000: Spec(points=(0, 0, 4, 4), bands_hz=even_bands(1800.0, 21300.0)),
-    44100: Spec(points=(0, 0, 4, 4)),
+    44100: Spec(points=(0, 0, 4, 4), bands_hz=even_bands(1800.0, 21600.0)),
 }
 FOLDER = Path(__file__).parents[1] / "cpp" / "data"
 WHOLE = FOLDER / "small_board.bdsmt"

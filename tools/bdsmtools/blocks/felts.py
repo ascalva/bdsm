@@ -102,6 +102,9 @@ For its board of record at 48 kHz, with 176 points and no modes above 16.2 kHz (
 - Nothing grows. For each of these 15 keys, at all five strengths, the count came out within 0.003
   of 0.
 
+At 44.1 kHz it is much the same: 53 keys at any strength, the others up to between 3.1 (note 74) and
+0.42 (note 78), at most 0.72 given back (note 80), and nothing grows.
+
 The modes above 16.2 kHz count here. With them the board takes 1.28 kg/s in its softest direction
 from 1 kHz on, without them 1.01. And the bound for any order is far above what a felt can do: one
 in test_blocks.py, which knows what comes and presses only in the blocks where that gives, gets less
