@@ -258,9 +258,9 @@ TEST_CASE("BDSM Piano's tuning: what a setup means", "[plugin][grand][tuning]") 
   }
 
   // The stretch leaves A4 alone, and draws the ends apart.
-  TuningSetup wide;
-  wide.stretch = 1.0;
-  const Cents drawn = tuned_as(wide, kRate).cents;
+  TuningSetup stretched;
+  stretched.stretch = 1.0;
+  const Cents drawn = tuned_as(stretched, kRate).cents;
   CHECK((std::fabs(drawn[key_of(69)]) < 1e-9 && drawn.front() < -1.0 && drawn.back() > 1.0));
 
   // A map says A4 by itself, and leaves keys out.
