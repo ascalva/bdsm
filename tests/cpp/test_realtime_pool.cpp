@@ -2813,6 +2813,58 @@ TEST_CASE("realtime pool: a page fault that may be the kernel's is looked for in
   }
 }
 
+// Claim: where calls are counted for the whole process, a call of the measured code is told from those of
+// another thread, however many of an instance's windows the other thread is in: as many instances are
+// compared as it takes, three where nobody disturbs them, and the end comes if there is a call in every
+// window. Method: made-up instances of 42 blocks, no thread. In each block the other thread has a call with
+// the chance `share`; the measured code has one in block 17, or none. The numbers are drawn from seeds, 200
+// for every share: chance may leave a block in one of a thousand.
+TEST_CASE("realtime pool: a call of the measured code is told from another thread's",
+          "[rt_pool][probe][judge]") {
+  constexpr long kBlocks = 42;
+  constexpr int kTimes = 200;
+  for (const double share : {0.0, 0.03, 0.1, 0.4, 0.7}) {
+    for (const bool ours : {false, true}) {
+      CAPTURE(share, ours);
+      int found = 0;
+      std::size_t most = 0;
+      for (unsigned seed = 1; seed <= kTimes; ++seed) {
+        std::mt19937 rng(seed);
+        const auto instance = [&] {
+          RtRun run;
+          run.window.windows = kBlocks;
+          for (long b = 0; b < kBlocks; ++b) {
+            const bool another = static_cast<double>(rng()) < share * 4294967296.0;
+            if (another || (ours && b == 17)) run.window.call_blocks[0] |= std::uint64_t{1} << b;
+          }
+          return run;
+        };
+        const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_counted_by_process(instance, 2);
+        found += all.calls_recur;
+        CHECK_FALSE(all.faults_recur);
+        most = std::max(most, all.runs.size());
+      }
+      if (ours) CHECK(found == kTimes);
+      if (!ours) CHECK(found <= 1);
+      // Undisturbed: the first of the process, the one that is judged, and for a call two that it is compared
+      // with.
+      if (share == 0.0) CHECK(most == (ours ? 4 : 2));
+      CHECK(most < 2 + bdsmtest::rt_pool::kMostInstances);
+      WARN("another thread in " << 100.0 * share << " % of the windows, " << (ours ? "a" : "no")
+                                << " call of ours: found " << found << " of " << kTimes << " times, " << most
+                                << " instances at most");
+    }
+  }
+  const auto always = [] {
+    RtRun run;
+    run.window.windows = kBlocks;
+    run.window.call_blocks[0] = (std::uint64_t{1} << kBlocks) - 1;
+    return run;
+  };
+  const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_counted_by_process(always, 2);
+  CHECK((all.calls_recur && all.runs.size() == 2 + bdsmtest::rt_pool::kMostInstances));
+}
+
 // Claim: the real-time instantiation's per-thread checks (the probe, rt_probe.hpp), from block one in a
 // fresh instance at P = 2 and min(4, the cores): nothing in a region (no allocation or free; on Linux no
 // system call and, in a fresh instance, no page fault), per block id at most one wake on the audio thread
