@@ -33,7 +33,8 @@
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
 #              job protocol's threaded checks (P3.2's mutants' under TimedSpin too), the block pool's
 #              cases, the real-time pool's, the engine's jobs' and a plug-in instance's threads' at
-#              P = 1-8 (BDSM_P3_MAX_P=8 unless set: the 8 performance cores; CI's 4-vCPU runner sets
+#              P = 1-8 (BDSM_P3_MAX_P=8 unless set: the 8 performance cores; six at most where the
+#              workers are real time, tests/cpp/run_guard.hpp; CI's 4-vCPU runner sets
 #              4; OfflinePool's identity at P = 2 and 4), T21's Leg A in the test pool on the TSan
 #              cuts at the same P, its joint scenes (several clusters in one job), T4's random scenes
 #              and the sub-stepping configuration fuzz through jobs on threads, T21's real-time,
@@ -77,7 +78,7 @@
 #   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, under SpinWait and
 #              TimedSpin and on real clusters, P3.3's to P3.5's, twelve of all these in chosen orders and
 #              two against the frozen reference, the block pool's W1-W6, the real-time
-#              pool's W9-W10b, the engine facade's and its stub's W13 and W14, the plug-ins' pool's W17
+#              pool's W9-W10b and W18, the engine facade's and its stub's W13 and W14, the plug-ins' pool's W17
 #              and, on macOS, the workgroups' W11, W12, W15 and W16, each built from its patch and run
 #              in build/dev and build/tsan; the table in build/mutants-table.md). Local only: CI runs
 #              M6a's expected failure (tsan), W7's failed compile (every C++ job), W8's report (rtsan)

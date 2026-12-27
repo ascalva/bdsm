@@ -1,3 +1,15 @@
+# -- Render / Piano scene: the fields of a scene's piano, their limits and their defaults ----------
+# OBJECT:    PIANO, one table of every field of a piano assembly, and what is made of it: the
+#            schema's fragment, the validation by hand, the assembly with its defaults filled in,
+#            and the files that a scene names read into it.
+# INVARIANT: the packaged schema, both validators and the defaults come from this one table, so they
+#            agree; a refusal is a SceneError that begins with the field's path; a resolved assembly
+#            is itself a valid scene and resolves to itself.
+# ENFORCED:  test: tests/python/test_piano_scene.py (the schema, both validators on good and bad
+#            scenes, the defaults against the core's own), tests/python/test_piano.py's
+#            "test_every_scene_field_reaches_the_spec", tests/python/test_piano_tuning.py (files).
+# SEE:       scene.py (the rest of a scene, load_scene); piano.py (the assembly made a spec);
+#            scene.schema.json (the same fields, described); ADR-0002 8.3, ADR-0013.
 """The piano assembly of a scene (bdsm-scene/2; ADR-0002 step I4): its fields, their limits and
 defaults, in one table.
 
@@ -10,13 +22,15 @@ The table drives three things, so they cannot drift apart:
 - :func:`piano_config`, the assembly with every default filled in, plus the checks across
   fields that a JSON Schema cannot state (each names its field).
 
-Every block is optional. The defaults are those of the C++ specs the piano is built from:
-``BoardStandinSpec`` and ``OrthotropicPlateSpec`` (board, mics), ``piano_control_spec``,
-``ControlParams``, ``TouchCurve``, ``ReleaseRamp`` and ``LiftCurve`` (dampers, pedals,
-touch), the host parameter table ``bdsm/engine/piano_params.hpp`` (levels, una corda felt),
-and ADR-0002's placeholders (case B20, FDN B21). Ranges are the C++ validity checks where
-one exists. The engine checks again when it builds the piano (piano.py), which is also where
-each field here is written into the C++ spec: a field added to this table must be added there.
+Every block is optional, and one that is left out has its defaults, but for ``tuning``: without it
+the strings keep the tensions that the model's tables and the scene give them. The defaults are
+those of the C++ specs the piano is built from: ``BoardStandinSpec`` and ``OrthotropicPlateSpec``
+(board, mics), ``piano_control_spec``, ``ControlParams``, ``TouchCurve``, ``ReleaseRamp`` and
+``LiftCurve`` (dampers, pedals, touch), the host parameter table ``bdsm/engine/piano_params.hpp``
+(levels, una corda felt), and ADR-0002's placeholders (case B20, FDN B21). Ranges are the C++
+validity checks where one exists. The engine checks again when it builds the piano (piano.py),
+which is also where each field here is written into the C++ spec: a field added to this table must
+be added there.
 """
 
 from __future__ import annotations
@@ -24,6 +38,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .scene import NOTE_RANGE, SceneError, _fail, _is_int, _is_number
@@ -35,9 +50,11 @@ class Field:
     """One scene field: its JSON Schema, its hand check and its default."""
 
     def schema(self) -> dict[str, Any]:
+        """The field as a JSON Schema fragment, without a description."""
         raise NotImplementedError
 
     def check(self, value: Any, path: str) -> None:
+        """Raises SceneError, beginning with path, for a value that the schema refuses too."""
         raise NotImplementedError
 
     def resolve(self, value: Any) -> Any:
@@ -66,6 +83,7 @@ class Number(Field):
     not_zero: bool = False
 
     def schema(self) -> dict[str, Any]:
+        """A number with the bounds that there are."""
         s: dict[str, Any] = {"type": "number"}
         if self.minimum is not None:
             s["minimum"] = self.minimum
@@ -80,6 +98,7 @@ class Number(Field):
         return s
 
     def check(self, value: Any, path: str) -> None:
+        """Finite, in its bounds, and not 0 where that is refused."""
         lo = self.exclusive_minimum if self.exclusive_minimum is not None else self.minimum
         exclusive = self.exclusive_minimum is not None
         ok = _is_number(value)
@@ -94,6 +113,7 @@ class Number(Field):
             _fail(path, f"must not be 0, got {value!r}")
 
     def resolve(self, value: Any) -> Any:
+        """As a float, or the default."""
         return float(value) if value is not None else self.default
 
 
@@ -107,6 +127,7 @@ class Integer(Field):
     exclude: tuple[int, ...] = ()
 
     def schema(self) -> dict[str, Any]:
+        """An integer in its range, without the reserved ones."""
         s: dict[str, Any] = {"type": "integer", "minimum": self.minimum, "maximum": self.maximum}
         if len(self.exclude) == 1:
             s["not"] = {"const": self.exclude[0]}
@@ -117,43 +138,55 @@ class Integer(Field):
         return s
 
     def check(self, value: Any, path: str) -> None:
+        """A whole number (2.0 counts) in its range that is not reserved."""
         if not (_is_int(value) and self.minimum <= value <= self.maximum):
             _fail(path, f"must be an integer in {self.minimum}..{self.maximum}, got {value!r}")
         if value in self.exclude:
             _fail(path, f"must not be {int(value)} (reserved), got {value!r}")
 
     def resolve(self, value: Any) -> Any:
+        """As an int, or the default."""
         return int(value) if value is not None else self.default
 
 
 @dataclass(frozen=True)
 class Boolean(Field):
+    """true or false."""
+
     default: bool
 
     def schema(self) -> dict[str, Any]:
+        """A boolean."""
         return {"type": "boolean", "default": self.default}
 
     def check(self, value: Any, path: str) -> None:
+        """Only true and false: 0 and 1 are numbers."""
         if not isinstance(value, bool):
             _fail(path, f"must be true or false, got {value!r}")
 
     def resolve(self, value: Any) -> Any:
+        """As it is, or the default."""
         return value if value is not None else self.default
 
 
 @dataclass(frozen=True)
 class Choice(Field):
+    """One of a few words."""
+
     default: str
     values: tuple[str, ...]
 
     def schema(self) -> dict[str, Any]:
+        """The words as an enum."""
         return {"enum": list(self.values), "default": self.default}
 
     def check(self, value: Any, path: str) -> None:
+        """One of the words, as it is spelled."""
         if value not in self.values:
             _fail(path, f"must be one of {list(self.values)}, got {value!r}")
 
     def resolve(self, value: Any) -> Any:
+        """As it is, or the default."""
         return value if value is not None else self.default
 
 
@@ -163,13 +196,16 @@ class Overrides(Field):
     have them: the engine checks the names and types when it builds the keys."""
 
     def schema(self) -> dict[str, Any]:
+        """Any object."""
         return {"type": "object"}
 
     def check(self, value: Any, path: str) -> None:
+        """An object, whatever it holds."""
         if not isinstance(value, dict):
             _fail(path, "must be an object")
 
     def resolve(self, value: Any) -> Any:
+        """A copy; none is an empty one."""
         return dict(value) if value is not None else {}
 
 
@@ -183,6 +219,7 @@ class NumberArray(Field):
     maximum: float | None = None
 
     def schema(self) -> dict[str, Any]:
+        """An array of its length, each number with the bounds."""
         item: dict[str, Any] = {"type": "number"}
         if self.minimum is not None:
             item["minimum"] = self.minimum
@@ -206,6 +243,7 @@ class NumberArray(Field):
         )
 
     def check(self, value: Any, path: str) -> None:
+        """So many finite numbers, each in the bounds."""
         if not (
             isinstance(value, list)
             and len(value) == self.length
@@ -219,6 +257,7 @@ class NumberArray(Field):
             )
 
     def resolve(self, value: Any) -> Any:
+        """As a list of floats, or the default."""
         if value is not None:
             return [float(v) for v in value]
         return list(self.default) if self.default is not None else None
@@ -233,16 +272,19 @@ class Unison(Field):
     F2, 3 above) or one count, 1-3."""
 
     def schema(self) -> dict[str, Any]:
+        """The word or a count, as oneOf."""
         return {
             "oneOf": [{"const": UNISON_TABLE}, {"type": "integer", "minimum": 1, "maximum": 3}],
             "default": UNISON_TABLE,
         }
 
     def check(self, value: Any, path: str) -> None:
+        """The word "table", or a count of 1 to 3."""
         if value != UNISON_TABLE and not (_is_int(value) and 1 <= value <= 3):
             _fail(path, f"must be {UNISON_TABLE!r} or an integer in 1..3, got {value!r}")
 
     def resolve(self, value: Any) -> Any:
+        """The word or an int; "table" for none."""
         if value is None or value == UNISON_TABLE:
             return UNISON_TABLE
         return int(value)
@@ -255,6 +297,7 @@ class Block(Field):
     fields: dict[str, Field]
 
     def schema(self) -> dict[str, Any]:
+        """An object with these fields and no other."""
         return {
             "type": "object",
             "additionalProperties": False,
@@ -262,6 +305,7 @@ class Block(Field):
         }
 
     def check(self, value: Any, path: str) -> None:
+        """Each field by its own rule; one that has no rule is refused by its name."""
         if not isinstance(value, dict):
             _fail(path, "must be an object")
         extra = sorted(set(value) - set(self.fields))
@@ -272,6 +316,7 @@ class Block(Field):
                 f.check(value[name], f"{path}.{name}")
 
     def resolve(self, value: Any) -> Any:
+        """Every field with its default; those without one stay away."""
         value = value if value is not None else {}
         out = {}
         for name, f in self.fields.items():
@@ -281,7 +326,105 @@ class Block(Field):
         return out
 
     def defaults(self) -> dict[str, Any]:
+        """The block that a scene without a word has."""
         return self.resolve(None)
+
+
+@dataclass(frozen=True)
+class OptionalBlock(Block):
+    """A block whose absence means something: nothing stands in for it."""
+
+    def resolve(self, value: Any) -> Any:
+        """The block with its defaults, or None for one that is not there."""
+        return super().resolve(value) if value is not None else None
+
+
+@dataclass(frozen=True)
+class FileText(Field):
+    """The text of another file: ``{"file": "meantone.scl"}``, its path from the scene's folder, or
+    ``{"text": "..."}``, the text itself. scene.load_scene reads the file and puts the text in its
+    place (:func:`with_file_texts`), so a scene that has been loaded holds all that it plays."""
+
+    longest: int  # bytes
+
+    def schema(self) -> dict[str, Any]:
+        """An object with one of the two names."""
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "file": {"type": "string", "minLength": 1},
+                "text": {"type": "string"},
+            },
+            "minProperties": 1,
+            "maxProperties": 1,
+        }
+
+    def check(self, value: Any, path: str) -> None:
+        """One of the two, a text; a path is not empty."""
+        if not (
+            isinstance(value, dict)
+            and len(value) == 1
+            and set(value) <= {"file", "text"}
+            and all(isinstance(v, str) for v in value.values())
+            and value.get("file") != ""
+        ):
+            _fail(path, 'must be {"file": a path} or {"text": the text itself}')
+
+    def resolve(self, value: Any) -> Any:
+        """As it is: only a folder makes a path a file (read)."""
+        return dict(value) if value is not None else None
+
+    def read(self, value: dict[str, str], folder: Path, path: str) -> dict[str, str]:
+        """The value with the file's text in place of its path. Raises SceneError."""
+        if "file" not in value:
+            return value
+        try:
+            with (folder / value["file"]).open("rb") as f:
+                raw = f.read(self.longest + 1)
+        except (OSError, ValueError) as e:  # ValueError: a path with a null character
+            reason = e.strerror if isinstance(e, OSError) else str(e)
+            raise SceneError(f"{path}.file: cannot read {value['file']!r}: {reason}") from None
+        if len(raw) > self.longest:
+            raise SceneError(f"{path}.file: {value['file']!r} has more than {self.longest} bytes")
+        # Old files have their remarks in an old alphabet. Only plain digits and letters are read of
+        # them, which are the same in all.
+        try:
+            return {"text": raw.decode("utf-8")}
+        except UnicodeDecodeError:
+            return {"text": raw.decode("latin-1")}
+
+
+@dataclass(frozen=True)
+class NoteNumbers(Field):
+    """A number for each of some keys, by MIDI note: ``{"60": -1.5}``."""
+
+    minimum: float
+    maximum: float
+
+    def schema(self) -> dict[str, Any]:
+        """An object of numbers with the keys' notes as names."""
+        return {
+            "type": "object",
+            "propertyNames": {"pattern": NOTE_KEY_PATTERN},
+            "additionalProperties": Number(
+                None, minimum=self.minimum, maximum=self.maximum
+            ).schema(),
+        }
+
+    def check(self, value: Any, path: str) -> None:
+        """Notes of the keyboard, each spelled one way, and numbers in the bounds."""
+        if not isinstance(value, dict):
+            _fail(path, "must be an object")
+        for key, v in value.items():
+            if _note_of_key(key) is None:
+                _fail(path, f"key {key!r} is not a note of the keyboard (21..108)")
+            Number(None, minimum=self.minimum, maximum=self.maximum).check(v, f"{path}.{key}")
+
+    def resolve(self, value: Any) -> Any:
+        """The numbers keyed by int note, in note order."""
+        given = value if value is not None else {}
+        return {int(key): float(given[key]) for key in sorted(given, key=int)}
 
 
 @dataclass(frozen=True)
@@ -294,6 +437,7 @@ class BlockArray(Field):
     default: tuple[dict[str, Any], ...]
 
     def schema(self) -> dict[str, Any]:
+        """An array of so many blocks."""
         return {
             "type": "array",
             "minItems": self.min_items,
@@ -303,12 +447,14 @@ class BlockArray(Field):
         }
 
     def check(self, value: Any, path: str) -> None:
+        """So many blocks, each by its rules."""
         if not (isinstance(value, list) and self.min_items <= len(value) <= self.max_items):
             _fail(path, f"must be an array of {self.min_items} to {self.max_items} objects")
         for i, v in enumerate(value):
             self.item.check(v, f"{path}[{i}]")
 
     def resolve(self, value: Any) -> Any:
+        """Every block with its defaults, or the default blocks."""
         items = value if value is not None else self.default
         return [self.item.resolve(v) for v in items]
 
@@ -339,6 +485,7 @@ class KeyMap(Field):
     item: Block
 
     def schema(self) -> dict[str, Any]:
+        """An object of blocks with the keys' notes as names."""
         return {
             "type": "object",
             "propertyNames": {"pattern": NOTE_KEY_PATTERN},
@@ -346,6 +493,7 @@ class KeyMap(Field):
         }
 
     def check(self, value: Any, path: str) -> None:
+        """Notes of the keyboard, each spelled one way, each with a block."""
         if not isinstance(value, dict):
             _fail(path, "must be an object")
         for key, v in value.items():
@@ -483,6 +631,38 @@ KEYS = Block(
     }
 )
 
+# How the strings are tuned (control/tuning.hpp, assemblies/piano_tuning.hpp; ADR-0013). A
+# temperament and the pitch of A4 say how high each key is, or a scale and its map do; the names of
+# the temperaments are to_string's.
+TEMPERAMENTS = (
+    "equal",
+    "pythagorean",
+    "quarter_comma_meantone",
+    "werckmeister_iii",
+    "kirnberger_ii",
+    "kirnberger_iii",
+    "vallotti",
+    "young_ii",
+)
+TONICS = ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B")
+# Which partials meet in an octave: all that one hears, or one pair (StretchRule::pair, 0 to 4).
+OCTAVES = ("heard", "2:1", "4:2", "6:3", "8:4")
+MAX_SCALE_TEXT = 1_000_000  # kMaxScaleText [byte]
+
+TUNING = OptionalBlock(
+    {
+        "a4_hz": Number(440.0, minimum=380.0, maximum=480.0),
+        "temperament": Choice("equal", TEMPERAMENTS),
+        "tonic": Choice("C", TONICS),
+        "scale": FileText(MAX_SCALE_TEXT),
+        "key_map": FileText(MAX_SCALE_TEXT),
+        "stretch": Number(1.0, minimum=0.0, maximum=2.0),
+        "octaves": Choice("heard", OCTAVES),
+        "key_cents": NoteNumbers(-1200.0, 1200.0),
+        "keep_strings": Boolean(False),
+    }
+)
+
 TOUCH = Block(
     {
         "gamma": Number(1.0, exclusive_minimum=0),
@@ -569,6 +749,7 @@ PIANO = Block(
         "precision": Choice("double", ("float", "double")),
         "output_gain_db": _level(0.0),
         "keys": KEYS,
+        "tuning": TUNING,
         "touch": TOUCH,
         "dampers": DAMPERS,
         "pedals": PEDALS,
@@ -609,6 +790,7 @@ def piano_config(assembly: dict[str, Any]) -> dict[str, Any]:
     check_piano_assembly(assembly)
     cfg = PIANO.resolve({k: v for k, v in assembly.items() if k != "type"})
     _check_across_fields(cfg)
+    _check_tuning(assembly, cfg)
     if cfg["board"]["model"] != "standin":
         _check_computed_board(assembly, cfg["board"]["body"])
         cfg["fdn"]["enabled"] = False  # the board has those modes itself
@@ -669,6 +851,56 @@ def _check_computed_board(assembly: dict[str, Any], body: str) -> None:
             f"must not be true with the board model {assembly['board']['model']!r}, which has the "
             "modes that the network stands for itself",
         )
+
+
+def _check_tuning(assembly: dict[str, Any], cfg: dict[str, Any]) -> None:
+    """Refuses, by its name, a field that a tuning would leave without effect: a scale stands in
+    place of a temperament, a map says itself how high the keys are, and a tuning gives every string
+    its tension. Beside a scale or a map cfg keeps of the pitch of A4, the temperament and its tonic
+    only what the scene gives: the defaults are not the scale's."""
+    tuning = assembly.get("tuning")
+    if tuning is None:
+        return
+    for source, unread in (
+        ("scale", ("temperament",)),
+        ("key_map", ("temperament", "a4_hz", "tonic")),
+    ):
+        for name in unread if source in tuning else ():
+            if name in tuning:
+                _fail(f"$.assembly.tuning.{name}", f"not read beside {source}")
+    if "scale" in tuning or "key_map" in tuning:
+        for name in ("temperament", "a4_hz", "tonic"):
+            if name not in tuning:
+                del cfg["tuning"][name]
+    keys = assembly.get("keys", {})
+    blocks = {"$.assembly.keys": keys}
+    for note, one in keys.get("overrides", {}).items():
+        blocks[f"$.assembly.keys.overrides.{note}"] = one
+    for path, block in blocks.items():
+        if "tension_n" in block.get("string", {}):
+            _fail(
+                f"{path}.string.tension_n",
+                "not read beside $.assembly.tuning, which gives every string its tension",
+            )
+
+
+def with_file_texts(assembly: dict[str, Any], folder: Path) -> dict[str, Any]:
+    """A piano assembly in which every file that it names (FileText) is replaced by its text; the
+    paths begin at `folder`. The assembly must have passed the checks. Raises SceneError for a file
+    that cannot be read."""
+
+    def read(block: Block, value: dict[str, Any], path: str) -> dict[str, Any]:
+        out = dict(value)
+        for name, field in block.fields.items():
+            if name not in out:
+                continue
+            if isinstance(field, FileText):
+                out[name] = field.read(out[name], folder, f"{path}.{name}")
+            elif isinstance(field, Block):
+                out[name] = read(field, out[name], f"{path}.{name}")
+        return out
+
+    return read(PIANO, assembly, "$.assembly")
 
 
 def _check_across_fields(cfg: dict[str, Any]) -> None:

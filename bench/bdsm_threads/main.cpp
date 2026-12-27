@@ -1,8 +1,8 @@
 // -- Bench / bdsm_threads: the job path on several cores, report only ---------------------------------------
 // OBJECT:    bdsm_threads, a tool that measures the engine's jobs on a real-time pool as a plug-in runs them
-//            (ADR-0003 7.5; the P3 plan, P3.6), in six parts: "scaling", a sample's time at 1 to 8
+//            (ADR-0003 7.5; the P3 plan, P3.6), in six parts: "scaling", a sample's time at 1 to 6
 //            participants and on the serial step, for the loads of T21's library; "worst", the longest of
-//            many blocks as a share of their period, at 4 and 8; "joins", a job with next to no work, the
+//            many blocks as a share of their period, at 4 and 6; "joins", a job with next to no work, the
 //            wake of the workers and the last one's arrival; "costs", the plan's cost estimates against its
 //            units' times; and, asked for by name, "phases", where a sample's time goes, "board", the live
 //            board's passes on a group of threads of their own, and "live", the whole piano on that board.
@@ -11,19 +11,19 @@
 // INVARIANT: it reports and judges nothing: it exits 0 after its rounds (1 for a bad argument, 2 where a load
 //            did not build or a run was refused); each round runs every configuration once, in an order drawn
 //            anew, each on threads of its own; a run the system or a job refuses is named, counted and left
-//            out, and the rounds go on; every round prints its 1-minute load, every part but "costs", which
-//            has one thread, where its threads ran, and each run's line in the JSON file, written out once a
-//            round, holds both and the clock of the caller's core.
+//            out, and the rounds go on; but blocks that are far behind end the whole program (status 4, or 3
+//            for one without an end: tests/cpp/run_guard.hpp), and what needs more threads than a program
+//            may have in real time is not run; every round prints its 1-minute load, every part but "costs",
+//            which has one thread, where its threads ran, and each run's line in the JSON file, written out
+//            once a round, holds both and the clock of the caller's core.
 // ENFORCED:  test: ctest's bdsm_threads_smoke runs "--smoke" on every platform, so the tool keeps building
-// and
-//            running; review: its numbers are report only, so check_counters.py and bench/compare.py never
-//            see them (bdsm_bench holds the single-threaded entries they check).
+//            and running; review: its numbers are report only, so check_counters.py and bench/compare.py
+//            never see them (bdsm_bench holds the single-threaded entries they check).
 // SEE:       crew.hpp (the participants: the pools, the caller, the workgroups), loads.hpp (what they run),
-//            joins.hpp, unit_costs.hpp, phases.hpp, board.hpp, live_piano.hpp, machine.hpp; ADR-0003 3.6
-//            and 3.7 (the
-//            prototypes' numbers these replace), 8 (deadline and CPU); PROGRESS.md's P3.6 entry (the numbers,
-//            with their loads); tests/cpp/{pool_bench.cpp, workgroup_bench.cpp} (the pools and the workgroups
-//            alone).
+//            joins.hpp, unit_costs.hpp, phases.hpp, board.hpp, live_piano.hpp, machine.hpp; ADR-0003 3.6 and
+//            3.7 (the prototypes' numbers these replace), 8 (deadline and CPU); PROGRESS.md's P3.6 entry (the
+//            numbers, with their loads); tests/cpp/{pool_bench.cpp, workgroup_bench.cpp} (the pools and the
+//            workgroups alone).
 //
 // How a number is made. A run is one configuration: a load, a count of participants, what the workers are in
 // (crew.hpp's Arm). It makes a new pool and a new caller, paces blocks of 128 samples at 48 kHz through them,
@@ -89,6 +89,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -126,8 +127,8 @@ struct Settings {
   std::vector<std::string> loads;        ///< scaling's, worst's and phases'; empty: each one's own list
   std::vector<std::string> cost_scenes;  ///< costs'; empty: its own list
   /// scaling's, joins' and phases' (0: the serial step, scaling's alone)
-  std::vector<int> participants{0, 1, 2, 3, 4, 5, 6, 7, 8};
-  std::vector<int> worst_participants{4, 8};  ///< worst's (0: the serial step)
+  std::vector<int> participants{0, 1, 2, 3, 4, 5, 6};
+  std::vector<int> worst_participants{4, 6};  ///< worst's (0: the serial step)
   std::vector<int> beside{0, 1, 2, 3, 4};     ///< board's and live's: workers of the second pool
   std::vector<int> strings{1, 4};             ///< live's: the threads that share a sample
   std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's
@@ -268,6 +269,20 @@ std::string row_name(const std::string& load, const char* what) { return load + 
 // Runs
 // ===========================================================================================================
 
+/// Whether a run of `participants` threads and `beside` further workers may be made here (Crew::fits); a
+/// word, once for each such pair, if not.
+bool may_run(int participants, int beside = 0) {
+  if (Crew::fits(participants, beside)) return true;
+  static std::set<std::pair<int, int>> told;
+  if (told.insert({participants, beside}).second) {
+    std::fprintf(stderr,
+                 "bdsm_threads: runs of %d threads are left out: more than this machine has CPUs, or fast "
+                 "cores to spare, or than a program may have in real time (tests/cpp/run_guard.hpp)\n",
+                 participants + beside);
+  }
+  return false;
+}
+
 /// Every configuration of `loads` at `participants`: one arm where there are workers, else none.
 std::vector<Config> configurations(const std::vector<std::string>& loads,
                                    const std::vector<int>& participants, const std::vector<Arm>& arms) {
@@ -278,7 +293,7 @@ std::vector<Config> configurations(const std::vector<std::string>& loads,
         out.push_back({l, p, Arm::none});
         continue;
       }
-      if (p > cores().topology().usable_cpus) continue;  // a pure spin on fewer cores would not end
+      if (!may_run(p)) continue;
       for (const Arm a : arms) out.push_back({l, p, a});
     }
   return out;
@@ -653,7 +668,9 @@ bool phases(const Settings& s, Loads& loads) {
     std::fprintf(stderr, "bdsm_threads: phases needs a number of participants above 0\n");
     return false;
   }
-  const int most = std::min(participants.back(), cores().topology().usable_cpus);
+  int most = 1;  // the most of them that may run here
+  for (const int p : participants)
+    if (may_run(p)) most = std::max(most, p);
   if (!probes_keep_the_bits<T>("proxy_8_pedal", most) || !probes_keep_the_bits<T>("wired_key", most))
     return false;
   std::vector<Config> configs = configurations(names, participants, s.arms);
@@ -797,12 +814,11 @@ bool board(const Settings& s, int ahead) {
   }
   using Play = BoardLoad::Play;
   std::vector<Play> plays;
-  const int cpus = cores().topology().usable_cpus;
   for (const int w : s.beside)
-    if (w < cpus) plays.push_back({w, 0.0, true});
+    if (may_run(1, w)) plays.push_back({w, 0.0, true});
   for (const int w : s.beside)
     for (const int us : s.visits)
-      if (w < cpus) plays.push_back({w, static_cast<double>(us), false});
+      if (may_run(1, w)) plays.push_back({w, static_cast<double>(us), false});
   struct Row {
     std::vector<double> pass, edge, block, apart, mhz;
     std::int64_t units = 0, left = 0;
@@ -894,7 +910,6 @@ bool live(const Settings& s, int ahead) {
     [[nodiscard]] auto operator<=>(const Run&) const = default;
   };
   std::vector<Run> runs;
-  const int cpus = cores().topology().usable_cpus;
   for (const std::string& name : s.plays) {
     const auto play = std::find_if(std::begin(kPianoPlays), std::end(kPianoPlays),
                                    [&](const PianoPlay& x) { return x.name == name; });
@@ -905,7 +920,7 @@ bool live(const Settings& s, int ahead) {
     for (const int strings : s.strings)
       for (const int beside : s.beside)
         if (strings >= 1 && strings <= LivePianoLoad::kMostStrings && beside < LivePianoLoad::kMostBoard &&
-            strings + beside <= cpus && beside != 1)
+            beside != 1 && may_run(strings, beside))
           runs.push_back({name, {strings, beside}});
   }
   // 2. The rounds.
@@ -1114,6 +1129,7 @@ int main(int argc, char** argv) {
     usage();
     return 1;
   }
+  bdsmtest::one_program_at_a_time("bdsm_threads");
   std::printf(
       "bdsm_threads: the job path on several cores, report only; %s; %s; the counter's step %.3f us\n",
       s.single ? "float" : "double", cores().text().c_str(), stopwatch().resolution_us());

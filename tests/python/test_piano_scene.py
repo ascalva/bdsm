@@ -200,12 +200,15 @@ def test_piano_config_fills_in_every_default() -> None:
     assert cfg["keys"]["unison"] == "table"
     assert cfg["precision"] == "double"  # the audio path (decided 2026-12-07); float on request
     assert cfg["model"] == "grand_211"
-    assert set(cfg) == {"type", *P.PIANO.fields}
+    # Every block is there but the tuning, whose absence says that the strings keep their tensions.
+    assert set(cfg) == {"type", *P.PIANO.fields} - {"tuning"}
 
 
-def test_the_resolved_piano_is_a_valid_assembly() -> None:
-    """Writing piano_config's output back as a scene validates (with the note keys as text)."""
-    cfg = P.piano_defaults()
+@pytest.mark.parametrize("tuning", [None, {}, {"scale": {"text": "x"}, "key_cents": {"60": 1}}])
+def test_the_resolved_piano_is_a_valid_assembly(tuning: dict | None) -> None:
+    """Writing piano_config's output back as a scene validates (with the note keys as text), and
+    resolves to itself."""
+    cfg = P.piano_config({"type": "piano"} | ({} if tuning is None else {"tuning": tuning}))
     scene = {"schema": "bdsm-scene/2", "name": "p", "assembly": json.loads(json.dumps(cfg))}
     S.validate_scene_basic(scene)
     jsonschema = pytest.importorskip("jsonschema")
@@ -222,11 +225,15 @@ def test_the_resolved_piano_is_a_valid_assembly() -> None:
         ("board.plate", {"youngs_y_pa": 77.0e9, "poisson_xy": 1.0}, "plate.poisson_xy"),
         ("case", {"min_freq_hz": 4000.0}, "case.min_freq_hz"),
         ("case", {"loss_factor_min": 0.06}, "case.loss_factor_min"),
+        ("tuning", {"scale": {"text": ""}, "temperament": "equal"}, "tuning.temperament"),
+        ("tuning", {"key_map": {"text": ""}, "a4_hz": 440.0}, "tuning.a4_hz"),
+        ("tuning", {"key_map": {"text": ""}, "tonic": "C"}, "tuning.tonic"),
     ],
 )
 def test_piano_config_checks_across_fields(where: str, value: dict, field: str) -> None:
     """What a JSON Schema cannot state: both validators pass these, piano_config names the
-    field (the stand-in's own validate() refuses each, without a name)."""
+    field (the stand-in's own validate() refuses the board's, without a name; a field of a tuning
+    that another one makes void would go unread)."""
     assembly: dict = {"type": "piano"}
     node = assembly
     for part in where.split("."):
@@ -305,6 +312,18 @@ GOOD = {
     "sleep off": _with("assembly.sleep", {"enabled": False}),
     "double": _with("assembly.precision", "double"),
     "a piano by its name": _with("assembly.model", "grand_211"),
+    "a tuner's usual work": _with("assembly.tuning", {}),
+    "an old temperament": _with(
+        "assembly.tuning",
+        {"a4_hz": 415, "temperament": "werckmeister_iii", "tonic": "Bb", "stretch": 0},
+    ),
+    "a scale and a map": _with(
+        "assembly.tuning", {"scale": {"file": "a.scl"}, "key_map": {"text": "of a map"}}
+    ),
+    "keys off their pitch": _with(
+        "assembly.tuning",
+        {"key_cents": {"21": -3, "108": 1200}, "octaves": "4:2", "keep_strings": True},
+    ),
     "flat plate": _with("assembly.board.plate", {"crown_radius_m": 0, "loss_factor": 0}),
     "pedals and notes": _with(
         "events",
@@ -386,6 +405,24 @@ BAD = {
     "override detune of 2": _with("assembly.keys.overrides", {"60": {"detune_cents": [0, 1]}}),
     "keys.string not an object": _with("assembly.keys.string", [1]),
     "unknown keys field": _with("assembly.keys.unisons", 1),
+    "tuning not an object": _with("assembly.tuning", 440),
+    "A4 at 379 Hz": _with("assembly.tuning.a4_hz", 379),
+    "A4 at 481 Hz": _with("assembly.tuning.a4_hz", 481),
+    "a temperament nobody knows": _with("assembly.tuning.temperament", "meantone"),
+    "tonic H": _with("assembly.tuning.tonic", "H"),
+    "a scale by its name alone": _with("assembly.tuning.scale", "a.scl"),
+    "a scale from nowhere": _with("assembly.tuning.scale", {}),
+    "a scale from two places": _with("assembly.tuning.scale", {"file": "a.scl", "text": "a"}),
+    "a scale with a remark": _with("assembly.tuning.scale", {"text": "a", "name": "b"}),
+    "a file without a name": _with("assembly.tuning.key_map", {"file": ""}),
+    "a map that is a number": _with("assembly.tuning.key_map", {"text": 12}),
+    "stretch 2.1": _with("assembly.tuning.stretch", 2.1),
+    "octaves 3:1": _with("assembly.tuning.octaves", "3:1"),
+    "an offset of key 20": _with("assembly.tuning.key_cents", {"20": 1.0}),
+    "an offset of 1201 cents": _with("assembly.tuning.key_cents", {"60": 1201}),
+    "an offset in words": _with("assembly.tuning.key_cents", {"60": "1"}),
+    "offsets in a row": _with("assembly.tuning.key_cents", [1.0]),
+    "keep_strings 1": _with("assembly.tuning.keep_strings", 1),
     "gamma 0": _with("assembly.touch.gamma", 0),
     "v_min 0": _with("assembly.touch.v_min_mps", 0),
     "v_max 101": _with("assembly.touch.v_max_mps", 101),

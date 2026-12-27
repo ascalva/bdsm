@@ -7,8 +7,7 @@
 // INVARIANT: nothing here judges or adapts: every value is read and reported. A value the system does not
 //            give reads as absent (a CPU of -1, a load of -1), never as a guess.
 // ENFORCED:  test: ctest's bdsm_threads_smoke builds and runs it on every CI platform; review: its numbers
-// are
-//            report only.
+//            are report only.
 // SEE:       crew.hpp (the participants), main.cpp (the runs); pools/include/bdsm/pools/{thread_class.hpp,
 //            topology.hpp, timed_spin.hpp} (the classes, the core counts and the counter read here);
 //            ADR-0003 3.7 (what placement and class do to these numbers).
