@@ -69,6 +69,10 @@ What the strings hold behind the bridge
 From the bridge every string goes on to its hitch pin in the iron frame. Along itself it is as stiff
 as its steel: k = E A / l for a piece of length l whose steel has the section A. A bass string's
 copper is wound around it and carries nothing. These are the soundboard's ties.
+
+How long that piece is no file says yet. But it cannot be longer than there is room: the iron frame
+lies on the board's edge, inside the case, and the pins stand on it. So room_m() measures from each
+string's place on the bridge, along the string, to the edge of the board's wood.
 """
 
 from __future__ import annotations
@@ -326,6 +330,21 @@ class Piano:
         """For each string its speaking length [m] and how hard it is pulled [N]."""
         given, (key, _) = self.numbers["strings"], self.strings()
         return np.array(given["speaking_m"])[key], np.array(given["tension_n"])[key]
+
+    def room_m(self) -> np.ndarray:
+        """For each string how far it is from its place on the bridge, along itself, to the edge of
+        the board's wood (overview)."""
+        feet, share = self.feet()
+        (ax, ay), _ = self.along_the_strings()
+        start = np.array(self.numbers["panel"]["outline_m"])
+        sx, sy = (np.roll(start, -1, axis=0) - start).T
+        x, y = np.moveaxis(start - np.einsum("spc,p->sc", feet, share)[:, None], -1, 0)
+        # place + t (ax, ay) = start + u (sx, sy), for every string and every line of the outline.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (x * sy - y * sx) / (ax * sy - ay * sx)
+            u = (x * ay - y * ax) / (ax * sy - ay * sx)
+        meets = (u >= 0.0) & (u < 1.0) & (t > 0.0)
+        return np.where(meets, t, np.inf).min(axis=1)
 
     def ties(self, behind_m: np.ndarray, youngs_pa: float) -> Ties:
         """What the strings hold by the steel of their parts behind the bridge (overview).
