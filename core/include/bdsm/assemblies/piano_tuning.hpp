@@ -43,9 +43,9 @@
 //
 // All of this is plan-time work: 0.7 ms for a piano with its stretch, 0.2 ms without (one core of an M2 Pro,
 // 26 December 2026). Not here: the pull of the bridge, by which a key sounds up to 3 cents beside the pitch
-// its strings have by themselves (ADR-0013 2.2); another tuning while the piano plays
-// (engine/grand_piano.hpp, which puts another piano in the place of the one that rings) or under notes that
-// go on (ADR-0013 6).
+// its strings have by themselves (bridge_pull.hpp takes it out, on a computed board); another tuning while
+// the piano plays (engine/grand_piano.hpp, which puts another piano in the place of the one that rings) or
+// under notes that go on (ADR-0013 6).
 
 #include <limits>
 

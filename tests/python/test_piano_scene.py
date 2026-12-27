@@ -423,6 +423,7 @@ BAD = {
     "an offset in words": _with("assembly.tuning.key_cents", {"60": "1"}),
     "offsets in a row": _with("assembly.tuning.key_cents", [1.0]),
     "keep_strings 1": _with("assembly.tuning.keep_strings", 1),
+    "as it sounds, in words": _with("assembly.tuning.as_it_sounds", "yes"),
     "gamma 0": _with("assembly.touch.gamma", 0),
     "v_min 0": _with("assembly.touch.v_min_mps", 0),
     "v_max 101": _with("assembly.touch.v_max_mps", 101),
