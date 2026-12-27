@@ -1019,6 +1019,7 @@ class BlockPool final : public rt::Executor {
     ready_mask_.store(0, std::memory_order_relaxed);
     if (forked_since(born_)) {
       workers_.store(0, std::memory_order_relaxed);  // never joined, never touched
+      gave_up_mask_.store(0, std::memory_order_relaxed);
       word_open_ = false;
       return;
     }
@@ -1035,6 +1036,7 @@ class BlockPool final : public rt::Executor {
     wake_word(block_word_);  // off the audio thread: a plain call, not an escape
     for (int w = 1; w <= running; ++w) join_thread(handles_[static_cast<std::size_t>(w)]);
     workers_.store(0, std::memory_order_relaxed);
+    gave_up_mask_.store(0, std::memory_order_relaxed);  // nobody is left who could want the class back
   }
 
   /// Gives every worker the caller's class (the overview's real-time pool; ADR-0003 5.2's P6 note, items
@@ -1068,9 +1070,10 @@ class BlockPool final : public rt::Executor {
           ok |= bit_of(w);
           continue;
         }
-        // Else it is in no block until it has the class, and its bit is cleared before that. If it is giving
-        // the class up just now (it does so first and then sets the bit), the bit is set again after this and
-        // stays set until the next call: at worst it is left out although it has its class.
+        // Else no block begins with it until it has the class: it is taken out of the ready ones first, and
+        // then its bit is cleared (ready_mask() reads the two the other way round). If it is giving the class
+        // up just now (it does so first and then sets the bit), the bit is set again after this and stays set
+        // until the next call: at worst it is left out although it has its class.
         ready_mask_.fetch_and(~bit_of(w), std::memory_order_relaxed);
         gave_up_mask_.fetch_and(~bit_of(w), std::memory_order_acq_rel);
       }
@@ -1340,7 +1343,10 @@ class BlockPool final : public rt::Executor {
   [[nodiscard]] int ready_workers() const noexcept BDSM_NONBLOCKING { return std::popcount(ready_mask()); }
   /// The bits of the ready workers (bit w: worker w).
   [[nodiscard]] std::uint64_t ready_mask() const noexcept BDSM_NONBLOCKING {
-    return ready_mask_.load(std::memory_order_relaxed) & ~gave_up_mask_.load(std::memory_order_relaxed);
+    // Those that gave their class up are read first. Whoever finds such a bit cleared then finds the worker
+    // not ready either, until it has its class again: apply_caller_class changes the two in the other order.
+    const std::uint64_t gave_up = gave_up_mask_.load(std::memory_order_acquire);
+    return ready_mask_.load(std::memory_order_relaxed) & ~gave_up;
   }
   /// The workers that gave their class up in a block far too late and have not got it back (the overview):
   /// apply_caller_class gives it to them.

@@ -12,8 +12,8 @@
 //            each promise of late_watch.hpp's header, whatever the front ends do; the budget's grants never
 //            exceed its total, from any number of threads.
 // ENFORCED:  test: the cases below (Catch2), each claim with its method above it; the threaded ones
-//            (the budget from three threads, the common pause from four) in the tsan label, RUN_SERIAL, with
-//            a TIMEOUT (tests/cpp/CMakeLists.txt).
+//            (the budget from three threads, the common pause from four, and from three that begin at once)
+//            in the tsan label, RUN_SERIAL, with a TIMEOUT (tests/cpp/CMakeLists.txt).
 // SEE:       pools/include/bdsm/pools/participation.hpp and late_watch.hpp (the rules, their values and why);
 //            pools/include/bdsm/pools/block_pool.hpp (BlockStats, ProcessBudget); test_realtime_pool.cpp
 //            (the same rules driven by a real pool's blocks).
@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <string>
 #include <thread>
@@ -616,7 +617,8 @@ TEST_CASE("common pause: two instances in turn, each in time by itself", "[parti
       const std::uint64_t entry = t.now + gap;
       const bool with = t.block(gap, took);
       without += with ? 0 : 1;
-      REQUIRE_FALSE(watches[k % 2].after_block(entry, t.now, static_cast<double>(kPeriod) / kHz, with));
+      REQUIRE_FALSE(watches[k % 2].after_block(entry, t.now, static_cast<double>(kPeriod) / kHz, with,
+                                               t.common.asleep(t.now)));
     }
     CHECK(t.common.rests() == (took == 1300 ? 12U : 0U));
     CHECK(without == (took == 1300 ? 12 * 8 : 0));
@@ -858,6 +860,90 @@ TEST_CASE("common pause: four threads at once", "[participation][late][tsan]") {
   CHECK(blocks[1] > 0);
 }
 
+// Claim: the clock of the pauses stands still while any block has workers, whoever's it is, and goes on while
+// none has, but for pauses below 20 us; a pause without a counter gives back the time it is asked with.
+// Method: two blocks that overlap, a pause of 19 us and one of 20, a block without workers, each with the
+// reading that belongs to it; then readings of a pause without a counter, inside a block and after it.
+TEST_CASE("common pause: a clock that goes on while all sleep", "[participation][late]") {
+  CommonPause common(kHz);
+  std::uint64_t now = kStart;
+  common.enter(now);
+  const std::uint64_t zero = common.asleep(now);
+  const auto read = [&] { return common.asleep(now) - zero; };
+  now += 1000;
+  common.enter(now);  // a second one
+  now += 1000;
+  common.leave(now);
+  now += 1000;
+  CHECK(read() == 0);
+  common.leave(now);
+  now += 19;
+  CHECK(read() == 0);
+  common.enter(now);
+  now += 500;
+  common.leave(now);
+  now += 20;
+  CHECK(read() == 20);  // it lasts
+  now += 4000;          // a block without workers: nobody enters
+  CHECK(read() == 4020);
+  common.enter(now);
+  now += 700;
+  CHECK(read() == 4020);
+  CommonPause none;
+  none.enter(1000);
+  CHECK(none.asleep(1500) == 1500);
+  none.leave(2000);
+  CHECK(none.asleep(2000) == 2000);
+}
+
+// Claim: threads that end the same long pause at the same moment, as a host's threads do when it begins to
+// play, all have their workers: nobody finds that a second has gone by without a pause while another one is
+// just writing down that there was one. Method: again and again three threads that begin a block of some
+// microseconds each at once, or a few microseconds apart, after a silence of a minute; not one rest may be
+// due. (Without enter()'s word before it is seen, and due()'s second look, 6 to 45 of the 3,000 starts had
+// one.)
+TEST_CASE("common pause: three threads that begin at once after a silence", "[participation][late][tsan]") {
+  const bdsm::pools::CounterInfo& counter = bdsm::pools::counter_info();
+  if (counter.source == bdsm::pools::CounterSource::none) SKIP("no usable counter here");
+  constexpr int kThreads = 3;
+  constexpr int kStarts = 3000;
+  /// One start: the pause's state is a minute old, on a counter that this moves on by a minute.
+  std::vector<std::unique_ptr<CommonPause>> starts;
+  for (int k = 0; k < kStarts; ++k) starts.push_back(std::make_unique<CommonPause>(counter.hz));
+  const std::uint64_t minute = bdsm::pools::ticks_of(60.0, counter.hz);
+  std::atomic<int> here{0};  // threads that have come to a start, over all starts
+  std::vector<std::thread> threads;
+  for (unsigned id = 0; id < kThreads; ++id) {
+    threads.emplace_back([&, id] {
+      std::minstd_rand rng(id + 1);
+      for (int k = 0; k < kStarts; ++k) {
+        const std::uint64_t apart = bdsm::pools::ticks_of(1e-6 * (rng() % 3), counter.hz);
+        const std::uint64_t took = bdsm::pools::ticks_of(1e-6 * (1 + rng() % 5), counter.hz);
+        here.fetch_add(1);
+        for (int looks = 0; here.load() < kThreads * (k + 1); ++looks) {
+          if (looks > 2000) std::this_thread::yield();
+        }
+        for (const std::uint64_t from = bdsm::pools::counter_now();
+             bdsm::pools::counter_now() - from < apart;) {
+        }
+        CommonPause& common = *starts[static_cast<std::size_t>(k)];
+        const std::uint64_t begin = minute + bdsm::pools::counter_now();
+        if (common.due(begin)) continue;
+        common.enter(begin);
+        while (minute + bdsm::pools::counter_now() - begin < took) {
+        }
+        common.leave(minute + bdsm::pools::counter_now());
+      }
+    });
+  }
+  for (std::thread& t : threads) t.join();
+  const auto rests = std::count_if(starts.begin(), starts.end(),
+                                   [](const std::unique_ptr<CommonPause>& c) { return c->rests() > 0; });
+  CHECK(rests == 0);
+  CHECK(std::all_of(starts.begin(), starts.end(),
+                    [](const std::unique_ptr<CommonPause>& c) { return c->busy() == 0; }));
+}
+
 // ===========================================================================================================
 // The late watch
 // ===========================================================================================================
@@ -866,15 +952,17 @@ namespace {
 
 /// A host's blocks for a LateWatch, on the made-up counter.
 struct Blocks {
-  LateWatch watch{kHz};        ///< the watch under test
-  std::uint64_t now = kStart;  ///< the counter
+  LateWatch watch{kHz};           ///< the watch under test
+  std::uint64_t now = kStart;     ///< the counter,
+  std::uint64_t asleep = kStart;  ///< and the clock of the pauses that all workers of the process had
 
   /// A block that begins `gap` after the last one's end and takes `took`; workers could take part if
-  /// `shared`. True: they are sent away.
-  bool block(std::uint64_t gap, std::uint64_t took, bool shared = true) {
+  /// `shared`. While these slept another instance's were awake for `others`. True: they are sent away.
+  bool block(std::uint64_t gap, std::uint64_t took, bool shared = true, std::uint64_t others = 0) {
     const std::uint64_t entry = now + gap;
     now = entry + took;
-    return watch.after_block(entry, now, static_cast<double>(kPeriod) / kHz, shared);
+    asleep += gap + (shared ? 0 : took) - others;
+    return watch.after_block(entry, now, static_cast<double>(kPeriod) / kHz, shared, asleep);
   }
   /// Such blocks one after the other until the workers are sent away: how many there were; 0: `most` of them,
   /// and nobody was.
@@ -942,6 +1030,23 @@ TEST_CASE("late watch: with pauses between them late blocks send nobody away", "
   CHECK(alone.until_found(5000) == 40);
 }
 
+// Claim: what lies between two blocks is a pause only as far as the workers of the other instances slept in
+// it too: a host thread that calls two late instances in turn leaves the machine none, and each of them loses
+// its workers. Method: blocks of 3.75 ms, 80 to a row, and between them as long a block of another
+// instance's. Its workers are awake for all of it; then they sleep for 63 us of each, which makes 4.98 ms in
+// the 79 pauses of a row, and for 64, which makes 5.06; then all the time.
+TEST_CASE("late watch: another instance's block is no pause", "[participation][late]") {
+  constexpr std::uint64_t kTook = 3750;
+  for (const auto& [slept, blocks] : {std::pair{std::uint64_t{0}, 80}, std::pair{std::uint64_t{63}, 80},
+                                      std::pair{std::uint64_t{64}, 0}, std::pair{kTook, 0}}) {
+    INFO("the other's workers sleep for " << slept << " us of each of its blocks");
+    Blocks b;
+    int k = 1;
+    while (k <= 2000 && !b.block(kTook, kTook, true, kTook - slept)) ++k;
+    CHECK((k <= 2000 ? k : 0) == blocks);
+  }
+}
+
 // Claim: the workers are back after 10 ms the first time, and after twice as long each time that the next row
 // is full within a second of their return, up to a second; else after 10 ms again. While they are away
 // nothing is found, however late the blocks are, and what they were late by is not held against the next row.
@@ -980,8 +1085,9 @@ TEST_CASE("late watch: a host that stops, a counter that begins anew, none", "[p
     INFO((set_back ? "the counter set back" : "a minute's pause"));
     Blocks b;
     CHECK(b.until_found(5000, 39) == 0);
-    b.now = set_back ? 1000 : b.now + 60'000'000;
-    CHECK(b.until_found(5000) == 40);
+    if (set_back) b.now = 1000;
+    REQUIRE_FALSE(b.block(set_back ? 0 : 60'000'000, 5000));  // the first of a new row
+    CHECK(b.until_found(5000) == 39);
   }
   {
     LateRules once;
@@ -999,7 +1105,7 @@ TEST_CASE("late watch: a host that stops, a counter that begins anew, none", "[p
   LateWatch none;
   std::uint64_t now = 0;
   for (int k = 0; k < 1000; ++k, now += 10'000)
-    REQUIRE_FALSE(none.after_block(now, now + 10'000, 2.5e-3, true));
+    REQUIRE_FALSE(none.after_block(now, now + 10'000, 2.5e-3, true, now + 10'000));
   CHECK_FALSE(none.away());
   CHECK(none.away_s() == 0.0);
 }
@@ -1009,11 +1115,12 @@ TEST_CASE("late watch: a host that stops, a counter that begins anew, none", "[p
 // such row come to 200 ms; and it lets the workers back with the first block that ends after their time away.
 // (Not to 100: where the pauses come to 5 ms the count begins anew, and what came before is forgotten.)
 // Method: two thousand stretches of blocks of one kind each (in time, late, late and in time by turns, with
-// a very long one now and then), with pauses or without, some with single blocks that have no worker. Behind
-// each block a look back over the list of all of them.
+// a very long one now and then), with pauses, without, or with the blocks of another instance between them,
+// some with single blocks that have no worker. Behind each block a look back over the list of all of them.
 TEST_CASE("late watch: a random life, against its promises", "[participation][late][fuzz]") {
   struct Block {
-    std::uint64_t gap, took;
+    std::uint64_t took;
+    std::uint64_t rest;  ///< the pause before it, or in it if it has no worker, as it counts
     bool shared;
   };
   std::mt19937_64 rng(20261226);
@@ -1025,21 +1132,20 @@ TEST_CASE("late watch: a random life, against its promises", "[participation][la
   const auto behind = [&past] {
     std::uint64_t late = 0;
     std::uint64_t rested = 0;
-    for (auto p = past.rbegin(); p != past.rend() && p->took > kPeriod; ++p) {
-      if (!p->shared) rested += p->took;
-      if (rested >= 5000) break;
+    for (auto p = past.rbegin(); p != past.rend() && p->took > kPeriod && rested < 5000; ++p) {
       if (p->shared) late += p->took - kPeriod;
-      if (p->gap >= 20) rested += p->gap;
-      if (rested >= 5000) break;
+      rested += p->rest;
     }
     return late;
   };
   std::uint64_t away_from = 0;
   std::uint64_t away_blocks = 0;
   std::uint64_t longest_row = 0;
+  std::uint64_t found_beside = 0;  // full rows with another instance's blocks between
   for (int stretch = 0; stretch < 2000; ++stretch) {
     const int kind = static_cast<int>(rng() % 4);
-    const bool pauses = rng() % 3 == 0;
+    const auto between =
+        rng() % 4;  // the blocks: 0 pauses, 1 another instance's blocks, else next to nothing
     const bool some_alone = rng() % 2 == 0;
     const int length = 1 + static_cast<int>(rng() % 300);
     for (int k = 0; k < length; ++k) {
@@ -1048,11 +1154,11 @@ TEST_CASE("late watch: a random life, against its promises", "[participation][la
                                  : kind == 2       ? pick(200, 5000)
                                  : rng() % 50 == 0 ? pick(50'000, 200'000)
                                                    : pick(1000, 3000);
-      const std::uint64_t gap = pauses ? pick(10, 300) : rng() % 30;
+      const std::uint64_t gap = between == 0 ? pick(10, 300) : between == 1 ? pick(500, 4000) : rng() % 30;
+      const std::uint64_t others = between == 1 ? gap - rng() % 100 : 0;
       const bool shared = !some_alone || rng() % 10 != 0;
       const bool away = b.watch.away();
-      const std::uint64_t entry = b.now + gap;
-      const bool found = b.block(gap, took, shared);
+      const bool found = b.block(gap, took, shared, others);
       if (away) {
         ++away_blocks;
         REQUIRE_FALSE(found);
@@ -1062,62 +1168,76 @@ TEST_CASE("late watch: a random life, against its promises", "[participation][la
         past.clear();
         continue;
       }
-      past.push_back({entry - (b.now - took - gap), took, shared});
+      const std::uint64_t alone = shared ? 0 : took;
+      past.push_back({took, std::min((gap >= 20 ? gap : 0) + alone, gap + alone - others), shared});
       const std::uint64_t row = behind();
       REQUIRE(b.watch.away() == found);
       if (found) {
         REQUIRE(row >= 100'000);
         away_from = b.now;
+        if (between == 1) ++found_beside;
       } else {
         REQUIRE(row < 200'000);
         longest_row = std::max(longest_row, row);
       }
     }
   }
-  WARN("the late watch's random life: " << b.watch.found_late() << " full rows, " << away_blocks
+  WARN("the late watch's random life: " << b.watch.found_late() << " full rows, " << found_beside
+                                        << " of them with another instance's blocks between, " << away_blocks
                                         << " blocks while away, the longest row that was let go "
                                         << static_cast<double>(longest_row) / 1e3 << " ms");
   CHECK(b.watch.found_late() > 100);
+  CHECK(found_beside > 20);
   CHECK(away_blocks > 1000);
 }
 
-// Claim: the table of late_watch.hpp's overview: what the two rules together make of a host whose blocks are
-// late for good and that leaves no pause. Method: one front end's blocks for 30 s, which take so many times
-// as long as they play with the workers and three times as long without; the workers' share of the time from
-// the tenth second on, and their longest stretch.
+// Claim: the table of late_watch.hpp's overview: what the two rules together make of blocks that are late for
+// good and leave no pause, one instance's or two in turn. Method: the blocks of 30 s, which take so many
+// times as long as they play with the workers and three times as long without; the workers' share of the time
+// from the tenth second on, their longest stretch, and when they were first sent away for a second.
 TEST_CASE("late for good: the workers' share of the time, and their longest stretch",
           "[participation][late]") {
   struct Load {
-    double takes;      ///< a block with workers, in periods
-    double share;      ///< of the time, with workers: the table's
-    double longest_s;  ///< and without a pause, but for a block
+    double takes;       ///< a block with workers, in periods
+    std::size_t count;  ///< the instances that the host calls in turn
+    double share;       ///< of the time, with workers: the table's
+    double longest_s;   ///< and without a pause, but for a block of each
+    double after_s;     ///< until the workers are away for a second at a time; 0: never
   };
-  for (const Load load :
-       {Load{1.05, 1000.0 / 1010.0, 1.0}, Load{1.5, 300.0 / 1300.0, 0.3}, Load{6.0, 120.0 / 1120.0, 0.12}}) {
-    INFO("blocks that take " << load.takes << " times as long as they play");
+  for (const Load load : {Load{1.05, 1, 1000.0 / 1010.0, 1.0, 0.0}, Load{1.5, 1, 300.0 / 1300.0, 0.3, 3.7},
+                          Load{6.0, 1, 120.0 / 1120.0, 0.12, 2.4}, Load{1.5, 2, 600.0 / 1600.0, 0.6, 6.2}}) {
+    INFO(load.count << " instances, blocks that take " << load.takes << " times as long as they play");
     InTurn t;
-    LateWatch watch(kHz);
+    std::vector<LateWatch> watches(load.count, LateWatch(kHz));
     const auto with_took = static_cast<std::uint64_t>(load.takes * static_cast<double>(kPeriod));
     std::uint64_t worked = 0;   // from the tenth second on
     std::uint64_t stretch = 0;  // the one that lasts
     std::uint64_t longest = 0;
+    std::uint64_t at_most = 0;  // since when a watch sends its workers away for a second
     while (t.now - kStart < 30'000'000) {
-      const std::uint64_t entry = t.now;
-      const bool with = !t.common.due(entry) && !watch.away();
-      if (with) t.common.enter(entry);
-      t.now += with ? with_took : 3 * with_took;
-      if (with) t.common.leave(t.now);
-      (void)watch.after_block(entry, t.now, static_cast<double>(kPeriod) / kHz, with);
-      stretch = with ? stretch + with_took : 0;
-      longest = std::max(longest, stretch);
-      if (with && entry - kStart >= 10'000'000) worked += with_took;
+      for (LateWatch& watch : watches) {
+        const std::uint64_t entry = t.now;
+        const bool with = !watch.away() && !t.common.due(entry);
+        if (with) t.common.enter(entry);
+        t.now += with ? with_took : 3 * with_took;
+        if (with) t.common.leave(t.now);
+        (void)watch.after_block(entry, t.now, static_cast<double>(kPeriod) / kHz, with,
+                                t.common.asleep(t.now));
+        stretch = with ? stretch + with_took : 0;
+        longest = std::max(longest, stretch);
+        if (with && entry - kStart >= 10'000'000) worked += with_took;
+        if (at_most == 0 && watch.away_s() == 1.0) at_most = t.now - kStart;
+      }
     }
     const double share = static_cast<double>(worked) / 20e6;
-    INFO("with workers for " << 100.0 * share << "% of the time, for " << static_cast<double>(longest) / 1e3
-                             << " ms at a stretch");
+    const double longest_s = static_cast<double>(longest) / kHz;
+    const double after_s = static_cast<double>(at_most) / kHz;
+    INFO("with workers for " << 100.0 * share << "% of the time, for " << 1e3 * longest_s
+                             << " ms at a stretch, away for a second at a time after " << after_s << " s");
     CHECK(std::abs(share - load.share) < 0.02);
-    CHECK(static_cast<double>(longest) / kHz >= load.longest_s);
-    CHECK(static_cast<double>(longest) / kHz < load.longest_s + static_cast<double>(with_took) / kHz);
+    CHECK(longest_s >= load.longest_s);
+    CHECK(longest_s < load.longest_s + static_cast<double>(load.count * with_took) / kHz);
+    CHECK(std::abs(after_s - load.after_s) < 0.05);
   }
 }
 

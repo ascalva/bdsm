@@ -2883,6 +2883,46 @@ TEST_CASE("worker pool: no pause in common, and all instances' workers sleep for
   }
 }
 
+// Claim: two instances that one host thread calls in turn, both late for good, lose their workers by their
+// own late watches: the workers of each sleep while the other's block runs, and that is no pause for the
+// machine. The samples are the serial ones. Method: two of the instruments above in the hands of a real-time
+// thread that spends 0.3 ms in each block of one sample (21 us), one right after the other, until each watch
+// has found its host far behind twice.
+TEST_CASE("worker pool: two instances late in turn, and each loses its workers",
+          "[worker_pool][realtime][late][tsan]") {
+  if (!realtime_granted()) SKIP("the system gives this process no real-time class");
+  if (up_to(2) < 2) SKIP("too few performance cores for a pool");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no watch");
+  CommonPause common(bdsm::pools::counter_info().hz);
+  std::array<Instance<bdsmtest::two_groups::TwoGroups>, 2> all;
+  AudioThread host(ThreadClass::realtime, 128.0 / kFs);
+  bdsmtest::Watchdog wd = watch("two instances late in turn", all[0]);
+  for (auto& x : all) {
+    x.settings = threads(2);
+    x.engine->wants_ahead = 1;
+    x.pool.set_late_rules(LateRules{});
+    x.pool.set_common_pause(common);
+    x.prepare();
+    host.run([&] { x.block(); });
+    REQUIRE(x.pool.poll());
+    x.drag_s = 0.3e-3;
+  }
+  host.run([&] {
+    const auto found = [&](std::size_t i) { return all[i].pool.late_watch().found_late(); };
+    for (const TimeBound on(kPatienceS); std::min(found(0), found(1)) < 2 && on.left();) {
+      for (auto& x : all) x.block(1);
+    }
+  });
+  CHECK(common.busy() == 0);
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    const PoolReport r = all[i].pool.report();
+    INFO("instance " << i << ": " << bdsm::plugin::json_line(r));
+    CHECK(r.too_late >= 2);
+    CHECK((r.wakes > 0 && r.wakes < r.host_blocks));
+    CHECK(all[i].same_as_serial());
+  }
+}
+
 // Claim: in a test mode the late watch is only counted, and the common pause is neither asked nor told; an
 // offline pool, whose workers are ordinary threads, has nothing to do with either. Method: as above, late
 // blocks for a third of a second in each, all of them at the mode's count; the common pause is one that

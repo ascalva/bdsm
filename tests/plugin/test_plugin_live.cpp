@@ -288,7 +288,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   Device device;
   if (kind == "au") proc->audioWorkgroupContextChanged(device.group());
 #endif
-  bdsmtest::RunGuard guard("test_plugin [.live]", seconds);
+  bdsmtest::RunGuard guard("test_plugin [.live]", period.count());
   AudioThread host(ThreadClass::realtime, period.count());
   std::vector<std::unique_ptr<Track>> tracks;
   for (int k = 0; k < beside; ++k) tracks.push_back(std::make_unique<Track>(period.count(), beside_share));
@@ -357,6 +357,8 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   }
   host.wait();
   for (const auto& t : tracks) t->stop();
+  const std::string report = bdsm::plugin::json_line(proc->thread_report());
+  proc->releaseResources();  // the workers end while the guard still looks (run_guard.hpp)
 
   if (const std::string to = setting("BDSM_LIVE_TRACE", ""); !to.empty()) {
     std::FILE* const f = std::fopen(to.c_str(), "w");
@@ -383,8 +385,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
       "longest %.1f%%; peak %.3f; %s\n",
       file.c_str(), setting("BDSM_LIVE_HOST", "none").c_str(), soundboard, block, threads.c_str(), at(0.5),
       at(0.9), at(0.99), at(0.999), at(1.0), late, sorted.size(), start_end - share.begin(), late_at_first,
-      100.0 * *std::max_element(share.begin(), start_end), static_cast<double>(loudest),
-      bdsm::plugin::json_line(proc->thread_report()).c_str());
+      100.0 * *std::max_element(share.begin(), start_end), static_cast<double>(loudest), report.c_str());
   for (const auto& t : tracks)
     std::printf("beside it a track that computes for %.0f%% of each period: %ld of its %ld blocks late\n",
                 100.0 * beside_share, t->late(), t->blocks());
