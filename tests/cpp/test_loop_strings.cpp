@@ -259,10 +259,12 @@ TEST_CASE("loop strings: which loop, and who is asked", "[loop][strings]") {
   CHECK(s.string(5).reached() > LoopStrings::kReached);
   const std::vector<int> quick = rows({0, 1, 0, 1, 0}, Asks::quick);
   CHECK(quick == std::vector<int>{5, 16, 6, 17, 7, 18});
-  // 3. None rests and some press: "up". Quick asks nobody.
+  CHECK(rows({0, 0.5, 0, 1, 0}, Asks::held) == rows({0, 0.5, 0, 1, 0}, Asks::all));
+  // 3. None rests and some press: "up". Only "all" asks them.
   CHECK(rows({0, 0.5, 0, 0.99, 0}, Asks::all).size() == 2 * (3 + 1));
   CHECK(s.choose_loop() == LoopDampers::up);
   CHECK(rows({0, 0.5, 0, 0.99, 0}, Asks::quick).empty());
+  CHECK(rows({0, 0.5, 0, 0.99, 0}, Asks::held).empty());
   // 4. The stretches of the units.
   (void)rows({0, 0, 0, 0.5, 0}, Asks::all);
   CHECK(s.begin(LoopPhase::deviation) == 1);
