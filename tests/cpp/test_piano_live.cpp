@@ -212,6 +212,45 @@ TEST_CASE("live piano: its blocks can stop at an edge and go on", "[piano][live]
   CHECK(a->solver_failures() == 0);
 }
 
+// Claim: a live piano that is stilled between two of its control ticks has its blocks where they would stand
+// if it had made every sample since the tick, its strings' and its board's: the notes after it have the same
+// bits, whatever the look-ahead. A piano that a note wakes goes the same way. Method: two pianos, stilled at
+// every place in a tick; the second one's blocks are entered once more, and make those samples.
+TEST_CASE("live piano: samples at rest need not be made", "[piano][live]") {
+  const int ahead = GENERATE(0, 1, 2);
+  constexpr int kBefore = 320, kAfter = 480;
+  const auto spec = live_of({48, 60}, ahead);
+  Live passed(*spec, kBefore + bdsm::kControlPeriod + kAfter);
+  Live made(*spec, kBefore + bdsm::kControlPeriod + kAfter);
+  auto& blocks = (*made.piano).*reveal(bdsmtest::exact::LiveBlocksMember{});
+  double loudest = 0.0;
+  int differ = 0;
+  for (int n = 0; n < bdsm::kControlPeriod; n += kQuick ? 1 : 7) {
+    const int still = kBefore + n;
+    const std::vector<At> script{on(0, 60, 100), on(still, 60, 90), on(still + 7, 48, 60),
+                                 off(still + 300, 60)};
+    for (Live* const p : {&passed, &made}) {
+      (*p)->reset();
+      p->call<false>(script, 0, still, pressures());
+      (*p)->clear();
+    }
+    REQUIRE(blocks.enter());
+    blocks.run(n, [](int) noexcept {});
+    REQUIRE(blocks.position() == n % 16);
+    for (Live* const p : {&passed, &made})
+      p->call<false>(script, static_cast<std::size_t>(still), kAfter, pressures());
+    for (const std::size_t r : {std::size_t{kBoard0}, std::size_t{kBoard1}})
+      for (int s = still; s < still + kAfter; ++s) {
+        const std::size_t i = r * passed.length + static_cast<std::size_t>(s);
+        differ += passed.records[i] != made.records[i] ? 1 : 0;
+        loudest = std::max(loudest, std::fabs(made.records[i]));
+      }
+  }
+  CAPTURE(ahead, loudest);
+  CHECK(loudest > 0.0);
+  CHECK(differ == 0);
+}
+
 /// The engine's piano on the board written out, and the live piano, against the exact step, which has 32
 /// digits, over so many stretches of 20 ms: hammers and a pedal that moves. The engine's piano plays the
 /// notes sample by sample and tells the exact step what its dampers and hammers do; the live piano plays the

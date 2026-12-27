@@ -14,9 +14,9 @@
 // ENFORCED:  test: test_cluster_blocks.cpp (the accuracy gate against the step with 32 digits, on pianos,
 //            under dampers that rest and that move, with hammers thrown at any sample; the energy balance of
 //            every audited sample, string by string and key by key; the same bits for calls of any length,
-//            asked, audited or not; to and fro between both forms, at any sample; what init refuses);
-//            test_own_in_blocks.cpp (the gate with every damped string by its own partials; when a string
-//            goes over to them and back); structural (move() is the board's own difference of speeds);
+//            asked, audited or not; to and fro between both forms, at any sample, and in at rest; what init
+//            refuses); test_own_in_blocks.cpp (the gate with every damped string by its own partials; when a
+//            string goes over to them and back); structural (move() is the board's own difference of speeds);
 //            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0017 3 and Appendix A (why blocks, what may happen in one, the derivations); cluster.hpp
 //            (the step; its overview's step 2 is the bridge's solution); resonators/block_tables.hpp and
@@ -120,6 +120,8 @@
 // ends move with the bridge again (their speeds: that is Cluster::sync_boundaries; their places are the
 // rows'). Three things the cluster has to be told by whoever plays: the dampers' strengths, the law of a felt
 // that strike() has been given, and what it wants to know of a hammer's own place, which nothing here needs.
+// Where nothing moves at all the motion may also come in between two edges of blocks: stay_at_rest() brings
+// the blocks to their place in the one under way without making the samples before it.
 //
 // What may move. The body, the strings, and each hammer that can strike in here: a body of one mode without a
 // spring, free to fly, with one felt that lies on one to three strings, which move in two directions each,
@@ -252,6 +254,7 @@ concept SolvedInRows = requires(B& b, const B& c, const double* e, double* a, in
   b.push(e);
   b.finish(i);
   b.settle();
+  b.stay_at_rest(i);
 };
 /// The body under the strings in blocks, of one kind or the other: its rows are the ports of the cluster's
 /// host bank, in the bank's order.
@@ -468,17 +471,24 @@ class ClusterBlocks {
     begin_body();
     for (int r = 0; r < rows_; ++r) speed_[at(r)] = on_board(r) ? body_->flow(port_[at(r)]) : 0.0;
     if constexpr (!kSolves) take_matrix(from);
-    // 2. The strings, and with the first one of each row the row's place. (Strings of weight 1 on one row
-    //    have the same place to the last bit. Others may differ by a rounding: that stays theirs. Where no
-    //    string stands the body knows it.)
+    // 2. The rows' places: the first string on each knows it. (Strings of weight 1 on one row have the same
+    //    place to the last bit. Others may differ by a rounding: that stays theirs.) Only where no string
+    //    stands the body is asked, for that is a sum over all its modes, and for all 472 ends on the live
+    //    board they were 2.9 ms of the 5.3 that a buffer has (2026-12-27).
     const ModalBank<T>& host = *from.banks_[at(cluster_->hosts_[0].bank)];
-    for (int r = 0; r < rows_; ++r) {
-      place_[at(r)] = on_board(r) ? static_cast<double>(host.port_displacement(port_[at(r)])) : 0.0;
+    for (int r = 0, i = 0; r < rows_; ++r) {
+      bool known = false;
+      for (; i < strings_ && member_[at(i)].row == r; ++i) {
+        const Member& m = member_[at(i)];
+        if (known || m.weight == 0.0) continue;
+        place_[at(r)] = held_by(from, m.string).end->u_b / m.weight;
+        known = true;
+      }
+      if (!known)
+        place_[at(r)] = on_board(r) ? static_cast<double>(host.port_displacement(port_[at(r)])) : 0.0;
       rest_[at(r)] = bias_[at(r)] = 0.0;
     }
-    for (int i = strings_ - 1; i >= 0; --i)
-      if (const Member& m = member_[at(i)]; m.weight != 0.0)
-        place_[at(m.row)] = held_by(from, m.string).end->u_b / m.weight;
+    // 3. The strings.
     for (Member& m : member_) {
       const Held s = held_by(from, m.string);
       m.offset = s.end->u_b - m.weight * place_[at(m.row)];
@@ -498,7 +508,7 @@ class ClusterBlocks {
       answers_of(p);
     }
     gather(piece_answers_, answers_);
-    // 3. The felts' distances, less what the parts' places make of them; the hammers' own places count from
+    // 4. The felts' distances, less what the parts' places make of them; the hammers' own places count from
     //    here. Where the owner holds a felt away, that distance comes off first, exactly: beside a metre a
     //    double cannot tell the felts of a hammer apart to better than 1e-16 m, which would be the largest
     //    error of a blow.
@@ -507,13 +517,37 @@ class ClusterBlocks {
       f.gap = (holder_of(from, f.group).contact_state(f.contact).compression + f.held) - closed_by(from, f);
     }
     for (int k = 0; k < keys_; ++k) key_[at(k)].place = 0.0;
-    // 4. A hammer in flight goes on in its key, from the first block on.
+    // 5. A hammer in flight goes on in its key, from the first block on.
     drop();
     for (int k = 0; k < keys_; ++k) take_hammer(from, key_[at(k)]);
     at_an_edge();
     begun_ = true;
     inside_ = true;
     return true;
+  }
+
+  /// What run(count) does right after enter() where nothing moves, no string, no hammer, not the body: the
+  /// clock goes on, and with it the place in the block. The bits are the same, but next to no sample is made,
+  /// and on the live board one takes 70 us on one thread. It is for a piano that wakes between two control
+  /// ticks: its blocks still begin at ticks. That nothing moves is the caller's to know.
+  void stay_at_rest(int count) noexcept BDSM_NONBLOCKING {
+    // 1. The body's own blocks. One that solves does the same in each; the other does something once in a
+    //    control tick, and has to know how many have gone by.
+    if constexpr (!kSolves) body_->stay_at_rest(count / Body::kSamples);
+    // 2. A block of nothing leaves nothing behind.
+    count %= B;
+    // 3. The block that is then under way: the strings' part of it, which its first sample has to find done,
+    //    and as many samples without a move as end with a block of the body's.
+    const int passed = count - count % Body::kSamples;
+    if (passed > 0) {
+      next_block();
+      if constexpr (kSolves) open_rows_of(0, rows_), answers_cut_ = false;
+      std::fill(moves_.begin(), moves_.end(), 0.0);
+      std::fill(row_moves_.begin(), row_moves_.end(), 0.0);
+      m_ = passed;
+    }
+    // 4. The last few are made: only the body knows its place in a block of its own.
+    run(count - passed, [](int) noexcept BDSM_NONBLOCKING {});
   }
 
   /// Ends the block under way where it stands: strings and body are then at the present sample, and the next
