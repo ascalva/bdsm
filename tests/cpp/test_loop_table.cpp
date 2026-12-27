@@ -1,7 +1,6 @@
 // -- Tests / LoopTable: the full board's numbers for blocks of 32 samples, read from the Python tool's files
 // OBJECT:    the tests of bdsm/tables/loop_table.hpp: whether the parts of a table are found where the tool
-// put
-//            them, and which tables are refused.
+//            put them, and which tables are refused.
 // INVARIANT: the numbers that are found are held against each other: what the table says of all modes at once
 //            is put together again from the single modes, and a mode's block from its frequency and decay.
 // ENFORCED:  by construction (each case names its comparison and where its tolerance comes from).
@@ -12,6 +11,7 @@
 // other, or a matrix read by columns, still make a board that sounds like something. So the parts are put
 // together here as the tool did: only the right ones fit.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +32,7 @@
 
 namespace {
 
+using bdsm::LoopCounts;
 using bdsm::LoopTable;
 using bdsm::ModeTable;
 using bdsm::Status;
@@ -241,9 +242,9 @@ TEST_CASE("loop table: every array is needed, whole and finite") {
   }
 }
 
-// Claim: numbers that point somewhere stay inside, parts follow each other without a gap, and what is played
-// from one half for both is symmetric to the bit. Method: one number changed at a time, to the smallest wrong
-// one.
+// Claim: numbers that point somewhere stay inside, parts follow each other without a gap, what is played from
+// one half for both is symmetric to the bit, what is played in single is single, and columns that nobody
+// plays are empty. Method: one number changed at a time, to the smallest wrong one.
 TEST_CASE("loop table: what cannot be is refused by name") {
   const SmallBlockBoard board(48000);
   std::vector<Copied> arrays = all_arrays(board);
@@ -278,4 +279,44 @@ TEST_CASE("loop table: what cannot be is refused by name") {
   }
   const double other = std::nextafter(named(arrays, "row.own_spring").numbers.at(1), 1.0);
   CHECK(with("row.own_spring", 1, other) == "row.own_spring");
+  // One digit more than a float has, and a number that no float can hold. (spring.points is asked on its
+  // diagonal, where it is its own mirror image.)
+  for (const std::string name :
+       {"mode.into", "mode.out", "mode.course", "spring.points", "band0.point_weight", "band1.mode_weight"}) {
+    CAPTURE(name);
+    const double x = named(arrays, name).numbers.at(0);
+    REQUIRE(x != 0.0);
+    CHECK(with(name, 0, std::nextafter(x, 1.0)) == spoken(name));
+    CHECK(with(name, 0, 1e39) == spoken(name));
+  }
+  // The last two of eight columns, where a narrow band has six patterns: the last one of the small board.
+  const LoopCounts& n = board.loop.counts();
+  REQUIRE(board.loop.narrow(n.narrow - 1).patterns == 6);
+  CHECK(with("narrow.mix_in", named(arrays, "narrow.mix_in").numbers.size() - 1, 1e-30) == "narrow.mix_in");
+  CHECK(with("narrow.mix_out", named(arrays, "narrow.mix_out").numbers.size() - 2, 1.0) == "narrow.mix_out");
+  const std::size_t last = 16 * static_cast<std::size_t>(n.modes);
+  CHECK(with("mode.into", last - 1, 1.0) == "mode.into");      // of v
+  CHECK(with("mode.into", last - 8 - 2, 1.0) == "mode.into");  // of Omega q
+  CHECK(with("mode.out", last - 8 - 1, 1.0) == "mode.out");
+}
+
+// Claim: an array may say that it has more rows than any board has modes, and the table is refused before the
+// number is made an int. Method: that many bytes where the frequencies should be, with none behind them.
+TEST_CASE("loop table: more modes than there can be are refused") {
+  const SmallBlockBoard board(48000);
+  MadeTable whole;
+  for (const Copied& a : all_arrays(board)) a.into(whole);
+  std::vector<std::byte> file = whole.file();
+  // The entry of mode.freq_hz in the directory: its name, and 56 bytes further on how many rows it has.
+  const std::string name = "mode.freq_hz";
+  const auto found = std::search(file.begin(), file.end(), name.begin(), name.end(),
+                                 [](std::byte x, char c) { return x == static_cast<std::byte>(c); });
+  REQUIRE(found != file.end());
+  const std::uint64_t many = std::uint64_t{1} << 33;
+  std::memcpy(&*found + 56, &many, sizeof(many));
+  ModeTable table;
+  LoopTable loop;
+  // Either reader may find it out.
+  CHECK((table.open(file) != Status::ok || loop.open(table) != Status::ok));
+  CHECK(loop.counts().modes == 0);
 }
