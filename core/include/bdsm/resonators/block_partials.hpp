@@ -168,6 +168,12 @@ class BlockPartials {
     return stored([this](int n) noexcept BDSM_NONBLOCKING { return walk_position(n); },
                   [this](int n) noexcept BDSM_NONBLOCKING { return walk_velocity(n); }, u_b, v_b);
   }
+  /// What partial n holds by itself where the walk is [J], as seen from the string's end: m v^2 / 2 + k q^2
+  /// / 2. All partials together are walk_energy() with the end at rest.
+  [[nodiscard]] double walk_partial_energy(int n) const noexcept BDSM_NONBLOCKING {
+    const auto i = static_cast<std::size_t>(n);
+    return 0.5 * fmadd(source_.mass[i] * walk_v_[i], walk_v_[i], stiffness(n) * walk_q_[i] * walk_q_[i]);
+  }
   /// How far the walk's state lies from the table's: the square root of the energy of the difference over the
   /// energy of the partials (0 if they are at rest).
   [[nodiscard]] double walk_apart() const noexcept BDSM_NONBLOCKING {
