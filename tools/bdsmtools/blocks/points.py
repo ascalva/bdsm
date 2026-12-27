@@ -69,7 +69,8 @@ def first_points(
     """(rows, points) which four points each row may read, and the splines' weights to begin with.
 
     arc_m, bridge: each string's place along its bridge, and which bridge. counts: the points of the
-    first bridge up and down, of it across, then of the second bridge, and so on.
+    first bridge up and down, of it across, then of the second bridge, and so on; 0 for a bridge
+    without strings.
 
     Raises ValueError for fewer points than a row reads, or more than there are strings on the
     bridge: these could not be found."""
@@ -79,6 +80,8 @@ def first_points(
     first = 0
     for group, count in enumerate(counts):
         here = np.flatnonzero(bridge == group // AXES)
+        if count == len(here) == 0:
+            continue
         if not READS <= count <= len(here):
             raise ValueError(f"{count} points for the {len(here)} strings of a bridge")
         x = (arc_m[here] - arc_m[here].min()) / np.ptp(arc_m[here])
