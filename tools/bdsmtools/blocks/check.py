@@ -72,7 +72,7 @@ from bdsmtools.analysis.live_board_check import Board, ModalBoard, Partials, Ver
 from bdsmtools.blocks.closing import piano_of
 from bdsmtools.blocks.courses import BUMP, EDGE_SWING, MEAN, SWING, K
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, stepped_board
-from bdsmtools.blocks.table import MOST, from_table
+from bdsmtools.blocks.table import MOST, from_table, made_from
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.live_board import AXES, LOWEST_NOTE
 from bdsmtools.fem.mode_table import ModeTable
@@ -332,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scene", type=Path, help="the piano's scene, if it is not the default one")
     a = ap.parse_args(argv)
     whole, blocks = mode_table.read(a.whole), mode_table.read(a.blocks)
-    if blocks.recipe.get("full_board") != whole.recipe:
+    if not made_from(blocks, whole):
         print(f"{a.blocks} was not made from {a.whole}")
         return 1
     steps, table = compare(whole, blocks, piano_of(a.scene, float(blocks["block.rate_hz"][0])))

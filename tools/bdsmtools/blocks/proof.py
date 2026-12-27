@@ -2,9 +2,10 @@
 # OBJECT:    the balance of energy of a block table: every mode with 60 digits, the matrices, the
 #            rounding of the closed loop; and the command that proves a table.
 # INVARIANT: the proof is about the numbers that are played: they are read from the table, and only
-#            the engine's coefficients of the single step come from elsewhere (stepped.py).
+#            the engine's coefficients of the single step come from elsewhere (stepped.py). A number
+#            that is not one is a fault.
 # ENFORCED:  test: tests/python/test_blocks.py (a table that is sound passes; one with a mode's
-#            resistance, a matrix or a lag changed does not).
+#            resistance, a matrix, one half of it, a lag or a frequency changed does not).
 # SEE:       many_digits.py (one mode); courses.py (what the balance of a mode is); closing.py (the
 #            loop's rounding); ADR-0003 (why nothing in the engine may give energy).
 r"""Proves of a block table that no music can draw energy from the board.
@@ -13,6 +14,8 @@ r"""Proves of a block table that no music can draw energy from the board.
                                                                       [--processes P]
 
 It takes a tenth of a second for each mode, a quarter of an hour for a grand's 8,000 on one core.
+The exit code is 0 if every mode was looked at and there is no fault, 1 for a fault, and 2 if there
+is none in the part that `--every` and `--first` left.
 
 What there is to prove
 ----------------------
@@ -31,19 +34,23 @@ anchors and resistance. W falls apart in the same way. It is therefore enough to
    does for all of them.
 3. What the matrices have beyond that. The points have a resistance R; less what belongs to the
    modes and the spring in it, it is a resistance of its own, which takes energy if it has no
-   negative eigenvalue. It must even be large enough to pay for what storing the closed loop in
-   single precision can do (closing.py), with free strings; a table has twice that.
+   negative eigenvalue. It must even be large enough to pay for what rounding the closed loop can
+   do (closing.py). That is asked with free strings here; the table is made with more.
 4. The program plays the sums over all modes as matrices: `point.lags`, `.rest` and `.swing`. They
-   must be those of the modes, the spring and the resistances, and nothing else.
+   must be those of the modes, the spring and the resistances, and nothing else. And each must be
+   its own mirror image: a push at one point moves another as a push there moves the first. A
+   matrix whose halves differ could be drawn from, whatever its eigenvalues say.
 
-What is left out is the rounding of the program's own sums, which are in double. Every mode has a
-billionth of a sample more resistance than it needs, for that.
+What is left out is the rounding of the program's own sums. Every mode has a billionth of a sample
+more resistance than it needs, for a program whose signals are in double. For signals in single this
+proves nothing.
 """
 
 from __future__ import annotations
 
 import argparse
 import itertools
+import math
 import sys
 import time
 from collections.abc import Iterator
@@ -58,7 +65,7 @@ from bdsmtools.blocks.closing import answers_of_strings, needed, piano_of
 from bdsmtools.blocks.courses import RESISTOR_LAGS, K, courses
 from bdsmtools.blocks.design import BlockBoard, groups_of_rows
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, stepped_board
-from bdsmtools.blocks.table import from_table
+from bdsmtools.blocks.table import from_table, made_from, strings_digest
 from bdsmtools.fem import mode_table
 
 MOST_NEGATIVE = -1e-12  # of the largest: an eigenvalue that is only rounding
@@ -82,6 +89,7 @@ class Proof:
     loop_asks: float  # the share of resistance at the points that the loop's rounding asks for
     there: float  # the share that is there
     off: float  # how far the matrices are from what they stand for
+    lopsided: list[str]  # the matrices that are not their own mirror images
 
     @property
     def faults(self) -> list[str]:
@@ -100,6 +108,7 @@ class Proof:
             said.append("the closed loop's rounding is not covered")
         if not self.off <= MOST_OFF:
             said.append("the points' matrices are not those of the modes")
+        said += [f"{k}: its two halves differ" for k in self.lopsided]
         return said
 
     def __str__(self) -> str:
@@ -145,7 +154,10 @@ def cases(board: BlockBoard, steps: Steps) -> Iterator[Case]:
 
 
 def least_of(case: Case) -> float:
-    """The smaller of the two pivots of many_digits.balance."""
+    """The smaller of the two pivots of many_digits.balance; NaN for a mode with a number that is
+    not one."""
+    if not all(np.isfinite(x).all() for x in case):
+        return math.nan
     return float(min(many_digits.balance(*case)))
 
 
@@ -154,6 +166,8 @@ def least_eigenvalues(board: BlockBoard, note: np.ndarray) -> dict[str, float]:
     keys = [board.spring_own[np.ix_(g, g)] for g in groups_of_rows(note)]
 
     def least(matrices: list[np.ndarray]) -> float:
+        if not all(np.isfinite(m).all() for m in matrices):
+            return math.nan
         values = [np.linalg.eigvalsh(0.5 * (m + m.T)) for m in matrices]
         return float(min(v[0] / max(v[-1], 1e-300) for v in values))
 
@@ -162,6 +176,19 @@ def least_eigenvalues(board: BlockBoard, note: np.ndarray) -> dict[str, float]:
         "the strings' own springs": least(keys),
         "the points' own resistance": least([_own_resistance(board)]),
     }
+
+
+def lopsided(board: BlockBoard) -> list[str]:
+    """The matrices that are not their own mirror images, bit for bit."""
+    matrices = {
+        "the spring at the points": board.spring_points,
+        "the strings' own springs": board.spring_own,
+        "the points' resistance": board.point_resistance,
+        "the points' lags": board.lags,
+        "the points' rest": board.rest,
+        "the points' swing": board.swing,
+    }
+    return [k for k, m in matrices.items() if not np.array_equal(m, np.swapaxes(m, -1, -2))]
 
 
 def _own_resistance(board: BlockBoard) -> np.ndarray:
@@ -188,6 +215,7 @@ def how_far_off(board: BlockBoard, stepped: SteppedBoard) -> float:
         (board.block_step, c.block_step),
         (board.turn_per_s, stepped.modes.turn_per_s),
         (part.block_step, s.block_step[0]),
+        (np.array([part.turn_per_s]), stepped.spring_step.turn_per_s),
         (part.lags, s.lags[:, 0] + RESISTOR_LAGS * r),
         (np.array([part.rest]), s.rest + K * T * r),
         (np.array([part.swing]), s.swing - 2 * K * r),
@@ -197,7 +225,8 @@ def how_far_off(board: BlockBoard, stepped: SteppedBoard) -> float:
     for k in range(K):
         made = (Q * c.lags[k]) @ Q.T + s.lags[k, 0] * L + RESISTOR_LAGS[k] * R
         pairs.append((board.lags[k], made))
-    return max(float(np.abs(a - b).max() / np.abs(b).max()) for a, b in pairs)
+    # numpy's max, unlike Python's, does not pass over a number that is not one.
+    return float(np.max([np.abs(a - b).max() / np.abs(b).max() for a, b in pairs]))
 
 
 def prove(
@@ -231,12 +260,13 @@ def prove(
         modes=board.modes,
         looked_at=len(least),
         failed=[first + i * every for i, x in enumerate(least) if not x > 0.0],
-        least_pivot=min(least, default=1.0),
+        least_pivot=float(np.min(least, initial=1.0)),
         spring_pivot=least_of(spring),
         negative=least_eigenvalues(board, note),
         loop_asks=needed(board, note, z),
         there=share_there(board),
         off=how_far_off(board, stepped),
+        lopsided=lopsided(board),
     )
 
 
@@ -251,12 +281,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scene", type=Path, help="the piano's scene, if it is not the default one")
     a = ap.parse_args(argv)
     whole, table = mode_table.read(a.whole), mode_table.read(a.blocks)
-    if table.recipe.get("full_board") != whole.recipe:
+    if not made_from(table, whole):
         print(f"{a.blocks} was not made from {a.whole}")
         return 1
     start, board = time.monotonic(), from_table(table)
     note, unison = table["string.note"], table["string.unison"]
     z = answers_of_strings(piano_of(a.scene, board.rate_hz), note, unison, board.rate_hz)
+    if strings_digest(z) != table.recipe["strings"]:
+        print("the table was made for other strings; the loop is closed with the scene's here")
     proof = prove(
         board,
         stepped_board(whole, board.rate_hz),
@@ -268,7 +300,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(proof)
     print(f"{time.monotonic() - start:.0f} s")
-    return 1 if proof.faults else 0
+    if proof.faults:
+        return 1
+    return 0 if proof.looked_at == proof.modes else 2
 
 
 if __name__ == "__main__":

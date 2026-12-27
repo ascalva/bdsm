@@ -28,6 +28,7 @@ import small_block_board as cores
 from made_up_board import made_up_board
 
 from bdsmtools.analysis import live_board_check as limits
+from bdsmtools.analysis.live_board_check import full_board
 from bdsmtools.blocks import check, closing, make, many_digits, points, proof, table
 from bdsmtools.blocks.courses import (
     BUMP,
@@ -431,7 +432,7 @@ def test_the_rounding_norm_is_the_largest_singular_value() -> None:
 
 def test_the_resistance_covers_what_the_loop_asks_for(made: make.Made, whole: ModeTable) -> None:
     """The share that was chosen is half as much again as the free strings ask for, or the least
-    there is; one that is too small is refused."""
+    there is; one that is too small is refused, and so is one of which nothing can be said."""
     said = made.said
     assert said["share"] >= max(closing.LEAST_SHARE, 0.99 * closing.SPARE * said["loop_asks"])
     s = stepped_board(whole, FS)
@@ -439,6 +440,34 @@ def test_the_resistance_covers_what_the_loop_asks_for(made: make.Made, whole: Mo
     draft = make_draft(s, *strings, dataclasses.replace(SPEC, springs="row"))
     with pytest.raises(ValueError, match="resistance"):
         closing.finished(draft, strings[0], made.strings, 1e-9)
+
+
+def test_only_the_low_spectra_are_rounded() -> None:
+    """The error of a closed loop has nothing in the spectra that the core keeps in double, and
+    about a float's last digit in the others."""
+    rng = np.random.default_rng(8)
+    G = rng.normal(size=(K, 4, 4))
+    G = G + G.transpose(0, 2, 1)
+    size = np.abs(np.fft.rfft(G, 2 * K, axis=0)).max(axis=(1, 2))
+    errors = list(closing.rounding_errors(G))
+    assert len(errors) == closing.ROUNDINGS
+    for error in errors:
+        wrong = np.abs(np.fft.rfft(error, axis=0)).max(axis=(1, 2)) / size
+        low, high = wrong[: closing.FLOAT_BINS], wrong[closing.FLOAT_BINS :]
+        assert low.min() > 1e-9 and low.max() < 1e-7 and high.max() < 1e-15
+
+
+def test_the_strings_take_their_pianos_small_steps(whole: ModeTable, monkeypatch) -> None:
+    """How often a string is stepped within a sample is said by its key, not by its pitch: a scale
+    of other strings may ask for more. A key without small steps goes once."""
+    import bdsmcore
+
+    piano, seen = bdsmcore.default_piano_spec(FS), []
+    monkeypatch.setattr(closing, "_walk", lambda s, rate, steps: seen.append(steps) or np.zeros(K))
+    note, unison = whole["string.note"], whole["string.unison"]
+    closing.answers_of_strings(piano, note, unison, FS)
+    asked = [max(1, piano.keys[n - closing.LOWEST_NOTE].key.substeps) for n in note.tolist()]
+    assert seen == asked * 2 and max(seen) > 1
 
 
 # ==================================================================================================
@@ -529,8 +558,8 @@ def test_the_check_knows_what_a_long_tone_does() -> None:
 
 def test_the_proof_finds_what_is_wrong(made: make.Made) -> None:
     """The board as it was made passes (every tenth mode). A slow mode with one number off by a
-    millionth, a spring that pushes back, a changed lag and too little resistance at the points are
-    each found."""
+    millionth, a spring that pushes back, a changed lag, another frequency for the spring's energy
+    and too little resistance at the points are each found."""
     whole = make.proved(made, every=10)
     assert whole.faults == [] and whole.looked_at == math.ceil(made.board.modes / 10)
     assert "has to look at every mode" in str(whole)
@@ -551,9 +580,65 @@ def test_the_proof_finds_what_is_wrong(made: make.Made) -> None:
     assert faults(dataclasses.replace(b, lags=lags)) == [
         "the points' matrices are not those of the modes"
     ]
-    less = b.point_resistance - np.diag(0.4 * made.said["share"] * np.diag(b.lags[0]))
+    turn = dataclasses.replace(b.spring, turn_per_s=b.spring.turn_per_s * (1.0 + 1e-9))
+    assert faults(dataclasses.replace(b, spring=turn)) == [
+        "the points' matrices are not those of the modes"
+    ]
+    less = b.point_resistance - np.diag(0.45 * made.said["share"] * np.diag(b.lags[0]))
     said = faults(dataclasses.replace(b, point_resistance=less))
     assert "the closed loop's rounding is not covered" in said
+
+
+def test_the_proof_wants_mirror_images(made: make.Made) -> None:
+    """Each matrix of the points and of the strings' own springs has to be its own mirror image to
+    the last bit; one number that differs from its partner is a fault, and named."""
+    note, b = made.table["string.note"], made.board
+    assert proof.lopsided(b) == []
+    for name, said in (
+        ("spring_points", "the spring at the points"),
+        ("spring_own", "the strings' own springs"),
+        ("point_resistance", "the points' resistance"),
+        ("lags", "the points' lags"),
+        ("rest", "the points' rest"),
+        ("swing", "the points' swing"),
+    ):
+        x = getattr(b, name).copy()
+        x[..., 0, 1] = np.nextafter(x[..., 0, 1], 1.0)
+        changed = dataclasses.replace(b, **{name: x})
+        assert proof.lopsided(changed) == [said]
+    found = proof.prove(changed, made.stepped, note, made.strings, every=b.modes).faults
+    assert found == ["the points' swing: its two halves differ"]
+
+
+def test_the_proof_does_not_pass_over_what_is_no_number(made: make.Made) -> None:
+    """NaN is neither more nor less than anything, so it has to be looked for. In a mode, in a
+    matrix, in the lags."""
+    note, b = made.table["string.note"], made.board
+
+    def faults(board: BlockBoard, every: int = b.modes) -> list[str]:
+        """What the proof says of a changed board."""
+        return proof.prove(board, made.stepped, note, made.strings, every=every).faults
+
+    changed = copy.deepcopy(b)
+    changed.bands[0].out[0, 1, 2] = np.nan
+    assert faults(changed) == ["1 modes can give energy, the first is 0"]
+    springs = b.spring_points.copy()
+    springs[3, 3] = np.nan
+    said = proof.least_eigenvalues(dataclasses.replace(b, spring_points=springs), note)
+    assert math.isnan(said["the spring at the points"])
+    rest = b.rest.copy()
+    rest[3, 3] = np.nan
+    said = faults(dataclasses.replace(b, rest=rest))
+    assert "the points' matrices are not those of the modes" in said
+
+
+def test_what_is_written_is_what_is_proved(made: make.Made) -> None:
+    """The proof reads the table and not the board that the table was made of."""
+    arrays = {name: x.copy() for name, x in made.table.arrays.items()}
+    arrays["mode.into"][0, 0] *= 1.0 + 1e-6
+    changed = dataclasses.replace(made, table=dataclasses.replace(made.table, arrays=arrays))
+    said = make.proved(changed, every=made.board.modes).faults
+    assert said == ["1 modes can give energy, the first is 0"]
 
 
 # ==================================================================================================
@@ -565,13 +650,22 @@ def test_the_command_writes_only_what_holds(
     whole: ModeTable, made: make.Made, tmp_path, monkeypatch, capsys
 ) -> None:
     """A missed limit: nothing is written. All of them held: the table stands beside the whole
-    board's, under a name that says its rate, and a second call finds it there."""
+    board's, under a name that says its rate, and a second call finds it there. A file that is cut
+    short, or that lost its description, is made again. A trial has a name of its own."""
     source = tmp_path / "small.bdsmt"
     mode_table.write(source, whole)
     ask = [str(source), "--points", "4,4,12,12"]
     held = limits.Verdict("a limit", "%", (1.0,), (2.0,))
     missed = limits.Verdict("a limit", "%", (3.0,), (2.0,))
-    monkeypatch.setattr(make, "make", lambda *_: made)  # it takes some seconds
+    times_made = []
+
+    def quickly(_whole, _rate, spec: Spec, _piano, checked: bool) -> make.Made:
+        """`make.make` takes some seconds; its table is there, and gets the recipe asked for."""
+        times_made.append(checked)
+        recipe = table.recipe_of(whole, FS, spec, made.strings, checked)
+        return dataclasses.replace(made, table=dataclasses.replace(made.table, recipe=recipe))
+
+    monkeypatch.setattr(make, "make", quickly)
     few = make.proved(made, every=50)
     monkeypatch.setattr(make, "proved", lambda *_, **__: few)
     monkeypatch.setattr(check, "compare", lambda *_: ([missed], [held]))
@@ -581,16 +675,78 @@ def test_the_command_writes_only_what_holds(
     monkeypatch.setattr(check, "compare", lambda *_: ([held], [missed]))
     assert make.main(ask) == 0
     (path,) = tmp_path.glob("small-blocks-48k-*.bdsmt")
-    assert mode_table.read(path).recipe["full_board"] == whole.recipe
-    assert make.main(ask) == 0
+    back = mode_table.read(path)
+    assert back.recipe["full_board"] == whole.recipe and back.recipe["checked"] is True
+    assert make.main(ask) == 0 and len(times_made) == 2
     assert "is there already" in capsys.readouterr().out
+    path.write_bytes(path.read_bytes()[:-8])
+    assert make.main(ask) == 0 and len(times_made) == 3
+    path.with_suffix(".json").unlink()
+    assert make.main(ask) == 0 and len(times_made) == 4
+    assert mode_table.read(path).recipe == back.recipe
+    assert make.main([*ask, "--again"]) == 0 and len(times_made) == 5
+    assert make.main([*ask, "--unchecked"]) == 0 and times_made[-1] is False
+    (trial,) = set(tmp_path.glob("small-blocks-48k-*.bdsmt")) - {path}
+    assert mode_table.read(trial).recipe["checked"] is False
+    # The two commands that look at a finished table want the board that it was made from; and a
+    # proof that has not looked at every mode does not end as one that has.
+    capsys.readouterr()
+    assert proof.main([str(source), str(path), "--every", "100"]) == 2
+    assert "not the strings" not in capsys.readouterr().out
+    other = dataclasses.replace(whole, arrays=whole.arrays | {"mic.distance_m": np.ones(2)})
+    mode_table.write(tmp_path / "other.bdsmt", other)
+    for command in (proof.main, check.main):
+        assert command([str(tmp_path / "other.bdsmt"), str(path)]) == 1
+        assert "was not made from" in capsys.readouterr().out
+
+
+def test_a_recipe_tells_tables_apart(whole: ModeTable, made: make.Made) -> None:
+    """Whatever changes the numbers changes the name: the whole board's own numbers, although its
+    recipe is the same; the strings, but not in their last digits; the rate; the choices; and
+    whether it was checked."""
+    z = made.strings
+    first = table.recipe_of(whole, FS, SPEC, z, True)
+    moved = whole.arrays | {"port.weight": whole["port.weight"] * (1.0 + 1e-15)}
+    others = [
+        table.recipe_of(dataclasses.replace(whole, arrays=moved), FS, SPEC, z, True),
+        table.recipe_of(whole, FS, SPEC, 1.001 * z, True),
+        table.recipe_of(whole, 44100.0, SPEC, z, True),
+        table.recipe_of(whole, FS, Spec(), z, True),
+        table.recipe_of(whole, FS, SPEC, z, False),
+    ]
+    names = {mode_table.recipe_hash(r) for r in [first, *others]}
+    assert len(names) == 6
+    single = z.astype(np.float32).astype(float)
+    assert table.recipe_of(whole, FS, SPEC, single, True) == first
 
 
 def test_points_that_cannot_be(whole: ModeTable) -> None:
-    """The engine takes them eight at a time; a row reads four; and a bridge with eight strings has
-    no room for twelve points. (A bridge without strings needs none: the core's small board.)"""
-    for counts, why in (((4, 4, 12, 13), "multiple of 8"), ((3, 5, 12, 12), "3 points")):
+    """The engine takes them eight at a time, and 248 at most; a row reads four; and a bridge with
+    eight strings has no room for twelve points. (A bridge without strings needs none: the core's
+    small board.)"""
+    wrong = (
+        ((4, 4, 12, 13), "multiple of 8"),
+        ((3, 5, 12, 12), "3 points"),
+        ((20, 20, 104, 112), "248 at most"),
+    )
+    for counts, why in wrong:
         with pytest.raises(ValueError, match=why):
             make.make(whole, FS, Spec(points=counts))
     with pytest.raises(ValueError, match="12 points for the 8 strings"):
         make.make(whole, FS, Spec(points=(12, 4, 12, 12)))
+
+
+def test_modes_above_the_bands_are_refused() -> None:
+    """At 96 kHz a whole board's table may go up to 40 kHz; the bands end at 21.6."""
+    high = made_up_board(23000.0, 150.0, NOTES)
+    with pytest.raises(ValueError, match="the bands end at 21600 Hz"):
+        make.make(high, 96000.0, SPEC)
+
+
+def test_a_board_without_microphones_is_silent() -> None:
+    """live_board_check asks every board for its sound: one that nobody listens to has none."""
+    deaf = made_up_board(2000.0, 150.0, NOTES)
+    for name in ("mic.acceleration", "mic.velocity"):
+        deaf.arrays[name] = deaf[name][:0]
+    board, rows = full_board(deaf), np.arange(5)
+    assert board.sound(rows, 1000.0).shape == (0, 5)

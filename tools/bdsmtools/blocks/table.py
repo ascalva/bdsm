@@ -2,8 +2,9 @@
 # OBJECT:    the .bdsmt file of a BlockBoard: which arrays it has, in what shape and unit, and what
 #            each is for; and the way there and back.
 # INVARIANT: what is read back is the BlockBoard that was written, bit for bit; the numbers that are
-#            played in single precision are single ones in the file.
-# ENFORCED:  test: tests/python/test_blocks.py (there and back).
+#            played in single precision are single ones in the file; two tables that differ have
+#            different recipes, and so different names.
+# ENFORCED:  test: tests/python/test_blocks.py (there and back; what a recipe tells apart).
 # SEE:       design.py (what the numbers are and how they are made); play.py (how they are used);
 #            closing.py (what the core has to work out itself); bdsmtools.fem.mode_table (the file's
 #            layout); ADR-0012 9 (the limits).
@@ -89,10 +90,18 @@ the core closes the loop itself (closing.py): the table G, from its strings' ans
 
 `row.own_spring` and `spring.points` are products of the weights of modes of 1 kg, as all modes are
 here. Times `spring.rest` they are a give [m/N].
+
+The recipe
+----------
+The JSON file says what the table was made from, and the file's name ends with that recipe's hash.
+So whoever finds a table by its name has the one that they would make: the same whole board, number
+for number, the same choices, the same strings, and whether the limits and the proof were asked for.
+The strings are in it because the points' resistance is chosen for them.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 from pathlib import Path
 from typing import Any
@@ -115,7 +124,8 @@ from bdsmtools.fem import mode_table
 from bdsmtools.fem.live_board import AXES
 from bdsmtools.fem.mode_table import ModeTable
 
-MADE_BY = "bdsmtools.blocks.table 1"  # a new number when the same recipe gives other numbers
+MADE_BY = "bdsmtools.blocks.table 2"  # a new number when the same recipe gives other numbers
+MOST_POINTS = 248  # a point's number is a byte, and the points come in groups of eight
 MOST = 8  # the patterns in time that a mode has room for
 UNISON = 3  # the strings that a key may have
 
@@ -134,8 +144,8 @@ MEANING = {
     "band.patterns": ("1", "patterns along the bridges"),
     "band.time_in": ("1", "patterns in time of the forces, 32 rows for each band"),
     "band.time_out": ("1", "patterns in time of the speeds and the place, 34 rows a band"),
-    "band<b>.point_weight": ("kg^-1/2", "points x patterns"),
-    "band<b>.mode_weight": ("1", "the band's modes x patterns"),
+    "band<b>.point_weight": ("1", "points x patterns: how each point moves with a pattern"),
+    "band<b>.mode_weight": ("kg^-1/2", "the band's modes x patterns: how much a mode has of each"),
     "narrow.first_mode": ("1", "the first mode of each narrow band, and the number of modes"),
     "narrow.band": ("1", "the band that it lies in"),
     "narrow.patterns": ("1", "its patterns in time"),
@@ -145,7 +155,7 @@ MEANING = {
     "mode.decay_per_s": ("1/s", "as in the whole board's table"),
     "mode.block_step": ("1", "the state (Omega q, v) after a block, 2 x 2"),
     "mode.turn_per_s": ("1/s", "Omega: the energy is half the state's square"),
-    "mode.into": ("kg^-1/2", "how the patterns push the state, 2 x 8"),
+    "mode.into": ("m/(N s)", "how the patterns push the state, for a mode of 1 kg, 2 x 8"),
     "mode.out": ("1", "with which patterns the state is seen, 2 x 8"),
     "mode.course": ("m/(N s)", "change of speed in each sample after 1 N; speed under a swing"),
     "mode.resistance": ("s/fs", "the resistance that the mode has in point.lags, in samples"),
@@ -158,7 +168,7 @@ MEANING = {
     "spring.points": ("1/kg", "the spring's modes at the points"),
     "spring.time_in": ("1", "patterns in time of its forces"),
     "spring.time_out": ("1", "of its speeds and its place"),
-    "spring.into": ("1", "how they push its state"),
+    "spring.into": ("m/(N s)", "how they push its state, for 1 kg"),
     "spring.out": ("1", "how its state is seen"),
     "spring.block_step": ("1", "its state after a block"),
     "spring.turn_per_s": ("1/s", "its Omega"),
@@ -178,8 +188,10 @@ MEANING = {
 # ==================================================================================================
 
 
-def to_table(board: BlockBoard, stepped: SteppedBoard, whole: ModeTable, spec: Spec) -> ModeTable:
-    """The file's contents for a board made from this whole table."""
+def to_table(
+    board: BlockBoard, stepped: SteppedBoard, whole: ModeTable, recipe: dict[str, Any]
+) -> ModeTable:
+    """The file's contents for a board made from this whole table by this recipe (`recipe_of`)."""
     S, strings = board.row_weight, len(whole["string.note"])
     # 1. The rows: four points each, and the strings' own springs key by key.
     point = np.empty((len(S), READS), dtype=np.uint8)
@@ -248,7 +260,6 @@ def to_table(board: BlockBoard, stepped: SteppedBoard, whole: ModeTable, spec: S
         arrays[f"band{b}.point_weight"] = band.point_weight
         arrays[f"band{b}.mode_weight"] = band.mode_weight
     assert strings * AXES == len(S)
-    recipe = recipe_of(whole, board.rate_hz, spec)
     return ModeTable(arrays=arrays, meaning=_meaning(arrays), recipe=recipe)
 
 
@@ -333,18 +344,56 @@ def from_table(table: ModeTable) -> BlockBoard:
     )
 
 
-def recipe_of(whole: ModeTable, rate_hz: float, spec: Spec) -> dict[str, Any]:
-    """Everything that a block table is made from."""
+# ==================================================================================================
+# What it was made from
+# ==================================================================================================
+
+
+def _digest(raw: bytes) -> str:
+    """SHA-256 as 64 hexadecimal digits."""
+    return hashlib.sha256(raw).hexdigest()
+
+
+def strings_digest(z: np.ndarray) -> str:
+    """One number for how the strings answer (closing.answers_of_strings). In single precision, so
+    that it does not change with the last digits, in which two machines may differ."""
+    return _digest(np.ascontiguousarray(z, dtype="<f4").tobytes())
+
+
+def recipe_of(
+    whole: ModeTable, rate_hz: float, spec: Spec, z: np.ndarray, checked: bool
+) -> dict[str, Any]:
+    """Everything that a block table is made from. z: how the strings answer that it is made for;
+    checked: whether it had to keep the limits and pass the proof before it was written."""
     return {
         "made_by": MADE_BY,
         "rate_hz": float(rate_hz),
         "spec": spec.recipe(),
+        "strings": strings_digest(z),
+        "checked": checked,
+        "full_board_sha256": _digest(mode_table.to_bytes(whole.arrays)),  # as its own file says
         "full_board": whole.recipe,
     }
 
 
-def path_beside(whole_path: Path, whole: ModeTable, rate_hz: float, spec: Spec) -> Path:
+def made_from(blocks: ModeTable, whole: ModeTable) -> bool:
+    """Whether a block table was made from exactly this whole board."""
+    said = blocks.recipe.get("full_board_sha256")
+    return said == _digest(mode_table.to_bytes(whole.arrays))
+
+
+def path_beside(whole_path: Path, recipe: dict[str, Any]) -> Path:
     """Where a table is written: beside the whole board's, by its name, the sample rate and the
     first twelve digits of its recipe's hash."""
-    key = mode_table.recipe_hash(recipe_of(whole, rate_hz, spec))[:12]
-    return whole_path.with_name(f"{whole_path.stem}-blocks-{rate_hz / 1000.0:g}k-{key}.bdsmt")
+    key, rate = mode_table.recipe_hash(recipe)[:12], recipe["rate_hz"] / 1000.0
+    return whole_path.with_name(f"{whole_path.stem}-blocks-{rate:g}k-{key}.bdsmt")
+
+
+def is_there(path: Path, recipe: dict[str, Any]) -> bool:
+    """Whether a whole table of this recipe lies there. A broken one, and one whose description
+    belongs to another, are as good as none."""
+    try:
+        found = mode_table.read(path).recipe
+        return mode_table.recipe_hash(found) == mode_table.recipe_hash(recipe)
+    except (OSError, ValueError, KeyError):  # TableError and a broken JSON file are ValueErrors
+        return False
