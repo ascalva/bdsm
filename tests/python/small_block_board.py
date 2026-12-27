@@ -15,11 +15,12 @@ points of each direction carry what the keys do exactly, but not how the strings
 So it is as good as a large board where these differ little, and the tests can hold it against the
 engine's own full board, made of the same whole table.
 
-The modes lie in two of the twelve bands only, for each band costs 6 kB: eleven from 40 to 850 Hz
-and seven from 21.0 to 21.6 kHz, which only the table for 48 kHz has. Between them the board is a
-spring. The first band's narrow bands have eight patterns in time and the last one's six, so both
-kinds are in it, and neither number of modes is a multiple of the four or eight that a kernel takes
-at once.
+The modes lie in two bands only, for each band costs 6 kB: eleven from 40 to 850 Hz and seven from
+21.0 to 21.6 kHz. Between them the board is a spring. The table for 48 kHz has three of the upper
+seven: its bands end at 21.3 kHz, so that the other four are part of the spring and the microphones
+hear them by the rows. The one for 44.1 kHz has none of them. The first band's narrow bands have
+eight patterns in time and the last one's six, so both kinds are in it, and neither number of modes
+is a multiple of the four or eight that a kernel takes at once.
 
 Whoever changes the tables' format or how they are made writes the files anew:
 
@@ -35,12 +36,15 @@ import numpy as np
 from made_up_board import made_up_board
 
 from bdsmtools.blocks import make
-from bdsmtools.blocks.design import Spec
+from bdsmtools.blocks.design import Spec, even_bands
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.mode_table import ModeTable
 
 NOTES = (45, 60, 76, 93)
-SPEC = Spec(points=(0, 0, 4, 4))
+SPECS = {
+    48000: Spec(points=(0, 0, 4, 4), bands_hz=even_bands(1800.0, 21300.0)),
+    44100: Spec(points=(0, 0, 4, 4)),
+}
 FOLDER = Path(__file__).parents[1] / "cpp" / "data"
 WHOLE = FOLDER / "small_board.bdsmt"
 BLOCKS = {rate: FOLDER / f"small_board_blocks_{rate // 1000}k.bdsmt" for rate in (48000, 44100)}
@@ -73,7 +77,7 @@ def main() -> None:
     whole = small_board()
     WHOLE.write_bytes(mode_table.to_bytes(whole.arrays))
     for rate, path in BLOCKS.items():
-        made = make.make(whole, float(rate), SPEC)
+        made = make.make(whole, float(rate), SPECS[rate])
         path.write_bytes(mode_table.to_bytes(made.table.arrays))
         print(made)
         print(f"{path.name}: {path.stat().st_size} bytes")
