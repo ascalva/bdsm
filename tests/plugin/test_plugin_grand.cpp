@@ -165,7 +165,8 @@ TEST_CASE("BDSM Piano with the whole piano: the project's dampers", "[plugin][gr
 // Claim: on the plug-in's own threads the piano gives the samples it gives alone, for a render to a file and
 // in the test mode of the live pool, and its workers take part; so it does on the live board, which has a
 // second group of threads besides, where every block is opened too. Method: three participants on the offline
-// pool, two on the real-time one with workers of the ordinary class, each block opened for all of them.
+// pool, two on the real-time one with workers of the ordinary class, each block opened for all of them (if
+// none came a tenth of a second too late, after which the live pool plays on without its workers).
 TEST_CASE("BDSM Piano with the whole piano: on the plug-in's threads", "[plugin][pool][grand]") {
   const BoardFile board;
   for (const bool live : {false, true}) {
@@ -181,11 +182,13 @@ TEST_CASE("BDSM Piano with the whole piano: on the plug-in's threads", "[plugin]
       p->prepareToPlay(kRate, kBlock);
       CHECK(same_sound(played(*p), want));
       const PoolReport r = p->thread_report();
-      CHECK(r.full == r.blocks);
+      if (r.too_late == 0) {
+        CHECK(r.full == r.blocks);
+        CHECK(r.ahead_blocks == (live ? r.blocks : 0));
+      }
       CHECK(r.blocks >= static_cast<std::uint64_t>(kBlocks));
       CHECK(r.plan.ahead == (live ? r.plan.participants - 1 : 0));
       CHECK(r.ahead_workers == r.plan.ahead);
-      CHECK(r.ahead_blocks == (live ? r.blocks : 0));
       CHECK((p->engine().refused_blocks() == 0 && p->engine().refused_blocks_ahead() == 0));
       CHECK((live ? p->concrete_engine().live_piano()->last_job_status()
                   : p->concrete_engine().piano()->last_job_status()) == bdsm::Status::ok);

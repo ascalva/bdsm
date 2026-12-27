@@ -1,9 +1,10 @@
 #pragma once
 // -- Engine / MicRig: where the microphones stand, and what a project keeps of them -------------------------
-// OBJECT:    MicStand, one microphone as a player has set it up: its place, aim, kind and pattern, and its
-//            switches; MicRig, all of them, with the one choice that concerns them together, how their travel
-//            times count; usual_rig(), what a new project has; and the listed spots, places to choose from,
-//            which are worked out for the piano that plays from four of its measures (PianoPlan).
+// OBJECT:    MicStand, one microphone as a player has set it up: its place, aim, kind and pattern, its
+//            switches, and the outputs it goes to; MicRig, all of them, with the one choice that concerns
+//            them together, how their travel times count; usual_rig(), what a new project has; and the listed
+//            spots, places to choose from, which are worked out for the piano that plays from four of its
+//            measures (PianoPlan).
 // INVARIANT: plain values, compared field by field; every number is in the piano's frame and in SI units; the
 //            usual rig stays what it is, since a project that says nothing of its microphones means it; a
 //            listed place and its aim are whole centimeters.
@@ -16,6 +17,12 @@
 // automates them, and they stand in the parameters' table (piano_params.hpp). What stands here is the rest.
 // It belongs to the project, because a host could not say it well: a place is three numbers that only mean
 // something together, and each of them asks for a new filter.
+//
+// Where its sound goes. The plug-in has five stereo outputs (ADR-0007 6). The first is the mix, in which a
+// microphone has its level, pan, mute and solo. The other four are for a host that mixes by itself: each has
+// the microphones that go there as they are before the mix, with their polarity, trim and travel time and
+// nothing else, the left one of a pair on its left side and the right one on its right side; two on one side
+// are added. Every microphone may go to every output. One that goes to none is as good as switched off.
 //
 // The piano's frame, in meters. Zero is the corner at the keyboard's bass end of the rectangle around the
 // soundboard. The numbers are those of the piano's board, scaled to a Steinway B (ADR-0010 7).
@@ -44,7 +51,7 @@
 // The usual rig is ADR-0007's, on the piano's own board: a spaced pair of small omnis over the hammers,
 // looking down, and another pair two meters away in the audience, looking at the middle of the board. All
 // four are made as loud as the usual microphone one meter away; how much each pair has in the mix is its
-// level, a parameter.
+// level, a parameter. All of them go to the mix, and each pair to an output of its own as well.
 
 #include <array>
 #include <cstddef>
@@ -62,12 +69,18 @@ enum class MicTravel : std::uint8_t {
 };
 inline constexpr int kMicTravels = 3;  ///< how many choices there are
 
+/// The stereo outputs that a microphone may go to: the mix, 0, and four of the microphones' own (the
+/// overview).
+inline constexpr int kMicOutputs = 5;
+
 /// One microphone, set up.
 struct MicStand {
   output::MicSetting at;  ///< its place and aim, what stands there, and whether it is made as loud as usual
   bool on = true;         ///< off, it costs nothing and is not heard
   bool flipped = false;   ///< its polarity turned round
-  bool solo = false;      ///< while any microphone has this on, only those are heard
+  bool solo = false;      ///< while any microphone in the mix has this on, only those are heard in it
+  /// The outputs that it goes to.
+  std::array<bool, kMicOutputs> to{true, false, false, false, false};
 
   /// Whether nothing differs.
   friend constexpr bool operator==(const MicStand&, const MicStand&) noexcept = default;
@@ -170,6 +183,7 @@ constexpr output::Vec3 in_cm(output::Vec3 a) noexcept { return {in_cm(a.x), in_c
   };
   stand(0, MicSpot::hammers, -1), stand(1, MicSpot::hammers, 1);
   stand(2, MicSpot::audience, -1), stand(3, MicSpot::audience, 1);
+  for (std::size_t m = 0; m < rig.stand.size(); ++m) rig.stand[m].to[1 + m / 2] = true;
   return rig;
 }
 

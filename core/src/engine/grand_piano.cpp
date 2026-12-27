@@ -561,7 +561,8 @@ void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, floa
   mix(in_l, in_r, out_l, out_r, n);
 }
 
-/// The case at its level to the microphones, and behind their desk the gain and the sidechain, as in mix().
+/// The case at its level to the microphones, and behind their desk the gain and the sidechain, as in mix();
+/// then the outputs that have the microphones by themselves, as many as the host wants.
 void GrandPiano::mix_microphones(const float* in_l, const float* in_r, float* out_l, float* out_r,
                                  int n) noexcept BDSM_NONBLOCKING {
   const bool side = in_l != nullptr && in_r != nullptr && (monitor_.now != 0.0 || monitor_.target != 0.0);
@@ -589,6 +590,16 @@ void GrandPiano::mix_microphones(const float* in_l, const float* in_r, float* ou
     }
     out_l[i] = static_cast<float>(l);
     out_r[i] = static_cast<float>(r);
+  }
+  static_assert(GrandMicrophones::kOwn <= kMostFurther);
+  for (int j = 0; j < GrandMicrophones::kOwn; ++j) {
+    const std::array<float*, 2> to{further(j, 0), further(j, 1)};
+    if (to[0] == nullptr && to[1] == nullptr) continue;
+    mics_->own(j, left, right, n);
+    for (std::size_t s = 0; s < 2; ++s)
+      if (to[s] != nullptr)
+        for (std::size_t i = 0; i < count; ++i)
+          to[s][i] = static_cast<float>(full_scale_ * (s == 0 ? left : right)[i]);
   }
 }
 
