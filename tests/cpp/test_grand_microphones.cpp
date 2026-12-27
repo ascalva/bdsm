@@ -912,6 +912,49 @@ TEST_CASE("grand microphones: another piano in the old one's place", "[grand_pia
   CHECK(apart(part(got, 25000, longer), want) < 1e-5 * loudest(want));
 }
 
+// Claim: where another piano is to come, the microphones' own outputs end as the mix does: from the same tick
+// on, with the same weights, and behind their desks, so that a microphone which its trim holds back is not
+// cut off in the middle; then they are silent. Method: two notes that ring and a change that is asked for and
+// never made, against the same instrument that nobody asks; every output has a microphone, one is 10 ms late.
+TEST_CASE("grand microphones: their own outputs fade with the mix", "[grand_piano][mics][change]") {
+  using namespace bdsmtest::grand_change;
+  constexpr std::uint64_t kSamples = 4000, kAsk = 1700;
+  const bdsm::PianoTuning low = meantone(415.0);
+  const std::vector<Timed> notes{note_on(0, 36, 90), note_on(200, 60, 80)};
+  MicRig rig = usual_rig();
+  for (const std::size_t m : {0U, 1U}) rig.stand[m].to[3] = rig.stand[m + 2].to[4] = true;
+  Desk desk;
+  desk.trim_ms = {10.0, 0.0, 0.0, 0.0};
+  const auto played = [&](bool asked) {
+    const std::unique_ptr<GrandPiano> grand = with_microphones(rig, files(), &soft_keys);
+    desk.give(*grand);
+    GrandPiano::Made made;
+    REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+    const auto ask = [&](std::uint64_t t) {
+      if (asked && t == kAsk) REQUIRE(grand->ask_for(made) == Status::ok);
+    };
+    Outputs out = play_out(*grand, notes, kSamples, kEvery, [] { return 100; }, ask);
+    CHECK(grand->has_left() == asked);
+    return out;
+  };
+  const Outputs was = played(false), now = played(true);
+  constexpr std::uint64_t kFades = tick_at(kAsk), kSilent = kFades + kFade;
+  const auto ends = [&](const Stereo& got, const Stereo& on) {
+    REQUIRE(loudest(part(on, kFades, kSilent)) > 1e-4);  // there is something to fade
+    check_same(part(got, 0, kFades), part(on, 0, kFades));
+    double off = 0.0;
+    for (std::uint64_t t = kFades; t < kSilent; ++t) {
+      const double w = 1.0 - bdsm::smoothstep(static_cast<double>(t - kFades + 1) / double{kFade});
+      off = std::max({off, std::fabs(static_cast<double>(got.l[t]) - w * static_cast<double>(on.l[t])),
+                      std::fabs(static_cast<double>(got.r[t]) - w * static_cast<double>(on.r[t]))});
+    }
+    CHECK(off < 1e-6 * loudest(on));
+    CHECK(loudest(part(got, kSilent, kSamples)) == 0.0);
+  };
+  ends(now.main, was.main);
+  for (std::size_t j = 0; j < was.own.size(); ++j) ends(now.own[j], was.own[j]);
+}
+
 // Claim: a front end's thread may change the piano while two groups of threads play it and another thread
 // makes tables for a microphone that moves: every piano is played in blocks that are open on both executors,
 // and in the end the instrument is one that was prepared with the last tuning. Method: three changes, notes
