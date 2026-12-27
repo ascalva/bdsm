@@ -393,11 +393,16 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   // Until then the workers join no block (worker_pool.hpp), and a chord in the very first ones is late.
   bool seen = false;
   const bool looks = std::getenv("BDSM_LIVE_LOOKS") != nullptr;
-  const auto partials = std::make_unique<bdsm::plugin::piano::PartialTable>();
+  using bdsm::plugin::piano::PartialTable;
+  const auto partials = std::make_unique<PartialTable>(), last = std::make_unique<PartialTable>();
+  int looked = 0, news = 0, dark = 0;  // how often, and what there was to see
   for (int look = 0; !over; ++look) {
     if (look % (seen ? 20 : 4) == 0) seen = proc->watch_threads();
-    if (looks && look % 6 == 0)
+    if (looks && look % 6 == 0) {
       dynamic_cast<bdsm::plugin::piano::PianoProcessor&>(*proc).look_at_partials(*partials);
+      ++looked, news += *partials != *last ? 1 : 0, dark += *partials == PartialTable{} ? 1 : 0;
+      *last = *partials;
+    }
     hand.look(std::chrono::duration<double>(Clock::now() - begin).count());
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
@@ -432,6 +437,9 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
       file.c_str(), setting("BDSM_LIVE_HOST", "none").c_str(), soundboard, block, threads.c_str(), at(0.5),
       at(0.9), at(0.99), at(0.999), at(1.0), late, sorted.size(), start_end - share.begin(), late_at_first,
       100.0 * *std::max_element(share.begin(), start_end), static_cast<double>(loudest), report.c_str());
+  if (looks)
+    std::printf("a window's looks at the strings: %d, %d of them with something new, %d dark\n", looked, news,
+                dark);
   for (const auto& t : tracks)
     std::printf("beside it a track that computes for %.0f%% of each period: %ld of its %ld blocks late\n",
                 100.0 * beside_share, t->late(), t->blocks());
