@@ -77,6 +77,7 @@ using bdsm::plugin::piano::PianoEditor;
 using bdsm::plugin::piano::PianoLines;
 using bdsm::plugin::piano::Side;
 using bdsm::plugin::piano::Style;
+using bdsm::plugin::test::child;
 using bdsm::plugin::test::param;
 using bdsm::plugin::test::plain;
 using bdsm::plugin::test::set_plain;
@@ -141,23 +142,6 @@ struct Picture {
 
 /// How far two places are apart [m].
 double apart(Vec3 a, Vec3 b) { return length(a - b); }
-
-/// The one child of `parent` of type T whose tooltip begins like this, or whose text is this.
-template <class T>
-T& child(juce::Component& parent, const juce::String& begins) {
-  T* found = nullptr;
-  for (juce::Component* const c : parent.getChildren()) {
-    auto* const it = dynamic_cast<T*>(c);
-    if (it == nullptr) continue;
-    juce::String text = it->getTooltip();
-    if (auto* const button = dynamic_cast<juce::Button*>(c)) text << "|" << button->getButtonText();
-    if (!text.startsWith(begins) && !text.endsWith("|" + begins)) continue;
-    REQUIRE(found == nullptr);
-    found = it;
-  }
-  REQUIRE(found != nullptr);
-  return *found;
-}
 
 /// The corners of a drawing in meters, each moved by f.
 template <class F>

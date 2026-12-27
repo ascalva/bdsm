@@ -6,7 +6,8 @@
 // INVARIANT: the engine alone knows nothing of JUCE, of threads or of files; the numbers are the same in
 //            every run; no user's settings are read.
 // ENFORCED:  by construction.
-// SEE:       test_plugin_grand.cpp and test_plugin_mics.cpp (the users); made_live_board.hpp (the board);
+// SEE:       test_plugin_grand.cpp, test_plugin_mics.cpp and test_plugin_tuning.cpp (the users);
+// made_live_board.hpp (the board);
 //            plugin_test_util.hpp (what all of the plug-in's tests share).
 
 #include <algorithm>
@@ -25,6 +26,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/engine/grand_piano.hpp"
 
 #include "engine_processor.hpp"
@@ -130,11 +132,14 @@ inline std::vector<float> played(EngineProcessor& p) {
 }
 
 /// The same from the engine alone, at `rate`, with these values of its parameters from the start, on the live
-/// board whose table is in `board`, or on the simplified one if that is empty.
+/// board whose table is in `board`, or on the simplified one if that is empty, and in this tuning, or in that
+/// of its strings' tables for null.
 inline std::vector<float> alone(double rate, const std::vector<std::pair<int, float>>& values,
-                                std::span<const std::byte> board = {}) {
+                                std::span<const std::byte> board = {},
+                                const bdsm::PianoTuning* tuning = nullptr) {
   GrandPiano engine;
   engine.use_live_board(board);
+  engine.use_tuning(tuning);
   for (const auto& [index, value] : values) REQUIRE(engine.set_param(index, value));
   engine.use_dampers(engine.param(engine::piano::param::damper_strength_scale));  // as the plug-in does
   REQUIRE(engine.prepare(rate, kBlock) == bdsm::Status::ok);
