@@ -223,9 +223,15 @@ modes of both boards at the same places within 0.12%. ctest was not run: nothing
 
 **Cost:** the same as before. The springs add no unknowns, and a board with a crown takes 9 to 12 s to put together.
 
-**Open:** the concert grand's lowest mode is still 7 to 10% too low, and nothing in the board explains it. The rim as a part of the body is
-next. The steel of the strings' speaking parts is counted nowhere until ADR-0009 is built; on the B's board it moves the first two modes
-by 0.4 and 1.0 Hz.
+**The rim, and the bass that seemed to ring too long.** A case of curved wooden beams around the concert grand's board brings the computed
+bridge no nearer to the measured one (6.4 to 8.3 dB rms apart; 5.4 to 5.8 with a rim that stands still), so the rim stays a held line until
+M10. And the partials below 300 Hz, which took only half as much from the strings as two recorded grands ask for, did so only in our sums:
+these had one key's strings on the board. With all other strings on the bridge, dampers down, as the engine always has them, the chosen
+board takes 0.98 (below 150 Hz) and 0.85 (to 300 Hz) of what the recordings ask for, instead of 0.54 and 0.52, and 16 single notes of the
+engine agree. No loss was added, and nothing changes in the piano.
+
+**Open:** the concert grand's lowest mode is still 7 to 10% too low, and neither the board nor the rim explains it. The steel of the
+strings' speaking parts is counted nowhere until ADR-0009 is built; on the B's board it moves the first two modes by 0.4 and 1.0 Hz.
 
 ### The Steinway B gets its computed soundboard (ADR-0010, question 2; your decision of 26 December) — PR #119
 

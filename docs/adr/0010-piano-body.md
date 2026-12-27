@@ -174,7 +174,8 @@ hanging free, and 1.6 to 8% in its rim
 ([Corradi and others 2017](https://miccoli.faculty.polimi.it/preprints/soundboard-20160727.pdf)). A finished upright
 lost 1 to 3%, 2.3% on average ([Ege, Boutillon and Rébillat 2013](https://arxiv.org/abs/1212.2323)). Where the
 additional part goes is not settled: into the rim, the glue, the strings' ends or the air. So the prototype adds 2% to
-every mode, until step 2 calculates what the case takes and ADR-0008 what the air takes. The table says so. How much
+every mode, until step 2 calculates what the case takes and ADR-0008 what the air takes. (Since 26 December 2026: in
+the strung piano the additional part goes into the other strings, section 6.) The table says so. How much
 one adds is heard in the lower half of the keyboard: the typical note of the octave from C2 needs 6.2 s to fall by 20
 dB, with 1% added 7.1 and with 3% 5.2; in the octave from C3 it is 2.8, 3.1 and 2.7 s. From C4 on it hardly counts:
 there the board's resonances overlap, and how easily the bridge moves then no longer depends on how fast each of them
@@ -384,6 +385,21 @@ theirs, and equal to them in the median. For the tenor and the bass I found no n
 *What stays open.* The lowest mode is still 7% too low without strings and 8 to 10% with them, and nothing in the board
 explains it. The rim as a part of the body (step 2) is the next thing to try.
 
+**A rim of wood, tried on 26 December 2026.** Take the case as curved beams, with nothing in it fitted: a maple rim 8 cm
+thick and 32 cm high, the belly rail, five braces and the keybed, 172 kg on three legs, and the board glued to it where
+the glue ends. Such a case has as many modes as were measured on the Fazioli, 22 below 191 Hz where that has 20. On this
+concert grand it is wrong. The measured curves have single peaks at 59, 84 and 120 Hz; the case splits them into six, at
+43, 58, 74, 87, 91 and 129. How far the computed curve of the struck bridge lies from the measured one, 30 to 450 Hz:
+
+| | at B3 | at F2 |
+| --- | --- | --- |
+| A rim that stands still, the board held where the glue ends | 8.2 dB rms | 8.7 |
+| The case of beams, its wood losing 4% or 2% | 6.5 to 7.0 | 7.8 to 8.3 |
+| **A rim that stands still, the board held 2.4 cm outside its inner edge** | **5.8** | **5.4** |
+
+So this rim hardly moves, and the held line says well enough what it does. The case is no answer to the lowest mode
+either, which it moves by 1 Hz at most. Rim and case as wood stay in step 2, in M10.
+
 Two other pianos fit less closely, as other shapes do. A concert grand's bare board was measured at 49, 67, 89 and, as
 the eighth, 184 Hz ([Conklin](https://www.speech.kth.se/music/5_lectures/conklin/howdoes.html)), where ours has 59,
 87, 124 and 234. The board of a Fazioli F278, hanging free on a cable, has 39 modes below 386 Hz and ours 41, the
@@ -507,6 +523,42 @@ all of ours fall too fast, the concert grand 1.3 times, the plate 1.6. There the
 ADR-0006's constants the concert grand's lose 20 dB a second by themselves above 4.8 kHz (C3 to G3), where the
 Steinway B loses 12 in all. Both recorded pianos say that a string loses less than those constants have it (23
 December). They will be set anew, and then this table and the one before change.
+
+**What the other strings take, 26 December 2026.** The falls above were calculated with the strings of one key alone on
+the board. In a piano more than two hundred others hang on the same bridges, with their dampers down. A damped string is
+no spring: what runs into it from the bridge ends in the felt. On average it takes energy as its wave impedance would,
+the pull divided by the speed of the wave: 16 kg/s at A0, 6 at A1, 2 from F2 up. All of them together make 300 kg/s at 60
+to 100 Hz and 410 at 200 to 300, where the bridge by itself has some 1,000 to 3,000.
+
+That is enough to close the gap at low frequencies. What the bridge takes from the partials of A0 to B2, over what two
+recorded grands ask for (a Steinway B and a Yamaha C5; twelve boxes of keys and frequencies, geometric mean):
+
+| The Steinway B's board | below 150 Hz | 150 to 300 Hz |
+| --- | --- | --- |
+| The strings of one key alone | 0.54 | 0.52 |
+| **All strings, dampers down** | **0.98** | **0.85** |
+| With arch and steel: one key alone; **all strings** | 0.52; **0.85** | 0.49; **0.83** |
+
+Above 300 Hz the others hardly count (1.0 to 1.15 times). The engine needs no change, because every string of a piano is
+always on its bridge there. On single notes from A0 to E1 it falls as the sum over all strings says, within 0.1 dB a
+second below 100 Hz and 0.2 up to 150 (medians); from the sum over one key it is 0.8 and 1.4 away. For the same reason a
+damped string may not be left out to save time while others sound.
+
+The concert grand's own measurement shows it too. When its bridge was struck after stringing, all strings were damped,
+and the resonances had become wider. Here are the losses in percent, read from measured and computed curves by the same
+fit, a sum of modes. (Tried on nine computed curves whose losses are known, it read 0.2 to 1.2 too much below 100 Hz.
+Above, half of its readings were within 0.1 and the worst one 1.5 too low.)
+
+| | 50 to 100 Hz | 100 to 160 | 160 to 250 | 250 to 420 |
+| --- | --- | --- | --- | --- |
+| Measured in the rim, no strings (at B3; at F2) | 5.1; 4.4 | 2.7; 1.5 | 5.1; 4.0 | 3.9; 4.9 |
+| Computed, 2.5% and each mode's sound | 3.2; 3.9 | 3.0; 3.1 | 3.2; 3.1 | 3.9; 4.7 |
+| **Measured, strung and damped (at F2)** | 20 | **7.3** | **5.2** | **4.4** |
+| Computed, the strings as springs | 3.7 | 4.1 | 3.7 | 4.1 |
+| **Computed, the strings damped** | 10 | **8.8** | **5.3** | **4.8** |
+
+So the 2.5% of section 3.3 stay for wood, glue and rim together. Only the lowest resonance of the strung piano, at 75 Hz,
+loses more than that explains.
 
 **What moves the modes.**
 
@@ -661,7 +713,7 @@ Each step ends with tables that the engine plays, so each can be heard.
 | --- | --- | --- |
 | 1 | The concert grand as the second piano: panel, ribs, bridges and the strings behind them, the edge held; its 243 strings and their strike points. The tool, the piano's file, its tables for the full and the live board. A scene names which piano it plays, `grand_211` or `grand_274`. One branch, about as large as a step of M3, and a night of computing | As soon as the full board plays the Steinway B's table (question 1) |
 | 1b | A scaled board for the Steinway B | Right after step 1 (question 2) |
-| 2 | Rim, belly rail (the beam under the strings' front ends), keybed (the shelf that carries the keys) and case as wood; the arch (in since 26 December 2026) and the strings' pressure | M10 |
+| 2 | Rim, belly rail (the beam under the strings' front ends), keybed (the shelf that carries the keys) and case as wood (a first try says that they hardly count here, section 6); the arch (in since 26 December 2026) and the strings' pressure | M10 |
 | 3 | The iron frame, and with it a second port at each string's near end, the one by the hammer. Through it the blow gets into frame and case: at least a part of the knock that two recorded grands have in their top two octaves, and ours has 5 to 11 dB too weak | M10 |
 | 4 | The fit to a measured instrument | M10, or when there is one |
 
