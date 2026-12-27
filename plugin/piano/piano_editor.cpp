@@ -59,7 +59,7 @@ constexpr std::array<const char*, 5> kHints{
     "double click on a number to type it",
     "the knob at the arrow\xe2\x80\x99s end turns the chosen microphone",
     "the ring around a microphone is where it is heard already",
-    "the mouse\xe2\x80\x99s wheel shows more of the room, or less"};
+    "a string glows while it sounds, the brighter the louder"};
 
 /// And the second one.
 constexpr std::array<const char*, 5> kStringHints{

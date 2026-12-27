@@ -117,11 +117,15 @@ Area PartialMap::mark(int key, int n) const {
 // ===========================================================================================================
 
 /// JUCE keeps the picture at the resolution of the screen that it is on.
-PartialMap::AtRest::AtRest(const PartialMap& of) : map_(of) { setBufferedToImage(true); }
+PartialMap::AtRest::AtRest(const PartialMap& of) : map_(of) {
+  setOpaque(true);  // nothing under it has to be drawn for every new picture of the levels
+  setBufferedToImage(true);
+}
 
 /// The scale first, so that the marks go over it.
 void PartialMap::AtRest::paint(juce::Graphics& g) {
   const Pen pen(g, *this);
+  g.fillAll(pen[Ink::ground]);
   const auto right = static_cast<float>(getWidth());
   const Area head(0.0F, 0.0F, right, kHead);
   const float wide = Pen::width("STRINGS AND PARTIALS", 15.0F, Weight::bold);

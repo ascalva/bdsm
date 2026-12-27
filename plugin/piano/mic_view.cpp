@@ -40,8 +40,9 @@ constexpr float kReach = 15.0F;                      // how near a hand must be
 constexpr double kSame = 0.004;                      // heard where it stands, if not farther off [m]
 constexpr float kInside = 14.0F;                     // in sight: so far inside of a view
 
-// A string that sounds: a line, and a wider and fainter one under it for its glow [px].
-constexpr float kLit = 1.2F, kGlow = 3.6F;
+// A string that sounds: a line, as wide as this for the softest and the loudest one, and under it a wider and
+// fainter one for the glow [px].
+constexpr float kSoft = 0.8F, kLoud = 1.6F, kGlow = 4.0F;
 
 /// a as a unit vector; down, if it has no length.
 Vec3 unit(Vec3 a) noexcept {
@@ -327,8 +328,9 @@ void MicView::paint_piano(const Pen& pen) const {
   paint_key(pen, {free.getRight() - kPartsWide - 1.0F, key, kPartsWide, 24.0F}, axes_);
 }
 
-/// From the treble down, since the bass strings cross over the others. A piano that has no drawing has no
-/// strings to show either.
+/// From the treble down, since the bass strings cross over the others. When a chord is played nearly every
+/// string of the piano answers a little; so that the chord stands out, the ink goes by the square of how
+/// bright a string is. A piano that has no drawing has no strings to show either.
 void MicView::paint_glow(const Pen& pen) const {
   if (piano_.drawing() == nullptr) return;
   const std::span<const DrawnString> strings = piano_.drawing()->strings;
@@ -339,8 +341,9 @@ void MicView::paint_glow(const Pen& pen) const {
   for (std::size_t k = std::min(strings.size(), bright_.size()); k-- > 0;) {
     if (bright_[k] <= 0.0F) continue;
     const Point from = on(strings[k].agraffe), to = on(strings[k].bridge);
-    pen.line(from, to, sound.withMultipliedAlpha(0.3F * bright_[k] * bright_[k]), kGlow);
-    pen.line(from, to, sound.withMultipliedAlpha(bright_[k]), kLit);
+    const float ink = bright_[k] * bright_[k];
+    pen.line(from, to, sound.withMultipliedAlpha(0.3F * ink * ink), kGlow);
+    pen.line(from, to, sound.withMultipliedAlpha(ink), kSoft + (kLoud - kSoft) * ink);
   }
 }
 
@@ -363,8 +366,7 @@ void MicView::paint_view(const Pen& pen, Side side) const {
   paint_squares(pen, axes_, side);
   piano_.paint(pen, axes_, side, cut());
   juce::String name = side == Side::audience ? "ELEVATION" : "PLAN";
-  juce::String words =
-      side == Side::audience ? "from the audience" : "from above; a string glows while it sounds";
+  juce::String words = side == Side::audience ? "from the audience" : "from above";
   if (side == Side::section) {
     name = juce::String::fromUTF8(
         "SECTION A\xe2\x80\x93"
