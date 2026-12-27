@@ -10,6 +10,7 @@
 #include "engine_processor.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -70,6 +71,20 @@ class Suspended {
  private:
   juce::AudioProcessor& p_;  ///< the processor
   bool before_;              ///< it was suspended already
+};
+
+/// Up while it lives.
+class Flag {
+ public:
+  /// Up from now on.
+  explicit Flag(std::atomic<bool>& flag) noexcept : flag_(flag) { flag_ = true; }
+  /// And down.
+  ~Flag() { flag_ = false; }
+  Flag(const Flag&) = delete;
+  Flag& operator=(const Flag&) = delete;
+
+ private:
+  std::atomic<bool>& flag_;  ///< it
 };
 
 /// The host range of a continuous entry: JUCE's linear or skewed mapping, made to hold the
@@ -245,6 +260,7 @@ float EngineProcessor::plain_value(const HostParam& h) noexcept {
 /// reading the settings and preparing the engine are ours; and again, with less, while the engine refuses.
 void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);  // after another prepare, if there is one
+  const Flag preparing(preparing_);
   const Suspended no_blocks(*this);
   hand_.forget(), keys_.clear();  // the engine lets go of all of them
   rate_hz_ = sample_rate_hz;
@@ -305,14 +321,15 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   watch_->startTimerHz(kSeekingHz);
 }
 
-/// The timer first: its callback asks the pool.
+/// The timer first: its callback asks the pool. The lock as long as the pool's threads stop, since a thread
+/// of the plug-in's own may be binding jobs to them. And the lock before the blocks are kept out: when a
+/// prepare of the timer's did that first, each would put it back as it had found it, and the one that ended
+/// last found them kept out, which they then were for good.
 void EngineProcessor::releaseResources() {
+  const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
   const Suspended no_blocks(*this);
-  {
-    const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
-    watch_->stopTimer();
-    rate_hz_ = 0.0;
-  }
+  watch_->stopTimer();
+  rate_hz_ = 0.0;
   pool_.release();
 }
 
@@ -441,10 +458,11 @@ bool EngineProcessor::watch() {
 void EngineProcessor::renew_plan() {
   if (pools::own_class_is(pools::ThreadClass::realtime)) return;  // the timer will see it
   const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
+  if (rate_hz_ <= 0.0) return;
   const bool changed = std::any_of(host_params_.begin(), host_params_.end(), [](const HostParam& h) {
     return h.spec->plan_time && plain_value(h) != h.planned;
   });
-  if (changed && rate_hz_ > 0.0) prepareToPlay(rate_hz_, max_block_);
+  if (changed || wants_prepare()) prepareToPlay(rate_hz_, max_block_);
 }
 
 /// Into the pool's ring: it may come on the audio thread.

@@ -346,6 +346,22 @@ TEST_CASE("BDSM Piano with the whole piano: another soundboard while a host play
   CHECK(same_sound(played(*p), alone(kRate, {}, made_board())));
 }
 
+// Claim: an instance that is released while another thread prepares it, as the timer may, plays after the
+// next prepare as ever. Method: a release that begins in the middle of a prepare.
+TEST_CASE("BDSM Piano with the whole piano: a release during a prepare", "[plugin][pool][grand][B31]") {
+  SettingsFile file;
+  file.write("off");
+  const auto p = make_grand(file);
+  std::thread other([&] { p->prepareToPlay(kRate, kBlock); });
+  CHECK(
+      bdsmtest::block_pool::wait_until([&] { return p->isSuspended(); }, 10.0 * bdsmtest::block_pool::kSlow));
+  p->releaseResources();
+  other.join();
+  CHECK_FALSE(p->isSuspended());
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(same_sound(played(*p), alone(kRate, {})));
+}
+
 // Claim: a prepare on a real-time thread reads no file and builds nothing, neither another board nor a piano
 // for other dampers: the one it has plays on, and the timer's next look gives the project what it asks for.
 // Method: an audio thread that prepares.

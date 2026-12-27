@@ -77,8 +77,15 @@
 // microphones) and a part of its project that no host parameter holds. engine_goes() and engine_comes() stand
 // round a prepare, so that such threads can leave the engine and come back; on_look() is the timer's, for
 // whatever such a prepare had to leave undone; add_to_state() and take_from_state() are its share of a
-// project. between_prepares() is for whoever wants to tell the engine something off the audio thread, such as
-// an editor: it never waits for a prepare that is under way.
+// project, and wants_prepare() says when a part of that is something the engine is built from.
+// between_prepares() is for whoever wants to tell the engine something off the audio thread, such as an
+// editor or a thread of the plug-in's own: it never waits for a prepare that is under way, only a moment for
+// somebody else who has a word with the engine. between_blocks() keeps the audio thread out as well.
+//
+// Two locks, and one order. The timer's lock, below, and JUCE's, which its wrappers hold round every block. A
+// prepare takes both, the timer's first. But JUCE's AU wrapper prepares with its own already in hand, when a
+// host turns to rendering offline. So nobody who holds the timer's may wait for JUCE's unless it prepares:
+// between_blocks() only tries.
 //
 // JUCE's stopTimer() does not wait for a callback that is running, and a host may release or delete an
 // instance on another thread than the message thread. So the timer is an object of its own (Watch): its
@@ -87,12 +94,15 @@
 // callback that finds it held has nothing to look at yet, and leaves. A callback may even be about to begin
 // when the instance goes, so on another thread the instance leaves the timer to the message thread to delete.
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -268,20 +278,48 @@ class EngineProcessor : public juce::AudioProcessor {
   virtual void engine_comes(bool /*ordinary*/) {}
   /// The timer's look, on the message thread, while no prepare is under way.
   virtual void on_look() {}
+  /// Something that the engine is built from has changed and no parameter says so, such as a part of a
+  /// project that has just been loaded: the instance is to be prepared again as for a parameter of that kind
+  /// (the overview's "What the instrument is built from"). Asked where those are looked at, under the timer's
+  /// lock.
+  [[nodiscard]] virtual bool wants_prepare() { return false; }
   /// What the project keeps besides the parameters, added to a state that is being saved. Any thread, while
   /// blocks run.
   virtual void add_to_state(juce::DynamicObject& /*state*/) const {}
   /// And read from one that is loaded, whatever it holds: what is missing is as in a new project.
   virtual void take_from_state(const juce::DynamicObject& /*state*/) {}
-  /// f(), while no prepare and no look of the timer runs; false, and nothing done, if one does. Any thread
-  /// but the audio thread.
+  /// f(), while no prepare and no look of the timer runs; false, and nothing done, if a prepare does, or if
+  /// anybody else keeps the engine for longer than kMomentMs. Any thread but the audio thread.
   template <class F>
   bool between_prepares(F&& f) {
-    const std::unique_lock<std::recursive_mutex> lock(watch_->mutex, std::try_to_lock);
+    std::unique_lock<std::recursive_mutex> lock(watch_->mutex, std::try_to_lock);
+    for (int ms = 0; !lock.owns_lock() && ms < kMomentMs; ++ms) {
+      if (preparing_.load(std::memory_order_relaxed)) return false;  // that may take seconds
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      (void)lock.try_lock();
+    }
     if (!lock.owns_lock()) return false;
     std::forward<F>(f)();
     return true;
   }
+  /// How long between_prepares() waits for others who have a word with the engine [ms].
+  static constexpr int kMomentMs = 50;
+  /// The same, while no block runs either; false also if one does. A block that comes meanwhile waits for
+  /// f(), so that has to be a matter of milliseconds.
+  template <class F>
+  bool between_blocks(F&& f) {
+    bool done = false;
+    (void)between_prepares([&] {
+      const juce::ScopedTryLock no_block(getCallbackLock());  // tried, never waited for (the overview)
+      if (!no_block.isLocked()) return;
+      std::forward<F>(f)();
+      done = true;
+    });
+    return done;
+  }
+  /// The sample rate of the prepare that is under way, or of the last one [Hz]; 0 before the first and after
+  /// a release. Under the timer's lock.
+  [[nodiscard]] double rate_hz() const noexcept { return rate_hz_; }
   /// The file of the thread settings: the user's, or set_settings_file()'s.
   [[nodiscard]] juce::File settings_path() const;
   /// The text of one of the environment's variables (`what`: "_THREADS"), empty for none.
@@ -338,7 +376,7 @@ class EngineProcessor : public juce::AudioProcessor {
   /// watch_threads(), the timer's lock held.
   bool watch();
   /// The instance prepared once more, as it was last time, if a parameter that the engine is built from is
-  /// not what it was then. Nothing on a real-time thread, or after a release.
+  /// not what it was then, or if wants_prepare() says so. Nothing on a real-time thread, or after a release.
   void renew_plan();
   /// The thread settings now, from the environment and the file.
   [[nodiscard]] ThreadSettings read_settings() const;
@@ -349,6 +387,7 @@ class EngineProcessor : public juce::AudioProcessor {
   PluginPool& pool_;                                               ///< and its pool
   std::optional<juce::File> settings_file_;                        ///< set_settings_file(); none: the user's
   std::shared_ptr<Watch> watch_ = std::make_shared<Watch>(*this);  ///< the timer
+  std::atomic<bool> preparing_{false};  ///< whoever has the timer's lock prepares the instance
   // Under the timer's lock: the message thread's, but for a prepare, which may be another's.
   PoolReport told_;                       ///< the report the log last spoke of
   bool live_ = false;                     ///< the last prepare's settings are read live
