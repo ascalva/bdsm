@@ -519,7 +519,9 @@ BDSM_POOLS_ESCAPE_END
 // ===========================================================================================================
 
 /// The job code's policy under a TurnPool (rt/sync.hpp's WaitPolicy), one a participant and job, built on its
-/// seat: every call from the job code goes to the pool.
+/// seat: every call from the job code goes to the pool. The caller of a job that works ahead
+/// (rt/list_job.hpp) has no seat before its first run(). There is nobody else in the job then, and it goes
+/// on.
 class TurnWait {
  public:
   static constexpr bool kSerial = false;    ///< any number of participants
@@ -531,29 +533,31 @@ class TurnWait {
   /// The turn may go to another before the claim, which is then made.
   [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept
       BDSM_NONBLOCKING {
-    me_->pool->offer(*me_, at);
+    if (me_ != nullptr) me_->pool->offer(*me_, at);
     return bdsm::rt::ClaimAdvice::claim;
   }
   /// The turn may go to another before a claimed unit runs; not after it, since the next switch point is the
   /// next claim or wait.
   void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
-    if (at.what == bdsm::rt::Switch::unit_begin) me_->pool->unit(*me_, at);
+    if (me_ != nullptr && at.what == bdsm::rt::Switch::unit_begin) me_->pool->unit(*me_, at);
   }
   /// The turn goes round until done() holds.
   template <class Done>
   void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done,
                 bdsm::rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING {
-    me_->pool->wait(*me_, at, done);
+    if (me_ != nullptr) me_->pool->wait(*me_, at, done);
   }
   /// The turn may go to another behind a store that somebody may wait for. (Nobody needs a wake: who waits is
   /// asked again at every switch point.)
-  void signal(bdsm::rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING { me_->pool->offer(*me_, me_->at); }
+  void signal(bdsm::rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING {
+    if (me_ != nullptr) me_->pool->offer(*me_, me_->at);
+  }
   BDSM_POOLS_ESCAPE_END
   /// Nothing: no loop of the job code waits by itself.
   void relax() noexcept {}
 
  private:
-  Seat* me_;  ///< the participant
+  Seat* me_;  ///< the participant, or null
 };
 static_assert(bdsm::rt::WaitPolicy<TurnWait>);
 

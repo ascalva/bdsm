@@ -21,6 +21,7 @@
 //   rounding worse than the engine's                              "nearer to the exact step", "the piano's
 //                                                                 dampers in blocks"
 //   a sum whose order depends on the vectors' width               "the same bits at width 1"
+//   a number that a string does not take over from its twin       "a strength taken over from the twin"
 //   the energy, the felt's loss, or the audit                     "an audited block balances"
 //   pulls that somebody else has found, taken in or booked wrong  "pulls from outside"
 
@@ -628,8 +629,53 @@ TEMPLATE_TEST_CASE("dampers in blocks: the same bits at width 1", "[blocks][damp
   CHECK(moving == 0);
 }
 
-// Claim: init takes exactly the bytes it says; init, build and set_strength refuse what they cannot work
-// with, and a refused call changes nothing. Method: each refusal by itself.
+// Claim: a string that takes a strength over from its twin (set_strength_as) has the bits of one that has
+// worked it out: its answers, its pushes, its pulls and its state. Method: every string of kStrings three
+// times, struck alike, 40 blocks over a moving bridge under a felt that moves at every other block: one works
+// each strength out, one takes it over from the first, which has a block open by then, and one from the
+// second, so that a number which is not passed on would show.
+TEST_CASE("dampers in blocks: a strength taken over from the twin", "[blocks][damper]") {
+  constexpr int B = 16;
+  std::mt19937_64 rng(43);
+  int differ = 0;
+  for (const Which& which : kStrings) {
+    const KeyString key(which.note, which.points, which.steps);
+    Damped<B> worked_out(key, 0.9), taken_over(key, 0.9), once_more(key, 0.9);
+    const std::array<BlockDampedString<B>*, 3> string = {&worked_out.string, &taken_over.string,
+                                                         &once_more.string};
+    ExactDamped unused(key.string, key.steps, 0.9);
+    double speed = begin(rng, key, *string[0], unused);
+    for (std::size_t i = 1; i < 3; ++i) string[i]->copy_state(*string[0]);
+    const std::vector<double> d = bridge_moves(rng, 40 * B);
+    for (int k = 0; k < 40; ++k) {
+      const double* moves = &d[static_cast<std::size_t>(k * B)];
+      std::array<std::array<double, B>, 3> push{};
+      for (std::size_t i = 0; i < 3; ++i) {
+        if (i == 0)
+          REQUIRE(string[0]->set_strength(key.full * std::fabs(std::cos(0.4 * (k / 2)))) == Status::ok);
+        if (i > 0) REQUIRE(string[i]->set_strength_as(*string[i - 1]) == Status::ok);
+        string[i]->head(speed, push[i].data());
+      }
+      for (std::size_t i = 0; i < 3; ++i) string[i]->tail(moves);
+      for (std::size_t i = 1; i < 3; ++i) {
+        differ += string[i]->strength() == string[0]->strength() ? 0 : 1;
+        differ += string[i]->answers() == string[0]->answers() && push[i] == push[0] ? 0 : 1;
+        for (int p = 0; p < which.points; ++p)
+          for (int j = 0; j < key.steps * B; ++j)
+            differ += string[i]->pull(p, j) == string[0]->pull(p, j) ? 0 : 1;
+        differ += std::memcmp(string[i]->table().data(), string[0]->table().data(),
+                              string[0]->table().size_bytes()) == 0
+                      ? 0
+                      : 1;
+      }
+      for (int m = 0; m < B; ++m) speed += moves[m];
+    }
+  }
+  CHECK(differ == 0);
+}
+
+// Claim: init takes exactly the bytes it says; init, build, set_strength and set_strength_as refuse what they
+// cannot work with, and a refused call changes nothing. Method: each refusal by itself.
 TEST_CASE("dampers in blocks: refusals change nothing, and the memory is exact", "[blocks][damper]") {
   constexpr int B = 16;
   constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -698,6 +744,25 @@ TEST_CASE("dampers in blocks: refusals change nothing, and the memory is exact",
   s.abandon();
   CHECK(s.set_strength(0.7) == Status::ok);
   CHECK(s.answers() == answers);
+
+  // From another string: one of the same sizes that is built, and not while a block is open.
+  Damped<B> longer(KeyString(45, 2, 2), 1.0), one_point(KeyString(60, 1, 2), 1.0),
+      other_steps(KeyString(60, 2, 3), 1.0), twin(KeyString(60, 2, 2), 1.0);
+  bdsm::HeapArena third(bytes);
+  S not_built;
+  REQUIRE(not_built.init(third, partials, 2, 2) == Status::ok);
+  for (const S* const like : {&longer.string, &one_point.string, &other_steps.string, &not_built, &homeless})
+    CHECK(s.set_strength_as(*like) == Status::invalid_argument);
+  CHECK(not_built.set_strength_as(s) == Status::not_ready);
+  REQUIRE(twin.string.set_strength(0.2) == Status::ok);
+  s.head(0.0, pushes);
+  CHECK(s.set_strength_as(twin.string) == Status::not_ready);
+  CHECK(s.strength() == 0.7);
+  CHECK(s.answers() == answers);
+  s.abandon();
+  CHECK(s.set_strength_as(twin.string) == Status::ok);
+  CHECK(s.strength() == 0.2);
+  CHECK(s.answers() == twin.string.answers());
 }
 
 // Claim: a lifted damper leaves the free string: the same answers, and the same pushes and states but for
@@ -732,6 +797,7 @@ TEST_CASE("dampers in blocks: a lifted damper is a free string, nothing allocate
   }
   CHECK(off < 1e-13 * most + 2e-15);
 
+  Damped<B> twin(key, 1.0);
   bdsm::BlockAudit<B> audit;
   double pushes[B] = {}, sum = 0.0;
   bdsmtest::rt::g_allocs = 0;
@@ -742,6 +808,7 @@ TEST_CASE("dampers in blocks: a lifted damper is a free string, nothing allocate
   s.settle(d.data());
   sum += s.lost() + s.energy(0.0, 0.0) + s.pull(1, 3);
   (void)s.set_strength(0.5 * key.full);
+  (void)s.set_strength_as(twin.string);
   s.tail(d.data());
   s.head(speed, pushes);
   s.tail_head(d.data(), speed, pushes);
