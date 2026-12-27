@@ -54,7 +54,12 @@
 // 5 by eight patterns. The pieces of each of the three phases depend on nothing but the phase before, and
 // write to places of their own. So several threads may take them, each with a scratch of its own.
 //
-// Not here: the sound below 1.7 kHz (mic_low.hpp); how the bands are joined (mic_builder.hpp).
+// Which bands there are. The first one runs from 1.7 to 4.2 kHz, the second from there to 8.2 kHz and the
+// third to 14 kHz. For a board that moves in waves as short as the air's, straight ways are no good in the
+// first one, nor at the second one's beginning: the air is solved for up to 4.7 kHz, a grid of mic_low.hpp
+// takes the first one's place, and the file has only the other two, the second from where that grid ends.
+//
+// Not here: the sound below the bands (mic_low.hpp); how they are joined (mic_builder.hpp).
 
 #include <cstddef>
 #include <cstdint>
@@ -70,6 +75,8 @@ namespace bdsm::output {
 
 /// The rate at which the builder works out every response [Hz], whatever rate the engine runs at.
 inline constexpr double kMicRate = 48000.0;
+/// The largest number that the microphones' files may hold: single precision can still square it.
+inline constexpr double kMicMost = 1e12;
 
 /// One microphone at one place, in the form in which the bands and the grids below them need it.
 struct MicShot {
@@ -91,12 +98,15 @@ struct MicShot {
 /// gather(), all of them; then those of answer(), then those of back().
 class MicBand {
  public:
-  static constexpr int kBands = 3;     ///< bands in a file
+  static constexpr int kBands = 3;     ///< bands that a file may have; the first one may be missing
   static constexpr int kTogether = 4;  ///< rows of cells, or frequencies, in one piece
   static constexpr int kLead = 24;     ///< the response begins so many samples before the first sound
 
   // -- Plan time --------------------------------------------------------------------------------------------
 
+  /// Whether the board's file has a band `number`. One that is not there is never init()ed: it has no pieces
+  /// and no samples.
+  [[nodiscard]] static bool there(const ModeTable& file, int number) noexcept;
   /// The name of the first array of band `number` that is missing from the board's file or does not fit the
   /// others; null if there is none.
   [[nodiscard]] static const char* missing(const ModeTable& file, int number) noexcept;

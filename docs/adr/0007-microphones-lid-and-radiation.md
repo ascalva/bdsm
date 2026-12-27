@@ -1083,6 +1083,76 @@ wait for. With one microphone or with four a sample took 0.2 to 0.5 µs longer t
 while nothing is struck and the dampers are down, 12.3 instead of 11.9 with the pedal down, and 17.7 instead of 17.4
 just after a hard blow.
 
+### 13.10 The board that is computed from its wood
+
+Added on 2026-12-26. That day you chose the soundboard that is computed from its shape and its wood (ADR-0010), scaled
+to the Steinway B. Its microphones are the same as those of the plate, made by the same tool and the same engine. Only
+the air around it had to be solved better first, and the walls of the case had to become bent ones.
+
+**Why straight lines do not do for this board.** The first piano's plate is stiff in every direction. At 2 kHz it swings
+in waves of about 24 cm, and a wave in the air is 17 cm long there. A surface whose waves are longer than the air's
+sends its sound off in one direction, much as a mirror does with light. So one may draw straight lines from the board to
+the microphone and add up what arrives along them (3.2). The computed board has ribs, and from about 1 kHz on the wood
+between two ribs swings by itself, across the grain, where it is soft. At 2 kHz half of its motion lies in waves
+shorter than 15 cm, and two thirds in waves shorter than the air's. Such waves send off next to nothing. The air pushed
+away by a hill slips into the valley beside it. What does get away comes to a good part from the edges of the board, of
+the case and of the lid, where a hill has no valley to balance it. At an edge sound bends, and a straight line knows
+nothing of that.
+
+We held the straight lines against exact solutions at eight pitches between 1.7 and 4 kHz. All strings together come out
+right within 1 or 2 dB, but a single one does not. What the straight lines miss is nearly as much as the sound itself,
+and the level of one string at one pitch is typically off by 3.6 dB, in one case of ten by more than 10. That does not
+get much better between 1.7 and 4 kHz.
+
+**What we do instead.** For such a board the air is solved exactly up to 4.7 kHz. So the own tone of every string is
+exact, even the highest one's at 4,186 Hz. It is done as it was below 2 kHz before (13.3), once for all places, and what
+comes out is again a few thousand point sources that stand for the piano. Two things had to be found out for it.
+
+*The elements have to follow the bent side.* The first solver covers board, case and lid with small squares, so that a
+bent wall becomes a staircase. With eight squares to a wave, which is plenty for a straight wall, the staircase missed a
+third to two thirds of the sound at 1.9 kHz. Triangles whose corners lie on the bent line, with a pressure that changes
+evenly across each, miss 3 to 9 % of it with as many to a wave.
+
+*The air rings longer than one would think.* Up there the board's own modes have died away after 20 to 40 ms. But the
+sound runs to and fro between lid, board and floor. At 2 kHz about a hundredth of its energy is still to come 30 ms
+after the first sound, and it dies away by some 6 dB in every 10 ms. How long a response one gets from a solution
+depends on how closely its frequencies lie: with steps of 12.5 Hz it is 80 ms, 60 of them after the first sound. So 423
+frequencies are solved, which takes two cores a night. That has to be done once for the outline of a case and a position
+of its lid. Other wood, other ribs or a crown in the same case need no new night.
+
+Above 4.7 kHz the straight lines stay. An exact solution at 8 kHz would need four times as many triangles, and sixteen
+times the memory, which this Mac does not have. So for this board the same holds there as for the plate above 2 kHz
+(3.2): an octave comes out right within some 2 dB, while a single partial is typically 3 to 4 dB off. No string has its
+own tone up there, only partials. What would mend it is a model of the waves that start at the edges of lid and rim. It
+can replace the straight lines later without a change to the program.
+
+**The bent case.** Board and lid have the piano's own outline now, drawn with 13 corners that are nowhere more than 11
+mm off the true line, and the rim follows it with a wall for each side. A finer drawing changes nothing that one could
+measure. A microphone slides along these walls when one drags it, and the plug-in can draw them.
+
+**How right it is.** Up to 2.4 kHz the finished filters have been held against the solution of the air itself, at nine
+places, for all strings, as an omni and as a cardioid. The errors are what the filters add of their own.
+
+| | 50 to 80 Hz | 80 to 350 Hz | 350 to 1,000 Hz | 1 to 1.5 kHz | 1.5 to 2.1 kHz | 2.1 to 2.4 kHz |
+| --- | --- | --- | --- | --- | --- | --- |
+| The error, below the sound | 46 dB | 51 dB | 47 dB | 41 dB | 37 dB | 34 dB |
+| The level of one string at one pitch is off by, typically | 0.2 dB | 0.03 dB | 0.02 dB | 0.04 dB | 0.07 dB | 0.1 dB |
+| ... in one case of ten by more than | 5 dB | 0.3 dB | 0.1 dB | 0.15 dB | 0.25 dB | 0.4 dB |
+
+(Below 80 Hz, under the lowest tone of the board, next to nothing sounds, and a small error weighs much.)
+
+Where the straight lines are used, the filters have been held against the same lines worked out in another way: over the
+11,826 points for which the board was computed, with all of its 8,016 modes, at ten places.
+
+| | 4.3 to 5.5 kHz | 5.5 to 7.3 kHz | 7.3 to 9 kHz | 9 to 11 kHz | 11 to 13 kHz |
+| --- | --- | --- | --- | --- | --- |
+| The error, below the sound | 25 dB | 25 dB | 22 dB | 20 dB | 17 dB |
+| The level of one string at one pitch is off by, typically | 0.3 dB | 0.3 dB | 0.4 dB | 0.5 dB | 0.7 dB |
+| ... in one case of ten by more than | 0.9 dB | 1.0 dB | 1.5 dB | 1.9 dB | 2.8 dB |
+
+That is as good as for the plate (13.4). What lies between the two tables, how large the files are and how long a place
+takes is measured when the air has been solved to the end.
+
 ## Notes and sources
 
 1. Modartt, *Pianoteq 9 - User Manual*, section 12, modartt.com/user_manual.
