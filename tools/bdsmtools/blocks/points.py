@@ -3,9 +3,9 @@
 #            which four of them each string's end reads, and with what weights.
 # INVARIANT: a row reads four points of its own bridge and direction and no others; a force goes
 #            into the points by the weights that the motion is read with, so that no work is made or
-#            lost between a string and its points.
-# ENFORCED:  test: tests/python/test_blocks.py (the four points, what a smooth curve loses);
-#            structural (one matrix for both ways).
+#            lost between a string and its points; the strings can tell all points apart.
+# ENFORCED:  test: tests/python/test_blocks.py (the four points, what a smooth curve loses, points
+#            that are too close for the strings); structural (one matrix for both ways).
 # SEE:       design.py (who asks for them, and what may be lost); ADR-0012 2 (how long the waves on
 #            a bridge are); bdsmtools.fem.live_board (the small live board's points, which are found
 #            otherwise).
@@ -37,6 +37,19 @@ more of them in one part of a bridge gives the places himself. Then the bridge's
 and squeezed, piece by piece in straight lines, until these places lie where the middles of the even
 splines are, and the rest is as before. The improved weights leave the splines behind; what the
 places decide for good is which four points a row reads.
+
+Where the strings stand
+-----------------------
+A point is known only by what strings do that read it. At the low end of a long treble bridge the
+three strings of a key stand close together and far from the next key's: on the concert grand's the
+keys are up to 88 mm apart there, with 63 mm of bare wood between them, and points every 26 mm are
+already too close. Then three points and more fall to every key, their weights may be nearly
+anything, and the closed loop makes far too much of the rounding. `told_apart` refuses such points.
+
+Up in the treble, where the waves are shortest, the same points would be welcome. So a stretch of
+bare bridge can be made to count for less than it is long, `gap_m` at most: the points are spread
+evenly over the bridge that is left when the longer ones are cut to that. Then fewer of them stand
+where the strings are far apart, and more where they are close.
 """
 
 from __future__ import annotations
@@ -52,6 +65,9 @@ READS = 4  # the points that a row reads
 TURNS = 40  # of the least squares
 # Beside the largest numbers of a system of equations: keeps it solvable where points say the same.
 FLOOR = 1e-13
+# How little the rows may do, as a mean square beside the most that they do, when the points move by
+# as much as ever in their least felt way. Points that suit their strings have 3e-4 and more.
+TOLD_APART = 1e-6
 
 # The points of one bridge in one direction: how many, spread evenly, or where each stands [m].
 Group = int | Sequence[float]
@@ -104,15 +120,24 @@ def spline_weights(x: float, count: int) -> tuple[int, np.ndarray]:
     return k - 3, weights
 
 
-def _along(arc_m: np.ndarray, group: Group, count: int) -> tuple[np.ndarray, np.ndarray]:
+def _along(
+    arc_m: np.ndarray, group: Group, count: int, gap_m: float | None
+) -> tuple[np.ndarray, np.ndarray]:
     """For the strings of a bridge at these places and the points of one direction there: where each
     string stands among the even splines, 0 to 1, and where each point stands on the bridge [m].
+    gap_m: what bare bridge between two strings counts for at most, when the points are spread.
 
     Raises ValueError for places that do not rise, or do not reach from the first string to the
     last."""
     first, length = arc_m.min(), np.ptp(arc_m)
     if isinstance(group, int):
-        return (arc_m - first) / length, first + length * middles(count)
+        if gap_m is None:
+            return (arc_m - first) / length, first + length * middles(count)
+        # The strings in order, on the bridge as it is and on the one whose gaps are cut.
+        stand = np.unique(arc_m)
+        cut = np.concatenate([[0.0], np.cumsum(np.minimum(np.diff(stand), gap_m))])
+        among = np.interp(arc_m, stand, cut / cut[-1])
+        return among, np.interp(cut[-1] * middles(count), cut, stand)
     places, slack = np.asarray(group, dtype=float), 1e-9 * length
     if not (np.diff(places) > 0.0).all():
         raise ValueError("the places of the points along a bridge have to rise")
@@ -125,14 +150,15 @@ def _along(arc_m: np.ndarray, group: Group, count: int) -> tuple[np.ndarray, np.
 
 
 def first_points(
-    arc_m: np.ndarray, bridge: np.ndarray, groups: Sequence[Group]
+    arc_m: np.ndarray, bridge: np.ndarray, groups: Sequence[Group], gap_m: float | None = None
 ) -> tuple[np.ndarray, np.ndarray, Places]:
     """(rows, points) which four points each row may read, and the splines' weights to begin with;
     and where the points stand.
 
     arc_m, bridge: each string's place along its bridge, and which bridge. groups: the points of the
     first bridge up and down, of it across, then of the second bridge, and so on; 0 for a bridge
-    without strings.
+    without strings. gap_m: what a stretch without strings counts for at most, for the groups that
+    are spread; None: for as much as it is long.
 
     Raises ValueError for fewer points than a row reads, or more than there are strings on the
     bridge: these could not be found; for places that do not suit the strings; and for a point that
@@ -148,7 +174,7 @@ def first_points(
             continue
         if not READS <= count <= len(here):
             raise ValueError(f"{count} points for the {len(here)} strings of a bridge")
-        x, stands = _along(arc_m[here], group, count)
+        x, stands = _along(arc_m[here], group, count, gap_m)
         of_bridge += [number // AXES] * count
         of_direction += [number % AXES] * count
         place.append(stands)
@@ -194,5 +220,23 @@ def fit_points(
             # The floor here is measured by all points, not by the four.
             floor = FLOOR * np.trace(points) / len(points) * np.eye(READS)
             S[row, four] = np.linalg.solve(points[np.ix_(four, four)] + floor, cross[row, four])
-    lost = np.trace(products) - np.trace(S @ np.linalg.solve(S.T @ S, S.T @ products))
+    lost = np.trace(products) - np.trace(S @ _solve(S.T @ S, S.T @ products))
     return S, float(np.sqrt(max(lost, 0.0) / np.trace(products)))
+
+
+def told_apart(S: np.ndarray, places: Places) -> None:
+    """Raises ValueError if some of the points could move against each other and the strings, which
+    read them by the weights S, would hardly notice."""
+    # What a unit of a point is does not matter: each counts by what all rows make of it.
+    each = S / np.maximum(np.sqrt((S**2).sum(axis=0)), np.finfo(float).tiny)
+    felt, ways = np.linalg.eigh(each.T @ each)
+    if felt[0] >= TOLD_APART * felt[-1]:
+        return
+    way = np.abs(ways[:, 0])
+    which = np.flatnonzero(way > 0.5 * way.max())  # those that move most in the way least felt
+    low, high = places.arc_m[which].min(), places.arc_m[which].max()
+    raise ValueError(
+        f"the strings cannot tell the points at {low:.2f} to {high:.2f} m of the "
+        f"{('bass', 'treble')[int(places.bridge[which[0]])]} bridge apart: take fewer points, or "
+        "let bare bridge count for less (gap_m)"
+    )
