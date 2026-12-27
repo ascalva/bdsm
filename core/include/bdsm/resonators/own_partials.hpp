@@ -239,20 +239,24 @@ class OwnPartials {
   // The change of coordinates: the audio path, at a block's edge
   // ---------------------------------------------------------------------------------------------------------
 
-  /// The own partials' states y of D strings with these numbers, whose free partials' states are those of
-  /// from[d], their ends moving at v_b[d] [m/s]: put(d, k, y_k1, y_k2) is called once for every own partial k
-  /// of string d. sums[d]: 8 partials() doubles to work with. O(partials^2), and the table is read once, for
-  /// one string or two (the overview's "Two at once").
+  // place(d, i) and speed(d, i) give the state of partial i of string d, and put(d, i, place, speed) takes it
+  // away on the other side, once for every partial: how the states lie in memory is the caller's affair. The
+  // two sides must not share memory, because the first partials are put while others are still being read.
+
+  /// The own partials' states y of D strings with these numbers, whose free partials' states are
+  /// (place(d, n), speed(d, n)), their ends moving at v_b[d] [m/s]: put(d, k, y_k1, y_k2). sums[d]: 8
+  /// partials() doubles to work with. O(partials^2), and the table is read once, for one string or two (the
+  /// overview's "Two at once").
   ///
   /// Width: the most lanes at once; the bits do not depend on it, nor on D.
-  template <int Width = kSumLanes, std::size_t D, class Put>
-  void to_own(const std::array<const BlockPartials*, D>& from, const std::array<double, D>& v_b,
+  template <int Width = kSumLanes, std::size_t D, class Place, class Speed, class Put>
+  void to_own(Place&& place, Speed&& speed, const std::array<double, D>& v_b,
               const std::array<double*, D>& sums, Put&& put) const noexcept BDSM_NONBLOCKING;
   /// The free partials' states of D strings whose own partials' states are y = (place(d, k), speed(d, k)),
-  /// their ends moving at v_b[d] [m/s], into to[d]. O(partials^2), the table read once as above.
-  template <int Width = kSumLanes, std::size_t D, class Place, class Speed>
+  /// their ends moving at v_b[d] [m/s]: put(d, n, q_n, v_n). O(partials^2), the table read once as above.
+  template <int Width = kSumLanes, std::size_t D, class Place, class Speed, class Put>
   void to_free(Place&& place, Speed&& speed, const std::array<double, D>& v_b,
-               const std::array<BlockPartials*, D>& to) const noexcept BDSM_NONBLOCKING;
+               Put&& put) const noexcept BDSM_NONBLOCKING;
 
   // ---------------------------------------------------------------------------------------------------------
   // Queries
@@ -335,8 +339,8 @@ class OwnPartials {
 
 /// Declared above. The table is read twice over, half of it each time: upwards for what the free partials
 /// below an own one say to it, downwards for those above.
-template <int Width, std::size_t D, class Put>
-void OwnPartials::to_own(const std::array<const BlockPartials*, D>& from, const std::array<double, D>& v_b,
+template <int Width, std::size_t D, class Place, class Speed, class Put>
+void OwnPartials::to_own(Place&& place, Speed&& speed, const std::array<double, D>& v_b,
                          const std::array<double*, D>& sums, Put&& put) const noexcept BDSM_NONBLOCKING {
   // Sums over the free partials are kept in kSumLanes lanes, the even partials in one and the odd ones in the
   // other. Own partial k has two chains of them, for the free partials below its own chunk and for those
@@ -363,8 +367,8 @@ void OwnPartials::to_own(const std::array<const BlockPartials*, D>& from, const 
       for (int i = 0; i < L; ++i) {
         const int n = c * L + i;
         const auto at = static_cast<std::size_t>(n);
-        x.x_q[i] = n < N ? fmadd(-bend_q_[at], v_b[d], from[d]->position(n)) : 0.0;
-        x.x_v[i] = n < N ? fmadd(-bend_v_[at], v_b[d], from[d]->velocity(n)) : 0.0;
+        x.x_q[i] = n < N ? fmadd(-bend_q_[at], v_b[d], place(d, n)) : 0.0;
+        x.x_v[i] = n < N ? fmadd(-bend_v_[at], v_b[d], speed(d, n)) : 0.0;
         x.q[i] = n < N ? stiffness_[at] * x.x_q[i] : 0.0, x.v[i] = n < N ? mass_[at] * x.x_v[i] : 0.0;
         x.less_q[i] = -x.q[i], x.less_v[i] = -x.v[i];
       }
@@ -441,9 +445,9 @@ void OwnPartials::to_own(const std::array<const BlockPartials*, D>& from, const 
 }
 
 /// Declared above: eight free partials at a time, each chunk of the table read once.
-template <int Width, std::size_t D, class Place, class Speed>
+template <int Width, std::size_t D, class Place, class Speed, class Put>
 void OwnPartials::to_free(Place&& place, Speed&& speed, const std::array<double, D>& v_b,
-                          const std::array<BlockPartials*, D>& to) const noexcept BDSM_NONBLOCKING {
+                          Put&& put) const noexcept BDSM_NONBLOCKING {
   constexpr int L = kBlockLanes,
                 W = Width < simd::chunk_width<double, L>() ? Width : simd::chunk_width<double, L>();
   constexpr int J = L / W;
@@ -503,12 +507,10 @@ void OwnPartials::to_free(Place&& place, Speed&& speed, const std::array<double,
       for (int n = first; n < last; ++n) {
         const Same& own = same_[static_cast<std::size_t>(n)];
         const double one = place(d, n), two = speed(d, n);
-        to[d]->set_state(n, own.to_free[0](one, two, out_q[n - first]),
-                         own.to_free[1](two, one, out_v[n - first]));
+        put(d, n, own.to_free[0](one, two, out_q[n - first]), own.to_free[1](two, one, out_v[n - first]));
       }
     }
   }
-  for (BlockPartials* const string : to) string->still_the_rest();
 }
 
 // ===========================================================================================================
@@ -679,7 +681,9 @@ class BlockOwnString {
     std::array<double*, D> sums;
     for (std::size_t d = 0; d < D; ++d) end[d] = to[d]->weight_ * speed[d], sums[d] = to[d]->sums_.data();
     to[0]->shape_->template to_own<Width>(
-        from, end, sums, [&to](std::size_t d, int k, double q, double v) noexcept BDSM_NONBLOCKING {
+        [&from](std::size_t d, int n) noexcept BDSM_NONBLOCKING { return from[d]->position(n); },
+        [&from](std::size_t d, int n) noexcept BDSM_NONBLOCKING { return from[d]->velocity(n); }, end, sums,
+        [&to](std::size_t d, int k, double q, double v) noexcept BDSM_NONBLOCKING {
           *to[d]->cell(kPlace, k) = q;
           *to[d]->cell(kSpeed, k) = v;
         });
@@ -698,7 +702,10 @@ class BlockOwnString {
     from[0]->shape_->template to_free<Width>(
         [&from](std::size_t d, int k) noexcept BDSM_NONBLOCKING { return *from[d]->cell(kPlace, k); },
         [&from](std::size_t d, int k) noexcept BDSM_NONBLOCKING { return *from[d]->cell(kSpeed, k); }, end,
-        to);
+        [&to](std::size_t d, int n, double q, double v) noexcept BDSM_NONBLOCKING {
+          to[d]->set_state(n, q, v);
+        });
+    for (BlockPartials* const string : to) string->still_the_rest();
   }
   /// Every place of the table at rest, those behind the last partial too.
   void rest() noexcept BDSM_NONBLOCKING {
