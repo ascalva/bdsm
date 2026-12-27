@@ -18,8 +18,9 @@
                                           [--cap-hz HZ] [--face] [--again]
 
 DIR/board-<piano>-<kHz>k-<hash>.bdsmt is the table, and the .json beside it says what is in it and
-what it was computed from. PIANO is a file in pianos/, such as grand_274. For that one, up to 21.6
-kHz, it takes a night on a Mac. With --slices the work can be broken off and taken up: every
+what it was computed from. PIANO is a file in pianos/: grand_211, a board for the Steinway B, or
+grand_274, a concert grand's. For the larger one, up to 21.6 kHz, it takes a night on a Mac, for the
+smaller one two hours. With --slices the work can be broken off and taken up: every
 hundred modes or so are kept in that folder when they are done. The same recipe gives the same
 numbers each time, but not the same bits, because the solver's threads add up in any order. Who
 means one certain table names its SHA-256, which the command prints.
@@ -51,8 +52,19 @@ of -k P q leads to
     q'' + (diag(omega^2) + P^T diag(k) P) q = forces ,
 
 a small problem whose eigenvalues and eigenvectors give the new modes as mixtures of the old. Only
-the modes below 3 kHz are mixed: higher up the springs are far too soft to matter. The give at rest
-becomes C - C (diag(1/k) + C)^-1 C.
+the modes below 3 kHz are mixed: higher up the springs are far too soft to matter, and a string's
+short end is no spring any more there, but has waves of its own.
+
+The give at rest must follow the same rule, or it does not fit the modes. So the mixed modes' part
+of it is taken out and put in again as it is with the springs:
+
+    C + sum_n p'_n p'_n^T / omega'_n^2 - sum_n p_n p_n^T / omega_n^2 ,   n below 3 kHz
+
+with p_n the motion at the rows in mode n, and a dash for the mixed ones. What the modes do not hold
+of the give is then the bare board's, as if there were no springs. (Springs under everything that
+moves would leave C - C (diag(1/k) + C)^-1 C. That is less by at most 0.6 % of a string's own give,
+all of it from above 3 kHz. The modes there do not know of it: the engine would take their full part
+away and be left, for some pushes, with a spring that gives less than nothing.)
 
 **What the board loses.** Wood, glue and rim together take 2.5% of a mode's energy in each radian,
 at every frequency: that is the loss that agrees with measurements on a real board (ADR-0010 3.3).
@@ -107,7 +119,7 @@ from bdsmtools.fem.board_standin import (
 )
 from bdsmtools.fem.board_table import AirAnswers, AirSpec, spring_below
 
-GENERATOR = "bdsmtools.body.table 1"  # raise the number when the same recipe gives other numbers
+GENERATOR = "bdsmtools.body.table 2"  # raise the number when the same recipe gives other numbers
 
 GRID_M = 0.01  # of the places at which the panel's motion is kept
 SHORTEST_RAD_M = 160.0  # the air sees that motion in waves down to these: 2 cm from node to node
@@ -123,22 +135,18 @@ AT_ONCE = 32  # solutions for the give at rest
 
 @dataclass(frozen=True)
 class MeshSpec:
-    """A mesh, and up to where the modes are taken from it."""
+    """How finely a board is cut into triangles."""
 
     along_m: float  # the size of the triangles, along the grain and across it
     across_m: float
     degree: int  # of the polynomials
-    up_to_hz: float
 
 
-# ADR-0010 4: the first is 0.3 to 0.5% high at 10 kHz, the second 0.3 to 0.4% at 21.6.
-MESHES = (MeshSpec(0.045, 0.035, 6, 10000.0), MeshSpec(0.034, 0.024, 6, 21600.0))
-
-
-def meshes_to(cap_hz: float) -> tuple[MeshSpec, ...]:
-    """Those of them that are needed for all modes up to a frequency."""
-    needed = [mesh for k, mesh in enumerate(MESHES) if k == 0 or MESHES[k - 1].up_to_hz < cap_hz]
-    return (*needed[:-1], dataclasses.replace(needed[-1], up_to_hz=cap_hz))
+# ADR-0010 4: its modes are 0.3 to 0.4% high at 21.6 kHz, and far less below. It serves for all of
+# them. A coarser one for the modes below 10 kHz would save half an hour of the concert grand's five
+# hours and leave a seam: it has them 0.7% too high there, so that just below the place where the
+# two meet nearly twice as many modes stand in a hundred hertz as elsewhere.
+MESH = MeshSpec(0.034, 0.024, 6)
 
 
 @dataclass(frozen=True)
@@ -146,7 +154,8 @@ class BodyTableSpec:
     """The recipe of a table: the piano's own numbers, and how the table is made of them."""
 
     piano: dict[str, Any]  # what its file says
-    meshes: tuple[MeshSpec, ...] = MESHES  # from coarse to fine
+    mesh: MeshSpec = MESH
+    up_to_hz: float = 21600.0  # every mode below this
     loss: float = 0.025  # of wood, glue and rim together, at every frequency
     behind: float = 1.0 / 3.0  # length of a string behind the bridge, in parts of the speaking one
     behind_m: tuple[float, float] = (0.06, 0.30)  # but no shorter and no longer than this
@@ -163,7 +172,7 @@ class BodyTableSpec:
     def file_name(self) -> str:
         """The table's name: what it is, for people, and the start of its recipe's hash."""
         air = "" if self.air is None else f"-air-{self.air.lid}"
-        name = f"{self.piano['name']}{air}-{self.meshes[-1].up_to_hz / 1000.0:g}k"
+        name = f"{self.piano['name']}{air}-{self.up_to_hz / 1000.0:g}k"
         return f"board-{name}-{mode_table.recipe_hash(self.recipe())[:12]}.bdsmt"
 
 
@@ -189,7 +198,7 @@ def grid(outline_m: np.ndarray, step_m: float = GRID_M) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Asked:
-    """What is asked of every shape of one mesh: the motion under the strings and of the face."""
+    """What is asked of every shape: the motion under the strings and of the face."""
 
     board: Soundboard
     unknowns: np.ndarray  # (3 strings, n): the shape's numbers that each string's row reads
@@ -206,7 +215,7 @@ class Asked:
 
     @classmethod
     def of(cls, piano: Piano, board: Soundboard, face: np.ndarray) -> Asked:
-        """For one of the piano's meshes."""
+        """For one of the piano's boards, on whatever mesh."""
         feet, share = piano.feet()
         feet = _onto_the_bridges(board, feet, piano.strings()[0])
         count, points = feet.shape[:2]
@@ -297,19 +306,20 @@ class _Board:
 
 def hold(board: _Board, spring_n_m: np.ndarray, to_hz: float) -> None:
     """Puts springs under the first rows of a board, as many as there are springs: the strings'
-    parts behind the bridge (overview). The modes up to to_hz are mixed."""
+    parts behind the bridge (overview). The modes up to to_hz are mixed, and the give at rest
+    changes by what they hold of it."""
     held, count = len(spring_n_m), int(np.searchsorted(board.freq_hz, to_hz))
     omega = 2.0 * math.pi * board.freq_hz[:count]
     motion = board.rows[:held, :count]
     values, mixture = np.linalg.eigh(np.diag(omega**2) + (motion.T * spring_n_m) @ motion)
+    before = board.rows[:, :count] / omega
     board.freq_hz[:count] = np.sqrt(values) / (2.0 * math.pi)
     board.rows[:, :count] = board.rows[:, :count] @ mixture
+    after = board.rows[:, :count] / np.sqrt(values)
+    c = board.compliance + after @ after.T - before @ before.T
+    board.compliance = 0.5 * (c + c.T)
     board.face[:, :count] = board.face[:, :count] @ mixture
     board.decay_per_s[:count] = (mixture**2).T @ board.decay_per_s[:count]
-    c = board.compliance
-    taken = np.linalg.solve(np.diag(1.0 / spring_n_m) + c[:held, :held], c[:held])
-    c -= c[:, :held] @ taken
-    board.compliance = 0.5 * (c + c.T)
     # The highest of the mixed modes may have passed the lowest of the others.
     order = np.argsort(board.freq_hz, kind="stable")
     board.freq_hz, board.decay_per_s = board.freq_hz[order], board.decay_per_s[order]
@@ -370,24 +380,20 @@ def make_table(
         raise answers.AirError("the air's answers are not the ones that the recipe names")
     piano = Piano(spec.piano)
     face = grid(piano.panel().outline_m)
-    found = None
-    for mesh in spec.meshes:
-        board = piano.soundboard(mesh.along_m, mesh.across_m, mesh.degree)
-        asked = Asked.of(piano, board, face)
-        say(f"{board.model.count} unknowns, modes up to {mesh.up_to_hz:.0f} Hz")
-        folder = None if slices is None else slices / asked.name
-        rest = {"folder": folder, "around": around, "tell": say}
-        found = all_modes(board.model, mesh.up_to_hz, asked.keep, coarser=found, **rest)
-    say(f"{len(found[0])} modes; the give at rest at {len(asked.unknowns)} rows")
+    board = piano.soundboard(spec.mesh.along_m, spec.mesh.across_m, spec.mesh.degree)
+    asked = Asked.of(piano, board, face)
+    say(f"{board.model.count} unknowns, modes up to {spec.up_to_hz:.0f} Hz")
+    folder = None if slices is None else slices / asked.name
+    freq_hz, kept = all_modes(
+        board.model, spec.up_to_hz, asked.keep, folder=folder, around=around, tell=say
+    )
+    say(f"{len(freq_hz)} modes; the give at rest at {len(asked.unknowns)} rows")
     with around():
         compliance = asked.give_at_rest()
 
-    # Where two meshes meet, the modes stand in the order of their numbers and not of their pitch.
-    order = np.argsort(found[0], kind="stable")
-    freq_hz, kept = found[0][order], found[1]
     decay_per_s = math.pi * spec.loss * freq_hz
-    state = _Board(freq_hz, decay_per_s, kept["rows"][order].T, kept["face"][order].T, compliance)
-    del found, kept
+    state = _Board(freq_hz, decay_per_s, kept["rows"].T, kept["face"].T, compliance)
+    del kept
     say(f"the strings behind the bridge; the lowest mode without them {freq_hz[0]:.1f} Hz")
     length_m, tension_n = piano.pulls()
     springs = tension_n / np.clip(spec.behind * length_m, *spec.behind_m)
@@ -483,7 +489,7 @@ def _table(
     mics = np.array([[m.dx_m, m.dy_m, m.z_m] for m in spec.mics])
     count = len(state.freq_hz)
     arrays = {
-        "mode.complete_to_hz": np.array([spec.meshes[-1].up_to_hz]),
+        "mode.complete_to_hz": np.array([spec.up_to_hz]),
         "mode.freq_hz": state.freq_hz,
         "mode.decay_per_s": state.decay_per_s,
         "mode.mass_kg": np.ones(count),
@@ -540,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--cap-hz",
         type=float,
-        default=MESHES[-1].up_to_hz,
+        default=BodyTableSpec.up_to_hz,
         help="the modes go up to here (lower: sooner done, to try things out)",
     )
     ap.add_argument("--face", action="store_true", help="the panel's motion too, for microphones")
@@ -550,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--lid needs --air: without its air the board knows no lid")
     try:
         air = None if a.air is None else AirAnswers.read(a.air, a.lid or "open")
-        spec = BodyTableSpec(Piano.read(a.piano).numbers, meshes_to(a.cap_hz))
+        spec = BodyTableSpec(Piano.read(a.piano).numbers, MESH, a.cap_hz)
     except (answers.AirError, FileNotFoundError) as e:
         print(e, file=sys.stderr)
         return 1

@@ -117,27 +117,6 @@ def test_every_mode_of_the_plate(with_scipy):
     assert len(known_hz) > 40
 
 
-def test_every_mode_on_two_meshes():
-    """ADR-0010's test 4 where two meshes meet: the modes below 1.2 kHz from a coarse mesh, those up
-    to 2.5 kHz from a finer one. None is missing and none is there twice, by the exact frequencies
-    and by the shapes at some places of the plate."""
-    known_hz = exact_hz(2500.0)
-    places = np.random.default_rng(3).uniform((0.05, 0.05), (0.65, 0.43), (60, 2))
-
-    def at_places(plate: Model):
-        """What is kept of the shapes: the deflection at the places."""
-        return lambda shapes: {"down": plate.sample(shapes, places, W)}
-
-    coarse, fine = hinged_plate(5, 6, 5), hinged_plate(8, 10, 6)
-    lower = all_modes(coarse, 1200.0, at_places(coarse), count=16)
-    found_hz, kept = all_modes(fine, 2500.0, at_places(fine), coarser=lower, count=16)
-    assert len(found_hz) == len(kept["down"]) == len(known_hz) > 50
-    np.testing.assert_allclose(found_hz, known_hz, rtol=5e-3)
-    alike = kept["down"] / np.linalg.norm(kept["down"], axis=1)[:, None]
-    alike = np.abs(alike @ alike.T) - np.eye(len(alike))
-    assert alike.max() < 0.9  # a mode that is there twice would give 1
-
-
 def test_a_finer_mesh_comes_closer_from_above():
     """What moves as polynomials moves less freely than it could, so the frequencies are too high,
     and less so with more triangles or higher polynomials."""
