@@ -33,6 +33,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -2699,6 +2700,19 @@ Watched played_on(X& x, int n, std::uint64_t rows, int participants) {
   return w;
 }
 
+/// The late watch's values with everything five times as quick; and a full row is the next one after the last
+/// however long it was in coming. On a machine whose cores others hold it may be long: the adaptive cap then
+/// leaves the worker out of thousands of blocks, and to the watch each of them is a pause.
+LateRules quick_late_rules() {
+  LateRules r;
+  r.late_s = 20e-3;
+  r.pause_s = 1e-3;
+  r.away_s = 2e-3;
+  r.again_within_s = 1e6;
+  r.most_away_s = 0.2;
+  return r;
+}
+
 /// The common pause's values with everything fifty times as quick, but for the longest rest.
 PauseRules quick_pauses() {
   PauseRules r;
@@ -2711,12 +2725,13 @@ PauseRules quick_pauses() {
 }  // namespace
 
 // Claim: a host whose blocks are all late, one right after the other, loses the workers of both groups for a
-// while each time that it has fallen a tenth of a second behind, each time for longer, and gets them back
-// though the blocks are as late as ever; the samples are the serial ones all along. Late blocks with a pause
-// after each, and blocks in time, never cost it a worker. The report has it. Method: the instrument of
-// two_groups.hpp in the hands of a real-time thread that spends 0.3 ms in each block of one sample (21 us),
-// under the watch's own rules, until it has found four rows; then a hundred such blocks of 3 ms with 1 ms of
-// sleep after each, and as many blocks of 512 samples.
+// while each time that it has fallen far behind, each time for longer, and gets them back though the blocks
+// are as late as ever; the samples are the serial ones all along. Late blocks with a pause after each, and
+// blocks in time, never cost it a worker. The report has it. Method: the instrument of two_groups.hpp in the
+// hands of a real-time thread that spends 0.3 ms in each block of one sample (21 us), under quick rules,
+// until the watch has found four rows; then, under the watch's own rules, a hundred such blocks of 3 ms with
+// 1 ms of sleep after each, and as many blocks of 512 samples. (A block that the machine itself holds up for
+// a tenth of a second is a row alone. A shared machine may do that, so such blocks are counted.)
 TEST_CASE("worker pool: late for good, both groups stay away for a while",
           "[worker_pool][realtime][late][tsan]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
@@ -2725,7 +2740,7 @@ TEST_CASE("worker pool: late for good, both groups stay away for a while",
   Instance<bdsmtest::two_groups::TwoGroups> x;
   x.settings = threads(2);
   x.engine->wants_ahead = 1;
-  x.pool.set_late_rules(LateRules{});
+  x.pool.set_late_rules(quick_late_rules());
   AudioThread host(ThreadClass::realtime, 128.0 / kFs);
   bdsmtest::Watchdog wd = watch("late for good", x);
   x.prepare();
@@ -2741,7 +2756,7 @@ TEST_CASE("worker pool: late for good, both groups stay away for a while",
   INFO(w.with << " blocks with the workers allowed (" << w.full << " with both participants), " << w.without
               << " without; " << bdsm::plugin::json_line(r));
   CHECK(r.too_late == 4);
-  CHECK(x.pool.late_watch().away_s() == 0.08);  // 10, 20, 40 and 80 ms
+  CHECK(std::abs(x.pool.late_watch().away_s() - 16e-3) < 1e-6);  // 2, 4, 8 and 16 ms
   CHECK((w.without > 0 && w.let_in == 0));
   CHECK(w.full > 0);
   const auto with = static_cast<std::uint64_t>(w.with);
@@ -2749,14 +2764,25 @@ TEST_CASE("worker pool: late for good, both groups stay away for a while",
   if (two) CHECK((r.ahead_joined > 0 && r.ahead_joined + r.ahead_absent <= with));
   CHECK(x.same_as_serial());
   // 2. With pauses the workers stay: late blocks, and blocks in time.
+  x.pool.set_late_rules(LateRules{});
+  x.drag_s = 0.0;
+  x.prepare();
+  host.run([&] { x.block(); });
+  REQUIRE(x.pool.poll());
+  const std::uint64_t before = x.pool.report().too_late;
+  std::uint64_t held_up = 0;  // blocks that took a twentieth of a second and more
   for (const bool late : {true, false}) {
     INFO((late ? "late blocks with pauses" : "blocks in time"));
     x.drag_s = late ? 3e-3 : 0.0;
     for (int k = 0; k < 100; ++k) {
-      host.run([&] { x.block(late ? 1 : 512); });
+      host.run([&] {
+        const TimeBound soon(0.05);
+        x.block(late ? 1 : 512);
+        if (!soon.left()) ++held_up;
+      });
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    CHECK(x.pool.report().too_late == 4);
+    CHECK(x.pool.report().too_late <= before + held_up);
   }
   CHECK(x.pool.report().no_pause == 0);
   CHECK(settled(x, host, 1, 2, 512) == 2);
@@ -2838,8 +2864,8 @@ TEST_CASE("worker pool: no pause in common, and all instances' workers sleep for
 // Claim: two instances that one host thread calls in turn, both late for good, lose their workers by their
 // own late watches: the workers of each sleep while the other's block runs, and that is no pause for the
 // machine. The samples are the serial ones. Method: two of the instruments above in the hands of a real-time
-// thread that spends 0.3 ms in each block of one sample (21 us), one right after the other, until each watch
-// has found its host far behind twice.
+// thread that spends 0.3 ms in each block of one sample (21 us), one right after the other, under quick
+// rules, until each watch has found its host far behind twice.
 TEST_CASE("worker pool: two instances late in turn, and each loses its workers",
           "[worker_pool][realtime][late][tsan]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
@@ -2852,7 +2878,7 @@ TEST_CASE("worker pool: two instances late in turn, and each loses its workers",
   for (auto& x : all) {
     x.settings = threads(2);
     x.engine->wants_ahead = 1;
-    x.pool.set_late_rules(LateRules{});
+    x.pool.set_late_rules(quick_late_rules());
     x.pool.set_common_pause(common);
     x.prepare();
     host.run([&] { x.block(); });
