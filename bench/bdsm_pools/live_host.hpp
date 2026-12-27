@@ -571,13 +571,14 @@ class LiveHost {
     const auto settle = static_cast<std::uint64_t>(settle_s / period_s());
     std::atomic<bool> playing{true};
     bool worked = false;
-    bdsmtest::RunGuard guard("bdsm_pools", static_cast<double>(settle + blocks) * period_s());
+    bdsmtest::RunGuard guard("bdsm_pools", period_s());
     std::thread audio([&] {
       worked = play(settle, blocks, ask, on_block, guard);
       playing = false;
     });
     while (aside && playing.load()) aside();
     audio.join();
+    pool_.quiesce();  // every worker out of the last block's jobs, under guard still: this is a wait too
     return worked;
   }
   /// What the last run used.

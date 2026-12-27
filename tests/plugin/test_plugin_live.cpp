@@ -102,7 +102,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   float loudest = 0.0F;
   std::atomic<bool> over{false};
 
-  bdsmtest::RunGuard guard("test_plugin [.live]", seconds);
+  bdsmtest::RunGuard guard("test_plugin [.live]", period.count());
   AudioThread host(ThreadClass::realtime, period.count());
   host.start([&] {
     juce::AudioBuffer<float> buffer(2, block);
@@ -133,6 +133,8 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
   host.wait();
+  const std::string report = bdsm::plugin::json_line(proc->thread_report());
+  proc->releaseResources();  // the workers end while the guard still looks (run_guard.hpp)
 
   std::vector<double> sorted(share.begin() + static_cast<std::ptrdiff_t>(blocks / 20), share.end());
   std::sort(sorted.begin(), sorted.end());
@@ -145,6 +147,6 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
       "%.1f%%, "
       "the longest %.1f%%; %td of %zu late; peak %.3f; %s\n",
       file.c_str(), block, threads.c_str(), at(0.5), at(0.9), at(0.99), at(0.999), at(1.0), late,
-      sorted.size(), static_cast<double>(loudest), bdsm::plugin::json_line(proc->thread_report()).c_str());
+      sorted.size(), static_cast<double>(loudest), report.c_str());
   CHECK(loudest > 0.0F);
 }
