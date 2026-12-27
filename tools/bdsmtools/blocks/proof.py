@@ -65,9 +65,8 @@ from bdsmtools.blocks.closing import needed
 from bdsmtools.blocks.courses import RESISTOR_LAGS, K, courses
 from bdsmtools.blocks.design import BlockBoard, groups_of_rows
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board
-from bdsmtools.blocks.strings import answers_of_strings, piano_of
-from bdsmtools.blocks.table import from_table, made_from, strings_digest
-from bdsmtools.fem import mode_table
+from bdsmtools.blocks.strings import answers_of, piano_of, strings_of
+from bdsmtools.blocks.table import from_table, read_both, strings_digest
 
 MOST_NEGATIVE = -1e-12  # of the largest: an eigenvalue that is only rounding
 MOST_OFF = 1e-11  # how far, of the largest number, a matrix may be from the sum it stands for
@@ -281,20 +280,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--processes", type=int, default=1, help="how many cores to use")
     ap.add_argument("--scene", type=Path, help="the piano's scene, if it is not the default one")
     a = ap.parse_args(argv)
-    whole, table = mode_table.read(a.whole), mode_table.read(a.blocks)
-    if not made_from(table, whole):
-        print(f"{a.blocks} was not made from {a.whole}")
+    try:
+        whole, table = read_both(a.whole, a.blocks)
+    except ValueError as why:
+        print(why)
         return 1
     start, board = time.monotonic(), from_table(table)
     note, unison = table["string.note"], table["string.unison"]
-    z = answers_of_strings(piano_of(a.scene, board.rate_hz), note, unison, board.rate_hz)
-    if strings_digest(z) != table.recipe["strings"]:
-        print("the table was made for other strings; the loop is closed with the scene's here")
+    strings = strings_of(piano_of(a.scene, board.rate_hz), note, unison, board.rate_hz)
+    if strings_digest(strings) != table.recipe["strings"]:
+        print("the table was made for other strings or felts; here the scene's close the loop")
     proof = prove(
         board,
         below(stepped_board(whole, board.rate_hz), board.top_hz),
         note,
-        z,
+        answers_of(strings),
         a.every,
         a.first,
         a.processes,

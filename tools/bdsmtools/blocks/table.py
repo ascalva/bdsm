@@ -4,7 +4,8 @@
 # INVARIANT: what is read back is the BlockBoard that was written, bit for bit; the numbers that are
 #            played in single precision are single ones in the file; two tables that differ have
 #            different recipes, and so different names.
-# ENFORCED:  test: tests/python/test_blocks.py (there and back; what a recipe tells apart).
+# ENFORCED:  test: tests/python/test_blocks.py (there and back; what a recipe tells apart; which
+#            files are refused).
 # SEE:       design.py (what the numbers are and how they are made); play.py (how they are used);
 #            closing.py (what the core has to work out itself); bdsmtools.fem.mode_table (the file's
 #            layout); ADR-0012 9 (the limits).
@@ -25,7 +26,8 @@ and lose nothing when they are made floats.
     block.rate_hz          1            the sample rate for which all of this holds [Hz]
     block.samples          1            K
     block.top_hz           1            here the modes end: those that the whole board has above are
-                                        in the spring [Hz]
+                                        in the spring [Hz]. At 44.1 kHz it is 19845 at most, 0.45 of
+                                        the sample rate, whatever was asked for
 
     string.note, .unison, .bridge  S    bytes, and .arc_m, S: as in the whole board's table
     row.point              rows x 4     bytes: the points that a row reads
@@ -107,8 +109,9 @@ The recipe
 ----------
 The JSON file says what the table was made from, and the file's name ends with that recipe's hash.
 So whoever finds a table by its name has the one that they would make: the same whole board, number
-for number, the same choices, the same strings, and whether the limits and the proof were asked for.
-The strings are in it because the points' resistance is chosen for them.
+for number, the same choices, the same strings with the same felts, and whether the limits and the
+proof were asked for. The strings are in it because the points' resistance is chosen for them. Their
+felts change no number, but a table is only good for those that it was checked with.
 """
 
 from __future__ import annotations
@@ -132,11 +135,12 @@ from bdsmtools.blocks.design import (
 )
 from bdsmtools.blocks.points import READS, Places
 from bdsmtools.blocks.stepped import SteppedBoard
+from bdsmtools.blocks.strings import String, answers_of
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.live_board import AXES
 from bdsmtools.fem.mode_table import ModeTable
 
-MADE_BY = "bdsmtools.blocks.table 3"  # a new number when the same recipe gives other numbers
+MADE_BY = "bdsmtools.blocks.table 4"  # a new number when the same recipe gives other numbers
 MOST_POINTS = 248  # a point's number is a byte, and the points come in groups of eight
 MOST = 8  # the patterns in time that a mode has room for
 UNISON = 3  # the strings that a key may have
@@ -388,22 +392,28 @@ def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def strings_digest(z: np.ndarray) -> str:
-    """One number for how the strings answer (strings.py). In single precision, so
-    that it does not change with the last digits, in which two machines may differ."""
-    return _digest(np.ascontiguousarray(z, dtype="<f4").tobytes())
+def strings_digest(strings: list[String]) -> str:
+    """One number for how the strings answer and for the felts that lie on them (strings.py). In
+    single precision, so that it does not change with the last digits, in which two machines may
+    differ."""
+    felts = [
+        x
+        for s in strings
+        for x in (np.shape(s.felt), np.ravel(s.felt), np.ravel(s.lever), [s.full_kg_s])
+    ]
+    return _digest(np.concatenate([answers_of(strings).ravel(), *felts]).astype("<f4").tobytes())
 
 
 def recipe_of(
-    whole: ModeTable, rate_hz: float, spec: Spec, z: np.ndarray, checked: bool
+    whole: ModeTable, rate_hz: float, spec: Spec, strings: list[String], checked: bool
 ) -> dict[str, Any]:
-    """Everything that a block table is made from. z: how the strings answer that it is made for;
-    checked: whether it had to keep the limits and pass the proof before it was written."""
+    """Everything that a block table is made from. strings: those that it is made for, one for each
+    row; checked: whether it had to keep the limits and pass the proof before it was written."""
     return {
         "made_by": MADE_BY,
         "rate_hz": float(rate_hz),
         "spec": spec.recipe(),
-        "strings": strings_digest(z),
+        "strings": strings_digest(strings),
         "checked": checked,
         "full_board_sha256": _digest(mode_table.to_bytes(whole.arrays)),  # as its own file says
         "full_board": whole.recipe,
@@ -414,6 +424,18 @@ def made_from(blocks: ModeTable, whole: ModeTable) -> bool:
     """Whether a block table was made from exactly this whole board."""
     said = blocks.recipe.get("full_board_sha256")
     return said == _digest(mode_table.to_bytes(whole.arrays))
+
+
+def read_both(whole_path: Path, blocks_path: Path) -> tuple[ModeTable, ModeTable]:
+    """A whole board's table and a block table made from it. Raises ValueError if it was made from
+    another one or by another version of this package, whose arrays may be others."""
+    whole, blocks = mode_table.read(whole_path), mode_table.read(blocks_path)
+    said = blocks.recipe.get("made_by")
+    if said != MADE_BY:
+        raise ValueError(f"{blocks_path} was made by {said!r}, not by {MADE_BY!r}: make it again")
+    if not made_from(blocks, whole):
+        raise ValueError(f"{blocks_path} was not made from {whole_path}")
+    return whole, blocks
 
 
 def path_beside(whole_path: Path, recipe: dict[str, Any]) -> Path:
