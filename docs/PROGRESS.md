@@ -236,7 +236,7 @@ these had one key's strings on the board. With all other strings on the bridge, 
 26 December takes 0.98 (below 150 Hz) and 0.85 (to 300 Hz) of what the recordings ask for, instead of 0.54 and 0.52, and 16 single notes of the
 engine agree. So no loss was added.
 
-**Open:** the concert grand's lowest mode is still 7 to 10% too low, and neither the board nor the rim explains it. The steel of the
+**Open:** the concert grand's lowest mode is still 7 to 12% too low, and neither the board nor the rim explains it. The steel of the
 strings' speaking parts is counted nowhere until ADR-0009 is built; on the B's board it moves the first two modes by 0.4 and 1.0 Hz.
 
 ### The piano can be tuned: scales, temperaments, stretched octaves, and a scene's `tuning` (ADR-0013) — PR #120
