@@ -35,7 +35,8 @@ whatever was chosen:
 - `--band` and `--narrow`: how wide the bands and the narrow bands in them are [Hz].
 - `--top`: where the modes end [Hz]. Those above become part of the spring (stepped.py).
 - `--settings`: a file with any of the choices of design.py's `Spec`, named as there. It can also
-  say where each point stands, and give bands of unequal widths. What a table was made with stands
+  say where each point stands, give bands of unequal widths, and allow more or less to be lost at
+  each frequency, which gives the bands fewer or more patterns. What a table was made with stands
   in this form in the JSON file beside it, under "spec". The other options go before the file's.
 """
 
