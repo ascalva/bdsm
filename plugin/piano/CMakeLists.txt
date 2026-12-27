@@ -28,11 +28,5 @@ if(BDSM_PIANO_ENGINE STREQUAL "grand" AND BDSM_LIVE_BOARD_FILE)
   target_link_libraries(BdsmPiano PRIVATE BdsmPianoData)
   target_compile_definitions(BdsmPiano PRIVATE BDSM_PIANO_HAS_LIVE_BOARD=1)
 endif()
-
-# The movable microphones' two files for that table, 890 MB, are too large to build in. For a build that stays on this
-# machine their folder may be named here, so that a double click plays it; else the plug-in asks the environment's
-# BDSM_PIANO_MIC_FILES and the user's folder (mic_files.hpp).
-set(BDSM_MIC_FILES_DIR "" CACHE PATH "The folder with the microphones' files of BDSM_LIVE_BOARD_FILE; empty: none")
-if(BDSM_PIANO_ENGINE STREQUAL "grand" AND BDSM_MIC_FILES_DIR)
-  target_compile_definitions(BdsmPiano PRIVATE BDSM_PIANO_MIC_DIR="${BDSM_MIC_FILES_DIR}")
-endif()
+# The movable microphones' two files for that table, 880 MB, are too large to build in. The plug-in looks for them in its
+# own bundle first and then in the user's folder (mic_files.hpp).

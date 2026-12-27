@@ -293,6 +293,16 @@ TEST_CASE("BDSM Piano's microphones: files that cannot be had", "[plugin][grand]
   CHECK(q->has_mics());
 }
 
+// Claim: the folder in a bundle lies in its Resources, on either system. Method: the two layouts of a VST3.
+TEST_CASE("BDSM Piano's microphones: the folder in a bundle", "[plugin][grand][mics]") {
+  const juce::File contents =
+      juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("Piano.vst3/Contents");
+  const juce::File there = contents.getChildFile("Resources/Microphones");
+  using bdsm::plugin::piano::mic_folder_in_bundle;
+  CHECK(mic_folder_in_bundle(contents.getChildFile("MacOS/Piano")) == there);
+  CHECK(mic_folder_in_bundle(contents.getChildFile("x86_64-linux/Piano.so")) == there);
+}
+
 // Claim: a microphone that is moved while the piano plays is heard at its new place soon after, by the work
 // of the instance's helpers alone; so is the last of many places that come as quickly as a mouse gives them;
 // and a change that finds a prepare under way reaches the engine with the timer's next look. Method: blocks

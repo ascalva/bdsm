@@ -1,5 +1,5 @@
 // -- Plugin / Microphones' files: the search in a folder ----------------------------------------------------
-// OBJECT:    MicFiles::find (mic_files.hpp).
+// OBJECT:    MicFiles::find, and where a bundle's folder is (mic_files.hpp).
 // INVARIANT: that header's.
 // ENFORCED:  test: as mic_files.hpp says.
 // SEE:       mic_files.hpp (the names and the folder); grand_microphones.hpp (misfit()).
@@ -11,6 +11,10 @@
 #include "bdsm/engine/grand_microphones.hpp"
 
 namespace bdsm::plugin::piano {
+
+juce::File mic_folder_in_bundle(const juce::File& code) {
+  return code.getParentDirectory().getSiblingFile("Resources").getChildFile(kMicFolder);
+}
 
 /// Every file whose name ends as a board's does, with the air's file beside it; the first pair that says it
 /// was made for this soundboard. A pair for another one is no fault, and nobody hears of it unless there is
