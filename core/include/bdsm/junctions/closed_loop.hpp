@@ -38,6 +38,10 @@
 //
 //     g = -(q * (r + z * a) + z' * b),       q = (1 + z * y)^-1,   z' = q * z
 //
+// q and z' are needed as tables only here, to close the loop. Whoever plays it works out what they stand for
+// sample by sample (block_board_kernels.hpp, "Strings behind their own springs"), with z itself and one small
+// matrix for each group, `settle`.
+//
 // What is left is an equation over the points alone. With p = W' q * (r + z * a), what the points feel of
 // strings that do not hear them answer, the points move by -G * p, and
 //
@@ -122,13 +126,11 @@ class ClosedLoop {
   [[nodiscard]] const double* answer(int row) const noexcept BDSM_NONBLOCKING {
     return answer_.data() + at(row) * at(kBlock);
   }
-  /// q of rows i and j of a group, lag by lag: what of a pull of string j the points feel at row i.
-  [[nodiscard]] const double* share(const RowGroup& group, int i, int j) const noexcept BDSM_NONBLOCKING {
-    return share_.data() + at(group.first_pair + i * group.rows + j) * at(kBlock);
-  }
-  /// z' of rows i and j of a group, lag by lag [N s/m]: how string i answers what the points do at row j.
-  [[nodiscard]] const double* seen(const RowGroup& group, int i, int j) const noexcept BDSM_NONBLOCKING {
-    return seen_.data() + at(group.first_pair + i * group.rows + j) * at(kBlock);
+  /// Rows i and j of a group within one sample [1/kg]: if string j would pull by 1 N as long as its own
+  /// spring kept still, by how much the springs let row i move, all of the group settled, for a spring of 1
+  /// m/(N s).
+  [[nodiscard]] double settle(const RowGroup& group, int i, int j) const noexcept BDSM_NONBLOCKING {
+    return settle_[at(group.first_pair + i * group.rows + j)];
   }
   /// By how much row i of a key gets faster, l samples after the string at its row j has pulled by 1 N more,
   /// all strings answering [m/(N s)]. A pull goes against the speed, so for i = j the first number is
@@ -150,8 +152,7 @@ class ClosedLoop {
     low_ = arena.template alloc<float, Arena::kMaxAlign>(at(kFloatBins) * matrix_);
     high_ = arena.template alloc<double, Arena::kMaxAlign>(at(kBins - kFloatBins) * matrix_);
     answer_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.rows) * at(kBlock));
-    share_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.pairs) * at(kBlock));
-    seen_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.pairs) * at(kBlock));
+    settle_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.pairs));
     local_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.key_pairs) * at(kBlock));
   }
 
@@ -161,8 +162,7 @@ class ClosedLoop {
   std::span<float> low_;      ///< [bin][tile_at(i, j) + 8 column + row, imaginary parts 4 further on]
   std::span<double> high_;    ///< the same from bin kFloatBins on
   std::span<double> answer_;  ///< [row][lag]
-  std::span<double> share_;   ///< [pair of a group][lag]
-  std::span<double> seen_;    ///< [pair of a group][lag]
+  std::span<double> settle_;  ///< [pair of a group]
   std::span<double> local_;   ///< [pair of a key][lag]
 };
 
@@ -171,8 +171,8 @@ class ClosedLoop {
 /// All at once: close(loop, z). Shared among helpers: begin(loop, z), then the steps 0 .. steps() - 1 one
 /// after the other, the units 0 .. units(step) - 1 of each in any order on any threads, and finish().
 ///
-/// It keeps the board's lags and has room for three tables of their size, 31 MB for 200 points; a piano needs
-/// one of it, however many loops it makes.
+/// It keeps the board's lags and has room for three tables of their size, and for q and z' of every group: 34
+/// MB for 200 points and 472 rows. A piano needs one of it, however many loops it makes.
 class LoopCloser {
  public:
   static constexpr int kBlock = LoopTable::kBlock;  ///< lags
@@ -230,6 +230,8 @@ class LoopCloser {
     first_ = arena.template alloc<double, Arena::kMaxAlign>(square);
     right_ = arena.template alloc<double, Arena::kMaxAlign>(square);
     work_ = arena.template alloc<double, Arena::kMaxAlign>(2 * square);
+    share_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.pairs) * lags);
+    seen_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.pairs) * lags);
     cos_ = arena.template alloc<double, Arena::kMaxAlign>(at(ClosedLoop::kBins) * lags);
     sin_ = arena.template alloc<double, Arena::kMaxAlign>(at(ClosedLoop::kBins) * lags);
     wrong_ = arena.template alloc<bool, Arena::kMaxAlign>(at(n.points / block_board_detail::kStrip));
@@ -252,7 +254,16 @@ class LoopCloser {
     return g_.data() + (at(lag) * at(points_) + at(p)) * at(points_);
   }
 
-  /// q and z' of one group, from the loop's z.
+  /// q of rows i and j of a group, lag by lag: what of a pull of string j the points feel at row i.
+  [[nodiscard]] double* share(const RowGroup& group, int i, int j) const noexcept BDSM_NONBLOCKING {
+    return share_.data() + at(group.first_pair + i * group.rows + j) * at(kBlock);
+  }
+  /// z' of rows i and j of a group, lag by lag [N s/m]: how string i answers what the points do at row j.
+  [[nodiscard]] double* seen(const RowGroup& group, int i, int j) const noexcept BDSM_NONBLOCKING {
+    return seen_.data() + at(group.first_pair + i * group.rows + j) * at(kBlock);
+  }
+
+  /// q and z' of one group, from the loop's z, and the loop's `settle`.
   void behind_own_springs(const RowGroup& group) noexcept BDSM_NONBLOCKING;
   /// Step 0: s, what all strings together answer at the points.
   void couple() noexcept BDSM_NONBLOCKING;
@@ -282,6 +293,8 @@ class LoopCloser {
   std::span<double> first_;          ///< [p][q]: (1 + u(0))^-1
   std::span<double> right_;          ///< [p][q]
   std::span<double> work_;           ///< [p][2 P], for the elimination
+  std::span<double> share_;          ///< [pair of a group][lag]: q
+  std::span<double> seen_;           ///< [pair of a group][lag]: z' [N s/m]
   std::span<double> cos_;            ///< [bin][lag]: cos(pi bin lag / 32)
   std::span<double> sin_;            ///< [bin][lag]: -sin(pi bin lag / 32)
   std::span<bool> wrong_;            ///< [strip]: it has a number that is not finite

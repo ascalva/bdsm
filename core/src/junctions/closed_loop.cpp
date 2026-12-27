@@ -190,6 +190,9 @@ Status LoopCloser::finish() noexcept BDSM_NONBLOCKING {
 ///
 /// and z' = q * z. By the equation z' is the same both ways, for it is (1/z + y)^-1; rounded it is not quite,
 /// so both ways get their mean.
+///
+/// `settle` is q(0) again, seen from the springs: give (1 + M(0))^-1, how far the rows go if the strings pull
+/// by 1 N each as long as nothing gives way.
 void LoopCloser::behind_own_springs(const RowGroup& group) noexcept BDSM_NONBLOCKING {
   constexpr int kMost = LoopTable::kUnison;
   const int n = group.rows;
@@ -207,8 +210,15 @@ void LoopCloser::behind_own_springs(const RowGroup& group) noexcept BDSM_NONBLOC
   }
   eliminate(n, both);
 
-  double* const share = out_->share_.data() + at(group.first_pair) * at(kBlock);
-  double* const seen = out_->seen_.data() + at(group.first_pair) * at(kBlock);
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < n; ++j) {
+      double x = 0.0;
+      for (int k = 0; k < n; ++k) x += group.give[i][k] * both[k * 2 * n + n + j];
+      out_->settle_[at(group.first_pair + i * n + j)] = x;
+    }
+
+  double* const share = this->share(group, 0, 0);
+  double* const seen = this->seen(group, 0, 0);
   for (int l = 0; l < kBlock; ++l)
     for (int c = 0; c < n; ++c) {
       double right[kMost] = {};
@@ -252,7 +262,7 @@ void LoopCloser::couple() noexcept BDSM_NONBLOCKING {
       for (int b = 0; b < group.rows; ++b) {
         const RowReads& to = rows_->reads(group.row[a]);
         const RowReads& from = rows_->reads(group.row[b]);
-        const double* const z = out_->seen(group, a, b);
+        const double* const z = seen(group, a, b);
         for (int i = 0; i < LoopTable::kReads; ++i)
           for (int j = 0; j < LoopTable::kReads; ++j)
             for (int l = 0; l < kBlock; ++l)
@@ -369,7 +379,7 @@ void LoopCloser::answer_locally(const KeyRows& key) noexcept BDSM_NONBLOCKING {
             for (int p = 0; p < LoopTable::kReads; ++p)
               for (int q = 0; q < LoopTable::kReads; ++q)
                 lag[l] -= hears.weight[p] * pushes.weight[q] * g_at(l, hears.point[p])[pushes.point[q]];
-          add_lags(out_->share(from, b, own), lag, back[a]);
+          add_lags(share(from, b, own), lag, back[a]);
         }
       // 2. What the group's strings pull then, as row i's own spring feels it.
       int self = 0;
@@ -377,9 +387,9 @@ void LoopCloser::answer_locally(const KeyRows& key) noexcept BDSM_NONBLOCKING {
       alignas(kCacheLine) double force[kBlock] = {};
       for (int a = 0; a < to.rows; ++a) {
         alignas(kCacheLine) double pull[kBlock] = {};
-        for (int b = 0; b < to.rows; ++b) add_lags(out_->seen(to, a, b), back[b], pull);
+        for (int b = 0; b < to.rows; ++b) add_lags(seen(to, a, b), back[b], pull);
         for (int l = 0; l < kBlock; ++l) {
-          if (&to == &from) pull[l] += out_->share(to, a, own)[l];
+          if (&to == &from) pull[l] += share(to, a, own)[l];
           force[l] -= to.give[self][a] * pull[l];
         }
       }
