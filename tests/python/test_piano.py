@@ -934,15 +934,49 @@ def test_random_midi_is_played_or_ignored() -> None:
     assert piano.solver_failures == 0 and piano.limiter["nonfinite"] == 0
 
 
-def _draw(field: P.Field, rng: np.random.Generator) -> Any:
+def _scale_text(rng: np.random.Generator) -> str:
+    """A scale's file. Two in three have twelve notes near the tempered ones, which the piano's
+    strings can take; the others up to forty anywhere, which they mostly cannot."""
+    if rng.random() < 2 / 3:
+        cents = 100.0 * np.arange(1, 13) + rng.uniform(-40.0, 40.0, 12)
+    else:
+        cents = rng.uniform(-300.0, 2400.0, rng.integers(1, 41))
+        cents[-1] = rng.uniform(100.0, 2400.0)  # the last one is the period, which goes up
+    return f"drawn\n{len(cents)}\n" + "".join(f" {c:.6f}\n" for c in cents)
+
+
+def _key_map_text(rng: np.random.Generator) -> str:
+    """A key map's file. Two in three take every key and set A4; the others play only between two
+    random keys, leave out two steps in ten, and set any key near where a piano has it."""
+    if rng.random() < 2 / 3:
+        return f"0\n0\n127\n60\n69\n{rng.uniform(380.0, 480.0):.3f}\n12\n"
+    size = int(rng.integers(1, 25))
+    first, last = np.sort(rng.integers(0, 128, 2))
+    middle, reference = rng.integers(0, 128, 2)
+    hz = 440.0 * 2.0 ** ((reference - 69 + rng.uniform(-1.0, 1.0)) / 12.0)
+    pattern = [str(n) if rng.random() < 0.8 else "x" for n in range(size)]
+    at = (reference - middle) % size
+    pattern[at] = str(at)  # the key that the map sets has to play
+    head = [size, first, last, middle, reference, f"{hz:.6f}", size]
+    return "".join(f"{line}\n" for line in [*head, *pattern])
+
+
+# The two files that a scene can name, by the field that names them.
+_FILE_TEXTS = {"scale": _scale_text, "key_map": _key_map_text}
+
+
+def _draw(field: P.Field, rng: np.random.Generator, name: str = "") -> Any:
     """A random value that field's own check accepts: from its whole range where that has two ends,
-    within a factor of 4 of its default otherwise; of a block, every block in it and three in ten of
-    its other fields."""
+    within a factor of 4 of its default otherwise. Of a block, every block in it, or every second
+    time where leaving it out has a meaning (the tuning), and three in ten of its other fields. name
+    is the field's in its block."""
     if isinstance(field, P.Block):
+
+        def share(f: P.Field) -> float:
+            return 0.5 if isinstance(f, P.OptionalBlock) else 1.0 if isinstance(f, P.Block) else 0.3
+
         return {
-            name: _draw(f, rng)
-            for name, f in field.fields.items()
-            if isinstance(f, P.Block) or rng.random() < 0.3
+            name: _draw(f, rng, name) for name, f in field.fields.items() if rng.random() < share(f)
         }
     if isinstance(field, P.BlockArray):
         count = rng.integers(field.min_items, field.max_items + 1)
@@ -951,6 +985,13 @@ def _draw(field: P.Field, rng: np.random.Generator) -> Any:
         return {str(note): _draw(field.item, rng) for note in rng.integers(21, 109, 3)}
     if isinstance(field, P.Overrides):
         return {}
+    if isinstance(field, P.FileText):
+        return {"text": _FILE_TEXTS[name](rng)}
+    if isinstance(field, P.NoteNumbers):  # small ones for the most part: a string bears 300 cents
+        return {
+            str(note): float(field.maximum * rng.uniform(-1.0, 1.0) ** 5)
+            for note in rng.integers(21, 109, 3)
+        }
     if isinstance(field, P.Boolean):
         return bool(rng.integers(2))
     if isinstance(field, P.Choice):
@@ -974,7 +1015,8 @@ def _draw(field: P.Field, rng: np.random.Generator) -> Any:
 def test_a_random_scene_plays_or_says_why_not(seed: int) -> None:
     """Fuzz of the scene: a piano with some of every block's fields at random, each within its
     limits, either renders numbers and keeps its energy, or is refused with a SceneError. (300 such
-    scenes, and each number alone at the far ends of its range, on 2026-12-23: no other outcome.)"""
+    scenes, and each number alone at the far ends of its range, on 2026-12-23, and 300 scenes with a
+    tuning on 2026-12-26: no other outcome.)"""
     rng = np.random.default_rng([7, seed])
     for _ in range(1000):
         assembly = {"type": "piano", **_draw(P.PIANO, rng), "precision": "double"}
@@ -986,7 +1028,7 @@ def test_a_random_scene_plays_or_says_why_not(seed: int) -> None:
     try:
         audio, tel = R.render_piano({"assembly": assembly}, EVENTS, FS, 0.1, 2, 1, audit_s=0.1)
     except SceneError as e:
-        assert str(e).startswith("$.assembly: the piano cannot be built")
+        assert str(e).startswith(("$.assembly: the piano cannot be built", "$.assembly.tuning: "))
         return
     assert np.all(np.isfinite(audio)) and np.max(np.abs(audio)) <= 1.0
     assert tel["solver_failures"] == 0 and tel["max_step_error"] < 1e-9
