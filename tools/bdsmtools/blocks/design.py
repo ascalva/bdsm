@@ -269,6 +269,7 @@ class Draft:
         lags = np.stack([(Q * c.lags[k]) @ Q.T + s.lags[k, 0] * L for k in range(K)])
         # 2. The resistances: the modes', the spring's, the points' own.
         resistance = T * ((Q * self.resistance) @ Q.T + LEAST_RESISTANCE * L)
+        resistance = 0.5 * (resistance + resistance.T)  # the two halves of a product round apart
         resistance += np.diag(0.5 * share * np.diag(lags[0]))
         lags += RESISTOR_LAGS[:, None, None] * resistance
         # 3. What the references stand for: a steady force moves the points once and for all, a
