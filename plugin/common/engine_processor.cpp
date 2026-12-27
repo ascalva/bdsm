@@ -251,8 +251,11 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
     h.sent = plain_value(h);
     engine_.set_param(h.index, h.sent, 0);
   }
-  // On a real-time thread the plan stays as it was, and the next look of the timer sees that it is old.
-  const bool may_choose = !pools::own_class_is(pools::ThreadClass::realtime);
+  // On a real-time thread the plan stays as it was, and the next look of the timer sees that it is old. It
+  // stays for a rate that no engine takes, too, which no other plan would mend: the engine then keeps what it
+  // has, and may read on in what the plan before has given it (the piano's microphones in their files).
+  const bool may_choose =
+      !pools::own_class_is(pools::ThreadClass::realtime) && bdsm::engine::Engine::takes_rate(sample_rate_hz);
   if (may_choose || sample_rate_hz != engine_.sample_rate_hz()) engine_goes();
   std::string plan;  // what the log hears of the choice
   if (may_choose) {
@@ -438,7 +441,7 @@ bool EngineProcessor::watch() {
 void EngineProcessor::renew_plan() {
   if (pools::own_class_is(pools::ThreadClass::realtime)) return;  // the timer will see it
   const std::lock_guard<std::recursive_mutex> lock(watch_->mutex);
-  if (rate_hz_ <= 0.0) return;
+  if (!bdsm::engine::Engine::takes_rate(rate_hz_)) return;  // released, or refused whatever the plan
   const bool changed = std::any_of(host_params_.begin(), host_params_.end(), [](const HostParam& h) {
     return h.spec->plan_time && plain_value(h) != h.planned;
   });

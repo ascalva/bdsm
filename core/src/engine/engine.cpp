@@ -18,7 +18,6 @@
 #include "bdsm/engine/engine.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <utility>
 
 namespace bdsm::engine {
@@ -66,8 +65,9 @@ Status Engine::prepare(double sample_rate_hz, int max_block, rt::Executor* execu
   queued_ = 0;  // values_ already holds the queued parameter changes; the MIDI goes
   sample_time_ = 0;
   limiter_.reset_stats();
-  if (!std::isfinite(sample_rate_hz) || sample_rate_hz <= 0.0 || sample_rate_hz > kMaxSampleRateHz ||
-      max_block < 0 || (ahead != nullptr && ahead == executor)) {
+  // The instrument does not hear of what is refused here, and keeps all it has. So a front end must not take
+  // away what it gave the instrument to read (EngineProcessor::prepareToPlay asks takes_rate() first).
+  if (!takes_rate(sample_rate_hz) || max_block < 0 || (ahead != nullptr && ahead == executor)) {
     return Status::invalid_argument;
   }
   sample_rate_hz_ = sample_rate_hz;
