@@ -1,9 +1,9 @@
 #pragma once
-// -- Engine / GrandMicrophones: four microphones around the piano, from its strings to two channels --------
+// -- Engine / GrandMicrophones: four microphones around the piano, from its strings to its outputs ---------
 // OBJECT:    GrandMicrophones, everything between a live piano and its stereo sound when a player has
 //            microphones to set up: the filters that hear the soundboard, the builder and the placer that
 //            make them for any place, the knocks of the case as each microphone hears them, the travel times,
-//            and the desk that mixes all of it.
+//            the desk that mixes all of it, and the outputs that have the microphones before the mix.
 // INVARIANT: the sound depends on the piano's events, on the rig and the parameters and on the samples at
 //            which they act, never on a host's blocks or on who does the work; a microphone hears the board
 //            and the case by one rule for the travel time; with settle() called after prepare the first
@@ -11,7 +11,8 @@
 //            nothing and calls no system.
 // ENFORCED:  test: test_grand_microphones.cpp ("the filters' own sound at the desk", "the same bits whatever
 //            the blocks and the threads", "how the travel times count", "the case at a microphone's place",
-//            "asleep they cost nothing, and wake", "a place that changes while it plays", "refusals");
+//            "asleep they cost nothing, and wake", "a place that changes while it plays", "outputs of their
+//            own", "refusals");
 //            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
 // SEE:       ADR-0007 6 and 13 (what a microphone is, and how it follows a hand); mic_rig.hpp (what is set
 //            up); live_microphones.hpp (the filters on the board's threads); mic_placer.hpp (tables for
@@ -24,6 +25,12 @@
 //     +  what it hears of the case                       the knocks, softer and later with the distance [Pa]
 //     -> level, pan, polarity, mute, solo                the desk
 //   left and right [Pa]                                  the instrument's gain and limiter follow
+//
+// An output of the microphones' own (mic_rig.hpp) has the same pressures by a desk of its own, at which each
+// microphone that goes there stands at level 1 all on its own side, and its polarity is the only thing that a
+// player sets. So a host that gives them the mix's levels and pans has the mix again, and a microphone that
+// is joined to an output, or taken off it, comes and goes as softly as by a mute. Such an output is worked
+// out only when somebody asks for it: own().
 //
 // The travel time. A sound needs 2.9 ms for a meter. The filters hold it apart from the sound itself, as a
 // number for each microphone, its way: how much later than the filters' own beginning it arrives. A player
@@ -68,8 +75,7 @@
 // files, 890 MB, are read where they lie: whoever has them maps them, and they must stay.
 //
 // Not here: the helper threads and the files (the front end's); the parameters' numbers and their glide in
-// decibels (grand_piano.hpp); more than four microphones, other states of the lid, an output for each pair
-// (ADR-0007 13.6).
+// decibels (grand_piano.hpp); more than four microphones and other states of the lid (ADR-0007 13.6).
 
 #include <array>
 #include <cstddef>
@@ -104,11 +110,12 @@ class GrandMicrophones {
   using LivePiano = Piano<double, LiveBodyAhead>;
   using Placer = output::MicPlacer;  ///< who makes the tables
 
-  static constexpr int kMics = MicRig::kMics;  ///< microphones
-  static constexpr int kTables = kMics + 4;    ///< the filters' tables: enough for a hand
-  static constexpr double kNearCase = 0.3;     ///< nearer to the case nothing gets louder [m]
-  static constexpr double kMostTrimS = 0.010;  ///< the most that a trim adds or takes [s]
-  static constexpr double kFarthestS = 0.040;  ///< the longest way that is kept [s]: 13 m
+  static constexpr int kMics = MicRig::kMics;   ///< microphones
+  static constexpr int kOwn = kMicOutputs - 1;  ///< outputs of their own, besides the mix
+  static constexpr int kTables = kMics + 4;     ///< the filters' tables: enough for a hand
+  static constexpr double kNearCase = 0.3;      ///< nearer to the case nothing gets louder [m]
+  static constexpr double kMostTrimS = 0.010;   ///< the most that a trim adds or takes [s]
+  static constexpr double kFarthestS = 0.040;   ///< the longest way that is kept [s]: 13 m
   static constexpr double kGlideS = output::MicDesk::kSmoothingS;  ///< how the case's loudness glides [s]
 
   GrandMicrophones() noexcept = default;
@@ -209,6 +216,9 @@ class GrandMicrophones {
   /// After it: the sound of its n samples, 1 to kControlPeriod, into left and right (overwritten) [Pa].
   /// knocks[j]: the case's pressure at the piano's built-in microphone j [Pa], as it is to be heard.
   void mix(const double* const* knocks, double* left, double* right, int n) noexcept BDSM_NONBLOCKING;
+  /// After mix(), its n samples once more: what goes to the microphones' own output `j`, 0 to kOwn - 1, into
+  /// left and right (overwritten) [Pa].
+  void own(int j, double* left, double* right, int n) noexcept BDSM_NONBLOCKING;
   /// The filters have work: a sound, or a table that fades in. Then the board's threads are worth waking.
   [[nodiscard]] bool awake() const noexcept BDSM_NONBLOCKING { return listening_; }
 
@@ -275,7 +285,8 @@ class GrandMicrophones {
   // The audio thread's:
   MicTravel travel_ = MicTravel::nearest_first;  ///< how the ways count
   std::array<bool, kMics> on_{};                 ///< which microphones are on
-  std::array<output::MicStrip, kMics> strip_{};  ///< what the desk has of each
+  std::array<output::MicStrip, kMics> strip_{};  ///< each one's settings at the desk
+  std::array<bool, kMics> in_mix_{};             ///< which go to the mix
   std::array<double, kMics> trim_s_{};           ///< set_trim()'s [s]
   std::array<output::MicHeard, kMics> heard_{};  ///< what each one's newest table was made for
   std::array<bool, kMics> placed_{};             ///< it has had one
@@ -296,6 +307,7 @@ class GrandMicrophones {
   output::MicPlan plan_;                             ///< how the filters are cut
   output::MicBuilder builder_;                       ///< who makes a table
   output::MicDesk desk_;                             ///< levels, pans, and the sum
+  std::array<output::MicDesk, kOwn> own_desk_;       ///< the outputs of their own
   LiveMicrophones mics_;                             ///< the filters, on the board's threads
   output::MicPlacer placer_;                         ///< which table is made next
 };
