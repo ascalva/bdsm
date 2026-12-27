@@ -1,4 +1,4 @@
-# -- Tests / Bands: the board's answer to a sound field, from 1.7 to 14 kHz ------------------------
+# -- Tests / Bands: the board's answer to a sound field, where sound goes straight ----------------
 # OBJECT:    bdsmtools.mics.bands: the choice of functions, the answers of the patterns, and their
 #            bytes.
 # INVARIANT: a response worked out from the file's bytes by the overview's formula is that of all
@@ -19,6 +19,7 @@ import pytest
 
 from bdsmtools.air.fold import Face
 from bdsmtools.mics import bands, patterns
+from bdsmtools.mics.outline import area_m2, inside
 from bdsmtools.mics.shapes import MicsError, Shapes
 
 # Places that are not among the trial places: over the strings, beside, far off, and under.
@@ -111,6 +112,24 @@ def test_the_direct_sound_on_the_functions(number, most):
         ours = cells.on_functions(bands.direct_sound(place, top, cells), half_waves)[0]
         right = field(place, float(top[0]), half_waves)
         assert np.abs(ours - right).max() < most * np.abs(right).max()
+
+
+def test_only_the_board_sounds():
+    """A board with an outline. A cell counts by how much of it is board: together they are as large
+    as the board, one well inside counts whole, one well outside not at all. And the function with
+    one half-wave each way under a pressure of 1 Pa everywhere, against the sum over 1,800 by 1,200
+    points of the rectangle, those inside the outline."""
+    a, b = mics_piano.SIDES
+    cells = bands.Cells.cut((96, 64), (a, b), np.array([1, 1]), mics_piano.OUTLINE)
+    size = cells.board.mean() * a * b
+    assert size == pytest.approx(area_m2(mics_piano.OUTLINE), rel=1e-3)
+    assert cells.board[10, 10] == 1.0 and cells.board[90, 60] == 0.0
+    x, y = (np.arange(1800) + 0.5) * a / 1800, (np.arange(1200) + 0.5) * b / 1200
+    there = inside(mics_piano.OUTLINE, x[:, None], y[None])
+    wave = np.outer(np.sin(math.pi * x / a), np.sin(math.pi * y / b))
+    right = (wave * there).mean() * a * b
+    ours = cells.on_functions(np.ones((1, 96, 64)), np.array([[1, 1]]))[0, 0]
+    assert ours == pytest.approx(right, rel=2e-3)
 
 
 def test_what_stays_out_and_what_was_needed(piano):

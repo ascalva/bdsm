@@ -9,6 +9,7 @@
 #include <memory>
 #include <random>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -386,6 +387,58 @@ TEST_CASE("rank-one host updates agree with a full rebuild after 1000 random upd
   CHECK(cl.update_string_impedances(std::span<const int>{}) == bdsm::Status::ok);
   const int bad[1] = {2 * H};
   CHECK(cl.update_string_impedances(bad) == bdsm::Status::invalid_argument);
+}
+
+// Claim: a specification of the study's board that no board can have is refused, by the name of its first bad
+// field, and builds nothing; one whose plate has no mode up to its limit builds nothing either, though each
+// of its fields is good.
+TEST_CASE("the synthetic board refuses what is no board, naming the field", "[bridge][board]") {
+  using Spec = bdsm::SyntheticBoardSpec;
+  const auto builds_nothing = [](const Spec& s) {
+    CHECK(bdsm::SyntheticBoard::mode_count(s) == 0);
+    CHECK(bdsm::SyntheticBoard::required_bytes(s) == 0);
+    bdsm::HeapArena arena(1 << 20);
+    bdsm::SyntheticBoard sb;
+    CHECK(sb.init(arena, s) == bdsm::Status::invalid_argument);
+    CHECK_FALSE(sb.ready());
+    CHECK(arena.used() == 0);
+  };
+  const auto refused = [&](const char* name, auto edit) {
+    Spec s;
+    edit(s);
+    INFO(name);
+    const char* const field = bdsm::invalid_field(s);
+    REQUIRE(field != nullptr);
+    CHECK(std::string_view(field) == name);
+    builds_nothing(s);
+  };
+  REQUIRE(bdsm::invalid_field(Spec{}) == nullptr);
+  const double nan = std::nan("");
+  refused("a_m", [](Spec& s) { s.a_m = 0.0; });
+  refused("b_m", [&](Spec& s) { s.b_m = nan; });
+  refused("thickness_m", [](Spec& s) { s.thickness_m = -0.009; });
+  refused("density_kg_m3", [](Spec& s) { s.density_kg_m3 = 0.0; });
+  refused("e_long_pa", [](Spec& s) { s.e_long_pa = 0.0; });
+  refused("e_radial_pa", [](Spec& s) { s.e_radial_pa = 0.0; });
+  refused("g_lr_pa", [](Spec& s) { s.g_lr_pa = 0.0; });
+  refused("nu_lr", [](Spec& s) { s.nu_lr = -0.1; });
+  refused("rib_stiffness", [](Spec& s) { s.rib_stiffness = 0.0; });
+  refused("rib_mass", [](Spec& s) { s.rib_mass = 0.0; });
+  refused("loss_factor", [](Spec& s) { s.loss_factor = 2.0; });
+  refused("fmax_hz", [](Spec& s) { s.fmax_hz = 0.0; });
+  refused("margin_m", [](Spec& s) { s.margin_m = 0.5 * s.b_m; });
+  refused("segments", [](Spec& s) { s.segments = Spec::kMaxSegments + 1; });
+  refused("bass_segments", [](Spec& s) { s.bass_segments = 0; });
+  refused("bass_segments", [](Spec& s) { s.bass_segments = s.segments; });  // none for the treble bridge
+  refused("samples_per_segment", [](Spec& s) { s.samples_per_segment = 0; });
+  refused("lever_treble_m", [&](Spec& s) { s.lever_treble_m = nan; });
+  refused("lever_bass_m", [&](Spec& s) { s.lever_bass_m = nan; });
+  refused("rocking_scale", [](Spec& s) { s.rocking_scale = -1.0; });
+
+  Spec too_low;
+  too_low.fmax_hz = 1.0;  // below the plate's lowest mode
+  REQUIRE(bdsm::invalid_field(too_low) == nullptr);
+  builds_nothing(too_low);
 }
 
 TEST_CASE("the synthetic board's segment admittance is a Gram matrix, dense with rocking",

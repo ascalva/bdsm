@@ -1,4 +1,4 @@
-// -- Tests / MicLow: how a microphone hears the board below 2.1 kHz -----------------------------------------
+// -- Tests / MicLow: how a microphone hears the board as far up as the air is solved for --------------------
 // OBJECT:    output/mic_low.hpp: the responses of a grid for a place, from a file with sources, channels and
 //            what they drive.
 // INVARIANT: the responses are the transform of mic_low.hpp's formula, worked out here in double at thousands
@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -112,8 +113,7 @@ std::vector<std::vector<double>> reference(const MadeGrid& grid, const MadeModes
   constexpr double kStep = 0.1;  // [Hz]
   std::vector<std::vector<double>> out(when.size(),
                                        std::vector<double>(static_cast<std::size_t>(grid.patterns)));
-  const double top = grid.number == 0 ? 600.0 : 2100.0;
-  for (double hz = (grid.number == 0 ? 0.0 : 500.0) + 0.5 * kStep; hz < top; hz += kStep) {
+  for (double hz = grid.edge_hz[0] + 0.5 * kStep; hz < grid.edge_hz[3]; hz += kStep) {
     const double share = grid.share(hz);
     const std::vector<Complex> t = heard(grid, modes, shot, hz);
     for (std::size_t i = 0; i < when.size(); ++i) {
@@ -213,6 +213,53 @@ TEST_CASE("a source is a dipole and its mirror image", "[mic_low]") {
       m.run(shot);
       CHECK(off(m, grid, modes, shot, every(67, -8, 1500)) < 5e-4);
     }
+}
+
+// The high grid steps no modes. Its window ends 60 ms, 2,880 samples, after the first sound; behind it there
+// is nothing. Measured: 0.005 % off (26 December 2026).
+TEST_CASE("a grid without modes", "[mic_low]") {
+  const MadeModes modes({100.0}, {5.0}, 16, 41);
+  const MadeGrid grid(2, modes, 0, 0, 11, 6, 42);
+  REQUIRE(grid.first == 121);
+  REQUIRE(grid.frequencies == 255);
+  for (const auto& [pressure, motion] : {std::pair{1.0, 0.0}, {0.5, 0.5}}) {
+    CAPTURE(pressure);
+    const MicShot shot = shot_at({1.3, 2.3, 0.7}, {-0.2, -1.0, -0.4}, pressure, motion);
+    Made m(grid, modes, 4000);
+    CHECK(m.low.joins() == 0);
+    m.run(shot);
+    CHECK(off(m, grid, modes, shot, every(41, -8, 2700)) < 5e-4);
+    std::vector<Complex> a(1, 0.0);
+    m.low.ringing(a.data());
+    CHECK(a[0] == Complex(0.0));
+    for (const int t : {2950, 3400, 3999})
+      for (const float x : m.at(t)) CHECK(x == 0.0F);
+  }
+  // Responses that end before the window does are the same ones.
+  Made whole(grid, modes, 4000), brief(grid, modes, 300);
+  const MicShot shot = shot_at({0.4, 1.0, 0.6}, {0.0, 0.0, -1.0}, 0.5, 0.5);
+  whole.run(shot), brief.run(shot);
+  for (int t = -8; t < 300; t += 7) CHECK(whole.at(t) == brief.at(t));
+}
+
+// A grid that the file has not: nothing to do, and nothing added.
+TEST_CASE("a grid that is not there", "[mic_low]") {
+  const MadeModes modes({150.0, 300.0}, {5.0, 6.0}, 16, 43);
+  bdsmtest::MadeTable a;
+  MadeGrid(1, modes, 0, 2, 5, 3, 44).put(a);
+  const std::vector<std::byte> air = a.file();
+  ModeTable table;
+  REQUIRE(table.open(air) == Status::ok);
+  CHECK(MicLow::there(table, 1));
+  CHECK_FALSE(MicLow::there(table, 2));
+  const MicLow none;
+  CHECK((none.hears() == 0 && none.rings() == 0 && none.joins() == 0 && none.frequencies() == 0));
+  std::vector<float> row(16, 3.0F);
+  none.add(5, row.data());
+  CHECK(row == std::vector<float>(16, 3.0F));
+  std::vector<Complex> ringing(2, 7.0);
+  none.ringing(ringing.data());
+  CHECK(ringing == std::vector<Complex>(2, 7.0));
 }
 
 // Modes that ring for many times the window's length: at 140 ms after the first sound (fine grid) or 60 ms
@@ -333,10 +380,37 @@ TEST_CASE("an air's file that does not fit is refused", "[mic_low]") {
   CHECK(refused([](bdsmtest::MadeTable& t) { t.drop("air.floor_m"); }, {}) == "air.floor_m");
   CHECK(refused([](bdsmtest::MadeTable& t) { t.numbers("air1.modes", 2, 1, {1.0, 2.0}); }, {}) == "modes");
   CHECK(refused([](bdsmtest::MadeTable& t) { t.numbers("air1.step_hz", 1, 1, {12.53}); }, {}) == "step_hz");
+  // Frequencies so low that the slow samples would begin after the first one that add() may be asked for.
+  MadeGrid slow = known;
+  slow.first = 1, slow.frequencies = 4;
+  CHECK(refused([&](bdsmtest::MadeTable& t) { slow.put(t); }, {}) == "step_hz");
+  // Two sets of sources in use, and one between them that is not there: init() copies all from first to last.
+  const auto two_sets = [&](bdsmtest::MadeTable& t, bool between) {
+    std::vector<double> which(static_cast<std::size_t>(known.frequencies), 1.0);
+    which.back() = 3.0;
+    t.numbers("air1.set", which.size(), 1, which);
+    t.numbers("source3", 5, 6, known.source);
+    if (between) t.numbers("source2", 5, 6, known.source);
+  };
+  CHECK(refused([&](bdsmtest::MadeTable& t) { two_sets(t, true); }, {}) == "");
+  CHECK(refused([&](bdsmtest::MadeTable& t) { two_sets(t, false); }, {}) == "set");
+  // A grid without modes that has something to drive them with after all.
+  CHECK(refused([](bdsmtest::MadeTable& t) { t.numbers("air1.modes", 2, 1, {0.0, 0.0}); }, {}) == "mode");
   for (const std::string name : {"mode.decay_per_s", "mode.angular_per_s", "mode.pattern"}) {
     CAPTURE(name);
     CHECK(refused({}, [&](bdsmtest::MadeTable& t) { t.drop(name); }) == name);
     CHECK(refused({}, [&](bdsmtest::MadeTable& t) { t.shorten(name); }) != "");
+  }
+  // Numbers that are none, or without end.
+  using Limits = std::numeric_limits<double>;
+  for (const double x : {Limits::quiet_NaN(), Limits::infinity()}) {
+    CAPTURE(x);
+    for (const std::string name : {"wave", "share", "strength_step", "mode_step", "rest_step"}) {
+      CAPTURE(name);
+      CHECK(refused([&](bdsmtest::MadeTable& t) { t.spoil("air1." + name, x); }, {}) == name);
+    }
+    CHECK(refused([&](bdsmtest::MadeTable& t) { t.spoil("source1", x); }, {}) == "set");
+    CHECK(refused({}, [&](bdsmtest::MadeTable& t) { t.spoil("mode.pattern", x); }) == "mode.pattern");
   }
   CHECK(refused({}, [](bdsmtest::MadeTable& t) { t.numbers("mode.angular_per_s", 2, 1, {900.0, 800.0}); }) ==
         "mode.angular_per_s");

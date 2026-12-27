@@ -60,23 +60,26 @@ TEST_CASE("only the newest is taken out", "[newest]") {
   CHECK(x == 78);
 }
 
-// One thread writes 1, 2, 3 and so on, as fast as it can; the other takes what it finds.
+// One thread writes 1, 2, 3 and so on, as fast as it can; the other takes what it finds. The writer
+// goes on from 1 only when that was taken. On a busy machine it may else have written the last one
+// before the other thread gets its turn, and nothing was taken in between.
 TEST_CASE("values stay whole between two threads", "[newest][tsan]") {
   constexpr std::uint64_t kLast = 200000;
   Newest<Large> box;
-  std::atomic<bool> begun{false};
+  std::atomic<bool> first_taken{false};
   std::thread writer([&] {
-    while (!begun.load()) std::this_thread::yield();
-    for (std::uint64_t i = 1; i <= kLast; ++i) box.put(Large::of(i));
+    box.put(Large::of(1));
+    while (!first_taken.load()) std::this_thread::yield();
+    for (std::uint64_t i = 2; i <= kLast; ++i) box.put(Large::of(i));
   });
   std::uint64_t before = 0, taken = 0;
   bool whole = true, rising = true;
   Large x;
-  begun.store(true);
   while (before < kLast) {
     if (!box.take(x)) continue;
     whole = whole && x.whole(), rising = rising && x.numbers[0] > before;
     before = x.numbers[0], ++taken;
+    if (taken == 1) first_taken.store(true);
   }
   writer.join();
   CHECK(whole);

@@ -12,7 +12,7 @@
 """Makes the table with which the engine can play a full soundboard live.
 
     uv run python -m bdsmtools.blocks.make WHOLE.bdsmt [--fs 48000] [--springs key]
-        [--points 20,20,76,84] [--band 1800] [--narrow 300] [--top 21600]
+        [--points 16,20,66,74] [--band 1800] [--narrow 300] [--top 16200]
         [--settings SETTINGS.json] [--scene SCENE.json] [--processes 1] [--unchecked]
 
 It works two minutes on the numbers and two on the limits, proves every mode, which takes a quarter
@@ -33,7 +33,8 @@ whatever was chosen:
 - `--points`: those of the bass bridge up and down, across, of the treble bridge up and down,
   across. Together they must be a multiple of 8.
 - `--band` and `--narrow`: how wide the bands and the narrow bands in them are [Hz].
-- `--top`: where the modes end [Hz]. Those above become part of the spring (stepped.py).
+- `--top`: where the modes end [Hz]. Those above become part of the spring (stepped.py). The whole
+  table must go up to 21.6 kHz all the same, for the board that this one is measured by has them.
 - `--settings`: a file with any of the choices of design.py's `Spec`, named as there. It can also
   say where each point stands, give bands of unequal widths, and allow more or less to be lost at
   each frequency, which gives the bands fewer or more patterns. What a table was made with stands

@@ -67,7 +67,7 @@ from bdsmtools.fem.mode_table import ModeTable
 FS = 48000.0
 T = 1.0 / FS
 NOTES = (22, 30, 36, 42, 48, 57, 66, 75, 84, 93, 102)
-SPEC = Spec(points=(4, 4, 12, 12))
+SPEC = Spec(points=(4, 4, 12, 12), bands_hz=even_bands(1800.0, 21600.0))
 # Other choices: no modes above 16.2 kHz, bands and narrow bands of other widths, less that may be
 # lost, and the points of the treble bridge a little closer to each other where it begins. Its
 # strings stand between 0.07 and 0.834 m.
@@ -867,7 +867,7 @@ def test_a_board_that_takes_nothing_is_no_board_for_late_felts(monkeypatch) -> N
         """At such a board, with losses that are smaller by this."""
         whole = made_up_board(21700.0, 300.0, (84, 102))
         whole.arrays["mode.decay_per_s"] = whole["mode.decay_per_s"] * losses
-        made = make.make(whole, FS, Spec(points=(0, 0, 4, 4)))
+        made = make.make(whole, FS, dataclasses.replace(SPEC, points=(0, 0, 4, 4)))
         asked.append(made)
         return felts.look(made.table, made.stepped, made.strings)
 
@@ -1199,8 +1199,9 @@ def test_the_options_say_what_is_made(whole: ModeTable, tmp_path, monkeypatch, c
     )
     assert json.dumps(ask(integers)) == json.dumps(same.recipe())
     assert ask(integers, "--narrow", "300")["narrow_hz"] == 300.0
-    assert ask(f"{{{points}}}", "--top", "16200")["bands_hz"] == list(even_bands(1800.0, 16200.0))
-    assert ask(f"{{{points}}}", "--band", "2000")["bands_hz"] == list(even_bands(2000.0, 21600.0))
+    assert ask(f"{{{points}}}")["bands_hz"] == list(even_bands(1800.0, 16200.0))
+    assert ask(f"{{{points}}}", "--top", "21600")["bands_hz"] == list(even_bands(1800.0, 21600.0))
+    assert ask(f"{{{points}}}", "--band", "2000")["bands_hz"] == list(even_bands(2000.0, 16200.0))
     done = len(asked)
     for said, options, why in (
         (integers, ("--top", "16200"), "has its own"),
