@@ -1172,7 +1172,9 @@ Where the straight lines are used, the filters have been held against the same l
 | The level of one string at one pitch is off by, typically | 0.3 dB | 0.3 dB | 0.4 dB | 0.5 dB | 0.7 dB |
 | ... in one case of ten by more than | 0.9 dB | 1.0 dB | 1.4 dB | 1.8 dB | 2.9 dB |
 
-That is as good as for the plate (13.4).
+That is as good as for the plate (13.4). While the hand moves the tables are rougher up there, as the plate's are: the
+error lies 16 to 18 dB below the sound up to 7.3 kHz and 9 to 11 dB up to 13, which puts a single partial typically 0.7
+to 2 dB off. As soon as the hand rests the better table fades in.
 
 **What it costs.** The Steinway B's two files take 625 MB for the board and 396 MB for the air with the lid open (the
 plate's 670 and 217). Once the air has been solved, the tool makes both in under four minutes. The program that makes the
