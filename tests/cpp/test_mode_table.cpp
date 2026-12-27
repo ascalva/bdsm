@@ -32,6 +32,8 @@
 
 #include "bdsm/tables/mode_table.hpp"
 
+#include "made_table.hpp"
+
 namespace {
 
 /// The sample's bytes, from the file.
@@ -105,6 +107,28 @@ TEST_CASE("mode table: names match whole or not at all") {
   for (const std::string_view name : {"", "mode", "mode.freq_h", "mode.freq_hz ", "Mode.freq_hz"})
     CHECK(t.find(name).first == nullptr);
   CHECK(t.find(std::string(60, 'x')).first == nullptr);
+}
+
+// Four numbers, the largest of them -3; the same with one that is none or without end; bytes, and an array
+// that is not there, which have no numbers to be too large.
+TEST_CASE("mode table: numbers within a limit") {
+  bdsmtest::MadeTable made;
+  const auto within = [&](const char* name, double most) {
+    const std::vector<std::byte> file = made.file();
+    bdsm::ModeTable t;
+    REQUIRE(t.open(file) == bdsm::Status::ok);
+    return t.find(name).within(most);
+  };
+  made.numbers("four", 2, 2, {1.0, -3.0, 0.0, 2.0});
+  made.bytes("bytes", {7, 8});
+  CHECK(within("four", 3.0));
+  CHECK_FALSE(within("four", 2.9));
+  CHECK((within("bytes", 0.0) && within("none", 0.0)));
+  using Limits = std::numeric_limits<double>;
+  for (const double x : {Limits::quiet_NaN(), Limits::infinity(), -Limits::infinity()}) {
+    made.spoil("four", x);
+    CHECK_FALSE(within("four", 1e300));
+  }
 }
 
 // The sample cut at every length, longer by one byte, and with one field after the other wrong: another magic

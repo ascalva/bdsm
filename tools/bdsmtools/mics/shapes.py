@@ -50,6 +50,12 @@ A mode table's format (fem/mode_table.py):
     face.sides_m        (2)        a and b
     face.amount         (N, 4 M)   X, as 32-bit floating point numbers kept as bytes
     air.density_kg_m3   (1)
+    board.outline_m     (C, 2)     the board's outline, if it is not the rectangle itself
+
+A board with a bent side does not fill its rectangle. Then the functions are still those of the
+rectangle, but they describe the motion inside the outline only: outside there is no board, and the
+sum of the sines means nothing there, though it is small. (body.py makes the shapes of such a board
+from its table, without a file of this kind.)
 
 The amounts have 32 bits because there are so many: 9,359 functions by 10,143 modes for the full
 soundboard, 380 MB. A 32-bit number is good to seven digits, and a microphone's response to three.
@@ -68,6 +74,8 @@ import numpy as np
 from bdsmtools.air.fold import Face
 from bdsmtools.fem import mode_table
 
+BASS_SIDE_M = 1e-3  # so near to y = 0 a corner counts as one of the straight bass side
+
 
 class MicsError(ValueError):
     """What the microphones' files are to be made from is not there, not usable, or does not belong
@@ -85,6 +93,8 @@ class Shapes:
     air_density_kg_m3: float  # of the air that the face moves
     about: dict[str, Any] = field(default_factory=dict)  # the recipe of the body, for the record
     sha256: str = ""  # of the file it came from; empty if it came from none
+    outline_m: np.ndarray | None = None  # (C, 2) the board's corners, counterclockwise, in the
+    # frame of the rectangle; None if it fills the rectangle
 
     @property
     def damped_per_s(self) -> np.ndarray:
@@ -108,6 +118,8 @@ _MEANING = {
     "face.amount": ("1/sqrt(kg)", "32-bit numbers: how much of each function each mode holds"),
     "air.density_kg_m3": ("kg/m^3", "one number: the density of the air that the face moves"),
 }
+_OUTLINE = "board.outline_m"  # only for a board that does not fill the rectangle
+_ITS_MEANING = ("m", "the corners of the board's outline in the rectangle, counterclockwise")
 
 
 def write(path: Path, shapes: Shapes) -> str:
@@ -122,7 +134,10 @@ def write(path: Path, shapes: Shapes) -> str:
         "face.amount": amount.view(np.uint8),
         "air.density_kg_m3": np.array([shapes.air_density_kg_m3]),
     }
-    return mode_table.write(path, mode_table.ModeTable(arrays, dict(_MEANING), shapes.about))
+    meaning = dict(_MEANING)
+    if shapes.outline_m is not None:
+        arrays[_OUTLINE], meaning[_OUTLINE] = np.asarray(shapes.outline_m, float), _ITS_MEANING
+    return mode_table.write(path, mode_table.ModeTable(arrays, meaning, shapes.about))
 
 
 def read(path: Path) -> Shapes:
@@ -145,6 +160,7 @@ def read(path: Path) -> Shapes:
             air_density_kg_m3=float(a["air.density_kg_m3"][0]),
             about=table.recipe,
             sha256=json.loads(path.with_suffix(".json").read_text())["sha256"],
+            outline_m=table.arrays.get(_OUTLINE),
         )
     except (mode_table.TableError, KeyError, ValueError, OSError) as e:
         raise MicsError(f"{path}: {e}") from e
@@ -171,3 +187,21 @@ def check(shapes: Shapes, name: str) -> None:
     every = (shapes.freq_hz, shapes.decay_per_s, shapes.strings, shapes.face.amount)
     if not all(np.isfinite(a).all() for a in every):
         raise MicsError(f"{name}: a number in it is not finite")
+    if shapes.outline_m is not None:
+        check_outline(shapes.outline_m, shapes.face.sides_m, name)
+
+
+def check_outline(outline_m: np.ndarray, sides_m: tuple[float, float], name: str) -> None:
+    """Raises MicsError unless a board can have this outline: it must touch all four sides of the
+    rectangle, run counterclockwise, and have its bass side on y = 0, where the lid is hinged."""
+    corner = np.asarray(outline_m, float)
+    if corner.ndim != 2 or corner.shape[1] != 2 or len(corner) < 3:
+        raise MicsError(f"{name}: the board's outline needs three corners or more")
+    low, high = corner.min(axis=0), corner.max(axis=0)
+    if not (np.allclose(low, 0.0, atol=1e-6) and np.allclose(high, sides_m, atol=1e-6)):
+        raise MicsError(f"{name}: the rectangle of {sides_m} m is not the one around its outline")
+    x, y = corner.T
+    if float((x * np.roll(y, -1) - y * np.roll(x, -1)).sum()) <= 0.0:
+        raise MicsError(f"{name}: its outline does not run counterclockwise")
+    if (np.abs(y) < BASS_SIDE_M).sum() < 2:
+        raise MicsError(f"{name}: no side of its outline lies on the bass side of the rectangle")
