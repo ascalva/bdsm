@@ -755,6 +755,13 @@ class ClusterBlocks {
   [[nodiscard]] double string_energy(int s) noexcept BDSM_NONBLOCKING {
     return energy_of(member_[at(where_[at(s)])]);
   }
+  /// Adds to to[n] what partial n of string s held by itself [J] as the block under way began, B samples ago
+  /// at most, as far as `to` goes (BlockPartials::add_energies). That state lies in the tables: nobody has to
+  /// walk, and it is soon enough for a picture. O(the string's partials), or their square for a string by
+  /// its own partials.
+  void add_partial_energies(int s, std::span<double> to) noexcept BDSM_NONBLOCKING {
+    state_of(member_[at(where_[at(s)])]).add_energies(to);
+  }
   /// How fast string s moves at its interior port `port` [m/s], at the end of the last sample
   /// (CBString::flow_end; on a sub-stepped string that one goes by the mean speed of the string's end in the
   /// sample, so it lacks half of the end's last move). O(the string's partials) as string_energy().

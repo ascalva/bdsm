@@ -684,6 +684,29 @@ TEST_CASE("GrandPiano: it sleeps by the largest levels", "[grand_piano]") {
   CHECK(loudest > 0.0F);   // there was something
 }
 
+// Claim: the facade passes on what its piano says of a key's partials, and says that there is nothing while
+// it has no piano and while the piano sleeps. Method: asked before a prepare, before the first note and after
+// one, beside the piano itself.
+TEST_CASE("GrandPiano: what each partial holds", "[grand_piano]") {
+  constexpr int kC4 = 60 - PianoSpec::kLowestNote;
+  std::array<double, 96> said{}, own{};
+  const auto nothing = [&said](const GrandPiano& grand) {
+    said.fill(1.0);
+    return grand.partial_energies(kC4, said) == 0 &&
+           std::all_of(said.begin(), said.end(), [](double e) { return e == 0.0; });
+  };
+  CHECK(nothing(GrandPiano(&few_keys)));
+  const auto grand = small_grand();
+  (void)render(*grand, {}, silence(static_cast<std::uint64_t>(kFs)));
+  REQUIRE(grand->piano()->asleep());
+  CHECK(nothing(*grand));
+  (void)render(*grand, {note_on(0, 60, 90)}, silence(1000));
+  const int partials = grand->partial_energies(kC4, said);
+  CHECK(partials == bdsm::string_mode_count(grand->piano()->spec().keys[kC4].key.strings[0], kFs));
+  CHECK(partials == grand->piano()->partial_energies(kC4, own));
+  CHECK((said == own && said[0] > 0.0));
+}
+
 // ===========================================================================================================
 // Threads
 // ===========================================================================================================

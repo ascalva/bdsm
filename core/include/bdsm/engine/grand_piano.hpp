@@ -270,6 +270,11 @@ class GrandPiano final : public Engine {
   /// That one; null where there is none.
   [[nodiscard]] const LivePiano* live_piano() const noexcept { return live_.get(); }
 
+  /// On the audio thread, between two calls of process(): what each partial of key `key` (0 for A0) holds
+  /// [J], as Piano::partial_energies() has it, for a picture. While there is no piano, or while it sleeps, 0
+  /// and nothing but zeros.
+  int partial_energies(int key, std::span<double> to) const noexcept BDSM_NONBLOCKING;
+
   /// default_piano_spec() of the grand of 211 cm: what BDSM Piano plays.
   static PianoSpec standard_piano(double fs) noexcept;
 

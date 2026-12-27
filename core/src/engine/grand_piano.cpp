@@ -11,6 +11,7 @@
 
 #include "bdsm/engine/grand_piano.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <new>
@@ -316,6 +317,14 @@ int GrandPiano::on_block_participants(int cap) noexcept BDSM_NONBLOCKING {
 int GrandPiano::on_block_participants_ahead(int cap) noexcept BDSM_NONBLOCKING {
   new_block_ = true;
   return mics_ != nullptr && mics_->awake() ? cap : on_block_participants(cap);
+}
+
+/// A piano that sleeps has been cleared: nobody needs to look.
+int GrandPiano::partial_energies(int key, std::span<double> to) const noexcept BDSM_NONBLOCKING {
+  if (has_piano() && with_piano([](const auto& piano) { return !piano.asleep(); }))
+    return with_piano([&](const auto& piano) { return piano.partial_energies(key, to); });
+  std::fill(to.begin(), to.end(), 0.0);
+  return 0;
 }
 
 /// The piano writes its parts into stems_ and nothing to the outputs; the last sum is mix()'s.

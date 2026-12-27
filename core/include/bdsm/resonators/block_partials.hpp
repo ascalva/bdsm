@@ -31,6 +31,7 @@
 //
 // Not here: the tables' coefficients, the passes over them, what acts on the string.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -138,6 +139,18 @@ class BlockPartials {
   /// The part of energy() that the end holds by itself, the partials at rest as seen from it [J].
   [[nodiscard]] double end_energy(double u_b, double v_b) const noexcept BDSM_NONBLOCKING {
     return 0.5 * (m_bb_ * v_b * v_b + k_bb_ * u_b * u_b);
+  }
+
+  /// Adds to to[n] what partial n holds by itself [J] at a block's edge, as far as `to` goes: its two terms
+  /// in the overview's sum. What all of them leave of energy() is the string's share in the motion of its
+  /// end.
+  void add_energies(std::span<double> to) const noexcept BDSM_NONBLOCKING {
+    const int count = static_cast<int>(std::min(to.size(), static_cast<std::size_t>(partials_)));
+    for (int n = 0; n < count; ++n) {
+      const auto i = static_cast<std::size_t>(n);
+      const double q = position(n), v = velocity(n);
+      to[i] = fmadd(0.5 * source_.mass[i] * v, v, fmadd(0.5 * stiffness(n) * q, q, to[i]));
+    }
   }
 
   // ---------------------------------------------------------------------------------------------------------
