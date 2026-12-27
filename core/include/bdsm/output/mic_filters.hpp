@@ -8,13 +8,14 @@
 //            next block on, with weights that add up to one; no table is written to while anything can read
 //            it. The output depends on the forces, the tables and the samples from which they may be heard,
 //            bit for bit: not on which thread does which unit, nor into how many units the work is cut, nor
-//            on how many samples are taken at a time. Nothing on the audio path allocates, locks or calls the
-//            system (BDSM_NONBLOCKING).
+//            on how many samples are taken at a time or how early. Nothing on the audio path allocates, locks
+//            or calls the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_mic_filters.cpp's "the sound is the direct convolution's", "a new table fades in,
 //            layer by layer", "units in any order, of any length, and blocks of any length give the same
-//            bits", "a table is never handed out while something can hear it" and "a microphone goes silent
-//            and comes back"; static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests where the
-//            compiler has it. How long a unit takes no test can say: bench_microphones.cpp measures it.
+//            bits", "sound may be taken a tick ahead of its forces", "a table is never handed out while
+//            something can hear it" and "a microphone goes silent and comes back"; static: BDSM_NONBLOCKING,
+//            by -Werror=function-effects in the tests where the compiler has it. How long a unit takes no
+//            test can say: bench_microphones.cpp measures it.
 // SEE:       ADR-0007 4.4, 5 and 13 (the method, and what one hears of it); mic_plan.hpp (how a response is
 //            cut into layers of blocks, and why); real_fft.hpp; gliding_delay.hpp (the way to the
 //            microphone); mic_filters.cpp (the work itself).
@@ -91,7 +92,12 @@
 // time in between is a number of its own, hand_over()'s `delay`. If it were in the table, two tables of
 // neighboring places would hold the same sound a few samples apart, and the treble would cancel while they
 // fade. So they are in step, and the delay behind them glides from the one to the other. The sound leaves
-// plan.start() + GlidingDelay::kBehind samples after the force at the earliest, 1.7 ms.
+// plan.start() + GlidingDelay::kBehind samples after the force at the earliest: 72 samples, 1.5 ms.
+//
+// Ahead. The responses begin a whole tick after the force, because a block has to be full before it can be
+// worked out. So when round T is done, no force that is still to come can add to what is heard in the tick
+// behind its own forces, the samples 64 T to 64 T + 63. A host may take this tick before any force of it is
+// there: the board can be a tick late without the microphones being so.
 //
 // Bits. Every sum has one order: over the points, over the groups of patterns, over the parts, over the
 // eight lanes. The units share no sum, so the threads cannot change it. What reaches the store does so layer
@@ -214,8 +220,9 @@ class MicFilters {
   /// A new round, when full() and all of the round before is done. After it, all its units.
   void begin() noexcept BDSM_NONBLOCKING;
 
-  /// The sound of the next n samples: out[m][i] for microphone m [Pa]. As many can be taken as have been put
-  /// in; the round under way must be done if needs_round(n).
+  /// The sound of the next n samples: out[m][i] for microphone m [Pa]. They may reach to the end of the tick
+  /// behind the last round's forces ("Ahead" above): after T rounds, all samples before (T + 1) tick() can be
+  /// taken, whatever has been put in since. The round under way must be done if needs_round(n).
   void take(double* const* out, int n) noexcept BDSM_NONBLOCKING;
   /// Whether take(n) needs the last round that has begun.
   [[nodiscard]] bool needs_round(int n) const noexcept BDSM_NONBLOCKING {

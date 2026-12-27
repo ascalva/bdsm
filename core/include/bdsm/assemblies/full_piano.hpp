@@ -67,7 +67,7 @@
 // How late is the sound? A block is played when all its events are known, that is, when its last sample
 // has been. Whoever asks for a buffer that ends in the middle of a block therefore cannot have the forces
 // of that block's first samples. But no microphone hears a force at once. The filters' first sound comes
-// 80 samples after its force, they work in rounds of 64, and round T makes what is heard up to sample 64
+// 72 samples after its force, they work in rounds of 64, and round T makes what is heard up to sample 64
 // T + 63 from the forces before sample 64 T. All those are known as soon as sample 64 T has come. So with
 // these microphones the piano adds no delay of its own, however a host cuts the time. What the case does
 // has to wait as long then: its least delay is 64 samples (FullPianoPlan::case_delay), which its distance

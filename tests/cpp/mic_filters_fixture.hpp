@@ -276,6 +276,23 @@ struct Filters {
     }
     return y;
   }
+  /// As far ahead as a host may go: the sound of every tick is taken before the first of its forces is put
+  /// in. Each round is done at once.
+  std::vector<std::vector<double>> play_ahead(const Pushes& p) {
+    std::vector<std::vector<double>> y(at(filters.mics()), std::vector<double>(at(p.samples)));
+    std::vector<double> x(at(p.inputs));
+    for (std::int64_t t = 0; t < p.samples;) {
+      const auto n = static_cast<int>(std::min<std::int64_t>(p.samples - t, filters.tick()));
+      take(y, t, n);
+      for (int i = 0; i < n; ++i) {
+        p.at_sample(t + i, x);
+        filters.put(x.data());
+      }
+      if (filters.full()) begin(), filters.run();
+      t += n;
+    }
+    return y;
+  }
   /// The next round. If `drifts` is set, microphone 2 gets another way in each, so that no two ticks have the
   /// same goal.
   void begin() {
