@@ -49,6 +49,7 @@
 // Not here: the travel times and the trims (the filters' delays; MicFilters::set_offset()); switching a
 // microphone off, which saves its filters' work; the pairs' links, which are the interface's.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -111,7 +112,8 @@ class MicDesk {
   }
   /// What was set last; the default for a microphone that does not exist.
   [[nodiscard]] MicStrip strip(int mic) const noexcept BDSM_NONBLOCKING {
-    return mic >= 0 && mic < mics_ ? strip_[static_cast<std::size_t>(mic)] : MicStrip{};
+    // mics_ is never above kMics, but GCC does not know that, and warns of a number that is.
+    return mic >= 0 && mic < std::min(mics_, kMics) ? strip_[static_cast<std::size_t>(mic)] : MicStrip{};
   }
 
   /// The next n samples: in[m][i], the pressure at microphone m [Pa], is added into left[i] and right[i] by
