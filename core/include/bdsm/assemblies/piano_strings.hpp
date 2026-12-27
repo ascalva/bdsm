@@ -30,8 +30,7 @@
 //   mass_kg[n]       m_n [kg]: the modal mass its shape is normalized to (mu L / 2 for a sine of height 1
 //                    from pin to pin)
 //   hammer[n]        the shape where the hammer strikes, averaged over the felt's width
-//   damper[n]        the shape under the damper's felt, averaged over it: the first of the two points at
-//   which
+//   damper[n]        the shape under the damper's felt, averaged over it: the first of the two points where
 //                    the string feels the felt (string_modes.hpp: set_loss_span_pair)
 //   damper_rest[n]   ... and what that average leaves of its root mean square: the second point, which holds
 //                    the string where it only turns under the felt

@@ -245,11 +245,23 @@ def test_piano_config_checks_across_fields(where: str, value: dict, field: str) 
         P.piano_config(assembly)
 
 
-def test_the_string_dir_tolerance_is_the_stand_ins() -> None:
-    """A direction 1e-10 off unit passes, as in board_standin.cpp's validate()."""
-    P.piano_config({"type": "piano", "board": {"bridges": {"string_dir": [1.0 + 1e-10, 0.0]}}})
-    text = (REPO / "core/src/assemblies/board_standin.cpp").read_text()
-    assert "std::fabs(s2 - 1.0) <= 1.0e-9" in text and P.STRING_DIR_TOLERANCE == 1e-9
+@pytest.mark.parametrize("off,taken", [(4.9e-10, True), (5.1e-10, False)], ids=["in", "out"])
+def test_the_string_dir_tolerance_is_the_stand_ins(off: float, taken: bool) -> None:
+    """How far a direction may be off unit length is the same here and in the engine: its square by
+    1e-9, so its length by half of that."""
+    import bdsmcore
+
+    assembly = {"type": "piano", "board": {"bridges": {"string_dir": [1.0 + off, 0.0]}}}
+    board = bdsmcore.default_board_standin()
+    board.bridges.string_dir_x = 1.0 + off
+    if taken:
+        P.piano_config(assembly)
+        bdsmcore.board_standin(board)
+    else:
+        with pytest.raises(S.SceneError, match="string_dir"):
+            P.piano_config(assembly)
+        with pytest.raises(RuntimeError, match="invalid_argument"):
+            bdsmcore.board_standin(board)
 
 
 # --------------------------------------------------------------------------- validation
