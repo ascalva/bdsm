@@ -7,5 +7,5 @@
 -    if (forked_since(born_)) {
 +    if (false) {  // W6b: a dead pool joins threads that do not exist in the child
        workers_.store(0, std::memory_order_relaxed);  // never joined, never touched
+       gave_up_mask_.store(0, std::memory_order_relaxed);
        word_open_ = false;
-       return;
