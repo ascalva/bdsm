@@ -26,7 +26,8 @@
 //   The strings are being tuned. What rings goes on until they are
 //
 // One piano for one change. A bar that is dragged would ask for another piano at every pixel, and each takes
-// half a second or two to make. So the bars speak when they are let go.
+// half a second or two to make. So the bars speak when they are let go, and the mouse's wheel does not move
+// them. An arrow key moves the one that has the keyboard by a step, and each press is a change of its own.
 //
 // A scale that the strings refuse. An octave of nineteen steps lies far from the pitches that the strings
 // were made for, and they refuse it at first. The strip then remembers it: the switch "pull the strings as

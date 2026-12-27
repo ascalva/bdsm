@@ -101,21 +101,24 @@ std::string why_not(const PianoTuning& tuning, const TunedPiano& tuned) {
 }
 
 /// What a player should know of a tuning that they have got.
-std::string note_on(const TunedPiano& tuned) {
-  std::vector<int> silent, taut;
+std::string note_on(const PianoTuning& tuning, const TunedPiano& tuned) {
+  std::vector<int> none, beyond, taut;
   double most = 0.0;
   for (int k = 0; k < PianoSpec::kKeys; ++k) {
     const int note = PianoSpec::kLowestNote + k;
-    if (std::isnan(tuned.hz[k])) silent.push_back(note);
+    if (std::isnan(tuned.hz[k])) (std::isnan(tuning.pitches.hz[note]) ? none : beyond).push_back(note);
     if (tuned.strength_share[k] <= kStrengthWarning || std::isnan(tuned.strength_share[k])) continue;
     taut.push_back(note);
     most = std::max(most, tuned.strength_share[k]);
   }
   std::string note;
-  if (!silent.empty()) note = "Without a pitch, and silent: " + named(silent);
-  if (!taut.empty())
-    note += (note.empty() ? "" : ". ") + ("Real strings would soon break at " + named(taut)) + ": up to " +
-            std::to_string(std::lround(100.0 * most)) + " % of what the wire bears";
+  const auto add = [&note](const char* what, const std::vector<int>& notes, const std::string& more = {}) {
+    if (!notes.empty()) note += (note.empty() ? "" : ". ") + std::string(what) + named(notes) + more;
+  };
+  add("Without a pitch, and silent: ", none);
+  add("Farther than any string can be pulled or let go, and silent: ", beyond);
+  add("Real strings would soon break at ", taut,
+      ": up to " + std::to_string(std::lround(100.0 * most)) + " % of what the wire bears");
   return note;
 }
 
@@ -171,7 +174,7 @@ Tuned tuned_as(const TuningSetup& setup, double fs) {
   for (int k = 0; k < PianoSpec::kKeys; ++k)
     is.cents[static_cast<std::size_t>(k)] =
         1200.0 * std::log2(tuned.hz[k] / midi_note_hz(PianoSpec::kLowestNote + k));
-  is.note = note_on(tuned);
+  is.note = note_on(tuning, tuned);
   is.tuning = tuning;
   return is;
 }
