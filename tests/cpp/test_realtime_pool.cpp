@@ -2124,7 +2124,8 @@ constexpr double kShortGiveUpS = 4e-3;
 // counts its spins. Method: HoldJob at P = min(4, the cores) on a host's thread, the first row unit that a
 // worker takes held at a point until every other worker has given up, or for half a second (without the bound
 // they wait for good: the mutant W18). A worker that got no core until the bound was over finds the block too
-// late as it comes, and only parks: then the block is tried again, three times.
+// late as it comes, and only parks: then the block is tried again, three times. In the end the pool is
+// stopped after such a block, and nobody is left who gave the class up.
 TEST_CASE("realtime pool: a block far too late: the workers that wait give up their class, and get it again",
           "[rt_pool][too_late][class][fifo][W18][tsan]") {
   const int p = rt_participants(4);
@@ -2211,6 +2212,15 @@ TEST_CASE("realtime pool: a block far too late: the workers that wait give up th
     HoldTwin twin(p);
     for (int k = 0; k < jobs; ++k) twin.run(kHoldSamples);
     CHECK(job.digest() == twin.job.digest());
+    // 4. Such a block once more, and then no worker any more: none of them waits for its class.
+    {
+      HeldBlock block(pool, job, point, p, id);
+      REQUIRE(block.held());
+      (void)wait_until([&] { return pool.gave_up() > 0; }, 0.5 * kSlow);
+    }
+    pool.stop();
+    CHECK(pool.gave_up() == 0);
+    CHECK(pool.ready_workers() == 0);
   }
 }
 
