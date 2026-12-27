@@ -146,7 +146,7 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   std::string plays(std::string line);
 
   juce::File board_file_;          ///< set_live_board_file(); none: the environment's or the built-in one
-  juce::File mic_folder_;          ///< set_mic_folder(); none: the environment's or the user's
+  juce::File mic_folder_;          ///< set_mic_folder(); none: as mic_files.hpp says
   std::vector<std::byte> board_;   ///< the live board's table, for as long as the engine may read it
   MicFiles mic_files_;             ///< its microphones' files, likewise
   mutable std::mutex mics_mutex_;  ///< for the three below; the audio thread never takes it

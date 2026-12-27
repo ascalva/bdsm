@@ -23,11 +23,14 @@
 // used them lately.
 //
 // Where the folder is, the first of these: a test's; BDSM_PIANO_MIC_FILES in the environment (an absolute
-// path); the one that CMake was told of, for a build that stays on its machine (BDSM_MIC_FILES_DIR), if it is
-// there; the user's:
+// path); the one in the plug-in's own bundle, if there is one; the user's:
 //
-//   macOS   ~/Library/Application Support/BDSM/Microphones
-//   Linux   ~/.config/BDSM/Microphones
+//   the bundle's   BDSM Piano.vst3/Contents/Resources/Microphones
+//   the user's     ~/Library/Application Support/BDSM/Microphones      (Linux: ~/.config/BDSM/Microphones)
+//
+// The build leaves the bundle without them. Whoever hands one over may put them in, and then signs it again,
+// since a signature covers them. Such a bundle is all there is to copy, and it works in any host: files among
+// the user's documents would not, because macOS lets a program read there only if the user has said yes.
 
 #include <cstddef>
 #include <memory>
@@ -38,8 +41,12 @@
 
 namespace bdsm::plugin::piano {
 
-/// The name of the folder beside the settings' file.
+/// The folder's name, in the bundle and beside the settings' file.
 inline constexpr const char* kMicFolder = "Microphones";
+
+/// The folder of that name in the bundle whose program is the file `code`: beside Contents/MacOS/<code>, on
+/// Linux Contents/x86_64-linux/<code>, it is Contents/Resources/Microphones. It need not be there.
+[[nodiscard]] juce::File mic_folder_in_bundle(const juce::File& code);
 
 /// The two files of one soundboard's microphones, mapped; or nothing.
 class MicFiles {
