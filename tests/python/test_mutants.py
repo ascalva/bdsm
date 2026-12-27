@@ -12,7 +12,8 @@ unit (core/include/bdsm/assemblies/), P3.5's the strings' range form
 (core/include/bdsm/resonators/), P2's the live set (core/include/bdsm/junctions/cluster_live.hpp).
 Five of P3.2's are built a second time, against several real clusters in one job (P3.5). The block
 pools' (W, the P6 plan's P6.1 to P6.3) change pools/include/bdsm/pools/block_pool.hpp, from P6.2 on
-thread_class.hpp, and from P6.3 on the workgroups' headers (pools/workgroups, macOS only); the
+thread_class.hpp and timed_spin.hpp, and from P6.3 on the workgroups' headers (pools/workgroups,
+macOS only); the
 facade's and the stub piano's job's (W13 and W14, P6.4) the core's two sources of those names. Only
 M6a's binary is in the default build (its expected failure is in the tsan label), W8's in a Linux
 rtsan build and W15's in a macOS one (ctest runs them there, where the sanitizer sees them);
@@ -43,7 +44,7 @@ NAMES = (
     *("M25a", "M25b", "M25c", "M26"),  # P2's: the live set
     *("M27a", "M27b", "M28"),  # the quiet keys'
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
-    *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
+    *("W8", "W9", "W10", "W10b", "W18"),  # P6.2's: the real-time pool, its workers' class and waits
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
     *("W13", "W14"),  # P6.4's: the stub piano's job and the engine facade
     *("W17",),  # P6.5's: the plug-ins' pool
@@ -69,8 +70,8 @@ CTEST_TOO = {"W15": "mutant_W15_free"}
 # P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call), from P3.4
 # on its resonators/ and assemblies/ headers (the banks' range form, the trailing output unit); the
 # pools' (W) the block pool's header, from P6.2 on the workers' class header (the clamp), from P6.3
-# on the private interval's and the workgroup ring's, and in P6.4 the facade's and the stub
-# piano's sources.
+# on the private interval's and the workgroup ring's, in P6.4 the facade's and the stub piano's
+# sources, and since the bound of 26 December 2026 the header of the real-time workers' wait.
 ALLOWED = {
     "M": (
         "core/include/bdsm/rt/",
@@ -81,6 +82,7 @@ ALLOWED = {
     "W": (
         "pools/include/bdsm/pools/block_pool.hpp",
         "pools/include/bdsm/pools/thread_class.hpp",
+        "pools/include/bdsm/pools/timed_spin.hpp",
         "pools/workgroups/include/bdsm/pools/work_interval.hpp",
         "pools/workgroups/include/bdsm/pools/workgroup_ring.hpp",
         "core/src/engine/engine.cpp",

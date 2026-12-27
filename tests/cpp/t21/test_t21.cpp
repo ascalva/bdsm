@@ -79,8 +79,9 @@
 // library at every P, policy, precision and FP mode, no draw deciding which of them meet.
 //
 // Sizes (driver.hpp's Sizes): BDSM_T21_SIZE (quick by default; the TSan cut under a sanitizer; full in
-// fuzz-full), BDSM_T21_SEEDS (2 quick, 8 full, 1 under a sanitizer), BDSM_T21_MAX_P (8; 4 under
-// ThreadSanitizer: scripts/ci_local.sh tsan sets 8 through BDSM_P3_MAX_P and BDSM_T21_MAX_P),
+// fuzz-full), BDSM_T21_SEEDS (2 quick, 8 full, 1 under a sanitizer), BDSM_T21_MAX_P (without
+// it the pool's runs take test_pool.hpp's max_p(), which is 4 unless BDSM_P3_MAX_P says otherwise, and the
+// serial executors', which start no threads, 8, or 4 under ThreadSanitizer),
 // BDSM_T21_SCENE (one scene, for localizing: its runs keep the numbers they have in the whole case, so a run
 // that failed comes again as it was, and the pool's case adds the scene's other seeds), BDSM_T21_PART ("2/4":
 // the second of four shares of the pool's runs or of the exit's matrix). Each run prints its report, one line
@@ -333,8 +334,8 @@ CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p, std
 }
 
 /// The largest P of the pool's runs: BDSM_T21_MAX_P if set, else the threaded checks' (test_pool.hpp's
-/// max_p: BDSM_P3_MAX_P, which scripts/ci_local.sh tsan sets to 8; else 4 under ThreadSanitizer and 8
-/// elsewhere); under ThreadSanitizer, whose policies spin, never above the cores.
+/// max_p(): 4 unless BDSM_P3_MAX_P says otherwise); under ThreadSanitizer, whose policies spin, never above
+/// the cores.
 int pool_max_p() {
   const int p = std::getenv("BDSM_T21_MAX_P") != nullptr ? sizes().max_p : bdsmtest::pool::max_p();
   return kTsan ? std::min(p, bdsmtest::pool::cores()) : p;
@@ -455,8 +456,8 @@ void pool_runs() {
 
 }  // namespace
 
-// Claim: with the test pool's threads, P = 1 .. BDSM_T21_MAX_P (8; 4 under ThreadSanitizer, where every
-// scene's TSan cut runs at every P of 1-4 under SpinWait, the hooked spin policy and TimedSpin), under every
+// Claim: with the test pool's threads, P = 1 .. pool_max_p() (under ThreadSanitizer every scene's TSan cut
+// runs at every one of them, under SpinWait, the hooked spin policy and TimedSpin), under every
 // policy (SpinWait, the hooked spin policy and TimedSpin up to the cores, the last two with every seeded
 // control on too, ParkWait and the hooked ParkWait), each job's cap drawn and the preferred owners redrawn
 // at random ticks, the job path gives the serial step's bits on every scene of the library, every sample and
@@ -663,12 +664,12 @@ void exit_matrix() {
 // Claim: P3's exit (ADR-0003 9.1; the P3 plan, P3.6): every scene of the library, at every P of 1-8, in this
 // precision, under flush-to-zero and under IEEE, in audited and in plain jobs that all P may take part in,
 // under every policy of the test pool, the real-time pool's among them, gives the serial step's bits. No
-// combination of these is left to a draw; the caps of a run's later jobs, the maps, the events' seed and
-// the cut into blocks and jobs are drawn. Method: run_lockstep on each scene's TSan cut, a run per scene, P,
+// combination of these is left to a draw; the caps of a run's later jobs, the maps, the events' seed and the
+// cut into blocks and jobs are drawn. Method: run_lockstep on each scene's TSan cut, a run per scene, P,
 // policy and FP mode (4,704 a precision), and the checks that every one of them ran (exit_matrix). It needs 8
-// cores for the policies that spin, and fails with fewer, or under a smaller BDSM_T21_MAX_P. Exact bits, no
-// tolerance. Hidden: ctest runs it in parts (BDSM_T21_PART) under the label exit-matrix, which no other
-// preset runs.
+// cores for the policies that spin, and fails with fewer, or where BDSM_T21_MAX_P is not 8, which its tests
+// set. Exact bits, no tolerance. Hidden: ctest runs it in parts (BDSM_T21_PART) under the label exit-matrix,
+// which no other preset runs.
 TEST_CASE("t21 exit: every scene, P, policy and FP mode, double", "[.exit][t21][leg-a]") {
   exit_matrix<double>();
 }

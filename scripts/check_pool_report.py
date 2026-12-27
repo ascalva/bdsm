@@ -50,6 +50,13 @@ same (`--joins-from 1`, ctest's plugin_pool_report).
 And of the whole folder: every line belongs to a run that is expected (an instance that did not see
 the mode it was asked for would write another), and none was lost on its way to the file.
 
+Blocks that did not end. A real-time worker that waits in a block which is a tenth of a second late
+gives its class up, for the sake of the machine, and is in no block until the plug-in's timer has
+given it back (block_pool.hpp: a block that is far too late). On a virtual machine whose cores are
+taken away for so long this is as it should be. So a worker without its class for that reason is not
+missed, a span in which it happened may have blocks for fewer threads, and the line about the run
+says how often it did.
+
 What is printed but not checked: the share of blocks that every worker joined, since on a virtual
 machine a worker's core may be taken away at any time (`--together` sets a floor for it); the spans
 in which a worker ran nothing; and, for the real-time modes, how often the safety rules would have
@@ -78,8 +85,9 @@ EXPECT = re.compile(r"^(?P<format>[^=]+)=(?P<mode>offline|realtime|realtime-norm
 # What this script reads of a line. The plug-in writes them all, always, and `in_none` and `started`
 # where the system has workgroups.
 FIELDS = frozenset(
-    "format mode asked pool participants ready realtime_workers class_failed pending unmatched "
-    "host_blocks blocks full together stalls lowered late lost_lines joins units".split()
+    "format mode asked pool participants ready realtime_workers class_failed out_of_class pending "
+    "unmatched host_blocks blocks full together stalls lowered late too_late gave_up lost_lines "
+    "joins units".split()
 )
 
 HALVES_FROM = 20  # spans: from here on each half of a run is asked by itself
@@ -155,12 +163,13 @@ def span_faults(e: Expected, span: Span) -> list[tuple[str, str]]:
     pool = "offline" if e.mode == "offline" else "realtime"
     if span["pool"] != pool:
         out.append(("pool", f"it had the {span['pool']} pool"))
-    if span["ready"] != workers:
+    given_up = span["out_of_class"]  # in a block that did not end, and not given back yet
+    if not workers - given_up <= span["ready"] <= workers:
         out.append(("ready", f"{span['ready']} of {workers} workers were ready"))
     if span["class_failed"] != 0 or span["pending"] or span["unmatched"]:
         out.append(("class", "a worker was refused its scheduling class, or waited for one"))
     realtime = workers if e.mode == "realtime" else 0
-    if span["realtime_workers"] != realtime:
+    if not realtime - given_up <= span["realtime_workers"] <= realtime:
         out.append(
             ("class", f"{span['realtime_workers']} workers were real time, {realtime} expected")
         )
@@ -169,7 +178,7 @@ def span_faults(e: Expected, span: Span) -> list[tuple[str, str]]:
         out.append(
             ("opened", f"{missing} of {span['host_blocks']} host blocks went round the pool")
         )
-    if span["full"] != span["blocks"]:
+    if span["full"] != span["blocks"] and span["gave_up"] == 0:
         missing = span["blocks"] - span["full"]
         text = f"{missing} of {span['blocks']} blocks had fewer than {e.participants} participants"
         out.append(("full", text))
@@ -247,9 +256,16 @@ def check(
     if e.mode != "offline":
         rules = ", ".join(
             f"{sum(s[key] for s in good)} {name}"
-            for key, name in (("stalls", "stalls"), ("lowered", "steps down"), ("late", "late"))
+            for key, name in (
+                ("stalls", "stalls"),
+                ("lowered", "steps down"),
+                ("late", "late"),
+                ("too_late", "times far behind"),
+            )
         )
         about += f"; the rules, asked but not followed: {rules}"
+        if given_up := sum(s["gave_up"] for s in good):
+            about += f"; in blocks that did not end {given_up} workers gave their class up"
     return wrong, about
 
 
