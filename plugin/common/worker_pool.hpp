@@ -113,8 +113,8 @@
 //   before each of the engine's         workers of the whole process had   instance until all have slept for
 //   blocks                              no pause in common                 10 ms at once
 //   the late watch (late_watch.hpp)     this host a tenth of a second      none of this instance's in a block
-//   after each of the host's blocks     behind, by late blocks without a   for 10 ms at first, and up to a
-//                                       pause between them                 second if it goes on
+//   after each of the host's blocks     behind, by late blocks without     for 10 ms at first, and up to a
+//                                       such a pause between them          second if it goes on
 //   each worker (block_pool.hpp)        its block, a tenth of a second     it gives its class up, waits on as
 //   while it waits in a job             later than due                     an ordinary thread, and is in no
 //                                                                          block until poll() has given it
@@ -727,7 +727,11 @@ class WorkerPool {
   /// for good).
   void end_block() noexcept BDSM_NONBLOCKING {
     if (active_.load(std::memory_order_relaxed) != PoolKind::realtime) return;
-    if (late_.after_block(entry_, pools::counter_now(), period_s_, shared_)) add(span_.too_late);
+    const std::uint64_t now = pools::counter_now();
+    // The common pause knows when the other instances' workers slept too. In a test mode it is told of no
+    // block; the watch, which is only counted there, then goes by this instance's own pauses.
+    const std::uint64_t asleep = plan_.rules ? common_->asleep(now) : now;
+    if (late_.after_block(entry_, now, period_s_, shared_, asleep)) add(span_.too_late);
   }
 
   /// The host's workgroup changed (macOS): the workers follow at the next block. On the audio thread, or on

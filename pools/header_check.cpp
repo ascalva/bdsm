@@ -121,7 +121,7 @@ template <class Pool>
     common.enter(1);
     common.leave(2);
   }
-  const bool found = watch.after_block(1, 2, 0.003, true);
+  const bool found = watch.after_block(1, 2, 0.003, true, common.asleep(2));
   return (found ? 1 : 0) + (watch.away() ? 1 : 0) + static_cast<int>(watch.away_s()) +
          static_cast<int>(watch.found_late() + common.rests()) + common.busy();
 }

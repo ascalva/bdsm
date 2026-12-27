@@ -2494,7 +2494,8 @@ void all_cores(int p, const Worst& worst, bool guarded, Canary& canary) {
       refused = hold_block(pool, job, id, with ? p : 1, 1) != Status::ok;
       const std::uint64_t end = bdsm::pools::counter_now();
       if (with) common.leave(end);
-      (void)watch.after_block(entry, end, kPeriod128S, with && pool.last_block().admitted > 0);
+      (void)watch.after_block(entry, end, kPeriod128S, with && pool.last_block().admitted > 0,
+                              common.asleep(end));
       if (id % 50 == 49) std::this_thread::sleep_for(std::chrono::microseconds(5));
     }
   });
