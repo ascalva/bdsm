@@ -1,0 +1,464 @@
+#pragma once
+// -- Tables / LoopTable: the full soundboard's numbers for blocks of 32 samples, from a .bdsmt file ---------
+// OBJECT:    a view of one block table: how many points, bands, modes and microphones the full board has when
+//            it goes from block to block, and where in the file the numbers of each lie.
+// INVARIANT: open() accepts only a table whose arrays are all there, in shapes that belong together, with
+//            finite numbers, symmetric where the board's answers are, and with indices that point inside. So
+//            whoever copies the numbers out needs no checks of his own. The table is neither changed nor
+//            kept: the caller's bytes must outlive the view.
+// ENFORCED:  test: test_loop_table.cpp (tables that the Python tool made, their parts put together again; and
+//            the same with every array left out, cut short, or given a number that cannot be).
+// SEE:       tools/bdsmtools/blocks/table.py (the writer; every array with its unit and meaning) and play.py
+//            beside it (what each is used for, in forty lines); mode_table.hpp (the file's layout);
+//            assemblies/full_board.hpp (the same board, stepped sample by sample).
+//
+// The full soundboard has some 8,000 modes, and each of the 236 strings meets it with the two directions of
+// its end: 472 rows. Stepped sample by sample every row pushes every mode. Over 32 samples at once it can be
+// had with a fraction of the work, and nothing is left out, neither a mode nor its frequency nor its decay.
+// The Python tool finds the numbers for that; this file knows how they are ordered:
+//
+//   row      one direction of one string's end. Row s is string s up and down, row S + s the same string
+//            across, S strings in all, key by key from the bass.
+//   point    the bridges are stiff bars, so some 200 places along them carry the motion of all rows. A row
+//            reads four points that lie side by side, and pushes them by the same weights.
+//   band     modes of 1.8 kHz. They bend the bridges in some 100 patterns, and in time, over a block, in 12.
+//   narrow   300 Hz of a band. Its modes run so much alike for 32 samples that 6 or 8 mixtures of the band's
+//   band     patterns in time are enough.
+//   mode     its state after a block from the one before, and how the narrow band's patterns push that state
+//            and show it.
+//   spring   everything above the last mode gives way as a spring does. One matrix over the points says how
+//            much; and what a string's pin gives way by itself, which no point can carry, is a small matrix
+//            for each key.
+//
+// And for the forces of the block itself, `lags`: how the points move l = 0 .. 31 samples after a push,
+// modes, spring and all. With it the loop between strings and board is closed (who plays the board does that;
+// the table knows nothing of strings but where they stand).
+//
+// A table holds for one sample rate, rate_hz(), and for no other.
+//
+// How the numbers are read. The view hands out TableArrays, whose number(i, j) copies one number out of the
+// file. Many are played in single precision; the file has them as doubles that lose nothing as floats.
+//
+// Plan time only: nothing here is for the audio thread, and nothing allocates. Not here: how a block goes
+// (the board's own class), and which strings the piano has.
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+#include "bdsm/config.hpp"
+#include "bdsm/tables/mode_table.hpp"
+
+namespace bdsm {
+
+/// How many of everything a block table has (the overview's words).
+struct LoopCounts {
+  int strings = 0;     ///< S
+  int directions = 0;  ///< of a string's end: up and down, across, and perhaps a third
+  int points = 0;      ///< P, a multiple of 8
+  int bands = 0;       ///< B
+  int narrow = 0;      ///< narrow bands, over all bands
+  int modes = 0;       ///< N
+  int mics = 0;        ///< M, microphones
+  /// The rows: every string's end in every direction.
+  [[nodiscard]] int rows() const noexcept { return strings * directions; }
+};
+
+/// One band of modes.
+struct LoopBand {
+  int first = 0;            ///< its first mode
+  int modes = 0;            ///< how many it has
+  int patterns = 0;         ///< r, in how many patterns they bend the bridges
+  int first_narrow = 0;     ///< its first narrow band
+  int narrow = 0;           ///< and how many it has
+  TableArray point_weight;  ///< [P][r]: how each point moves with a pattern [kg^-1/2]
+  TableArray mode_weight;   ///< [modes][r]: how much of each pattern a mode has
+};
+
+/// One narrow band.
+struct LoopNarrow {
+  int band = 0;      ///< the band that it lies in
+  int first = 0;     ///< its first mode
+  int modes = 0;     ///< how many it has
+  int patterns = 0;  ///< t, its patterns in time: 6 or 8
+};
+
+/// Where the numbers of a block table lie. N modes, P points, S strings, B bands, J narrow bands, M
+/// microphones, K = 32 samples; T is the time of a sample.
+struct LoopArrays {
+  // The rows.
+  TableArray point;         ///< [rows][4], bytes: the points that a row reads, rising
+  TableArray point_weight;  ///< [rows][4]: and by what numbers; its force goes in by the same
+  TableArray own_spring;    ///< [rows][3]: how a row gives under a force on string 0, 1, 2 of its key in the
+                            ///< same direction [1/kg]; 0 where there is no such string
+  TableArray arc_m;         ///< [S]: where a string stands along its bridge [m]
+  // Patterns in time, band below band and narrow band below narrow band.
+  TableArray time_in;   ///< [B K][12]: a band's patterns of the 32 forces of a block
+  TableArray time_out;  ///< [B (K + 2)][12]: of the speeds at the 33 edges of its samples and, last, of the
+                        ///< place at its start over K T
+  TableArray mix_in;    ///< [J 12][8]: a narrow band's patterns, made of its band's; columns from t on are 0
+  TableArray mix_out;   ///< [J 12][8]: the same for what comes out
+  // The modes, for unit mass. Their state is (Omega q, v), and |state|^2 / 2 is their energy [J].
+  TableArray freq_hz;            ///< [N], as in the whole board's table
+  TableArray decay_per_s;        ///< [N], the same
+  TableArray block_step;         ///< [N][4]: the state after a block from the one before, row by row
+  TableArray turn_per_s;         ///< [N]: Omega
+  TableArray into;               ///< [N][16]: how the patterns in time push Omega q (8 numbers) and v (8)
+  TableArray out;                ///< [N][16]: with which patterns these two are seen
+  TableArray course;             ///< [N][33]: the change of speed 0 .. 31 samples after 1 N, and the speed at
+                                 ///< a block's start under forces of 1 N that change their sign every sample
+  TableArray resistance;         ///< [N]: what of `lags` is this mode's resistance [T]
+  TableArray hear_acceleration;  ///< [N]: a microphone's number for the whole board's mode, times this
+  TableArray hear_velocity;      ///< [N]: the same for what it hears of the mode's speed
+  // The microphones.
+  TableArray mic_place_m;       ///< [M][3]
+  TableArray mic_distance_m;    ///< [M]
+  TableArray mic_acceleration;  ///< [M][N]: pressure per change of speed over T [Pa s^2/m]
+  TableArray mic_velocity;      ///< [M][N]: and per mean speed of a sample [Pa s/m]
+  // The spring: modes that all take one step.
+  TableArray spring_points;    ///< [P][P]: what the points have of them [1/kg]; symmetric
+  TableArray spring_time_in;   ///< [K][2]: their patterns in time, in ...
+  TableArray spring_time_out;  ///< [K + 2][2]: ... and out
+  TableArray spring_into;      ///< [2][2]: state x pattern
+  TableArray spring_out;       ///< [2][2]
+  TableArray spring_step;      ///< [2][2]: the state after a block
+  TableArray spring_lags;  ///< [K]: change of speed l samples after 1 N, for 1 kg, its resistance included
+  double spring_turn_per_s = 0.0;     ///< Omega
+  double spring_resistance = 0.0;     ///< [T]
+  double spring_rest_m = 0.0;         ///< the place under a steady force of 1 N
+  double spring_swing_m_per_s = 0.0;  ///< the speed at a block's start under 1 N that swings
+  // All of the board, as the points have it. All symmetric.
+  TableArray lags;   ///< [K P][P]: change of speed l samples after a force [m/(N s)], lag below lag
+  TableArray rest;   ///< [P][P]: the place under steady forces [m/N]
+  TableArray swing;  ///< [P][P]: the speed at a block's start under swinging ones [m/(N s)]
+  TableArray point_resistance;  ///< [P][P]: what of `lags` is resistance [m/(N s)]
+};
+
+/// A block table in the caller's memory, checked (the overview). A value: copy it freely, as long as the
+/// file's bytes stay.
+class LoopTable {
+ public:
+  static constexpr int kBlock = 32;          ///< K, samples in a block
+  static constexpr int kEdges = kBlock + 2;  ///< rows of time_out: the edges of its samples, and the place
+  static constexpr int kTimePatterns = 12;   ///< in time, of a band
+  static constexpr int kMostNarrow = 8;      ///< in time, that a narrow band has room for
+  static constexpr int kReads = 4;           ///< points that a row reads
+  static constexpr int kUnison = 3;          ///< strings that a key may have
+  static constexpr int kPointGroup = 8;      ///< the points come in groups of so many
+  static constexpr int kMostPoints = 248;    ///< a point's number is a byte
+  static constexpr int kMostBands = 64;      ///< more would be a mistake in the table
+  static constexpr int kKeys = 88;           ///< keys, A0 to C8
+  static constexpr int kLowNote = 21;        ///< the MIDI note of the first
+
+  /// Whether the table is one for blocks, and not a whole or a live board's.
+  [[nodiscard]] static bool is_loop(const ModeTable& t) noexcept {
+    return t.find("block.samples").first != nullptr;
+  }
+
+  /// View the table. invalid_argument, and an empty view, unless everything is there and belongs together;
+  /// then invalid_field() names the first array that is wrong. O(the table).
+  Status open(const ModeTable& t) noexcept {
+    *this = LoopTable{};
+    invalid_ = look(t);
+    if (invalid_ == nullptr) return Status::ok;
+    const char* const wrong = invalid_;
+    *this = LoopTable{};
+    invalid_ = wrong;
+    return Status::invalid_argument;
+  }
+  /// After open(): the first array that is missing, of the wrong shape or holds what cannot be; or nullptr.
+  [[nodiscard]] const char* invalid_field() const noexcept { return invalid_; }
+
+  /// How many of everything there are; all 0 before open().
+  [[nodiscard]] const LoopCounts& counts() const noexcept { return counts_; }
+  /// The one sample rate that the numbers hold for [Hz].
+  [[nodiscard]] double rate_hz() const noexcept { return rate_hz_; }
+  /// Where the numbers lie.
+  [[nodiscard]] const LoopArrays& arrays() const noexcept { return arrays_; }
+  /// Band b (b < counts().bands, unchecked).
+  [[nodiscard]] const LoopBand& band(int b) const noexcept { return band_[b]; }
+  /// Narrow band j (j < counts().narrow, unchecked).
+  [[nodiscard]] LoopNarrow narrow(int j) const noexcept {
+    const int first = whole(narrow_first_, j);
+    return {narrow_band_.byte(at(j)), first, whole(narrow_first_, j + 1) - first,
+            narrow_patterns_.byte(at(j))};
+  }
+
+  // -- The strings: which piano the table belongs to
+  // ---------------------------------------------------------
+
+  /// The MIDI note of string s (s < counts().strings, unchecked).
+  [[nodiscard]] int note(int s) const noexcept { return note_.byte(at(s)); }
+  /// Which string of its key it is: 0 is the one nearest the bass.
+  [[nodiscard]] int unison(int s) const noexcept { return unison_.byte(at(s)); }
+  /// The bridge that it stands on: 0 the bass bridge, 1 the treble bridge.
+  [[nodiscard]] int bridge(int s) const noexcept { return bridge_.byte(at(s)); }
+  /// How many strings the key of this note has: 0 for a key that the table does not know. A piano can play
+  /// on the board if it has as many on every key.
+  [[nodiscard]] int strings_of(int note) const noexcept {
+    const int key = note - kLowNote;
+    return key < 0 || key >= kKeys ? 0 : count_[key];
+  }
+  /// A key's string `unison`, or -1 if there is none.
+  [[nodiscard]] int string_of(int note, int unison) const noexcept {
+    return unison < 0 || unison >= strings_of(note) ? -1 : first_[note - kLowNote] + unison;
+  }
+
+ private:
+  // =========================================================================================================
+  // Looking at the table
+  // =========================================================================================================
+
+  /// i as an index.
+  static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
+  /// Entry i of an array of whole numbers, which look() has passed.
+  static int whole(const TableArray& a, int i) noexcept { return static_cast<int>(a.number(at(i))); }
+
+  /// Whether a has r x c bytes.
+  static bool bytes(const TableArray& a, std::size_t r, std::size_t c) noexcept {
+    return a.first != nullptr && !a.numbers && a.rows == r && a.cols == c;
+  }
+  /// Whether every number of a is one.
+  static bool finite(const TableArray& a) noexcept {
+    for (std::size_t i = 0; i < a.rows; ++i)
+      for (std::size_t j = 0; j < a.cols; ++j)
+        if (!std::isfinite(a.number(i, j))) return false;
+    return true;
+  }
+  /// Whether a holds matrices of a.cols columns, one below the other, that are their own mirror images bit
+  /// for bit: half of each is played for both halves.
+  static bool symmetric(const TableArray& a) noexcept {
+    for (std::size_t first = 0; first < a.rows; first += a.cols)
+      for (std::size_t i = 0; i < a.cols; ++i)
+        for (std::size_t j = 0; j < i; ++j)
+          if (a.number(first + i, j) != a.number(first + j, i)) return false;
+    return true;
+  }
+  /// Whether a holds n + 1 whole numbers that rise from 0 to `end`: the first of each of n parts, and the
+  /// end.
+  static bool parts(const TableArray& a, std::size_t end) noexcept {
+    if (a.first == nullptr || !a.numbers || a.cols != 1 || a.rows < 2) return false;
+    double before = -1.0;
+    for (std::size_t i = 0; i < a.rows; ++i) {
+      const double x = a.number(i);
+      if (!(x > before) || x != std::floor(x)) return false;
+      before = x;
+    }
+    return a.number(0) == 0.0 && before == static_cast<double>(end);
+  }
+
+  /// "band<b>.<what>", the name of an array of band b < 100, for ModeTable::find.
+  struct BandName {
+    char text[32] = {};      ///< the letters
+    std::size_t length = 0;  ///< how many
+    /// The name of band b's array `what`.
+    BandName(int b, std::string_view what) noexcept {
+      add("band");
+      if (b >= 10) text[length++] = static_cast<char>('0' + b / 10);
+      text[length++] = static_cast<char>('0' + b % 10);
+      add(".");
+      add(what);
+    }
+    /// The name.
+    [[nodiscard]] std::string_view view() const noexcept { return {text, length}; }
+
+   private:
+    /// Put s at the end, as far as there is room.
+    void add(std::string_view s) noexcept {
+      for (const char c : s)
+        if (length + 1 < sizeof(text)) text[length++] = c;
+    }
+  };
+
+  /// Take the array `name` of r x c finite numbers into `to`: nullptr, or the name if it is not that.
+  static const char* take(const ModeTable& t, const char* name, std::size_t r, std::size_t c,
+                          TableArray& to) noexcept {
+    to = t.find(name);
+    return to.is(r, c) && finite(to) ? nullptr : name;
+  }
+  /// The same for matrices of c x c numbers, r / c of them one below the other, that are symmetric.
+  static const char* take_symmetric(const ModeTable& t, const char* name, std::size_t r, std::size_t c,
+                                    TableArray& to) noexcept {
+    const char* const wrong = take(t, name, r, c, to);
+    return wrong != nullptr || symmetric(to) ? wrong : name;
+  }
+
+  /// Fills the view from t, part by part; the name of the first array that is wrong, or nullptr.
+  const char* look(const ModeTable& t) noexcept {
+    const TableArray samples = t.find("block.samples"), rate = t.find("block.rate_hz");
+    if (!samples.is(1, 1) || samples.number(0) != kBlock) return "block.samples";
+    if (!rate.is(1, 1) || !std::isfinite(rate.number(0)) || !(rate.number(0) > 0.0)) return "block.rate_hz";
+    rate_hz_ = rate.number(0);
+    if (const char* wrong = look_at_strings(t)) return wrong;
+    if (const char* wrong = look_at_rows(t)) return wrong;
+    if (const char* wrong = look_at_bands(t)) return wrong;
+    if (const char* wrong = look_at_modes(t)) return wrong;
+    return look_at_the_rest(t);
+  }
+
+  /// The strings: key by key from the bass, each key's own in order and at most kUnison of them.
+  const char* look_at_strings(const ModeTable& t) noexcept {
+    note_ = t.find("string.note"), unison_ = t.find("string.unison"), bridge_ = t.find("string.bridge");
+    const std::size_t S = note_.rows;
+    if (S == 0 || S > at(kKeys * kUnison) || !note_.is_bytes(S)) return "string.note";
+    if (!unison_.is_bytes(S)) return "string.unison";
+    if (!bridge_.is_bytes(S)) return "string.bridge";
+    for (std::size_t s = 0; s < S; ++s) {
+      const int key = note_.byte(s) - kLowNote;
+      if (key < 0 || key >= kKeys || (s > 0 && note_.byte(s) < note_.byte(s - 1))) return "string.note";
+      if (count_[key] == 0) first_[key] = static_cast<int>(s);
+      if (unison_.byte(s) != count_[key] || ++count_[key] > kUnison) return "string.unison";
+      if (bridge_.byte(s) > 1) return "string.bridge";
+    }
+    counts_.strings = static_cast<int>(S);
+    return take(t, "string.arc_m", S, 1, arrays_.arc_m);
+  }
+
+  /// The points, and what every row reads of them.
+  const char* look_at_rows(const ModeTable& t) noexcept {
+    const std::size_t P = t.find("point.rest").rows, S = at(counts_.strings);
+    if (P == 0 || P > at(kMostPoints) || P % at(kPointGroup) != 0) return "point.rest";
+    counts_.points = static_cast<int>(P);
+    TableArray& point = arrays_.point;
+    point = t.find("row.point");
+    const std::size_t R = point.rows;
+    if ((R != 2 * S && R != 3 * S) || !bytes(point, R, at(kReads))) return "row.point";
+    counts_.directions = static_cast<int>(R / S);
+    for (std::size_t i = 0; i < R * at(kReads); ++i) {
+      const bool rises = i % at(kReads) == 0 || point.byte(i) > point.byte(i - 1);
+      if (point.byte(i) >= P || !rises) return "row.point";
+    }
+    if (const char* wrong = take(t, "row.point_weight", R, at(kReads), arrays_.point_weight)) return wrong;
+    if (const char* wrong = take(t, "row.own_spring", R, at(kUnison), arrays_.own_spring)) return wrong;
+    // What a string gives under a force on another of its key, that one gives under a force on it.
+    for (int r = 0; r < counts_.rows(); ++r) {
+      const int s = r % counts_.strings;
+      const int u = unison(s), first = r - u, strings = strings_of(note(s));
+      for (int w = 0; w < kUnison; ++w) {
+        const double mirrored = w < strings ? arrays_.own_spring.number(at(first + w), at(u)) : 0.0;
+        if (arrays_.own_spring.number(at(r), at(w)) != mirrored) return "row.own_spring";
+      }
+    }
+    return nullptr;
+  }
+
+  /// The bands, their patterns along the bridges and in time, and the narrow bands in them.
+  const char* look_at_bands(const ModeTable& t) noexcept {
+    const TableArray first = t.find("band.first_mode"), patterns = t.find("band.patterns");
+    const std::size_t N = t.find("mode.freq_hz").rows, P = at(counts_.points);
+    if (N == 0) return "mode.freq_hz";
+    if (!parts(first, N) || first.rows > at(kMostBands) + 1) return "band.first_mode";
+    const std::size_t B = first.rows - 1;
+    counts_.modes = static_cast<int>(N), counts_.bands = static_cast<int>(B);
+    if (!patterns.is(B, 1)) return "band.patterns";
+    narrow_first_ = t.find("narrow.first_mode");
+    if (!parts(narrow_first_, N)) return "narrow.first_mode";
+    const std::size_t J = narrow_first_.rows - 1;
+    counts_.narrow = static_cast<int>(J);
+    narrow_band_ = t.find("narrow.band"), narrow_patterns_ = t.find("narrow.patterns");
+    if (!narrow_band_.is_bytes(J)) return "narrow.band";
+    if (!narrow_patterns_.is_bytes(J)) return "narrow.patterns";
+    for (std::size_t b = 0; b < B; ++b) {
+      LoopBand& x = band_[b];
+      const double r = patterns.number(b);
+      if (!(r >= 1.0) || r > static_cast<double>(P) || r != std::floor(r)) return "band.patterns";
+      x.patterns = static_cast<int>(r);
+      x.first = static_cast<int>(first.number(b));
+      x.modes = static_cast<int>(first.number(b + 1)) - x.first;
+      x.point_weight = t.find(BandName(static_cast<int>(b), "point_weight").view());
+      x.mode_weight = t.find(BandName(static_cast<int>(b), "mode_weight").view());
+      if (!x.point_weight.is(P, at(x.patterns)) || !finite(x.point_weight)) return "band<b>.point_weight";
+      if (!x.mode_weight.is(at(x.modes), at(x.patterns)) || !finite(x.mode_weight))
+        return "band<b>.mode_weight";
+    }
+    // Every narrow band lies in one band, and those of a band follow each other: with both kinds of parts
+    // rising from 0 to N, it is enough that each narrow band's modes are in the band it names.
+    for (int j = 0; j < counts_.narrow; ++j) {
+      const LoopNarrow n = narrow(j);
+      if (n.band >= counts_.bands || (j > 0 && n.band < narrow(j - 1).band)) return "narrow.band";
+      LoopBand& x = band_[n.band];
+      if (n.first < x.first || n.first + n.modes > x.first + x.modes) return "narrow.first_mode";
+      if (n.patterns != 6 && n.patterns != kMostNarrow) return "narrow.patterns";
+      if (x.narrow++ == 0) x.first_narrow = j;
+    }
+    LoopArrays& a = arrays_;
+    constexpr std::size_t W = kTimePatterns, Q = kMostNarrow;
+    if (const char* wrong = take(t, "band.time_in", B * at(kBlock), W, a.time_in)) return wrong;
+    if (const char* wrong = take(t, "band.time_out", B * at(kEdges), W, a.time_out)) return wrong;
+    if (const char* wrong = take(t, "narrow.mix_in", J * W, Q, a.mix_in)) return wrong;
+    return take(t, "narrow.mix_out", J * W, Q, a.mix_out);
+  }
+
+  /// The modes, and what the microphones hear of them.
+  const char* look_at_modes(const ModeTable& t) noexcept {
+    LoopArrays& a = arrays_;
+    const std::size_t N = at(counts_.modes), M = t.find("mic.distance_m").rows;
+    counts_.mics = static_cast<int>(M);
+    constexpr std::size_t Q = 2 * kMostNarrow;
+    if (const char* wrong = take(t, "mode.freq_hz", N, 1, a.freq_hz)) return wrong;
+    if (const char* wrong = take(t, "mode.decay_per_s", N, 1, a.decay_per_s)) return wrong;
+    if (const char* wrong = take(t, "mode.block_step", N, 4, a.block_step)) return wrong;
+    if (const char* wrong = take(t, "mode.turn_per_s", N, 1, a.turn_per_s)) return wrong;
+    if (const char* wrong = take(t, "mode.into", N, Q, a.into)) return wrong;
+    if (const char* wrong = take(t, "mode.out", N, Q, a.out)) return wrong;
+    if (const char* wrong = take(t, "mode.course", N, at(kBlock) + 1, a.course)) return wrong;
+    if (const char* wrong = take(t, "mode.resistance", N, 1, a.resistance)) return wrong;
+    for (std::size_t n = 0; n < N; ++n) {
+      if (!(a.freq_hz.number(n) > 0.0)) return "mode.freq_hz";
+      if (!(a.turn_per_s.number(n) > 0.0)) return "mode.turn_per_s";
+      if (!(a.resistance.number(n) > 0.0)) return "mode.resistance";  // or nothing covers the rounding
+    }
+    if (const char* wrong = take(t, "mode.hear_acceleration", N, 1, a.hear_acceleration)) return wrong;
+    if (const char* wrong = take(t, "mode.hear_velocity", N, 1, a.hear_velocity)) return wrong;
+    if (const char* wrong = take(t, "mic.distance_m", M, 1, a.mic_distance_m)) return wrong;
+    if (const char* wrong = take(t, "mic.place_m", M, 3, a.mic_place_m)) return wrong;
+    if (const char* wrong = take(t, "mic.acceleration", M, N, a.mic_acceleration)) return wrong;
+    return take(t, "mic.velocity", M, N, a.mic_velocity);
+  }
+
+  /// The spring, and the whole board at the points.
+  const char* look_at_the_rest(const ModeTable& t) noexcept {
+    LoopArrays& a = arrays_;
+    const std::size_t P = at(counts_.points);
+    constexpr std::size_t K = kBlock;
+    if (const char* wrong = take_symmetric(t, "spring.points", P, P, a.spring_points)) return wrong;
+    if (const char* wrong = take(t, "spring.time_in", K, 2, a.spring_time_in)) return wrong;
+    if (const char* wrong = take(t, "spring.time_out", at(kEdges), 2, a.spring_time_out)) return wrong;
+    if (const char* wrong = take(t, "spring.into", 2, 2, a.spring_into)) return wrong;
+    if (const char* wrong = take(t, "spring.out", 2, 2, a.spring_out)) return wrong;
+    if (const char* wrong = take(t, "spring.block_step", 2, 2, a.spring_step)) return wrong;
+    if (const char* wrong = take(t, "spring.lags", K, 1, a.spring_lags)) return wrong;
+    TableArray one;
+    if (const char* wrong = take(t, "spring.turn_per_s", 1, 1, one)) return wrong;
+    a.spring_turn_per_s = one.number(0);
+    if (!(a.spring_turn_per_s > 0.0)) return "spring.turn_per_s";
+    if (const char* wrong = take(t, "spring.resistance", 1, 1, one)) return wrong;
+    a.spring_resistance = one.number(0);
+    if (!(a.spring_resistance > 0.0)) return "spring.resistance";
+    if (const char* wrong = take(t, "spring.rest", 1, 1, one)) return wrong;
+    a.spring_rest_m = one.number(0);
+    if (const char* wrong = take(t, "spring.swing", 1, 1, one)) return wrong;
+    a.spring_swing_m_per_s = one.number(0);
+    if (const char* wrong = take_symmetric(t, "point.lags", K * P, P, a.lags)) return wrong;
+    if (const char* wrong = take_symmetric(t, "point.rest", P, P, a.rest)) return wrong;
+    if (const char* wrong = take_symmetric(t, "point.swing", P, P, a.swing)) return wrong;
+    return take_symmetric(t, "point.resistance", P, P, a.point_resistance);
+  }
+
+  // =========================================================================================================
+  // The view
+  // =========================================================================================================
+
+  LoopCounts counts_;                          ///< how many of everything
+  double rate_hz_ = 0.0;                       ///< the sample rate [Hz]
+  LoopArrays arrays_;                          ///< where the numbers lie
+  LoopBand band_[kMostBands] = {};             ///< the bands, counts_.bands of them
+  TableArray narrow_first_;                    ///< [J + 1]: each narrow band's first mode, and N
+  TableArray narrow_band_, narrow_patterns_;   ///< [J], bytes: its band; its patterns in time
+  TableArray note_, unison_, bridge_;          ///< [S], bytes: see note(), unison(), bridge()
+  int first_[kKeys] = {}, count_[kKeys] = {};  ///< each key's first string, and how many it has
+  const char* invalid_ = nullptr;              ///< see invalid_field()
+};
+
+}  // namespace bdsm
