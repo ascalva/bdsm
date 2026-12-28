@@ -71,6 +71,10 @@
 // with the largest output gain and case level that the parameters allow, and its threshold lies lower by the
 // high band's largest boost. Neither number reaches the sound, which is mixed here.
 //
+// To wake costs the live board more than some buffers have (piano.hpp, "To linger"). Who plays it live
+// therefore says for how long it is to stay awake once it has fallen silent (linger_for): two minutes, say,
+// and as long as a song runs. The microphones listen for as long as the piano is awake.
+//
 // Threads. bind_executor() gives the piano's steps to a pool. A job is at most one sub-block long, and every
 // block's number of participants goes to the piano before each. An awake piano costs much the same whatever
 // it plays, since its whole board shakes with one string, so every block of it gets all the threads that the
@@ -440,6 +444,17 @@ class GrandPiano final : public Engine {
   /// That one; null where there is none.
   [[nodiscard]] const LivePiano* live_piano() const noexcept { return piano_.live.get(); }
 
+  /// On the audio thread, between two calls of process(): from now on a piano on the live board goes on being
+  /// stepped for `seconds` when it could fall asleep, this one and each that comes after it; 0, as at first:
+  /// it sleeps at once; infinity: never, and one that sleeps wakes in this very call (Piano::linger_for). So
+  /// after a block in which it slept is the time to ask: that block has room for the wake, and the next one
+  /// gets all its threads (which may still need a block to come up to speed: piano.hpp, "To linger"). A
+  /// piano on the simplified board falls asleep as ever: it wakes in a small part of any buffer, and a set
+  /// may have many.
+  void linger_for(double seconds) noexcept BDSM_NONBLOCKING;
+  /// What the last call of that said [s].
+  [[nodiscard]] double lingers_for() const noexcept { return linger_s_; }
+
   /// On the audio thread, between two calls of process(): what each partial of key `key` (0 for A0) holds
   /// [J], as Piano::partial_energies() has it, for a picture. While there is no piano, or while it sleeps, 0
   /// and nothing but zeros.
@@ -569,6 +584,7 @@ class GrandPiano final : public Engine {
   ControlParams controls_;   ///< touch, dampers' times and sostenuto as the last event left them
   LiftCurve half_pedal_;     ///< and the half pedal, as the two parameters say it
   bool fresh_ = true;        ///< nothing rendered since prepare() or reset(): levels move at once
+  double linger_s_ = 0.0;    ///< lingers_for()
   double full_scale_ = 0.0;  ///< full scale per pascal at the microphones, the board's level in it: G
   Stems stems_;              ///< the present stretch's
 
