@@ -192,7 +192,6 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### A scene plays the piano's own computed soundboard, full or live (ADR-0012, section 8) — PR #NN
 ### The strings' blocks may be 32 samples long, and a struck key can take a block twice — PR #136
 
 On the full soundboard the bridge will not be solved sample by sample, as it is today, but for a whole block of 32 samples at once: the strings go through
@@ -437,11 +436,6 @@ time.
 you chose on 27 December (the entry below). Its numbers are the model's, so a scene that gives a plate's sizes or microphones with it is
 refused by name. `"plate"` is the board of ADR-0004. The own board's table takes hours, and a render never makes it: it looks in
 `tables/generated` for the one of today's numbers, whole and with its air, and says how to make it if there is none. A live board of the
-plate that misses one of ADR-0012's limits is refused by name. That of the own board misses some; it is played as a first version, and the
-render that makes it prints which ones.
-
-**Status:** built. The simple board stays what a scene gets that names none, under its old name `"standin"`: the own board's table is no
-part of the repository (32 MB).
 plate that misses one of ADR-0012's limits is refused by name. That of the own board holds 10 of 18; it is played as a first version, and
 the render that makes it prints which ones it misses. On music it is as loud as the whole board within 0.2 dB up to 8 kHz, and the
 difference of the two lies 34 dB below the music (ADR-0012, section 9).
