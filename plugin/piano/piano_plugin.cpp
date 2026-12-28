@@ -1,6 +1,6 @@
 // -- Plugin / BDSM Piano: what it says of itself, and where JUCE begins -------------------------------------
 // OBJECT:    piano_plugin.hpp's functions: what the plug-in is, which soundboard its piano stands on, how its
-//            strings are tuned, and the microphones that hear it.
+//            strings are tuned, the microphones that hear it, and how long it stays awake.
 // INVARIANT: piano_plugin.hpp's; the engine is never left with a table or a file that is no longer there.
 // ENFORCED:  test: as piano_plugin.hpp says.
 // SEE:       engine_processor.hpp (PluginInfo; Processor); thread_settings.hpp (the environment's variables).
@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -230,6 +231,27 @@ std::string GrandProcessor::tuning_says() const {
   const std::lock_guard<std::mutex> lock(tuning_mutex_);
   if (tuned_.fault.empty()) return tuned_.note;
   return not_had("The", tuned_.fault);
+}
+
+// ===========================================================================================================
+// On the audio thread
+// ===========================================================================================================
+
+/// After the block and not before it: a piano that sleeps when the transport starts wakes here, where it has
+/// just slept through a block and left it all its time, and has every thread in the next one. (With a note in
+/// the very block in which the transport starts it woke by that note.) The host answers from what it has
+/// handed over with this block. The partials' rate is the engine's: JUCE's getSampleRate() is 0 in a host
+/// that prepares the plug-in without telling JUCE of it.
+void GrandProcessor::on_block_end(int samples) noexcept {
+  const juce::AudioPlayHead* const host = getPlayHead();
+  const auto at = host != nullptr ? host->getPosition() : juce::Optional<juce::AudioPlayHead::PositionInfo>();
+  const bool runs = at.hasValue() && at->getIsPlaying();
+  concrete_engine().linger_for(isNonRealtime() ? 0.0
+                               : runs          ? std::numeric_limits<double>::infinity()
+                                               : kLingerS);
+  partials_.after_block(
+      samples, engine().sample_rate_hz(), [this] { return pool().used(); },
+      [this](int key, std::span<double> to) { (void)concrete_engine().partial_energies(key, to); });
 }
 
 // ===========================================================================================================
