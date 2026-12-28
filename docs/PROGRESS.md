@@ -290,6 +290,34 @@ in between. ListJob runs them on the pool of the live piano. The audio thread le
 `test_list_job` (13 cases) also runs on threads that take turns in chosen orders. A second reader found four defects before the commit, all mended with a test
 each.
 
+### The microphones' filters take the forces in blocks (ADR-0007, 13) — PR #135
+
+**What** (`output/mic_filters`). A piano that goes in blocks of 32 samples has the forces at its strings' ends input by input: 32 samples of
+the first, then 32 of the second. The filters need them in that order too, because they add up the inputs of each point on the bridges over
+many samples at once. Until now they took one sample at a time, so such a piano had to turn its forces round, and the filters turned them
+back. `put(x, n)` takes n samples as they lie; a null is silence. The live piano, which goes sample by sample, is served as before. The
+header also says now that `put()`, `begin()` and `take()` may come from any thread, one at a time.
+
+**Status:** in the core and tested. No piano uses the blocks yet; the full board's will.
+
+**Numbers** (one core of the M2 Pro, busy with a load of 6 to 11, medians of three turns; `bench_microphones.cpp`, everything included):
+
+| µs for each sample | before | after |
+| --- | --- | --- |
+| one microphone, forces in blocks of 32, input by input | 3.65 | 3.32 |
+| one microphone, sample by sample | 3.12 | 3.12 |
+| four microphones, one of them moving, sample by sample | 8.1 | 6.5 |
+
+Nothing changed for the last row, which the busy Mac makes uncertain by more than the difference (it took 5.7 in a quieter hour).
+
+**Tests:** a new case in `test_mic_filters`: blocks of 32, 8, 64 and any length, mixed with single samples and silence, against one sample at
+a time, with strings' ends and without, bit for bit. ctest 1,539 of 1,539, pytest 1,640 passed and 5 skipped, before `main` with the plug-in's
+microphones came in; the two together passed all Linux jobs on GitHub (58be7cb6).
+
+**The time for a new place, for the Steinway B's own board** (not in PR #130 yet): one core needs 75 to 98 ms while the hand rests and 51 to
+64 ms while it moves, at two places with three patterns each; the least of 25 rounds on the busy Mac. For the plate it was 57 to 100 and 36
+to 56 ms. ADR-0007 13.10 has it now.
+
 ### The Steinway B's microphones have their two files, and the last numbers (ADR-0007, 13.10) — PR #130
 
 The air around the Steinway B is solved to its end: 423 frequencies up to 4.7 kHz, 14 hours of two cores beside other work. So the two files are there from which the program makes the movable microphones for the soundboard that you chose on 27 December, the one with crown and steel. ADR-0007 13.10 has the numbers that PR #124 had left open.
