@@ -425,8 +425,7 @@ Let $q$ be a mode's place, $v$ its speed, $\Omega$ its frequency, its mass 1, an
 energy is $|x|^2/2$. The exact step for one sample is $x^+ = A x + b f$. With $\varphi$ the mean of the last block's
 forces and $\sigma = \tfrac{1}{32}\sum_m (-1)^m e(m)$ their swing,
 
-$$g(m) = e(m) - \varphi - \sigma(-1)^m, \qquad x = \xi + (1/\Omega, 0)\,\varphi + (0, -T/2)\,\sigma,
-\qquad \xi^+ = A^{32}\xi + B g ,$$
+$$g(m) = e(m) - \varphi - \sigma(-1)^m, \qquad x = \xi + (1/\Omega, 0)\,\varphi + (0, -T/2)\,\sigma, \qquad \xi^+ = A^{32}\xi + B g ,$$
 
 where the $2 \times 32$ matrix $B$ holds what the block's forces leave in the state, less what belongs to $\varphi$ and
 $\sigma$. What these two do to the rows is one matrix each over the points. When nothing changes, $g = 0$, and with it
@@ -467,7 +466,7 @@ In the ADRs the old sentences stay, and the new text is added beside them as a d
 | ADR-0003 1.1 "no reduced precision"; 2.1 "Precision: decided on 2026-12-07" (question 2) | "the whole path in double" | "ADR-0021 stores tables of the full board played live in single." |
 | ADR-0003 4.10 and 12, multi-sample forms; a lag; 5-8 threads across both clusters | rejected but for ADR-0012's board group and ADR-0017's strings | "ADR-0021's piano solves strings and board once for 32 samples, without a lag, on six threads over both clusters." |
 | ADR-0003 5.5 | the caps per group; "light blocks run on the audio thread alone, with no wake" | "ADR-0021's piano has one group of up to six threads over both clusters; two fast cores stay free. It stays awake while the host's transport runs and for two minutes after its last sound." |
-| ADR-0003 5.7, 8, 9.1 | "the live board of ADR-0012 is your exception ..." | "Beside it, since ADR-0021, the full board in blocks. A bounce \"as played\" goes by its live rule." |
+| ADR-0003 5.7, 8, 9.1 | "The live board of ADR-0012 is your exception ..." | "Beside it, since ADR-0021, the full board in blocks. A bounce \"as played\" goes by its live rule." |
 | ADR-0004 1.1, 1.2, 1.4; 10, risk 5 | "Per-string ports do not run in real time on the M2 Pro at 48 kHz yet"; "No form runs the per-string piano in real time on the M2 Pro at 48 kHz" | "Still so for the ports themselves. Since ADR-0021 every string plays live at its own place all the same: 176 points stand for the ports, in blocks of 32 samples, without the motion along the strings." |
 | ADR-0012 1 and 7.3 | "Not on this Mac, and not by cleverer programming alone."; "*On this Mac: no.*" | "For a program that asks every mode in every sample. ADR-0021 has another form, which does." |
 | ADR-0012 8 | the plug-in's choices "simplified" and "live" | "And, since ADR-0021, \"full, live\": the full board in blocks. \"Full\" among the bounces and in a scene stays the exact step." |
