@@ -192,7 +192,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The strings' blocks may be 32 samples long, and a struck key can take a block twice — PR #134
+### The strings' blocks may be 32 samples long, and a struck key can take a block twice — PR #136
 
 On the full soundboard the bridge will not be solved sample by sample, as it is today, but for a whole block of 32 samples at once: the strings go through
 the block with the bridge's moves as they are reckoned so far, the bridge is solved from what they say, and where a hammer or a pedal makes it necessary they go
@@ -232,7 +232,7 @@ To keep a block's start, go back to it and take the bridge's last word costs 0.1
 block again, the bridge's last word, the last word under a hammer. 27 faults planted in the new functions, 26 found; the other one changes only how much
 work is done. The address, undefined-behavior and realtime sanitizers; GCC, Apple's and LLVM's compilers without a warning; the gate also where a
 multiply-add rounds twice. An independent reading of the code found six things, all mended: the largest was that the books did not know of the energy
-from nowhere. ctest whole on the merged tree: 1,585 cases, none failed; pytest 1,640 passed, 5 skipped.
+from nowhere. ctest whole on the merged tree: 1,631 cases, none failed; pytest 1,651 passed, 5 skipped.
 
 **Left for later:** nothing calls the new functions yet; the full board's loop will.
 
