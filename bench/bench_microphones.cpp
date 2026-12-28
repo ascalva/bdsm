@@ -14,6 +14,9 @@
 //   BM_MicFilters/m/v          3584 samples    put, begin, every piece of a round, take: m microphones, of
 //                                              which v move all the time
 //   BM_MicFiltersAudio/m       3584 samples    the same without the pieces, which other threads can do
+//   BM_MicFiltersRows/n        3584 samples    BM_MicFilters/1/0 for a piano that goes in blocks of 32 and
+//                                              has its forces input by input: put in one sample at a time
+//                                              (n = 1), or as they lie (n = 32)
 //   BM_RealFft/n               1 transform     forward() of n samples of eight signals
 //   BM_MicBuilder/v            1 table         a new place's table, at rest (0) or while the hand moves (1),
 //                                              from made-up files that are smaller than the real ones
@@ -99,7 +102,7 @@ struct Live {
       for (std::size_t i = 0; i < plan.numbers(); ++i) x[i] = 1e-3 * d(g);
     }
     for (int m = 0; m < mics; ++m) filters.hand_over(filters.borrow(), m, 100.0 * m, 0);
-    force.resize(at(kForces * kInputs));
+    force.resize(at(kForces * kInputs)), line.resize(at(kInputs));
     for (double& x : force) x = d(g);
     // The last fade is over after two of the longest blocks.
     for (int i = 0; i < 3; ++i) block(0, true);
@@ -127,12 +130,35 @@ struct Live {
       filters.take(to.data(), filters.tick());
     }
   }
+  /// One iteration for a piano that goes in blocks of kRow samples. The table's forces are read as
+  /// [block][input][sample] and put in `n` samples at a time, 1 or kRow.
+  void rows(int n) {
+    for (int i = 0; i < kBlock; i += kRow) {
+      const double* const x = &force[at(next * kInputs)];
+      next = (next + kRow) % kForces;
+      if (n == kRow) {
+        filters.put(x, kRow);
+      } else {
+        for (int t = 0; t < kRow; ++t) {
+          for (int k = 0; k < kInputs; ++k) line[at(k)] = x[k * kRow + t];
+          filters.put(line.data());
+        }
+      }
+      if (!filters.full()) continue;
+      filters.begin();
+      filters.run();
+      std::array<double*, MicFilters::kMostMics> to{};
+      for (std::size_t m = 0; m < to.size(); ++m) to[m] = out[m].data();
+      filters.take(to.data(), filters.tick());
+    }
+  }
   static constexpr int kForces = 64;  ///< samples of forces in the table
+  static constexpr int kRow = 32;     ///< samples in a block of the full piano
 
   bdsm::HeapArena plan_memory;
   MicPlan plan;
   int tables;
-  std::vector<double> pattern, weight, force;
+  std::vector<double> pattern, weight, force, line;
   std::vector<int> point;
   std::unique_ptr<bdsm::HeapArena> memory;
   MicFilters filters;
@@ -182,6 +208,18 @@ static void BM_MicFiltersAudio(benchmark::State& state) {
   count(state, kBlock);
 }
 BENCHMARK(BM_MicFiltersAudio)->Arg(1)->Arg(4)->Unit(benchmark::kMillisecond);
+
+static void BM_MicFiltersRows(benchmark::State& state) {
+  Live x(1);
+  if (!x.ok) return state.SkipWithError("the filters were refused");
+  const bdsm::DenormalGuard guard;
+  for (auto _ : state) {
+    x.rows(static_cast<int>(state.range(0)));
+    benchmark::DoNotOptimize(x.out[0].data());
+  }
+  count(state, kBlock);
+}
+BENCHMARK(BM_MicFiltersRows)->Arg(1)->Arg(Live::kRow)->Unit(benchmark::kMillisecond);
 
 static void BM_RealFft(benchmark::State& state) {
   using Fft = bdsm::output::RealFft<double>;
