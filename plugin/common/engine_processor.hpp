@@ -1,5 +1,5 @@
 #pragma once
-// -- Plugin / Engine processor: the processor every BDSM plug-in is, between a host and an engine ----------
+// -- Plugin / Engine processor: the processor every BDSM plug-in is, between a host and an engine -----------
 // OBJECT:    EngineProcessor, a juce::AudioProcessor over an engine (bdsm/engine/engine.hpp) and the threads
 //            that run its jobs (worker_pool.hpp): the C++ half of the plug-in template
 //            (cmake/BdsmPlugin.cmake is the CMake half); PluginInfo, what a plug-in tells it about itself;
@@ -21,7 +21,9 @@
 //   host parameters  one per exposed entry of the engine's parameter table, under the entry's stable ID and
 //                    version hint (juce::ParameterID); reserved entries get none
 //   MIDI             raw MIDI 1.0 messages with their sample offsets (Engine::push_midi), so that the
-//                    control layer can take over the decoding without a plug-in change
+//                    control layer can take over the decoding without a plug-in change; before them, at the
+//                    block's first sample, what a hand has played in the plug-in's own window
+//                    (hand_notes.hpp)
 //   buses            stereo output; an optional stereo sidechain input, disabled by default, passed to the
 //                    engine as its sidechain; VST3 hosts see it as an auxiliary bus, as there is no main
 //                    input
@@ -62,11 +64,28 @@
 // read may be one that is being written: it changes nothing, and the log names it if it is still the same at
 // the next look.
 //
+// What the instrument is built from. Some entries of the parameter table (ParamSpec::plan_time: the piano's
+// soundboard) take hold only when the engine is prepared. A project saves them like any other, and a host
+// shows them, but not for automation. When one has changed, the instance is prepared again, as the host would
+// do it: the notes end, and it is silent for as long as the engine is built. A state that is loaded does that
+// at once, so that a render that follows has the engine it asks for from its first block on; any other change
+// waits for the timer's next look. choose_plan() is where a plug-in turns these entries into what its engine
+// wants, before each prepare that is not on a real-time thread; if the engine then refuses,
+// choose_simpler_plan() may offer it something it takes.
+//
+// What an engine may need besides. A plug-in may have threads of its own that work in its engine (the piano's
+// microphones) and a part of its project that no host parameter holds. engine_goes() and engine_comes() stand
+// round a prepare, so that such threads can leave the engine and come back; on_look() is the timer's, for
+// whatever such a prepare had to leave undone; add_to_state() and take_from_state() are its share of a
+// project. between_prepares() is for whoever wants to tell the engine something off the audio thread, such as
+// an editor: it never waits for a prepare that is under way.
+//
 // JUCE's stopTimer() does not wait for a callback that is running, and a host may release or delete an
 // instance on another thread than the message thread. So the timer is an object of its own (Watch): its
-// callback holds a lock, under which the instance starts it, stops it and at the end lets go of it. A
-// callback may even be about to begin when the instance goes, so on another thread the instance leaves the
-// timer to the message thread to delete.
+// callback holds a lock, under which the instance starts it, stops it and at the end lets go of it. The
+// whole of a prepare holds it, too, so that the host's and the timer's own come one after the other; a
+// callback that finds it held has nothing to look at yet, and leaves. A callback may even be about to begin
+// when the instance goes, so on another thread the instance leaves the timer to the message thread to delete.
 
 #include <cstdint>
 #include <memory>
@@ -74,6 +93,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -84,6 +104,7 @@
 #include "bdsm/engine/engine.hpp"
 #include "bdsm/engine/params.hpp"
 
+#include "hand_notes.hpp"
 #include "juce_workgroup_traits.hpp"
 #include "state.hpp"
 #include "thread_settings.hpp"
@@ -181,6 +202,11 @@ class EngineProcessor : public juce::AudioProcessor {
 
   /// The host parameter of an engine parameter ID, or nullptr (a reserved or unknown ID).
   [[nodiscard]] juce::RangedAudioParameter* host_param(std::string_view id) const noexcept;
+  /// What a hand plays in the window: the next block has it, unless that comes too late (hand_notes.hpp). The
+  /// message thread.
+  void play(const HandMessage& message) noexcept { hand_.send(message, juce::Time::getMillisecondCounter()); }
+  /// The keys and the pedal that are down now, by the host's notes and the hand's. Any thread.
+  [[nodiscard]] const KeysDown& keys_down() const noexcept { return keys_; }
   /// The engine, for tests and reports.
   [[nodiscard]] const bdsm::engine::Engine& engine() const noexcept { return engine_; }
   /// What the plug-in said of itself.
@@ -189,8 +215,9 @@ class EngineProcessor : public juce::AudioProcessor {
   // -- The threads ------------------------------------------------------------------------------------------
 
   /// What the timer does: the watch over the caller's class, the retired workgroups released, the settings
-  /// looked at if they are read live, and the log told of what has changed. On the message thread. True if a
-  /// block has been called since the prepare, by a thread that still lives.
+  /// looked at if they are read live, the log told of what has changed, and the instance prepared again if a
+  /// parameter that it is built from has. On the message thread. True if a block has been called since the
+  /// prepare, by a thread that still lives.
   bool watch_threads();
   /// The instance's threads now. Any thread but the audio thread.
   [[nodiscard]] PoolReport thread_report() const { return pool_.report(); }
@@ -212,11 +239,55 @@ class EngineProcessor : public juce::AudioProcessor {
   /// `engine_ref` and `pool_ref` must outlive the processor (Processor<EngineT> below arranges it).
   EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& pool_ref, const PluginInfo& plugin_info);
 
+  /// The timer lets go of the instance, after a callback that may be running. The first thing in the
+  /// destructor of every class whose functions or members a callback uses: a VST3 plug-in on Linux has a
+  /// message thread of its own, so that the instance may be deleted while a callback prepares it. More than
+  /// once does no harm.
+  void end_watch();
+
   /// Binds the concrete engine's jobs to the pool it was just prepared for, and its work ahead to the second
   /// one, if there is one. Only the concrete type can: a job is compiled for its pool's way of waiting, which
   /// the pool's own type names.
   virtual Status bind_engine(PluginPool::Realtime& pool, PluginPool::Realtime* ahead) noexcept = 0;
   virtual Status bind_engine(PluginPool::Offline& pool, PluginPool::Offline* ahead) noexcept = 0;
+
+  /// Before each prepare that is not on a real-time thread, nor at a rate that no engine takes: the engine
+  /// told what to build itself from, by the parameters that say so (the overview). It may read files, and let
+  /// go of those that the engine had until now. What the log should hear of it; empty: nothing.
+  virtual std::string choose_plan() { return {}; }
+  /// The engine has refused to be prepared like that. If it has been told something simpler instead, and is
+  /// to be prepared once more: what the log should hear of it; empty: there is nothing simpler. Asked again
+  /// for as long as the engine refuses.
+  virtual std::string choose_simpler_plan() { return {}; }
+  /// The engine is about to be prepared, and may lose everything it has: nobody but the preparing thread may
+  /// be in it until engine_comes(). Not called where the engine keeps all of it, which is on a real-time
+  /// thread at the rate it has.
+  virtual void engine_goes() {}
+  /// It has been prepared, and no block has been played yet. `ordinary`: not on a real-time thread, so there
+  /// is time.
+  virtual void engine_comes(bool /*ordinary*/) {}
+  /// The timer's look, on the message thread, while no prepare is under way.
+  virtual void on_look() {}
+  /// What the project keeps besides the parameters, added to a state that is being saved. Any thread, while
+  /// blocks run.
+  virtual void add_to_state(juce::DynamicObject& /*state*/) const {}
+  /// And read from one that is loaded, whatever it holds: what is missing is as in a new project.
+  virtual void take_from_state(const juce::DynamicObject& /*state*/) {}
+  /// f(), while no prepare and no look of the timer runs; false, and nothing done, if one does. Any thread
+  /// but the audio thread.
+  template <class F>
+  bool between_prepares(F&& f) {
+    const std::unique_lock<std::recursive_mutex> lock(watch_->mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    std::forward<F>(f)();
+    return true;
+  }
+  /// The file of the thread settings: the user's, or set_settings_file()'s.
+  [[nodiscard]] juce::File settings_path() const;
+  /// The text of one of the environment's variables (`what`: "_THREADS"), empty for none.
+  [[nodiscard]] std::string environment(const char* what) const;
+  /// The value of a host parameter in the engine's units, by its ID; 0 for one there is not.
+  [[nodiscard]] float value_of(std::string_view id) const noexcept;
 
  private:
   /// A host parameter, the engine's entry it stands for, and what the engine was last told.
@@ -227,7 +298,8 @@ class EngineProcessor : public juce::AudioProcessor {
     juce::AudioParameterFloat* as_float = nullptr;
     juce::AudioParameterBool* as_bool = nullptr;
     juce::AudioParameterChoice* as_choice = nullptr;
-    float sent = 0.0F;  ///< the value last handed to the engine (audio thread and prepare only)
+    float sent = 0.0F;     ///< the value last handed to the engine (audio thread and prepare only)
+    float planned = 0.0F;  ///< the value at the last prepare that read it (under the timer's lock)
   };
   /// A block's channels; null: the host gave none.
   struct Channels {
@@ -242,7 +314,8 @@ class EngineProcessor : public juce::AudioProcessor {
     explicit Watch(EngineProcessor& p) noexcept : owner(&p) {}
     /// JUCE's, on the message thread: watch(), if the instance is still there and wants it.
     void timerCallback() override;
-    std::mutex mutex;        ///< held by a callback, and by the instance as it starts, stops or lets go
+    /// Held by a callback, and by the instance as it prepares, stops or lets go. A callback may prepare.
+    std::recursive_mutex mutex;
     EngineProcessor* owner;  ///< null: the instance has gone
   };
   /// No main audio input: input bus 0, when there is one, is the sidechain, so JUCE's VST3
@@ -258,14 +331,15 @@ class EngineProcessor : public juce::AudioProcessor {
   [[nodiscard]] static float plain_value(const HostParam& h) noexcept;
   /// Every parameter that is not what the engine was last told, to the engine.
   void push_changed_params() noexcept;
+  /// What a hand has played in the window since the last block, to the engine.
+  void push_hand_notes() noexcept;
   /// One call of the engine, samples [from, to) of the host's block, with the participants the pool gives it.
   void render(const Channels& io, int from, int to) noexcept;
   /// watch_threads(), the timer's lock held.
   bool watch();
-  /// The file of the thread settings: the user's, or set_settings_file()'s.
-  [[nodiscard]] juce::File settings_path() const;
-  /// The text of one of the environment's variables (`what`: "_THREADS"), empty for none.
-  [[nodiscard]] std::string environment(const char* what) const;
+  /// The instance prepared once more, as it was last time, if a parameter that the engine is built from is
+  /// not what it was then. Nothing on a real-time thread, or after a release.
+  void renew_plan();
   /// The thread settings now, from the environment and the file.
   [[nodiscard]] ThreadSettings read_settings() const;
   /// The settings read live (the overview): what this look could not make sense of, for the log.
@@ -282,8 +356,12 @@ class EngineProcessor : public juce::AudioProcessor {
   std::optional<juce::String> odd_text_;  ///< and as it was at the last look, if it could not be read then
   juce::uint32 looked_ms_ = 0;            ///< when that was
   juce::uint32 look_ms_ = kLookMs;        ///< and how long until the next one: set_settings_file()
+  double rate_hz_ = 0.0;                  ///< the last prepare's sample rate; 0: none yet, or released
+  int max_block_ = 0;                     ///< and its longest block
   const PluginInfo info_;                 ///< what the plug-in says of itself
   std::vector<HostParam> host_params_;    ///< filled by the constructor, never resized after
+  HandNotes hand_;                        ///< from the window to the audio thread
+  KeysDown keys_;                         ///< and back
   mutable std::mutex meta_mutex_;         ///< state threads only; the audio thread never takes it
   juce::var meta_;                        ///< the "meta" object of the last loaded state
   Vst3Extensions vst3_extensions_;
@@ -307,13 +385,15 @@ struct EngineStorage {
 /// bind_executor<Wait>(executor) for its jobs (as StubPiano does), and a bind_ahead<Wait>(executor) if it has
 /// work for a second group of threads (Engine::threads_ahead()).
 template <class EngineT>
-class Processor final : private PoolStorage, private EngineStorage<EngineT>, public EngineProcessor {
+class Processor : private PoolStorage, private EngineStorage<EngineT>, public EngineProcessor {
  public:
   /// The pool, the engine and the processor over both, in this order.
   explicit Processor(const PluginInfo& plugin_info)
       : PoolStorage{},
         EngineStorage<EngineT>{},
         EngineProcessor(this->stored_engine, this->stored_pool, plugin_info) {}
+  /// The timer first: a callback may be binding the jobs, by the functions below.
+  ~Processor() override { this->end_watch(); }
 
   /// The engine itself, for tests.
   [[nodiscard]] EngineT& concrete_engine() noexcept { return this->stored_engine; }

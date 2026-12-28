@@ -1,16 +1,29 @@
-// BDSM Piano's processor (plugin/common, plugin/piano) through JUCE's AudioProcessor API, with
-// no host: the host parameters against the engine's table (spec map B26), the identity
-// placeholders (B30), the buses (B28), MIDI and parameters reaching the engine facade at
-// their samples (B24), sample rates (B31) and the JSON state with its migrations (B27).
+// -- Tests / The plug-in's processor: BDSM Piano through JUCE's API, with no host ---------------------------
+// OBJECT:    BDSM Piano's processor (plugin/common, plugin/piano) as a host meets it: the host parameters
+//            against the engine's table (spec map B26), the identity placeholders (B30), the buses (B28),
+//            MIDI and parameters reaching the engine facade at their samples (B24), sample rates (B31) and
+//            the JSON state with its migrations (B27).
+// INVARIANT: what a host or a saved project holds on to (the parameters' IDs and their order, the names and
+//            codes, the state's form) is written out here by hand, so that a change of any of it fails a
+//            case; no test reads the settings of whoever runs it (plugin_test_util.hpp).
+// ENFORCED:  test (these cases), on macOS, on Linux and under RealtimeSanitizer, over whichever engine the
+//            build put into the plug-in.
+// SEE:       engine_processor.hpp, piano_plugin.hpp and state.hpp (what is tested here); test_plugin_pool.cpp
+//            (its threads); test_plugin_grand.cpp (the whole piano and its soundboards, in every build).
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -42,11 +55,37 @@ constexpr int kBlock = 256;
 constexpr bool kStub = std::is_same_v<bdsm::plugin::piano::PianoEngine, bdsm::engine::StubPiano>;
 
 // Never rename, reorder or remove one (params.hpp): hosts store these with every project.
-constexpr std::array<std::string_view, 14> kHostIds{
-    "output_gain_db",        "touch_gamma",          "hammer_speed_min_mps", "hammer_speed_max_mps",
-    "damper_strength_scale", "damper_ramp_min_s",    "damper_ramp_max_s",    "half_pedal_bite",
-    "half_pedal_width",      "una_corda_felt_scale", "sostenuto_mode",       "case_noise_level_db",
-    "high_band_level_db",    "sidechain_monitor"};
+constexpr std::array<std::string_view, 31> kHostIds{"output_gain_db",
+                                                    "touch_gamma",
+                                                    "hammer_speed_min_mps",
+                                                    "hammer_speed_max_mps",
+                                                    "damper_strength_scale",
+                                                    "damper_ramp_min_s",
+                                                    "damper_ramp_max_s",
+                                                    "half_pedal_bite",
+                                                    "half_pedal_width",
+                                                    "una_corda_felt_scale",
+                                                    "sostenuto_mode",
+                                                    "case_noise_level_db",
+                                                    "high_band_level_db",
+                                                    "sidechain_monitor",
+                                                    "soundboard",
+                                                    "mic_a1_level_db",
+                                                    "mic_a1_pan",
+                                                    "mic_a1_trim_ms",
+                                                    "mic_a1_mute",
+                                                    "mic_a2_level_db",
+                                                    "mic_a2_pan",
+                                                    "mic_a2_trim_ms",
+                                                    "mic_a2_mute",
+                                                    "mic_b1_level_db",
+                                                    "mic_b1_pan",
+                                                    "mic_b1_trim_ms",
+                                                    "mic_b1_mute",
+                                                    "mic_b2_level_db",
+                                                    "mic_b2_pan",
+                                                    "mic_b2_trim_ms",
+                                                    "mic_b2_mute"};
 
 constexpr std::uint32_t fourcc(const char (&c)[5]) {
   return (static_cast<std::uint32_t>(static_cast<unsigned char>(c[0])) << 24U) |
@@ -85,7 +124,10 @@ TEST_CASE("BDSM Piano: the host parameters are the table's exposed entries, by s
     CHECK(spec.id == kHostIds[next]);
     CHECK(p->getParameterID() == to_juce(kHostIds[next]));
     CHECK(p == proc->host_param(spec.id));
-    CHECK(p->getVersionHint() == bdsm::engine::piano::kTableVersion);
+    CHECK(p->getVersionHint() == (spec.id == "soundboard"       ? 2
+                                  : spec.id.starts_with("mic_") ? 3
+                                                                : bdsm::engine::piano::kTableVersion));
+    CHECK(p->isAutomatable() == (spec.id != "soundboard"));  // the instrument is built from it
     CHECK(p->getName(64) == to_juce(spec.name));
     CHECK(p->getLabel() == to_juce(spec.unit));
     const juce::NormalisableRange<float>& range = p->getNormalisableRange();
@@ -115,6 +157,23 @@ TEST_CASE("BDSM Piano: the host parameters are the table's exposed entries, by s
     ++next;
   }
   CHECK(next == kHostIds.size());
+}
+
+TEST_CASE("BDSM Piano: a host writes a value with the digits it needs", "[plugin][B26]") {
+  // JUCE's own text of a value without a step has seven decimal places.
+  const auto p = make_piano();
+  for (juce::AudioProcessorParameter* const each : p->getParameters()) {
+    const auto* const f = dynamic_cast<juce::AudioParameterFloat*>(each);
+    if (f == nullptr) continue;
+    const juce::String text = each->getText(each->getValue(), 0);
+    INFO(f->paramID.toStdString() << ": " << text.toStdString());
+    const int places = text.fromFirstOccurrenceOf(".", false, false).length();
+    CHECK(places >= 1);
+    CHECK(places <= 3);
+    // Read back it is the default itself, which has no more places.
+    CHECK(std::abs(text.getFloatValue() - f->get()) < 1e-6F);
+    CHECK(each->getText(each->getValue(), 2).length() <= 2);
+  }
 }
 
 TEST_CASE("BDSM Piano: the identity placeholders are pinned", "[plugin][B30]") {
@@ -358,6 +417,60 @@ TEST_CASE("BDSM Piano: a reset silences what sounds", "[plugin][B24]") {
 }
 
 // Claim: a host that prepares with a block length below zero gets an instance that plays. Method: -1.
+/// A processor that takes its time to choose its plan, and that knows whether it is still there.
+class SlowPlan final : public bdsm::plugin::Processor<bdsm::engine::StubPiano> {
+ public:
+  /// What the test and the plan know of each other. It outlives the processor.
+  struct Shared {
+    std::atomic<bool> slow{false};      ///< the next plan takes its time
+    std::atomic<bool> choosing{false};  ///< it has begun
+    std::atomic<bool> let_go{false};    ///< it may end
+    std::atomic<bool> gone{false};      ///< the processor's own part has been destroyed
+    std::atomic<bool> outlived{
+        false};  ///< which the plan has seen: it was chosen in something that was no more
+  };
+  explicit SlowPlan(Shared& shared) : Processor(bdsm::plugin::piano::info()), shared_(shared) {}
+  ~SlowPlan() override {
+    end_watch();
+    shared_.gone = true;
+  }
+
+ private:
+  std::string choose_plan() override {
+    if (!shared_.slow) return {};
+    shared_.choosing = true;
+    while (!shared_.let_go) std::this_thread::yield();
+    if (shared_.gone) shared_.outlived = true;
+    return {};
+  }
+  Shared& shared_;
+};
+
+// Claim: an instance that goes while the timer's callback prepares it anew, which for a VST3 on Linux is
+// another thread's, waits for that callback to end before anything of it goes.
+TEST_CASE("BDSM Piano: an instance that goes waits for the timer", "[plugin][pool]") {
+  SlowPlan::Shared shared;
+  auto p = std::make_unique<SlowPlan>(shared);
+  p->set_settings_file(juce::File::getSpecialLocation(juce::File::tempDirectory)
+                           .getChildFile("bdsm-tests-without-settings.settings"));
+  p->prepareToPlay(kRate, kBlock);
+  shared.slow = true;
+  set_plain(param(*p, "soundboard"), 1.0F);  // the piano is built from it: the timer's look prepares again
+  std::thread timer([at = p.get()] { (void)at->watch_threads(); });
+  while (!shared.choosing) std::this_thread::yield();
+  bool gone_early = true;
+  std::thread later([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    gone_early = shared.gone;
+    shared.let_go = true;
+  });
+  p.reset();
+  timer.join(), later.join();
+  CHECK_FALSE(gone_early);
+  CHECK(shared.gone);
+  CHECK_FALSE(shared.outlived);
+}
+
 TEST_CASE("BDSM Piano: a prepare with no block length", "[plugin][B31]") {
   const auto proc = make_piano();
   proc->prepareToPlay(kRate, -1);

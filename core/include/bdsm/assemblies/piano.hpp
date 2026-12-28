@@ -590,9 +590,11 @@ class Piano {
   /// once, so that no rounding of a change tells such a piano from one built with that strength.
   ///
   /// In blocks something else tells them apart. The partials by which a string goes while its damper rests on
-  /// it (PianoSpec::own_partials) are made by init(), for the spec's strength alone; under any other the
-  /// damper is computed. That is the same sound to the last digits, but it takes about three times the work
-  /// for such a string. So whoever knows the strength when the piano is built puts it into the spec.
+  /// it (PianoSpec::own_partials) are made by init(), for one strength alone, 1 unless the spec says
+  /// otherwise; under any other the damper is computed. That is the same sound to the last digits, but it
+  /// takes about three times the work for such a string. So whoever knows the strength when the piano is
+  /// built puts it into the spec: into PianoSpec::damper_strength for good, or into own_partials_strength if
+  /// this function is going to set it.
   bool set_damper_strength(double factor) noexcept BDSM_NONBLOCKING {
     if (!ready_ || !(factor <= PianoSpec::kMaxDamperStrength)) return false;
     if (factor == dampers_.strength()) return true;
@@ -1476,9 +1478,12 @@ class Piano {
     } else {
       if (Status s = board_blocks_.init(arena, BridgeSource<T>(board_, g.d)); s != Status::ok) return s;
     }
-    std::span<double> resting;  // the dampers' strengths at rest, by strings
+    // The strengths at which the dampers are to rest, by strings: the product that the driver makes of the
+    // same two numbers (DamperDriver), so that its bits are found again.
+    std::span<double> resting;
     if (spec_.own_partials) resting = arena.alloc<double>(static_cast<std::size_t>(n_strings_));
-    for (std::size_t i = 0; i < resting.size(); ++i) resting[i] = dampers_.full(static_cast<int>(i));
+    for (std::size_t i = 0; i < resting.size(); ++i)
+      resting[i] = spec_.own_partials_strength * dampers_.full(static_cast<int>(i));
     const Status s = blocks_.init(arena, cluster_, board_blocks_, kAwayM, resting);
     if (s != Status::ok) return s == Status::invalid_argument ? Status::ok : s;
     for (int k = 0; k < kKeys; ++k)
