@@ -166,8 +166,9 @@ const char* invalid_key(const PianoSpec& spec, int i, bool lifted) noexcept {
 
 /// The instrument's own numbers: dampers and pedals, the network, the levels.
 const char* invalid_instrument(const PianoSpec& spec) noexcept {
-  if (!(spec.damper_strength >= 0.0 && spec.damper_strength <= PianoSpec::kMaxDamperStrength))
-    return "damper_strength";
+  const auto strength_ok = [](double c) { return c >= 0.0 && c <= PianoSpec::kMaxDamperStrength; };
+  if (!strength_ok(spec.damper_strength)) return "damper_strength";
+  if (!strength_ok(spec.own_partials_strength)) return "own_partials_strength";
   if (!(spec.una_corda_felt_scale > 0.0 && spec.una_corda_felt_scale <= 1.0)) return "una_corda_felt_scale";
   if (spec.fdn && !spec.high_band) return "fdn";  // nothing would drive it
   if (!(spec.pedal_travel_m >= 0.0 && spec.pedal_travel_m <= 1.0)) return "pedal_travel_m";

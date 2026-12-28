@@ -25,6 +25,10 @@
 //
 // The body's K and M are the sums over all triangles: each entry is added where its two unknowns meet.
 //
+// Springs. A spring from a place of the body to something that stands still feels one motion of that place,
+// s = w^T x, and pushes it back with k s. It adds k w w^T to K. The place lies in one triangle, so w reads
+// this triangle's unknowns alone, and no two unknowns meet through a spring that did not meet before.
+//
 // Products. K x is summed triangle by triangle, and no large matrix is needed: C and S are small. A triangle
 // with 20 fields of 28 nodes has a K_e of 313,600 numbers, but a C of 3,600.
 //
@@ -77,15 +81,19 @@ class BodyMatrix {
  public:
   /// unknowns: N. integrals: S, (3, 3, n, n). fields: F of each triangle. numbers: for each triangle in turn,
   /// for each of its fields, for each node, which unknown it is, or -1 if it is held at zero. stiffness and
-  /// mass: C and m of each triangle in turn, row by row.
+  /// mass: C and m of each triangle in turn, row by row. spring_numbers and spring_weights: (springs, r), the
+  /// unknowns that each spring reads and how much of each; those of weight zero are left out. spring_n_m: k.
   BodyMatrix(std::int64_t unknowns, const Array<double>& integrals, const Array<std::int32_t>& fields,
-             const Array<std::int32_t>& numbers, const Array<double>& stiffness, const Array<double>& mass)
+             const Array<std::int32_t>& numbers, const Array<double>& stiffness, const Array<double>& mass,
+             const Array<std::int32_t>& spring_numbers, const Array<double>& spring_weights,
+             const Array<double>& spring_n_m)
       : unknowns_(unknowns),
         integrals_(copied(integrals)),
         fields_(copied(fields)),
         numbers_(copied(numbers)),
         stiffness_(copied(stiffness)),
-        mass_(copied(mass)) {
+        mass_(copied(mass)),
+        spring_n_m_(copied(spring_n_m)) {
     if (integrals.ndim() != 4 || integrals.shape(0) != 3 || integrals.shape(1) != 3 ||
         integrals.shape(2) != integrals.shape(3))
       throw std::invalid_argument("integrals must be (3, 3, n, n)");
@@ -106,6 +114,7 @@ class BodyMatrix {
     for (const int u : numbers_)
       if (u < -1 || u >= unknowns_) throw std::invalid_argument("an unknown out of range");
     find_pattern();
+    take_springs(spring_numbers, spring_weights);
   }
 
   BodyMatrix(const BodyMatrix&) = delete;
@@ -118,10 +127,15 @@ class BodyMatrix {
 #endif
   }
 
-  /// K x for each row x of an array (rows, N). With coefficients: the same with these in place of the C of
-  /// all triangles, in the constructor's order.
+  /// K x for each row x of an array (rows, N), the springs' part with it. With coefficients: the triangles'
+  /// part alone, with these in place of their C, in the constructor's order.
   py::array_t<double> stiffness_times(const Array<double>& x, const py::object& coefficients) const {
-    if (coefficients.is_none()) return times(x, stiffness_.data(), false);
+    if (coefficients.is_none()) {
+      py::array_t<double> out = times(x, stiffness_.data(), false);
+      for (std::size_t r = 0; r < size(out.shape(0)); ++r)
+        add_springs_times(x.data() + r * size(unknowns_), out.mutable_data() + r * size(unknowns_));
+      return out;
+    }
     const auto other = py::cast<Array<double>>(coefficients);
     if (size(other.size()) != stiffness_.size())
       throw std::invalid_argument("as many coefficients as the stiffness has are needed");
@@ -162,6 +176,12 @@ class BodyMatrix {
         }
       }
     }
+    for (std::size_t s = 0; s < spring_n_m_.size(); ++s)
+      for (std::size_t q = spring_at_[s]; q < spring_at_[s + 1]; ++q)
+        for (std::size_t p = q, entry = 0; p < spring_at_[s + 1]; ++p) {
+          entry = entry_of(spring_numbers_[p], spring_numbers_[q], entry);
+          values_[entry] += k * spring_n_m_[s] * spring_weights_[p] * spring_weights_[q];
+        }
 #ifdef __APPLE__
     factor_is_of_these_values_ = false;
 #endif
@@ -281,6 +301,64 @@ class BodyMatrix {
     }
   }
 
+  /// Where the entry of row i and column j lies, i from j on; it is looked for from `from` on. The number of
+  /// all entries if there is none.
+  std::size_t entry_of(std::int32_t i, std::int32_t j, std::size_t from) const {
+    const auto begin = rows_.begin();
+    const auto first = begin + std::max(column_[size(j)], static_cast<long>(from));
+    const auto last = begin + column_[size(j) + 1];
+    const auto at = std::lower_bound(first, last, i);
+    return at == last || *at != i ? rows_.size() : size(at - begin);
+  }
+
+  /// Keeps of each spring the unknowns that it reads, rising, each once, and checks that they meet.
+  void take_springs(const Array<std::int32_t>& numbers, const Array<double>& weights) {
+    const std::size_t springs = spring_n_m_.size();
+    if (numbers.ndim() != 2 || weights.ndim() != 2 || size(numbers.shape(0)) != springs ||
+        size(weights.shape(0)) != springs || numbers.shape(1) != weights.shape(1))
+      throw std::invalid_argument("each spring needs its unknowns, their weights and its stiffness");
+    const std::size_t wide = size(numbers.shape(1));
+    std::vector<std::size_t> order;
+    for (std::size_t s = 0; s < springs; ++s) {
+      const std::int32_t* const number = numbers.data() + s * wide;
+      const double* const weight = weights.data() + s * wide;
+      order.clear();
+      for (std::size_t q = 0; q < wide; ++q) {
+        if (weight[q] == 0.0) continue;
+        if (number[q] < 0 || number[q] >= unknowns_)
+          throw std::invalid_argument("a spring reads an unknown out of range");
+        order.push_back(q);
+      }
+      std::sort(order.begin(), order.end(),
+                [number](std::size_t a, std::size_t b) { return number[a] < number[b]; });
+      const std::size_t first = spring_numbers_.size();
+      for (const std::size_t q : order) {
+        if (spring_numbers_.size() > first && spring_numbers_.back() == number[q]) {
+          spring_weights_.back() += weight[q];
+          continue;
+        }
+        spring_numbers_.push_back(number[q]);
+        spring_weights_.push_back(weight[q]);
+      }
+      spring_at_.push_back(spring_numbers_.size());
+      for (std::size_t q = first; q < spring_numbers_.size(); ++q)
+        for (std::size_t p = q; p < spring_numbers_.size(); ++p)
+          if (entry_of(spring_numbers_[p], spring_numbers_[q], 0) == rows_.size())
+            throw std::invalid_argument("a spring reads unknowns that no triangle holds together");
+    }
+  }
+
+  /// Adds to y what the springs' part of K makes of x.
+  void add_springs_times(const double* x, double* y) const {
+    for (std::size_t s = 0; s < spring_n_m_.size(); ++s) {
+      double motion = 0.0;
+      for (std::size_t q = spring_at_[s]; q < spring_at_[s + 1]; ++q)
+        motion += spring_weights_[q] * x[spring_numbers_[q]];
+      for (std::size_t q = spring_at_[s]; q < spring_at_[s + 1]; ++q)
+        y[spring_numbers_[q]] += spring_n_m_[s] * motion * spring_weights_[q];
+    }
+  }
+
   /// One past the last of a triangle's numbers.
   std::size_t end_of_numbers(std::size_t e) const { return numbers_at_[e] + size(fields_[e]) * size(nodes_); }
 
@@ -374,19 +452,23 @@ class BodyMatrix {
   }
 #endif
 
-  std::int64_t unknowns_;                  ///< N
-  int nodes_ = 0;                          ///< n, of each triangle
-  std::vector<double> integrals_;          ///< S_ab[i, j], a and b first
-  std::vector<std::int32_t> fields_;       ///< F of each triangle
-  std::vector<std::int32_t> numbers_;      ///< the triangles' unknowns, -1 where held at zero
-  std::vector<double> stiffness_;          ///< C of each triangle in turn
-  std::vector<double> mass_;               ///< m of each triangle in turn
-  std::vector<std::size_t> numbers_at_;    ///< where each triangle's begin in numbers_
-  std::vector<std::size_t> stiffness_at_;  ///< and in stiffness_
-  std::vector<std::size_t> mass_at_;       ///< and in mass_
-  std::vector<long> column_;               ///< where each column of the lower triangle begins; N + 1 numbers
-  std::vector<std::int32_t> rows_;         ///< the row of each entry, rising in every column
-  std::vector<double> values_;             ///< the entries of k K + m M; empty before assemble()
+  std::int64_t unknowns_;                     ///< N
+  int nodes_ = 0;                             ///< n, of each triangle
+  std::vector<double> integrals_;             ///< S_ab[i, j], a and b first
+  std::vector<std::int32_t> fields_;          ///< F of each triangle
+  std::vector<std::int32_t> numbers_;         ///< the triangles' unknowns, -1 where held at zero
+  std::vector<double> stiffness_;             ///< C of each triangle in turn
+  std::vector<double> mass_;                  ///< m of each triangle in turn
+  std::vector<double> spring_n_m_;            ///< k of each spring
+  std::vector<std::int32_t> spring_numbers_;  ///< the unknowns that they read, spring after spring
+  std::vector<double> spring_weights_;        ///< and how much of each: w
+  std::vector<std::size_t> spring_at_{0};     ///< where each spring's begin; one more than there are springs
+  std::vector<std::size_t> numbers_at_;       ///< where each triangle's begin in numbers_
+  std::vector<std::size_t> stiffness_at_;     ///< and in stiffness_
+  std::vector<std::size_t> mass_at_;          ///< and in mass_
+  std::vector<long> column_;        ///< where each column of the lower triangle begins; N + 1 numbers
+  std::vector<std::int32_t> rows_;  ///< the row of each entry, rising in every column
+  std::vector<double> values_;      ///< the entries of k K + m M; empty before assemble()
 #ifdef __APPLE__
   SparseOpaqueSymbolicFactorization order_{};  ///< the order of the unknowns, for all factorizations
   SparseOpaqueFactorization_Double factor_{};  ///< L and D of the last one
@@ -402,12 +484,16 @@ PYBIND11_MODULE(bdsmbody, m) {
   m.doc() = "The equations of a body cut into triangles, for bdsmtools.body (offline).";
   py::class_<BodyMatrix> body(m, "BodyMatrix", "Stiffness K and mass M of a body made of flat triangles.");
   body.def(py::init<std::int64_t, const Array<double>&, const Array<std::int32_t>&,
+                    const Array<std::int32_t>&, const Array<double>&, const Array<double>&,
                     const Array<std::int32_t>&, const Array<double>&, const Array<double>&>(),
            py::arg("unknowns"), py::arg("integrals"), py::arg("fields"), py::arg("numbers"),
-           py::arg("stiffness"), py::arg("mass"));
+           py::arg("stiffness"), py::arg("mass"),
+           py::arg("spring_numbers") = py::array_t<std::int32_t>(std::vector<py::ssize_t>{0, 0}),
+           py::arg("spring_weights") = py::array_t<double>(std::vector<py::ssize_t>{0, 0}),
+           py::arg("spring_n_m") = py::array_t<double>(0));
   body.def("stiffness_times", &BodyMatrix::stiffness_times, py::arg("x"),
            py::arg("coefficients") = py::none(),
-           "K x for each row of x; with coefficients, these stand in place of the body's own.");
+           "K x for each row of x; with coefficients, these in place of the triangles' own, and no springs.");
   body.def("mass_times", &BodyMatrix::mass_times, py::arg("x"), "M x for each row of x.");
   body.def("assemble", &BodyMatrix::assemble, py::arg("k"), py::arg("m"),
            "Fills the sparse matrix k K + m M.");

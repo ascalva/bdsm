@@ -45,8 +45,8 @@ if(NOT BDSM_EMBEDDED)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
     src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp)
-  # The piano behind the facade: engine/grand_piano.hpp.
-  target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp)
+  # The piano behind the facade: engine/grand_piano.hpp, and its microphones, engine/grand_microphones.hpp.
+  target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp src/engine/grand_microphones.cpp)
 endif()
 # These four make the tables of a piano in blocks, with 32 digits (la/dd.hpp), when it is built. In a build
 # without any optimization, the sanitizers', that would take half a minute for every whole piano that a test

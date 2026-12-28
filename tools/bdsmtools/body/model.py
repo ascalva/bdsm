@@ -37,6 +37,12 @@ pile's C becomes T^T C T there, and an area element dx dy becomes the determinan
 What is left are integrals of products of the reference triangle's polynomials, and those are known
 (triangle.py). body_matrix.cpp does the sums.
 
+Springs
+-------
+Something outside the body may hold it like a spring: it feels one motion s of one place, a sum of
+the fields there with given weights, and pushes back with k s. It stores 1/2 k s^2, so it is a part
+of K, but not of any wood.
+
 The modes near a frequency
 --------------------------
 The matrices have hundreds of thousands of rows, and only modes in some stretch of frequency are
@@ -76,6 +82,15 @@ class Kind:
     numbers: tuple[int, ...]  # of the fields that move them, the same for all kinds
     stiffness: np.ndarray  # C, (3 F, 3 F)
     mass: np.ndarray  # m, (F, F)
+
+
+@dataclass(frozen=True)
+class Springs:
+    """Springs from places of the body to something that stands still (overview)."""
+
+    places_m: np.ndarray  # (springs, 2)
+    weights: np.ndarray  # (springs, fields): of each field in the motion that a spring feels
+    stiffness_n_m: np.ndarray  # (springs)
 
 
 class _MacSolver:
@@ -126,7 +141,7 @@ class Model:
 
     mesh: the triangles. kinds and kind_of: what there is, and for each triangle which of it.
     held: pairs of a field's number and the nodes at which this field is zero.
-    with_scipy: SciPy's solver even where macOS's is there."""
+    with_scipy: SciPy's solver even where macOS's is there. springs: what holds it from outside."""
 
     def __init__(
         self,
@@ -135,6 +150,7 @@ class Model:
         kind_of: np.ndarray,
         held: Iterable[tuple[int, np.ndarray]] = (),
         with_scipy: bool = False,
+        springs: Springs | None = None,
     ):
         self.mesh, self.kinds, self.kind_of = mesh, list(kinds), np.asarray(kind_of)
         if self.kind_of.shape != (len(mesh.triangles),):
@@ -169,11 +185,24 @@ class Model:
             "stiffness": self._on_triangles([kind.stiffness for kind in self.kinds]),
             "mass": np.concatenate(mass),
         }
+        self._spring_rows: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        if springs is not None:
+            self._spring_rows = self._rows_of(springs)
+            for name, part in zip(("numbers", "weights", "n_m"), self._spring_rows, strict=True):
+                parts[f"spring_{name}"] = part
         self._matrix = bdsmbody.BodyMatrix(self.count, mesh.reference.integrals, **parts)
         together = hashlib.sha256()
         for part in parts.values():
             together.update(part.tobytes())
         self.fingerprint = together.hexdigest()  # the same for the same equations, and only then
+
+    def _rows_of(self, springs: Springs) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Of each spring the unknowns that it reads, how much of each, and its stiffness."""
+        fields = np.flatnonzero(np.any(springs.weights != 0.0, axis=0))
+        rows = [self.rows(springs.places_m, int(field)) for field in fields]
+        weights = [w * springs.weights[:, f, None] for f, (_, w) in zip(fields, rows, strict=True)]
+        numbers = np.hstack([u for u, _ in rows]).astype(np.int32)
+        return numbers, np.hstack(weights), np.asarray(springs.stiffness_n_m, float)
 
     def _on_triangles(self, stiffnesses: Sequence[np.ndarray]) -> np.ndarray:
         """T^T C T times the determinant for every triangle in turn, C by its kind."""
@@ -205,6 +234,14 @@ class Model:
         each kind: such as the shares that hang on one stiffness of one wood (stack.py)."""
         product = self._matrix.stiffness_times(x, self._on_triangles(stiffnesses))
         return np.einsum("ri,ri->r", x, product)
+
+    def spring_energy(self, x: np.ndarray) -> np.ndarray:
+        """x^T K' x for each row of x, where K' is the springs' part of K."""
+        out = np.zeros(len(x))
+        if self._spring_rows is not None:
+            for unknowns, weights, k in zip(*self._spring_rows, strict=True):
+                out += k * (x[:, unknowns] @ weights) ** 2
+        return out
 
     def shift_to(self, shift: float) -> None:
         """Splits K - shift M into its factors, for below() and solve(). shift: a lambda, in
