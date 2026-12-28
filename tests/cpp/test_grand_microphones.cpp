@@ -267,16 +267,18 @@ struct ByHand {
 };
 
 /// An instrument with microphones, in a tuning (null: as its tables are), ready to play its first sample.
+/// With two pools (`now`, and `later` for the board) it can be bound to them, and is not yet.
 std::unique_ptr<GrandPiano> with_microphones(const MicRig& rig = usual_rig(),
                                              const MicBytes& its_files = files(),
                                              GrandPiano::SpecOf its_spec = &few_keys,
-                                             const bdsm::PianoTuning* tuning = nullptr) {
+                                             const bdsm::PianoTuning* tuning = nullptr, RtPool* now = nullptr,
+                                             RtPool* later = nullptr) {
   auto grand = std::make_unique<GrandPiano>(its_spec);
   grand->use_tuning(tuning);
   grand->use_live_board(board());
   grand->use_microphones(its_files.board, its_files.air);
   grand->set_mic_rig(rig);
-  REQUIRE(grand->prepare(kFs, 512) == Status::ok);
+  REQUIRE(grand->prepare(kFs, 512, now, later) == Status::ok);
   REQUIRE(grand->microphones() != nullptr);
   REQUIRE(grand->microphones()->settle() == Status::ok);
   REQUIRE(grand->set_param(pp::output_gain_db, static_cast<float>(kOutputDb)));
@@ -967,11 +969,115 @@ TEST_CASE("grand microphones: their own outputs fade with the mix", "[grand_pian
   for (std::size_t j = 0; j < was.own.size(); ++j) ends(now.own[j], was.own[j]);
 }
 
+/// What came of a piano that was changed while it played (changed_beside_threads).
+struct ChangedLive {
+  Stereo out;                ///< all that was played
+  std::uint64_t strike = 0;  ///< the sample of the two notes at its end
+  bool done = false;         ///< every change was made
+  int failed = 0;            ///< calls that were refused
+};
+
+/// How much is heard of the two notes [samples].
+constexpr std::uint64_t kTwoNotes = kSlow > 1.0 ? 6000 : 20000;
+
+/// `grand`, bound to two pools (`later`: the board's), of which `first` and `second` participants play, the
+/// caller in both, in blocks of 1 to 512 samples. A thread changes the piano into each of the tunings `to`
+/// while it plays, another one makes the tables for a microphone that moves; notes and moves come by chance.
+/// After the last change the microphone goes back to its place, and once everything is at rest two notes are
+/// struck.
+///
+/// At rest: four seconds later everything has rung out. In a sanitizer's debug build, which takes a minute
+/// for a second of this piano, the instrument is reset instead, as soon as the microphone is back.
+///
+/// The watchdog ends with this function, for it is there for the threads. What a case compares afterwards
+/// runs on one thread, without a tick for the watchdog, and takes longer in such a build than one waits.
+ChangedLive changed_beside_threads(GrandPiano& grand, const RtPool& later, int first, int second,
+                                   std::span<const bdsm::PianoTuning* const> to) {
+  constexpr bool kReset = kSlow > 1.0 && !bdsmtest::block_pool::kTsan;
+  constexpr std::size_t kMoved = 2;  // the microphone
+  bdsmtest::Watchdog wd = guard("the threads of a live piano that is changed", later);
+  const TimeBound on(20.0 * kBoundS * kSlow);
+  ChangedLive got;
+
+  // 1. The front end's two threads: one changes the piano, one makes the tables.
+  std::atomic<bool> stop{false}, done{false};
+  std::atomic<int> failed{0};
+  const auto rest = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
+  std::thread changes([&] {
+    for (const bdsm::PianoTuning* const tuning : to) {
+      GrandPiano::Made made;
+      if (GrandPiano::make(grand.order(tuning), made) != Status::ok) ++failed;
+      while (!stop.load() && grand.ask_for(made) != Status::ok) rest();
+      while (!stop.load() && !grand.has_left()) rest();
+      if (stop.load()) return;
+      if (grand.change(made) != Status::ok) ++failed;
+    }
+    done = true;
+  });
+  std::thread tables([&] {
+    std::vector<std::byte> room(grand.microphones()->scratch_bytes() + 64);
+    std::byte* const s = room.data() + (64 - reinterpret_cast<std::uintptr_t>(room.data()) % 64) % 64;
+    while (!stop.load())
+      if (grand.microphones()->work(s) != MicPlacer::Work::done) rest();
+  });
+
+  // 2. The audio thread, which moves the microphone as well. (A front end's message thread would.)
+  std::mt19937 rng(77);
+  std::array<float, 512> l{}, r{};
+  std::uint64_t t = 0;
+  std::uint64_t since = 0;
+  bool changing = true, struck = false;
+  bool home = false;  // since sample `since` the microphone is heard at its place again, by its better table
+  const auto push = [&](std::array<std::uint8_t, 3> m, int offset) {
+    if (!grand.push_midi(m.data(), 3, offset)) ++failed;
+  };
+  while (got.strike == 0 || t < got.strike + kTwoNotes) {
+    if (changing && t > 0 && (done.load() || !on.left())) {
+      changing = false;
+      grand.set_mic_rig(usual_rig());
+      push({0xB0, 123, 0}, 0);
+      if (!kReset) got.strike = (t / 32 + 1) * 32 + 192000;  // at a control tick, as a first sample is
+    }
+    if (kReset && !changing && got.strike == 0) {
+      MicHeard heard;
+      if (grand.microphones()->shown(kMoved, heard))
+        home = heard.best && heard.setting.place == usual_rig().stand[kMoved].at.place, since = t;
+      if (home && t > since + 2000) grand.reset(), got.strike = t;  // the table has faded in
+    }
+    int n = 1 + static_cast<int>(rng() % 512);
+    if (changing && rng() % 4 == 0)
+      push({0x90, static_cast<std::uint8_t>(kNotes[rng() % kNotes.size()]),
+            static_cast<std::uint8_t>(20 + rng() % 40)},
+           static_cast<int>(rng() % static_cast<unsigned>(n)));
+    if (changing && rng() % 16 == 0) {
+      MicRig moved = usual_rig();
+      moved.stand[kMoved].at.place.x += 0.01 * static_cast<double>(rng() % 30);
+      grand.set_mic_rig(moved);
+    }
+    if (got.strike != 0 && !struck && t + static_cast<std::uint64_t>(n) > got.strike) {
+      push({0x90, 60, 70}, static_cast<int>(got.strike - t));
+      push({0x90, 24, 80}, static_cast<int>(got.strike - t));
+      struck = true;
+    }
+    grand.set_participants(1 + static_cast<int>(rng() % static_cast<unsigned>(first)));
+    grand.set_participants_ahead(1 + static_cast<int>(rng() % static_cast<unsigned>(second)));
+    grand.process(l.data(), r.data(), n);
+    got.out.l.insert(got.out.l.end(), l.begin(), l.begin() + n);
+    got.out.r.insert(got.out.r.end(), r.begin(), r.begin() + n);
+    t += static_cast<std::uint64_t>(n);
+    wd.tick();
+  }
+  stop = true;
+  changes.join(), tables.join();
+  got.done = done.load(), got.failed = failed.load();
+  return got;
+}
+
 // Claim: a front end's thread may change the piano while two groups of threads play it and another thread
 // makes tables for a microphone that moves: every piano is played in blocks that are open on both executors,
-// and in the end the instrument is one that was prepared with the last tuning. Method: three changes, notes
-// and moves by chance; then the microphone goes back to its place, and four seconds later, when everything
-// has rung out, two notes sound as on an instrument that has never been changed.
+// and in the end the instrument is one that was prepared with the last tuning. Method:
+// changed_beside_threads, three changes; the two notes at its end sound as on an instrument that has never
+// been changed.
 TEST_CASE("grand microphones: another piano while two groups of threads play",
           "[grand_piano][mics][change][tsan]") {
   using namespace bdsmtest::grand_change;
@@ -983,94 +1089,26 @@ TEST_CASE("grand microphones: another piano while two groups of threads play",
   bool realtime = false;
   REQUIRE(bdsmtest::rt_pool::start_workers(now, first - 1, realtime));
   REQUIRE(bdsmtest::rt_pool::start_workers(later, second - 1, realtime));
-  const std::unique_ptr<GrandPiano> grand = with_microphones();
-  REQUIRE(grand->prepare(kFs, 600, &now, &later) == Status::ok);
+  const std::unique_ptr<GrandPiano> grand =
+      with_microphones(usual_rig(), files(), &few_keys, nullptr, &now, &later);
   REQUIRE(grand->bind_executor<RtPool::Wait>(now) == Status::ok);
   REQUIRE(grand->bind_ahead<RtPool::Wait>(later) == Status::ok);
-  REQUIRE(grand->microphones()->settle() == Status::ok);
-  bdsmtest::Watchdog wd = guard("the threads of a live piano that is changed", later);
-  const TimeBound on(5.0 * kBoundS * kSlow);
-  const std::array<bdsm::PianoTuning, 2> tunings{meantone(415.0), meantone(443.0)};
-
-  // 1. The front end's two threads: one changes the piano three times, one makes the tables.
-  std::atomic<bool> stop{false}, done{false};
-  std::atomic<int> failed{0};
-  const auto rest = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
-  std::thread changes([&] {
-    for (const std::size_t to : {0U, 1U, 0U}) {
-      GrandPiano::Made made;
-      if (GrandPiano::make(grand->order(&tunings[to]), made) != Status::ok) ++failed;
-      while (!stop.load() && grand->ask_for(made) != Status::ok) rest();
-      while (!stop.load() && !grand->has_left()) rest();
-      if (stop.load()) return;
-      if (grand->change(made) != Status::ok) ++failed;
-    }
-    done = true;
-  });
-  std::thread tables([&] {
-    std::vector<std::byte> room(grand->microphones()->scratch_bytes() + 64);
-    std::byte* const s = room.data() + (64 - reinterpret_cast<std::uintptr_t>(room.data()) % 64) % 64;
-    while (!stop.load())
-      if (grand->microphones()->work(s) != MicPlacer::Work::done) rest();
-  });
-
-  // 2. The audio thread, which moves the microphone as well. (A front end's message thread would.)
-  std::mt19937 rng(77);
-  std::array<float, 600> l{}, r{};
-  Stereo out;
-  std::uint64_t t = 0, last = 0, strike = 0;
-  bool struck = false;
-  const auto push = [&](std::array<std::uint8_t, 3> m, int offset) {
-    if (!grand->push_midi(m.data(), 3, offset)) ++failed;
-  };
-  while (last == 0 || t < strike + 20000) {
-    if (last == 0 && t > 0 && (done.load() || !on.left())) {
-      last = t, strike = (t / 32 + 1) * 32 + 192000;
-      grand->set_mic_rig(usual_rig());
-      push({0xB0, 123, 0}, 0);
-    }
-    int n = 1 + static_cast<int>(rng() % 600);
-    if (last == 0 && rng() % 4 == 0)
-      push({0x90, static_cast<std::uint8_t>(kNotes[rng() % kNotes.size()]),
-            static_cast<std::uint8_t>(20 + rng() % 40)},
-           static_cast<int>(rng() % static_cast<unsigned>(n)));
-    if (last == 0 && rng() % 16 == 0) {
-      MicRig moved = usual_rig();
-      moved.stand[2].at.place.x += 0.01 * static_cast<double>(rng() % 30);
-      grand->set_mic_rig(moved);
-    }
-    if (last != 0 && !struck && t + static_cast<std::uint64_t>(n) > strike) {
-      push({0x90, 60, 70}, static_cast<int>(strike - t));
-      push({0x90, 24, 80}, static_cast<int>(strike - t));
-      struck = true;
-    }
-    grand->set_participants(1 + static_cast<int>(rng() % static_cast<unsigned>(first)));
-    grand->set_participants_ahead(1 + static_cast<int>(rng() % static_cast<unsigned>(second)));
-    grand->process(l.data(), r.data(), n);
-    out.l.insert(out.l.end(), l.begin(), l.begin() + n);
-    out.r.insert(out.r.end(), r.begin(), r.begin() + n);
-    t += static_cast<std::uint64_t>(n);
-    wd.tick();
-  }
-  stop = true;
-  changes.join(), tables.join();
-  REQUIRE((done.load() && failed.load() == 0));
-  CHECK(grand->has_tuning(tunings.data()));
+  const bdsm::PianoTuning low = meantone(415.0), high = meantone(443.0);
+  const std::array<const bdsm::PianoTuning*, 3> tunings{&low, &high, &low};
+  const ChangedLive got = changed_beside_threads(*grand, later, first, second, tunings);
+  REQUIRE((got.done && got.failed == 0));
+  CHECK(grand->has_tuning(&low));
   CHECK((grand->refused_blocks() == 0 && grand->refused_blocks_ahead() == 0));
   CHECK(grand->live_piano()->last_job_status() == Status::ok);
 
-  const auto as_prepared = with_microphones();
-  as_prepared->use_tuning(tunings.data());
-  REQUIRE(as_prepared->prepare(kFs, 512) == Status::ok);
-  REQUIRE(as_prepared->microphones()->settle() == Status::ok);
-  const Stereo side{std::vector<float>(20000), std::vector<float>(20000)};
+  const Stereo side{std::vector<float>(kTwoNotes), std::vector<float>(kTwoNotes)};
   const Stereo want = play(
-      *as_prepared, {note_on(0, 60, 70), note_on(0, 24, 80)}, side, [] { return 512; }, [](int /*n*/) {},
+      *in_tuning(&low), {note_on(0, 60, 70), note_on(0, 24, 80)}, side, [] { return 512; }, [](int /*n*/) {},
       [](int /*n*/) {});
-  const Stereo got = part(out, strike, strike + 20000);
-  INFO("the loudest sample " << loudest(want) << ", the largest difference " << apart(got, want));
+  const Stereo heard = part(got.out, got.strike, got.strike + kTwoNotes);
+  INFO("the loudest sample " << loudest(want) << ", the largest difference " << apart(heard, want));
   CHECK(loudest(want) > 1e-3);
-  CHECK(apart(got, want) < 1e-4 * loudest(want));
+  CHECK(apart(heard, want) < 1e-4 * loudest(want));
   REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // without either; the pools may go
 }
 
