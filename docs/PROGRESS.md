@@ -204,9 +204,11 @@ board settle with each other once for 32 samples, by a solution made beforehand 
 - **The documents:** ADR-0021, and its notes in DESIGN.md (T35 is new) and in ADR-0003, 0004, 0012, 0014 and 0017.
 - **Not on `main` yet:** the closed loop (branch `m3/full-piano`). ADR-0021 section 9 has the order, and what has to
   stand before the plug-in offers it.
-- **Numbers:** the paper's times are of the form with the board's tables in single, on a quiet M2 Pro with six threads
-  and four microphones: in music at most 9.4 of the 20.8 µs that a sample lasts, with buffers of 128, none of 50,000
-  late. In double the research's program took 6 to 15% longer. The core is measured again.
+- **Numbers:** in double, on an almost quiet M2 Pro with six threads, four microphones and buffers of 128, the host waits
+  5.5 to 7.1 of the 20.8 µs that a sample lasts, about 9 at the longest in music but for one buffer in 50,000 (16.4), and
+  15.6 at the longest with all 88 keys at once; none was late. Double costs 4 to 6%. Two savings bring more than that, so
+  the piano is 8 to 12% quicker than it was in single the same morning. The tables in double are proved and judged anew:
+  beside the exact step they hold every limit, beside the whole table one is missed by a hair, as before.
 - **Open:** the first blow after the piano has slept comes late, so it has to stay awake as the piano on the small live
   board does (section 7; the entry on PR #142 below); one stall of 37 ms in 80,000 buffers whose cause is not known.
 - **To listen to** (made before the decision, tables in single): `artifacts/fb/listen/for_the_owner/two_live_pianos.m4a`,
