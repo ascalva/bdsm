@@ -252,6 +252,29 @@ TEST_CASE("units in any order, of any length, and blocks of any length give the 
   CHECK(units.back() > 4 * units[2]);
 }
 
+// A piano that goes in blocks has each input's samples side by side. In whatever pieces the forces come, the
+// sound has the same bits: in blocks of 32, as the full piano has them, in shorter ones, in whole ticks, and
+// in pieces of any length with single samples and silence in between, as when a piano falls asleep or wakes
+// in the middle of a tick. Once with strings' ends and once without, since the points alone take another way
+// through the first step.
+TEST_CASE("forces come one sample at a time or in blocks", "[mic_filters]") {
+  for (const bool ends : {true, false}) {
+    CAPTURE(ends);
+    const Bridges b(ends);
+    Filters f(b, 1, 3);
+    f.use(response(f.plan, 61), 0, 2.0, 0);
+    f.play(Pushes(b, 64, 1, 62));  // the table comes in, and after clear() it is there from the start
+    const Pushes pushes(b, 250 * 64, 400, 63);
+    f.filters.clear();
+    const auto single = f.play(pushes);
+    for (const int block : {32, 8, 64, 0}) {
+      CAPTURE(block);
+      f.filters.clear();
+      CHECK((f.play_blocks(pushes, block, 64) == single));
+    }
+  }
+}
+
 // Whatever length is asked for from 20 us down to 2, the filters find a cut whose units are no longer, by
 // their own estimates. How right these are only a clock can say (bench_microphones.cpp).
 TEST_CASE("no unit is meant to be longer than was asked for", "[mic_filters]") {
