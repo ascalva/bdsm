@@ -168,6 +168,10 @@ struct PianoSpec {
   /// for some 33 MB more, and half a second when the piano is built. Off: its damper is computed, to compare
   /// the two.
   bool own_partials = true;
+  /// The strength of the dampers that they are made for, a factor as Piano::set_damper_strength() takes it.
+  /// 1 is the strength described here; whoever is going to turn the dampers before the first note says so in
+  /// this number, since under any other strength the damper is computed.
+  double own_partials_strength = 1.0;
   /// On a live board in blocks: how many blocks of four samples ahead of the strings the passes over its
   /// modes are made, 0 to 2. It is part of the output's last digits. On one thread 0 is the least work; a
   /// group of threads for them needs 1 or 2 (live_ahead.hpp, "How far ahead").
@@ -216,13 +220,13 @@ void set_board_keys(PianoSpec& spec) noexcept;
 void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 
 /// The first field of spec that has no meaning whatever the board, as a short name ("fs", "model", "keys",
-/// "midi_note", "hammer_gap_m", "damper_strength", "una_corda_felt_scale", "control", "dampers", "fdn",
-/// "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain",
-/// "max_participants", "board_ranges", "board_participants", "board_ahead", "sleep_bound_dbfs",
-/// "sleep_hold_s"), or null; `key` (nullable) takes the key's index where the field is one of a key's, else
-/// -1. "model": a number that is no PianoModel. "dampers": a key whose damper no entry of
-/// control.damper_key names, or an entry naming a key present without a damper. What depends on the board or
-/// the sample type (a key's strings and hammer, its segment, the high band, the case) is
+/// "midi_note", "hammer_gap_m", "damper_strength", "own_partials_strength", "una_corda_felt_scale",
+/// "control", "dampers", "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa",
+/// "output_gain", "max_participants", "board_ranges", "board_participants", "board_ahead",
+/// "sleep_bound_dbfs", "sleep_hold_s"), or null; `key` (nullable) takes the key's index where the field is
+/// one of a key's, else -1. "model": a number that is no PianoModel. "dampers": a key whose damper no entry
+/// of control.damper_key names, or an entry naming a key present without a damper. What depends on the board
+/// or the sample type (a key's strings and hammer, its segment, the high band, the case) is
 /// Piano::invalid_field's to refuse, which asks this first. Plan time.
 [[nodiscard]] const char* invalid_field(const PianoSpec& spec, int* key = nullptr) noexcept;
 

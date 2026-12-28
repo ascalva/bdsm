@@ -607,7 +607,8 @@ class Instance {
     fs_ = fs;
     const auto here = reinterpret_cast<const void*>(&in_this_binary);
     in_full = pool.prepare(
-        PrepareInfo{fs, max_block, offline, here, "BDSM test", engine->threads_ahead()},
+        PrepareInfo{fs, max_block, offline, here, "BDSM test", engine->threads_ahead(),
+                    engine->threads_needed()},
         [this] {
           ++reads;
           return settings;
@@ -1778,7 +1779,7 @@ TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
       "called from another kind of thread than its pool is for: one thread until the next prepare (1 so "
       "far); "
       "the host turned to a render to a file, or back, without a prepare: one thread until the next prepare; "
-      "waited too long for a worker: one thread for a while (2 so far); "
+      "waited too long for a worker: fewer threads for a while (2 so far); "
       "workers came late: one thread fewer for a while (1 so far)");
   b = a;
   b.too_late = 3;
@@ -1803,7 +1804,7 @@ TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   c.prepares = 2;             // the counts of a span begin again
   c.turned = c.lowered = 0;
   c.stalls = 1;
-  CHECK(news(b, c) == "waited too long for a worker: one thread for a while (1 so far)");
+  CHECK(news(b, c) == "waited too long for a worker: fewer threads for a while (1 so far)");
   // A test mode: its name and its own count, whatever became of it; nothing follows from a rule.
   PoolReport t;
   t.prepares = 1;
@@ -1852,6 +1853,8 @@ class HoldEngine final : public Engine {
   std::atomic<double> unit_s{20e-6};    ///< a unit's length on the caller
   std::atomic<double> worker_s{20e-6};  ///< and on a worker
   std::atomic<bool> light{false};       ///< under a ceiling it asks for one participant, its units nothing
+  int needed = 1;                       ///< threads_needed(), for the next prepare
+  [[nodiscard]] int threads_needed() const noexcept override { return needed; }
 
  private:
   struct Unit {
@@ -1963,6 +1966,51 @@ TEST_CASE("worker pool: a stall lowers the count for a while, and in a test mode
     INFO(blocks << " blocks after the stall");
     CHECK((blocks <= 70 || r.stalls > 1 || r.lowered > 0));  // or a busy machine held the worker up again
   }
+}
+
+// Claim: an instrument that cannot keep up with fewer than two participants keeps two whichever rule acts,
+// after a stall and under a cap that has been lowered twice; when the reason has passed all three come back.
+// Method: three participants asked for; units of 5 ms on the workers until a stall is counted; then, freshly
+// prepared, worker 1 held away until the adaptive cap has gone down twice.
+TEST_CASE("worker pool: the rules leave an instrument the threads it needs",
+          "[worker_pool][realtime][tsan]") {
+  if (!realtime_granted()) SKIP("the system gives this process no real-time class");
+  if (up_to(3) < 3) SKIP("too few performance cores for three participants");
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no stamps");
+  Held away;
+  Instance<HoldEngine> x;
+  const LetGo at_the_end{away};
+  x.settings = threads(3);
+  x.engine->needed = 2;
+  AudioThread host(ThreadClass::realtime);
+  bdsmtest::Watchdog wd = watch("threads that are needed", x);
+  x.pool.realtime().set_observer(&away);
+  const auto one = [&] { x.block(256); };
+  const auto begin = [&] {
+    x.prepare(256);
+    host.run(one);
+    REQUIRE(x.pool.poll());
+    wd.tick();
+  };
+  int participants = 0;
+  begin();
+  x.engine->worker_s = 5e-3 * kSlow;
+  for (const TimeBound on(kPatienceS); x.pool.report().stalls == 0 && on.left(); wd.tick()) host.run(one);
+  REQUIRE(x.pool.report().stalls > 0);
+  x.engine->worker_s = 20e-6;
+  host.run([&] { participants = x.blocks(5, 256); });
+  CHECK(participants == 2);
+  CHECK(settled(x, host, 1, 3, 256) == 3);
+
+  begin();
+  x.engine->unit_s = 60e-6;
+  away.hold = true;
+  for (const TimeBound on(kPatienceS); x.pool.report().lowered < 2 && on.left(); wd.tick()) host.run(one);
+  REQUIRE(x.pool.report().lowered >= 2);
+  host.run([&] { participants = x.blocks(5, 256); });
+  CHECK(participants == 2);
+  away.hold = false;
+  CHECK(settled(x, host, 1, 3, 256) == 3);
 }
 
 // Claim: a worker that comes late to a block is counted; one that stays away from eight in a row costs the
@@ -2509,7 +2557,9 @@ TEST_CASE("worker pool: the workgroups' numbers in the report", "[worker_pool][r
 // already; and the engine's own blocks are as without it. Method: an instrument that asks for every
 // participant or for one: light blocks 1 ms apart, a loud one, light ones for 0.8 s, both ways; then light
 // ones from an ordinary thread, light ones under a count of two, which wake a worker each, and light ones in
-// a real workgroup.
+// a real workgroup. (A busy machine may bring too few of the empty blocks in a round, or their worker too
+// late to be in them. So the round of a loud block and 0.8 s of light ones is played again until one had
+// them, with an end; what must never happen is looked for in every round.)
 TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
           "[worker_pool][realtime][tsan]") {
   STATIC_REQUIRE(bdsm::plugin::kWarmEveryS == 0.0);
@@ -2554,32 +2604,45 @@ TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
     };
     host.run([&] { light(0.2); });
     CHECK(x.pool.report().wakes == 0);  // nothing shared yet
-    for (const TimeBound joined(kPatienceS); joined.left();) {
-      x.engine->light = false;
-      host.run([&] {
-        loud_begins = Clock::now();
-        x.block();
-        loud_ended = Clock::now();
-      });
-      x.engine->light = true;
-      if (x.pool.realtime().last_block().joined > 0) break;
+    // Rounds of a loud block, whose workers come, and light ones: one if the interval is left to cool, else
+    // as many as it takes until one has had the empty blocks that the time allows, and their worker in time.
+    bool seen = false;
+    int rounds = 0;
+    for (const TimeBound warm(kPatienceS); !seen && (rounds == 0 || warm.left()); ++rounds) {
+      for (const TimeBound joined(kPatienceS); joined.left();) {
+        x.engine->light = false;
+        host.run([&] {
+          loud_begins = Clock::now();
+          x.block();
+          loud_ended = Clock::now();
+        });
+        x.engine->light = true;
+        if (x.pool.realtime().last_block().joined > 0) break;
+      }
+      const PoolReport before = x.pool.report();
+      played = 0;
+      first_s = 100.0;
+      last_s = 0.0;
+      host.run([&] { light(0.8); });
+      wd.tick();
+      const PoolReport after = x.pool.report();
+      const std::uint64_t wakes = after.wakes - before.wakes;
+      const std::uint64_t starts = after.groups.started - before.groups.started;
+      INFO("round " << rounds << ": " << played << " blocks, " << wakes << " wakes, " << starts
+                    << " starts, the first after " << first_s << " s, the last after " << last_s << " s");
+      if (!on) {
+        CHECK((wakes == 0 && starts == 0));
+        seen = true;
+      } else {
+        CHECK(static_cast<double>(wakes) <= kForS / kEveryS + 1.0);
+        if (wakes > 0) CHECK((first_s > kEveryS && last_s < kForS));
+        seen = wakes >= 3 && starts >= 2;
+      }
+      CHECK(
+          (after.blocks - before.blocks == static_cast<std::uint64_t>(played) && after.full == before.full));
     }
-    const PoolReport before = x.pool.report();
-    played = 0;
-    host.run([&] { light(0.8); });
-    const PoolReport after = x.pool.report();
-    const std::uint64_t wakes = after.wakes - before.wakes;
-    const std::uint64_t starts = after.groups.started - before.groups.started;
-    INFO(played << " blocks, " << wakes << " wakes, " << starts << " starts, the first after " << first_s
-                << " s, the last after " << last_s << " s");
-    if (!on) {
-      CHECK((wakes == 0 && starts == 0));
-    } else {
-      CHECK(static_cast<double>(wakes) <= kForS / kEveryS + 1.0);
-      CHECK((first_s > kEveryS && last_s < kForS));
-      if (played > 400) CHECK((wakes >= 3 && starts >= 2));  // else a machine too busy to say
-    }
-    CHECK((after.blocks - before.blocks == static_cast<std::uint64_t>(played) && after.full == before.full));
+    INFO(rounds << " rounds of light blocks");
+    CHECK(seen);
     // The wrong caller, just after a loud block of the right one.
     x.engine->light = false;
     host.run([&] { x.block(); });
