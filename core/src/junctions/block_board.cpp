@@ -835,9 +835,9 @@ void BlockBoard::from_spectrum(const double* spectrum, double* points) const noe
 
 /// One frequency, all points: the pushes are laid side by side, multiplied, and laid back group by group.
 void BlockBoard::solve(int bin) noexcept BDSM_NONBLOCKING {
-  // A board with a table has points, so this never happens. It lets the compiler see that x is filled.
-  if (eights_ < 1) return;
-  alignas(kCacheLine) double x[2][LoopTable::kMostPoints];
+  // Every number that is read is written below, for a board has points. GCC 14 cannot know that and warns, so
+  // x begins at zero, which takes less than a thousandth of the block's work.
+  alignas(kCacheLine) double x[2][LoopTable::kMostPoints] = {};
   alignas(kCacheLine) double y[2][LoopTable::kMostPoints];
   for (int e = 0; e < eights_; ++e) {
     const double* const from = spectrum_of(push_, e) + bin * 2 * kGroup;
