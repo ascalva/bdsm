@@ -1,7 +1,7 @@
 // -- Tests / dampers in blocks: against 32 digits, against the engine's strings, and in the piano ----------
 // OBJECT:    the tests of junctions/block_damper.hpp and resonators/block_touch.hpp: a string under a
-// damper's
-//            felt that takes 8 or 16 samples in one visit, beside the same string sample by sample.
+//            damper's felt that takes 8, 16 or 32 samples in one visit, beside the same string sample by
+//            sample.
 // INVARIANT: the reference is never the code under test: ExactDamped (block_rig.hpp) steps the partials and
 //            finds the pulls one small step after the other with 32 digits, and the engine's strings step
 //            themselves.
@@ -21,7 +21,9 @@
 //   rounding worse than the engine's                              "nearer to the exact step", "the piano's
 //                                                                 dampers in blocks"
 //   a sum whose order depends on the vectors' width               "the same bits at width 1"
+//   a number that a string does not take over from its twin       "a strength taken over from the twin"
 //   the energy, the felt's loss, or the audit                     "an audited block balances"
+//   pulls that somebody else has found, taken in or booked wrong  "pulls from outside"
 
 #include <algorithm>
 #include <array>
@@ -67,6 +69,7 @@ using blockrig::largest;
 using blockrig::Sixteen;
 using blockrig::state_error;
 using blockrig::strike;
+using blockrig::ThirtyTwo;
 
 constexpr double kT = 1.0 / kFs;
 
@@ -128,7 +131,7 @@ double off_by(const ExactDamped& exact, const S& s) {
 // every small step and the state at every block's end against the step in 32 digits. The pulls are as large
 // as the felt is strong, so they are compared with the largest of the run.
 TEMPLATE_TEST_CASE("dampers in blocks: a damped block is the string's own small steps", "[blocks][damper]",
-                   Eight, Sixteen) {
+                   Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(5);
   double worst_push = 0.0, worst_pull = 0.0, worst_state = 0.0;
@@ -195,7 +198,7 @@ TEMPLATE_TEST_CASE("dampers in blocks: a damped block is the string's own small 
 // Method: a pedal that lifts the damper, holds it half-way and drops it, a new strength every 32 samples,
 // among them 0; blocks against the step in 32 digits. In between the string goes over to a free string's
 // table and back while the damper is lifted, as it would in the piano.
-TEMPLATE_TEST_CASE("dampers in blocks: a felt that moves", "[blocks][damper]", Eight, Sixteen) {
+TEMPLATE_TEST_CASE("dampers in blocks: a felt that moves", "[blocks][damper]", Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(17);
   const std::vector<double> pedal = {1.0, 0.7, 0.3, 0.05, 0.0, 0.0, 0.0, 0.02, 0.1, 0.1, 0.1, 0.6, 1.0, 1.0};
@@ -264,16 +267,17 @@ TEMPLATE_TEST_CASE("dampers in blocks: a felt that moves", "[blocks][damper]", E
 }
 
 // Claim (ADR-0003's accuracy gate, on single strings): blocks are no further from the exact step than the
-// engine's own string under its dashpot, over 1 ms, 20 ms and a tenth of a second. Method: strings at the
+// engine's own string under its dashpot, over 1 ms (64 samples in blocks of 32), 20 ms and a tenth of a
+// second. Method: strings at the
 // host's rate, whose CBString runs by itself over the same bridge; 40 starts; the errors of the pushes and of
 // the last state, each against 32 digits, and the mean of their ratio. (Strings in small steps: the whole
 // piano, below.)
 TEMPLATE_TEST_CASE("dampers in blocks: nearer to the exact step than the engine's string", "[blocks][gate]",
-                   Eight, Sixteen) {
+                   Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(11);
   const int starts = kFull ? 40 : 4;
-  for (const int samples : {48, 960, kFull ? 4800 : 960}) {
+  for (const int samples : {B == 32 ? 64 : 48, 960, kFull ? 4800 : 960}) {
     double push_ratio = 0.0, state_ratio = 0.0;
     int runs = 0;
     for (int start = 0; start < (samples > 960 ? starts / 5 : starts); ++start) {
@@ -325,6 +329,112 @@ TEMPLATE_TEST_CASE("dampers in blocks: nearer to the exact step than the engine'
     CHECK(push_ratio <= 1.1);
     CHECK(state_ratio <= 1.1);
   }
+}
+
+// Claim: pulls that somebody else has found go into the string as they are, by the tail and by the audit's
+// walk, which finds what they took from the pull and the speed of its point: more than 0 for a felt's own,
+// and less for one that pushes the string along; the string's own pulls handed back to it leave the state
+// that it finds by itself, to the bit. It makes no difference in which order the pulls stand in memory, nor
+// that the felt gets its strength for the next block before this one is over. Method: strings of kStrings,
+// 12 blocks over a moving bridge, by turns with pulls that go half as far again beside the felt's, with pulls
+// of any sign, and with the felt's own, in three orders and every other time with another strength in
+// between; the state against the step in 32 digits under the same pulls; the balance of every sample.
+TEMPLATE_TEST_CASE("dampers in blocks: pulls from outside", "[blocks][damper][energy]", Eight, Sixteen,
+                   ThirtyTwo) {
+  constexpr int B = TestType::B;
+  std::mt19937_64 rng(53);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  double worst_state = 0.0, worst_balance = 0.0, worst_loss = 0.0, least = 0.0;
+  int differ = 0;
+  for (const Which& which : kStrings) {
+    const KeyString key(which.note, which.points, which.steps);
+    INFO("note " << which.note << ", " << which.points << " points, " << key.steps << " small steps");
+    const double w = 0.7;
+    Damped<B> blocks(key, w), beside(key, w);
+    BlockDampedString<B>& s = blocks.string;
+    BlockDampedString<B>& twin = beside.string;
+    REQUIRE(s.set_strength(key.full) == Status::ok);
+    REQUIRE(twin.set_strength(key.full) == Status::ok);
+    ExactDamped exact(key.string, key.steps, w);
+    double speed = begin(rng, key, s, exact);
+    double u_b = 1e-6, v_b = w * speed;  // the end's place and speed
+    const std::vector<double> d = bridge_moves(rng, 12 * B);
+    const auto points = static_cast<std::size_t>(which.points);
+    const int F = B * key.steps;
+    const auto all = static_cast<std::size_t>(F);
+    // Where the pulls stand: the points of a small step beside each other; a point's small steps beside each
+    // other; and those with a gap, for the string's other direction of motion (pair_damper.hpp).
+    struct Order {
+      std::size_t apart, every;
+    };
+    const std::array<Order, 3> orders{{{1, points}, {all, 1}, {2 * all, 2}}};
+    for (int k = 0; k < 12; ++k) {
+      const double* moves = &d[static_cast<std::size_t>(k * B)];
+      double pushes[B] = {};
+      twin.copy_state(s);
+      s.head(speed, pushes), twin.head(speed, pushes);
+      // 1. The pulls.
+      s.settle(moves);
+      const double own = s.lost();
+      double most = 0.0;
+      for (int p = 0; p < which.points; ++p)
+        for (int i = 0; i < F; ++i) most = std::max(most, std::fabs(s.pull(p, i)));
+      const Order order = orders[static_cast<std::size_t>(k / 3 % 3)];
+      const auto place = [order](std::size_t p, int i) {
+        return p * order.apart + static_cast<std::size_t>(i) * order.every;
+      };
+      std::vector<double> e(2 * points * all, std::numeric_limits<double>::quiet_NaN());
+      for (int p = 0; p < which.points; ++p)
+        for (int i = 0; i < F; ++i)
+          e[place(static_cast<std::size_t>(p), i)] = k % 3 == 0   ? s.pull(p, i) * (1.0 + 0.5 * u(rng))
+                                                     : k % 3 == 1 ? most * u(rng)
+                                                                  : s.pull(p, i);
+      s.settle_as(e.data(), order.apart, order.every);
+      CHECK(s.lost() == 0.0);
+      CHECK(s.pull(which.points - 1, F - 1) == e[place(points - 1, F - 1)]);
+      if (k % 2 == 1) REQUIRE(s.set_strength(0.3 * key.full) == Status::ok);
+      // 2. The block, and the step in 32 digits under the same pulls.
+      bdsm::BlockAudit<B> audit;
+      s.audited_tail(moves, u_b, v_b, audit);
+      double felt = 0.0;
+      for (int m = 0; m < B; ++m) {
+        ExactDamped::Pulls now{};
+        for (int j = 0; j < key.steps; ++j)
+          for (std::size_t p = 0; p < points; ++p)
+            now[p][static_cast<std::size_t>(j)] = e[place(p, key.steps * m + j)];
+        (void)exact.step_under(moves[m], now);
+        const auto i = static_cast<std::size_t>(m);
+        const double work = kT * audit.reaction[i] * audit.end_speed[i];
+        const double lost = audit.dissipated[i] + audit.felt[i];
+        const double scale = audit.energy[i] + audit.energy[i + 1] + std::fabs(work) + audit.dissipated[i] +
+                             std::fabs(audit.felt[i]);
+        worst_balance =
+            std::max(worst_balance, std::fabs(audit.energy[i + 1] - audit.energy[i] - work + lost) / scale);
+        least = std::min(least, audit.felt[i] / scale);
+        felt += audit.felt[i];
+        u_b += 0.5 * kT * (2.0 * v_b + w * moves[m]), v_b += w * moves[m];
+      }
+      speed = exact.speed.hi;
+      worst_state = std::max({worst_state, off_by(exact, s), audit.apart});
+      REQUIRE(s.set_strength(key.full) == Status::ok);
+      // 3. The string's own pulls, handed back: the state that it finds by itself, and the felt's loss.
+      if (k % 3 != 2) continue;
+      twin.tail(moves);
+      for (int n = 0; n < s.partials(); ++n)
+        differ += s.position(n) == twin.position(n) && s.velocity(n) == twin.velocity(n) ? 0 : 1;
+      worst_loss = std::max(worst_loss, std::fabs(felt - own) / own);
+    }
+  }
+  std::printf(
+      "[blocks] B = %d, pulls from outside: states off by %.1e, balance to %.1e, a felt's own loss to %.1e; "
+      "a "
+      "pull gives up to %.0e of what is there\n",
+      B, worst_state, worst_balance, worst_loss, -least);
+  CHECK(worst_state < 1e-13);
+  CHECK(worst_balance < 1e-13);
+  CHECK(worst_loss < 1e-11);
+  CHECK(differ == 0);
+  CHECK(least < 0.0);
 }
 
 // ===========================================================================================================
@@ -492,7 +602,8 @@ TEST_CASE("dampers in blocks: the piano's dampers in blocks", "[blocks][damper][
 // chunk stay at rest. Method: the same strings twice, at the build's own width and at width 1, which is plain
 // scalar code, through 40 blocks with a felt that moves at every tick: answers, pushes, pulls and tables
 // compared bit by bit.
-TEMPLATE_TEST_CASE("dampers in blocks: the same bits at width 1", "[blocks][damper]", Eight, Sixteen) {
+TEMPLATE_TEST_CASE("dampers in blocks: the same bits at width 1", "[blocks][damper]", Eight, Sixteen,
+                   ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(31);
   int differ = 0, inert = 0, moving = 0;
@@ -532,8 +643,53 @@ TEMPLATE_TEST_CASE("dampers in blocks: the same bits at width 1", "[blocks][damp
   CHECK(moving == 0);
 }
 
-// Claim: init takes exactly the bytes it says; init, build and set_strength refuse what they cannot work
-// with, and a refused call changes nothing. Method: each refusal by itself.
+// Claim: a string that takes a strength over from its twin (set_strength_as) has the bits of one that has
+// worked it out: its answers, its pushes, its pulls and its state. Method: every string of kStrings three
+// times, struck alike, 40 blocks over a moving bridge under a felt that moves at every other block: one works
+// each strength out, one takes it over from the first, which has a block open by then, and one from the
+// second, so that a number which is not passed on would show.
+TEST_CASE("dampers in blocks: a strength taken over from the twin", "[blocks][damper]") {
+  constexpr int B = 16;
+  std::mt19937_64 rng(43);
+  int differ = 0;
+  for (const Which& which : kStrings) {
+    const KeyString key(which.note, which.points, which.steps);
+    Damped<B> worked_out(key, 0.9), taken_over(key, 0.9), once_more(key, 0.9);
+    const std::array<BlockDampedString<B>*, 3> string = {&worked_out.string, &taken_over.string,
+                                                         &once_more.string};
+    ExactDamped unused(key.string, key.steps, 0.9);
+    double speed = begin(rng, key, *string[0], unused);
+    for (std::size_t i = 1; i < 3; ++i) string[i]->copy_state(*string[0]);
+    const std::vector<double> d = bridge_moves(rng, 40 * B);
+    for (int k = 0; k < 40; ++k) {
+      const double* moves = &d[static_cast<std::size_t>(k * B)];
+      std::array<std::array<double, B>, 3> push{};
+      for (std::size_t i = 0; i < 3; ++i) {
+        if (i == 0)
+          REQUIRE(string[0]->set_strength(key.full * std::fabs(std::cos(0.4 * (k / 2)))) == Status::ok);
+        if (i > 0) REQUIRE(string[i]->set_strength_as(*string[i - 1]) == Status::ok);
+        string[i]->head(speed, push[i].data());
+      }
+      for (std::size_t i = 0; i < 3; ++i) string[i]->tail(moves);
+      for (std::size_t i = 1; i < 3; ++i) {
+        differ += string[i]->strength() == string[0]->strength() ? 0 : 1;
+        differ += string[i]->answers() == string[0]->answers() && push[i] == push[0] ? 0 : 1;
+        for (int p = 0; p < which.points; ++p)
+          for (int j = 0; j < key.steps * B; ++j)
+            differ += string[i]->pull(p, j) == string[0]->pull(p, j) ? 0 : 1;
+        differ += std::memcmp(string[i]->table().data(), string[0]->table().data(),
+                              string[0]->table().size_bytes()) == 0
+                      ? 0
+                      : 1;
+      }
+      for (int m = 0; m < B; ++m) speed += moves[m];
+    }
+  }
+  CHECK(differ == 0);
+}
+
+// Claim: init takes exactly the bytes it says; init, build, set_strength and set_strength_as refuse what they
+// cannot work with, and a refused call changes nothing. Method: each refusal by itself.
 TEST_CASE("dampers in blocks: refusals change nothing, and the memory is exact", "[blocks][damper]") {
   constexpr int B = 16;
   constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -602,6 +758,25 @@ TEST_CASE("dampers in blocks: refusals change nothing, and the memory is exact",
   s.abandon();
   CHECK(s.set_strength(0.7) == Status::ok);
   CHECK(s.answers() == answers);
+
+  // From another string: one of the same sizes that is built, and not while a block is open.
+  Damped<B> longer(KeyString(45, 2, 2), 1.0), one_point(KeyString(60, 1, 2), 1.0),
+      other_steps(KeyString(60, 2, 3), 1.0), twin(KeyString(60, 2, 2), 1.0);
+  bdsm::HeapArena third(bytes);
+  S not_built;
+  REQUIRE(not_built.init(third, partials, 2, 2) == Status::ok);
+  for (const S* const like : {&longer.string, &one_point.string, &other_steps.string, &not_built, &homeless})
+    CHECK(s.set_strength_as(*like) == Status::invalid_argument);
+  CHECK(not_built.set_strength_as(s) == Status::not_ready);
+  REQUIRE(twin.string.set_strength(0.2) == Status::ok);
+  s.head(0.0, pushes);
+  CHECK(s.set_strength_as(twin.string) == Status::not_ready);
+  CHECK(s.strength() == 0.7);
+  CHECK(s.answers() == answers);
+  s.abandon();
+  CHECK(s.set_strength_as(twin.string) == Status::ok);
+  CHECK(s.strength() == 0.2);
+  CHECK(s.answers() == twin.string.answers());
 }
 
 // Claim: a lifted damper leaves the free string: the same answers, and the same pushes and states but for
@@ -636,6 +811,7 @@ TEST_CASE("dampers in blocks: a lifted damper is a free string, nothing allocate
   }
   CHECK(off < 1e-13 * most + 2e-15);
 
+  Damped<B> twin(key, 1.0);
   bdsm::BlockAudit<B> audit;
   double pushes[B] = {}, sum = 0.0;
   bdsmtest::rt::g_allocs = 0;
@@ -646,10 +822,14 @@ TEST_CASE("dampers in blocks: a lifted damper is a free string, nothing allocate
   s.settle(d.data());
   sum += s.lost() + s.energy(0.0, 0.0) + s.pull(1, 3);
   (void)s.set_strength(0.5 * key.full);
+  (void)s.set_strength_as(twin.string);
   s.tail(d.data());
   s.head(speed, pushes);
   s.tail_head(d.data(), speed, pushes);
   s.audited_tail(d.data(), 0.0, 0.0, audit);
+  s.head(speed, pushes);
+  s.settle_as(d.data(), 1, 2);
+  s.tail(d.data());
   s.store_state(key.string, 0.1);
   s.copy_state(free);
   bdsmtest::rt::g_watch = false;
@@ -668,7 +848,7 @@ TEST_CASE("dampers in blocks: a lifted damper is a free string, nothing allocate
 // the same bits as after a plain one; the walked state, and the force on the end, within rounding of the
 // block's.
 TEMPLATE_TEST_CASE("dampers in blocks: an audited block balances and changes no bit",
-                   "[blocks][damper][energy]", Eight, Sixteen) {
+                   "[blocks][damper][energy]", Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(23);
   double worst = 0.0, worst_apart = 0.0, worst_push = 0.0, worst_loss = 0.0, share = 0.0;

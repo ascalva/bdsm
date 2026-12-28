@@ -8,9 +8,9 @@
 //            is the same to the last bit whichever helpers made it.
 // ENFORCED:  test: test_mic_placer.cpp's "the last place counts", "a microphone at rest gets a better table,
 //            and gives way to the hand", "a hand that never stops is followed", "a microphone at rest waits
-//            for a moving one, but not for ever", "every table goes back" and "as loud as the usual one", and
-//            under ThreadSanitizer "helpers, a hand and the audio thread at once"; static: ask() and heard()
-//            are BDSM_NONBLOCKING.
+//            for a moving one, but not for ever", "every table goes back", "a render takes over from helpers
+//            that have left" and "as loud as the usual one", and under ThreadSanitizer "helpers, a hand and
+//            the audio thread at once"; static: ask() and heard() are BDSM_NONBLOCKING.
 // SEE:       mic_builder.hpp (the work, in phases of pieces); mic_filters.hpp (who plays the tables);
 //            mic_level.hpp (the level); rt/newest.hpp (how a new place gets here); ADR-0007 6 and 13.
 //
@@ -133,7 +133,8 @@ class MicPlacer {
   /// other thread uses.
   Work work(std::byte* scratch) noexcept;
   /// For a render: the best table for microphone `mic`, made on this thread, to be heard from sample `from`
-  /// on (MicFilters::hand_over()). False if no table is free or ask() would not have taken the setting.
+  /// on (MicFilters::hand_over()). Not while a helper is in work(); a table that helpers have left half done
+  /// is begun again when they come back. False if no table is free or ask() would not have taken the setting.
   bool make(int mic, const MicSetting& s, std::int64_t from, std::byte* scratch) noexcept;
 
  private:

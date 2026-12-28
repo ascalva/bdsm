@@ -47,7 +47,7 @@
 // allocation, lock, system call or other blocking call. -Wfunction-effects checks the promise at
 // compile time (bdsm_warnings enables it where the compiler has it, and the tests make it an error),
 // and RealtimeSanitizer (the rtsan preset) at run time. BDSM_RESTRICT promises that a pointer is the
-// only way a function reaches what it points to. BDSM_ALWAYS_INLINE, BDSM_NOEXCEPT_INLINE and
+// only way a function reaches what it points to. BDSM_ALWAYS_INLINE, BDSM_KERNEL_LAMBDA and
 // BDSM_NOINLINE fix where a function's machine code lives.
 //
 // Not here: the floating-point rules (fp.hpp: a multiply-add is fused only where the source writes
@@ -178,20 +178,19 @@ inline constexpr std::size_t kSharingGranule = 128;
 #endif
 
 // Inline a small kernel into every caller, or keep one out of line so that every caller runs
-// the same machine code. BDSM_NOEXCEPT_INLINE is the first for a lambda. It stands in the place of its
-// noexcept, `[&](auto n) BDSM_NOEXCEPT_INLINE { ... }`, and is one: clang wants the attribute before
-// that word and GCC behind it. A kernel's step that is a lambda, called for eight partials, is
-// otherwise a function to the compiler, and its registers go through memory.
+// the same machine code. BDSM_KERNEL_LAMBDA is what a lambda inside such a kernel has after its
+// parameters, [&](int i) BDSM_KERNEL_LAMBDA { ... }: inlined like the kernel, noexcept, nonblocking
+// (GCC and clang want the first of these marks in different places).
 #if defined(_MSC_VER) && !defined(__clang__)
 #define BDSM_ALWAYS_INLINE __forceinline
 #define BDSM_NOINLINE __declspec(noinline)
-#define BDSM_NOEXCEPT_INLINE noexcept
+#define BDSM_KERNEL_LAMBDA noexcept
 #else
 #define BDSM_ALWAYS_INLINE [[gnu::always_inline]] inline
 #define BDSM_NOINLINE [[gnu::noinline]]
 #if defined(__clang__)
-#define BDSM_NOEXCEPT_INLINE __attribute__((always_inline)) noexcept
+#define BDSM_KERNEL_LAMBDA __attribute__((always_inline)) noexcept BDSM_NONBLOCKING
 #else
-#define BDSM_NOEXCEPT_INLINE noexcept __attribute__((always_inline))
+#define BDSM_KERNEL_LAMBDA noexcept __attribute__((always_inline))
 #endif
 #endif

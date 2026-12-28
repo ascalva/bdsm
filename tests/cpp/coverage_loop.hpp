@@ -8,8 +8,8 @@
 //            the time out, and the loop ends if its runs do (one that hangs is watchdog.hpp's to end).
 // ENFORCED:  by construction (more()); each user checks its coverage after the loop, so that a loop that gave
 //            up fails its case.
-// SEE:       watchdog.hpp. Used by test_protocol.cpp, test_pool.cpp, test_mutants.cpp, test_cluster_plan.cpp
-//            and t21/test_t21_rt.cpp.
+// SEE:       watchdog.hpp. Used by test_protocol.cpp, test_pool.cpp, test_mutants.cpp, test_cluster_plan.cpp,
+//            test_ahead_job.cpp and t21/test_t21_rt.cpp.
 //
 // On a loaded machine the workers' part can take a while: a worker gets no core for some time, or participant
 // 0 never has to wait for one.

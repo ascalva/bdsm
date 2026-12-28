@@ -156,9 +156,7 @@ tests/embedded/firmware_job.cpp
 tests/embedded/firmware_multi.cpp
 tests/embedded/firmware_smoke.cpp
 
-tests/plugin/plugin_test_util.hpp
 tests/plugin/test_main.cpp
-tests/plugin/test_plugin.cpp
 tests/plugin/vst3_bus_info.cpp
 
 tests/python/test_bdsmcore_bindings.py
@@ -185,7 +183,6 @@ tests/python/test_t9.py
 
 tools/bdsmtools/render/__init__.py
 tools/bdsmtools/render/case_demo.py
-tools/bdsmtools/render/cli.py
 tools/bdsmtools/render/engine.py
 tools/bdsmtools/render/keyboard.py
 tools/bdsmtools/render/ladders.py

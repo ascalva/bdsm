@@ -12,7 +12,7 @@
 """Makes the table with which the engine can play a full soundboard live.
 
     uv run python -m bdsmtools.blocks.make WHOLE.bdsmt [--fs 48000] [--springs key]
-        [--points 16,20,66,74] [--band 1800] [--narrow 300] [--top 16200]
+        [--points 16,20,66,74] [--gap 0.03] [--band 1800] [--narrow 300] [--top 16200]
         [--settings SETTINGS.json] [--scene SCENE.json] [--processes 1] [--unchecked]
 
 It works two minutes on the numbers and two on the limits, proves every mode, which takes a quarter
@@ -32,6 +32,9 @@ whatever was chosen:
 
 - `--points`: those of the bass bridge up and down, across, of the treble bridge up and down,
   across. Together they must be a multiple of 8.
+- `--gap`: what a stretch of bridge without strings counts for at most when these points are spread
+  [m]. Without it, for as much as it is long. A concert grand wants it, whose keys stand up to 88 mm
+  apart at the low end of the long bridge (points.py).
 - `--band` and `--narrow`: how wide the bands and the narrow bands in them are [Hz].
 - `--top`: where the modes end [Hz]. Those above become part of the spring (stepped.py). The whole
   table must go up to 21.6 kHz all the same, for the board that this one is measured by has them.
@@ -154,7 +157,7 @@ def _spec(a: argparse.Namespace) -> Spec:
     """What the options choose: first what the file says, then the options that were given. Raises
     ValueError for what cannot be, before anything is worked out."""
     said = json.loads(a.settings.read_text()) if a.settings else {}
-    given = {"points": a.points, "springs": a.springs, "narrow_hz": a.narrow}
+    given = {"points": a.points, "gap_m": a.gap, "springs": a.springs, "narrow_hz": a.narrow}
     if a.band is not None or a.top is not None:
         if "bands_hz" in said:
             raise ValueError(f"--band and --top make even bands, but {a.settings} has its own")
@@ -175,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fs", type=float, default=48000.0, help="the sample rate [Hz]")
     ap.add_argument("--springs", choices=("key", "row"), help="see overview")
     ap.add_argument("--points", type=_points, help="see overview")
+    ap.add_argument("--gap", type=float, help="what bare bridge counts for at most [m]")
     ap.add_argument("--band", type=float, help="how wide a band is [Hz]")
     ap.add_argument("--narrow", type=float, help="how wide a narrow band is [Hz]")
     ap.add_argument("--top", type=float, help="where the modes end [Hz]")

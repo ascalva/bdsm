@@ -835,45 +835,86 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
   }
 }
 
+namespace {
+
+/// How stiff a string is, as a measurement on a recording says it: B of f_n = n f0 sqrt(1 + B n^2), for a
+/// wound string (a rod) that of the straight line through (f_n / n)^2 = f0^2 (1 + B n^2) over n^2, by least
+/// squares, over its partials 1 to `partials`.
+double measured_inharmonicity(const bdsm::StringPhysics& s, int partials) {
+  if (!s.rod) return bdsm::string_inharmonicity(s);
+  double n_points = 0.0, x1 = 0.0, x2 = 0.0, y1 = 0.0, xy = 0.0;
+  for (int n = 1; n <= partials; ++n) {
+    const double x = n * n, f = bdsm::string_mode_freq(s, n) / n, y = f * f;
+    n_points += 1.0;
+    x1 += x;
+    x2 += x * x;
+    y1 += y;
+    xy += x * y;
+  }
+  const double slope = (n_points * xy - x1 * y1) / (n_points * x2 - x1 * x1);
+  return slope * n_points / (y1 - slope * x1);
+}
+
+/// A string whose length and stiffness are known from elsewhere.
+struct KnownString {
+  int note;
+  double length_m, inharmonicity;
+};
+
+/// What the strings of a whole piano come to.
+struct Scale {
+  int keys[4] = {};     ///< how many keys have 1, 2 and 3 strings
+  int strings = 0;      ///< how many strings there are
+  double pull_n = 0.0;  ///< with what force they pull together
+};
+
+/// Goes through a piano's 88 keys and adds them up. Checks on the way what holds for every piano: the strings
+/// of a key are alike; the copper ends where the bass bridge does; on each bridge a string is shorter than
+/// its neighbor below; and the steel's stress stays between half a GPa and `most_stress_pa`.
+Scale survey(bdsm::PianoModel model, double most_stress_pa) {
+  Scale scale;
+  double last_m = 0.0;
+  for (int note = 21; note <= 108; ++note) {
+    const bdsm::StringKeySpec key = bdsm::default_piano_key(note, 48000.0, model);
+    const bdsm::StringPhysics& s = key.strings[0];
+    INFO("MIDI " << note);
+    REQUIRE(key.unison >= 1);
+    REQUIRE(key.unison <= 3);
+    ++scale.keys[key.unison];
+    scale.strings += key.unison;
+    scale.pull_n += key.unison * s.tension_n;
+    for (const bdsm::StringPhysics& x : key.strings) {
+      CHECK(x.length_m == s.length_m);
+      CHECK(x.tension_n == s.tension_n);
+    }
+    CHECK((s.winding_mass_kg_m > 0.0) == (note < bdsm::first_treble_note(model)));
+    if (note != 21 && note != bdsm::first_treble_note(model)) CHECK(s.length_m < last_m);
+    last_m = s.length_m;
+    const double d = s.core_diameter_m, stress_pa = s.tension_n / (0.25 * bdsmtest::kPi * d * d);
+    INFO("stress " << 1e-9 * stress_pa << " GPa");
+    CHECK(stress_pa > 0.5e9);
+    CHECK(stress_pa < most_stress_pa);
+  }
+  return scale;
+}
+
+}  // namespace
+
 // The default piano has a Steinway B's strings, by its maker's table (piano_tables.cpp names the source).
 // Here they are held against what is known of that piano by other ways: 236 strings that pull with 173.7 kN
 // by the maker's own word, and the stiffness of the strings of one that was recorded (University of Iowa
 // Musical Instrument Samples), which shows in how far its partials are stretched.
 TEST_CASE("the default strings are a Steinway B's: how many, how long, how hard they pull, how stiff",
           "[string_key][tables]") {
-  int keys[4] = {}, strings = 0;
-  double pull_n = 0.0, last_m = 0.0;
-  for (int note = 21; note <= 108; ++note) {
-    const bdsm::StringKeySpec key = bdsm::default_piano_key(note, 48000.0);
-    const bdsm::StringPhysics& s = key.strings[0];
-    INFO("MIDI " << note);
-    REQUIRE(key.unison >= 1);
-    REQUIRE(key.unison <= 3);
-    ++keys[key.unison];
-    strings += key.unison;
-    pull_n += key.unison * s.tension_n;
-    for (const bdsm::StringPhysics& x : key.strings) {  // a key's strings are alike
-      CHECK(x.length_m == s.length_m);
-      CHECK(x.tension_n == s.tension_n);
-    }
-    // The copper ends where the bass bridge does, and on each bridge a string is shorter than its neighbor
-    // below.
-    CHECK((s.winding_mass_kg_m > 0.0) == (note < bdsm::first_treble_note()));
-    if (note != 21 && note != bdsm::first_treble_note()) CHECK(s.length_m < last_m);
-    last_m = s.length_m;
-    // The steel is never near its breaking point, some 2 GPa and more for wires of this size.
-    const double d = s.core_diameter_m, stress_pa = s.tension_n / (0.25 * bdsmtest::kPi * d * d);
-    INFO("stress " << 1e-9 * stress_pa << " GPa");
-    CHECK(stress_pa > 0.5e9);
-    CHECK(stress_pa < 1.3e9);
-  }
+  // The steel is never near its breaking point, some 2 GPa and more for wires of this size.
+  const Scale scale = survey(bdsm::PianoModel::grand_211, 1.3e9);
   CHECK(bdsm::first_treble_note() == 41);
-  CHECK(keys[1] == 8);
-  CHECK(keys[2] == 12);
-  CHECK(keys[3] == 68);
-  CHECK(strings == 236);
-  INFO("all strings pull with " << 1e-3 * pull_n << " kN");
-  CHECK(std::fabs(pull_n / 173.7e3 - 1.0) < 0.01);
+  CHECK(scale.keys[1] == 8);
+  CHECK(scale.keys[2] == 12);
+  CHECK(scale.keys[3] == 68);
+  CHECK(scale.strings == 236);
+  INFO("all strings pull with " << 1e-3 * scale.pull_n << " kN");
+  CHECK(std::fabs(scale.pull_n / 173.7e3 - 1.0) < 0.01);
 
   // Lengths as printed (B3's 679 mm is a misprint), and the measured inharmonicity. The plain strings have it
   // from their wire alone, the wound ones from their wire, their bare ends and the copper that stiffens them:
@@ -881,34 +922,67 @@ TEST_CASE("the default strings are a Steinway B's: how many, how long, how hard 
   // bare wire would give, and the table does not follow it there.) In the top octave the table's strings are
   // up to a fifth stiffer than the recorded ones: a millimetre counts there, and two or three partials are
   // all that can be read.
-  struct Known {
-    int note;
-    double length_m, inharmonicity;
-  };
-  const auto stiffness = [](const bdsm::StringPhysics& s) {
-    if (!s.rod) return bdsm::string_inharmonicity(s);
-    // The straight line through (f_n / n)^2 = f0^2 (1 + B n^2) over n^2, by least squares.
-    double n_points = 0.0, x1 = 0.0, x2 = 0.0, y1 = 0.0, xy = 0.0;
-    for (int n = 1; n <= 30; ++n) {
-      const double x = n * n, f = bdsm::string_mode_freq(s, n) / n, y = f * f;
-      n_points += 1.0;
-      x1 += x;
-      x2 += x * x;
-      y1 += y;
-      xy += x * y;
-    }
-    const double slope = (n_points * xy - x1 * y1) / (n_points * x2 - x1 * x1);
-    return slope * n_points / (y1 - slope * x1);
-  };
-  for (const Known& k :
-       {Known{22, 1.491, 2.784e-4}, Known{28, 1.361, 1.375e-4}, Known{33, 1.231, 1.148e-4},
-        Known{40, 1.027, 1.129e-4}, Known{41, 1.472, 1.484e-4}, Known{48, 1.215, 1.168e-4},
-        Known{59, 0.697, 2.764e-4}, Known{60, 0.657, 3.117e-4}, Known{69, 0.403, 7.318e-4},
-        Known{72, 0.337, 1.088e-3}, Known{84, 0.188, 2.553e-3}, Known{93, 0.114, 5.522e-3}}) {
+  for (const KnownString& k :
+       {KnownString{22, 1.491, 2.784e-4}, KnownString{28, 1.361, 1.375e-4}, KnownString{33, 1.231, 1.148e-4},
+        KnownString{40, 1.027, 1.129e-4}, KnownString{41, 1.472, 1.484e-4}, KnownString{48, 1.215, 1.168e-4},
+        KnownString{59, 0.697, 2.764e-4}, KnownString{60, 0.657, 3.117e-4}, KnownString{69, 0.403, 7.318e-4},
+        KnownString{72, 0.337, 1.088e-3}, KnownString{84, 0.188, 2.553e-3},
+        KnownString{93, 0.114, 5.522e-3}}) {
     const bdsm::StringPhysics s = bdsm::default_piano_key(k.note, 48000.0).strings[0];
-    INFO("MIDI " << k.note << ": B " << stiffness(s) << ", measured " << k.inharmonicity);
+    const double stiffness = measured_inharmonicity(s, 30);
+    INFO("MIDI " << k.note << ": B " << stiffness << ", measured " << k.inharmonicity);
     CHECK(s.length_m == k.length_m);
-    CHECK(std::fabs(stiffness(s) / k.inharmonicity - 1.0) < (k.note == 40 ? 0.18 : 0.06));
+    CHECK(std::fabs(stiffness / k.inharmonicity - 1.0) < (k.note == 40 ? 0.18 : 0.06));
+  }
+}
+
+// The concert grand has the strings of one built in Hamburg, by a technician's table (piano_tables.cpp names
+// it). Here they are held against what is known by other ways: 243 strings, the maker's 202 kN of pull, and
+// the inharmonicity that others measured on four concert grands, of which each number below is the median.
+// The plain strings have it from their wire alone. The wound ones were given a stiffening for it, evened out
+// over the keys, so a single one lies up to a fifth off: the four pianos themselves lie up to that far apart
+// there.
+TEST_CASE("the concert grand's strings: how many, how long, how hard they pull, how stiff",
+          "[string_key][tables]") {
+  constexpr auto kModel = bdsm::PianoModel::grand_274;
+  const Scale scale = survey(kModel, 1.7e9);  // C8's thin wire is pulled hardest, at 1.6 GPa
+  CHECK(bdsm::first_treble_note(kModel) == 41);
+  CHECK(scale.keys[1] == 8);
+  CHECK(scale.keys[2] == 5);
+  CHECK(scale.keys[3] == 75);
+  CHECK(scale.strings == 243);
+  INFO("all strings pull with " << 1e-3 * scale.pull_n << " kN");
+  CHECK(std::fabs(scale.pull_n / 201.8e3 - 1.0) < 0.035);
+
+  for (const KnownString& k :
+       {KnownString{21, 2.026, 1.425e-4}, KnownString{24, 2.000, 8.66e-5}, KnownString{28, 1.933, 7.345e-5},
+        KnownString{33, 1.751, 4.405e-5}, KnownString{36, 1.604, 4.55e-5}, KnownString{40, 1.375, 6.23e-5},
+        KnownString{41, 1.832, 6.575e-5}, KnownString{48, 1.295, 1.076e-4}, KnownString{60, 0.664, 3.21e-4},
+        KnownString{69, 0.407, 7.50e-4}, KnownString{72, 0.350, 9.41e-4}, KnownString{84, 0.183, 2.85e-3}}) {
+    const bdsm::StringPhysics s = bdsm::default_piano_key(k.note, 48000.0, kModel).strings[0];
+    const double stiffness = measured_inharmonicity(s, 40);
+    INFO("MIDI " << k.note << ": B " << stiffness << ", measured " << k.inharmonicity);
+    CHECK(s.length_m == k.length_m);
+    CHECK(std::fabs(stiffness / k.inharmonicity - 1.0) < (s.rod ? 0.21 : 0.06));
+  }
+}
+
+// Both pianos have the same hammers, which strike a string at the same fraction of its length; only the force
+// that a string gets of a felt follows from how many share it. And on both the felt ends before the string.
+TEST_CASE("the two grands have the same hammers", "[string_key][tables]") {
+  for (int note = 21; note <= 108; ++note) {
+    const bdsm::StringKeySpec a = bdsm::default_piano_key(note, 48000.0, bdsm::PianoModel::grand_211);
+    const bdsm::StringKeySpec b = bdsm::default_piano_key(note, 48000.0, bdsm::PianoModel::grand_274);
+    INFO("MIDI " << note);
+    CHECK(a.hammer.strike_position == b.hammer.strike_position);
+    CHECK(a.hammer.mass_kg == b.hammer.mass_kg);
+    CHECK(a.hammer.felt_alpha == b.hammer.felt_alpha);
+    CHECK(a.hammer.felt_lambda_s_m == b.hammer.felt_lambda_s_m);
+    CHECK(a.hammer.width_m == b.hammer.width_m);
+    CHECK(std::fabs(a.unison * a.hammer.felt_force_1mm_n / (b.unison * b.hammer.felt_force_1mm_n) - 1.0) <
+          1e-15);
+    const double to_the_end_m = b.hammer.strike_position * b.strings[0].length_m;
+    CHECK(0.5 * b.hammer.width_m <= 0.75 * to_the_end_m);
   }
 }
 

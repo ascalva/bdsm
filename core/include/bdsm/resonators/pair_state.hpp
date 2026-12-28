@@ -1,7 +1,7 @@
 #pragma once
 // -- Resonators / pair state: a string's motion in both of its directions, side by side ---------------------
-// OBJECT:    where the places and speeds of a string's partials lie when both directions in which it moves, up
-//            and down and across, are kept together; and the way there from the two tables that hold one
+// OBJECT:    where the places and speeds of a string's partials lie when both directions in which it moves,
+//            up and down and across, are kept together; and the way there from the two tables that hold one
 //            direction each, and back.
 // INVARIANT: the state is physical, for each partial and direction a place and a speed as seen from the
 //            string's end, the same numbers as in a table of one direction (BlockPartials), to the last bit;
@@ -18,7 +18,7 @@
 // For that the state lies by itself, apart from the coefficients. Partials come in chunks of eight, as in
 // every table of strings in blocks, and a chunk of the state is 32 numbers:
 //
-//   place 0 up, place 0 across, place 1 up, ... place 7 across,   speed 0 up, speed 0 across, ... speed 7 across
+//   place 0 up, place 0 across, place 1 up, ... place 7 across,   speed 0 up, speed 0 across, ...
 //
 // Not here: the coefficients, and every pass over them.
 

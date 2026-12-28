@@ -1,6 +1,6 @@
 // -- Tests / strings in blocks: against the string's own step, against 32 digits, and in the piano ------
-// OBJECT:    the tests of block_tables.hpp and block_kernels.hpp: a free string that takes 8 or 16 samples
-//            in one visit, beside the same string sample by sample.
+// OBJECT:    the tests of block_tables.hpp and block_kernels.hpp: a free string that takes 8, 16 or 32
+//            samples in one visit, beside the same string sample by sample.
 // INVARIANT: the reference is never the code under test: ExactString (block_rig.hpp) steps the partials one
 //            by one with 32 digits from the bank's own coefficients, and the engine's strings step
 //            themselves.
@@ -80,6 +80,7 @@ using blockrig::sample_notes;
 using blockrig::Sixteen;
 using blockrig::state_error;
 using blockrig::strike;
+using blockrig::ThirtyTwo;
 
 // ===========================================================================================================
 // The strings
@@ -108,7 +109,7 @@ struct Blocks {
 // from a struck state over a moving bridge: the push of every sample and the state at every block's end
 // against the step in 32 digits.
 TEMPLATE_TEST_CASE("strings in blocks: a block is the string's own step taken B times", "[blocks]", Eight,
-                   Sixteen) {
+                   Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(5);
   int most_steps = 0, slow = 0, chunks = 0;
@@ -190,10 +191,10 @@ struct Beside {
 };
 
 // Claim (ADR-0003's accuracy gate, on single strings): blocks are no further from the exact step than the
-// engine's own string, over 1 ms, 20 ms and a tenth of a second, and over a whole second too; whether the
+// engine's own string, over 64 samples, 20 ms and a tenth of a second, and over a second too; whether the
 // bridge moves or stands still. (Over a still one nothing but the state itself is summed, and a rounding that
 // always falls the same way shows; block_kernels.hpp, map_row.) Method: strings at the host's rate, 40
-// starts; the engine's string and both block lengths beside the step in 32 digits; the rule of
+// starts; the engine's string and the three block lengths beside the step in 32 digits; the rule of
 // exact/gate.hpp.
 TEST_CASE("strings in blocks: nearer to the exact step than the engine's string", "[blocks][gate]") {
   using bdsmtest::exact::Result;
@@ -204,10 +205,13 @@ TEST_CASE("strings in blocks: nearer to the exact step than the engine's string"
   Rule rule;
   if (!kFull) rule.starts = rule.most = 4;
   for (const bool still : {false, true}) {
-    Tally eight(rule), sixteen(rule);
-    double long_eight = 0.0, long_sixteen = 0.0;  // the states' ratios over a second, summed over its runs
+    std::array<Tally, 3> tally{Tally(rule), Tally(rule), Tally(rule)};  // one for each length
+    std::array<double, 3> over_a_second{};  // the states' ratios then, summed over its runs
     int long_runs = 0;
-    for (int start = 0; eight.wants_more() || sixteen.wants_more(); ++start) {
+    const auto wants_more = [&tally] {
+      return std::any_of(tally.begin(), tally.end(), [](const Tally& t) { return t.wants_more(); });
+    };
+    for (int start = 0; wants_more(); ++start) {
       const bool second = kFull && start < 6;  // these go on for a second
       const int samples = second ? 48000 : kFull ? 4800 : 960;
       KeyString key(notes[static_cast<std::size_t>(start * 7) % notes.size()]);
@@ -222,6 +226,7 @@ TEST_CASE("strings in blocks: nearer to the exact step than the engine's string"
       }
       Beside<8> b8(engine);
       Beside<16> b16(engine);
+      Beside<32> b32(engine);
       std::vector<double> d = bridge_moves(rng, samples);
       if (still) std::fill(d.begin(), d.end(), 0.0);
       double engine_off = 0.0, loudest = 0.0;
@@ -234,9 +239,9 @@ TEST_CASE("strings in blocks: nearer to the exact step than the engine's string"
         engine.apply(nullptr, move);
         engine_off += std::pow((Dd(push) - y).hi, 2.0);
         loudest = std::max(loudest, std::fabs(y.hi));
-        b8.sample(m, d.data(), y), b16.sample(m, d.data(), y);
+        b8.sample(m, d.data(), y), b16.sample(m, d.data(), y), b32.sample(m, d.data(), y);
 
-        const char* over = m == 47     ? "over 1 ms"
+        const char* over = m == 63     ? "over 64 samples"
                            : m == 959  ? "over 20 ms"
                            : m == 4799 ? "over 100 ms"
                                        : nullptr;
@@ -244,32 +249,34 @@ TEST_CASE("strings in blocks: nearer to the exact step than the engine's string"
         const double engine_state = state_error(
             exact, [&](int n) { return engine.bank().position(n); },
             [&](int n) { return engine.bank().velocity(n); });
+        const std::array<double, 3> states{b8.error(exact), b16.error(exact), b32.error(exact)};
         if (over == nullptr) {
-          long_eight += b8.error(exact) / engine_state, long_sixteen += b16.error(exact) / engine_state;
+          for (std::size_t i = 0; i < 3; ++i) over_a_second[i] += states[i] / engine_state;
           ++long_runs;
           continue;
         }
         const double all = state_error(exact, [](int) { return 0.0; }, [](int) { return 0.0; });
         const double scale = loudest * std::sqrt(m + 1.0);
-        eight.add("the push", over, std::sqrt(engine_off) / scale, std::sqrt(b8.off) / scale);
-        sixteen.add("the push", over, std::sqrt(engine_off) / scale, std::sqrt(b16.off) / scale);
-        eight.add("the state", over, engine_state / all, b8.error(exact) / all);
-        sixteen.add("the state", over, engine_state / all, b16.error(exact) / all);
+        const std::array<double, 3> pushes{b8.off, b16.off, b32.off};
+        for (std::size_t i = 0; i < 3; ++i) {
+          tally[i].add("the push", over, std::sqrt(engine_off) / scale, std::sqrt(pushes[i]) / scale);
+          tally[i].add("the state", over, engine_state / all, states[i] / all);
+        }
       }
-      eight.close_run(0, 0), sixteen.close_run(0, 0);
+      for (Tally& t : tally) t.close_run(0, 0);
     }
-    for (const Tally* t : {&eight, &sixteen}) {
-      const std::string found = t->verdict().text();
-      std::printf("[blocks] B = %d, a bridge that %s, error over the engine's:\n%s", t == &eight ? 8 : 16,
+    for (std::size_t i = 0; i < 3; ++i) {
+      const std::string found = tally[i].verdict().text();
+      std::printf("[blocks] B = %d, a bridge that %s, error over the engine's:\n%s", 8 << i,
                   still ? "stands still" : "moves", found.c_str());
       INFO(found);
-      CHECK((t->result() == Result::passed || (!kFull && t->result() == Result::open)));
+      CHECK((tally[i].result() == Result::passed || (!kFull && tally[i].result() == Result::open)));
     }
     if (long_runs == 0) continue;
-    std::printf("[blocks] the state over a second, %d runs: %.2f in blocks of 8, %.2f in blocks of 16\n",
-                long_runs, long_eight / long_runs, long_sixteen / long_runs);
-    CHECK(long_eight / long_runs <= rule.limit);
-    CHECK(long_sixteen / long_runs <= rule.limit);
+    std::printf("[blocks] the state over a second, %d runs: %.2f in blocks of 8, %.2f of 16, %.2f of 32\n",
+                long_runs, over_a_second[0] / long_runs, over_a_second[1] / long_runs,
+                over_a_second[2] / long_runs);
+    for (const double sum : over_a_second) CHECK(sum / long_runs <= rule.limit);
   }
 }
 
@@ -278,7 +285,7 @@ TEST_CASE("strings in blocks: nearer to the exact step than the engine's string"
 // in 32 digits, applied to a unit place, a unit speed and a unit move; the push's columns against the first
 // two pushes.
 TEMPLATE_TEST_CASE("strings in blocks: the tables are the exact numbers rounded once", "[blocks]", Eight,
-                   Sixteen) {
+                   Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   for (const int note : {21, 60, 108}) {
     INFO("note " << note);
@@ -435,7 +442,7 @@ TEST_CASE("strings in blocks: the piano's strings in blocks stay with the engine
 // chunk stay at rest. Method: two copies of the same strings, one moved by the kernels at the build's own
 // width, one at width 1, which is plain scalar code, through 40 blocks: pushes and tables compared bit by
 // bit after each.
-TEMPLATE_TEST_CASE("strings in blocks: the same bits at width 1", "[blocks]", Eight, Sixteen) {
+TEMPLATE_TEST_CASE("strings in blocks: the same bits at width 1", "[blocks]", Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(31);
   int differ = 0, inert = 0, moving = 0;
@@ -587,7 +594,7 @@ TEST_CASE("strings in blocks: pushes add up, states go and come, nothing allocat
 // dozen keys, 40 blocks each; the balance relative to the step's scale; the sum of the losses positive; the
 // state after an audited tail the same bits as after a plain one, and the walked state within rounding of it.
 TEMPLATE_TEST_CASE("strings in blocks: an audited block balances and changes no bit", "[blocks][energy]",
-                   Eight, Sixteen) {
+                   Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(23);
   double worst = 0.0, worst_apart = 0.0, worst_push = 0.0;

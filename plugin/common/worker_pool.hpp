@@ -63,7 +63,8 @@
 //                          has made of it since
 //   the interval's width   what macOS recommends for the workers' workgroup
 //   the stall detector's   1 for a while after the audio thread waited too long for a worker
-//   the adaptive cap's     fewer, while workers come late or not at all (both: participation.hpp)
+//   the adaptive cap's     fewer, while workers come late or not at all (both: participation.hpp); but
+//                          neither goes below what the instrument needs (next paragraph)
 //   the late watch's       1 while it keeps the workers away (below: late for good)
 //   the common pause's     1 while all workers of the process rest (likewise)
 //   the ready workers'     one more than the highest-numbered one in the caller's class
@@ -71,6 +72,14 @@
 // and 1 if the pool in use is not the one for this caller, or if the host has turned to a render to a file,
 // or back, without a prepare. Under "auto" the engine then takes fewer for a light block (engine.hpp: threads
 // on demand); a count the user set is taken as it is.
+//
+// An instrument that needs its threads (Engine::threads_needed). The two rules above lose a block or two to a
+// worker that was held up, and then send the workers away for a while, since a caller alone is sure to have
+// its core. That is right for an instrument that the caller can play alone. The piano on the live board takes
+// five times as long as there is when the caller plays it alone: every block of the hold, a fifth of a second
+// at first and up to 44, would be late instead of the one. So the rules lower its count to what it needs and
+// no further. It then has a thread less to lose, and still keeps up. The two rules that look after the
+// machine (below: late for good) know no such floor.
 //
 // The user's choice, read live (thread_settings.hpp: threads_read). prefer() takes a new one while blocks
 // run: it is one word that the audio thread reads at each block, so it holds from the next block on. It makes
@@ -486,7 +495,7 @@ struct PoolReport {
     say("macOS recommends no more than " + std::to_string(now.groups.width) + " threads here" +
         (test ? ", counted only" : ""));
   }
-  more(from.stalls, now.stalls, "waited too long for a worker", ": one thread for a while");
+  more(from.stalls, now.stalls, "waited too long for a worker", ": fewer threads for a while");
   more(from.lowered, now.lowered, "workers came late", ": one thread fewer for a while");
   more(from.too_late, now.too_late, "fell a tenth of a second behind", ": one thread for a while");
   if (now.gave_up > from.gave_up) {  // also in a test mode: it happened there too
@@ -537,6 +546,7 @@ struct PrepareInfo {
   const void* image = nullptr;            ///< an address in the binary whose pages to read first; null: none
   const char* name = "BDSM worker pool";  ///< the private interval's name, for macOS's own tools
   int ahead = 0;                          ///< workers that the instrument has work for ahead of the samples
+  int needed = 1;                         ///< participants without which it cannot keep up (threads_needed)
 };
 
 /// An instance's threads (the overview). Groups: the workers' workgroups, Membership<...> on macOS, NoGroups
@@ -597,6 +607,7 @@ class WorkerPool {
     settings_ = read_settings();
     machine_ = pools::read_topology();
     offline_host_ = info.offline;
+    needed_ = std::max(info.needed, 1);
     plan_ = plan_for(settings_, machine_, info.offline || ordinary_caller_, info.ahead);
     wanted_ = plan_.participants;
     active_.store(PoolKind::none, std::memory_order_relaxed);
@@ -681,7 +692,7 @@ class WorkerPool {
     if (narrow) add(span_.narrowed);
     if (plan_.rules) {
       if (narrow) cap = std::min(cap, width_);
-      if (live) cap = adaptive_.cap(stall_.cap(cap));
+      if (live) cap = std::max(adaptive_.cap(stall_.cap(cap)), std::min(cap, needed_));
     }
     if (alone) cap = 1;
     // The second group: every worker that is ready.
@@ -1208,6 +1219,7 @@ class WorkerPool {
 
   // The audio thread's; written at prepare, while it does not run.
   double rate_hz_ = 0.0;              ///< the stream's rate
+  int needed_ = 1;                    ///< PrepareInfo::needed
   double abs_per_s_ = 0.0;            ///< the interval's clock, ticks per second
   double period_s_ = 0.0;             ///< the host's block length [s]
   std::uint64_t entry_ = 0;           ///< when it called, on the counter
