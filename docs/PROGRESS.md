@@ -192,6 +192,26 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### ADR-0021: the full soundboard, live, accepted on 28 December — PR #140
+
+**Status: decided; the code is on a branch.** The piano can play live on its whole computed soundboard: strings and
+board settle with each other once for 32 samples, by a solution made beforehand and without a delay.
+
+- **Question 1, yes:** it becomes the third choice of soundboard in the plug-in, beside the simplified and the small
+  live board.
+- **Question 2, not granted:** its tables and the solution are stored in double, like everything else. CLAUDE.md does
+  not change.
+- **The documents:** ADR-0021, and its notes in DESIGN.md (T35 is new) and in ADR-0003, 0004, 0012, 0014 and 0017.
+- **Not on `main` yet:** the closed loop (branch `m3/full-piano`). ADR-0021 section 9 has the order, and what has to
+  stand before the plug-in offers it.
+- **Numbers:** the paper's times are of the form with the board's tables in single, on a quiet M2 Pro with six threads
+  and four microphones: in music at most 9.4 of the 20.8 µs that a sample lasts, with buffers of 128, none of 50,000
+  late. In double the research's program took 6 to 15% longer. The core is measured again.
+- **Open:** the first blow after the piano has slept comes late unless it stays awake (section 7); one stall of 37 ms
+  in 80,000 buffers whose cause is not known.
+- **To listen to** (made before the decision, tables in single): `artifacts/fb/listen/for_the_owner/two_live_pianos.m4a`,
+  the small and the full live board through the same four microphones, each passage twice, the order drawn by lot.
+
 ### The strings' blocks may be 32 samples long, and a struck key can take a block twice — PR #136
 
 On the full soundboard the bridge will not be solved sample by sample, as it is today, but for a whole block of 32 samples at once: the strings go through
