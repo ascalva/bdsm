@@ -2509,7 +2509,9 @@ TEST_CASE("worker pool: the workgroups' numbers in the report", "[worker_pool][r
 // already; and the engine's own blocks are as without it. Method: an instrument that asks for every
 // participant or for one: light blocks 1 ms apart, a loud one, light ones for 0.8 s, both ways; then light
 // ones from an ordinary thread, light ones under a count of two, which wake a worker each, and light ones in
-// a real workgroup.
+// a real workgroup. (A busy machine may bring too few of the empty blocks in a round, or their worker too
+// late to be in them. So the round of a loud block and 0.8 s of light ones is played again until one had
+// them, with an end; what must never happen is looked for in every round.)
 TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
           "[worker_pool][realtime][tsan]") {
   STATIC_REQUIRE(bdsm::plugin::kWarmEveryS == 0.0);
@@ -2554,32 +2556,45 @@ TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
     };
     host.run([&] { light(0.2); });
     CHECK(x.pool.report().wakes == 0);  // nothing shared yet
-    for (const TimeBound joined(kPatienceS); joined.left();) {
-      x.engine->light = false;
-      host.run([&] {
-        loud_begins = Clock::now();
-        x.block();
-        loud_ended = Clock::now();
-      });
-      x.engine->light = true;
-      if (x.pool.realtime().last_block().joined > 0) break;
+    // Rounds of a loud block, whose workers come, and light ones: one if the interval is left to cool, else
+    // as many as it takes until one has had the empty blocks that the time allows, and their worker in time.
+    bool seen = false;
+    int rounds = 0;
+    for (const TimeBound warm(kPatienceS); !seen && (rounds == 0 || warm.left()); ++rounds) {
+      for (const TimeBound joined(kPatienceS); joined.left();) {
+        x.engine->light = false;
+        host.run([&] {
+          loud_begins = Clock::now();
+          x.block();
+          loud_ended = Clock::now();
+        });
+        x.engine->light = true;
+        if (x.pool.realtime().last_block().joined > 0) break;
+      }
+      const PoolReport before = x.pool.report();
+      played = 0;
+      first_s = 100.0;
+      last_s = 0.0;
+      host.run([&] { light(0.8); });
+      wd.tick();
+      const PoolReport after = x.pool.report();
+      const std::uint64_t wakes = after.wakes - before.wakes;
+      const std::uint64_t starts = after.groups.started - before.groups.started;
+      INFO("round " << rounds << ": " << played << " blocks, " << wakes << " wakes, " << starts
+                    << " starts, the first after " << first_s << " s, the last after " << last_s << " s");
+      if (!on) {
+        CHECK((wakes == 0 && starts == 0));
+        seen = true;
+      } else {
+        CHECK(static_cast<double>(wakes) <= kForS / kEveryS + 1.0);
+        if (wakes > 0) CHECK((first_s > kEveryS && last_s < kForS));
+        seen = wakes >= 3 && starts >= 2;
+      }
+      CHECK(
+          (after.blocks - before.blocks == static_cast<std::uint64_t>(played) && after.full == before.full));
     }
-    const PoolReport before = x.pool.report();
-    played = 0;
-    host.run([&] { light(0.8); });
-    const PoolReport after = x.pool.report();
-    const std::uint64_t wakes = after.wakes - before.wakes;
-    const std::uint64_t starts = after.groups.started - before.groups.started;
-    INFO(played << " blocks, " << wakes << " wakes, " << starts << " starts, the first after " << first_s
-                << " s, the last after " << last_s << " s");
-    if (!on) {
-      CHECK((wakes == 0 && starts == 0));
-    } else {
-      CHECK(static_cast<double>(wakes) <= kForS / kEveryS + 1.0);
-      CHECK((first_s > kEveryS && last_s < kForS));
-      if (played > 400) CHECK((wakes >= 3 && starts >= 2));  // else a machine too busy to say
-    }
-    CHECK((after.blocks - before.blocks == static_cast<std::uint64_t>(played) && after.full == before.full));
+    INFO(rounds << " rounds of light blocks");
+    CHECK(seen);
     // The wrong caller, just after a loud block of the right one.
     x.engine->light = false;
     host.run([&] { x.block(); });
