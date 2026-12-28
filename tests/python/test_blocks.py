@@ -378,6 +378,61 @@ def play(board: BlockBoard, force: np.ndarray) -> tuple[np.ndarray, Player]:
     return np.cumsum(np.column_stack([np.zeros(len(force)), *d]), axis=1), p
 
 
+def test_bare_bridge_counts_for_no_more_than_it_is_said_to() -> None:
+    """Ten strings, 200 mm of bare wood and ten more: when that counts for as much as the 20 mm from
+    string to string, each string reads the points as on a bridge without the gap, the points before
+    it stand as they do there, and those behind it 180 mm farther on. Where nothing is longer than
+    what it may count for, it is the even spread; and places that are given stay where they are."""
+    one, dense = np.zeros(20, dtype=np.uint8), 0.02 * np.arange(20)
+    apart = dense + 0.18 * (np.arange(20) >= 10)
+    counts = (9, 12)
+    allowed, weight, even = points.first_points(dense, one, counts)
+    which, same, places = points.first_points(apart, one, counts, gap_m=0.02)
+    np.testing.assert_array_equal(which, allowed)
+    np.testing.assert_allclose(same, weight, atol=1e-12)
+    behind = even.arc_m >= dense[10]
+    between = (even.arc_m > dense[9]) & ~behind
+    np.testing.assert_allclose(
+        places.arc_m[~between], (even.arc_m + 0.18 * behind)[~between], atol=1e-12
+    )
+    assert between.any() and (places.arc_m[between] > 0.18).all()
+    assert (places.arc_m[between] < 0.38).all()
+    for x, y in zip(
+        points.first_points(apart, one, counts, gap_m=0.2),
+        points.first_points(apart, one, counts),
+        strict=True,
+    ):
+        if isinstance(x, points.Places):
+            x, y = x.arc_m, y.arc_m
+        np.testing.assert_allclose(x, y, atol=1e-12)
+    given = (tuple(np.linspace(0.0, apart[-1], 9)), 12)
+    stay = points.first_points(apart, one, given, gap_m=0.02)[2]
+    np.testing.assert_array_equal(stay.arc_m[:9], given[0])
+
+
+def test_points_that_no_string_tells_apart_are_refused() -> None:
+    """Four keys of three strings each, 88 mm from key to key as at the low end of the concert
+    grand's long bridge, and eight more that stand close, under waves of every length down to 60 mm.
+    18 points on their bridge can be told apart. With 20 the wide keys would have three and more
+    each, which their three strings cannot; but 22 are well when bare bridge counts for less, for
+    then the close keys get what the wide ones had too much."""
+    wide = 0.088 * np.arange(4)[:, None] + 0.013 * np.arange(3)
+    close = wide[-1, 0] + 0.05 + 0.02 * np.arange(8)[:, None] + 0.006 * np.arange(3)
+    at = np.concatenate([wide.ravel(), close.ravel()])
+    one, both = np.zeros(36, dtype=np.uint8), np.tile(at, 2)
+    turns, rng = 2.0 * np.pi / np.geomspace(1.5, 0.06, 60), np.random.default_rng(3)
+    waves = np.cos(both[:, None] * turns + rng.uniform(0.0, 2.0 * np.pi, 60))
+
+    def fitted(count: int, gap_m: float | None) -> tuple[np.ndarray, points.Places]:
+        allowed, weight, places = points.first_points(at, one, (count, 12), gap_m)
+        return points.fit_points(waves @ waves.T, allowed, weight)[0], places
+
+    points.told_apart(*fitted(18, None))
+    with pytest.raises(ValueError, match=r"the points at 0.* m of the bass bridge apart"):
+        points.told_apart(*fitted(20, None))
+    points.told_apart(*fitted(22, 0.02))
+
+
 def test_the_blocks_play_the_engines_board(made: make.Made) -> None:
     """Tones that swell and fall on six rows: 40 dB below the loudest row, or better. A steady push:
     the rows come to stand where the engine's do."""
@@ -444,13 +499,15 @@ def test_a_band_loses_no_more_than_it_may(made: make.Made, other: make.Made) -> 
 
 
 def test_choices_that_cannot_be(whole: ModeTable) -> None:
-    """Bands that do not begin at 0 or do not rise, narrow bands of no width, no mode in any band,
-    places that do not rise or leave strings out or lie where no string is, shares that may be lost
-    of everything or not said from 0 on; in a file a name that is none; and even bands of no width
-    or up to nowhere."""
+    """Bands that do not begin at 0 or do not rise, bare bridge that counts for nothing, narrow
+    bands of no width, no mode in any band, places that do not rise or leave strings out or lie
+    where no string is, shares that may be lost of everything or not said from 0 on; in a file a
+    name that is none; and even bands of no width or up to nowhere."""
     for bands in ((), (0.0,), (100.0, 1800.0), (0.0, 1800.0, 1800.0)):
         with pytest.raises(ValueError, match="have to rise from 0 Hz"):
             make.make(whole, FS, dataclasses.replace(SPEC, bands_hz=bands))
+    with pytest.raises(ValueError, match="bare bridge that counts for 0 m"):
+        make.make(whole, FS, dataclasses.replace(SPEC, gap_m=0.0))
     with pytest.raises(ValueError, match="narrow bands of 0 Hz"):
         make.make(whole, FS, dataclasses.replace(SPEC, narrow_hz=0.0))
     with pytest.raises(ValueError, match="no mode below 20 Hz"):
@@ -1199,6 +1256,7 @@ def test_the_options_say_what_is_made(whole: ModeTable, tmp_path, monkeypatch, c
     )
     assert json.dumps(ask(integers)) == json.dumps(same.recipe())
     assert ask(integers, "--narrow", "300")["narrow_hz"] == 300.0
+    assert "gap_m" not in ask(integers) and ask(integers, "--gap", "0.03")["gap_m"] == 0.03
     assert ask(f"{{{points}}}")["bands_hz"] == list(even_bands(1800.0, 16200.0))
     assert ask(f"{{{points}}}", "--top", "21600")["bands_hz"] == list(even_bands(1800.0, 21600.0))
     assert ask(f"{{{points}}}", "--band", "2000")["bands_hz"] == list(even_bands(2000.0, 16200.0))
@@ -1253,7 +1311,7 @@ def test_a_recipe_tells_tables_apart(whole: ModeTable, made: make.Made) -> None:
     assert len(names) == 13
     single = but(felt=ours[20].felt.astype(np.float32).astype(float))
     assert table.recipe_of(whole, FS, SPEC, single, True) == first
-    for spec in (SPEC, OTHER):  # and a recipe says all that was chosen
+    for spec in (SPEC, OTHER, dataclasses.replace(SPEC, gap_m=0.03)):  # a recipe says every choice
         assert Spec.from_recipe(json.loads(json.dumps(spec.recipe()))) == spec
 
 

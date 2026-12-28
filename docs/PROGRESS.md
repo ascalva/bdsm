@@ -309,6 +309,73 @@ in between. ListJob runs them on the pool of the live piano. The audio thread le
 **Tests:** ctest 1,563 cases and pytest 1,578; the new cases under RealtimeSanitizer, ThreadSanitizer, AddressSanitizer and UndefinedBehaviorSanitizer.
 `test_list_job` (13 cases) also runs on threads that take turns in chosen orders. A second reader found four defects before the commit, all mended with a test
 each.
+### The full soundboard as tables for blocks of 32 samples (first step of the full board in live playing) — PR #131
+
+    uv run python -m bdsmtools.blocks.make <whole board>.bdsmt [--fs 44100] [--settings <choices>.json] [--scene <scene>.json]
+
+The research of 25 to 27 December found a form in which the full soundboard plays in blocks of 32 samples at a fraction of the work. This
+is the tool that makes its tables from any computed board, written anew from the research's scripts, with tests. Nothing plays them yet:
+the core's side follows, and whether it may take the place of the live board is your decision (ADR-0021, in the making).
+
+*What the tool does.* 176 points along the bridges carry the motion of the 472 string ends; the modes of 1.8 kHz share 58 to 110
+patterns along the bridges and 12 in time; what is too fine for the points goes to small springs of each key's own. Every mode keeps its
+own frequency, decay and strength. No string has a partial above 16 kHz, so the modes above 16.2 kHz are not stepped: what they give at
+rest is in the spring, and the microphones hear it there. The tool writes a table only if
+
+- all limits of ADR-0012 9 that are about the board are held against the engine's own full board, and two more on the lowest notes;
+- no mode can give energy, whatever the forces: that is worked out with 60 digits for each one;
+- the felts of the dampers, if the engine lets them hear the bridge a block late, cannot feed the piano as long as they stay as they are,
+  and no motion of a key under them grows. The keys for which it is not proved for every order of strengths are named.
+
+**Tests with numbers.** The Steinway B's board of record with 176 points and no modes above 16.2 kHz (4,607 modes, 16.5 MB, 47 minutes on
+one core of a busy Mac) holds all 20 limits at both rates against the engine's full board stepped sample by sample, and every mode is
+proved. Some of them (median / 95 of 100 within):
+
+| | 48 kHz | 44.1 kHz | limit |
+| --- | --- | --- | --- |
+| decay time up to 8 kHz, every key | 0.13 / 0.65 % | 0.13 / 0.62 % | 1 / 5 |
+| decay time 10 to 16 kHz, C6 to C8 | 1.9 / 15 % | 1.7 / 13 % | 10 / 30 |
+| pitch below 10 kHz, the largest error | 0.077 cent | 0.083 cent | 0.2 |
+| sound after a blow, up to 8 kHz, C6 to C8 | 1.1 / 6.3 % | 1.1 / 5.6 % | 2 / 12 |
+| level at the microphones, 8 to 10 kHz | 0.33 / 1.4 dB | 0.34 / 2.1 dB | 1 / 5 |
+| decay time of the fundamentals, notes 21 to 28, the worst | 0.068 % | 0.089 % | 2 |
+| resistance that rounding the loop asks for | 1.4e-5 | 1.3e-5 | 5e-5 |
+
+Late felts: nothing grows for any of the 69 damped keys, at up to four times the felts' own strength. For 56 of them (57 at 44.1 kHz) no
+order of moves can feed the piano either, at the felts' own strength; the others are the short strings, notes 76 to 89.
+
+Against the physics itself, the table of the whole board, the blocks miss two limits by a hair (C6 to C8 at 44.1 kHz: decay time 2.1%
+where 2% is allowed, energy after a blow 1.3% where 1% is). So does the engine's full board, since both step at the sample rate.
+
+The concert grand's board (7,355 modes) holds all 20 limits at both rates with as many points, 16, 24, 64 and 72, once they follow its
+strings. Its keys stand up to 88 mm apart at the low end of the long bridge: points spread evenly are too close there for three strings to
+tell them apart, and too far apart in the treble, where the waves are shortest; three limits were missed that way. So bare bridge can be
+made to count for less than it is long (`--gap 0.025`), and points that no string can tell apart are refused. Decay times up to 8 kHz are
+within 0.26 / 1.0%, from 10 to 16 kHz in C6 to C8 within 2.6 / 17%, the pitch within 0.17 cent. Against its table two limits are missed:
+the pitch, 0.27 cent where 0.2 is allowed (the engine's own steps take 0.17), and the energy after a blow in C6 to C8, 1.2% where 1% is
+allowed, as the engine's full board. Its two tables are made (21.3 MB each, 25 minutes on one core): every mode is proved, nothing grows under
+late felts at up to four times their own strength, and for 54 of the 69 damped keys (53 at 44.1 kHz) no order of moves can feed the piano
+even then.
+
+Its numbers are those that the research's own scripts give, for the piano's board of record with 200 points and all modes and with 160
+points up to 16.2 kHz, for the board before it (48 and 44.1 kHz) and for the plate of ADR-0004 (48 kHz): the same patterns in every band,
+the points' weights within 4e-11, the points' answers within 5e-9, the modes' numbers within 6e-8, which is the rounding of single
+precision. What it finds for the felts is what the research's own programs find, at both rates.
+
+`tests/python/test_blocks.py`, 55 cases: the stepped board has as many modes as the core's; without its highest modes it moves and sounds
+the same (90 dB down at 1 kHz, 45 at 10); a mode in blocks is its 192 steps; steady forces meet no error even with patterns that are wrong
+by a tenth; no energy out of noise, steady, swinging and braking forces; a long tone does at rows and microphones what the check says, to
+1e-9; the proof finds a slow mode whose number is off by a millionth, a number that is none, and a matrix whose two halves differ; a string
+under its felt holds what bridge and felt gave it, to 1e-9; a felt that does its worst stays below the bound; a table that was made from
+another board, or for other strings, is not taken for this one.
+
+**Found on the way.** The core solves strings and board together with a table that it makes itself, and rounding that table to single
+precision could make energy; a resistance at the points pays for it. How much it has to be hung on the strings: 5e-5 with a piano's,
+1.2e-4 with strings twice as strong, more than the resistance that was there. Nearly all of it came from the part above 18.75 kHz. With
+that part in double precision it is 1.1e-5 to 1.6e-5 whatever the strings, and every table has at least 5e-5.
+
+**Files:** `tools/bdsmtools/blocks/` (begin with its `__init__.py`), `tests/python/small_block_board.py` and `tests/cpp/data/small_board*`:
+a board of four keys, 119 kB at both rates, for the core's tests.
 
 ### The Steinway B's microphones have their two files, and the last numbers (ADR-0007, 13.10) — PR #130
 
