@@ -77,10 +77,11 @@
 //
 // "full": full_piano.hpp's piano in the same plays, on the one group of threads that --strings names, with
 // four microphones. --table gives it the real board's table for blocks; without one the board is made up.
-// --asks says which strings are asked in a block (loop_strings.hpp, "Who is asked"). Its time is the
-// caller's: it leaves a block when the sound is there that the host wants now, while the others finish what
-// is heard later, and a block that they do not finish in time makes the next one longer. A play may be any
-// performance here: a name that ends with ".mid" is a file in --midi's folder.
+// --asks says which strings are asked in a block (loop_strings.hpp, "Who is asked"): "struck", as it is
+// played, or "all". Its time is the caller's: it leaves a block when the sound is there that the host wants
+// now, while the others finish what is heard later, and a block that they do not finish in time makes the
+// next one longer. A play may be any performance here: a name that ends with ".mid" is a file in --midi's
+// folder.
 //
 // Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
@@ -142,7 +143,7 @@ struct Settings {
   std::vector<int> strings{1, 4};             ///< live's and full's: the threads that share a sample
   std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's and full's
   std::string table;              ///< full's: the board's table for blocks, a file; empty: made up
-  std::string asks = "all";       ///< full's: which strings are asked, all or struck
+  std::string asks = "struck";    ///< full's: which strings are asked, struck or all
   std::vector<int> visits{3, 6};  ///< board's: the strings' visits, us a sample
   std::vector<int> ahead{1, 2};   ///< board's and live's: how many blocks the passes run ahead
   std::vector<Arm> arms;          ///< the workers' workgroups, in the order printed
@@ -1121,7 +1122,7 @@ void usage() {
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
       "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
       "                  [--strings 1,4] [--plays rest,ring,chord,ten] [--table FILE]\n"
-      "                  [--asks all|struck]\n"
+      "                  [--asks struck|all]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
       "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"

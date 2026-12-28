@@ -45,8 +45,8 @@
 // are always asked, for nobody can know beforehand what a hammer does. For the others there are two rules
 // (Asks):
 //
-//   all      every irregular string is asked. So the piano plays unless somebody says otherwise
-//   struck   nobody but the struck keys
+//   struck   nobody but the struck keys. So the piano plays unless somebody says otherwise
+//   all      every irregular string is asked: for renders, which have the time
 //
 // Whichever rule holds, every string goes by its own law under the moves that the bridge has made in the
 // end: no felt hears of a move late. The rule only decides whether the bridge hears, in the very block,
@@ -210,7 +210,7 @@ class LoopStrings {
   bool strike(int key, int sample, double speed, bool una_corda = false) noexcept BDSM_NONBLOCKING;
   /// Once in every block, before `finish` begins: what is known of a pedal that lifts the dampers.
   void expect_dampers(Lift lift) noexcept BDSM_NONBLOCKING;
-  /// Who is asked beside the struck keys, from the next block on. At first: all.
+  /// Who is asked beside the struck keys, from the next block on. At first nobody is (Asks::struck).
   void ask(Asks who) noexcept BDSM_NONBLOCKING { asks_ = who; }
 
   // ------------------------------------------------------------------------------------------------
@@ -378,17 +378,17 @@ class LoopStrings {
   LoopOutlook outlook_{};                 ///< what the strings are told in the `finish` that was begun last
   LoopDampers loop_ = LoopDampers::down;  ///< the loop in use,
   LoopDampers told_loop_ =
-      LoopDampers::down;    ///< and that for which the strings have last said what they pull
-  Asks asks_ = Asks::all;   ///< ask()
-  Lift lift_ = Lift::none;  ///< expect_dampers(),
-  int warned_ = 0;          ///< and for how many blocks it has said `soon`, kWayBack at most
-  int irregular_ = 0;       ///< irregular(),
-  int calm_irregular_ = 0;  ///< and how many of them, the first, are calm strings'
-  int listed_ = 0;          ///< strings in the list of `pulls`,
-  int listed_keys_ = 0;     ///< and struck keys
-  int struck_ = 0;          ///< struck keys in this block
-  int units_ = 0;           ///< units of `finish` with calm strings
-  int blocks_ = 0;          ///< blocks since clear(), modulo kLooks: who looks if it may sleep
+      LoopDampers::down;      ///< and that for which the strings have last said what they pull
+  Asks asks_ = Asks::struck;  ///< ask()
+  Lift lift_ = Lift::none;    ///< expect_dampers(),
+  int warned_ = 0;            ///< and for how many blocks it has said `soon`, kWayBack at most
+  int irregular_ = 0;         ///< irregular(),
+  int calm_irregular_ = 0;    ///< and how many of them, the first, are calm strings'
+  int listed_ = 0;            ///< strings in the list of `pulls`,
+  int listed_keys_ = 0;       ///< and struck keys
+  int struck_ = 0;            ///< struck keys in this block
+  int units_ = 0;             ///< units of `finish` with calm strings
+  int blocks_ = 0;            ///< blocks since clear(), modulo kLooks: who looks if it may sleep
 };
 static_assert(StringsInLoop<LoopStrings>);
 

@@ -386,6 +386,7 @@ struct Loop {
     REQUIRE(strings.init(arena, keys.sources) == Status::ok);
     REQUIRE(arena.used() == LoopStrings::required_bytes(keys.sources));
     REQUIRE(strings.build(keys.sources, kT, scratch) == Status::ok);
+    strings.ask(Asks::all);  // what is played here is held against exact solutions
     REQUIRE(strings.rows() == board.rows());
     std::vector<double> z(strings.rows().numbers());
     for (const LoopDampers which : {LoopDampers::up, LoopDampers::down}) {
