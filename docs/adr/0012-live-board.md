@@ -77,6 +77,8 @@ and the rest when the strings are fast enough (7.2, section 11).
 **Can the full board itself ever run live?** Not on this Mac, and not by cleverer programming alone. Its modes need
 418 billion multiply-adds a second, and all eight performance cores together make at most 170. Exact shortcuts were
 looked for and not found (ADR-0004 6.10). Section 7.3 says what a larger machine could do.
+*(2026-12-28:)* that holds for a program that asks every mode in every sample. ADR-0021 has another form of the full
+board, which does run live on this Mac.
 
 **Two kinds of plate.** The modes can be computed for a *thin* plate, whose wood only bends, or for a *thick* one,
 whose wood also shears, as real wood does. You chose the thick one for the full board, and now for the live one as
@@ -648,7 +650,8 @@ second. Its direct sums on 468 points add another 58 billion or more. One perfor
 the pass measured above, so all eight make at most 170. That is about a third of what the thick board needs and three
 quarters of what the thin one does (159 + 58 billion). The chip's matrix units, which only Apple's Accelerate library
 can use, don't change that. Two threads got 107 billion a second out of them on the thick table and 212 on the thin
-one, and only in blocks of 16 samples, whose direct sums take 247 billion by themselves.
+one, and only in blocks of 16 samples, whose direct sums take 247 billion by themselves. *(2026-12-28:)* ADR-0021
+needs far less, because strings and board settle once for 32 samples.
 
 *On a larger one: the thin one perhaps, the thick one only on the largest.* In blocks of 8 to 16 samples the thin
 board needs 290 to 420 billion with its direct sums and the solve, the thick one 550 to 680. A matrix unit of an M4
@@ -667,6 +670,9 @@ swapped in between two blocks, while the notes ring on. How that goes without a 
 The plug-in shows how many cores the live board takes, and it never changes boards by itself. If the live board misses
 its deadline, or if the machine has fewer than eight performance cores, the plug-in says so beside the setting and
 leaves the choice to you.
+
+*(2026-12-28, ADR-0021:)* there is a third choice while playing, **full, live**: the full board in blocks of 32
+samples, at 44.1 and 48 kHz. *Full* among the bounces, and in a scene, stays the exact step.
 
 **In a scene file**, one new key beside the plate's own (`assembly.board` in `scene.schema.json`):
 

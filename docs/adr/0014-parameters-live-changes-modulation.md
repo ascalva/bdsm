@@ -76,6 +76,10 @@ depends on what it touches. There are six kinds.
 DESIGN.md has three tiers: A is the first kind, B the next three, C the last two. The tiers stay; what is new is that
 tier B now has a hard edge. A parameter whose change would move a matrix is not in tier B, however small the change.
 
+**Amended 2026-12-28 by ADR-0021.** On the full soundboard played live the strings' tuning is part of a matrix. So
+there the kind *Modes* does not hold for the strings: a new tuning takes seconds, and a bend of ringing notes does not
+work (ADR-0021, section 8).
+
 **What this moves.** DESIGN.md promises some things live that touch a matrix or a table:
 
 | Promised live | Here |

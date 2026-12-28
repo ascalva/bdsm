@@ -192,6 +192,26 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### ADR-0021: the full soundboard, live, accepted on 28 December — PR #140
+
+**Status: decided; the code is on a branch.** The piano can play live on its whole computed soundboard: strings and
+board settle with each other once for 32 samples, by a solution made beforehand and without a delay.
+
+- **Question 1, yes:** it becomes the third choice of soundboard in the plug-in, beside the simplified and the small
+  live board.
+- **Question 2, not granted:** its tables and the solution are stored in double, like everything else. CLAUDE.md does
+  not change.
+- **The documents:** ADR-0021, and its notes in DESIGN.md (T35 is new) and in ADR-0003, 0004, 0012, 0014 and 0017.
+- **Not on `main` yet:** the closed loop (branch `m3/full-piano`). ADR-0021 section 9 has the order, and what has to
+  stand before the plug-in offers it.
+- **Numbers:** the paper's times are of the form with the board's tables in single, on a quiet M2 Pro with six threads
+  and four microphones: in music at most 9.4 of the 20.8 µs that a sample lasts, with buffers of 128, none of 50,000
+  late. In double the research's program took 6 to 15% longer. The core is measured again.
+- **Open:** the first blow after the piano has slept comes late, so it has to stay awake as the piano on the small live
+  board does (section 7; the entry on PR #142 below); one stall of 37 ms in 80,000 buffers whose cause is not known.
+- **To listen to** (made before the decision, tables in single): `artifacts/fb/listen/for_the_owner/two_live_pianos.m4a`,
+  the small and the full live board through the same four microphones, each passage twice, the order drawn by lot.
+
 ### The first chord after a rest is in time: on the live soundboard the piano stays awake (ADR-0002, note in 3.1) — PR #142
 
 When nothing of it can be heard any longer, the piano goes to sleep, and the next note wakes it. On the live soundboard that note's buffer came late after
@@ -1208,6 +1228,7 @@ placer, 48 of 50 in the filters (the other two do no harm) and 42 of 42 in the t
 #103's: the Python tests on the Mac got no machine and ran here, 1196 passed.
 
 **Left out live, for now:** the strings' own sound (the octave of 16 kHz close over the strings), the averaging over a wide diaphragm, the lid's other states.
+
 ### ADR-0010, step 1: a soundboard computed from its shape and its wood, and its table for the engine — PR #102
 
 `tools/bdsmtools/body` calculates a soundboard from what one can measure on it with a ruler and look up in a table of woods: the outline
@@ -1942,6 +1963,7 @@ time it needs, and its limit counts the time on the clock.
   to 40 minutes, `scene_digest_self_test`'s (1080 s of 1500) to 50. In the logs of twelve of that day's jobs every other
   test stayed under two thirds of its limit, but for the turns' (PR #75, where they were set to run alone).
 - Renders: none.
+
 ### The full board, part 2: the piano plays on it (ADR-0004, question 1) — on `m3/piano-full-board` (PR #78)
 
 `bdsmrender` can play a scene on the computed soundboard: every mode up to 21.6 kHz, and for each string a place of
@@ -3119,6 +3141,7 @@ to 1.5, since nothing rests on a damper.
 
 **Not in it yet**: the second dashpot for the dampers' long felts; the hammers of keys without small steps on the threads that have their
 strings (they are solved one after the other on the thread that solves the bridge).
+
 ### The piano through jobs, for the thread benchmark only (ADR-0003 4.3, 9.1) — on `m3/piano-jobs` (PR #74)
 
 What the real piano costs on 1 to 8 threads. Until now only stand-ins could say (P3.6's 14.3 us a sample at four threads
@@ -3168,6 +3191,7 @@ rows, as a time a sample and as a share of the period. `bench/night.sh` measures
 note finds it in jobs again, with the same bits.
 
 **Measured** in the night of 23 December, on the tree of before PR #57: P1.5's entry has the numbers (PR #62 and #70).
+
 ### CI: a pull request of documents alone runs two jobs (2026-12-23, your decision of that day) — on `m3/p1-4`
 
 On 23 December five pull requests of ADRs waited in GitHub's queue with sixteen Linux jobs each, in front of those with
@@ -3280,6 +3304,7 @@ minutes with their builds.
   others'. The same scenes are now three tests more.
 
 - Renders: none.
+
 ### Pools: the first reference to a host's workgroup, off the heap (P6.3's ring; ADR-0003 5.6) — on `m3/p1-2` (PR #50)
 
 When the host's audio device changes, the audio thread takes a reference to the new workgroup and hands it to the
@@ -3527,6 +3552,7 @@ before is the data of PR #57). The differences are within what the rounds differ
 There are 4 strings and 1,500 modes more than before and 8 keys fewer that take sub-steps.
 
 **Renders to listen to:** none yet on these strings; the nine takes are rendered once, at the end of the changes to the data.
+
 ### A4: a piano that is not played goes to sleep, as a whole (ADR-0002 3.1, the note of 2026-12-23) — merged as d4f9d0e (PR #53)
 
 A piano that nobody plays was stepped all the same, at the full cost of its 468 strings, for as long as the program ran.
