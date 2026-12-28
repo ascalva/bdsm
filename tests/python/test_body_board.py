@@ -2,8 +2,9 @@
 # OBJECT:    tests of tools/bdsmtools/body/board_mesh.py and soundboard.py.
 # INVARIANT: the triangles fill the outline and follow every rib and bridge; every part of the
 #            finished board weighs what its volume says and is stiff along its own grain; a free
-#            board has six motions without strain, however its ribs get lower; and the layers are as
-#            stiff as solid wood, within 2%.
+#            board has six motions without strain, however its ribs get lower and however it is
+#            crowned; a crowned plate has the modes of a shallow shell; and the layers are as stiff
+#            as solid wood, within 2%.
 # ENFORCED:  runtime check (the assertions of this file); the job "python" in
 #            .github/workflows/ci.yml runs them.
 # SEE:       ADR-0010 10, tests 2, 3 and 8 of its step 1; test_body_model.py (a plate with a known
@@ -33,8 +34,19 @@ from bdsmtools.body.layers import Field, Layer, Profile, section, through
 from bdsmtools.body.mesh import Mesh
 from bdsmtools.body.model import Kind, Model
 from bdsmtools.body.modes import hertz, square
-from bdsmtools.body.soundboard import Bridge, Curve, Panel, Rib, Soundboard
-from bdsmtools.body.stack import BRIDGE, BRIDGE_LEVELS, FIELDS, RIB, TILT_X, UNDERSIDE, U, V, W
+from bdsmtools.body.soundboard import Bridge, Curve, Panel, Rib, Soundboard, Ties
+from bdsmtools.body.stack import (
+    BRIDGE,
+    BRIDGE_LEVELS,
+    FIELDS,
+    RIB,
+    TILT_X,
+    TILT_Y,
+    UNDERSIDE,
+    U,
+    V,
+    W,
+)
 from bdsmtools.body.wood import Wood, turned
 
 SPRUCE = Wood("spruce", 412.0, 11.0e9, 0.8e9, 0.47e9, 0.70e9, 0.671e9, 0.033e9, 0.37, 0.467, 0.435)
@@ -72,6 +84,8 @@ def small_board(
     spruce: Wood = SPRUCE,
     size_m: tuple[float, float] = (0.06, 0.05),
     degree: int = 4,
+    crown_m=None,
+    ties: Ties | None = None,
 ) -> Soundboard:
     """The small board of the overview. The straight bridge doesn't touch the panel past 0.4 m."""
     bent, straight = curves()
@@ -80,8 +94,8 @@ def small_board(
         Bridge(bent, 0.03, MAPLE, pins_kg_m2=4.0),
         Bridge(straight, 0.035, MAPLE, touches=lambda x: x < 0.4),
     ]
-    panel = Panel(outline(), thickness_m, spruce)
-    return Soundboard(panel, ribs, bridges, *size_m, degree, edge)
+    panel = Panel(outline(), thickness_m, spruce, crown_m)
+    return Soundboard(panel, ribs, bridges, *size_m, degree, edge, ties=ties)
 
 
 # ==================================================================================================
@@ -305,6 +319,71 @@ def test_a_free_soundboard_moves_as_a_whole():
         np.testing.assert_allclose(top, expected[direction], atol=1e-5)
 
 
+def test_a_crowned_soundboard_moves_as_a_whole_too():
+    """On a dome of 4 m radius, far rounder than any piano's, the six motions still cost nothing."""
+    board = small_board("free", crown_m=lambda x, y: ((x - 0.3) ** 2 + (y - 0.2) ** 2) / 8.0)
+    values, _ = board.model.modes_near(-square(15.0), 8)
+    assert np.all(hertz(np.abs(values[:6])) < 0.05) and hertz(values[6]) > 60.0
+
+
+def shallow_shell_hz(
+    sides: tuple[float, float], thick_m: float, curved_per_m: tuple[float, float]
+) -> np.ndarray:
+    """All frequencies [Hz] of a spruce plate with two curvatures, up to 12 half-waves each way, its
+    edges held against moving up and down and along themselves:
+
+        u = cos(p x) sin(q y),   v = sin(p x) cos(q y),   w = sin(p x) sin(q y),   tilts as u, v.
+
+    u and v follow the surface here, so the strains are e_xx = du/dx - w/R_x and so on."""
+    law = SPRUCE.stiffness(thin=True)
+    plane = law[np.ix_([0, 1], [0, 1])]
+    shear = 5.0 / 6.0 * np.array([SPRUCE.g_lt_pa, SPRUCE.g_rt_pa]) * thick_m
+    weight = SPRUCE.density_kg_m3 * np.array([thick_m] * 3 + [thick_m**3 / 12.0] * 2)
+    found = []
+    for i, j in itertools.product(range(1, 13), repeat=2):
+        p, q = i * math.pi / sides[0], j * math.pi / sides[1]
+        k = np.zeros((5, 5))
+        for size, first in ((thick_m, 0), (thick_m**3 / 12.0, 3)):
+            stretch = np.zeros((3, 5))
+            stretch[0, first], stretch[1, first + 1] = -p, -q
+            stretch[2, first : first + 2] = q, p
+            if first == 0:
+                stretch[:2, 2] = -np.array(curved_per_m)
+            k += size * stretch[:2].T @ plane @ stretch[:2]
+            k += size * SPRUCE.g_lr_pa * np.outer(stretch[2], stretch[2])
+        tilted = np.array([(0.0, 0.0, p, 1.0, 0.0), (0.0, 0.0, q, 0.0, 1.0)])
+        k += tilted.T @ np.diag(shear) @ tilted
+        found += list(np.linalg.eigvalsh(k / np.sqrt(np.outer(weight, weight))))
+    return np.sort(hertz(np.array(found)))
+
+
+@pytest.mark.parametrize("curved_per_m", [(0.0, 0.0), (0.10, 0.10), (0.02, 0.15)])
+def test_a_crowned_plate_is_a_shallow_shell(curved_per_m):
+    """ADR-0010's test 1 with a crown: a plate of 0.7 by 0.48 m, flat, as a dome of 10 m radius, and
+    nearly a cylinder. Its twelve lowest modes have the frequencies of shallow-shell theory within
+    0.1%, and the crown moves the first of them by far more than that."""
+    sides, thick_m = (0.70, 0.48), 0.009
+    corners = np.array([(0.0, 0.0), (sides[0], 0.0), sides, (0.0, sides[1])])
+
+    def crown_m(x: float, y: float) -> float:
+        """The crown, with its top in the middle."""
+        return 0.5 * (curved_per_m[0] * (x - 0.35) ** 2 + curved_per_m[1] * (y - 0.24) ** 2)
+
+    panel = Panel(corners, lambda x, y: thick_m, SPRUCE, crown_m)
+    board = Soundboard(panel, [], [], 0.08, 0.06, 5, edge="free")
+    x, y = board.mesh.nodes_m.T
+    ends = np.flatnonzero((x < 1e-9) | (x > sides[0] - 1e-9))
+    long_sides = np.flatnonzero((y < 1e-9) | (y > sides[1] - 1e-9))
+    held = [(field, ends) for field in (V, W, TILT_Y)]
+    held += [(field, long_sides) for field in (U, W, TILT_X)]
+    model = Model(board.mesh, board.model.kinds, board.model.kind_of, held)
+    values, _ = model.modes_near(0.0, 12)
+    expected_hz = shallow_shell_hz(sides, thick_m, curved_per_m)
+    np.testing.assert_allclose(hertz(values), expected_hz[:12], rtol=1e-3)
+    if any(curved_per_m):
+        assert expected_hz[0] > 1.05 * shallow_shell_hz(sides, thick_m, (0.0, 0.0))[0]
+
+
 def test_where_the_edge_is_held():
     """Held, hinged and free: which fields are zero at the edge, and that each lets the board swing
     lower than the one before."""
@@ -356,6 +435,43 @@ def test_a_place_beside_the_bridges():
     """There is no bridge's top there."""
     with pytest.raises(ValueError, match="not on a bridge"):
         small_board().top_rows(np.array([(0.3, 0.02)]), 2)
+
+
+def test_strings_that_hold_the_bridge():
+    """Three strings of two keys on the bent bridge, two places each with shares of 0.3 and 0.7, one
+    of them a millimeter beside the wood. Each place is held by its share of the string's spring, in
+    the strings' direction alone: so far does the board still give there."""
+    bent, _ = curves()
+    x = [(0.20, 0.21), (0.21, 0.22), (0.38, 0.39)]
+    feet = np.array([[(at, bent.middle_m(at)) for at in one] for one in x])
+    low, _ = bent.edges_m(0.20)
+    feet[0, 0, 1] = low - 0.001
+    key, share = np.array([4, 4, 9]), np.array([0.3, 0.7])
+    direction, stiffness = np.array([0.6, 0.8]), np.array([2.0e6, 3.0e6, 5.0e6])
+    ties = Ties(feet, share, key, direction, stiffness)
+    bare, board = small_board(), small_board(ties=ties)
+    places = bare.onto_the_bridges(feet, key)
+    moved = np.linalg.norm(places - feet, axis=-1)
+    assert 0.0019 < moved[0, 0] < 0.0021 and np.count_nonzero(moved) == 1
+
+    rows = np.zeros((6, bare.model.count))
+    for part, along in zip(direction, (0, 1), strict=True):
+        unknowns, weights = bare.top_rows(places.reshape(-1, 2), along)
+        for row, u, w in zip(rows, unknowns, weights, strict=True):
+            np.add.at(row, u, part * w)
+    k = np.outer(stiffness, share).ravel()
+    for model in (bare.model, board.model):
+        model.shift_to(0.0)
+    c = rows @ bare.model.solve(rows).T
+    expected = c - c @ np.linalg.solve(c + np.diag(1.0 / k), c)
+    np.testing.assert_allclose(rows @ board.model.solve(rows).T, expected, atol=1e-8 * c.max())
+    push = np.random.default_rng(5).normal(size=(1, bare.model.count))
+    energy = board.model.spring_energy(push)
+    np.testing.assert_allclose(energy, (push @ rows.T) ** 2 @ k, rtol=1e-9)
+
+    feet[2, 1, 1] += 0.05
+    with pytest.raises(ValueError, match=r"strings \[2\] press beside"):
+        bare.onto_the_bridges(feet, key)
 
 
 # ==================================================================================================
