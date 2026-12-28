@@ -481,6 +481,7 @@ TEST_CASE("the piano refuses what it cannot build, naming the field and the key"
   refused([](bdsm::PianoSpec& s) { s.keys[80].key.damper.has_damper = true; }, "dampers", 80);
   refused([](bdsm::PianoSpec& s) { s.control.highest_note = 109; }, "control", -1);
   refused([](bdsm::PianoSpec& s) { s.damper_strength = -1.0; }, "damper_strength", -1);
+  refused([=](bdsm::PianoSpec& s) { s.own_partials_strength = kNan; }, "own_partials_strength", -1);
   refused([](bdsm::PianoSpec& s) { s.una_corda_felt_scale = 0.0; }, "una_corda_felt_scale", -1);
   refused([](bdsm::PianoSpec& s) { s.high_band = false; }, "fdn", -1);  // the network's drive gone
   refused([](bdsm::PianoSpec& s) { s.fdn_params.lines = 16; }, "fdn", -1);

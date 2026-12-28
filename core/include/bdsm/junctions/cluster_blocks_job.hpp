@@ -103,17 +103,17 @@ class ClusterBlocksJob {
     plan_.reset();
     if (!blocks.ready()) return Status::not_ready;
     blocks_ = &blocks;
-    // The units' rows are only their numbers: what a unit writes is its piece's, or its keys'.
-    const auto pieces = static_cast<std::size_t>(blocks.pieces_);
-    const std::span<rt::UnitSpec> units = arena.alloc<rt::UnitSpec>(std::max(pieces, kShares));
+    // The units' rows are only their numbers: what a unit writes is its visit's, or its keys'.
+    const auto visits = static_cast<std::size_t>(blocks.visits_);
+    const std::span<rt::UnitSpec> units = arena.alloc<rt::UnitSpec>(std::max(visits, kShares));
     if (arena.failed()) return Status::out_of_memory;
     for (std::size_t u = 0; u < units.size(); ++u)
       units[u] = {static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u + 1)};
-    // A phase has a fixed number of units. So there is one kind for the pieces, and one for each number of
+    // A phase has a fixed number of units. So there is one kind for the visits, and one for each number of
     // shares that the struck keys may go in.
     rt::TableSpec tables[kKinds];
     rt::PhaseSpec phases[kKinds];
-    tables[kVisits] = {rt::ClaimScope::phase, units.first(pieces)};
+    tables[kVisits] = {rt::ClaimScope::phase, units.first(visits)};
     phases[kVisits] = {kVisits, &ClusterBlocksJob::visit, this, rt::PhaseRole::claims};
     for (std::uint32_t k = 1; k < kKinds; ++k) {
       tables[k] = {rt::ClaimScope::phase, units.first(k + 1)};
@@ -190,9 +190,9 @@ class ClusterBlocksJob {
   // The units
   // =========================================================================================================
 
-  /// One piece: the last block into its strings, the next one's head (ClusterBlocks::visit).
-  static void visit(void* ctx, std::uint32_t piece, int /*participant*/) noexcept BDSM_NONBLOCKING {
-    static_cast<ClusterBlocksJob*>(ctx)->blocks_->visit(static_cast<int>(piece));
+  /// One visit, here a piece: the last block into its strings, the next one's head (ClusterBlocks::visit).
+  static void visit(void* ctx, std::uint32_t u, int /*participant*/) noexcept BDSM_NONBLOCKING {
+    static_cast<ClusterBlocksJob*>(ctx)->blocks_->visit(static_cast<int>(u));
   }
   /// One share of the struck keys: every shares_-th of them, from its own number on. (High keys cost more,
   /// because they take smaller steps; so each share gets high and low ones.)
@@ -286,7 +286,7 @@ class ClusterBlocksJob {
   /// For each number of threads which of them tries which piece first: the longest pieces dealt out one after
   /// the other, each to the thread with the least so far.
   Status prefer(Arena& arena, int participants) noexcept {
-    const auto n = static_cast<std::size_t>(blocks_->pieces_);
+    const auto n = static_cast<std::size_t>(blocks_->visits_);
     const auto most = static_cast<std::size_t>(participants);
     const std::span<double> cost = arena.alloc<double>(n + most);
     const std::span<double> load = arena.alloc<double>(n + most);
@@ -294,11 +294,7 @@ class ClusterBlocksJob {
     const std::span<std::uint32_t> owner = arena.alloc<std::uint32_t>(n + most + 1);
     const std::span<std::uint32_t> starts = arena.alloc<std::uint32_t>(n + most + 1);
     if (arena.failed()) return Status::out_of_memory;
-    for (std::size_t u = 0; u < n; ++u) {
-      double c = 0.0;  // in partials; a string costs some 20 of them besides its own
-      for (const auto& m : blocks_->in_piece(static_cast<int>(u))) c += m.own->bank().modes() + 20.0;
-      cost[u] = c;
-    }
+    for (std::size_t u = 0; u < n; ++u) cost[u] = blocks_->cost_of_visit(static_cast<int>(u));
     const std::span<std::uint32_t> sorted = order.first(n);
     for (std::size_t p = 1; p <= most; ++p) {
       for (std::size_t u = 0; u < n; ++u) sorted[u] = static_cast<std::uint32_t>(u);
