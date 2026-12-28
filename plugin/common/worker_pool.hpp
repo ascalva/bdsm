@@ -82,8 +82,9 @@
 // five times as long as there is when the caller plays it alone: every block of the hold, a fifth of a second
 // at first and up to 44, would be late instead of the one. So the rules lower its count to what it needs and
 // no further. Where that is all it has, as for this piano on an M2 Pro, a worker that was held up costs its
-// one block and nothing else. The two rules that look after the machine (below: late for good) know no such
-// floor.
+// one block and nothing else. An instrument that needs five and goes best with six (Engine::threads_best())
+// plays on with five until the rules have let go of it. The two rules that look after the machine (below:
+// late for good) know no such floor.
 //
 // The user's choice, read live (thread_settings.hpp: threads_read). prefer() takes a new one while blocks
 // run: it is one word that the audio thread reads at each block, so it holds from the next block on. It makes
@@ -570,6 +571,7 @@ struct PrepareInfo {
   const char* name = "BDSM worker pool";  ///< the private interval's name, for macOS's own tools
   int ahead = 0;                          ///< workers that the instrument has work for ahead of the samples
   int needed = 1;                         ///< participants without which it cannot keep up (threads_needed)
+  int best = 0;                           ///< and those it goes best with; 0: one cluster's (threads_best)
 };
 
 /// An instance's threads (the overview). Groups: the workers' workgroups, Membership<...> on macOS, NoGroups
@@ -631,7 +633,8 @@ class WorkerPool {
     machine_ = pools::read_topology();
     offline_host_ = info.offline;
     needed_ = std::max(info.needed, 1);
-    plan_ = plan_for(settings_, machine_, info.offline || ordinary_caller_, info.ahead);
+    best_ = info.best;
+    plan_ = plan_for(settings_, machine_, info.offline || ordinary_caller_, info.ahead, best_);
     wanted_ = plan_.participants;
     active_.store(PoolKind::none, std::memory_order_relaxed);
     // 3. The pool in use, its workers new.
@@ -828,7 +831,8 @@ class WorkerPool {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (choice == settings_.threads || !plan_.rules) return;
     settings_.threads = choice;
-    const PoolPlan plan = plan_for(settings_, machine_, false);  // the pool stays: only the count is asked
+    // The pool stays, live or a render's: only the count is asked.
+    const PoolPlan plan = plan_for(settings_, machine_, false, 0, best_);
     wanted_ = plan.participants;
     allowed_.store(allowed_by(std::min(plan.participants, plan_.participants), plan.exactly),
                    std::memory_order_relaxed);
@@ -1231,6 +1235,7 @@ class WorkerPool {
   pools::Topology machine_;                  ///< the machine, as that prepare read it
   PoolPlan plan_;                            ///< and its plan
   int wanted_ = 1;                           ///< PoolReport::wanted
+  int best_ = 0;                             ///< PrepareInfo::best
   std::uint64_t changes_ = 0;                ///< PoolReport::changes
   bool offline_host_ = false;                ///< the host prepared for a render to a file
   bool span_open_ = false;                   ///< between a prepare and the next, or the release

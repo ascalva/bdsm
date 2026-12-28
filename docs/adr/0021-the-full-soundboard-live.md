@@ -352,7 +352,9 @@ offers it, these stand, each with its test:
 | Times in the plug-in: buffers of 32, 64, 512 and 1,024, buffers whose size jumps, beside one track and beside two, in Live | section 7 is a test program's, with buffers of 128 and 256. In that program buffers of 32 and 64 are in time too. Where a host cuts its buffer into 1 and 127 samples, 4 of 4,000 were late while the workers were in a workgroup of the pool's own, and none without one (m, in single, a busy Mac) |
 
 On 28 December the first three are built, on branches, each with its test, and so is the piano's side of the sixth; the
-small live board stays awake on `main` already. The others belong to the plug-in's part.
+small live board stays awake on `main` already. The others belong to the plug-in's part. Of these the fourth and the
+fifth are built since that evening (ADR-0003, notes in 5.5 and 5.8). The plug-in keeps the memory of every piano in place
+that a host plays live, on the small boards too; the numbers of threads wait for the full board to give them.
 
 Then the third choice in the plug-in's list of soundboards (ADR-0012, section 8), with tunings; then the metal in the
 bass and the concert grand, each timed before it is offered.
