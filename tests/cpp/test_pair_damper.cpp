@@ -338,7 +338,9 @@ TEMPLATE_TEST_CASE("pair damper: a block over a row that moves as it is told", "
 
 // Claim: with the felt at its resting strength press() and take_rested() are the exact string for any moves
 // of the row; answers() is what the string pushes because of them, and answer_moves() what the felt pulls.
-// Method: the same strings over bridges that move in every sample.
+// Method: the same strings over bridges that move in every sample; the bounds are more than twice the worst
+// that was measured: pushes 1.6e-14, pulls 3.1e-15, motions 5.6e-15, and 1.03e-14 where a multiply-add rounds
+// twice.
 TEMPLATE_TEST_CASE("pair damper: with the felt at rest a block is exact for any moves", "[blocks][damper]",
                    Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
@@ -370,7 +372,7 @@ TEMPLATE_TEST_CASE("pair damper: with the felt at rest a block is exact for any 
     CHECK(felt.answers()[0] == 0.0);
     CHECK(push.relative() < 4e-14);
     CHECK(pull.relative() < 1e-14);
-    CHECK(state < 1e-14);
+    CHECK(state < 2.5e-14);
     worst_push = std::max(worst_push, push.relative());
     worst_pull = std::max(worst_pull, pull.relative());
     worst_state = std::max(worst_state, state);
