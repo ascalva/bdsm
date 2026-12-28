@@ -538,6 +538,77 @@ TEST_CASE("list job: nobody goes with units that it has not reported", "[list_jo
   CHECK((w.log == "b012,01," && w.by == std::vector<int>{1, 1, 1, 0, 0}));
 }
 
+/// Waits that spin; but a worker that waits for work gives up after a thousand looks, and is to go home.
+struct HasPatience : bdsm::rt::SpinWait {
+  using SpinWait::SpinWait;
+  bool over = false;  ///< it has given up
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& /*at*/) const noexcept {
+    return over ? bdsm::rt::ClaimAdvice::leave : bdsm::rt::ClaimAdvice::claim;
+  }
+  template <class Done>
+  void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done,
+                bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING {
+    if (at.what != bdsm::rt::Switch::wait_work) return SpinWait::wait_for(at, done, progress);
+    for (int looks = 0; looks < 1000; ++looks) {
+      if (done()) return;
+      relax();
+    }
+    over = true;
+  }
+};
+static_assert(bdsm::rt::WaitPolicy<HasPatience>);
+
+// Claim: a worker that its policy sends home while it waits leaves in the middle of a round, and nobody
+// misses it: the others do what is left. Called again it takes part again. Method: two lists; the first has
+// a unit for each of two threads, and the caller holds its own until the worker has gone, for which it would
+// wait for ever if the worker stayed.
+TEST_CASE("list job: a worker that has waited in vain goes home", "[list_job]") {
+  struct Hold {
+    int list = 0;
+    std::atomic<int> taken{0};      ///< units of the round's first list that a thread has begun
+    std::atomic<bool> gone{false};  ///< the worker has left the job
+    int second[2] = {};             ///< units of the second list that each participant has done
+  } w;
+  ListSpec s;
+  s.ctx = &w;
+  s.max_participants = 2;
+  s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    Hold& h = *static_cast<Hold*>(c);
+    h.list = 0, h.taken = 0;
+    return NextList{2, false};
+  };
+  s.next = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    return NextList{++static_cast<Hold*>(c)->list == 1 ? 5 : 0, false};
+  };
+  s.unit = [](void* c, int, int who) noexcept BDSM_NONBLOCKING {
+    Hold& h = *static_cast<Hold*>(c);
+    if (h.list == 1) {
+      ++h.second[who];
+      return;
+    }
+    ++h.taken;
+    while (h.taken < 2) bdsm::rt::cpu_relax();  // the other thread has the other unit
+    while (who == 0 && !h.gone) bdsm::rt::cpu_relax();
+  };
+  Keeper keeper;
+  ListJob job;
+  REQUIRE((job.init(s) == Status::ok && job.bind<HasPatience>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, a worker goes home", [](std::FILE*) {});
+  for (int round = 0; round < 2; ++round) {  // in the second one the worker need not go
+    w.second[0] = w.second[1] = 0;
+    REQUIRE(job.allow(1, 2) == Status::ok);
+    std::thread worker([&] {
+      keeper.participant(1);
+      w.gone = true;
+    });
+    job.finish();
+    worker.join();
+    CHECK((job.done() && w.list == 2 && w.taken == 2));
+    CHECK(w.second[0] + w.second[1] == 5);
+    if (round == 0) CHECK(w.second[1] == 0);
+  }
+}
+
 /// Waits that spin, and write down who waits where: how often the caller has begun to wait, and a worker, and
 /// how many of these waits were not at the switch point that is theirs.
 struct Noting : bdsm::rt::SpinWait {

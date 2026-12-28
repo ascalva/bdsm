@@ -78,7 +78,7 @@
 #   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, under SpinWait and
 #              TimedSpin and on real clusters, P3.3's to P3.5's, twelve of all these in chosen orders and
 #              two against the frozen reference, the block pool's W1-W6, the real-time
-#              pool's W9-W10b and W18, the engine facade's and its stub's W13 and W14, the plug-ins' pool's W17
+#              pool's W9-W10b, W18 and W19, the engine facade's and its stub's W13 and W14, the plug-ins' pool's W17
 #              and, on macOS, the workgroups' W11, W12, W15 and W16, each built from its patch and run
 #              in build/dev and build/tsan; the table in build/mutants-table.md). Local only: CI runs
 #              M6a's expected failure (tsan), W7's failed compile (every C++ job), W8's report (rtsan)

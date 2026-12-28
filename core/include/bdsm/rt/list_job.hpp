@@ -17,8 +17,8 @@
 //            under seeded delays, stops, absences and stragglers, with spinning and with parking waits, also
 //            under ThreadSanitizer; small jobs in every order of their steps in which the turn is taken up to
 //            3, 5 or 7 times from a thread that could go on; the floating-point control; how long a worker
-//            stays; who waits where; the refusals); static: BDSM_NONBLOCKING, by -Werror=function-effects in
-//            the tests wherever the compiler has it.
+//            stays, and that it goes when it is sent home; who waits where; the refusals); static:
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ahead_job.hpp (its elder sister, whose pieces are fixed when the job is built); job.hpp (the
 //            engine's jobs sample by sample); ADR-0003 5.2 to 5.4 (the rules that these protocols follow);
 //            sync.hpp (the wait policies); executor.hpp (who calls the job function).
@@ -111,6 +111,12 @@
 // them sleep now and then, because macOS takes the real-time class from a thread that computes for a second
 // without a rest (ADR-0003 3.7). Nothing is lost by leaving: what has been allowed since is a new job for the
 // pool.
+//
+// Its wait policy may send a worker home before that, when it has waited in vain for long. A unit takes some
+// microseconds. If nothing is to be had for a thousand of them, a thread has lost its core in the middle of
+// one, and those who wait hold cores that it could go on with. So they go, and it does what is left of these
+// rounds with the caller, until the next buffer calls everybody back (pools/timed_spin.hpp says when). Only
+// a worker that has nothing to report can be spared.
 //
 // A fork. A child process has the memory of its parent and none of its threads. A list that was open then may
 // have a unit that a worker had begun, and in the child finish() would wait for it for ever. A program that
@@ -357,13 +363,8 @@ class ListJob {
           const bool all = j_.report(units);
           units = 0;
           if (all) go_on(step(j_.spec_.next));
-        } else if (enough()) {
+        } else if (enough() || !wait(enough)) {
           break;
-        } else {
-          const Switch what = call_.participant == 0 ? Switch::wait_count : Switch::wait_work;
-          wait_.wait_for(
-              site(what, -1, false), [this, &enough]() noexcept { return j_.any_free() || enough(); },
-              j_.progress_);
         }
       }
       leave_fp();
@@ -375,6 +376,17 @@ class ListJob {
     }
 
    private:
+    /// Waits until there is a unit to take, or enough() says so. False: the policy sends this worker home,
+    /// which has waited in vain for long (the overview, "How long a worker stays").
+    template <class Enough>
+    bool wait(const Enough& enough) noexcept BDSM_NONBLOCKING {
+      const auto something = [this, &enough]() noexcept { return j_.any_free() || enough(); };
+      const bool is_caller = call_.participant == 0;  // nobody can send it away: it needs the result
+      wait_.wait_for(site(is_caller ? Switch::wait_count : Switch::wait_work, -1, false), something,
+                     j_.progress_);
+      return is_caller || something() ||
+             wait_.before_claim(site(Switch::claim_unit, -1, false)) != ClaimAdvice::leave;
+    }
     /// The calling thread is alone with the job, and `then` is what follows: on to the next list, over as
     /// many rounds' ends as there are on the way, or to a rest.
     void go_on(NextList then) noexcept BDSM_NONBLOCKING {

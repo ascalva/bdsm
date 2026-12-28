@@ -434,9 +434,10 @@ if(BDSM_PYTHON3)
   endforeach()
   # The real-time pool's (P6.2): W9 (a worker whose class failed admitted) of block_pool.hpp, W10 and W10b
   # (the clamp without its 50 ms ceiling, without its 50 us floor) of thread_class.hpp and W18 (a worker's
-  # wait in a block that does not end, without its bound) of timed_spin.hpp, built from test_realtime_pool.cpp,
-  # whose cases tagged [W9], [W10] and [W18] must fail on them (scripts/mutants/run.sh).
-  foreach(m W9 W10 W10b W18)
+  # wait in a block that does not end, without its bound) and W19 (a worker's wait for work, without its
+  # patience) of timed_spin.hpp, built from test_realtime_pool.cpp, whose cases tagged [W9], [W10], [W18] and
+  # [W19] must fail on them (scripts/mutants/run.sh).
+  foreach(m W9 W10 W10b W18 W19)
     bdsm_add_mutant(${m} test_realtime_pool.cpp)
   endforeach()
   # W8, begin_block's wake outside RealtimeOff: RealtimeSanitizer reports its futex call on Linux, where it
