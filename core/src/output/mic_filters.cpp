@@ -19,6 +19,11 @@
 // sample E + H; the plan's s >= 2 H + G puts the output at E + H or later. The first layer's only round
 // begins at E, and so does its output.
 //
+// How the forces come. The sums over the inputs of a point want each input's samples side by side. A piano
+// that goes in blocks has its forces so and puts them in so; one that goes sample by sample has all inputs of
+// a sample side by side. A tick is kept as its first forces came (by_input_), so that neither has to turn
+// them, and what lies sample by sample is turned round by the units of the round's first step.
+//
 // Where the forces lie. Each group of eight patterns has a ring of ticks, and every tick is stored twice, a
 // ring's length apart: so any stretch no longer than the ring lies in one piece, and the transforms can read
 // it where it is. A ring holds the longest block that uses it and the ticks that arrive while that block's
@@ -814,13 +819,39 @@ void MicFilters::give_back(int table) noexcept {
 }
 
 // ===========================================================================================================
-// The audio thread: samples in, samples out
+// The audio path: samples in, samples out
 // ===========================================================================================================
 
 /// A copy, so that the rest can wait until the tick is full.
 void MicFilters::put(const double* x) noexcept BDSM_NONBLOCKING {
-  std::memcpy(&in_[at((writing_ * tick_ + filled_) * stride_)], x, at(inputs_) * sizeof(double));
+  double* const tick = &in_[at(writing_ * tick_ * stride_)];
+  if (filled_ == 0) by_input_[at(writing_)] = false;  // the first forces decide (the file's overview)
+  if (by_input_[at(writing_)])
+    for (int i = 0; i < inputs_; ++i) tick[at(i * tick_ + filled_)] = x[input_[at(i)]];
+  else
+    std::memcpy(tick + at(filled_ * stride_), x, at(inputs_) * sizeof(double));
   ++filled_;
+}
+
+/// A copy too. Each input's samples stay together, and the inputs come in the order of their runs, as the
+/// round wants them.
+void MicFilters::put(const double* x, int n) noexcept BDSM_NONBLOCKING {
+  double* const tick = &in_[at(writing_ * tick_ * stride_)];
+  if (filled_ == 0) by_input_[at(writing_)] = true;
+  const bool together = by_input_[at(writing_)];  // not if the tick has begun sample by sample
+  const int next = together ? 1 : stride_;        // from one sample of an input to its next one
+  for (int i = 0; i < inputs_; ++i) {
+    const int input = input_[at(i)];
+    double* const to = together ? tick + at(i * tick_ + filled_) : tick + at(filled_ * stride_ + input);
+    if (x == nullptr) {
+      for (int t = 0; t < n; ++t) to[at(t * next)] = 0.0;
+    } else if (together) {
+      std::memcpy(to, x + at(input * n), at(n) * sizeof(double));
+    } else {
+      for (int t = 0; t < n; ++t) to[at(t * next)] = x[at(input * n + t)];
+    }
+  }
+  filled_ += n;
 }
 
 /// Microphone by microphone, and tick by tick, because each tick has a goal of its own for the delay, which
@@ -1031,12 +1062,14 @@ void MicFilters::later_layer(int j, int step, int i) noexcept BDSM_NONBLOCKING {
 
 /// y_p(t) = sum over the inputs i that push the point p of weight_i x_i(t), for the points of a run.
 void MicFilters::onto_points(const Run& run, int first, int samples) noexcept BDSM_NONBLOCKING {
-  // 1. The inputs came sample by sample. Turned round, each input's samples lie side by side. Eight samples
-  //    at a time, so that neither side jumps from line to line of the memory.
+  // 1. Each input's samples side by side. If they did not come so, they are turned round: eight samples at a
+  //    time, so that neither side jumps from line to line of the memory.
   const double* const in = &in_[at((writing_ ^ 1) * tick_ * stride_)];
-  for (int t = first; t < first + samples; t += kMicLanes)
+  const bool turn = !by_input_[at(writing_ ^ 1)];
+  for (int t = first; turn && t < first + samples; t += kMicLanes)
     for (int i = run.input; i < run.input + run.inputs; ++i)
       for (int k = t; k < t + kMicLanes; ++k) turned_[at(i * tick_ + k)] = in[k * stride_ + input_[at(i)]];
+  const double* const forces = turn ? turned_.data() : in;
   // 2. The sums, sixteen samples at a time: enough of them side by side to keep the processor busy.
   constexpr int kSamples = 16, kSums = kSamples / kWidth;
   for (int p = run.point; p < run.point + run.points; ++p)
@@ -1045,7 +1078,7 @@ void MicFilters::onto_points(const Run& run, int first, int samples) noexcept BD
       for (Vec& v : sum) v = Vec::zero();
       for (int e = feed_[at(p)]; e < feed_[at(p + 1)]; ++e) {
         const Vec weight = Vec::broadcast(feed_weight_[at(e)]);
-        const double* const x = &turned_[at(feed_input_[at(e)] * tick_ + t)];
+        const double* const x = forces + at(feed_input_[at(e)] * tick_ + t);
         for (int j = 0; j < kSums; ++j) sum[j] = fmadd(weight, Vec::load(x + j * kWidth), sum[j]);
       }
       for (int j = 0; j < kSums; ++j) store(&on_point_[at(p * tick_ + t + j * kWidth)], sum[j]);
@@ -1056,11 +1089,12 @@ void MicFilters::onto_points(const Run& run, int first, int samples) noexcept BD
 /// run only.
 void MicFilters::onto_patterns(const Stretch& piece) noexcept BDSM_NONBLOCKING {
   const Run& run = run_[at(piece.run)];
-  // Without strings' ends the inputs are the points, and lie sample by sample as they came.
-  const bool turned = !on_point_.empty();
-  if (turned) onto_points(run, piece.sample, piece.samples);
-  const double* const y = turned ? on_point_.data() : &in_[at((writing_ ^ 1) * tick_ * stride_)];
-  const std::ptrdiff_t next_point = turned ? tick_ : 1, next_sample = turned ? 1 : stride_;
+  // Without strings' ends the inputs are the points, in the same order, and lie as they came.
+  const bool ends = !on_point_.empty();
+  if (ends) onto_points(run, piece.sample, piece.samples);
+  const double* const y = ends ? on_point_.data() : &in_[at((writing_ ^ 1) * tick_ * stride_)];
+  const bool together = ends || by_input_[at(writing_ ^ 1)];  // each point's samples lie side by side
+  const std::ptrdiff_t next_point = together ? tick_ : 1, next_sample = together ? 1 : stride_;
   const double* weights = &weight_[run.weight];
   for (int first = 0; first < run.patterns; first += kMicLanes, weights += run.points * kMicLanes) {
     double* to[kMicLanes];
