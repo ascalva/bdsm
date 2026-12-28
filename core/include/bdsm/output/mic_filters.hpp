@@ -20,8 +20,9 @@
 //            cut into layers of blocks, and why); real_fft.hpp; gliding_delay.hpp (the way to the
 //            microphone); mic_filters.cpp (the work itself).
 //
-// What comes in, what goes out. In each sample put() takes the force at the end of every string on its
-// bridge, up and down and across [N]. take() gives one signal for each microphone, in pascal.
+// What comes in, what goes out. put() takes the force at the end of every string on its bridge, up and down
+// and across [N], for one sample or for a block of them. take() gives one signal for each microphone, in
+// pascal.
 //
 //   forces at the strings' ends   472   put()
 //     -> forces at the points     184   where the board's own model gathers them (four points for an end)
@@ -67,9 +68,14 @@
 // (The layer's units are there in every step, but not all of them have something to do in each: the longest
 // block is done after a third of its rounds, and the rest is time to spare.)
 //
-// begin() comes before a round, on the audio thread, and then all units, step after step; run() does them on
-// one thread. The audio thread may call put() and take() while a round is under way, but not begin().
-// Whether the sound that take() needs is still being made says needs_round().
+// begin() comes before a round, and then all units, step after step; run() does them on one thread. While a
+// round is under way put() and take() may be called, but not begin(). Whether the sound that take() needs is
+// still being made says needs_round().
+//
+// Who calls. put(), begin(), take() and what else stands with them under "The audio path" come one at a time,
+// never two at once. They need not come from one thread. They may be units of a job themselves, done by
+// whoever is free, if each is over, and its thread has said so (release, acquire), before the next one
+// begins. "The audio thread" is whoever has that turn.
 //
 // Tables. A table is one microphone's filter for one place, aim and kind, MicPlan::numbers() of them. Tables
 // belong to the filters. A thread that is not the audio thread, the builder, borrows a free one, writes it
@@ -121,8 +127,8 @@
 namespace bdsm::output {
 
 /// The microphones' filters (the overview). It owns no memory: the arena and the plan must outlive it. The
-/// builder's side is for any thread, one call for a table at a time; the rest is the audio thread's and, for
-/// the units of a round, its helpers'.
+/// builder's side is for any thread, one call for a table at a time; the rest is the audio thread's, whoever
+/// that is at the time ("Who calls"), and, for the units of a round, its helpers'.
 class MicFilters {
  public:
   static constexpr int kMostMics = 8;     ///< microphones, at most
@@ -198,7 +204,7 @@ class MicFilters {
   void give_back(int table) noexcept;
 
   // =========================================================================================================
-  // The audio thread
+  // The audio path: one call at a time, from whatever thread
   // =========================================================================================================
 
   /// Microphone m on or off: from the next round on it fades to its table, or to nothing. All are on at
@@ -215,6 +221,12 @@ class MicFilters {
 
   /// One sample's forces: x[i] for the inputs [N]. Not when full().
   void put(const double* x) noexcept BDSM_NONBLOCKING;
+  /// The forces of the next n samples, input by input: x[i * n + t] for sample t of input i [N]; null: there
+  /// are none, which is silence. No more samples than the tick still lacks. This is the order in which the
+  /// filters need them, so nobody has to turn them round. Single samples and blocks may follow each other
+  /// within a tick, and the sound has the same bits (test_mic_filters.cpp, "forces come one sample at a time
+  /// or in blocks").
+  void put(const double* x, int n) noexcept BDSM_NONBLOCKING;
   /// A tick's forces are complete: begin() has to come before the next put().
   [[nodiscard]] bool full() const noexcept BDSM_NONBLOCKING { return filled_ == tick_; }
   /// A new round, when full() and all of the round before is done. After it, all its units.
@@ -458,12 +470,13 @@ class MicFilters {
   std::size_t numbers_ = 0;               ///< numbers of a table
 
   // -- The forces on their way to the patterns --------------------------------------------------------------
-  std::span<double> in_;        ///< [2][tick][stride]: the tick that is being filled, and the round's
-  std::span<int> input_;        ///< the inputs, run by run
-  std::span<double> turned_;    ///< [place in input_][tick]: the round's, each input's samples side by side
-  std::span<double> on_point_;  ///< [points][tick]: the forces at the points
-  std::span<int> feed_;         ///< [points + 1]: where each point's inputs begin in the next two
-  std::span<int> feed_input_;   ///< an input that pushes the point, by its place in input_
+  std::span<double> in_;           ///< [2][tick][stride], or [2][place in input_][tick] where by_input_ says
+                                   ///< so: the tick that is being filled, and the round's
+  std::span<int> input_;           ///< the inputs, run by run
+  std::span<double> turned_;       ///< [place in input_][tick]: the round's tick, if it did not come so
+  std::span<double> on_point_;     ///< [points][tick]: the forces at the points
+  std::span<int> feed_;            ///< [points + 1]: where each point's inputs begin in the next two
+  std::span<int> feed_input_;      ///< an input that pushes the point, by its place in input_
   std::span<double> feed_weight_;  ///< how much of it the point gets
   std::span<Run> run_;             ///< the runs of points
   std::span<double> weight_;       ///< the points' shares in the patterns, run by run
@@ -490,6 +503,7 @@ class MicFilters {
   // -- Where things stand (the audio thread's) --------------------------------------------------------------
   int filled_ = 0;                          ///< samples of the present tick that are in
   int writing_ = 0;                         ///< which half of in_ put() fills
+  std::array<bool, 2> by_input_{};          ///< for each half: each input's samples lie side by side
   std::int64_t round_ = 0;                  ///< rounds begun, which are ticks put in
   std::int64_t taken_ = 0;                  ///< samples taken out
   std::array<int, kMostMics> newest_{};     ///< each microphone's newest table
