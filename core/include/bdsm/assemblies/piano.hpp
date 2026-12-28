@@ -145,7 +145,7 @@
 // have it woken before the first of them, in a buffer in which it slept and which therefore has room for a
 // wake.
 //
-// Three things go on meanwhile. The case, which hears the pedals (a pedal pressed is heard, and wakes
+// While it sleeps, three things go on. The case, which hears the pedals (a pedal pressed is heard, and wakes
 // nothing: no string moves with it) and sleeps by a rule of its own. The dampers, which follow the keys and
 // pedals as ever, so that the next note finds them where they belong. And time. A piano that sleeps gives
 // the same samples, bit for bit, as one that was stilled at the same sample and went on stepping. (Only what
