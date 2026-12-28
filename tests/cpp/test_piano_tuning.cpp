@@ -435,7 +435,7 @@ TEST_CASE("a string that is pulled too far is left out", "[tuning][piano]") {
     double fs;      ///< [Hz]
     bool some_out;  ///< whether any key is left out
   };
-  for (const auto [steps, fs, some_out] :
+  for (const auto& [steps, fs, some_out] :
        {Case{53, 44100.0, true}, {53, 48000.0, false}, {72, 44100.0, true}, {72, 48000.0, true}}) {
     INFO(steps << " steps at " << fs << " Hz");
     auto spec = std::make_unique<PianoSpec>(bdsm::default_piano_spec(fs));
