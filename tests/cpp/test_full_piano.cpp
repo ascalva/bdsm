@@ -172,11 +172,9 @@ struct Dense {
 };
 /// The board that is played, but it says that it holds more than it does: as if it rang on for ever.
 struct Ringing {
-  struct Board : LoopBoard<double> {
+  struct Board : LoopBoard {
     double more = 1.0;  ///< [J]
-    [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING {
-      return LoopBoard<double>::energy() + more;
-    }
+    [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING { return LoopBoard::energy() + more; }
   };
   bdsmtest::SmallBlockBoard table;
   bdsm::HeapArena arena;
@@ -190,22 +188,22 @@ struct Ringing {
 /// place every time, and what it handed out the time before is spoiled then. And it counts who closes the
 /// loop before it knows how it moves by itself.
 struct Wandering {
-  struct Board : LoopBoard<double> {
+  struct Board : LoopBoard {
     void clear() noexcept BDSM_NONBLOCKING {
-      LoopBoard<double>::clear();
+      LoopBoard::clear();
       knows_ = false;
     }
     void run(Step step, int unit) noexcept BDSM_NONBLOCKING {
       knows_ = knows_ || step == Step::rows_free;
       early_ += step == Step::pushes && !knows_;
-      LoopBoard<double>::run(step, unit);
+      LoopBoard::run(step, unit);
     }
     [[nodiscard]] int early() const noexcept { return early_; }
     [[nodiscard]] const double* moves() const noexcept BDSM_NONBLOCKING {
-      return moves_.next(LoopBoard<double>::moves());
+      return moves_.next(LoopBoard::moves());
     }
     [[nodiscard]] const double* forces() const noexcept BDSM_NONBLOCKING {
-      return forces_.next(LoopBoard<double>::forces());
+      return forces_.next(LoopBoard::forces());
     }
 
    private:
@@ -401,7 +399,7 @@ TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
 // board's arrays longer than the contract allows. Method: how many units each list of a block has; on a
 // board that spoils what is out of date.
 TEST_CASE("full piano: what it says in time", "[full_piano]") {
-  using Board = LoopBoard<double>;
+  using Board = LoopBoard;
   constexpr std::size_t kAfter = std::size(Board::kFar), kCalm = std::size(Board::kClosing) + kAfter;
   constexpr std::size_t kAsked = std::size(Board::kClosing) + 1 + std::size(Board::kFinish) + kAfter;
   static_assert(std::size(Board::kBegin) + std::size(Board::kPeek) == std::size(Board::kClosing));

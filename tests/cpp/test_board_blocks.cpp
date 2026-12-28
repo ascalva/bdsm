@@ -618,6 +618,46 @@ TEST_CASE("board blocks: stopping at an edge, and the state to a bank and back",
   }
 }
 
+// Claim: blocks in which nothing moves need not be made, if the board is told how many have gone by: what it
+// does afterwards has the same bits, those blocks included in which it makes the rows' speeds anew. Method:
+// for every place in a control tick, two boards at rest, one of which makes the empty blocks and the other
+// passes them over; then the same forces on both, for two ticks. A third one is not told, and its last digits
+// differ: else the count would be for nothing.
+TEMPLATE_TEST_CASE_SIG("board blocks: blocks at rest need not be made", "[board_blocks]", ((int B), B), 1, 4,
+                       16) {
+  constexpr int kTick = bdsm::kControlPeriod / B;
+  SimpleBoard<double> s(48000.0);
+  const BridgeSource<double> source(s.bridge, s.d);
+  Blocks<B> made(source), passed(source), untold(source);
+  std::vector<double> a(32), e(32);
+  int differ = 0, untold_differs = 0;
+  for (int k = 0; k < kTick; ++k) {
+    for (Blocks<B>* b : {&made, &passed, &untold}) (*b)->clear(), b->begin();
+    std::fill(e.begin(), e.end(), 0.0);
+    for (int block = 0; block < k; ++block) {
+      for (int m = 0; m < B; ++m) made->free_moves(a.data()), made->push(e.data());
+      made.begin();
+    }
+    passed->stay_at_rest(k);
+    Forces forces(6, 48000.0);
+    for (int block = 0; block < 2 * kTick; ++block) {
+      if (block > 0)
+        for (Blocks<B>* b : {&made, &passed, &untold}) b->begin();
+      for (int m = 0; m < B; ++m) {
+        forces.next(e);
+        for (Blocks<B>* b : {&made, &passed, &untold}) (*b)->free_moves(a.data()), (*b)->push(e.data());
+        for (int i = 0; i < 32; ++i) {
+          differ += passed->flow(i) != made->flow(i) ? 1 : 0;
+          untold_differs += untold->flow(i) != made->flow(i) ? 1 : 0;
+        }
+        for (int j = 0; j < made->mics(); ++j) differ += passed->pressure(j) != made->pressure(j) ? 1 : 0;
+      }
+    }
+  }
+  CHECK(differ == 0);
+  CHECK(untold_differs > 0);
+}
+
 // Claim: what is no board is refused, and an arena too small is said to be so.
 TEST_CASE("board blocks: what they refuse", "[board_blocks]") {
   const MadeBoard good(20, 6, 3000.0, 48000.0, 1);

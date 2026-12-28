@@ -1,9 +1,8 @@
 # -- Blocks / Table: the file with which the engine plays the full board in blocks -----------------
 # OBJECT:    the .bdsmt file of a BlockBoard: which arrays it has, in what shape and unit, and what
 #            each is for; and the way there and back.
-# INVARIANT: what is read back is the BlockBoard that was written, bit for bit; the numbers that are
-#            played in single precision are single ones in the file; two tables that differ have
-#            different recipes, and so different names.
+# INVARIANT: what is read back is the BlockBoard that was written, bit for bit; two tables that
+#            differ have different recipes, and so different names.
 # ENFORCED:  test: tests/python/test_blocks.py (there and back; what a recipe tells apart; which
 #            files are refused).
 # SEE:       design.py (what the numbers are and how they are made); play.py (how they are used);
@@ -19,9 +18,8 @@ What is in the file
 -------------------
 S strings; two rows for each (row s: string s up and down, row S + s: the same string across); P
 points; N modes in rising order of their frequencies; B bands; J narrow bands; M microphones; K =
-32. All these numbers but K are the table's own: whoever reads it takes them from the arrays. An (f)
-marks the numbers that are played in single precision: they are stored as float64 like all others,
-and lose nothing when they are made floats.
+32. All these numbers but K are the table's own: whoever reads it takes them from the arrays. What
+is not said to be bytes is float64, and is played as it stands.
 
     block.rate_hz          1            the sample rate for which all of this holds [Hz]
     block.samples          1            K
@@ -43,8 +41,8 @@ and lose nothing when they are made floats.
     band.time_in           B K x 12     its patterns of a block's 32 forces, band below band
     band.time_out          B (K+2) x 12 its patterns of the 33 speeds at the samples' edges and, as
                                         the last row, of the place at the block's start over K T
-    band<b>.point_weight   P x r        (f) P of design.py: points x patterns
-    band<b>.mode_weight    modes x r    (f) M' of design.py: the band's modes x patterns
+    band<b>.point_weight   P x r        P of design.py: points x patterns
+    band<b>.mode_weight    modes x r    M' of design.py: the band's modes x patterns
 
     narrow.edge_hz         J x 2        from where to where each narrow band goes [Hz]
     narrow.first_mode      J + 1        the first mode of each narrow band, and N
@@ -57,10 +55,10 @@ and lose nothing when they are made floats.
     mode.block_step        N x 4        the state (Omega q, v) after 32 samples from the one before,
                                         row by row
     mode.turn_per_s        N            Omega: the stored energy of a mode is |state|^2 / 2 [J]
-    mode.into              N x 16       (f) how the narrow band's patterns push the state: 8 numbers
-                                        for Omega q, 8 for v; those behind the first t are 0
-    mode.out               N x 16       (f) with which patterns the state is seen, laid out the same
-    mode.course            N x 33       (f) for the microphones: the mode's change of speed 0 .. 31
+    mode.into              N x 16       how the narrow band's patterns push the state: 8 numbers for
+                                        Omega q, 8 for v; those behind the first t are 0
+    mode.out               N x 16       with which patterns the state is seen, laid out the same
+    mode.course            N x 33       for the microphones: the mode's change of speed 0 .. 31
                                         samples after 1 N, and its speed at a block's start under a
                                         swinging force of 1 N
     mode.resistance        N            in samples [T]; `point.lags` have it already, it is here for
@@ -76,7 +74,7 @@ and lose nothing when they are made floats.
                                         1 kg behind each row, which the row's force alone pushes:
                                         what is heard of the modes above block.top_hz
 
-    spring.points          P x P        (f) L: the spring's modes at the points [1/kg]
+    spring.points          P x P        L: the spring's modes at the points [1/kg]
     spring.time_in         K x 2        their one step: its two patterns in time,
     spring.time_out        (K+2) x 2
     spring.into, .out      2 x 2        its numbers, state x pattern,
@@ -94,7 +92,8 @@ and lose nothing when they are made floats.
                                         lag below lag: modes, spring and resistances together
     point.rest             P x P        the points' place under steady forces [m/N]
     point.swing            P x P        their speed at a block's start under swinging ones
-    point.resistance       P x P        what of these is resistance [m/(N s)]; for the proof
+    point.resistance       P x P        what of these is the resistance of the modes and the spring
+                                        [m/(N s)]; for the proof
 
 What is not in it
 -----------------
@@ -110,8 +109,8 @@ The recipe
 The JSON file says what the table was made from, and the file's name ends with that recipe's hash.
 So whoever finds a table by its name has the one that they would make: the same whole board, number
 for number, the same choices, the same strings with the same felts, and whether the limits and the
-proof were asked for. The strings are in it because the points' resistance is chosen for them. Their
-felts change no number, but a table is only good for those that it was checked with.
+proof were asked for. The strings and their felts change no number of the table, but it is only good
+for those that it was checked with.
 """
 
 from __future__ import annotations
@@ -140,7 +139,7 @@ from bdsmtools.fem import mode_table
 from bdsmtools.fem.live_board import AXES
 from bdsmtools.fem.mode_table import ModeTable
 
-MADE_BY = "bdsmtools.blocks.table 4"  # a new number when the same recipe gives other numbers
+MADE_BY = "bdsmtools.blocks.table 5"  # a new number when the same recipe gives other numbers
 MOST_POINTS = 248  # a point's number is a byte, and the points come in groups of eight
 MOST = 8  # the patterns in time that a mode has room for
 UNISON = 3  # the strings that a key may have

@@ -2,9 +2,8 @@
 // -- Tests / made block tables: a soundboard in blocks of any size, its numbers made up ---------------------
 // OBJECT:    a block table (tables/loop_table.hpp) of a chosen size, filled at random (MadeLoop).
 // INVARIANT: every array has the name and shape that bdsmtools.blocks writes; matrices that must be their own
-//            mirror images are, and numbers that are played as floats lose nothing as floats. The states of
-//            the modes and of the spring die away. Otherwise nothing fits together: such a board is no board,
-//            and nothing here says that it gives no energy.
+//            mirror images are. The states of the modes and of the spring die away. Otherwise nothing fits
+//            together: such a board is no board, and nothing here says that it gives no energy.
 // ENFORCED:  test: test_block_board.cpp opens every table that is made here with LoopTable::open, which looks
 //            at all of this, and plays it beside the plain board.
 // SEE:       tables/loop_table.hpp (what the arrays mean); small_block_board.hpp (small boards that are
@@ -102,11 +101,8 @@ class MadeLoop {
   /// The square root of a count.
   static double root(int n) { return std::sqrt(static_cast<double>(n)); }
 
-  /// A number between -scale and scale that is a float.
-  double some(double scale) {
-    const double x = std::uniform_real_distribution<double>(-1.0, 1.0)(rng_);
-    return static_cast<double>(static_cast<float>(scale * x));
-  }
+  /// A number between -scale and scale.
+  double some(double scale) { return scale * std::uniform_real_distribution<double>(-1.0, 1.0)(rng_); }
   /// n of them.
   Numbers many(int n, double scale) {
     Numbers x(at(n));
@@ -118,8 +114,7 @@ class MadeLoop {
     Numbers x(at(n * n));
     for (int i = 0; i < n; ++i)
       for (int j = 0; j <= i; ++j) x[at(i * n + j)] = x[at(j * n + i)] = some(scale);
-    for (int i = 0; i < n; ++i)
-      x[at(i * n + i)] = static_cast<double>(static_cast<float>(more + x[at(i * n + i)]));
+    for (int i = 0; i < n; ++i) x[at(i * n + i)] += more;
     return x;
   }
   /// rows x `columns` numbers in rows of `room`, zeros behind them.
@@ -269,7 +264,7 @@ class MadeLoop {
     out.numbers("point.lags", at(K * P), at(P), lags);
     out.numbers("point.rest", at(P), at(P), mirrored(P, 1e-6 / root(P), 1e-6));
     out.numbers("point.swing", at(P), at(P), mirrored(P, 0.01 / root(P), 0.05));
-    out.numbers("point.resistance", at(P), at(P), mirrored(P, 0.0, 1e-4));
+    out.numbers("point.resistance", at(P), at(P), mirrored(P, 0.0, 1e-9));
     // The microphones.
     out.numbers("mic.place_m", at(M), 3, many(M * 3, 2.0));
     out.numbers("mic.distance_m", at(M), 1, Numbers(at(M), 1.0));

@@ -1295,6 +1295,57 @@ TEST_CASE("A piano in blocks tells its energy, and hands its motion back when as
   CHECK(apart(d.board[0], c.board[0]) < 1e-10);
 }
 
+/// What each partial of a key holds, for whoever draws it: in blocks what it is step by step at the edge
+/// where the block under way began, whether the string is free, struck, damped or under way between them, and
+/// for the keys whose strings go in small steps. And that they are the partials: together nearly all of the
+/// key's energy, and one that has a node where the hammer strikes gets little.
+TEST_CASE("A piano tells what each partial of a key holds", "[blocks][piano]") {
+  const bdsm::PianoSpec spec = piano_of(kKeys);
+  const int n = GENERATE(170, 4811, 9631);
+  OwnedPiano plain(spec), blocks(with_blocks(spec));
+  std::vector<Event> events;
+  for (std::size_t i = 0; i < kKeys.size(); ++i)
+    events.push_back(note_on(20 * static_cast<int>(i), kKeys[i], 90));
+  if (n > 9000)
+    for (const int note : {48, 76}) events.push_back(note_off(9000, note));
+  (void)play(*plain.piano, events, n - n % 16), (void)play(*blocks.piano, events, n);
+  REQUIRE(blocks->in_blocks());
+  bool small_steps = false;
+  for (const int note : kKeys) {
+    INFO("note " << note << " at sample " << n);
+    const int k = plain->key_of(note);
+    small_steps = small_steps || spec.keys[k].key.substeps > 0;
+    std::array<double, 256> step{}, block{};
+    block.fill(1.0);  // it is not added to
+    const int partials = plain->partial_energies(k, step);
+    REQUIRE(partials > 0);
+    REQUIRE(partials < static_cast<int>(step.size()));
+    CHECK(blocks->partial_energies(k, block) == partials);
+    double most = 0.0, all = 0.0, off = 0.0;
+    for (std::size_t i = 0; i < step.size(); ++i) {
+      most = std::fmax(most, step[i]), all += step[i];
+      off = std::fmax(off, std::fabs(block[i] - step[i]));
+      if (static_cast<int>(i) >= partials) CHECK(step[i] == 0.0);
+      CHECK(step[i] >= 0.0);
+    }
+    CHECK(off < 1e-10 * most);
+    if (n > 4000) CHECK(std::fabs(all - plain->key_energy(k)) < 0.05 * all);
+    // Only as far as there is room, and those the same.
+    std::array<double, 3> few{};
+    CHECK(plain->partial_energies(k, few) == 3);
+    CHECK(few == std::array<double, 3>{step[0], step[1], step[2]});
+  }
+  CHECK(small_steps);
+  // E5's hammer strikes near a tenth of the string, where the tenth partial has a node.
+  std::array<double, 16> e5{};
+  const int k = plain->key_of(76);
+  REQUIRE(std::fabs(10.0 * spec.keys[k].key.hammer.strike_position - 1.0) < 0.02);
+  (void)plain->partial_energies(k, e5);
+  if (n == 4811) CHECK(e5[9] < 0.1 * std::fmin(e5[8], e5[10]));
+  CHECK(plain->partial_energies(k - 1, e5) == 0);  // a key that is not in this piano
+  CHECK(e5 == std::array<double, 16>{});
+}
+
 /// The motion back in the middle of a blow, just before the felts meet the strings, while they are pressed
 /// and when the hammers are on their way back: the cluster goes on with it, and at the next tick the blocks
 /// take the hammers over in flight.
@@ -1395,6 +1446,79 @@ TEST_CASE("A piano in blocks is stilled, reset, put to sleep and woken", "[block
   CHECK_FALSE(p->asleep());
   CHECK(f.in_blocks == 9600 - 96);  // from the buffer of 32 samples on in which it was woken
   CHECK(apart(f.board[0], e.board[0]) < 1e-10);
+}
+
+/// Samples in which nothing moves are passed over (ClusterBlocks::stay_at_rest): wherever in a control tick a
+/// piano is stilled, its blocks then stand as if they had made every sample since the tick, and the notes
+/// after it have the same bits, under dampers that lie as under a half pedal. (A piano that a note wakes goes
+/// the same way.)
+TEST_CASE("Samples of a piano at rest need not be made", "[blocks][piano]") {
+  const bdsm::PianoSpec spec = with_blocks(piano_of({48, 60}));
+  OwnedPiano passed(spec), made(spec);
+  PianoBlocks& blocks = (*made.piano).*reveal(PianoBlocksMember{});
+  const int half = GENERATE(0, 60);
+  for (int n = 0; n < bdsm::kControlPeriod; n += kFull ? 1 : 5) {
+    CAPTURE(half, n);
+    for (OwnedPiano* const p : {&passed, &made}) {
+      (*p)->reset();
+      (void)play(*p->piano, {pedal(0, half), note_on(0, 60, 100)}, 640 + n);
+      (*p)->clear();
+    }
+    // The other one's blocks are entered once more, and make them.
+    REQUIRE(blocks.enter());
+    blocks.run(n, [](int) noexcept {});
+    REQUIRE(blocks.position() == n % PianoBlocks::kBlock);
+    const std::vector<Event> notes{note_on(0, 60, 90), note_on(7, 48, 60), note_off(300, 60), pedal(320, 0)};
+    const Played a = play(*passed.piano, notes, 960), b = play(*made.piano, notes, 960);
+    CHECK(a.in_blocks == 960);
+    CHECK(b.in_blocks == 960);
+    for (int j = 0; j < 2; ++j) {
+      CHECK((a.board[j] == b.board[j]));
+      CHECK((a.out[j] == b.out[j]));
+    }
+  }
+}
+
+/// enter_blocks(), which the engine asks for before it hands a new piano to the audio thread: the first
+/// sample then finds the blocks begun, and the bits are those of a piano that goes in with it, a new one or
+/// one that has been reset. Notes, a half pedal and stronger dampers that come between the two count from the
+/// first block on. It goes in only where a control tick begins, awake, and with blocks; else nothing changes.
+TEST_CASE("A piano may go in blocks before its first sample", "[blocks][piano]") {
+  const bool reset = GENERATE(false, true);
+  const double strength = GENERATE(1.0, 1.7);
+  CAPTURE(reset, strength);
+  const bdsm::PianoSpec spec = with_blocks(piano_of(kKeys));
+  OwnedPiano early(spec), late(spec);
+  if (reset)
+    for (OwnedPiano* const p : {&early, &late})
+      (void)play(*p->piano, {pedal(0, 60), note_on(100, 60, 100)}, 1000), (*p)->reset();
+  CHECK_FALSE(early->in_blocks());
+  REQUIRE(early->enter_blocks());
+  CHECK(early->in_blocks());
+  CHECK(early->enter_blocks());  // it is there
+  CHECK(early->energy() == 0.0);
+  REQUIRE(early->set_damper_strength(strength));
+  REQUIRE(late->set_damper_strength(strength));
+
+  const std::vector<Event> notes{pedal(0, 60),       note_on(0, 60, 100), note_on(0, 48, 40),
+                                 note_off(2000, 60), pedal(2400, 0),      note_on(3000, 60, 90)};
+  const int n = kFull ? 24000 : 4800;
+  const Played a = play(*early.piano, notes, n), b = play(*late.piano, notes, n);
+  CHECK(a.in_blocks == n);
+  CHECK(b.in_blocks == n);
+  for (int j = 0; j < 2; ++j) {
+    CHECK((a.board[j] == b.board[j]));
+    CHECK((a.out[j] == b.out[j]));
+  }
+
+  (void)play(*early.piano, {}, 5);  // into a tick
+  early->leave_blocks();
+  CHECK_FALSE(early->enter_blocks());
+  CHECK_FALSE(early->in_blocks());
+  (void)play(*early.piano, {}, 64);
+  CHECK(early->in_blocks());
+  OwnedPiano plain(piano_of(kKeys));
+  CHECK_FALSE(plain->enter_blocks());
 }
 
 /// The same reset under a half pedal, with the strings in blocks and one under way: the dampers come back at

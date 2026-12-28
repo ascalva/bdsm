@@ -1653,7 +1653,9 @@ class ModalBank {
 
   /// Zero every mode and element (and the cached flows and element drives). On a host (a bank
   /// strings are attached to), follow it with Cluster::sync_boundaries() (see set_state). Counts an
-  /// edit; a sleeping bank stays asleep. Real-time safe, O(N P + elements).
+  /// edit; a sleeping bank stays asleep. Real-time safe, O(N + P + elements): the flows of nothing are 0,
+  /// to the bit what recompute_flows() would add up over all ports, which on a board under the strings of a
+  /// piano takes half a millisecond (a piano falls asleep between two samples).
   void clear() noexcept BDSM_NONBLOCKING {
     // dv too: apply reads it when an effort wakes the bank after a free pass that slept, and a bank
     // at rest has no free increment.
@@ -1663,7 +1665,8 @@ class ModalBank {
       eu_[k] = 0.0;
     }
     edit();
-    recompute_flows();
+    for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) flow_end_[a] = flow_now_[a] = 0.0;
+    flows_behind_ = false;
   }
 
   /// Mark a change of a layout string that its modes do not hold: its boundary's state, its constraint
