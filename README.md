@@ -40,7 +40,7 @@ when it configures, pinned by SHA-256 (`cmake/BdsmDependencies.cmake`). Only the
 presets turn on `BDSM_BUILD_PLUGINS`; the core never includes JUCE.
 
 ```bash
-cmake --preset plugins && cmake --build --preset plugins
+cmake --preset plugins && cmake --build --preset plugins --target plugin_layer
 ctest --preset plugins          # the plugin-layer tests (tests/plugin)
 scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3"
 ```

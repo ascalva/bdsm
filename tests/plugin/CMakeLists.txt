@@ -66,3 +66,15 @@ if("realtime" IN_LIST BDSM_SANITIZE)
     ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
     PASS_REGULAR_EXPRESSION "RealtimeSanitizer")
 endif()
+
+# All that this label and the validators need, and none of the core's own tests, which take six times as long to
+# compile and which the other presets build and run: cmake --build --preset plugins --target plugin_layer. A sanitized
+# build has no plugin binaries (cmake/BdsmPlugin.cmake).
+add_custom_target(plugin_layer)
+add_dependencies(plugin_layer test_plugin)
+if(NOT BDSM_SANITIZE)
+  add_dependencies(plugin_layer BdsmPiano_All)
+endif()
+if(TARGET vst3_bus_info)
+  add_dependencies(plugin_layer vst3_bus_info)
+endif()
