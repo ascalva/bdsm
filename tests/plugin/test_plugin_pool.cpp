@@ -74,6 +74,8 @@ using bdsm::plugin::PoolKind;
 using bdsm::plugin::PoolPlan;
 using bdsm::plugin::PoolReport;
 using bdsm::plugin::ThreadSettings;
+using bdsm::plugin::test::Environment;
+using bdsm::plugin::test::Log;
 using bdsm::plugin::test::make_piano;
 using bdsm::plugin::test::SettingsFile;
 using bdsm::pools::ThreadClass;
@@ -205,52 +207,6 @@ bdsmtest::Watchdog watch(const char* what, const Hosted& h) {
   return bdsmtest::Watchdog(
       what, [&h](std::FILE* f) { std::fputs(bdsm::plugin::json_line(h.report()).c_str(), f); });
 }
-
-/// Takes the place of JUCE's logger while it lives, and keeps what it is told.
-class Log final : public juce::Logger {
- public:
-  Log() : before_(juce::Logger::getCurrentLogger()) { juce::Logger::setCurrentLogger(this); }
-  ~Log() override { juce::Logger::setCurrentLogger(before_); }
-  /// What it was told since the last call.
-  [[nodiscard]] std::string take() {
-    std::string t;
-    std::swap(t, text_);
-    return t;
-  }
-
- protected:
-  void logMessage(const juce::String& message) override { text_ += message.toStdString() + "\n"; }
-
- private:
-  juce::Logger* before_;  ///< the logger it stands in for
-  std::string text_;      ///< what it was told
-};
-
-/// An environment variable set while this lives, then as it was.
-class Environment {
- public:
-  Environment(const char* name, const char* value) : name_(name) {
-    if (const char* const before = std::getenv(name)) {
-      had_ = true;
-      before_ = before;
-    }
-    setenv(name, value, 1);
-  }
-  ~Environment() {
-    if (had_) {
-      setenv(name_, before_.c_str(), 1);
-    } else {
-      unsetenv(name_);
-    }
-  }
-  Environment(const Environment&) = delete;
-  Environment& operator=(const Environment&) = delete;
-
- private:
-  const char* name_;    ///< the variable
-  bool had_ = false;    ///< it was set
-  std::string before_;  ///< to this
-};
 
 /// The plan of a preference on this machine, for a live host or a render to a file.
 PoolPlan plan_of(const char* threads, bool rendering = false) {
@@ -556,7 +512,9 @@ TEST_CASE("BDSM Piano's threads: the same samples at every setting", "[plugin][p
 // Claim: a block with more events than the engine's queue holds is played in parts, and each part is a block
 // of the pool's, with all its threads, and with the stamps that the workers' interval needs (macOS: none was
 // missing in the blocks its driver joined); the samples are those of the same parts without threads. Method:
-// blocks with three queues full of events, each after one with a single event, in the test mode.
+// blocks with three queues full of events, each after one with a single event, in the test mode. (After a
+// block that came a tenth of a second too late the live pool plays on without its workers, as it should; then
+// only the samples are judged.)
 TEST_CASE("BDSM Piano's threads: each part of a flooded block has them", "[plugin][pool]") {
   for (const char* mode : {"offline:2", "realtime:2"}) {
     if (std::strcmp(mode, "realtime:2") == 0 && !realtime_granted()) continue;
@@ -573,7 +531,7 @@ TEST_CASE("BDSM Piano's threads: each part of a flooded block has them", "[plugi
     }
     const PoolReport r = h.report();
     CHECK(r.blocks == 2 * r.host_blocks);  // one part and three
-    CHECK(r.full == r.blocks);
+    if (r.too_late == 0) CHECK(r.full == r.blocks);
     CHECK((r.groups.started > 0) == driven);
     CHECK(r.groups.unstamped == 0);
     CHECK(h.proc->engine().dropped_events() == 0);

@@ -23,6 +23,10 @@
 //    "params": {"output_gain_db": -6.0, ...}, the host parameters' values, in their own units, by stable ID
 //    "meta":   {}}                            a preset's own notes, kept as they were loaded
 //
+// A plug-in may add entries of its own beside these (EngineProcessor::add_to_state): BDSM Piano has its
+// microphones there (mic_setup.hpp). An entry that is not there means what a new project has, so a state from
+// before it was thought of needs no migration.
+//
 // Why plain values and not a host's normalized ones. They can be read by a person, and by anything else that
 // knows the parameter table; and they keep their meaning if a slider's range should ever have to change.
 //

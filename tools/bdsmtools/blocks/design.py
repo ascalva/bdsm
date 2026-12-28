@@ -96,7 +96,7 @@ from typing import Any
 import numpy as np
 
 from bdsmtools.blocks.courses import RESISTOR_LAGS, Courses, K, courses, missing_resistance
-from bdsmtools.blocks.points import Group, Places, first_points, fit_points
+from bdsmtools.blocks.points import Group, Places, first_points, fit_points, told_apart
 from bdsmtools.blocks.stepped import MODES_END, SteppedBoard, below
 from bdsmtools.fem.live_board import AXES
 
@@ -153,13 +153,19 @@ def even_bands(width_hz: float, top_hz: float) -> tuple[float, ...]:
 @dataclass(frozen=True)
 class Spec:
     """What may be chosen. The usual numbers are those with which the Steinway B's board of record
-    holds every limit at 48 and at 44.1 kHz (27 December 2026)."""
+    holds every limit at 48 and at 44.1 kHz (27 December 2026). The concert grand's bridges are
+    longer, by 40 percent in the bass and by 20 in the treble; it holds them all with as many
+    points, if these are 16, 24, 64 and 72 and gap_m is 0.025."""
 
     # Points of the bass bridge up and down, across, of the treble bridge up and down, across: how
     # many, spread evenly, or the place of each along the bridge [m]. Across, the short bass bridge
     # needs more of them than its motion up and down: with 16 it lacks some of the give that a
     # string feels in its own place at 60 Hz, and misses the limit for that.
     points: tuple[Group, ...] = (16, 20, 66, 74)
+    # What a stretch of bridge without strings counts for at most when points are spread [m]; None:
+    # for as much as it is long. For a long bridge, whose keys stand far apart at one end
+    # (points.py).
+    gap_m: float | None = None
     # Where the bands begin and end, from 0 on [Hz]. The modes from the last edge on are made part
     # of the spring, and so are those from 0.45 of the sample rate on, wherever the bands end. No
     # string has a partial above 16 kHz.
@@ -176,14 +182,17 @@ class Spec:
 
     def recipe(self) -> dict[str, Any]:
         """The same as plain values that JSON can hold, and the same ones for the same choices: 300
-        and 300.0 are written alike, for a table's name depends on it."""
-        return dataclasses.asdict(self) | {
+        and 300.0 are written alike, for a table's name depends on it. Gaps that count for as much
+        as they are long are not spoken of."""
+        said = dataclasses.asdict(self) | {
             "points": [g if isinstance(g, int) else [float(x) for x in g] for g in self.points],
             "bands_hz": [float(x) for x in self.bands_hz],
             "narrow_hz": float(self.narrow_hz),
             "misfit": [[float(x) for x in pair] for pair in self.misfit],
             "resistance": None if self.resistance is None else float(self.resistance),
         }
+        del said["gap_m"]
+        return said if self.gap_m is None else said | {"gap_m": float(self.gap_m)}
 
     @classmethod
     def from_recipe(cls, said: dict[str, Any]) -> Spec:
@@ -201,6 +210,8 @@ class Spec:
         """Raises ValueError for what cannot be, whatever the board is."""
         if self.springs not in ("key", "row"):
             raise ValueError(f'springs: "key" or "row", not {self.springs!r}')
+        if self.gap_m is not None and not self.gap_m > 0.0:
+            raise ValueError(f"bare bridge that counts for {self.gap_m:g} m")
         edges = self.bands_hz
         if len(edges) < 2 or edges[0] != 0.0 or not (np.diff(edges) > 0.0).all():
             raise ValueError(f"the edges of the bands have to rise from 0 Hz, not {edges}")
@@ -402,8 +413,9 @@ def make_draft(
         spec.may_lose(freq),
     )
     X = W / (may_lose * size[band])
-    allowed, start, places = first_points(arc_m, bridge, spec.points)
+    allowed, start, places = first_points(arc_m, bridge, spec.points, spec.gap_m)
     S, lost = fit_points(X @ X.T, allowed, start)
+    told_apart(S, places)
     # 2. The modes' weights in orthonormal coordinates of the points' space: S = V R, V'V = 1.
     R = np.linalg.cholesky(S.T @ S).T
     back, R_inverse = np.linalg.solve(R.T, S.T), np.linalg.inv(R)

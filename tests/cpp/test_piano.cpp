@@ -201,6 +201,36 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
   }
 }
 
+// Claim: the engine's other piano, the concert grand, is a whole piano too: its spec has that model's
+// strings, board keys and sub-steps, the builder takes it, and it plays. Method: as above, against the
+// tables' own functions, exact; then a chord across the keyboard on it at 48 kHz, without a solver's failure.
+TEST_CASE("the concert grand is a valid spec with its own strings, and plays", "[piano][A5]") {
+  constexpr auto kModel = bdsm::PianoModel::grand_274;
+  const auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(48000.0, kModel));
+  REQUIRE(bdsm::Piano<double>::invalid_field(*spec) == nullptr);
+  int strings = 0;
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) {
+    const int note = 21 + k;
+    INFO("note " << note);
+    const bdsm::StringKeySpec& ks = spec->keys[k].key;
+    const bdsm::StringKeySpec table = bdsm::default_piano_key(note, 48000.0, kModel);
+    strings += ks.unison;
+    CHECK(ks.unison == table.unison);
+    CHECK(ks.strings[0].length_m == table.strings[0].length_m);
+    CHECK(ks.strings[0].winding_mass_kg_m == table.strings[0].winding_mass_kg_m);
+    const int substeps =
+        bdsm::substep_count(note, 48000.0, bdsm::kSubstepDefaultTolDb, bdsm::kSubstepTableKMax, kModel);
+    CHECK(ks.substeps == (substeps >= 2 ? substeps : 0));
+    CHECK(spec->board.bridges.key_length_m[k] == ks.strings[0].length_m);
+    CHECK(spec->board.bridges.key_strings[k] == ks.unison);
+  }
+  CHECK(strings == 243);
+  Rig<double> r(*spec);
+  r.block({on(0, 21, 100), on(0, 45, 100), on(0, 60, 100), on(0, 84, 100), on(0, 108, 100)}, 4800);
+  CHECK(r->solver_failures() == 0);
+  CHECK(peak(r.out) > 0.01F);  // it did sound
+}
+
 // Claim: whatever data the placeholders hold, the whole default piano can be built at the sample rates in
 // use, and its network has the samples it should. A stiffer plate once made that untrue without a word
 // (2026-12-23): it has fewer modes per hertz, and at 44.1 kHz and below its share of samples was too short
@@ -465,6 +495,9 @@ TEST_CASE("the piano refuses what it cannot build, naming the field and the key"
   };
   refused([](bdsm::PianoSpec& s) { s.fs = 0.0; }, "fs", -1);
   refused([](bdsm::PianoSpec& s) { s.fs = 44100.0; }, "fs", 0);  // the keys are at 48 kHz
+  refused([](bdsm::PianoSpec& s) { s.model = bdsm::PianoModel{bdsm::kPianoModels}; }, "model", -1);
+  refused([](bdsm::PianoSpec& s) { s = bdsm::default_piano_spec(48000.0, bdsm::PianoModel{200}); }, "model",
+          -1);
   refused(
       [](bdsm::PianoSpec& s) {
         for (bdsm::PianoKeySpec& k : s.keys) k.present = false;
@@ -481,6 +514,7 @@ TEST_CASE("the piano refuses what it cannot build, naming the field and the key"
   refused([](bdsm::PianoSpec& s) { s.keys[80].key.damper.has_damper = true; }, "dampers", 80);
   refused([](bdsm::PianoSpec& s) { s.control.highest_note = 109; }, "control", -1);
   refused([](bdsm::PianoSpec& s) { s.damper_strength = -1.0; }, "damper_strength", -1);
+  refused([=](bdsm::PianoSpec& s) { s.own_partials_strength = kNan; }, "own_partials_strength", -1);
   refused([](bdsm::PianoSpec& s) { s.una_corda_felt_scale = 0.0; }, "una_corda_felt_scale", -1);
   refused([](bdsm::PianoSpec& s) { s.high_band = false; }, "fdn", -1);  // the network's drive gone
   refused([](bdsm::PianoSpec& s) { s.fdn_params.lines = 16; }, "fdn", -1);

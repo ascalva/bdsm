@@ -1,7 +1,6 @@
 // -- Resonators / block touch: the numbers of a touched string's block, with 32 digits, rounded once --------
 // OBJECT:    make_touch_tables: from a bank's coefficients and the places' weights and levers the columns
-// that
-//            block_touch.hpp's passes read, and the short sums' rows.
+//            that block_touch.hpp's passes read, and the short sums' rows.
 // INVARIANT: every number is worked out in la::Dd and rounded to double once, at the end; places beyond
 //            the last partial stay zero.
 // ENFORCED:  test: test_block_dampers.cpp ("a damped block is the string's own small steps", every row of the
@@ -32,8 +31,10 @@ namespace {
 using la::Dd;
 using la::Dd2x2;
 
-/// Most small steps in a block of 16.
-constexpr std::size_t kMostSteps = 16 * static_cast<std::size_t>(kMaxTouchSteps);
+/// Samples in the longest block that tables are made for (block_size_ok).
+constexpr std::size_t kLongest = 32;
+/// Most small steps in it.
+constexpr std::size_t kMostSteps = kLongest * static_cast<std::size_t>(kMaxTouchSteps);
 
 /// A partial's place and speed, or a change of both.
 struct Pair {
@@ -51,7 +52,7 @@ struct Sums {
   std::array<std::array<Dd, kMostSteps>, kMaxTouchPlaces> moved{};
   /// What a push of 1 N at a place has given to the end, w sum_n M_n v_n / T, r small steps after it [N/N].
   std::array<std::array<Dd, kMostSteps>, kMaxTouchPlaces> given{};
-  std::array<Dd, 16> free{};
+  std::array<Dd, kLongest> free{};
 };
 
 }  // namespace
@@ -68,10 +69,7 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
   const auto at = [](int i) noexcept { return static_cast<std::size_t>(i); };
 
   // 1. Which chunks go by differences: all up to the last one that holds a partial slow in a small step.
-  std::size_t slow = 0;
-  for (std::size_t i = 0; i < partials; ++i)
-    if (la::by_difference(la::small_step(s.c_q[i], s.delta[i], s.half)).hi < kSlowAngle * kSlowAngle)
-      slow = i / kBlockLanes + 1;
+  const int slow = slow_chunks(partials, [&s](std::size_t i) noexcept { return small_step(s, i); });
 
   Sums sums;
   const Dd one = 1.0;
@@ -82,11 +80,11 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
       table[i / kBlockLanes * static_cast<std::size_t>(touch_chunk(P)) +
             static_cast<std::size_t>(column) * kBlockLanes + i % kBlockLanes] = x.hi;
     };
-    const bool by_differences = i / kBlockLanes < slow;
+    const bool by_differences = static_cast<int>(i / kBlockLanes) < slow;
 
     // 2. The small step: the recursion's two numbers, the next speed, the map over the block as two doubles
     //    an entry.
-    const Dd2x2 A = la::small_step(s.c_q[i], s.delta[i], s.half);
+    const Dd2x2 A = small_step(s, i);
     const Dd t = A.qq + A.vv;
     const Dd p = A.qq * A.vv - A.qv * A.vq;
     put(kTouchTrace, by_differences ? -la::by_difference(A) : t);
@@ -176,10 +174,11 @@ int make_touch_tables(const TouchSource& source, std::span<double> table, const 
   }
   out.free[0] = 0.0;
   for (int r = 1; r < B; ++r) out.free[at(r)] = (sums.free[at(r)] - sums.free[at(r - 1)]).hi;
-  return static_cast<int>(slow);
+  return slow;
 }
 
 template int make_touch_tables<8>(const TouchSource&, std::span<double>, const TouchSums&) noexcept;
 template int make_touch_tables<16>(const TouchSource&, std::span<double>, const TouchSums&) noexcept;
+template int make_touch_tables<32>(const TouchSource&, std::span<double>, const TouchSums&) noexcept;
 
 }  // namespace bdsm

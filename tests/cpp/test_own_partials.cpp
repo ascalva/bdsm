@@ -22,6 +22,8 @@
 //   that adds an error each time                                  string"
 //   a bound on the energy that some state exceeds                 "a bound on the energy"
 //   a sum whose order depends on the vectors' width               "the same bits at width 1"
+//   two strings that change over in one pass and mix their        "two strings in one pass"
+//   sums, or take each other's end
 //   a string taken for another one; a felt that cannot be         "refusals, memory, and nothing allocates"
 //   worked with
 //   a state that is no number, which never leaves a table         "a string is healed of a state that is no
@@ -76,6 +78,7 @@ using blockrig::largest;
 using blockrig::Sixteen;
 using blockrig::state_error;
 using blockrig::strike;
+using blockrig::ThirtyTwo;
 
 constexpr double kT = 1.0 / kFs;
 
@@ -192,7 +195,7 @@ const std::vector<Which> kStrings = {{21, 2, 0}, {21, 1, 0}, {28, 2, 0}, {33, 2,
 // creep; 24 blocks from a struck state over a moving bridge; the push of every sample and the state at every
 // block's end against the step in 32 digits.
 TEMPLATE_TEST_CASE("own partials: a block is the string's own small steps", "[blocks][damper]", Eight,
-                   Sixteen) {
+                   Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(5);
   Errors worst;
@@ -344,11 +347,13 @@ TEST_CASE("own partials: a felt that lies in the nodes of some partials", "[bloc
 // Claim (ADR-0017's LV1 and LV7, on single strings): by its own partials a string is no further from the
 // exact step than the engine's own string under its dashpot, over 1 ms, 20 ms and a tenth of a second, at a
 // quarter of the damper's strength, at it and at four times it; also if it changes its coordinates to and fro
-// a hundred times on the way. Method: strings at the host's rate, whose CBString runs by itself over the same
-// bridge; the errors of the pushes and of the last state, each against 32 digits, and the mean of their
-// ratios. (Strings in small steps: the whole piano's gate.)
-TEST_CASE("own partials: nearer to the exact step than the engine's string", "[blocks][gate]") {
-  constexpr int B = 16;
+// a hundred times on the way or more. Method: strings at the host's rate, whose CBString runs by itself over
+// the same bridge; the errors of the pushes and of the last state, each against 32 digits, and the mean of
+// their ratios. (Strings in small steps: the whole piano's gate.)
+TEMPLATE_TEST_CASE("own partials: nearer to the exact step than the engine's string", "[blocks][gate]",
+                   Sixteen, ThirtyTwo) {
+  constexpr int B = TestType::B;
+  constexpr int kShort = B == 32 ? 64 : 48;  // whole blocks, some 1 ms
   /// So many samples, starts and strengths of the damper, and after how many blocks it goes to and fro (0:
   /// never).
   struct Runs {
@@ -357,9 +362,10 @@ TEST_CASE("own partials: nearer to the exact step than the engine's string", "[b
     int change;
   };
   const std::vector<Runs> all =
-      kFull ? std::vector<Runs>{{48, 40, 1.0, 0},   {48, 40, 0.25, 0}, {48, 40, 4.0, 0},  {960, 40, 1.0, 0},
-                                {960, 16, 0.25, 0}, {960, 16, 4.0, 0}, {4800, 8, 1.0, 0}, {4800, 8, 1.0, 3}}
-            : std::vector<Runs>{{48, 4, 1.0, 0}, {960, 2, 1.0, 1}};
+      kFull ? std::vector<Runs>{{kShort, 40, 1.0, 0}, {kShort, 40, 0.25, 0}, {kShort, 40, 4.0, 0},
+                                {960, 40, 1.0, 0},    {960, 16, 0.25, 0},    {960, 16, 4.0, 0},
+                                {4800, 8, 1.0, 0},    {4800, 8, 1.0, 48 / B}}
+            : std::vector<Runs>{{kShort, 4, 1.0, 0}, {960, 2, 1.0, 1}};
   std::mt19937_64 rng(11);
   for (const Runs& runs : all) {
     double push_ratio = 0.0, state_ratio = 0.0;
@@ -412,13 +418,12 @@ TEST_CASE("own partials: nearer to the exact step than the engine's string", "[b
     }
     push_ratio /= runs.starts, state_ratio /= runs.starts;
     std::printf(
-        "[blocks] own partials, %d samples, %d starts, strength %g, to and fro %d times: error over the "
-        "engine's "
-        "%.2f in the pushes, %.2f in the state\n",
-        runs.samples, runs.starts, runs.strength, changes, push_ratio, state_ratio);
+        "[blocks] own partials, B = %d, %d samples, %d starts, strength %g, to and fro %d times: error over "
+        "the engine's %.2f in the pushes, %.2f in the state\n",
+        B, runs.samples, runs.starts, runs.strength, changes, push_ratio, state_ratio);
     CHECK(push_ratio <= 1.1);
     CHECK(state_ratio <= 1.1);
-    CHECK((runs.change == 0 || !kFull || changes == 100));
+    CHECK((runs.change == 0 || !kFull || changes >= 100));
   }
 }
 
@@ -457,6 +462,76 @@ TEST_CASE("own partials: the same bits at width 1", "[blocks][damper]") {
   CHECK(compared > 0);
 }
 
+// Claim: two strings that share a table have, when they change over in one pass, each the bits that it has by
+// itself; at every vector width, with a weight and an end of its own each, and also if one of them or both
+// are at rest over an end that stands. Method: every string of kStrings twice, struck in two ways or at rest,
+// over and back one after the other, in one pass, and in one pass at width 1; each time from the same states,
+// so that an error on the way over is not undone on the way back; the first block's pushes by their own
+// partials, and the free partials' states, compared bit by bit.
+TEST_CASE("own partials: two strings in one pass", "[blocks][damper]") {
+  constexpr int B = 16;
+  std::mt19937_64 rng(37);
+  int differ = 0, compared = 0;
+  for (const Which& which : kStrings) {
+    const KeyString key(which.note, which.points, which.steps);
+    Both<B> first(key.string, key.steps, 0.9), second(key.string, key.steps, 0.6);
+    REQUIRE(first.find(key.full) == Status::ok);
+    REQUIRE(second.own.build(first.shape, second.weight) == Status::ok);  // the first one's partials
+    const std::array<Both<B>*, 2> twin = {&first, &second};
+    using Free = std::array<const bdsm::BlockPartials*, 2>;
+    for (int still = 0; still < 4; ++still) {  // a bit for each string: it is at rest
+      INFO("note " << which.note << ", at rest " << still);
+      std::array<double, 2> speed = {0.3, -0.7};
+      for (std::size_t d = 0; d < 2; ++d) {
+        std::vector<double> q, v;
+        strike(rng, key.string, q, v);
+        const double size = (still >> d & 1) == 0 ? 1.0 : 0.0;
+        speed[d] *= size;
+        for (int n = 0; n < first.partials; ++n)
+          twin[d]->damped.set_state(n, size * q[static_cast<std::size_t>(n)],
+                                    size * v[static_cast<std::size_t>(n)]);
+      }
+      /// What the strings push in their next block, and then their states.
+      const auto pushes = [&] {
+        std::vector<double> all(2 * B);
+        for (std::size_t d = 0; d < 2; ++d) twin[d]->own.head(speed[d], &all[d * B]);
+        return all;
+      };
+      const auto states = [&] {
+        std::vector<double> all;
+        for (const Both<B>* const x : twin)
+          for (int n = 0; n < x->partials; ++n)
+            all.push_back(x->damped.position(n)), all.push_back(x->damped.velocity(n));
+        return all;
+      };
+      const auto same = [&](const std::vector<double>& a, const std::vector<double>& b) {
+        differ += std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0 ? 0 : 1;
+        ++compared;
+      };
+      // 1. Over: by one pass, at both widths, and then each by itself, which is what they go back from.
+      const Free from = {&first.damped, &second.damped};
+      BlockOwnString<B>::take_both({&first.own, &second.own}, from, speed);
+      const std::vector<double> over = pushes();
+      BlockOwnString<B>::take_both<1>({&first.own, &second.own}, from, speed);
+      const std::vector<double> narrow = pushes();
+      for (std::size_t d = 0; d < 2; ++d) twin[d]->own.take(twin[d]->damped, speed[d]);
+      const std::vector<double> alone = pushes();
+      CHECK((std::any_of(alone.begin(), alone.end(), [](double x) { return x != 0.0; }) || still == 3));
+      same(over, alone), same(narrow, alone);
+      // 2. Back.
+      const std::array<const BlockOwnString<B>*, 2> own = {&first.own, &second.own};
+      for (std::size_t d = 0; d < 2; ++d) twin[d]->own.give(twin[d]->damped, speed[d]);
+      const std::vector<double> by_itself = states();
+      BlockOwnString<B>::give_both(own, {&first.damped, &second.damped}, speed);
+      same(states(), by_itself);
+      BlockOwnString<B>::give_both<1>(own, {&first.damped, &second.damped}, speed);
+      same(states(), by_itself);
+    }
+  }
+  CHECK(differ == 0);
+  CHECK(compared > 0);
+}
+
 // Claim: energy_at_most() is above the energy of every state; and not far above when a string has rung for
 // half a second under its damper, which is when somebody asks. (Right after a blow it can be thirty times
 // the energy, and more over an end that moves, since the bound counts the end and the partials each by
@@ -483,8 +558,9 @@ TEST_CASE("own partials: a bound on the energy", "[blocks][damper]") {
       const std::size_t two_N = 2 * at(both.partials);
       std::vector<std::vector<double>> U(two_N, std::vector<double>(two_N));
       for (int i = 0; i < 2 * both.partials; ++i) {
-        both.shape.to_free([i](int k) noexcept { return i == 2 * k ? 1.0 : 0.0; },
-                           [i](int k) noexcept { return i == 2 * k + 1 ? 1.0 : 0.0; }, 0.0, both.damped);
+        both.shape.to_free([i](std::size_t, int k) noexcept { return i == 2 * k ? 1.0 : 0.0; },
+                           [i](std::size_t, int k) noexcept { return i == 2 * k + 1 ? 1.0 : 0.0; },
+                           std::array{0.0}, std::array<bdsm::BlockPartials*, 1>{&both.damped});
         for (int n = 0; n < both.partials; ++n) {
           const auto& bank = key.string.bank();
           U[at(i)][at(2 * n)] = std::sqrt(bank.c_q(n) / bank.y0(n)) * both.damped.position(n);
@@ -671,6 +747,7 @@ TEST_CASE("own partials: refusals, memory, and nothing allocates", "[blocks][dam
 
   // 4. The audio path.
   REQUIRE(both.find(key.full) == Status::ok);
+  REQUIRE(twin.own.build(both.shape, 0.5) == Status::ok);
   double pushes[B] = {};
   const double moves[B] = {1e-3};
   bdsmtest::rt::g_allocs = 0;
@@ -679,6 +756,8 @@ TEST_CASE("own partials: refusals, memory, and nothing allocates", "[blocks][dam
   both.own.head(1e-3, pushes);
   both.own.tail(moves);
   both.own.give(both.damped, 2e-3);
+  BlockOwnString<B>::take_both({&both.own, &twin.own}, {&both.damped, &twin.damped}, {1e-3, 2e-3});
+  BlockOwnString<B>::give_both({&both.own, &twin.own}, {&both.damped, &twin.damped}, {1e-3, 2e-3});
   bdsmtest::rt::g_watch = false;
   CHECK(bdsmtest::rt::g_allocs.load() == 0);
   CHECK(std::isfinite(both.damped.position(0)));

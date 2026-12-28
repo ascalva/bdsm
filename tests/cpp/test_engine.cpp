@@ -1,12 +1,11 @@
 // -- Tests / Engine: the parameter table, the facade through a probe instrument, and the stub piano --------
 // OBJECT:    the tests of bdsm/engine on one thread: the parameter tables and the pinned BDSM Piano table
-// (spec
-//            map B26); the facade, through an instrument that writes down every hook call (Probe): event
-//            timing (B24), parameters by index and ID, MIDI intake, the sidechain and output buffers (B28),
-//            the safety limiter on both outputs (I8), and the block's threads, on an executor that writes
-//            down every call (RecordingExecutor); and the stub engine behind BDSM Piano, whose output does
-//            not depend on how a host splits the stream into blocks (B24), with the limiter idle or engaged,
-//            nor on being rendered as a job.
+//            (spec map B26); the facade, through an instrument that writes down every hook call (Probe):
+//            event timing (B24), parameters by index and ID, MIDI intake, the sidechain and output buffers
+//            (B28), the safety limiter on both outputs (I8), and the block's threads, on an executor that
+//            writes down every call (RecordingExecutor); and the stub engine behind BDSM Piano, whose
+//            output does not depend on how a host splits the stream into blocks (B24), with the limiter
+//            idle or engaged, nor on being rendered as a job.
 // INVARIANT: no case here starts a thread; the executors run a job on the calling thread alone.
 // ENFORCED:  test (these cases), in every configuration's ctest, under the sanitizers too.
 // SEE:       engine_fixture.hpp (the scores, and rendering them); test_engine_jobs.cpp (the same jobs on the
@@ -133,11 +132,30 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
       {pp::board_material, "board_material", 0, K::continuous, 0, 0, 0, 0, 0},
       {pp::segment_resistance_kg_s, "segment_resistance_kg_s", 0, K::continuous, 0, 0, 0, 0, 0},
   }};
+  // What came later, behind them.
+  const std::array<Pin, 17> later{{
+      {pp::soundboard, "soundboard", 2, K::choice, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::mic_a1_level_db, "mic_a1_level_db", 3, K::continuous, -60.0F, 24.0F, 0.0F, 0.1F, 0.0F},
+      {pp::mic_a1_pan, "mic_a1_pan", 3, K::continuous, -1.0F, 1.0F, -1.0F, 0.0F, 0.0F},
+      {pp::mic_a1_trim_ms, "mic_a1_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
+      {pp::mic_a1_mute, "mic_a1_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::mic_a2_level_db, "mic_a2_level_db", 3, K::continuous, -60.0F, 24.0F, 0.0F, 0.1F, 0.0F},
+      {pp::mic_a2_pan, "mic_a2_pan", 3, K::continuous, -1.0F, 1.0F, 1.0F, 0.0F, 0.0F},
+      {pp::mic_a2_trim_ms, "mic_a2_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
+      {pp::mic_a2_mute, "mic_a2_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::mic_b1_level_db, "mic_b1_level_db", 3, K::continuous, -60.0F, 24.0F, -4.0F, 0.1F, 0.0F},
+      {pp::mic_b1_pan, "mic_b1_pan", 3, K::continuous, -1.0F, 1.0F, -1.0F, 0.0F, 0.0F},
+      {pp::mic_b1_trim_ms, "mic_b1_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
+      {pp::mic_b1_mute, "mic_b1_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::mic_b2_level_db, "mic_b2_level_db", 3, K::continuous, -60.0F, 24.0F, -4.0F, 0.1F, 0.0F},
+      {pp::mic_b2_pan, "mic_b2_pan", 3, K::continuous, -1.0F, 1.0F, 1.0F, 0.0F, 0.0F},
+      {pp::mic_b2_trim_ms, "mic_b2_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
+      {pp::mic_b2_mute, "mic_b2_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+  }};
   const auto& table = bdsm::engine::piano::kParams;
-  REQUIRE(table.size() == exposed.size() + reserved.size());
+  REQUIRE(table.size() == exposed.size() + reserved.size() + later.size());
   REQUIRE(static_cast<std::size_t>(pp::count) == table.size());
-  for (std::size_t i = 0; i < exposed.size(); ++i) {
-    const Pin& want = exposed[i];
+  const auto check_exposed = [&](const Pin& want, std::size_t i) {
     const ParamSpec& p = table[i];
     INFO(want.id);
     CHECK(want.index == static_cast<int>(i));
@@ -149,11 +167,13 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
     CHECK(p.def == want.def);
     CHECK(p.step == want.step);
     CHECK(p.skew_centre == want.skew_centre);
+    CHECK(p.plan_time == (want.index == pp::soundboard));
     CHECK(bdsm::engine::exposed(p));
     CHECK(bdsm::engine::sanitize(p, p.def) == p.def);
     CHECK(bdsm::engine::sanitize(p, p.min) == p.min);
     CHECK(bdsm::engine::sanitize(p, p.max) == p.max);
-  }
+  };
+  for (std::size_t i = 0; i < exposed.size(); ++i) check_exposed(exposed[i], i);
   for (std::size_t i = 0; i < reserved.size(); ++i) {
     const Pin& want = reserved[i];
     const ParamSpec& p = table[exposed.size() + i];
@@ -164,10 +184,15 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
     CHECK_FALSE(bdsm::engine::exposed(p));
     CHECK(bdsm::engine::sanitize(p, p.def) == p.def);
   }
+  for (std::size_t i = 0; i < later.size(); ++i)
+    check_exposed(later[i], exposed.size() + reserved.size() + i);
   CHECK(bdsm::engine::piano::kTableVersion == 1);
   REQUIRE(table[pp::sostenuto_mode].choices.size() == 2);
   CHECK(table[pp::sostenuto_mode].choices[0] == "Mechanical");
   CHECK(table[pp::sostenuto_mode].choices[1] == "Keys down only");
+  REQUIRE(table[pp::soundboard].choices.size() == 2);
+  CHECK(table[pp::soundboard].choices[0] == "Simplified");
+  CHECK(table[pp::soundboard].choices[1] == "Live");
   STATIC_REQUIRE(bdsm::engine::valid_table(bdsm::engine::piano::kParams));
 }
 
