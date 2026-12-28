@@ -71,10 +71,10 @@ So `needed` works the table out again with the points in other orders and with e
 off, at random, by up to `LAST_DIGITS` of itself. That asks for as much as the core's own table does
 or for up to five times as much; this was measured once, against a table whose s had been worked out
 with 40 digits, for both grands and for strings as strong as a piano's, twice and half as strong. It
-is 5.4e-11 for the Steinway B and 1.1e-10 for the concert grand, and twice as much for strings twice
-as strong (28 December 2026). What the modes have for it is 2.7e-9 and 3.6e-9. So the points need no
-resistance of their own, dampers and another tuning need no other table, and the core need not ask
-while it plays.
+is 5.3e-11 for the Steinway B and 1.1e-10 for the concert grand, and twice as much for strings twice
+as strong (28 December 2026). What the modes have for it is 2.7e-9 and 3.6e-9 at 48 kHz, 4.5e-9 and
+7.7e-9 at 44.1 kHz. So the points need no resistance of their own, dampers and another tuning need
+no other table, and the core need not ask while it plays.
 """
 
 from __future__ import annotations
