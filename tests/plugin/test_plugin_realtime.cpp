@@ -2,7 +2,8 @@
 // OBJECT:    the real-time checks of processBlock(), JUCE's part of it included: no allocation, whatever the
 //            events and the thread settings; and, with workers on the block, per thread and per block: no
 //            allocation, no system call but the wakes on the host's thread, no page fault, and one park
-//            outside its region on each worker. In the plugins-rtsan build the calls are made from a
+//            outside its region on each worker. All of it while a window looks at the strings, so that the
+//            blocks read the partials' energies too. In the plugins-rtsan build the calls are made from a
 //            nonblocking function, where RealtimeSanitizer stops at the first lock, allocation or system
 //            call.
 // INVARIANT: what allocates in a test happens before the watch or on a thread that is not watched; the probe
@@ -12,7 +13,7 @@
 //            rtsan_canary expects its report), and the hook's own case that allocations are counted.
 // SEE:       rt_probe.hpp (the counts, and how each system gives them); test_engine_jobs.cpp (the same checks
 //            over the engine's blocks alone, on macOS with windows around the shared part); ADR-0003 5.8 (the
-//            calls the audio path may make); worker_pool.hpp.
+//            calls the audio path may make); worker_pool.hpp; partial_watch.hpp (the window's look).
 //
 // Where the system calls are counted. On Linux the probe sees each thread's own, so the whole of
 // processBlock() is one region of the host's thread: the wake of the workers is the only call in it, and it
@@ -41,6 +42,7 @@
 #include "bdsm/pools/thread_class.hpp"
 
 #include "block_pool_fixture.hpp"
+#include "key_tables.hpp"
 #include "piano_plugin.hpp"
 #include "plugin_test_util.hpp"
 #include "realtime_pool_fixture.hpp"
@@ -51,6 +53,7 @@ namespace {
 
 using bdsm::plugin::EngineProcessor;
 using bdsm::plugin::PoolReport;
+using bdsm::plugin::piano::PartialTable;
 using bdsm::plugin::piano::PianoProcessor;
 using bdsm::plugin::test::make_piano;
 using bdsm::plugin::test::param;
@@ -184,7 +187,8 @@ TEST_CASE("T5 the allocation hook sees allocations in this binary", "[plugin][rt
 
 // Claim: processBlock() allocates nothing on the thread that calls it, for every kind of block, without
 // threads, at the automatic setting, and with one, two or four participants. Method: the allocation hook
-// around each call; parameters moved in between, so that every block has some to push.
+// around each call; parameters moved in between, so that every block has some to push, and a window's look
+// at the strings, so that every block has partials to read.
 TEST_CASE("T5 BDSM Piano's processBlock allocates nothing", "[plugin][pool][rt][T5]") {
   Scenes scenes;
   SettingsFile file;
@@ -199,9 +203,11 @@ TEST_CASE("T5 BDSM Piano's processBlock allocates nothing", "[plugin][pool][rt][
     const auto proc = instance(file);
     proc->prepareToPlay(48000.0, Scenes::kMax);
     juce::RangedAudioParameter& gain = param(*proc, "output_gain_db");
+    const auto partials = std::make_unique<PartialTable>();
     g_allocs = 0;
     for (int round = 0; round < 3; ++round) {
       for (std::size_t i = 0; i < scenes.size(); ++i) {
+        dynamic_cast<PianoProcessor&>(*proc).look_at_partials(*partials);
         g_watch = true;
         scenes.play(*proc, i);
         g_watch = false;
@@ -218,8 +224,9 @@ namespace {
 using bdsmtest::rt_pool::RtRun;
 
 /// A fresh instance in the test mode `mode`, its blocks called by the probe's thread from the first one on,
-/// each within a region of its own: what each thread did, and in `report` what the pool counted. `windows`:
-/// macOS's task-wide counts too, which want an instance without workers (the overview).
+/// each within a region of its own and after a window's look at the strings: what each thread did, and in
+/// `report` what the pool counted. `windows`: macOS's task-wide counts too, which want an instance without
+/// workers (the overview).
 RtRun count_threads(const std::string& mode, int participants, bool windows, PoolReport& report) {
   RtRun out;
   Scenes scenes;
@@ -241,6 +248,7 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
     // The workers park, their first calls made. Each instance begins at another moment of JUCE's timers.
     static int instances = 0;
     std::this_thread::sleep_for(std::chrono::milliseconds(20 + 13 * (instances++ % 7)));
+    const auto partials = std::make_unique<PartialTable>();
     std::atomic<int> blocks{0};
     REQUIRE(probe.spawn(0, [&] {
       // A host's audio thread is never one of default priority. Left at it, this one is held for a tenth of a
@@ -258,6 +266,7 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
       for (int round = 0; round < 6 || (!all_worked() && on.left()); ++round) {
         for (std::size_t i = 0; i < scenes.size(); ++i) {
           const long b = blocks.load();
+          piano->look_at_partials(*partials);
           if (windows) probe.begin_window();
           {
             const Probe::Region region(b);
@@ -269,6 +278,8 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
       }
     }));
     probe.join_all();
+    const auto sounds = [](const auto& key) { return *std::max_element(key.begin(), key.end()) > 0.0F; };
+    CHECK(std::any_of(partials->begin(), partials->end(), sounds));  // the blocks did read them
     out.blocks = blocks.load();
     out.refused = static_cast<int>(proc->engine().refused_blocks());
     report = proc->thread_report();

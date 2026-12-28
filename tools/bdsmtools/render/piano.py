@@ -254,9 +254,11 @@ def _why(error: Exception) -> str:
 
 def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
     """The ``bdsmcore.PianoSpec`` of a scene's piano assembly at sample rate fs [Hz]: the piano of
-    its model with every field of the scene written over it. Raises SceneError for a field the
-    scene's rules refuse or an override that is no field of a string or a hammer. Whether the engine
-    can build it is ``bdsmcore.Piano``'s to say."""
+    its model with every field of the scene written over it. A tuned string is at its pitch by
+    itself: what a computed board does to it is taken out when the board is there
+    (render_piano).
+    Raises SceneError for a field the scene's rules refuse or an override that is no field of a
+    string or a hammer. Whether the engine can build it is ``bdsmcore.Piano``'s to say."""
     import bdsmcore
 
     cfg = piano_config(assembly)
@@ -503,7 +505,10 @@ def render_piano(
     piano_class = {"float": bdsmcore.PianoF, "double": bdsmcore.PianoD}[precision]
     try:
         spec = build_piano_spec(assembly, fs)
-        piano = piano_class(spec, computed_board(assembly, spec, fs))
+        board = computed_board(assembly, spec, fs)
+        if board is not None and (piano_config(assembly).get("tuning") or {}).get("as_it_sounds"):
+            bdsmcore.tune_on_board(spec, board)
+        piano = piano_class(spec, board)
     except (ValueError, RuntimeError) as e:  # a field out of range, or init failed
         if isinstance(e, SceneError):
             raise

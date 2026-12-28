@@ -131,9 +131,11 @@ class LiveBodyAhead : private LiveBody {
     return whole_ ? LiveBody::take_strings(z) : Status::invalid_argument;
   }
   /// The threads of the group: ex's workers, which wait as Wait does (AheadJob::bind). not_ready without room
-  /// for any.
+  /// for any. The passes that are open, if the body is in the middle of a motion, are made here first: no
+  /// thread may join while one is. Off the audio thread, outside a buffer.
   template <rt::WaitPolicy Wait>
   Status bind(rt::Executor& ex) noexcept {
+    rest();
     return pass_.bind<Wait>(ex);
   }
   /// Another job for the group, which it does when no pass is open to it: rounds.bind_behind(job) as

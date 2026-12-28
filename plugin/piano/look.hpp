@@ -16,7 +16,8 @@
 //   ground   the sheet                      text, soft       words, and those that matter less
 //   line     edges, and what is switched on  pair_a, pair_b   the microphones' two pairs, with everything
 //   mid      strings, measures, frames                        that belongs to them
-//   faint    what is hidden or far away      grid             the squares behind it all
+//   faint    what is hidden or far away      sound            a partial that sounds, the more the louder
+//   grid     the squares behind it all
 //
 // A part of the window asks its own look for an ink, by JUCE's color numbers, so it needs to know neither the
 // style nor the editor. The pairs' colors are far enough apart for the common and the rare kinds of color
@@ -42,9 +43,10 @@ enum class Ink : int {
   text,                ///< words and numbers
   soft,                ///< words that matter less
   pair_a,              ///< the first pair of microphones
-  pair_b               ///< and the second one
+  pair_b,              ///< and the second one
+  sound                ///< what sounds, a partial or a string: faint for a soft one
 };
-inline constexpr int kInks = 9;  ///< how many there are
+inline constexpr int kInks = 10;  ///< how many there are
 
 /// The two looks.
 enum class Style : std::uint8_t {

@@ -17,9 +17,9 @@ namespace bdsm::plugin::piano {
 
 namespace {
 
-constexpr int kHand = 1, kHeard = 2;     // the channels (the overview)
-constexpr int kLowest = 21, kKeys = 88;  // A0, and how many there are
-constexpr float kLetter = 0.6F;          // how hard a letter strikes, 0 to 1
+constexpr int kHand = 1, kHeard = 2;  // the channels (the overview)
+constexpr int kLowest = 21;           // A0
+constexpr float kLetter = 0.6F;       // how hard a letter strikes, 0 to 1
 
 /// A velocity from 0 to 1 as MIDI has it: never 0, which would mean that the key is let go.
 std::uint8_t midi_velocity(float velocity) {
@@ -85,7 +85,8 @@ bool KeyRow::Keys::mouseDraggedToKey(int note, const juce::MouseEvent& e) { retu
 // The row
 // ===========================================================================================================
 
-/// It listens to the state that the keys write to.
+/// It listens to the state that the keys write to. It has its size at once, so that a chart may ask where the
+/// keys stand.
 KeyRow::KeyRow(EngineProcessor& processor, bool letters) : processor_(processor), letters_(letters) {
   state_.addListener(this);
   addAndMakeVisible(keys_);
@@ -96,6 +97,7 @@ KeyRow::KeyRow(EngineProcessor& processor, bool letters) : processor_(processor)
     processor_.play({0xB0, 64, static_cast<std::uint8_t>(pressed_ ? 127 : 0)});
   };
   addAndMakeVisible(pedal_);
+  setSize(kWidth, kHeight);
 }
 /// The pedal too, which nobody could lift any more. But not one that the host's player has their foot on.
 KeyRow::~KeyRow() {
@@ -117,12 +119,23 @@ void KeyRow::look() {
     const std::size_t word = static_cast<std::size_t>(note / 64);
     const std::uint64_t key = std::uint64_t{1} << (note % 64);
     if ((now[word] & key) == (shown_[word] & key)) continue;
-    if ((now[word] & key) != 0)
+    if ((now[word] & key) != 0) {
       state_.noteOn(kHeard, note, 1.0F);
-    else
+      last_ = note - kLowest;
+    } else {
       state_.noteOff(kHeard, note, 0.0F);
+    }
   }
   shown_ = now;
+}
+
+/// A black key's middle lies near the edge between two white ones.
+KeyMiddles KeyRow::middles() const {
+  KeyMiddles at{};
+  for (int k = 0; k < kKeys; ++k)
+    at[static_cast<std::size_t>(k)] =
+        static_cast<float>(keys_.getX()) + keys_.getRectangleForKey(kLowest + k).getCentreX();
+  return at;
 }
 
 /// Z and X let go first: the letters that are down mean other keys afterwards.
