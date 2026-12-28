@@ -387,7 +387,7 @@ for renders.
 the whole audio path, coefficients included, because no mixed form that had been measured kept double's accuracy. Here
 the rounding costs -104 dB, and the friction at the points that covers it some -69 dB (e). Both lie far below the 45 to
 54 dB of the whole.
-(a) *Yes: recommended,* with the sentences in Appendix B. All that moves stays double.
+(a) *Yes: recommended,* as an exception named in CLAUDE.md. All that moves stays double.
 (b) No. Then they are stored in double, and the friction at the points can go. That takes 6 to 15% more time (m, in the
 research's program; in the core, which would then read 26 MB in every block instead of 13, not measured). In music there
 is room for it. All 88 keys at once would come to some 20 of the 20.8 µs, and the metal or the concert grand would have
