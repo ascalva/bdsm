@@ -46,7 +46,7 @@ if(NOT BDSM_EMBEDDED)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
     src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp)
-  # The full soundboard in blocks (junctions/block_board.hpp): its tables have 40 MB.
+  # The full soundboard in blocks (junctions/block_board.hpp): its tables have 50 MB.
   target_sources(bdsm_core PRIVATE src/junctions/board_rows.cpp src/junctions/closed_loop.cpp
     src/junctions/block_board.cpp)
   # The piano behind the facade: engine/grand_piano.hpp, and its microphones, engine/grand_microphones.hpp.

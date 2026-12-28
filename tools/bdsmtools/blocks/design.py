@@ -74,7 +74,8 @@ The other half pays for rounding: over the points, these halves together come to
 what the rounding of the closed loop can do to the balance of energy in double precision, even with
 strings twice as strong as a piano's (closing.py; proof.py counts it for every table). So the points
 have no resistance of their own. And what the modes have is next to nothing: by all of it together a
-point conducts some 3e-8 m/(N s), less than a ten-thousandth of what the board conducts there.
+point conducts some 3e-8 m/(N s), at most points less than a ten-thousandth of what the board
+conducts there.
 
 What is known without the modes
 -------------------------------

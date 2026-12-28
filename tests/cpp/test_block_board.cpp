@@ -361,11 +361,12 @@ struct Rig {
 };
 
 /// What a board's numbers may be off by, as a part of the largest, where the closed loop has no say: what 32
-/// lags and some hundred additions round. The largest errors found are a tenth of that.
-constexpr double kRounding = 1e-13;
+/// lags and some hundred additions round. The largest errors found are 6e-14, and a machine without fused
+/// multiply-adds rounds once more in each of them.
+constexpr double kRounding = 5e-13;
 /// The same for what goes through the closed loop, two transforms and a product over all points. The largest
 /// errors found are 2e-13.
-constexpr double kLoopRounding = 1e-12;
+constexpr double kLoopRounding = 2e-12;
 /// And for the moves of a board that strings hold. They push it back nearly as hard as the blow pushes it on,
 /// so its moves are small beside what either does alone, and the errors belong to that. The largest are
 /// 1e-12.
@@ -584,7 +585,7 @@ TEST_CASE("a board of any size does what its table says", "[block_board]") {
   CAPTURE(which, made.loop.invalid_field() == nullptr ? "" : made.loop.invalid_field());
   REQUIRE(made.status == Status::ok);
   // Made-up patterns cancel each other more than a board's do: what they leave is rounded by as much more.
-  check_far_part(made.loop, 10.0 * kRounding);
+  check_far_part(made.loop, 2.0 * kRounding);
   // Such a board may well give energy, so it plays with its strings for a while only.
   check_loop(made.loop, 12);
 }

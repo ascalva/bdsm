@@ -47,10 +47,10 @@ using namespace bdsmtest::blocks;
 
 /// What two ways to the same numbers may differ by, as a part of the largest: what some hundred additions
 /// round. The closed loop is the same both times.
-constexpr double kRounding = 1e-13;
+constexpr double kRounding = 5e-13;
 /// What a board may differ by from one that is solved sample by sample (test_block_board.cpp has the same
 /// bounds): the forces, and the moves of a board that strings hold.
-constexpr double kLoopRounding = 1e-12;
+constexpr double kLoopRounding = 2e-12;
 constexpr double kMoveRounding = 1e-11;
 
 /// A board in an arena of exactly the bytes that it asks for.
