@@ -205,7 +205,11 @@ void TuningStrip::make_files() {
     r.remove.setButtonText("remove");
     r.remove.setTooltip(scale ? "The temperament again" : "Key by key again, with A4 as set above");
     r.remove.onClick = [this, kind] {
-      change([kind](TuningSetup& s) { (kind == Kind::scale ? s.scale : s.key_map) = {}; });
+      change([kind](TuningSetup& s) {
+        // Not (a ? b : c) = {}: GCC, up to 16.2 at least, makes the empty text only when it takes b.
+        TuningText& it = kind == Kind::scale ? s.scale : s.key_map;
+        it = {};
+      });
     };
     for (juce::Component* const c : std::initializer_list<juce::Component*>{&r.name, &r.open, &r.remove})
       addAndMakeVisible(*c);
