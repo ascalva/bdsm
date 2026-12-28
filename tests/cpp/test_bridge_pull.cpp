@@ -104,6 +104,11 @@ bdsmtest::MadeLive random_board(unsigned seed) {
 /// modes that the ear's partials meet, those below 2 kHz, lie half-way between two semitones, where none of
 /// these partials is. (On a real bridge the strings of a key stand 6 mm apart, and moving up and down hardly
 /// moves them across. On a random one every string goes its own way.)
+///
+/// It is made for one seed, 3, whose board pulls no key by more than 4.6 cent. The formula is a first order:
+/// with the next mode half a semitone away it misses by some p^2 / 50 for a pull of p cent. Other seeds have
+/// keys that are pulled by 5 to 40, or a mode that rings on within a bass key's own partials, and are no case
+/// for a bound of a third of a cent. (The Steinway B's board pulls by 3.4 at most.)
 bdsmtest::MadeLive one_place_a_key(unsigned seed) {
   bdsmtest::MadeLive made = random_board(seed);
   const auto strings = static_cast<std::size_t>(made.strings());
