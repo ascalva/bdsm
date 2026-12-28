@@ -12,7 +12,9 @@
 //
 // A string changes over some blocks after its damper has come to rest. The gate of the other file begins with
 // the engine's state, and its shortest stretch, a millisecond, is over before most strings have changed. So
-// here all of them go over in the very first block.
+// here all of them go over in the very first block. On the live board none does for a second after a pedal;
+// these pianos stand on the simplified one, which has no such wait, and the case about it asks for one
+// (CalmNeeded).
 
 #include <algorithm>
 #include <array>
@@ -49,6 +51,10 @@ struct DampedTables {
   friend constexpr auto reveal(DampedTables) noexcept;
 };
 template struct Reveal<DampedTables, &PianoBlocks::damped_>;
+struct CalmNeeded {
+  friend constexpr auto reveal(CalmNeeded) noexcept;
+};
+template struct Reveal<CalmNeeded, &PianoBlocks::calm_needed_>;
 
 }  // namespace bdsmtest::exact
 
@@ -243,7 +249,8 @@ TEST_CASE("The whole piano by its own partials passes the gate", "[.gate]") {
 /// A string goes over to its own partials when its damper has lain on it for some blocks, and not all of them
 /// in the same one; a key that is struck has its strings back at once, and they stay with the free partials
 /// as long as the damper is up. At rest there is nothing to take along, and all of them are there from the
-/// first block.
+/// first block. Where the piano is told to wait after a pedal, as it does by itself on the live board, none
+/// goes over before that time is up, and then again a few in each block.
 TEST_CASE("Damped strings go over to their own partials one after the other", "[blocks][damper][piano]") {
   const bdsm::PianoSpec spec = piano_of(kKeys);
   Played p(spec);
@@ -257,17 +264,26 @@ TEST_CASE("Damped strings go over to their own partials one after the other", "[
   // The pedal down for a while, and up. Its dampers come down together; from then on a few strings a block.
   (void)p.play({note_off(0, 60), pedal(0, 127)}, 9600);
   CHECK(p.blocks().own_strings() == 0);
+  const auto one_after_the_other = [&] {
+    int before = 0, most = 0, blocks = 0;
+    for (; blocks < 200 && before < all; ++blocks) {
+      (void)p.play({}, kBlock);
+      const int now = p.blocks().own_strings();
+      CHECK(now >= before);
+      most = std::max(most, now - before), before = now;
+    }
+    CHECK(before == all);
+    CHECK(blocks < 200);
+    CHECK(most <= all / 64 + 1);
+  };
   (void)p.play({pedal(0, 0)}, 32);
-  int before = 0, most = 0, blocks = 0;
-  for (; blocks < 200 && before < all; ++blocks) {
-    (void)p.play({}, kBlock);
-    const int now = p.blocks().own_strings();
-    CHECK(now >= before);
-    most = std::max(most, now - before), before = now;
-  }
-  CHECK(before == all);
-  CHECK(blocks < 200);
-  CHECK(most <= all / 16 + 1);
+  one_after_the_other();
+  // The same with a wait of 500 blocks after the pedal.
+  p.blocks().*reveal(CalmNeeded{}) = 500;
+  (void)p.play({pedal(0, 127)}, 9600);
+  (void)p.play({pedal(0, 0)}, 500 * kBlock);
+  CHECK(p.blocks().own_strings() == 0);
+  one_after_the_other();
 }
 
 /// A pedal that is pressed takes no string by surprise: when the first damper moves, all have gone back to

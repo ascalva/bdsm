@@ -3,7 +3,8 @@
 // OBJECT:    what the plug-in layer's tests share: make_piano, a processor made through JUCE's entry point;
 //            SettingsFile, a thread settings file of the test's own; Log and Environment, what the log is
 //            told and what the environment says while a test runs; param, set_plain and plain, host
-//            parameters as plain values; and peak, the largest sample of a buffer.
+//            parameters as plain values; child, a window's control by its words; and peak, the largest
+//            sample of a buffer.
 // INVARIANT: no test reads or writes the settings of whoever runs it: a processor from make_piano() looks for
 //            them in a file that is not there, until the test gives it one; what a test changes in the logger
 //            or the environment is as it was when the test ends.
@@ -22,6 +23,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_data_structures/juce_data_structures.h>
+#include <juce_gui_basics/juce_gui_basics.h>
 
 #include "engine_processor.hpp"
 #include "piano_plugin.hpp"
@@ -136,6 +138,23 @@ inline float plain(const juce::RangedAudioParameter& h) {
   const auto* c = dynamic_cast<const juce::AudioParameterChoice*>(&h);
   REQUIRE(c != nullptr);
   return static_cast<float>(c->getIndex());
+}
+
+/// The one child of `parent` of type T whose tooltip begins like this, or whose text is this.
+template <class T>
+inline T& child(juce::Component& parent, const juce::String& begins) {
+  T* found = nullptr;
+  for (juce::Component* const c : parent.getChildren()) {
+    auto* const it = dynamic_cast<T*>(c);
+    if (it == nullptr) continue;
+    juce::String text = it->getTooltip();
+    if (auto* const button = dynamic_cast<juce::Button*>(c)) text << "|" << button->getButtonText();
+    if (!text.startsWith(begins) && !text.endsWith("|" + begins)) continue;
+    REQUIRE(found == nullptr);
+    found = it;
+  }
+  REQUIRE(found != nullptr);
+  return *found;
 }
 
 /// Largest |sample| of channel `ch` in [from, to).
