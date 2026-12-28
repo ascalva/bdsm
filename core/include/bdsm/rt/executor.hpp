@@ -106,7 +106,7 @@ namespace bdsm::rt {
 enum class JobKind : std::uint8_t {
   step = 0,   ///< the per-sample step: a JobPlan's samples
   tick = 1,   ///< reserved for jobs whose result is due at their own control tick: claimed units, as a step's
-  ahead = 2,  ///< work that the caller needs at a later point, done by a pool of its own (ahead_job.hpp)
+  ahead = 2,  ///< work in rounds that the caller allows, and may need only later (ahead_job, list_job.hpp)
 };
 // Multi-tick and multi-block jobs stay reserved too, with a protocol that claims nothing (15.3, item 6).
 
