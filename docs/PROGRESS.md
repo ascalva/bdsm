@@ -236,7 +236,9 @@ tell them apart, and too far apart in the treble, where the waves are shortest; 
 made to count for less than it is long (`--gap 0.025`), and points that no string can tell apart are refused. Decay times up to 8 kHz are
 within 0.26 / 1.0%, from 10 to 16 kHz in C6 to C8 within 2.6 / 17%, the pitch within 0.17 cent. Against its table two limits are missed:
 the pitch, 0.27 cent where 0.2 is allowed (the engine's own steps take 0.17), and the energy after a blow in C6 to C8, 1.2% where 1% is
-allowed, as the engine's full board. The proof of energy and the felts of its two tables are being worked out.
+allowed, as the engine's full board. Its two tables are made (21.3 MB each, 25 minutes on one core): every mode is proved, nothing grows under
+late felts at up to four times their own strength, and for 54 of the 69 damped keys (53 at 44.1 kHz) no order of moves can feed the piano
+even then.
 
 Its numbers are those that the research's own scripts give, for the piano's board of record with 200 points and all modes and with 160
 points up to 16.2 kHz, for the board before it (48 and 44.1 kHz) and for the plate of ADR-0004 (48 kHz): the same patterns in every band,
@@ -257,6 +259,7 @@ that part in double precision it is 1.1e-5 to 1.6e-5 whatever the strings, and e
 
 **Files:** `tools/bdsmtools/blocks/` (begin with its `__init__.py`), `tests/python/small_block_board.py` and `tests/cpp/data/small_board*`:
 a board of four keys, 119 kB at both rates, for the core's tests.
+
 ### The Steinway B's microphones have their two files, and the last numbers (ADR-0007, 13.10) — PR #130
 
 The air around the Steinway B is solved to its end: 423 frequencies up to 4.7 kHz, 14 hours of two cores beside other work. So the two files are there from which the program makes the movable microphones for the soundboard that you chose on 27 December, the one with crown and steel. ADR-0007 13.10 has the numbers that PR #124 had left open.
