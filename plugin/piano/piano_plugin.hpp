@@ -56,6 +56,15 @@
 // and the window say why. The same if the engine should refuse to build the piano in it: a tuning is never
 // the reason for silence.
 //
+// Awake. A piano that nobody plays falls asleep and costs nothing, but the live board's wakes too slowly for
+// the first note after it (piano.hpp, "To linger"). So it goes on being stepped at rest for as long as the
+// host's transport runs, where that note may come at any moment, and otherwise for kLingerS after it has
+// fallen silent or the transport has stopped. When the transport starts and the piano sleeps, it wakes at the
+// end of that block. What is left is a click after a rest longer than kLingerS without a transport: at the
+// next chord, or in the block after the transport's start, where the workers begin on slow cores (at 256
+// samples it came 4 to 8 ms late in each of 25 trials, at 128 in three, by less than one). A render needs
+// none of this.
+//
 // The outputs. Besides the main one, which has the mix, there are four stereo outputs that a host may switch
 // on (ADR-0007 6). They carry the microphones that the project sends there, before level, pan and mute
 // (mic_rig.hpp), and are silent while no movable microphones play.
@@ -104,6 +113,8 @@ struct BoardShape {
 /// The processor with the whole piano in it, on the soundboard that the project asks for (above).
 class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
  public:
+  static constexpr double kLingerS = 120.0;  ///< so long the live board stays awake in silence [s]
+
   using Processor<bdsm::engine::GrandPiano>::Processor;
   /// The timer first: on_look() and choose_plan() use what goes next.
   ~GrandProcessor() override { end_watch(); }
@@ -171,13 +182,9 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// Microphones that a prepare kept from the engine, and helpers that it could not start; a tuning that the
   /// piano hasn't got from a prepare on a real-time thread.
   void on_look() override;
-  /// Some keys' partials, if a window looks at them and the block has time left. The rate is the engine's:
-  /// JUCE's getSampleRate() is 0 in a host that prepares the plug-in without telling JUCE of it.
-  void on_block_end(int samples) noexcept override {
-    partials_.after_block(
-        samples, engine().sample_rate_hz(), [this] { return pool().used(); },
-        [this](int key, std::span<double> to) { (void)concrete_engine().partial_energies(key, to); });
-  }
+  /// How long the piano is to stay awake, by what this block has said of the transport. Then some keys'
+  /// partials, if a window looks at them and the block has time left.
+  void on_block_end(int samples) noexcept override;
   /// A project has been loaded, and the piano is in another tuning than its.
   bool wants_prepare() override;
   /// "microphones", "tuning" and "window".
