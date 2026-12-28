@@ -95,7 +95,7 @@ struct Work {
 
   explicit Work(unsigned s, int lists_of = 5, int units_of = 12)
       : seed(s), most_lists(lists_of), most_units(units_of) {
-    state.assign(at(most_units), 0.0), answer = state;
+    state.assign(at(most_units), 0.0), answer.assign(at(most_units), 0.0);
     ran.assign(at(most_units), 0), by.assign(at(most_units), 0);
   }
   void expect(bool x) noexcept BDSM_NONBLOCKING { wrong.fetch_add(x ? 0 : 1, std::memory_order_relaxed); }

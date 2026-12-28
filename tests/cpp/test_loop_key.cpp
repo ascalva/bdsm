@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_message.hpp>
@@ -408,7 +409,7 @@ TEST_CASE("struck keys: it pulls what the board was told", "[loop][key]") {
             for (int q = 0; q < n; ++q) {
               std::vector<double> now(at(bdsm::pair_state_size(s.string(q / kD).partials())));
               s.free_state(q / kD, now.data());
-              want.state[at(q)] = now;
+              want.state[at(q)] = std::move(now);
               want.place[at(q)] = s.string(q / kD).place(q % kD);
               want.speed[at(q)] = s.string(q / kD).speed(q % kD);
             }
