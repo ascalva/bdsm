@@ -1,24 +1,27 @@
 # ADR-0021: The full soundboard, live
 
-- Status: proposed 2026-12-28. What is useful without it is on `main`, or on its way there (pull request 136); the rest
-  waits for your answer (section 13).
+- Status: accepted on 2026-12-28, the day it was proposed. Question 1 as recommended. Question 2 was not granted: the
+  board's tables and the solution are in double like everything else (section 13).
 - Decides: how the strings and the whole computed soundboard meet, so that the piano plays on it in real time; which
   simplifications that takes; a third choice of soundboard in the plug-in.
 - Changes: a second exception to "no reduced-order models" (ADR-0003 2.1), beside the live board of ADR-0012. A second
-  way to solve a junction: once for 32 samples, without a delay, instead of once in every sample. One line of CLAUDE.md
-  and its copies in DESIGN.md, for tables in single precision. Section 6 lists the rules that this board does not keep
-  in full, and Appendix B the sentences that change.
-- Leaves as they are: "no unit delays inside a cluster", one wake and one park per buffer, the contact laws, how a mode
-  is stepped, the plug-in's targets, and the exact step as the default of `bdsmrender` and of a bounce.
+  way to solve a junction: once for 32 samples, without a delay, instead of once in every sample. Section 6 lists the
+  rules that this board does not keep in full, and Appendix B the sentences that change.
+- Leaves as they are: double in the whole audio path and for coefficients, "no unit delays inside a cluster", one wake
+  and one park per buffer, the contact laws, how a mode is stepped, the plug-in's targets, and the exact step as the
+  default of `bdsmrender` and of a bounce.
 - Builds on ADR-0003 (threads), ADR-0004 and ADR-0010 (the board), ADR-0007 (microphones), ADR-0012 (the live board and
   its limits) and ADR-0017 (strings in blocks, damped strings by their own partials).
 - Evidence: three rounds of research in `artifacts/fullboard/` (not in the repository), of which the last mended a
   finished prototype, attacked it twice and joined it into one program; and the engine's own code on the branch
   `m3/full-piano`, called the core here. Board, loop and calm strings were written twice, apart; hammers, the strings'
-  tables and the control layer are the engine's in both. On one table the two play alike: fifteen passages at two
-  rates, the forces between strings and bridge the same to -126 dB or better.
-- Numbers: the first piano, a Steinway B on its computed soundboard, 48 kHz, an M2 Pro, unless it says otherwise.
-  (m) is measured, (c) computed, (e) an estimate.
+  tables and the control layer are the engine's in both. On one table the two play alike: fifteen passages at two rates,
+  the forces between strings and bridge the same to -126 dB or better.
+- Numbers: the first piano, a Steinway B on its computed soundboard, 48 kHz, an M2 Pro, unless it says otherwise. (m) is
+  measured, (c) computed, (e) an estimate. They were found before question 2 was answered, with the board's tables and
+  the solution in single, and with a small friction at the points that covered the rounding. In double the research's
+  program took 6 to 15% longer (m). The core is measured again before the plug-in offers this board, and section 7 gets
+  those numbers.
 
 ## 1. In one page
 
@@ -51,10 +54,9 @@ microphones nobody has compared the two yet. It is the sum of these:
 | Above 16.2 kHz the board gives way like a spring instead of ringing (3,399 of its modes) | no string has a partial there | at most 45 dB SPL (c); the live microphones end at 14 kHz |
 | 176 points carry the motion of both bridges, for 236 string ends in two directions each | a bridge is stiff between them | together with the next line nearly all of the 45 to 54 dB (m) |
 | within 0.67 ms, 300 Hz of modes move by 6 to 8 patterns in time | they have no time to part | |
-| small frictions that are not in the wood | without them the closed loop could feed on what is left out and rounded (2.4) | the one at the points some -69 dB (e) |
+| a small friction in every mode that is not in the wood | without it the closed loop could feed on what is left out (2.4) | in the 45 to 54 dB |
 | a struck key is asked once, not until nothing changes any more | a second look moves it little | -72 dB in dense chords at half pedal (m), less elsewhere |
 | a felt's answer to the bridge that would be back at the bridge within the same 0.67 ms | a felt sits far from the bridge | -96 to -101 dB (m) |
-| the board's tables and the solution have 7 digits instead of 16; all that moves keeps 16 | the board's are rounded first, and everything else is worked out from the rounded numbers; the solution is rounded last, and the friction at the points covers that | -104 dB (m) |
 
 **Can it run away?** The board cannot. For every mode, and for the very numbers that are played, it is proved that no
 pattern of forces gets more energy out of it than it put in. The line about the felts has no such proof, only a margin:
@@ -73,8 +75,8 @@ remedy.
 tuning takes some seconds, since the strings' tuning is part of the solution. So on this board you cannot bend the pitch
 of ringing notes, as ADR-0014 promises it for milestone 4 (section 8). For all of that the smaller boards stay.
 
-**What I ask you** (section 13): whether the full board comes into the plug-in in this form, and two sentences in
-CLAUDE.md. I recommend yes to both.
+**What was asked** (section 13): whether the full board comes into the plug-in in this form, and it does; and whether
+its tables may be stored in single precision, and they may not.
 
 ## 2. How it works
 
@@ -114,9 +116,10 @@ is off by more than 0.0008 nm two seconds later (m).
 ### 2.4 A little friction pays for the rest
 
 What the patterns leave out is an error, and an error inside a closed loop can feed it. So every mode gets a small
-friction of its own, enough that its balance cannot come out in its favor (A.3). The solution's table is rounded too,
-and a second small friction at the points covers that. Both act only on what changes within a block, so the bass hardly
-feels them: 0.7% of their share is left at 27.5 Hz and 9% at 100 Hz (c).
+friction of its own, enough that its balance cannot come out in its favor (A.3). It acts only on what changes within a
+block, so the bass hardly feels it: 0.7% of its share is left at 27.5 Hz and 9% at 100 Hz (c). The rounding of the
+solution is an error too. In single it asked for a second small friction, at the points. In double it is some five
+hundred million times smaller, and asks for next to nothing.
 
 ### 2.5 The strings
 
@@ -202,8 +205,9 @@ each mode, shown with 60 digits for the numbers of the table, at 44.1 and at 48 
 second program written apart (c). None fails; the nearest has two thirds of its friction to spare. Without the friction
 16 modes would fail, so the proof sees what it is there to see. It leaves out the rounding of the running sums, some 4 ·
 10⁻¹⁴ of what is in them (c). Every new table of a board goes through it before it may be played. The solution, which a
-new tuning makes anew in the plug-in, does not: for its rounding there is a reserve. The tunings that were tried, up to
-a semitone away, ask for at most 1.6 · 10⁻⁵ of friction at the points, and there is 5 · 10⁻⁵ (c).
+new tuning makes anew in the plug-in, does not: for its rounding there is a reserve. In single the tunings that were
+tried, up to a semitone away, asked for at most 1.6 · 10⁻⁵ of friction at the points, and there was 5 · 10⁻⁵ (c). In
+double both shrink with the rounding.
 
 **Measured,** for the live rule. Its gap has no proof. Its work is at most two millionths of what the piano loses
 anyway. In 31 attacks no block gained energy: all 88 keys struck 14 times a second, dampers in random and in trembling
@@ -227,7 +231,7 @@ there is, so a thread that does not come costs time and nothing else. One that i
 | Nothing changes by itself because the Mac is busy (ADR-0012 8, ADR-0017 7) | kept. If the time does not suffice the plug-in says so and leaves the choice to you |
 | Mode state as physical place and speed (CLAUDE.md) | kept in substance. Stored are a mode's place, times its frequency, and its speed, both counted from where the last block's mean force and its swing alone would hold the mode (A.3) |
 | No reduced-order models (ADR-0003 2.1) | **the exception that you are asked for,** as with ADR-0012: made for live playing, offline only when asked for by name, never a test's reference |
-| Double in the audio path and for coefficients (CLAUDE.md) | all that moves is double, and so are the modes' steps and the tables of the strings and the microphones. **The board's tables towards the strings and the solution are single** (question 2) |
+| Double in the audio path and for coefficients (CLAUDE.md) | kept, tables and solution included (question 2) |
 | Every junction reports its energy, and the books close to 10⁻⁹ (CLAUDE.md, DESIGN.md's T3) | **in part.** Strings, hammers and board report what they hold, and no block may gain. What is lost is not booked, and by the live rule up to two millionths of it have no owner (section 5) |
 | At most as many threads as one core cluster has, and one fast core left to the host (ADR-0003 5.5) | **the first half is not kept,** as on the small live board: six threads over two clusters. Two fast cores are left |
 | In silence no worker is woken, and the piano sleeps (ADR-0003 5.5, ADR-0017 6) | **not at once.** It stays awake while the host's transport runs and for two minutes after its last sound (section 9) |
@@ -243,7 +247,8 @@ the time there is, so for as long you would hear a gap (read in the code, not tr
 
 Microseconds a sample, of which there are 20.8, that the host's call lasts. With buffers of 128 the call waits for two
 of the four blocks only, and the threads finish the others behind it. The core's own code in a test program, six
-threads, four microphones, on a Mac with nothing else to do, 27 s of playing in each row (m, 28 December):
+threads, four microphones, on a Mac with nothing else to do, 27 s of playing in each row, the board's tables still in
+single (m, 28 December):
 
 | | Median | 99 of 100 | Longest | Late |
 | --- | --- | --- | --- | --- |
@@ -300,13 +305,14 @@ but for seven late buffers in its heaviest piece, and broke down on four beside 
   stretch of loud notes (ADR-0006: they begin up to 15 cents sharp) and the motion along the strings (ADR-0009) come in
   as pulls from outside the closed loop, with 24 more points for the motion along. In a prototype this works: one loud
   blow comes within 0.5 dB of the exact form up to 4 kHz; after several hard blows on one key C2 and C3 are 1 to 4 dB
-  off (m). It is reckoned to bring the longest buffer to 13 to 19 µs (e). No real-time thread has played it.
+  off (m). It is reckoned to bring the longest buffer to 13 to 19 µs (e), and double adds its 6 to 15%. No real-time
+  thread has played it.
 - **The concert grand** has its tables: 7,355 modes that ring, on 176 points, all limits held beside the exact step,
-  every mode proved (c). It takes 17% more work: 8 to 10 µs in the median and 14 to 15 at the longest in music (e). All
-  88 keys at once would take some 21.6 and be late (e).
-- Each of these two fits by estimate; **both together probably do not.** In reserve are 0.6 µs from the microphones'
-  tables in single (-150 dB, m), and 5 to 15% of all work if the board's moving numbers were single too, which has no
-  proof and is not proposed.
+  every mode proved (c). It takes 17% more work: 8 to 10 µs in the median and 14 to 15 at the longest in music (e), and
+  double adds its share here too. All 88 keys at once would take some 21.6 without it, and be late (e).
+- Each of these two fits by estimate, in the heaviest bars only just; **both together probably do not.** The metal comes
+  first. Time is looked for where no digit is lost: the case in pieces (section 9), tables that are stored once and used
+  both ways, work that stays with the cores that have its tables at hand.
 - **Other machines.** It needs six fast cores as quick as this Mac's. With fewer the plug-in says so beside the setting
   (ADR-0012, section 8). Where the board's table is missing the simplified board plays, the log says why, and the
   project keeps its choice. On other Macs and on Linux nobody has timed it.
@@ -314,12 +320,13 @@ but for seven late buffers in its heaviest piece, and broke down on four beside 
 
 ## 9. Order of work
 
-The closed loop goes to `main` in the branch's own order, as pull requests that nothing in the plug-in can reach yet:
-the contract and the board in blocks; the strings; the join. Before the plug-in offers it, these stand, each with its
-test:
+The closed loop goes to `main` in double from its first day there, in the branch's own order, as pull requests that
+nothing in the plug-in can reach yet: the contract and the board in blocks; the strings; the join. Before the plug-in
+offers it, these stand, each with its test:
 
 | | Why |
 | --- | --- |
+| The board's tables and the solution in double, proved and judged anew, and section 7 measured again | question 2 |
 | The knocks of the case in pieces of at most 0.15 ms | after forty keys at once they are one unit of 0.41 ms, and all wait for it (m) |
 | A worker that has waited in vain for half a buffer, and at least 1 ms, goes home until the next one | real-time threads that spin can keep a stopped thread off its core (m: an ordinary one for up to 103 ms). Half a buffer, because in a long buffer a short stop is made good as long as all of them stay |
 | The full board tells the pool that it needs five threads | after a stall today's rules would go down to one, which needs 2.7 times the time there is (m) |
@@ -327,8 +334,8 @@ test:
 | The piano stays awake while the host's transport runs and for two minutes after its last sound | out of sleep the first blow is late (section 7). The price is 2.8 cores that work in silence (m). A smaller load does not do it: on the small live board, which is late out of sleep too, five to eight of ten first blows stayed late with one, even at full clock, because the waking alone takes the audio thread 0.9 ms (m, 28 December). What stays: the first chord after more than two minutes of silence with the transport stopped may crackle once, and so may the buffer in which the transport starts |
 | Times in the plug-in: buffers of 32, 64, 512 and 1,024, buffers whose size jumps, beside one track and beside two, in Live | section 7 is a test program's, with buffers of 128 and 256. With sizes that jump one buffer in eight was late in the research's program when everybody was asked (m); by the live rule nobody has counted |
 
-Then the third choice in the plug-in's list of soundboards (ADR-0012, section 8), with tunings; then the concert grand
-and the metal, each timed before it is offered.
+Then the third choice in the plug-in's list of soundboards (ADR-0012, section 8), with tunings; then the metal in the
+bass and the concert grand, each timed before it is offered.
 
 ## 10. Tests
 
@@ -337,7 +344,7 @@ T35 in DESIGN.md's list; the table tool runs LF1 and LF2 on every table and refu
 | Test | Passes when |
 | --- | --- |
 | LF1 Limits | ADR-0012's limits beside the exact step, at both rates (beside the table itself the exact step misses two); and any string at any other, as it plays, at most 7 dB at worst, asked by a test of its own, since the table tool counts only the modes that ring |
-| LF2 Proof | every mode and the spring, 60 digits: none can give energy; the rounding of the solution asks for at most half the friction at the points |
+| LF2 Proof | every mode and the spring, 60 digits: none can give energy; the rounding of the solution, in double, asks for at most half of what friction the points have |
 | LF3 Beside the exact step | twelve passages: at least 44 dB down at the board's ears, 34 in the string ends' motion; every hammer meets its string |
 | LF4 The live rule | beside three rounds of asking everybody at least 90 dB down in tremolo and étude, 70 in dense chords at half pedal; no block gains energy in the attacks of section 5; with a hundred times as much left out none does either (twenty times under felts of four times the strength), and with three hundred times one does |
 | LF5 Rest | 1 N on any row for 20 s: at most 1 nm two seconds later; silent at most 1.5 times as late as the exact piano |
@@ -362,17 +369,19 @@ T35 in DESIGN.md's list; the table tool runs LF1 and LF2 on every table and refu
 | Every mode in every sample | a second of music takes two minutes (m) |
 | The board's moving numbers in single precision | 5 to 15% less work, least where the piano is dearest (m); no proof of energy, and no longer needed |
 | Strings under felts hear the bridge one block late | -72 to -87 dB, and a delay inside the cluster. In the core it was a seventh cheaper with the pedal halfway, else no cheaper (m) |
-| 160 points | 5% less work; three of the research's marks for nearness are missed by 1 to 2 dB, and other tunings ask for three quarters of the friction at the points (c) |
+| The board's tables and the solution in single | 6 to 15% less time (m, research's program), a rounding at -104 dB (m), and a friction at the points to cover it, some -69 dB (e). Question 2, not granted |
+| 160 points | 5% less work; three of the research's marks for nearness are missed by 1 to 2 dB (c) |
 | Apple's Accelerate library; the graphics chip | a dependency that the core may not have; a round trip that takes a good part of 0.67 ms, and nobody guarantees it (e) |
 | The small live board only | it is there, and stays. But it fills the time that there is, so neither the metal in the bass nor the concert grand has room on it (e) |
 
-## 13. Questions for you
+## 13. The questions, and your answers
 
 **Q1. The full soundboard as the third choice in the plug-in, in this form?**
 (a) *Yes: recommended.* The closed loop goes to `main`, and the plug-in offers it once section 9's table stands. Not for
 a new sound, but because it is the whole board, and because it leaves room for what comes next.
 (b) No. The small live board stays the best one for playing. What is built stays on its branch, and the full board stays
 for renders.
+**Answer (2026-12-28):** (a), yes.
 
 **Q2. May the board's tables and the solution be stored in single precision?** On 7 December you decided for double in
 the whole audio path, coefficients included, because no mixed form that had been measured kept double's accuracy. Here
@@ -383,11 +392,13 @@ the rounding costs -104 dB, and the friction at the points that covers it some -
 research's program; in the core, which would then read 26 MB in every block instead of 13, not measured). In music there
 is room for it. All 88 keys at once would come to some 20 of the 20.8 µs, and the metal or the concert grand would have
 less (e).
+**Answer (2026-12-28):** (b). Nothing is stored in single, and CLAUDE.md keeps its rule without an exception. The text
+above says what that changes.
 
-*Decided unless you object (minor):* the live rule of 2.5, for playing and for a bounce "as played"; everybody asked
-twice in a render that asks for this board by name; the friction at the points, 5 · 10⁻⁵; the points of 2.2; 44.1 and 48
-kHz only; the one pair of notes over its limit; half a buffer, and at least 1 ms, until a worker goes home; two minutes
-until the piano may sleep.
+*Decided with it (minor):* the live rule of 2.5, for playing and for a bounce "as played"; everybody asked twice in a
+render that asks for this board by name; the friction at the points as small as double's rounding allows; the points of
+2.2; 44.1 and 48 kHz only; the one pair of notes over its limit; half a buffer, and at least 1 ms, until a worker goes
+home; two minutes until the piano may sleep.
 
 ## Appendix A: derivations
 
@@ -445,8 +456,8 @@ $G$ can give is at most what the friction at the points takes, over all blocks t
 back in the next: 1.3 · 10⁻¹² of the energy held, when a steady load on all strings begins to go (m).
 
 The friction at the points is given as a share of $Y_0$ there. With the piano's own strings and with strings tuned a
-semitone away the rounding asks for at most 1.6 · 10⁻⁵ in the core, where the eight highest spectra of $G$ are double
-(c); 5 · 10⁻⁵ is there.
+semitone away the rounding asked for at most 1.6 · 10⁻⁵ when all but the eight highest spectra of $G$ were single (c),
+and 5 · 10⁻⁵ was there. In double it is 2²⁹ times finer; the table tool works out anew what is needed.
 
 ## Appendix B: the sentences that change
 
@@ -454,8 +465,6 @@ In the ADRs the old sentences stay, and the new text is added beside them as a d
 
 | Place | Today | New text, or note to add |
 | --- | --- | --- |
-| CLAUDE.md, "SI units ...", and its copy in DESIGN.md (question 2) | "double in the audio path and for coefficients (decided 2026-12-07; ...)." | after it: "One exception (ADR-0021): on the full soundboard played live, the tables that lead the strings' forces into the board and its motion back, and the solution of strings and board, are stored in single. The modes' steps, all other coefficients and all that moves are double." |
-| DESIGN.md, settled choices, "Precision"; code conventions; rules, "Struct-of-arrays layout, double, ..." (question 2) | "double in the audio path and for coefficient math and tests; ..." | add: "One exception: tables of the full soundboard played live (ADR-0021)." |
 | DESIGN.md, interaction model | "Every coupling is a junction solved each sample, with no unit delay inside a cluster." | add: "On the full soundboard played live the junction of strings and board is solved for 32 samples at once, with no delay either (ADR-0021)." |
 | DESIGN.md, bridge and soundboard, rows of the host system | "... that of the live board (ADR-0012) has one per shared point, about 140 ..." | add: "Played live, the full board has 176 points, and the system is solved once in 32 samples (ADR-0021)." |
 | DESIGN.md, the same, boards for live playing | "For live playing the plugin has two lighter boards, and the player chooses (ADR-0012): ..." | add: "Since ADR-0021 there is a third choice, at 44.1 and 48 kHz: the full board in blocks of 32 samples, its modes to 16.2 kHz and a spring for those above, 45 to 54 dB beside the exact step." |
@@ -465,7 +474,6 @@ In the ADRs the old sentences stay, and the new text is added beside them as a d
 | DESIGN.md, tests | (none) | "T35 \| The full board, live \| ADR-0021's LF1 to LF8; its table's proof and limits before it may be played" |
 | DESIGN.md, M3 | "... the live board (ADR-0012) ..." | "... the live board (ADR-0012), the full board live (ADR-0021) ..." |
 | ADR-0003 1.1; 2.1 "Excluded" | "... except ADR-0012's live board ..." | "And ADR-0021's form of the full board: made for live playing, offline only when asked for by name, never a test's reference. Its blocks are not a lag: every force that acts does so in its own sample; a small part of what strings under felts answer is left out (ADR-0021, 2.5)." |
-| ADR-0003 1.1 "no reduced precision"; 2.1 "Precision: decided on 2026-12-07" (question 2) | "the whole path in double" | "ADR-0021 stores tables of the full board played live in single." |
 | ADR-0003 4.10 and 12, multi-sample forms; a lag; 5-8 threads across both clusters | rejected but for ADR-0012's board group and ADR-0017's strings | "ADR-0021's piano solves strings and board once for 32 samples, without a lag, on six threads over both clusters." |
 | ADR-0003 5.5 | the caps per group; "light blocks run on the audio thread alone, with no wake" | "ADR-0021's piano has one group of up to six threads over both clusters; two fast cores stay free. It stays awake while the host's transport runs and for two minutes after its last sound." |
 | ADR-0003 5.7, 8, 9.1 | "the live board of ADR-0012 is your exception ..." | "Beside it, since ADR-0021, the full board in blocks. A bounce \"as played\" goes by its live rule." |
