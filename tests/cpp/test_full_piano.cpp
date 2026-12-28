@@ -24,6 +24,8 @@
 //   energy out of nothing; a joule forgotten         "the books"
 //   a piano that falls asleep while it sounds, or    "it falls asleep, and wakes up as new"
 //   loses the note that wakes it
+//   a piano that is to stay awake and does not, or   "it can stay awake"
+//   for longer than that
 //   something that goes on after "all sound off"     "all sound off, clear and reset"
 //   ears that hear a block twice, or never; a        every case: the Listener and Played::block() look
 //   result that is not there yet
@@ -724,6 +726,114 @@ TEST_CASE("full piano: it falls asleep, and wakes up as new", "[full_piano]") {
   CHECK(differ == 0);
   CHECK(largest(fresh.ears.all()) > 1.0);
   CHECK(tired.late + tired.ears.wrong() == 0);
+}
+
+// Claim: a piano that is to linger falls asleep so much later than one that is not, to the look, and books
+// what it held when it fell silent. Until then it plays what one plays that never sleeps, to the bit. After
+// a hammer, a clear() and a reset() its time begins anew. For ever is for ever; whoever sleeps when that is
+// said wakes, at rest, and plays the next note as a new piano does; and a time that follows it counts from
+// then on. Nothing less than a time is none. A piano that never sleeps does not begin to. Method: two notes
+// that are let go; the piano without lingering tells at which look there is silence.
+TEST_CASE("full piano: it can stay awake", "[full_piano]") {
+  const Small small(48000.0);
+  constexpr int kMost = 1800, kLooks = 3;
+  constexpr double kForEver = std::numeric_limits<double>::infinity();
+  const int every = static_cast<int>(std::ceil(small.spec->sleep_hold_s * small.fs / kB));
+  const double looks_s = kLooks * every * kB / small.fs;
+  const Score score({on(10, 45, 90), on(500, 60, 40), off(9000, 45), off(9000, 60)});
+  FullPianoPlan plan = small.plan();
+  Played<Tabled> awake(small, plan, kMost);
+  plan.silent_j = 1e-7;
+  Played<Tabled> tired(small, plan, kMost), lingers(small, plan, kMost), never(small, plan, kMost);
+  // The first block in which it sleeps, from now on; `most` if in none.
+  const auto falls_asleep = [](Played<Tabled>& p, const Score& s, int most) {
+    for (int k = 0; k < most; ++k) {
+      p.block(s);
+      if (p.piano.asleep()) return k;
+    }
+    return most;
+  };
+
+  // 1. As long as it is told, to the look; and until then nothing is missing.
+  awake.piano.linger_for(0.0);
+  lingers.piano.linger_for(looks_s), never.piano.linger_for(kForEver);
+  CHECK((lingers.piano.asleep() && !never.piano.asleep()));  // before the first note
+  tired.block(score), lingers.block(score);
+  const int silent = 1 + falls_asleep(tired, score, kMost - 1);
+  REQUIRE((silent > 1 && silent < kMost - 8 * every));
+  CHECK(1 + falls_asleep(lingers, score, kMost - 1) == silent + kLooks * every);
+  CHECK((lingers.piano.books().slept == tired.piano.books().slept && tired.piano.books().slept > 0.0));
+  int differ = 0;
+  for (int k = 0; k < kMost; ++k) {
+    awake.block(score), never.block(score);
+    const auto same = [&](const Played<Tabled>& p) {
+      const std::span<const double> a = awake.ears.block(k), b = p.ears.block(k);
+      return std::equal(a.begin(), a.end(), b.begin());
+    };
+    differ += !same(never) || (k < silent + kLooks * every && !same(lingers));
+  }
+  CHECK(differ == 0);
+  CHECK((never.ears.slept() == 0 && !never.piano.asleep() && !awake.piano.asleep()));
+
+  // 2. A hammer in between: silence has to come again, and then all of the time.
+  std::array<int, 2> fell{};
+  for (const bool waits : {false, true}) {
+    Played<Tabled> p(small, plan, 0);
+    p.piano.linger_for(looks_s);
+    for (int k = 0; k < silent + every / 2; ++k) p.block(score);
+    CHECK_FALSE(p.piano.asleep());
+    const std::int64_t now = p.piano.time();
+    const Score more({on(now + 3, 60, 90), off(now + 2000, 60)});
+    p.block(more), p.block(more);
+    if (!waits) p.piano.linger_for(-1.0);
+    fell[at(waits)] = falls_asleep(p, more, 4 * kMost);
+  }
+  CHECK((fell[0] > 2 * every && fell[1] == fell[0] + kLooks * every));
+
+  // 3. After a clear() and a reset() there is silence, and the time begins.
+  Played<Tabled> p(small, plan, 0);
+  p.piano.linger_for(looks_s);
+  for (const bool anew : {false, true}) {
+    for (int k = 0; k < 40; ++k) p.block(score);
+    if (anew) {
+      p.piano.reset();
+    } else {
+      p.piano.clear();
+    }
+    CHECK_FALSE(p.piano.asleep());
+    CHECK(p.piano.energy() == 0.0);
+    CHECK(falls_asleep(p, Score({}), kMost) == kLooks * every - 1);
+    p.piano.reset();
+    CHECK_FALSE(p.piano.asleep());
+  }
+
+  // 4. Woken at rest: nothing moves, and the next note is a new piano's.
+  Played<Tabled> woken(small, plan, 400), fresh(small, plan, 400);
+  CHECK(falls_asleep(woken, Score({}), 1) == 0);
+  woken.piano.linger_for(kForEver);
+  CHECK_FALSE(woken.piano.asleep());
+  for (int k = 0; k < 200; ++k) woken.block(Score({}));
+  CHECK((!woken.piano.asleep() && woken.ears.slept() == 1 && largest(woken.ears.all()) == 0.0));
+  const std::int64_t now = woken.piano.time();
+  differ = 0;
+  for (int k = 0; k < 100; ++k) {
+    woken.block(Score({on(now + 19, 76, 90)})), fresh.block(Score({on(19, 76, 90)}));
+    const std::span<const double> a = woken.ears.block(201 + k), b = fresh.ears.block(k);
+    differ += !std::equal(a.begin(), a.end(), b.begin());
+  }
+  CHECK((differ == 0 && largest(fresh.ears.block(50)) > 0.0));
+
+  // 5. After for ever: the whole time from the word on, or none.
+  for (const double then : {looks_s, std::numeric_limits<double>::quiet_NaN()}) {
+    never.piano.clear();
+    never.piano.linger_for(kForEver);
+    for (int k = 0; k < 2 * every + every / 2; ++k) never.block(Score({}));
+    CHECK_FALSE(never.piano.asleep());
+    never.piano.linger_for(then);
+    const int after = falls_asleep(never, Score({}), kMost);
+    const int least = then == looks_s ? (kLooks - 1) * every : 0;
+    CHECK((after >= least && after < least + every));
+  }
 }
 
 // Claim: "all sound off" silences everything from the block on that it falls into, once, however often it

@@ -14,7 +14,8 @@
 //            piano leaves out when it falls asleep could not have been heard. No function on the audio
 //            path allocates, locks or calls the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_full_piano.cpp (the engine's piano on the same small board; units in any order
-//            and on several threads; the books; all sound off; sleep; which list has what; refusals);
+//            and on several threads; the books; all sound off; sleep and staying awake; which list has
+//            what; refusals);
 //            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has
 //            it.
 // SEE:       loop_contract.hpp (the letters r, d, e, dr, and a block as strings and board see it: read it
@@ -87,6 +88,14 @@
 // the pedals. The next throw wakes the piano: from rest, in its own block, at its own sample, and nothing
 // of it is lost.
 //
+// But a piano that sleeps has no work for its threads, and that has a price when the next chord comes.
+// macOS puts threads that have been idle for some seconds on slow cores, and moves them to fast ones only
+// after a millisecond or more. So the first buffer after a rest may be late, one of 128 samples by up to
+// 1.3 ms, however quick the piano is otherwise (M2 Pro, 2026-12-28). Whoever plays live can have it stay
+// awake: for some minutes after it has fallen silent, or for as long as a song runs (linger_for()). It then
+// goes on being worked out although nobody could hear it, a quarter of a buffer's time on six threads, and
+// nobody hears a difference.
+//
 // All sound off (MIDI controller 120) puts strings, board, case and ears to rest as well, at the
 // beginning of the block that it falls into. Hammers that are thrown behind it in the same block are
 // heard. Sound that can be heard already is not taken back, for somebody may be listening to it just now:
@@ -114,6 +123,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <new>
 #include <span>
@@ -300,6 +310,13 @@ class FullPiano {
   /// As after init(): also the keys and pedals up, every damper on its strings, empty books, and sample
   /// 0. What was turned since stays: the control layer's parameters and the rounds.
   void reset() noexcept BDSM_NONBLOCKING;
+  /// From now on the piano stays awake for `seconds` more when it could fall asleep, unless a hammer is
+  /// thrown meanwhile: then its time begins anew at the next silence (the overview, "Asleep"). 0, as after
+  /// init(): it falls asleep at once. Infinity: never, and one that sleeps now wakes, at rest. A shorter
+  /// time leaves it asleep, and one that follows infinity counts from this call at the earliest. Less than
+  /// 0, or not a number, is 0. It holds for good, also over clear() and reset(), after which there is
+  /// silence. To a piano that never sleeps it says nothing. Also between two messages of a block.
+  void linger_for(double seconds) noexcept BDSM_NONBLOCKING;
   /// Who is asked from now on, and how often. False, and nothing changes, for numbers out of range.
   bool set_rounds(const LoopRounds& rounds) noexcept BDSM_NONBLOCKING {
     if (rounds.looks < 1 || rounds.looks > LoopRounds::kMostLooks || rounds.few < 0) return false;
@@ -416,8 +433,16 @@ class FullPiano {
   void sound_off() noexcept BDSM_NONBLOCKING;
   /// Every so many blocks: whether strings and board may be put to rest (the overview, "Asleep").
   void look() noexcept BDSM_NONBLOCKING;
-  /// Strings and board at rest, which has to be the board's next work.
+  /// Strings and board at rest, which has to be the board's next work. There is silence now.
   void still() noexcept BDSM_NONBLOCKING;
+  /// It is never to fall asleep.
+  [[nodiscard]] bool lingers_for_ever() const noexcept BDSM_NONBLOCKING {
+    return linger_looks_ == std::numeric_limits<double>::infinity();
+  }
+  /// The piano falls asleep if it may, now that it is at rest, and need not linger any longer.
+  void sleep_if_it_may() noexcept BDSM_NONBLOCKING {
+    asleep_ = silent_j_ > 0.0 && !(lingered_ < linger_looks_);
+  }
   /// What is known of a pedal that will lift the dampers, at the end of a block.
   [[nodiscard]] Strings::Lift coming_lift() const noexcept BDSM_NONBLOCKING;
 
@@ -482,12 +507,16 @@ class FullPiano {
   std::span<double> more_;   ///< the same places: what is new in it
 
   // -- From block to block --------------------------------------------------------------------------
-  LoopRounds rounds_;         ///< set_rounds()
-  bool asleep_ = false;       ///< asleep()
-  bool board_rests_ = false;  ///< the board has been cleared, and its far part has not run since
-  bool cleared_ = false;      ///< in the block that begins everything was cleared, and nothing has come since
-  int look_in_ = 1;           ///< blocks to the next look()
-  Books books_;               ///< books()
+  LoopRounds rounds_;          ///< set_rounds()
+  bool asleep_ = false;        ///< asleep()
+  bool silent_ = false;        ///< a look() has found that it could sleep, and no hammer was thrown since
+  double held_j_ = 0.0;        ///< what strings and board held then, at the most [J]
+  double linger_looks_ = 0.0;  ///< so many looks more it stays awake then: linger_for()
+  double lingered_ = 0.0;      ///< so many of them are over
+  bool board_rests_ = false;   ///< the board has been cleared, and its far part has not run since
+  bool cleared_ = false;  ///< in the block that begins everything was cleared, and nothing has come since
+  int look_in_ = 1;       ///< blocks to the next look()
+  Books books_;           ///< books()
 };
 
 // ===========================================================================================================
@@ -548,6 +577,7 @@ Status FullPiano<Board, Ears>::make(const FullPianoPlan& plan) noexcept {
   if (const Status s = close_loops(z.data()); s != Status::ok) return s;
 
   // 4. Who is whose, and when it looks whether it may sleep.
+  linger_looks_ = 0.0;
   find_keys(sources, piano.control);
   silent_j_ = piano.sleep ? plan.silent_j : 0.0;
   look_every_ = std::max(static_cast<int>(std::ceil(piano.sleep_hold_s * piano.fs / kBlock)), 1);
@@ -594,6 +624,7 @@ template <BoardInLoop Board, EarsInLoop Ears>
 void FullPiano<Board, Ears>::clear() noexcept BDSM_NONBLOCKING {
   if (!ready_) return;
   still();
+  sleep_if_it_may();
   case_.clear();
   ears_->clear();
 }
@@ -604,6 +635,7 @@ void FullPiano<Board, Ears>::reset() noexcept BDSM_NONBLOCKING {
   if (!ready_) return;
   control_.reset();
   still();
+  sleep_if_it_may();
   case_.reset();
   ears_->reset();
   books_ = Books{};
@@ -612,14 +644,24 @@ void FullPiano<Board, Ears>::reset() noexcept BDSM_NONBLOCKING {
   stage_ = Stage::over;
 }
 
-/// Declared in the class. A piano that may sleep does so at once: it is at rest.
+/// Declared in the class.
 template <BoardInLoop Board, EarsInLoop Ears>
 void FullPiano<Board, Ears>::still() noexcept BDSM_NONBLOCKING {
   strings_.clear();
   board_->clear();
   board_rests_ = true;
-  asleep_ = silent_j_ > 0.0;
   look_in_ = look_every_;
+  silent_ = true;
+  held_j_ = lingered_ = 0.0;
+}
+
+/// Declared in the class. The time is counted in looks, for the piano falls asleep only at one of them.
+template <BoardInLoop Board, EarsInLoop Ears>
+void FullPiano<Board, Ears>::linger_for(double seconds) noexcept BDSM_NONBLOCKING {
+  if (!ready_) return;
+  if (lingers_for_ever()) lingered_ = 0.0;
+  linger_looks_ = std::fmax(seconds, 0.0) * control_.fs() / (static_cast<double>(look_every_) * kBlock);
+  if (lingers_for_ever()) asleep_ = false;
 }
 
 // ===========================================================================================================
@@ -631,7 +673,7 @@ template <BoardInLoop Board, EarsInLoop Ears>
 void FullPiano<Board, Ears>::thrown(const HammerThrow& t, int sample) noexcept BDSM_NONBLOCKING {
   const int k = key_of(t.key);
   if (k < 0 || !strings_.strike(k, sample, t.speed_mps, t.una_corda)) return;
-  asleep_ = cleared_ = false;
+  asleep_ = silent_ = cleared_ = false;
   case_.key_landed(t.key, t.speed_mps, sample);
 }
 
@@ -656,17 +698,26 @@ void FullPiano<Board, Ears>::sound_off() noexcept BDSM_NONBLOCKING {
 /// Declared in the class. The strings are asked first, and they stop as soon as it is too much: while the
 /// piano sounds that is after the first one. What the board holds takes a pass over all its modes, a
 /// third of a millisecond. So it is asked only when the strings are silent; then they all sleep, and the
-/// block has the time.
+/// block has the time. While the piano lingers it has not, but once is enough: only a hammer brings new
+/// energy. And if it is to stay awake for ever nobody has to be asked.
 template <BoardInLoop Board, EarsInLoop Ears>
 void FullPiano<Board, Ears>::look() noexcept BDSM_NONBLOCKING {
   if (asleep_ || !(silent_j_ > 0.0) || --look_in_ > 0) return;
   look_in_ = look_every_;
-  double held = strings_.energy_at_most(silent_j_);
-  if (!(held <= silent_j_)) return;  // so written that what is no number is loud
-  held += board_->energy();
-  if (!(held <= silent_j_)) return;
-  books_.slept += held;
+  if (lingers_for_ever()) return;
+  if (!silent_) {
+    double held = strings_.energy_at_most(silent_j_);
+    if (!(held <= silent_j_)) return;  // so written that what is no number is loud
+    held += board_->energy();
+    if (!(held <= silent_j_)) return;
+    silent_ = true, held_j_ = held, lingered_ = 0.0;
+  } else {
+    lingered_ += 1.0;
+  }
+  if (lingered_ < linger_looks_) return;
+  books_.slept += held_j_;
   still();
+  asleep_ = true;
 }
 
 /// Declared in the class. A pedal moves smoothly to where the last message has sent it, so there are some
