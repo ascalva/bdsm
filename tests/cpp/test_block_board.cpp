@@ -35,7 +35,6 @@
 #include <thread>
 #include <vector>
 
-#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -69,8 +68,7 @@ using bdsmtest::WideBlockBoard;
 using namespace bdsmtest::blocks;
 
 /// Whether two lists are the same bit for bit.
-template <class T>
-bool same_bits(std::span<const T> x, std::span<const T> y) {
+bool same_bits(std::span<const double> x, std::span<const double> y) {
   return x.size() == y.size() && std::memcmp(x.data(), y.data(), x.size_bytes()) == 0;
 }
 
@@ -81,33 +79,29 @@ bool same_bits(std::span<const T> x, std::span<const T> y) {
 using namespace bdsm::block_board_detail;
 
 /// How many numbers of x and y differ (zeros of either sign are one).
-template <class T>
-int differing(const std::vector<T>& x, const std::vector<T>& y) {
+int differing(const Numbers& x, const Numbers& y) {
   REQUIRE(x.size() == y.size());
   int n = 0;
   for (std::size_t i = 0; i < x.size(); ++i) n += x[i] == y[i] ? 0 : 1;
   return n;
 }
 
-/// `multiply` against its sums, for A times T, in every size from one row, register and column on.
-template <class A, class T>
+/// `multiply` against its sums, in every size from one row, register and column on.
 void check_products(std::mt19937_64& rng) {
-  constexpr int L = kLanes<T>;
   int wrong = 0;
   for (const int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 17})
     for (const int registers : {1, 2, 3, 4, 5, 6, 7, 8, 9, 13})
       for (const int depth : {1, 2, 3, 4, 6, 7, 16, 17, 32})
         for (const bool add : {false, true}) {
-          const int columns = registers * L, a_row = depth + 1, b_row = columns + 2, c_row = columns + 3;
-          const std::vector<A> a = random_numbers<A>(rng, rows * a_row);
-          const std::vector<T> b = random_numbers<T>(rng, depth * b_row);
-          std::vector<T> c = random_numbers<T>(rng, rows * c_row), plain = c;
+          const int columns = registers * kLanes, a_row = depth + 1, b_row = columns + 2, c_row = columns + 3;
+          const Numbers a = random_numbers(rng, rows * a_row), b = random_numbers(rng, depth * b_row);
+          Numbers c = random_numbers(rng, rows * c_row), plain = c;
           multiply(rows, columns, depth, a.data(), a_row, b.data(), b_row, c.data(), c_row, add);
           for (int i = 0; i < rows; ++i)
             for (int n = 0; n < columns; ++n) {
-              T sum = add ? plain[at(i * c_row + n)] : T(0);
+              double sum = add ? plain[at(i * c_row + n)] : 0.0;
               for (int k = 0; k < depth; ++k)
-                sum = bdsm::fmadd(static_cast<T>(a[at(i * a_row + k)]), b[at(k * b_row + n)], sum);
+                sum = bdsm::fmadd(a[at(i * a_row + k)], b[at(k * b_row + n)], sum);
               plain[at(i * c_row + n)] = sum;
             }
           wrong += differing(c, plain);  // also what stands between the rows
@@ -115,55 +109,74 @@ void check_products(std::mt19937_64& rng) {
   CHECK(wrong == 0);
 }
 
-/// The two loops of a panel of modes against their sums. (The way back is `multiply`.)
-template <int Modes, int Patterns, class T>
+/// `multiply_turned` against its sums; and it is `multiply` with a copy of a that is turned over, to the bit.
+void check_turned_products(std::mt19937_64& rng) {
+  int wrong = 0, other = 0;
+  for (const int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 58, 97})
+    for (const int columns : {12, 24})
+      for (const int depth : {1, 2, 3, 8, 24, 176}) {
+        const int a_row = whole_registers(rows) + 2, b_row = columns + 2, c_row = columns + 3;
+        const Numbers a = random_numbers(rng, depth * a_row), b = random_numbers(rng, depth * b_row);
+        Numbers c = random_numbers(rng, rows * c_row), plain = c, copied = c, turned(at(rows * depth));
+        multiply_turned(rows, columns, depth, a.data(), a_row, b.data(), b_row, c.data(), c_row);
+        for (int i = 0; i < rows; ++i)
+          for (int k = 0; k < depth; ++k) turned[at(i * depth + k)] = a[at(k * a_row + i)];
+        multiply(rows, columns, depth, turned.data(), depth, b.data(), b_row, copied.data(), c_row);
+        for (int i = 0; i < rows; ++i)
+          for (int n = 0; n < columns; ++n) {
+            double sum = 0.0;
+            for (int k = 0; k < depth; ++k)
+              sum = bdsm::fmadd(a[at(k * a_row + i)], b[at(k * b_row + n)], sum);
+            plain[at(i * c_row + n)] = sum;
+          }
+        wrong += differing(c, plain), other += differing(c, copied);
+      }
+  CHECK(wrong == 0);
+  CHECK(other == 0);
+}
+
+/// The two loops of a panel of modes that have its shape, against their sums. (The way back is `multiply`.)
+template <int Patterns>
 void check_panel(std::mt19937_64& rng) {
-  const int r = 11, row = whole_registers<T>(Patterns);
-  const std::vector<float> weight = random_numbers<float>(rng, r * Modes);
-  const std::vector<T> in = random_numbers<T>(rng, r * row);
-  std::vector<T> heard(at(Patterns * Modes)), plain_heard = heard;
-  std::vector<T> kept(at(r * Modes)), plain_kept = kept;  // where T is double: the weights, widened
-  modes_hear<Modes, Patterns>(r, weight.data(), in.data(), row, heard.data(), kept.data());
-  if constexpr (std::is_same_v<T, double>) plain_kept.assign(weight.begin(), weight.end());
-  CHECK(differing(kept, plain_kept) == 0);
+  constexpr int Modes = panel_modes(Patterns), row = whole_registers(Patterns);
+  const int r = 11;
+  const Numbers weight = random_numbers(rng, r * Modes), in = random_numbers(rng, r * row);
+  Numbers heard(at(Patterns * Modes)), plain_heard = heard;
+  turned_tile<Patterns, Modes / kLanes>(r, in.data(), row, weight.data(), Modes, heard.data(), Modes);
   for (int t = 0; t < Patterns; ++t)
     for (int m = 0; m < Modes; ++m) {
-      T sum = 0;
-      for (int q = 0; q < r; ++q)
-        sum = bdsm::fmadd(static_cast<T>(weight[at(q * Modes + m)]), in[at(q * row + t)], sum);
+      double sum = 0.0;
+      for (int q = 0; q < r; ++q) sum = bdsm::fmadd(in[at(q * row + t)], weight[at(q * Modes + m)], sum);
       plain_heard[at(t * Modes + m)] = sum;
     }
   CHECK(differing(heard, plain_heard) == 0);
 
-  const std::vector<float> into = random_numbers<float>(rng, 2 * Patterns * Modes);
-  const std::vector<float> out = random_numbers<float>(rng, 2 * Patterns * Modes);
+  const Numbers into = random_numbers(rng, 2 * Patterns * Modes);
+  const Numbers out = random_numbers(rng, 2 * Patterns * Modes);
   const Numbers step = random_numbers(rng, 4 * Modes);
   Numbers state = random_numbers(rng, 2 * Modes), plain_state = state;
-  std::vector<T> said(at(Modes * row), T(3)), plain_said = said;
+  Numbers said(at(Modes * row), 3.0), plain_said = said;
   modes_step<Modes, Patterns>(into.data(), out.data(), step.data(), heard.data(), state.data(), said.data());
   for (int m = 0; m < Modes; ++m) {
-    T of[2] = {};
-    for (int s = 0; s < 2; ++s)
-      for (int t = 0; t < Patterns; ++t)
-        of[s] = bdsm::fmadd(static_cast<T>(into[at((s * Patterns + t) * Modes + m)]),
-                            heard[at(t * Modes + m)], of[s]);
     const double q = plain_state[at(m)], v = plain_state[at(Modes + m)];
     for (int s = 0; s < 2; ++s) {
-      const double from_q = bdsm::fmadd(step[at(2 * s * Modes + m)], q, static_cast<double>(of[s]));
-      plain_state[at(s * Modes + m)] = bdsm::fmadd(step[at((2 * s + 1) * Modes + m)], v, from_q);
+      double sum = 0.0;
+      for (int t = 0; t < Patterns; ++t)
+        sum = bdsm::fmadd(into[at((s * Patterns + t) * Modes + m)], heard[at(t * Modes + m)], sum);
+      sum = bdsm::fmadd(step[at(2 * s * Modes + m)], q, sum);
+      plain_state[at(s * Modes + m)] = bdsm::fmadd(step[at((2 * s + 1) * Modes + m)], v, sum);
     }
-    const T now_q = static_cast<T>(plain_state[at(m)]), now_v = static_cast<T>(plain_state[at(Modes + m)]);
-    for (int t = 0; t < Patterns; ++t)
-      plain_said[at(m * row + t)] =
-          bdsm::fmadd(static_cast<T>(out[at((Patterns + t) * Modes + m)]), now_v,
-                      static_cast<T>(static_cast<T>(out[at(t * Modes + m)]) * now_q));
+    const double now_q = plain_state[at(m)], now_v = plain_state[at(Modes + m)];
+    for (int t = 0; t < Patterns; ++t) {
+      const double of_q = out[at(t * Modes + m)] * now_q;
+      plain_said[at(m * row + t)] = bdsm::fmadd(out[at((Patterns + t) * Modes + m)], now_v, of_q);
+    }
   }
   CHECK(differing(state, plain_state) == 0);
   CHECK(differing(said, plain_said) == 0);
 }
 
-/// The products with a symmetric complex matrix, in numbers of type G, for signals of type T.
-template <class G, class T>
+/// The products with a symmetric complex matrix.
 void check_symmetric(std::mt19937_64& rng) {
   for (const int strips : {1, 2, 5, 12}) {
     const int points = kStrip * strips;
@@ -172,30 +185,28 @@ void check_symmetric(std::mt19937_64& rng) {
     for (Numbers* x : {&re, &im})
       for (int p = 0; p < points; ++p)
         for (int q = 0; q <= p; ++q)
-          (*x)[at(p * points + q)] = (*x)[at(q * points + p)] =
-              static_cast<double>(static_cast<G>(random_numbers(rng, 1)[0]));
-    std::vector<G> matrix(tile_at(strips, 0));
+          (*x)[at(p * points + q)] = (*x)[at(q * points + p)] = random_numbers(rng, 1)[0];
+    Numbers matrix(tile_at(strips, 0));
     for (int i = 0; i < strips; ++i)
       for (int j = 0; j <= i; ++j)
         for (int c = 0; c < kStrip; ++c)
           for (int q = 0; q < kStrip; ++q) {
             const std::size_t there = at((kStrip * i + q) * points + kStrip * j + c);
-            matrix[tile_at(i, j) + at(2 * kStrip * c + q)] = static_cast<G>(re[there]);
-            matrix[tile_at(i, j) + at(2 * kStrip * c + kStrip + q)] = static_cast<G>(im[there]);
+            matrix[tile_at(i, j) + at(2 * kStrip * c + q)] = re[there];
+            matrix[tile_at(i, j) + at(2 * kStrip * c + kStrip + q)] = im[there];
           }
-    // 2. The whole product. Its errors are those of T, for some points sums.
-    const std::vector<T> x_re = random_numbers<T>(rng, points), x_im = random_numbers<T>(rng, points);
+    // 2. The whole product, up to the rounding of some points sums.
+    const Numbers x_re = random_numbers(rng, points), x_im = random_numbers(rng, points);
     const Numbers y0_re = random_numbers(rng, points), y0_im = random_numbers(rng, points);
     Numbers y_re = y0_re, y_im = y0_im, plain_re = y0_re, plain_im = y0_im;
     symmetric_product(strips, matrix.data(), x_re.data(), x_im.data(), y_re.data(), y_im.data());
     for (int p = 0; p < points; ++p)
       for (int q = 0; q < points; ++q) {
         const double a = re[at(p * points + q)], b = im[at(p * points + q)];
-        const double c = static_cast<double>(x_re[at(q)]), d = static_cast<double>(x_im[at(q)]);
-        plain_re[at(p)] += a * c - b * d;
-        plain_im[at(p)] += a * d + b * c;
+        plain_re[at(p)] += a * x_re[at(q)] - b * x_im[at(q)];
+        plain_im[at(p)] += a * x_im[at(q)] + b * x_re[at(q)];
       }
-    const double unit = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const double unit = std::numeric_limits<double>::epsilon();
     CHECK(apart(y_re, plain_re) < 8 * points * unit);
     CHECK(apart(y_im, plain_im) < 8 * points * unit);
     // 3. Some strips push, and some are asked: the same as the whole product with zeros elsewhere, to the
@@ -205,9 +216,9 @@ void check_symmetric(std::mt19937_64& rng) {
       if (s % 3 != 1) in.push_back(s);
       if (s % 2 == 0 || s == strips - 1) out.push_back(s);
     }
-    std::vector<T> some_re = x_re, some_im = x_im;
+    Numbers some_re = x_re, some_im = x_im;
     for (int p = 0; p < points; ++p)
-      if (p / kStrip % 3 == 1) some_re[at(p)] = some_im[at(p)] = 0;
+      if (p / kStrip % 3 == 1) some_re[at(p)] = some_im[at(p)] = 0.0;
     Numbers all_re = y0_re, all_im = y0_im, few_re = y0_re, few_im = y0_im;
     symmetric_product(strips, matrix.data(), some_re.data(), some_im.data(), all_re.data(), all_im.data());
     symmetric_product_some(matrix.data(), in.data(), static_cast<int>(in.size()), out.data(),
@@ -288,16 +299,11 @@ TEST_CASE("strings behind their own springs are solved from sample to sample", "
 
 TEST_CASE("the board's kernels are the sums that they stand for", "[block_board]") {
   std::mt19937_64 rng(20261227);
-  check_products<double, double>(rng);
-  check_products<float, double>(rng);
-  check_products<float, float>(rng);
-  check_panel<panel_modes<double>(6), 6, double>(rng);
-  check_panel<panel_modes<double>(8), 8, double>(rng);
-  check_panel<panel_modes<float>(6), 6, float>(rng);
-  check_panel<panel_modes<float>(8), 8, float>(rng);
-  check_symmetric<float, float>(rng);
-  check_symmetric<float, double>(rng);
-  check_symmetric<double, double>(rng);
+  check_products(rng);
+  check_turned_products(rng);
+  check_panel<6>(rng);
+  check_panel<8>(rng);
+  check_symmetric(rng);
 
   // The lags inside a block, in the four chains that add_lags() says.
   const Numbers lag = random_numbers(rng, K), in = random_numbers(rng, K);
@@ -316,19 +322,18 @@ TEST_CASE("the board's kernels are the sums that they stand for", "[block_board]
 // ===========================================================================================================
 
 /// A BlockBoard with its rows, a loop and a closer, in an arena of exactly the bytes that they ask for.
-template <class T>
 struct Rig {
   const LoopTable& table;  ///< the numbers
   HeapArena arena;         ///< the memory
   BoardRows rows;          ///< ...
   LoopCloser closer;       ///< ...
   ClosedLoop loop;         ///< ...
-  BlockBoard<T> board;     ///< ...
+  BlockBoard board;        ///< ...
 
   /// The bytes of all four.
   static std::size_t bytes(const LoopTable& t) {
     return BoardRows::required_bytes(t) + LoopCloser::required_bytes(t) + ClosedLoop::required_bytes(t) +
-           BlockBoard<T>::required_bytes(t);
+           BlockBoard::required_bytes(t);
   }
   /// The board at rest, its loop closed with strings that answer by z.
   Rig(const LoopTable& t, const Numbers& z) : table(t), arena(bytes(t)) {
@@ -350,21 +355,21 @@ struct Rig {
   /// The second part of a block and its end, with these pulls.
   void close(const Numbers& r) {
     board.set_pulls(r.data());
-    board.run(BlockBoard<T>::kClosing);
-    board.run(BlockBoard<T>::kEnd);
+    board.run(BlockBoard::kClosing);
+    board.run(BlockBoard::kEnd);
   }
 };
 
-/// What a board's numbers may be off by, as a part of the largest, where the closed loop has no say: in
-/// double what 32 lags and some hundred additions round, in float what the numbers of a signal round.
-template <class T>
-constexpr double kRounding = std::is_same_v<T, float> ? 1e-6 : 1e-13;
-/// The same for what goes through the closed loop, most of which is kept in floats for signals of either
-/// type. The largest errors found were half as large.
-constexpr double kLoopRounding = 3e-6;
+/// What a board's numbers may be off by, as a part of the largest, where the closed loop has no say: what 32
+/// lags and some hundred additions round. The largest errors found are a tenth of that.
+constexpr double kRounding = 1e-13;
+/// The same for what goes through the closed loop, two transforms and a product over all points. The largest
+/// errors found are 2e-13.
+constexpr double kLoopRounding = 1e-12;
 /// And for the moves of a board that strings hold. They push it back nearly as hard as the blow pushes it on,
-/// so its moves are small beside what either does alone, and the errors belong to that.
-constexpr double kMoveRounding = 2e-5;
+/// so its moves are small beside what either does alone, and the errors belong to that. The largest are
+/// 1e-12.
+constexpr double kMoveRounding = 1e-11;
 
 // ===========================================================================================================
 // The rows
@@ -451,13 +456,12 @@ TEST_CASE("every row stands where the table has it", "[block_board]") {
 
 /// The free moves, speeds and places of a table's board under given forces, beside the plain board's. What
 /// the modes alone say may differ by `rounding`, as a part of the largest.
-template <class Signal>
-void check_far_part(const LoopTable& t, double rounding = kRounding<Signal>) {
+void check_far_part(const LoopTable& t, double rounding = kRounding) {
   const int R = t.counts().rows();
   const double T = 1.0 / t.rate_hz();
   // Strings that do not answer at all: the forces are given.
   const Numbers z(at(R * K), 0.0);
-  Rig<Signal> rig(t, z);
+  Rig rig(t, z);
   PlainBoard plain(t);
   // Where a row would be at the block's end if nothing pulled, and how fast. The modes alone say this; the
   // way there also makes up for what the rows were off by at the block's start.
@@ -474,7 +478,7 @@ void check_far_part(const LoopTable& t, double rounding = kRounding<Signal>) {
   double largest_end = 0.0, end_off = 0.0, largest_move = 0.0, move_off = 0.0, largest_speed = 0.0,
          speed_off = 0.0, largest_place = 0.0, place_off = 0.0, largest_d = 0.0, d_off = 0.0, e_off = 0.0;
   for (int block = 0; block < 60; ++block) {
-    rig.board.run(BlockBoard<Signal>::kFar);
+    rig.board.run(BlockBoard::kFar);
     const Numbers end = ends(plain.a.data(), plain.speed.data(), plain.place.data());
     largest_end = std::max(largest_end, largest(end));
     end_off =
@@ -508,9 +512,9 @@ void check_far_part(const LoopTable& t, double rounding = kRounding<Signal>) {
   CHECK(e_off < 1e-12);  // the forces are the pulls, and only the references go in and out
 }
 
-TEMPLATE_TEST_CASE("the far part is the plain board's", "[block_board]", double, float) {
+TEST_CASE("the far part is the plain board's", "[block_board]") {
   const WideBlockBoard wide(GENERATE(48000, 44100), GENERATE(false, true));
-  check_far_part<TestType>(wide.loop);
+  check_far_part(wide.loop);
 }
 
 /// Springs of different strength and a resistance on every row, somewhat like a piano's strings.
@@ -530,16 +534,15 @@ void strike(Hangers& strings, int block) {
 }
 
 /// So many blocks of a table's board with strings on it, beside the plain board with the same strings.
-template <class Signal>
 void check_loop(const LoopTable& t, int blocks) {
   Hangers strings = some_strings(t);
   const Numbers z = strings.answers();
-  Rig<Signal> rig(t, z);
+  Rig rig(t, z);
   PlainBoard plain(t);
   double largest_d = 0.0, d_off = 0.0, largest_e = 0.0, e_off = 0.0;
   for (int block = 0; block < blocks; ++block) {
     strike(strings, block);
-    rig.board.run(BlockBoard<Signal>::kFar);
+    rig.board.run(BlockBoard::kFar);
     rig.close(strings.pulls(rig.board.speeds(), rig.board.places()));
     plain.block(strings.pulls(plain.speed.data(), plain.place.data()), z);
     largest_d = std::max(largest_d, largest(plain.d));
@@ -552,23 +555,22 @@ void check_loop(const LoopTable& t, int blocks) {
   CHECK(e_off < kLoopRounding * largest_e);
 }
 
-TEMPLATE_TEST_CASE("strings and board in blocks are the loop solved sample by sample", "[block_board]",
-                   double, float) {
+TEST_CASE("strings and board in blocks are the loop solved sample by sample", "[block_board]") {
   const WideBlockBoard wide(GENERATE(48000, 44100), GENERATE(false, true));
-  check_loop<TestType>(wide.loop, 80);
+  check_loop(wide.loop, 80);
 }
 
 /// Boards of awkward sizes, their numbers made up: panels, tiles, pieces and strips that do not come out
-/// even, one direction more, keys of one string and of two, a band with a single mode, a row that skips a
-/// point.
+/// even, one direction more, keys of one string and of two, a band with a single mode, one with so many
+/// patterns that its way in is cut in two, a row that skips a point.
 MadeLoop::Size awkward(int which) {
   MadeLoop::Size size;
   if (which == 0) {
     size.strings = {1, 2, 3, 3, 1}, size.points = 16, size.mics = 0;
     size.bands = {{5, 8, {1, 9}}, {16, 6, {17, 40, 1}}, {1, 6, {3}}};
   } else if (which == 1) {
-    size.rate_hz = 44100.0, size.strings = {3, 2, 3}, size.directions = 3, size.points = 40;
-    size.bands = {{33, 6, {130, 7}}, {40, 8, {16, 15, 8}}};
+    size.rate_hz = 44100.0, size.strings = {3, 2, 3}, size.directions = 3, size.points = 56;
+    size.bands = {{51, 6, {130, 7}}, {40, 8, {16, 15, 8}}};
   } else {
     size.strings = {2, 1}, size.points = 8, size.mics = 3;
     size.bands = {{8, 6, {16}}};
@@ -576,24 +578,23 @@ MadeLoop::Size awkward(int which) {
   return size;
 }
 
-TEMPLATE_TEST_CASE("a board of any size does what its table says", "[block_board]", double, float) {
+TEST_CASE("a board of any size does what its table says", "[block_board]") {
   const int which = GENERATE(0, 1, 2);
   const MadeLoop made(awkward(which));
   CAPTURE(which, made.loop.invalid_field() == nullptr ? "" : made.loop.invalid_field());
   REQUIRE(made.status == Status::ok);
   // Made-up patterns cancel each other more than a board's do: what they leave is rounded by as much more.
-  check_far_part<TestType>(made.loop, 10.0 * kRounding<TestType>);
+  check_far_part(made.loop, 10.0 * kRounding);
   // Such a board may well give energy, so it plays with its strings for a while only.
-  check_loop<TestType>(made.loop, 12);
+  check_loop(made.loop, 12);
 }
 
-TEMPLATE_TEST_CASE("the answers of a key's own rows are what the board does", "[block_board]", double,
-                   float) {
+TEST_CASE("the answers of a key's own rows are what the board does", "[block_board]") {
   const WideBlockBoard wide(48000, GENERATE(false, true));
   const LoopTable& t = wide.loop;
   const Numbers r(at(t.counts().rows() * K), 0.0);
-  Rig<TestType> rig(t, some_strings(t).answers());
-  using Board = BlockBoard<TestType>;
+  Rig rig(t, some_strings(t).answers());
+  using Board = BlockBoard;
   std::mt19937_64 rng(2);
   for (const KeyRows& key : rig.rows.keys()) {
     // A look at the key's rows, a pull more on all of them, and a second look: what has changed is `local`.
@@ -623,12 +624,12 @@ TEMPLATE_TEST_CASE("the answers of a key's own rows are what the board does", "[
   }
 }
 
-TEMPLATE_TEST_CASE("rows that pull otherwise are found by looking again", "[block_board]", double, float) {
+TEST_CASE("rows that pull otherwise are found by looking again", "[block_board]") {
   const int rate = GENERATE(48000, 44100);
   const WideBlockBoard wide(rate, GENERATE(false, true));
   const LoopTable& t = wide.loop;
   const int S = t.counts().strings;
-  using Board = BlockBoard<TestType>;
+  using Board = BlockBoard;
   // The loop is closed for some strings, but the second key's six and one of the last key's move through more
   // resistance than it knows of, as if felt lay on them.
   Hangers strings = some_strings(t), truly = strings;
@@ -637,7 +638,7 @@ TEMPLATE_TEST_CASE("rows that pull otherwise are found by looking again", "[bloc
   constexpr double kMore = 3.0;
   for (const int r : rows) truly.resistance[at(r)] += kMore;
   const Numbers z = strings.answers(), true_z = truly.answers();
-  Rig<TestType> rig(t, z);
+  Rig rig(t, z);
   PlainBoard plain(t);
   double largest_d = 0.0, d_off = 0.0, largest_e = 0.0, e_off = 0.0, without = 0.0;
   int looks = 0;
@@ -667,7 +668,7 @@ TEMPLATE_TEST_CASE("rows that pull otherwise are found by looking again", "[bloc
       }
       rig.board.more_pull(rows.data(), n, more.data());
       looks = std::max(looks, look);
-      if (change < 1e-8 * all || all == 0.0) break;
+      if (change < 1e-13 * all || all == 0.0) break;
       rig.board.run(Board::kAgain);
     }
     rig.board.run(Board::kFinish);
@@ -730,16 +731,16 @@ void go(Way way, Crew& crew, const List& list, Units units, Run run) {
     for (int i = 0, n = units(step); i < n; ++i) run(step, way == Way::in_turn ? i : n - 1 - i);
 }
 
-TEMPLATE_TEST_CASE("units in any order give the same bits", "[block_board][tsan]", double, float) {
+TEST_CASE("units in any order give the same bits", "[block_board][tsan]") {
   const WideBlockBoard wide(48000);
   const LoopTable& t = wide.loop;
-  using Board = BlockBoard<TestType>;
+  using Board = BlockBoard;
   Hangers strings = some_strings(t);
   const Numbers z = strings.answers();
   const std::vector<int> rows = {4, 9, 10, 20};
   std::vector<Numbers> found;
   for (const Way way : {Way::in_turn, Way::backwards, Way::by_threads}) {
-    Rig<TestType> rig(t, z);
+    Rig rig(t, z);
     Crew crew;
     const auto run = [&](const auto& list) {
       go(
@@ -772,8 +773,8 @@ TEMPLATE_TEST_CASE("units in any order give the same bits", "[block_board][tsan]
     found.push_back(std::move(all));
   }
   CHECK(largest(found[0]) > 1.0);
-  CHECK(same_bits<double>(found[1], found[0]));
-  CHECK(same_bits<double>(found[2], found[0]));
+  CHECK(same_bits(found[1], found[0]));
+  CHECK(same_bits(found[2], found[0]));
 }
 
 TEST_CASE("a loop's bits do not depend on who made it", "[block_board][tsan]") {
@@ -804,13 +805,8 @@ TEST_CASE("a loop's bits do not depend on who made it", "[block_board][tsan]") {
     // Every number that a board reads.
     const std::size_t matrix = tile_at(t.counts().points / kStrip, 0);
     for (int bin = 0; bin < ClosedLoop::kBins; ++bin)
-      if (bin < ClosedLoop::kFloatBins)
-        CHECK(same_bits<float>({loop.low(bin), matrix}, {loops[0].low(bin), matrix}));
-      else
-        CHECK(same_bits<double>({loop.high(bin), matrix}, {loops[0].high(bin), matrix}));
-    const auto same = [](const double* x, const double* y) {
-      return same_bits<double>({x, at(K)}, {y, at(K)});
-    };
+      CHECK(same_bits({loop.bin(bin), matrix}, {loops[0].bin(bin), matrix}));
+    const auto same = [](const double* x, const double* y) { return same_bits({x, at(K)}, {y, at(K)}); };
     for (int r = 0; r < rows.counts().rows; ++r) CHECK(same(loop.answer(r), loops[0].answer(r)));
     for (const RowGroup& group : rows.groups())
       for (int i = 0; i < group.rows; ++i)
@@ -825,7 +821,7 @@ TEST_CASE("a loop's bits do not depend on who made it", "[block_board][tsan]") {
 // Energy, and rest
 // ===========================================================================================================
 
-TEMPLATE_TEST_CASE("no energy comes out of strings and board", "[block_board]", double, float) {
+TEST_CASE("no energy comes out of strings and board", "[block_board]") {
   const int rate = GENERATE(48000, 44100);
   const WideBlockBoard wide(rate, GENERATE(false, true));
   const LoopTable& t = wide.loop;
@@ -834,11 +830,11 @@ TEMPLATE_TEST_CASE("no energy comes out of strings and board", "[block_board]", 
   Hangers strings = some_strings(t);
   strings.resistance.assign(at(R), GENERATE(0.0, 0.5));
   const Numbers z = strings.answers();
-  Rig<TestType> rig(t, z);
+  Rig rig(t, z);
   std::mt19937_64 rng(4);
   double before = 0.0, first = 0.0, worst = 0.0;
   for (int block = 0; block < 400; ++block) {
-    rig.board.run(BlockBoard<TestType>::kFar);
+    rig.board.run(BlockBoard::kFar);
     const double now = rig.board.energy() + strings.energy(rig.board.places());
     if (block == 20) first = now;
     // After 20 blocks of noise nothing pulls any more. What strings and board have falls by what the strings'
@@ -903,19 +899,19 @@ struct OnlyResistances {
   }
 };
 
-TEMPLATE_TEST_CASE("the board has what the forces gave, or less", "[block_board]", double, float) {
+TEST_CASE("the board has what the forces gave, or less", "[block_board]") {
   const int rate = GENERATE(48000, 44100);
   const OnlyResistances only(rate);
   const LoopTable& t = only.loop;
   const int R = t.counts().rows();
   const double T = 1.0 / rate;
   // Nothing answers: the forces are given, and their work is all that the board can get.
-  Rig<TestType> rig(t, Numbers(at(R * K), 0.0));
+  Rig rig(t, Numbers(at(R * K), 0.0));
   std::mt19937_64 rng(5);
   const int kind = GENERATE(0, 1, 2);  // forces that stay, that swing from sample to sample, or that do both
   double before = 0.0, most = 0.0, rise = 0.0, given = 0.0, held = 0.0;
   for (int block = 0; block < 320; ++block) {
-    rig.board.run(BlockBoard<TestType>::kFar);
+    rig.board.run(BlockBoard::kFar);
     const double now = rig.board.energy();
     // What it has, less what it had and got.
     rise = std::max(rise, now - before);
@@ -944,9 +940,9 @@ TEMPLATE_TEST_CASE("the board has what the forces gave, or less", "[block_board]
     before = now + work, given += work;
   }
   CAPTURE(rate, kind, most, held, rise, given);
-  // It never has more than it had and got, but for what the closed loop's floats round: a part in a billion.
-  // (On a real board the points' resistance covers that: tools/bdsmtools/blocks/closing.py.)
-  CHECK(rise < 1e-8 * most);
+  // It never has more than it had and got, but for what the closed loop rounds. (On a real board the modes'
+  // resistances cover that: tools/bdsmtools/blocks/closing.py.)
+  CHECK(rise < 1e-13 * most);
   // Forces that come in 100 equal steps lose one part in 101 on the way.
   CHECK(std::fabs(held * 101.0 / 100.0 - 1.0) < 1e-8);
   // They go in 150 steps, and all that is lost in the end is what the two ways took.
@@ -954,7 +950,7 @@ TEMPLATE_TEST_CASE("the board has what the forces gave, or less", "[block_board]
   CHECK(before < 1e-12 * most);
 }
 
-TEMPLATE_TEST_CASE("what rests stays at rest", "[block_board]", double, float) {
+TEST_CASE("what rests stays at rest", "[block_board]") {
   const int rate = GENERATE(48000, 44100);
   const WideBlockBoard wide(rate, rate == 44100);
   const LoopTable& t = wide.loop;
@@ -967,13 +963,13 @@ TEMPLATE_TEST_CASE("what rests stays at rest", "[block_board]", double, float) {
     force[at(r)] = 20.0 + 3.0 * (r % 5);
     for (int m = 0; m < K; ++m) strings.pull[at(r * K + m)] = force[at(r)];
   }
-  Rig<TestType> rig(t, strings.answers());
+  Rig rig(t, strings.answers());
   // It rings for some seconds; then only the last digits move.
   for (int block = 0; block < 12000; ++block) {
-    rig.board.run(BlockBoard<TestType>::kFar);
+    rig.board.run(BlockBoard::kFar);
     rig.close(strings.pulls(rig.board.speeds(), rig.board.places()));
   }
-  rig.board.run(BlockBoard<TestType>::kFar);
+  rig.board.run(BlockBoard::kFar);
   // Where the board has to be: with its give C, the places q = -C (K q + force), or (1 + C K) q = -C force.
   Numbers give(at(R * R)), left(at(R * R)), right(at(R));
   for (int r = 0; r < R; ++r)
@@ -1009,17 +1005,17 @@ TEMPLATE_TEST_CASE("what rests stays at rest", "[block_board]", double, float) {
 // Before the first block, and after the last
 // ===========================================================================================================
 
-TEMPLATE_TEST_CASE("a cleared board is a new one", "[block_board]", double, float) {
+TEST_CASE("a cleared board is a new one", "[block_board]") {
   const WideBlockBoard wide(48000);
   const LoopTable& t = wide.loop;
   Hangers strings = some_strings(t);
   const Numbers z = strings.answers();
-  Rig<TestType> fresh(t, z), used(t, z);
-  const auto blocks = [&](Rig<TestType>& rig, int n) {
+  Rig fresh(t, z), used(t, z);
+  const auto blocks = [&](Rig& rig, int n) {
     Numbers all;
     for (int block = 0; block < n; ++block) {
       strike(strings, block);
-      rig.board.run(BlockBoard<TestType>::kFar);
+      rig.board.run(BlockBoard::kFar);
       rig.close(strings.pulls(rig.board.speeds(), rig.board.places()));
       for (const double* x : {rig.board.free_moves(), rig.board.moves(), rig.board.forces()})
         all.insert(all.end(), x, x + rig.signal(x).size());
@@ -1031,9 +1027,9 @@ TEMPLATE_TEST_CASE("a cleared board is a new one", "[block_board]", double, floa
   CHECK(used.board.loop() == &used.loop);
   CHECK(used.board.energy() == 0.0);
   const Numbers again = blocks(used, 7), first = blocks(fresh, 7);
-  CHECK(same_bits<double>(again, first));
+  CHECK(same_bits(again, first));
   // Between the far part and the closing too: the free moves are gone with the states.
-  used.board.run(BlockBoard<TestType>::kFar);
+  used.board.run(BlockBoard::kFar);
   used.board.clear();
   CHECK(largest(used.signal(used.board.free_moves())) == 0.0);
 }
@@ -1043,7 +1039,7 @@ TEST_CASE("a board that cannot be is refused, and its bytes are counted exactly"
   const WideBlockBoard wide(48000);
   const LoopTable &t = small.loop, none;
   const Numbers z = some_strings(t).answers();
-  using Board = BlockBoard<float>;
+  using Board = BlockBoard;
   HeapArena arena(BoardRows::required_bytes(t) + 2 * LoopCloser::required_bytes(t) +
                   2 * ClosedLoop::required_bytes(t) + 2 * Board::required_bytes(t));
   HeapArena wide_arena(BoardRows::required_bytes(wide.loop) + LoopCloser::required_bytes(wide.loop) +

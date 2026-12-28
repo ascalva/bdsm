@@ -28,7 +28,7 @@ The way of a table through this package, which is also the order in which to rea
     design.py       what may be chosen (`Spec`); patterns along the bridges and in time; every
                     number that is played
     strings.py      a piano's strings, with the felts of their dampers, as the engine steps them
-    closing.py      what the loop with the strings asks for, because most of it is kept in single
+    closing.py      the loop with the strings, and what its rounding asks of the resistances
     play.py         the numbers at work, in plain numpy
     table.py        the file and what is in it
     check.py        the 18 limits of ADR-0012 9, and two more for the lowest octaves

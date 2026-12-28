@@ -60,16 +60,15 @@
 // with a matrix per frequency: p, 32 samples and 32 zeros behind them, becomes 33 complex numbers for each
 // point, and G so many symmetric complex matrices. The first 32 samples of what comes back are the sum over
 // the lags to the last digit; what a transform of 64 wraps around falls into the 32 behind them. The table is
-// stored that way, one frequency (a bin) behind the other, each in the tiles of block_board_kernels.hpp.
+// stored that way, one frequency (a bin) behind the other, each in the tiles of block_board_kernels.hpp. For
+// 176 points that is 8.4 MB, and a block reads all of it: more than the board reads for its modes.
 //
-// Which numbers may be floats. A block reads the whole table, and its way from memory is what the closing
-// costs. In single precision it is half as long. The error of G makes a motion that is not in the modes, and
-// the resistance that the table keeps at the points pays for the energy in it (closing.py has the sum).
-// Nearly all of what has to be paid comes from the top of the spectrum: the spring that stands for the modes
-// above the last one rings there, and the numbers of G are largest. With all bins in floats, strings twice as
-// strong as a piano's asked for 1.2e-4 of what the points give at once; with the bins from 18.75 kHz on (at
-// 48 kHz) in doubles no strings that were tried asked for more than 1.3e-5, and every table has 5e-5
-// (`LEAST_SHARE`). So the bins below kFloatBins are floats, and the eight at the top are doubles.
+// What rounding does. The equation holds for G to the last digits of a double, and there it ends. What G is
+// off by moves the points in a way that no mode knows of, and out of that energy could come. The resistances
+// pay for it that the table gives every mode and the spring, on what a block changes in the forces: half of
+// each is kept for this. It is more than ten times what the rounding can ask for, be the strings a piano's,
+// twice as strong or half as strong. closing.py says how that is worked out, and proof.py does it for every
+// table of record.
 //
 // A key's own rows. While a hammer lies on a string, or a damper sinks into it, that string answers otherwise
 // than z says, and the difference has to be settled within the block. For that one wants to know how the rows
@@ -96,7 +95,6 @@ class ClosedLoop {
  public:
   static constexpr int kBlock = LoopTable::kBlock;  ///< lags: the samples of a block
   static constexpr int kBins = kBlock + 1;          ///< frequencies of a transform of 64 real numbers
-  static constexpr int kFloatBins = 25;  ///< the bins 0 .. 24 are floats, those from here on doubles
 
   /// The arena bytes that init() takes for a loop on this table's board.
   [[nodiscard]] static std::size_t required_bytes(const LoopTable& t) noexcept {
@@ -114,13 +112,9 @@ class ClosedLoop {
   /// For how many points it is; 0 before init().
   [[nodiscard]] int points() const noexcept BDSM_NONBLOCKING { return points_; }
 
-  /// A bin below kFloatBins: the matrix G at that frequency, in tiles.
-  [[nodiscard]] const float* low(int bin) const noexcept BDSM_NONBLOCKING {
-    return low_.data() + at(bin) * matrix_;
-  }
-  /// A bin from kFloatBins on.
-  [[nodiscard]] const double* high(int bin) const noexcept BDSM_NONBLOCKING {
-    return high_.data() + at(bin - kFloatBins) * matrix_;
+  /// The matrix G at frequency k < kBins, in tiles.
+  [[nodiscard]] const double* bin(int k) const noexcept BDSM_NONBLOCKING {
+    return bins_.data() + at(k) * matrix_;
   }
   /// z of a row, lag by lag [N s/m]: what its string pulls less, l samples after its end got faster by 1 m/s.
   [[nodiscard]] const double* answer(int row) const noexcept BDSM_NONBLOCKING {
@@ -149,8 +143,7 @@ class ClosedLoop {
   void carve(A& arena, const RowCounts& n) noexcept {
     using namespace block_board_detail;
     matrix_ = tile_at(n.points / kStrip, 0);
-    low_ = arena.template alloc<float, Arena::kMaxAlign>(at(kFloatBins) * matrix_);
-    high_ = arena.template alloc<double, Arena::kMaxAlign>(at(kBins - kFloatBins) * matrix_);
+    bins_ = arena.template alloc<double, Arena::kMaxAlign>(at(kBins) * matrix_);
     answer_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.rows) * at(kBlock));
     settle_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.pairs));
     local_ = arena.template alloc<double, Arena::kMaxAlign>(at(n.key_pairs) * at(kBlock));
@@ -159,8 +152,7 @@ class ClosedLoop {
   int points_ = 0;            ///< of the board that it is for
   bool ready_ = false;        ///< whether it may be played
   std::size_t matrix_ = 0;    ///< the numbers of one bin
-  std::span<float> low_;      ///< [bin][tile_at(i, j) + 8 column + row, imaginary parts 4 further on]
-  std::span<double> high_;    ///< the same from bin kFloatBins on
+  std::span<double> bins_;    ///< [bin][tile_at(i, j) + 8 column + row, imaginary parts 4 further on]
   std::span<double> answer_;  ///< [row][lag]
   std::span<double> settle_;  ///< [pair of a group]
   std::span<double> local_;   ///< [pair of a key][lag]
@@ -220,7 +212,7 @@ class LoopCloser {
     points_ = n.points;
     // A row of h has as many zeros before and behind it as the band of s is wide.
     reach_ = n.reach;
-    margin_ = block_board_detail::whole_registers<float>(n.reach);
+    margin_ = block_board_detail::whole_registers(n.reach);
     h_row_ = n.points + 2 * margin_;
     const std::size_t square = at(n.points) * at(n.points), lags = at(kBlock);
     h_ = arena.template alloc<double, Arena::kMaxAlign>(lags * at(n.points) * at(h_row_));

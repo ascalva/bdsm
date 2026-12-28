@@ -38,8 +38,7 @@
 //
 // Operations, lane by lane unless said otherwise:
 //
-//   V::load, V::broadcast, V::zero, store    memory to a vector, one number in every lane, zeros, and back;
-//                                            a vector of doubles also loads floats, widened
+//   V::load, V::broadcast, V::zero, store    memory to a vector, one number in every lane, zeros, and back
 //   add, sub, mul, neg                       a + b, a - b, a * b, -a
 //   fmadd                                    a * b + c, by bdsm::fmadd's rule (below)
 //   bit_clear, abs                           the bits of a without those of m; |a|
@@ -247,14 +246,6 @@ struct ref {
     for (int i = 0; i < W; ++i) r.lane[i] = p[i];
     return r;
   }
-  /// The W floats at p as doubles; exact (a subnormal under flush-to-zero: 0).
-  BDSM_ALWAYS_INLINE static ref load(const float* p) noexcept BDSM_NONBLOCKING
-    requires std::is_same_v<T, double>
-  {
-    ref r;
-    for (int i = 0; i < W; ++i) r.lane[i] = static_cast<double>(p[i]);
-    return r;
-  }
   /// x in every lane.
   BDSM_ALWAYS_INLINE static ref broadcast(T x) noexcept BDSM_NONBLOCKING {
     ref r;
@@ -375,10 +366,6 @@ struct f64x2 {
   static constexpr int width = 2;  ///< how many lanes
   float64x2_t v;                   ///< the register
   BDSM_ALWAYS_INLINE static f64x2 load(const double* p) noexcept BDSM_NONBLOCKING { return {vld1q_f64(p)}; }
-  /// The two floats at p, widened.
-  BDSM_ALWAYS_INLINE static f64x2 load(const float* p) noexcept BDSM_NONBLOCKING {
-    return {vcvt_f64_f32(vld1_f32(p))};
-  }
   BDSM_ALWAYS_INLINE static f64x2 broadcast(double x) noexcept BDSM_NONBLOCKING { return {vdupq_n_f64(x)}; }
   BDSM_ALWAYS_INLINE static f64x2 zero() noexcept BDSM_NONBLOCKING { return {vdupq_n_f64(0.0)}; }
 };
@@ -464,10 +451,6 @@ struct f64x2 {
   __m128d v;                       ///< the register
   BDSM_ALWAYS_INLINE static f64x2 load(const double* p) noexcept BDSM_NONBLOCKING {
     return {_mm_loadu_pd(p)};
-  }
-  /// The two floats at p, widened.
-  BDSM_ALWAYS_INLINE static f64x2 load(const float* p) noexcept BDSM_NONBLOCKING {
-    return {_mm_cvtps_pd(_mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))))};
   }
   BDSM_ALWAYS_INLINE static f64x2 broadcast(double x) noexcept BDSM_NONBLOCKING { return {_mm_set1_pd(x)}; }
   BDSM_ALWAYS_INLINE static f64x2 zero() noexcept BDSM_NONBLOCKING { return {_mm_setzero_pd()}; }
@@ -600,10 +583,6 @@ struct f64x4 {
   __m256d v;                       ///< the register
   BDSM_ALWAYS_INLINE static f64x4 load(const double* p) noexcept BDSM_NONBLOCKING {
     return {_mm256_loadu_pd(p)};
-  }
-  /// The four floats at p, widened.
-  BDSM_ALWAYS_INLINE static f64x4 load(const float* p) noexcept BDSM_NONBLOCKING {
-    return {_mm256_cvtps_pd(_mm_loadu_ps(p))};
   }
   BDSM_ALWAYS_INLINE static f64x4 broadcast(double x) noexcept BDSM_NONBLOCKING {
     return {_mm256_set1_pd(x)};
@@ -779,11 +758,9 @@ template <vector_type V>
 struct factors {
   static constexpr int count = 1;  ///< the numbers that one object holds
   V x;                             ///< that number in every lane
-  /// p[0], widened if p has floats and V doubles.
-  template <class U>
-  BDSM_ALWAYS_INLINE static factors load(const U* p) noexcept BDSM_NONBLOCKING {
-    static_assert(sizeof(U) <= sizeof(typename V::value_type), "nothing is rounded here");
-    return {V::broadcast(static_cast<V::value_type>(*p))};
+  /// p[0].
+  BDSM_ALWAYS_INLINE static factors load(const V::value_type* p) noexcept BDSM_NONBLOCKING {
+    return {V::broadcast(*p)};
   }
   /// p[L] in every lane.
   template <int L>
@@ -810,11 +787,8 @@ template <>
 struct factors<f64x2> {
   static constexpr int count = 2;  ///< the numbers that one object holds
   float64x2_t x;                   ///< both of them
-  /// p[0] and p[1], widened if they are floats.
-  template <class U>
-  BDSM_ALWAYS_INLINE static factors load(const U* p) noexcept BDSM_NONBLOCKING {
-    return {f64x2::load(p).v};
-  }
+  /// p[0] and p[1].
+  BDSM_ALWAYS_INLINE static factors load(const double* p) noexcept BDSM_NONBLOCKING { return {vld1q_f64(p)}; }
   /// p[L] in both lanes, L = 0 or 1.
   template <int L>
   BDSM_ALWAYS_INLINE f64x2 all() const noexcept BDSM_NONBLOCKING {
@@ -830,30 +804,6 @@ struct factors<f64x2> {
   BDSM_ALWAYS_INLINE f64x2 fmadd(f64x2 a, f64x2 c) const noexcept BDSM_NONBLOCKING {
     static_assert(kFastFma<double>, "arm64 fuses a multiply-add, as fp.hpp has it");
     return {vfmaq_laneq_f64(c.v, a.v, x, L)};
-  }
-};
-/// The same for NEON's four floats, four numbers at a time.
-template <>
-struct factors<f32x4> {
-  static constexpr int count = 4;  ///< the numbers that one object holds
-  float32x4_t x;                   ///< all of them
-  /// p[0] to p[3].
-  BDSM_ALWAYS_INLINE static factors load(const float* p) noexcept BDSM_NONBLOCKING { return {vld1q_f32(p)}; }
-  /// p[L] in all four lanes, L = 0 to 3.
-  template <int L>
-  BDSM_ALWAYS_INLINE f32x4 all() const noexcept BDSM_NONBLOCKING {
-    return {vdupq_laneq_f32(x, L)};
-  }
-  /// a * p[L], L = 0 to 3.
-  template <int L>
-  BDSM_ALWAYS_INLINE f32x4 mul(f32x4 a) const noexcept BDSM_NONBLOCKING {
-    return {vmulq_laneq_f32(a.v, x, L)};
-  }
-  /// a * p[L] + c, L = 0 to 3.
-  template <int L>
-  BDSM_ALWAYS_INLINE f32x4 fmadd(f32x4 a, f32x4 c) const noexcept BDSM_NONBLOCKING {
-    static_assert(kFastFma<float>, "arm64 fuses a multiply-add, as fp.hpp has it");
-    return {vfmaq_laneq_f32(c.v, a.v, x, L)};
   }
 };
 #endif

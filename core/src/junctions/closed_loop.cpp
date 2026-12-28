@@ -60,7 +60,7 @@ void eliminate(int n, double* m) noexcept BDSM_NONBLOCKING {
 /// u[q] += sum over |o| <= reach of h[q + o] s[o][q], for all points q, eight at a time: h may be read
 /// `reach` numbers before and behind its row, s has one row of numbers for each o, from -reach on.
 void add_band(int points, int reach, const double* h, const double* s, double* u) noexcept BDSM_NONBLOCKING {
-  using V = Vec<double>;
+  using V = Vec;
   for (int q = 0; q < points; q += 8) {
     V sum[4];
     BDSM_SIMD_UNROLL
@@ -336,21 +336,14 @@ void LoopCloser::transform(int strip) noexcept BDSM_NONBLOCKING {
     good = good && finite(lags, at(kBlock * kPairs));
     multiply(kBins, kPairs, kBlock, cos_.data(), kBlock, lags, kPairs, re, kPairs);
     multiply(kBins, kPairs, kBlock, sin_.data(), kBlock, lags, kPairs, im, kPairs);
-    for (int k = 0; k < kBins; ++k)
+    for (int k = 0; k < kBins; ++k) {
+      double* const tile = out_->bins_.data() + at(k) * out_->matrix_ + tile_at(strip, j);
       for (int c = 0; c < kStrip; ++c)
         for (int r = 0; r < kStrip; ++r) {
-          const double x = re[k * kPairs + c * kStrip + r], y = im[k * kPairs + c * kStrip + r];
-          const std::size_t place = tile_at(strip, j) + at(2 * kStrip * c + r);
-          if (k < ClosedLoop::kFloatBins) {
-            float* const matrix = out_->low_.data() + at(k) * out_->matrix_;
-            matrix[place] = static_cast<float>(x);
-            matrix[place + kStrip] = static_cast<float>(y);
-          } else {
-            double* const matrix = out_->high_.data() + at(k - ClosedLoop::kFloatBins) * out_->matrix_;
-            matrix[place] = x;
-            matrix[place + kStrip] = y;
-          }
+          tile[2 * kStrip * c + r] = re[k * kPairs + c * kStrip + r];
+          tile[2 * kStrip * c + kStrip + r] = im[k * kPairs + c * kStrip + r];
         }
+    }
   }
   wrong_[at(strip)] = !good;
 }

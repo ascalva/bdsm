@@ -60,12 +60,13 @@
 //
 // Rest, and the way back to the modes
 // -----------------------------------
-// Strings pull a bridge down with a steady force, and patterns are only good to seven digits. If the steady
-// force went through them, the board would creep. So every row keeps two numbers of the block before, its
-// references: the mean of its force, and how much of it changes sign from sample to sample. The modes hear
-// only what the references leave, g = e - references, and they are counted from where the references alone
-// would hold them. What these do to the points is known without any modes: a place under steady forces, and a
-// speed that swings under swinging ones, by one matrix each. If nothing changes, g is 0, and nothing moves.
+// Strings pull a bridge down with a steady force, and patterns miss a little of what a mode does with it. If
+// the steady force went through them, the board would creep. So every row keeps two numbers of the block
+// before, its references: the mean of its force, and how much of it changes sign from sample to sample. The
+// modes hear only what the references leave, g = e - references, and they are counted from where the
+// references alone would hold them. What these do to the points is known without any modes: a place under
+// steady forces, and a speed that swings under swinging ones, by one matrix each. If nothing changes, g is 0,
+// and nothing moves.
 //
 // What strings and rows know of the place and the speed is a sum over all d so far. The modes know it too,
 // and after a block the two differ by the errors of the block. So the row is led back: a jump of the speed
@@ -101,16 +102,17 @@
 //
 // kEnd and the next kFar need nothing of the next block, so they may run as soon as the forces are known.
 //
-// Numbers
-// -------
-// T is what the signals within a block are: the forces at the points, the patterns, what the modes hear and
-// say, and what the closed loop multiplies. With T = float twice as many go into a register, and four fifths
-// of all multiplications are of this kind. Everything that is carried from block to block is a double, and so
-// are the differences of large numbers: the modes' states and steps, the rows' places and speeds, the
-// references, the own springs, the answers of the strings, the transforms. So a float is only ever a factor
-// of what goes on in one block. Its error is a share of the signal, and where nothing moves there is none.
-// The tables of the modes are stored as floats either way; tools/bdsmtools/blocks/design.py rounds them
-// before it proves anything of them.
+// Numbers, and where they lie
+// ---------------------------
+// All numbers are doubles, and the table's are played as the file has them: for these it was proved that the
+// board gives no energy (tools/bdsmtools/blocks/proof.py). What is rounded on the way through a block is paid
+// for by half of every mode's resistance, which is kept for that (design.py, "The resistances").
+//
+// A block reads all of the board's numbers and all of the closed loop's, 6.4 and 8.4 MB for the Steinway B's
+// board, far more than lies close to a processor. So beside the multiplications it counts how often a number
+// has to come from afar. A panel's weights are read for the way in and are still at hand for the way out.
+// Half of each of the loop's symmetric matrices serves for all of it. And the patterns along the bridges,
+// which both ways need, are there once: the way in reads them turned over.
 //
 // Not here: the strings (whoever has them gives r, z and dr), the microphones (output/mic_filters.hpp takes
 // the forces at the rows), and which thread takes what.
@@ -147,9 +149,7 @@ enum class BoardStep : int {
   gather         ///< the forces of the block that ends: at the points, and as patterns in time
 };
 
-/// The board (the overview), with signals of type T, double or float. One object for all threads; memory from
-/// an arena.
-template <class T>
+/// The board (the overview). One object for all threads; memory from an arena.
 class BlockBoard {
  public:
   using Step = BoardStep;                           ///< what run() takes
@@ -231,8 +231,9 @@ class BlockBoard {
 
   /// The energy in the board at a block's start [J]: what the modes and the springs have, and what the
   /// resistances hold under forces that have become references. After kEnd and kFar; it goes through all
-  /// modes on this thread.
-  [[nodiscard]] double energy() const noexcept;
+  /// modes on this thread, a third of a millisecond for a grand's 8,000: for a look now and then whether all
+  /// is quiet.
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING;
 
  private:
   static constexpr int kGroup = LoopTable::kPointGroup;       ///< points that are handled together
@@ -242,48 +243,46 @@ class BlockBoard {
   static constexpr int kCourse = LoopTable::kEdges;           ///< the numbers of a course (the overview)
   static constexpr int kSpeed = kBlock;                       ///< where the speed at the start stands in it
   static constexpr int kPlace = kBlock + 1;                   ///< and the place
-  static constexpr int kCourseRow = block_board_detail::whole_registers<T>(kCourse);  ///< with T's registers
   static constexpr int kAbreast = block_board_detail::kAbreast;  ///< groups of rows that go side by side
   static constexpr int kMostRows = LoopTable::kKeys * KeyRows::kMost;                      ///< of any board
   static constexpr int kMostStrips = LoopTable::kMostPoints / block_board_detail::kStrip;  ///< of its points
 
   /// A band of modes: its patterns along the bridges.
   struct Band {
-    int patterns = 0;                ///< r
-    int first_narrow = 0;            ///< its first narrow band
-    int narrow = 0;                  ///< and how many it has
-    std::span<float> points;         ///< [point][r]: how each point moves with a pattern
-    std::span<float> points_turned;  ///< [r][point]: the same turned over, for the way in
-    std::span<T> in;                 ///< [r][12]: the forces of the last block, in both kinds of patterns
-    std::span<T> out;                ///< [r][12]: what the modes say
+    int patterns = 0;          ///< r
+    int row = 0;               ///< these filled up to whole registers
+    int first_narrow = 0;      ///< its first narrow band
+    int narrow = 0;            ///< and how many it has
+    std::span<double> points;  ///< [point][row]: how each point moves with a pattern, and how it pushes it
+    std::span<double> in;      ///< [r][12]: the forces of the last block, in both kinds of patterns
+    std::span<double> out;     ///< [r][12]: what the modes say
   };
-  /// A narrow band: its modes in panels, 16 or 8 side by side in floats, half as many in doubles. In the
-  /// arrays of a panel the mode comes last.
+  /// A narrow band: its modes in panels, 8 or 4 side by side. In the arrays of a panel the mode comes last.
   struct Narrow {
-    int band = 0;              ///< the band it lies in
-    int modes = 0;             ///< how many it has
-    int patterns = 0;          ///< in time, 6 or 8
-    int lanes = 0;             ///< the modes of a panel; those behind the last mode are all zeros
-    int panels = 0;            ///< how many of them
-    int row = 0;               ///< its patterns in time, filled up to whole registers
-    int first_piece = 0;       ///< its first piece
-    int pieces = 0;            ///< and how many it is cut into
-    std::span<T> mix_in;       ///< [12][row]: its patterns, made of the band's
-    std::span<T> mix_out;      ///< [pattern][12]: and back
-    std::span<float> weight;   ///< [panel][r][mode]: how much of each of the band's patterns a mode has
-    std::span<float> into;     ///< [panel][q, v][pattern][mode]: how the forces push its state
-    std::span<float> out;      ///< [panel][q, v][pattern][mode]: with which patterns the state is seen
+    int band = 0;               ///< the band it lies in
+    int modes = 0;              ///< how many it has
+    int patterns = 0;           ///< in time, 6 or 8
+    int lanes = 0;              ///< the modes of a panel; those behind the last mode are all zeros
+    int panels = 0;             ///< how many of them
+    int row = 0;                ///< its patterns in time, filled up to whole registers
+    int first_piece = 0;        ///< its first piece
+    int pieces = 0;             ///< and how many it is cut into
+    std::span<double> mix_in;   ///< [12][row]: its patterns, made of the band's
+    std::span<double> mix_out;  ///< [pattern][12]: and back
+    std::span<double> weight;   ///< [panel][r][mode]: how much of each of the band's patterns a mode has
+    std::span<double> into;     ///< [panel][q, v][pattern][mode]: how the forces push its state
+    std::span<double> out;      ///< [panel][q, v][pattern][mode]: with which patterns the state is seen
     std::span<double> step;    ///< [panel][qq, qv, vq, vv][mode]: the state after a block from the one before
     std::span<double> state;   ///< [panel][q, v][mode]: what the references leave of (Omega q, v)
     std::span<double> period;  ///< [panel][mode]: 1 / Omega [s], for energy()
-    std::span<T> in;           ///< [r][row]: the forces, in its patterns
+    std::span<double> in;      ///< [r][row]: the forces, in its patterns
   };
   /// Some panels of a narrow band: a unit of BoardStep::modes, with a sum of its own.
   struct Piece {
-    int narrow = 0;    ///< the narrow band
-    int first = 0;     ///< its first panel
-    int last = 0;      ///< and the one behind its last
-    std::span<T> sum;  ///< [r][row]: what its modes say
+    int narrow = 0;         ///< the narrow band
+    int first = 0;          ///< its first panel
+    int last = 0;           ///< and the one behind its last
+    std::span<double> sum;  ///< [r][row]: what its modes say
   };
   /// Some of a band's patterns: a unit of BoardStep::patterns_in.
   struct Slice {
@@ -335,13 +334,8 @@ class BlockBoard {
   void to_spectrum(const double* points, double* spectrum) const noexcept BDSM_NONBLOCKING;
   /// And back, the first 32 of the 64 samples.
   void from_spectrum(const double* spectrum, double* points) const noexcept BDSM_NONBLOCKING;
-  /// A bin for all points: the product of a matrix in numbers of type G with the pushes, rounded to type X.
-  template <class G, class X>
-  void solve(const G* matrix, int bin) noexcept BDSM_NONBLOCKING;
-  /// The same for the points that were asked for.
-  template <class G, class X>
-  void solve_some(const G* matrix, int bin) noexcept BDSM_NONBLOCKING;
-  void solve_bin(int bin, bool some) noexcept BDSM_NONBLOCKING;  ///< one of these two, by the bin's numbers
+  void solve(int bin) noexcept BDSM_NONBLOCKING;       ///< BoardStep::solve, for all points
+  void solve_some(int bin) noexcept BDSM_NONBLOCKING;  ///< BoardStep::solve_some, for those asked for
   /// What the points' answer is to a row, with its sign turned.
   void read_answer(int row, std::span<const double> answer, double* back) const noexcept BDSM_NONBLOCKING;
   template <int N>
@@ -384,8 +378,8 @@ class BlockBoard {
   std::span<Slice> slices_;           ///< [unit], dearest first
   std::span<Abreast> row_unit_;       ///< [unit]: the groups of a unit of the rows' steps
   int row_units_ = 0;                 ///< how many units
-  std::span<T> time_in_;              ///< [sample][wide]: the bands' patterns of a block's forces
-  std::span<T> time_out_;             ///< [wide][course]: and the courses that they say
+  std::span<double> time_in_;         ///< [sample][wide]: the bands' patterns of a block's forces
+  std::span<double> time_out_;        ///< [wide][course]: and the courses that they say
   double bump_[kBlock] = {};          ///< changes of speed that move a row by 1 m and leave it at rest [1/s]
   // The points under the references.
   std::span<double> rest_;        ///< [P][P]: their places under steady forces [m/N]
@@ -394,7 +388,7 @@ class BlockBoard {
   // The spring that stands for the modes above the last one. All of these take the same step, so every point
   // has one state of them for its own forces, and a matrix joins the points on the way out. A row's own
   // spring takes that step too, with a state of its own.
-  std::span<float> spring_points_;         ///< [P][P]: that matrix [1/kg]
+  std::span<double> spring_points_;        ///< [P][P]: that matrix [1/kg]
   double spring_time_in_[kBlock][2] = {};  ///< its patterns in time, in
   double spring_course_[2][kCourse] = {};  ///< and out, as courses
   double spring_step_[2][2] = {};          ///< its state after a block from the one before
@@ -426,7 +420,7 @@ class BlockBoard {
   std::span<double> next_steady_, next_swinging_;    ///< [row]: and the next one's
   std::span<double> own_state_;                      ///< [row][2]: of the rows' own springs
   std::span<double> point_steady_, point_swinging_;  ///< [point]: the next block's references there
-  std::span<T> point_in_, point_out_;                ///< [point][wide]: forces and motion in patterns in time
+  std::span<double> point_in_, point_out_;           ///< [point][wide]: forces and motion in patterns in time
   std::span<double> point_course_;                   ///< [point][course]
   std::span<double> point_answer_, some_answer_;  ///< [point][sample]: of all points, and of those asked for
   std::span<double> spring_in_, spring_state_, spring_out_;  ///< [point][2]
@@ -445,8 +439,5 @@ class BlockBoard {
   int n_in_strips_ = 0, n_out_strips_ = 0, n_in_eights_ = 0, n_out_eights_ = 0;  ///< how many
   bool first_look_ = false;  ///< kPeek takes all pushes, kAgain only what is new
 };
-
-extern template class BlockBoard<double>;
-extern template class BlockBoard<float>;
 
 }  // namespace bdsm

@@ -14,16 +14,16 @@
 //   a block   BlockBoard takes the forces of a block at its end (kEnd) and says at the beginning of the next
 //             one how the rows move by themselves (kFar). Nothing lies between the two, so for the contract
 //             they are one: this kFar begins with BlockBoard's kEnd.
-//   loops     the contract speaks of loops by what the dampers do. Each is a ClosedLoop here, some 6 MB for a
+//   loops     the contract speaks of loops by what the dampers do. Each is a ClosedLoop here, some 9 MB for a
 //             grand's 176 points, and both are kept, for between two blocks the piano goes from one to the
 //             other.
 //   closing   to make a loop takes a LoopCloser, 26 MB more. It stays, so that a piano can be tuned again.
 //
-// When a loop is safe. The table of a loop is rounded, and rounding could make energy. What pays for it is a
-// resistance at the points, which is part of the board's table. How much it takes was worked out for free
-// strings, for the same twice as strong and half as strong: a quarter of the least that a table has, each
-// time (closed_loop.hpp, "Which numbers may be floats"; tools/bdsmtools/blocks/closing.py has the bound). So
-// it is not worked out again here for every tuning; proof.py does it for the strings of any scene.
+// When a loop is safe. What a loop is off by in its last digits could make energy. The resistances of the
+// board's modes pay for it, which are part of its table: half of each is kept for this. How much it takes was
+// worked out for free strings, for the same twice as strong and half as strong: less than a tenth of what is
+// kept, each time (closed_loop.hpp, "What rounding does"; tools/bdsmtools/blocks/closing.py has the bound).
+// So it is not worked out again here for every tuning; proof.py does it for the strings of any scene.
 
 #include <cstddef>
 
@@ -37,12 +37,11 @@
 
 namespace bdsm {
 
-/// The board of loop_contract.hpp (the overview), with signals of type T, double or float.
-template <class T>
+/// The board of loop_contract.hpp (the overview).
 class LoopBoard {
  public:
-  using Board = BlockBoard<T>;        ///< who does the work
-  using Step = typename Board::Step;  ///< what run() takes
+  using Board = BlockBoard;  ///< who does the work
+  using Step = Board::Step;  ///< what run() takes
 
   // The lists, in the contract's words.
   static constexpr Step kFar[] = {Step::gather,       Step::patterns_in, Step::modes,
@@ -115,8 +114,8 @@ class LoopBoard {
   /// The loop that the board closes from the next closing on. invalid_argument if it was not made; then the
   /// one before stays.
   Status use(LoopDampers which) noexcept BDSM_NONBLOCKING { return board_.use(loops_[at(which)]); }
-  /// What the modes and the springs hold [J].
-  [[nodiscard]] double energy() const noexcept { return board_.energy(); }
+  /// What the modes and the springs hold [J] (BlockBoard::energy()).
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING { return board_.energy(); }
   /// The board at rest. kFar has to run once before the next closing.
   void clear() noexcept BDSM_NONBLOCKING { board_.clear(); }
 
@@ -166,7 +165,6 @@ class LoopBoard {
   LoopCloser closer_;             ///< who makes them
 };
 
-static_assert(BoardInLoop<LoopBoard<double>> && BoardInLoop<LoopBoard<float>>,
-              "the board keeps the contract with the strings (loop_contract.hpp)");
+static_assert(BoardInLoop<LoopBoard>, "the board keeps the contract with the strings (loop_contract.hpp)");
 
 }  // namespace bdsm
