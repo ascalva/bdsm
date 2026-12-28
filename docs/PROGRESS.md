@@ -192,6 +192,77 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The concert grand's strings (ADR-0010, step 1; question 34) — PR #133
+
+A scene can name a second piano now: `"model": "grand_274"`, a concert grand of 274 cm. It has its own 243 strings and the first piano's hammers. Asked for a full
+or a live board (PR #129) it plays on its own computed one, whose tables stand since 27 December; without that its strings land on the simplified board. The plug-in
+does not offer it yet, and nothing changes for the first piano.
+
+**Where its strings come from.** Lengths, cores, copper and the number of strings of every key are those of a grand built in Hamburg, from a published table
+(`piano_tables.cpp` names it). ADR-0010, section 7, shows that they belong to the bridge of the computed board, and all 88 keys agree with the numbers that this
+board is computed from (a test holds the two together). The wound strings' bare ends are as long as the first piano's, since the table has only a program's
+default for them. How much the copper stiffens the core was fitted to the inharmonicity that others measured on four concert grands, and evened out over the keys.
+
+| | The first piano | The concert grand | Known of real ones |
+| --- | --- | --- | --- |
+| strings | 236 | 243 | 243 |
+| A0, C2, C4, C8 | 1.51, 1.14, 0.66, 0.049 m | 2.03, 1.60, 0.66, 0.054 m | the table's |
+| pull of all | 173 kN | 208 kN | 202, the maker's figure |
+| inharmonicity of A0 and C2 | 2.8e-4, 1.3e-4 | 1.4e-4, 0.5e-4 | 1.4e-4, 0.45e-4 |
+| ... of the plain strings, F2 to C6 | | 3% rms from the median of four | |
+| ... of the wound strings | | 7% rms from it, as the four are | |
+
+So its bass has purer overtones, which is what one buys a concert grand for; the renders below have the numbers.
+
+**Small steps.** How finely a hammer's strike has to be computed was measured on the second piano for itself, at the strings' own pitch and at 60 others: 37 of its
+keys take 2 to 4 steps in a sample at 48 kHz, 42 of the first one's. Of 528 strikes at pitches drawn by lot within 300 cents of the usual one, 3 were off by more
+than 1 dB and none by more than 1.3 (6 and 1.5 on the first piano).
+
+**Heard beside the Steinway B,** each on its own whole computed board, equally loud, from microphones 2.5 m above the board's centre:
+
+| | Steinway B | Concert grand |
+| --- | --- | --- |
+| twentieth partial of A0, A1, A2, A3 | 104, 43, 41, 75 cents sharp | 50, 19, 27, 91 cents sharp |
+| fundamental of A1 and A2, against the note's strongest partial | -13 and -12 dB | -6 and -5 dB |
+| lowest mode of the board | 78.0 Hz | 65.5 Hz |
+| loudness of the same strikes: four notes, Moonlight, Prelude | 0 | -0.8, -2.0, -1.2 dB |
+| Moonlight, octaves around 63, 500 and 4,000 Hz | 0 | +8, -3, +5 dB |
+
+The hammers are the same on both, and on both the bass still falls too slowly between 0.5 and 1.6 kHz (the last lines of the entry below).
+
+**Tests:** 1,571 C++ tests passed, one of them skipped, and 1,658 Python tests, 5 skipped. **Renders:** `artifacts/listen-274/out/two_grands.m4a` (1:27, dry, its spectra
+beside it), each passage first on the Steinway B, then on the concert grand: A0 to A3 (0:00, 0:14), the Moonlight's last movement (0:28, 0:44), the Prelude (1:00, 1:14).
+
+### Code that can be read: the rules, the check, and the first folder — PR #93 and #125
+
+`core/src` had hardly any docs and comments, and code that was rough to look at. This is the pass over the files themselves. Nothing in it changes what the piano
+plays or how long it takes.
+
+**What rough means** stands in docs/CODE-DOCS.md now, section 10: names that say what they hold, conditions that tell which part failed, one step in one function,
+fields and memory grouped by what they are for, a name, a unit and a source for every number. Each rule has a place in `case_bank.cpp`, before and after.
+
+**A check in CI** (`scripts/docs_lint.py`, in the `lint` job) refuses a file without its header block, and in the core, the pools, the plug-ins and the tools a type or
+a function without a doc. 195 old files did not meet that. They stand in a list that can only get shorter (`docs/undocumented_files.txt`); it has 166 now.
+
+**The first folder** is `core/src/assemblies`: the case, both simplified boards, the piano's tables, its specification and its strings, with the headers that belong to
+them. To begin with, read `case_bank.cpp`. The longest functions had 158, 117 and 65 lines; the longest left has 56, a list of checks. The case bank and both boards say
+which field of a specification is wrong, as the piano's own did.
+
+**How we know that nothing changed.** Old and new code ran side by side over the same inputs: 3,000 case banks, 387 boards, all strings, and 2.8 million
+specifications, most of them refused. Every number has the same bits, and the nine listening takes, rendered with both, are the same files. In what the piano runs for
+each sample only the place of some fields has moved. Google Benchmark, before and after, medians of three beside other work: a chord ringing 644 and 648 us, the first
+8 ms of a fortissimo chord 10.9 and 11.1 ms, the case bank 16.8 and 17.6 us, all within the spread of the runs.
+
+**One trap, for whoever goes on.** On a Mac the compiler joins `sin` and `cos` of one angle into one call where it finds both in one stretch of code, and that sine
+differs in its last digit once in 20,000 angles. A formula that only moves into a function of its own can so change a bit. It happened once here, a test noticed, and
+the lines stand where they were.
+
+**To put right in an older entry:** that of PR #69 (bare ends) guessed that the full board would take the energy that the bass keeps too long between 0.5 and 1.6 kHz.
+It does not: that band falls no faster there than on the simplified board, by 4.4 dB/s, where two recorded grands lose 5.1 and 6.1. What is missing is, as far as we
+know, a second tone in every string: a real one swings in two directions a little apart in pitch, and two tones that start together fall faster at first.
+
+**Tests:** 1,530 C++ tests passed, one of them skipped, and 1,579 Python tests, 5 skipped. **Renders:** none, nothing sounds different.
+
 ### A string's two directions share their damper's work, and lists of units for threads (ADR-0017, ADR-0012) — PR #132
 
 Two pieces on the way to the full soundboard in blocks of 32. Neither changes the physics.
