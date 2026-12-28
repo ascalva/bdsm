@@ -139,7 +139,7 @@ void BM_BlockBoardLook(benchmark::State& state) {
   std::vector<int> rows;
   for (int k = 0; k < static_cast<int>(state.range(0)); ++k) {
     const bdsm::KeyRows& key = piano->rows.keys()[at(30 + 12 * k)];
-    rows.insert(rows.end(), key.row, key.row + key.rows);
+    for (int i = 0; i < key.rows; ++i) rows.push_back(key.row[i]);
   }
   const int n = static_cast<int>(rows.size());
   std::vector<double> more[2] = {std::vector<double>(at(n * kBlock), 1e-3),
