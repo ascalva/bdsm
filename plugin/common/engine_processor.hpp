@@ -33,6 +33,9 @@
 //   threads          the host's prepares, releases and blocks go to a WorkerPool, which says how many
 //                    participants each block of the engine may have; a timer on the message thread keeps
 //                    its watch over the calling thread's class
+//   memory           what the engine plays from is in the hands of the pool's keeper, which has the system
+//                    leave it in place: from a prepare for playing live until the release, or until a prepare
+//                    for a render to a file
 //
 // Whose thread is whose. A host does not prepare, release or reset an instance while a block of it runs: that
 // is its part of the bargain. JUCE's wrappers pass a call on that breaks it, and an instance prepares itself
@@ -167,10 +170,12 @@ class EngineProcessor : public juce::AudioProcessor {
   // -- juce::AudioProcessor ---------------------------------------------------------------------------------
   /// The plug-in's name, from its CMake target.
   const juce::String getName() const override;  // NOLINT(readability-const-return-type): JUCE's signature
-  /// The settings read, the threads made, the engine built for the rate and bound to them; the timer started.
-  /// A host calls it before it plays, and whenever its rate or its block changes. No block runs meanwhile.
+  /// The settings read, the threads made, the engine built for the rate and bound to them, its memory kept in
+  /// place if it is to play live; the timer started. A host calls it before it plays, and whenever its rate
+  /// or its block changes. No block runs meanwhile.
   void prepareToPlay(double sample_rate_hz, int max_block) override;
-  /// The threads and the timer stopped. A block after it, which hosts do send, plays on one thread.
+  /// The threads and the timer stopped, and the system may have the engine's memory when it is short of it. A
+  /// block after it, which hosts do send, plays on one thread.
   void releaseResources() override;
   /// Silence, and time from 0 again; parameters and threads stay. Nothing while the instance is being
   /// prepared.

@@ -163,6 +163,39 @@ TEST_CASE("BDSM Piano with the whole piano: the project's dampers", "[plugin][gr
   CHECK(same_sound(played(*loaded), want));
 }
 
+// Claim: while a host plays live the memory that the piano plays from is kept in place, from the prepare on
+// and for a piano built later too; not after the release, nor while the host renders to a file. Method: what
+// the pool's keeper holds after each of the host's calls. A Linux that lets a program keep less than the
+// piano is large refuses the one or the other of its two blocks, and does so each time.
+TEST_CASE("BDSM Piano with the whole piano: its memory is kept in place", "[plugin][grand][B31]") {
+  SettingsFile file;
+  file.write("off");
+  const auto p = make_grand(file);
+  const auto wired = [&] { return p->pool().report().wired; };
+  p->prepareToPlay(kRate, kBlock);
+  const bdsm::pools::WiredReport live = wired();
+#if defined(__APPLE__)
+  CHECK((live.blocks == 2 && live.refused == 0));
+  CHECK(live.bytes > sizeof(bdsm::Piano<bdsm::sample_t>));
+#endif
+  CHECK((live.blocks == 2 || live.refused > 0));
+  const auto as_at_first = [&] { return wired().blocks == live.blocks && wired().bytes == live.bytes; };
+  p->prepareToPlay(kRate, 2 * kBlock);  // the same piano
+  CHECK(as_at_first());
+  p->releaseResources();
+  CHECK((wired().blocks == 0 && wired().bytes == 0));
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(as_at_first());
+  p->setNonRealtime(true);
+  p->prepareToPlay(kRate, kBlock);
+  CHECK((wired().blocks == 0 && wired().bytes == 0));
+  p->setNonRealtime(false);
+  p->prepareToPlay(44100.0, kBlock);  // another piano
+  CHECK(wired().blocks == live.blocks);
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(as_at_first());
+}
+
 // Claim: on the plug-in's own threads the piano gives the samples it gives alone, for a render to a file and
 // in the test mode of the live pool, and its workers take part; so it does on the live board, which has a
 // second group of threads besides, where every block is opened too. Method: three participants on the offline

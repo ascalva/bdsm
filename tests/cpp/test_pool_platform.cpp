@@ -1,9 +1,10 @@
-// -- Tests / the pools' platform parts: topology, thread classes, the scoped QoS, the fork guard ------------
+// -- Tests / the pools' platform parts: topology, thread classes, wired memory, the fork guard --------------
 // OBJECT:    the tests of pools/'s platform headers (the P6 plan, P6.1): topology.hpp's rules and
 //            fallbacks and read_topology() against the system's own answers; thread_class.hpp's
 //            interactive class read back on the worker itself whoever creates it, its refusals, the
-//            stack touch, and ScopedInteractiveQos; fork_guard.hpp's epoch in forked children; and
-//            run_guard.hpp's ends of a program, in children too.
+//            stack touch, and ScopedInteractiveQos; wired_memory.hpp's blocks against the system's own
+//            count of what is wired; fork_guard.hpp's epoch in forked children; and run_guard.hpp's ends
+//            of a program, in children too.
 // INVARIANT: every claim below is checked on the thread or in the process it is about: a worker's class
 //            on the worker, as a worker reads it at its start; a child's epoch in the child; a child the
 //            test waits for and that runs past 10 s is killed, and the test fails; between fork and
@@ -11,8 +12,8 @@
 //            one thread, make one more, or wait for a lock, and print).
 // ENFORCED:  test (these); the cases that create threads or fork are in the tsan label, RUN_SERIAL,
 //            with a TIMEOUT (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
-// SEE:       pools/include/bdsm/pools/{topology,thread_class,fork_guard}.hpp; ADR-0003 5.5-5.8 and 5.2's
-//            P6 note of 2026-12-20 (items (f), (g)).
+// SEE:       pools/include/bdsm/pools/{topology,thread_class,wired_memory,fork_guard}.hpp; ADR-0003 5.5-5.8
+//            and 5.2's P6 note of 2026-12-20 (items (f), (g)).
 //
 // Why these tests. The pools size themselves by the topology, so its rules must give sane counts
 // when a virtual machine hides the keys (CI's 3-vCPU macOS runner may), and must read the fastest
@@ -27,6 +28,7 @@
 // made with create_thread, or with raw pthread attributes for the creators of other classes; each
 // thread records what it reads, and the test asserts after joining it (Catch2's assertions are not
 // made from other threads). Forks: the child exits with a code that says what it read.
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -44,12 +46,14 @@
 #include <signal.h>
 #include <string>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -57,12 +61,15 @@
 #include "bdsm/pools/fork_guard.hpp"
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/topology.hpp"
+#include "bdsm/pools/wired_memory.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 
 #include "run_guard.hpp"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/mach_vm.h>
 #include <mach/thread_policy.h>
 #include <pthread/qos.h>
 #include <sys/sysctl.h>
@@ -726,6 +733,135 @@ TEST_CASE("ScopedInteractiveQos: leaves a real-time thread alone", "[thread_clas
   CHECK(s.after == s.before);
 }
 #endif
+
+// ===========================================================================================================
+// Wired memory
+// ===========================================================================================================
+
+/// The size of a page [bytes].
+std::size_t page_size() { return static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); }
+
+/// The bytes that the system has wired for this process, by its own count: on macOS of the pages that
+/// [block, block + bytes) reaches into, on Linux of all there are.
+std::size_t wired_by_the_system([[maybe_unused]] const void* block, [[maybe_unused]] std::size_t bytes) {
+  std::size_t sum = 0;
+#if defined(__APPLE__)
+  const mach_vm_address_t begin = mach_vm_trunc_page(reinterpret_cast<mach_vm_address_t>(block));
+  const mach_vm_address_t end = mach_vm_round_page(reinterpret_cast<mach_vm_address_t>(block) + bytes);
+  for (mach_vm_address_t at = begin; at < end;) {
+    mach_vm_size_t size = 0;
+    natural_t depth = 8;  // into whatever maps of maps there are
+    vm_region_submap_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    if (mach_vm_region_recurse(mach_task_self(), &at, &size, &depth,
+                               reinterpret_cast<vm_region_recurse_info_t>(&info), &count) != KERN_SUCCESS)
+      break;
+    if (info.user_wired_count > 0 && at < end)
+      sum += static_cast<std::size_t>(std::min(at + size, end) - std::max(at, begin));
+    at += size;
+  }
+#else
+  if (std::FILE* const f = std::fopen("/proc/self/status", "r"); f != nullptr) {
+    char line[256];
+    unsigned long kb = 0;
+    while (std::fgets(line, sizeof line, f) != nullptr)
+      if (std::sscanf(line, "VmLck: %lu kB", &kb) == 1) sum = kb * 1024;
+    std::fclose(f);
+  }
+#endif
+  return sum;
+}
+
+#if defined(BDSMTEST_PLATFORM_SANITIZED)
+constexpr bool kWires = false;  ///< the sanitizers answer mlock() themselves, and wire nothing
+#else
+constexpr bool kWires = true;
+#endif
+
+// Claim: from keep() on the system counts the block's pages as wired, until let_go(), and the report has the
+// blocks and their bytes. Method: a block of 1 MB on the heap, looked at through the system's own account of
+// the process. (A Linux that lets a process wire less than that refuses, which the next case is about.)
+TEST_CASE("wired memory: what is kept the system says is wired", "[wired]") {
+  if (!kWires) SKIP("a sanitizer answers mlock() here");
+  std::vector<std::byte> block(1 << 20);
+  bdsm::pools::WiredMemory wired;
+  bdsm::rt::KeptMemory kept;
+  REQUIRE(wired_by_the_system(block.data(), block.size()) == 0);
+  if (!kept.keep(&wired, block.data(), block.size())) {
+    CHECK(wired.report().refused == 1);
+    SKIP("the system lets this process wire less than 1 MB");
+  }
+  const std::size_t now = wired_by_the_system(block.data(), block.size());
+  CHECK((now >= block.size() && now <= block.size() + 2 * page_size()));
+  const bdsm::pools::WiredReport r = wired.report();
+  CHECK((r.bytes == block.size() && r.blocks == 1 && r.refused == 0 && r.error == 0));
+  kept.let_go();
+  CHECK(wired_by_the_system(block.data(), block.size()) == 0);
+  CHECK((wired.report().bytes == 0 && wired.report().blocks == 0));
+}
+
+// Claim: a block that the system refuses to wire is counted with its size and the reason, nothing of it stays
+// wired, and there is nothing to let go. Method: eight pages of which the last four are not there any more.
+TEST_CASE("wired memory: a block that cannot be wired is counted, and nothing else", "[wired]") {
+  if (!kWires) SKIP("a sanitizer answers mlock() here");
+  const std::size_t page = page_size();
+  void* const eight = mmap(nullptr, 8 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  REQUIRE(eight != MAP_FAILED);
+  REQUIRE(munmap(static_cast<std::byte*>(eight) + 4 * page, 4 * page) == 0);
+  bdsm::pools::WiredMemory wired;
+  {
+    bdsm::rt::KeptMemory kept;
+    CHECK_FALSE(kept.keep(&wired, eight, 8 * page));
+    CHECK(wired_by_the_system(eight, 4 * page) == 0);
+  }
+  const bdsm::pools::WiredReport r = wired.report();
+  CHECK((r.bytes == 0 && r.blocks == 0));
+  CHECK((r.refused == 1 && r.refused_bytes == 8 * page && r.error == ENOMEM));
+  munmap(eight, 4 * page);
+}
+
+#if defined(__APPLE__)
+// Claim (macOS): two blocks that share a page are wired and let go each by itself: the page stays wired until
+// both have gone. Method: the two halves of a page.
+TEST_CASE("wired memory: two blocks on one page", "[wired]") {
+  if (!kWires) SKIP("a sanitizer answers mlock() here");
+  const std::size_t page = page_size();
+  void* const one = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  REQUIRE(one != MAP_FAILED);
+  auto* const half = static_cast<std::byte*>(one) + page / 2;
+  bdsm::pools::WiredMemory wired;
+  bdsm::rt::KeptMemory a, b;
+  REQUIRE((a.keep(&wired, one, page / 2) && b.keep(&wired, half, page / 2)));
+  a.let_go();
+  CHECK(wired_by_the_system(one, page) == page);
+  b.let_go();
+  CHECK(wired_by_the_system(one, page) == 0);
+  munmap(one, page);
+}
+#endif
+
+// Claim: several threads may give it blocks of their own at once, and the report's sums are right afterwards.
+// Method: four threads, each of which keeps and lets go of a block a few hundred times and holds it at the
+// end; ThreadSanitizer looks on in its job.
+TEST_CASE("wired memory: from several threads", "[wired][tsan]") {
+  constexpr std::size_t kThreads = 4, kBytes = 4096;
+  std::vector<std::byte> block(kThreads * kBytes);
+  bdsm::pools::WiredMemory wired;
+  {
+    std::array<bdsm::rt::KeptMemory, kThreads> kept;
+    std::vector<std::thread> threads;
+    for (std::size_t i = 0; i < kThreads; ++i)
+      threads.emplace_back([&, i] {
+        for (int k = 0; k < 300; ++k)
+          (void)kept[i].keep(k % 2 == 0 ? nullptr : &wired, &block[i * kBytes], kBytes);
+      });
+    for (std::thread& t : threads) t.join();
+    const bdsm::pools::WiredReport r = wired.report();
+    CHECK(r.bytes == r.blocks * kBytes);
+    CHECK((r.refused > 0 || r.blocks == kThreads));  // the last of each thread's calls kept it
+  }
+  CHECK((wired.report().bytes == 0 && wired.report().blocks == 0));
+}
 
 // ===========================================================================================================
 // The fork guard

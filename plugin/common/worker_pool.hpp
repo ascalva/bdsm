@@ -4,8 +4,9 @@
 //            one (pools/), of which at most one is in use, and beside each a second one for work that is done
 //            ahead; the choice between them at each prepare; the participants each block may have; the user's
 //            choice of them, which may change while blocks run; the watch over the calling thread's
-//            scheduling class, and the one over blocks that are late for good; and a report of all of it.
-//            PoolReport, that report; NoGroups, the workgroups of a system that has none.
+//            scheduling class, and the one over blocks that are late for good; a keeper for the instrument's
+//            memory; and a report of all of it. PoolReport, that report; NoGroups, the workgroups of a system
+//            that has none.
 // INVARIANT: a choice made here never changes a sample, only who computes it and when; the real-time workers
 //            share a block only with a caller of their class, and the offline ones with an ordinary caller,
 //            as poll() last saw it (a test mode breaks this on purpose); the real-time workers of both groups
@@ -14,17 +15,19 @@
 //            worker holds a core in its class in a block that does not end; a prepare on a real-time thread
 //            makes and stops no thread (but in a test mode), and waits at most for a worker on its way out of
 //            the last job; begin_block, next, done, used, end_block and push make no system call, take no
-//            lock and allocate nothing; the pools live as long as the instance, so an engine bound to one
-//            never outlives it.
+//            lock and allocate nothing; the pools and the keeper live as long as the instance, so an engine
+//            that is bound to the one and lends to the other never outlives them.
 // ENFORCED:  test: test_worker_pool.cpp (each choice at prepare, the caps block by block, the class pending,
 //            matched, wrong and changing, blocks that are late for good, instances that leave each other no
 //            pause and a block that does not end, the prepare on a real-time thread, the test mode, the
-//            reports, a random life), under ThreadSanitizer and RealtimeSanitizer too; tests/plugin's pool
-//            cases (the same inside the processor); static: the audio thread's calls are BDSM_NONBLOCKING, by
+//            keeper, the reports, a random life), under ThreadSanitizer and RealtimeSanitizer too;
+//            tests/plugin's pool cases (the same inside the processor) and test_plugin_grand.cpp's "... its
+//            memory is kept in place"; static: the audio thread's calls are BDSM_NONBLOCKING, by
 //            -Werror=function-effects in those tests; convention: declared before the engine it serves.
 // SEE:       ADR-0003 5.4 to 5.6 and 5.2's P6 note (the rules built here); thread_settings.hpp (the
 //            preference, the test mode and plan_for); engine.hpp (set_participants, prepare's executor);
-//            pools/: block_pool.hpp, participation.hpp, late_watch.hpp, caller_class.hpp, membership.hpp;
+//            pools/: block_pool.hpp, participation.hpp, late_watch.hpp, caller_class.hpp, membership.hpp,
+//            wired_memory.hpp (the keeper);
 //            engine_processor.hpp (its owner in a plug-in); scripts/check_pool_report.py (reads the reports).
 //
 // An instance's threads. The host calls a plug-in from a thread of its own; everything else here is ours: up
@@ -152,6 +155,13 @@
 // rule and kWarmHoldS at most, up to kWarmForS after the last block that shared its work. But it is a wake
 // in silence, which ADR-0003 5.5 rules out: it is off until the real piano shows whether it is worth one.
 //
+// Memory that rests. macOS takes pages away that nobody has read for a while, and whoever strikes a key after
+// half a minute's rest would wait until its pages are back (rt/memory_keeper.hpp). So there is a keeper here,
+// memory_keeper(), which has the system wire what it is given. The processor hands it to its engine for as
+// long as a host plays live, and the engine puts its memory into its hands. It is here because it has to stay
+// as long as the pools do: an engine takes its memory back as it goes. Step 4 above does for the plug-in's
+// code what can be done for it: macOS wires no page that it runs, so those are read once and may go again.
+//
 // The test mode (thread_settings.hpp). Every block gets the count the mode names, and nothing here lowers it.
 // What would have is still counted: the wrong caller, the host's change of mind, a prepare on a real-time
 // thread (which takes all six steps here, once the mode is known) and, on the real-time pool, the stall
@@ -177,6 +187,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -199,7 +210,9 @@
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/timed_spin.hpp"
 #include "bdsm/pools/topology.hpp"
+#include "bdsm/pools/wired_memory.hpp"
 #include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 
 #include "thread_settings.hpp"
 
@@ -266,6 +279,7 @@ struct PoolReport {
                                         ///< test mode
   std::uint64_t lost_lines = 0;         ///< spans whose line could not be written, ever
   std::size_t pages = 0;                ///< pages of the binary read at the last prepare
+  pools::WiredReport wired{};           ///< the memory that is kept in place now, and what was refused, ever
   std::uint64_t host_blocks = 0;        ///< the host's blocks since the prepare, but for empty ones
   std::uint64_t blocks = 0;             ///< blocks of the engine on the pool, one or more per host block
   std::uint64_t full = 0;          ///< of them, those opened for all the plan's participants, whoever came
@@ -373,6 +387,9 @@ struct PoolReport {
   number("realtime_prepares", r.realtime_prepares);
   number("lost_lines", r.lost_lines);
   number("pages", r.pages);
+  number("wired_bytes", r.wired.bytes);
+  number("wired_blocks", r.wired.blocks);
+  number("wire_refused", r.wired.refused);
   number("host_blocks", r.host_blocks);
   number("blocks", r.blocks);
   number("full", r.full);
@@ -479,6 +496,11 @@ struct PoolReport {
   if (now.changes != last.changes && now.prepares == last.prepares) {  // else the plan above has said it
     say("threads: " + std::to_string(now.allowed) + " from now on, as the settings have changed" +
         (now.wanted > now.allowed ? " (" + std::to_string(now.wanted) + " after the next prepare)" : ""));
+  }
+  if (now.wired.refused > 0 && last.wired.refused == 0) {  // once: the next prepare meets the same limit
+    say("the system does not keep " + std::to_string(now.wired.refused_bytes / 1'000'000) +
+        " MB of its memory in place (" + std::strerror(now.wired.error) +
+        "): a first chord after a long rest may come late");
   }
   if (now.unmatched && !last.unmatched) say("the system gives the workers no real-time class: one thread");
   if (now.class_failed > last.class_failed) say("a worker was refused the caller's class");
@@ -647,6 +669,10 @@ class WorkerPool {
     stop_realtime();
     stop_offline();
   }
+
+  /// Who keeps the instrument's memory in place (the overview's "Memory that rests"): for
+  /// Engine::keep_memory(). It is there as long as this is. Off the audio thread.
+  [[nodiscard]] rt::MemoryKeeper& memory_keeper() noexcept { return wired_; }
 
   /// The plug-in format, for the reports. Before the first prepare.
   void set_format(std::string format) {
@@ -1135,6 +1161,7 @@ class WorkerPool {
     r.realtime_prepares = of(realtime_prepares_);
     r.lost_lines = lost_lines_;
     r.pages = pages_;
+    r.wired = wired_.report();
     r.host_blocks = of(span_.host_blocks);
     r.blocks = of(span_.blocks);
     r.full = of(span_.full);
@@ -1192,6 +1219,7 @@ class WorkerPool {
   Offline offline_;          ///< the pool of a render to a file
   Realtime realtime_ahead_;  ///< the second group's, for a live host
   Offline offline_ahead_;    ///< and for a render to a file
+  pools::WiredMemory wired_;                                ///< memory_keeper()
   pools::ProcessBudget& budget_ = pools::process_budget();  ///< what the process's real-time pools share
   pools::CommonPause* common_ = &pools::common_pause();     ///< and the pause that they have together
 

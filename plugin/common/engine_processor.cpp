@@ -295,6 +295,9 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
     full = prepare();
     plan = engine_.prepared() ? simpler : "";  // else it was not the plan that the engine refused
   }
+  // Nobody waits for a render, so its memory may go when the system wants it. On a real-time thread it stays
+  // in whose hands it was, as the plan does.
+  if (may_choose) engine_.keep_memory(isNonRealtime() ? nullptr : &pool_.memory_keeper());
   engine_comes(may_choose);
   if (!full) return;  // on a real-time thread: starting a timer wakes the timers' own thread
   if (!plan.empty()) juce::Logger::writeToLog(juce::String(JucePlugin_Name) + ": " + juce::String(plan));
@@ -312,6 +315,7 @@ void EngineProcessor::releaseResources() {
   watch_->stopTimer();
   rate_hz_ = 0.0;
   pool_.release();
+  engine_.keep_memory(nullptr);
 }
 
 // ===========================================================================================================

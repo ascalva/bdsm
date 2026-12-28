@@ -24,14 +24,15 @@
 //            thread at a time drives an engine.
 // SEE:       DESIGN.md "Host automation"; ADR-0003 5.2 (the executor's interface, prepare()'s signature) and
 //            5.5 (threads on demand); params.hpp (the parameter table); safety_limiter.hpp; rt/executor.hpp
-//            and rt/job.hpp (blocks and jobs); stub_piano.hpp (an instrument with a job); grand_piano.hpp
-//            (the piano).
+//            and rt/job.hpp (blocks and jobs); rt/memory_keeper.hpp (memory that rests); stub_piano.hpp (an
+//            instrument with a job); grand_piano.hpp (the piano).
 //
 // A front end's calls, in order:
 //
 //   off the audio thread:  prepare(sample_rate_hz, max_block[, &executor[, &ahead]])
 //                          the instrument's bind_executor<Wait>(executor), if it has jobs (below), and its
 //                          bind_ahead<Wait>(ahead), if it has work ahead (below)
+//                          keep_memory(&keeper), before that or after it, for a performance (below)
 //   audio thread, per block:
 //     set_participants(count, rule)              the block's participants, at most or exactly
 //     set_participants_ahead(count)              and those of the second group, at most
@@ -114,6 +115,11 @@
 // second wake in a block. Whoever comes late to this work, or not at all, changes no sample: the audio thread
 // then does it itself, and takes longer.
 //
+// Memory that rests. What nobody reads for half a minute the system may take away, and a key that is struck
+// after a rest then waits for it (rt/memory_keeper.hpp). A front end that plays live brings somebody who
+// keeps the instrument's memory in place, and says so with keep_memory(). A render has no need of it: it may
+// wait.
+//
 // An instrument derives from Engine and implements the protected hooks. The facade calls them per event, per
 // control tick, per block and per sub-block (1 to kControlPeriod samples), never per sample. The raw MIDI
 // goes to on_midi() unchanged, so the control layer's decoder can take it over later without any change to
@@ -134,6 +140,7 @@
 #include "bdsm/engine/params.hpp"
 #include "bdsm/output/safety_limiter.hpp"
 #include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 
 namespace bdsm::engine {
 
@@ -240,6 +247,12 @@ class Engine {
   [[nodiscard]] double sample_rate_hz() const noexcept { return sample_rate_hz_; }
   /// And its max_block.
   [[nodiscard]] int max_block() const noexcept { return max_block_; }
+
+  /// Off the audio thread, never concurrently with process(): from now on, and through every later prepare(),
+  /// `keeper` keeps in place what the instrument plays from (the overview's "Memory that rests"); null, as at
+  /// first: nobody does. It must outlive the engine, or the next call with another one. It changes no sample.
+  /// The default does nothing: an instrument whose every number is read in every block has nothing at rest.
+  virtual void keep_memory(rt::MemoryKeeper* /*keeper*/) noexcept {}
 
   /// Off the audio thread, never concurrently with process(): the limiter's knee and ceiling (defaults -1
   /// and 0 dBFS). An invalid config returns invalid_argument and changes nothing.
