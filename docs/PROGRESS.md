@@ -192,7 +192,51 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The tunings in the plug-in, and a piano that is in tune on its soundboard (ADR-0013) — PR #NNN
+### What every string does, to look at; four more stereo outputs; and playing without the pedal (ADR-0007, note in section 6; ADR-0017) — PR #138
+
+The third part of the pull request that brings the tunings (the next entry).
+
+**What you can do**
+- *The window's second sheet* shows one mark for every partial of every key, over its key and as high as its pitch, the brighter the more energy it holds, down to 60 dB
+  under the strongest one; one key's partials as bars; and how far each key lies from equal temperament. In the plan on the first sheet the strings glow while they sound:
+  hold the pedal down, strike one low note, and see which others answer.
+- *Each microphone* can go to the piano's own output, to one of four further stereo outputs, or to several. A host sees them as "Output 3-4" to "Output 9-10", off until
+  it switches them on.
+
+**How**
+- *`Piano::partial_energies()`* says what each partial of a key holds, from the solver's own state. The audio thread reads a few keys after each block, in turn, fifteen
+  rounds a second, and only while a window looks (`plugin/piano/partial_watch.hpp`).
+- *It must not cost a block.* In the first live runs it did, one block in sixty and more: a test host had told JUCE no sample rate, and all 88 keys were read after one
+  block. Now no key is read once three quarters of the block's time are gone, and no second one once reading has taken 3 % of it.
+- *The outputs* are worked out only where a host wants them; without any, a block costs what it did.
+
+**Played live with the sheet closed and open** (20 s each, blocks of 128 samples, the plug-in's own real-time threads, M2 Pro):
+
+| | late, closed | late, open | longest block, closed and open |
+| --- | --- | --- | --- |
+| simplified board beside two tracks, each of which takes half of every block; twice | 0 and 0 of 7,125 | 0 and 0 | 67 and 67 %; 69 and 73 % |
+| the Steinway B's board, four microphones, dense performance | 0 | 0 | 85 %; 84 % |
+
+**Without the pedal the live board has room again.** The next entry says how little was left when somebody plays without the pedal: every damper that rests on its string
+was computed. The simplified board has long gone another way, where a string goes by the partials that it has together with its felt, for a third of the work. On 26 December
+that was left out here, for the sake of the longest block: when a pedal goes down, all strings have to change back at once. Now they do it here too, but only when no pedal
+has been down for a second, so that music with a pedal never pays for it. Played live on 4 + 3 threads, with the Steinway B's board, its four microphones and blocks of 128;
+in % of a block's time the median, what 99 of 100 keep below, and the longest; then the median of the blocks in which a pedal goes down:
+
+| | now | without that second | every damper computed |
+| --- | --- | --- | --- |
+| dense, without the pedal | 63, 71, 99; none of 7,125 late | the same | 77, 84, 98; none |
+| sparse, a new pedal every 2 s | 62, 81, 91 and 61, 79, 86; none of 21,375; pedal 75 and 73 | 60, 74, 98; none; pedal 91 | 62, 82, 91; none; pedal 75 |
+| a chord and a new pedal every 0.6 s | 61, 80, 95; none of 10,688; pedal 72 | 61, 88, 105; 1; pedal 90 | 59, 78, 97; none; pedal 71 |
+
+Three threads for the strings lose blocks at every new pedal, whichever way, so the piano on this board always keeps its four (`kThreadsNeeded`; it was three). It takes two
+seconds to build instead of 1.5, and 104 MB instead of 71 (297 instead of 265 with the microphones).
+What one hears is the same but for rounding (5e-15 of the loudest sample). With #132 in as well, three of these runs again: none late, 88, 97 and 91 % at most.
+
+**Tests** on this Mac, on all of it together, #132 included: 1,620 of the core's 1,621 tests passed and one is for debug builds only; all 115 of the plug-in's passed,
+and 1,656 of Python's, with 5 skipped. New are 41 cases in the core, 31 in the plug-in and 2 in Python.
+
+### The tunings in the plug-in, and a piano that is in tune on its soundboard (ADR-0013) — PR #138
 
 Until now only a scene could ask for a tuning. In BDSM Piano you can now choose one while it plays, and the project keeps it.
 
@@ -240,7 +284,7 @@ notes that wake it, none of these buffers late, 0.98 of its time at most. With t
 four and four, by 5 to 54%. Three other buffers of 17,813 were late, by 3% at most, while the strings rang on under their dampers. That is the dearest
 state of the piano: a buffer takes 78% of its time in the median, against 66 to 68 with the pedal down, as it is all the time in the dense performance
 that we have measured with so far. So with 256 samples the live board has little left over when somebody plays without the pedal, and on 3 + 3 threads,
-as after a worker that kept a buffer waiting, one buffer in ten is late (520 of 5,344; under the pedal none).
+as after a worker that kept a buffer waiting, one buffer in ten is late (520 of 5,344; under the pedal none). The entry above mends that.
 
 **No late buffer when the piano falls asleep, wakes or is reset.** When nothing of it can be heard any longer, a piano goes to rest, and the next
 note wakes it. On the live soundboard either took the audio thread longer than a buffer of 256 samples has left over: a crackle some 10 to 20 s after
@@ -277,6 +321,7 @@ strings alone, then as it sounds, with one second of nothing between.
 
 **Left for later:** a change of tuning under which the notes ring on, strings that are made for a scale far from theirs, and MTS-ESP (a library that would
 let another program say the tuning; a dependency, so your decision).
+
 ### A string's two directions share their damper's work, and lists of units for threads (ADR-0017, ADR-0012) — PR #132
 
 Two pieces on the way to the full soundboard in blocks of 32. Neither changes the physics.
@@ -347,6 +392,28 @@ part of the repository (50 MB).
 **Tests:** a scene on the live board made, kept, refused and played again to the bit; the piano's own board found, or not taken when it is
 of older numbers, of an older tool, cut off or without air; the option of the command line; the fields that a computed board would leave
 without effect.
+
+### BDSM Piano on the Steinway B's soundboard, with four microphones that you move (ADR-0012; ADR-0007, section 13) — PR #126
+
+**What you can do.** Choose *soundboard: Live* in the window, and the piano stands on the board that you chose on 27 December, with crown and steel, the lid open and the
+floor under it. Four microphones hear it; take one with the mouse and put it somewhere else, and the sound follows while the notes ring. The window is an engineer's
+drawing of the piano, from the same numbers that its soundboard is computed from, as a blueprint or as ink on paper, with a row of 88 keys for the mouse.
+
+**How**
+- *Two groups of threads:* four share the strings, three work the board out ahead of them. A new project starts on the simplified board, which leaves half of the Mac to
+  other tracks (ADR-0012, question 4).
+- *The microphones' two files* are a gigabyte, too much to build in. They lie in the plug-in's bundle or in the user's folder; without them the board's own two microphones
+  play, and the window says so.
+- *Loudness:* the live board and its microphones are as loud as the simplified board to within 0.45 LU in both of T19's performances (`kLiveLevel` 1.47, `kMicsLevel` 0.61).
+
+**Played live** (4 + 3 threads, four microphones, a typical performance for a minute): 3 of 21,375 blocks of 128 samples late, and none of 10,688 blocks of 256.
+
+**Tests:** on this Mac 1,566 of the whole suite's 1,573 passed and none failed (the last 7 ran with the next pull request's); GitHub's runs stand in the pull request.
+
+### Tests that a busy Mac could turn red — PR #127
+
+Four tests judged a machine that had too much to do, not the code. They look now at what the operating system let them see. Every job of its last run passed, the Mac's in
+its second attempt (the first got no machine).
 
 ### The Steinway B's soundboard gets a crown, and the steel of the strings behind the bridge (ADR-0010, sections 6 and 7; your decision of 27 December) — PR #122
 
