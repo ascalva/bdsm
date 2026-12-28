@@ -282,6 +282,35 @@ struct Filters {
     if (drifts) filters.set_offset(2, 8.0 + 8.0 * std::sin(++rounds));
     filters.begin();
   }
+  /// What play() does, for a piano that goes in blocks: the forces come input by input, `block` samples at a
+  /// time. block = 0: any number at a time, now and then as single samples, and a null for the blocks in
+  /// which nobody pushes. For pushes that end with a tick.
+  std::vector<std::vector<double>> play_blocks(const Pushes& p, int block, unsigned seed) {
+    REQUIRE(p.samples % filters.tick() == 0);
+    std::mt19937 g(seed);
+    std::vector<std::vector<double>> y(at(filters.mics()), std::vector<double>(at(p.samples)));
+    std::vector<double> x(at(p.inputs)), rows;
+    int lacks = filters.tick();  // samples that the tick still lacks
+    for (std::int64_t t = 0; t < p.samples;) {
+      const int n = block > 0 ? block : 1 + static_cast<int>(g() % at(lacks));
+      const bool single = block == 0 && g() % 3 == 0;
+      rows.assign(at(p.inputs) * at(n), 0.0);
+      for (int i = 0; i < n; ++i) {
+        p.at_sample(t + i, x);
+        if (single) filters.put(x.data());
+        for (int k = 0; k < p.inputs; ++k) rows[at(k * n + i)] = x[at(k)];
+      }
+      const bool pushed = std::any_of(rows.begin(), rows.end(), [](double f) { return f != 0.0; });
+      if (!single) filters.put(block > 0 || pushed ? rows.data() : nullptr, n);
+      take(y, t, n);
+      t += n, lacks -= n;
+      if (lacks > 0) continue;
+      REQUIRE(filters.full());
+      begin(), filters.run();
+      lacks = filters.tick();
+    }
+    return y;
+  }
   /// The round's units, those of each step in a random order.
   void units(std::mt19937& g) {
     for (int step = 0, first = 0; step < MicFilters::groups(); ++step) {

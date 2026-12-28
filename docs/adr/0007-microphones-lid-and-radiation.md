@@ -1190,7 +1190,8 @@ to 2 dB off. As soon as the hand rests the better table fades in.
 
 **What it costs.** The Steinway B's two files take 625 MB for the board and 396 MB for the air with the lid open (the
 plate's 670 and 217). Once the air has been solved, the tool makes both in under four minutes. The program that makes
-the tables keeps 104 MB in memory (91 for the plate).
+the tables keeps 104 MB in memory (91 for the plate). For a new place it needs one performance core for 75 to 98 ms when
+the hand rests, and for 51 to 64 ms while it moves, on the busy Mac (the plate 57 to 100 and 36 to 56).
 
 ## Notes and sources
 
