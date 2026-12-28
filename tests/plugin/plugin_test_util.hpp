@@ -1,18 +1,21 @@
 #pragma once
-// -- Tests / Plug-in helpers: a BDSM Piano as a host gets it, its settings, its parameters and its buffers
-// ---- OBJECT:    what the plug-in layer's tests share: make_piano, a processor made through JUCE's entry
-// point;
-//            SettingsFile, a thread settings file of the test's own; param, set_plain and plain, host
+// -- Tests / Plug-in helpers: a BDSM Piano as a host gets it, its settings, its parameters and its buffers --
+// OBJECT:    what the plug-in layer's tests share: make_piano, a processor made through JUCE's entry point;
+//            SettingsFile, a thread settings file of the test's own; Log and Environment, what the log is
+//            told and what the environment says while a test runs; param, set_plain and plain, host
 //            parameters as plain values; and peak, the largest sample of a buffer.
 // INVARIANT: no test reads or writes the settings of whoever runs it: a processor from make_piano() looks for
-//            them in a file that is not there, until the test gives it one.
-// ENFORCED:  structural (make_piano is the tests' one way to a BDSM Piano); test: test_plugin_pool.cpp's
-//            settings case, which writes one and finds it unchanged.
+//            them in a file that is not there, until the test gives it one; what a test changes in the logger
+//            or the environment is as it was when the test ends.
+// ENFORCED:  structural (make_piano is the tests' one way to the BDSM Piano of the build); test:
+//            test_plugin_pool.cpp's settings case, which writes one and finds it unchanged.
 // SEE:       engine_processor.hpp (set_settings_file, settings_options); thread_settings.hpp (the entries).
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -64,6 +67,52 @@ class SettingsFile {
  private:
   /// A name no other file has.
   const juce::File file_ = juce::File::createTempFile("settings");
+};
+
+/// Takes the place of JUCE's logger while it lives, and keeps what it is told.
+class Log final : public juce::Logger {
+ public:
+  Log() : before_(juce::Logger::getCurrentLogger()) { juce::Logger::setCurrentLogger(this); }
+  ~Log() override { juce::Logger::setCurrentLogger(before_); }
+  /// What it was told since the last call.
+  [[nodiscard]] std::string take() {
+    std::string t;
+    std::swap(t, text_);
+    return t;
+  }
+
+ protected:
+  void logMessage(const juce::String& message) override { text_ += message.toStdString() + "\n"; }
+
+ private:
+  juce::Logger* before_;  ///< the logger it stands in for
+  std::string text_;      ///< what it was told
+};
+
+/// An environment variable set while this lives, then as it was.
+class Environment {
+ public:
+  Environment(const char* name, const char* value) : name_(name) {
+    if (const char* const before = std::getenv(name)) {
+      had_ = true;
+      before_ = before;
+    }
+    setenv(name, value, 1);
+  }
+  ~Environment() {
+    if (had_) {
+      setenv(name_, before_.c_str(), 1);
+    } else {
+      unsetenv(name_);
+    }
+  }
+  Environment(const Environment&) = delete;
+  Environment& operator=(const Environment&) = delete;
+
+ private:
+  const char* name_;    ///< the variable
+  bool had_ = false;    ///< it was set
+  std::string before_;  ///< to this
 };
 
 /// The host parameter for `id`; fails the test if there is none.

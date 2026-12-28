@@ -2,9 +2,9 @@
 // OBJECT:    piano.hpp's set_control_params, set_half_pedal, set_una_corda_felt and set_damper_strength, and
 //            the factor of assemblies/dampers.hpp that the last one sets.
 // INVARIANT: a piano turned before it plays is the piano built with those numbers, bit for bit (to twelve
-//            digits where the dampers' strength is turned and strings go by their own partials under them);
-//            one turned while it plays takes them at the next throw, release or control tick, never in the
-//            middle of a hammer's flight, and its energy books stay closed; a number out of range changes
+//            digits where the dampers' strength is turned to one that the strings' own partials are not made
+//            for); one turned while it plays takes them at the next throw, release or control tick, never in
+//            the middle of a hammer's flight, and its energy books stay closed; a number out of range changes
 //            nothing. All of it holds for a piano that goes sample by sample and for one in blocks, and both
 //            take a number at the same moment.
 // ENFORCED:  test: this file, in the default test run.
@@ -265,6 +265,37 @@ TEMPLATE_TEST_CASE("a piano turned before it plays is the one built so, bit for 
         CHECK(same(turned, built));
     }
   }
+}
+
+// Claim: a piano whose strings' own partials are made for the strength it is turned to
+// (PianoSpec::own_partials_strength) is the one built with that strength, bit for bit in this form too; and
+// at the usual strength, for which it then has none, it is the usual piano to twelve digits. Method: two keys
+// struck while the other strings, shaken by the bridge, stay under their dampers, on both pairs. That the
+// second pair differs in its last digits says that the strings of the first did go by their own partials.
+TEMPLATE_TEST_CASE("a piano made for the strength it is turned to is the one built so", "[piano][A9]", double,
+                   float) {
+  using T = TestType;
+  const std::vector<At> two_keys{on(0, 36, 90), on(5, 48, 70), off(3000, 48, 64)};
+  const auto usual = small_piano(true);
+  const auto strong = std::make_unique<bdsm::PianoSpec>(*usual);
+  strong->damper_strength = 2.3;
+  const auto to_be_turned = std::make_unique<bdsm::PianoSpec>(*usual);
+  to_be_turned->own_partials_strength = 2.3;
+  Rig<T> turned(*to_be_turned);
+
+  CHECK(turned->set_damper_strength(2.3));
+  turned.play(two_keys, kPiece);
+  Rig<T> built(*strong);
+  built.play(two_keys, kPiece);
+  CHECK(same(turned, built));
+
+  turned.restart();
+  CHECK(turned->set_damper_strength(1.0));
+  turned.play(two_keys, kPiece);
+  Rig<T> plain(*usual);
+  plain.play(two_keys, kPiece);
+  CHECK_FALSE(same(turned, plain));
+  CHECK(apart(turned, plain) <= 1e-12);
 }
 
 // Claim: a hammer in flight keeps the felt it was thrown with, and the next shifted throw has the new one,

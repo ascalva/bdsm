@@ -198,7 +198,7 @@ for job in "${JOBS[@]}"; do
     bench)
       run bench "cmake --preset release -B build/bench -DBDSM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target bdsm_bench -j $PAR && ./build/bench/bench/bdsm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)
-      run fuzz-full "cmake --preset release -B build/fuzz-full -DBDSM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j $PAR && ctest --test-dir build/fuzz-full -j $PAR --output-on-failure --no-tests=error -L fuzz-full" ;;
+      run fuzz-full "cmake --preset release -B build/fuzz-full -DBDSM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j $PAR && ctest --test-dir build/fuzz-full -C long -j $PAR --output-on-failure --no-tests=error -L fuzz-full" ;;
     exit-matrix)
       run exit-matrix "cmake --preset dev -DBDSM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR --target test_t21 && ctest --preset exit-matrix" ;;
     plugins)
