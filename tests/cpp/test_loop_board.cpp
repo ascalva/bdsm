@@ -272,7 +272,7 @@ TEST_CASE("loop board: strings on it do what they do on the engine's own full bo
   EngineBoard engine(rate);
   Rig rig(t);
   REQUIRE(rig.board.rows() == engine.rows->rows());
-  Hangers strings = free_strings(t);
+  const Hangers strings = free_strings(t);
   Played<LoopBoard> ours(rig.board, strings);
   Played<DenseBoard> theirs(*engine.rows, strings);
   // Every row is pulled by a swell of 330 Hz that dies away, each by its own strength: low enough for the
@@ -283,10 +283,10 @@ TEST_CASE("loop board: strings on it do what they do on the engine's own full bo
     for (int i = 0; i < strings.rows(); ++i)
       for (int m = 0; m < K; ++m) {
         const double now = (block * K + m) * strings.sample_s;
-        strings.pull[at(i * K + m)] = 10.0 * strength[at(i)] * std::sin(2.0 * bdsmtest::kPi * 330.0 * now) *
-                                      std::exp(-40.0 * now) * (1.0 - std::exp(-2e3 * now));
+        const double pull = 10.0 * strength[at(i)] * std::sin(2.0 * bdsmtest::kPi * 330.0 * now) *
+                            std::exp(-40.0 * now) * (1.0 - std::exp(-2e3 * now));
+        ours.strings.pull[at(i * K + m)] = theirs.strings.pull[at(i * K + m)] = pull;
       }
-    ours.strings.pull = theirs.strings.pull = strings.pull;
     ours.block(), theirs.block();
   }
   const double off = apart(ours.moves, theirs.moves) / largest(theirs.moves);
