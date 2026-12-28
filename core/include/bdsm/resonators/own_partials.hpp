@@ -130,6 +130,12 @@
 // 4 us a string of the piano in the mean, and next to nothing for one at rest. Making it takes 3 ms a
 // string, and up to 10.
 //
+// Two at once. For all strings of a piano together the tables are 23 MB, more than a core's cache holds, and
+// a change waits for the memory more than it computes. So two strings that share a table can change over in
+// one pass over it, each with its own sums and hence its own bits: for a whole piano 1.7 ms instead of 2.4
+// on the way back, and 2.7 instead of 3.2 on the way over (BM_OwnChange, medians of 15, 2026-12-27, one
+// thread of a busy Apple M2 Pro).
+//
 // Not here: a felt that moves (block_damper.hpp: a string changes over when its damper comes to rest, and
 // back when it lifts); hammers; which strings share a table, and when a string changes over; the bridge.
 
@@ -233,17 +239,20 @@ class OwnPartials {
   // The change of coordinates: the audio path, at a block's edge
   // ---------------------------------------------------------------------------------------------------------
 
-  /// The own partials' state y of the string whose free partials' state is that of `from`, its end moving at
-  /// v_b [m/s]: put(k, y_k1, y_k2) is called once for every own partial k. sums: 8 partials() doubles to work
-  /// with. O(partials^2).
+  /// The own partials' states y of D strings with these numbers, whose free partials' states are those of
+  /// from[d], their ends moving at v_b[d] [m/s]: put(d, k, y_k1, y_k2) is called once for every own partial k
+  /// of string d. sums[d]: 8 partials() doubles to work with. O(partials^2), and the table is read once, for
+  /// one string or two (the overview's "Two at once").
   ///
-  /// Width: the most lanes at once; the bits do not depend on it.
-  template <int Width = kSumLanes, class Put>
-  void to_own(const BlockPartials& from, double v_b, double* sums, Put&& put) const noexcept BDSM_NONBLOCKING;
-  /// The free partials' state of the string whose own partials' state is y = (place(k), speed(k)), its end
-  /// moving at v_b [m/s], into `to`. O(partials^2).
-  template <int Width = kSumLanes, class Place, class Speed>
-  void to_free(Place&& place, Speed&& speed, double v_b, BlockPartials& to) const noexcept BDSM_NONBLOCKING;
+  /// Width: the most lanes at once; the bits do not depend on it, nor on D.
+  template <int Width = kSumLanes, std::size_t D, class Put>
+  void to_own(const std::array<const BlockPartials*, D>& from, const std::array<double, D>& v_b,
+              const std::array<double*, D>& sums, Put&& put) const noexcept BDSM_NONBLOCKING;
+  /// The free partials' states of D strings whose own partials' states are y = (place(d, k), speed(d, k)),
+  /// their ends moving at v_b[d] [m/s], into to[d]. O(partials^2), the table read once as above.
+  template <int Width = kSumLanes, std::size_t D, class Place, class Speed>
+  void to_free(Place&& place, Speed&& speed, const std::array<double, D>& v_b,
+               const std::array<BlockPartials*, D>& to) const noexcept BDSM_NONBLOCKING;
 
   // ---------------------------------------------------------------------------------------------------------
   // Queries
@@ -326,120 +335,180 @@ class OwnPartials {
 
 /// Declared above. The table is read twice over, half of it each time: upwards for what the free partials
 /// below an own one say to it, downwards for those above.
-template <int Width, class Put>
-void OwnPartials::to_own(const BlockPartials& from, double v_b, double* BDSM_RESTRICT sums,
-                         Put&& put) const noexcept BDSM_NONBLOCKING {
+template <int Width, std::size_t D, class Put>
+void OwnPartials::to_own(const std::array<const BlockPartials*, D>& from, const std::array<double, D>& v_b,
+                         const std::array<double*, D>& sums, Put&& put) const noexcept BDSM_NONBLOCKING {
   // Sums over the free partials are kept in kSumLanes lanes, the even partials in one and the odd ones in the
   // other. Own partial k has two chains of them, for the free partials below its own chunk and for those
   // above.
   constexpr int W = Width < kSumLanes ? Width : kSumLanes, L = kBlockLanes;
   using V = simd::vec<double, W>;
   const int N = partials_, chunks = (N + L - 1) / L;
-  double* const below = sums;
-  double* const above = sums + 2 * kSumLanes * N;
-  for (int i = 0; i < 4 * kSumLanes * N; ++i) sums[i] = 0.0;
+  const std::array<double*, D>& below = sums;
+  std::array<double*, D> above;
+  for (std::size_t d = 0; d < D; ++d) {
+    above[d] = sums[d] + 2 * kSumLanes * N;
+    for (int i = 0; i < 4 * kSumLanes * N; ++i) sums[d][i] = 0.0;
+  }
 
-  // The state of a chunk of free partials from the settled bend on; and as J counts it, k q and -m v, with
-  // the negatives of both. (0 in the places beyond the last partial.)
-  alignas(kCacheLine) double x_q[L], x_v[L], q[L], v[L], less_q[L], less_v[L];
+  // Per string the state of a chunk of free partials from the settled bend on; and as J counts it, k q and
+  // -m v, with the negatives of both. (0 in the places beyond the last partial.)
+  struct alignas(kCacheLine) Chunk {
+    double x_q[L], x_v[L], q[L], v[L], less_q[L], less_v[L];
+  };
+  std::array<Chunk, D> chunk;
   const auto read = [&](int c) noexcept BDSM_NONBLOCKING {
-    for (int i = 0; i < L; ++i) {
-      const int n = c * L + i;
-      const auto at = static_cast<std::size_t>(n);
-      x_q[i] = n < N ? fmadd(-bend_q_[at], v_b, from.position(n)) : 0.0;
-      x_v[i] = n < N ? fmadd(-bend_v_[at], v_b, from.velocity(n)) : 0.0;
-      q[i] = n < N ? stiffness_[at] * x_q[i] : 0.0, v[i] = n < N ? mass_[at] * x_v[i] : 0.0;
-      less_q[i] = -q[i], less_v[i] = -v[i];
+    for (std::size_t d = 0; d < D; ++d) {
+      Chunk& x = chunk[d];
+      for (int i = 0; i < L; ++i) {
+        const int n = c * L + i;
+        const auto at = static_cast<std::size_t>(n);
+        x.x_q[i] = n < N ? fmadd(-bend_q_[at], v_b[d], from[d]->position(n)) : 0.0;
+        x.x_v[i] = n < N ? fmadd(-bend_v_[at], v_b[d], from[d]->velocity(n)) : 0.0;
+        x.q[i] = n < N ? stiffness_[at] * x.x_q[i] : 0.0, x.v[i] = n < N ? mass_[at] * x.x_v[i] : 0.0;
+        x.less_q[i] = -x.q[i], x.less_v[i] = -x.v[i];
+      }
     }
   };
   // Adds that chunk's part of J(U_k1, x) and -J(U_k2, x) to the sums of the own partials first <= k < last.
-  const auto add = [&](int c, int first, int last, double* BDSM_RESTRICT s) noexcept BDSM_NONBLOCKING {
+  // `sums_of`: per string its sums, own partial 0's first.
+  const auto add = [&](int c, int first, int last,
+                       const std::array<double*, D>& sums_of) noexcept BDSM_NONBLOCKING {
+    constexpr int kSteps = L / kSumLanes;  // that the chunk is taken in
     const double* BDSM_RESTRICT u = planes_.data() + cell(c, first);
-    for (int k = first; k < last; ++k, u += 4 * L, s += 2 * kSumLanes) BDSM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < kSumLanes; j += W) {
-      V one = V::load(s + j), two = V::load(s + kSumLanes + j);
-      BDSM_SIMD_UNROLL
-      for (int i = j; i < L; i += kSumLanes) {
-        one = simd::fmadd(V::load(u + i), V::load(q + i),
-                          simd::fmadd(V::load(u + 2 * L + i), V::load(less_v + i), one));
-        two = simd::fmadd(V::load(u + L + i), V::load(less_q + i),
-                          simd::fmadd(V::load(u + 3 * L + i), V::load(v + i), two));
+      // The chunk's numbers side by side, away from the sums: so the compiler need not fetch them again.
+      V q[D][kSteps], v[D][kSteps], less_q[D][kSteps], less_v[D][kSteps];
+      for (std::size_t d = 0; d < D; ++d) {
+        BDSM_SIMD_UNROLL
+        for (int i = 0; i < kSteps; ++i) {
+          const int at = j + i * kSumLanes;
+          q[d][i] = V::load(chunk[d].q + at), v[d][i] = V::load(chunk[d].v + at);
+          less_q[d][i] = V::load(chunk[d].less_q + at), less_v[d][i] = V::load(chunk[d].less_v + at);
+        }
       }
-      simd::store(s + j, one), simd::store(s + kSumLanes + j, two);
+      const double* BDSM_RESTRICT p = u + j;
+      for (int k = first; k < last; ++k, p += 4 * L) {
+        V one[D], two[D];
+        BDSM_SIMD_UNROLL
+        for (std::size_t d = 0; d < D; ++d) {
+          const double* const s = sums_of[d] + 2 * kSumLanes * k + j;
+          one[d] = V::load(s), two[d] = V::load(s + kSumLanes);
+        }
+        BDSM_SIMD_UNROLL
+        for (int i = 0; i < kSteps; ++i) {
+          const double* const of = p + i * kSumLanes;
+          const V q_one = V::load(of), q_two = V::load(of + L);
+          const V v_one = V::load(of + 2 * L), v_two = V::load(of + 3 * L);
+          BDSM_SIMD_UNROLL
+          for (std::size_t d = 0; d < D; ++d) {
+            one[d] = simd::fmadd(q_one, q[d][i], simd::fmadd(v_one, less_v[d][i], one[d]));
+            two[d] = simd::fmadd(q_two, less_q[d][i], simd::fmadd(v_two, v[d][i], two[d]));
+          }
+        }
+        BDSM_SIMD_UNROLL
+        for (std::size_t d = 0; d < D; ++d) {
+          double* const s = sums_of[d] + 2 * kSumLanes * k + j;
+          simd::store(s, one[d]), simd::store(s + kSumLanes, two[d]);
+        }
+      }
     }
   };
 
   // 1. From the lowest free partials up, for the own partials above them.
   for (int c = 0; c + 1 < chunks; ++c) {
     read(c);
-    add(c, (c + 1) * L, N, below + 2 * kSumLanes * (c + 1) * L);
+    add(c, (c + 1) * L, N, below);
   }
   // 2. From the highest down. When a chunk's turn comes, its own partials have heard all others: they take
   //    the chunk itself, and of that at last the free partial of their own number.
   for (int c = chunks - 1; c >= 0; --c) {
     read(c);
     const int first = c * L, last = first + L < N ? first + L : N;
-    double* const s = below + 2 * kSumLanes * first;
-    for (int i = 0; i < 2 * kSumLanes * (last - first); ++i) s[i] += above[2 * kSumLanes * first + i];
-    add(c, first, last, s);
-    for (int k = first; k < last; ++k) {
-      const double* const x = below + 2 * kSumLanes * k;
-      const Same& own = same_[static_cast<std::size_t>(k)];
-      const double here = x_q[k - first], there = x_v[k - first];
-      put(k, own.to_own[0](here, -there, x[0] + x[1]), own.to_own[1](there, -here, x[2] + x[3]));
-    }
+    for (std::size_t d = 0; d < D; ++d)
+      for (int i = 2 * kSumLanes * first; i < 2 * kSumLanes * last; ++i) below[d][i] += above[d][i];
+    add(c, first, last, below);
+    for (std::size_t d = 0; d < D; ++d)
+      for (int k = first; k < last; ++k) {
+        const double* const x = below[d] + 2 * kSumLanes * k;
+        const Same& own = same_[static_cast<std::size_t>(k)];
+        const double here = chunk[d].x_q[k - first], there = chunk[d].x_v[k - first];
+        put(d, k, own.to_own[0](here, -there, x[0] + x[1]), own.to_own[1](there, -here, x[2] + x[3]));
+      }
     add(c, 0, first, above);
   }
 }
 
 /// Declared above: eight free partials at a time, each chunk of the table read once.
-template <int Width, class Place, class Speed>
-void OwnPartials::to_free(Place&& place, Speed&& speed, double v_b,
-                          BlockPartials& to) const noexcept BDSM_NONBLOCKING {
+template <int Width, std::size_t D, class Place, class Speed>
+void OwnPartials::to_free(Place&& place, Speed&& speed, const std::array<double, D>& v_b,
+                          const std::array<BlockPartials*, D>& to) const noexcept BDSM_NONBLOCKING {
   constexpr int L = kBlockLanes,
                 W = Width < simd::chunk_width<double, L>() ? Width : simd::chunk_width<double, L>();
   constexpr int J = L / W;
   using V = simd::vec<double, W>;
+  /// The places of a chunk's free partials, and their speeds.
+  struct Chunk {
+    V q[J], v[J];
+  };
   const int N = partials_;
   for (int c = 0; c * L < N; ++c) {
-    // Every free partial of the chunk is a sum over all own ones, on top of the settled bend, in two chains:
-    // q and v from below and more_q and more_v from above.
+    // Every free partial of the chunk is a sum over all own ones, on top of the settled bend, in two chains
+    // for each string: from below, and `more` from above.
     const double* BDSM_RESTRICT const u = planes_.data() + cell(c, 0);
-    const auto add = [&](int k, V* BDSM_RESTRICT q, V* BDSM_RESTRICT v) noexcept BDSM_NONBLOCKING {
-      const V one = V::broadcast(place(k)), two = V::broadcast(speed(k));
+    std::array<Chunk, D> sum, more;
+    const auto add = [&](int k, std::array<Chunk, D>& x) noexcept BDSM_NONBLOCKING {
+      V one[D], two[D];
+      BDSM_SIMD_UNROLL
+      for (std::size_t d = 0; d < D; ++d)
+        one[d] = V::broadcast(place(d, k)), two[d] = V::broadcast(speed(d, k));
       const double* BDSM_RESTRICT const p = u + 4 * L * k;
       BDSM_SIMD_UNROLL
       for (int j = 0; j < J; ++j) {
-        q[j] = simd::fmadd(V::load(p + j * W), one, simd::fmadd(V::load(p + L + j * W), two, q[j]));
-        v[j] =
-            simd::fmadd(V::load(p + 2 * L + j * W), one, simd::fmadd(V::load(p + 3 * L + j * W), two, v[j]));
+        const V q_one = V::load(p + j * W), q_two = V::load(p + L + j * W);
+        const V v_one = V::load(p + 2 * L + j * W), v_two = V::load(p + 3 * L + j * W);
+        BDSM_SIMD_UNROLL
+        for (std::size_t d = 0; d < D; ++d) {
+          x[d].q[j] = simd::fmadd(q_one, one[d], simd::fmadd(q_two, two[d], x[d].q[j]));
+          x[d].v[j] = simd::fmadd(v_one, one[d], simd::fmadd(v_two, two[d], x[d].v[j]));
+        }
       }
     };
     const int first = c * L, last = first + L < N ? first + L : N;
-    V q[J], v[J], more_q[J], more_v[J];
-    const V by = V::broadcast(v_b);
-    BDSM_SIMD_UNROLL
-    for (int j = 0; j < J; ++j) {
-      q[j] = v[j] = V::zero();
-      more_q[j] = simd::mul(V::load(bend_q_.data() + first + j * W), by);
-      more_v[j] = simd::mul(V::load(bend_v_.data() + first + j * W), by);
+    for (std::size_t d = 0; d < D; ++d) {
+      const V by = V::broadcast(v_b[d]);
+      BDSM_SIMD_UNROLL
+      for (int j = 0; j < J; ++j) {
+        sum[d].q[j] = sum[d].v[j] = V::zero();
+        more[d].q[j] = simd::mul(V::load(bend_q_.data() + first + j * W), by);
+        more[d].v[j] = simd::mul(V::load(bend_v_.data() + first + j * W), by);
+      }
     }
-    for (int k = 0; k < first; ++k) add(k, q, v);
-    for (int k = N - 1; k >= last; --k) add(k, more_q, more_v);
-    BDSM_SIMD_UNROLL
-    for (int j = 0; j < J; ++j) q[j] = simd::add(q[j], more_q[j]), v[j] = simd::add(v[j], more_v[j]);
-    for (int k = first; k < last; ++k) add(k, q, v);
-    alignas(kCacheLine) double out_q[L], out_v[L];
-    BDSM_SIMD_UNROLL
-    for (int j = 0; j < J; ++j) simd::store(out_q + j * W, q[j]), simd::store(out_v + j * W, v[j]);
-    // Last the own partial of the same number.
-    for (int n = first; n < last; ++n) {
-      const Same& own = same_[static_cast<std::size_t>(n)];
-      const double one = place(n), two = speed(n);
-      to.set_state(n, own.to_free[0](one, two, out_q[n - first]), own.to_free[1](two, one, out_v[n - first]));
+    for (int k = 0; k < first; ++k) add(k, sum);
+    for (int k = N - 1; k >= last; --k) add(k, more);
+    for (std::size_t d = 0; d < D; ++d) {
+      BDSM_SIMD_UNROLL
+      for (int j = 0; j < J; ++j)
+        sum[d].q[j] = simd::add(sum[d].q[j], more[d].q[j]),
+        sum[d].v[j] = simd::add(sum[d].v[j], more[d].v[j]);
+    }
+    for (int k = first; k < last; ++k) add(k, sum);
+    for (std::size_t d = 0; d < D; ++d) {
+      alignas(kCacheLine) double out_q[L], out_v[L];
+      BDSM_SIMD_UNROLL
+      for (int j = 0; j < J; ++j)
+        simd::store(out_q + j * W, sum[d].q[j]), simd::store(out_v + j * W, sum[d].v[j]);
+      // Last the own partial of the same number.
+      for (int n = first; n < last; ++n) {
+        const Same& own = same_[static_cast<std::size_t>(n)];
+        const double one = place(d, n), two = speed(d, n);
+        to[d]->set_state(n, own.to_free[0](one, two, out_q[n - first]),
+                         own.to_free[1](two, one, out_v[n - first]));
+      }
     }
   }
-  to.still_the_rest();
+  for (BlockPartials* const string : to) string->still_the_rest();
 }
 
 // ===========================================================================================================
@@ -520,21 +589,36 @@ class BlockOwnString {
   template <int Width = kSumLanes>
   void take(const BlockPartials& from, double speed) noexcept BDSM_NONBLOCKING {
     if (speed == 0.0 && from.at_rest()) return rest();
-    shape_->template to_own<Width>(from, weight_ * speed, sums_.data(),
-                                   [this](int k, double q, double v) noexcept BDSM_NONBLOCKING {
-                                     *cell(kPlace, k) = q;
-                                     *cell(kSpeed, k) = v;
-                                   });
-    // The places behind the last partial, as BlockPartials::still_the_rest() does.
-    for (int k = partials_; k < chunks_ * kBlockLanes; ++k) *cell(kPlace, k) = *cell(kSpeed, k) = 0.0;
+    take_all<Width, 1>({this}, {&from}, {speed});
+  }
+  /// take() for two strings that have the same shape(), the bits of one after the other: their table is read
+  /// once for both (the overview's "Two at once").
+  template <int Width = kSumLanes>
+  static void take_both(const std::array<BlockOwnString*, 2>& to,
+                        const std::array<const BlockPartials*, 2>& from,
+                        const std::array<double, 2>& speed) noexcept BDSM_NONBLOCKING {
+    const auto still = [&](std::size_t d) noexcept BDSM_NONBLOCKING {
+      return speed[d] == 0.0 && from[d]->at_rest();
+    };
+    if (!still(0) && !still(1)) return take_all<Width, 2>(to, from, speed);
+    for (std::size_t d = 0; d < 2; ++d) to[d]->template take<Width>(*from[d], speed[d]);
   }
   /// Gives the state to `to`, the same string by its free partials: take() undone, at the same price.
   template <int Width = kBlockLanes>
   void give(BlockPartials& to, double speed) const noexcept BDSM_NONBLOCKING {
     if (speed == 0.0 && at_rest()) return to.rest();
-    shape_->template to_free<Width>([this](int k) noexcept BDSM_NONBLOCKING { return *cell(kPlace, k); },
-                                    [this](int k) noexcept BDSM_NONBLOCKING { return *cell(kSpeed, k); },
-                                    weight_ * speed, to);
+    give_all<Width, 1>({this}, {&to}, {speed});
+  }
+  /// give() for two strings that have the same shape(), as take_both().
+  template <int Width = kBlockLanes>
+  static void give_both(const std::array<const BlockOwnString*, 2>& from,
+                        const std::array<BlockPartials*, 2>& to,
+                        const std::array<double, 2>& speed) noexcept BDSM_NONBLOCKING {
+    const auto still = [&](std::size_t d) noexcept BDSM_NONBLOCKING {
+      return speed[d] == 0.0 && from[d]->at_rest();
+    };
+    if (!still(0) && !still(1)) return give_all<Width, 2>(from, to, speed);
+    for (std::size_t d = 0; d < 2; ++d) from[d]->template give<Width>(*to[d], speed[d]);
   }
 
   /// Opens a block: adds what the string will push on its row in each of the next B samples to pushes [N], if
@@ -586,6 +670,36 @@ class BlockOwnString {
   [[nodiscard]] const OwnPartials* shape() const noexcept BDSM_NONBLOCKING { return shape_; }
 
  private:
+  /// take() for D strings of one shape, none of them at rest.
+  template <int Width, std::size_t D>
+  static void take_all(const std::array<BlockOwnString*, D>& to,
+                       const std::array<const BlockPartials*, D>& from,
+                       const std::array<double, D>& speed) noexcept BDSM_NONBLOCKING {
+    std::array<double, D> end;
+    std::array<double*, D> sums;
+    for (std::size_t d = 0; d < D; ++d) end[d] = to[d]->weight_ * speed[d], sums[d] = to[d]->sums_.data();
+    to[0]->shape_->template to_own<Width>(
+        from, end, sums, [&to](std::size_t d, int k, double q, double v) noexcept BDSM_NONBLOCKING {
+          *to[d]->cell(kPlace, k) = q;
+          *to[d]->cell(kSpeed, k) = v;
+        });
+    // The places behind the last partial, as BlockPartials::still_the_rest() does.
+    for (BlockOwnString* const own : to)
+      for (int k = own->partials_; k < own->chunks_ * kBlockLanes; ++k)
+        *own->cell(kPlace, k) = *own->cell(kSpeed, k) = 0.0;
+  }
+  /// give() for D strings of one shape, none of them at rest.
+  template <int Width, std::size_t D>
+  static void give_all(const std::array<const BlockOwnString*, D>& from,
+                       const std::array<BlockPartials*, D>& to,
+                       const std::array<double, D>& speed) noexcept BDSM_NONBLOCKING {
+    std::array<double, D> end;
+    for (std::size_t d = 0; d < D; ++d) end[d] = from[d]->weight_ * speed[d];
+    from[0]->shape_->template to_free<Width>(
+        [&from](std::size_t d, int k) noexcept BDSM_NONBLOCKING { return *from[d]->cell(kPlace, k); },
+        [&from](std::size_t d, int k) noexcept BDSM_NONBLOCKING { return *from[d]->cell(kSpeed, k); }, end,
+        to);
+  }
   /// Every place of the table at rest, those behind the last partial too.
   void rest() noexcept BDSM_NONBLOCKING {
     for (int k = 0; k < chunks_ * kBlockLanes; ++k) *cell(kPlace, k) = *cell(kSpeed, k) = 0.0;

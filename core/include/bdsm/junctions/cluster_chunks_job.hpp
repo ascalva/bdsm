@@ -53,9 +53,9 @@
 // in are all known, one phase later (open_ahead).
 //
 // Units of about one length. A chunk is 48 rows. The strings are visited some kUnitPartials partials at a
-// time, neighbours together: one string to a unit would be 472 claims. Who tries which unit first is dealt
-// out by cost, chunks and strings of one key as far as possible to the same thread in every sample, so that
-// their numbers stay in its cache.
+// time, neighbours together, and a string's two directions in one visit (cluster_blocks.hpp, "Twins"): one
+// visit to a unit would be 236 claims. Who tries which unit first is dealt out by cost, chunks and strings of
+// one key as far as possible to the same thread in every sample, so that their numbers stay in its cache.
 //
 // What it costs (the piano's 236 strings on the live board of record, four threads for the strings and four
 // for the board, us a sample, Apple M2 Pro beside other programs, 2026-12-25): the visits 2.6 with the pedal
@@ -113,14 +113,14 @@ class ClusterChunksJob {
   }
 
   /// The plan for `blocks`, which is ready(). not_ready if it is not; invalid_argument for a body with more
-  /// chunks and pieces than kMostUnits; out_of_memory for an arena too small.
+  /// chunks and pieces of its later sums than kMostUnits; out_of_memory for an arena too small.
   Status init(Arena& arena, Blocks& blocks, int participants) noexcept {
     plan_.reset();
     if (!blocks.ready()) return Status::not_ready;
     blocks_ = &blocks;
     chunks_ = blocks.body_->chunks(), sums_ = blocks.body_->later_pieces();
     if (chunks_ + sums_ > kMostUnits) return Status::invalid_argument;
-    // The units' rows are only their numbers: what a unit writes is its pieces' or its chunk's.
+    // The units' rows are only their numbers: what a unit writes is its visits' or its chunk's.
     const std::span<rt::UnitSpec> units = arena.alloc<rt::UnitSpec>(kMostUnits);
     first_ = arena.alloc<int>(kMostUnits + 1);
     if (arena.failed()) return Status::out_of_memory;
@@ -209,11 +209,11 @@ class ClusterChunksJob {
   // The units
   // =========================================================================================================
 
-  /// Some neighbouring pieces of strings: the last block into them, the next one's heads
+  /// Some visits, neighbours: the last block into their strings, the next one's heads
   /// (ClusterBlocks::visit).
   static void visit(void* ctx, std::uint32_t u, int /*participant*/) noexcept BDSM_NONBLOCKING {
     const auto& job = *static_cast<ClusterChunksJob*>(ctx);
-    for (int p = job.first_[u]; p < job.first_[u + 1]; ++p) job.blocks_->visit(p);
+    for (int v = job.first_[u]; v < job.first_[u + 1]; ++v) job.blocks_->visit(v);
   }
   /// A chunk's end of the sample that has been solved, and its beginning of the next one; or, from chunks_
   /// on, a piece of what the solution does in the next sample.
@@ -297,25 +297,19 @@ class ClusterChunksJob {
   // Which unit is how long, and whose
   // =========================================================================================================
 
-  /// What a visit to piece p costs, in partials: a string costs some 20 of them besides its own.
-  [[nodiscard]] double cost_of_piece(int p) const noexcept {
-    double c = 0.0;
-    for (const auto& m : blocks_->in_piece(p)) c += m.own->bank().modes() + 20.0;
-    return c;
-  }
-  /// The visits' units: neighbouring pieces until they have kUnitPartials partials together, or as many more
-  /// as leave no more than kMostUnits units. first_ has each unit's first piece, and the end.
+  /// The visits' units: neighbouring visits until they have kUnitPartials partials together, or as many more
+  /// as leave no more than kMostUnits units. first_ has each unit's first visit, and the end.
   void cut_visits() noexcept {
-    const int pieces = blocks_->pieces_;
+    const int visits = blocks_->visits_;
     double all = 0.0, in = 0.0;
-    for (int p = 0; p < pieces; ++p) all += cost_of_piece(p);
+    for (int v = 0; v < visits; ++v) all += blocks_->cost_of_visit(v);
     const double full = std::max(static_cast<double>(kUnitPartials), 2.0 * all / kMostUnits);
     visits_ = 0;
     first_[0] = 0;
-    for (int p = 0; p < pieces; ++p) {
-      in += cost_of_piece(p);
-      if (in < full && p + 1 < pieces) continue;
-      first_[at(++visits_)] = p + 1;
+    for (int v = 0; v < visits; ++v) {
+      in += blocks_->cost_of_visit(v);
+      if (in < full && v + 1 < visits) continue;
+      first_[at(++visits_)] = v + 1;
       in = 0.0;
     }
   }
@@ -330,7 +324,7 @@ class ClusterChunksJob {
     if (arena.failed()) return Status::out_of_memory;
     for (int u = 0; u < visits_; ++u) {
       d.cost[at(u)] = 0.0;
-      for (int p = first_[at(u)]; p < first_[at(u + 1)]; ++p) d.cost[at(u)] += cost_of_piece(p);
+      for (int v = first_[at(u)]; v < first_[at(u + 1)]; ++v) d.cost[at(u)] += blocks_->cost_of_visit(v);
     }
     if (const Status s = deal(d, kVisits, visits_, participants, false); s != Status::ok) return s;
     // The other phases' units in nanoseconds, as measured for the board of record (the overview). For another
@@ -391,7 +385,7 @@ class ClusterChunksJob {
   using HookFn = void (*)(void* hooks, int sample) noexcept BDSM_NONBLOCKING;
   Blocks* blocks_ = nullptr;  ///< what it carries on
   rt::JobPlan plan_;
-  std::span<int> first_;  ///< per unit of the visits its first piece, and the end of the last
+  std::span<int> first_;  ///< per unit of the visits its first visit, and the end of the last
   int visits_ = 0;        ///< how many of these units
   int chunks_ = 0;        ///< the body's chunks
   int sums_ = 0;          ///< the pieces of its later sums
