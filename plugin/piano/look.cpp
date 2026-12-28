@@ -19,10 +19,10 @@ namespace {
 using Inks = std::array<juce::uint32, kInks>;
 /// Light lines on blue.
 constexpr Inks kBlueprint{0xff0f2b46, 0xffdbe9f6, 0xff8db0cf, 0xff3a6189, 0xff153453,
-                          0xffeef5fb, 0xffa9c4dc, 0xffff9a8a, 0xff4fd8c8};
+                          0xffeef5fb, 0xffa9c4dc, 0xffff9a8a, 0xff4fd8c8, 0xffffe27a};
 /// Dark ink on paper.
 constexpr Inks kPaper{0xfff7f3e9, 0xff1c2733, 0xff66727d, 0xffb9b3a2, 0xffece7d9,
-                      0xff141c25, 0xff525e69, 0xff1d5fae, 0xff567200};
+                      0xff141c25, 0xff525e69, 0xff1d5fae, 0xff567200, 0xffb02a1a};
 
 constexpr float kControl = 12.0F;  ///< the letters on a control [points]
 constexpr float kThin = 1.0F;      ///< a frame's line [px]

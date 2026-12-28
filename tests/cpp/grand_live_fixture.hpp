@@ -20,6 +20,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "bdsm/assemblies/bridge_pull.hpp"
 #include "bdsm/assemblies/live_ahead.hpp"
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/assemblies/piano.hpp"
@@ -110,12 +111,14 @@ inline std::vector<bdsm::TimedMidi> messages(const std::vector<Timed>& score) {
 /// The live piano with nothing around it, as GrandPiano describes it, on the board in `file`.
 struct Alone {
   explicit Alone(const std::vector<std::byte>& file) : spec(few_keys(kFs)) {
-    spec.high_band = spec.fdn = spec.own_partials = false;
+    spec.high_band = spec.fdn = false;
     spec.board_ahead = GrandPiano::kBlocksAhead, spec.board_participants = 1;
     spec.mic_gain_per_pa *= GrandPiano::kLiveLevel;
     REQUIRE(table.open(file) == bdsm::Status::ok);
     of_board = std::make_unique<bdsm::HeapArena>(bdsm::LiveBoard::required_bytes(table));
     REQUIRE(live.init(*of_board, table, kFs) == bdsm::Status::ok);
+    bdsm::BridgePull pull;
+    REQUIRE(bdsm::tune_on_board(spec, live, pull) == bdsm::Status::ok);
     bdsm::HeapArena of_strings(bdsm::PianoStringTable::required_bytes(spec));
     bdsm::PianoStringTable strings;
     REQUIRE(bdsm::make_piano_strings(spec, of_strings, strings) == bdsm::Status::ok);

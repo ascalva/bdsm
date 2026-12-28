@@ -103,8 +103,9 @@ TEST_CASE("GrandPiano, live: the live piano's own samples", "[grand_piano][live]
 }
 
 // Claim: the board is chosen at a prepare: another table, or none, is another piano from the next one on and
-// not before; a prepare for the same board and rate keeps the piano. A table that is none, or one that has no
-// place for some string, is refused, and the instrument is silent until a prepare succeeds. Method: the
+// not before; a prepare for the same board, rate and dampers keeps the piano, and one for stronger dampers
+// builds another, since theirs are the partials of its damped strings. A table that is none, or one that has
+// no place for some string, is refused, and the instrument is silent until a prepare succeeds. Method: the
 // samples of each piano against a new instrument's, and how many descriptions were asked for.
 TEST_CASE("GrandPiano, live: the board changes at a prepare", "[grand_piano][live]") {
   GrandPiano plain(&few_keys);
@@ -125,11 +126,12 @@ TEST_CASE("GrandPiano, live: the board changes at a prepare", "[grand_piano][liv
   REQUIRE(grand.prepare(kFs, 512) == Status::ok);
   check_same(render(grand), live);
   REQUIRE(grand.prepare(kFs, 128) == Status::ok);
-  grand.use_dampers(2.0F);  // on this board they are computed, whatever their strength
-  REQUIRE(grand.prepare(kFs, 128) == Status::ok);
   CHECK(g_described == 2);  // kept
-  grand.use_dampers(1.0F);
   check_same(render(grand), live);
+  grand.use_dampers(2.0F);
+  REQUIRE(grand.prepare(kFs, 128) == Status::ok);
+  CHECK((g_described == 3 && grand.live_piano()->spec().own_partials_strength == 2.0));
+  grand.use_dampers(1.0F);
   grand.use_live_board(other_file);
   REQUIRE(grand.prepare(kFs, 512) == Status::ok);
   check_same(render(grand), other);

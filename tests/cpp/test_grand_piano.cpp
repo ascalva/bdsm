@@ -562,12 +562,15 @@ TEST_CASE("GrandPiano: built for the dampers it is to have", "[grand_piano][B31]
 
 // Claim: a host may prepare the instrument on a small thread of its own: 512 KB of stack, what macOS gives a
 // thread unless more is asked for, hold the building of the whole piano, whose description alone is a value
-// of 47 KB. Method: such a thread prepares it; a stack that ran over would end the test here. (It takes
-// 205 KB in an optimized build with Apple's clang, 2026-12-25; a slow build's frames are larger, so it is
-// left out.)
+// of 69 KB, and its tuning. Method: such a thread prepares it; a stack that ran over would end the test here.
+// (It takes 205 KB in an optimized build with Apple's clang, 2026-12-25; a slow build's frames are larger, so
+// it is left out.)
 TEST_CASE("GrandPiano: a small thread can prepare it", "[grand_piano][B31]") {
   if (kSlow > 1.0) SKIP("a sanitizer or a debug build: its frames say nothing about a host's");
+  bdsm::PianoTuning tuning;
+  REQUIRE(bdsm::key_pitches(bdsm::ReferenceTuning{}, tuning.pitches) == Status::ok);
   GrandPiano grand;
+  grand.use_tuning(&tuning);
   pthread_attr_t attributes;
   REQUIRE(pthread_attr_init(&attributes) == 0);
   REQUIRE(pthread_attr_setstacksize(&attributes, 512U * 1024U) == 0);
@@ -682,6 +685,29 @@ TEST_CASE("GrandPiano: it sleeps by the largest levels", "[grand_piano]") {
   INFO("the loudest sample it left out: " << 20.0 * std::log10(static_cast<double>(loudest)) << " dB");
   CHECK(loudest < 0.01F);  // -40 dB
   CHECK(loudest > 0.0F);   // there was something
+}
+
+// Claim: the facade passes on what its piano says of a key's partials, and says that there is nothing while
+// it has no piano and while the piano sleeps. Method: asked before a prepare, before the first note and after
+// one, beside the piano itself.
+TEST_CASE("GrandPiano: what each partial holds", "[grand_piano]") {
+  constexpr int kC4 = 60 - PianoSpec::kLowestNote;
+  std::array<double, 96> said{}, own{};
+  const auto nothing = [&said](const GrandPiano& grand) {
+    said.fill(1.0);
+    return grand.partial_energies(kC4, said) == 0 &&
+           std::all_of(said.begin(), said.end(), [](double e) { return e == 0.0; });
+  };
+  CHECK(nothing(GrandPiano(&few_keys)));
+  const auto grand = small_grand();
+  (void)render(*grand, {}, silence(static_cast<std::uint64_t>(kFs)));
+  REQUIRE(grand->piano()->asleep());
+  CHECK(nothing(*grand));
+  (void)render(*grand, {note_on(0, 60, 90)}, silence(1000));
+  const int partials = grand->partial_energies(kC4, said);
+  CHECK(partials >= bdsm::string_mode_count(grand->piano()->spec().keys[kC4].key.strings[0], kFs));
+  CHECK(partials == grand->piano()->partial_energies(kC4, own));
+  CHECK((said == own && said[0] > 0.0));
 }
 
 // ===========================================================================================================

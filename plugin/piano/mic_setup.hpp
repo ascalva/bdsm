@@ -21,10 +21,13 @@
 //            "kind": "small omni",          or another of kMicKindNames
 //            "pressure": 1.0,               for the kind "ideal": 1 an omni, 0.5 a cardioid, 0 a figure-8
 //            "even": true,                  made as loud as a microphone one meter away
-//            "on": true, "flipped": false, "solo": false},
+//            "on": true, "flipped": false, "solo": false,
+//            "outputs": ["main", "3-4"]},   where it goes, by kMicOutputNames; none: []
 //     "a2": ..., "b1": ..., "b2": ...}
 //
-// Level, pan, trim and mute are parameters, and stand in "params" with the others.
+// Level, pan, trim and mute are parameters, and stand in "params" with the others. A project from before
+// there were outputs says nothing of them, and has the usual ones: everything in the mix, and each pair on an
+// output of its own.
 
 #include <array>
 #include <cstddef>
@@ -48,6 +51,10 @@ inline constexpr std::array<std::string_view, engine::kMicTravels> kMicTravelNam
 inline constexpr std::array<std::string_view, engine::MicRig::kMics> kMicNames{"a1", "a2", "b1", "b2"};
 /// And as the window does, on the microphones themselves: the pair's letter, then left or right.
 inline constexpr std::array<const char*, engine::MicRig::kMics> kMicSigns{"AL", "AR", "BL", "BR"};
+/// The outputs that a microphone may go to, in MicStand::to's order: the mix, then the channels of the others
+/// as a host counts them.
+inline constexpr std::array<std::string_view, engine::kMicOutputs> kMicOutputNames{"main", "3-4", "5-6",
+                                                                                   "7-8", "9-10"};
 
 /// The microphones of a project.
 struct MicSetup {

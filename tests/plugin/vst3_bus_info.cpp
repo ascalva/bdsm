@@ -2,7 +2,9 @@
 // point and the VST3 SDK's interfaces, with no JUCE, and checks the audio buses the component
 // declares. Input bus 0 is the stereo sidechain: an auxiliary bus (kAux, the SDK's sidechain
 // type; kMain would make it the instrument's main input), off until the host turns it on.
-// Output bus 0 is the main stereo output, on. Exit status 0 when all of that holds.
+// Output bus 0 is the main stereo output, on; the four behind it, which have the microphones by
+// themselves, are stereo and off. They are of the type kMain as well: an instrument's outputs all
+// are, for hosts that look for no others. Exit status 0 when all of that holds.
 //
 //   vst3_bus_info <bundle.vst3> <its binary>     (macOS: the binary is in Contents/MacOS)
 #include <CoreFoundation/CoreFoundation.h>
@@ -40,7 +42,7 @@ void check_buses(vst::IComponent& component) {
   vst::BusInfo in{};
   vst::BusInfo out{};
   expect(component.getBusCount(vst::kAudio, vst::kInput) == 1, "one audio input bus");
-  expect(component.getBusCount(vst::kAudio, vst::kOutput) == 1, "one audio output bus");
+  expect(component.getBusCount(vst::kAudio, vst::kOutput) == 5, "five audio output buses");
   expect(component.getBusInfo(vst::kAudio, vst::kInput, 0, in) == Steinberg::kResultOk, "input bus 0 info");
   expect(component.getBusInfo(vst::kAudio, vst::kOutput, 0, out) == Steinberg::kResultOk,
          "output bus 0 info");
@@ -53,6 +55,17 @@ void check_buses(vst::IComponent& component) {
   expect((in.flags & vst::BusInfo::kDefaultActive) == 0, "input bus 0 is off by default");
   expect(out.busType == vst::kMain && out.channelCount == 2, "output bus 0 is the main stereo output");
   expect((out.flags & vst::BusInfo::kDefaultActive) != 0, "output bus 0 is on by default");
+  for (Steinberg::int32 bus = 1; bus < 5; ++bus) {
+    vst::BusInfo further{};
+    expect(component.getBusInfo(vst::kAudio, vst::kOutput, bus, further) == Steinberg::kResultOk,
+           "a further output's info");
+    std::printf("output bus %d: '%s', %d channels, busType %d, flags 0x%x\n", static_cast<int>(bus),
+                name_of(further).c_str(), further.channelCount, further.busType, further.flags);
+    const std::string name = "Output " + std::to_string(2 * bus + 1) + "-" + std::to_string(2 * bus + 2);
+    expect(name_of(further) == name && further.channelCount == 2, "it is stereo, named by its channels");
+    expect(further.busType == vst::kMain && (further.flags & vst::BusInfo::kDefaultActive) == 0,
+           "it is an output of the instrument's, and off by default");
+  }
 }
 
 }  // namespace
