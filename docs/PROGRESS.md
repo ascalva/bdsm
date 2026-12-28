@@ -232,6 +232,15 @@ of the plug-in's passed, and 1,718 of Python's, with 5 skipped. New are three ca
 that never sleeps, and its wake between two control ticks, with the bits of a wake by a note; through a prepare and a change of the piano; on two groups of threads,
 with the bits of one; and what the plug-in asks for, with and without a transport.
 
+**Two tests of the entries below, for a machine whose cores come and go.** GitHub's Mac ran the plug-in's new tests today for the first time, on three virtual cores
+that others use as well, and turned two red. Both were the tests' faults. Here a small program that suspends single threads for some milliseconds, as such a machine
+does, makes the old forms fail in the same lines, and the new ones pass beside it.
+- *"A late block reads no key"* looked for a flood of messages that makes a block late, and was content too early when three blocks in a row had been held up. It now
+  plays blocks of one sample that take thirty times as long as they last.
+- *"A host that calls nothing for a while"* wanted ten rounds in a row in which two instances had all their threads at once. When a worker comes late, the pool sends
+  its workers away for a while, and if it happens again soon for twice as long; so on such a machine the ten never came. Now each instance shows it by itself, and one
+  that has had such a trouble by one block. New in it: a pause of the host is not taken for lateness.
+
 ### What every string does, to look at; four more stereo outputs; and playing without the pedal (ADR-0007, note in section 6; ADR-0017) — PR #138
 
 The third part of the pull request that brings the tunings (the next entry).
