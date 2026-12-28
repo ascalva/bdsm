@@ -65,6 +65,11 @@
 // tail settles by itself when settle was not called. set_strength between a block's settle and its tail
 // leaves that block's pulls as they are: it is finished with the strength it began with.
 //
+// G, E and h depend on the string's numbers and on c, not on its motion. A piano's string has the same
+// numbers in both directions of its motion, and one damper for the two. So one direction can work them out
+// and the other one take them over (set_strength_as), as the strings on a live board do while a damper moves
+// (cluster_blocks.hpp, "Twins").
+//
 // What it costs. Per partial and sample some 12 operations at one small step a sample and 20 at two, for a
 // felt of two points, against 5 for a free string (block_touch.hpp); and per string and block of 16 samples
 // 1,500 and 4,000 multiply-adds for the short sums. The tables take 192 bytes a partial, 72 more for the
@@ -213,6 +218,23 @@ class BlockDampedString : public BlockPartials {
       close<2>();
     else
       close<1>();
+    return Status::ok;
+  }
+  /// set_strength(like.strength()) for a string that is the same as `like` to the last bit: the same
+  /// touch_source(), the same weight on its row. That is the caller's to know. It takes over what `like` has
+  /// worked out, so the bits are those of set_strength(), for a small part of its price: a copy.
+  ///
+  /// invalid_argument, changing nothing, for a `like` that is not built or has other sizes; not_ready as
+  /// set_strength() says it. `like` may have a block open. Audio thread, at a control tick.
+  Status set_strength_as(const BlockDampedString& like) noexcept BDSM_NONBLOCKING {
+    if (!like.built_ || like.partials_ != partials_ || like.steps_ != steps_ || like.points_ != points_)
+      return Status::invalid_argument;
+    if (!built_ || phase_ == Phase::open) return Status::not_ready;
+    strength_ = like.strength_;
+    gain_ = like.gain_;
+    std::copy_n(like.gives_.data.data(), gives_.data.size(), gives_.data.data());
+    std::copy_n(like.back_.data.data(), back_.data.size(), back_.data.data());
+    answers_ = like.answers_;
     return Status::ok;
   }
   /// The felt's coefficient c [kg/s], as set.

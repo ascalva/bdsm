@@ -147,6 +147,10 @@ class Engine {
   static constexpr int kMaxEventsPerBlock = 1024;
   /// The highest sample rate prepare() takes.
   static constexpr double kMaxSampleRateHz = 768000.0;
+  /// Whether prepare() takes this one: above 0, no higher than that, and a number.
+  [[nodiscard]] static constexpr bool takes_rate(double sample_rate_hz) noexcept {
+    return sample_rate_hz > 0.0 && sample_rate_hz <= kMaxSampleRateHz;
+  }
 
   /// How set_participants() means its count.
   enum class Count : std::uint8_t {
@@ -172,9 +176,9 @@ class Engine {
   /// Off the audio thread, never concurrently with process(). Rebuilds for this rate, resets the playing
   /// state, the sample count and the limiter's statistics, drops queued MIDI, and keeps the parameter values
   /// (queued changes included), the limiter's knee and ceiling, and set_participants()'s choice.
-  /// sample_rate_hz must be finite and in (0, kMaxSampleRateHz]; max_block (the largest n a process() call
-  /// is expected to take; any n still works) >= 0: invalid_argument otherwise. On failure the engine renders
-  /// silence until a prepare() succeeds.
+  /// takes_rate(sample_rate_hz) must hold, and max_block (the largest n a process() call is expected to
+  /// take; any n still works) be >= 0: invalid_argument otherwise, and the instrument stays as it is, with
+  /// everything that it reads. On any failure the engine renders silence until a prepare() succeeds.
   ///
   /// `executor`: whose workers may share the instrument's work, null for none (serial). The instrument sizes
   /// its jobs for executor->max_participants() here, and waits until no worker of the executor before is
@@ -189,6 +193,12 @@ class Engine {
   /// How many workers of a second group the instrument has work for, as the next prepare() will build it; 0:
   /// none. A front end asks before that prepare().
   [[nodiscard]] virtual int threads_ahead() const noexcept { return 0; }
+  /// The fewest participants of a block with which the instrument can keep up with a live host, as the next
+  /// prepare() will build it, on a machine that can play it at all; 1: the calling thread alone. A front end
+  /// that gives a block fewer threads for a while, because a worker was held up, goes no lower: an instrument
+  /// that needs its threads would be late in every block then, and not only in the one. Asked before that
+  /// prepare() too.
+  [[nodiscard]] virtual int threads_needed() const noexcept { return 1; }
   /// The last prepare() succeeded.
   [[nodiscard]] bool prepared() const noexcept { return prepared_; }
   /// The sample rate of the last prepare() whose arguments were accepted; 0 before the first.
