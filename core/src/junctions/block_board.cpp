@@ -835,6 +835,8 @@ void BlockBoard::from_spectrum(const double* spectrum, double* points) const noe
 
 /// One frequency, all points: the pushes are laid side by side, multiplied, and laid back group by group.
 void BlockBoard::solve(int bin) noexcept BDSM_NONBLOCKING {
+  // A board with a table has points, so this never happens. It lets the compiler see that x is filled.
+  if (eights_ < 1) return;
   alignas(kCacheLine) double x[2][LoopTable::kMostPoints];
   alignas(kCacheLine) double y[2][LoopTable::kMostPoints];
   for (int e = 0; e < eights_; ++e) {
