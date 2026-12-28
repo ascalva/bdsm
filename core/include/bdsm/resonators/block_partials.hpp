@@ -154,6 +154,7 @@ class BlockPartials {
       walk_q_[i] = position(n);
       walk_v_[i] = velocity(n);
     }
+    walked_ = 0;
   }
   /// Partial n's place where the walk is [m].
   [[nodiscard]] double walk_position(int n) const noexcept BDSM_NONBLOCKING {
@@ -305,6 +306,7 @@ class BlockPartials {
   BlockSource source_;        ///< the bank's numbers, and the string's place in the sample
   std::span<double> walk_q_;  ///< the walk's state: places [m]
   std::span<double> walk_v_;  ///< and speeds [m/s]
+  int walked_ = 0;            ///< samples it has taken, where a kind of string counts them
   double m_bb_ = 0.0;         ///< the end's mass M_bb [kg]
   double k_bb_ = 0.0;         ///< the end's stiffness K_bb [N/m]
   double schur_ = 0.0;        ///< S, the mass that the partials leave at the end [kg]
@@ -315,23 +317,26 @@ class BlockPartials {
   bool built_ = false;        ///< build() has succeeded
 };
 
-/// One sample of a string's walk: the terms of its balance H+ - H = T reaction end_speed - dissipated - felt.
+/// One sample of a string's walk: the terms of its balance
+/// H+ - H = T reaction end_speed - dissipated - felt + struck.
 struct BlockWalk {
   double dissipated = 0.0;  ///< the partials' loss, >= 0 [J]
-  double felt = 0.0;        ///< what a damper on the string took, >= 0 [J]
+  double felt = 0.0;        ///< what a damper took, >= 0 if its pulls are the felt's own [J]
   double reaction = 0.0;    ///< Rbar, the force of the bridge on the string's end [N]
   double end_speed = 0.0;   ///< vbar_b, the mean speed of the string's end [m/s]
+  double struck = 0.0;      ///< what a hammer's felt did on the string; 0 where there is none [J]
 };
 
 /// One block of a string taken sample by sample: what the balance needs, per sample
-/// (BlockString::audited_tail, BlockDampedString::audited_tail).
+/// (BlockString::audited_tail, BlockDampedString::audited_tail, SpineString::audited_close).
 template <int B>
 struct BlockAudit {
   std::array<double, B + 1> energy{};  ///< H at the block's start and after each sample [J]
   std::array<double, B> dissipated{};  ///< D, the partials' loss in each sample, >= 0 [J]
-  std::array<double, B> felt{};        ///< what a damper on the string took in each sample, >= 0 [J]
+  std::array<double, B> felt{};        ///< what a damper took in each sample: BlockWalk::felt [J]
   std::array<double, B> reaction{};    ///< Rbar, the force of the bridge on the string's end [N]
   std::array<double, B> end_speed{};   ///< vbar_b, the mean speed of the string's end [m/s]
+  std::array<double, B> struck{};      ///< what a hammer's felt did on it: BlockWalk::struck [J]
   /// How far the state taken sample by sample lies from the tail's at the block's end: the square root of the
   /// energy of the difference over the energy of the partials (0 if they are at rest).
   double apart = 0.0;

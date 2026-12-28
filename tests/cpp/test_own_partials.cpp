@@ -78,6 +78,7 @@ using blockrig::largest;
 using blockrig::Sixteen;
 using blockrig::state_error;
 using blockrig::strike;
+using blockrig::ThirtyTwo;
 
 constexpr double kT = 1.0 / kFs;
 
@@ -194,7 +195,7 @@ const std::vector<Which> kStrings = {{21, 2, 0}, {21, 1, 0}, {28, 2, 0}, {33, 2,
 // creep; 24 blocks from a struck state over a moving bridge; the push of every sample and the state at every
 // block's end against the step in 32 digits.
 TEMPLATE_TEST_CASE("own partials: a block is the string's own small steps", "[blocks][damper]", Eight,
-                   Sixteen) {
+                   Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(5);
   Errors worst;
@@ -346,11 +347,13 @@ TEST_CASE("own partials: a felt that lies in the nodes of some partials", "[bloc
 // Claim (ADR-0017's LV1 and LV7, on single strings): by its own partials a string is no further from the
 // exact step than the engine's own string under its dashpot, over 1 ms, 20 ms and a tenth of a second, at a
 // quarter of the damper's strength, at it and at four times it; also if it changes its coordinates to and fro
-// a hundred times on the way. Method: strings at the host's rate, whose CBString runs by itself over the same
-// bridge; the errors of the pushes and of the last state, each against 32 digits, and the mean of their
-// ratios. (Strings in small steps: the whole piano's gate.)
-TEST_CASE("own partials: nearer to the exact step than the engine's string", "[blocks][gate]") {
-  constexpr int B = 16;
+// a hundred times on the way or more. Method: strings at the host's rate, whose CBString runs by itself over
+// the same bridge; the errors of the pushes and of the last state, each against 32 digits, and the mean of
+// their ratios. (Strings in small steps: the whole piano's gate.)
+TEMPLATE_TEST_CASE("own partials: nearer to the exact step than the engine's string", "[blocks][gate]",
+                   Sixteen, ThirtyTwo) {
+  constexpr int B = TestType::B;
+  constexpr int kShort = B == 32 ? 64 : 48;  // whole blocks, some 1 ms
   /// So many samples, starts and strengths of the damper, and after how many blocks it goes to and fro (0:
   /// never).
   struct Runs {
@@ -359,9 +362,10 @@ TEST_CASE("own partials: nearer to the exact step than the engine's string", "[b
     int change;
   };
   const std::vector<Runs> all =
-      kFull ? std::vector<Runs>{{48, 40, 1.0, 0},   {48, 40, 0.25, 0}, {48, 40, 4.0, 0},  {960, 40, 1.0, 0},
-                                {960, 16, 0.25, 0}, {960, 16, 4.0, 0}, {4800, 8, 1.0, 0}, {4800, 8, 1.0, 3}}
-            : std::vector<Runs>{{48, 4, 1.0, 0}, {960, 2, 1.0, 1}};
+      kFull ? std::vector<Runs>{{kShort, 40, 1.0, 0}, {kShort, 40, 0.25, 0}, {kShort, 40, 4.0, 0},
+                                {960, 40, 1.0, 0},    {960, 16, 0.25, 0},    {960, 16, 4.0, 0},
+                                {4800, 8, 1.0, 0},    {4800, 8, 1.0, 48 / B}}
+            : std::vector<Runs>{{kShort, 4, 1.0, 0}, {960, 2, 1.0, 1}};
   std::mt19937_64 rng(11);
   for (const Runs& runs : all) {
     double push_ratio = 0.0, state_ratio = 0.0;
@@ -414,13 +418,12 @@ TEST_CASE("own partials: nearer to the exact step than the engine's string", "[b
     }
     push_ratio /= runs.starts, state_ratio /= runs.starts;
     std::printf(
-        "[blocks] own partials, %d samples, %d starts, strength %g, to and fro %d times: error over the "
-        "engine's "
-        "%.2f in the pushes, %.2f in the state\n",
-        runs.samples, runs.starts, runs.strength, changes, push_ratio, state_ratio);
+        "[blocks] own partials, B = %d, %d samples, %d starts, strength %g, to and fro %d times: error over "
+        "the engine's %.2f in the pushes, %.2f in the state\n",
+        B, runs.samples, runs.starts, runs.strength, changes, push_ratio, state_ratio);
     CHECK(push_ratio <= 1.1);
     CHECK(state_ratio <= 1.1);
-    CHECK((runs.change == 0 || !kFull || changes == 100));
+    CHECK((runs.change == 0 || !kFull || changes >= 100));
   }
 }
 
