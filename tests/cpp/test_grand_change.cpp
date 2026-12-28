@@ -279,7 +279,7 @@ TEST_CASE("GrandPiano: tuned as it is told to be", "[grand_piano][tuning]") {
 // others play. Method: the whole piano in many equal steps to the octave, by which A0 goes up by three
 // octaves and more, and a key in the middle that is struck.
 TEST_CASE("GrandPiano: a scale that pulls the strings far", "[grand_piano][tuning]") {
-  for (const auto [steps, fs] : {std::pair(53, 44100.0), {72, 48000.0}}) {
+  for (const auto& [steps, fs] : {std::pair(53, 44100.0), {72, 48000.0}}) {
     INFO(steps << " steps to the octave at " << fs << " Hz");
     PianoTuning tuning;
     for (int note = 0; note < bdsm::KeyPitches::kKeys; ++note)
