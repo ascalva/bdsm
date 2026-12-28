@@ -88,6 +88,10 @@ struct ParamSpec {
   int version = 1;           ///< the plugin version that first exposed it; 0: reserved, not exposed
   // NOLINTNEXTLINE(readability-redundant-member-init): makes the field optional (above)
   std::span<const std::string_view> choices = {};  ///< choice: labels, value = index
+  /// It decides what the instrument is built from (the soundboard), so a change of it needs a new prepare():
+  /// a front end saves it with the project like any other, doesn't offer it for automation, and prepares the
+  /// instrument again when it has changed. Engine::set_param alone changes nothing that is heard.
+  bool plan_time = false;
 };
 
 // ===========================================================================================================
