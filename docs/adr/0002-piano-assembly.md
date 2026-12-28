@@ -240,6 +240,16 @@ the next event. Measured on the 88-key piano, no string could sleep under 3.5's 
 anything was played, so sleep per string (3.3 to 3.9) would save nothing more. It stays here as
 a design that is not built.
 
+**Built 2026-12-28:** a front end that plays live may keep the piano awake after it could have
+fallen asleep, for a time or for ever (`Piano::linger_for`). A wake is little work, but on the
+live soundboard (ADR-0012, section 8) it falls into the one buffer that also has the first note,
+and macOS starts threads that have been idle for seconds on its slow cores. That buffer came late
+after most rests, and a smaller load on the threads meanwhile was not enough at 128 samples.
+So the plug-in keeps the piano on that board awake while the host's transport runs, and for two
+minutes of silence when it stands; one that sleeps when the transport starts wakes at the end of
+that buffer, which it has left empty. A render does not ask for it. What the piano goes on
+computing is what sleep would have left out, below -110 dBFS.
+
 ### 3.2 The absolute frame
 
 Write $\psi = \sum_n c_n\phi_n + r(x)$ with $c_n = M_{qb,n}/m_n$ and $\int\mu\,r\,\phi_n = 0$.
