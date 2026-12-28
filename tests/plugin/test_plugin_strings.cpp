@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -544,28 +543,27 @@ TEST_CASE("strings: a few keys after each block", "[grand][window]") {
 }
 
 // Claim: after a block whose time is gone no key is read if somebody waits for it, and in a render they are.
-// Method: a flood of controller messages, doubled until the quickest of three blocks with it takes three
-// times what it plays; ten of these after a look, and then one more with the host rendering.
+// Method: blocks that are late on every machine, however quick or busy: of one sample, which plays 21 us,
+// with a flood of controller messages that takes thirty times as long (M2 Pro). Four hundred of these
+// after a look, and then one more with the host rendering. (The first form of this test looked for a flood
+// that makes a block of 128 samples late. Where other programs held up three blocks in a row it was content
+// with too small a one: seen on one of GitHub's Macs, 28 December 2026.)
 TEST_CASE("strings: a late block reads no key", "[grand][window]") {
   Chord piano(false);
+  juce::AudioBuffer<float> sample(2, 1);
   juce::MidiBuffer flood;
   flood.addEvent(juce::MidiMessage::controllerEvent(1, 3, 0), 0);
-  const auto quickest_s = [&] {
-    double s = 1.0;
-    for (int i = 0; i < 3; ++i) {
-      const auto begin = std::chrono::steady_clock::now();
-      piano.play(flood);
-      s = std::min(s, std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
-    }
-    return s;
+  for (int i = 0; i < 15; ++i) flood.data.addArray(juce::Array<juce::uint8>(flood.data));  // 32,768
+  const auto play = [&] {
+    juce::MidiBuffer midi = flood;
+    piano.grand->processBlock(sample, midi);
   };
-  while (quickest_s() < 3.0 * 128 / kRate) flood.data.addArray(juce::Array<juce::uint8>(flood.data));
   CHECK(piano.lit() == 0);  // the first look
-  for (int i = 0; i < 10; ++i) piano.play(flood);
+  for (int i = 0; i < 400; ++i) play();
   CHECK(piano.lit() == 0);
   piano.grand->setNonRealtime(true);
-  piano.play(flood);
-  CHECK(piano.lit() == 38);  // eleven blocks' worth
+  play();
+  CHECK(piano.lit() == 11);  // 401 blocks' worth: 88 keys fifteen times a second
 }
 
 // Claim: with the sheet open, the map shows of a piano that is played exactly what the engine says each
