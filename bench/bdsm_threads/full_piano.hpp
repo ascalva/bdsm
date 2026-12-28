@@ -168,6 +168,7 @@ class FullPianoLoad {
     plan.piano.piano = spec_.get();
     plan.piano.table = &strings;
     plan.piano.mics = places_;
+    plan.piano.case_spare = bdsm::CaseAhead::kUsualSpare;
     plan.piano.rounds.asks = asks;
     plan.max_participants = kMostThreads;
     ready_ = player_->init(plan, board_, microphones_->ears()) == bdsm::Status::ok;
