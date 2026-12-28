@@ -212,7 +212,7 @@ struct Played {
     plan.rounds.asks = asks;
     REQUIRE(piano.init(plan, board, ears) == Status::ok);
     speed.assign(at(board.rows().count()), 0.0);
-    place = speed;
+    place.assign(speed.size(), 0.0);
   }
   /// The next block with these messages, and its books.
   void block(const Score& score) {
