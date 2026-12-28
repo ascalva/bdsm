@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/assemblies/bridge_key.hpp"
 #include "bdsm/assemblies/key_chord.hpp"
@@ -505,26 +506,28 @@ TEST_CASE("Sub-stepping: the contact pulse matches the single rate at K fs", "[s
   }
 }
 
-// The selection table's rule (ADR-0002 6.7, 9.4 "Selection"): at every table rate and tolerance,
-// each key's K is the least whose stored e(K) is within e_tol (or K_max), and the rule's edges.
+// The selection table's rule (ADR-0002 6.7, 9.4 "Selection"): for every piano, at every table rate and
+// tolerance, each key's K is the least whose stored e(K) is within e_tol (or K_max), and the rule's edges.
 TEST_CASE("Sub-stepping: the selection rule over the measured table", "[substep][selection]") {
+  const auto model = GENERATE(bdsm::PianoModel::grand_211, bdsm::PianoModel::grand_274);
+  CAPTURE(static_cast<int>(model));
   for (int r = 0; r < bdsm::kSubstepTableRates; ++r) {
     const double fs = bdsm::kSubstepTableRatesHz[r];
     for (double tol : {0.25, 0.5, 1.0, 2.0}) {
       for (int note = 21; note <= 108; ++note) {
-        const int K = bdsm::substep_count(note, fs, tol);
+        const int K = bdsm::substep_count(note, fs, tol, bdsm::kSubstepTableKMax, model);
         REQUIRE(K >= 1);
         REQUIRE(K <= bdsm::kSubstepTableKMax);
-        const double e1 = bdsm::substep_error_db(note, fs, 1);
+        const double e1 = bdsm::substep_error_db(note, fs, 1, model);
         REQUIRE(!std::isnan(e1));  // every key is measured at K = 1
-        const double e = bdsm::substep_error_db(note, fs, K);
+        const double e = bdsm::substep_error_db(note, fs, K, model);
         if (std::isnan(e)) {  // e(1) alone: below the floor
           CHECK(e1 <= bdsm::kSubstepTableFloorDb);
           CHECK(K == (e1 <= tol ? 1 : bdsm::kSubstepTableKMax));
           continue;
         }
         if (K < bdsm::kSubstepTableKMax) CHECK(e <= tol);
-        for (int k = 1; k < K; ++k) CHECK(bdsm::substep_error_db(note, fs, k) > tol);
+        for (int k = 1; k < K; ++k) CHECK(bdsm::substep_error_db(note, fs, k, model) > tol);
       }
     }
   }
@@ -563,18 +566,28 @@ TEST_CASE("Sub-stepping: the selection rule over the measured table", "[substep]
   CHECK(bdsm::substep_count(105, std::numeric_limits<double>::quiet_NaN()) == 1);
   CHECK(bdsm::substep_table_rate(48000.0 * (1.0 + 1e-12)) == 1);
   CHECK(bdsm::substep_table_rate(48000.0 * (1.0 + 1e-6)) == -1);
+  // A number that is no piano counts as the first one.
+  constexpr bdsm::PianoModel kNoPiano{200};
+  CHECK(bdsm::substep_error_db(105, 48000.0, 1, kNoPiano) == bdsm::substep_error_db(105, 48000.0, 1));
+  CHECK(bdsm::substep_count(105, 48000.0, 1.0, bdsm::kSubstepTableKMax, kNoPiano) ==
+        bdsm::substep_count(105, 48000.0));
+  CHECK(bdsm::tuned_substep_count(105, 48000.0, 130.0, kNoPiano) ==
+        bdsm::tuned_substep_count(105, 48000.0, 130.0));
 }
 
-// The table by pitch (ADR-0013 6.2): at its own pitches its digits, between two the largest of the four
-// around, and at a key's usual pitch what the errors say, at every rate.
+// The table by pitch (ADR-0013 6.2): for every piano, at its own pitches its digits, between two the largest
+// of the four around, and at a key's usual pitch what the errors say, at every rate.
 TEST_CASE("Sub-stepping: strings that are tuned away", "[substep][selection]") {
+  const auto model = GENERATE(bdsm::PianoModel::grand_211, bdsm::PianoModel::grand_274);
+  CAPTURE(static_cast<int>(model));
   constexpr int kPitches = bdsm::kSubstepTablePitches;
   for (int r = 0; r < bdsm::kSubstepTableRates; ++r) {
     const double fs = bdsm::kSubstepTableRatesHz[r];
     for (int note = 21; note <= 108; ++note) {
-      const char* digits = bdsm::kSubstepsByPitch[r][note - 21];
-      const auto steps = [&](double cents) { return bdsm::tuned_substep_count(note, fs, cents); };
-      CHECK(steps(0.0) == bdsm::substep_count(note, fs));
+      const char* digits = bdsm::kSubstepsByPitch[static_cast<int>(model)][r][note - 21];
+      const auto steps = [&](double cents) { return bdsm::tuned_substep_count(note, fs, cents, model); };
+      CHECK(steps(0.0) ==
+            bdsm::substep_count(note, fs, bdsm::kSubstepDefaultTolDb, bdsm::kSubstepTableKMax, model));
       for (int p = 0; p < kPitches; ++p) {
         const int k = digits[p] - '0';
         REQUIRE(k >= 1);
@@ -596,15 +609,15 @@ TEST_CASE("Sub-stepping: strings that are tuned away", "[substep][selection]") {
       CHECK(steps(9000.0) == digits[kPitches - 1] - '0');
       CHECK(steps(std::numeric_limits<double>::quiet_NaN()) == bdsm::kSubstepTableKMax);
       // Twice the rate and more keeps the steps per second.
-      CHECK(bdsm::tuned_substep_count(note, 192000.0, 100.0) ==
-            (bdsm::tuned_substep_count(note, 96000.0, 100.0) + 1) / 2);
+      CHECK(bdsm::tuned_substep_count(note, 192000.0, 100.0, model) ==
+            (bdsm::tuned_substep_count(note, 96000.0, 100.0, model) + 1) / 2);
     }
   }
   // Notes that are no keys. (At the last rate a look past C8 would leave the tables: the sanitizers' job.)
   for (double fs : bdsm::kSubstepTableRatesHz) {
     for (int note : {20, 109}) {
-      CHECK(bdsm::tuned_substep_count(note, fs, 0.0) == 1);
-      CHECK(bdsm::substep_count(note, fs) == 1);
+      CHECK(bdsm::tuned_substep_count(note, fs, 0.0, model) == 1);
+      CHECK(bdsm::substep_count(note, fs, bdsm::kSubstepDefaultTolDb, bdsm::kSubstepTableKMax, model) == 1);
     }
   }
   CHECK(bdsm::tuned_substep_count(60, 0.0, 0.0) == 1);
