@@ -83,6 +83,12 @@
 // next one longer. A play may be any performance here: a name that ends with ".mid" is a file in --midi's
 // folder.
 //
+// --buffers names the host's buffers for "full", each by its samples: "128,64,1+127". A sum is a buffer that
+// the host cuts, with a call for each part, as hosts do that let a parameter change between two calls; it has
+// to be done by the time that one uncut has. --linger says how many seconds the piano stays awake when it has
+// fallen silent ("forever": for good, as in a plug-in while its host plays). A play with pauses and
+// "--linger 0" shows what the first chord after a rest costs.
+//
 // Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
 // "key_beside_key" for the job of two clusters; and the piano itself, "piano:rest", ":ring", ":chord",
@@ -92,9 +98,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -126,10 +134,19 @@ constexpr int kBlock = 128;                                   ///< a block's sam
 constexpr int kJobsPerBlock = kBlock / bdsm::kControlPeriod;  ///< its jobs
 constexpr double kPeriodS = kBlock / kFs;                     ///< its period: 2.67 ms
 constexpr int kAttackBlocks = 3;  ///< an attack: the block with a strike and the two behind it
+constexpr int kAttackSamples = kAttackBlocks * kBlock;  ///< as long, in buffers of any size
 
 // ===========================================================================================================
 // What to run
 // ===========================================================================================================
+
+/// A buffer of the host's sound card, and the calls that the host cuts it into.
+struct HostBuffer {
+  std::string name;        ///< as --buffers has it: "128", "1+127"
+  std::vector<int> calls;  ///< the samples of each call, in order: 1 to 512, Crew::kMostCalls of them at most
+  int samples = 0;         ///< all of them
+  [[nodiscard]] double period_s() const noexcept { return samples / kFs; }
+};
 
 /// The command line's choices (usage()).
 struct Settings {
@@ -142,8 +159,12 @@ struct Settings {
   std::vector<int> beside{0, 1, 2, 3, 4};     ///< board's and live's: workers of the second pool
   std::vector<int> strings{1, 4};             ///< live's and full's: the threads that share a sample
   std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's and full's
-  std::string table;              ///< full's: the board's table for blocks, a file; empty: made up
-  std::string asks = "struck";    ///< full's: which strings are asked, struck or all
+  std::string table;            ///< full's: the board's table for blocks, a file; empty: made up
+  std::string asks = "struck";  ///< full's: which strings are asked, struck or all
+  /// full's: the buffers of the host's sound card
+  std::vector<HostBuffer> buffers{{std::to_string(kBlock), {kBlock}, kBlock}};
+  /// full's: how long the piano stays awake when it has fallen silent [s]
+  double linger_s = std::numeric_limits<double>::infinity();
   std::vector<int> visits{3, 6};  ///< board's: the strings' visits, us a sample
   std::vector<int> ahead{1, 2};   ///< board's and live's: how many blocks the passes run ahead
   std::vector<Arm> arms;          ///< the workers' workgroups, in the order printed
@@ -1015,9 +1036,10 @@ bool full(const Settings& s) {
     std::fprintf(stderr, "bdsm_threads: the full piano did not build\n");
     return false;
   }
-  // 1. The runs: every play on every number of threads that the machine has cores for.
+  // 1. The runs: every play in every buffer, on every number of threads that the machine has cores for.
   struct Run {
     std::string name;
+    std::size_t buffer = 0;  ///< of the settings'
     int threads = 1;
     [[nodiscard]] auto operator<=>(const Run&) const = default;
   };
@@ -1033,9 +1055,10 @@ bool full(const Settings& s) {
       std::fprintf(stderr, "bdsm_threads: no play \"%s\", or no file for it\n", name.c_str());
       return false;
     }
-    for (const int threads : s.strings)
-      if (threads >= 1 && threads <= FullPianoLoad::kMostThreads && may_run(threads, 0))
-        runs.push_back({name, threads});
+    for (std::size_t b = 0; b < s.buffers.size(); ++b)
+      for (const int threads : s.strings)
+        if (threads >= 1 && threads <= FullPianoLoad::kMostThreads && may_run(threads, 0))
+          runs.push_back({name, b, threads});
   }
   // 2. The rounds.
   struct Row {
@@ -1045,32 +1068,39 @@ bool full(const Settings& s) {
   std::map<Run, Row> rows;
   int refused = 0;
   std::mt19937_64 rng(s.seed + 7);
-  std::printf("\nfull, on %s, asked: %s; %d rounds of %zu runs, %d blocks each\n", piano.text().c_str(),
-              s.asks.c_str(), s.rounds, runs.size(), s.blocks);
+  std::printf("\nfull, on %s, asked: %s, awake %s; %d rounds of %zu runs, %d buffers each\n",
+              piano.text().c_str(), s.asks.c_str(),
+              std::isinf(s.linger_s) ? "for ever" : ("for " + std::to_string(s.linger_s) + " s").c_str(),
+              s.rounds, runs.size(), s.blocks);
   for (int r = 0; r < s.rounds; ++r) {
     std::shuffle(runs.begin(), runs.end(), rng);
     const double load_start = load_1m();
     for (const Run& x : runs) {
       PianoMessages messages(play_of(x.name));
       const double load = load_1m();
+      const HostBuffer& buffer = s.buffers[x.buffer];
       const Config c{"full:" + x.name, x.threads, x.threads > 1 ? s.arms.front() : Arm::none};
-      Crew crew(x.threads, kPeriodS, c.arm);
+      Crew crew(x.threads, buffer.period_s(), c.arm);
       BlockLog log;
       std::vector<double> attack;
       attack.reserve(static_cast<std::size_t>(s.blocks));
       std::vector<char> in_attack(static_cast<std::size_t>(s.blocks), 0);
-      int since_strike = kAttackBlocks;
-      bool ok = crew.ready() && piano.bind(crew, x.threads);
+      int since_strike = kAttackSamples;  // samples since the last buffer with a strike began
+      bool ok = crew.ready() && piano.bind(crew, x.threads, s.linger_s);
       ok = ok && crew.run(
                      s.blocks,
                      [&](int b) {
                        bool struck = false;
-                       if (!piano.block(messages, kBlock, struck)) return false;
-                       since_strike = struck ? 0 : since_strike + 1;
-                       if (b >= 0) in_attack[static_cast<std::size_t>(b)] = since_strike < kAttackBlocks;
+                       for (const int n : buffer.calls) {
+                         bool now = false;
+                         if (!piano.call(crew, messages, n, now)) return false;
+                         struck = struck || now;
+                       }
+                       since_strike = struck ? 0 : std::min(since_strike + buffer.samples, kAttackSamples);
+                       if (b >= 0) in_attack[static_cast<std::size_t>(b)] = since_strike < kAttackSamples;
                        return true;
                      },
-                     log);
+                     log, true);
       piano.unbind();
       if (!ok) {
         complain(c, crew);
@@ -1079,15 +1109,17 @@ bool full(const Settings& s) {
       }
       Row& row = rows[x];
       for (std::size_t b = 0; b < log.block_us.size(); ++b) {
-        const double us = log.block_us[b] / kBlock;
+        const double us = log.block_us[b] / buffer.samples;
         row.block.push_back(us);
-        row.late += log.block_us[b] > 1e6 * kPeriodS ? 1 : 0;
+        row.late += log.block_us[b] > 1e6 * buffer.period_s() ? 1 : 0;
         if (in_attack[b] != 0) row.attack.push_back(us), attack.push_back(us);
       }
       row.blocks += log.blocks;
       row.mhz.push_back(log.mhz());
       if (s.json != nullptr) {
         json_run(s.json, "full", c, r, load, crew.realtime(), log);
+        std::fprintf(s.json, ",\"buffer\":\"%s\",\"linger_s\":%.4g", buffer.name.c_str(),
+                     std::isinf(s.linger_s) ? -1.0 : s.linger_s);
         json_quantiles(s.json, "block_us", log.block_us);
         json_quantiles(s.json, "attack_us", attack);
         std::fprintf(s.json, "}\n");
@@ -1097,14 +1129,16 @@ bool full(const Settings& s) {
   }
   // 3. The table.
   std::printf(
-      "\na block over its samples, microseconds, of which there are %.2f: of all blocks, and of an attack's\n"
-      "%-14s %7s   %7s %7s %7s %7s   %7s %7s %7s   %12s %6s\n",
-      1e6 / kFs, "play", "threads", "p50", "p99", "p99.9", "longest", "p50", "p99", "longest", "late", "MHz");
+      "\na buffer over its samples, microseconds, of which there are %.2f: of all, and of an attack's\n"
+      "%-14s %-12s %7s   %7s %7s %7s %7s   %7s %7s %7s   %12s %6s\n",
+      1e6 / kFs, "play", "buffer", "threads", "p50", "p99", "p99.9", "longest", "p50", "p99", "longest",
+      "late", "MHz");
   for (const auto& [x, row] : rows)
-    std::printf("%-14s %7d   %7.2f %7.2f %7.2f %7.2f   %7.2f %7.2f %7.2f   %5d/%6d %6.0f\n", x.name.c_str(),
-                x.threads, quantile(row.block, 0.5), quantile(row.block, 0.99), quantile(row.block, 0.999),
-                quantile(row.block, 1.0), quantile(row.attack, 0.5), quantile(row.attack, 0.99),
-                quantile(row.attack, 1.0), row.late, row.blocks, median(row.mhz));
+    std::printf("%-14s %-12s %7d   %7.2f %7.2f %7.2f %7.2f   %7.2f %7.2f %7.2f   %5d/%6d %6.0f\n",
+                x.name.c_str(), s.buffers[x.buffer].name.c_str(), x.threads, quantile(row.block, 0.5),
+                quantile(row.block, 0.99), quantile(row.block, 0.999), quantile(row.block, 1.0),
+                quantile(row.attack, 0.5), quantile(row.attack, 0.99), quantile(row.attack, 1.0), row.late,
+                row.blocks, median(row.mhz));
   return ended("full", refused);
 }
 
@@ -1122,7 +1156,7 @@ void usage() {
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
       "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
       "                  [--strings 1,4] [--plays rest,ring,chord,ten] [--table FILE]\n"
-      "                  [--asks struck|all]\n"
+      "                  [--asks struck|all] [--buffers 128,64,1+127,...] [--linger SECONDS|forever]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
       "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
@@ -1138,6 +1172,21 @@ std::vector<std::string> split(const std::string& list) {
     at = comma + 1;
   }
   return out;
+}
+
+/// A buffer from its name, "128" or a sum of calls, "1+127"; false for one that is none, or that has a call
+/// of more samples than the piano takes at once, or too many calls.
+bool parse_buffer(const std::string& name, HostBuffer& out) {
+  out = HostBuffer{name, {}, 0};
+  for (std::size_t at = 0; at <= name.size();) {
+    const std::size_t plus = std::min(name.find('+', at), name.size());
+    const int n = std::atoi(name.substr(at, plus - at).c_str());
+    if (n < 1 || n > 512) return false;
+    out.calls.push_back(n);
+    out.samples += n;
+    at = plus + 1;
+  }
+  return out.calls.size() <= static_cast<std::size_t>(Crew::kMostCalls);
 }
 
 /// The command line into s; false for one usage() should answer.
@@ -1159,6 +1208,7 @@ bool parse(int argc, char** argv, Settings& s) {
       s.parts = {"scaling", "worst", "joins", "costs", "phases", "board", "live", "full"};
       s.loads = {"proxy_8_pedal", "wired_key", "key_beside_key", "piano:pedal"};
       s.plays = {"ten"};
+      s.buffers = {{"1+127", {1, 127}, 128}};
       s.cost_scenes = {"proxy_8_pedal"};
       s.participants = {0, 1, 2};
       s.worst_participants = {2};
@@ -1225,6 +1275,16 @@ bool parse(int argc, char** argv, Settings& s) {
     } else if (a == "--asks") {
       if (v != "all" && v != "struck") return false;
       s.asks = v;
+    } else if (a == "--buffers") {
+      s.buffers.clear();
+      for (const std::string& x : split(v)) {
+        HostBuffer buffer;
+        if (!parse_buffer(x, buffer)) return false;
+        s.buffers.push_back(buffer);
+      }
+      if (s.buffers.empty()) return false;
+    } else if (a == "--linger") {
+      s.linger_s = v == "forever" ? std::numeric_limits<double>::infinity() : std::atof(v.c_str());
     } else if (a == "--json") {
       s.json = std::fopen(v.c_str(), "w");
       if (s.json == nullptr) return false;
