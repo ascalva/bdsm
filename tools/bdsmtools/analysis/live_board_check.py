@@ -293,16 +293,17 @@ class Partials:
     across_cents: np.ndarray  # how much higher its sideways motion is tuned
 
 
-def engine_strings(table: ModeTable, fs: float = 48000.0) -> Partials:
-    """The strings of the engine's default piano, matched to the table's by key and unison: every
-    partial that a string keeps at the rate fs, with the pitch, the loss and the pull on the bridge
-    that the engine gives it (bdsmcore's `StringPhysics.partial`; a wound string's bare ends and
-    what makes the strings of one key unlike are in it).
+def engine_strings(table: ModeTable, fs: float = 48000.0, piano: Any = None) -> Partials:
+    """The strings of a piano (a `bdsmcore.PianoSpec`; the engine's default one if none is given),
+    matched to the table's by key and unison: every partial that a string keeps at the rate fs, with
+    the pitch, the loss and the pull on the bridge that the engine gives it (bdsmcore's
+    `StringPhysics.partial`; a wound string's bare ends and what makes the strings of one key unlike
+    are in it).
 
     Raises ValueError for a table that was made for other strings."""
     import bdsmcore
 
-    spec = bdsmcore.default_piano_spec(fs)
+    spec = piano or bdsmcore.default_piano_spec(fs)
     rows = []
     for k in range(KEYS):
         key = spec.keys[k].key
@@ -646,13 +647,16 @@ def hear_each_other(full: Board, live: Board, shared: int, split_hz: float) -> V
     return Verdict("x  any string at any other, below the split", "dB", got, BETWEEN_LIMIT_DB)
 
 
-def compare(full: ModeTable, live: ModeTable, fs: float = 48000.0) -> list[Verdict]:
-    """The report on a live table and the full one it was made from, for the strings of the engine's
-    default piano: the 17 limits of ADR-0012 9 and test x. live_board.py's command asks for it
-    before it writes a table."""
+def compare(
+    full: ModeTable, live: ModeTable, fs: float = 48000.0, piano: Any = None
+) -> list[Verdict]:
+    """The report on a live table and the full one it was made from, for the strings of a piano
+    (engine_strings()): the 17 limits of ADR-0012 9 and test x. live_board.py asks for it before a
+    table is written."""
     a, b = full_board(full), live_board(live, fs)
     shared, split = len(live["mode.freq_hz"]), float(live["mode.complete_to_hz"][0])
-    return [*verdicts(engine_strings(full), a, b), hear_each_other(a, b, shared, split)]
+    p = engine_strings(full, fs, piano)
+    return [*verdicts(p, a, b), hear_each_other(a, b, shared, split)]
 
 
 def main(argv: list[str] | None = None) -> int:

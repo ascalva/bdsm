@@ -183,7 +183,6 @@ tests/python/test_t9.py
 
 tools/bdsmtools/render/__init__.py
 tools/bdsmtools/render/case_demo.py
-tools/bdsmtools/render/cli.py
 tools/bdsmtools/render/engine.py
 tools/bdsmtools/render/keyboard.py
 tools/bdsmtools/render/ladders.py
