@@ -26,26 +26,44 @@ def test_band_error_uses_bands_within_40_db_of_the_loudest() -> None:
     assert st.band_error_db(lv, ref) == pytest.approx(0.5)
 
 
-def test_select_matches_bdsmcore_at_every_key_and_rate() -> None:
+STORED_FILE = st.REPO / "core/src/assemblies/data/substep_table_data.cpp"
+
+
+def stored_row(model: str, fs: int, note: int) -> st.Row:
+    """e(1) .. e(K_MAX) [dB] of a key as the core has them, None where nobody measured."""
+    piano = getattr(bdsmcore.PianoModel, model)
+    row = [
+        bdsmcore.substep_error_db(note, float(fs), k, model=piano) for k in range(1, st.K_MAX + 1)
+    ]
+    return [None if math.isnan(e) else e for e in row]
+
+
+def test_the_tool_knows_every_piano() -> None:
+    """MODELS are the engine's pianos, in its order, which is the tables' first index."""
+    pianos = sorted(bdsmcore.PianoModel.__members__.items(), key=lambda item: int(item[1]))
+    assert tuple(name for name, _ in pianos) == st.MODELS
+
+
+@pytest.mark.parametrize("model", st.MODELS)
+def test_select_matches_bdsmcore_at_every_key_and_rate(model: str) -> None:
+    piano = getattr(bdsmcore.PianoModel, model)
     for fs in st.RATES:
         for note in st.NOTES:
-            errors = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
-            stored = [None if math.isnan(e) else e for e in errors]
+            stored = stored_row(model, fs, note)
             for tol in (0.5, 1.0, 2.0):
-                assert st.select(stored, tol) == bdsmcore.substep_count(note, float(fs), tol), (
-                    fs,
-                    note,
-                    tol,
-                )
+                k = bdsmcore.substep_count(note, float(fs), tol, model=piano)
+                assert st.select(stored, tol) == k, (fs, note, tol)
 
 
 TOP_OCTAVE = tuple(range(96, 109))  # C7-C8: sub-stepped at every table rate
 
 
-def test_the_table_is_current() -> None:
-    """A re-measurement of the top octave (C7-C8) at the four table rates, every stored e(K), by
-    the generator's own measurement, equals the stored table within 0.01 dB: the table was
-    generated from today's key and sub-stepping code (regenerate it when either changes).
+@pytest.mark.parametrize("model", st.MODELS)
+def test_the_table_is_current(model: str) -> None:
+    """A re-measurement of the top octave (C7-C8), every stored e(K), by the generator's own
+    measurement, equals the stored table within 0.01 dB: the table was generated from today's key
+    and sub-stepping code (regenerate it when either changes). The first piano at the four table
+    rates; the others, whose rows come from the same code, at 48 kHz.
 
     The keys whose e(K) the sub-stepping code moves most. The table generated at 5a6d36c went
     stale with the review fixes' float acceptance (e492d81): 7 rows moved by 0.010-0.031 dB, all
@@ -54,39 +72,40 @@ def test_the_table_is_current() -> None:
     until the switch to double (80610cb); the default bdsmcore, double since, re-measures every row
     of it (MIDI 21-108, the four rates) within 0.00053 dB, and selects the same K at every key and
     rate for e_tol 0.25, 0.5, 1 and 2 dB. About 90 s of renders, run in parallel processes."""
-    measured = st.measure(st.RATES, TOP_OCTAVE, jobs=os.cpu_count() or 1)
-    worst = 0.0
-    for fs in st.RATES:
+    rates = st.RATES if model == st.MODELS[0] else (48000,)
+    measured = st.measure(rates, TOP_OCTAVE, jobs=os.cpu_count() or 1, model=model)
+    for fs in rates:
         for note in TOP_OCTAVE:
-            stored = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
+            stored = stored_row(model, fs, note)
             got = measured[fs][note]
-            assert [e is None for e in got] == [math.isnan(e) for e in stored], (fs, note)
+            assert [e is None for e in got] == [s is None for s in stored], (fs, note)
             for k, (e, s) in enumerate(zip(got, stored, strict=True), start=1):
                 if e is not None:
                     assert e == pytest.approx(s, abs=0.01), (fs, note, k)
-                    worst = max(worst, abs(e - s))
-    assert worst <= 0.01
 
 
-def test_the_table_by_pitch_is_current() -> None:
-    """The second table, measured again at six pitches of every fifth key, each key at a rate of its
-    own turn: the stored K keeps the error within the tolerance and one step less does not (but for
-    0.01 dB, by which another compiler may differ). At the usual pitch it is the first table's K."""
-    pitches = (-1500, -300, -100, 100, 300, 1500)
+@pytest.mark.parametrize("model", st.MODELS)
+def test_the_table_by_pitch_is_current(model: str) -> None:
+    """The second table, measured again at six pitches of every fifth key, or at two for the pianos
+    after the first, each key at a rate of its own turn: the stored K keeps the error within the
+    tolerance and one step less does not (but for 0.01 dB, by which another compiler may differ). At
+    the usual pitch it is the first table's K."""
+    piano = getattr(bdsmcore.PianoModel, model)
+    pitches = (-1500, -300, -100, 100, 300, 1500) if model == st.MODELS[0] else (-100, 300)
     work = [
-        (note, st.RATES[i % len(st.RATES)], cents)
+        (note, st.RATES[i % len(st.RATES)], cents, model)
         for i, note in enumerate(range(21, 109, 5))
         for cents in pitches
     ]
     with ProcessPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         errors = list(pool.map(_errors_around_the_stored_k, work))
-    for (note, fs, cents), (with_k, with_less) in zip(work, errors, strict=True):
+    for (note, fs, cents, _), (with_k, with_less) in zip(work, errors, strict=True):
         assert with_k <= st.TOLERANCE_DB + 0.01, (note, fs, cents)
         assert with_less > st.TOLERANCE_DB - 0.01, (note, fs, cents)
     for fs in st.RATES:
         for note in st.NOTES:
-            usual = bdsmcore.tuned_substep_count(note, float(fs), 0.0)
-            assert usual == bdsmcore.substep_count(note, float(fs)), (note, fs)
+            usual = bdsmcore.tuned_substep_count(note, float(fs), 0.0, piano)
+            assert usual == bdsmcore.substep_count(note, float(fs), model=piano), (note, fs)
 
 
 def test_tuned_strikes_between_the_measured_pitches() -> None:
@@ -94,22 +113,27 @@ def test_tuned_strikes_between_the_measured_pitches() -> None:
     one, with the K that the core gives it there. The table cannot promise 1 dB between its pitches.
     Of 528 such strikes at 48 kHz 6 missed it, by 0.5 dB at most (measured 2026-12-26)."""
     draw = random.Random(13)
-    work = [(note, 48000, draw.uniform(-300.0, 300.0)) for note in st.NOTES]
+    work = [(note, 48000, draw.uniform(-300.0, 300.0), st.MODELS[0]) for note in st.NOTES]
     with ProcessPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         errors = [with_k for with_k, _ in pool.map(_errors_around_the_stored_k, work)]
     assert max(errors) <= 1.6
     assert sum(e > st.TOLERANCE_DB for e in errors) <= 3
 
 
-def _errors_around_the_stored_k(at: tuple[int, int, float]) -> tuple[float, float]:
-    """e(K) and e(K - 1) [dB] of a key at a rate, tuned away by so many cents, with K the core's
-    number. e(0), and e(K) of the most steps there are, count as they should be."""
-    note, fs, cents = at
-    steps = bdsmcore.tuned_substep_count(note, float(fs), float(cents))
-    ref = st.band_levels_db(st.render(note, fs, st.K_REF, cents=cents), fs)
+def _errors_around_the_stored_k(at: tuple[int, int, float, str]) -> tuple[float, float]:
+    """e(K) and e(K - 1) [dB] of a piano's key at a rate, tuned away by so many cents, with K the
+    core's number. e(0), and e(K) of the most steps there are, count as they should be."""
+    note, fs, cents, model = at
+    piano = getattr(bdsmcore.PianoModel, model)
+    steps = bdsmcore.tuned_substep_count(note, float(fs), float(cents), piano)
+
+    def levels(k: int) -> np.ndarray:
+        return st.band_levels_db(st.render(note, fs, k, cents=cents, model=model), fs)
+
+    ref = levels(st.K_REF)
 
     def error(k: int) -> float:
-        return st.band_error_db(st.band_levels_db(st.render(note, fs, k, cents=cents), fs), ref)
+        return st.band_error_db(levels(k), ref)
 
     with_k = error(steps) if steps < st.K_MAX else 0.0
     return with_k, error(steps - 1) if steps > 1 else math.inf
@@ -121,22 +145,52 @@ def test_the_generated_table_is_formatted_wherever_it_is_written(tmp_path: Path)
     tracked file. clang-format's default style lookup starts from the formatted file's directory,
     so a table written to a scratch directory used to come out in the fallback style."""
     pytest.importorskip("clang_format", reason="no clang-format wheel (dev group)")
-    table: dict[int, dict[int, list[float | None]]] = {}
-    by_pitch: dict[int, dict[int, list[int]]] = {}
-    for fs in st.RATES:
-        for note in st.NOTES:
-            row = [bdsmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
-            table.setdefault(fs, {})[note] = [None if math.isnan(e) else e for e in row]
-            by_pitch.setdefault(fs, {})[note] = [
-                bdsmcore.tuned_substep_count(note, float(fs), float(cents))
-                for cents in st.PITCHES_CENTS
-            ]
+    errors, by_pitch = st.stored_tables()
     out = tmp_path / "substep_table_data.cpp"
-    out.write_text(st.cpp_source(table, st.FLOOR_DB, by_pitch))
+    out.write_text(st.cpp_source(errors, st.FLOOR_DB, by_pitch))
     st.clang_format(out)
-    assert (
-        out.read_text() == (st.REPO / "core/src/assemblies/data/substep_table_data.cpp").read_text()
-    )
+    assert out.read_text() == STORED_FILE.read_text()
+
+
+def test_a_measurement_of_one_key_keeps_every_other_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The generator, asked for one key of the second piano at one rate, changes the key's line in
+    each table and no other number of the file. What it measures is made up here. A piano that does
+    not exist is refused before anything is measured."""
+
+    def errors(
+        rates: list[int], notes: range, floor_db: float, jobs: int, model: str
+    ) -> dict[int, Any]:
+        return {fs: {note: [9.0] * st.K_MAX for note in notes} for fs in rates}
+
+    def steps(rates: list[int], notes: range, jobs: int, model: str) -> dict[int, Any]:
+        return {fs: {note: [7] * len(st.PITCHES_CENTS) for note in notes} for fs in rates}
+
+    monkeypatch.setattr(st, "measure", errors)
+    monkeypatch.setattr(st, "measure_by_pitch", steps)
+    out = tmp_path / "substep_table_data.cpp"
+    one_key = ["--models", "grand_274", "--rates", "48000", "--notes", "60-60", "--out", str(out)]
+    assert st.main(one_key) == 0
+
+    def lines(path: Path) -> list[str]:  # without the blanks, which follow the longest line near by
+        return ["".join(line.split()) for line in path.read_text().splitlines()]
+
+    now, before = lines(out), lines(STORED_FILE)
+    assert len(now) == len(before)
+    changed = [i for i, (a, b) in enumerate(zip(now, before, strict=True)) if a != b]
+    row = "{" + ",".join(["9.0000f"] * st.K_MAX) + "},//60"
+    digits = '"' + "7" * len(st.PITCHES_CENTS) + '",//60'
+    assert [now[i] for i in changed] == [row, digits]
+    for table, i in zip(("kSubstepTableErrorDb", "kSubstepsByPitch"), changed, strict=True):
+        above = before[i::-1]  # upward from the line, to the headings that it stands under
+        assert next(line for line in above if line.endswith("Hz")).endswith("//48000Hz")
+        assert next(line for line in above if "//grand_" in line).endswith("//grand_274")
+        assert table in next(line for line in above if line.startswith("const"))
+
+    monkeypatch.setattr(st, "measure", lambda *_: pytest.fail("measured all the same"))
+    with pytest.raises(SystemExit):
+        st.main(["--models", "grand_211,grand_275", "--out", str(out)])
 
 
 def test_scene_substeps_reach_the_key() -> None:
