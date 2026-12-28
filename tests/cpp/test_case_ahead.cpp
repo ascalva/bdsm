@@ -17,6 +17,8 @@
 //   the wrong block, or though it has none
 //   a sound read before it is made, or when it is    "microphones near and far"
 //   gone; one microphone only
+//   a unit that works on when it might stop, stops   "many keys at once"
+//   when it must not, or changes a sample by it
 //   something left over                              "clear and reset"
 //   a case out of nonsense; an allocation            "no case, refusals, and nothing allocates"
 
@@ -63,10 +65,10 @@ struct Knocking {
   bdsm::ControlLayer control;
   std::array<std::vector<double>, 2> heard;  ///< [Pa]
 
-  Knocking(const PianoSpec& spec, std::span<const VirtualMicSpec> mics, int least = kB)
-      : arena(CaseAhead::required_bytes(spec, mics, least)) {
-    REQUIRE(knocks.init(arena, spec, mics, least) == Status::ok);
-    REQUIRE(arena.used() == CaseAhead::required_bytes(spec, mics, least));
+  Knocking(const PianoSpec& spec, std::span<const VirtualMicSpec> mics, int least = kB, int spare = 0)
+      : arena(CaseAhead::required_bytes(spec, mics, least, kB, spare)) {
+    REQUIRE(knocks.init(arena, spec, mics, least, kB, spare) == Status::ok);
+    REQUIRE(arena.used() == CaseAhead::required_bytes(spec, mics, least, kB, spare));
     REQUIRE(control.configure(spec.control, spec.fs) == Status::ok);
   }
   /// The control layer's calls, as the piano would take them.
@@ -92,7 +94,11 @@ struct Knocking {
     Player player(*this);
     control.process(now.data(), static_cast<int>(now.size()), kB, player);
     knocks.run();
-    CHECK(knocks.made() == start + kB);
+    CHECK(knocks.time() == start + kB);
+  }
+  /// 88 keys land at once in the coming block, each a little faster than the one below it.
+  void all_keys(int sample) {
+    for (int k = 0; k < 88; ++k) knocks.key_landed(21 + k, 4.0 + 0.01 * k, sample);
   }
 };
 
@@ -220,7 +226,7 @@ TEST_CASE("case ahead: microphones near and far", "[case_ahead]") {
     long_line.run();
   }
   std::vector<double> at_once(kKept), in_blocks;
-  long_line.sound(1, long_line.made() - kKept, kKept, at_once.data());
+  long_line.sound(1, long_line.time() - kKept, kKept, at_once.data());
   bdsm::HeapArena short_arena(CaseAhead::required_bytes(*spec, both));
   CaseAhead short_line;
   REQUIRE(short_line.init(short_arena, *spec, both) == Status::ok);
@@ -237,26 +243,90 @@ TEST_CASE("case ahead: microphones near and far", "[case_ahead]") {
 
   // All that is made: the newest 96 samples, which are yet to be heard, and the block before them.
   std::vector<double> ahead(96 + kB), again(kB);
-  one.knocks.sound(0, one.knocks.made() - kB, 96 + kB, ahead.data());
+  one.knocks.sound(0, one.knocks.time() - kB, 96 + kB, ahead.data());
   CHECK(std::equal(ahead.begin(), ahead.begin() + kB, one.heard[0].end() - kB));
   one.block(score), one.block(score), one.block(score);
   CHECK(std::equal(ahead.begin() + kB, ahead.end(), one.heard[0].end() - 96));
 }
 
+// Claim: many keys at once let a unit stop before the end of its block, and nobody hears it. The sound is
+// that of a case that makes all of every block, to the last bit; every sample that may be read when a
+// block is over is there, and stays as it is; there are never more missing than may be; and a unit goes on
+// behind kAtOnce only if it has to. When the keys are up again nothing is missing. Method: 88 keys at
+// once and their hammers half a block and five blocks later, twice, the second time into a case that
+// rings; after every block all is read that may be.
+TEST_CASE("case ahead: many keys at once", "[case_ahead]") {
+  const auto spec = std::make_unique<PianoSpec>(bdsm::default_piano_spec(48000.0));
+  constexpr int kLeast = 64, kOneSample = 1000;  // in one sample a felt's law is worked out less often
+  const int spare = GENERATE(1, 33, CaseAhead::kUsualSpare);
+  INFO("room for " << spare << " samples");
+  Knocking all(*spec, its_mics(*spec), kLeast + spare), some(*spec, its_mics(*spec), kLeast, spare);
+  for (int j = 0; j < 2; ++j) REQUIRE(some.knocks.delay(j) == all.knocks.delay(j));
+  REQUIRE((all.knocks.spare() == 0 && some.knocks.spare() == spare));
+  std::array<std::vector<double>, 2> early;  // read when they may first be read
+  int most_behind = 0, forced = 0, stopped = 0;
+  for (int k = 0; k < 200; ++k) {
+    const int since = k % 50 - 10;  // blocks since the keys landed
+    for (Knocking* c : {&all, &some}) {
+      if (k >= 100) break;
+      if (since == 0) c->all_keys(7);
+      for (int key = 0; key < 88; ++key)  // the light hammers are back first
+        if (since == (key < 60 ? 5 : 0)) c->knocks.hammer_landed(key, 0.02, 25);
+    }
+    const std::uint64_t before = some.knocks.noise().law_evaluations();
+    all.block(Score({})), some.block(Score({}));
+    const std::uint64_t worked = some.knocks.noise().law_evaluations() - before;
+    const int behind = some.knocks.behind();
+    CHECK(all.knocks.behind() == 0);
+    CHECK((behind >= 0 && behind <= spare));
+    if (worked > CaseAhead::kAtOnce + kOneSample) {
+      CHECK(behind == spare);
+      ++forced;
+    }
+    if (behind > 0) CHECK(worked >= std::uint64_t{CaseAhead::kAtOnce});
+    stopped += behind > 0 ? 1 : 0;
+    most_behind = std::max(most_behind, behind);
+    for (int j = 0; j < 2; ++j) {
+      std::vector<double>& x = early[at(j)];
+      const auto from = static_cast<std::int64_t>(x.size());
+      const auto n = static_cast<int>(some.knocks.time() + kLeast - from);
+      x.resize(x.size() + at(n));
+      some.knocks.sound(j, from, n, x.data() + from);
+    }
+  }
+  CHECK((stopped > 4 && most_behind == spare));
+  if (spare < CaseAhead::kUsualSpare) CHECK(forced > 0);
+  CHECK(some.knocks.behind() == 0);
+  CHECK((all.knocks.dropped() == 0 && some.knocks.dropped() == 0));
+  CHECK(some.knocks.noise().steals() > 0);  // a case holds 24 impacts: also who gives way is the same
+  for (std::size_t j = 0; j < 2; ++j) {
+    CHECK(largest(all.heard[j]) > 1e-3);
+    CHECK(some.heard[j] == all.heard[j]);
+    CHECK(std::equal(all.heard[j].begin(), all.heard[j].end(), early[j].begin()));
+  }
+}
+
 // Claim: clear() ends all that sounds, in the case and on its way, but for the samples that can be heard
 // already: as many as the least delay. A pedal that is down does not land again. reset() is a new
-// beginning: the same music sounds the same to the bit. Method: a twin that goes on; the same score
-// before and after.
+// beginning: the same music sounds the same to the bit. The same if the case is behind with its work.
+// Method: a twin that goes on; the same score before and after; all keys land in the last block before it.
 TEST_CASE("case ahead: clear and reset", "[case_ahead]") {
   const auto spec = piano_of({45, 60, 76, 93}, 48000.0);
   const Score score({on(5, 45, 100), cc(100, 64, 127), on(700, 60, 100)});
-  const int least = GENERATE(kB, 64);
-  Knocking first(*spec, its_mics(*spec), least), goes_on(*spec, its_mics(*spec), least);
-  for (int k = 0; k < 100; ++k) first.block(score), goes_on.block(score);
+  const int least = GENERATE(kB, 64), spare = GENERATE(0, CaseAhead::kUsualSpare);
+  Knocking first(*spec, its_mics(*spec), least, spare), goes_on(*spec, its_mics(*spec), least, spare);
+  const auto play = [&](Knocking& c, int k) {
+    if (k == 99) c.all_keys(3);
+    c.block(score);
+  };
+  for (int k = 0; k < 100; ++k) play(first, k), play(goes_on, k);
   const std::array<std::vector<double>, 2> heard = first.heard;
   CHECK(largest(std::span(heard[0]).last(kB)) > 0.0);
+  // Where the microphones are farther away than the least delay there is some room without asking for any.
+  CHECK(first.knocks.spare() == std::max(least + spare, 40) - least);
+  CHECK((first.knocks.behind() > 0) == (first.knocks.spare() > 0));
   first.knocks.clear();
-  CHECK(first.knocks.made() == 100 * kB);
+  CHECK((first.knocks.time() == 100 * kB && first.knocks.behind() == 0));
   for (int k = 0; k < 50; ++k) first.block(Score({})), goes_on.block(score);  // the pedal is still down
   for (std::size_t j = 0; j < 2; ++j) {
     const std::span<const double> cut = std::span(first.heard[j]).last(at(50 * kB));
@@ -269,8 +339,14 @@ TEST_CASE("case ahead: clear and reset", "[case_ahead]") {
   first.knocks.reset();
   first.control.reset();
   first.heard = {};
-  CHECK(first.knocks.made() == 0);
-  for (int k = 0; k < 100; ++k) first.block(score);
+  CHECK(first.knocks.time() == 0);
+  for (int k = 0; k < 100; ++k) play(first, k);
+  CHECK(first.heard == heard);
+  first.knocks.reset();  // in the middle of its work
+  first.control.reset();
+  first.heard = {};
+  CHECK(first.knocks.behind() == 0);
+  for (int k = 0; k < 100; ++k) play(first, k);
   CHECK(first.heard == heard);
 }
 
@@ -289,7 +365,7 @@ TEST_CASE("case ahead: no case, refusals, and nothing allocates", "[case_ahead][
   for (int k = 0; k < 10; ++k) none.block(score);
   none.knocks.hammer_landed(0, 1.0, 3);
   CHECK(largest(none.heard[0]) == 0.0);
-  CHECK(none.knocks.made() == 10 * kB);
+  CHECK(none.knocks.time() == 10 * kB);
   CHECK(none.knocks.delay(0) == kB);
 
   // 2. What cannot be.
@@ -307,6 +383,10 @@ TEST_CASE("case ahead: no case, refusals, and nothing allocates", "[case_ahead][
   for (const int kept : {kB - 1, CaseAhead::kMostKept + 1}) {
     CHECK(CaseAhead::required_bytes(*spec, mics, kB, kept) == 0);
     CHECK(knocks.init(arena, *spec, mics, kB, kept) == Status::invalid_argument);
+  }
+  for (const int spare : {-1, CaseAhead::kMostSpare + 1}) {
+    CHECK(CaseAhead::required_bytes(*spec, mics, kB, kB, spare) == 0);
+    CHECK(knocks.init(arena, *spec, mics, kB, kB, spare) == Status::invalid_argument);
   }
   const VirtualMicSpec next_village[] = {{400.0, 0.0, 2.0}};  // so far off that the case is a second behind
   auto wide = piano_of({45}, 48000.0);
@@ -331,7 +411,7 @@ TEST_CASE("case ahead: no case, refusals, and nothing allocates", "[case_ahead][
     knocks.hammer_landed(60 - 21, 0.01, k);
     knocks.pedals(frame);
     knocks.run();
-    knocks.sound(1, knocks.made(), kB, out.data());
+    knocks.sound(1, knocks.time(), kB, out.data());
     if (k == 10) knocks.clear();
     if (k == 15) knocks.reset();
   }

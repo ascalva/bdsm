@@ -252,8 +252,8 @@ std::vector<int> any_buffers(unsigned seed) {
 // ===========================================================================================================
 
 // Claim: whatever buffers a host asks for, it hears the piano as the microphones do, to the last bit and
-// without any delay; the case likewise. Method: the forces of the piano without a player, through filters
-// that are fed by hand.
+// without any delay; the case likewise, and as much later as it is given room to be behind with its work.
+// Method: the forces of the piano without a player, through filters that are fed by hand.
 TEST_CASE("full player: any buffers, and the microphones without a delay", "[full_player]") {
   const Score score = a_short_piece();
   const Plain plain(score, kBlocks);
@@ -272,6 +272,17 @@ TEST_CASE("full player: any buffers, and the microphones without a delay", "[ful
     CHECK((host.sound == want));
     CHECK((host.knocks == plain.knocks));
     CHECK(host.player.lost() == 0);
+  }
+  Microphones mics;
+  FullPlayerPlan with_room{.piano = small().plan()};
+  with_room.piano.case_spare = 48;
+  Host<LoopMicrophones> host(mics.ears, score, with_room);
+  host.play_to(kSamples, any_buffers(4));
+  CHECK((host.player.delay() == 0 && host.sound == want));
+  for (std::size_t j = 0; j < 2; ++j) {
+    CHECK(host.player.knocks().delay(static_cast<int>(j)) == 2 * kB + 48);
+    CHECK(largest(std::span(host.knocks[j]).first(48)) == 0.0);
+    CHECK(std::equal(host.knocks[j].begin() + 48, host.knocks[j].end(), plain.knocks[j].begin()));
   }
 }
 

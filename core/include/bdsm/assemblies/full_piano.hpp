@@ -209,7 +209,12 @@ struct FullPianoPlan {
   std::span<const VirtualMicSpec> mics{};   ///< where the case is heard: one or two places (case_ahead.hpp)
   int case_delay = kLoopBlock;              ///< the least delay of the case (the overview, "Who listens"),
   int case_kept = kLoopBlock;               ///< and how far back its sound can be read (case_ahead.hpp)
-  LoopRounds rounds{};                      ///< who is asked, and how often
+  /// So many samples of a block the case may leave to the next ones when many keys land at once, 0 or more;
+  /// it is heard case_delay + case_spare samples late at least. For playing, with microphones that are as
+  /// far away: CaseAhead::kUsualSpare. For a render 0: it has the time (case_ahead.hpp, "Many keys at
+  /// once").
+  int case_spare = 0;
+  LoopRounds rounds{};  ///< who is asked, and how often
   /// Strings and board may be put to rest when they hold no more than this together [J]; 0: they never
   /// are, but by clear(). LoopSources::silent_energy() has the number for a piano, a board and how loud
   /// somebody listens.
@@ -518,17 +523,18 @@ Status FullPiano<Board, Ears>::make(const FullPianoPlan& plan) noexcept {
   for (const LoopKeySource& key : sources.keys()) strings += at(key.unisons);
   const LoopRows rows{.strings = static_cast<int>(strings), .axes = kPairDirections};
   if (rows != board_->rows() || !ears_->fits(rows)) return Status::invalid_argument;
-  memory_.reset(new (std::nothrow)
-                    HeapArena(Strings::required_bytes(sources.keys()) +
-                              CaseAhead::required_bytes(piano, plan.mics, plan.case_delay, plan.case_kept) +
-                              2 * Arena::bytes_for<double, Arena::kMaxAlign>(rows.numbers())));
+  memory_.reset(new (std::nothrow) HeapArena(
+      Strings::required_bytes(sources.keys()) +
+      CaseAhead::required_bytes(piano, plan.mics, plan.case_delay, plan.case_kept, plan.case_spare) +
+      2 * Arena::bytes_for<double, Arena::kMaxAlign>(rows.numbers())));
   if (memory_ == nullptr) return Status::out_of_memory;
   known_ = memory_->template alloc<double, Arena::kMaxAlign>(rows.numbers());
   more_ = memory_->template alloc<double, Arena::kMaxAlign>(rows.numbers());
 
   // 3. Everybody, and the loops between strings and board.
   if (const Status s = control_.configure(piano.control, piano.fs); s != Status::ok) return s;
-  if (const Status s = case_.init(*memory_, piano, plan.mics, plan.case_delay, plan.case_kept);
+  if (const Status s =
+          case_.init(*memory_, piano, plan.mics, plan.case_delay, plan.case_kept, plan.case_spare);
       s != Status::ok)
     return s;
   if (const Status s = strings_.init(*memory_, sources.keys()); s != Status::ok) return s;

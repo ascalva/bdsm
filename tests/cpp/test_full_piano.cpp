@@ -253,7 +253,7 @@ struct Played {
     for (;;) {
       // The block can be heard when the ears have had their last step and the case has made its samples.
       const bool can_be_heard =
-          ears.blocks() == before + 1 && ears.all_done() && piano.knocks().made() == piano.time();
+          ears.blocks() == before + 1 && ears.all_done() && piano.knocks().time() == piano.time();
       late += list.result != can_be_heard;
       if (list.units == 0) return lists;
       lists.push_back(list.units);
@@ -653,7 +653,7 @@ TEST_CASE("full piano: it falls asleep, and wakes up as new", "[full_piano]") {
     if (fell < 0) held = awake.piano.energy();
     awake.block(score), tired.block(score);
     if (k > 0 && fell < 0 && tired.piano.asleep()) fell = k;
-    CHECK(tired.piano.knocks().made() == tired.piano.time());
+    CHECK(tired.piano.knocks().time() == tired.piano.time());
     goes_on.block(awake.ears.block(k).data());
     stops.block(tired.ears.block(k).data());
   }
@@ -835,6 +835,7 @@ TEST_CASE("full piano: refusals, memory, and nothing allocates", "[full_piano][r
   refused([](FullPianoPlan& p) { p.table = nullptr; });
   refused([](FullPianoPlan& p) { p.mics = {}; });
   refused([](FullPianoPlan& p) { p.case_delay = kB - 1; });
+  refused([](FullPianoPlan& p) { p.case_spare = -1; });
   refused([](FullPianoPlan& p) { p.rounds.looks = 0; });
   refused([](FullPianoPlan& p) { p.rounds.looks = LoopRounds::kMostLooks + 1; });
   refused([](FullPianoPlan& p) { p.rounds.few = -1; });
