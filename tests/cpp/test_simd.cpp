@@ -132,13 +132,17 @@ OpTally check_ops(std::uint64_t seed, int count) {
     if (first_difference(simd::mul(na, nb), simd::mul(ra, rb)) >= 0) ++t.mul;
     if (first_difference(simd::neg(na), simd::neg(ra)) >= 0) ++t.neg;
     if (first_difference(simd::fmadd(na, nb, nc), simd::fmadd(ra, rb, rc)) >= 0) ++t.fmadd;
-    // factors: a vector times one number out of memory, for each of those that one object holds
+    // factors: one number out of memory in every lane, a vector times it, and plus another vector, for each
+    // of the numbers that one object holds
     [&]<int... L>(std::integer_sequence<int, L...>) {
       const simd::factors<N> f = simd::factors<N>::load(b);
-      const auto differs = [&](N x, T by) {
-        return first_difference(x, simd::fmadd(ra, R::broadcast(by), rc)) >= 0;
+      const auto differs = [&](N lanes, N product, N sum, T by) {
+        const R x = R::broadcast(by);
+        return first_difference(lanes, x) >= 0 || first_difference(product, simd::mul(ra, x)) >= 0 ||
+               first_difference(sum, simd::fmadd(ra, x, rc)) >= 0;
       };
-      ((t.factor += differs(f.template fmadd<L>(na, nc), b[L])), ...);
+      ((t.factor += differs(f.template all<L>(), f.template mul<L>(na), f.template fmadd<L>(na, nc), b[L])),
+       ...);
     }(std::make_integer_sequence<int, simd::factors<N>::count>{});
     if (first_difference(simd::bit_clear(na, nb), simd::bit_clear(ra, rb)) >= 0) ++t.bit_clear;
     if (first_difference(simd::abs(na), simd::abs(ra)) >= 0) ++t.abs;
