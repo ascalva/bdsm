@@ -214,6 +214,24 @@ TEST_CASE("a tuned key takes the small steps of its pitch", "[tuning][piano]") {
   }
 }
 
+// Another piano's strings meet the same hammers in another way, so its steps are its own table's.
+TEST_CASE("a tuned concert grand takes the small steps of its own table", "[tuning][piano]") {
+  constexpr double kRate = 48000.0;
+  const auto model = bdsm::PianoModel::grand_274;
+  const auto spec = std::make_unique<PianoSpec>(bdsm::default_piano_spec(kRate, model));
+  REQUIRE(spec->model == model);
+  TunedPiano tuned;
+  REQUIRE(bdsm::tune_piano(*spec, tuning_of(Temperament::equal, 415.0, 1.0), tuned) == Status::ok);
+  int unlike_the_first = 0;  // keys that would have another number by the first piano's table
+  for (int i = 0; i < kKeys; ++i) {
+    const double away = cents(tuned.hz[i], bdsm::midi_note_hz(kLow + i));
+    const int steps = bdsm::tuned_substep_count(kLow + i, kRate, away, model);
+    CHECK(spec->keys[i].key.substeps == (steps > 1 ? steps : 0));
+    unlike_the_first += steps != bdsm::tuned_substep_count(kLow + i, kRate, away);
+  }
+  CHECK(unlike_the_first > 0);  // so the check above can tell the two tables apart
+}
+
 // The tensions that stood there play no part, nor in what order the tunings came.
 TEST_CASE("tuning twice is tuning once", "[tuning][piano]") {
   const PianoTuning vallotti = tuning_of(Temperament::vallotti, 442.0, 1.0);

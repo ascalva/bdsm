@@ -175,6 +175,20 @@ def test_a_string_of_the_table_as_data() -> None:
             bdsmcore.piano_string(spec, note, unison)
 
 
+def test_the_concert_grand_has_the_strings_that_its_board_is_computed_from() -> None:
+    """One published list was read twice, into the engine's tables and into the numbers of the
+    computed soundboard (bdsmtools/body/pianos/grand_274.json). Key by key they have as many
+    strings, of the same length, with the same pull but for 1.6%: the engine counts the wire's
+    stiffness in, which holds up a part of the pitch."""
+    board = Piano.read("grand_274").numbers["strings"]
+    model = bdsmcore.PianoModel.grand_274
+    keys = [bdsmcore.default_piano_key(21 + k, float(FS), model) for k in range(88)]
+    assert [key.unison for key in keys] == board["count"]
+    strings = [key.strings[0] for key in keys]
+    np.testing.assert_allclose([s.length_m for s in strings], board["speaking_m"], rtol=1e-9)
+    np.testing.assert_allclose([s.tension_n for s in strings], board["tension_n"], rtol=2e-2)
+
+
 # --------------------------------------------------------------------------- a render
 
 
@@ -391,10 +405,8 @@ def _other(field: P.Field) -> Any:
     raise AssertionError(type(field))
 
 
-# Fields whose changed value needs a hand: an object of overrides, arrays, vectors of length 1, and
-# the piano's name, which has one value so far.
+# Fields whose changed value needs a hand: an object of overrides, arrays, vectors of length 1.
 _BY_HAND: dict[str, Any] = {
-    "model": "grand_211",
     "keys.string": {"tension_n": 700.0},
     "keys.hammer": {"mass_kg": 0.009},
     "keys.hammer_gap_m": [0.0, 1e-4, 2e-4],
@@ -475,19 +487,13 @@ def test_the_scenes_fields_are_all_listed() -> None:
 @pytest.mark.parametrize("path,value", LEAVES, ids=[name for name, _ in LEAVES])
 def test_every_scene_field_reaches_the_spec(path: str, value: Any) -> None:
     """One field changed in the scene changes the spec the piano is built from, or is one of those
-    named as not built yet. precision picks the class instead of a field (a test below), model
-    names the only piano there is, board.body says where a computed board comes from (a test
-    below), which is no part of the spec, keep_strings decides whether a far scale is refused
-    (test_piano_tuning.py), and as_it_sounds is done when the board is there (a test below)."""
+    named as not built yet. precision picks the class instead of a field (a test below),
+    board.body says where a computed board comes from (a test below), which is no part of the
+    spec, keep_strings decides whether a far scale is refused (test_piano_tuning.py), and
+    as_it_sounds is done when the board is there (a test below)."""
     default = snapshot(R.build_piano_spec(_without(path), FS))
     changed = snapshot(R.build_piano_spec(_assembly(path, value), FS))
-    no_part_of_it = (
-        "precision",
-        "model",
-        "board.body",
-        "tuning.keep_strings",
-        "tuning.as_it_sounds",
-    )
+    no_part_of_it = ("precision", "board.body", "tuning.keep_strings", "tuning.as_it_sounds")
     if path in R.NOT_BUILT or path in no_part_of_it:
         assert changed == default
     else:
@@ -825,14 +831,15 @@ def own_board(folder: Path, board: mode_table.ModeTable, **other: Any) -> Path:
 def test_a_scene_on_the_pianos_own_board(tmp_path: Path, monkeypatch, capsys) -> None:
     """Without a board.body a full board is the piano's own. Its table has to lie there: one of
     older numbers, of an older tool, cut off or without air is not taken, and the error says how to
-    make it. A live board of it is played although it misses a limit, and says which."""
+    make it. Nor does one piano take another's. A live board of it is played although it misses a
+    limit, and says which."""
     tables = tmp_path / "tables"
     monkeypatch.setattr(R, "TABLES", tables)
     monkeypatch.setattr(board_table, "make_table", None)  # the plate's: not to be called
     events = [SceneEvent(0.0, "note_on", C4, 90)]
 
-    def play(model: str) -> Any:
-        scene = {"assembly": {"type": "piano", "board": {"model": model}}}
+    def play(model: str, piano: str = "grand_211") -> Any:
+        scene = {"assembly": {"type": "piano", "model": piano, "board": {"model": model}}}
         return R.render_piano(scene, events, FS, 0.02, 2, 1)[0]
 
     board = board_to_17k()
@@ -843,6 +850,8 @@ def test_a_scene_on_the_pianos_own_board(tmp_path: Path, monkeypatch, capsys) ->
         play("full")
 
     path = own_board(tables, board)
+    with pytest.raises(SceneError, match=r"board\.body: .*bdsmtools\.body\.table .* grand_274"):
+        play("full", "grand_274")  # the Steinway B's is not the concert grand's
     spec = R.build_piano_spec({"type": "piano", "board": {"model": "full"}}, FS)
     piano = bdsmcore.PianoD(spec, bdsmcore.FullBoard(path.read_bytes(), float(FS)))
     alone = piano.render(960, R._events_by_frame(events, FS, 960))["out"].T

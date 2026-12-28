@@ -623,6 +623,8 @@ void bind_specs(py::module_& m) {
       "only by assigning a whole list. default_piano_spec makes one")
       .def(py::init<const bdsm::PianoSpec&>(), py::arg("other"), "A copy")
       .def_readonly("fs", &bdsm::PianoSpec::fs, "Fixed by default_piano_spec: the keys' tables depend on it")
+      .def_readonly("model", &bdsm::PianoSpec::model,
+                    "The piano whose tables the keys are from: fixed likewise")
       .def_property_readonly(
           "keys",
           [](const py::object& self) {
