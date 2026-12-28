@@ -51,8 +51,8 @@ inline juce::MouseEvent mouse(juce::Component& c, juce::Point<float> p, juce::Po
 /// over it. JUCE's keyboard takes a click only where the system says that its own window lies on top.
 class PaperWindow final : public juce::ComponentPeer {
  public:
-  /// Of this component.
-  PaperWindow(juce::Component& c, int style) : juce::ComponentPeer(c, style) {}
+  /// Of this component, with JUCE's word for how a window looks.
+  PaperWindow(juce::Component& c, int looks) : juce::ComponentPeer(c, looks) {}
   /// What it is made for: a point within its bounds is its own.
   bool contains(juce::Point<int> at, bool /*or_in_a_child*/) const override {
     return component.getLocalBounds().contains(at);
