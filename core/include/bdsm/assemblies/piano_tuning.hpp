@@ -100,7 +100,7 @@ struct TunedPiano {
 /// Tune every string of a piano: its keys' strings get their tensions and the keys their `substeps`, and a
 /// key that has no pitch, or one that its strings cannot have, is left out (`present` false). A key that was
 /// left out stays so: start from the piano's own spec, not from one that another scale has gone over.
-/// `spec.fs` and the keys' strings, unisons and detunes must be valid already. Plan time.
+/// `spec.fs`, its model and the keys' strings, unisons and detunes must be valid already. Plan time.
 ///
 /// invalid_argument for a tuning with an invalid_field; for pitches farther from the strings than these
 /// reach, unless keep_strings is set; for strings that give no curve though a stretch is asked for; and when
