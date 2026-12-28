@@ -485,6 +485,15 @@ each string by itself and leaves the bridge's pull in (step 2). As long as no st
 small steps that its own pitch needs; the largest within 300 cents (6.2) comes with the live retune. The default piano is
 still tuned without a stretch.
 
+*Built on 27 December 2026:* step 2, in one way that differs from 4.3: there is no table. The board's own modes are summed
+at the partials of each key, which takes a tenth of a second and needs no file beside the board's
+(`core/include/bdsm/assemblies/bridge_pull.hpp`). The piano on a computed board, in the plug-in and in `bdsmrender`, is
+now tuned as it sounds; on the simplified board each string is still tuned by itself. Heard on the board of the
+Steinway B, all 88 keys struck alone at 440 Hz: 0.16 cent beside the pitch in the median, 0.62 for 95% of them and 0.90
+for the worst, where tuning by the strings alone leaves 0.44, 2.64 and 3.54. Of step 4 the plug-in's settings
+and project state. It makes another piano in the background and puts it in the place of the one that plays, whose notes
+fade out in 30 ms (`engine/grand_piano.hpp`): the live retune of step 3, under which they would go on, comes later.
+
 1. `core/include/bdsm/control/tuning.hpp` and its source: key pitches from every source, the two file readers, the
    stretch curve, the law and its limits. No allocation, fuzz-tested readers.
 2. The table of pulls (4.3), in the plan compiler and in `bdsmtools`.

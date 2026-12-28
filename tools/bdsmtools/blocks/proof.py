@@ -28,22 +28,23 @@ is linear, and the same for every row. So the rows' speeds fall apart into a sum
 the rows by its weights w_n and is pushed by w_n' e, as if it were alone, with its own references,
 anchors and resistance. W falls apart in the same way. It is therefore enough to prove four things:
 
-1. Each mode alone cannot give more than it got (many_digits.py).
+1. Each mode alone cannot give more than it got, and that with half of its resistance
+   (many_digits.py).
 2. The spring. Its modes all have one step, and the rows feel them through one matrix, S L S' + D.
-   If L and D have no negative eigenvalue, that matrix is a sum of w w', and one proof for the step
-   does for all of them.
-3. What the matrices have beyond that. The points have a resistance R; less what belongs to the
-   modes and the spring in it, it is a resistance of its own, which takes energy if it has no
-   negative eigenvalue. It must even be large enough to pay for what rounding the closed loop can
-   do (closing.py). That is asked with free strings here; the table is made with more.
+   If L and D have no negative eigenvalue, that matrix is a sum of w w', and one proof for the step,
+   with half of its resistance too, does for all of them.
+3. The other halves. They are not needed for the modes, so they can pay for what the rounding of the
+   closed loop does (closing.py). Over the points they are a matrix, and every motion of the points
+   meets at least its least eigenvalue. The report says how many times over that is enough, with
+   free strings.
 4. The program plays the sums over all modes as matrices: `point.lags`, `.rest` and `.swing`. They
-   must be those of the modes, the spring and the resistances, and nothing else. And each must be
+   must be those of the modes, the spring and their resistances, and nothing else. And each must be
    its own mirror image: a push at one point moves another as a push there moves the first. A
    matrix whose halves differ could be drawn from, whatever its eigenvalues say.
 
-What is left out is the rounding of the program's own sums. Every mode has a billionth of a sample
-more resistance than it needs, for a program whose signals are in double. For signals in single this
-proves nothing.
+What is left out is the rounding of the program's own sums over the patterns and the points. It has
+the last digit of double precision for its size, as the closed loop's has, and what the halves leave
+beyond that one is for it. For a program in single precision this proves nothing.
 """
 
 from __future__ import annotations
@@ -68,8 +69,9 @@ from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board
 from bdsmtools.blocks.strings import answers_of, piano_of, strings_of
 from bdsmtools.blocks.table import from_table, read_both, strings_digest
 
+HALF = 0.5  # of every resistance is for its own mode, the rest for the closed loop's rounding
 MOST_NEGATIVE = -1e-12  # of the largest: an eigenvalue that is only rounding
-MOST_OFF = 1e-11  # how far, of the largest number, a matrix may be from the sum it stands for
+MOST_OFF = 1e-13  # how far, of the largest number, a matrix may be from the sum it stands for
 CHUNK = 16  # modes that a process takes at a time
 
 # A mode as many_digits.balance wants it.
@@ -86,10 +88,15 @@ class Proof:
     least_pivot: float  # over all of them; more than 0
     spring_pivot: float
     negative: dict[str, float]  # for each matrix its least eigenvalue over its largest
-    loop_asks: float  # the share of resistance at the points that the loop's rounding asks for
-    there: float  # the share that is there
+    loop_asks: float  # the resistance at the points that the loop's rounding asks for
+    there: float  # what the modes leave for it there
     off: float  # how far the matrices are from what they stand for
     lopsided: list[str]  # the matrices that are not their own mirror images
+
+    @property
+    def reserve(self) -> float:
+        """How many times over the loop's rounding is paid for; has to be 1 at least."""
+        return self.there / self.loop_asks
 
     @property
     def faults(self) -> list[str]:
@@ -121,7 +128,7 @@ class Proof:
                 for k, v in self.negative.items()
             ),
             f"the closed loop's rounding asks for {self.loop_asks:.2g} of resistance at the "
-            f"points, there is {self.there:.2g}",
+            f"points; half of the modes' is {self.there:.2g} there, {self.reserve:.3g} times that",
             f"the points' matrices are off by {self.off:.1e} (limit {MOST_OFF:g})",
         ]
         if self.faults:
@@ -142,14 +149,14 @@ def _step(s: Steps, n: int) -> np.ndarray:
 
 
 def cases(board: BlockBoard, steps: Steps) -> Iterator[Case]:
-    """Every mode of the board, in order."""
+    """Every mode of the board, in order, with half of its resistance."""
     for band in board.bands:
         for q in band.narrow:
             time_in, time_out = band.time_in @ q.mix_in, band.time_out @ q.mix_out
             t = q.mix_in.shape[1]
             for n in range(q.first, q.last):
                 into, out = band.into[n - band.first, :, :t], band.out[n - band.first, :, :t]
-                own = float(board.resistance[n])
+                own = HALF * float(board.resistance[n])
                 yield _step(steps, n), time_in, time_out, into, out, own, board.rate_hz
 
 
@@ -174,7 +181,6 @@ def least_eigenvalues(board: BlockBoard, note: np.ndarray) -> dict[str, float]:
     return {
         "the spring at the points": least([board.spring_points]),
         "the strings' own springs": least(keys),
-        "the points' own resistance": least([_own_resistance(board)]),
     }
 
 
@@ -191,18 +197,12 @@ def lopsided(board: BlockBoard) -> list[str]:
     return [k for k, m in matrices.items() if not np.array_equal(m, np.swapaxes(m, -1, -2))]
 
 
-def _own_resistance(board: BlockBoard) -> np.ndarray:
-    """What the points' resistance has beyond the modes' and the spring's."""
-    Q, T = board.weights(), 1.0 / board.rate_hz
-    theirs = (Q * board.resistance) @ Q.T + board.spring.resistance * board.spring_points
-    return board.point_resistance - T * theirs
-
-
 def share_there(board: BlockBoard) -> float:
-    """The points' own resistance in closing.py's measure: against half of what the points answer
-    in lag 0."""
+    """What the modes leave for the loop's rounding: the least that a motion of the points meets of
+    the other halves, in closing.py's measure, against half of what each point answers in lag 0."""
     size = 1.0 / np.sqrt(0.5 * np.diag(board.lags[0]))
-    return float(np.linalg.eigvalsh(_own_resistance(board) * np.outer(size, size))[0])
+    left = (1.0 - HALF) * board.point_resistance * np.outer(size, size)
+    return float(np.linalg.eigvalsh(left)[0])
 
 
 def how_far_off(board: BlockBoard, stepped: SteppedBoard) -> float:
@@ -212,6 +212,7 @@ def how_far_off(board: BlockBoard, stepped: SteppedBoard) -> float:
     Q, L, R, T = board.weights(), board.spring_points, board.point_resistance, 1.0 / board.rate_hz
     part, r = board.spring, board.spring.resistance * T
     pairs = [
+        (R, T * ((Q * board.resistance) @ Q.T + part.resistance * L)),
         (board.block_step, c.block_step),
         (board.turn_per_s, stepped.modes.turn_per_s),
         (part.block_step, s.block_step[0]),
@@ -253,7 +254,7 @@ def prove(
         s.time_out,
         s.into,
         s.out,
-        s.resistance,
+        HALF * s.resistance,
         board.rate_hz,
     )
     return Proof(

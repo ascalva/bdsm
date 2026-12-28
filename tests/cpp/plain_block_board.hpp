@@ -37,11 +37,10 @@ using Numbers = std::vector<double>;               ///< mostly [row][sample]
 constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
 
 /// n numbers between -1 and 1.
-template <class T = double>
-std::vector<T> random_numbers(std::mt19937_64& rng, int n) {
+inline Numbers random_numbers(std::mt19937_64& rng, int n) {
   std::uniform_real_distribution<double> spread(-1.0, 1.0);
-  std::vector<T> x(at(n));
-  for (T& y : x) y = static_cast<T>(spread(rng));
+  Numbers x(at(n));
+  for (double& y : x) y = spread(rng);
   return x;
 }
 

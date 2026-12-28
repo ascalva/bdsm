@@ -9,10 +9,12 @@ include(Catch)
 # per-thread probe (tests/cpp/rt_probe.cpp), whose object holds the binary's only operator new.
 # test_plugin_grand.cpp: the processor over the whole piano, whichever engine this build put into the plug-in
 # (BDSM_PIANO_ENGINE); the three others run over that one. test_plugin_mics.cpp: its movable microphones.
-# test_plugin_window.cpp: its window, and hidden an image of it. test_plugin_live.cpp: hidden, a performance in
-# time and what its blocks take ("test_plugin [.live]").
+# test_plugin_tuning.cpp: its tunings. test_plugin_window.cpp: its window, and hidden an image of it.
+# test_plugin_strings.cpp: the window's sheet of the strings.
+# test_plugin_live.cpp: hidden, a performance in time and what its blocks take ("test_plugin [.live]").
 add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_grand.cpp test_plugin_live.cpp
-               test_plugin_mics.cpp test_plugin_pool.cpp test_plugin_realtime.cpp test_plugin_window.cpp)
+               test_plugin_mics.cpp test_plugin_pool.cpp test_plugin_realtime.cpp test_plugin_strings.cpp
+               test_plugin_tuning.cpp test_plugin_window.cpp)
 # BdsmPiano is JUCE's shared-code library: the processor, the engine and the JUCE modules,
 # compiled once. It links the modules privately, so the tests add their include root.
 target_include_directories(test_plugin SYSTEM PRIVATE "${JUCE_MODULES_DIR}")
@@ -63,4 +65,16 @@ if("realtime" IN_LIST BDSM_SANITIZE)
     LABELS "plugin"
     ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
     PASS_REGULAR_EXPRESSION "RealtimeSanitizer")
+endif()
+
+# All that this label and the validators need, and none of the core's own tests, which take six times as long to
+# compile and which the other presets build and run: cmake --build --preset plugins --target plugin_layer. A sanitized
+# build has no plugin binaries (cmake/BdsmPlugin.cmake).
+add_custom_target(plugin_layer)
+add_dependencies(plugin_layer test_plugin)
+if(NOT BDSM_SANITIZE)
+  add_dependencies(plugin_layer BdsmPiano_All)
+endif()
+if(TARGET vst3_bus_info)
+  add_dependencies(plugin_layer vst3_bus_info)
 endif()

@@ -95,7 +95,7 @@ class NoiseMicrophones {
     s.pattern = pattern_, s.run = kRun, s.mics = kMics,
     s.tables = kMics + 1;  // one more than are heard at once
     s.most_delay = 1500;
-    const int kept = bdsm::FullPlayer<bdsm::LoopBoard<double>, bdsm::LoopMicrophones>::kKept;
+    const int kept = bdsm::FullPlayer<bdsm::LoopBoard, bdsm::LoopMicrophones>::kKept;
     const std::size_t bytes = bdsm::LoopMicrophones::required_bytes(s, kept);
     if (bytes == 0) return;
     memory_ = std::make_unique<bdsm::HeapArena>(bytes);
@@ -248,7 +248,7 @@ class FullPianoLoad {
   [[nodiscard]] bdsm::LoopStrings::Census census() noexcept { return player_->piano().strings().census(); }
 
  private:
-  using Board = bdsm::LoopBoard<double>;
+  using Board = bdsm::LoopBoard;
   using Player = bdsm::FullPlayer<Board, bdsm::LoopMicrophones>;
 
   /// All bytes of a file; false where there is none.

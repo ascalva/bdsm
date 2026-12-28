@@ -28,13 +28,14 @@
 
 #include "engine_processor.hpp"
 #include "hand_notes.hpp"
+#include "key_tables.hpp"
 
 namespace bdsm::plugin::piano {
 
 /// The keys and the pedal (the overview). For the message thread.
 class KeyRow final : public juce::Component, private juce::MidiKeyboardState::Listener {
  public:
-  static constexpr int kWidth = 780, kHeight = 74;  ///< what it needs: 52 white keys of 15 px [px]
+  static constexpr int kWidth = 780, kHeight = 74;  ///< its size: 52 white keys of 15 px [px]
 
   /// Plays `processor`, which must outlive it; `letters`: with the computer's keyboard too.
   KeyRow(EngineProcessor& processor, bool letters);
@@ -43,6 +44,10 @@ class KeyRow final : public juce::Component, private juce::MidiKeyboardState::Li
 
   /// Shows which keys are down now, by whoever has played them.
   void look();
+  /// Where the middles of the keys lie from the row's left edge: for a chart that stands over them.
+  [[nodiscard]] KeyMiddles middles() const;
+  /// The key that went down last, 0 for A0; A4 before any has.
+  [[nodiscard]] int last() const noexcept { return last_; }
   /// Whether letters play.
   [[nodiscard]] bool letters() const noexcept { return letters_; }
   /// A letter has been pressed: true if it plays or moves the octave. For the window, which has the focus.
@@ -89,6 +94,7 @@ class KeyRow final : public juce::Component, private juce::MidiKeyboardState::Li
   bool pressed_ = false;                       ///< the pedal, by this row
   KeysDown::Bits shown_{};                     ///< the keys at look()'s last
   bool shown_pedal_ = false;                   ///< and the pedal
+  int last_ = kKeyA4;                          ///< last()
 };
 
 }  // namespace bdsm::plugin::piano

@@ -143,14 +143,6 @@ OpTally check_ops(std::uint64_t seed, int count) {
       };
       ((t.factor += differs(f.template all<L>(), f.template mul<L>(na), f.template fmadd<L>(na, nc), b[L])),
        ...);
-      if constexpr (std::is_same_v<T, double>) {  // the same numbers out of floats, widened
-        float s[W];
-        for (int i = 0; i < W; ++i) s[i] = static_cast<float>(b[i]);
-        const simd::factors<N> g = simd::factors<N>::load(s);
-        ((t.factor += differs(g.template all<L>(), g.template mul<L>(na), g.template fmadd<L>(na, nc),
-                              static_cast<double>(s[L]))),
-         ...);
-      }
     }(std::make_integer_sequence<int, simd::factors<N>::count>{});
     if (first_difference(simd::add_pairs(na, nb), simd::add_pairs(ra, rb)) >= 0) ++t.pairs;
     if (first_difference(simd::bit_clear(na, nb), simd::bit_clear(ra, rb)) >= 0) ++t.bit_clear;
@@ -174,15 +166,6 @@ OpTally check_ops(std::uint64_t seed, int count) {
       if (first_difference(simd::narrow(nf, ns), simd::narrow(rf, rs)) >= 0) ++t.narrow;
       if (first_difference(simd::narrow(ns, nf), simd::narrow(rs, rf)) >= 0) ++t.narrow;
       if (first_difference(simd::widen_lo(simd::narrow(nf, nf)), nf) >= 0) ++t.narrow;
-      // a load that widens, of the same three kinds of floats
-      float x[3 * W];
-      for (int i = 0; i < W; ++i) {
-        x[i] = static_cast<float>(a[i]);
-        x[W + i] = static_cast<float>(f[i]);
-        x[2 * W + i] = static_cast<float>(s[i]);
-      }
-      for (int k = 0; k < 3; ++k)
-        if (first_difference(N::load(x + k * W), R::load(x + k * W)) >= 0) ++t.widen;
     }
     check_tree<T, W, 1>(gen, t);
     check_tree<T, W, 2>(gen, t);

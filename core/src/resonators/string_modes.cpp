@@ -507,6 +507,19 @@ int string_bank_modes(const StringPhysics& s, double fs) noexcept {
   return n > 0 ? n + 1 : 0;
 }
 
+/// The sum that CBString::prepare() makes, without its bank and without the added partial, which gives way
+/// where there is no room for it.
+double string_end_share_left(const StringPhysics& s, double bridge_fs) noexcept {
+  double taken = 0.0;
+  const int kept = string_mode_count(s, bridge_fs);
+  for (int n = 1; n <= kept; ++n) {
+    const StringPartial p = string_partial(s, n);
+    const double pull = p.boundary_kg * bridge_end_level(p.freq_hz, bridge_fs);
+    taken += pull * pull / p.mass_kg;
+  }
+  return 1.0 - taken / string_end_mass_kg(s);
+}
+
 /// The series, its terms falling as 1 / n^2 and, where the bending rules, as 1 / n^4. Of a rod the flexible
 /// string's closed form: the mean over the felt, twice, of min(x, y) - x y; its bending takes 1 or 2% of that
 /// off, and its partials would cost a root each.

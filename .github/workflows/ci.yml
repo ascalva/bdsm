@@ -699,10 +699,10 @@ jobs:
         run: |
           if [ -n "${{ matrix.cc }}" ]; then export CC="${{ matrix.cc }}" CXX="${{ matrix.cxx }}"; fi
           cmake --preset plugins -DBDSM_WERROR=ON
-      # Four compile jobs, as in build-test and for its reason: this job builds the same tests, on Linux with the same
-      # GCC. At the preset's eight at once it did not get through them in its hour (PR #74, 2026-12-24).
+      # The plugin, its tests and what the validators need, not the core's own tests: build-test compiles and runs those,
+      # on Linux with the same GCC. They were 50 of the 58 minutes that this step took, of the job's 60 (PR #138).
       - name: Build
-        run: cmake --build --preset plugins -j 4
+        run: cmake --build --preset plugins --target plugin_layer -j 4
       # Under Xvfb on Linux in case JUCE's GUI initialisation looks for a display.
       - name: Plugin-layer tests
         run: |
@@ -825,5 +825,5 @@ jobs:
             libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
             libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev xvfb
       - run: CC=clang-20 CXX=clang++-20 cmake --preset plugins-rtsan -DBDSM_WERROR=ON
-      - run: cmake --build --preset plugins-rtsan
+      - run: cmake --build --preset plugins-rtsan --target plugin_layer
       - run: xvfb-run -a ctest --preset plugins-rtsan

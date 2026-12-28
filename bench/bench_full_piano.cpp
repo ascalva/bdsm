@@ -68,7 +68,7 @@ struct NobodyListens : bdsm::NoEars {
 
 /// The piano, made once for all entries: closing its two loops takes a second.
 struct Piano {
-  using Board = bdsm::LoopBoard<double>;
+  using Board = bdsm::LoopBoard;
   using Player = bdsm::FullPlayer<Board, NobodyListens>;
 
   Piano() : spec(std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs))) {

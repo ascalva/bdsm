@@ -37,11 +37,18 @@
 //     set_participants_ahead(count)              and those of the second group, at most
 //     set_param(index or ID, value, offset)...   host parameters (params(), by stable string ID)
 //     push_midi(bytes, size, offset)...          raw MIDI 1.0 messages
-//     process([in_l, in_r,] out_l, out_r, n)
+//     process([in_l, in_r,] out_l, out_r, n)     or process(buffers, n), with further outputs
 //
 // Output path. The instrument renders, then the safety limiter runs on each output channel: the identity at
 // or below its knee (-1 dBFS), a smooth curve up to its ceiling (0 dBFS), NaN to 0, no lookahead and no
 // memory. So the plugin and every render through the facade get it, and the plugin does no DSP of its own.
+//
+// Further outputs. Besides the main output an instrument may fill up to kMostFurther other stereo ones: the
+// piano has its microphones there, as they are before the mix. A host that wants one gives process() its two
+// buffers (BlockBuffers). They are cleared at the block's beginning, so whatever the instrument does not fill
+// is silence, and in render() the instrument asks for the place of a sub-block's samples in them: further().
+// The limiter runs on them as well. As they are cleared before anything is read, they must not lie in the
+// sidechain's buffers, where the main output's may.
 //
 // Sample format. The buffers are float, the hosts' format (JUCE's float buffers pass through unchanged), and
 // they are the edge of the audio path. Behind them an instrument computes in double (StubPiano always; one
@@ -117,6 +124,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -134,6 +142,33 @@ struct MidiMessage {
   std::uint32_t offset = 0;             ///< samples from the start of the block passed to process()
   std::uint8_t size = 0;                ///< its bytes, 1-3
   std::array<std::uint8_t, 3> bytes{};  ///< the status byte, then the data bytes
+};
+
+/// The most stereo outputs that an instrument may fill besides the main one (the overview).
+inline constexpr int kMostFurther = 4;
+
+/// The buffers of one block, as many samples in each as process() is told. Null: there is none, or nobody
+/// wants it.
+struct BlockBuffers {
+  const float* in_l = nullptr;  ///< the sidechain's left channel
+  const float* in_r = nullptr;  ///< and its right one
+  float* out_l = nullptr;       ///< the main output's left channel
+  float* out_r = nullptr;       ///< and its right one
+  /// The further outputs', each one's left channel and its right one.
+  std::array<std::array<float*, 2>, kMostFurther> further{};
+
+  /// The same buffers from sample `by` on.
+  [[nodiscard]] BlockBuffers from(int by) const noexcept BDSM_NONBLOCKING {
+    BlockBuffers b = *this;
+    if (in_l != nullptr) b.in_l += by;
+    if (in_r != nullptr) b.in_r += by;
+    if (out_l != nullptr) b.out_l += by;
+    if (out_r != nullptr) b.out_r += by;
+    for (auto& pair : b.further)
+      for (float*& channel : pair)
+        if (channel != nullptr) channel += by;
+    return b;
+  }
 };
 
 /// An instrument behind the facade (the overview). One per instance of the plugin, a render or a test; its
@@ -251,7 +286,11 @@ class Engine {
   /// sub-blocks run inside one block of the executor (the overview). A negative n counts as 0. Unprepared:
   /// writes silence, drops the queued MIDI and keeps the parameter values.
   void process(const float* in_l, const float* in_r, float* out_l, float* out_r,
-               int n) noexcept BDSM_NONBLOCKING;
+               int n) noexcept BDSM_NONBLOCKING {
+    process({.in_l = in_l, .in_r = in_r, .out_l = out_l, .out_r = out_r}, n);
+  }
+  /// The same with further outputs (the overview), whose buffers must overlap none of the others.
+  void process(const BlockBuffers& io, int n) noexcept BDSM_NONBLOCKING;
   /// process() without a sidechain.
   void process(float* out_l, float* out_r, int n) noexcept BDSM_NONBLOCKING {
     process(nullptr, nullptr, out_l, out_r, n);
@@ -281,7 +320,7 @@ class Engine {
   /// And its refusals.
   [[nodiscard]] std::uint64_t refused_blocks_ahead() const noexcept { return ahead_.refused; }
 
-  /// The safety limiter on both outputs: its knee and ceiling, and its statistics since prepare() or reset()
+  /// The safety limiter on every output: its knee and ceiling, and its statistics since prepare() or reset()
   /// (samples above the knee, non-finite samples, their peak).
   [[nodiscard]] const output::SafetyLimiter& limiter() const noexcept { return limiter_; }
 
@@ -334,6 +373,11 @@ class Engine {
   [[nodiscard]] rt::Executor* ahead() const noexcept BDSM_NONBLOCKING { return ahead_.executor; }
   /// In render(): the participants of this block on it.
   [[nodiscard]] int block_participants_ahead() const noexcept BDSM_NONBLOCKING { return ahead_.participants; }
+  /// In render(): where the sub-block's samples of further output `j`, 0 to kMostFurther - 1, go, on side 0,
+  /// the left one, or 1; they are 0 so far. Null: nobody wants them.
+  [[nodiscard]] float* further(int j, int side) const noexcept BDSM_NONBLOCKING {
+    return further_[static_cast<std::size_t>(j)][static_cast<std::size_t>(side)];
+  }
 
  private:
   /// A queued event: a MIDI message (param < 0) or a parameter change.
@@ -377,14 +421,15 @@ class Engine {
   std::array<float, kControlPeriod> side_r_{};     ///< right
   std::array<float, kControlPeriod> discard_l_{};  ///< where a null left output goes
   std::array<float, kControlPeriod> discard_r_{};  ///< and a null right one
-  output::SafetyLimiter limiter_;                  ///< the output stage of both channels
-  double sample_rate_hz_ = 0.0;                    ///< sample_rate_hz()
-  int max_block_ = 0;                              ///< max_block()
-  bool prepared_ = false;                          ///< prepared()
-  std::uint64_t sample_time_ = 0;                  ///< sample_time()
-  std::uint64_t dropped_events_ = 0;               ///< dropped_events()
-  Group now_;                                      ///< the threads that share the samples due now: executor()
-  Group ahead_;                                    ///< and those that work ahead of them: ahead()
+  std::array<std::array<float*, 2>, kMostFurther> further_{};  ///< further()'s, at the present sub-block
+  output::SafetyLimiter limiter_;                              ///< the output stage of every channel
+  double sample_rate_hz_ = 0.0;                                ///< sample_rate_hz()
+  int max_block_ = 0;                                          ///< max_block()
+  bool prepared_ = false;                                      ///< prepared()
+  std::uint64_t sample_time_ = 0;                              ///< sample_time()
+  std::uint64_t dropped_events_ = 0;                           ///< dropped_events()
+  Group now_;    ///< the threads that share the samples due now: executor()
+  Group ahead_;  ///< and those that work ahead of them: ahead()
 };
 
 }  // namespace bdsm::engine

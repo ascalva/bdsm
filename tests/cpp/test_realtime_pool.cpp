@@ -1429,6 +1429,14 @@ BlockStats hold_shown(Pool& pool, HoldJob& job, int p, std::uint64_t& id, Count&
   return out;
 }
 
+/// The sum of one of the workers' counts.
+template <class Pool>
+std::uint64_t sum_of(const Pool& pool, int workers, std::uint64_t WorkerCounts::* count) {
+  std::uint64_t n = 0;
+  for (int w = 1; w <= workers; ++w) n += pool.worker_counts(w).*count;
+  return n;
+}
+
 /// The serial twin of a HoldJob run: the same jobs on SerialExecutor.
 struct HoldTwin {
   bdsm::rt::SerialExecutor ex;  ///< one participant
@@ -1538,7 +1546,9 @@ TEST_CASE("realtime pool: the block's stamps, units and participant 0's waits th
 // count as joined, with the units they ran and their joins' stamps, though no worker runs any more when
 // end_block reads their records; the block's later jobs run on the caller alone, with the twin's bits.
 // Method: HoldJob at P = min(4, cores), a row unit held 200 us on a worker in every sample, so that workers
-// take units; jobs in one block until a worker held one, stop(), one more job, end_block().
+// take units; jobs in one block until a worker held one, stop(), one more job, end_block(). If the machine
+// stops the caller for a twentieth of a second before that, the workers leave the block, as they should: then
+// the scene begins again in another one.
 TEST_CASE("realtime pool: a stop inside a block keeps the block's records", "[rt_pool][records][tsan]") {
   const int p = rt_participants(4);
   if (p < 2) SKIP("one core: no worker can run beside the caller");
@@ -1554,9 +1564,21 @@ TEST_CASE("realtime pool: a stop inside a block keeps the block's records", "[rt
   c.sample_hold_s = 200e-6;
   c.hold_samples = kHoldSamples;
   job.set(c);
-  REQUIRE(pool.begin_block(0, p) == Status::ok);
+  // How often a worker has left a block before its end: idle past the spin cap, or the block far too late.
+  const auto left = [&] {
+    return sum_of(pool, p - 1, &WorkerCounts::early_parks) + sum_of(pool, p - 1, &WorkerCounts::too_late);
+  };
+  std::uint64_t id = 0, known = 0;
+  REQUIRE(pool.begin_block(id, p) == Status::ok);
   int jobs = 0;
   for (const TimeBound on(kBoundS * kSlow); on.left() && job.row_holds() == 0; ++jobs) {
+    if (const std::uint64_t now = left(); now != known) {
+      known = now;
+      pool.end_block();
+      REQUIRE(wait_until([&] { return all_parked(pool, p - 1); }, kBoundS * kSlow));
+      if (pool.gave_up() != 0) REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
+      REQUIRE(pool.begin_block(++id, p) == Status::ok);
+    }
     REQUIRE(job.run(kHoldSamples, p) == Status::ok);
   }
   REQUIRE(job.row_holds() > 0);
@@ -2180,13 +2202,6 @@ bool ready_are_realtime(const Pool& pool, int workers) {
   }
   return true;
 }
-/// The sum of one of the workers' counts.
-template <class Pool>
-std::uint64_t sum_of(const Pool& pool, int workers, std::uint64_t WorkerCounts::* count) {
-  std::uint64_t n = 0;
-  for (int w = 1; w <= workers; ++w) n += pool.worker_counts(w).*count;
-  return n;
-}
 
 /// The bound that the next cases give a real-time worker: realtime_setup's period and this. Their blocks are
 /// stuck for as long as it takes, so nothing depends on its length.
@@ -2522,7 +2537,8 @@ TEST_CASE("realtime pool: a worker that waits in vain goes home until the next b
 // can interrupt for anybody, has no bound at all, however late its block. Method: HoldJob with a row unit
 // held for 10 ms on a worker, under the default bound (a tenth of a second past the period); and, with
 // interactive workers under the shortest bound, for 30 ms, thirty times that. A block of the first kind that
-// this machine made last longer than the bound, by its own stamps, is not judged.
+// took longer than the bound, from before it began until every worker slept again, is this machine's doing:
+// in it a worker may be right to give up its class. It does not count, and the class is given back.
 TEST_CASE("realtime pool: a block that is late, or has ordinary workers, leaves every worker its class",
           "[rt_pool][too_late][class][fifo][tsan]") {
   if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no usable counter here");
@@ -2550,21 +2566,28 @@ TEST_CASE("realtime pool: a block that is late, or has ordinary workers, leaves 
     c.sample_hold_s = ordinary ? 30e-3 : 10e-3;
     job.set(c);
     const double bound_s = realtime_setup().period_s + bdsm::pools::kGiveUpS;
-    std::uint64_t id = 0;
-    for (int k = 0; k < 3; ++k) {
-      const std::uint64_t lost = sum_of(pool, p - 1, &WorkerCounts::too_late);
+    std::uint64_t id = 0, left = 0, lost = 0;  // blocks left and classes given up in blocks that do not count
+    int judged = 0;                            // blocks that count and in which a worker held the unit
+    for (const TimeBound on(3 * kBoundS * kSlow); judged < 3 && on.left();) {
       const int before = job.row_holds();
-      const auto [s, held] = hold_until(pool, job, p, id, [&] { return job.row_holds() > before; });
-      REQUIRE(held);
+      const auto began = std::chrono::steady_clock::now();
+      REQUIRE(hold_block(pool, job, id++, p, kHoldSamples) == Status::ok);
       REQUIRE(wait_until([&] { return all_parked(pool, p - 1); }, kBoundS * kSlow));
+      const std::chrono::duration<double> lasted = std::chrono::steady_clock::now() - began;
       wd.tick();
-      const double lasted_s = static_cast<double>(s.end - s.start) / bdsm::pools::counter_info().hz;
-      if (!ordinary && lasted_s >= bound_s) continue;
+      if (!ordinary && lasted.count() >= bound_s) {
+        left = sum_of(pool, p - 1, &WorkerCounts::too_late);
+        lost = sum_of(pool, p - 1, &WorkerCounts::gave_up);
+        REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
+        continue;
+      }
       CHECK(pool.gave_up() == 0);
       CHECK(pool.ready_workers() == p - 1);
-      CHECK(sum_of(pool, p - 1, &WorkerCounts::too_late) == lost);
+      CHECK(sum_of(pool, p - 1, &WorkerCounts::too_late) == left);
+      CHECK(sum_of(pool, p - 1, &WorkerCounts::gave_up) == lost);
+      if (job.row_holds() > before) ++judged;
     }
-    CHECK(sum_of(pool, p - 1, &WorkerCounts::gave_up) == 0);
+    CHECK(judged == 3);
   }
 }
 

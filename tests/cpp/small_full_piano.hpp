@@ -47,7 +47,7 @@ struct Small {
 
 /// The board that is played, from the table for blocks.
 struct Tabled {
-  using Board = bdsm::LoopBoard<double>;
+  using Board = bdsm::LoopBoard;
   bdsmtest::SmallBlockBoard table;
   bdsm::HeapArena arena;
   Board board;

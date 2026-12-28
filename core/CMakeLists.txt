@@ -39,14 +39,14 @@ add_library(bdsm::core ALIAS bdsm_core)
 # soundboard, nor the microphones' filters (mic_filters.hpp), whose tables have 9 MB each, and the builder of
 # those tables (mic_builder.hpp), which reads files of some hundred megabytes.
 if(NOT BDSM_EMBEDDED)
-  target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/piano_tuning.cpp
+  target_sources(bdsm_core PRIVATE src/assemblies/piano_spec.cpp src/assemblies/piano_strings.cpp src/assemblies/piano_tuning.cpp src/assemblies/bridge_pull.cpp
     src/assemblies/data/unison_table_data.cpp)
   target_sources(bdsm_core PRIVATE src/resonators/block_tables.cpp src/resonators/block_touch.cpp src/resonators/own_partials.cpp
     src/resonators/pair_body.cpp src/junctions/pair_damper.cpp)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
     src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp)
-  # The full soundboard in blocks (junctions/block_board.hpp): its tables have 40 MB.
+  # The full soundboard in blocks (junctions/block_board.hpp): its tables have 50 MB.
   target_sources(bdsm_core PRIVATE src/junctions/board_rows.cpp src/junctions/closed_loop.cpp
     src/junctions/block_board.cpp)
   # The piano's strings, felts and hammers on it, and what the whole of it is made from (assemblies/full_piano.hpp).

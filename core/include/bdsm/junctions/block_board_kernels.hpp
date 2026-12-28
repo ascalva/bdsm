@@ -1,9 +1,9 @@
 #pragma once
 // -- Junctions / BlockBoard's kernels: the few loops in which a board in blocks spends its time -------------
-// OBJECT:    products of small matrices; what a few modes at a time hear of a block's forces, how they swing
-//            on, and what they say about the next block; a sum over the lags inside a block; strings that
-//            pull at the springs of their own pins, solved from sample to sample; the product with a
-//            symmetric complex matrix, which is the closed loop at one frequency.
+// OBJECT:    products of small matrices, the first of them as it stands or turned over; how a few modes at a
+//            time swing on under a block's forces, and what they say about the next block; a sum over the
+//            lags inside a block; strings that pull at the springs of their own pins, solved from sample to
+//            sample; the product with a symmetric complex matrix, which is the closed loop at one frequency.
 // INVARIANT: every sum is added up in one order, which stands beside it, so a kernel's numbers depend neither
 //            on the width of the machine's registers nor on how a caller cuts the work. (Builds that fuse a
 //            multiply-add and builds that do not differ in the last digits: fp.hpp.) Nothing here allocates,
@@ -15,10 +15,9 @@
 // SEE:       block_board.hpp (the model, and who calls what); closed_loop.hpp (where the matrices of the
 //            closed loop come from); simd/simd.hpp (the registers); ADR-0012 9.
 //
-// The full soundboard in blocks takes some 800,000 multiplications a sample, nearly all of them in five
-// loops. They are written here once for two kinds of numbers: T = double, and T = float, where a register
-// holds twice as many. Which signals may be floats is the board's affair (block_board.hpp, "Numbers"); a
-// table that is stored as floats is widened as it is read where the signals are doubles.
+// The full soundboard in blocks takes some 800,000 multiplications a sample, nearly all of them in four
+// loops: two products of matrices, the modes' own step, and the closed loop. All numbers are doubles, two in
+// a register.
 //
 // How a matrix product keeps the machine busy. An Apple core starts four multiply-adds in every cycle, and
 // each takes four cycles until its sum can be added to again. So at least sixteen sums have to be under way
@@ -28,13 +27,19 @@
 //
 //     c_in = ((a_i0 b_0n) + a_i1 b_1n) + a_i2 b_2n + ...
 //
-// The panels of modes work the same way: 16 modes (8 in double) times 6 patterns in time are 24 sums.
+// The board reads many of its matrices both ways: by the same numbers a pattern moves the points and hears
+// them, and a mode speaks and is pushed. For the way in, A is needed turned over,
+//
+//     c_in = ((a_0i b_0n) + a_1i b_1n) + a_2i b_2n + ...
+//
+// Nothing has to be stored twice for that. The four numbers of A that a step takes now stand side by side in
+// one row of it, which is no harder to read than one from each of four rows. That is `multiply_turned`, with
+// the same tiles. It costs what the other way costs, and what lies in memory once is read from there once.
 //
 // All registers here have 16 bytes, also on a machine that has longer ones. The full board is played live on
 // Apple silicon, whose registers are those; elsewhere it is rendered, and one form is easier to keep right.
 
 #include <cstddef>
-#include <type_traits>
 
 #include "bdsm/config.hpp"
 #include "bdsm/fp.hpp"
@@ -45,21 +50,12 @@ namespace bdsm::block_board_detail {
 
 inline constexpr int kBlock = 32;  ///< samples in a block
 
-/// The numbers of type T that a register holds.
-template <class T>
-inline constexpr int kLanes = 16 / static_cast<int>(sizeof(T));
-/// Such a register.
-template <class T>
-using Vec = simd::vec<T, kLanes<T>>;
-/// Neighbouring numbers in memory by which whole registers are multiplied.
-template <class T>
-using Factors = simd::factors<Vec<T>>;
+inline constexpr int kLanes = 2;        ///< the doubles that a register holds
+using Vec = simd::vec<double, kLanes>;  ///< such a register
+using Factors = simd::factors<Vec>;     ///< neighbouring numbers by which whole registers are multiplied
 
-/// n numbers of type T rounded up to whole registers: how far apart the rows of a small matrix stand.
-template <class T>
-constexpr int whole_registers(int n) noexcept {
-  return (n + kLanes<T> - 1) / kLanes<T> * kLanes<T>;
-}
+/// n numbers rounded up to whole registers: how far apart the rows of a small matrix stand.
+constexpr int whole_registers(int n) noexcept { return (n + kLanes - 1) / kLanes * kLanes; }
 
 // ===========================================================================================================
 // Products of small matrices
@@ -74,58 +70,56 @@ constexpr int tile_rows(int columns) noexcept {
 }
 
 /// sum[i][n] += a[i]'s number L times row L of b, and then the same for the numbers after L.
-template <int L, int Rows, int Columns, class T>
-BDSM_ALWAYS_INLINE void tile_step(const Factors<T> (&a)[Rows], const T* b, int b_row,
-                                  Vec<T> (&sum)[Rows][Columns]) noexcept BDSM_NONBLOCKING {
+template <int L, int Rows, int Columns>
+BDSM_ALWAYS_INLINE void tile_step(const Factors (&a)[Rows], const double* b, int b_row,
+                                  Vec (&sum)[Rows][Columns]) noexcept BDSM_NONBLOCKING {
   BDSM_SIMD_UNROLL
   for (int n = 0; n < Columns; ++n) {
-    const Vec<T> x = Vec<T>::load(b + L * b_row + n * kLanes<T>);
+    const Vec x = Vec::load(b + L * b_row + n * kLanes);
     BDSM_SIMD_UNROLL
     for (int i = 0; i < Rows; ++i) sum[i][n] = a[i].template fmadd<L>(x, sum[i][n]);
   }
-  if constexpr (L + 1 < Factors<T>::count) tile_step<L + 1, Rows, Columns, T>(a, b, b_row, sum);
+  if constexpr (L + 1 < Factors::count) tile_step<L + 1, Rows, Columns>(a, b, b_row, sum);
 }
 
 /// c = a b, or c += a b, for Rows rows and Columns registers of columns, all sums in registers. `depth` is
 /// the number of a's columns; the rows of a, b and c stand a_row, b_row and c_row numbers apart.
-template <int Rows, int Columns, class A, class T>
-inline void tile(int depth, const A* a, int a_row, const T* b, int b_row, T* c, int c_row,
+template <int Rows, int Columns>
+inline void tile(int depth, const double* a, int a_row, const double* b, int b_row, double* c, int c_row,
                  bool add) noexcept BDSM_NONBLOCKING {
-  using V = Vec<T>;
-  using F = Factors<T>;
-  V sum[Rows][Columns];
+  Vec sum[Rows][Columns];
   BDSM_SIMD_UNROLL
   for (int i = 0; i < Rows; ++i) {
     BDSM_SIMD_UNROLL
-    for (int n = 0; n < Columns; ++n) sum[i][n] = add ? V::load(c + i * c_row + n * kLanes<T>) : V::zero();
+    for (int n = 0; n < Columns; ++n) sum[i][n] = add ? Vec::load(c + i * c_row + n * kLanes) : Vec::zero();
   }
   int k = 0;
-  for (; k + F::count <= depth; k += F::count) {
-    F x[Rows];
+  for (; k + Factors::count <= depth; k += Factors::count) {
+    Factors x[Rows];
     BDSM_SIMD_UNROLL
-    for (int i = 0; i < Rows; ++i) x[i] = F::load(a + i * a_row + k);
-    tile_step<0, Rows, Columns, T>(x, b + k * b_row, b_row, sum);
+    for (int i = 0; i < Rows; ++i) x[i] = Factors::load(a + i * a_row + k);
+    tile_step<0, Rows, Columns>(x, b + k * b_row, b_row, sum);
   }
   for (; k < depth; ++k) {  // fewer factors are left than a register holds
     BDSM_SIMD_UNROLL
     for (int i = 0; i < Rows; ++i) {
-      const V x = V::broadcast(static_cast<T>(a[i * a_row + k]));
+      const Vec x = Vec::broadcast(a[i * a_row + k]);
       BDSM_SIMD_UNROLL
       for (int n = 0; n < Columns; ++n)
-        sum[i][n] = simd::fmadd(V::load(b + k * b_row + n * kLanes<T>), x, sum[i][n]);
+        sum[i][n] = simd::fmadd(Vec::load(b + k * b_row + n * kLanes), x, sum[i][n]);
     }
   }
   BDSM_SIMD_UNROLL
   for (int i = 0; i < Rows; ++i) {
     BDSM_SIMD_UNROLL
-    for (int n = 0; n < Columns; ++n) simd::store(c + i * c_row + n * kLanes<T>, sum[i][n]);
+    for (int n = 0; n < Columns; ++n) simd::store(c + i * c_row + n * kLanes, sum[i][n]);
   }
 }
 
 /// The rows that are left when they do not divide by the tile's: Rows of them or fewer.
-template <int Rows, int Columns, class A, class T>
-inline void rest_of_rows(int rows, int depth, const A* a, int a_row, const T* b, int b_row, T* c, int c_row,
-                         bool add) noexcept BDSM_NONBLOCKING {
+template <int Rows, int Columns>
+inline void rest_of_rows(int rows, int depth, const double* a, int a_row, const double* b, int b_row,
+                         double* c, int c_row, bool add) noexcept BDSM_NONBLOCKING {
   if constexpr (Rows > 0) {
     if (rows == Rows)
       tile<Rows, Columns>(depth, a, a_row, b, b_row, c, c_row, add);
@@ -135,9 +129,9 @@ inline void rest_of_rows(int rows, int depth, const A* a, int a_row, const T* b,
 }
 
 /// All rows, for Columns registers of columns.
-template <int Columns, class A, class T>
-inline void stripe(int rows, int depth, const A* a, int a_row, const T* b, int b_row, T* c, int c_row,
-                   bool add) noexcept BDSM_NONBLOCKING {
+template <int Columns>
+inline void stripe(int rows, int depth, const double* a, int a_row, const double* b, int b_row, double* c,
+                   int c_row, bool add) noexcept BDSM_NONBLOCKING {
   constexpr int kRows = tile_rows(Columns);
   int i = 0;
   for (; i + kRows <= rows; i += kRows)
@@ -147,9 +141,9 @@ inline void stripe(int rows, int depth, const A* a, int a_row, const T* b, int b
 }
 
 /// The columns that are left when they do not fill whole tiles: Columns registers of them or fewer.
-template <int Columns, class A, class T>
-inline void rest_of_columns(int registers, int rows, int depth, const A* a, int a_row, const T* b, int b_row,
-                            T* c, int c_row, bool add) noexcept BDSM_NONBLOCKING {
+template <int Columns>
+inline void rest_of_columns(int registers, int rows, int depth, const double* a, int a_row, const double* b,
+                            int b_row, double* c, int c_row, bool add) noexcept BDSM_NONBLOCKING {
   if constexpr (Columns > 0) {
     if (registers == Columns)
       stripe<Columns>(rows, depth, a, a_row, b, b_row, c, c_row, add);
@@ -159,149 +153,135 @@ inline void rest_of_columns(int registers, int rows, int depth, const A* a, int 
 }
 
 /// c = a b, or c += a b: rows x columns numbers, a having `depth` columns and b as many rows. The columns
-/// fill whole registers. a may be floats where b and c are doubles. Each number of c is one chain over a's
-/// columns.
-template <class A, class T>
-inline void multiply(int rows, int columns, int depth, const A* a, int a_row, const T* b, int b_row, T* c,
-                     int c_row, bool add = false) noexcept BDSM_NONBLOCKING {
-  constexpr int kWide = kTileColumns * kLanes<T>;
+/// fill whole registers. Each number of c is one chain over a's columns.
+inline void multiply(int rows, int columns, int depth, const double* a, int a_row, const double* b, int b_row,
+                     double* c, int c_row, bool add = false) noexcept BDSM_NONBLOCKING {
+  constexpr int kWide = kTileColumns * kLanes;
   int n = 0;
   for (; n + kWide <= columns; n += kWide)
     stripe<kTileColumns>(rows, depth, a, a_row, b + n, b_row, c + n, c_row, add);
-  rest_of_columns<kTileColumns - 1>((columns - n) / kLanes<T>, rows, depth, a, a_row, b + n, b_row, c + n,
-                                    c_row, add);
+  rest_of_columns<kTileColumns - 1>((columns - n) / kLanes, rows, depth, a, a_row, b + n, b_row, c + n, c_row,
+                                    add);
+}
+
+// -- With the first matrix turned over ----------------------------------------------------------------------
+
+/// sum[i][n] += a's number i times x, which is register n of a row of b; and then the same for the numbers of
+/// a after i.
+template <int i, int Rows, int Columns>
+BDSM_ALWAYS_INLINE void turned_step(const Factors* a, Vec x, int n,
+                                    Vec (&sum)[Rows][Columns]) noexcept BDSM_NONBLOCKING {
+  constexpr int kMany = Factors::count;
+  sum[i][n] = a[i / kMany].template fmadd<i % kMany>(x, sum[i][n]);
+  if constexpr (i + 1 < Rows) turned_step<i + 1, Rows, Columns>(a, x, n, sum);
+}
+
+/// c = a' b, a' being a turned over, for Rows of a's columns and Columns registers of columns, all sums in
+/// registers: c_in = the sum over k of a_ki b_kn. `depth` is the number of rows that a and b have; those of a
+/// are read in whole registers.
+template <int Rows, int Columns>
+inline void turned_tile(int depth, const double* a, int a_row, const double* b, int b_row, double* c,
+                        int c_row) noexcept BDSM_NONBLOCKING {
+  constexpr int kRegisters = (Rows + Factors::count - 1) / Factors::count;
+  Vec sum[Rows][Columns];
+  BDSM_SIMD_UNROLL
+  for (int i = 0; i < Rows; ++i) {
+    BDSM_SIMD_UNROLL
+    for (int n = 0; n < Columns; ++n) sum[i][n] = Vec::zero();
+  }
+  for (int k = 0; k < depth; ++k) {
+    Factors x[kRegisters];
+    BDSM_SIMD_UNROLL
+    for (int i = 0; i < kRegisters; ++i) x[i] = Factors::load(a + k * a_row + i * Factors::count);
+    BDSM_SIMD_UNROLL
+    for (int n = 0; n < Columns; ++n)
+      turned_step<0, Rows, Columns>(x, Vec::load(b + k * b_row + n * kLanes), n, sum);
+  }
+  BDSM_SIMD_UNROLL
+  for (int i = 0; i < Rows; ++i) {
+    BDSM_SIMD_UNROLL
+    for (int n = 0; n < Columns; ++n) simd::store(c + i * c_row + n * kLanes, sum[i][n]);
+  }
+}
+
+/// The rows of c that are left when they do not divide by the tile's: Rows of them or fewer.
+template <int Rows>
+inline void rest_of_turned(int rows, int depth, const double* a, int a_row, const double* b, int b_row,
+                           double* c, int c_row) noexcept BDSM_NONBLOCKING {
+  if constexpr (Rows > 0) {
+    if (rows == Rows)
+      turned_tile<Rows, kTileColumns>(depth, a, a_row, b, b_row, c, c_row);
+    else
+      rest_of_turned<Rows - 1>(rows, depth, a, a_row, b, b_row, c, c_row);
+  }
+}
+
+/// c = a' b: rows x columns numbers, a having `rows` columns, and a and b `depth` rows. Each number of c is
+/// one chain over these. The rows of a are filled up to whole registers, and the columns fill whole tiles:
+/// they are a multiple of 12, as a band's patterns in time are.
+inline void multiply_turned(int rows, int columns, int depth, const double* a, int a_row, const double* b,
+                            int b_row, double* c, int c_row) noexcept BDSM_NONBLOCKING {
+  constexpr int kWide = kTileColumns * kLanes, kRows = tile_rows(kTileColumns);
+  for (int n = 0; n < columns; n += kWide) {
+    int i = 0;
+    for (; i + kRows <= rows; i += kRows)
+      turned_tile<kRows, kTileColumns>(depth, a + i, a_row, b + n, b_row, c + i * c_row + n, c_row);
+    rest_of_turned<kRows - 1>(rows - i, depth, a + i, a_row, b + n, b_row, c + i * c_row + n, c_row);
+  }
 }
 
 // ===========================================================================================================
 // A panel of modes
 // ===========================================================================================================
+// A panel is some modes of a narrow band, their numbers side by side in registers. Over a block it does three
+// things, and the first and the last of them are products of matrices as above, with the weights that say how
+// much of each of the band's patterns along the bridges, r = 0, 1, 2, .., each mode has:
+//
+//     heard[t][mode] = the sum over r of in[r][t] weight[r][mode],       in turned over
+//     modes_step, below: from what is heard to what is said
+//     sum[r][t] += the sum over the modes of weight[r][mode] said[mode][t]
+//
+// The first is one tile, `turned_tile`, if the panel has its shape. So it has: 8 modes with 6 patterns in
+// time are 24 sums, 4 with 8 are 16.
 
 /// The modes of a panel whose patterns in time are `patterns` many, 6 or 8: four registers of them, or two.
-template <class T>
-constexpr int panel_modes(int patterns) noexcept {
-  return (patterns == 6 ? 4 : 2) * kLanes<T>;
-}
-
-/// One row of `in` for modes_hear: pattern t from its register, and then the patterns after t.
-template <int t, int Patterns, int Registers, class T>
-BDSM_ALWAYS_INLINE void hear_step(const Factors<T>* x, const Vec<T> (&w)[Registers],
-                                  Vec<T> (&sum)[Patterns][Registers]) noexcept BDSM_NONBLOCKING {
-  constexpr int kMany = Factors<T>::count;
-  BDSM_SIMD_UNROLL
-  for (int m = 0; m < Registers; ++m) sum[t][m] = x[t / kMany].template fmadd<t % kMany>(w[m], sum[t][m]);
-  if constexpr (t + 1 < Patterns) hear_step<t + 1, Patterns, Registers, T>(x, w, sum);
-}
-
-/// What a panel hears of the last block's forces: heard[t][mode] = sum over r of weight[r][mode] in[r][t], a
-/// chain over r = 0 .. r_count - 1. The rows of `in` stand in_row numbers apart, whole registers. Where the
-/// signals are doubles the weights are widened as they are read, and `kept` gets them for the way back; for
-/// floats nothing is written there.
-template <int Modes, int Patterns, class T>
-inline void modes_hear(int r_count, const float* BDSM_RESTRICT weight, const T* BDSM_RESTRICT in, int in_row,
-                       T* BDSM_RESTRICT heard,
-                       [[maybe_unused]] T* BDSM_RESTRICT kept) noexcept BDSM_NONBLOCKING {
-  using V = Vec<T>;
-  using F = Factors<T>;
-  constexpr int M = Modes / kLanes<T>;
-  constexpr int P = (Patterns + F::count - 1) / F::count;
-  V sum[Patterns][M];
-  BDSM_SIMD_UNROLL
-  for (int t = 0; t < Patterns; ++t) {
-    BDSM_SIMD_UNROLL
-    for (int m = 0; m < M; ++m) sum[t][m] = V::zero();
-  }
-  for (int r = 0; r < r_count; ++r) {
-    V w[M];
-    BDSM_SIMD_UNROLL
-    for (int m = 0; m < M; ++m) {
-      w[m] = V::load(weight + r * Modes + m * kLanes<T>);
-      if constexpr (sizeof(T) > sizeof(float)) simd::store(kept + r * Modes + m * kLanes<T>, w[m]);
-    }
-    F x[P];
-    BDSM_SIMD_UNROLL
-    for (int p = 0; p < P; ++p) x[p] = F::load(in + r * in_row + p * F::count);
-    hear_step<0, Patterns, M, T>(x, w, sum);
-  }
-  BDSM_SIMD_UNROLL
-  for (int t = 0; t < Patterns; ++t) {
-    BDSM_SIMD_UNROLL
-    for (int m = 0; m < M; ++m) simd::store(heard + t * Modes + m * kLanes<T>, sum[t][m]);
-  }
-}
-
-/// The lower (Half = 0) or upper lanes of a register of signals as doubles.
-template <int Half>
-BDSM_ALWAYS_INLINE Vec<double> widened(Vec<float> x) noexcept BDSM_NONBLOCKING {
-  if constexpr (Half == 0)
-    return simd::widen_lo(x);
-  else
-    return simd::widen_hi(x);
-}
-/// The same where the signals are doubles already: one half is all of it.
-template <int Half>
-BDSM_ALWAYS_INLINE Vec<double> widened(Vec<double> x) noexcept BDSM_NONBLOCKING {
-  static_assert(Half == 0);
-  return x;
-}
-/// And back: two registers of doubles rounded into one of floats.
-BDSM_ALWAYS_INLINE Vec<float> narrowed(const Vec<double> (&x)[2]) noexcept BDSM_NONBLOCKING {
-  return simd::narrow(x[0], x[1]);
-}
-/// And back where the signals are doubles: nothing to do.
-BDSM_ALWAYS_INLINE Vec<double> narrowed(const Vec<double> (&x)[1]) noexcept BDSM_NONBLOCKING { return x[0]; }
-
-/// The states of a register of modes over a block, two modes at a time, and where they stand then, in q and
-/// v. step has [qq, qv, vq, vv][mode], state [q, v][mode]; into_q and into_v are what the forces give.
-template <int Half, int Modes, class T>
-BDSM_ALWAYS_INLINE void swing_on(const double* step, double* state, Vec<T> into_q, Vec<T> into_v,
-                                 Vec<double> (&q)[kLanes<T> / 2],
-                                 Vec<double> (&v)[kLanes<T> / 2]) noexcept BDSM_NONBLOCKING {
-  using D = Vec<double>;
-  constexpr int o = Half * 2;
-  const D q0 = D::load(state + o), v0 = D::load(state + Modes + o);
-  const D from_q = simd::fmadd(D::load(step + o), q0, widened<Half>(into_q));
-  const D from_v = simd::fmadd(D::load(step + 2 * Modes + o), q0, widened<Half>(into_v));
-  q[Half] = simd::fmadd(D::load(step + Modes + o), v0, from_q);
-  v[Half] = simd::fmadd(D::load(step + 3 * Modes + o), v0, from_v);
-  simd::store(state + o, q[Half]);
-  simd::store(state + Modes + o, v[Half]);
-  if constexpr (Half + 1 < kLanes<T> / 2) swing_on<Half + 1, Modes, T>(step, state, into_q, into_v, q, v);
-}
+constexpr int panel_modes(int patterns) noexcept { return (patterns == 6 ? 4 : 2) * kLanes; }
 
 /// A panel over one block. into and out have [q, v][pattern][mode]: with what each pattern of the forces
-/// pushes a mode's state, and with which patterns the state is seen.
+/// pushes a mode's state, and with which patterns the state is seen. step has [qq, qv, vq, vv][mode], state
+/// [q, v][mode].
 ///
 ///     state+ = step state + sum over t of into[t] heard[t],     said[mode][t] = out[t] state+
 ///
-/// The state and its step are doubles whatever T is, for the state is carried from block to block. `said` has
-/// a row for each mode, whole registers (whole_registers(Patterns)), so that the way back is a product of
-/// matrices like any other: sum[r][t] += sum over the modes of weight[r][mode] said[mode][t], which is
-/// `multiply`. What stands behind the last pattern of a row is left alone.
-template <int Modes, int Patterns, class T>
-inline void modes_step(const float* BDSM_RESTRICT into, const float* BDSM_RESTRICT out,
-                       const double* BDSM_RESTRICT step, const T* BDSM_RESTRICT heard,
-                       double* BDSM_RESTRICT state, T* BDSM_RESTRICT said) noexcept BDSM_NONBLOCKING {
-  using V = Vec<T>;
-  constexpr int L = kLanes<T>, kRow = whole_registers<T>(Patterns);
-  for (int m = 0; m < Modes; m += L) {
-    V into_q = V::zero(), into_v = V::zero();
+/// `said` has a row for each mode, whole registers (whole_registers(Patterns)), as a product of matrices
+/// wants it. What stands behind the last pattern of a row is left alone.
+template <int Modes, int Patterns>
+inline void modes_step(const double* BDSM_RESTRICT into, const double* BDSM_RESTRICT out,
+                       const double* BDSM_RESTRICT step, const double* BDSM_RESTRICT heard,
+                       double* BDSM_RESTRICT state, double* BDSM_RESTRICT said) noexcept BDSM_NONBLOCKING {
+  constexpr int kRow = whole_registers(Patterns);
+  for (int m = 0; m < Modes; m += kLanes) {
+    Vec into_q = Vec::zero(), into_v = Vec::zero();
     BDSM_SIMD_UNROLL
     for (int t = 0; t < Patterns; ++t) {
-      const V f = V::load(heard + t * Modes + m);
-      into_q = simd::fmadd(V::load(into + t * Modes + m), f, into_q);
-      into_v = simd::fmadd(V::load(into + (Patterns + t) * Modes + m), f, into_v);
+      const Vec f = Vec::load(heard + t * Modes + m);
+      into_q = simd::fmadd(Vec::load(into + t * Modes + m), f, into_q);
+      into_v = simd::fmadd(Vec::load(into + (Patterns + t) * Modes + m), f, into_v);
     }
-    Vec<double> q[L / 2], v[L / 2];
-    swing_on<0, Modes, T>(step + m, state + m, into_q, into_v, q, v);
-    const V now_q = narrowed(q), now_v = narrowed(v);
-    alignas(16) T now[Patterns][L];
+    const Vec q0 = Vec::load(state + m), v0 = Vec::load(state + Modes + m);
+    const Vec q = simd::fmadd(Vec::load(step + Modes + m), v0, simd::fmadd(Vec::load(step + m), q0, into_q));
+    const Vec v = simd::fmadd(Vec::load(step + 3 * Modes + m), v0,
+                              simd::fmadd(Vec::load(step + 2 * Modes + m), q0, into_v));
+    simd::store(state + m, q);
+    simd::store(state + Modes + m, v);
+    alignas(16) double now[Patterns][kLanes];
     BDSM_SIMD_UNROLL
     for (int t = 0; t < Patterns; ++t) {
-      const V of_q = simd::mul(V::load(out + t * Modes + m), now_q);
-      simd::store(now[t], simd::fmadd(V::load(out + (Patterns + t) * Modes + m), now_v, of_q));
+      const Vec of_q = simd::mul(Vec::load(out + t * Modes + m), q);
+      simd::store(now[t], simd::fmadd(Vec::load(out + (Patterns + t) * Modes + m), v, of_q));
     }
     BDSM_SIMD_UNROLL
-    for (int l = 0; l < L; ++l) {
+    for (int l = 0; l < kLanes; ++l) {
       BDSM_SIMD_UNROLL
       for (int t = 0; t < Patterns; ++t) said[(m + l) * kRow + t] = now[t][l];
     }
@@ -315,12 +295,12 @@ inline void modes_step(const float* BDSM_RESTRICT into, const float* BDSM_RESTRI
 /// The lags l + q of eight samples for add_lags, and then those after q; `now` is where lag l reads its
 /// input.
 template <int q>
-BDSM_ALWAYS_INLINE void lag_step(const Factors<double>* a, const double* now,
-                                 Vec<double> (&sum)[4][4]) noexcept BDSM_NONBLOCKING {
-  constexpr int kMany = Factors<double>::count;
+BDSM_ALWAYS_INLINE void lag_step(const Factors* a, const double* now,
+                                 Vec (&sum)[4][4]) noexcept BDSM_NONBLOCKING {
+  constexpr int kMany = Factors::count;
   BDSM_SIMD_UNROLL
   for (int i = 0; i < 4; ++i)
-    sum[q][i] = a[q / kMany].template fmadd<q % kMany>(Vec<double>::load(now - q + 2 * i), sum[q][i]);
+    sum[q][i] = a[q / kMany].template fmadd<q % kMany>(Vec::load(now - q + 2 * i), sum[q][i]);
   if constexpr (q + 1 < 4) lag_step<q + 1>(a, now, sum);
 }
 
@@ -329,8 +309,8 @@ BDSM_ALWAYS_INLINE void lag_step(const Factors<double>* a, const double* now,
 /// not overlap.
 inline void add_lags(const double* BDSM_RESTRICT lag, const double* BDSM_RESTRICT in,
                      double* BDSM_RESTRICT out) noexcept BDSM_NONBLOCKING {
-  using V = Vec<double>;
-  using F = Factors<double>;
+  using V = Vec;
+  using F = Factors;
   // `in` behind 32 zeros, so that every lag may read back to before the block.
   alignas(kCacheLine) double late[2 * kBlock];
   for (int m = 0; m < kBlock; ++m) {
@@ -403,7 +383,7 @@ template <int Registers, int Row>
 BDSM_ALWAYS_INLINE void answer_moves_before(int m, int first, const double* BDSM_RESTRICT z,
                                             const double* BDSM_RESTRICT move,
                                             double* BDSM_RESTRICT pull) noexcept BDSM_NONBLOCKING {
-  using V = Vec<double>;
+  using V = Vec;
   constexpr int kTogether = 4;
   z += first, move += first, pull += (m * Row) + first;
   V sum[kTogether][Registers], lag[kTogether][Registers];  // lag[l % 4] is z(l), for the four l in use
@@ -441,9 +421,9 @@ BDSM_ALWAYS_INLINE void answer_moves_before(int m, int first, const double* BDSM
 template <int N>
 inline void solve_forward(const Answers<N>& by, const LoopSpring& spring, Lanes<N>& pull,
                           Lanes<N>& move) noexcept BDSM_NONBLOCKING {
-  using V = Vec<double>;
+  using V = Vec;
   constexpr int kTogether = 4;
-  constexpr int kWide = kAbreast / kLanes<double>;  // registers of a row
+  constexpr int kWide = kAbreast / kLanes;  // registers of a row
   // Registers of rows that go through the sums over the lags together. With three strings only half of them:
   // each needs four sums and four lags, and the processor has 32 registers.
   constexpr int kAll = N * kWide, kChunk = kAll > 4 ? kAll / 2 : kAll;
@@ -509,76 +489,46 @@ inline void solve_forward(const Answers<N>& by, const LoopSpring& spring, Lanes<
 // 0 .. i, and a tile has four columns, each with 4 real parts and then 4 imaginary ones. One reading of a
 // tile serves its rows and, turned over, its columns. So a matrix of 176 points, 30,976 complex numbers, is
 // read as 15,840, and the way to memory is what this product costs.
-//
-// Whatever the numbers of x are, the answers y are doubles. With x in floats a sum runs in floats inside one
-// tile only, and the tiles' sums are added as doubles: a product passes five roundings and not fifty. What
-// they may do to the energy grows with their number (closed_loop.hpp).
 
-inline constexpr int kStrip = 4;  ///< points in a strip
-inline constexpr int kTile = 32;  ///< numbers in a tile
+inline constexpr int kStrip = 4;                 ///< points in a strip
+inline constexpr int kTile = 32;                 ///< numbers in a tile
+inline constexpr int kHalves = kStrip / kLanes;  ///< the registers that four points need
 /// Where tile j <= i of strip i begins; tile_at(strips, 0) is the size of a matrix.
 constexpr std::size_t tile_at(int i, int j) noexcept {
   const auto n = static_cast<std::size_t>(i);
   return kTile * (n * (n + 1) / 2 + static_cast<std::size_t>(j));
 }
 
-/// The registers that four points need.
-template <class T>
-inline constexpr int kHalves = kStrip / kLanes<T>;
-
 /// y[0 .. 3] += x.
-BDSM_ALWAYS_INLINE void add_four(double* y, const Vec<double> (&x)[2]) noexcept BDSM_NONBLOCKING {
-  simd::store(y, simd::add(Vec<double>::load(y), x[0]));
-  simd::store(y + 2, simd::add(Vec<double>::load(y + 2), x[1]));
-}
-/// The same for four floats.
-BDSM_ALWAYS_INLINE void add_four(double* y, const Vec<float> (&x)[1]) noexcept BDSM_NONBLOCKING {
-  add_four(y, {simd::widen_lo(x[0]), simd::widen_hi(x[0])});
-}
-
-/// The sums of the lanes of as many registers as one of them has lanes, side by side in one.
-BDSM_ALWAYS_INLINE Vec<double> gathered(const Vec<double>* x) noexcept BDSM_NONBLOCKING {
-  return simd::add_pairs(x[0], x[1]);
-}
-/// The same for floats: four registers, their lanes added in pairs and the pairs in pairs.
-BDSM_ALWAYS_INLINE Vec<float> gathered(const Vec<float>* x) noexcept BDSM_NONBLOCKING {
-  return simd::add_pairs(simd::add_pairs(x[0], x[1]), simd::add_pairs(x[2], x[3]));
+BDSM_ALWAYS_INLINE void add_four(double* y, const Vec (&x)[kHalves]) noexcept BDSM_NONBLOCKING {
+  BDSM_SIMD_UNROLL
+  for (int h = 0; h < kHalves; ++h) simd::store(y + h * kLanes, simd::add(Vec::load(y + h * kLanes), x[h]));
 }
 
 /// What the strips to the left say to one strip: its four points, real and imaginary part, each in four
 /// pieces (even and odd columns, products with the tile's real and imaginary parts) that need not wait for
 /// each other.
-template <class T>
 struct StripSums {
-  using V = Vec<T>;                     ///< a register of x's numbers
-  static constexpr int H = kHalves<T>;  ///< of them for four points
-  V re[4][H];                           ///< the pieces of the real part
-  V im[4][H];                           ///< and of the imaginary one
-  Vec<double> done_re[2];               ///< the sums of the tiles before this one, for T = float
-  Vec<double> done_im[2];               ///< ...
+  Vec re[4][kHalves];  ///< the pieces of the real part
+  Vec im[4][kHalves];  ///< and of the imaginary one
 
   /// All sums at 0.
   BDSM_ALWAYS_INLINE StripSums() noexcept BDSM_NONBLOCKING {
-    start();
-    done_re[0] = done_re[1] = done_im[0] = done_im[1] = Vec<double>::zero();
-  }
-  /// The pieces at 0.
-  BDSM_ALWAYS_INLINE void start() noexcept BDSM_NONBLOCKING {
     BDSM_SIMD_UNROLL
     for (int q = 0; q < 4; ++q) {
       BDSM_SIMD_UNROLL
-      for (int h = 0; h < H; ++h) re[q][h] = im[q][h] = V::zero();
+      for (int h = 0; h < kHalves; ++h) re[q][h] = im[q][h] = Vec::zero();
     }
   }
   /// Column c of a tile times x's number c, and then the columns after c.
-  template <int c, class G>
-  BDSM_ALWAYS_INLINE void column(const G* tile, const Factors<T>* x_re,
-                                 const Factors<T>* x_im) noexcept BDSM_NONBLOCKING {
-    constexpr int kMany = Factors<T>::count;
+  template <int c>
+  BDSM_ALWAYS_INLINE void column(const double* tile, const Factors* x_re,
+                                 const Factors* x_im) noexcept BDSM_NONBLOCKING {
+    constexpr int kMany = Factors::count;
     constexpr int o = c % 2 * 2, l = c % kMany;
     BDSM_SIMD_UNROLL
-    for (int h = 0; h < H; ++h) {
-      const V r = V::load(tile + 8 * c + h * kLanes<T>), j = V::load(tile + 8 * c + 4 + h * kLanes<T>);
+    for (int h = 0; h < kHalves; ++h) {
+      const Vec r = Vec::load(tile + 8 * c + h * kLanes), j = Vec::load(tile + 8 * c + 4 + h * kLanes);
       re[o][h] = x_re[c / kMany].template fmadd<l>(r, re[o][h]);
       im[o][h] = x_im[c / kMany].template fmadd<l>(r, im[o][h]);
       re[o + 1][h] = x_im[c / kMany].template fmadd<l>(simd::neg(j), re[o + 1][h]);
@@ -587,120 +537,99 @@ struct StripSums {
     if constexpr (c + 1 < kStrip) column<c + 1>(tile, x_re, x_im);
   }
   /// Adds tile x, x being the four numbers (re, im) of the tile's columns.
-  template <class G>
-  BDSM_ALWAYS_INLINE void add(const G* tile, const T* x_re, const T* x_im) noexcept BDSM_NONBLOCKING {
-    using F = Factors<T>;
-    F by_re[kStrip / F::count], by_im[kStrip / F::count];
+  BDSM_ALWAYS_INLINE void add(const double* tile, const double* x_re,
+                              const double* x_im) noexcept BDSM_NONBLOCKING {
+    constexpr int kRegisters = kStrip / Factors::count;
+    Factors by_re[kRegisters], by_im[kRegisters];
     BDSM_SIMD_UNROLL
-    for (int i = 0; i < kStrip / F::count; ++i) {
-      by_re[i] = F::load(x_re + i * F::count);
-      by_im[i] = F::load(x_im + i * F::count);
+    for (int i = 0; i < kRegisters; ++i) {
+      by_re[i] = Factors::load(x_re + i * Factors::count);
+      by_im[i] = Factors::load(x_im + i * Factors::count);
     }
     column<0>(tile, by_re, by_im);
-    if constexpr (std::is_same_v<T, float>) {  // the tile is done: its sums, as doubles
-      const V r = joined(re, 0), i = joined(im, 0);
-      done_re[0] = simd::add(done_re[0], simd::widen_lo(r));
-      done_re[1] = simd::add(done_re[1], simd::widen_hi(r));
-      done_im[0] = simd::add(done_im[0], simd::widen_lo(i));
-      done_im[1] = simd::add(done_im[1], simd::widen_hi(i));
-      start();
-    }
   }
-  /// The four pieces of register h as one.
-  BDSM_ALWAYS_INLINE static V joined(const V (&x)[4][H], int h) noexcept BDSM_NONBLOCKING {
-    return simd::add(simd::add(x[0][h], x[1][h]), simd::add(x[2][h], x[3][h]));
-  }
-  /// Adds the sums to the strip's four points.
-  BDSM_ALWAYS_INLINE void put(double* y_re, double* y_im) const noexcept BDSM_NONBLOCKING {
-    if constexpr (std::is_same_v<T, float>) {
-      add_four(y_re, done_re);
-      add_four(y_im, done_im);
-    } else {
-      add_four(y_re, {joined(re, 0), joined(re, 1)});
-      add_four(y_im, {joined(im, 0), joined(im, 1)});
-    }
+  /// Adds the four pieces, x[0] + x[1] and x[2] + x[3] first, to four numbers.
+  BDSM_ALWAYS_INLINE static void put(const Vec (&x)[4][kHalves], double* y) noexcept BDSM_NONBLOCKING {
+    Vec all[kHalves];
+    BDSM_SIMD_UNROLL
+    for (int h = 0; h < kHalves; ++h)
+      all[h] = simd::add(simd::add(x[0][h], x[1][h]), simd::add(x[2][h], x[3][h]));
+    add_four(y, all);
   }
 };
 
 /// What one strip says to the strips to its left, by the same tiles turned over: its four numbers, in
 /// registers.
-template <class T>
 struct StripPush {
-  using V = Vec<T>;                     ///< a register of x's numbers
-  static constexpr int H = kHalves<T>;  ///< of them for four points
-  V re[H];                              ///< the strip's real parts
-  V im[H];                              ///< and its imaginary ones
+  Vec re[kHalves];  ///< the strip's real parts
+  Vec im[kHalves];  ///< and its imaginary ones
 
   /// The four numbers at x_re and x_im.
-  BDSM_ALWAYS_INLINE StripPush(const T* x_re, const T* x_im) noexcept BDSM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE StripPush(const double* x_re, const double* x_im) noexcept BDSM_NONBLOCKING {
     BDSM_SIMD_UNROLL
-    for (int h = 0; h < H; ++h) {
-      re[h] = V::load(x_re + h * kLanes<T>);
-      im[h] = V::load(x_im + h * kLanes<T>);
+    for (int h = 0; h < kHalves; ++h) {
+      re[h] = Vec::load(x_re + h * kLanes);
+      im[h] = Vec::load(x_im + h * kLanes);
     }
   }
   /// Adds (tile turned over) times the strip's numbers to the four points of the tile's columns: for each
-  /// column a chain over its registers, a re - b im and a im + b re, and then the lanes in pairs.
-  template <class G>
-  BDSM_ALWAYS_INLINE void across(const G* tile, double* y_re, double* y_im) const noexcept BDSM_NONBLOCKING {
-    V r[kStrip], i[kStrip];
+  /// column a chain over its registers, a re - b im and a im + b re, and then its two lanes.
+  BDSM_ALWAYS_INLINE void across(const double* tile, double* y_re,
+                                 double* y_im) const noexcept BDSM_NONBLOCKING {
+    Vec r[kStrip], i[kStrip];
     BDSM_SIMD_UNROLL
     for (int c = 0; c < kStrip; ++c) {
       BDSM_SIMD_UNROLL
-      for (int h = 0; h < H; ++h) {
-        const V a = V::load(tile + 8 * c + h * kLanes<T>), b = V::load(tile + 8 * c + 4 + h * kLanes<T>);
+      for (int h = 0; h < kHalves; ++h) {
+        const Vec a = Vec::load(tile + 8 * c + h * kLanes), b = Vec::load(tile + 8 * c + 4 + h * kLanes);
         r[c] = h == 0 ? simd::mul(a, re[0]) : simd::fmadd(a, re[h], r[c]);
         i[c] = h == 0 ? simd::mul(a, im[0]) : simd::fmadd(a, im[h], i[c]);
         r[c] = simd::fmadd(simd::neg(b), im[h], r[c]);
         i[c] = simd::fmadd(b, re[h], i[c]);
       }
     }
-    if constexpr (std::is_same_v<T, float>) {
-      add_four(y_re, {gathered(r)});
-      add_four(y_im, {gathered(i)});
-    } else {
-      add_four(y_re, {gathered(r), gathered(r + 2)});
-      add_four(y_im, {gathered(i), gathered(i + 2)});
-    }
+    add_four(y_re, {simd::add_pairs(r[0], r[1]), simd::add_pairs(r[2], r[3])});
+    add_four(y_im, {simd::add_pairs(i[0], i[1]), simd::add_pairs(i[2], i[3])});
   }
 };
 
 /// y += G x for all points, G in tiles as above. x and y have their real and imaginary parts apart.
-template <class G, class T>
-inline void symmetric_product(int strips, const G* BDSM_RESTRICT matrix, const T* BDSM_RESTRICT x_re,
-                              const T* BDSM_RESTRICT x_im, double* BDSM_RESTRICT y_re,
+inline void symmetric_product(int strips, const double* BDSM_RESTRICT matrix,
+                              const double* BDSM_RESTRICT x_re, const double* BDSM_RESTRICT x_im,
+                              double* BDSM_RESTRICT y_re,
                               double* BDSM_RESTRICT y_im) noexcept BDSM_NONBLOCKING {
-  const G* tile = matrix;
+  const double* tile = matrix;
   for (int i = 0; i < strips; ++i) {
-    const StripPush<T> own(x_re + kStrip * i, x_im + kStrip * i);
-    StripSums<T> sums;
+    const StripPush own(x_re + kStrip * i, x_im + kStrip * i);
+    StripSums sums;
     for (int j = 0; j < i; ++j, tile += kTile) {
       sums.add(tile, x_re + kStrip * j, x_im + kStrip * j);
       own.across(tile, y_re + kStrip * j, y_im + kStrip * j);
     }
     sums.add(tile, x_re + kStrip * i, x_im + kStrip * i);
     tile += kTile;
-    sums.put(y_re + kStrip * i, y_im + kStrip * i);
+    StripSums::put(sums.re, y_re + kStrip * i);
+    StripSums::put(sums.im, y_im + kStrip * i);
   }
 }
 
 /// The same if only the strips in[0 .. n_in - 1] push and only those out[0 .. n_out - 1] are asked for, both
 /// in rising order. y is touched nowhere else.
-template <class G, class T>
-inline void symmetric_product_some(const G* BDSM_RESTRICT matrix, const int* in, int n_in, const int* out,
-                                   int n_out, const T* BDSM_RESTRICT x_re, const T* BDSM_RESTRICT x_im,
-                                   double* BDSM_RESTRICT y_re,
+inline void symmetric_product_some(const double* BDSM_RESTRICT matrix, const int* in, int n_in,
+                                   const int* out, int n_out, const double* BDSM_RESTRICT x_re,
+                                   const double* BDSM_RESTRICT x_im, double* BDSM_RESTRICT y_re,
                                    double* BDSM_RESTRICT y_im) noexcept BDSM_NONBLOCKING {
   for (int a = 0; a < n_out; ++a) {
     const int i = out[a];
-    StripSums<T> sums;
+    StripSums sums;
     for (int b = 0; b < n_in && in[b] <= i; ++b)
       sums.add(matrix + tile_at(i, in[b]), x_re + kStrip * in[b], x_im + kStrip * in[b]);
-    sums.put(y_re + kStrip * i, y_im + kStrip * i);
+    StripSums::put(sums.re, y_re + kStrip * i);
+    StripSums::put(sums.im, y_im + kStrip * i);
   }
   for (int b = 0; b < n_in; ++b) {
     const int i = in[b];
-    const StripPush<T> own(x_re + kStrip * i, x_im + kStrip * i);
+    const StripPush own(x_re + kStrip * i, x_im + kStrip * i);
     for (int a = 0; a < n_out && out[a] < i; ++a)
       own.across(matrix + tile_at(i, out[a]), y_re + kStrip * out[a], y_im + kStrip * out[a]);
   }
