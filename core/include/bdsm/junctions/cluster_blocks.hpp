@@ -171,6 +171,24 @@
 // buffer of samples that someone waits for. Who only wants to know whether the strings are as good as still
 // asks for a bound (energy_at_most), which takes a sum over the partials.
 //
+// Twins. A string of a piano is the same string in both directions of its motion, so it stands in here twice
+// with the same numbers. On a body that solves each of the two is a piece by itself, and one visit takes both
+// (Visit). If the string has a damper, which lies on it alike in both directions, they go through the visit
+// side by side: their tails, then whatever the damper asks for, then their heads. So all that does not depend
+// on the motion is found once for the two:
+//
+//   a damper that moves   its answers at the new strength (BlockDampedString::set_strength_as): half the work
+//   changing over         both in the same block, in one pass over the table of own partials that they share
+//                         (BlockOwnString::take_both, give_both): some 70% of the time on the way back, some
+//                         85% on the way over (own_partials.hpp, "Two at once")
+//
+// The strings of a key that is struck leave their own partials in such pairs too, on any body. Two directions
+// under dampers that press differently are no twins: they have other answers, and other partials.
+//
+// The two change over in the same block because the order in which strings do goes by visits (Member::turn).
+// In which block a string changes over is not heard: it is the same motion before and after. But the bits
+// after it depend on it, as on every change of the order in which numbers are added up.
+//
 // Rounding. A row's speed comes from the body, which keeps the rounding of its sums and takes the speeds anew
 // from the modes at every control tick (board_blocks.hpp); the strings are given its differences, so that
 // their idea of the bridge never drifts from the bridge. A row's place is a sum over every sample since
@@ -377,9 +395,10 @@ class ClusterBlocks {
   static std::size_t fixed_bytes(int strings, int felts, int rows, int ports, int keys) noexcept {
     const std::size_t n = at(strings), r = at(padded(rows));
     return Arena::bytes_for<BlockString<B>>(n) + Arena::bytes_for<BlockDampedString<B>>(n) +
-           Arena::bytes_for<Member>(n) + Arena::bytes_for<Piece>(n) + Arena::bytes_for<Felt>(at(felts)) +
-           Arena::bytes_for<Key>(at(keys)) + Arena::bytes_for<int>(at(keys)) + Arena::bytes_for<int>(n) +
-           Arena::bytes_for<int>(at(rows)) + kRowColumns * Arena::bytes_for<double, kRowAlign>(r) +
+           Arena::bytes_for<Member>(n) + Arena::bytes_for<Piece>(n) + Arena::bytes_for<Visit>(n) +
+           Arena::bytes_for<Felt>(at(felts)) + Arena::bytes_for<Key>(at(keys)) +
+           Arena::bytes_for<int>(at(keys)) + Arena::bytes_for<int>(n) + Arena::bytes_for<int>(at(rows)) +
+           kRowColumns * Arena::bytes_for<double, kRowAlign>(r) +
            (kSolves ? 0 : Arena::bytes_for<double>(r * r)) +
            kBlockColumns * Arena::bytes_for<double, kRowAlign>(kB * r) + 2 * Arena::bytes_for<Sums>(n) +
            2 * Arena::bytes_for<double>(at(ports));
@@ -432,24 +451,25 @@ class ClusterBlocks {
         }
       cut(r, first, k - first);
     }
+    pair_up();
     if constexpr (kSolves) {
       for (int j = 0; j < host.count; ++j) body_push_[at(port_of_host(j))] = cluster.ZH_[at(host.first + j)];
       if (const Status s = body.take_strings(body_push_.data()); s != Status::ok) return s;
     }
     // 2. Their tables, in the order in which a block visits them: first the free ones, which a piano with its
     //    pedal down goes through one after the other, then the damped ones.
-    for (const Member& m : member_)
-      if (const Status s = build_free(arena, m); s != Status::ok) return s;
-    for (const Member& m : member_)
-      if (const Status s = build_damped(arena, m); s != Status::ok) return s;
-    if (const Status s = build_own(arena, resting); s != Status::ok) return s;
+    Status s = each_visited([&](const Member& m) noexcept { return build_free(arena, m); });
+    if (s == Status::ok) s = each_visited([&](const Member& m) noexcept { return build_damped(arena, m); });
+    if (s == Status::ok) s = build_own(arena, resting);
+    if (s != Status::ok) return s;
+    find_twins();
     // 3. The hammers' felts, the cluster's own and each sub-stepped key's; and the hammers that can strike in
     //    here, with their strings' tables for that.
     k = 0;
     for (int j = 0; j < cluster.n_contacts_; ++j) felt_[at(k++)] = Felt{-1, j};
     for (int g = 0; g < cluster.n_groups_; ++g)
       for (int j = 0; j < cluster.groups_[at(g)]->fast()->n_contacts_; ++j) felt_[at(k++)] = Felt{g, j};
-    if (const Status s = build_keys(arena); s != Status::ok) return s;
+    if (s = build_keys(arena); s != Status::ok) return s;
     ready_ = true;
     return Status::ok;
   }
@@ -886,6 +906,12 @@ class ClusterBlocks {
     for (int i = 0; ready_ && i < strings_; ++i) n += member_[at(i)].resting > 0.0 ? 1 : 0;
     return n;
   }
+  /// How many of them have a twin with which they are visited (the overview's "Twins"); 0 unless ready().
+  [[nodiscard]] int twins() const noexcept {
+    int n = 0;
+    for (int v = 0; ready_ && v < visits_; ++v) n += visit_[at(v)].alike ? 2 : 0;
+    return n;
+  }
   /// The body under the strings.
   [[nodiscard]] const Body& body() const noexcept { return *body_; }
   /// The books of the last audited sample.
@@ -924,6 +950,7 @@ class ClusterBlocks {
     double strength = 0.0;            ///< c of its damper from the next block on [kg/s]; 0: off it, or none
     double resting = 0.0;             ///< the one c for which it has own partials [kg/s]; 0: it has none
     int lain = 0;                     ///< for how many blocks its damper has lain at that c, while it waits
+    int turn = 0;                     ///< its place in the order in which strings change over; twins share it
     double u = 0.0;                   ///< its end's place where its walk is [m]
     double v = 0.0;                   ///< ... and speed [m/s]
     Form form = Form::free;           ///< the tables that it goes by in this block
@@ -945,6 +972,16 @@ class ClusterBlocks {
     bool stale = false;  ///< its answers are other ones than those that it has added up
     bool moved = false;  ///< they have been added up anew for this block
   };
+  /// What a thread takes in one go at a block's edge: a piece; or, on a body that solves, two pieces of one
+  /// string each which have the same partials: mostly one string in its two directions.
+  struct Visit {
+    int piece = 0;      ///< the piece
+    int other = kNone;  ///< ... and the second one, or kNone
+    /// The two are twins: strings with dampers, the same to the last bit, and so are their felts, what these
+    /// press at rest, and their weights.
+    bool alike = false;
+  };
+  static constexpr int kNone = -1;  ///< Visit::other: there is only one
   /// The B numbers that a piece adds to its row, on cache lines of their own: several threads may write
   /// their pieces' at the same time.
   struct alignas(rt::kSharingGranule) Sums {
@@ -1084,6 +1121,7 @@ class ClusterBlocks {
     member_ = arena.alloc<Member>(n);
     felt_ = arena.alloc<Felt>(at(felts));
     piece_ = arena.alloc<Piece>(n);  // at most a string each
+    visit_ = arena.alloc<Visit>(n);  // ... and a piece each
     where_ = arena.alloc<int>(n);
     port_ = arena.alloc<int>(at(rows_));
     std::span<double>* const by_row[] = {&place_, &rest_,   &speed_,  &spring_, &bias_,
@@ -1155,6 +1193,66 @@ class ClusterBlocks {
       } while (i < first + count && (j == pieces || done * pieces < j * all));
     }
   }
+  /// What the visits take (Visit), in the pieces' order: each piece by itself; but on a body that solves,
+  /// where a piece is one string, with the next one that has the same partials, wherever that one stands.
+  void pair_up() noexcept {
+    const auto taken = [this](int p) noexcept {
+      for (int v = 0; v < visits_; ++v)
+        if (visit_[at(v)].other == p) return true;
+      return false;
+    };
+    const auto pair = [this](int p, int q) noexcept {
+      return piece_[at(p)].count == 1 && piece_[at(q)].count == 1 &&
+             same_partials(in_piece(p)[0], in_piece(q)[0]);
+    };
+    visits_ = 0;
+    for (int p = 0; p < pieces_; ++p) {
+      if (taken(p)) continue;
+      Visit mine{p};
+      for (int q = p + 1; kSolves && q < pieces_ && mine.other == kNone; ++q)
+        if (pair(p, q) && !taken(q)) mine.other = q;
+      visit_[at(visits_++)] = mine;
+    }
+  }
+  /// Two strings have the same partials, to the last bit, and take the same small steps.
+  [[nodiscard]] static bool same_partials(const Member& a, const Member& b) noexcept {
+    const ModalBank<T>&x = a.own->bank(), &y = b.own->bank();
+    bool same = x.modes() == y.modes() && a.steps == b.steps;
+    for (int n = 0; same && n < x.modes(); ++n)
+      same = x.stiffness(n) == y.stiffness(n) && x.mass(n) == y.mass(n) && x.delta(n) == y.delta(n);
+    return same;
+  }
+  /// Once the tables are built, those of their own partials too: which of the pairs are twins; and every
+  /// string's turn: its own number, or on a body that solves its visit's, so that twins have the same.
+  void find_twins() noexcept {
+    for (int i = 0; i < visits_; ++i) {
+      Visit& v = visit_[at(i)];
+      each_in(v, [i](Member& m) noexcept { m.turn = kSolves ? i : m.string; });
+      if (v.other == kNone) continue;
+      const Member &a = in_piece(v.piece)[0], &b = in_piece(v.other)[0];
+      const BlockDampedString<B>&x = damped_[at(a.string)], &y = damped_[at(b.string)];
+      v.alike = x.partials() > 0 && y.partials() > 0 && a.weight == b.weight && a.resting == b.resting &&
+                OwnPartials::same(x.touch_source(), y.touch_source());
+    }
+  }
+  /// f(m) for every string of a visit. It blocks if f does.
+  template <class F>
+  void each_in(const Visit& v, F&& f) const noexcept {
+    for (Member& m : in_piece(v.piece)) f(m);
+    if (v.other != kNone)
+      for (Member& m : in_piece(v.other)) f(m);
+  }
+  /// f(m) for every string, in the order in which the visits come to them, until it says anything but ok.
+  template <class F>
+  Status each_visited(F&& f) const noexcept {
+    Status s = Status::ok;
+    for (const Visit& v : visit_.first(at(visits_)))
+      each_in(v, [&](Member& m) noexcept {
+        if (s == Status::ok) s = f(m);
+      });
+    return s;
+  }
+
   /// A string's tables without its damper, and its share of its row's stiffness.
   Status build_free(Arena& arena, const Member& m) noexcept {
     BlockString<B>& table = free_[at(m.string)];
@@ -1188,9 +1286,9 @@ class ClusterBlocks {
     shape_ = arena.alloc<Shape>(at(strings_));  // at most one a string
     const std::span<la::Dd> work = arena.alloc<la::Dd>(OwnPartials::scratch(most));
     if (arena.failed()) return Status::out_of_memory;
-    for (Member& m : member_) {
+    return each_visited([&](Member& m) noexcept {
       const double c = strength(m);
-      if (c == 0.0) continue;
+      if (c == 0.0) return Status::ok;
       const TouchSource source = damped_[at(m.string)].touch_source();
       const int partials = damped_[at(m.string)].partials();
       int k = 0;
@@ -1206,8 +1304,8 @@ class ClusterBlocks {
       BlockOwnString<B>& table = own_[at(m.string)];
       if (const Status s = table.init(arena, partials); s != Status::ok) return s;
       if (table.build(shape_[at(k)].own, m.weight) == Status::ok) m.resting = c;
-    }
-    return Status::ok;
+      return Status::ok;
+    });
   }
 
   /// A hammer of a cluster, as build_keys() reads it.
@@ -1493,24 +1591,52 @@ class ClusterBlocks {
            : m.form == Form::damped ? damped_[at(m.string)].answers()
                                     : free_[at(m.string)].answers();
   }
-  /// Every string of piece p that is not struck: the last block's moves into its state; its damper as it now
-  /// is; and its pushes in the coming block into the piece's. It writes nothing that belongs to another
-  /// piece.
-  void visit(int p) noexcept BDSM_NONBLOCKING {
+  /// Every string of visit v that is not struck: the last block's moves into its state; its damper as it now
+  /// is; and its pushes in the coming block into its piece's. It writes nothing that belongs to another
+  /// visit.
+  void visit(int v) noexcept BDSM_NONBLOCKING {
+    const Visit& mine = visit_[at(v)];
+    begin_piece(mine.piece);
+    if (mine.other != kNone) begin_piece(mine.other);
+    Member& first = in_piece(mine.piece)[0];
+    if (Member* const twin = mine.alike ? &in_piece(mine.other)[0] : nullptr;
+        twin != nullptr && first.form != Form::struck && twin->form != Form::struck)
+      visit_strings<2>({&first, twin});
+    else
+      each_in(mine, [this](Member& m) noexcept BDSM_NONBLOCKING {
+        if (m.form != Form::struck) visit_strings<1>({&m});
+      });
+    end_piece(mine.piece);
+    if (mine.other != kNone) end_piece(mine.other);
+  }
+  /// What visit v costs, in partials: a string costs some 20 of them besides its own. For whoever deals the
+  /// visits out among threads. Plan time.
+  [[nodiscard]] double cost_of_visit(int v) const noexcept {
+    double c = 0.0;
+    each_in(visit_[at(v)], [&c](const Member& m) noexcept { c += m.own->bank().modes() + 20.0; });
+    return c;
+  }
+  /// Before a visit's strings: nothing in piece p's pushes yet.
+  void begin_piece(int p) noexcept BDSM_NONBLOCKING { std::fill_n(piece_pushes_[at(p)].x, kB, 0.0); }
+  /// After them: its answers, if one of its strings has other ones now.
+  void end_piece(int p) noexcept BDSM_NONBLOCKING {
     Piece& piece = piece_[at(p)];
-    double* const pushes = piece_pushes_[at(p)].x;
-    std::fill_n(pushes, kB, 0.0);
-    for (Member& m : in_piece(p)) {
-      if (m.form == Form::struck) continue;
-      take_tail(m);
-      if (felt_moves(m)) piece.stale = true;
-      head_of(m, speed_[at(piece.row)], pushes);
-      m.walked = kNotWalked;
-      m.due = true;
-    }
     piece.moved = piece.stale;
     if (piece.stale) answers_of(p);
     piece.stale = false;
+  }
+  /// A visit's work on D strings, none of them struck: on one, or on twins.
+  template <std::size_t D>
+  void visit_strings(const std::array<Member*, D>& m) noexcept BDSM_NONBLOCKING {
+    for (Member* const x : m) take_tail(*x);
+    const std::array<bool, D> moved = felts_move(m);
+    for (std::size_t d = 0; d < D; ++d) {
+      Member& x = *m[d];
+      if (moved[d]) piece_[at(x.piece)].stale = true;
+      head_of(x, speed_[at(x.row)], piece_pushes_[at(x.piece)].x);
+      x.walked = kNotWalked;
+      x.due = true;
+    }
   }
   /// What string m, which is not struck, will push in the coming block if its row keeps the speed `speed`
   /// [m/s], added to `pushes`.
@@ -1534,49 +1660,111 @@ class ClusterBlocks {
       free_[at(m.string)].tail(moves);
     m.due = false;
   }
-  /// Between the tail of one block and the head of the next: string m takes its damper as set_damper() last
-  /// said, into another kind of table if it has just left the string, come down on it, or lain still for a
-  /// while (the overview's "Dampers at rest"). True if the string's answers are other ones now.
-  bool felt_moves(Member& m) noexcept BDSM_NONBLOCKING {
+  /// Between the tail of one block and the head of the next: each of the strings m, one or twins, takes its
+  /// damper as set_damper() last said, and goes into another kind of table if that has just left the string,
+  /// come down on it, or lain still for a while (the overview's "Dampers at rest"). Says for each string
+  /// whether its answers are other ones now.
+  template <std::size_t D>
+  std::array<bool, D> felts_move(const std::array<Member*, D>& m) noexcept BDSM_NONBLOCKING {
+    std::array<bool, D> moved{}, over{};
+    // 1. From its own partials back to the free string's.
+    for (std::size_t d = 0; d < D; ++d) moved[d] = comes_back(*m[d]);
+    if (D == 2 && moved[0] && moved[D - 1])
+      go_back(*m[0], *m[D - 1]);
+    else
+      for (std::size_t d = 0; d < D; ++d)
+        if (moved[d]) go_back(*m[d]);
+    // 2. Under a damper or without one, and how strong it is. (The second twin finds the first one ready.)
+    for (std::size_t d = 0; d < D; ++d)
+      if (m[d]->form != Form::own && takes_felt(*m[d], d > 0 ? m[0] : nullptr)) moved[d] = true;
+    // 3. Over to its own partials.
+    for (std::size_t d = 0; d < D; ++d) over[d] = is_due(*m[d], moved[d]);
+    if (D == 2 && over[0] && over[D - 1])
+      go_over(*m[0], *m[D - 1]);
+    else
+      for (std::size_t d = 0; d < D; ++d)
+        if (over[d]) go_over(*m[d]);
+    for (std::size_t d = 0; d < D; ++d) moved[d] = moved[d] || over[d];
+    return moved;
+  }
+  /// String m's damper lies on it just as it does at rest.
+  [[nodiscard]] static bool rests(const Member& m) noexcept BDSM_NONBLOCKING {
+    return m.strength > 0.0 && m.strength == m.resting;
+  }
+  /// String m leaves its own partials with this block: its damper has moved, or will soon and it is the
+  /// string's turn. (One in which nothing moves does not wait for its turn: there is nothing to change.)
+  [[nodiscard]] bool comes_back(const Member& m) const noexcept BDSM_NONBLOCKING {
+    if (m.form != Form::own) return false;
+    return !rests(m) || (soon_ && (back_ > m.turn % kWayBack || own_[at(m.string)].at_rest()));
+  }
+  /// String m, which has its damper as it now is, is to go over to its own partials with this block: the
+  /// damper lies as it does at rest and has done so for long enough, and nobody has expected it to move for
+  /// calm_needed_ blocks; or nothing moves in the string. Counts the blocks that it lies. `moved`: it has
+  /// moved with this one.
+  [[nodiscard]] bool is_due(Member& m, bool moved) noexcept BDSM_NONBLOCKING {
+    if (m.form != Form::damped) return false;
+    if (moved || !rests(m) || soon_) m.lain = 0;
+    if (!rests(m) || soon_) return false;
+    const int turn = m.turn % kSpread;
+    if (m.lain >= kWait + turn && calm_ >= calm_needed_ + turn) return true;
+    if (damped_[at(m.string)].at_rest()) return true;
+    ++m.lain;
+    return false;
+  }
+  /// The second step of felts_move for string m, which goes by its free partials: the table without a damper
+  /// or the one under it, as strong as it now is. `twin`: the other one of twins, if that has had this step
+  /// already. True if the string's answers are other ones now.
+  bool takes_felt(Member& m, const Member* twin) noexcept BDSM_NONBLOCKING {
     BlockString<B>& free = free_[at(m.string)];
     BlockDampedString<B>& damped = damped_[at(m.string)];
-    const double speed = speed_[at(m.row)];
-    const bool on = m.strength > 0.0, rests = on && m.strength == m.resting;
-    bool moved = false;
-    // 1. From its own partials back to the free string's, if the damper has moved or will soon. (A string in
-    //    which nothing moves does not wait for its turn: there is nothing to change.)
-    if (m.form == Form::own) {
-      BlockOwnString<B>& own = own_[at(m.string)];
-      if (rests && (!soon_ || (back_ <= m.string % kWayBack && !own.at_rest()))) return false;
-      own.give(on ? static_cast<BlockPartials&>(damped) : free, speed);
-      m.form = on ? Form::damped : Form::free;
-      m.lain = 0;
-      moved = true;
-    }
-    // 2. Under a damper or without one, and how strong it is.
-    if (!on) {
-      if (m.form == Form::damped) free.copy_state(damped), moved = true;
+    const bool was_free = m.form == Form::free;
+    if (!(m.strength > 0.0)) {
+      if (!was_free) free.copy_state(damped);
       m.form = Form::free;
-      return moved;
+      return !was_free;
     }
-    if (m.form == Form::free) damped.abandon(), damped.copy_state(free), moved = true;
+    if (was_free) damped.abandon(), damped.copy_state(free);
     m.form = Form::damped;
-    if (damped.strength() != m.strength) (void)damped.set_strength(m.strength), moved = true;
-    // 3. Over to its own partials, if the damper lies as it does at rest and has done so for long enough, or
-    //    if nothing moves in the string.
-    if (moved || !rests || soon_) m.lain = 0;
-    if (!rests || soon_) return moved;
-    const int turn = m.string % kSpread;
-    if ((m.lain < kWait + turn || calm_ < calm_needed_ + turn) && !damped.at_rest()) return ++m.lain, moved;
-    own_[at(m.string)].take(damped, speed);
-    m.form = Form::own;
+    if (damped.strength() == m.strength) return was_free;
+    if (twin != nullptr && damped_[at(twin->string)].strength() == m.strength)
+      (void)damped.set_strength_as(damped_[at(twin->string)]);
+    else
+      (void)damped.set_strength(m.strength);
     return true;
   }
-  /// The strings' part of a block that begins: the keys' own, every piece, in any order and on any threads,
+  /// String m, whose damper lies on it, changes over to its own partials, at a block's edge.
+  void go_over(Member& m) noexcept BDSM_NONBLOCKING {
+    own_[at(m.string)].take(damped_[at(m.string)], speed_[at(m.row)]);
+    m.form = Form::own;
+  }
+  /// Twins do, in one pass over the table that they share.
+  void go_over(Member& a, Member& b) noexcept BDSM_NONBLOCKING {
+    BlockOwnString<B>::take_both({&own_[at(a.string)], &own_[at(b.string)]},
+                                 {&damped_[at(a.string)], &damped_[at(b.string)]},
+                                 {speed_[at(a.row)], speed_[at(b.row)]});
+    a.form = b.form = Form::own;
+  }
+  /// String m changes back to its free partials: into the table under its damper, or into the one without if
+  /// the damper has just been lifted.
+  void go_back(Member& m) noexcept BDSM_NONBLOCKING {
+    own_[at(m.string)].give(leave_own(m), speed_[at(m.row)]);
+  }
+  /// Twins do, in one pass.
+  void go_back(Member& a, Member& b) noexcept BDSM_NONBLOCKING {
+    BlockOwnString<B>::give_both({&own_[at(a.string)], &own_[at(b.string)]}, {&leave_own(a), &leave_own(b)},
+                                 {speed_[at(a.row)], speed_[at(b.row)]});
+  }
+  /// String m does not go by its own partials any more. Returns the table that is to have its state.
+  BlockPartials& leave_own(Member& m) noexcept BDSM_NONBLOCKING {
+    m.form = m.strength > 0.0 ? Form::damped : Form::free;
+    m.lain = 0;
+    return table_of(m);
+  }
+  /// The strings' part of a block that begins: the keys' own, every visit, in any order and on any threads,
   /// then the rest.
   void next_block() noexcept BDSM_NONBLOCKING {
     change_places();
-    for (int p = 0; p < pieces_; ++p) visit(p);
+    for (int v = 0; v < visits_; ++v) visit(v);
     if constexpr (!kSolves) open_block();  // else each chunk opens its part with the first sample
   }
   /// Before the pieces' visits, on one thread: the struck keys take their last block into their strings; one
@@ -1657,14 +1845,12 @@ class ClusterBlocks {
     std::array<double, Key::kStrings> places{}, speeds{};
     for (int q = 0; q < key.rows; ++q)
       places[at(q)] = place0_[at(key.row[at(q)])], speeds[at(q)] = speed0_[at(key.row[at(q)])];
+    static_assert(kDirections == 2);
+    for (int s = 0; s < key.spine.strings(); s += 2) into_spine(key, s);
     for (int s = 0; s < key.spine.strings(); ++s) {
-      Member& m = string_of(key, s);
+      const Member& m = string_of(key, s);
       const double was = m.form == Form::free ? 0.0 : damped_[at(m.string)].strength();
       spine_of(key, s).abandon();  // a block that drop() left open would refuse the damper
-      if (m.form == Form::own)
-        own_[at(m.string)].give(spine_of(key, s), speed0_[at(m.row)]);
-      else
-        spine_of(key, s).copy_state(table_of(m));
       (void)key.spine.set_strength(s / kDirections, s % kDirections, passed > 0 ? was : m.strength);
     }
     // 2. The key, which finds by how much the felts' distances from their strings differ; how far off the
@@ -1690,6 +1876,26 @@ class ClusterBlocks {
     int i = spines_++;
     for (; i > 0 && spine_[at(i - 1)] > k; --i) spine_[at(i)] = spine_[at(i - 1)];
     spine_[at(i)] = k;
+  }
+  /// Strings s and s + 1 of `key`, one unison string in its two directions: their states at the block's start
+  /// into the spine's tables.
+  void into_spine(Key& key, int s) noexcept BDSM_NONBLOCKING {
+    const Member &a = string_of(key, s), &b = string_of(key, s + 1);
+    const BlockOwnString<B>*const x = own_of(a), *const y = own_of(b);
+    if (x != nullptr && y != nullptr && x->shape() == y->shape())
+      return BlockOwnString<B>::give_both({x, y}, {&spine_of(key, s), &spine_of(key, s + 1)},
+                                          {speed0_[at(a.row)], speed0_[at(b.row)]});
+    for (const int i : {s, s + 1}) {
+      const Member& m = string_of(key, i);
+      if (const BlockOwnString<B>* const own = own_of(m); own != nullptr)
+        own->give(spine_of(key, i), speed0_[at(m.row)]);
+      else
+        spine_of(key, i).copy_state(table_of(m));
+    }
+  }
+  /// The table of string m by its own partials, if it goes by them now; else nullptr.
+  [[nodiscard]] const BlockOwnString<B>* own_of(const Member& m) const noexcept BDSM_NONBLOCKING {
+    return m.form == Form::own ? &own_[at(m.string)] : nullptr;
   }
   /// The blow itself: the hammer under way through its felt.
   void set_off(Key& key, double speed, int missed, const ContactLaw& felt) noexcept BDSM_NONBLOCKING {
@@ -2121,6 +2327,7 @@ class ClusterBlocks {
   int loaded_ = 0;                 ///< of them the first, on which strings stand (HostSlot::loaded)
   int stride_ = 0;                 ///< rows_, filled up to whole vectors
   int pieces_ = 0;                 ///< the pieces that the rows' strings are cut into
+  int visits_ = 0;                 ///< the visits that take them, the first of visit_
   int keys_ = 0;                   ///< the hammers that can strike in here
   int spines_ = 0;                 ///< of them those whose strings are in the spine: the first of spine_
   int starting_ = 0;               ///< ... and those that go in with the next block (Key::start)
@@ -2146,6 +2353,7 @@ class ClusterBlocks {
   std::span<Shape> shape_;                  ///< the first shapes_: these own partials
   std::span<Member> member_;                ///< the strings, row by row
   std::span<Piece> piece_;                  ///< the first pieces_ of them: all pieces, row by row
+  std::span<Visit> visit_;                  ///< the first visits_: what each visit takes
   std::span<Felt> felt_;                    ///< the hammers' felts
   std::span<Key> key_;                      ///< the hammers that can strike in here
   std::span<int> spine_;                    ///< the first spines_: those near their strings, in order

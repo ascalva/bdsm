@@ -66,6 +66,14 @@ struct LiveBoardMember {
   friend constexpr auto reveal(LiveBoardMember) noexcept;
 };
 template struct Reveal<LiveBoardMember, &bdsm::Piano<double, bdsm::LiveBodyAhead>::board_blocks_>;
+struct LiveStringsMember {
+  friend constexpr auto reveal(LiveStringsMember) noexcept;
+};
+template struct Reveal<LiveStringsMember, &bdsm::ClusterBlocks<double, bdsm::LiveBodyAhead, 16>::member_>;
+struct LiveCalmMember {
+  friend constexpr auto reveal(LiveCalmMember) noexcept;
+};
+template struct Reveal<LiveCalmMember, &bdsm::ClusterBlocks<double, bdsm::LiveBodyAhead, 16>::calm_needed_>;
 template <>
 struct BlocksOf<bdsm::Piano<double, bdsm::LiveBodyAhead>> {
   using Tag = LiveBlocksMember;
@@ -116,7 +124,8 @@ bdsmtest::exact::PlayerOf<OnLiveBoard::Piano> candidate_for(const bdsm::PianoSpe
 /// What two pianos have played: the largest pressure of the first, and the largest difference, over it.
 struct Apart {
   double most = 0.0, off = 0.0;
-  void take(const Live& a, const Live& b, std::size_t from, std::size_t to) {
+  template <class Twin>
+  void take(const Twin& a, const Twin& b, std::size_t from, std::size_t to) {
     for (const std::size_t r : {std::size_t{kBoard0}, std::size_t{kBoard1}})
       for (std::size_t s = from; s < to; ++s) {
         const double x = a.records[r * a.length + s], y = b.records[r * b.length + s];
@@ -278,6 +287,116 @@ TEST_CASE("live piano: samples at rest need not be made", "[piano][live]") {
   CAPTURE(ahead, loudest);
   CHECK(loudest > 0.0);
   CHECK(differ == 0);
+}
+
+// Claim: the two directions of a string that has a damper are twins on a live board: whatever the order of
+// the board's rows they change over in the same block, to their own partials when the damper has lain on them
+// long enough, and back before a pedal lifts it. No block has more of them to change than its share, a tenth
+// of the strings on the way back and one in 64 on the way over. And they sound as they do under computed
+// dampers. Method: a chord, let go; 80 ms later the pedal, down and up while all strings ring; after every
+// block every string's form beside its twin's. The second's wait after a pedal (the case above) is left out.
+TEST_CASE("live piano: a string's two directions change over together", "[piano][live]") {
+  constexpr int kBlock = 16, kPedal = 4800, kSamples = 12000;
+  auto spec = live_of(kTwelve, 1);
+  Live own(*spec, kSamples);
+  spec->own_partials = false;
+  Live computed(*spec, kSamples);
+  auto& blocks = (*own.piano).*reveal(bdsmtest::exact::LiveBlocksMember{});
+  blocks.*reveal(bdsmtest::exact::LiveCalmMember{}) = 0;
+  const auto& strings = blocks.*reveal(bdsmtest::exact::LiveStringsMember{});
+  int all = 0, pairs = 0;  // the piano's strings, and those of them that have a damper
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) {
+    if (!spec->keys[k].present) continue;
+    all += spec->keys[k].key.unison;
+    if (spec->keys[k].key.damper.has_damper) pairs += spec->keys[k].key.unison;
+  }
+  CHECK((all == 33 && pairs == 24));
+  CHECK(blocks.twins() == 2 * pairs);
+  CHECK(((*computed.piano).*reveal(bdsmtest::exact::LiveBlocksMember{})).own_strings_built() == 0);
+  const std::vector<At> script = {on(5, 36, 100),
+                                  on(5, 60, 110),
+                                  on(20, 84, 90),
+                                  off(900, 36),
+                                  off(900, 60),
+                                  off(900, 84),
+                                  cc(kPedal, kSustain, 127),
+                                  cc(kPedal + 2400, kSustain, 0)};
+  int apart = 0, compared = 0, before = 0, most_back = 0, most_over = 0, least = 2 * pairs;
+  for (int k = 0; k < kSamples; k += kBlock) {
+    own.call<false>(script, static_cast<std::size_t>(k), kBlock, pressures());
+    computed.call<false>(script, static_cast<std::size_t>(k), kBlock, pressures());
+    for (const auto& a : strings)
+      for (const auto& b : strings)
+        if (a.turn == b.turn && a.string < b.string) apart += a.form == b.form ? 0 : 1, ++compared;
+    const int now = blocks.own_strings();
+    if (k == kPedal) CHECK(before == 2 * pairs);
+    if (k >= kPedal) {
+      most_back = std::max(most_back, before - now), most_over = std::max(most_over, now - before);
+      least = std::min(least, now);
+    }
+    before = now;
+  }
+  CHECK(apart == 0);
+  CHECK(compared == all * (kSamples / kBlock));
+  CHECK((least == 0 && before == 2 * pairs));
+  CHECK((most_back > 0 && most_back <= 2 * ((pairs + 9) / 10)));
+  CHECK((most_over > 0 && most_over <= 2 * ((pairs + 63) / 64)));
+  Apart sound;
+  sound.take(computed, own, 0, kSamples);
+  CAPTURE(sound.most, sound.relative());
+  CHECK(sound.most > 0.0);
+  CHECK(sound.off > 0.0);
+  CHECK(sound.relative() < 1e-12);
+}
+
+/// The live piano with dampers that press less across than up and down.
+struct UnevenDampers {
+  using T = OnLiveBoard::T;
+  using Piano = OnLiveBoard::Piano;
+  /// f(strings) with the strings' table of `spec`, so changed.
+  template <class F>
+  static auto with_strings(const bdsm::PianoSpec& spec, F&& f) {
+    return OnLiveBoard::with_strings(spec, [&](bdsm::PianoStringTable& strings) {
+      for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
+        for (int i = 0; spec.keys[k].present && i < spec.keys[k].key.unison; ++i)
+          strings.at(k, i, 1).damper_full_kg_s *= 0.7;
+      return f(strings);
+    });
+  }
+  static std::size_t required_bytes(const bdsm::PianoSpec& spec) {
+    return with_strings(spec,
+                        [&](const auto& s) { return Piano::required_bytes(spec, s, OnLiveBoard::board()); });
+  }
+  static Status init(Piano& piano, bdsm::Arena& arena, const bdsm::PianoSpec& spec) {
+    return with_strings(spec,
+                        [&](const auto& s) { return piano.init(arena, spec, s, OnLiveBoard::board()); });
+  }
+};
+
+// Claim: two directions of a string whose dampers press differently are no twins, for each has partials of
+// its own under its damper: they sound as they do under computed dampers. Method: the last test's music.
+TEST_CASE("live piano: dampers that press less across than up and down", "[piano][live]") {
+  constexpr int kBlock = 16, kSamples = 9600;
+  auto spec = live_of(kTwelve, 1);
+  TwinOn<UnevenDampers> own(*spec, kSamples);
+  spec->own_partials = false;
+  TwinOn<UnevenDampers> computed(*spec, kSamples);
+  const auto& blocks = (*own.piano).*reveal(bdsmtest::exact::LiveBlocksMember{});
+  CHECK((blocks.twins() == 0 && blocks.own_strings_built() == 48));
+  const std::vector<At> script = {on(5, 36, 100), on(5, 60, 110),          off(900, 36),
+                                  off(900, 60),   cc(4800, kSustain, 127), cc(7200, kSustain, 0)};
+  int most = 0;
+  for (int k = 0; k < kSamples; k += kBlock) {
+    own.call<false>(script, static_cast<std::size_t>(k), kBlock, pressures());
+    computed.call<false>(script, static_cast<std::size_t>(k), kBlock, pressures());
+    most = std::max(most, blocks.own_strings());
+  }
+  CHECK(most == 48);
+  Apart sound;
+  sound.take(computed, own, 0, kSamples);
+  CAPTURE(sound.most, sound.relative());
+  CHECK(sound.most > 0.0);
+  CHECK(sound.relative() < 1e-12);
 }
 
 /// The engine's piano on the board written out, and the live piano, against the exact step, which has 32
