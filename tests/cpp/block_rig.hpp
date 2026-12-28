@@ -7,8 +7,9 @@
 //            the bank's own coefficients, in the tests' own numbers of 32 digits.
 // ENFORCED:  by construction; test_gate.cpp checks those numbers (exact/dd.hpp); exact/exact_step.hpp is a
 //            second step of this kind, for the whole piano.
-// SEE:       its users, test_block_strings.cpp (free strings) and test_block_dampers.cpp (strings under a
-//            damper); cb_string.hpp and junctions/substep.hpp (the steps that are repeated here).
+// SEE:       its users, among them test_block_strings.cpp (free strings), test_block_dampers.cpp and
+//            test_pair_damper.cpp (strings under a damper); cb_string.hpp and junctions/substep.hpp (the
+//            steps that are repeated here).
 
 #include <algorithm>
 #include <array>
@@ -50,6 +51,9 @@ struct Eight {
 };
 struct Sixteen {
   static constexpr int B = 16;
+};
+struct ThirtyTwo {
+  static constexpr int B = 32;
 };
 
 /// The piano's default keys at 48 kHz.
@@ -161,9 +165,23 @@ struct ExactDamped : ExactString {
       s.levers(s.dashpot_port() + p, steps, lever[k].data());
     }
   }
+  /// Pulls [N], one for each point and small step of a sample.
+  using Pulls = std::array<std::array<Dd, 16>, 2>;
   /// As ExactString::step, under a felt of strength c, the row's speed at the start in `speed`, which moves
   /// on by d. The pulls of the sample are left in `pulls`.
   Dd step(double d, double c) {
+    return step_with(d, [this, c](std::size_t p, std::size_t, const Dd& s) {
+      return -(Dd(0.5) * Dd(c) / (Dd(1.0) + Dd(0.5) * Dd(c) * give[p]) * s);
+    });
+  }
+  /// The same under the pulls e, whatever a felt would do.
+  Dd step_under(double d, const Pulls& e) {
+    return step_with(d, [&e](std::size_t p, std::size_t j, const Dd&) { return e[p][j]; });
+  }
+  /// The same with pull(p, j, s) at point p in small step j, s being twice the mean speed that the point
+  /// has in it without a pull.
+  template <class Pull>
+  Dd step_with(double d, Pull&& pull) {
     std::vector<Dd> before = v;
     Dd push = 0.0;
     for (int j = 0; j < steps; ++j) {
@@ -174,7 +192,7 @@ struct ExactDamped : ExactString {
         const Dd psi = lever[p][static_cast<std::size_t>(j)];
         Dd s = Dd(2.0) * psi * Dd(w) * speed;
         for (std::size_t n = 0; n < q.size(); ++n) s += Dd(at[p][n]) * (v[n] + v1[n]);
-        e[p] = -(Dd(0.5) * Dd(c) / (Dd(1.0) + Dd(0.5) * Dd(c) * give[p]) * s);
+        e[p] = pull(p, static_cast<std::size_t>(j), s);
         pulls[p][static_cast<std::size_t>(j)] = e[p];
         // At the host's rate a pull hands nothing to the end in its sample; with small steps the end carries
         // the lever's share of it, and what the partials pass on is in their speeds.
@@ -198,7 +216,7 @@ struct ExactDamped : ExactString {
   std::array<std::vector<double>, 2> at;          ///< the points' weights
   std::array<std::array<double, 16>, 2> lever{};  ///< their levers in the small steps
   std::array<Dd, 2> give{};                       ///< what they give way to a push at once
-  std::array<std::array<Dd, 16>, 2> pulls{};      ///< of the last sample [N]
+  Pulls pulls{};                                  ///< of the last sample
   Dd speed = 0.0;                                 ///< the row's [m/s]
 };
 
