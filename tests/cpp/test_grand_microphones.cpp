@@ -849,11 +849,12 @@ TEST_CASE("grand microphones: asleep they cost nothing, and wake", "[grand_piano
 // Claim: on the live board the piano lingers as long as the front end says, and its microphones listen
 // meanwhile: this piano, the same one after another prepare, and one that takes its place; for ever, and one
 // that sleeps wakes. On the simplified board it says nothing. Method: a short note and everything still; how
-// long each then stays awake, in blocks of 10 ms, against one without a word about it.
+// long each then stays awake, in blocks of 10 ms, against one without a word about it. (Short times all: a
+// second of this piano takes more than a minute under the sanitizers.)
 TEST_CASE("grand microphones: a piano that lingers, and they with it", "[grand_piano][mics][change]") {
   using namespace bdsmtest::grand_change;
   constexpr double kForEver = std::numeric_limits<double>::infinity();
-  constexpr int kLongest = 200;  // blocks: two seconds
+  constexpr int kLong = 15;  // blocks: a piano without a word is asleep before that
   const std::unique_ptr<GrandPiano> grand = with_microphones();
   std::array<float, 480> l{}, r{};
   const auto stilled = [&](GrandPiano& g) {
@@ -862,19 +863,19 @@ TEST_CASE("grand microphones: a piano that lingers, and they with it", "[grand_p
     g.process(l.data(), r.data(), 480);
     REQUIRE(g.push_midi(still.data(), 3, 0));
   };
-  // Blocks until the live board's piano sleeps; kLongest if it doesn't.
-  const auto awake_for = [&](GrandPiano& g) {
+  // Blocks until the live board's piano sleeps; `longest` if it doesn't.
+  const auto awake_for = [&](GrandPiano& g, int longest) {
     int b = 0;
-    for (; b < kLongest && !g.live_piano()->asleep(); ++b) g.process(l.data(), r.data(), 480);
+    for (; b < longest && !g.live_piano()->asleep(); ++b) g.process(l.data(), r.data(), 480);
     return b;
   };
   stilled(*grand);
-  const int usual = awake_for(*grand);
-  CHECK((usual > 0 && usual <= 12 && grand->lingers_for() == 0.0));
+  const int usual = awake_for(*grand, 4 * kLong);
+  CHECK((usual > 0 && usual < kLong && grand->lingers_for() == 0.0));
 
-  grand->linger_for(0.5);
+  grand->linger_for(0.1);
   stilled(*grand);
-  CHECK(std::abs(awake_for(*grand) - usual - 50) <= 6);  // a look more or less, and a block
+  CHECK(std::abs(awake_for(*grand, 4 * kLong) - usual - 10) <= 6);  // a look more or less, and a block
   CHECK(grand->microphones()->awake());
 
   // Told while it sleeps: awake before the next block, which therefore has all its threads.
@@ -883,24 +884,24 @@ TEST_CASE("grand microphones: a piano that lingers, and they with it", "[grand_p
   CHECK_FALSE(grand->live_piano()->asleep());
   grand->process(l.data(), r.data(), 480);
   CHECK((!grand->live_piano()->asleep() && grand->microphones()->awake()));
-  CHECK(awake_for(*grand) == kLongest);
+  CHECK(awake_for(*grand, kLong) == kLong);
   // The same piano prepared again, and another one in its place.
   REQUIRE(grand->prepare(kFs, 512) == Status::ok);
-  CHECK(awake_for(*grand) == kLongest);
+  CHECK(awake_for(*grand, kLong) == kLong);
   GrandPiano::Made made;
   const bdsm::PianoTuning low = meantone(415.0);
   REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
   REQUIRE(grand->change_now(made) == Status::ok);
-  CHECK((awake_for(*grand) == kLongest && grand->has_tuning(&low)));
+  CHECK((awake_for(*grand, kLong) == kLong && grand->has_tuning(&low)));
   grand->linger_for(0.0);
-  CHECK(awake_for(*grand) <= 12);
+  CHECK(awake_for(*grand, kLong) < kLong);
 
   // The simplified board.
   GrandPiano simple(&few_keys);
   simple.linger_for(kForEver);
   REQUIRE(simple.prepare(kFs, 512) == Status::ok);
   stilled(simple);
-  for (int b = 0; b < 12; ++b) simple.process(l.data(), r.data(), 480);
+  for (int b = 0; b < kLong; ++b) simple.process(l.data(), r.data(), 480);
   CHECK(simple.piano()->asleep());
 }
 

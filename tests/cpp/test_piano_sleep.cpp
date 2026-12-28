@@ -692,41 +692,47 @@ TEMPLATE_TEST_CASE("after a reset the piano is a new one, bit for bit", "[piano]
 // To linger
 // ===========================================================================================================
 
+/// The default piano with middle C alone, and what it plays here: a soft short note, which is silent (-10 dB)
+/// after a third of a second. These cases count time, and an awake piano's second takes the sanitizers
+/// minutes.
+std::unique_ptr<bdsm::PianoSpec> soon_silent() { return piano_of({60}, -10.0); }
+std::vector<At> short_note() { return {on(3, 60, 20), off(1001, 60)}; }
+
 // Claim: a piano that is to linger falls asleep by so much later than one that isn't; till then it goes on as
 // that one would have if it had no sleep, which nobody hears; and a note begins the time anew. Method: the
-// two side by side through a chord and its decay, sample by sample and in blocks, until each sleeps; then
-// both with a chord and, while the one still lingers, another. The second time counts to a look more or less:
-// one that has slept since the first chord looks at other samples than one that has not.
+// two side by side through a note and its decay, sample by sample and in blocks, until each sleeps; then
+// both with a note and, while the one still lingers, another. The second time counts to a look more or less:
+// one that has slept since the first note looks at other samples than one that has not.
 TEST_CASE("a piano that lingers falls asleep by so much later", "[piano][A4]") {
-  const auto spec = piano_of(kNotes, -20.0);
+  const std::unique_ptr<bdsm::PianoSpec> spec = soon_silent();
   spec->case_noise = false;
   spec->blocks = GENERATE(false, true);
   CAPTURE(spec->blocks);
   const std::int64_t look = std::llround(spec->sleep_hold_s * kFs);
-  constexpr double kLinger = 0.5;
-  const auto time = static_cast<std::int64_t>(kLinger * kFs);
+  const double linger_s = 4.0 * spec->sleep_hold_s;
+  const std::int64_t time = 4 * look;
   Rig<double> at_once(*spec), lingers(*spec);
   spec->sleep = false;
   Rig<double> awake(*spec);
-  lingers->linger_for(kLinger);
-  const std::vector<At> script = chord();
+  lingers->linger_for(linger_s);
+  const std::vector<At> script = short_note();
   REQUIRE(at_once.to_sleep(script, kLongest));
   const std::int64_t slept = at_once->sample_time();
   REQUIRE(lingers.to_sleep(script, kLongest));
   CHECK(lingers->sample_time() == slept + time);
   while (awake->sample_time() < lingers->sample_time()) awake.block(script, bdsm::kControlPeriod);
   CHECK(first_difference(lingers, awake) >= slept + time - bdsm::kControlPeriod);
-  CHECK(peak(lingers.out, static_cast<std::size_t>(slept - bdsm::kControlPeriod)) <= 0.1F);  // -20 dB
+  CHECK(peak(lingers.out, static_cast<std::size_t>(slept - bdsm::kControlPeriod)) <= 0.3F);  // -10 dB
 
-  // A chord to each, and one more after half the time.
+  // A note to each, and one more after half the time.
   std::int64_t second[2] = {};
   for (Rig<double>* const rig : {&at_once, &lingers}) {
     const std::int64_t from = (*rig)->sample_time();
-    const std::vector<At> next = later(chord(), from + slept + time / 2);
-    std::vector<At> both = later(chord(), from);
+    const std::vector<At> next = later(short_note(), from + slept + time / 2);
+    std::vector<At> both = later(short_note(), from);
     both.insert(both.end(), next.begin(), next.end());
     bool between = false;
-    while ((*rig)->sample_time() <= from + slept + time / 2) {  // the last one hears the second chord begin
+    while ((*rig)->sample_time() <= from + slept + time / 2) {  // the last one hears the second note begin
       rig->block(both, bdsm::kControlPeriod);
       between = between || (*rig)->asleep();
     }
@@ -741,38 +747,40 @@ TEST_CASE("a piano that lingers falls asleep by so much later", "[piano][A4]") {
 // rest, so that it goes on giving silence and gives the next note the bits it has after a sleep; and once it
 // is to linger for a time only, that counts from then, however long it has been silent. A time that is no
 // number is none, and a reset leaves it. Method: two pianos asleep, one of them told so between two ticks;
-// both go on for a second, and with a note; and so once more with one that is reset.
+// both go on for three looks, at each of which it would sleep, and with a note; and so once more with one
+// that is reset.
 TEST_CASE("a piano that lingers for ever does not sleep, and wakes if it does", "[piano][A4]") {
-  const auto spec = piano_of(kNotes, -40.0);
+  const std::unique_ptr<bdsm::PianoSpec> spec = soon_silent();
   spec->blocks = GENERATE(false, true);
   CAPTURE(spec->blocks);
-  const int looks = 2 * static_cast<int>(std::lround(spec->sleep_hold_s * kFs));
+  const int look = static_cast<int>(std::lround(spec->sleep_hold_s * kFs));
   Rig<double> sleeper(*spec), roused(*spec);
-  const std::vector<At> script = chord();
+  const std::vector<At> script = short_note();
   REQUIRE((sleeper.to_sleep(script, kLongest) && roused.to_sleep(script, kLongest)));
   for (Rig<double>* const rig : {&sleeper, &roused}) rig->block({}, 10);
   roused->linger_for(std::numeric_limits<double>::infinity());
   CHECK((sleeper->asleep() && !roused->asleep()));
   CHECK(roused->in_blocks() == spec->blocks);
-  for (Rig<double>* const rig : {&sleeper, &roused}) rig->block({}, 48000 + 22);
+  for (Rig<double>* const rig : {&sleeper, &roused}) rig->block({}, 3 * look + 22);
   CHECK((sleeper->asleep() && !roused->asleep()));
   const std::int64_t t = roused->sample_time();
   for (Rig<double>* const rig : {&sleeper, &roused})
-    rig->block({on(t + 77, 60, 80), off(t + 9000, 60)}, 9600);
+    rig->block({on(t + 77, 60, 80), off(t + 4500, 60)}, 4800);
   CHECK(peak(roused.out, static_cast<std::size_t>(t)) > 0.01F);
   CHECK(first_difference(sleeper, roused) == -1);
 
   roused->reset();
-  roused.block({}, 48000);
+  roused.block({}, 3 * look);
   CHECK_FALSE(roused->asleep());
-  roused->linger_for(0.5);
-  roused.block({}, 24000 - looks);
-  roused->linger_for(0.5);  // said again: the time runs on
+  const double linger_s = 4.0 * spec->sleep_hold_s;
+  roused->linger_for(linger_s);
+  roused.block({}, 2 * look);
+  roused->linger_for(linger_s);  // said again: the time runs on
   CHECK_FALSE(roused->asleep());
-  roused.block({}, 2 * looks);
+  roused.block({}, 4 * look);
   CHECK(roused->asleep());
   roused->linger_for(std::numeric_limits<double>::infinity());
   roused->linger_for(std::nan(""));
-  roused.block({}, looks + bdsm::kControlPeriod);
+  roused.block({}, 2 * look + bdsm::kControlPeriod);
   CHECK(roused->asleep());
 }
