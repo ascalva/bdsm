@@ -4,7 +4,8 @@
 //            BM_JobWired), on one of them with its board cut into ranges (BM_JobWiredRanges), and on whole
 //            assemblies (BM_JobStringKey, BM_JobBridgeKey, BM_JobBridgeKeyTrailing, BM_JobChord). Then, on
 //            one thread and on four, units smaller than a row of the bridge (BM_JobTypicalForms,
-//            BM_JobChordForms, BM_JobLongStrings).
+//            BM_JobChordForms, BM_JobLongStrings). And the other kind of job, lists of units one after the
+//            other (rt/list_job.hpp), on units that do nothing of use (BM_JobLists).
 // INVARIANT: all timings of one entry compute the same samples, bit for bit, whatever the path, the units and
 //            the threads: only their time differs. A job is 32 samples from a control tick, or up to the next
 //            tick, as an engine's jobs are. A job that is refused ends the entry with an error, so no serial
@@ -73,20 +74,25 @@
 //                                             strings. P = 1, 4
 //   BM_JobLongStrings/r/P      one sample     39 strings with 6 or 8 ports each, cut into r = 2, 4, 8 ranges
 //                                             of modes and at most 3 of ports; r = 1: rows. P = 1, 4
+//   BM_JobLists/n/P            one round      12 lists of 40 units, each n multiply-adds that wait for each
+//                                             other: n = 0, 500 (about 1 us). P = 1, 4
 //
 // The counters: strings, the strings of the scene (each of a string's two directions counts as one), in the
 // entries that step a bare cluster, but for BM_JobTypicalForms; items_per_second, samples per second, in the
-// four entries that time a key's or a chord's block. The last three entries are timed by the wall clock,
-// since with P = 4 most of the work is other threads' and not in this one's CPU time.
+// four entries that time a key's or a chord's block; ns_a_unit, in BM_JobLists, the round's time divided by
+// its 480 units. The last four entries are timed by the wall clock, since with P = 4 most of the work is
+// other threads' and not in this one's CPU time.
 //
 // What was measured (Apple M2 Pro, double; docs/PROGRESS.md). With the strings in row order a job on one
 // thread took 1.02 to 1.06 times the serial step on the two clusters, and up to 1.17 times on the small
 // assemblies, where the fixed cost of a sample's phases weighs more; with the strings in the scene's own
-// order, 1.34 to 1.44 times (2026-12-20). Rows were the fastest units in every comparison of the last three
-// entries, on one thread and on four (2026-12-22): a piano's string has too few modes to pay for a claim of
-// its own.
+// order, 1.34 to 1.44 times (2026-12-20). Rows were the fastest units in every comparison of the three
+// entries after them, on one thread and on four (2026-12-22): a piano's string has too few modes to pay for a
+// claim of its own.
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <thread>
@@ -105,6 +111,7 @@
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/denormal.hpp"
 #include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/list_job.hpp"
 #include "bdsm/rt/sync.hpp"
 
 #include "t21/builders.hpp"
@@ -532,5 +539,76 @@ BENCHMARK(BM_JobLongStrings)
     ->ArgsProduct({{1, 2, 4, 8}, {1, 4}})
     ->Unit(benchmark::kMicrosecond)
     ->UseRealTime();
+
+// ===========================================================================================================
+// Lists of units, one after the other
+// ===========================================================================================================
+
+/// The work of BM_JobLists: a round is 12 lists of 40 units, about as many as a block of 32 samples of a
+/// piano on its whole soundboard has. A unit moves a number of its own.
+struct ListWork {
+  static constexpr int kLists = 12;  ///< lists of a round
+  static constexpr int kUnits = 40;  ///< units of a list
+  long adds = 0;                     ///< multiply-adds of a unit, each of which needs the one before it
+  int list = 0;                      ///< how many lists of its round have been opened
+  std::array<double, kUnits> x{};    ///< what the units move
+
+  /// A round's first list.
+  static bdsm::rt::NextList begin(void* work, int /*participant*/) noexcept BDSM_NONBLOCKING {
+    static_cast<ListWork*>(work)->list = 1;
+    return {kUnits, false};
+  }
+  /// The list after the one that is done; no units after the last, whose end is the round's result too.
+  static bdsm::rt::NextList next(void* work, int /*participant*/) noexcept BDSM_NONBLOCKING {
+    const bool over = static_cast<ListWork*>(work)->list++ == kLists;
+    return {over ? 0 : kUnits, over};
+  }
+  /// One unit: `adds` multiply-adds on its number.
+  static void unit(void* work, int u, int /*participant*/) noexcept BDSM_NONBLOCKING {
+    auto& of = *static_cast<ListWork*>(work);
+    double x = of.x[static_cast<std::size_t>(u)];
+    for (long n = 0; n < of.adds; ++n) x = 0.97 * x + 0.1;
+    of.x[static_cast<std::size_t>(u)] = x;
+  }
+};
+
+/// Rounds of lists of units (rt/list_job.hpp): range(0) = a unit's multiply-adds; with none, the time is the
+/// job's own: a unit's claim, a list's end, and with range(1) = P > 1 participants what the shared words
+/// cost. The whole run is one executor block, as in run_jobs().
+void BM_JobLists(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  ListWork work;
+  work.adds = state.range(0);
+  const auto p = static_cast<int>(state.range(1));
+  Team team(p);
+  if (!team.ready(state)) return;
+  bdsm::rt::ListSpec spec;
+  spec.ctx = &work;
+  spec.begin = &ListWork::begin;
+  spec.next = &ListWork::next;
+  spec.unit = &ListWork::unit;
+  spec.max_participants = p;
+  bdsm::rt::ListJob job;
+  bdsm::rt::Executor& ex = team.executor();
+  if (job.init(spec) != bdsm::Status::ok || job.bind<bdsm::rt::SpinWait>(ex) != bdsm::Status::ok) {
+    state.SkipWithError("the job was refused");
+    return;
+  }
+  (void)ex.begin_block(1, p);
+  for (auto _ : state) {
+    if (job.allow(1, p) != bdsm::Status::ok) {
+      state.SkipWithError("a round was refused");
+      break;
+    }
+    job.finish();
+    benchmark::DoNotOptimize(work.x.data());
+  }
+  ex.end_block();
+  job.unbind();
+  state.counters["ns_a_unit"] =
+      benchmark::Counter(static_cast<double>(state.iterations()) * ListWork::kLists * ListWork::kUnits * 1e-9,
+                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+}
+BENCHMARK(BM_JobLists)->ArgsProduct({{0, 500}, {1, 4}})->Unit(benchmark::kMicrosecond)->UseRealTime();
 
 }  // namespace
