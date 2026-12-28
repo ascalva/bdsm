@@ -177,7 +177,8 @@ Status tune_piano(PianoSpec& spec, const PianoTuning& tuning, TunedPiano& tuned)
     StringKeySpec& key = spec.keys[i].key;
     for (int j = 0; j < StringKeySpec::kMaxUnison; ++j) key.strings[j].tension_n = found[i].tension_n[j];
     const int note = PianoSpec::kLowestNote + i;
-    const int steps = tuned_substep_count(note, spec.fs, 1200.0 * std::log2(hz[i] / midi_note_hz(note)));
+    const double away = 1200.0 * std::log2(hz[i] / midi_note_hz(note));  // from the strings' usual pitch
+    const int steps = tuned_substep_count(note, spec.fs, away, spec.model);
     key.substeps = steps >= 2 ? steps : 0;  // 0 is the host rate, which one step a sample would be too
     tuned.hz[i] = hz[i];
     tuned.strength_share[i] = found[i].strength_share;

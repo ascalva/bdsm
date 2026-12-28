@@ -10,11 +10,11 @@
 // ENFORCED:  test: test_rt.cpp's "spsc queue preserves order and reports full and empty" and "a
 //            failed spsc queue init leaves an empty queue" (one thread); static: push and pop are
 //            BDSM_NONBLOCKING, checked by -Werror=function-effects where the tests instantiate them;
-//            the order between the two threads is argued below, not tested: no test runs a
-//            producer and a consumer at once (a convention until one does).
+//            the order between the two threads, argued below: test_spsc_queue.cpp, which runs both at
+//            once, also under ThreadSanitizer.
 // SEE:       DESIGN.md's source tree (rt/: "arena, SPSC queue, denormal guard") and "Rules";
 //            arena.hpp (where the slots come from); engine.hpp (the facade, which queues its events
-//            in a single-threaded queue of its own).
+//            in a single-threaded queue of its own); newest.hpp (if only the newest message counts).
 //
 // The ring has N = mask + 1 slots, N a power of two, and two indices: head, the next slot the
 // consumer reads, and tail, the next slot the producer writes. Each index is written by one thread
@@ -29,8 +29,9 @@
 // never overwrites a message the consumer is still reading. Each thread loads its own index relaxed:
 // only it writes that index.
 //
-// No code uses the queue yet: only test_rt.cpp's cases do. The engine facade (engine.hpp) queues its
-// MIDI and parameter events in its own fixed array, single-threaded (one thread drives the engine).
+// Who uses it: a plug-in, for the notes that a hand plays in its window (plugin/common/hand_notes.hpp). The
+// engine facade (engine.hpp) queues its MIDI and parameter events in its own fixed array, single-threaded
+// (one thread drives the engine).
 //
 // Not here: the arena that owns the slots (arena.hpp).
 
