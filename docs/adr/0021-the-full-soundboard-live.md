@@ -65,8 +65,9 @@ felts of four times the strength (section 5).
 sound in the median and 9.4 at the longest, half pedal and a trembling pedal included, and none of 50,000 buffers came
 late (m, the core's program, six threads, a Mac with nothing else to do). All 88 keys struck at once take 18.5 at the
 longest, and that is in time too. The threads finish the rest behind the host's back; in all they keep three to four of
-the eight fast cores busy (m). One thing is not in time yet: a piano that has fallen asleep wakes on cores that have
-slowed down, and the first blow after such a rest comes one or two buffers late (m). Section 9 has the remedy.
+the eight fast cores busy (m). One thing is not in time yet: a piano that has fallen asleep takes a moment to wake, on
+cores that have slowed down, and the first blow after such a rest comes one or two buffers late (m). Section 9 has the
+remedy.
 
 **What it cannot do.** It does not run above 48 kHz. It leaves no room for a second heavy instrument. And a change of
 tuning takes some seconds, since the strings' tuning is part of the solution. So on this board you cannot bend the pitch
@@ -323,7 +324,7 @@ test:
 | A worker that has waited in vain for half a buffer, and at least 1 ms, goes home until the next one | real-time threads that spin can keep a stopped thread off its core (m: an ordinary one for up to 103 ms). Half a buffer, because in a long buffer a short stop is made good as long as all of them stay |
 | The full board tells the pool that it needs five threads | after a stall today's rules would go down to one, which needs 2.7 times the time there is (m) |
 | The piano's own memory is wired when it is built | macOS takes away pages that have rested for half a minute; ten rested keys then cost milliseconds (m) |
-| The piano stays awake while the host's transport runs and for two minutes after its last sound | out of sleep the first blow is late (section 7). The price is 2.8 cores that work in silence (m). A small load instead is tried first: four threads that worked for a fifth of a buffer kept the cores at 2.4 GHz (m), and at that clock even forty keys at once would be in time (e) |
+| The piano stays awake while the host's transport runs and for two minutes after its last sound | out of sleep the first blow is late (section 7). The price is 2.8 cores that work in silence (m). A smaller load does not do it: on the small live board, which is late out of sleep too, five to eight of ten first blows stayed late with one, even at full clock, because the waking alone takes the audio thread 0.9 ms (m, 28 December). What stays: the first chord after more than two minutes of silence with the transport stopped may crackle once, and so may the buffer in which the transport starts |
 | Times in the plug-in: buffers of 32, 64, 512 and 1,024, buffers whose size jumps, beside one track and beside two, in Live | section 7 is a test program's, with buffers of 128 and 256. With sizes that jump one buffer in eight was late in the research's program when everybody was asked (m); by the live rule nobody has counted |
 
 Then the third choice in the plug-in's list of soundboards (ADR-0012, section 8), with tunings; then the concert grand
