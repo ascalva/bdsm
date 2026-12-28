@@ -277,6 +277,33 @@ strings alone, then as it sounds, with one second of nothing between.
 
 **Left for later:** a change of tuning under which the notes ring on, strings that are made for a scale far from theirs, and MTS-ESP (a library that would
 let another program say the tuning; a dependency, so your decision).
+### A string's two directions share their damper's work, and lists of units for threads (ADR-0017, ADR-0012) — PR #132
+
+Two pieces on the way to the full soundboard in blocks of 32. Neither changes the physics.
+
+**Twins** (`junctions/cluster_blocks.hpp`). A piano's string stands twice in the cluster in blocks, for its motion up and down and across, with the same
+numbers and one damper. All that a moving damper needs was worked out twice; now one visit does it for both: the answers at the damper's new strength, and the
+change to the string's own partials and back, in one pass over the table that both share. Strings are twins only if all their numbers agree to the last bit
+and the damper presses alike in both directions; others go one after the other, as before.
+
+| one thread, a busy Mac | before | after |
+| --- | --- | --- |
+| all dampers' answers at a new strength | 2.39 million instructions, 150 to 168 us | 1.25, 83 us |
+| 236 strings over to their own partials, least of 15 | 2,638 us | 1,981 us |
+| ... and back | 2,033 us | 1,161 us |
+| the live piano's longest buffer, 128 and 256 samples | 155.7 and 312 million instructions | 151.4 and 303 |
+
+So the longest buffer is 3% shorter; the mean does not change, and on threads it is not measured. The live piano's samples differ from before by rounding
+(5.6e-15 of the peak at the most), because twins change over in the same block; the exact piano's are the same bits.
+
+**`ListJob`** (`rt/list_job.hpp`, new interface). The full soundboard works in lists of units, each complete before the next begins, with a step by one thread
+in between. ListJob runs them on the pool of the live piano. The audio thread leaves as soon as the result is there; the workers finish the rest. A unit costs
+6 ns on one thread and, on four, 92 to 346 ns on a busy Mac. Nothing reaches it yet.
+
+**Tests:** ctest 1,563 cases and pytest 1,578; the new cases under RealtimeSanitizer, ThreadSanitizer, AddressSanitizer and UndefinedBehaviorSanitizer.
+`test_list_job` (13 cases) also runs on threads that take turns in chosen orders. A second reader found four defects before the commit, all mended with a test
+each.
+
 ### The Steinway B's microphones have their two files, and the last numbers (ADR-0007, 13.10) — PR #130
 
 The air around the Steinway B is solved to its end: 423 frequencies up to 4.7 kHz, 14 hours of two cores beside other work. So the two files are there from which the program makes the movable microphones for the soundboard that you chose on 27 December, the one with crown and steel. ADR-0007 13.10 has the numbers that PR #124 had left open.
