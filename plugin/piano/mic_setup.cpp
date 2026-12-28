@@ -7,9 +7,7 @@
 #include "mic_setup.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
-#include <span>
 
 #include "state.hpp"
 
@@ -24,28 +22,26 @@ using output::Vec3;
 /// Three numbers as JSON has them.
 juce::var numbers(const Vec3& v) { return juce::Array<juce::var>{v.x, v.y, v.z}; }
 
-/// Whether `v` is a number that is one.
-bool is_number(const juce::var& v) {
-  return (v.isDouble() || v.isInt() || v.isInt64()) && std::isfinite(static_cast<double>(v));
-}
-
 /// Three numbers into `to`, if that is what `v` is.
 void read(const juce::var& v, Vec3& to) {
   const juce::Array<juce::var>* const a = v.getArray();
   if (a == nullptr || a->size() != 3 || !std::all_of(a->begin(), a->end(), is_number)) return;
   to = {static_cast<double>((*a)[0]), static_cast<double>((*a)[1]), static_cast<double>((*a)[2])};
 }
-/// A switch, likewise.
-void read(const juce::var& v, bool& to) {
-  if (v.isBool()) to = static_cast<bool>(v);
-}
-/// One of a list of names, as its place in the list.
-template <class Enum>
-void read(const juce::var& v, std::span<const std::string_view> names, Enum& to) {
-  if (!v.isString()) return;
-  const std::string name = v.toString().toStdString();
-  const auto it = std::find(names.begin(), names.end(), name);
-  if (it != names.end()) to = static_cast<Enum>(it - names.begin());
+// And state.hpp's, for a switch and for a name: not hidden by the one above.
+using bdsm::plugin::read;
+
+/// The outputs that are named in a list, and no others, if `v` is a list. A name that nobody knows is passed
+/// over.
+void read(const juce::var& v, std::array<bool, engine::kMicOutputs>& to) {
+  const juce::Array<juce::var>* const names = v.getArray();
+  if (names == nullptr) return;
+  to.fill(false);
+  for (const juce::var& name : *names) {
+    std::size_t out = to.size();
+    read(name, kMicOutputNames, out);
+    if (out < to.size()) to[out] = true;
+  }
 }
 
 /// One microphone.
@@ -59,6 +55,10 @@ juce::var to_state(const MicStand& s) {
   o->setProperty("on", s.on);
   o->setProperty("flipped", s.flipped);
   o->setProperty("solo", s.solo);
+  juce::Array<juce::var> outputs;
+  for (std::size_t i = 0; i < s.to.size(); ++i)
+    if (s.to[i]) outputs.add(to_juce(kMicOutputNames[i]));
+  o->setProperty("outputs", outputs);
   return juce::var(o.get());
 }
 
@@ -76,6 +76,7 @@ void read(const juce::var& v, MicStand& s) {
   read(v.getProperty("on", {}), s.on);
   read(v.getProperty("flipped", {}), s.flipped);
   read(v.getProperty("solo", {}), s.solo);
+  read(v.getProperty("outputs", {}), s.to);
 }
 
 }  // namespace

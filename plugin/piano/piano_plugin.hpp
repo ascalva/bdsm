@@ -1,17 +1,17 @@
 #pragma once
 // -- Plugin / BDSM Piano: the plug-in target over the piano engine ------------------------------------------
 // OBJECT:    GrandProcessor, the processor over the whole piano, which gives it the soundboard that a project
-//            asks for and the microphones that hear it; PianoEngine and PianoProcessor, the engine and the
-//            processor of this build's BDSM Piano; info(), what the plug-in tells the processor about itself;
-//            and createPluginFilter(), JUCE's entry point.
+//            asks for, the microphones that hear it and the tuning of its strings; PianoEngine and
+//            PianoProcessor, the engine and the processor of this build's BDSM Piano; info(), what the
+//            plug-in tells the processor about itself; and createPluginFilter(), JUCE's entry point.
 // INVARIANT: the state's schema, the scene's name and the environment's prefix, once released, keep their
 //            meaning: projects and scripts hold them; the parameters, the state and the threads are the same
 //            whichever engine plays; a project's choice of a soundboard is never changed here, and where it
 //            cannot be had the log says so.
 // ENFORCED:  test: tests/plugin/test_plugin.cpp (the state's schema and scene), test_plugin_pool.cpp (the
 //            environment), test_plugin_grand.cpp (the whole piano in the processor, whichever is chosen
-//            here, and its soundboards), test_plugin_mics.cpp (its microphones) and test_plugin_window.cpp
-//            (its window); review for a change.
+//            here, and its soundboards), test_plugin_mics.cpp (its microphones), test_plugin_tuning.cpp (its
+//            tuning) and test_plugin_window.cpp (its window); review for a change.
 // SEE:       engine_processor.hpp (everything else the plug-in is); bdsm/engine/grand_piano.hpp and
 //            stub_piano.hpp (the two engines); plugin/identity.cmake (the names and codes hosts know it by).
 //
@@ -42,27 +42,50 @@
 //   set_mics()     kept for the project; given to the engine at once, or if a prepare is under way then by
 //                  the timer's next look
 //
+// The tuning (ADR-0013). It is the project's too (tuning_setup.hpp), and no host parameter: nothing lies
+// between two scales. A piano is built in its tuning, so there are two ways to another one:
+//
+//   a prepare      builds the piano in the project's tuning. So does a project that is loaded while the
+//                  instance plays: at once, like its soundboard, so that a render has it from its first block
+//   set_tuning()   what a hand does in the window: the piano plays on, a thread of the instance's own
+//                  (tuning_maker.hpp) makes another one beside it, and the two change places, a second
+//                  later on the simplified board and two on the live one. What rings fades out in 30 ms
+//
+// What the strings cannot have, set_tuning() refuses in words, and nothing changes. A project that asks for
+// such a thing (a text that is no scale) keeps it, the piano plays in the tuning of its tables, and the log
+// and the window say why. The same if the engine should refuse to build the piano in it: a tuning is never
+// the reason for silence.
+//
+// The outputs. Besides the main one, which has the mix, there are four stereo outputs that a host may switch
+// on (ADR-0007 6). They carry the microphones that the project sends there, before level, pan and mute
+// (mic_rig.hpp), and are silent while no movable microphones play.
+//
 // The window (piano_editor.hpp) has two looks, and the project keeps which one it has, beside "params":
 //
 //   "window": {"look": "blueprint"}       or "paper"; anything else, or nothing, means the blueprint
 
 #include <array>
 #include <atomic>
-#include <cstddef>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/engine/grand_piano.hpp"
 #include "bdsm/engine/stub_piano.hpp"
 
 #include "engine_processor.hpp"
+#include "key_tables.hpp"
 #include "look.hpp"
 #include "mic_files.hpp"
 #include "mic_helpers.hpp"
 #include "mic_setup.hpp"
+#include "partial_watch.hpp"
+#include "tuning_maker.hpp"
+#include "tuning_setup.hpp"
 
 namespace bdsm::plugin::piano {
 
@@ -106,6 +129,25 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// The board that the microphones hear, or a BoardShape that says nothing while there are none; nothing
   /// while a prepare is under way. Any thread but the audio thread.
   [[nodiscard]] std::optional<BoardShape> shape();
+
+  /// The project's tuning is this from now on, and the piano's as soon as there is one with it (the
+  /// overview): the text is empty. Else it says why the strings cannot have it, and nothing has changed. Any
+  /// thread but the audio thread; it doesn't wait for the piano, nor for a prepare.
+  [[nodiscard]] std::string set_tuning(const TuningSetup& setup);
+  /// The project's tuning.
+  [[nodiscard]] TuningSetup tuning() const;
+  /// How far each key lies in it from equal temperament with its A4 at 440 Hz, A0 first [cent]; NaN: the key
+  /// doesn't play. Any thread but the audio thread.
+  [[nodiscard]] std::array<double, PianoSpec::kKeys> cents() const;
+  /// What there is to say of the tuning now: that the strings are being tuned, that they cannot have it, or
+  /// what follows from it; mostly nothing. A line for a window. Any thread but the audio thread.
+  [[nodiscard]] std::string tuning_says() const;
+
+  /// What every partial of every key holds now [J], as far as the audio thread has said, and the order to go
+  /// on saying it (partial_watch.hpp): nothing but zeros while nobody plays. For one thread, the message
+  /// thread; while it isn't called the audio thread does nothing for it.
+  void look_at_partials(PartialTable& to) noexcept { partials_.look(to); }
+
   /// What plays, and why not more: a line for a window. Any thread but the audio thread.
   [[nodiscard]] std::string what_plays() const;
   /// The window looks like this from now on: the project's to keep. Any thread.
@@ -116,26 +158,44 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   juce::AudioProcessorEditor* createEditor() override;
 
  protected:
-  /// The parameter `soundboard`, turned into a table for the engine or none, and the microphones' files for
-  /// it. The table is read when the board is first asked for, and kept until another one is; and so are they,
-  /// but looked for anew at every prepare that finds none. And the strength of the project's dampers, for
-  /// which the piano is built: it costs less then.
+  /// The strength of the project's dampers, for which the piano is built: it costs less then. The project's
+  /// tuning. And choose_board().
   std::string choose_plan() override;
-  /// The live board without microphones, if the engine refused them; the simplified board, if it refused
-  /// that.
+  /// The piano in the tuning of its tables, if the engine refused another one; the live board without
+  /// microphones, if it refused them; the simplified board, if it refused that.
   std::string choose_simpler_plan() override;
-  /// The microphones' helpers leave, and what was heard is no longer.
-  void engine_goes() override { helpers_.stop(), heard_ = {}; }
+  /// The microphones' helpers leave, and what was heard and seen is no longer.
+  void engine_goes() override { helpers_.stop(), heard_ = {}, partials_.clear(); }
   /// The project's microphones to the engine, and with time enough their filters made and the helpers back.
   void engine_comes(bool ordinary) override;
-  /// Microphones that a prepare kept from the engine, and helpers that it could not start.
+  /// Microphones that a prepare kept from the engine, and helpers that it could not start; a tuning that the
+  /// piano hasn't got from a prepare on a real-time thread.
   void on_look() override;
-  /// "microphones" and "window".
+  /// Some keys' partials, if a window looks at them and the block has time left. The rate is the engine's:
+  /// JUCE's getSampleRate() is 0 in a host that prepares the plug-in without telling JUCE of it.
+  void on_block_end(int samples) noexcept override {
+    partials_.after_block(
+        samples, engine().sample_rate_hz(), [this] { return pool().used(); },
+        [this](int key, std::span<double> to) { (void)concrete_engine().partial_energies(key, to); });
+  }
+  /// A project has been loaded, and the piano is in another tuning than its.
+  bool wants_prepare() override;
+  /// "microphones", "tuning" and "window".
   void add_to_state(juce::DynamicObject& state) const override;
   /// The same, or the usual ones for what is missing.
   void take_from_state(const juce::DynamicObject& state) override;
 
  private:
+  /// The parameter `soundboard`, turned into a table for the engine or none, and the microphones' files for
+  /// it. The table is read when the board is first asked for, and kept until another one is; and so are they,
+  /// but looked for anew at every prepare that finds none. What the log should hear of it.
+  std::string choose_board();
+  /// The project's tuning to the engine that is about to be prepared, as far as its strings can have it. What
+  /// the log should hear if they cannot, once.
+  std::string choose_tuning();
+  /// The engine has refused the piano in the project's tuning: the tables' one instead, and what the log
+  /// should hear. If it has refused that one too, the project's is back, and there is nothing to say.
+  std::string put_tuning_by();
   /// The live board's table read, if it isn't there: what the log should hear if it cannot be had.
   std::string read_board();
   /// The folder in which the microphones' files are looked for.
@@ -147,15 +207,35 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
 
   juce::File board_file_;          ///< set_live_board_file(); none: the environment's or the built-in one
   juce::File mic_folder_;          ///< set_mic_folder(); none: as mic_files.hpp says
-  std::vector<std::byte> board_;   ///< the live board's table, for as long as the engine may read it
-  MicFiles mic_files_;             ///< its microphones' files, likewise
+  BoardBytes board_;               ///< the live board's table, for as long as anybody may read it; or null
+  MicFiles mic_files_;             ///< its microphones' files, while the engine may
   mutable std::mutex mics_mutex_;  ///< for the three below; the audio thread never takes it
   MicSetup mics_;                  ///< the project's microphones
   bool mics_wait_ = false;         ///< the engine doesn't know of them yet
   std::string plays_;              ///< what_plays()
   std::atomic<Style> style_{Style::blueprint};                                  ///< set_style()'s
   std::array<std::optional<output::MicHeard>, engine::MicRig::kMics> heard_{};  ///< between prepares
-  MicHelpers helpers_;  ///< last: they leave the engine before anything of this goes
+  PartialWatch partials_;  ///< between the audio thread and a window
+
+  mutable std::mutex tuning_mutex_;  ///< for the next five; the audio thread never takes it
+  TuningSetup tuning_;               ///< the project's tuning
+  Tuned tuned_;                      ///< what it comes to
+  std::optional<Tuned> put_by_;      ///< and what it came to before put_tuning_by()
+  bool loaded_ = false;              ///< it came with a project, and no prepare has looked at it since
+  std::string told_;                 ///< the last fault of it that the log has heard of
+  /// The sample rate at which a tuning is looked at: the last prepare's, or a usual one before the first
+  /// [Hz].
+  std::atomic<double> look_at_hz_{48000.0};
+
+  // Last: these threads leave the engine before anything of this goes.
+  MicHelpers helpers_;  ///< the microphones'
+  /// The tuning's. It goes to the engine under the timer's lock, as a prepare does.
+  TuningMaker maker_{[this](const TuningMaker::Act& act) {
+                       return between_prepares([&] { act(concrete_engine(), board_); });
+                     },
+                     [this](const TuningMaker::Act& act) {
+                       return between_blocks([&] { act(concrete_engine(), board_); });
+                     }};
 };
 
 #if defined(BDSM_PIANO_GRAND)
@@ -170,8 +250,8 @@ inline constexpr std::string_view kStateSchema = "bdsm-piano-state/1";     ///< 
 inline constexpr std::string_view kScene = "builtin:grand-placeholder/1";  ///< PluginInfo::scene
 
 /// BDSM Piano's PluginInfo: state schema 1 (no migrations yet: no older state exists; each
-/// later schema appends its step to the list), the built-in scene, the sidechain bus, and how long its
-/// engine goes on sounding.
+/// later schema appends its step to the list), the built-in scene, the sidechain bus, the microphones' four
+/// outputs, and how long its engine goes on sounding.
 [[nodiscard]] const PluginInfo& info() noexcept;
 
 }  // namespace bdsm::plugin::piano

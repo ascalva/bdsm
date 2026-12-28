@@ -4,7 +4,8 @@
 //            and what follows from its numbers by plain sums.
 // INVARIANT: the arrays have the names and shapes that bdsmtools' live board tool writes; the points stand in
 //            the tool's order, along each bridge with the two directions in turn, not run by run as the
-//            engine sorts them; the give at rest is one that a board can have.
+//            engine sorts them; the give at rest is one that a board can have; a seed gives the same board
+//            with every standard library.
 // ENFORCED:  test: test_live_board.cpp (LiveBoard takes the table, and finds the plain sums).
 // SEE:       bdsm/assemblies/live_board.hpp (what the numbers mean); made_table.hpp (the file).
 //
@@ -25,6 +26,41 @@
 #include "made_table.hpp"
 
 namespace bdsmtest {
+
+/// The numbers that a made board is drawn from. The standard fixes what its random engine gives, but not what
+/// its distributions make of that: with them one seed made one board on a Mac and another one on Linux, whose
+/// library hands out the same normal numbers in another order. So they are drawn here, and a test that fails
+/// on one system fails on the other.
+class BoardDraw {
+ public:
+  /// A seed's numbers from the first one on.
+  explicit BoardDraw(unsigned seed) : rng_(seed) {}
+  /// Anywhere from `from` to `to`, all places alike.
+  double even(double from, double to) {
+    return (to - from) * (static_cast<double>(rng_()) * 0x1.0p-64) + from;
+  }
+  /// Of the normal distribution, with the mean 0 and the spread 1: Marsaglia's polar method. A point anywhere
+  /// in the unit disk gives two such numbers; the second waits for the next call.
+  double normal() {
+    if (waits_) {
+      waits_ = false;
+      return second_;
+    }
+    double x = 0.0, y = 0.0, square = 0.0;  // the point, and the square of its distance from the middle
+    do {
+      x = even(-1.0, 1.0), y = even(-1.0, 1.0);
+      square = x * x + y * y;
+    } while (square > 1.0 || square == 0.0);
+    const double stretch = std::sqrt(-2.0 * std::log(square) / square);
+    second_ = y * stretch, waits_ = true;
+    return x * stretch;
+  }
+
+ private:
+  std::mt19937_64 rng_;  ///< 64 random bits a call, the same ones in every library
+  bool waits_ = false;   ///< a normal number has been made that nobody has had yet ...
+  double second_ = 0.0;  ///< ... this one
+};
 
 /// A made live board (the overview). Everything is as in the table: weights for a mode's own mass, without
 /// the levels that an engine gives them at its sample rate.
@@ -72,15 +108,13 @@ struct MadeLive {
 
   explicit MadeLive(unsigned seed) : MadeLive(seed, Size{}) {}
   MadeLive(unsigned seed, Size what) : size(std::move(what)) {
-    std::mt19937_64 rng(seed);
-    std::normal_distribution<double> g;
-    std::uniform_real_distribution<double> mass(0.5, 2.0);
+    BoardDraw draw(seed);
     // 1. The modes, evenly spread, and the bands.
     for (const BandSize& b : size.bands) modes += b.modes;
     for (int n = 0; n < modes; ++n) {
       freq_hz.push_back(40.0 + (size.top_hz - 40.0) * (n + 0.5) / modes);
       decay_per_s.push_back(size.loss * kPi * freq_hz.back());
-      mass_kg.push_back(mass(rng));
+      mass_kg.push_back(draw.even(0.5, 2.0));
     }
     for (int k = 0; k < 4; ++k)
       run_of_row.insert(run_of_row.end(), cast(size.rows[k]), k), rows += size.rows[k];
@@ -91,11 +125,11 @@ struct MadeLive {
       std::vector<int> run;
       for (int k = 0; k < 4; ++k) run.insert(run.end(), cast(b.patterns[k]), k);
       x.patterns = static_cast<int>(run.size());
-      for (int i = 0; i < x.modes * x.patterns; ++i) x.weight.push_back(g(rng));
+      for (int i = 0; i < x.modes * x.patterns; ++i) x.weight.push_back(draw.normal());
       for (int r = 0; r < rows; ++r)
         for (int p = 0; p < x.patterns; ++p)
-          x.row_weight.push_back(run[cast(p)] == run_of_row[cast(r)] ? g(rng) / std::sqrt(x.patterns / 4.0)
-                                                                     : 0.0);
+          x.row_weight.push_back(
+              run[cast(p)] == run_of_row[cast(r)] ? draw.normal() / std::sqrt(x.patterns / 4.0) : 0.0);
       first += x.modes;
       band.push_back(std::move(x));
     }
@@ -113,7 +147,7 @@ struct MadeLive {
       for (int r = 0; size.rows_are_points && r < size.rows[k]; ++r)
         if (r * size.points[k] / size.rows[k] == i) itself = first_row[k] + r;
       for (int r = 0; r < rows; ++r) {
-        const double w = k == run_of_row[cast(r)] ? 0.5 * g(rng) / std::sqrt(rows / 4.0) : 0.0;
+        const double w = k == run_of_row[cast(r)] ? 0.5 * draw.normal() / std::sqrt(rows / 4.0) : 0.0;
         point_row_weight.push_back(itself < 0 ? w : r == itself ? 1.0 : 0.0);
       }
     }
@@ -133,7 +167,7 @@ struct MadeLive {
         for (std::size_t k = 0; k < 4; ++k) {
           const bool used = s + 1 < strings || k < 2;
           string_point.push_back(used ? of[at + k] : std::uint8_t{0});
-          string_point_weight.push_back(used ? g(rng) : 0.0);
+          string_point_weight.push_back(used ? draw.normal() : 0.0);
         }
       }
     // 4. Each key's own modes, and more give at rest than they hold.
@@ -141,18 +175,18 @@ struct MadeLive {
       own_freq_hz.push_back(size.top_hz + 500.0 + 6000.0 * m / size.slices);
       own_decay_per_s.push_back(900.0 + 300.0 * m);
     }
-    for (int i = 0; i < 2 * strings * size.slices; ++i) own_weight.push_back(g(rng));
-    for (int i = 0; i < size.mics * 2 * 88 * size.slices; ++i) own_mic.push_back(g(rng));
+    for (int i = 0; i < 2 * strings * size.slices; ++i) own_weight.push_back(draw.normal());
+    for (int i = 0; i < size.mics * 2 * 88 * size.slices; ++i) own_mic.push_back(draw.normal());
     for (int k = 0; k < 2 * 88; ++k) {
       double a[9];  // the give is a a^T and a little more: symmetric, and nothing gives way backwards
-      for (double& x : a) x = 1e-4 * g(rng);
+      for (double& x : a) x = 1e-4 * draw.normal();
       for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j)
           give_above.push_back(a[3 * i] * a[3 * j] + a[3 * i + 1] * a[3 * j + 1] +
                                a[3 * i + 2] * a[3 * j + 2] + (i == j ? 5e-8 : 0.0));
     }
     for (int i = 0; i < size.mics * modes; ++i)
-      mic_accel.push_back(1e-3 * g(rng)), mic_vel.push_back(1e-2 * g(rng));
+      mic_accel.push_back(1e-3 * draw.normal()), mic_vel.push_back(1e-2 * draw.normal());
   }
 
   static std::size_t cast(int i) { return static_cast<std::size_t>(i); }

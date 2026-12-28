@@ -24,8 +24,9 @@
 //    "meta":   {}}                            a preset's own notes, kept as they were loaded
 //
 // A plug-in may add entries of its own beside these (EngineProcessor::add_to_state): BDSM Piano has its
-// microphones there (mic_setup.hpp). An entry that is not there means what a new project has, so a state from
-// before it was thought of needs no migration.
+// microphones there (mic_setup.hpp) and its tuning (tuning_setup.hpp). An entry that is not there means what
+// a new project has, so a state from before it was thought of needs no migration. The same holds for a value
+// that is not of the kind that belongs there, which is what the read() functions are for.
 //
 // Why plain values and not a host's normalized ones. They can be read by a person, and by anything else that
 // knows the parameter table; and they keep their meaning if a slider's range should ever have to change.
@@ -40,7 +41,9 @@
 // (load_state_json) works on a copy it has just parsed and applies it only when all of it is good. The
 // engine never sees a state: the core knows no JSON.
 
+#include <algorithm>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include <juce_core/juce_core.h>
@@ -65,5 +68,18 @@ struct StateMigration {
 
 /// A string_view in UTF-8 as a juce::String (for the tables' names and IDs). Allocates.
 [[nodiscard]] juce::String to_juce(std::string_view s);
+
+/// Whether `v` is a number that is one.
+[[nodiscard]] bool is_number(const juce::var& v);
+/// The switch in `v`, if there is one; else `to` stays as it is.
+void read(const juce::var& v, bool& to);
+/// One of a list of names, likewise, as its place in the list.
+template <class Enum>
+void read(const juce::var& v, std::span<const std::string_view> names, Enum& to) {
+  if (!v.isString()) return;
+  const std::string name = v.toString().toStdString();
+  const auto it = std::find(names.begin(), names.end(), name);
+  if (it != names.end()) to = static_cast<Enum>(it - names.begin());
+}
 
 }  // namespace bdsm::plugin

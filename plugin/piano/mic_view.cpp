@@ -1,10 +1,11 @@
 // -- Plugin / MicView: how the microphones are drawn, and what a hand does ----------------------------------
-// OBJECT:    MicView (mic_view.hpp): the scale, the hand, the microphones with their ties and measures.
+// OBJECT:    MicView (mic_view.hpp): the scale, the hand, the three layers of the picture, and in the upper
+//            one the microphones with their ties and measures.
 // INVARIANT: that header's.
 // ENFORCED:  test: as mic_view.hpp says.
 // SEE:       mic_view.hpp (how an arrow is turned, and when the scale changes); piano_lines.hpp (the axes).
 //
-// Everything is drawn anew whenever something has changed. All lengths are meters until Axes makes pixels of
+// A layer is drawn anew when something in it has changed. All lengths are meters until Axes makes pixels of
 // them.
 
 #include "mic_view.hpp"
@@ -12,10 +13,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <span>
 #include <utility>
 
 #include "look.hpp"
 #include "pattern.hpp"
+#include "piano_drawing.hpp"
 #include "sheet.hpp"
 
 namespace bdsm::plugin::piano {
@@ -36,6 +39,10 @@ constexpr float kKnob = 4.5F;                        // and its radius
 constexpr float kReach = 15.0F;                      // how near a hand must be
 constexpr double kSame = 0.004;                      // heard where it stands, if not farther off [m]
 constexpr float kInside = 14.0F;                     // in sight: so far inside of a view
+
+// A string that sounds: a line, as wide as this for the softest and the loudest one, and under it a wider and
+// fainter one for the glow [px].
+constexpr float kSoft = 0.8F, kLoud = 1.6F, kGlow = 4.0F;
 
 /// a as a unit vector; down, if it has no length.
 Vec3 unit(Vec3 a) noexcept {
@@ -105,22 +112,30 @@ void paint_squares(const Pen& pen, const Axes& axes, Side side) {
 MicView::MicView(std::function<void(const MicSetup&)> changed, Allowed allowed,
                  std::function<void(int)> chosen)
     : changed_(std::move(changed)), allowed_(std::move(allowed)), chosen_(std::move(chosen)) {
-  setOpaque(true);
+  for (Layer* const layer : {&still_, &glow_, &signs_}) addAndMakeVisible(*layer);
+  still_.setOpaque(true);
+  still_.setBufferedToImage(true);
+}
+/// The mouse is the view's own.
+MicView::Layer::Layer(const MicView& of, Draw draw) : view_(of), draw_(draw) {
+  setInterceptsMouseClicks(false, false);
 }
 
 /// The hand's own changes come back this way too, so it is told only what is new.
 void MicView::show(const MicSetup& setup) {
   if (setup == setup_) return;
+  const double was = cut();
   setup_ = setup;
   if (!grip_ && !in_sight(axes_)) scale_to(std::max(far_, fitting()));
-  repaint();
+  if (cut() != was) still_.repaint();
+  signs_.repaint();
 }
 /// Told only what is new, as above: the lines take a while to find.
 bool MicView::show_board(PianoLines::Corners outline, const engine::PianoPlan& plan) {
   if (outline == outline_ && plan == piano_.plan()) return false;
   piano_ = PianoLines(outline, plan);
   outline_ = std::move(outline);
-  repaint();
+  all_anew();
   return true;
 }
 /// Likewise.
@@ -128,15 +143,27 @@ void MicView::show_heard(int mic, std::optional<Vec3> place) {
   std::optional<Vec3>& last = heard_[static_cast<std::size_t>(mic)];
   if (last == place) return;
   last = place;
-  repaint();
+  signs_.repaint();
 }
 /// Likewise.
 void MicView::show_playing(bool plays) {
-  if (std::exchange(plays_, plays) != plays) repaint();
+  if (std::exchange(plays_, plays) != plays) signs_.repaint();
 }
-/// Likewise.
+/// Likewise. What nobody could tell from what is there already is nothing new either: so a piano that rests
+/// is never drawn again.
+void MicView::show_strings(const KeyLevels& bright) {
+  constexpr float kSteps = 48.0F;
+  KeyLevels now{};
+  std::transform(bright.begin(), bright.end(), now.begin(),
+                 [](float b) { return std::round(kSteps * std::clamp(b, 0.0F, 1.0F)) / kSteps; });
+  if (std::exchange(bright_, now) == now) return;
+  glow_.repaint(axes_.area(Side::above).getSmallestIntegerContainer());
+}
+/// Likewise. The section goes through this one now, and says so.
 void MicView::choose(int mic) {
-  if (std::exchange(on_top_, mic) != mic) repaint();
+  if (std::exchange(on_top_, mic) == mic) return;
+  still_.repaint();
+  signs_.repaint();
 }
 
 // ===========================================================================================================
@@ -161,7 +188,7 @@ float MicView::fitting() const noexcept {
 void MicView::scale_to(float far) {
   far_ = std::clamp(far, 0.0F, Axes::kFarthest);
   axes_ = Axes(getLocalBounds().toFloat(), far_);
-  repaint();
+  all_anew();
 }
 
 /// Nearer too, if there is nothing far off any more.
@@ -171,8 +198,11 @@ void MicView::zoom() {
   const float near = fitting();
   scale_to(far_ > near + 0.5F ? near : near + 1.0F);
 }
-/// It begins with everything in sight.
-void MicView::resized() { fit(); }
+/// It begins with everything in sight. The layers have the view's own places.
+void MicView::resized() {
+  for (Layer* const layer : {&still_, &glow_, &signs_}) layer->setBounds(getLocalBounds());
+  fit();
+}
 /// Not under a hand that has something: the places would run away from it.
 void MicView::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) {
   if (!grip_) scale_to(far_ - 0.8F * wheel.deltaY);
@@ -273,16 +303,21 @@ void MicView::mouseMove(const juce::MouseEvent& e) {
 // The picture
 // ===========================================================================================================
 
-/// The piano first, then what belongs to the chosen microphone and crosses from view to view, then the
-/// microphones, the chosen one last.
-void MicView::paint(juce::Graphics& g) {
-  const Pen pen(g, *this);
+/// With the inks that the window has now.
+void MicView::Layer::paint(juce::Graphics& g) { (view_.*draw_)(Pen(g, *this)); }
+/// The kept picture too.
+void MicView::all_anew() {
+  for (Layer* const layer : {&still_, &glow_, &signs_}) layer->repaint();
+}
+
+/// The views, and in the quarter that is left the parts' names and the key to the lines.
+void MicView::paint_piano(const Pen& pen) const {
+  juce::Graphics& g = pen.graphics();
   g.fillAll(pen[Ink::ground]);
-  const double cut = piano_.cut_at(at(on_top_).place.x);
   for (const Side side : kSides) {
     const juce::Graphics::ScopedSaveState only_here(g);
     g.reduceClipRegion(axes_.area(side).getSmallestIntegerContainer());
-    paint_view(pen, side, cut);
+    paint_view(pen, side);
   }
   const juce::Rectangle<float> free = axes_.free();
   if (piano_.drawing() != nullptr) {
@@ -291,7 +326,31 @@ void MicView::paint(juce::Graphics& g) {
   }
   const float key = free.getBottom() - (piano_.drawing() != nullptr ? kPartsHigh + 1.0F : 0.0F) - 32.0F;
   paint_key(pen, {free.getRight() - kPartsWide - 1.0F, key, kPartsWide, 24.0F}, axes_);
+}
 
+/// From the treble down, since the bass strings cross over the others. When a chord is played nearly every
+/// string of the piano answers a little; so that the chord stands out, the ink goes by the square of how
+/// bright a string is. A piano that has no drawing has no strings to show either.
+void MicView::paint_glow(const Pen& pen) const {
+  if (piano_.drawing() == nullptr) return;
+  const std::span<const DrawnString> strings = piano_.drawing()->strings;
+  juce::Graphics& g = pen.graphics();
+  g.reduceClipRegion(axes_.area(Side::above).getSmallestIntegerContainer());
+  const auto on = [&](DrawnPoint p) { return axes_.to_screen(Side::above, {0.001 * p.x, 0.001 * p.y, 0.0}); };
+  const juce::Colour sound = pen[Ink::sound];
+  for (std::size_t k = std::min(strings.size(), bright_.size()); k-- > 0;) {
+    if (bright_[k] <= 0.0F) continue;
+    const Point from = on(strings[k].agraffe), to = on(strings[k].bridge);
+    const float ink = bright_[k] * bright_[k];
+    pen.line(from, to, sound.withMultipliedAlpha(0.3F * ink * ink), kGlow);
+    pen.line(from, to, sound.withMultipliedAlpha(ink), kSoft + (kLoud - kSoft) * ink);
+  }
+}
+
+/// First what belongs to the chosen microphone and crosses from view to view, then the microphones, the
+/// chosen one last.
+void MicView::paint_signs(const Pen& pen) const {
+  juce::Graphics& g = pen.graphics();
   paint_measures(pen);
   for (const Side side : kSides) {
     const juce::Graphics::ScopedSaveState only_here(g);
@@ -303,9 +362,9 @@ void MicView::paint(juce::Graphics& g) {
 }
 
 /// Its name stands at its upper left.
-void MicView::paint_view(const Pen& pen, Side side, double cut) const {
+void MicView::paint_view(const Pen& pen, Side side) const {
   paint_squares(pen, axes_, side);
-  piano_.paint(pen, axes_, side, cut);
+  piano_.paint(pen, axes_, side, cut());
   juce::String name = side == Side::audience ? "ELEVATION" : "PLAN";
   juce::String words = side == Side::audience ? "from the audience" : "from above";
   if (side == Side::section) {

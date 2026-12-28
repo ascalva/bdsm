@@ -47,6 +47,7 @@
 #include "piano_plugin.hpp"
 #include "plugin_grand_fixture.hpp"
 #include "plugin_test_util.hpp"
+#include "watchdog.hpp"
 
 namespace {
 
@@ -307,9 +308,10 @@ TEST_CASE("BDSM Piano with the whole piano: a live soundboard that cannot be had
 }
 
 // Claim: the board may change while a host plays: its blocks go on, silent while the piano is built, and
-// those after are on the other board, with both groups of threads; nothing is read while it is written.
-// Method: an audio thread that calls as JUCE's wrappers do, under 6 changes, each made by the timer's look;
-// then a performance against the engine alone. ThreadSanitizer sees it in the tests' builds with it.
+// those after are on the other board, with both groups of threads; nothing is read while it is written, not
+// by a reset either. Method: an audio thread that calls as JUCE's wrappers do, with a reset now and then,
+// under 6 changes, each made by the timer's look; then a performance against the engine alone.
+// ThreadSanitizer sees it in the tests' builds with it.
 TEST_CASE("BDSM Piano with the whole piano: another soundboard while a host plays",
           "[plugin][pool][grand][board]") {
   SettingsFile file;
@@ -329,6 +331,7 @@ TEST_CASE("BDSM Piano with the whole piano: another soundboard while a host play
         const juce::ScopedLock as_a_wrapper(p->getCallbackLock());
         if (!p->isSuspended()) p->processBlock(buffer, midi);
       }
+      if (b % 16 == 7) p->reset();
       ++blocks;
       std::this_thread::sleep_for(std::chrono::microseconds(100));  // the lock is free for the other side
     }
@@ -343,10 +346,59 @@ TEST_CASE("BDSM Piano with the whole piano: another soundboard while a host play
   }
   playing = false;
   host.wait();
-  CHECK_FALSE(p->isSuspended());
+  CHECK_FALSE(p->keeps_blocks_out());
   set_plain(param(*p, "soundboard"), 1.0F);
   p->watch_threads();
   CHECK(same_sound(played(*p), alone(kRate, {}, made_board())));
+}
+
+// Claim: a host that turns to rendering offline, on which JUCE's wrapper for Audio Units prepares the
+// instance with its own lock in hand, may do so while the timer prepares it: one comes after the other, and
+// neither waits for what the other has. Method: such a thread, which begins in the middle of the timer's
+// prepare, at four changes of the soundboard; a watchdog ends the test if the two wait for each other.
+TEST_CASE("BDSM Piano with the whole piano: a prepare with JUCE's lock in hand",
+          "[plugin][pool][grand][board]") {
+  SettingsFile file;
+  file.write("off");
+  const BoardFile board;
+  const auto p = make_grand(file);
+  p->set_live_board_file(board.file());
+  p->prepareToPlay(kRate, kBlock);
+  bdsmtest::Watchdog wd("a prepare with JUCE's lock in hand", [](std::FILE*) {});
+  constexpr double kLongest = 10.0 * bdsmtest::block_pool::kSlow;
+  for (int change = 1; change <= 4; ++change) {
+    std::atomic<bool> has_it{false}, in_the_middle{false};
+    std::thread wrapper([&] {
+      const juce::ScopedLock in_hand(p->getCallbackLock());
+      has_it = true;
+      in_the_middle = bdsmtest::block_pool::wait_until([&] { return p->keeps_blocks_out(); }, kLongest);
+      p->prepareToPlay(kRate, kBlock);
+    });
+    CHECK(bdsmtest::block_pool::wait_until([&] { return has_it.load(); }, kLongest));
+    set_plain(param(*p, "soundboard"), static_cast<float>(change % 2));
+    p->watch_threads();  // the timer's look, which prepares
+    wrapper.join();
+    CHECK((in_the_middle && !p->keeps_blocks_out()));
+    CHECK(p->concrete_engine().on_live_board() == (change % 2 == 1));
+    wd.tick();
+  }
+  CHECK(same_sound(played(*p), alone(kRate, {})));
+}
+
+// Claim: an instance that is released while another thread prepares it, as the timer may, plays after the
+// next prepare as ever. Method: a release that begins in the middle of a prepare.
+TEST_CASE("BDSM Piano with the whole piano: a release during a prepare", "[plugin][pool][grand][B31]") {
+  SettingsFile file;
+  file.write("off");
+  const auto p = make_grand(file);
+  std::thread other([&] { p->prepareToPlay(kRate, kBlock); });
+  CHECK(bdsmtest::block_pool::wait_until([&] { return p->keeps_blocks_out(); },
+                                         10.0 * bdsmtest::block_pool::kSlow));
+  p->releaseResources();
+  other.join();
+  CHECK_FALSE(p->keeps_blocks_out());
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(same_sound(played(*p), alone(kRate, {})));
 }
 
 // Claim: a prepare on a real-time thread reads no file and builds nothing, neither another board nor a piano
@@ -371,6 +423,6 @@ TEST_CASE("BDSM Piano with the whole piano: a soundboard and a prepare on the au
   CHECK(engine.piano()->spec().own_partials_strength == 1.0);
   p->watch_threads();
   REQUIRE(engine.on_live_board());
-  CHECK_FALSE(engine.live_piano()->spec().own_partials);  // so there is no strength to build it for
+  CHECK(engine.live_piano()->spec().own_partials_strength == 2.0);
   CHECK(same_sound(played(*p), alone(kRate, {{pp::damper_strength_scale, 2.0F}}, made_board())));
 }

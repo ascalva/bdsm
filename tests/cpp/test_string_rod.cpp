@@ -282,6 +282,56 @@ TEST_CASE("a rod keeps the partials below the limit, no more and no fewer", "[st
   CHECK_FALSE(std::isfinite(bdsm::string_mode_freq(s, all + 1)));
 }
 
+// What the partials take of the mass at a string's end can be worked out before the string is built. The
+// function says the number that the string itself finds, and so knows whether it will be refused, also with
+// the added partial, which steps back where there is no room for it. At its own pitch each string of the
+// piano has a thousandth to spare; a plain one never runs out of it, and a wound one does from 2.7 octaves
+// up.
+TEST_CASE("a wound string that is pulled too far leaves its end no mass", "[string][rod][tuning]") {
+  using String = bdsm::CBString<double>;
+  constexpr double kPlaces[]{0.12, 0.5};
+  // The string on a bridge at this rate: its status, and by `left` the share that it finds.
+  const auto built = [&](const bdsm::StringPhysics& s, double fs, int modes, double& left) {
+    bdsm::HeapArena arena(String::required_bytes(modes, 2));
+    String str;
+    REQUIRE(str.init(arena, modes, 2, fs) == bdsm::Status::ok);
+    const bdsm::Status status = bdsm::configure_cb_string(str, s, kPlaces, fs);
+    left = str.schur_mass() / bdsm::string_end_mass_kg(s);
+    return status;
+  };
+  double nearest = 1e9;  // the smallest pull that was refused [cent]
+  for (const double fs : {44100.0, 48000.0, 96000.0})
+    for (const int note : {21, 27, 33, 45, 60, 100}) {
+      const bdsm::StringPhysics own = table_string(note);
+      for (double cents = 0.0; cents <= 6000.0; cents += 150.0) {
+        bdsm::StringPhysics s = own;
+        s.tension_n = bdsm::string_tension_for_f1(s, bdsm::midi_note_hz(note) * std::exp2(cents / 1200.0));
+        const int kept = bdsm::string_mode_count(s, fs);
+        if (kept == 0) break;
+        INFO("MIDI " << note << " at " << fs << " Hz, " << cents << " cents up");
+        const double said = bdsm::string_end_share_left(s, fs);
+        double left = 0.0;
+        const bdsm::Status alone = built(s, fs, kept, left);
+        CHECK(std::fabs(said - left) < 1e-12);
+        const bool room = said > String::kSchurTolerance;
+        CHECK((alone == bdsm::Status::ok) == room);
+        CHECK((built(s, fs, kept + 1, left) == bdsm::Status::ok) == room);
+        CHECK((room || own.rod));
+        if (!room) nearest = std::min(nearest, cents);
+      }
+    }
+  CHECK((nearest > 3000.0 && nearest < 3600.0));
+
+  for (const double fs : {44100.0, 48000.0, 96000.0})
+    for (int note = 21; note <= 108; ++note) {
+      INFO("MIDI " << note << " at " << fs << " Hz");
+      CHECK(bdsm::string_end_share_left(table_string(note), fs) > 1e-3);
+    }
+  bdsm::StringPhysics none = table_string(60);
+  none.max_freq_hz = 100.0;
+  CHECK(bdsm::string_end_share_left(none, 48000.0) == 1.0);
+}
+
 // Strings no maker winds: a tenth of a metre to three metres long, copper up to twice as thick as its core or
 // none, up to 45% of the length bare at either end. What holds for every string holds for them: each partial
 // lies above the one before, pulls the bridge the other way, and all together weigh on it less than the

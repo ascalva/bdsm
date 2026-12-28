@@ -2,15 +2,15 @@
 // OBJECT:    what a hand does in the window and what it shows: the three views' axes, there and back; the
 //            piano's case and its own drawing; a microphone taken and moved in each view, and turned by its
 //            arrow, alone and with its partner; a number that is typed; the strips' menus and switches; the
-//            host's parameters under the bars; a project loaded while the window is open; the two looks; the
-//            row of keys and the way of its notes. And, hidden, the window as images ("[.window-image]"), and
-//            a mouse on the keys, which needs a display ("[.window-mouse]").
+//            outputs' wiring; the host's parameters under the bars; a project loaded while the window is
+//            open; the two looks; what the host hears of all that; the row of keys and the way of its notes.
+//            And, hidden, the window as images ("[.window-image]").
 // INVARIANT: but for that one no display is needed: the mouse is a call of JUCE's callbacks, and nothing is
 //            put on a screen. The microphones' sound is another file's matter (test_plugin_mics.cpp).
 // ENFORCED:  test (these cases).
-// SEE:       plugin/piano/mic_view.hpp, mic_strip.hpp, key_row.hpp and piano_editor.hpp (what is tested, and
-//            the rules); piano_lines.hpp and piano_drawing.hpp (the piano); mic_setup.hpp (what a link
-//            means); plugin/common/hand_notes.hpp (the notes' way).
+// SEE:       plugin/piano/mic_view.hpp, mic_strip.hpp, output_table.hpp, key_row.hpp and piano_editor.hpp
+//            (what is tested, and the rules); piano_lines.hpp and piano_drawing.hpp (the piano);
+//            mic_setup.hpp (what a link means); plugin/common/hand_notes.hpp (the notes' way).
 
 #include <algorithm>
 #include <array>
@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <numbers>
@@ -40,12 +41,14 @@
 #include "mic_setup.hpp"
 #include "mic_strip.hpp"
 #include "mic_view.hpp"
+#include "output_table.hpp"
 #include "piano_drawing.hpp"
 #include "piano_editor.hpp"
 #include "piano_lines.hpp"
 #include "piano_plugin.hpp"
 #include "plugin_grand_fixture.hpp"
 #include "plugin_test_util.hpp"
+#include "plugin_window_fixture.hpp"
 
 namespace {
 
@@ -73,40 +76,25 @@ using bdsm::plugin::piano::MicSetup;
 using bdsm::plugin::piano::MicStrip;
 using bdsm::plugin::piano::MicView;
 using bdsm::plugin::piano::mm_text;
+using bdsm::plugin::piano::OutputTable;
 using bdsm::plugin::piano::PianoEditor;
 using bdsm::plugin::piano::PianoLines;
 using bdsm::plugin::piano::Side;
 using bdsm::plugin::piano::Style;
+using bdsm::plugin::test::child;
 using bdsm::plugin::test::param;
 using bdsm::plugin::test::plain;
 using bdsm::plugin::test::set_plain;
-using bdsm::plugin::test::SettingsFile;
+using bdsm::plugin::test::grand::Desk;
 using bdsm::plugin::test::grand::Grand;
 using bdsm::plugin::test::grand::kBlock;
 using bdsm::plugin::test::grand::kRate;
 using bdsm::plugin::test::grand::make_grand;
+using bdsm::plugin::test::grand::mouse;
+using bdsm::plugin::test::grand::picture_of;
+using bdsm::plugin::test::grand::Window;
 using Point = juce::Point<float>;
 using Corners = PianoLines::Corners;
-
-/// The pointer at `p` over `c`, with the left button, which went down at `down`.
-juce::MouseEvent mouse(juce::Component& c, Point p, Point down) {
-  const juce::Time now = juce::Time::getCurrentTime();
-  return {juce::Desktop::getInstance().getMainMouseSource(),
-          p,
-          juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-          0.0F,
-          0.0F,
-          0.0F,
-          0.0F,
-          0.0F,
-          &c,
-          &c,
-          now,
-          down,
-          now,
-          1,
-          p != down};
-}
 
 /// The views as large as in the window, and what they say.
 struct Picture {
@@ -141,23 +129,6 @@ struct Picture {
 
 /// How far two places are apart [m].
 double apart(Vec3 a, Vec3 b) { return length(a - b); }
-
-/// The one child of `parent` of type T whose tooltip begins like this, or whose text is this.
-template <class T>
-T& child(juce::Component& parent, const juce::String& begins) {
-  T* found = nullptr;
-  for (juce::Component* const c : parent.getChildren()) {
-    auto* const it = dynamic_cast<T*>(c);
-    if (it == nullptr) continue;
-    juce::String text = it->getTooltip();
-    if (auto* const button = dynamic_cast<juce::Button*>(c)) text << "|" << button->getButtonText();
-    if (!text.startsWith(begins) && !text.endsWith("|" + begins)) continue;
-    REQUIRE(found == nullptr);
-    found = it;
-  }
-  REQUIRE(found != nullptr);
-  return *found;
-}
 
 /// The corners of a drawing in meters, each moved by f.
 template <class F>
@@ -537,14 +508,6 @@ TEST_CASE("window: a length in words", "[grand][window]") {
 // The window around it
 // ===========================================================================================================
 
-/// The window of an instance that nobody has prepared.
-struct Window {
-  SettingsFile settings;                                                     ///< none
-  std::unique_ptr<Grand> grand = make_grand(settings);                       ///< the instance
-  std::unique_ptr<juce::AudioProcessorEditor> owned{grand->createEditor()};  ///< its window
-  PianoEditor& editor = dynamic_cast<PianoEditor&>(*owned);                  ///< the same
-};
-
 // Claim: a kind, a pattern and a place from the menu go to both microphones of a linked pair, a switch only
 // to its own; and the processor has all of it at once.
 TEST_CASE("window: a strip's switches and menus", "[grand][window]") {
@@ -613,6 +576,60 @@ TEST_CASE("window: a strip's switches and menus", "[grand][window]") {
   child<juce::ToggleButton>(w.editor, "keep loudness when moving")
       .setToggleState(false, juce::sendNotificationSync);
   for (int m = 0; m < MicRig::kMics; ++m) CHECK_FALSE(mics().stand(m).at.even);
+}
+
+// Claim: a click where a microphone's line crosses an output's joins the two, and parts them again; both of a
+// linked pair do it, a microphone without its link alone; the processor has it at once; a project that is
+// loaded under the window shows its own dots. The arrow of an output that the host takes is another one.
+// Method: every crossing against what the processor has; the table as an image, before and after a host
+// switches an output on, which differs at that output's line and nowhere else.
+TEST_CASE("window: the outputs' crossings", "[grand][window]") {
+  Window w;
+  OutputTable& table = w.editor.outputs();
+  const auto agrees = [&w, &table] {
+    for (int m = 0; m < MicRig::kMics; ++m)
+      for (int o = 0; o < bdsm::engine::kMicOutputs; ++o)
+        if (table.crossing(m, o).getToggleState() != w.grand->mics().stand(m).to[static_cast<std::size_t>(o)])
+          return false;
+    return true;
+  };
+  const auto click = [&table](int mic, int out) {
+    juce::Button& c = table.crossing(mic, out);
+    c.setToggleState(!c.getToggleState(), juce::sendNotificationSync);
+  };
+  CHECK((agrees() && w.grand->mics() == MicSetup{}));
+  MicSetup want;
+  click(0, 3);
+  want.stand(0).to[3] = want.stand(1).to[3] = true;
+  CHECK((agrees() && w.grand->mics() == want));
+  click(1, 0);
+  want.stand(0).to[0] = want.stand(1).to[0] = false;
+  CHECK((agrees() && w.grand->mics() == want));
+  want.linked = {true, false};
+  w.grand->set_mics(want);
+  w.editor.look();
+  click(3, 2);
+  want.stand(3).to[2] = false;
+  CHECK((agrees() && w.grand->mics() == want));
+
+  const auto second = make_grand(w.settings);  // the usual wiring
+  REQUIRE(w.grand->load_state_json(second->state_json()));
+  w.editor.look();
+  CHECK((agrees() && w.grand->mics() == MicSetup{}));
+
+  const auto image = [&table] { return table.createComponentSnapshot(table.getLocalBounds(), true, 1.0F); };
+  const juce::Image before = image();
+  REQUIRE(w.grand->getBus(false, 2)->enable(true));
+  w.editor.look();
+  const juce::Image after = image();
+  const int line = table.crossing(0, 2).getBounds().getCentreX(), half = table.crossing(0, 2).getWidth() / 2;
+  int there = 0, elsewhere = 0;
+  for (int y = 0; y < before.getHeight(); ++y)
+    for (int x = 0; x < before.getWidth(); ++x)
+      if (before.getPixelAt(x, y) != after.getPixelAt(x, y))
+        ++(std::abs(x - line) <= half ? there : elsewhere);
+  CAPTURE(there, elsewhere);
+  CHECK((there > 50 && elsewhere == 0));
 }
 
 // Claim: a number that is typed over one of the three measures moves the microphone there, and its partner by
@@ -700,6 +717,44 @@ TEST_CASE("window: a project under it", "[grand][window]") {
   w.editor.look();
   CHECK(line() == "Plays: the simplified soundboard");
   CHECK(w.grand->mics() == other);
+}
+
+/// A host, as far as it hears of changes to the project that no parameter has.
+struct Hearing final : juce::AudioProcessorListener {
+  void audioProcessorParameterChanged(juce::AudioProcessor* /*p*/, int /*index*/, float /*value*/) override {}
+  void audioProcessorChanged(juce::AudioProcessor* /*p*/, const ChangeDetails& what) override {
+    if (what.nonParameterStateChanged) ++times;
+  }
+  int times = 0;  ///< how often
+};
+
+// Claim: whatever a hand changes in the window that a project keeps beside the parameters, the microphones,
+// their outputs or the look, the host hears of it, once for each time; a window that is closed right after
+// still says so; a project that the host itself loads under the window is no news to it.
+TEST_CASE("window: the host hears that the project has changed", "[grand][window]") {
+  Window w;
+  Hearing host;
+  w.grand->addListener(&host);
+  const auto looks = [&w] { w.editor.look(), w.editor.look(); };
+  looks();
+  CHECK(host.times == 0);
+  child<juce::TextButton>(w.editor.strip(0), "Solo").setToggleState(true, juce::sendNotificationSync);
+  looks();
+  CHECK(host.times == 1);
+  w.editor.outputs().crossing(2, 4).setToggleState(true, juce::sendNotificationSync);
+  looks();
+  CHECK(host.times == 2);
+  child<juce::TextButton>(w.editor, "paper").setToggleState(true, juce::sendNotificationSync);
+  looks();
+  CHECK(host.times == 3);
+  const auto second = make_grand(w.settings);
+  REQUIRE(w.grand->load_state_json(second->state_json()));
+  looks();
+  CHECK((w.grand->mics() == MicSetup{} && host.times == 3));
+  child<juce::ToggleButton>(w.editor.strip(3), "Off").setToggleState(false, juce::sendNotificationSync);
+  w.owned.reset();  // the window goes, w.editor with it
+  CHECK(host.times == 4);
+  w.grand->removeListener(&host);
 }
 
 /// How bright a color is, from 0 to 1 (WCAG 2's relative luminance).
@@ -858,12 +913,11 @@ TEST_CASE("window: the row of keys", "[grand][window]") {
   CHECK(keys.now() == KeysDown::Bits{});
 }
 
-// Not run by itself, since it needs a display, though nothing is shown on it. Claim: a click on a key strikes
-// it, the harder the lower on the key, sliding goes from key to key, and a key that is held when the window
-// goes is let go.
-TEST_CASE("window: a mouse on the keys", "[.window-mouse]") {
+// Claim: a click on a key strikes it, sliding goes from key to key, the last one is let go with the button,
+// and a key that is held when the window goes is let go. Method: the window on a desktop of paper (Desk).
+TEST_CASE("window: a mouse on the keys", "[grand][window]") {
   Window w;
-  w.editor.addToDesktop(0);
+  const Desk desk(w.editor);
   juce::MidiKeyboardComponent* keys = nullptr;
   for (juce::Component* const c : w.editor.keys().getChildren())
     if (auto* const it = dynamic_cast<juce::MidiKeyboardComponent*>(c)) keys = it;
@@ -901,36 +955,54 @@ TEST_CASE("window: a mouse on the keys", "[.window-mouse]") {
 // To look at
 // ===========================================================================================================
 
-// Not a test: the window as images, "<BDSM_WINDOW_PNG>-blueprint.png" and so on, and how long one takes to
-// draw. With BDSM_PIANO_LIVE_BOARD and BDSM_PIANO_MIC_FILES in the environment it plays the live board, and
-// its microphones are heard.
+// Not a test: the window as images, "<BDSM_WINDOW_PNG>-blueprint.png" and so on, and how long its parts take
+// to draw. With BDSM_PIANO_LIVE_BOARD and BDSM_PIANO_MIC_FILES in the environment it plays the live board,
+// and its microphones are heard.
 TEST_CASE("window: as images", "[.window-image]") {
   const char* const prefix = std::getenv("BDSM_WINDOW_PNG");
   REQUIRE(prefix != nullptr);
   Window w;
   set_plain(param(*w.grand, "soundboard"), 1.0F);
   w.grand->prepareToPlay(kRate, kBlock);
-  juce::AudioBuffer<float> buffer(2, kBlock);
-  for (int b = 0; b < 40; ++b) {
-    juce::MidiBuffer midi = bdsm::plugin::test::grand::midi_of(b);
-    w.grand->processBlock(buffer, midi);
-  }
-  w.editor.look();
   MicView& view = w.editor.view();
-  const auto snapshot = [](juce::Component& c, float scale) {
-    return c.createComponentSnapshot(c.getLocalBounds(), true, scale);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  // So many blocks, the messages in the first one, and after each a look, as the window's timer has them.
+  const auto play = [&](std::initializer_list<juce::MidiMessage> messages, int blocks) {
+    for (int b = 0; b < blocks; ++b) {
+      juce::MidiBuffer midi;
+      if (b == 0)
+        for (const juce::MidiMessage& m : messages) midi.addEvent(m, 0);
+      w.grand->processBlock(buffer, midi);
+      w.editor.look();
+    }
+  };
+  const auto down = [](int note, int velocity) {
+    return juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity));
   };
   const auto save = [&](const char* name) {
     juce::FileOutputStream out{juce::File(juce::String(prefix) + "-" + name + ".png")};
     REQUIRE(out.openedOk());
     out.setPosition(0), (void)out.truncate();
-    REQUIRE(juce::PNGImageFormat().writeImageToStream(snapshot(w.editor, 2.0F), out));
+    REQUIRE(juce::PNGImageFormat().writeImageToStream(picture_of(w.editor, 2.0F), out));
   };
+  // What a picture of a part of the window costs, with all that lies under it but nothing beside it.
+  const auto time = [&](const char* what, juce::Rectangle<int> area, auto&& first) {
+    constexpr int kTimes = 20;
+    const double from_ms = juce::Time::getMillisecondCounterHiRes();
+    for (int i = 0; i < kTimes; ++i) {
+      first();
+      (void)w.editor.createComponentSnapshot(area, true, 2.0F);
+    }
+    std::cout << what << ": " << (juce::Time::getMillisecondCounterHiRes() - from_ms) / kTimes << " ms\n";
+  };
+  const int half_a_second = static_cast<int>(0.5 * kRate / kBlock);
+
+  // A chord, and all four microphones in sight.
+  play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
   save("blueprint");
-  const double began = juce::Time::getMillisecondCounterHiRes();
-  constexpr int kTimes = 20;
-  for (int i = 0; i < kTimes; ++i) (void)snapshot(view, 2.0F);
-  std::cout << "the three views: " << (juce::Time::getMillisecondCounterHiRes() - began) / kTimes << " ms\n";
+  time("the three views, all anew", view.getBounds(), [&] { view.fit(); });
+  time("the strings' glow in the plan",
+       view.axes().area(Side::above).getSmallestIntegerContainer() + view.getPosition(), [] {});
 
   // A hand on its way, with a microphone of the audience's pair.
   const Point from = view.axes().to_screen(Side::above, w.grand->mics().stand(2).at.place);
@@ -952,6 +1024,18 @@ TEST_CASE("window: as images", "[.window-image]") {
   save("paper");
   w.editor.show_sheet(PianoEditor::Sheet::parameters);
   save("parameters");
+
+  // The strings' sheet in both looks: the chord again, and then the pedal and one more key.
+  w.editor.show_sheet(PianoEditor::Sheet::strings);
+  play({juce::MidiMessage::allNotesOff(1)}, half_a_second);
+  play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
+  save("strings-paper");
+  w.grand->set_style(Style::blueprint);
+  play({juce::MidiMessage::controllerEvent(1, 64, 127), down(69, 96)}, half_a_second);
+  save("strings");
+  time("the strings' sheet", w.editor.getLocalBounds(), [] {});
+  time("the map of the partials", w.editor.map().getBounds(), [] {});
+  time("one key's bars", w.editor.bars().getBounds(), [] {});
 }
 
 }  // namespace

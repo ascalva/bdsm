@@ -1,14 +1,16 @@
 #pragma once
 // -- Plugin / MicView: the piano and its microphones, in three views ----------------------------------------
 // OBJECT:    MicView, the drawing of the piano that is heard with its four microphones in it, which a hand
-//            moves and turns with the mouse.
+//            moves and turns with the mouse; and in the plan the strings that sound, each as bright as it is
+//            loud.
 // INVARIANT: a microphone is drawn where it is set and nowhere else, and a ring where it is heard; one that a
 //            view has no room for stands at its edge with an arrow to where it is, unless it is off, and then
 //            it isn't there at all; a hand gives places in
 //            whole millimeters, or the nearest one that is allowed, and never changes the coordinate that its
 //            view doesn't show; the scale never changes while a hand has something.
 // ENFORCED:  test: test_plugin_window.cpp ("... a place there and back", "... the piano's own case", "... a
-//            hand moves a microphone", "... a hand turns a microphone", "... every microphone in sight").
+//            hand moves a microphone", "... a hand turns a microphone", "... every microphone in sight");
+//            test_plugin_strings.cpp ("... they glow in the plan").
 // SEE:       piano_lines.hpp (the three views and the piano in them); mic_place.hpp (measures, and what a
 //            hand may do); pattern.hpp (the shapes around the microphones); piano_editor.hpp (the window
 //            around it); ADR-0007 6.
@@ -42,6 +44,14 @@
 //
 // The quarter that no view needs has the list of the piano's parts and the key to the lines.
 //
+// Three layers. To draw the piano takes ten milliseconds, and its strings have a new brightness thirty times
+// a second. So it is drawn in three parts, one over the other:
+//
+//   the piano            the three views and all words. JUCE keeps it as a picture, which is drawn anew only
+//                        for another scale, another board or another cut
+//   the strings' glow    a line for each key's strings that sound, in the plan
+//   the signs            the microphones, with their ties and measures
+//
 // Not here: who makes the sound follow (GrandProcessor::set_mics); kinds, levels and menus (mic_strip.hpp).
 
 #include <array>
@@ -53,6 +63,7 @@
 #include "bdsm/engine/mic_rig.hpp"
 #include "bdsm/output/mic_ways.hpp"
 
+#include "key_tables.hpp"
 #include "mic_place.hpp"
 #include "mic_setup.hpp"
 #include "pen.hpp"
@@ -76,6 +87,8 @@ class MicView final : public juce::Component {
   void show_heard(int mic, std::optional<output::Vec3> place);
   /// Whether these microphones are what is heard at all; else they are drawn faintly.
   void show_playing(bool plays);
+  /// How bright each key's strings glow now, from 0 to 1 (LevelScale::brightness).
+  void show_strings(const KeyLevels& bright);
   /// This one is drawn on top, with its measures and the knob of its arrow, and the section goes through it.
   void choose(int mic);
   /// The largest scale at which every microphone that is on can be seen.
@@ -92,7 +105,6 @@ class MicView final : public juce::Component {
   /// Whether every microphone that is on can be seen in all three views.
   [[nodiscard]] bool all_in_sight() const noexcept { return in_sight(axes_); }
 
-  void paint(juce::Graphics& g) override;              ///< all of it
   void resized() override;                             ///< the views, with the scale of fit()
   void mouseDown(const juce::MouseEvent& e) override;  ///< takes what is there
   void mouseDrag(const juce::MouseEvent& e) override;  ///< and moves or turns it
@@ -103,6 +115,18 @@ class MicView final : public juce::Component {
 
  private:
   using Point = juce::Point<float>;  ///< a place on the screen [px]
+  /// One of the three layers. The mouse goes through it.
+  class Layer final : public juce::Component {
+   public:
+    using Draw = void (MicView::*)(const Pen&) const;  ///< the view's function that draws one
+    /// The one that `draw` draws of this view.
+    Layer(const MicView& of, Draw draw);
+    void paint(juce::Graphics& g) override;  ///< by that function
+
+   private:
+    const MicView& view_;  ///< whose it is
+    Draw draw_;            ///< the constructor's
+  };
   /// What a hand has taken.
   struct Grip {
     int mic = 0;              ///< whose
@@ -127,9 +151,19 @@ class MicView final : public juce::Component {
   [[nodiscard]] std::optional<Grip> grip_at(Point p) const;
   /// How the microphones stand when the hand is at a point.
   [[nodiscard]] MicSetup follow(const Grip& grip, Point p) const;
+  /// Where the section cuts the piano: x [m].
+  [[nodiscard]] double cut() const noexcept { return piano_.cut_at(at(on_top_).place.x); }
+  /// Every layer is out of date.
+  void all_anew();
 
+  /// The lowest layer: the piano in its three views, and all words.
+  void paint_piano(const Pen& pen) const;
+  /// The middle one: the strings that sound.
+  void paint_glow(const Pen& pen) const;
+  /// The upper one: the microphones, their ties and measures.
+  void paint_signs(const Pen& pen) const;
   /// One view: its squares, the piano, its name.
-  void paint_view(const Pen& pen, Side side, double cut) const;
+  void paint_view(const Pen& pen, Side side) const;
   /// The chosen one's ties and measures.
   void paint_measures(const Pen& pen) const;
   /// One microphone in one view.
@@ -145,8 +179,12 @@ class MicView final : public juce::Component {
   std::optional<Grip> grip_;                                                ///< what a hand has now
   int on_top_ = 0;                                                          ///< choose()'s
   bool plays_ = false;                                                      ///< show_playing()'s
+  KeyLevels bright_{};                                                      ///< show_strings()'s
   float far_ = 0.0F;                                                        ///< the scale: scale_to()'s
   Axes axes_{{}, 0.0F};                                                     ///< the views at this scale
+  Layer still_{*this, &MicView::paint_piano};                               ///< the piano
+  Layer glow_{*this, &MicView::paint_glow};                                 ///< its strings
+  Layer signs_{*this, &MicView::paint_signs};                               ///< the microphones
 };
 
 }  // namespace bdsm::plugin::piano
