@@ -379,7 +379,7 @@ def test_the_command_refuses_what_is_too_far_off(tmp_path, capsys, monkeypatch):
     path = tmp_path / "board.bdsmt"
     mode_table.write(path, made_up_board())
     answer = [check.Verdict("near", "%", (1.0,), (1.0,)), check.Verdict("far", "%", (2.0,), (1.0,))]
-    monkeypatch.setattr(check, "compare", lambda full, live: answer)
+    monkeypatch.setattr(check, "compare", lambda full, live, piano: answer)
     assert lb.main([str(path)]) == 1 and not list(tmp_path.glob("board-live-*"))
     out = capsys.readouterr().out
     assert "MISSED far: 2 %, limit 1" in out and "near" not in out and "not written" in out
