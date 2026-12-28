@@ -357,10 +357,9 @@ TEST_CASE("full piano: on the board that is played", "[full_piano]") {
 // The loop's rounds
 // ===========================================================================================================
 
-// Claim: one look at everybody is enough for a sound that is right to some 1e-4; "quick", which looks at
-// fewer strings, is off by some 1e-3, and "held" lies between the two; and whether the rows that are asked
-// are few or many makes no difference on a board that is solved exactly, and only a rounding on the other
-// one. Method: the piece above, against eight looks.
+// Claim: a sound for which every string is asked once is right to a millionth, and so it is if only struck
+// keys are asked; and whether the rows that are asked are few or many makes no difference on a board that is
+// solved exactly, and only a rounding on the other one. Method: the piece above, against eight looks.
 TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
   const Small small(48000.0);
   const Score score = a_short_piece();
@@ -377,12 +376,11 @@ TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
   const auto exact = play(dense, {.looks = 8});
   const auto once = play(dense, {}), twice = play(dense, {.looks = 2});
   const double all = off_by(exact, once), again = off_by(exact, twice);
-  const double quick = off_by(exact, play(dense, {.asks = Asks::quick}));
-  const double held = off_by(exact, play(dense, {.asks = Asks::held}));
-  std::printf("[join] asked once off by %.2g, twice %.2g, held %.2g, quick %.2g\n", all, again, held, quick);
-  CHECK(all < 1e-3);
+  const double alone = off_by(exact, play(dense, {.asks = Asks::struck}));
+  std::printf("[join] asked once off by %.2g, twice %.2g, only struck keys %.2g\n", all, again, alone);
+  CHECK(all < 1e-6);
   CHECK(again < 0.1 * all);
-  CHECK((held < 1.001 * quick && quick < 1e-2));
+  CHECK(alone < 2e-6);
   CHECK(play(dense, {.few = 0}) == once);
   const auto few = play(tabled, {}), many = play(tabled, {.few = 0});
   const double ways = off_by(few, many);
@@ -559,11 +557,9 @@ TEST_CASE("full piano: the books", "[full_piano]") {
     return gain / most;
   };
   const double gains[] = {most_gain(std::type_identity<Dense>{}, Asks::all),
-                          most_gain(std::type_identity<Dense>{}, Asks::held),
-                          most_gain(std::type_identity<Dense>{}, Asks::quick),
+                          most_gain(std::type_identity<Dense>{}, Asks::struck),
                           most_gain(std::type_identity<Tabled>{}, Asks::all),
-                          most_gain(std::type_identity<Tabled>{}, Asks::held),
-                          most_gain(std::type_identity<Tabled>{}, Asks::quick)};
+                          most_gain(std::type_identity<Tabled>{}, Asks::struck)};
   std::printf("[join] the most that comes from nowhere in a block, of the most there is:");
   for (const double gain : gains) std::printf(" %.2g", gain);
   std::printf("\n");
@@ -888,7 +884,7 @@ TEST_CASE("full piano: refusals, memory, and nothing allocates", "[full_piano][r
     const std::vector<bdsm::TimedMidi>& now = messages[at(k)];
     p.piano.play(now.data(), static_cast<int>(now.size()));
     if (k == 300) p.piano.clear();
-    if (k == 500) (void)p.piano.set_rounds({.asks = Asks::quick});
+    if (k == 500) (void)p.piano.set_rounds({.asks = Asks::struck});
   }
   const std::int64_t slept = p.ears.slept();
   p.piano.reset();

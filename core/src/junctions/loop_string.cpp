@@ -97,7 +97,6 @@ Status LoopString::build(const CBString<double>& up, const CBString<double>& acr
   if (const Status s = free_.build(body_.source()); s != Status::ok) return s;
   sample_ = sample_s;
   full_ = damped_ ? full : 0.0;
-  reached_ = 0.0;
 
   // 1. Standing still in the room while the end goes up at 1 m/s: seen from the end every partial goes
   //    down by its share of that. Both directions are the same, so one of the two could be spared; but
@@ -121,17 +120,6 @@ Status LoopString::build(const CBString<double>& up, const CBString<double>& acr
     enter_own();
     std::copy(state_.begin(), state_.end(), still_[1].begin());
     still_push_[1] = still_push(own_, still_[1].data());
-
-    // 3. How much of a move its felt pulls against before the block is over: a unit move in the first
-    //    sample.
-    Block moves{};
-    moves[at(0, 0)] = 1.0;
-    Pulls room{};
-    const PairPulls pulls{room.data(), felt_.small_steps()};
-    felt_.answer_moves(moves.data(), pulls);
-    for (int p = 0; p < felt_.points(); ++p)
-      for (int i = 0; i < felt_.small_steps(); ++i)
-        reached_ = std::fmax(reached_, std::fabs(pulls.at(p, i)[0]) / full);
   }
   strength_ = full_;
   clear();
@@ -161,7 +149,7 @@ void LoopString::answers(LoopDampers which, double* z) const noexcept {
 /// Declared in the header.
 void LoopString::pull(const LoopLines& r) noexcept BDSM_NONBLOCKING {
   Block pushes{};
-  through_ = asked_ = false;
+  through_ = false;
   said_ = true;
   if (steps_through()) {
     Pulls room;
@@ -182,7 +170,6 @@ void LoopString::pull(LoopString& a, const LoopLines& r_a, LoopString& b,
                       const LoopLines& r_b) noexcept BDSM_NONBLOCKING {
   Block of_a{}, of_b{};
   Pulls room_a, room_b;
-  a.asked_ = b.asked_ = false;
   a.said_ = b.said_ = true;
   PairDamper<kB>::press(a.through(of_a, room_a), b.through(of_b, room_b));
   a.say(of_a, r_a);
@@ -218,9 +205,6 @@ void LoopString::say(const Block& pushes, const LoopLines& r) const noexcept BDS
 /// Declared in the header.
 void LoopString::ask(LoopDampers loop, const LoopLinesIn& d, const LoopLinesIn& r,
                      const LoopLines& dr) noexcept BDSM_NONBLOCKING {
-  asked_ = true;
-  for (int m = 0; m < kB; ++m)
-    for (int t = 0; t < kD; ++t) asked_with_[at(m, t)] = d[static_cast<std::size_t>(t)][m];
   const Lines& reckoned = loop_answers(loop);
 
   // 1. On its free or its own partials both answers are known, and dr is a short sum.
@@ -236,14 +220,12 @@ void LoopString::ask(LoopDampers loop, const LoopLinesIn& d, const LoopLinesIn& 
   }
 
   // 2. Under a felt that presses with any strength nobody knows the answer beforehand: through the block
-  //    once more, now with the moves. The state at the block's end stays in next_, where take() goes on
-  //    from it.
+  //    once more, now with the moves. Only what the string pushes counts. Where it ends nobody needs to
+  //    know, for take() comes with later moves.
   if (asleep_) stand_still(speed_);
+  const Block moves = in_turn(d);
   Block pushes{};
-  Pulls room;
-  PairDamper<kB>::Block steps = through(pushes, room);
-  steps.moves = asked_with_.data();
-  PairDamper<kB>::press(steps);
+  go_under_felt(moves, pushes);
 
   // 3. What it pulls now, less r + z * d, is dr. Its end's mass and spring answer a move whatever the
   //    felt does, here as in z, so that they need not be reckoned at all: of z only h is left, what the
@@ -262,58 +244,58 @@ void LoopString::ask(LoopDampers loop, const LoopLinesIn& d, const LoopLinesIn& 
 // ===========================================================================================================
 
 /// Declared in the header.
-void LoopString::take(LoopDampers loop, const LoopLinesIn& d) noexcept BDSM_NONBLOCKING {
+LoopString::Block LoopString::in_turn(const LoopLinesIn& d) noexcept BDSM_NONBLOCKING {
   Block moves;
   for (int m = 0; m < kB; ++m)
     for (int t = 0; t < kD; ++t) moves[at(m, t)] = d[static_cast<std::size_t>(t)][m];
-  const Ends before = speed_;
+  return moves;
+}
+
+/// Declared in the header. What pull() may have left in next_ is overwritten.
+void LoopString::go_under_felt(const Block& moves, Block& pushes) noexcept BDSM_NONBLOCKING {
+  Pulls room;
+  PairDamper<kB>::Block steps = through(pushes, room);
+  steps.moves = moves.data();
+  PairDamper<kB>::press(steps);
+  through_ = false;
+}
+
+/// Declared in the header; the overview's "It goes by its own law".
+void LoopString::take(const LoopLinesIn& d) noexcept BDSM_NONBLOCKING {
+  const Block moves = in_turn(d);
+  const bool by_itself = std::exchange(through_, false);
   said_ = false;
-  move_ends(moves);
-  const bool asked = std::exchange(asked_, false), through = std::exchange(through_, false);
 
   // 1. One that sleeps sleeps on, unless enough may have reached it. Then it goes from standing still,
-  //    like any other. (One that was asked under its felt stands there already.)
+  //    like any other.
   if (asleep_) {
-    if (!reaches(before, moves)) return;
-    if (!through) stand_still(before);
+    if (!reaches(speed_, moves)) return move_ends(moves);
+    stand_still(speed_);
   }
 
-  if (form_ == Form::own) {
-    own_.tail(moves.data(), state_.data(), state_.data());
-  } else if (!damped_ || (loop == LoopDampers::up && !through)) {
-    // 2. A free string whose answer the loop has, so that it is the same whether somebody asked: its
-    //    moves and the block in one pass. (With it goes one that stood still under its felt until now: a
-    //    felt does not pull at a string that does not move.)
-    free_.tail(moves.data(), state_.data(), state_.data());
+  if (form_ != Form::pressed) {
+    // 2. By partials that know nothing of each other: the block and its moves in one pass.
+    (form_ == Form::own ? own_ : free_).tail(moves.data(), state_.data(), state_.data());
+  } else if (by_itself && strength_ == full_) {
+    // 3. Its felt is at rest, only it has not gone over to its own partials yet, or has come back from
+    //    them. What a move leaves in such a string is known beforehand, so it is added to what pull() has
+    //    found for a bridge that stands still: the same motion as by 4., for less work.
+    felt_.take_rested(moves.data(), next_.data(), state_.data());
   } else {
-    // 3. S(d') + A(d - d'), the overview's "It pulls what the board was told". First as it goes by
-    //    itself, under the moves that it was asked with, or none ...
-    if (!through) {
-      if (asked)
-        free_.tail(asked_with_.data(), state_.data(), next_.data());
-      else
-        free_.go(state_.data(), next_.data());
-    }
-    if (asked)
-      for (std::size_t i = 0; i < moves.size(); ++i) moves[i] -= asked_with_[i];
-    // ... then under the others as the loop reckons: with its felt on it at full strength, or with none.
-    if (loop == LoopDampers::down)
-      felt_.take_rested(moves.data(), next_.data(), state_.data());
-    else
-      felt_.take_answer(moves.data(), next_.data(), state_.data());
+    // 4. Under any other felt: through the block once more, now with its moves. What it pushes on the way
+    //    nobody is told any more (the overview, "What the board does not hear").
+    Block pushes{};
+    go_under_felt(moves, pushes);
+    std::swap(state_, next_);
   }
+  move_ends(moves);
 
   // What reached a sleeping string may be too little to stay awake for.
   if (asleep_) asleep_ = beyond_rest() <= kSilent;
 }
 
 /// Declared in the header.
-void LoopString::follow(const LoopLinesIn& d) noexcept BDSM_NONBLOCKING {
-  Block moves;
-  for (int m = 0; m < kB; ++m)
-    for (int t = 0; t < kD; ++t) moves[at(m, t)] = d[static_cast<std::size_t>(t)][m];
-  move_ends(moves);
-}
+void LoopString::follow(const LoopLinesIn& d) noexcept BDSM_NONBLOCKING { move_ends(in_turn(d)); }
 
 /// Declared in the header. A move in sample m adds to the way of that sample half, for it comes in two
 /// halves at its beginning and its end, and to the way of every later sample all of it.
@@ -392,7 +374,7 @@ void LoopString::clear() noexcept BDSM_NONBLOCKING {
   std::fill(next_.begin(), next_.end(), 0.0);
   place_ = place_rest_ = speed_ = {};
   resting_ = 0;
-  through_ = asked_ = said_ = false;
+  through_ = said_ = false;
   asleep_ = true;
   form_ = asleep_form(said_for_, false);
 }
@@ -510,7 +492,7 @@ void LoopString::set_state(const double* state, const std::array<double, kPairDi
   place_rest_ = {};
   speed_ = speed;
   resting_ = 0;
-  asleep_ = through_ = asked_ = said_ = false;
+  asleep_ = through_ = said_ = false;
   form_ = strength_ > 0.0 ? Form::pressed : Form::free;
 }
 

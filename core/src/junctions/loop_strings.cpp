@@ -145,7 +145,6 @@ Status LoopStrings::build(std::span<const LoopKeySource> keys, double sample_s,
     if (keys[k].unisons != key.strings || (keys[k].string[0].damper > 0.0) != key.damped ||
         (keys[k].hammer.port >= 0) != (hammer.rows() > 0))
       return Status::invalid_argument;
-    key.reached = 0.0;
     std::array<LoopString*, kLoopUnison> strings{};
     for (int i = 0; i < key.strings; ++i) {
       const LoopStringSource& from = keys[k].string[at(i)];
@@ -154,7 +153,6 @@ Status LoopStrings::build(std::span<const LoopKeySource> keys, double sample_s,
               string.build(*from.direction[0], *from.direction[1], sample_s, from.damper, scratch);
           s != Status::ok)
         return s;
-      key.reached = std::fmax(key.reached, string.reached());
       strings[at(i)] = &string;
     }
     key.share = key.then = key.damped ? 1.0 : 0.0;
@@ -270,9 +268,8 @@ LoopDampers LoopStrings::choose_loop() const noexcept BDSM_NONBLOCKING {
 
 /// Declared in the header.
 bool LoopStrings::asked(const Key& key) const noexcept BDSM_NONBLOCKING {
-  if (!key.damped) return false;
-  if (loop_ == LoopDampers::up) return asks_ == Asks::all && key.share > 0.0;
-  return key.share != 1.0 && (asks_ != Asks::quick || key.reached > kReached);
+  if (asks_ != Asks::all || !key.damped) return false;
+  return loop_ == LoopDampers::up ? key.share > 0.0 : key.share != 1.0;
 }
 
 /// Declared in the header.
@@ -428,7 +425,7 @@ void LoopStrings::finish_unit(int unit) noexcept BDSM_NONBLOCKING {
     if (s + 1 < end && !key_of(s + 1).in) string(s + 1).fetch();
     if (key_of(s).in) continue;  // its key's unit has it
     LoopString& x = string_[at(s)].string;
-    x.take(loop_, lines(d_, s));
+    x.take(lines(d_, s));
     next.look = (blocks_ + s) % kLooks == 0;
     x.turn(key_of(s).told * x.full(), next);
     waiting = say(waiting, s);

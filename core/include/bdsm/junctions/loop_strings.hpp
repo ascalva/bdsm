@@ -42,32 +42,43 @@
 //
 // Who is asked. An irregular string answers the bridge's moves otherwise than the board's loop has it. To
 // ask it means to go through the block with it once more, and to close the loop once more. Struck keys
-// are always asked. For the others there are three rules (Asks), and the overview of loop_string.hpp says
-// why none of them lets any force get lost:
+// are always asked, for nobody can know beforehand what a hammer does. For the others there are two rules
+// (Asks):
 //
-//   all     every irregular string is asked. So no string hears of the bridge late. This is how the piano
-//           plays, unless somebody says otherwise
-//   held    the same with the loop "down", nobody with the loop "up". There the irregular strings are
-//           those of a pedal that moves or stands in between: a felt lies a little on every string of the
-//           piano. To ask all of them means that they go through every block twice, and that the loop is
-//           closed twice for all rows: on a grand 39 million instructions a block instead of 24, where an
-//           etude with much pedal takes 20. Not asked, the felts hear of a block's moves when it is over
-//   quick   for a computer that has no time for more. As "held", but with the loop "down" only those held
-//           strings are asked whose felt would hear a move within the block that the move is in: if
-//           kReached of the move or more reaches it. In the bass the way from the bridge to the damper
-//           takes longer than a block, and there the answer would be nothing
+//   all      every irregular string is asked. So the piano plays unless somebody says otherwise
+//   struck   nobody but the struck keys
 //
-// What it does to the sound: how far the forces on a grand's bridges are from those of three looks at
-// everybody, roots of the mean squares, in the first two seconds of four playings at 48 kHz.
+// Whichever rule holds, every string goes by its own law under the moves that the bridge has made in the
+// end: no felt hears of a move late. The rule only decides whether the bridge hears, in the very block,
+// what an irregular string makes of these moves, and that is little (loop_string.hpp, "What the board does
+// not hear"). For nine playings of two seconds on a grand at 48 kHz: how far the forces on the bridges are
+// from those of three looks at everybody, in roots of the mean squares; and how many instructions a block
+// takes in all, beside those of the first line.
 //
-//             an etude,     keys held      the etude, its   chords, the pedal
-//             much pedal    under chords   pedal halfway    up and down all the time
-//   all       -134 dB       -124 dB        -105 dB          -138 dB
-//   held      -134          -124           -76              -81
-//   quick     -134          -69            -76              -74
+//                                               all              struck
+//   an etude with much pedal                    -133 dB   1.0    -133 dB   1.0
+//   a slow piece                                -161      1.0    -130      1.0
+//   ten notes that ring in the pedal            -145      1.0    -144      1.0
+//   ten notes held without it                   -127      1.2    -118      1.0
+//   the same, as hard as can be                 -126      1.2    -107      1.0
+//   ten notes, the pedal up and down            -147      1.7    -112      1.3
+//   a cluster, the pedal up and down            -150      1.6    -111      1.2
+//   the etude, its pedal halfway                -131      2.0    -107      1.4
+//   the etude, its pedal a little less down     -124      2.0    -102      1.4
 //
 // (Why "all" is not better than that: a hammer's blow comes into the forces only with the last closing,
-// and the strings that were asked before have not heard of it. A second look brings -190 dB or less.)
+// and the strings that were asked before have not heard of it. With a second look it is -200 dB or less.)
+//
+// So notes that are held without the pedal cost nothing more by "struck", and a pedal that stands in
+// between costs the felts' second way through the block. By "all" both cost another closing for all rows
+// as well, and the second a third way through the block.
+//
+// What becomes of the energy. What the bridge does not hear is a force that a string has felt and the
+// bridge has not. Its work comes from nowhere, or goes there. In these playings the work of all such
+// forces, added up block by block without its sign, is less than three millionths of what the piano loses
+// in the same time, and in no block do strings, hammers, felts and board together hold more than before
+// but for what the hammers have brought. Nor does it add up: ten notes that are held for twenty seconds
+// die away as if everybody had been asked twice, each of their strings to 3e-4 dB until it has lost 60.
 //
 // A pedal goes down. While dampers rest, their strings go by partials that they have only then. Before
 // the dampers lift, every string has to change back to its free partials, and that takes the square of
@@ -114,8 +125,12 @@ namespace bdsm {
 /// each with a unit of its own. It must not move once it is built.
 class LoopStrings {
  public:
-  /// Which irregular strings are asked before the board closes the loop for good (the overview).
-  enum class Asks : std::uint8_t { quick, held, all };
+  /// Which irregular strings are asked before the board closes its loop for the last time (the overview,
+  /// "Who is asked").
+  enum class Asks : std::uint8_t {
+    struck,  ///< those of struck keys, and no other
+    all      ///< all of them
+  };
   /// What is known of a pedal that lifts the dampers (the overview, "A pedal goes down").
   enum class Lift : std::uint8_t {
     none,    ///< nothing: they stay as they are
@@ -125,7 +140,6 @@ class LoopStrings {
 
   static constexpr int kNotice = 5;             ///< blocks of notice that Lift::soon stands for
   static constexpr int kWayBack = kNotice + 1;  ///< blocks in which all strings leave their own partials
-  static constexpr double kReached = 0.1;       ///< Asks::quick, and the overview's "Who is asked"
   static constexpr int kMostUnits = 96;         ///< units of `finish` at the most
   static constexpr int kStringsAUnit = 4;       ///< strings in a unit of `pulls`
   static constexpr int kRowsAUnit = 16;         ///< rows in a unit of `deviation`
@@ -196,7 +210,7 @@ class LoopStrings {
   bool strike(int key, int sample, double speed, bool una_corda = false) noexcept BDSM_NONBLOCKING;
   /// Once in every block, before `finish` begins: what is known of a pedal that lifts the dampers.
   void expect_dampers(Lift lift) noexcept BDSM_NONBLOCKING;
-  /// Who is asked from the next block on. At first: all.
+  /// Who is asked beside the struck keys, from the next block on. At first: all.
   void ask(Asks who) noexcept BDSM_NONBLOCKING { asks_ = who; }
 
   // ------------------------------------------------------------------------------------------------
@@ -301,7 +315,6 @@ class LoopStrings {
                            ///< block starts,
     double then = 1.0;     ///< and when it ends: 0 if a hammer is thrown in it
     double told = kNever;  ///< the share that its strings have last been told
-    double reached = 0.0;  ///< LoopString::reached(), the largest of its strings
     int first = 0;         ///< its first string,
     int strings = 0;       ///< and how many it has
     int throws = 0;        ///< hammers thrown in the coming block, or in the one under way

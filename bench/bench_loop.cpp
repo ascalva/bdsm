@@ -24,8 +24,9 @@
 //                         strings are asked. h says how they go:
 //                           0  all dampers up, by their free partials
 //                           1  all dampers at rest, by their own partials (the treble has none: free)
-//                           2  all dampers half down, by small steps, nobody asked ("quick")
-//                           3  the same, everybody asked once
+//                           2  all dampers half down, by small steps, nobody asked: once in finish under
+//                              the block's moves, and once more for the next block's pulls
+//                           3  the same, everybody asked once: three times through the block
 //                           4  asleep
 //
 //   BM_LoopKeys/note      a blow on one key from rest at 3 m/s, all blocks from the one in which the
@@ -287,7 +288,7 @@ void BM_LoopStrings(benchmark::State& state) {
     state.SkipWithError("the strings were not built");
     return;
   }
-  rig.strings.ask(how == 3 ? bdsm::LoopStrings::Asks::all : bdsm::LoopStrings::Asks::quick);
+  rig.strings.ask(how == 3 ? bdsm::LoopStrings::Asks::all : bdsm::LoopStrings::Asks::struck);
   rig.start(how == 0 ? 0.0 : how == 1 ? 1.0 : 0.5);
   if (how == 4) rig.strings.clear(), std::fill(rig.d.begin(), rig.d.end(), 0.0);
   for (int i = 0; i < 20; ++i) rig.block();  // until all go by the partials that suit them

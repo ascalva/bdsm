@@ -142,7 +142,7 @@ struct Settings {
   std::vector<int> strings{1, 4};             ///< live's and full's: the threads that share a sample
   std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's and full's
   std::string table;              ///< full's: the board's table for blocks, a file; empty: made up
-  std::string asks = "all";       ///< full's: which strings are asked
+  std::string asks = "all";       ///< full's: which strings are asked, all or struck
   std::vector<int> visits{3, 6};  ///< board's: the strings' visits, us a sample
   std::vector<int> ahead{1, 2};   ///< board's and live's: how many blocks the passes run ahead
   std::vector<Arm> arms;          ///< the workers' workgroups, in the order printed
@@ -1009,7 +1009,7 @@ bool live(const Settings& s, int ahead) {
 /// "full" (the file comment). False where the piano or a play was not built or a run was refused.
 bool full(const Settings& s) {
   using Asks = bdsm::LoopStrings::Asks;
-  FullPianoLoad piano(s.table, s.asks == "quick" ? Asks::quick : s.asks == "held" ? Asks::held : Asks::all);
+  FullPianoLoad piano(s.table, s.asks == "struck" ? Asks::struck : Asks::all);
   if (!piano.ready()) {
     std::fprintf(stderr, "bdsm_threads: the full piano did not build\n");
     return false;
@@ -1121,7 +1121,7 @@ void usage() {
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
       "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
       "                  [--strings 1,4] [--plays rest,ring,chord,ten] [--table FILE]\n"
-      "                  [--asks all|held|quick]\n"
+      "                  [--asks all|struck]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
       "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
@@ -1222,7 +1222,7 @@ bool parse(int argc, char** argv, Settings& s) {
     } else if (a == "--table") {
       s.table = v;
     } else if (a == "--asks") {
-      if (v != "all" && v != "held" && v != "quick") return false;
+      if (v != "all" && v != "struck") return false;
       s.asks = v;
     } else if (a == "--json") {
       s.json = std::fopen(v.c_str(), "w");
