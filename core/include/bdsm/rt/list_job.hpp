@@ -16,9 +16,9 @@
 //            test: test_list_job.cpp (the serial twin's bits and every unit once, for 1 to 8 participants
 //            under seeded delays, stops, absences and stragglers, with spinning and with parking waits, also
 //            under ThreadSanitizer; small jobs in every order of their steps in which the turn is taken up to
-//            3, 5 or 7 times from a thread that could go on; the floating-point control; how long a worker
-//            stays, and that it goes when it is sent home; until when the caller sees the workers in; who
-//            waits where; the refusals); static:
+//            3, 5 or 7 times from a thread that could go on; that the two groups of cores take a list from
+//            its two ends; the floating-point control; how long a worker stays, and that it goes when it is
+//            sent home; until when the caller sees the workers in; who waits where; the refusals); static:
 //            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ahead_job.hpp (its elder sister, whose pieces are fixed when the job is built); job.hpp (the
 //            engine's jobs sample by sample); ADR-0003 5.2 to 5.4 (the rules that these protocols follow);
@@ -41,18 +41,34 @@
 // Whoever ends a list's last unit does what comes next. That thread is alone then: every unit is done, so
 // nobody else is at work.
 //
-// How a unit is taken. One word says how many units the open list has, and which one is next:
+// How a unit is taken. A list is taken from both of its ends ("Two ends" below says why). One word says how
+// many units the open list has, and how many have been asked for at its end and at its beginning:
 //
-//   open      | how many units, 32 bits | the next one, 32 bits |
+//   open      | how many units, 20 bits | at the end, 22 bits | at the beginning, 22 bits |
 //
-// Whoever wants a unit adds one to it. In the same step it learns which unit it has got, or that none is
-// left. That is one access to a line of memory which all threads share, and never a second try, however many
-// want one at the same moment. A thread that finds none left reports how many units it has done, by taking
-// them off the count `left`. The one that brings this count to zero has ended the list.
+// Whoever wants a unit adds one to the count of its side. In the same step it learns what the word was
+// before: how many units were gone on either side, and so which one it has got, or that none was left. That
+// is one access to a line of memory which all threads share, and never a second try, however many want one at
+// the same moment. A thread that finds none left reports how many units it has done, by taking them off the
+// count `left`. The one that brings this count to zero has ended the list.
 //
 // So a thread that is not there costs nothing: it has taken nothing, and nobody asks after it. One that comes
 // late starts in the middle of whatever list is open. Only a thread that the system stops inside a unit, or
 // between two lists, keeps the others waiting until it runs again; that no protocol can mend (ADR-0003 5.2).
+//
+// Two ends. A Mac with many fast cores has them in two groups, each with a cache of its own. The units of a
+// list come again in every round, and each needs its own numbers. A grand's soundboard has 15 MB of them,
+// nearly all that one such cache holds (16 MB on an M2 Pro). If every unit always went to the same group,
+// each cache would need only half of them. Nobody has to write down who had what for that. The threads on one
+// group take the units from the beginning, those on the other from the end (JobCall::core_group), and they
+// meet somewhere in the middle. So only the units there change over now and then. A whole piano on six
+// threads takes a seventh less time with it than if all take from the beginning (M2 Pro, 2026-12-28).
+//
+// The dearest unit first. All threads wait for whoever does the last unit of a list. So it should be a short
+// one, and a unit that takes long belongs to the list's beginning. But if all threads are on the group that
+// takes from the end, the first unit comes last. Therefore it goes to whoever comes first, from wherever.
+// Then the threads end nearly together, however the system has dealt them out to the groups. Reckoned from
+// the times of a grand's units, six threads need at most 4% longer for a block from two ends than from one.
 //
 // The caller's part. Some of a round is needed at once, such as the sound of these 32 samples, and the rest
 // of it only for the next round. So next() says when the round's result is there (NextList::result). The
@@ -89,7 +105,8 @@
 // The words that the threads share, each alone on its granule (sync.hpp says why):
 //
 //   word      holds                                    written by                    read by
-//   open      the open list: its units, and the next   who opens a list; takers      who wants a unit
+//   open      the open list: its units, and how many   who opens a list; takers      who wants a unit
+//             are gone at its two ends
 //   left      its units that nobody has reported       who opens a list; reporters   reporters
 //   allowed   how many rounds may be done              the caller                    everybody
 //   rest      the token: nobody will begin a round     who puts it down or takes it  the same
@@ -104,8 +121,8 @@
 //   need no atomics.
 // - A thread may come to the word with a list in mind that is long over. It does not matter: what it gets by
 //   adding one is a unit of the list that is open now, or none.
-// - A thread looks before it adds, so it adds in vain once a list at the most. The next unit's 32 bits never
-//   run over into the others, therefore, however many units a list has.
+// - A thread looks before it adds, so it adds in vain once a list at the most. Neither side's 22 bits ever
+//   run over into the bits beside them, therefore: there are four times as many of them as of units.
 // - A thread that has done units and not reported them does not leave the job. So every list comes to its
 //   end.
 //
@@ -131,8 +148,8 @@
 // have a unit that a worker had begun, and in the child finish() would wait for it for ever. A program that
 // may fork (Python's) therefore calls finish() before each of its calls returns.
 //
-// Not here: what the units compute; two groups of cores with a cache each, whose threads would do better to
-// begin with the units that they had last time. Nothing of this is built for the Cortex-M7, which has one
+// Not here: what the units compute; which group of cores a thread is on (the executor knows, or says 0 to
+// everybody, and then all begin at the beginning). Nothing of this is built for the Cortex-M7, which has one
 // thread.
 
 #include <atomic>
@@ -153,7 +170,7 @@ namespace bdsm::rt {
 
 /// What comes after a step between two lists.
 struct NextList {
-  int units = 0;        ///< how many units the next list has; 0: the round is over
+  int units = 0;  ///< how many units the next list has, ListJob::kMaxUnits at most; 0: the round is over
   bool result = false;  ///< all that the caller waits for is there (at a round's end it is in any case)
 };
 
@@ -184,7 +201,8 @@ struct ListSpec {
 /// that are there. So what goes into two rounds that are allowed together needs two places.
 class ListJob {
  public:
-  static constexpr int kMaxParticipants = 64;  ///< as AheadJob's
+  static constexpr int kMaxParticipants = 64;      ///< as AheadJob's
+  static constexpr int kMaxUnits = (1 << 20) - 1;  ///< a list's: the bits that the word `open` has for them
 
   /// Not ready: allow() refuses.
   ListJob() noexcept = default;
@@ -303,8 +321,11 @@ class ListJob {
   [[nodiscard]] bool done() const noexcept BDSM_NONBLOCKING { return is_done(allowed()); }
 
  private:
-  static constexpr unsigned kNextBits = 32;               ///< the word `open`: its bits for the next unit
-  static constexpr std::uint64_t kNextMask = 0xFFFFFFFF;  ///< ... which are these
+  // The word `open`: at the bottom how many units are gone at the list's beginning, above that how many at
+  // its end, and on top how many it has.
+  static constexpr unsigned kSideBits = 22;                                        ///< for either side
+  static constexpr std::uint64_t kSideMask = (std::uint64_t{1} << kSideBits) - 1;  ///< which are these
+  static constexpr std::uint64_t kOneAtEnd = std::uint64_t{1} << kSideBits;        ///< one unit at the end
 
   /// The words `open` and `left`.
   struct alignas(kSharingGranule) Units {
@@ -331,30 +352,43 @@ class ListJob {
 
   // -- The open list ----------------------------------------------------------------------------------------
 
-  /// Whether the word `open` stands at a unit, and not behind the last one.
+  /// How many units had been asked for at the list's beginning when the word `open` was `word`,
+  static constexpr std::uint64_t at_beginning(std::uint64_t word) noexcept { return word & kSideMask; }
+  /// how many at its end,
+  static constexpr std::uint64_t at_end(std::uint64_t word) noexcept {
+    return (word >> kSideBits) & kSideMask;
+  }
+  /// how many it has,
+  static constexpr std::uint64_t in_list(std::uint64_t word) noexcept { return word >> (2 * kSideBits); }
+  /// and whether one was left then.
   static constexpr bool has_free(std::uint64_t word) noexcept {
-    return (word & kNextMask) < word >> kNextBits;
+    return at_beginning(word) + at_end(word) < in_list(word);
   }
   /// There is a unit that nobody has taken.
   [[nodiscard]] bool any_free() const noexcept BDSM_NONBLOCKING {
     return has_free(open_.units.load(std::memory_order_relaxed));
   }
-  /// Takes the next unit that nobody has: its number, or -1 if there is none.
-  int take() noexcept BDSM_NONBLOCKING {
-    if (!any_free()) return -1;
-    const std::uint64_t mine = open_.units.fetch_add(1, std::memory_order_acquire);
-    return has_free(mine) ? static_cast<int>(mine & kNextMask) : -1;
+  /// Takes the next unit that nobody has, from the list's end or from its beginning: its number, or -1 if
+  /// there is none. As long as nobody has taken the first unit, that is the next for everybody (the overview,
+  /// "The dearest unit first"). Several may see that at the same moment: then the others get those behind it.
+  int take(bool from_end) noexcept BDSM_NONBLOCKING {
+    const std::uint64_t now = open_.units.load(std::memory_order_relaxed);
+    if (!has_free(now)) return -1;
+    if (at_beginning(now) == 0) from_end = false;
+    const std::uint64_t was = open_.units.fetch_add(from_end ? kOneAtEnd : 1, std::memory_order_acquire);
+    if (!has_free(was)) return -1;
+    return static_cast<int>(from_end ? in_list(was) - 1 - at_end(was) : at_beginning(was));
   }
   /// The calling thread has done `units` units of the open list. True: with them all are done.
   bool report(int units) noexcept BDSM_NONBLOCKING {
     const auto n = static_cast<std::uint64_t>(units);
     return left_.units.fetch_sub(n, std::memory_order_acq_rel) == n;
   }
-  /// Opens a list of `units` units, 1 or more. For the thread that has ended the last one.
+  /// Opens a list of `units` units, 1 to kMaxUnits. For the thread that has ended the last one.
   void open(int units) noexcept BDSM_NONBLOCKING {
     const auto n = static_cast<std::uint64_t>(units);
     left_.units.store(n, std::memory_order_relaxed);  // the word below hands it on
-    open_.units.store(n << kNextBits, std::memory_order_release);
+    open_.units.store(n << (2 * kSideBits), std::memory_order_release);
   }
 
   // -- One participant --------------------------------------------------------------------------------------
@@ -364,8 +398,9 @@ class ListJob {
   template <WaitPolicy Wait>
   class Participant {
    public:
-    /// Participant call.participant of job j.
-    Participant(ListJob& j, const JobCall& call) noexcept : j_(j), call_(call), wait_(call.wait_ctx) {}
+    /// Participant call.participant of job j. Every other group of cores works from the lists' ends.
+    Participant(ListJob& j, const JobCall& call) noexcept
+        : j_(j), call_(call), wait_(call.wait_ctx), from_end_(call.core_group % 2 != 0) {}
 
     /// Units of whatever list is open, and what comes behind a list if this thread ends it, until enough()
     /// says so. Leaves nothing unreported.
@@ -378,7 +413,7 @@ class ListJob {
           // Whoever has something to report stays, whatever the policy says: else the list would never end.
           if (advice == ClaimAdvice::leave && units == 0 && call_.participant != 0) break;
           if (advice == ClaimAdvice::skip) continue;
-          if (const int u = j_.take(); u >= 0) {
+          if (const int u = j_.take(from_end_); u >= 0) {
             run(u);
             ++units;
             continue;
@@ -506,6 +541,7 @@ class ListJob {
     ListJob& j_;               ///< the job
     const JobCall call_;       ///< who takes part, and what the executor handed it
     Wait wait_;                ///< its wait policy
+    const bool from_end_;      ///< it takes its units from the lists' ends (the overview, "Two ends")
     bool in_ = false;          ///< the thread has the job's floating-point control now, not its own
     std::uint64_t under_ = 0;  ///< ... which was this one
     std::uint64_t own_ = 0;    ///< its own

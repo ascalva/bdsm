@@ -82,6 +82,7 @@ struct Work {
   // Whoever runs a step or a unit reads and writes these, and nothing guards them but the job.
   std::vector<double> state, answer;    ///< per unit
   std::vector<long> ran;                ///< per unit: the last list that it has run in
+  std::vector<int> by;                  ///< per unit: the participant who has done it then
   long lists = 0;                       ///< how many have been opened, over all rounds: the open one's number
   int list = 0, of = 0, output_at = 0;  ///< the open one's number in its round; how many that has; see step()
   int units = 0;                        ///< of the open list
@@ -94,7 +95,8 @@ struct Work {
 
   explicit Work(unsigned s, int lists_of = 5, int units_of = 12)
       : seed(s), most_lists(lists_of), most_units(units_of) {
-    state.assign(at(most_units), 0.0), answer = state, ran.assign(at(most_units), 0);
+    state.assign(at(most_units), 0.0), answer = state;
+    ran.assign(at(most_units), 0), by.assign(at(most_units), 0);
   }
   void expect(bool x) noexcept BDSM_NONBLOCKING { wrong.fetch_add(x ? 0 : 1, std::memory_order_relaxed); }
   /// A number in 0 .. n - 1 that belongs to round r and to `what` in it.
@@ -134,11 +136,22 @@ struct Work {
   NextList next() noexcept BDSM_NONBLOCKING {
     double sum = 0.0;
     for (int u = 0; u < units; ++u) expect(ran[at(u)] == lists), sum += answer[at(u)];
+    // The even participants have taken their units from the beginning, the odd ones from the end: they met
+    // somewhere. But before that each of these may have had one at the beginning, while the first was free.
+    unsigned came_early = 0;
+    int even = units - 1;
+    while (even >= 0 && by[at(even)] % 2 != 0) --even;
+    for (int u = 0; u < even; ++u) {
+      if (by[at(u)] % 2 == 0) continue;
+      expect((came_early >> by[at(u)] & 1U) == 0);
+      came_early |= 1U << by[at(u)];
+    }
     return step(sum);
   }
-  void unit(int u) noexcept BDSM_NONBLOCKING {
+  /// Unit u, on participant p. The pools say that every other one is on a second group of cores.
+  void unit(int u, int p) noexcept BDSM_NONBLOCKING {
     expect(u < units && ran[at(u)] < lists);
-    ran[at(u)] = lists;
+    ran[at(u)] = lists, by[at(u)] = p;
     double x = state[at(u)];
     for (int n = 0; n < 30; ++n) x = 0.97 * x + push * (0.1 + 0.01 * u);
     state[at(u)] = x, answer[at(u)] = 0.7 * x;
@@ -153,7 +166,7 @@ struct Work {
   void alone(int n) {
     for (int i = 0; i < n; ++i)
       for (NextList l = begin(); l.units > 0; l = next())
-        for (int u = 0; u < l.units; ++u) unit(u);
+        for (int u = 0; u < l.units; ++u) unit(u, 0);
   }
   /// As a job's spec.
   ListSpec spec(int participants) {
@@ -161,7 +174,7 @@ struct Work {
     s.ctx = this;
     s.begin = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->begin(); };
     s.next = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->next(); };
-    s.unit = [](void* w, int u, int) noexcept BDSM_NONBLOCKING { static_cast<Work*>(w)->unit(u); };
+    s.unit = [](void* w, int u, int p) noexcept BDSM_NONBLOCKING { static_cast<Work*>(w)->unit(u, p); };
     s.max_participants = participants;
     return s;
   }
@@ -247,6 +260,7 @@ constexpr int kRounds = kTsan ? 200 : 2000;
 /// pool that returns when its workers have left.
 struct Keeper final : bdsm::rt::Executor {
   int inline_workers = 0;
+  int group[4] = {};  ///< the group of cores that each participant is on
   bdsm::rt::Job job;
   std::uint64_t jobs = 0;
   [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return 4; }
@@ -262,7 +276,7 @@ struct Keeper final : bdsm::rt::Executor {
   void quiesce() noexcept override {}
   /// Participant w comes once.
   void participant(int w) const noexcept BDSM_NONBLOCKING {
-    job.fn(bdsm::rt::JobCall{job.ctx, nullptr, jobs, job.fp_control, w, 4, job.kind});
+    job.fn(bdsm::rt::JobCall{job.ctx, nullptr, jobs, job.fp_control, w, 4, job.kind, group[w]});
   }
 };
 
@@ -718,6 +732,45 @@ TEST_CASE("list job: who waits where", "[list_job]") {
   CHECK((Noting::caller > 0 && Noting::worker > 0 && Noting::elsewhere == 0));
 }
 
+// Claim: whoever is on the second group of cores takes a list's units from its end, whoever is on the first
+// from its beginning, and so on by turns if there are more groups; but the first unit of all goes to whoever
+// comes first. They meet where they meet, and each unit runs once. Method: an executor without threads. First
+// one worker at a time; then a list of six on which the caller holds the first unit, a worker of the second
+// group comes and has two from the end, and in the second of these another one of the first group comes and
+// does what is left.
+TEST_CASE("list job: two groups of cores work from the two ends", "[list_job]") {
+  Keeper keeper;
+  Lists w;
+  w.lengths = {5};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<HasPatience>(keeper) == Status::ok));
+  for (int group = 0; group < 4; ++group) {
+    CAPTURE(group);
+    w.log.clear();
+    keeper.group[1] = group;
+    REQUIRE(job.allow(1, 2) == Status::ok);
+    keeper.participant(1);
+    CHECK((w.log == (group % 2 == 0 ? "b01234," : "b04321,") && job.done()));
+  }
+  // The caller's own group counts as well.
+  w.log.clear();
+  keeper.group[0] = 1;
+  REQUIRE(job.allow(1, 2) == Status::ok);
+  job.finish();
+  CHECK(w.log == "b04321,");
+
+  keeper.group[0] = 0, keeper.group[1] = 1, keeper.group[2] = 2;
+  w.lengths = {6};
+  w.log.clear(), w.by.clear();
+  w.at_unit = [&] {
+    if (w.log == "b0") keeper.participant(1);
+    if (w.log == "b054") keeper.participant(2);
+  };
+  REQUIRE(job.allow(1, 3) == Status::ok);
+  job.finish();
+  CHECK((w.log == "b054123," && w.by == std::vector<int>{0, 1, 1, 2, 2, 2}));
+}
+
 // Claim: an executor may return from run() only when its workers have left: they find the round begun, do it,
 // and go.
 TEST_CASE("list job: a pool that comes back when its workers have left", "[list_job]") {
@@ -732,11 +785,11 @@ TEST_CASE("list job: a pool that comes back when its workers have left", "[list_
   CHECK((w.log == "b0,0,01,b0,0,01," && job.done()));
 }
 
-// Claim: a list may have more units than 16 bits can count: each of them runs once, whoever comes, and the
-// next list is as long as it says, though every thread has added to the word in vain. Method: lists of that
-// length and of one unit in turns.
-TEST_CASE("list job: a long list", "[list_job][tsan]") {
-  static constexpr int kUnits = 70000;
+// Claim: a list may have as many units as the job says at the most: each of them runs once, whoever comes and
+// from whichever end, and the next list is as long as it says, though every thread has added to the word in
+// vain. Method: lists of that length and of one unit in turns.
+TEST_CASE("list job: the longest list", "[list_job][tsan]") {
+  static constexpr int kUnits = ListJob::kMaxUnits;
   struct Long {
     std::vector<int> ran = std::vector<int>(at(kUnits), 0);
     int list = 0;
@@ -759,9 +812,9 @@ TEST_CASE("list job: a long list", "[list_job][tsan]") {
   TestPool<HookedSpinWait> ex({.workers = bdsmtest::pool::max_spin_p() - 1});
   ListJob job;
   REQUIRE((job.init(s) == Status::ok && job.bind<HookedSpinWait>(ex) == Status::ok));
-  bdsmtest::Watchdog dog("list job, a long list", [&ex](std::FILE* f) { ex.dump(f); });
+  bdsmtest::Watchdog dog("list job, the longest list", [&ex](std::FILE* f) { ex.dump(f); });
   REQUIRE(ex.begin_block(1, ex.max_participants()) == Status::ok);
-  for (int r = 0; r < (kTsan ? 2 : 10); ++r) {
+  for (int r = 0; r < (kTsan ? 1 : 3); ++r) {
     dog.tick();
     REQUIRE(job.allow(1, ex.max_participants()) == Status::ok);
     job.finish();
