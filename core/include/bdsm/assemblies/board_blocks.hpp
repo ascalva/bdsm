@@ -704,7 +704,7 @@ class BoardBlocks {
       for (int i = 0; i < kPart; ++i)
         c[board_blocks_detail::kQ * kPart + i] = c[board_blocks_detail::kV * kPart + i] = 0.0;
     }
-    for (const ElementColumn k : {kPlace, kSpeed, kStill, kDrive})
+    for (const ElementColumn k : {kPlaceNow, kSpeedNow, kStill, kDrive})
       for (double& x : element_[k]) x = 0.0;
     start_anew();
   }
@@ -717,8 +717,8 @@ class BoardBlocks {
     // The places that fill up the last part are inert, but a push that was no number has reached them too.
     for (int i = modes_; i < parts_ * kPart; ++i) set_mode_state(i, 0.0, 0.0);
     for (int k = 0; k < elements(); ++k) {
-      element_[kPlace][at(k)] = bank.element_position(k);
-      element_[kSpeed][at(k)] = bank.element_velocity(k);
+      element_[kPlaceNow][at(k)] = bank.element_position(k);
+      element_[kSpeedNow][at(k)] = bank.element_velocity(k);
     }
     start_anew();
   }
@@ -727,8 +727,8 @@ class BoardBlocks {
   void store(ModalBank<T>& bank) const noexcept BDSM_NONBLOCKING {
     bank.set_states([this](int n) noexcept BDSM_NONBLOCKING { return position(n); },
                     [this](int n) noexcept BDSM_NONBLOCKING { return velocity(n); });
-    bank.set_element_states([this](int k) noexcept BDSM_NONBLOCKING { return element_[kPlace][at(k)]; },
-                            [this](int k) noexcept BDSM_NONBLOCKING { return element_[kSpeed][at(k)]; });
+    bank.set_element_states([this](int k) noexcept BDSM_NONBLOCKING { return element_[kPlaceNow][at(k)]; },
+                            [this](int k) noexcept BDSM_NONBLOCKING { return element_[kSpeedNow][at(k)]; });
   }
 
   /// Mode n's place at the start of the block under way (after settle(): now) [m].
@@ -756,7 +756,7 @@ class BoardBlocks {
       e += 0.5 * (c.mass * v * v + c.stiffness * q * q);
     });
     for (std::size_t k = 0; k < element_row_.size(); ++k) {
-      const double q = element_[kPlace][k], v = element_[kSpeed][k];
+      const double q = element_[kPlaceNow][k], v = element_[kSpeedNow][k];
       e += 0.5 * (element_[kMass][k] * v * v + element_[kStiffness][k] * q * q);
     }
     return e;
@@ -834,7 +834,8 @@ class BoardBlocks {
     }
     if (!known_) {
       for (int i = 0; i < heard_; ++i) flow_[at(i)] = speed_[at(i)];
-      for (std::size_t k = 0; k < element_row_.size(); ++k) flow_[at(element_row_[k])] += element_[kSpeed][k];
+      for (std::size_t k = 0; k < element_row_.size(); ++k)
+        flow_[at(element_row_[k])] += element_[kSpeedNow][k];
       known_ = true;
     }
     block_ = (block_ + 1) % kTick;
@@ -862,8 +863,8 @@ class BoardBlocks {
     const int n = elements();
     const double* BDSM_RESTRICT ncq = element_[kNcq].data();
     const double* BDSM_RESTRICT ndk = element_[kNdk].data();
-    const double* BDSM_RESTRICT q = element_[kPlace].data();
-    const double* BDSM_RESTRICT v = element_[kSpeed].data();
+    const double* BDSM_RESTRICT q = element_[kPlaceNow].data();
+    const double* BDSM_RESTRICT v = element_[kSpeedNow].data();
     double* BDSM_RESTRICT dv = element_[kStill].data();
     for (int k = 0; k < n; ++k) dv[k] = fmadd(ncq[k], fmadd(h_, v[k], q[k]), ndk[k] * v[k]);
     for (int k = 0; k < n; ++k) a[element_row_[at(k)]] += dv[k];
@@ -896,8 +897,8 @@ class BoardBlocks {
     const double* BDSM_RESTRICT y0 = element_[kY0].data();
     const double* BDSM_RESTRICT gain = element_[kGain].data();
     const double* BDSM_RESTRICT dv = element_[kStill].data();
-    double* BDSM_RESTRICT q = element_[kPlace].data();
-    double* BDSM_RESTRICT v = element_[kSpeed].data();
+    double* BDSM_RESTRICT q = element_[kPlaceNow].data();
+    double* BDSM_RESTRICT v = element_[kSpeedNow].data();
     double* BDSM_RESTRICT u = element_[kDrive].data();
     for (int k = 0; k < n; ++k) u[k] = e[element_row_[at(k)]];  // the force on it, for the next loop
     for (int k = 0; k < n; ++k) {
@@ -988,8 +989,8 @@ class BoardBlocks {
     kGain,       ///< its drive per mean speed, sqrt(c) [sqrt(kg/s)]
     kMass,       ///< [kg]
     kStiffness,  ///< [N/m]
-    kPlace,      ///< now [m]
-    kSpeed,      ///< now [m/s]
+    kPlaceNow,   ///< [m]; plain kPlace and kSpeed are a string's (block_kernels.hpp)
+    kSpeedNow,   ///< [m/s]
     kStill,      ///< its free move in the sample under way [m/s]
     kDrive,      ///< its drive in the last one [sqrt(W)]
     kElementColumns
