@@ -4,8 +4,7 @@
 //            arrow, alone and with its partner; a number that is typed; the strips' menus and switches; the
 //            outputs' wiring; the host's parameters under the bars; a project loaded while the window is
 //            open; the two looks; what the host hears of all that; the row of keys and the way of its notes.
-//            And, hidden, the window as images ("[.window-image]"), and a mouse on the keys, which needs a
-//            display ("[.window-mouse]").
+//            And, hidden, the window as images ("[.window-image]").
 // INVARIANT: but for that one no display is needed: the mouse is a call of JUCE's callbacks, and nothing is
 //            put on a screen. The microphones' sound is another file's matter (test_plugin_mics.cpp).
 // ENFORCED:  test (these cases).
@@ -86,6 +85,7 @@ using bdsm::plugin::test::child;
 using bdsm::plugin::test::param;
 using bdsm::plugin::test::plain;
 using bdsm::plugin::test::set_plain;
+using bdsm::plugin::test::grand::Desk;
 using bdsm::plugin::test::grand::Grand;
 using bdsm::plugin::test::grand::kBlock;
 using bdsm::plugin::test::grand::kRate;
@@ -913,12 +913,11 @@ TEST_CASE("window: the row of keys", "[grand][window]") {
   CHECK(keys.now() == KeysDown::Bits{});
 }
 
-// Not run by itself, since it needs a display, though nothing is shown on it. Claim: a click on a key strikes
-// it, the harder the lower on the key, sliding goes from key to key, and a key that is held when the window
-// goes is let go.
-TEST_CASE("window: a mouse on the keys", "[.window-mouse]") {
+// Claim: a click on a key strikes it, sliding goes from key to key, the last one is let go with the button,
+// and a key that is held when the window goes is let go. Method: the window on a desktop of paper (Desk).
+TEST_CASE("window: a mouse on the keys", "[grand][window]") {
   Window w;
-  w.editor.addToDesktop(0);
+  const Desk desk(w.editor);
   juce::MidiKeyboardComponent* keys = nullptr;
   for (juce::Component* const c : w.editor.keys().getChildren())
     if (auto* const it = dynamic_cast<juce::MidiKeyboardComponent*>(c)) keys = it;

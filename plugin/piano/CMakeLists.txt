@@ -28,5 +28,5 @@ if(BDSM_PIANO_ENGINE STREQUAL "grand" AND BDSM_LIVE_BOARD_FILE)
   target_link_libraries(BdsmPiano PRIVATE BdsmPianoData)
   target_compile_definitions(BdsmPiano PRIVATE BDSM_PIANO_HAS_LIVE_BOARD=1)
 endif()
-# The movable microphones' two files for that table, 880 MB, are too large to build in. The plug-in looks for them in its
+# The movable microphones' two files for that table, a gigabyte, are too large to build in. The plug-in looks for them in its
 # own bundle first and then in the user's folder (mic_files.hpp).
