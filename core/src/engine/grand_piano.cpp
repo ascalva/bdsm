@@ -136,6 +136,7 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
   }
   controls_ = piano_.touch;  // for what no parameter of the table sets; the facade replays the rest
   full_scale_ = piano_.full_scale;
+  if (piano_.live != nullptr) piano_.live->linger_for(linger_s_);
   smooth_ = 1.0 - std::exp(-1.0 / (kSmoothingS * sample_rate_hz));
   on_reset();
   return Status::ok;
@@ -444,6 +445,12 @@ void GrandPiano::give_half_pedal() noexcept BDSM_NONBLOCKING {
   with_piano([&](auto& piano) { (void)piano.set_half_pedal(curve); });
 }
 
+/// A piano that the audio thread has left is not its to touch: the next one hears of it in take_up().
+void GrandPiano::linger_for(double seconds) noexcept BDSM_NONBLOCKING {
+  linger_s_ = seconds;
+  if (may_ask() && piano_.live != nullptr) piano_.live->linger_for(seconds);
+}
+
 /// now + a (target - now), and the target itself once it is as good as there.
 double GrandPiano::Level::step(double a) noexcept BDSM_NONBLOCKING {
   now = fmadd(target - now, a, now);
@@ -531,9 +538,10 @@ bool GrandPiano::may_take_up() const noexcept BDSM_NONBLOCKING {
 }
 
 /// change() has given the new piano the parameters as they were when the old one was left; here come those
-/// that have moved since then, the pedals, and what the player has done.
+/// that have moved since then, how long it is to linger, the pedals, and what the player has done.
 void GrandPiano::take_up() noexcept BDSM_NONBLOCKING {
   change_.take_up();
+  if (piano_.live != nullptr) piano_.live->linger_for(linger_s_);
   for (int i = 0; i < param::count; ++i)
     if (given_[at(i)] != left_with_[at(i)]) give(i, given_[at(i)]);
   with_piano([&](auto& piano) {
