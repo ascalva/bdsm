@@ -334,6 +334,11 @@
 // the cap it is given, in every participant's JobCall, and a pool runs fewer workers only by leaving
 // them out (not admitted, not woken, resting, stopped, dead), never by rewriting the cap.
 //
+// Where a participant is. Its JobCall also says on which group of fast cores the thread is as it takes the
+// job (core_group.hpp). Work that comes again with the same numbers then goes to the group whose cache has
+// them (rt/list_job.hpp, "Two ends"). Nothing else hangs on it, so it does no harm that the system may move a
+// thread a moment later.
+//
 // The block's statistics. Each participant keeps a record (ParticipantRecord) that it alone writes,
 // relaxed, tagged with the seq of the block it describes: whether it joined or rested, when it joined
 // (the counter), and its WaitClock (timed_spin.hpp): the units it ran (UnitCount, or TimedSpin) and,
@@ -391,6 +396,7 @@
 #endif
 
 #include "bdsm/config.hpp"
+#include "bdsm/pools/core_group.hpp"
 #include "bdsm/pools/escape.hpp"
 #include "bdsm/pools/fork_guard.hpp"
 #include "bdsm/pools/park_wait.hpp"
@@ -977,6 +983,7 @@ class BlockPool final : public rt::Executor {
     // 1. No thread runs yet: the workers' constants and counts are set here, and create_thread's
     //    pthread_create orders these writes before each worker's first read.
     setup_ = setup;
+    core_groups_ = CoreGroups(read_topology());
     realtime_class_ = setup.cls == ThreadClass::realtime;
     pending_tc_ = pending_time_constraint(setup.period_s);
     stop_.store(false, std::memory_order_relaxed);
@@ -1326,7 +1333,7 @@ class BlockPool final : public rt::Executor {
       }
     }
     running_ = true;
-    job.fn(rt::JobCall{job.ctx, p0, g, job.fp_control, 0, participants, job.kind});
+    job.fn(rt::JobCall{job.ctx, p0, g, job.fp_control, 0, participants, job.kind, core_groups_.here()});
     running_ = false;
     return Status::ok;
   }
@@ -1989,7 +1996,7 @@ class BlockPool final : public rt::Executor {
 
   /// One published job on worker w: passed over if its cap leaves w out, or if quiesce() retired it
   /// (announce, then read the floor: the overview's handshake); otherwise fn, with w's own WaitClock as
-  /// its wait_ctx, which knows whether the job can spare w.
+  /// its wait_ctx, which knows whether the job can spare w, and with the group of cores that w is on now.
   void take(int w, const rt::PublishedJob& d) noexcept BDSM_NONBLOCKING {
     if (w >= d.participants || d.fn == nullptr) return;  // outside the job's cap
     const auto i = static_cast<std::size_t>(w);
@@ -2003,6 +2010,7 @@ class BlockPool final : public rt::Executor {
     rt::JobCall call = d.call(w);
     call.wait_ctx = &records_[i].clock;  // its own: a policy's state is per participant
     records_[i].clock.patience.spared = d.kind == rt::JobKind::ahead;
+    call.core_group = core_groups_.here();
     bump(me.jobs);
     me.phase.store(WorkerPhase::in_fn, std::memory_order_relaxed);
     d.fn(call);
@@ -2048,6 +2056,7 @@ class BlockPool final : public rt::Executor {
   bool realtime_class_ = false;       ///< setup_'s class is real time
   TimeConstraint pending_tc_{};       ///< macOS: the pending time constraint each worker declares
   WorkerGroups* groups_ = nullptr;    ///< set_groups': the workers' workgroups; null: none
+  CoreGroups core_groups_;            ///< the machine's fast cores, for JobCall::core_group (start())
 
   // The words, each alone on its granule (one writer each where it can be).
   alignas(rt::kSharingGranule) std::atomic<std::uint32_t> block_word_{0};    ///< the overview's block word

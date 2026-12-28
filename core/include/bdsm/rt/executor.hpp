@@ -120,6 +120,10 @@ struct JobCall {
   int participant = 0;           ///< 0 is the caller (the audio thread)
   int participants = 1;          ///< this job's cap, 1 .. max_participants()
   JobKind kind = JobKind::step;  ///< the job's kind; the job function checks it
+  /// Which group of cores with a cache of its own the participant is on, 0, 1, ... in the order of the cores;
+  /// 0 as well if the executor does not know. Only a hint for who should do what (list_job.hpp, "Two ends"):
+  /// it may be out of date, and no result may hang on it.
+  int core_group = 0;
 };
 
 /// A job function: nonblocking, as every job body is (5.8, 7.2); one instantiation per wait policy.

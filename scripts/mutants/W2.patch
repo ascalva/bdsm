@@ -1,6 +1,6 @@
 --- a/pools/include/bdsm/pools/block_pool.hpp
 +++ b/pools/include/bdsm/pools/block_pool.hpp
-@@ -1218,10 +1218,12 @@
+@@ -1225,10 +1225,12 @@
      // 5. The fence pairing (the overview): the word (release; a worker that acquires it sees the facts),
      //    a seq_cst fence, then the sleepers. Reading them before the store would let a worker that counts
      //    itself in between park on the old word, unwoken (D6b).
