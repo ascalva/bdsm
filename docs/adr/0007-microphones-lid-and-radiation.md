@@ -171,8 +171,10 @@ differences that can be heard:
 
 One thing does not fit into two curves. A diaphragm 26 mm wide averages over short waves, so that a published plot has
 it 17 dB down at 60° to the side at 16 kHz. For this the program needs the field at seven points of the diaphragm
-instead of one, which comes with free placement (M4b). Until then the large condenser is too bright from the side
-above 10 kHz.
+instead of one, which comes with free placement (M4b). Until then the large condenser is too bright for sound that
+arrives along its diaphragm. The averaging that is left out would take away 1 dB there at 4 kHz, 3 dB at 7 and 7 dB at
+10. (Corrected on 2026-12-27; it said "above 10 kHz" here. Between 2 and 10 kHz the side of the large condenser has been
+compared with published values for the cardioid only, and with the widest curve of three.)
 
 There are eight kinds, named by what they are instead of by brands.
 
@@ -676,6 +678,12 @@ moved microphone is heard at once is in section 13. The rest stays where it was:
 the other four microphones, the four states of the lid and the outputs of their own in M4, any angle of the lid in M4b.
 What follows is the plan as it was accepted on 2026-12-23.
 
+**Note, 2026-12-27.** The kinds of 2.3 are curves drawn through published plots. Once the full piano of M3 is in, they
+are to follow from the dimensions of real capsules instead: the diaphragm and its tension, the gap behind it, the holes
+and the chamber of the backplate, the rear opening, and the body. This gets a design of its own before any code, and it
+comes before the rest of what is listed here for M4. What has been solved for the air and the board stays as it is,
+because a kind enters only when the table of a microphone is built.
+
 At M3 nothing changes. The two microphones of today keep their pair of weights per mode (ADR-0004, question 4).
 
 At M4 the microphone stage and its FFT go into the core, together with the class of deferred work that section 8
@@ -1005,8 +1013,9 @@ A table holds the sound from the first arrival on. The way from the board to the
 filters, and it glides from place to place as section 5 has it. So the two tables of a fade are in step, and the
 treble does not thin out in between as it would if two sounds with different delays were mixed. What one hears of the
 way itself is the small bend of the pitch that a moving microphone really has. When the hand is faster than 0.6 m in a
-second, the delay fades instead of gliding. The sound leaves the filters 1.7 ms after the string at the earliest, where
-section 4 has 1.5.
+second, the delay fades instead of gliding. The first sample leaves the filters 1.5 ms after the string at the earliest,
+as section 4 has it. The front of the sound follows at 1.7 ms, because a table keeps eight samples free ahead of it for
+the ringing at the edges of its bands. What comes in these eight samples is a ten-thousandth of the sound's energy.
 
 The builder has threads of its own, which do not belong to the audio threads. A late table is a late change and never a
 gap in the sound. The builder reads some hundreds of megabytes for every table, so it should run on the Mac's
@@ -1135,28 +1144,41 @@ behind the live board of ADR-0012 and behind a larger one. Which points of the b
 shares, stands in the microphones' own file (`string.point`, `string.point_weight`). A board that has other points can
 therefore use the same two files.
 
-**How right it is.** Up to 2.4 kHz the finished filters have been held against the solution of the air itself, at nine
-places, for all strings, as an omni and as a cardioid. The errors are what the filters add of their own.
+**How right it is.** Where the air is solved, the finished filters of the Steinway B's board, with crown and steel, have
+been held against that solution itself, at every one of its frequencies, for all strings, at nine places, as an omni and
+as a cardioid. The errors are what the filters add of their own. The table has the middle one of these eighteen
+microphones.
 
-| | 50 to 80 Hz | 80 to 350 Hz | 350 to 1,000 Hz | 1 to 1.5 kHz | 1.5 to 2.1 kHz | 2.1 to 2.4 kHz |
-| --- | --- | --- | --- | --- | --- | --- |
-| The error, below the sound | 46 dB | 51 dB | 47 dB | 41 dB | 37 dB | 34 dB |
-| The level of one string at one pitch is off by, typically | 0.2 dB | 0.03 dB | 0.02 dB | 0.04 dB | 0.07 dB | 0.1 dB |
-| ... in one case of ten by more than | 5 dB | 0.3 dB | 0.1 dB | 0.15 dB | 0.25 dB | 0.4 dB |
+| | 50 to 80 Hz | 80 to 350 Hz | 350 to 1,000 Hz | 1 to 1.5 kHz | 1.5 to 2.1 kHz | 2.1 to 3.3 kHz | 3.3 to 4.2 kHz |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The error, below the sound | 50 dB | 53 dB | 48 dB | 44 dB | 39 dB | 38 dB | 34 dB |
+| The level of one string at one pitch is off by, typically | 0.1 dB | 0.02 dB | 0.02 dB | 0.03 dB | 0.06 dB | 0.07 dB | 0.1 dB |
+| ... in one case of ten by more than | 1 dB | 0.15 dB | 0.1 dB | 0.1 dB | 0.2 dB | 0.25 dB | 0.35 dB |
 
-(Below 80 Hz, under the lowest tone of the board, next to nothing sounds, and a small error weighs much.)
+(Below 80 Hz, under the lowest tone of the board, next to nothing sounds, and a small error weighs much.) While the hand
+moves the numbers are the same within 1.5 dB. From 4.2 kHz on the exact sound fades into that of the straight lines,
+which have it for themselves at 4.7.
+
+A tenth microphone stood right at the rim beside the treble strings, 20 cm up and 8 cm outside the board's edge. The
+program lets none come nearer to a wall. From so close by, a few thousand point sources are a coarser picture of the
+piano. The error lies 21 to 34 dB below the sound, and one string at one pitch is typically 0.2 to 0.4 dB off.
 
 Where the straight lines are used, the filters have been held against the same lines worked out in another way: over the
-11,826 points for which the board was computed, with all of its 8,016 modes, at ten places.
+11,824 points for which the board was computed, with all of its 8,006 modes, at ten places.
 
 | | 4.3 to 5.5 kHz | 5.5 to 7.3 kHz | 7.3 to 9 kHz | 9 to 11 kHz | 11 to 13 kHz |
 | --- | --- | --- | --- | --- | --- |
 | The error, below the sound | 25 dB | 25 dB | 22 dB | 20 dB | 17 dB |
 | The level of one string at one pitch is off by, typically | 0.3 dB | 0.3 dB | 0.4 dB | 0.5 dB | 0.7 dB |
-| ... in one case of ten by more than | 0.9 dB | 1.0 dB | 1.5 dB | 1.9 dB | 2.8 dB |
+| ... in one case of ten by more than | 0.9 dB | 1.0 dB | 1.4 dB | 1.8 dB | 2.9 dB |
 
-That is as good as for the plate (13.4). What lies between the two tables, how large the files are and how long a place
-takes is measured when the air has been solved to the end.
+That is as good as for the plate (13.4). While the hand moves the tables are rougher up there, as the plate's are: the
+error lies 16 to 18 dB below the sound up to 7.3 kHz and 9 to 11 dB up to 13, which puts a single partial typically 0.7
+to 2 dB off. As soon as the hand rests the better table fades in.
+
+**What it costs.** The Steinway B's two files take 625 MB for the board and 396 MB for the air with the lid open (the
+plate's 670 and 217). Once the air has been solved, the tool makes both in under four minutes. The program that makes
+the tables keeps 104 MB in memory (91 for the plate).
 
 ## Notes and sources
 
