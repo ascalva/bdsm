@@ -1,7 +1,9 @@
 // -- Assemblies / Small steps (implementation): how many of them a key's strike takes -----------------------
 // OBJECT:    substep_table.hpp's functions: a look into the generated tables, and from a table's sample rate
 //            to the one that is asked for.
-// INVARIANT: both ways to a K end in the same step, at_rate, so they treat a sample rate alike.
+// INVARIANT: both ways to a K end in the same step, at_rate, so they treat a sample rate alike; a piano is
+//            looked up under its own number, and one that the tables do not have never reaches them
+//            (place_of).
 // ENFORCED:  test: test_substep.cpp, tests/python/test_substep.py (substep_table.hpp says what for).
 // SEE:       substep_table.hpp (the rule); data/substep_table_data.cpp (the numbers).
 
@@ -9,9 +11,31 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 
 namespace bdsm {
+namespace {
+
+/// One piano's errors: a row of kSubstepTableKMax for each rate and key.
+using PianoErrors = float[kSubstepTableRates][kSubstepTableNotes][kSubstepTableKMax];
+/// One piano's K by pitch: a line of digits for each rate and key.
+using PianoSteps = char[kSubstepTableRates][kSubstepTableNotes][kSubstepTablePitches + 1];
+
+/// A piano's place in the tables. A number that is no piano has none and counts as the first one, as it does
+/// in the tables of strings: default_piano_spec reads both before anyone can refuse what it makes.
+std::size_t place_of(PianoModel model) noexcept {
+  const auto place = static_cast<std::size_t>(model);
+  return place < static_cast<std::size_t>(kPianoModels) ? place : 0;
+}
+
+/// The errors of a piano's keys.
+const PianoErrors& errors_of(PianoModel model) noexcept { return kSubstepTableErrorDb[place_of(model)]; }
+
+/// The K of a piano's keys by pitch.
+const PianoSteps& steps_of(PianoModel model) noexcept { return kSubstepsByPitch[place_of(model)]; }
+
+}  // namespace
 
 /// Compared one by one: four are quickly gone through.
 int substep_table_rate(double fs) noexcept {
@@ -21,12 +45,12 @@ int substep_table_rate(double fs) noexcept {
 }
 
 /// The table's own number, wherever there is one.
-double substep_error_db(int midi_note, double fs, int substeps) noexcept {
+double substep_error_db(int midi_note, double fs, int substeps, PianoModel model) noexcept {
   const int r = substep_table_rate(fs);
   const int n = midi_note - kSubstepTableFirstNote;
   if (r < 0 || n < 0 || n >= kSubstepTableNotes || substeps < 1 || substeps > kSubstepTableKMax)
     return std::numeric_limits<double>::quiet_NaN();
-  return static_cast<double>(kSubstepTableErrorDb[r][n][substeps - 1]);
+  return static_cast<double>(errors_of(model)[r][n][substeps - 1]);
 }
 
 namespace {
@@ -47,10 +71,10 @@ int at_rate(int k, int r, double fs, int k_max) noexcept {
   return static_cast<int>(std::clamp(steps, 1.0, static_cast<double>(k_max)));
 }
 
-/// The least K whose error is within the tolerance, at the table's rate r for its key n.
-int least_steps(int r, int n, double e_tol_db) noexcept {
+/// The least K whose error is within the tolerance, at the table's rate r for the piano's key n.
+int least_steps(const PianoErrors& errors, int r, int n, double e_tol_db) noexcept {
   for (int k = 1; k <= kSubstepTableKMax; ++k) {
-    const float e = kSubstepTableErrorDb[r][n][k - 1];
+    const float e = errors[r][n][k - 1];
     // Not measured. Nothing at all: the host rate. Only e(1): it lies below the generator's floor and yet
     // above this tolerance, and what would do is not known.
     if (std::isnan(e)) return k == 1 ? 1 : kSubstepTableKMax;
@@ -67,15 +91,15 @@ bool has_key(int midi_note) noexcept {
 }  // namespace
 
 /// From the stored errors.
-int substep_count(int midi_note, double fs, double e_tol_db, int k_max) noexcept {
+int substep_count(int midi_note, double fs, double e_tol_db, int k_max, PianoModel model) noexcept {
   if (!has_key(midi_note) || !(fs > 0.0)) return 1;
   const int r = nearest_rate(fs);
-  return at_rate(least_steps(r, midi_note - kSubstepTableFirstNote, e_tol_db), r, fs,
+  return at_rate(least_steps(errors_of(model), r, midi_note - kSubstepTableFirstNote, e_tol_db), r, fs,
                  std::clamp(k_max, 1, kSubstepTableKMax));
 }
 
 /// From the stored digits.
-int tuned_substep_count(int midi_note, double fs, double cents) noexcept {
+int tuned_substep_count(int midi_note, double fs, double cents, PianoModel model) noexcept {
   if (!has_key(midi_note) || !(fs > 0.0)) return 1;
   if (std::isnan(cents)) return kSubstepTableKMax;
   constexpr int kLast = kSubstepTablePitches - 1;
@@ -89,7 +113,7 @@ int tuned_substep_count(int midi_note, double fs, double cents) noexcept {
     from = std::max(from - 1, 0);
     to = std::min(to + 1, kLast);
   }
-  const char* digits = kSubstepsByPitch[nearest_rate(fs)][midi_note - kSubstepTableFirstNote];
+  const char* digits = steps_of(model)[nearest_rate(fs)][midi_note - kSubstepTableFirstNote];
   return at_rate(*std::max_element(digits + from, digits + to + 1) - '0', nearest_rate(fs), fs,
                  kSubstepTableKMax);
 }

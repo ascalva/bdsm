@@ -55,6 +55,7 @@
 #include "bdsm/assemblies/case_noise.hpp"
 #include "bdsm/assemblies/dampers.hpp"
 #include "bdsm/assemblies/high_band_tail.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/assemblies/string_key.hpp"
 #include "bdsm/assemblies/unison_table.hpp"
 #include "bdsm/config.hpp"
@@ -105,7 +106,10 @@ struct PianoSpec {
   /// The longest [s]: a minute, more than anyone waits for silence.
   static constexpr double kMaxSleepHoldS = 60.0;
 
-  double fs = 48000.0;       ///< the sample rate [Hz], every key's too
+  double fs = 48000.0;  ///< the sample rate [Hz], every key's too
+  /// The piano whose tables the keys are from. A tuning looks up there how many small steps a key's strike
+  /// takes with its strings tuned away (piano_tuning.hpp).
+  PianoModel model = PianoModel::grand_211;
   PianoKeySpec keys[kKeys];  ///< key i is MIDI note kLowestNote + i
   /// A pickup port on every string (StringKeySpec::pickup_position): the string's velocity where a test
   /// asks for it. Off: a string then has its hammer's and its damper's ports only, about a quarter less work.
@@ -189,9 +193,9 @@ struct PianoSpec {
 
 /// A piano of the engine's tables at sample rate fs: every key from default_bridge_key (strings, unison,
 /// hammer and its tilt) with set_unison's detunes and each string's own stiffness (unison_row), its damper
-/// from default_piano_damper, its sub-steps from the selection table (substep_count: 0 where one contact step
-/// per sample is accurate enough; measured on the grand of 211 cm); the board stand-in with its bridges from
-/// the keys' string lengths; everything else as the fields above default. Plan time.
+/// from default_piano_damper, its sub-steps from that piano's selection table (substep_count: 0 where one
+/// contact step per sample is accurate enough); the board stand-in with its bridges from the keys' string
+/// lengths; everything else as the fields above default. Plan time.
 [[nodiscard]] PianoSpec default_piano_spec(double fs, PianoModel model = PianoModel::grand_211) noexcept;
 
 /// Give key `key` `unison` strings (1 to StringKeySpec::kMaxUnison; another count is left to invalid_field)
@@ -215,15 +219,15 @@ void set_board_keys(PianoSpec& spec) noexcept;
 /// alike. A note below the keyboard leaves no damper. Everything else of spec.control stays. Plan time.
 void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 
-/// The first field of spec that has no meaning whatever the board, as a short name ("fs", "keys",
+/// The first field of spec that has no meaning whatever the board, as a short name ("fs", "model", "keys",
 /// "midi_note", "hammer_gap_m", "damper_strength", "own_partials_strength", "una_corda_felt_scale",
 /// "control", "dampers", "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa",
 /// "output_gain", "max_participants", "board_ranges", "board_participants", "board_ahead",
 /// "sleep_bound_dbfs", "sleep_hold_s"), or null; `key` (nullable) takes the key's index where the field is
-/// one of a key's, else -1. "dampers": a key whose damper no entry of control.damper_key names, or an entry
-/// naming a key present without a damper. What depends on the board or the sample type (a key's strings and
-/// hammer, its segment, the high band, the case) is Piano::invalid_field's to refuse, which asks this first.
-/// Plan time.
+/// one of a key's, else -1. "model": a number that is no PianoModel. "dampers": a key whose damper no entry
+/// of control.damper_key names, or an entry naming a key present without a damper. What depends on the board
+/// or the sample type (a key's strings and hammer, its segment, the high band, the case) is
+/// Piano::invalid_field's to refuse, which asks this first. Plan time.
 [[nodiscard]] const char* invalid_field(const PianoSpec& spec, int* key = nullptr) noexcept;
 
 }  // namespace bdsm
