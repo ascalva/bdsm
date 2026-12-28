@@ -660,6 +660,7 @@ TUNING = OptionalBlock(
         "octaves": Choice("heard", OCTAVES),
         "key_cents": NoteNumbers(-1200.0, 1200.0),
         "keep_strings": Boolean(False),
+        "as_it_sounds": Boolean(True),  # on a computed board only (_check_tuning)
     }
 )
 
@@ -855,12 +856,20 @@ def _check_computed_board(assembly: dict[str, Any], body: str) -> None:
 
 def _check_tuning(assembly: dict[str, Any], cfg: dict[str, Any]) -> None:
     """Refuses, by its name, a field that a tuning would leave without effect: a scale stands in
-    place of a temperament, a map says itself how high the keys are, and a tuning gives every string
-    its tension. Beside a scale or a map cfg keeps of the pitch of A4, the temperament and its tonic
-    only what the scene gives: the defaults are not the scale's."""
+    place of a temperament, a map says itself how high the keys are, a tuning gives every string its
+    tension, and how far a board pulls a key is known only of a computed one. Beside a scale or a
+    map cfg keeps of the pitch of A4, the temperament and its tonic only what the scene gives: the
+    defaults are not the scale's."""
     tuning = assembly.get("tuning")
     if tuning is None:
         return
+    if cfg["board"]["model"] == "standin":
+        if "as_it_sounds" in tuning:
+            _fail(
+                "$.assembly.tuning.as_it_sounds",
+                "only the board models 'full' and 'live' have it",
+            )
+        del cfg["tuning"]["as_it_sounds"]
     for source, unread in (
         ("scale", ("temperament",)),
         ("key_map", ("temperament", "a4_hz", "tonic")),

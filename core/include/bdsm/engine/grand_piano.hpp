@@ -2,24 +2,29 @@
 // -- Engine / GrandPiano: the whole piano, as a front end plays it ------------------------------------------
 // OBJECT:    GrandPiano, the instrument BDSM Piano is made for: the piano of 88 keys on one of two
 //            soundboards (assemblies/piano.hpp) behind the facade. It builds the piano for the host's sample
-//            rate, hands it the MIDI messages and the samples to play, shares its steps among an executor's
-//            threads, and mixes what the microphones hear of the board, of the board's high band and of the
-//            case, at levels that a host may move while it plays.
+//            rate and in its tuning, hands it the MIDI messages and the samples to play, shares its steps
+//            among an executor's threads, and mixes what the microphones hear of the board, of the board's
+//            high band and of the case, at levels that a host may move while it plays. It also lets another
+//            piano take the place of the one that plays: so a player hears another tuning.
 // INVARIANT: with every level at its default the output has the bits of Piano::process() on the same
 //            messages; it depends on absolute sample positions alone, never on the host's blocks or on the
-//            number of threads; a level glides and never jumps while the piano plays; the piano is built in
-//            prepare() only, and a prepare() at the rate it has, for the same board and for dampers as
-//            strong, keeps it; what the audio thread calls allocates nothing.
+//            number of threads; a level glides and never jumps while the piano plays; a prepare() at the
+//            rate it has, for the same board, the same tuning and dampers as strong, keeps the piano, and any
+//            other builds the one it is for; a piano that takes another one's place has from its first sample
+//            on the bits of one that prepare() built; what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_grand_piano.cpp ("GrandPiano: the piano's own samples", "... whatever the blocks",
 //            "... a level glides", "... kept at the same rate, built anew at another", "... built for the
 //            dampers it is to have", "... on a pool's threads", "... asleep it wakes nobody", "T5
 //            GrandPiano ..." for the allocations);
-//            test_grand_piano_live.cpp (the same on the live board, with a second group of threads); static:
+//            test_grand_piano_live.cpp (the same on the live board, with a second group of threads);
+//            test_grand_change.cpp (its tuning, and another piano while it plays); static:
 //            BDSM_NONBLOCKING, by -Wfunction-effects (an error in CI's builds); and at run time
 //            RealtimeSanitizer, in CI's rtsan jobs.
 // SEE:       engine.hpp (the facade: events, ticks, the block's threads); assemblies/piano.hpp (the
-//            instrument, its jobs and its sleep); piano_params.hpp (the parameters); stub_piano.hpp (a
-//            sine per key: the small instrument of the facade's and the pools' tests); ADR-0002's step A9.
+//            instrument, its jobs and its sleep); piano_params.hpp (the parameters);
+//            assemblies/piano_tuning.hpp (how a piano is tuned); change_over.hpp (how the audio thread and
+//            another one exchange an instrument); stub_piano.hpp (a sine per key: the small instrument of
+//            the facade's and the pools' tests); ADR-0002's step A9; ADR-0013 (tuning).
 //
 // The piano brings everything that makes it a piano. It decodes its own MIDI, keeps its own control ticks,
 // and knows what a pedal does to a damper. What is left for this file is to meet the host:
@@ -78,16 +83,16 @@
 //
 // Building. A prepare() at a new rate makes the piano anew: every string's modes, the coupling matrices, the
 // tables of the board and of the strings in blocks. That took 0.7 s at 44.1 to 96 kHz on an M2 Pro
-// (2026-12-26), on the thread that prepares. It is not done in the background: a render would have to wait
-// for it, a performance would lose its first notes, and the same events would no longer give the same
+// (2026-12-26), on the thread that prepares. A prepare() doesn't do it in the background: a render would have
+// to wait for it, a performance would lose its first notes, and the same events would no longer give the same
 // samples. The memory, 67 MB, is on the heap, held by the instrument and freed when the next one is built or
 // the instrument goes.
 //
-// On the simplified board the dampers' strength is built in. A string under its resting damper goes by the
-// partials that the two have together, which are found for one strength (PianoSpec::own_partials_strength).
-// Which one that is the front end says before it prepares (use_dampers): the project's. Under any other, as
-// when a player turns the parameter, the dampers are computed: the same sound to its last digits, for three
-// times the work at each such string.
+// The dampers' strength is built in, on either board. A string under its resting damper goes by the partials
+// that the two have together, which are found for one strength (PianoSpec::own_partials_strength). Which one
+// that is the front end says before it prepares (use_dampers): the project's. Under any other, as when a
+// player turns the parameter, the dampers are computed: the same sound to its last digits, for three times
+// the work at each such string.
 //
 // Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
 // test may give another description, such as a piano of a few keys, which costs a fraction.
@@ -95,7 +100,7 @@
 // The live soundboard (ADR-0012). Given the table of one (use_live_board), the next prepare() builds the same
 // strings, hammers and case on it: a board with every mode of the computed one below 10 kHz, 1,972 for the
 // Steinway B's, and for each key a few that stand for what lies above. It is the same instrument to the host,
-// with four differences.
+// with three differences.
 //
 // - *It takes a second group of threads* (engine.hpp, "The second group of threads"). How the board's modes
 //   will move is worked out some blocks of four samples ahead, kBlocksAhead, by kThreadsAhead workers, while
@@ -105,15 +110,37 @@
 //   thread, 12 to 18 on four with three ahead.
 // - *It has no high band of its own kind.* The network that the simplified board has above its modes is left
 //   out, and high_band_level_db with it.
-// - *Its dampers are computed.* On the simplified board a string under its resting damper goes by the
-//   partials that the two have together ("Building", above), which is a third of the work. But when a pedal
-//   goes down all those strings change over at once, in the very buffers in which the dampers move. So most
-//   buffers are cheaper and the longest is dearer, and it is the longest that has to be in time. On an M2
-//   Pro, four threads and three ahead, buffers of 128, a new pedal with a chord every 0.6 s (2026-12-26):
-//   nine buffers in ten took 59 % of their time or less instead of 75, and the longest 99 instead of 86; with
-//   the movable microphones 104 instead of 92, too late.
 //
-// It takes a second and a half to build and holds 99 MB, 286 with the movable microphones (below).
+// It takes two seconds to build and holds 104 MB, 297 with the movable microphones (below). Of these 0.6 s
+// and 33 MB are for the partials under the dampers.
+//
+// How near it comes to a buffer's end. The longest buffer has to be in time, too. Two things make long ones:
+//
+// - *A piece without the pedal.* Nearly every string has its damper on it then, and computing all of them is
+//   two thirds of the strings' work. So they go by their own partials ("Building", above).
+// - *A pedal that goes down.* All strings would have to change over from those to the free string's partials
+//   before their dampers move, a millisecond's work and more within a few milliseconds. So while a pedal is
+//   in use, and for a second after it, they stay with their computed dampers (cluster_blocks.hpp, "Dampers at
+//   rest").
+//
+// Whether that is right only a clock can tell, on a host's threads. Measured on an M2 Pro with the Steinway
+// B's board, four threads for the strings and three ahead of them, the movable microphones and buffers of 128
+// at 48 kHz (2026-12-27); in % of a buffer's time: the median, what 99 of 100 and 999 of 1,000 keep below,
+// the longest of 7,000 to 21,000, and the median of those in which a pedal goes down.
+//
+//                                              median    99  99.9  longest   pedal
+//   a dense piece without the pedal                63    71    77       99
+//      every damper computed                       77    84    91       98
+//   a sparse piece, every 2 s a new pedal          61    80    83       91      74
+//      no wait after a pedal                       60    74    90       98      91
+//      every damper computed                       62    82    86       91      75
+//   every 0.6 s a chord and a new pedal            61    80    91       95      72
+//      no wait after a pedal                       61    88    95      105      90
+//      every damper computed                       59    78    89       97      71
+//
+// With three threads for the strings instead of four, one buffer in forty to seventy was late in the last of
+// these pieces, whichever way the strings went; and one in nine without the pedal, with every damper
+// computed. So it takes four (kThreadsNeeded).
 //
 // The table is read in prepare() and no longer needed after it. Its microphones are its own, and so is how
 // loud it is there: the board computed for the Steinway B, with its crown and the strings' steel, is 3.8 LU
@@ -129,9 +156,13 @@
 //
 //   out_j[i] = g[i] ( G s_j[i] + m[i] side_j[i] )       s the desk's sum [Pa], with c p_c in it
 //
+// Four further outputs (engine.hpp) have the microphones before the mix, for a host that mixes by itself
+// (mic_rig.hpp): G times what goes there, and neither the output's gain nor the sidechain. With the built-in
+// microphones of either board they are silent.
+//
 // Where a new project has them, two of them close over the hammers, they hear the piano louder than the
-// board's own two. kMicsLevel takes that away: in T19's dense performance the piano is then 0.4 LU softer
-// than on the simplified board, in the sparse one 0.3 LU louder.
+// board's own two. kMicsLevel takes that away: in T19's dense performance the piano is then a third of an LU
+// softer than on the simplified board, in the sparse one as much louder.
 //
 // Where the microphones stand and what they are is the project's (set_mic_rig), and may change while notes
 // ring; threads of the front end then make the new filters (microphones()->work()). After each prepare() the
@@ -150,10 +181,53 @@
 //   began before the travel does would leave them half lifted for ever, so the bite is kept at least half the
 //   width away from either end.
 //
-// Not yet here: a change of the board while notes ring (ADR-0012 8, ADR-0014 4.3): now it ends them.
+// Which tuning. Without one the strings have the tensions of their tables: equal temperament at 440 Hz. With
+// one (use_tuning) every string is brought to its pitch before the piano is built (piano_tuning.hpp), so a
+// tuned piano is built, played and put to sleep like any other. The tuning belongs to the project, like the
+// places of the microphones. It is no parameter: nothing lies between two scales.
+//
+// Either way that is the pitch of the strings with both ends held. The bridge moves, and pulls each key
+// aside: on the board computed for the Steinway B by 0.5 cent on the median key and by up to 3.4 in the top
+// octave, where all are flat. A tuner listens to the sound. So on the live board the strings are set as far
+// to the other side (bridge_pull.hpp), whatever the tuning, and each key sounds at its pitch. On the
+// simplified board, whose pulls are as large, they are left where they are.
+//
+// Another piano while it plays. A tuning is in every mode of every string, so another tuning takes another
+// piano. A thread of the front end makes it beside the one that plays, and then the two change places
+// (change_over.hpp has the agreement between the two threads):
+//
+//   the front end's thread                        the audio thread
+//   order(): what the piano was made from,        plays
+//     but with the new tuning
+//   make(): 0.8 s, on the live board two; the
+//     piano is then at rest in its blocks
+//   ask_for() the change                          at its next control tick the sound begins to fade
+//   waits until has_left()                        30 ms later it leaves the piano, and plays silence
+//   change(): microphones and workers let go of
+//     the old piano; the new one gets the
+//     parameters, the microphones, the workers
+//   drops the old one, 70 to 100 MB               at the first control tick of its next block it takes the
+//                                                 new one up, with the pedals and the messages that waited
+//
+// What rang is gone then, and what is struck afterwards has the new tuning. From that tick on the output has
+// the bits of a piano that was prepared with the tuning, for it is the same piano: made by the same function
+// from the same order, at rest at its sample 0. The levels and the sidechain go on through all of it.
+//
+// Why the new one waits for the next block. The facade opens a block on the executors where there are jobs,
+// at the block's start, and while the audio thread has no piano there are none. Without an open block the
+// executors refuse the jobs, and the piano would do all its work on one thread, too slowly on the live board.
+//
+// A prepare() in between ends the change: the piano that is there is built or kept as always, and whoever
+// wanted another one asks again. Where no blocks come, since the host has stopped or keeps the plug-in from
+// playing, the front end does the audio thread's part as well (change_now). It must only be sure that none
+// begins meanwhile.
+//
+// Not yet here: another board or other dampers in the same way (ADR-0012 8, ADR-0014 4.3), which end the
+// notes at a prepare() now; a tuning that moves under notes that ring (ADR-0013 6).
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <utility>
@@ -161,9 +235,11 @@
 #include "bdsm/assemblies/live_ahead.hpp"
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/control/control_spec.hpp"
 #include "bdsm/control/curves.hpp"
+#include "bdsm/engine/change_over.hpp"
 #include "bdsm/engine/engine.hpp"
 #include "bdsm/engine/grand_microphones.hpp"
 #include "bdsm/engine/mic_rig.hpp"
@@ -192,9 +268,9 @@ class GrandPiano final : public Engine {
   static constexpr int kMostThreadsAhead = 7;
   /// How many blocks of four samples ahead they are: what three workers need (with four, one would do).
   static constexpr int kBlocksAhead = 2;
-  /// The first group's threads with which a piano on the live board still keeps up (the overview): it takes
-  /// 58 to 67 % of a buffer's time on four, 73 on three, and on two it would take more than there is.
-  static constexpr int kThreadsNeeded = 3;
+  /// The first group's threads with which a piano on the live board keeps up whatever is played (the
+  /// overview, "How near it comes to a buffer's end"). On three some buffers are late at every new pedal.
+  static constexpr int kThreadsNeeded = 4;
   /// The live board's level over the simplified one's, a factor on the pressure (the overview): 3.3 dB.
   static constexpr double kLiveLevel = 1.47;
   /// The same for the movable microphones as a new project has them (the overview): 7.6 dB less.
@@ -204,11 +280,54 @@ class GrandPiano final : public Engine {
   /// that.
   static constexpr double kMicsCloserDb = 44.0;
 
+  /// What a piano is made from: two orders that are alike make the same piano, bit for bit. A plain value of
+  /// 2 KB. The files' bytes are the front end's.
+  struct Order {
+    SpecOf spec_of = nullptr;              ///< describes the piano
+    double fs = 0.0;                       ///< for this sample rate [Hz]
+    int threads = 0;                       ///< the most that may share its jobs; 0: it has none
+    double dampers = 1.0;                  ///< use_dampers()'s strength, as on_param() would give it
+    std::span<const std::byte> board;      ///< the live board's table; empty: the simplified board
+    std::span<const std::byte> mic_board;  ///< the movable microphones' files, the board's; empty: none
+    std::span<const std::byte> mic_air;    ///< and the air's
+    std::uint32_t ground = 0;  ///< counts the changes of these three: the same bytes may be another file
+    bool tuned = false;        ///< it is tuned as the next one says; else as its tables have it
+    PianoTuning tuning;        ///< -
+  };
+  /// A piano that has been made, and the memory it stands on. One thread at a time; the front end's may keep
+  /// it, look whether it is ready() and drop() it.
+  struct Made {
+    /// None yet.
+    Made() noexcept = default;
+    Made(const Made&) = delete;
+    Made& operator=(const Made&) = delete;
+    /// There is a piano, and it can play.
+    [[nodiscard]] bool ready() const noexcept {
+      return live != nullptr ? live->ready() : simple != nullptr && simple->ready();
+    }
+    /// The piano goes, and then its memory.
+    void drop() noexcept { live.reset(), simple.reset(), arena.reset(); }
+    /// This one for that one.
+    void swap(Made& other) noexcept;
+
+    Order order;              ///< what it was made from
+    ControlParams touch;      ///< the touch, the dampers' times and the sostenuto that it begins with
+    double full_scale = 0.0;  ///< full scale per pascal at its microphones
+    // The piano stands on the arena, so it is declared after it and goes first. Its destructor waits until no
+    // worker is inside a job of it. At most one of the two is there.
+    std::unique_ptr<HeapArena> arena;         ///< the memory
+    std::unique_ptr<Piano<sample_t>> simple;  ///< the piano on the simplified board, or null
+    std::unique_ptr<LivePiano> live;          ///< the piano on the live one, or null
+  };
+
   /// No piano yet, the parameters at their defaults, no executor. `spec_of` describes the piano that
   /// prepare() builds; of its description the gains, the bound of its sleep and the number of threads are
   /// set here (the overview).
-  explicit GrandPiano(SpecOf spec_of = &standard_piano) noexcept
-      : Engine(piano::kParams), spec_of_(spec_of) {}
+  explicit GrandPiano(SpecOf spec_of = &standard_piano) noexcept : Engine(piano::kParams) {
+    next_.spec_of = spec_of;
+  }
+
+  // -- What the next prepare() builds -----------------------------------------------------------------------
 
   /// Off the audio thread, before a prepare(): from that one on the piano stands on the live soundboard whose
   /// table is in `file`, the bytes of a table's file (tables/mode_table.hpp); on the simplified one again if
@@ -226,6 +345,13 @@ class GrandPiano final : public Engine {
   /// piano has and nothing that one hears: how strong the dampers are the parameter says (the overview's
   /// "Building"). If the piano there is was built for another strength, that prepare() builds it anew.
   void use_dampers(float strength_scale) noexcept;
+  /// Off the audio thread, before a prepare(): from that one on the piano is tuned like this; null: as its
+  /// tables have it, which is so at first. A tuning that tune_piano() refuses for this piano makes that
+  /// prepare() refuse (invalid_argument).
+  void use_tuning(const PianoTuning* tuning) noexcept;
+
+  // -- The microphones' places ------------------------------------------------------------------------------
+
   /// Where the microphones stand and what they are, from now on and through every later prepare(). Off the
   /// audio thread, one thread at a time, and not during a prepare(). If there are microphones, tell those who
   /// call their work().
@@ -235,12 +361,53 @@ class GrandPiano final : public Engine {
   /// The microphones that hear the piano, for the front end's helpers and its picture; null where there are
   /// none. Another object, or none, after each prepare(): no helper may be in it meanwhile.
   [[nodiscard]] GrandMicrophones* microphones() noexcept { return mics_.get(); }
+
+  // -- Another piano while it plays (the overview) ----------------------------------------------------------
+  //
+  // For a thread of the front end, one at a time, and never while a prepare() or a use_...() may run; only
+  // make() may.
+
+  /// What the piano there is was made from, but tuned like this; null: as its tables have it.
+  [[nodiscard]] Order order(const PianoTuning* tuning) const noexcept;
+  /// Makes the piano of an order: `made` drops the one it has first. All that can be done before its first
+  /// sample is done then (Piano::enter_blocks), so that the audio thread's first block with it is no longer
+  /// than the next ones. It touches no engine, so it may run while one plays and while one is prepared; the
+  /// bytes of the live board's table must stay until it returns. Refuses as a prepare() would, and `made` is
+  /// then not ready(). On an ordinary thread, for which 512 KB of stack are enough.
+  static Status make(const Order& order, Made& made) noexcept;
+  /// The audio thread is to leave its piano, since this one shall take its place: ok, and has_left() will
+  /// tell. invalid_argument for one that was made by another order than the present one's, but for the
+  /// tuning; not_ready before a prepare(), and while a change is under way.
+  Status ask_for(const Made& made) noexcept;
+  /// The audio thread has left it. Never, if a prepare() has come in between.
+  [[nodiscard]] bool has_left() const noexcept { return change_.has_left(); }
+  /// A piano has been asked for, and its change() is still to come. A prepare() ends that.
+  [[nodiscard]] bool is_asked() const noexcept { return change_.asked() || change_.has_left(); }
+  /// Once the audio thread has left: `made` takes the piano's place, and the old one is in `made`. The next
+  /// prepare() is then for this tuning. Some milliseconds. Refused, changing nothing: not_ready before
+  /// has_left(), invalid_argument as ask_for() has it. Any other status is a binding's
+  /// that failed (bind_executor): the new one plays, but on too few threads.
+  Status change(Made& made) noexcept;
+  /// ask_for() and change() in one, whatever has been asked for before, for a front end that knows that no
+  /// process() runs nor will begin until it returns; also where the last piano has not been taken up yet.
+  /// Refused, changing nothing: not_ready before a prepare(), invalid_argument as ask_for() has it. Any other
+  /// status is as change() has it.
+  Status change_now(Made& made) noexcept;
+  /// The piano there is has this tuning, number by number; null: that of its tables.
+  [[nodiscard]] bool has_tuning(const PianoTuning* tuning) const noexcept;
+
+  // -- What there is, and its threads -----------------------------------------------------------------------
+
   /// The piano there is stands on a live board.
-  [[nodiscard]] bool on_live_board() const noexcept { return live_ != nullptr; }
+  [[nodiscard]] bool on_live_board() const noexcept { return piano_.live != nullptr; }
   /// kThreadsAhead for a piano on the live board, 0 for one on the simplified one.
-  [[nodiscard]] int threads_ahead() const noexcept override { return table_.empty() ? 0 : kThreadsAhead; }
+  [[nodiscard]] int threads_ahead() const noexcept override {
+    return next_.board.empty() ? 0 : kThreadsAhead;
+  }
   /// kThreadsNeeded for a piano on the live board; on the simplified one a thread alone keeps up.
-  [[nodiscard]] int threads_needed() const noexcept override { return table_.empty() ? 1 : kThreadsNeeded; }
+  [[nodiscard]] int threads_needed() const noexcept override {
+    return next_.board.empty() ? 1 : kThreadsNeeded;
+  }
 
   /// Off the audio thread, right after prepare(rate, max_block, &executor): the piano's steps are shared
   /// among that executor's threads from the next process() on, waiting as Wait says. Refused, nothing
@@ -250,25 +417,33 @@ class GrandPiano final : public Engine {
   Status bind_executor(rt::Executor& threads) noexcept {
     if (!has_piano() || executor() == nullptr) return Status::not_ready;
     if (&threads != executor()) return Status::invalid_argument;
-    return with_piano([&](auto& piano) { return piano.template bind_executor<Wait>(threads); });
+    const Status s = with_piano([&](auto& piano) { return piano.template bind_executor<Wait>(threads); });
+    bind_again_ = s == Status::ok ? &GrandPiano::bind_executor<Wait> : nullptr;
+    return s;
   }
   /// The same for the second group's executor, prepare()'s `ahead`: the live board's passes go to its
   /// workers. not_ready also for a piano on the simplified board, which has none.
   template <rt::WaitPolicy Wait>
   Status bind_ahead(rt::Executor& threads) noexcept {
-    if (live_ == nullptr || ahead() == nullptr) return Status::not_ready;
+    if (piano_.live == nullptr || ahead() == nullptr) return Status::not_ready;
     if (&threads != ahead()) return Status::invalid_argument;
-    const Status s = live_->bind_board_executor<Wait>(threads);
+    const Status s = piano_.live->bind_board_executor<Wait>(threads);
     ahead_bound_ = s == Status::ok;
+    bind_ahead_again_ = ahead_bound_ ? &GrandPiano::bind_ahead<Wait> : nullptr;
     if (ahead_bound_ && mics_ != nullptr) return mics_->share_threads();
     return s;
   }
 
   /// The piano it plays, for tests and reports; null before the first prepare() that built one, and while it
-  /// plays the one on the live board.
-  [[nodiscard]] const Piano<sample_t>* piano() const noexcept { return piano_.get(); }
+  /// plays the one on the live board. Another one after a prepare() that built one, or a change().
+  [[nodiscard]] const Piano<sample_t>* piano() const noexcept { return piano_.simple.get(); }
   /// That one; null where there is none.
-  [[nodiscard]] const LivePiano* live_piano() const noexcept { return live_.get(); }
+  [[nodiscard]] const LivePiano* live_piano() const noexcept { return piano_.live.get(); }
+
+  /// On the audio thread, between two calls of process(): what each partial of key `key` (0 for A0) holds
+  /// [J], as Piano::partial_energies() has it, for a picture. While there is no piano, or while it sleeps, 0
+  /// and nothing but zeros.
+  int partial_energies(int key, std::span<double> to) const noexcept BDSM_NONBLOCKING;
 
   /// default_piano_spec() of the grand of 211 cm: what BDSM Piano plays.
   static PianoSpec standard_piano(double fs) noexcept;
@@ -277,11 +452,13 @@ class GrandPiano final : public Engine {
   /// The piano for this rate: the one that it has, if it fits, or a new one; at rest at sample 0, without an
   /// executor. As Piano::init and Piano::required_bytes refuse; out_of_memory if there is none.
   Status on_prepare(double sample_rate_hz, int max_block) noexcept override;
-  /// Everything at rest at sample 0, and every level where its parameter wants it.
+  /// Everything at rest at sample 0, and every level where its parameter wants it. A change to another piano
+  /// goes on; what has waited for that one is forgotten.
   void on_reset() noexcept BDSM_NONBLOCKING override;
-  /// A message for the piano, which acts on it at its present sample.
+  /// A message for the piano, which acts on it at its present sample; while another one is to come, for that.
   void on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING override;
-  /// A level begins to move to where its parameter wants it; anything else is the piano's, from now on.
+  /// A level begins to move to where its parameter wants it; anything else is the piano's, from now on, or
+  /// the next one's.
   void on_param(int index, float value) noexcept BDSM_NONBLOCKING override;
   /// The next n samples of the piano, at most a sub-block, mixed into both channels (the overview's "The
   /// mix"). in_l, in_r: the sidechain, or null.
@@ -292,13 +469,14 @@ class GrandPiano final : public Engine {
   /// All of them, or one while the piano sleeps and nothing waits for it (the overview's "Threads").
   [[nodiscard]] int on_block_participants(int cap) noexcept BDSM_NONBLOCKING override;
   /// The live board's passes go to the second executor's threads.
-  [[nodiscard]] bool has_work_ahead() const noexcept BDSM_NONBLOCKING override { return ahead_bound_; }
+  [[nodiscard]] bool has_work_ahead() const noexcept BDSM_NONBLOCKING override {
+    return may_ask() && ahead_bound_;
+  }
   /// All of them, or none of its workers while the piano sleeps and its microphones have rung out.
   [[nodiscard]] int on_block_participants_ahead(int cap) noexcept BDSM_NONBLOCKING override;
-  /// The microphones' tick (GrandMicrophones::tick).
-  void on_control_tick() noexcept BDSM_NONBLOCKING override {
-    if (mics_ != nullptr) mics_->tick();
-  }
+  /// The audio thread's part in a change to another piano; then the microphones' tick
+  /// (GrandMicrophones::tick).
+  void on_control_tick() noexcept BDSM_NONBLOCKING override;
 
  private:
   /// A linear factor on its way to where a parameter wants it.
@@ -318,28 +496,58 @@ class GrandPiano final : public Engine {
     std::array<Row, 2> knocks{};                     ///< from the case
   };
 
-  /// Lets go of the last piano and builds one for this rate, with a job path for `threads` participants (0:
-  /// none). What a failure leaves behind is not ready(): on_prepare() throws it away.
-  Status build(double sample_rate_hz, int threads) noexcept;
-  /// The piano of `spec` and `strings` on the live board of table_, in arena_.
-  Status build_live(PianoSpec& spec, const PianoStringTable& strings) noexcept;
+  /// make(), and the order's movable microphones as well, if it has any: set up as `rig` says, into `mics`.
+  /// Both null: without them, for a piano that others are going to hear.
+  static Status make(const Order& order, Made& made, const MicRig* rig,
+                     std::unique_ptr<GrandMicrophones>* mics) noexcept;
+  /// Its part for a live board: the piano of `spec`, whose gains are set already, and whose strings are still
+  /// tuned each for itself.
+  static Status make_live(PianoSpec& spec, Made& made, const MicRig* rig,
+                          std::unique_ptr<GrandMicrophones>* mics) noexcept;
+  /// The piano of an order is heard by movable microphones.
+  [[nodiscard]] static bool with_microphones(const Order& o) noexcept {
+    return !o.board.empty() && !o.mic_board.empty();
+  }
+  /// Two orders make the same piano, but perhaps for the tuning.
+  [[nodiscard]] static bool alike(const Order& a, const Order& b) noexcept;
+  /// `made` can play what `wanted` asks for.
+  [[nodiscard]] static bool serves(const Made& made, const Order& wanted) noexcept;
+  /// The microphones and the executors' workers let go of the piano.
+  void let_go() noexcept;
+
   /// One of the two is there.
   [[nodiscard]] bool has_piano() const noexcept BDSM_NONBLOCKING {
-    return piano_ != nullptr || live_ != nullptr;
+    return piano_.simple != nullptr || piano_.live != nullptr;
   }
   /// f(the piano), whichever of the two there is; there is one.
   template <class F>
   auto with_piano(F&& f) noexcept {
-    return live_ != nullptr ? std::forward<F>(f)(*live_) : std::forward<F>(f)(*piano_);
+    return piano_.live != nullptr ? std::forward<F>(f)(*piano_.live) : std::forward<F>(f)(*piano_.simple);
   }
   /// The same, to look at only.
   template <class F>
   auto with_piano(F&& f) const noexcept {
-    return live_ != nullptr ? std::forward<F>(f)(std::as_const(*live_))
-                            : std::forward<F>(f)(std::as_const(*piano_));
+    return piano_.live != nullptr ? std::forward<F>(f)(std::as_const(*piano_.live))
+                                  : std::forward<F>(f)(std::as_const(*piano_.simple));
   }
+  /// The audio thread may look at the piano: it has it, or there is a new one that it may take up.
+  [[nodiscard]] bool may_ask() const noexcept BDSM_NONBLOCKING {
+    return !change_.gone() || change_.is_back();
+  }
+  /// The audio thread lets go of its piano: silence from here on, and what the next one has to know of it is
+  /// kept.
+  void leave() noexcept BDSM_NONBLOCKING;
+  /// It may take up the new one, which is there: a block has been opened for its jobs, or it has none.
+  [[nodiscard]] bool may_take_up() const noexcept BDSM_NONBLOCKING;
+  /// It plays the new one, which hears what has waited for it.
+  void take_up() noexcept BDSM_NONBLOCKING;
+
+  /// The level that a parameter sets; null: it sets none.
+  Level* level_of(int index) noexcept BDSM_NONBLOCKING;
   /// Every level at its target, without a glide.
   void settle_levels() noexcept BDSM_NONBLOCKING;
+  /// A parameter that sets no level, to the piano or to its microphones.
+  void give(int index, float value) noexcept BDSM_NONBLOCKING;
   /// Entry `entry` of the microphones' (piano_params.hpp), counted from the first one's level.
   void set_microphone(int entry, double v) noexcept BDSM_NONBLOCKING;
   /// The half pedal as the two parameters ask, kept inside the pedal's travel (the overview), to the piano.
@@ -349,10 +557,10 @@ class GrandPiano final : public Engine {
   /// The same with the movable microphones in the place of the board's stems (the overview).
   void mix_microphones(const float* in_l, const float* in_r, float* out_l, float* out_r,
                        int n) noexcept BDSM_NONBLOCKING;
-  /// The next prepare() builds a piano with movable microphones.
-  [[nodiscard]] bool wants_microphones() const noexcept { return !table_.empty() && !mic_board_.empty(); }
 
-  SpecOf spec_of_;           ///< what to build
+  /// A parameter as the facade gave it, by its place in the table.
+  using Values = std::array<float, piano::param::count>;
+
   Level gain_;               ///< output_gain_db, as a factor: g
   Level high_band_;          ///< high_band_level_db: h
   Level knocks_;             ///< case_noise_level_db: c
@@ -364,19 +572,23 @@ class GrandPiano final : public Engine {
   double full_scale_ = 0.0;  ///< full scale per pascal at the microphones, the board's level in it: G
   Stems stems_;              ///< the present stretch's
 
-  std::span<const std::byte> table_;                ///< use_live_board()'s file; empty: the simplified board
-  std::span<const std::byte> mic_board_, mic_air_;  ///< use_microphones()'s files; empty: none
-  MicRig rig_ = usual_rig();                        ///< where they stand, and what they are
-  double dampers_ = 1.0;      ///< use_dampers()'s strength, as on_param() would give it to the piano
-  bool other_board_ = false;  ///< another board than the present piano's, or other microphones
+  Order next_;                ///< what the next prepare() builds, but for what that one says itself
+  MicRig rig_ = usual_rig();  ///< where the movable microphones stand, and what they are
   bool new_block_ = false;    ///< the microphones have not been told of this block yet
   bool ahead_bound_ = false;  ///< the live board's passes are bound to ahead()
 
-  // The piano stands on the arena, so it is declared after it and goes first. Its destructor waits until no
-  // worker is inside a job of it. At most one of the two is there.
-  std::unique_ptr<HeapArena> arena_;        ///< the piano's memory
-  std::unique_ptr<Piano<sample_t>> piano_;  ///< the piano on the simplified board; null: none was built
-  std::unique_ptr<LivePiano> live_;         ///< the piano on the live one; null likewise
+  // For a change to another piano:
+  ChangeOver change_;         ///< whose the piano is, and what waits for the next one
+  Values given_{};            ///< every parameter as it is now
+  Values left_with_{};        ///< and as it was when the audio thread left the old piano
+  std::uint64_t blocks_ = 0;  ///< blocks that the facade had opened by then, and been refused
+  /// How to bind a new piano to the same threads: bind_executor() and bind_ahead() with the waiting that they
+  /// were called with; null: the piano is not bound.
+  using Bind = Status (GrandPiano::*)(rt::Executor&) noexcept;
+  Bind bind_again_ = nullptr;        ///< to executor()
+  Bind bind_ahead_again_ = nullptr;  ///< to ahead()
+
+  Made piano_;                              ///< the piano there is
   std::unique_ptr<GrandMicrophones> mics_;  ///< its movable microphones, which let go of it first; or null
 };
 

@@ -191,11 +191,22 @@ TEST_CASE("BDSM Piano: the identity placeholders are pinned", "[plugin][B30]") {
   CHECK(make_piano()->getName() == "BDSM Piano");
 }
 
-TEST_CASE("BDSM Piano: stereo output and an optional stereo sidechain, disabled by default",
+// Claim: the main stereo output is on; the four that have the microphones by themselves, named by the
+// channels that a host counts them as, and the sidechain are declared and off, until a host switches them on.
+// Each is stereo or off, whatever the others are, and the main output can't be switched off.
+TEST_CASE("BDSM Piano: five stereo outputs and a stereo sidechain, all but the first off by default",
           "[plugin][B28]") {
   const auto proc = make_piano();
-  REQUIRE(proc->getBusCount(false) == 1);
+  constexpr std::array<const char*, 5> kOutputs{"Output", "Output 3-4", "Output 5-6", "Output 7-8",
+                                                "Output 9-10"};
+  REQUIRE(proc->getBusCount(false) == static_cast<int>(kOutputs.size()));
   REQUIRE(proc->getBusCount(true) == 1);
+  for (std::size_t o = 0; o < kOutputs.size(); ++o) {
+    const juce::AudioProcessor::Bus& bus = *proc->getBus(false, static_cast<int>(o));
+    CHECK(bus.getName() == kOutputs[o]);
+    CHECK(bus.isEnabled() == (o == 0));
+    CHECK(bus.getDefaultLayout() == juce::AudioChannelSet::stereo());
+  }
   CHECK(proc->getChannelLayoutOfBus(false, 0) == juce::AudioChannelSet::stereo());
   CHECK(proc->getBus(true, 0)->getName() == "Sidechain");
   CHECK_FALSE(proc->getBus(true, 0)->isEnabled());
@@ -205,8 +216,18 @@ TEST_CASE("BDSM Piano: stereo output and an optional stereo sidechain, disabled 
 
   juce::AudioProcessor::BusesLayout layout;
   layout.outputBuses.add(juce::AudioChannelSet::stereo());
+  layout.outputBuses.insertMultiple(1, juce::AudioChannelSet::disabled(), 4);
   layout.inputBuses.add(juce::AudioChannelSet::disabled());
   CHECK(proc->checkBusesLayoutSupported(layout));
+  for (int some = 0; some < 16; ++some) {  // any of the further four on
+    for (int o = 0; o < 4; ++o)
+      layout.outputBuses.getReference(1 + o) =
+          (some >> o) % 2 == 1 ? juce::AudioChannelSet::stereo() : juce::AudioChannelSet::disabled();
+    CHECK(proc->checkBusesLayoutSupported(layout));
+  }
+  layout.outputBuses.getReference(3) = juce::AudioChannelSet::mono();
+  CHECK_FALSE(proc->checkBusesLayoutSupported(layout));
+  layout.outputBuses.getReference(3) = juce::AudioChannelSet::stereo();
   layout.inputBuses.getReference(0) = juce::AudioChannelSet::stereo();
   CHECK(proc->checkBusesLayoutSupported(layout));
   layout.inputBuses.getReference(0) = juce::AudioChannelSet::mono();
@@ -219,6 +240,9 @@ TEST_CASE("BDSM Piano: stereo output and an optional stereo sidechain, disabled 
 
   CHECK(proc->getBus(true, 0)->enable(true));
   CHECK(proc->getTotalNumInputChannels() == 2);
+  CHECK(proc->getBus(false, 3)->enable(true));
+  CHECK(proc->getTotalNumOutputChannels() == 4);
+  CHECK(proc->getChannelIndexInProcessBlockBuffer(false, 3, 0) == 2);  // behind the main one's two
 
   // JUCE's VST3 wrapper declares input bus 0 kMain unless these extensions say the plugin
   // has no main input: the sidechain must reach VST3 hosts as kAux.

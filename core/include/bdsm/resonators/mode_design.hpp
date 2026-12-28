@@ -281,6 +281,18 @@ struct Mobility {
 /// Y_d at freq_hz [Hz] for the update with coefficients c at fs (Mobility). Test: "an element in a bank
 /// has the designed discrete mobility, measured in time" (a driven bank against it, to 1e-9).
 Mobility discrete_mobility(const ModeCoeffs& c, double fs, double freq_hz) noexcept;
+/// The point z = exp(i 2 pi f T) at which a mobility is looked at, as z - 1 and z + 1: near z = 1 or z = -1
+/// one of them is small, and z itself would have lost it. For whoever asks many modes at one frequency: it
+/// takes less than half as long as finding the point anew for each of them.
+struct UnitCirclePoint {
+  double re_minus_one = 0.0;  ///< the real part of z - 1
+  double re_plus_one = 2.0;   ///< the real part of z + 1
+  double im = 0.0;            ///< the imaginary part of both
+};
+/// That point for freq_hz [Hz] at fs [Hz].
+UnitCirclePoint unit_circle_point(double fs, double freq_hz) noexcept;
+/// Y_d there, bit for bit as from the frequency.
+Mobility discrete_mobility(const ModeCoeffs& c, double fs, const UnitCirclePoint& z) noexcept;
 
 /// Discrete poles of the delta-form update with these coefficients (for tests):
 /// the roots of z^2 + a1 z + a2.

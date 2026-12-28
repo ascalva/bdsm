@@ -2151,6 +2151,50 @@ TEST_CASE("worker pool: the rules go by the host's block", "[worker_pool][tsan]"
   }
 }
 
+// Claim: used() is the time since the host's block began, as a share of what the block plays; and 0 where
+// nobody waits for the block: in a render, also in one that the host has turned to without a prepare, in a
+// test mode, and in a block of no length. Method: the counter read before and after each of the two calls.
+TEST_CASE("worker pool: how much of a block's time is gone", "[worker_pool]") {
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no clock");
+  const auto now = [] { return static_cast<double>(bdsm::pools::counter_now()); };
+  Instance<> x;
+  x.settings = threads(1);
+  x.prepare(512);
+  for (const int n : {32, 512}) {
+    const double period = n / kFs * bdsm::pools::counter_info().hz;
+    for (const double part : {0.0, 0.5, 2.0}) {
+      const double before = now();
+      x.pool.begin_block(n, false);
+      const double begun = now();
+      bdsmtest::rt_pool::busy_counter(part * n / kFs, bdsm::pools::counter_info().hz);
+      const double asked = now();
+      const double used = x.pool.used();
+      const double after = now();
+      x.pool.end_block();
+      CHECK(used >= 0.999 * (asked - begun) / period);
+      CHECK(used <= 1.001 * (after - before) / period);
+      CHECK(used >= 0.99 * part);
+    }
+  }
+  const auto used_in = [&x](int n, bool offline_now) {
+    x.pool.begin_block(n, offline_now);
+    bdsmtest::rt_pool::busy_counter(1e-3, bdsm::pools::counter_info().hz);
+    const double used = x.pool.used();
+    x.pool.end_block();
+    return used;
+  };
+  CHECK(used_in(512, false) > 0.0);
+  CHECK(used_in(512, true) == 0.0);
+  CHECK(used_in(0, false) == 0.0);
+  x.offline = true;
+  x.prepare(512);
+  CHECK(used_in(512, true) == 0.0);
+  x.offline = false;
+  x.settings = test_mode(Test::realtime_normal, 1);
+  x.prepare(512);
+  CHECK(used_in(512, false) == 0.0);
+}
+
 // Claim: a prepare starts both rules afresh: neither the hold after a stall nor a lowered cap outlives it.
 // Method: each brought about, then a prepare, a matched caller and a block.
 TEST_CASE("worker pool: a prepare ends a hold and a lowered cap", "[worker_pool][realtime][tsan]") {

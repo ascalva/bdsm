@@ -1,13 +1,15 @@
 // -- Plugin / BDSM Piano: what it says of itself, and where JUCE begins -------------------------------------
-// OBJECT:    piano_plugin.hpp's functions: what the plug-in is, which soundboard its piano stands on, and the
-//            microphones that hear it.
+// OBJECT:    piano_plugin.hpp's functions: what the plug-in is, which soundboard its piano stands on, how its
+//            strings are tuned, and the microphones that hear it.
 // INVARIANT: piano_plugin.hpp's; the engine is never left with a table or a file that is no longer there.
 // ENFORCED:  test: as piano_plugin.hpp says.
 // SEE:       engine_processor.hpp (PluginInfo; Processor); thread_settings.hpp (the environment's variables).
 
 #include "piano_plugin.hpp"
 
+#include <cstddef>
 #include <limits>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
@@ -32,18 +34,32 @@ const PluginInfo& info() noexcept {
   // and costs nothing: no host needs to cut it off. A sine of the stub's is over 50 ms after its release.
   constexpr double kTailS =
       std::is_same_v<PianoEngine, bdsm::engine::GrandPiano> ? std::numeric_limits<double>::infinity() : 0.0;
+  // The microphones' own, by the channels that a host counts them as.
+  static constexpr std::array<const char*, engine::kMicOutputs - 1> kFurther{"Output 3-4", "Output 5-6",
+                                                                             "Output 7-8", "Output 9-10"};
   static constexpr PluginInfo kInfo{.state_schema = kStateSchema,
                                     .scene = kScene,
                                     .sidechain = true,
+                                    .further_outputs = kFurther,
                                     .tail_s = kTailS,
                                     .environment = "BDSM_PIANO"};
   return kInfo;
 }
 
-/// The dampers that the piano is built for; what it is to stand on, from the parameter; then who hears it.
+/// The dampers that the piano is built for, its strings, and what it is to stand on.
 std::string GrandProcessor::choose_plan() {
+  concrete_engine().use_dampers(value_of("damper_strength_scale"));
+  const std::string tuning = choose_tuning(), board = choose_board();
+  return tuning + (tuning.empty() || board.empty() ? "" : "; ") + board;
+}
+
+// ===========================================================================================================
+// The soundboard, and the microphones' files
+// ===========================================================================================================
+
+/// What the piano is to stand on, from the parameter; then who hears it.
+std::string GrandProcessor::choose_board() {
   bdsm::engine::GrandPiano& piano = concrete_engine();
-  piano.use_dampers(value_of("damper_strength_scale"));
   if (value_of("soundboard") < 0.5F) {
     piano.use_live_board({});
     piano.use_microphones({}, {});
@@ -52,12 +68,12 @@ std::string GrandProcessor::choose_plan() {
     return {};
   }
   if (mic_files_.found()) return {};  // it has everything
-  const bool new_board = board_.empty();
+  const bool new_board = board_ == nullptr;
   if (new_board) {
     if (std::string why = read_board(); !why.empty()) return plays(std::move(why));
-    piano.use_live_board(board_);
+    piano.use_live_board(*board_);
   }
-  const std::string missing = mic_files_.find(mic_folder(), board_);
+  const std::string missing = mic_files_.find(mic_folder(), *board_);
   piano.use_microphones(mic_files_.board(), mic_files_.air());
   if (missing.empty()) return plays("the live soundboard, four microphones");
   const std::string said = plays("the live soundboard; " + missing);
@@ -90,12 +106,12 @@ std::string GrandProcessor::read_board() {
       return "the live soundboard's table cannot be read, the simplified one plays: " +
              file.getFullPathName().toStdString();
     const auto* const from = static_cast<const std::byte*>(bytes.getData());
-    board_.assign(from, from + bytes.getSize());
+    board_ = std::make_shared<const std::vector<std::byte>>(from, from + bytes.getSize());
     return {};
   }
 #if defined(BDSM_PIANO_HAS_LIVE_BOARD)
   const auto* const from = reinterpret_cast<const std::byte*>(bdsm_piano_data::live_board_bdsmt);
-  board_.assign(from, from + bdsm_piano_data::live_board_bdsmtSize);
+  board_ = std::make_shared<const std::vector<std::byte>>(from, from + bdsm_piano_data::live_board_bdsmtSize);
   return {};
 #else
   return "no live soundboard is built in, and BDSM_PIANO_LIVE_BOARD names none: the simplified one plays";
@@ -115,10 +131,12 @@ juce::File GrandProcessor::mic_folder() const {
   return settings_path().getSiblingFile(kMicFolder);
 }
 
-/// One step back at a time. What the engine is not to have goes, so that the next prepare looks for it again:
+/// One step back at a time, and each of them first in the tables' tuning: if the project's was to blame,
+/// nothing else has to go. What the engine is not to have goes, so that the next prepare looks for it again:
 /// a file may have been mended.
 std::string GrandProcessor::choose_simpler_plan() {
-  if (board_.empty()) return {};
+  if (std::string line = put_tuning_by(); !line.empty()) return line;
+  if (board_ == nullptr) return {};
   if (mic_files_.found()) {
     concrete_engine().use_microphones({}, {});
     mic_files_ = {};
@@ -128,6 +146,95 @@ std::string GrandProcessor::choose_simpler_plan() {
   board_ = {};
   return plays("the live soundboard's table is refused, the simplified one plays");
 }
+
+// ===========================================================================================================
+// The tuning
+// ===========================================================================================================
+
+namespace {
+
+/// A tuning as the engine takes it: null for that of the strings' tables.
+const PianoTuning* for_engine(const Tuned& tuned) { return tuned.tuning ? &*tuned.tuning : nullptr; }
+/// Why the strings are in their tables' tuning: "the" for the log, which has a name before it, "The" for the
+/// window.
+std::string not_had(const char* the, const std::string& fault) {
+  return std::string(the) + " project's tuning cannot be had, the strings keep their usual one: " + fault;
+}
+
+}  // namespace
+
+/// The prepare does what the maker may still be at.
+std::string GrandProcessor::choose_tuning() {
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  maker_.forget();
+  loaded_ = false;
+  if (rate_hz() > 0.0) look_at_hz_ = rate_hz();
+  tuned_ = tuned_as(tuning_, rate_hz()), put_by_.reset();
+  concrete_engine().use_tuning(for_engine(tuned_));
+  if (std::exchange(told_, tuned_.fault) == tuned_.fault || tuned_.fault.empty()) return {};
+  return not_had("the", tuned_.fault);
+}
+
+/// The log hears it at every prepare that ends so, together with the board, which may have gone a step back
+/// before.
+std::string GrandProcessor::put_tuning_by() {
+  const std::string board = what_plays();
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  std::string line;
+  if (tuned_.tuning) {
+    put_by_ = std::exchange(tuned_, Tuned{});
+    tuned_.fault = "the piano cannot be built in it";
+    line = not_had("the", tuned_.fault) + "; " + board;
+  } else if (put_by_) {
+    tuned_ = std::move(*put_by_), put_by_.reset();
+  }
+  concrete_engine().use_tuning(for_engine(tuned_));
+  return line;
+}
+
+/// Looked at first, which takes a millisecond, and for nobody to wait for.
+std::string GrandProcessor::set_tuning(const TuningSetup& setup) {
+  Tuned tuned = tuned_as(setup, look_at_hz_);
+  if (!tuned.fault.empty()) return tuned.fault;
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  if (setup == tuning_ && !maker_.failed()) return {};  // after a failure the same wish means: once more
+  tuning_ = setup, tuned_ = std::move(tuned), loaded_ = false;
+  maker_.make(for_engine(tuned_));
+  return {};
+}
+
+/// Not for the maker: a render may follow at once, and has to have it from its first block on. The change
+/// that is under way, if one is, would bring another one.
+bool GrandProcessor::wants_prepare() {
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  const bdsm::engine::GrandPiano& piano = concrete_engine();
+  return loaded_ && (piano.is_asked() || !piano.has_tuning(for_engine(tuned_)));
+}
+
+/// A copy.
+TuningSetup GrandProcessor::tuning() const {
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  return tuning_;
+}
+/// Likewise.
+std::array<double, PianoSpec::kKeys> GrandProcessor::cents() const {
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  return tuned_.cents;
+}
+/// The news before what stays.
+std::string GrandProcessor::tuning_says() const {
+  if (maker_.busy()) return "The strings are being tuned. What rings goes on until they are";
+  if (maker_.failed())
+    return maker_.no_memory() ? "There is no memory for a second piano: the strings stay as they were"
+                              : "The piano cannot be built in this tuning: the strings stay as they were";
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  if (tuned_.fault.empty()) return tuned_.note;
+  return not_had("The", tuned_.fault);
+}
+
+// ===========================================================================================================
+// The microphones, and what a window asks
+// ===========================================================================================================
 
 /// On a real-time thread nothing is made: the filters are those of the last prepare or of the helpers, and
 /// the next look starts the helpers again if they had to go.
@@ -147,8 +254,12 @@ void GrandProcessor::on_look() {
     waits = mics_wait_;
   }
   if (waits) give_mics();
-  bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones();
-  if (there != nullptr && !helpers_.running()) helpers_.start(*there);
+  bdsm::engine::GrandPiano& piano = concrete_engine();
+  if (piano.microphones() != nullptr && !helpers_.running()) helpers_.start(*piano.microphones());
+  // A wish that has failed is not tried again: it would fail twice a second.
+  const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  if (piano.prepared() && !maker_.busy() && !maker_.failed() && !piano.has_tuning(for_engine(tuned_)))
+    maker_.make(for_engine(tuned_));
 }
 
 /// The engine keeps them whether it has microphones or not, and forgets places that are overtaken.
@@ -226,17 +337,27 @@ MicSetup GrandProcessor::mics() const {
   return mics_;
 }
 
-/// Always all of it (mic_setup.hpp).
+/// Always all of it (mic_setup.hpp, tuning_setup.hpp).
 void GrandProcessor::add_to_state(juce::DynamicObject& state) const {
   state.setProperty("microphones", to_state(mics()));
+  state.setProperty("tuning", to_state(tuning()));
   const juce::DynamicObject::Ptr window = new juce::DynamicObject();
   window->setProperty("look", kStyleNames[static_cast<std::size_t>(style())]);
   state.setProperty("window", juce::var(window.get()));
 }
 
-/// A state from before there were microphones means the usual ones.
+/// A state from before there were microphones means the usual ones, and one from before there was a tuning
+/// that of the strings' tables. The tuning is not the maker's then: the instance is prepared again
+/// (wants_prepare).
 void GrandProcessor::take_from_state(const juce::DynamicObject& state) {
   set_mics(from_state(state.getProperty("microphones")));
+  {
+    const TuningSetup setup = tuning_from_state(state.getProperty("tuning"));
+    Tuned tuned = tuned_as(setup, look_at_hz_);
+    const std::lock_guard<std::mutex> lock(tuning_mutex_);
+    tuning_ = setup, tuned_ = std::move(tuned), loaded_ = true;
+    maker_.forget();
+  }
   const juce::String look = state.getProperty("window").getProperty("look", {}).toString();
   set_style(look == kStyleNames[1] ? Style::paper : Style::blueprint);
 }

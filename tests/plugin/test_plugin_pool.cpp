@@ -36,6 +36,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
@@ -715,6 +716,83 @@ TEST_CASE("BDSM Piano's threads: the timer goes on watching", "[plugin][pool]") 
   CHECK(timers_until(h, [](const PoolReport& r) { return r.mismatch; }));
 }
 
+// Claim: a host may call nothing for a while and then go on, as one does whose device is switched off and on
+// or whose sound settings are open. The piano goes on from where it was: the notes that rang ring on, sample
+// for sample as in an instance that has no threads and knows of no pause; and after each pause the workers
+// take part again, whether the host's old thread calls or a new one. They need no message loop for that, if
+// there was one when the blocks began. In a host that never has one there are no workers, before the pauses
+// and after them. Method: three instances that one real-time thread calls in turn, block by block, like the
+// tracks of a song; the test is the message loop of the first all the time, of the second until its worker is
+// ready, and of the third never. Pauses of 0.05, 0.2, 2 and 10 s with notes ringing; after each, blocks until
+// ten in a row had all their threads. (On a machine with too much to do that may take a while, since the pool
+// sends workers that come late away for longer and longer, 44 s at most. And where a block takes a tenth of a
+// second too long, its worker gives its class up and has it back only from the message loop: the second
+// instance gets one for a moment then.)
+TEST_CASE("BDSM Piano's threads: a host that calls nothing for a while", "[plugin][pool]") {
+  if (!live_pool("2")) SKIP("no real-time pool on this machine");
+  struct Pause {
+    double seconds;   ///< the host calls nothing for so long,
+    bool new_thread;  ///< and then from another thread than before
+  };
+  constexpr int kInARow = 10;
+  constexpr double kPatienceS = 6.0 * kBoundS;
+  std::array<Hosted, 3> h;
+  Hosted& looked_after = h[0];
+  Hosted& left_alone = h[1];
+  Hosted& never_seen = h[2];
+  auto host = std::make_unique<AudioThread>(ThreadClass::realtime);
+  bdsmtest::Watchdog wd = watch("a host that calls nothing for a while", looked_after);
+  for (Hosted& x : h) {
+    x.settings.write("2");
+    x.prepare();
+  }
+  // One block of each instance; whether the first two had all their threads in theirs.
+  const auto round = [&](int events) {
+    const std::uint64_t before[2] = {h[0].report().together, h[1].report().together};
+    host->run([&] {
+      for (Hosted& x : h) x.block(128, events);
+    });
+    (void)looked_after.proc->watch_threads();
+    if (left_alone.report().out_of_class > 0) (void)left_alone.proc->watch_threads();
+    wd.tick();
+    return h[0].report().together > before[0] && h[1].report().together > before[1];
+  };
+  // Rounds until ten in a row were so, or the time is over; how many it took, or 0.
+  const auto all_there = [&] {
+    int rounds = 0;
+    int in_a_row = 0;
+    for (const TimeBound on(kPatienceS); in_a_row < kInARow && on.left(); ++rounds) {
+      in_a_row = round(4) ? in_a_row + 1 : 0;
+    }
+    return in_a_row == kInARow ? rounds : 0;
+  };
+
+  (void)round(4);
+  (void)left_alone.proc->watch_threads();
+  REQUIRE((looked_after.report().ready == 1 && left_alone.report().ready == 1));
+  REQUIRE(all_there() > 0);
+  for (const Pause& pause : {Pause{0.05, false}, {0.2, false}, {0.2, true}, {2.0, true}, {10.0, false}}) {
+    INFO("after " << pause.seconds << " s, on " << (pause.new_thread ? "a new" : "the old") << " thread");
+    if (pause.new_thread) host.reset();
+    for (const TimeBound on(pause.seconds); on.left();) {
+      (void)looked_after.proc->watch_threads();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (pause.new_thread) host = std::make_unique<AudioThread>(ThreadClass::realtime);
+    (void)round(0);
+    for (const Hosted& x : h) CHECK_FALSE(x.silent());
+    const int rounds = all_there();
+    INFO("all their threads ten times in a row after " << rounds << " rounds");
+    REQUIRE(rounds > 0);
+  }
+  const PoolReport r = never_seen.report();
+  CHECK((r.pending && r.ready == 0 && r.full == 0));
+  for (const Hosted& x : h) {
+    CHECK(x.same_without_threads());
+    wd.tick();
+  }
+}
+
 // Claim: the preference reaches each block as it was meant: under "auto" silence wakes nobody, although the
 // workers are ready. (test_worker_pool.cpp has the rest.) Method: blocks without a note, on the matched pool,
 // once the instrument has had a quarter of a second to see that nothing sounds: the whole piano looks every
@@ -924,8 +1002,11 @@ TEST_CASE("BDSM Piano's threads: a block's deadline", "[plugin][pool]") {
 // Claim: a host that prepares and releases while its audio thread goes on calling, which JUCE's wrappers pass
 // on, breaks nothing: each waits for the block that runs, and silence is played meanwhile; the next prepare
 // is like any other. Method: an audio thread that calls as the wrappers do (JUCE's callback lock held, no
-// block while the processing is suspended), under 100 prepares, with a release before every other one.
+// block while the processing is suspended), and one that doesn't know of that lock, each under 100 prepares,
+// with a release before every other one.
 TEST_CASE("BDSM Piano's threads: a host that prepares while its blocks run", "[plugin][pool]") {
+  const bool as_a_wrapper = GENERATE(true, false);
+  CAPTURE(as_a_wrapper);
   Hosted h;
   h.settings.write("", "offline:3");
   bdsmtest::Watchdog wd = watch("prepares among blocks", h);
@@ -937,9 +1018,11 @@ TEST_CASE("BDSM Piano's threads: a host that prepares while its blocks run", "[p
     juce::AudioBuffer<float> buffer(2, 256);
     for (std::uint32_t b = 0; playing.load(); ++b) {
       juce::MidiBuffer midi = midi_of({256, 4, b});
-      {
-        const juce::ScopedLock as_a_wrapper(h.proc->getCallbackLock());
+      if (as_a_wrapper) {
+        const juce::ScopedLock wrappers(h.proc->getCallbackLock());
         if (!h.proc->isSuspended()) h.proc->processBlock(buffer, midi);
+      } else {
+        h.proc->processBlock(buffer, midi);
       }
       ++blocks;
       std::this_thread::sleep_for(std::chrono::microseconds(100));  // the lock is free for the other side
@@ -954,7 +1037,7 @@ TEST_CASE("BDSM Piano's threads: a host that prepares while its blocks run", "[p
   }
   playing = false;
   host.wait();
-  CHECK_FALSE(h.proc->isSuspended());
+  CHECK_FALSE(h.proc->keeps_blocks_out());
   h.prepare();
   h.blocks(5);
   CHECK(h.report().full == 5);

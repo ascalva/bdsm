@@ -202,9 +202,9 @@ for job in "${JOBS[@]}"; do
     exit-matrix)
       run exit-matrix "cmake --preset dev -DBDSM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR --target test_t21 && ctest --preset exit-matrix" ;;
     plugins)
-      run plugins "cmake --preset plugins -DBDSM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3' --output-dir build/pluginval-logs && scripts/validate_threads.sh build/thread-reports vst3 'build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3'" ;;
+      run plugins "cmake --preset plugins -DBDSM_WERROR=ON$CFG && cmake --build --preset plugins --target plugin_layer -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3' --output-dir build/pluginval-logs && scripts/validate_threads.sh build/thread-reports vst3 'build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3'" ;;
     plugins-rtsan)
-      run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DBDSM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan -j $PAR && ctest --preset plugins-rtsan -j $PAR" ;;
+      run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DBDSM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan --target plugin_layer -j $PAR && ctest --preset plugins-rtsan -j $PAR" ;;
     mutants)
       run mutants "LLVM_PREFIX=$LLVM scripts/mutants/run.sh -o build/mutants-table.md" ;;
     *) echo "unknown job $job"; exit 2 ;; # unreachable: known_job checked every name above

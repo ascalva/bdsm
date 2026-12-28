@@ -31,6 +31,12 @@
 //   BDSM_LIVE_CHAIN       set: some 3 us of steady work after each block, which tell the core's clock
 //   BDSM_LIVE_CORES       set: on which cores each group of threads was as its blocks began, counted by four:
 //                         on an M2 Pro 0 to 3 are the slow ones, 4 to 7 and 8 to 11 the two fast clusters
+//   BDSM_LIVE_TUNINGS     another tuning every so many seconds (0: none), as a hand at the window's strip
+//                         asks for it: the blocks beside a thread that makes a piano. A line for each says
+//                         when it was asked for and when it was there, on the trace's clock
+//   BDSM_LIVE_LOOKS       set: a window looks at the strings some 30 times a second, as on the sheet "strings
+//                         and tuning", and the audio thread reads partials after its blocks
+//                         (partial_watch.hpp)
 //   BDSM_LIVE_TRACE       a file for a line per block: when it began [s], its messages, what it took of its
 //                         period, and, read at its end, the audio thread's core and that core's clock [MHz].
 //                         A performance's late blocks come in patterns, and the pattern names the cause
@@ -68,6 +74,7 @@
 #include "bdsm_threads/midi_file.hpp"
 #include "engine_processor.hpp"
 #include "host_fixture.hpp"
+#include "key_tables.hpp"
 #include "piano_plugin.hpp"
 #include "plugin_test_util.hpp"
 #include "run_guard.hpp"
@@ -239,6 +246,36 @@ class Track {
   AudioThread thread_;             ///< the last member: it goes first
 };
 
+/// A hand at the tuning's controls: every so many seconds it asks for another tuning.
+class Hand {
+ public:
+  /// On this instance's, if it asks for any.
+  Hand(EngineProcessor& p, double every_s)
+      : grand_(dynamic_cast<bdsm::plugin::piano::GrandProcessor*>(&p)), every_s_(every_s) {
+    REQUIRE((every_s == 0.0 || grand_ != nullptr));
+  }
+  /// `at_s` of the performance is over: it asks, or notes that the strings are tuned.
+  void look(double at_s) {
+    if (every_s_ == 0.0) return;
+    const bool busy = grand_->tuning_says().find("being tuned") != std::string::npos;
+    if (asked_s_ >= 0.0 && !busy) {
+      std::printf("tuning: asked for at %.3f s, there at %.3f\n", asked_s_, at_s);
+      asked_s_ = -1.0;
+    }
+    if (asked_s_ >= 0.0 || at_s < every_s_ * (count_ + 1)) return;
+    bdsm::plugin::piano::TuningSetup setup;
+    setup.a4_hz = ++count_ % 2 == 0 ? 440.0 : 442.0;
+    REQUIRE(grand_->set_tuning(setup).empty());
+    asked_s_ = at_s;
+  }
+
+ private:
+  bdsm::plugin::piano::GrandProcessor* grand_;  ///< whose
+  double every_s_;                              ///< between two; 0: it does nothing
+  double asked_s_ = -1.0;                       ///< when it asked for what isn't there yet; negative: nothing
+  int count_ = 0;                               ///< how often it has asked
+};
+
 }  // namespace
 
 TEST_CASE("BDSM Piano plays live", "[.live]") {
@@ -351,9 +388,23 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
 #endif
     over = true;
   });
-  while (!over) {  // what JUCE's timer does in a host
-    (void)proc->watch_threads();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  Hand hand(*proc, std::atof(setting("BDSM_LIVE_TUNINGS", "0").c_str()));
+  // What JUCE's timer does in a host: it looks often until the plug-in has seen who calls it, then less so.
+  // Until then the workers join no block (worker_pool.hpp), and a chord in the very first ones is late.
+  bool seen = false;
+  const bool looks = std::getenv("BDSM_LIVE_LOOKS") != nullptr;
+  using bdsm::plugin::piano::PartialTable;
+  const auto partials = std::make_unique<PartialTable>(), last = std::make_unique<PartialTable>();
+  int looked = 0, news = 0, dark = 0;  // how often, and what there was to see
+  for (int look = 0; !over; ++look) {
+    if (look % (seen ? 20 : 4) == 0) seen = proc->watch_threads();
+    if (looks && look % 6 == 0) {
+      dynamic_cast<bdsm::plugin::piano::PianoProcessor&>(*proc).look_at_partials(*partials);
+      ++looked, news += *partials != *last ? 1 : 0, dark += *partials == PartialTable{} ? 1 : 0;
+      *last = *partials;
+    }
+    hand.look(std::chrono::duration<double>(Clock::now() - begin).count());
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   host.wait();
   for (const auto& t : tracks) t->stop();
@@ -386,6 +437,9 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
       file.c_str(), setting("BDSM_LIVE_HOST", "none").c_str(), soundboard, block, threads.c_str(), at(0.5),
       at(0.9), at(0.99), at(0.999), at(1.0), late, sorted.size(), start_end - share.begin(), late_at_first,
       100.0 * *std::max_element(share.begin(), start_end), static_cast<double>(loudest), report.c_str());
+  if (looks)
+    std::printf("a window's looks at the strings: %d, %d of them with something new, %d dark\n", looked, news,
+                dark);
   for (const auto& t : tracks)
     std::printf("beside it a track that computes for %.0f%% of each period: %ld of its %ld blocks late\n",
                 100.0 * beside_share, t->late(), t->blocks());

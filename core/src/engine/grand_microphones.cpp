@@ -1,7 +1,7 @@
 // -- Engine / GrandMicrophones: how they are made, what a tick decides, and the mix -------------------------
 // OBJECT:    grand_microphones.hpp's functions: the parts built from the two files (misfit, init, make), the
 //            first tables (settle), what the audio thread does at a tick (tick, aim_ways, listen) and for a
-//            sub-block (before, mix, add_knocks).
+//            sub-block (before, mix, add_knocks, own).
 // INVARIANT: that header's. Whatever can change a sample is decided at a control tick or at a parameter's own
 //            sample, never at a block's edge.
 // ENFORCED:  test: test_grand_microphones.cpp, as that header says.
@@ -89,7 +89,7 @@ Status GrandMicrophones::init(LivePiano& piano, const LiveBoard& live, std::span
                               std::span<const std::byte> board, std::span<const std::byte> air,
                               const MicRig& rig, int ahead) noexcept {
   leave();
-  piano_ = nullptr;
+  piano_ = nullptr, ready_ = false;
   if (!piano.ready() || misfit(live_file, board, air) != nullptr) return Status::invalid_argument;
   ModeTable of_board, of_air;  // opened by misfit() once: they can be
   (void)of_board.open(board), (void)of_air.open(air);
@@ -111,6 +111,7 @@ Status GrandMicrophones::init(LivePiano& piano, const LiveBoard& live, std::span
   wanted_ = rig;
   for (int m = 0; m < kMics; ++m) placer_.ask(m, rig.stand[at(m)].at);
   reset();
+  ready_ = true;
   return Status::ok;
 }
 
@@ -153,6 +154,8 @@ Status GrandMicrophones::make(const LiveBoard& live, const ModeTable& board, con
   if (scratch.failed()) return Status::out_of_memory;
   if (const Status s = placer_.init(builder_, mics_.filters(), room.data()); s != Status::ok) return s;
   for (Knocks& k : knocks_) k = Knocks{}, k.delay.init(between_, fs_, 0.0);
+  for (output::MicDesk& own : own_desk_)
+    if (const Status s = own.prepare(fs_, kMics); s != Status::ok) return s;
   return desk_.prepare(fs_, kMics);
 }
 
@@ -196,6 +199,14 @@ PianoPlan GrandMicrophones::plan() const noexcept {
 void GrandMicrophones::leave() noexcept {
   if (piano_ != nullptr) mics_.leave(*piano_);
   listening_ = false, participants_ = 1;
+}
+
+/// Where the case is and how late its knocks come (find_case) follow from the piano's description, which is
+/// the same but for the strings.
+void GrandMicrophones::move_to(LivePiano& piano) noexcept {
+  leave();
+  piano_ = &piano;
+  reset();
 }
 
 /// The placer moves a wish to the nearest place that is allowed, and says so.
@@ -246,7 +257,7 @@ Status GrandMicrophones::settle() noexcept {
 
 /// The places to the placer, which forgets those that are overtaken; the switches into the box.
 void GrandMicrophones::arrange(const MicRig& rig) noexcept {
-  if (piano_ == nullptr) return;
+  if (!ready_) return;
   wanted_ = rig;
   for (int m = 0; m < kMics; ++m) placer_.ask(m, rig.stand[at(m)].at);
   arranged_.put(rig);
@@ -264,22 +275,34 @@ void GrandMicrophones::reset() noexcept BDSM_NONBLOCKING {
   for (const std::span<double> side : ring_) std::fill(side.begin(), side.end(), 0.0);
   for (Knocks& k : knocks_) k.gain = k.target, k.delay.rest(k.delay.goal());
   desk_.reset();
+  for (output::MicDesk& own : own_desk_) own.reset();
   time_ = 0, left_ = 0;
   listen(false);
 }
 
-/// The parameters' three and the rig's two. A desk refuses only numbers that are none: then the strip stays.
-void GrandMicrophones::give_strip(int m) noexcept BDSM_NONBLOCKING { (void)desk_.set(m, strip_[at(m)]); }
+/// The parameters' three and the rig's. One that doesn't go to the mix is mute in it, and its solo is not the
+/// others' silence. A desk refuses only numbers that are none: then the strip stays.
+void GrandMicrophones::give_strip(int m) noexcept BDSM_NONBLOCKING {
+  output::MicStrip s = strip_[at(m)];
+  if (!in_mix_[at(m)]) s.mute = true, s.solo = false;
+  (void)desk_.set(m, s);
+}
 
-/// A microphone that is off neither counts for the ways nor hears the case.
+/// A microphone that is off neither counts for the ways nor hears the case; nor does one that goes nowhere.
 void GrandMicrophones::take_rig(const MicRig& rig) noexcept BDSM_NONBLOCKING {
   travel_ = rig.travel;
   for (int m = 0; m < kMics; ++m) {
     const MicStand& s = rig.stand[at(m)];
-    on_[at(m)] = s.on;
-    mics_.filters().set_on(m, s.on);
+    bool somewhere = false;
+    for (const bool there : s.to) somewhere = somewhere || there;
+    on_[at(m)] = s.on && somewhere;
+    mics_.filters().set_on(m, on_[at(m)]);
     strip_[at(m)].flipped = s.flipped, strip_[at(m)].solo = s.solo;
+    in_mix_[at(m)] = s.to[0];
     give_strip(m);
+    for (int j = 0; j < kOwn; ++j)  // all on the microphone's side of its pair
+      (void)own_desk_[at(j)].set(
+          m, {.pan = m % 2 == 0 ? -1.0 : 1.0, .flipped = s.flipped, .mute = !s.to[at(1 + j)]});
     place_knocks(m);
   }
 }
@@ -390,6 +413,15 @@ void GrandMicrophones::mix(const double* const* knocks, double* left, double* ri
   std::fill_n(right, n, 0.0);
   desk_.mix(row.data(), left, right, n);
   time_ += n;
+}
+
+/// The rows are as mix() has left them.
+void GrandMicrophones::own(int j, double* left, double* right, int n) noexcept BDSM_NONBLOCKING {
+  std::array<const double*, kMics> row{};
+  for (int m = 0; m < kMics; ++m) row[at(m)] = row_[at(m)].data();
+  std::fill_n(left, n, 0.0);
+  std::fill_n(right, n, 0.0);
+  own_desk_[at(j)].mix(row.data(), left, right, n);
 }
 
 /// The two built-in microphones' samples into their rings, and from there to each microphone of a side with

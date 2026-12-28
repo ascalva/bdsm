@@ -124,7 +124,10 @@
 // (piano_sleep.hpp: a bound no state of that energy exceeds). Two looks in a row that say no, and it falls
 // asleep: strings, board, network and hammers go to rest at once, what they held is booked as lost
 // (PianoBooks::slept), and from then on a sample is a zero. The next note wakes it, from rest, at its own
-// sample.
+// sample. Both happen on the audio thread between two samples, with nobody to help, so neither may take long,
+// and what stands still is not added up for them: on the live board the 32 samples in which the piano falls
+// asleep take a quarter of the instructions of 32 that sound, and so does a note that wakes it at the worst
+// place in a control tick (2026-12-27).
 //
 // It sleeps as a whole or not at all. Strings that slept one by one would save nothing: the board shakes all
 // of them as long as one sounds, and a string that stops answering changes how the others decay, so none may
@@ -176,7 +179,7 @@
 // them:
 //
 //   the first control tick   the motion goes from the cluster into the tables (ClusterBlocks::enter), hammers
-//                            in flight included
+//                            in flight included; or before it, for whoever wants that done (enter_blocks)
 //   every sample             the blocks' own; then the network, the catches and the mics, as ever
 //   a control tick           the dampers' new strengths, for the block that begins there; and whether a pedal
 //                            is on its way to them (ClusterBlocks::expect_dampers)
@@ -184,6 +187,8 @@
 //                            lifts with it
 //   after a sleep, and       from rest, at once, wherever in a tick that is
 //   after a clear()
+//   a note on the very       from rest, before it is struck: the note comes before that sample's tick
+//   first sample
 //
 // The motion goes back into the cluster only when somebody wants to see it there (leave_blocks), for a key
 // that is held silently, and for the blow of a hammer that no block can follow (no key of the default piano
@@ -638,6 +643,17 @@ class Piano {
     lay_dampers();
   }
 
+  /// The motion into the blocks now, instead of in the next process() call, whose first control tick would
+  /// take it there. That reads every string's partials and tables and begins the board's first blocks: some
+  /// hundredth of the work of 256 samples, but all of it on the thread that asks, before any other can help.
+  /// So whoever makes a piano for the audio thread does it first (GrandPiano::make). What is played then has
+  /// the same bits either way. True if the motion is in blocks. False: the next sample does not begin a
+  /// control tick, or the piano sleeps, or it has no blocks (blocks_ready()), or what moves cannot go in yet
+  /// (ClusterBlocks::enter). Between two process() calls. O(partials + modes times the bridges' ports).
+  bool enter_blocks() noexcept BDSM_NONBLOCKING {
+    return ready_ && !asleep_ && blocks_.ready() && goes_in_blocks();
+  }
+
   /// The motion back from the blocks into the strings' and the board's own banks, where string(), bridge()
   /// and cluster() show it: places, speeds, energies, the felts' distances. What they tell of a step (forces
   /// and rates of contacts, reactions, ports' flows, elements' drives) stays that of the cluster's own last
@@ -809,6 +825,24 @@ class Piano {
         str.bank().energy() + vh * str.bank().flow_end(str.beta_port()) + 0.5 * st.mc2 * vh * vh;
     return modes + 0.5 * st.slow.schur_mass * st.slow.v_b * st.slow.v_b +
            0.5 * st.slow.k_bb * st.slow.u_b * st.slow.u_b;
+  }
+  /// What each partial of key k holds [J], summed over its strings and the two ways in which each of them
+  /// swings: `to` from the first partial on, 0 behind the last. How many it has set, the partials of the
+  /// string that has the most, or as many as there is room for; 0 for a key left out.
+  ///
+  /// A partial's energy is that of its swing between the string's two ends, m v^2 / 2 + k q^2 / 2, as seen
+  /// from the end on the bridge. What the bridge's own motion gives the string is in none of them, so they
+  /// add up to key_energy() only while the bridge is at rest; as a rule nearly.
+  ///
+  /// While the piano goes in blocks (in_blocks()) this is how it was at the edge where the strings' block
+  /// under way began, 16 samples ago at most. That is near enough for a picture, and a question costs a sixth
+  /// of one for the present sample: O(modes), and a change of coordinates for a string under its damper.
+  int partial_energies(int k, std::span<double> to) const noexcept BDSM_NONBLOCKING {
+    std::fill(to.begin(), to.end(), 0.0);
+    int most = 0;
+    for (int i = 0; i < unison(k); ++i)
+      for (int pol = 0; pol < 2; ++pol) most = std::max(most, add_partial_energies(k, i, pol, to));
+    return std::min(most, static_cast<int>(to.size()));
   }
   /// The mean force of key k's felt on unison string i over the last sample [N].
   [[nodiscard]] double felt_force(int k, int i) const noexcept BDSM_NONBLOCKING {
@@ -1586,7 +1620,9 @@ class Piano {
     still_ = false;
     const bool slept = asleep_;
     wake();
-    if (slept) go_in_blocks_at_rest();
+    // Also on the very first sample, whose tick is still to come: else the hammer would fly in the cluster
+    // and be taken over from there, and its next blows would end in other digits than after enter_blocks().
+    if (slept || cluster_.sample_time() == 0) go_in_blocks_at_rest();
     if (blocks_.inside() && keys_[k].hammer >= 0) {
       if (t.damper >= 0) (void)dampers_.set_engagement(t.damper, 0.0);  // the cluster takes it later
       throw_in_blocks(k, t.speed_mps, t.una_corda);
@@ -1725,12 +1761,15 @@ class Piano {
     heard_ = 0.0;
   }
 
-  /// Every damper on its strings. A damper that moved has updated the bridge's block in place, which leaves
-  /// that update's rounding in it: the blocks are built again from the strings as they then stand.
+  /// Every damper on its strings. One that reaches the bridge has updated the bridge's block in place when it
+  /// moved, which leaves that update's rounding in it: the block is built again from the strings as they then
+  /// stand. One that keeps its touches (ADR-0016), as all do in a piano that goes in blocks, is not in the
+  /// block at all: that is still the one that was built, and to build it again would take 0.16 s on the live
+  /// board (2026-12-27), on the audio thread of a host that resets there.
   void lay_dampers() noexcept BDSM_NONBLOCKING {
     for (int d = 0; d < dampers_.dampers(); ++d) (void)dampers_.set_engagement(d, 1.0);
     (void)cluster_.apply_host_updates();
-    (void)cluster_.refresh_hosts();
+    if (cluster_.host_updates() > 0) (void)cluster_.refresh_hosts();
   }
 
   /// The pedals that reached a stop since the last tick, as impacts into the case. A pedal's position runs
@@ -1888,14 +1927,15 @@ class Piano {
     return blocks_.enter();
   }
   /// A piano at rest goes in blocks at once, anywhere in a control tick, instead of at the next one: when it
-  /// wakes, and when it has been stilled. Else a note before that tick would begin sample by sample. Blocks
-  /// begin at ticks, so the samples since the last one are gone through again; nothing moves in them.
+  /// wakes, when it has been stilled, and when its first note comes on its first sample. Else a note before
+  /// that tick would begin sample by sample. Blocks begin at ticks, so the samples since the last one are
+  /// passed over again; nothing moves in them. (On the first sample there are none, and what moves already
+  /// goes in with it.)
   void go_in_blocks_at_rest() noexcept BDSM_NONBLOCKING {
     if (asleep_ || !blocks_.ready() || blocks_.inside()) return;
     (void)cluster_.apply_host_updates();
     if (!blocks_.enter()) return;
-    const int since = kControlPeriod - samples_to_tick(cluster_.sample_time());
-    blocks_.run(since, [](int) noexcept BDSM_NONBLOCKING {});
+    blocks_.stay_at_rest(kControlPeriod - samples_to_tick(cluster_.sample_time()));
   }
   /// The outputs of a stretch in blocks as a job makes them. The thread that solves the bridge copies what
   /// they need of a sample (capture): the high-band elements' drives, the pressure at each mic, and which
@@ -2342,6 +2382,28 @@ class Piano {
     }
   }
 
+  /// partial_energies() for one string polarization, added to `to`. How many partials the string has.
+  ///
+  /// Out of blocks the bank's speeds are counted from the string's end at the host's rate. A sub-stepped
+  /// key's count from the mean speed of that end in the sample, vhat, so what the end has gained on it since
+  /// is taken off, each partial's share of it (BlockPartials::load_state).
+  int add_partial_energies(int k, int i, int pol, std::span<double> to) const noexcept BDSM_NONBLOCKING {
+    if (blocks_.inside()) return blocks_.add_partial_energies(keys_[k].string[i][pol], to);
+    const CBString<T>& str = string(k, i, pol);
+    double held = 0.0;
+    if (substepped(k)) {
+      const SubstepString<T>& st = group_string(k, i, pol);
+      held = st.slow.v_b - st.vhat;
+    }
+    const ModalBank<T>& bank = str.bank();
+    const int n = std::min(bank.modes(), static_cast<int>(to.size()));
+    for (int m = 0; m < n; ++m) {
+      const double mass = bank.mass(m), q = bank.position(m);
+      const double v = bank.velocity(m) - bank.weight(str.beta_port(), m) / mass * held;
+      to[static_cast<std::size_t>(m)] += 0.5 * (mass * v * v + bank.stiffness(m) * q * q);
+    }
+    return bank.modes();
+  }
   /// The group entry of a sub-stepped key's string (its slow record and held flow). The group lists the
   /// strings in the order they were attached, which is the row order's.
   [[nodiscard]] const SubstepString<T>& group_string(int k, int i, int pol) const noexcept BDSM_NONBLOCKING {
