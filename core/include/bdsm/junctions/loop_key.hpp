@@ -53,14 +53,15 @@
 // Without them a key takes the moves as they are.
 //
 // After the last closing. The board's moves may then still differ a little from those with which the key
-// has gone through the block. The rule is that of loop_string.hpp: the string pulls what the board was
-// told. The hammer's pushes and the felt's pulls stay what they were, and the strings take the difference
-// of the moves as the loop reckons it. With the loop "up" that is what a free string does by itself. With
-// the loop "down" a damper rests on the string in the board's reckoning, so what a resting felt would
-// have pulled against the difference is given to the string as well (BlockKey::pull_more). Finally the
-// distances between hammer and strings take in how much farther the strings have got by all that
-// (BlockKey::realign). They stay distances; only the force of the felt is that of a motion which was off
-// by a hair.
+// has gone through the block. A calm string goes through it anew (loop_string.hpp, "It goes by its own
+// law"). For a struck key that would be as much work as being asked once more. So it does something
+// simpler: it pulls what the board was told. The hammer's pushes and the felt's pulls stay what they
+// were, and the strings take the difference of the moves as the loop reckons it. With the loop "up" that
+// is what a free string does by itself. With the loop "down" a damper rests on the string in the board's
+// reckoning, so what a resting felt would have pulled against the difference is given to the string as
+// well (BlockKey::pull_more). Finally the distances between hammer and strings take in how much farther
+// the strings have got by all that (BlockKey::realign). They stay distances; only the force of the felt is
+// that of a motion which was off by a hair.
 //
 // In and out. A string has two kinds of tables, one for long calm and one for the neighborhood of a
 // hammer. go_in() is for the start of the block in which the first hammer flies: the strings' motion goes

@@ -5,12 +5,13 @@
 //            samples (pull), what it pulls otherwise than the board's loop reckons (ask), the moves of
 //            its rows taken into its motion (take), and what it does between two blocks: its damper
 //            presses harder or less, it goes on by other partials, it falls asleep (turn, change).
-// INVARIANT: what it has pulled in a block is what the board was told, r + z * d + dr, to rounding,
-//            whatever its felt did; under a felt at rest, or under none, that is the engine's own string
-//            stepped 32 times; falling asleep only takes energy away; no function on the audio path
-//            allocates, locks or calls the system (BDSM_NONBLOCKING).
-// ENFORCED:  test: test_loop_string.cpp (the pulls against a walk through the block by small steps, in
-//            every form, asked and not; the energy; sleep and waking; the refusals);
+// INVARIANT: its motion is that of the engine's own string, stepped 32 times under the very moves that its
+//            rows have made, to rounding, whatever its felt does and whoever was asked; r + z * d + dr,
+//            dr as it says it for these moves, is what it has pulled on its rows meanwhile; falling
+//            asleep only takes energy away; no function on the audio path allocates, locks or calls the
+//            system (BDSM_NONBLOCKING).
+// ENFORCED:  test: test_loop_string.cpp (pulls and motion against a walk through the block by small
+//            steps, in every form, asked and not; the energy; sleep and waking; the refusals);
 //            test_loop_strings.cpp (all strings of a small piano against the engine's); static:
 //            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       loop_contract.hpp (the letters a, d, e, r, z and dr, and the order of a block);
@@ -40,7 +41,8 @@
 //   form      the string            its passes                              a partial and direction
 //                                                                           takes, in cycles a sample
 //   free      no felt touches it    head and tail by its free partials      1.0
-//   pressed   under a felt          small steps, the felt's pull in each    about twice that
+//   pressed   under a felt          small steps, the felt's pull in each:   about twice that for each
+//                                   once in pull() and once in take()       of the two
 //   own       under a felt at rest  head and tail by the partials that      1.1
 //                                   string and felt have together
 //
@@ -49,29 +51,39 @@
 // and all strings of a pedal go over one after the other. loop_strings.hpp says who goes when
 // (set_turns).
 //
-// It pulls what the board was told. The board has closed its loop with one of two answers for each
-// string, z for a string whose damper is up or z for one whose damper is down. Often neither is this
-// string's: its felt presses with half the strength, or it is held down while all others are damped. Call
-// what it does under moves x if it goes by itself S(x), and A(x) what moves x leave behind in a string
-// that answers as the loop reckons. Then the block ends for it in
+// It goes by its own law. The board closes its loop for all 32 samples at once. When it has done so for
+// the last time, the moves d stand, and the string takes them as they are, with its felt as strong as it
+// is in this block. Its motion at the block's end is therefore that of a string whose end has moved just
+// so, and no felt hears of a move late. By free partials or by own ones that is one pass. Under a felt
+// that presses with any other strength the string goes through the block a second time, now with the moves
+// in its small steps (pair_damper.hpp, "press() with moves"): when it went through it in pull(), nobody
+// knew them yet.
 //
-//   S(d') + A(d - d')
+// What the board does not hear. To close its loop the board needs an answer from every string, and it has
+// two to choose from, z for strings whose dampers are up and z for strings whose dampers are down. Often
+// neither is this string's: its felt presses with half the strength, or it is held down while all others
+// are damped. Let y be its own answer. Then it pulls r + y * d, which is more than the board reckons with
+// by
 //
-// d' the moves that it was asked with, or none if nobody asked. In words: the string follows its own law
-// under the moves that it has seen, and the loop's for what came after. So its pull is r + z * d + dr
-// with dr = (its own answer - the loop's) * d', which is exactly what the board was told: no force that
-// one side feels is missing on the other. A regular string's own answer is the loop's, and it has not to
-// be asked.
+//   dr = (y - z) * d
 //
-// What asking costs. Of a string that goes by its free partials or its own ones the answer is known, and
-// dr is a short sum. Under a felt that presses with some other strength nobody knows it beforehand. There
-// the string goes through the block a second time, with the moves d' in its small steps (pair_damper.hpp,
-// "press() with moves"): as much work again as pull() was.
+// ask() works out dr for moves d' that somebody has in mind. Once the board knows it, it closes its loop
+// again, and what it still does not know is (y - z) * (d - d'), which is next to nothing. If nobody asks,
+// it is all of dr.
 //
-// What A does to a string that is not regular stands for a felt that pulls at it a little otherwise than
-// its law says. After one asking that is next to nothing, for d - d' is small. For a string that nobody
-// asked it is the felt's whole answer to the moves of this block; from the next block on the felt has
-// them.
+// Even that is little, for two reasons. A bridge is hard to move: what its moves add to a string's pull is
+// 2 to 6 % of it, from one piece of music to another. And y and z differ only by what a felt does. A move
+// has to run along the string to the damper, which sits near the other end, and back again, before the
+// bridge can feel that the felt there is not as the board believes. On a grand this takes longer than a
+// block for all strings but the shortest ones that have a damper. What is back sooner are forerunners, the
+// highest partials, which run fastest along a stiff string. So at any one lag y and z are less than 1 % of
+// Z apart up to E4 and less than 4 % up to C6; only at the last damper, F6, it is 21 %. Whatever comes
+// back after the block's end is in the string's motion, and with it in the next r. loop_strings.hpp ("Who
+// is asked") has what becomes of all this in the sound.
+//
+// What asking costs. By its free partials or its own ones the string's answer y is known, and dr is a
+// short sum. Under a felt of any other strength nobody knows it beforehand. There the string goes through
+// the block with the moves d' in its small steps, which is as much work as pull() was.
 //
 // Sleep. While the end moves with v, the motion with the least energy that the string can have is to
 // stand still in the room, straight between its ends: seen from the end, partial n then has the place 0
@@ -211,14 +223,14 @@ class LoopString {
                    const LoopLines& r_b) noexcept BDSM_NONBLOCKING;
 
   /// What it pulls beyond r + z * d under the moves d, if the board closes `loop`, into dr [N]. r is what
-  /// pull() has said. From then on it counts as asked with these moves, until take(); asked again, with
-  /// the new ones.
+  /// pull() has said. It may be asked as often as somebody likes between pull() and take(), and its motion
+  /// does not depend on it.
   void ask(LoopDampers loop, const LoopLinesIn& d, const LoopLinesIn& r,
            const LoopLines& dr) noexcept BDSM_NONBLOCKING;
 
-  /// The block is over: the last moves d [m/s] into its motion and its ends' (the overview, "It pulls
-  /// what the board was told").
-  void take(LoopDampers loop, const LoopLinesIn& d) noexcept BDSM_NONBLOCKING;
+  /// The block is over: its motion and its ends' under the last moves d [m/s] (the overview, "It goes by
+  /// its own law").
+  void take(const LoopLinesIn& d) noexcept BDSM_NONBLOCKING;
   /// Between two blocks: its damper will press with `strength` [kg/s], as far as is known. By which
   /// partials it goes on, and whether it falls asleep.
   void turn(double strength, const LoopOutlook& next) noexcept BDSM_NONBLOCKING;
@@ -289,9 +301,6 @@ class LoopString {
   [[nodiscard]] int partials() const noexcept BDSM_NONBLOCKING { return partials_; }
   /// Its small steps in a sample.
   [[nodiscard]] int steps() const noexcept BDSM_NONBLOCKING { return steps_; }
-  /// The share of a move of its row that its felt pulls against within the block that the move is in, at
-  /// the most: small in the bass, where a move does not reach the damper in time.
-  [[nodiscard]] double reached() const noexcept BDSM_NONBLOCKING { return reached_; }
 
  private:
   static constexpr int kB = kLoopBlock;       ///< samples in a block
@@ -309,9 +318,14 @@ class LoopString {
 
   /// Room for the pulls of a felt in a block.
   using Pulls = std::array<double, kMostPulls>;
+  /// The two lines of its moves as its passes want them.
+  [[nodiscard]] static Block in_turn(const LoopLinesIn& d) noexcept BDSM_NONBLOCKING;
   /// What small steps have to know of this string to take it from state_ to next_ on rows that keep their
   /// speeds (or move, if the caller adds how): what its partials push is added to `pushes`.
   [[nodiscard]] PairDamper<kB>::Block through(Block& pushes, Pulls& room) noexcept BDSM_NONBLOCKING;
+  /// Takes it through the block by small steps under these moves of its rows, from state_ to next_: what
+  /// its partials push is added to `pushes`.
+  void go_under_felt(const Block& moves, Block& pushes) noexcept BDSM_NONBLOCKING;
   /// r from what the partials push: the ends' spring goes on top.
   void say(const Block& pushes, const LoopLines& r) const noexcept BDSM_NONBLOCKING;
   /// The ends go along with the block's moves.
@@ -358,13 +372,12 @@ class LoopString {
   std::array<Lines, kStills> still_push_{};         ///< and what it pushes then [N s/m]
   double sample_ = 0.0;                             ///< T [s]
   double full_ = 0.0;                               ///< full()
-  double moving_ = 0.0;   ///< sum M_n^2 / m_n [kg]: twice what a move of 1 m/s gives the partials
-  double reached_ = 0.0;  ///< reached()
-  int partials_ = 0;      ///< partials()
-  int steps_ = 1;         ///< steps()
-  int goes_over_ = 0;     ///< set_turns()
-  int comes_back_ = 0;    ///< likewise
-  bool damped_ = false;   ///< damped()
+  double moving_ = 0.0;  ///< sum M_n^2 / m_n [kg]: twice what a move of 1 m/s gives the partials
+  int partials_ = 0;     ///< partials()
+  int steps_ = 1;        ///< steps()
+  int goes_over_ = 0;    ///< set_turns()
+  int comes_back_ = 0;   ///< likewise
+  bool damped_ = false;  ///< damped()
 
   // -- The motion -----------------------------------------------------------------------------------
   /// At the block's start, laid out as pair_state.hpp says: own partials in Form::own, else free ones.
@@ -375,17 +388,15 @@ class LoopString {
   Ends place_{};                              ///< the ends' places at the block's start [m],
   Ends place_rest_{};                         ///< what the rounding of the last addition to them left,
   Ends speed_{};                              ///< and their speeds [m/s]
-  Block asked_with_{};                        ///< d', the moves that it was asked with, if asked_
   double strength_ = 0.0;                     ///< strength()
   int resting_ = 0;                           ///< for how many blocks its damper has been at rest on it
   LoopDampers said_for_ = LoopDampers::down;  ///< the loop that was expected when it said what it pulls
   Form form_ = Form::free;                    ///< form()
   bool asleep_ = true;                        ///< asleep(); state_ has no meaning then
-  /// next_ has the string at the block's end as it goes by itself: under the moves that it was asked
-  /// with, or, if nobody asked, on rows that keep their speeds.
+  /// next_ has the string at the block's end as it goes by itself, on rows that keep their speeds: from
+  /// pull() by small steps.
   bool through_ = false;
-  bool asked_ = false;  ///< it was asked in this block
-  bool said_ = false;   ///< it has said what it will pull from the motion that it has now
+  bool said_ = false;  ///< it has said what it will pull from the motion that it has now
 };
 
 }  // namespace bdsm

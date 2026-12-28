@@ -1,4 +1,4 @@
-// -- Tests / a string in the closed loop: it pulls what the board was told, whatever its felt does ----------
+// -- Tests / a string in the closed loop: it goes by its own law, whatever its felt does --------------------
 // OBJECT:    the tests of junctions/loop_string.hpp: one string on two rows that somebody moves, block
 //            after block, while its damper goes up and down and the loop changes.
 // INVARIANT: the reference shares no line with the passes under test. It is PairBody's walk, the string's
@@ -6,20 +6,22 @@
 //            checked against the engine's string in test_pair_string.cpp), and it keeps a state of its
 //            own from the first block to the last.
 // ENFORCED:  by construction (Reference below has only the string's numbers, not its tables).
-// SEE:       junctions/loop_string.hpp (its overview has the forms and the rule S(d') + A(d - d'));
-//            junctions/loop_contract.hpp (the letters); resonators/pair_body.hpp (the walk).
+// SEE:       junctions/loop_string.hpp (its overview has the forms, the law and what the board does not
+//            hear); junctions/loop_contract.hpp (the letters); resonators/pair_body.hpp (the walk).
 //
-// The reference uses that everything here is linear. The rule says that a string ends a block in S(d') +
-// A(d - d'): by its own law under the moves that it was asked with, by the loop's under the others. So
-// two walks are taken and added up: one from the string's state, under d' and its felt as strong as it
-// is; one from rest, under d - d' and a felt as the loop reckons with it, at full strength or lifted.
+// The reference walks through a block under the moves of the rows, with a felt as strong as the string's
+// is in that block. It knows neither loops nor answers. If somebody asks the string about other moves, the
+// reference makes a walk under those as well, from the same start, and forgets where it ended.
 //
 // What could go wrong, and which case would show it.
 //
-//   a form that pulls otherwise than the string, a     "it pulls what the board was told"
-//   change of form that loses something, dr with the
-//   wrong lag or sign, moves taken in twice or not at
-//   all, places that run away
+//   a form that moves or pulls otherwise than the      "it goes by its own law"
+//   string, a change of form that loses something,
+//   dr with the wrong lag or sign, moves taken in
+//   twice or not at all, somebody's question that
+//   leaves a trace, places that run away
+//   more that the board does not hear than its         "what the board does not hear"
+//   overview says
 //   a string that sleeps though it should not, or      "sleep"
 //   wakes with something missing; energy out of
 //   nothing
@@ -103,34 +105,25 @@ struct One {
 /// The same string by its small steps alone: the overview at the top of this file.
 struct Reference {
   explicit Reference(const KeyString& key)
-      : partials(key.string.bank().modes()), full(key.full), arena(2 * PairBody::required_bytes(partials)) {
-    for (PairBody* body : {&own, &loop}) {
-      REQUIRE(body->init(arena, partials) == Status::ok);
-      REQUIRE(body->build(key.string, key.string, key.steps, kT) == Status::ok);
-    }
+      : partials(key.string.bank().modes()), arena(PairBody::required_bytes(partials)) {
+    REQUIRE(own.init(arena, partials) == Status::ok);
+    REQUIRE(own.build(key.string, key.string, key.steps, kT) == Status::ok);
     state.resize(at(bdsm::pair_state_size(partials)));
-    rest = state;
   }
-  /// A block: the string goes by itself under `asked`, with a felt of `strength`, and as the loop reckons
-  /// under the rest of the moves d. Returns what it pulls in all.
-  Lines block(double strength, LoopDampers which, const Lines& asked, const Lines& d) {
+  /// What it pulls in a block under the moves d, its felt pressing with `strength`. If `stays`, the block is
+  /// over then: it has moved. Else it was only a trial.
+  Lines block(double strength, const Lines& d, bool stays = true) {
     Lines pull;
-    const double reckoned = which == LoopDampers::down ? full : 0.0;
     for (int t = 0; t < kD; ++t) {
       own.begin_walk(state.data(), t);
-      loop.begin_walk(rest.data(), t);
-      double u = 0.0, v = 0.0;  // of the second walk's end, which begins at rest
-      for (int m = 0; m < kB; ++m) {
-        const double by_itself = asked.x[at(t)][at(m)];
-        const bdsm::BlockWalk a = own.walk(by_itself, strength, place[at(t)], speed[at(t)]);
-        const bdsm::BlockWalk b = loop.walk(d.x[at(t)][at(m)] - by_itself, reckoned, u, v);
-        pull.x[at(t)][at(m)] = a.reaction + b.reaction;
-      }
-      place[at(t)] += u;
-      speed[at(t)] += v;
+      double u = place[at(t)], v = speed[at(t)];
+      for (int m = 0; m < kB; ++m)
+        pull.x[at(t)][at(m)] = own.walk(d.x[at(t)][at(m)], strength, u, v).reaction;
+      if (!stays) continue;
+      place[at(t)] = u, speed[at(t)] = v;
       for (int n = 0; n < partials; ++n) {
-        state[at(bdsm::pair_place(n) + t)] = own.walk_position(n) + loop.walk_position(n);
-        state[at(bdsm::pair_speed(n) + t)] = own.walk_velocity(n) + loop.walk_velocity(n);
+        state[at(bdsm::pair_place(n) + t)] = own.walk_position(n);
+        state[at(bdsm::pair_speed(n) + t)] = own.walk_velocity(n);
       }
     }
     return pull;
@@ -150,10 +143,9 @@ struct Reference {
     return all > 0.0 ? std::sqrt(difference / all) : std::sqrt(difference);
   }
   int partials;
-  double full;
   bdsm::HeapArena arena;
-  PairBody own, loop;
-  std::vector<double> state, rest;
+  PairBody own;
+  std::vector<double> state;
   std::array<double, 2> place{}, speed{};
 };
 static_assert(bdsm::kPairChunk == 32, "Reference::off() tells places from speeds by that");
@@ -201,14 +193,35 @@ void set_going(std::mt19937_64& rng, const KeyString& key, One& one, Reference& 
 // The block
 // ===========================================================================================================
 
-// Claim: r + z * d + dr, which the board is told, is what the string pulls that follows its own law under
-// the moves it was asked with and the loop's under the others; and its motion after the block is that
-// string's: free, under its felt at any strength, by its own partials, with either loop, asked with the
-// last moves, with others, or not at all. Method: 90 blocks of a struck string over moves of a bridge,
-// its damper as share_of() has it, beside the reference. The loop is "down" while the damper rests, as in
-// a piano that is played without the pedal, and drawn otherwise. So the forms and the changes between
-// them come by themselves, and the case counts that all of them came.
-TEST_CASE("loop string: it pulls what the board was told", "[loop][strings]") {
+/// The largest difference between what the string says, r + z * d + dr, and what the reference pulls.
+double told_apart(const Lines& r, const std::array<double, kB>& z, const Lines& d, const Lines& dr,
+                  const Lines& pull) {
+  double most = 0.0;
+  for (int t = 0; t < kD; ++t)
+    for (int m = 0; m < kB; ++m) {
+      double told = r.x[at(t)][at(m)] + dr.x[at(t)][at(m)];
+      for (int l = 0; l <= m; ++l) told += z[at(l)] * d.x[at(t)][at(m - l)];
+      most = std::max(most, std::fabs(told - pull.x[at(t)][at(m)]));
+    }
+  return most;
+}
+/// The largest of |x|.
+double largest_of(const Lines& x) {
+  double most = 0.0;
+  for (const auto& line : x.x)
+    for (const double one : line) most = std::max(most, std::fabs(one));
+  return most;
+}
+
+// Claim: r is what the string pulls if its rows keep their speeds; r + z * d + dr is what it pulls under any
+// moves d that it is asked with; and after the block its motion is that of a string whose rows have made the
+// last moves: free, under its felt at any strength, by its own partials, with either loop, asked about these
+// moves, about others, or not at all. A string that answers as the loop has it says dr = 0. Method: 90
+// blocks of a struck string over moves of a bridge, its damper as share_of() has it, beside the reference.
+// The loop is "down" while the damper rests, as in a piano that is played without the pedal, and drawn
+// otherwise. So the forms and the changes between them come by themselves, and the case counts that all of
+// them came.
+TEST_CASE("loop string: it goes by its own law", "[loop][strings]") {
   std::mt19937_64 rng(11);
   std::uniform_real_distribution<double> draw(-1.0, 1.0);
   double pulls_off = 0.0, state_off = 0.0, place_off = 0.0;
@@ -223,6 +236,7 @@ TEST_CASE("loop string: it pulls what the board was told", "[loop][strings]") {
     const std::array<std::vector<double>, 2> moves = {bridge_moves(rng, kBlocks * kB),
                                                       bridge_moves(rng, kBlocks * kB)};
     INFO("note " << which.note << ", points " << which.points << ", steps " << key.steps);
+    const Lines still;
     Lines r;
     double largest = 0.0, off = 0.0;
     double beside = 0.0;  // the largest dr of a regular string, whose answer the loop has
@@ -230,41 +244,36 @@ TEST_CASE("loop string: it pulls what the board was told", "[loop][strings]") {
       const double strength = share_of(k) * key.full;
       const bool rests = share_of(k) == 1.0;
       const LoopDampers loop = rests || draw(rng) > 0.0 ? LoopDampers::down : LoopDampers::up;
+      const std::array<double, kB>& z = one.z[at(static_cast<int>(loop))];
       // 1. What it said at the last block's end holds, or it says it anew.
       if (!s.stands(strength, loop)) {
         s.change(strength, loop, false);
         s.pull(r.out());
       }
       ++forms[static_cast<std::size_t>(s.form())];
-      // 2. The block's moves, and who is asked with what: every other time with moves that are not the
-      // last.
-      Lines d, asked, dr;
+      off = std::max(off, told_apart(r, z, still, still, reference.block(strength, still, false)));
+      // 2. The block's moves, and who is asked about what: nobody; about the last moves; about others and
+      //    then about these; about these and then about others.
+      Lines d, other, dr;
+      for (int t = 0; t < kD; ++t)
+        for (int m = 0; m < kB; ++m) {
+          d.x[at(t)][at(m)] = moves[at(t)][at(k * kB + m)];
+          other.x[at(t)][at(m)] = d.x[at(t)][at(m)] * (1.0 + 0.1 * draw(rng));
+        }
       const bool regular = !s.damped() || (loop == LoopDampers::down ? rests : strength == 0.0);
-      const int ask = k % 3;  // 0: nobody asks; 1: with the last moves; 2: twice, the second time with others
-      for (int t = 0; t < kD; ++t)
-        for (int m = 0; m < kB; ++m) {
-          const double x = moves[at(t)][at(k * kB + m)];
-          d.x[at(t)][at(m)] = x;
-          asked.x[at(t)][at(m)] = ask == 0 ? 0.0 : ask == 1 ? x : x * (1.0 + 0.1 * draw(rng));
-        }
-      if (ask == 2) s.ask(loop, d.in(), r.in(), dr.out());
-      if (ask > 0) s.ask(loop, asked.in(), r.in(), dr.out());
-      if (regular && ask > 0)
-        for (const auto& line : dr.x)
-          for (const double x : line) beside = std::max(beside, std::fabs(x));
-      regular_blocks += regular, asked_blocks += !regular && ask > 0, unasked_blocks += !regular && ask == 0;
-      // 3. Its pull in all, against the reference's.
-      const Lines pull = reference.block(strength, loop, asked, d);
-      const std::array<double, kB>& z = one.z[at(static_cast<int>(loop))];
-      for (int t = 0; t < kD; ++t)
-        for (int m = 0; m < kB; ++m) {
-          double told = r.x[at(t)][at(m)] + dr.x[at(t)][at(m)];
-          for (int l = 0; l <= m; ++l) told += z[at(l)] * d.x[at(t)][at(m - l)];
-          largest = std::max(largest, std::fabs(pull.x[at(t)][at(m)]));
-          off = std::max(off, std::fabs(told - pull.x[at(t)][at(m)]));
-        }
-      // 4. The block into its motion, and on: with what is known of the next one, which may be wrong.
-      s.take(loop, d.in());
+      const auto ask = [&](const Lines& about) {
+        s.ask(loop, about.in(), r.in(), dr.out());
+        off = std::max(off, told_apart(r, z, about, dr, reference.block(strength, about, false)));
+        if (regular) beside = std::max(beside, largest_of(dr));
+      };
+      if (k % 4 == 2) ask(other);
+      if (k % 4 != 0) ask(d);
+      if (k % 4 == 3) ask(other);
+      regular_blocks += regular, asked_blocks += !regular && k % 4 != 0;
+      unasked_blocks += !regular && k % 4 == 0;
+      // 3. The block into its motion, and on: with what is known of the next one, which may be wrong.
+      largest = std::max(largest, largest_of(reference.block(strength, d)));
+      s.take(d.in());
       s.turn(strength, LoopOutlook{.loop = loop, .lifting = false, .warned = 0, .look = true});
       s.pull(r.out());
       if (k % 10 == 9) {
@@ -289,6 +298,26 @@ TEST_CASE("loop string: it pulls what the board was told", "[loop][strings]") {
       "[loop] a string in the loop: pulls off by %.1e of the largest, the motion by %.1e, the ends by "
       "%.1e\n",
       pulls_off, state_off, place_off);
+}
+
+// Claim: the two answers that a board can reckon with are as near to each other as the overview of
+// loop_string.hpp says ("What the board does not hear"): at any one lag less than 1 % of Z apart up to E4,
+// less than 4 % up to C6, and a fifth at the last damper. Method: one string of each octave.
+TEST_CASE("loop string: what the board does not hear", "[loop][strings]") {
+  std::printf("[loop] up or down, an answer differs by");
+  for (const int note : {21, 36, 48, 60, 64, 72, 84, 89}) {
+    const KeyString key(note, 2);
+    const One one(key);
+    double most = 0.0;
+    for (int l = 0; l < kB; ++l) most = std::max(most, std::fabs(one.z[0][at(l)] - one.z[1][at(l)]));
+    most /= one.z[0][0];
+    INFO("note " << note);
+    CHECK(most > 0.0);
+    CHECK(most < (note <= 64 ? 0.01 : note <= 84 ? 0.04 : 0.25));
+    if (note == 89) CHECK(most > 0.15);
+    std::printf(" %.2g %% (%d)", 100.0 * most, note);
+  }
+  std::printf("\n");
 }
 
 // Claim: energy_at_most() is what the string holds while it goes by its free partials, and by its own
@@ -321,7 +350,7 @@ TEST_CASE("loop string: never less than it holds", "[loop][strings]") {
       s.pull(r.out());
       for (int t = 0; t < kD; ++t)
         for (int m = 0; m < kB; ++m) d.x[at(t)][at(m)] = (t == 0 ? 1.0 : 0.4) * moves[at(k * kB + m)];
-      s.take(LoopDampers::down, d.in());
+      s.take(d.in());
       s.turn(share * key.full, LoopOutlook{});
       const double holds = s.energy(0) + s.energy(1), at_most = s.energy_at_most();
       REQUIRE(holds > 0.0);
@@ -408,8 +437,7 @@ TEST_CASE("loop string: two strings in turn", "[loop][strings]") {
     a_alone.string.pull(r[2].out());
     b_alone.string.pull(r[3].out());
     differ += r[0].x != r[2].x || r[1].x != r[3].x;
-    for (LoopString* s : {&a.string, &b.string, &a_alone.string, &b_alone.string})
-      s->take(LoopDampers::down, d.in());
+    for (LoopString* s : {&a.string, &b.string, &a_alone.string, &b_alone.string}) s->take(d.in());
   }
   std::vector<double> x(of_a.state.size()), y(of_a.state.size());
   a.string.free_state(x.data());
@@ -450,7 +478,7 @@ TEST_CASE("loop string: sleep", "[loop][strings]") {
     double before = s.energy(0) + s.energy(1);
     for (; !s.asleep() && blocks < 400000; ++blocks) {
       s.pull(r.out());
-      s.take(LoopDampers::down, still.in());
+      s.take(still.in());
       const double now = s.energy(0) + s.energy(1);
       CHECK_FALSE(now > before * (1.0 + 1e-13));
       before = now;
@@ -470,7 +498,7 @@ TEST_CASE("loop string: sleep", "[loop][strings]") {
         for (int m = 0; m < kB; ++m) d.x[at(t)][at(m)] = m % 2 == 0 ? 1e-13 : -1e-13;  // so it drifts
       if (s.damped()) s.change(share_of(20 + k) * key.full, LoopDampers::down, false);
       s.pull(r.out());
-      s.take(LoopDampers::down, d.in());
+      s.take(d.in());
       REQUIRE(s.asleep());
     }
     CHECK(s.speed(0) == 0.0);
@@ -481,7 +509,7 @@ TEST_CASE("loop string: sleep", "[loop][strings]") {
       d = Lines{};
       d.x[0][kB - 1] = v, d.x[1][kB - 1] = -0.5 * v;
       s.pull(r.out());
-      s.take(LoopDampers::down, d.in());
+      s.take(d.in());
       REQUIRE(s.asleep());
       const double holds = s.energy(0) + s.energy(1);
       CHECK((holds > 0.0 && std::fabs(s.energy_at_most() - holds) < 1e-9 * holds));
@@ -506,16 +534,12 @@ TEST_CASE("loop string: sleep", "[loop][strings]") {
           for (int m = 0; m < kB; ++m) d.x[at(t)][at(m)] = moves[at(b * kB + m)];
         dr = Lines{};
         if (ask) s.ask(LoopDampers::down, d.in(), r.in(), dr.out());
-        const bool regular = !s.damped() || strength == key.full;
-        const Lines pull = reference.block(strength, LoopDampers::down, regular || ask ? d : Lines{}, d);
-        for (int t = 0; t < kD; ++t)
-          for (int m = 0; m < kB; ++m) {
-            double told = r.x[at(t)][at(m)] + dr.x[at(t)][at(m)];
-            for (int l = 0; l <= m; ++l) told += one.z[1][at(l)] * d.x[at(t)][at(m - l)];
-            largest = std::max(largest, std::fabs(pull.x[at(t)][at(m)]));
-            off = std::max(off, std::fabs(told - pull.x[at(t)][at(m)]));
-          }
-        s.take(LoopDampers::down, d.in());
+        const Lines pull = reference.block(strength, d);
+        largest = std::max(largest, largest_of(pull));
+        // What it says holds for a string that nobody has asked only if it answers as the loop has it.
+        if (ask || !s.damped() || strength == key.full)
+          off = std::max(off, told_apart(r, one.z[1], d, dr, pull));
+        s.take(d.in());
         CHECK_FALSE(s.asleep());
       }
       std::vector<double> state(reference.state.size());
@@ -565,14 +589,13 @@ TEST_CASE("loop string: refusals, memory, and nothing allocates", "[loop][string
   CHECK(s.build(key.string, key.string, kT, key.full, {scratch.data(), 1}) == Status::invalid_argument);
   REQUIRE(s.build(key.string, key.string, kT, key.full, scratch) == Status::ok);
   CHECK((s.damped() && s.asleep() && s.strength() == key.full && s.full() == key.full));
-  CHECK((s.reached() > 0.0 && s.reached() < 1.0));
 
   // 3. A motion that is no number, and the end of it.
   std::vector<double> state(at(bdsm::pair_state_size(partials)), std::nan(""));
   Lines r, d, dr;
   s.set_state(state.data(), {std::nan(""), 0.0}, {0.0, std::nan("")});
   s.pull(r.out());
-  s.take(LoopDampers::down, d.in());
+  s.take(d.in());
   s.turn(key.full, LoopOutlook{.look = true});
   CHECK_FALSE(s.asleep());
   s.clear();
@@ -594,7 +617,7 @@ TEST_CASE("loop string: refusals, memory, and nothing allocates", "[loop][string
     s.fetch();
     s.pull(r.out());
     if (share_of(k) != 1.0) s.ask(LoopDampers::down, d.in(), r.in(), dr.out());
-    s.take(LoopDampers::down, d.in());
+    s.take(d.in());
     s.turn(share_of(k) * key.full, LoopOutlook{.look = true});
   }
   s.free_state(state.data());

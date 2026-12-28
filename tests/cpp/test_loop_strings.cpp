@@ -15,7 +15,10 @@
 //   block late, a word that does not hold any more
 //   a unit that reads what another one writes        "whoever runs the units"
 //   the wrong loop, the wrong ones asked             "which loop, and who is asked"
-//   energy out of nothing when nobody is asked       "quick"
+//   energy out of nothing when nobody is asked,      "nobody is asked"
+//   a felt that hears of the bridge too late
+//   what the bridge does not hear adding up while    "a long time with nobody asked"
+//   strings ring
 //   all strings changing their partials in one       "a pedal goes down"
 //   block
 //   something left over after clear()                "clear"
@@ -148,22 +151,20 @@ TEST_CASE("loop strings: on an exact board they are the strings solved sample by
       off_d / most_d, off_e / most_e, off_state, most_asks);
 }
 
-// Claim: "quick" makes up no energy, neither in the whole nor for long in the strings, and what it leaves
-// out is small. Method: the same playing, nobody asked but held strings whose felts hear a move within a
-// block, and those once; beside the reference. By the way: energy_at_most() is never below what the
-// strings hold, and it stops as soon as it has enough.
-TEST_CASE("loop strings: quick", "[loop][strings]") {
+// Claim: if nobody is asked, no energy comes from nowhere for that, and what is left out is small. Method:
+// the same playing beside the reference. By the way: energy_at_most() is never below what the strings hold,
+// and it stops as soon as it has enough.
+TEST_CASE("loop strings: nobody is asked", "[loop][strings]") {
   const Keys& keys = small_piano();
   const std::vector<Motion> start = struck(keys, 32);
   Loop loop(keys);
   Stepped stepped(keys, start);
-  loop.strings.ask(Asks::quick);
+  loop.strings.ask(Asks::struck);
   loop.start(start);
   double all = 0.0, off = 0.0, before = 1e300, grown = 0.0, most = 0.0;
-  int asked = 0;
   for (int k = 0; k < kBlocks; ++k) {
     loop.play(1);
-    asked += loop.asks;
+    CHECK((loop.asks == 0 && loop.strings.irregular() == 0));
     press(stepped, k);
     for (int m = 0; m < kB; ++m) {
       stepped.sample();
@@ -191,13 +192,48 @@ TEST_CASE("loop strings: quick", "[loop][strings]") {
     CHECK(loop.strings.energy_at_most(at_most) == at_most);
   }
   CHECK(grown < 1e-12);
-  CHECK((asked > 10 && asked < 60));
   CHECK(std::sqrt(off / all) < 0.05);
   CHECK(most < 4.0);
   std::printf(
-      "[loop] quick: the moves are off by %.1e in the mean of squares; the strings say at most %.2f times "
-      "what they hold\n",
+      "[loop] nobody asked: the moves are off by %.1e in the mean of squares; the strings say at most %.2f "
+      "times what they hold\n",
       std::sqrt(off / all), most);
+}
+
+// Claim: what the bridge does not hear when nobody is asked adds up to nothing while strings ring for a long
+// time: each of them holds as much at the end as if everybody had been asked until nobody had anything new
+// to say, to a ten thousandth. Method: the same motions by both rules for a second, in which one key is held
+// among damped ones, or in which a felt barely lies on every string.
+TEST_CASE("loop strings: a long time with nobody asked", "[loop][strings]") {
+  const Keys& keys = small_piano();
+  const std::vector<Motion> start = struck(keys, 38);
+  constexpr double kBarely = 0.01;  // of a damper's full strength
+  for (const bool held : {true, false}) {
+    std::array<std::vector<double>, 2> holds;  // [rule][string]
+    for (const Asks who : {Asks::struck, Asks::all}) {
+      Loop loop(keys);
+      loop.strings.ask(who);
+      loop.start(start);
+      int asked = 0;
+      for (int k = 0; k < 1500; ++k) {
+        for (int key = 0; key < 4; ++key)
+          loop.strings.set_damper(key, !held ? kBarely : key == 2 ? 0.0 : 1.0);
+        loop.play();
+        asked += loop.asks;
+        loop.finish();
+      }
+      CHECK((asked > 0) == (who == Asks::all));
+      for (int s = 0; s < keys.strings(); ++s)
+        holds[at(static_cast<int>(who))].push_back(loop.strings.string(s).energy(0) +
+                                                   loop.strings.string(s).energy(1));
+    }
+    double most = 0.0;
+    for (std::size_t s = 0; s < holds[0].size(); ++s)
+      most = std::max(most, std::fabs(holds[0][s] / holds[1][s] - 1.0));
+    CHECK(most < 1e-4);
+    std::printf("[loop] a second with nobody asked, %s: what a string holds is off by %.1e at the most\n",
+                held ? "a key held among damped ones" : "a felt barely on every string", most);
+  }
 }
 
 // ===========================================================================================================
@@ -252,20 +288,17 @@ TEST_CASE("loop strings: which loop, and who is asked", "[loop][strings]") {
   CHECK(s.choose_loop() == LoopDampers::down);
   CHECK(rows({0, 0, 0, 0, 0}, Asks::all).empty());
   CHECK(s.choose_loop() == LoopDampers::up);
-  // 2. One still rests: that is "down", and the others are irregular. The bass key's felt is far away.
+  // 2. One still rests: that is "down", and the others are irregular.
   CHECK(rows({0, 0.5, 0, 1, 0}, Asks::all).size() == 2 * (2 + 3 + 3));
   CHECK(s.choose_loop() == LoopDampers::down);
-  CHECK(s.string(0).reached() < LoopStrings::kReached);
-  CHECK(s.string(5).reached() > LoopStrings::kReached);
-  const std::vector<int> quick = rows({0, 1, 0, 1, 0}, Asks::quick);
-  CHECK(quick == std::vector<int>{5, 16, 6, 17, 7, 18});
-  CHECK(rows({0, 0.5, 0, 1, 0}, Asks::held) == rows({0, 0.5, 0, 1, 0}, Asks::all));
-  // 3. None rests and some press: "up". Only "all" asks them.
+  CHECK(rows({0, 1, 1, 1, 0}, Asks::all) == std::vector<int>{0, 11, 1, 12});
+  // 3. None rests and some press: "up".
   CHECK(rows({0, 0.5, 0, 0.99, 0}, Asks::all).size() == 2 * (3 + 1));
   CHECK(s.choose_loop() == LoopDampers::up);
-  CHECK(rows({0, 0.5, 0, 0.99, 0}, Asks::quick).empty());
-  CHECK(rows({0, 0.5, 0, 0.99, 0}, Asks::held).empty());
-  // 4. The stretches of the units.
+  // 4. By the other rule nobody is asked, for no key here has a hammer.
+  CHECK(rows({0, 0.5, 0, 1, 0}, Asks::struck).empty());
+  CHECK(rows({0, 0.5, 0, 0.99, 0}, Asks::struck).empty());
+  // 5. The stretches of the units.
   (void)rows({0, 0, 0, 0.5, 0}, Asks::all);
   CHECK(s.begin(LoopPhase::deviation) == 1);
   (void)rows({0.5, 0.5, 0.5, 0.5, 0}, Asks::all);

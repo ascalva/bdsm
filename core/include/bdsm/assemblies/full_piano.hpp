@@ -6,12 +6,13 @@
 //            what the strings do to the bridges. A block of 32 samples is a chain of lists of units that
 //            any threads may work through together (rt/list_job.hpp), with a little for one thread
 //            between two lists.
-// INVARIANT: the same music gives the same bits, whoever runs the units, in whatever order. The board
-//            gets exactly the forces that the strings exert, and the strings get exactly the moves that
-//            the board makes. Strings, hammers, felts and board never hold more than the hammers have
-//            brought, less what they had when they were caught; on a board and with rounds that keep the
-//            contract's laws. What a piano leaves out when it falls asleep could not have been heard. No
-//            function on the audio path allocates, locks or calls the system (BDSM_NONBLOCKING).
+// INVARIANT: the same music gives the same bits, whoever runs the units, in whatever order. The strings
+//            get exactly the moves that the board makes, and the board gets the forces that the strings
+//            exert, as the contract has it: but for the echo of a block's own moves that a felt throws
+//            back within the block and that nobody asked about. Strings, hammers, felts and board never
+//            hold more than the hammers have brought, less what they had when they were caught. What a
+//            piano leaves out when it falls asleep could not have been heard. No function on the audio
+//            path allocates, locks or calls the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_full_piano.cpp (the engine's piano on the same small board; units in any order
 //            and on several threads; the books; all sound off; sleep; which list has what; refusals);
 //            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has
@@ -53,8 +54,10 @@
 //             all
 //   many      more. To close it for all rows twice is no more work then, and simpler
 //
-// LoopRounds says who is asked and how often. Once is the rule: after it, what a string would still like
-// to change is some 1e-5 of the motion, and it makes that up at its own felt (loop_string.hpp).
+// LoopRounds says who is asked and how often. Struck keys always are, and once is enough: what a second
+// look would change in the forces is less than a millionth of them. Whether the strings under other felts
+// than the loop has are asked as well is a matter of what a computer has time for. They go by their own
+// laws in any case, and what the bridge does not hear of them is small (loop_strings.hpp, "Who is asked").
 //
 // Who listens
 // -----------
@@ -186,7 +189,7 @@ static_assert(EarsInLoop<NoEars>);
 struct LoopRounds {
   static constexpr int kMostLooks = 8;  ///< more change nothing any more
 
-  LoopStrings::Asks asks = LoopStrings::Asks::all;  ///< beside the struck keys, which are always asked
+  LoopStrings::Asks asks = LoopStrings::Asks::all;  ///< who is asked beside the struck keys
   int looks = 1;  ///< how often each of them is asked, 1 to kMostLooks. More than one is for tests
   /// Up to so many rows are asked by themselves, 0 or more. It changes the work, not the sound. Every
   /// such row costs the board about 1 / 100 of a whole closing: here the two ways take equally long on a

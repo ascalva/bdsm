@@ -5,10 +5,11 @@
 //            says to the other, in which units, with which sign, and when. With it each side can be written
 //            and tested without the other, and whoever plays both (assemblies/full_piano.hpp) knows what
 //            may run on several threads.
-// INVARIANT: the board is given exactly the forces that the strings exert, and the strings are given exactly
-//            the moves that the board makes: the same numbers, bit for bit. So between the two no energy
-//            comes from nowhere, however either side finds its numbers. All bits are the same whoever runs a
-//            unit, in whatever order, on however many threads.
+// INVARIANT: the strings are given exactly the moves that the board makes, the same numbers, bit for bit, and
+//            every string goes by its own law under them. The board is given exactly the forces that the
+//            strings exert under these moves, but for the echo that "After the last closing" names, which
+//            is 0 for every string that answers as the closed loop has it. All bits are the same whoever
+//            runs a unit, in whatever order, on however many threads.
 // ENFORCED:  static: BoardInLoop and StringsInLoop below, which each side asserts of itself; test: each
 //            side's own (its laws under made-up numbers of the other's) and the join's (the books of both).
 //            That a side reads the other's arrays only while they hold is a convention: "Whose is what".
@@ -54,12 +55,16 @@
 // block under those moves and say what they pull more, and the board closes again. In the sample of a move
 // itself every string answers alike, since neither a hammer nor a damper reaches the bridge within the sample
 // in which it pushes (ADR-0016). So dr(m) depends on the moves before m only, and asking settles quickly.
-// How often is asked is the join's to choose.
+// Which of the irregular strings are asked, and how often, is the join's to choose. A struck key always is.
 //
-// The last closing changes the moves once more, and nobody asks again. What the strings take as their pull is
-// then what the board reckoned with, r + z * d + dr with the d of the last closing and the dr that was told:
-// the invariant above. Whatever a string would rather have pulled is made up at its felt, inside its own
-// books, and not at the bridge.
+// After the last closing. The last closing changes the moves once more, and nobody asks again. The strings
+// take these moves as they are. If one of them answers otherwise than the loop has it, by y instead of z, and
+// was last asked about the moves d', it has then pulled (y - z) * (d - d') more than the board was told; if
+// nobody asked it, (y - z) * d. The board never hears of that. It is an echo of the block's own moves, thrown
+// back by a felt within the same 32 samples, and it is small (loop_string.hpp, "What the board does not
+// hear"). What comes back later is in the next block's r. A struck key does it the other way round. What it
+// told the board stands, and what it would rather have pulled is made up at its felt (loop_key.hpp, "After
+// the last closing").
 //
 // A block, as the join goes through it. "One" is a step of one thread, between two lists; "all" is a list of
 // units that any threads may take:
@@ -151,7 +156,7 @@ inline constexpr int kLoopKinds = 2;  ///< how many of them there are
 /// The strings' three lists in a block (the overview's table).
 enum class LoopPhase : int {
   pulls,      ///< what is still missing of r: most of it was made by the block before, in `finish`
-  deviation,  ///< the irregular strings go through the block under the moves they were given: dr
+  deviation,  ///< those that are asked go through the block under the moves they were given: dr
   finish      ///< all strings take the block's last moves into their states, and make the next block's r
 };
 inline constexpr int kLoopPhases = 3;  ///< how many of them there are
@@ -221,7 +226,7 @@ concept BoardInLoop = requires(B& b, const B& c, LoopDampers which, const double
 ///   begin(phase)               one thread: how many units the list has
 ///   run_unit(phase, u)         a unit
 ///   pulls()                    r
-///   irregular(), irregular_rows()   after begin(pulls): how many rows are irregular, and which
+///   irregular(), irregular_rows()   after begin(pulls): how many irregular rows are asked, and which
 ///   rows_of_unit(u, first, n)  which stretch of that list unit u of `deviation` has
 ///   deviations()               dr
 ///   give_moves(d)              one thread, before `deviation` and `finish`: the moves to go by
