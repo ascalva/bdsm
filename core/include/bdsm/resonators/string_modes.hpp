@@ -438,6 +438,20 @@ inline double bridge_end_level(double freq_hz, double bridge_fs) noexcept {
   return x / std::sin(x);
 }
 
+/// What the string's partials leave of the mass M_bb at its end, as a share of it, on a bridge that is
+/// stepped at bridge_fs [Hz]: 1 - sum_n (l_n M_qb,n)^2 / (m_n M_bb) over the partials that it keeps there,
+/// l_n their bridge_end_level. CBString::prepare() refuses a string that leaves no more than kSchurTolerance;
+/// one without a single partial leaves all of it.
+///
+/// At its own pitch every string of the piano leaves 0.1% and more. Partials take the more, the fewer and
+/// higher they are, since the level grows with the frequency; and a wound string with bare ends has little to
+/// spare. Pulled 2.7 octaves above its pitch the first of them has nothing left at 44.1 kHz, at 48 kHz 2.95
+/// octaves above it, and at 96 kHz none runs out within the piano's reach. Plan time, a microsecond for each
+/// partial of a rod.
+///
+/// Test: "a wound string that is pulled too far leaves its end no mass".
+double string_end_share_left(const StringPhysics& s, double bridge_fs) noexcept;
+
 /// Configure a Craig-Bampton string: modes, interior weights at positions (fractions of
 /// L), the beta coupling weights and the boundary constants. Calls prepare(). Fails before
 /// touching the string when configure_string_modes would (see there); prepare() reports

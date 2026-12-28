@@ -70,6 +70,10 @@ struct LiveStringsMember {
   friend constexpr auto reveal(LiveStringsMember) noexcept;
 };
 template struct Reveal<LiveStringsMember, &bdsm::ClusterBlocks<double, bdsm::LiveBodyAhead, 16>::member_>;
+struct LiveCalmMember {
+  friend constexpr auto reveal(LiveCalmMember) noexcept;
+};
+template struct Reveal<LiveCalmMember, &bdsm::ClusterBlocks<double, bdsm::LiveBodyAhead, 16>::calm_needed_>;
 template <>
 struct BlocksOf<bdsm::Piano<double, bdsm::LiveBodyAhead>> {
   using Tag = LiveBlocksMember;
@@ -217,19 +221,88 @@ TEST_CASE("live piano: its blocks can stop at an edge and go on", "[piano][live]
   CHECK(a->solver_failures() == 0);
 }
 
+// Claim: on the live board a damped string goes over to its own partials some blocks after its damper has
+// come down, but not before a second has gone by without a pedal: the change of all strings would fall into
+// the buffer in which the pedal goes down again (cluster_blocks.hpp, "Dampers at rest"; the piano on the
+// simplified board, which has no such second, is test_own_in_blocks.cpp's). Method: a note, then the pedal
+// down and up; the strings that go by their own partials are counted before the pedal, under it, just before
+// that second is over and some blocks after it.
+TEST_CASE("live piano: after a pedal its strings wait for a second", "[piano][live]") {
+  const auto spec = live_of(kTwelve, 2);
+  int damped = 0;  // the strings with a damper, each direction counted
+  for (const bdsm::PianoKeySpec& key : spec->keys)
+    if (key.present && key.key.damper.has_damper) damped += 2 * key.key.unison;
+  REQUIRE(damped > 0);
+  constexpr std::size_t kDown = 4800, kUp = 9600, kSecond = 48000, kEnd = kUp + kSecond + 4800;
+  const int note = *kTwelve.begin();
+  const std::vector<At> script{on(100, note, 90), off(1200, note), cc(kDown, kSustain, 127),
+                               cc(kUp, kSustain, 0)};
+  Live a(*spec, kEnd);
+  const auto& blocks = (*a.piano).*reveal(bdsmtest::exact::LiveBlocksMember{});
+  std::size_t at = 0;
+  const auto own_at = [&](std::size_t until) {
+    for (; at < until; at += 32) a.call<false>(script, at, 32, pressures());
+    return blocks.own_strings();
+  };
+  CHECK(own_at(kDown) == damped);
+  CHECK(own_at(kUp) == 0);
+  CHECK(own_at(kUp + kSecond - 320) == 0);
+  CHECK(own_at(kEnd) == damped);
+}
+
+// Claim: a live piano that is stilled between two of its control ticks has its blocks where they would stand
+// if it had made every sample since the tick, its strings' and its board's: the notes after it have the same
+// bits, whatever the look-ahead. A piano that a note wakes goes the same way. Method: two pianos, stilled at
+// every place in a tick; the second one's blocks are entered once more, and make those samples.
+TEST_CASE("live piano: samples at rest need not be made", "[piano][live]") {
+  const int ahead = GENERATE(0, 1, 2);
+  constexpr int kBefore = 320, kAfter = 480;
+  const auto spec = live_of({48, 60}, ahead);
+  Live passed(*spec, kBefore + bdsm::kControlPeriod + kAfter);
+  Live made(*spec, kBefore + bdsm::kControlPeriod + kAfter);
+  auto& blocks = (*made.piano).*reveal(bdsmtest::exact::LiveBlocksMember{});
+  double loudest = 0.0;
+  int differ = 0;
+  for (int n = 0; n < bdsm::kControlPeriod; n += kQuick ? 1 : 7) {
+    const int still = kBefore + n;
+    const std::vector<At> script{on(0, 60, 100), on(still, 60, 90), on(still + 7, 48, 60),
+                                 off(still + 300, 60)};
+    for (Live* const p : {&passed, &made}) {
+      (*p)->reset();
+      p->call<false>(script, 0, still, pressures());
+      (*p)->clear();
+    }
+    REQUIRE(blocks.enter());
+    blocks.run(n, [](int) noexcept {});
+    REQUIRE(blocks.position() == n % 16);
+    for (Live* const p : {&passed, &made})
+      p->call<false>(script, static_cast<std::size_t>(still), kAfter, pressures());
+    for (const std::size_t r : {std::size_t{kBoard0}, std::size_t{kBoard1}})
+      for (int s = still; s < still + kAfter; ++s) {
+        const std::size_t i = r * passed.length + static_cast<std::size_t>(s);
+        differ += passed.records[i] != made.records[i] ? 1 : 0;
+        loudest = std::max(loudest, std::fabs(made.records[i]));
+      }
+  }
+  CAPTURE(ahead, loudest);
+  CHECK(loudest > 0.0);
+  CHECK(differ == 0);
+}
+
 // Claim: the two directions of a string that has a damper are twins on a live board: whatever the order of
 // the board's rows they change over in the same block, to their own partials when the damper has lain on them
 // long enough, and back before a pedal lifts it. No block has more of them to change than its share, a tenth
-// of the strings on the way back and a sixteenth on the way over. And they sound as they do under computed
+// of the strings on the way back and one in 64 on the way over. And they sound as they do under computed
 // dampers. Method: a chord, let go; 80 ms later the pedal, down and up while all strings ring; after every
-// block every string's form beside its twin's.
+// block every string's form beside its twin's. The second's wait after a pedal (the case above) is left out.
 TEST_CASE("live piano: a string's two directions change over together", "[piano][live]") {
   constexpr int kBlock = 16, kPedal = 4800, kSamples = 12000;
   auto spec = live_of(kTwelve, 1);
   Live own(*spec, kSamples);
   spec->own_partials = false;
   Live computed(*spec, kSamples);
-  const auto& blocks = (*own.piano).*reveal(bdsmtest::exact::LiveBlocksMember{});
+  auto& blocks = (*own.piano).*reveal(bdsmtest::exact::LiveBlocksMember{});
+  blocks.*reveal(bdsmtest::exact::LiveCalmMember{}) = 0;
   const auto& strings = blocks.*reveal(bdsmtest::exact::LiveStringsMember{});
   int all = 0, pairs = 0;  // the piano's strings, and those of them that have a damper
   for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) {
@@ -267,7 +340,7 @@ TEST_CASE("live piano: a string's two directions change over together", "[piano]
   CHECK(compared == all * (kSamples / kBlock));
   CHECK((least == 0 && before == 2 * pairs));
   CHECK((most_back > 0 && most_back <= 2 * ((pairs + 9) / 10)));
-  CHECK((most_over > 0 && most_over <= 2 * ((pairs + 15) / 16)));
+  CHECK((most_over > 0 && most_over <= 2 * ((pairs + 63) / 64)));
   Apart sound;
   sound.take(computed, own, 0, kSamples);
   CAPTURE(sound.most, sound.relative());
