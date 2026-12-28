@@ -158,8 +158,8 @@
 // microphones of either board they are silent.
 //
 // Where a new project has them, two of them close over the hammers, they hear the piano louder than the
-// board's own two. kMicsLevel takes that away: in T19's dense performance the piano is then 0.4 LU softer
-// than on the simplified board, in the sparse one 0.3 LU louder.
+// board's own two. kMicsLevel takes that away: in T19's dense performance the piano is then a third of an LU
+// softer than on the simplified board, in the sparse one as much louder.
 //
 // Where the microphones stand and what they are is the project's (set_mic_rig), and may change while notes
 // ring; threads of the front end then make the new filters (microphones()->work()). After each prepare() the
