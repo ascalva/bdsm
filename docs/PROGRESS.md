@@ -234,7 +234,8 @@ seconds to build instead of 1.5, and 104 MB instead of 71 (297 instead of 265 wi
 What one hears is the same but for rounding (5e-15 of the loudest sample). With #132 in as well, three of these runs again: none late, 88, 97 and 91 % at most.
 
 **Tests** on this Mac, on all of it together, #132 included: 1,620 of the core's 1,621 tests passed and one is for debug builds only; all 115 of the plug-in's passed,
-and 1,656 of Python's, with 5 skipped. New are 41 cases in the core, 31 in the plug-in and 2 in Python.
+and 1,656 of Python's, with 5 skipped. New are 43 cases in the core, 31 in the plug-in and 2 in Python. GitHub's jobs for the plug-in now build only the plug-in and its own
+tests (`plugin_layer`): 50 of the 58 minutes that one of them compiled went into the core's tests, which it never ran, and it may take 60.
 
 ### The tunings in the plug-in, and a piano that is in tune on its soundboard (ADR-0013) — PR #138
 
@@ -321,6 +322,7 @@ strings alone, then as it sounds, with one second of nothing between.
 
 **Left for later:** a change of tuning under which the notes ring on, strings that are made for a scale far from theirs, and MTS-ESP (a library that would
 let another program say the tuning; a dependency, so your decision).
+
 ### The concert grand's strings (ADR-0010, step 1; question 34) — PR #133
 
 A scene can name a second piano now: `"model": "grand_274"`, a concert grand of 274 cm. It has its own 243 strings and the first piano's hammers. Asked for a full
