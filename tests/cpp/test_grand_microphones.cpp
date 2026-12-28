@@ -266,11 +266,13 @@ struct ByHand {
   std::array<double, kMics> way_{}, moved_{};
 };
 
-/// An instrument with microphones, ready to play its first sample.
+/// An instrument with microphones, in a tuning (null: as its tables are), ready to play its first sample.
 std::unique_ptr<GrandPiano> with_microphones(const MicRig& rig = usual_rig(),
                                              const MicBytes& its_files = files(),
-                                             GrandPiano::SpecOf its_spec = &few_keys) {
+                                             GrandPiano::SpecOf its_spec = &few_keys,
+                                             const bdsm::PianoTuning* tuning = nullptr) {
   auto grand = std::make_unique<GrandPiano>(its_spec);
+  grand->use_tuning(tuning);
   grand->use_live_board(board());
   grand->use_microphones(its_files.board, its_files.air);
   grand->set_mic_rig(rig);
@@ -825,15 +827,14 @@ TEST_CASE("grand microphones: a render has the rig from its first sample on", "[
 // Which files, and the memory
 // ===========================================================================================================
 
-// Claim: when another piano takes the place of the one that plays, the microphones go over to it: the fade is
-// on all that they still hear, their filters' three seconds too, and from the new piano's first sample on
-// their sound is the one of an instrument that was prepared with that tuning. Where they stand, their tables
-// and the desk stay; and a microphone that is moved while the audio thread has no piano is heard at its new
-// place as at any other time. Method: the performance and a change in it, in blocks of 100 and of lengths by
-// chance, against instruments that were never changed. Then a microphone that is moved and turned over in the
-// silence, whose table a helper makes a while after the new piano has come: from 0.4 s after that on a note
-// sounds as on an instrument that was set up so from the start.
-TEST_CASE("grand microphones: another piano in the old one's place", "[grand_piano][mics][change]") {
+/// The usual microphones on an instrument that was built in this tuning (null: as its tables are).
+std::unique_ptr<GrandPiano> in_tuning(const bdsm::PianoTuning* tuning, const MicRig& rig = usual_rig()) {
+  return with_microphones(rig, files(), &few_keys, tuning);
+}
+
+/// The change of the next two cases, in blocks as long as `block()` says.
+template <class Block>
+void change_and_compare(Block&& block) {
   using namespace bdsmtest::grand_change;
   const bdsm::PianoTuning low = meantone(415.0);
   const std::uint64_t total = 9000;
@@ -841,48 +842,62 @@ TEST_CASE("grand microphones: another piano in the old one's place", "[grand_pia
   score.push_back(note_on(5500, 60, 70)), score.push_back(note_on(5900, 24, 80));
   const Stereo side{std::vector<float>(total), std::vector<float>(total)};
   const auto nothing = [](int /*n*/) {};
-  const auto in = [&](const bdsm::PianoTuning* tuning) {
-    auto grand = with_microphones();
-    grand->use_tuning(tuning);
-    REQUIRE(grand->prepare(kFs, 512) == Status::ok);
-    REQUIRE(grand->microphones()->settle() == Status::ok);
-    return grand;
-  };
-  std::mt19937 rng(41);
-  const auto by_chance = [&rng] { return 1 + static_cast<int>(rng() % 300); };
   const auto hundred = [] { return 100; };
-  for (const bool chance : {false, true}) {
-    const auto grand = in(nullptr);
-    const Played p = chance ? play_change(*grand, score, side, &low, 1700, by_chance)
-                            : play_change(*grand, score, side, &low, 1700, hundred);
-    INFO("asked at " << p.asked << ", taken up at " << p.taken);
-    const std::size_t waiting = first_at(score, p.asked);
-    const std::vector<Timed> heard(score.begin(), score.begin() + static_cast<std::ptrdiff_t>(waiting));
-    const Stereo was = play(*in(nullptr), heard, side, hundred, nothing, nothing);
-    check_same(part(p.out, 0, p.fades), part(was, 0, p.fades));
-    double worst = 0.0;
-    for (std::uint64_t i = p.fades; i < p.silent; ++i) {
-      const double w =
-          1.0 - bdsm::smoothstep(static_cast<double>(i - p.fades + 1) / static_cast<double>(kFade));
-      const double full = static_cast<double>(was.l[i]);
-      worst =
-          std::max(worst, std::fabs(static_cast<double>(p.out.l[i]) - w * full) - 1.2e-7 * std::fabs(full));
-    }
-    CHECK(worst < 1e-9);
-    CHECK(loudest(part(p.out, p.silent, p.taken)) == 0.0);
-    const Stereo rest{std::vector<float>(total - p.taken), std::vector<float>(total - p.taken)};
-    check_same(part(p.out, p.taken, total),
-               play(*in(&low), heard_by_the_new(score, waiting, p.taken), rest, hundred, nothing, nothing));
+  const auto grand = in_tuning(nullptr);
+  const Played p = play_change(*grand, score, side, &low, 1700, block);
+  INFO("asked at " << p.asked << ", taken up at " << p.taken);
+  const std::size_t waiting = first_at(score, p.asked);
+  // 1. Until the fade begins nothing is different.
+  const std::vector<Timed> heard(score.begin(), score.begin() + static_cast<std::ptrdiff_t>(waiting));
+  const Stereo was = play(*in_tuning(nullptr), heard, side, hundred, nothing, nothing);
+  check_same(part(p.out, 0, p.fades), part(was, 0, p.fades));
+  // 2. The fade is on all that is heard, and then there is silence.
+  double worst = 0.0;
+  for (std::uint64_t i = p.fades; i < p.silent; ++i) {
+    const double w =
+        1.0 - bdsm::smoothstep(static_cast<double>(i - p.fades + 1) / static_cast<double>(kFade));
+    const double full = static_cast<double>(was.l[i]);
+    worst = std::max(worst, std::fabs(static_cast<double>(p.out.l[i]) - w * full) - 1.2e-7 * std::fabs(full));
   }
+  CHECK(worst < 1e-9);
+  CHECK(loudest(part(p.out, p.silent, p.taken)) == 0.0);
+  // 3. From there on it is an instrument that was built in the new tuning.
+  const Stereo rest{std::vector<float>(total - p.taken), std::vector<float>(total - p.taken)};
+  check_same(part(p.out, p.taken, total), play(*in_tuning(&low), heard_by_the_new(score, waiting, p.taken),
+                                               rest, hundred, nothing, nothing));
+}
 
-  // One of them moves while there is no piano, and a helper makes its table later.
+// Claim: when another piano takes the place of the one that plays, the microphones go over to it: the fade is
+// on all that they still hear, their filters' three seconds too, and from the new piano's first sample on
+// their sound is the one of an instrument that was prepared with that tuning. Method (this case and the next,
+// change_and_compare): the performance and a change in it, in blocks of 100 and of lengths by chance, against
+// instruments that were never changed.
+TEST_CASE("grand microphones: another piano in the old one's place", "[grand_piano][mics][change]") {
+  change_and_compare([] { return 100; });
+}
+TEST_CASE("grand microphones: another piano in the old one's place, in blocks by chance",
+          "[grand_piano][mics][change]") {
+  std::mt19937 rng(41);
+  change_and_compare([&rng] { return 1 + static_cast<int>(rng() % 300); });
+}
+
+// Claim: over a change of the piano the microphones stay where they stand, with their tables and their desk;
+// and one that is moved while the audio thread has no piano is heard at its new place as at any other time.
+// Method: a microphone that is moved and turned over in the silence, whose table a helper makes a while after
+// the new piano has come: from 0.4 s after that on a note sounds as on an instrument that was set up so from
+// the start.
+TEST_CASE("grand microphones: one that moves while another piano is coming", "[grand_piano][mics][change]") {
+  using namespace bdsmtest::grand_change;
+  const bdsm::PianoTuning low = meantone(415.0);
   MicRig moved = usual_rig();
   moved.stand[1].at.place.y += 0.2, moved.stand[1].flipped = true;
   const std::uint64_t longer = 40000;
   const Stereo quiet{std::vector<float>(longer), std::vector<float>(longer)};
   const std::vector<Timed> both{note_on(0, 36, 70), note_on(4000, 60, 60)};  // the change ends the first
   const std::vector<Timed> second{both.back()};
-  const auto grand = in(nullptr);
+  const auto nothing = [](int /*n*/) {};
+  const auto hundred = [] { return 100; };
+  const auto grand = in_tuning(nullptr);
   GrandPiano::Made made;
   REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
   CHECK(made.live->in_blocks());  // that work, 4 ms on the board of record, is not left to the audio thread
@@ -903,11 +918,8 @@ TEST_CASE("grand microphones: another piano in the old one's place", "[grand_pia
         if (stage == 2 && t >= 5000) help(*grand->microphones()), stage = 3;
       });
   REQUIRE(stage == 3);
-  auto there = with_microphones(moved);
-  there->use_tuning(&low);
-  REQUIRE(there->prepare(kFs, 512) == Status::ok);
-  REQUIRE(there->microphones()->settle() == Status::ok);
-  const Stereo want = part(play(*there, second, quiet, hundred, nothing, nothing), 25000, longer);
+  const Stereo want =
+      part(play(*in_tuning(&low, moved), second, quiet, hundred, nothing, nothing), 25000, longer);
   CHECK(loudest(want) > 1e-4);
   CHECK(apart(part(got, 25000, longer), want) < 1e-5 * loudest(want));
 }
