@@ -33,6 +33,11 @@
 //   Arm::host      the workers in the caller's interval, given to the pool as a host gives it: an audio unit
 //   Arm::none      the workers in no workgroup: what the workgroup is worth
 //
+// Several calls in one buffer. A host may cut a buffer of its own and call a plug-in once for each part of
+// it, and a piano that sleeps wants nobody to be woken. A run whose work opens the pool's blocks itself
+// (run()'s `opens`; open(), close()) can do both. What is timed then is the whole buffer, for that is what
+// the sound card waits for.
+//
 // A second pool stands for the live board's threads (ADR-0012 6.2). It is woken later in the block, by the
 // run's own work (begin_beside()), because macOS gives the cores away in the order of waking: the first
 // pool's workers then share the caller's cores and cache, and the second's get the others. It has a
@@ -289,10 +294,17 @@ class Team {
     return true;
 #endif
   }
-  /// The logged block of the pool's block `id` (Crew gives them ids from 1): below 0 in the warm-up.
-  [[nodiscard]] static int logged(std::uint64_t id) noexcept BDSM_NONBLOCKING {
-    return static_cast<int>(id) - 1 - kWarmBlocks;
+  /// The pool's id of the first of its blocks in a run's block b; those behind it, one for each further
+  /// call of the host (kMostCalls at most), count on from there.
+  [[nodiscard]] static std::uint64_t id_of(int b) noexcept BDSM_NONBLOCKING {
+    return static_cast<std::uint64_t>(b + 1 + kWarmBlocks) * kMostCalls;
   }
+  /// The run's block that the pool's block `id` belongs to: below 0 in the warm-up.
+  [[nodiscard]] static int logged(std::uint64_t id) noexcept BDSM_NONBLOCKING {
+    return static_cast<int>(id / kMostCalls) - 1 - kWarmBlocks;
+  }
+  /// So many calls a host may make in one buffer.
+  static constexpr int kMostCalls = 16;
   /// The blocks before the first logged one: 53 ms at 128 samples.
   static constexpr int kWarmBlocks = 20;
 
@@ -383,14 +395,28 @@ class Crew {
            beside_->pool().begin_block(block_, beside_->participants()) == bdsm::Status::ok;
   }
 
+  /// Opens a block of the pool for the next call of the host, with so many participants; one alone wakes
+  /// nobody. False where the pool refused it. For a run that opens its blocks itself (run()), up to
+  /// kMostCalls times in each; close() behind each of them.
+  bool open(int participants) noexcept BDSM_NONBLOCKING {
+    return team_.pool().begin_block(++block_, participants) == bdsm::Status::ok;
+  }
+  /// The host's call is over.
+  void close() noexcept BDSM_NONBLOCKING {
+    team_.pool().end_block();
+    if (beside_ != nullptr) beside_->pool().end_block();
+  }
+  static constexpr int kMostCalls = Team::kMostCalls;  ///< open()s in one block of a run
+
   /// `blocks` blocks on a thread of the caller's class, each calling work(block) between begin_block and
   /// end_block, into `log` (cleared first); before them kWarmBlocks that are paced alike and logged nowhere
   /// (work's block is negative there): the threads find their cores, and the load's data its caches. False
   /// where the system gave the caller no class or interval, a call of work returned false (the run stops
   /// there), or a worker was outside the arm's workgroup at the end. Blocks that are far behind end the
-  /// program (run_guard.hpp).
+  /// program (run_guard.hpp). `opens`: work opens the pool's blocks itself, open() and close(), one for each
+  /// call of the host; the log then has no begin_us, and of the waits and the joins the last call's.
   template <class Work>
-  [[nodiscard]] bool run(int blocks, Work&& work, BlockLog& log) {
+  [[nodiscard]] bool run(int blocks, Work&& work, BlockLog& log, bool opens = false) {
     log = BlockLog{};
     log.reserve(blocks);
     team_.open(blocks);
@@ -398,7 +424,7 @@ class Crew {
     bool ok = false;
     {
       bdsmtest::RunGuard end("bdsm_threads", period_s_);
-      std::thread caller([&] { ok = paced(blocks, work, log, end); });
+      std::thread caller([&] { ok = paced(blocks, work, log, end, opens); });
       caller.join();
       // Every worker out of the last block's jobs: its note is written. Still under guard: a wait too.
       team_.pool().quiesce();
@@ -438,7 +464,7 @@ class Crew {
   /// run()'s thread: the caller (the overview's table). `end` looks at each block, and ends the program where
   /// they are far behind.
   template <class Work>
-  bool paced(int blocks, Work& work, BlockLog& log, bdsmtest::RunGuard& end) {
+  bool paced(int blocks, Work& work, BlockLog& log, bdsmtest::RunGuard& end, bool opens) {
     fault_ = "the system refused the caller its class or its interval";
     if (realtime_ && !take_class(audio_class(period_s_))) {
       if (team_.participants() > 1 || beside_ != nullptr || !kMayBeOrdinary) return false;
@@ -484,12 +510,12 @@ class Crew {
         beside_->tracks()[0].note(b, cpu_index);
       }
       // 2. The block.
+      block_ = Team::id_of(b) - 1;  // open() counts on from here
       const std::uint64_t t0 = watch.now();
-      ok = team_.pool().begin_block(++block_, team_.participants()) == bdsm::Status::ok;
+      ok = opens || open(team_.participants());
       const std::uint64_t t1 = watch.now();
       ok = ok && work(b);
-      team_.pool().end_block();
-      if (beside_ != nullptr) beside_->pool().end_block();
+      if (!opens) close();
       const std::uint64_t t2 = watch.now();
 #if defined(__APPLE__)
       if (cycle) (void)bdsm::pools::OsIntervalTraits::finish(host_);
@@ -500,10 +526,10 @@ class Crew {
       log.chain_us.push_back(core_clock_us(watch));
       const bdsm::pools::BlockStats& s = team_.pool().last_block();
       log.block_us.push_back(watch.us(t0, t2));
-      log.begin_us.push_back(watch.us(t0, t1));
+      if (!opens) log.begin_us.push_back(watch.us(t0, t1));
       log.wait_us.push_back(1e6 * s.p0.total_s);
-      if (team_.participants() > 1) {
-        if (s.joined == team_.participants() - 1)
+      if (s.participants > 1) {  // a call for the caller alone wants nobody
+        if (s.joined == s.participants - 1)
           log.last_join_us.push_back(1e6 * s.last_join_s);
         else
           ++log.missing;
@@ -526,7 +552,7 @@ class Crew {
   bool realtime_ = true;
   bool ready_ = false;
   const char* fault_ = "";   ///< fault()
-  std::uint64_t block_ = 0;  ///< the pools' last block id
+  std::uint64_t block_ = 0;  ///< the pools' last block id (Team::id_of())
 #if defined(__APPLE__)
   os_workgroup_interval_t host_ = nullptr;  ///< the caller's own interval
 #endif

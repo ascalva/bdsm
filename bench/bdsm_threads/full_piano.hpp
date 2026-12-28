@@ -4,7 +4,7 @@
 //            at the real one's size, heard by four movable microphones, and played by MIDI through
 //            FullPlayer as a plug-in would play it: a call for each of the host's blocks, and behind it
 //            the work that stays on the host's own thread, the microphones and the case added up for two
-//            channels.
+//            channels. A host may call for any number of samples, and the piano may be let fall asleep.
 // INVARIANT: the engine's own code. The board is the real one's table where the runner is given its file,
 //            or a made-up one of its size (tests/cpp/made_loop_table.hpp); the microphones' tables hold
 //            noise in the real ones' sizes; every run begins with the piano at rest and the same notes;
@@ -20,6 +20,11 @@
 // strings there are, and only little on the numbers: on when strings fall asleep, and on how far apart
 // the memory lies. So a made-up board stands in for it where the file is not to be had. Its rows hardly
 // feel it (coupling), so that no string gains anything from numbers that are no piano's.
+//
+// Asleep. As in the plug-in, a piano that has fallen silent goes to sleep, wakes nobody for a buffer that
+// brings nothing to do, and is woken by a key (full_piano.hpp, "Asleep"). By itself it would do so at once.
+// A plug-in keeps it awake while its host plays and for some time after (linger_for()), and so does this
+// load, for as long as it is told to: for ever, unless a run is to measure what waking up costs.
 //
 // The microphones. Their filters are those of the live piano: the board's points on two bridges and in
 // two directions, a pattern for each of them, and a table of answers for every microphone. Noise in the
@@ -135,6 +140,9 @@ class NoiseMicrophones {
 class FullPianoLoad {
  public:
   static constexpr int kMostThreads = 8;  ///< that share its blocks, at most, the caller among them
+  /// By what factor somebody may hear more than the board's two microphones do, before the piano counts as
+  /// silent (LoopSources::silent_energy): 44 dB, for a microphone close to the strings and a fader all up.
+  static constexpr double kLouder = 158.0;
 
   /// The piano on the board of the block table in `file`, or on a made-up one if that is empty; `asks`:
   /// which strings are asked in a block. A file that is none, or another rate's or piano's, leaves it not
@@ -170,6 +178,7 @@ class FullPianoLoad {
     plan.piano.mics = places_;
     plan.piano.case_spare = bdsm::CaseAhead::kUsualSpare;
     plan.piano.rounds.asks = asks;
+    plan.piano.silent_j = bdsm::LoopSources::silent_energy(*spec_, loop, kLouder);
     plan.max_participants = kMostThreads;
     ready_ = player_->init(plan, board_, microphones_->ears()) == bdsm::Status::ok;
     made_up_ = file.empty(), modes_ = loop.counts().modes, points_ = loop.counts().points;
@@ -187,31 +196,38 @@ class FullPianoLoad {
            std::to_string(player_->delay()) + " samples late";
   }
 
-  /// The start of a run: the piano at rest, on the crew's pool for more than one thread. unbind() before
-  /// the crew goes.
-  [[nodiscard]] bool bind(Crew& crew, int threads) {
+  /// The start of a run: the piano at rest, on the crew's pool for more than one thread, awake for so many
+  /// seconds after it has fallen silent (the overview, "Asleep"). unbind() before the crew goes.
+  [[nodiscard]] bool bind(Crew& crew, int threads, double linger_s) {
     unbind();
     player_->reset();
-    threads_ = threads;
+    (void)player_->linger_for(linger_s);
+    threads_ = threads, told_ = 0;
     return threads == 1 || player_->bind<bdsm::pools::TimedSpin>(crew.pool()) == bdsm::Status::ok;
   }
   /// Everything that was begun is done, and the pool let go.
   void unbind() { player_->unbind(); }
 
-  /// A host's block of n samples, a multiple of 32 and at most 512, with the play's messages, on the
-  /// caller's thread; whether a key was struck goes to `struck`. False if an event was lost.
-  bool block(PianoMessages& messages, int n, bool& struck) noexcept {
+  /// A host's call for n samples, 1 to 512, with the play's messages, on the caller's thread, which opens a
+  /// block of the crew's pool for it: for all threads, or for itself alone while the piano sleeps. Whether a
+  /// key was struck goes to `struck`. False if the pool refused, or an event was lost.
+  bool call(Crew& crew, PianoMessages& messages, int n, bool& struck) noexcept {
+    // 1. The play has its messages by 32 samples. Those behind the call's end wait in the player.
     struck = false;
-    for (int s = 0; s < n; s += bdsm::kControlPeriod) {
+    const std::int64_t first_new = player_->time();
+    for (; told_ < first_new + n; told_ += bdsm::kControlPeriod) {
       struck = messages.next() || struck;
       for (int i = 0; i < messages.count(); ++i) {
         bdsm::TimedMidi m = messages.messages()[i];
-        m.offset += s;
+        m.offset += static_cast<std::int32_t>(told_ - first_new);
         player_->send(m);
       }
     }
-    player_->play(n, threads_);
-    // The desk's work, on this thread: every microphone, and the case as it is heard there.
+    // 2. The piano.
+    const int participants = player_->quiet() ? 1 : threads_;
+    if (!crew.open(participants)) return false;
+    player_->play(n, participants);
+    // 3. The desk's work, on this thread: every microphone, and the case as it is heard there.
     const std::int64_t first = player_->heard() - n;
     for (auto& channel : out_) channel.fill(0.0);
     for (int m = 0; m < NoiseMicrophones::kMics; ++m) {
@@ -225,6 +241,7 @@ class FullPianoLoad {
       for (int i = 0; i < n; ++i)
         out_[static_cast<std::size_t>(c)][static_cast<std::size_t>(i)] += line_[static_cast<std::size_t>(i)];
     }
+    crew.close();
     return player_->lost() == 0;
   }
   /// What the strings do at the end of a run: read after unbind().
@@ -255,6 +272,7 @@ class FullPianoLoad {
   std::array<std::array<double, Player::kMostSamples>, 2> out_{};  ///< two channels of a host's block
   std::array<double, Player::kMostSamples> line_{};                ///< what one ear hears of it
   int threads_ = 1;                                                ///< of this run
+  std::int64_t told_ = 0;                                          ///< whose messages the player has
   int modes_ = 0, points_ = 0;                                     ///< the board's
   bool made_up_ = true, ready_ = false;                            ///< no file; ready()
 };
