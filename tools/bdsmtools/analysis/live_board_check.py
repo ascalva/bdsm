@@ -85,6 +85,7 @@ number is the worst of all.
 
 from __future__ import annotations
 
+import abc
 import argparse
 import math
 import sys
@@ -115,9 +116,54 @@ BETWEEN_LIMIT_DB = (-49.0, -28.0, 5.0)
 # ==================================================================================================
 
 
+class Board(abc.ABC):
+    """A board seen from the strings' places, whatever it is made of. A row is one string in one
+    direction: all vertical ones, then all across. The tests know no more of a board than this:
+
+        Y_ij(w) = sum over the modes n of  weight[i, n] h_n(w) weight[j, n],  plus what lies beside
+                  them (a spring, say)."""
+
+    weight: np.ndarray  # (rows, modes) for modal masses of 1 kg
+
+    @abc.abstractmethod
+    def answer(self, omega: np.ndarray) -> np.ndarray:
+        """h(w): one row for each frequency [rad/s], one column for each mode [m/s per N, for
+        1 kg]."""
+
+    @abc.abstractmethod
+    def beside(self, a: Any, b: Any, omega: np.ndarray) -> np.ndarray | float:
+        """What the board gives between the rows a and b beside its modes [m/s per N]; the three
+        are arrays or numbers that fit together."""
+
+    @abc.abstractmethod
+    def heard(self, omega: np.ndarray) -> list[np.ndarray]:
+        """For each microphone the pressure that each mode makes there under a unit force, for 1 kg
+        and before the weights: (frequencies, modes) [Pa/N]."""
+
+    def heard_beside(self, rows: np.ndarray, omega: np.ndarray) -> np.ndarray | float:
+        """The pressure that a unit force on each of these rows makes at each microphone beside the
+        modes: (microphones, rows) [Pa/N]. omega: one frequency for every row, or one for all."""
+        return 0.0
+
+    def mobility(self, rows: np.ndarray, omega: float) -> np.ndarray:
+        """Y between these rows at one frequency."""
+        g = self.weight[rows]
+        y = (g * self.answer(np.array([omega]))[0]) @ g.T
+        return y + self.beside(rows[:, None], rows, np.array(omega))
+
+    def sound(self, rows: np.ndarray, omega: float) -> np.ndarray:
+        """The pressure at each microphone for a unit force at each row [Pa/N]; no rows for a board
+        without microphones."""
+        at = np.array([omega])
+        heard = self.heard(at)
+        if not heard:
+            return np.zeros((0, len(rows)))
+        return np.concatenate(heard) @ self.weight[rows].T + self.heard_beside(rows, at)
+
+
 @dataclass(frozen=True)
-class Board:
-    """A board, stepped or not, seen from the strings' places: all vertical rows, all across."""
+class ModalBoard(Board):
+    """A board of modes and perhaps a spring, stepped or not."""
 
     period_s: float  # from sample to sample; 0 for one that is not stepped
     stiffness: np.ndarray  # W_n^2 of the overview
@@ -135,26 +181,18 @@ class Board:
         return 2.0 / self.period_s * np.tan(0.5 * omega * self.period_s)
 
     def answer(self, omega: np.ndarray) -> np.ndarray:
-        """h(w): one row for each frequency, one column for each mode [m/s per N, for 1 kg]."""
+        """h(w) of Board, by the overview's formula."""
         w = self.bent(np.atleast_1d(omega))[:, None]
         return self.boost * 1j * w / (self.stiffness - w * w + 1j * self.damping * w)
 
-    def mobility(self, rows: np.ndarray, omega: float) -> np.ndarray:
-        """Y between these rows at one frequency."""
-        g = self.weight[rows]
-        y = (g * self.answer(np.array([omega]))[0]) @ g.T
-        if self.spring is not None:
-            y = y + 1j * float(self.bent(np.array(omega))) * self.spring[np.ix_(rows, rows)]
-        return y
+    def beside(self, a: Any, b: Any, omega: np.ndarray) -> np.ndarray | float:
+        """The spring."""
+        return 0.0 if self.spring is None else 1j * self.bent(omega) * self.spring[a, b]
 
-    def spring_alone(self, row: int, omega: np.ndarray) -> np.ndarray | float:
-        """The spring's part of one row's own mobility."""
-        return 0.0 if self.spring is None else 1j * self.bent(omega) * self.spring[row, row]
-
-    def sound(self, rows: np.ndarray, omega: float) -> np.ndarray:
-        """The pressure at each microphone for a unit force at each row [Pa/N]."""
-        sent = self.answer(np.array([omega]))[0] * (1j * omega * self.accel + self.vel)
-        return sent @ self.weight[rows].T
+    def heard(self, omega: np.ndarray) -> list[np.ndarray]:
+        """What the table says of the modes' accelerations and speeds."""
+        answer, w = self.answer(omega), omega[:, None]
+        return [answer * (1j * w * a + v) for a, v in zip(self.accel, self.vel, strict=True)]
 
 
 def step(freq_hz: np.ndarray, decay_per_s: np.ndarray, fs: float) -> tuple[np.ndarray, ...]:
@@ -178,7 +216,7 @@ def _give(weight: np.ndarray, boost: np.ndarray, stiffness: np.ndarray) -> np.nd
     return (weight * (boost / stiffness)) @ weight.T
 
 
-def full_board(full: ModeTable) -> Board:
+def full_board(full: ModeTable) -> ModalBoard:
     """The full board as its table describes it: all modes, not stepped, and the spring for what
     they leave out of its give at rest."""
     scale = 1.0 / np.sqrt(full["mode.mass_kg"])
@@ -186,7 +224,7 @@ def full_board(full: ModeTable) -> Board:
     stiffness = (2.0 * math.pi * full["mode.freq_hz"]) ** 2
     boost = np.ones(len(stiffness))
     n = len(weight)
-    return Board(
+    return ModalBoard(
         0.0,
         stiffness,
         2.0 * full["mode.decay_per_s"],
@@ -207,7 +245,7 @@ def _four_points(live: ModeTable) -> np.ndarray:
     return out
 
 
-def live_board(live: ModeTable, fs: float) -> Board:
+def live_board(live: ModeTable, fs: float) -> ModalBoard:
     """The live board, as the engine will make it from its table: the modes below the split through
     their band's patterns, the shared rows and the points, then for each key and direction its own
     modes, and the give modes, which carry what is still missing of `key.give_above`
@@ -262,7 +300,7 @@ def live_board(live: ModeTable, fs: float) -> Board:
     vel[:, :kept] = live["mic.velocity"] * scale
     own_mic = live["own.mic_acceleration"].reshape(mics, groups, slices)
     accel[:, kept:].reshape(mics, groups, each)[:, :, :slices] = own_mic  # give modes are silent
-    return Board(
+    return ModalBoard(
         1.0 / fs,
         with_own(stiffness, own[0], last[0][0] * give),
         with_own(damping, own[1], last[1][0] * give),
@@ -349,7 +387,7 @@ def one_string(p: Partials, full: Board, live: Board) -> tuple[np.ndarray, ...]:
         answers = [(b, b.answer(omega)) for b in (full, live)]
         for axis in range(AXES):
             r = axis * strings + i
-            y = [h @ b.weight[r] ** 2 + b.spring_alone(r, omega) for b, h in answers]
+            y = [h @ b.weight[r] ** 2 + b.beside(r, r, omega) for b, h in answers]
             rate = [p.own_per_s[at] + p.pull[at] * v.real for v in y]
             decay[axis, at] = rate[0] / rate[1] - 1.0
             lower = p.pull[at] * (y[1] - y[0]).imag / omega
@@ -438,17 +476,16 @@ def levels(p: Partials, full: Board, live: Board) -> dict[str, np.ndarray]:
     omega = 2.0 * math.pi * p.freq_hz[first]
     power = []
     for board in (full, live):
-        each = np.zeros((AXES, len(board.accel), len(first)))
-        for a in range(0, len(first), 512):  # 512 partials at a time, for the memory
-            q = slice(a, a + 512)
-            w = omega[q, None]
-            h = board.answer(omega[q])
+        each = []
+        for a in range(0, len(first), 256):  # 256 partials at a time, for the memory
+            q = slice(a, a + 256)
+            heard, sent = board.heard(omega[q]), []
             for axis in range(AXES):
-                g = h * board.weight[axis * strings + p.string[first[q]]]
-                for m in range(len(board.accel)):
-                    sent = (g * (1j * w * board.accel[m] + board.vel[m])).sum(axis=1)
-                    each[axis, m, q] = np.abs(sent) ** 2
-        power.append(each)
+                rows = axis * strings + p.string[first[q]]
+                modes = [(h * board.weight[rows]).sum(axis=1) for h in heard]
+                sent.append(np.reshape(modes, (-1, len(rows))) + board.heard_beside(rows, omega[q]))
+            each.append(np.abs(np.array(sent)) ** 2)  # axis, microphone, partial
+        power.append(np.concatenate(each, axis=2))
     # Thirds of an octave around 125 Hz times a power of 2^(1/3).
     third = np.round(3.0 * np.log2(p.freq_hz[first] / 125.0)).astype(int)
     out: dict[str, list[Any]] = {"key": [], "freq_hz": [], "db": []}
@@ -498,8 +535,7 @@ def halo(
             for board in (full, live):
                 g = board.weight[rows]
                 y = (g * board.answer(omega)) @ g.T  # each row at its own partial's frequency
-                if board.spring is not None:
-                    y = y + 1j * board.bent(omega)[:, None] * board.spring[np.ix_(rows, rows)]
+                y = y + board.beside(rows[:, None], rows, omega[:, None])
                 g_ij = np.sqrt(np.outer(pull, pull))
                 cents = 1200.0 * np.log2(f / f0)
                 a = _coupling(2.0 * math.pi * f0, cents, own, g_ij, 0.5 * (y + y.T))
@@ -512,18 +548,23 @@ def halo(
     return np.array(freq), np.array(more)
 
 
-def between_strings(full: Board, live: Board, shared: int, freq_hz: np.ndarray) -> np.ndarray:
+def between_strings(
+    full: Board, live: Board, shared: int, freq_hz: np.ndarray, lowest_hz: np.ndarray | None = None
+) -> list[np.ndarray]:
     """Test x: the error of the mobility between every two rows, as a part of what each of the two
-    has by itself: (frequencies, rows, rows).
+    has by itself: for each frequency (rows, rows). With lowest_hz, the lowest partial of every row,
+    only the rows that have one at or below the frequency.
 
     Only the first `shared` modes count, those that both boards have, and each answers as on the
     full board, so that nothing is compared but how the strings are tied to them."""
     out = []
-    for answer in full.answer(2.0 * math.pi * freq_hz)[:, :shared]:
-        y, got = ((b.weight[:, :shared] * answer) @ b.weight[:, :shared].T for b in (full, live))
+    lowest = np.zeros(len(full.weight)) if lowest_hz is None else lowest_hz
+    for f, answer in zip(freq_hz, full.answer(2.0 * math.pi * freq_hz)[:, :shared], strict=True):
+        ours, its = (b.weight[lowest <= f, :shared] for b in (full, live))
+        y, got = (ours * answer) @ ours.T, (its * answer) @ its.T
         alone = np.sqrt(np.diag(y).real)
         out.append(np.abs(got - y) / np.outer(alone, alone))
-    return np.array(out)
+    return out
 
 
 # ==================================================================================================
@@ -567,7 +608,8 @@ def _worst(pairs: list[tuple[float, float]]) -> tuple[float, float]:
 
 def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
     """All four tests with their limits (ADR-0012 9). Where a limit covers several bands, directions
-    or microphones, the worst of them counts."""
+    or microphones, the worst of them counts. The limits on the sound are left out for a board
+    without microphones."""
     out = []
     top = p.key >= TOP_KEYS
     decay, pitch = one_string(p, full, live)
@@ -598,6 +640,7 @@ def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
     largest = float(np.abs(pitch[:, p.freq_hz < 10000.0]).max())
     out.append(Verdict("2  pitch below 10 kHz, the largest error", "cent", (largest,), (0.2,)))
 
+    listened = len(full.sound(np.zeros(1, dtype=int), 1000.0)) > 0
     blow = after_a_blow(p, full, live)
     blow_top = blow["key"] >= TOP_KEYS
     blow_all = np.ones(len(blow["key"]), dtype=bool)
@@ -609,6 +652,8 @@ def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
         (blow_all, "every key", 0.0, 8000.0, "sound", (1.0, 5.0)),
         (blow_top, "C6 to C8", 0.0, 8000.0, "sound", (2.0, 12.0)),
     ):
+        if what == "sound" and not listened:
+            continue
         q = keys & (blow["freq_hz"] >= low) & (blow["freq_hz"] < high)
         x = 100.0 * blow[what][q]
         # For the energy the worst of 20, 40 and 60 dB; the sound's microphones count together.
@@ -616,6 +661,8 @@ def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
         where = f"{low / 1e3:g} to {high / 1e3:g} kHz, {name}"
         out.append(Verdict(f"3  after a blow, {what}, {where}", "%", got, limit))
 
+    if not listened:
+        return out
     level = levels(p, full, live)
     level_top = level["key"] >= TOP_KEYS
     level_all = np.ones(len(level["key"]), dtype=bool)
@@ -639,9 +686,12 @@ def verdicts(p: Partials, full: Board, live: Board) -> list[Verdict]:
     return out
 
 
-def hear_each_other(full: Board, live: Board, shared: int, split_hz: float) -> Verdict:
+def hear_each_other(
+    full: Board, live: Board, shared: int, split_hz: float, lowest_hz: np.ndarray | None = None
+) -> Verdict:
     """Test x with its limits, at the frequencies below the split."""
-    error = between_strings(full, live, shared, BETWEEN_HZ[BETWEEN_HZ < split_hz])
+    at = BETWEEN_HZ[BETWEEN_HZ < split_hz]
+    error = np.concatenate([e.ravel() for e in between_strings(full, live, shared, at, lowest_hz)])
     # No error at all is -300 dB, so that the report never says -inf.
     got = tuple(20.0 * math.log10(max(x, 1e-15)) for x in np.percentile(error, (50, 95, 100)))
     return Verdict("x  any string at any other, below the split", "dB", got, BETWEEN_LIMIT_DB)

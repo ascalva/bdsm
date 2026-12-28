@@ -7,14 +7,17 @@
 // INVARIANT: the same step as the engine's own string under its dashpot (cb_string.hpp at the host's rate, or
 //            a sub-stepped key's fast string), exactly in exact arithmetic, for any strength c >= 0 that is
 //            constant over a block; the felt only takes energy, tau c fbar^2 >= 0 in every small step at
-//            each point; the bridge feels the damped string through its answers alone, its immediate answer
-//            stays the undamped one; the same bits at every vector width; the audio-path functions never
-//            allocate, lock or call the system (BDSM_NONBLOCKING).
+//            each point (pulls that come from outside, settle_as(), may bring some, and the audit says so);
+//            the bridge feels the damped string through its answers alone, its immediate answer stays the
+//            undamped one; the same bits at every vector width; the audio-path functions never allocate,
+//            lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_block_dampers.cpp (against the step in 32 digits at every sample and block's edge;
-//            against the engine's own damped strings; a strength that moves; the audit's balance; the same
-//            bits at width 1; refusals); structural (set_strength refuses while a block is open); static:
-//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+//            against the engine's own damped strings; a strength that moves; pulls from outside; the audit's
+//            balance; the same bits at width 1; refusals); structural (set_strength refuses while a block is
+//            open); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler
+//            has it.
 // SEE:       ADR-0017 3.3 and A.2 (dampers in blocks); ADR-0016 7 (why a damper's pull stays in its string);
+//            pair_damper.hpp (a felt that moves, both directions of a string at once);
 //            ADR-0002 Q3 (a felt at two points); block_touch.hpp (the passes over the partials, and what is
 //            heard and pushed); block_partials.hpp (the state and the energy); cb_string.hpp ("The dashpot",
 //            "A pair"); assemblies/dampers.hpp (how strong a damper is, and where it lies).
@@ -69,6 +72,14 @@
 // numbers in both directions of its motion, and one damper for the two. So one direction can work them out
 // and the other one take them over (set_strength_as), as the strings on a live board do while a damper moves
 // (cluster_blocks.hpp, "Twins").
+//
+// Pulls from outside. A felt that moves is found faster with all partials in step, for both directions of
+// a string at once (pair_damper.hpp); and where the bridge is solved for a whole block at a time, as the
+// full soundboard's will be, a felt may have to pull a little more than its law says, so that the string
+// has pushed what the bridge was told. Such pulls come by settle_as() in place of settle(). The tail takes
+// them as they are, and so does the audit: it gets what the felt took in a small step from each pull and
+// the speed of its point, -tau e fbar. That is tau c fbar^2 for a felt's own pull and can be less than 0
+// for any other.
 //
 // What it costs. Per partial and sample some 12 operations at one small step a sample and 20 at two, for a
 // felt of two points, against 5 for a free string (block_touch.hpp); and per string and block of 16 samples
@@ -264,6 +275,19 @@ class BlockDampedString : public BlockPartials {
     settled_gain_ = gain_;
     phase_ = Phase::settled;
   }
+  /// In place of settle(): the open block's pulls as somebody else has found them. e[p apart + i every]
+  /// is the one at point p in small step i < steps() B [N]. The tail and the audit take them as they are;
+  /// what they took from the string is in the audit alone, and lost() is 0.
+  void settle_as(const double* e, std::size_t apart, std::size_t every = 1) noexcept BDSM_NONBLOCKING {
+    for (std::size_t p = 0; p < static_cast<std::size_t>(points_); ++p) {
+      double* const pull = pulls_.row(static_cast<int>(p));
+      for (std::size_t i = 0; i < static_cast<std::size_t>(steps_ * B); ++i)
+        pull[i] = e[p * apart + i * every];
+    }
+    settled_strength_ = 0.0;
+    settled_gain_ = {};
+    phase_ = Phase::given;
+  }
   /// Closes the block that head() opened: its pulls and the row's B moves taken into the state.
   void tail(const double* moves) noexcept BDSM_NONBLOCKING {
     if (phase_ == Phase::open) settle(moves);
@@ -292,7 +316,8 @@ class BlockDampedString : public BlockPartials {
 
   /// The felt's pull at point p in small step i of the last settled block, i < steps B [N].
   [[nodiscard]] double pull(int p, int i) const noexcept BDSM_NONBLOCKING { return pulls_.row(p)[i]; }
-  /// What the felt took from the string in the last settled block, sum tau e^2 / c >= 0 [J]. O(K B).
+  /// What the felt took from the string in the last settled block, sum tau e^2 / c >= 0 [J]; 0 if its
+  /// pulls came by settle_as(). O(K B).
   [[nodiscard]] double lost() const noexcept BDSM_NONBLOCKING {
     if (!(settled_strength_ > 0.0)) return 0.0;
     double squares = 0.0;
@@ -310,7 +335,8 @@ class BlockDampedString : public BlockPartials {
   /// not.
   ///
   /// In double and small step by small step, as the engine's string goes, and without the short sums: it
-  /// finds the pulls from the partials. Some 2 B times a tail's work. Audio thread, when asked for.
+  /// finds the pulls from the partials, unless they came by settle_as(). Some 2 B times a tail's work.
+  /// Audio thread, when asked for.
   void audited_tail(const double* moves, double u_b, double v_b,
                     BlockAudit<B>& audit) noexcept BDSM_NONBLOCKING {
     if (phase_ == Phase::open) settle(moves);
@@ -333,16 +359,18 @@ class BlockDampedString : public BlockPartials {
   }
 
   /// The walk's next sample (BlockPartials, "The walk"): the row's speed changes by `move` [m/s]. u_b [m] and
-  /// v_b [m/s], the end's place and speed, go along. The felt presses as it does in the block under way.
-  /// O(partials times small steps).
+  /// v_b [m/s], the end's place and speed, go along. The felt presses as it does in the block under way, or
+  /// pulls what settle_as() was told. O(partials times small steps).
   BlockWalk walk(double move, double& u_b, double& v_b) noexcept BDSM_NONBLOCKING {
     const double T = source_.sample;
     const double d = source_.weight * move;  // the change of the end's speed
     const double mean = fmadd(0.5, d, v_b);
     // After settle() the felt may have been given another strength already, for the next block.
     const bool settled = phase_ == Phase::settled;
+    const int first = phase_ == Phase::given ? steps_ * walked_ : -1;
     const Walked w =
-        walk_sample(d, mean, settled ? settled_gain_ : gain_, settled ? settled_strength_ : strength_);
+        walk_sample(d, mean, settled ? settled_gain_ : gain_, settled ? settled_strength_ : strength_, first);
+    ++walked_;
     // The end's own equation (substep.hpp, "The slow equation"): its bare mass, its spring, the momentum that
     // the partials took up, less the share of the pulls that the end carries.
     const double reaction = schur_ * d / T + k_bb_ * fmadd(0.5 * T, mean, u_b) + w.momentum / T - w.carried;
@@ -519,9 +547,10 @@ class BlockDampedString : public BlockPartials {
     double carried = 0.0;   ///< the mean share of the pulls that the end carries [N]
   };
   /// Moves the walking state on by a sample in which the end's speed changes by d [m/s] and is `mean` in the
-  /// mean, under a felt of `strength` whose points have the gains `gain` (g_p).
-  Walked walk_sample(double d, double mean, const std::array<double, kMaxPoints>& gain,
-                     double strength) noexcept BDSM_NONBLOCKING {
+  /// mean, under a felt of `strength` whose points have the gains `gain` (g_p); or, if `first` is not
+  /// negative, under the pulls that settle_as() was told, from the block's small step `first` on.
+  Walked walk_sample(double d, double mean, const std::array<double, kMaxPoints>& gain, double strength,
+                     int first) noexcept BDSM_NONBLOCKING {
     Walked w;
     const double h = source_.half;
     const auto each = [this](auto&& f) noexcept BDSM_NONBLOCKING {
@@ -543,9 +572,13 @@ class BlockDampedString : public BlockPartials {
         each([&](std::size_t i) noexcept BDSM_NONBLOCKING {
           s = fmadd(at_[k][i], walk_v_[i] + free_speed(i), s);
         });
-        pull[k] = -(gain[k] * s);
+        pull[k] = first < 0 ? -(gain[k] * s) : pulls_.row(p)[first + j];
         w.carried += lever * pull[k] / steps_;
-        if (strength > 0.0) w.felt += 2.0 * h * pull[k] * pull[k] / strength;
+        // s is twice the point's mean speed without the pull, which adds Y_pp e to it.
+        if (first >= 0)
+          w.felt -= h * pull[k] * fmadd(give_[k], pull[k], s);
+        else if (strength > 0.0)
+          w.felt += 2.0 * h * pull[k] * pull[k] / strength;
       }
       // 2. The partials with them.
       each([&](std::size_t i) noexcept BDSM_NONBLOCKING {
@@ -573,8 +606,8 @@ class BlockDampedString : public BlockPartials {
     return v - fmadd(source_.c_q[i], fmadd(source_.half, v, walk_q_[i]), source_.delta[i] * v);
   }
 
-  /// Where a block stands: none begun, head() done, its pulls known.
-  enum class Phase : unsigned char { closed, open, settled };
+  /// Where a block stands: none begun, head() done, its pulls found here, its pulls told by settle_as().
+  enum class Phase : unsigned char { closed, open, settled, given };
 
   std::array<std::span<double>, kMaxPoints> at_;  ///< per point: its weight for each partial
   TouchSums sums_;                                ///< what is heard and pushed; they do not change
