@@ -1,0 +1,744 @@
+// -- Tests / ListJob: lists of units one after the other, whoever does them and however late they come ------
+// OBJECT:    the tests of bdsm/rt/list_job.hpp: rounds of made-up work whose lists are as many and as long
+//            as a seed says, on the tests' pool, whose workers can be told to come late, stay away, stop,
+//            hesitate or hold still (test_pool.hpp's Controls), and on the pool that plays its threads in a
+//            chosen order (turns.hpp), held against the same rounds done in plain order by one thread.
+// INVARIANT: the work's data are plain numbers, not atomics: a unit that ran twice, too early, or beside a
+//            step between two lists is a data race that ThreadSanitizer reports, and a wrong number
+//            everywhere.
+// ENFORCED:  by construction (Work checks at every unit and every step what must have run before it; the
+//            watchdog ends a test that hangs, and the turns' pool one in which nobody can go on).
+// SEE:       list_job.hpp (the protocol and its words); test_pool.hpp, turns.hpp (the two pools);
+//            test_ahead_job.cpp (the same for its elder sister); ADR-0003 7.4 (tests with workers that come
+//            and go).
+//
+// Why it matters. The caller is the audio thread, and the workers are threads that the system may stop at any
+// moment. The job must give the same numbers when nobody helps, when everybody does, and when somebody comes
+// back between two steps of the token's protocol after the others have played on without it. That last moment
+// is some nanoseconds long. Threads that run at once hardly ever meet in it. So the turns' pool plays a few
+// small jobs in every order in which the turn is taken no more than some 3 to 7 times, and the mistake that
+// would lose a round, or play one twice, shows every time.
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/list_job.hpp"
+#include "bdsm/rt/sync.hpp"
+
+#include "test_pool.hpp"
+#include "turns.hpp"
+#include "watchdog.hpp"
+
+namespace {
+
+using bdsm::Status;
+using bdsm::rt::ListJob;
+using bdsm::rt::ListSpec;
+using bdsm::rt::NextList;
+using bdsmtest::pool::Controls;
+using bdsmtest::pool::HookedParkWait;
+using bdsmtest::pool::HookedSpinWait;
+using bdsmtest::pool::kTsan;
+using bdsmtest::pool::TestPool;
+using bdsmtest::turns::EveryOrder;
+using bdsmtest::turns::SeededOrder;
+using bdsmtest::turns::TurnPool;
+using bdsmtest::turns::TurnWait;
+
+/// i as an index.
+constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
+
+// ===========================================================================================================
+// The work
+// ===========================================================================================================
+
+/// Rounds of made-up work. Every unit moves a state of its own with a push that is the same for all of its
+/// list; the step behind a list adds up what the units have found, and makes the next list's push of it. So
+/// every list needs all of the one before it. How many lists a round has, how long each is and behind which
+/// of them the round's output is there are drawn from the seed: most rounds go on behind their output, some
+/// have it only at their end, some before their first list, and some have no list at all.
+///
+/// Four rounds at the most are allowed and not heard yet. So the inputs and outputs have eight places, which
+/// the rounds use in turns.
+struct Work {
+  static constexpr int kPlaces = 8, kUnder = 4;  ///< places; rounds that may be under way
+  unsigned seed;
+  int most_lists, most_units;  ///< of a round, of a list
+  // Whoever runs a step or a unit reads and writes these, and nothing guards them but the job.
+  std::vector<double> state, answer;    ///< per unit
+  std::vector<long> ran;                ///< per unit: the last list that it has run in
+  long lists = 0;                       ///< how many have been opened, over all rounds: the open one's number
+  int list = 0, of = 0, output_at = 0;  ///< the open one's number in its round; how many that has; see step()
+  int units = 0;                        ///< of the open list
+  double push = 0.0, carry = 0.0;       ///< the open list's push; the last round's last sum
+  int done = 0;                         ///< rounds
+  double in[kPlaces] = {}, out[kPlaces] = {};
+  int fed = 0;                 ///< the rounds that feed() has made an input for: the caller's
+  std::atomic<int> wrong = 0;  ///< units and steps that ran out of their order
+  double small = 1.0;          ///< scales everything: near the smallest numbers a flush to zero shows
+
+  explicit Work(unsigned s, int lists_of = 5, int units_of = 12)
+      : seed(s), most_lists(lists_of), most_units(units_of) {
+    state.assign(at(most_units), 0.0), answer = state, ran.assign(at(most_units), 0);
+  }
+  void expect(bool x) noexcept BDSM_NONBLOCKING { wrong.fetch_add(x ? 0 : 1, std::memory_order_relaxed); }
+  /// A number in 0 .. n - 1 that belongs to round r and to `what` in it.
+  [[nodiscard]] int pick(int r, int what, int n) const noexcept BDSM_NONBLOCKING {
+    std::uint64_t z =
+        (std::uint64_t{seed} << 40U) + static_cast<std::uint64_t>(r) * 64U + static_cast<std::uint64_t>(what);
+    z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+    return static_cast<int>((z ^ (z >> 31U)) % static_cast<std::uint64_t>(n));
+  }
+
+  /// Behind list `list` of the round under way (0: before the first): the output, if this is where it is
+  /// there; then the next list or the round's end.
+  NextList step(double sum) noexcept BDSM_NONBLOCKING {
+    const int r = done + 1;
+    const double x = in[r % kPlaces];
+    NextList n;
+    if (list == output_at || (list == of && output_at > of)) out[r % kPlaces] = x + 0.5 * sum;
+    n.result = list == output_at;  // output_at = of + 1: nobody says so, and the round's end says it all
+    push = 0.3 * x + 1e-2 * sum;
+    if (list == of) {
+      carry = sum, units = 0, ++done;
+      return n;
+    }
+    ++list, ++lists;
+    n.units = units = 1 + pick(r, 2 + list, most_units);
+    return n;
+  }
+  NextList begin() noexcept BDSM_NONBLOCKING {
+    const int r = done + 1;
+    expect(units == 0);
+    of = pick(r, 0, 8) == 0 ? 0 : 1 + pick(r, 1, most_lists);
+    output_at = pick(r, 2, of + 2);
+    list = 0;
+    return step(carry);
+  }
+  NextList next() noexcept BDSM_NONBLOCKING {
+    double sum = 0.0;
+    for (int u = 0; u < units; ++u) expect(ran[at(u)] == lists), sum += answer[at(u)];
+    return step(sum);
+  }
+  void unit(int u) noexcept BDSM_NONBLOCKING {
+    expect(u < units && ran[at(u)] < lists);
+    ran[at(u)] = lists;
+    double x = state[at(u)];
+    for (int n = 0; n < 30; ++n) x = 0.97 * x + push * (0.1 + 0.01 * u);
+    state[at(u)] = x, answer[at(u)] = 0.7 * x;
+  }
+
+  /// The input of the next round, from something new and the output of round `heard`, which must be there.
+  void feed(double x, int heard) {
+    ++fed;
+    in[fed % kPlaces] = small * x - 0.01 * out[heard % kPlaces];
+  }
+  /// The next n rounds, by one thread in plain order.
+  void alone(int n) {
+    for (int i = 0; i < n; ++i)
+      for (NextList l = begin(); l.units > 0; l = next())
+        for (int u = 0; u < l.units; ++u) unit(u);
+  }
+  /// As a job's spec.
+  ListSpec spec(int participants) {
+    ListSpec s;
+    s.ctx = this;
+    s.begin = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->begin(); };
+    s.next = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->next(); };
+    s.unit = [](void* w, int u, int) noexcept BDSM_NONBLOCKING { static_cast<Work*>(w)->unit(u); };
+    s.max_participants = participants;
+    return s;
+  }
+  /// All rounds that have been fed are done, and everything is as o has it.
+  [[nodiscard]] bool same(const Work& o) const {
+    return done == fed && o.done == done && state == o.state && ran == o.ran && carry == o.carry &&
+           out[done % kPlaces] == o.out[done % kPlaces];
+  }
+};
+
+/// The caller's functions as the audio thread calls them: this compiles only if nothing in them can block.
+Status allow(ListJob& j, int rounds, int participants) noexcept BDSM_NONBLOCKING {
+  return j.allow(rounds, participants);
+}
+Status work_until(ListJob& j, std::uint64_t r) noexcept BDSM_NONBLOCKING { return j.work_until(r); }
+void finish(ListJob& j) noexcept BDSM_NONBLOCKING { j.finish(); }
+
+/// Some `rounds` rounds on pool `ex`, against the same alone. At every turn the caller allows up to three
+/// more of them, for a number of participants that is drawn too, and then asks for the result of one of those
+/// under way, or for the end of all, or for nothing yet. The pool's blocks begin and end anywhere in between,
+/// and at times none is open: the pool refuses the job then, and the caller has to do it.
+template <class Wait, class Pool>
+void against_alone(Pool& ex, unsigned seed, int rounds, double small = 1.0) {
+  Work work(seed), twin(seed);
+  work.small = twin.small = small;
+  ListJob job;
+  const int most = ex.max_participants();
+  REQUIRE(job.init(work.spec(most)) == Status::ok);
+  REQUIRE(job.template bind<Wait>(ex) == Status::ok);
+  std::mt19937 rng(seed);
+  const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  std::uint64_t block = 0;
+  bool in_block = false;
+  int heard = 0;  // the last round whose result the caller has
+  bdsmtest::Watchdog dog("list job", [&ex](std::FILE* f) { ex.dump(f); });
+  while (work.fed < rounds) {
+    dog.tick();
+    if (draw(3) == 0) {
+      if (in_block) ex.end_block();
+      in_block = draw(8) != 0;
+      if (in_block) REQUIRE(ex.begin_block(++block, 1 + draw(most)) == Status::ok);
+    }
+    if (const int free = Work::kUnder - (work.fed - heard); free > 0 && draw(4) != 0) {
+      const int n = 1 + draw(std::min(3, free)), cap = 1 + draw(most);
+      for (int i = 0; i < n; ++i) {
+        const double x = 1e-3 * draw(1000);
+        work.feed(x, heard), twin.feed(x, heard);
+      }
+      REQUIRE(allow(job, n, cap) == (in_block || cap == 1 ? Status::ok : Status::not_ready));
+      twin.alone(n);  // meanwhile the caller has something else to do
+    }
+    switch (draw(4)) {
+      case 0:
+        finish(job);
+        REQUIRE(job.done());
+        REQUIRE(work.same(twin));
+        heard = work.fed;
+        break;
+      case 1:
+        break;
+      default:
+        heard += draw(work.fed - heard + 1);
+        REQUIRE(work_until(job, static_cast<std::uint64_t>(heard)) == Status::ok);
+        REQUIRE(work.out[heard % Work::kPlaces] == twin.out[heard % Work::kPlaces]);
+    }
+    REQUIRE(work.wrong == 0);
+  }
+  finish(job);
+  REQUIRE((work.wrong == 0 && work.same(twin)));
+  if (in_block) ex.end_block();
+}
+
+/// How many rounds a disturbed run has.
+constexpr int kRounds = kTsan ? 200 : 2000;
+
+/// An executor without threads: it keeps the last job that it was given, and the test plays its workers.
+/// `inline_workers`: how many of them come inside run() already, one after the other, as with a host's own
+/// pool that returns when its workers have left.
+struct Keeper final : bdsm::rt::Executor {
+  int inline_workers = 0;
+  bdsm::rt::Job job;
+  std::uint64_t jobs = 0;
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return 4; }
+  [[nodiscard]] Status begin_block(std::uint64_t, int) noexcept BDSM_NONBLOCKING override {
+    return Status::ok;
+  }
+  void end_block() noexcept BDSM_NONBLOCKING override {}
+  [[nodiscard]] Status run(const bdsm::rt::Job& j, int) noexcept BDSM_NONBLOCKING override {
+    job = j, ++jobs;
+    for (int w = 0; w <= inline_workers; ++w) participant(w);
+    return Status::ok;
+  }
+  void quiesce() noexcept override {}
+  /// Participant w comes once.
+  void participant(int w) const noexcept BDSM_NONBLOCKING {
+    job.fn(bdsm::rt::JobCall{job.ctx, nullptr, jobs, job.fp_control, w, 4, job.kind});
+  }
+};
+
+/// Rounds of lists of given lengths, which only write down what runs when; and inside a unit the test does
+/// what it likes. A round's result is behind its first list.
+struct Lists {
+  std::vector<int> lengths;       ///< of every round's lists
+  std::string log;                ///< b: a round begins; a digit: a unit; a comma behind each list
+  std::function<void()> at_unit;  ///< called in each unit, after it is written down
+  std::size_t open = 0;           ///< the open list's place in lengths
+  std::vector<int> by;            ///< the participants of the units in their order
+
+  /// As a job's spec, for four participants.
+  ListSpec spec() {
+    ListSpec s;
+    s.ctx = this;
+    s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING { return static_cast<Lists*>(c)->begin(); };
+    s.next = [](void* c, int) noexcept BDSM_NONBLOCKING { return static_cast<Lists*>(c)->next(); };
+    s.unit = [](void* c, int u, int p) noexcept BDSM_NONBLOCKING { static_cast<Lists*>(c)->unit(u, p); };
+    s.max_participants = 4;
+    return s;
+  }
+
+ private:
+  BDSM_POOLS_ESCAPE_BEGIN  // plays the caller and other workers, and may allocate: no audio thread is here
+      NextList begin() noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
+    log += 'b', open = 0;
+    return {lengths[0], false};
+  }
+  NextList next() noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
+    log += ',';
+    ++open;
+    return {open < lengths.size() ? lengths[open] : 0, open == 1};
+  }
+  void unit(int u, int participant) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
+    log += static_cast<char>('0' + u % 10);
+    by.push_back(participant);
+    if (at_unit) at_unit();
+  }
+  BDSM_POOLS_ESCAPE_END
+};
+
+}  // namespace
+
+// ===========================================================================================================
+// The same numbers, whoever comes
+// ===========================================================================================================
+
+// Claim: for 1 to max_spin_p() participants (never more than cores, for they spin) every unit and every step
+// of every round runs once and in its order, and the numbers are those of one thread. Method: rounds of 0 to
+// 5 lists of 1 to 12 units on the tests' pool with every disturbance on.
+TEST_CASE("list job: the numbers of one thread, with workers that come and go", "[list_job][tsan]") {
+  for (int p = 1; p <= bdsmtest::pool::max_spin_p(); ++p) {
+    for (const unsigned seed : {1U, 2U}) {
+      CAPTURE(p, seed);
+      TestPool<HookedSpinWait> ex(
+          {.workers = p - 1,
+           .controls = bdsmtest::pool::all_controls(seed + 10U * static_cast<unsigned>(p))});
+      against_alone<HookedSpinWait>(ex, seed, kRounds);
+    }
+  }
+}
+
+// Claim: the same with waits that put a thread to sleep, also with more threads than cores: no wake is lost.
+TEST_CASE("list job: the same with waits that park", "[list_job][tsan]") {
+  for (const int p : {2, 4, 8, 12}) {
+    if (kTsan && p > 4) break;
+    CAPTURE(p);
+    TestPool<HookedParkWait> ex(
+        {.workers = p - 1, .controls = bdsmtest::pool::all_controls(30U + static_cast<unsigned>(p))});
+    against_alone<HookedParkWait>(ex, 3, kRounds / 2);
+  }
+}
+
+// Claim: a worker that was called for one round and wakes up in a later one takes nothing that is not to be
+// taken. Method: every other call holds the worker before its first unit until the next rounds are out.
+TEST_CASE("list job: a straggler does no harm", "[list_job][tsan]") {
+  Controls c;
+  c.seed = 5;
+  c.straggle = 0.5;
+  TestPool<HookedSpinWait> ex({.workers = std::min(3, bdsmtest::pool::max_spin_p() - 1), .controls = c});
+  against_alone<HookedSpinWait>(ex, 4, kRounds);
+  ex.quiesce();
+  std::uint64_t held = 0;
+  for (int w = 1; w < ex.max_participants(); ++w) held += ex.counts(w).straggles;
+  CHECK(held > 0);
+}
+
+// ===========================================================================================================
+// In chosen orders
+// ===========================================================================================================
+
+/// What the orders of a small job were.
+struct Seen {
+  std::uint64_t orders = 0;  ///< the orders gone through
+  std::uint64_t units = 0;   ///< the units that workers ran in them
+};
+
+/// `buffers` buffers of a round each, in every order with at most `most_taken` turns taken: at each the
+/// caller allows the round and works until its result is there, and at the end it waits for the rest. Every
+/// order must leave the numbers of one thread. Seed `seed`, at most `lists` lists of `units` units.
+Seen every_order(int participants, unsigned seed, int lists, int units, int buffers, int most_taken) {
+  Work twin(seed, lists, units);
+  std::vector<double> want;
+  for (int b = 1; b <= buffers; ++b) {
+    twin.feed(0.1 * b, b - 1), twin.alone(1);
+    want.push_back(twin.out[b % Work::kPlaces]);
+  }
+  EveryOrder order(most_taken);
+  TurnPool pool(participants, order);
+  std::uint64_t wrong = 0;
+  do {
+    Work work(seed, lists, units);
+    ListJob job;
+    REQUIRE((job.init(work.spec(participants)) == Status::ok && job.bind<TurnWait>(pool) == Status::ok));
+    REQUIRE(pool.begin_block(1, participants) == Status::ok);
+    for (int b = 1; b <= buffers; ++b) {
+      work.feed(0.1 * b, b - 1);
+      REQUIRE(allow(job, 1, participants) == Status::ok);
+      REQUIRE(work_until(job, static_cast<std::uint64_t>(b)) == Status::ok);
+      wrong += work.out[b % Work::kPlaces] == want[at(b - 1)] ? 0 : 1;
+    }
+    finish(job);
+    wrong += work.wrong == 0 && work.same(twin) ? 0 : 1;
+    pool.end_block();
+  } while (order.next());  // the job goes first, and waits for its workers
+  CHECK(wrong == 0);
+  CHECK_FALSE(order.broken());
+  Seen seen{order.orders(), 0};
+  for (int p = 1; p < participants; ++p) seen.units += pool.units(p);
+  std::printf(
+      "[list job] every order: P = %d, seed %u, lists <= %d, units <= %d, %d buffers, at most %d taken: %llu "
+      "orders, %llu units on workers\n",
+      participants, seed, lists, units, buffers, most_taken, static_cast<unsigned long long>(seen.orders),
+      static_cast<unsigned long long>(seen.units));
+  return seen;
+}
+
+// Claim: small jobs give the numbers of one thread in every order in which the turn is taken a few times,
+// whatever the moments, and whoever stays away: no round is lost, and none played twice, when one thread ends
+// a round while the caller allows the next, or comes back to the token when the others have played on.
+TEST_CASE("list job: small jobs in every order", "[list_job][turns]") {
+  const int less = kTsan ? 1 : 0;
+  std::uint64_t units = 0;
+  for (const unsigned seed : {1U, 2U, 3U}) {
+    units += every_order(2, seed, 2, 1, 3, 5 - 2 * less).units;
+    units += every_order(3, seed, 2, 2, 2, 3 - less).units;
+  }
+  units += every_order(2, 1, 1, 1, 3, 7 - 2 * less).units;
+  CHECK(units > 0);
+}
+
+// Claim: the same over many rounds in orders drawn from seeds, with up to six participants on however few
+// cores.
+TEST_CASE("list job: many rounds in drawn orders", "[list_job][turns]") {
+  const int seeds = bdsmtest::pool::env_int("BDSM_TURNS_SEEDS", kTsan ? 2 : 10);
+  std::uint64_t units = 0;
+  for (const int p : {2, 3, 4, 6}) {
+    for (int seed = 1; seed <= seeds; ++seed) {
+      CAPTURE(p, seed);
+      TurnPool pool(p, std::make_unique<SeededOrder>(static_cast<std::uint64_t>(seed * 100 + p)));
+      against_alone<TurnWait>(pool, static_cast<unsigned>(seed), 60);
+      for (int w = 1; w < p; ++w) units += pool.units(w);
+    }
+  }
+  CHECK(units > 0);
+}
+
+// ===========================================================================================================
+// Who does what, and for how long
+// ===========================================================================================================
+
+// Claim: the caller does every round alone if there is no worker, or none is allowed to come, or the pool has
+// no block open; and the workers do all of it if the caller gives them the time.
+TEST_CASE("list job: all of it by the workers, or all of it by the caller", "[list_job][tsan]") {
+  Work work(6), twin(6);
+  ListJob job;
+  REQUIRE(job.init(work.spec(3)) == Status::ok);
+  bdsmtest::Watchdog dog("list job, all by one side", [](std::FILE*) {});
+  const auto round = [&](int cap, bool wait) {
+    dog.tick();
+    work.feed(0.5, work.fed), twin.feed(0.5, twin.fed), twin.alone(1);
+    const Status s = job.allow(1, cap);
+    while (wait && !job.done()) std::this_thread::yield();
+    job.finish();
+    CHECK((work.wrong == 0 && work.same(twin)));
+    return s;
+  };
+  for (int i = 0; i < 20; ++i) CHECK(round(3, false) == Status::ok);
+  TestPool<HookedSpinWait> ex({.workers = std::min(2, bdsmtest::pool::max_spin_p() - 1)});
+  REQUIRE(job.bind<HookedSpinWait>(ex) == Status::ok);
+  CHECK(round(std::min(2, ex.max_participants()), false) ==
+        (ex.max_participants() > 1 ? Status::not_ready : Status::ok));
+  REQUIRE(ex.begin_block(1, ex.max_participants()) == Status::ok);
+  for (int i = 0; i < 20; ++i) {
+    CHECK(round(1, false) == Status::ok);
+    if (ex.max_participants() > 1) CHECK(round(ex.max_participants(), true) == Status::ok);
+  }
+  ex.end_block();
+  // Rounds under way when the executor goes: they are finished first, and the numbers go on.
+  REQUIRE(ex.begin_block(2, ex.max_participants()) == Status::ok);
+  for (int i = 0; i < 3; ++i) work.feed(0.1, work.fed - i), twin.feed(0.1, twin.fed - i);
+  twin.alone(3);
+  CHECK(job.allow(3, ex.max_participants()) == Status::ok);
+  job.unbind();
+  CHECK((job.done() && work.wrong == 0 && work.same(twin)));
+  ex.end_block();
+  CHECK(round(2, false) == Status::ok);
+  CHECK(job.allowed() == static_cast<std::uint64_t>(work.fed));
+}
+
+// Claim: a round goes on from list to list with whoever is there; the caller leaves at the round's result,
+// the workers do the rest, and go on with the next round if it is allowed. A worker leaves when the rounds
+// are done that were allowed when it came, whatever has been allowed meanwhile; one that is called for a
+// round which is over does nothing. Method: an executor without threads, whose workers the test plays.
+TEST_CASE("list job: how long everybody stays", "[list_job]") {
+  Keeper keeper;
+  Lists w;
+  w.lengths = {2, 3};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<bdsm::rt::SpinWait>(keeper) == Status::ok));
+  REQUIRE(job.allow(1, 2) == Status::ok);
+  CHECK((w.log == "b" && !job.has_result(1)));  // begun, and nobody has come yet
+  REQUIRE(job.work_until(1) == Status::ok);
+  CHECK((w.log == "b01," && job.has_result(1) && !job.done()));
+  keeper.participant(1);
+  CHECK((w.log == "b01,012," && job.done()));
+  keeper.participant(1);
+  CHECK(w.log == "b01,012,");
+  CHECK((job.work_until(1) == Status::ok && w.log.size() == 8));
+  // Two rounds at once: the worker goes over to the second by itself.
+  w.log.clear(), w.by.clear();
+  REQUIRE(job.allow(2, 2) == Status::ok);
+  keeper.participant(3);
+  CHECK((w.log == "b01,012,b01,012," && job.done()));
+  CHECK(w.by == std::vector<int>(10, 3));
+  // A round that is allowed while the worker is in the last one is begun, for nobody else would; but the
+  // worker leaves.
+  w.log.clear();
+  bool allowed = false;
+  w.at_unit = [&] {
+    if (w.log.size() == 7 && !allowed) allowed = job.allow(1, 2) == Status::ok;
+  };
+  REQUIRE(job.allow(1, 2) == Status::ok);
+  keeper.participant(1);
+  CHECK((allowed && w.log == "b01,012,b" && job.allowed() == 5 && !job.done()));
+  keeper.participant(1);
+  CHECK((w.log == "b01,012,b01,012," && job.done()));
+}
+
+/// Waits that spin, and send every worker away as soon as it has taken one unit.
+struct Impatient : bdsm::rt::SpinWait {
+  using SpinWait::SpinWait;
+  int claims = 0;  ///< asked for so far
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& /*at*/) noexcept {
+    return ++claims > 1 ? bdsm::rt::ClaimAdvice::leave : bdsm::rt::ClaimAdvice::claim;
+  }
+};
+static_assert(bdsm::rt::WaitPolicy<Impatient>);
+
+// Claim: a worker that has done units which the list still waits for does not go, whatever its policy says;
+// else the list would never end. Without any it goes at once, and the caller, who cannot be sent away, does
+// the rest.
+TEST_CASE("list job: nobody goes with units that it has not reported", "[list_job]") {
+  Keeper keeper;
+  Lists w;
+  w.lengths = {3, 2};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<Impatient>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, units not reported", [](std::FILE*) {});
+  REQUIRE(job.allow(1, 2) == Status::ok);
+  keeper.participant(1);
+  CHECK((w.log == "b012," && w.by == std::vector<int>{1, 1, 1}));
+  job.finish();
+  CHECK((w.log == "b012,01," && w.by == std::vector<int>{1, 1, 1, 0, 0}));
+}
+
+/// Waits that spin, and write down who waits where: how often the caller has begun to wait, and a worker, and
+/// how many of these waits were not at the switch point that is theirs.
+struct Noting : bdsm::rt::SpinWait {
+  using SpinWait::SpinWait;
+  inline static std::atomic<int> caller = 0, worker = 0, elsewhere = 0;
+  template <class Done>
+  void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done,
+                bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING {
+    const bool is_caller = at.participant == 0;
+    if (at.what != (is_caller ? bdsm::rt::Switch::wait_count : bdsm::rt::Switch::wait_work)) ++elsewhere;
+    ++(is_caller ? caller : worker);
+    SpinWait::wait_for(at, done, progress);
+  }
+};
+static_assert(bdsm::rt::WaitPolicy<Noting>);
+
+// Claim: when nothing is left to take, the caller waits at wait_count, where a real-time pool sees how long
+// it has to (pools/timed_spin.hpp), and a worker at wait_work. Method: two lists of two units, one for each
+// of two threads; in the first list the worker holds its unit until the caller has begun to wait for it, in
+// the second one the caller holds its unit until the worker waits.
+TEST_CASE("list job: who waits where", "[list_job]") {
+  struct Hold {
+    int list = 0;
+    std::atomic<int> taken{0};  ///< units of the open list that a thread has begun
+  } w;
+  ListSpec s;
+  s.ctx = &w;
+  s.max_participants = 2;
+  s.begin = [](void*, int) noexcept BDSM_NONBLOCKING { return NextList{2, false}; };
+  s.next = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    Hold& h = *static_cast<Hold*>(c);
+    h.taken = 0;
+    return NextList{++h.list == 1 ? 2 : 0, false};
+  };
+  s.unit = [](void* c, int, int who) noexcept BDSM_NONBLOCKING {
+    Hold& h = *static_cast<Hold*>(c);
+    ++h.taken;
+    while (h.taken < 2) bdsm::rt::cpu_relax();  // the other thread has the other unit
+    if (h.list == 0 && who == 1)
+      while (Noting::caller == 0) bdsm::rt::cpu_relax();
+    if (h.list == 1 && who == 0)
+      while (Noting::worker == 0) bdsm::rt::cpu_relax();
+  };
+  Keeper keeper;
+  ListJob job;
+  REQUIRE((job.init(s) == Status::ok && job.bind<Noting>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, who waits where", [](std::FILE*) {});
+  REQUIRE(job.allow(1, 2) == Status::ok);
+  std::thread worker([&keeper] { keeper.participant(1); });
+  job.finish();
+  worker.join();
+  CHECK((w.list == 2 && job.done()));
+  CHECK((Noting::caller > 0 && Noting::worker > 0 && Noting::elsewhere == 0));
+}
+
+// Claim: an executor may return from run() only when its workers have left: they find the round begun, do it,
+// and go.
+TEST_CASE("list job: a pool that comes back when its workers have left", "[list_job]") {
+  Keeper keeper;
+  keeper.inline_workers = 2;
+  Lists w;
+  w.lengths = {1, 1, 2};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<bdsm::rt::SpinWait>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, workers inside run()", [](std::FILE*) {});
+  REQUIRE(job.allow(2, 3) == Status::ok);
+  CHECK((w.log == "b0,0,01,b0,0,01," && job.done()));
+}
+
+// Claim: a list may have more units than 16 bits can count: each of them runs once, whoever comes, and the
+// next list is as long as it says, though every thread has added to the word in vain. Method: lists of that
+// length and of one unit in turns.
+TEST_CASE("list job: a long list", "[list_job][tsan]") {
+  static constexpr int kUnits = 70000;
+  struct Long {
+    std::vector<int> ran = std::vector<int>(at(kUnits), 0);
+    int list = 0;
+    bool once = true;
+  } w;
+  ListSpec s;
+  s.ctx = &w;
+  s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    static_cast<Long*>(c)->list = 0;
+    return NextList{kUnits, false};
+  };
+  s.next = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    Long& l = *static_cast<Long*>(c);
+    for (int& n : l.ran) l.once = l.once && n == (&n == l.ran.data() || l.list % 2 == 0 ? 1 : 0), n = 0;
+    ++l.list;
+    return NextList{l.list == 4 ? 0 : l.list % 2 == 1 ? 1 : kUnits, false};
+  };
+  s.unit = [](void* c, int u, int) noexcept BDSM_NONBLOCKING { ++static_cast<Long*>(c)->ran[at(u)]; };
+  s.max_participants = bdsmtest::pool::max_spin_p();
+  TestPool<HookedSpinWait> ex({.workers = bdsmtest::pool::max_spin_p() - 1});
+  ListJob job;
+  REQUIRE((job.init(s) == Status::ok && job.bind<HookedSpinWait>(ex) == Status::ok));
+  bdsmtest::Watchdog dog("list job, a long list", [&ex](std::FILE* f) { ex.dump(f); });
+  REQUIRE(ex.begin_block(1, ex.max_participants()) == Status::ok);
+  for (int r = 0; r < (kTsan ? 2 : 10); ++r) {
+    dog.tick();
+    REQUIRE(job.allow(1, ex.max_participants()) == Status::ok);
+    job.finish();
+    REQUIRE((w.once && w.list == 4));
+  }
+  ex.end_block();
+}
+
+// Claim (job.hpp's rule R9): every unit and every step runs under the floating-point control that the caller
+// had when it allowed the round, on the workers and on the caller itself, also if it asks for the result
+// under another one; and each thread has its own back afterwards. Method: numbers near the smallest double,
+// which a guard flushes to zero; rounds are allowed under one, and finished outside of it, by the worker, by
+// the caller, or by both; then a round without the guard, while the last one may still be under way. The
+// control: the same rounds without the guard give other numbers.
+TEST_CASE("list job: a round's floating-point control on every thread", "[list_job]") {
+  constexpr double kSmall = 3e-307;
+  if (bdsmtest::pool::max_spin_p() >= 2) {
+    const bdsm::DenormalGuard guard;
+    TestPool<HookedSpinWait> ex({.workers = 1});
+    against_alone<HookedSpinWait>(ex, 9, 300, kSmall);
+  }
+  for (const int workers : {0, std::min(1, bdsmtest::pool::max_spin_p() - 1)}) {
+    CAPTURE(workers);
+    TestPool<HookedSpinWait> ex({.workers = workers});
+    Work work(9), twin(9), other(9);
+    work.small = twin.small = other.small = kSmall;
+    ListJob job;
+    REQUIRE((job.init(work.spec(2)) == Status::ok && job.bind<HookedSpinWait>(ex) == Status::ok));
+    REQUIRE(ex.begin_block(1, ex.max_participants()) == Status::ok);
+    bdsmtest::Watchdog dog("list job, floating-point control", [&ex](std::FILE* f) { ex.dump(f); });
+    const std::uint64_t own = bdsm::rt::fp_control_copy();
+    bool same = true, other_same = true;
+    for (int r = 0; r < 300; ++r) {
+      dog.tick();
+      const double x = 1e-3 * (r * 37 % 1000);
+      const int last = work.fed;
+      work.feed(x, last), twin.feed(x, last), other.feed(x, last);
+      const bool guarded = r % 5 != 4;
+      if (guarded) {
+        const bdsm::DenormalGuard guard;
+        REQUIRE(job.allow(1, 1 + workers) == Status::ok);
+        twin.alone(1);
+      } else {
+        REQUIRE(job.allow(1, 1 + workers) == Status::ok);
+        twin.alone(1);
+      }
+      other.alone(1);
+      while (workers > 0 && r % 2 == 0 && !job.done()) std::this_thread::yield();
+      REQUIRE(job.work_until(job.allowed()) == Status::ok);
+      REQUIRE(bdsm::rt::fp_control_copy() == own);
+      same = same && work.out[work.fed % Work::kPlaces] == twin.out[twin.fed % Work::kPlaces];
+      other_same = other_same && work.out[work.fed % Work::kPlaces] == other.out[other.fed % Work::kPlaces];
+    }
+    job.finish();
+    ex.end_block();
+    CHECK(work.same(twin));
+    CHECK(same);
+    CHECK_FALSE(other_same);
+  }
+}
+
+// Claim: a spec with something missing or out of range is refused, and a job in the wrong state refuses what
+// it cannot do and changes nothing.
+TEST_CASE("list job: what it refuses", "[list_job]") {
+  Work work(11);
+  const auto refused = [&](auto&& change) {
+    ListSpec s = work.spec(4);
+    change(s);
+    ListJob j;
+    return j.init(s) == Status::invalid_argument && !j.ready() && j.allow(1, 1) == Status::not_ready;
+  };
+  CHECK(refused([](ListSpec& s) { s.begin = nullptr; }));
+  CHECK(refused([](ListSpec& s) { s.next = nullptr; }));
+  CHECK(refused([](ListSpec& s) { s.unit = nullptr; }));
+  CHECK(refused([](ListSpec& s) { s.max_participants = 0; }));
+  CHECK(refused([](ListSpec& s) { s.max_participants = ListJob::kMaxParticipants + 1; }));
+
+  Keeper keeper;  // outlives the job
+  ListJob j;
+  CHECK((j.allow(1, 1) == Status::not_ready && j.bind<bdsm::rt::SpinWait>(keeper) == Status::not_ready));
+  CHECK((j.work_until(0) == Status::ok && j.work_until(1) == Status::invalid_argument));
+  j.finish(), j.unbind();  // nothing is under way: nothing
+  REQUIRE((j.init(work.spec(4)) == Status::ok && j.ready() && j.done()));
+  REQUIRE(j.bind<bdsm::rt::SpinWait>(keeper) == Status::ok);
+  CHECK((j.allow(0, 1) == Status::invalid_argument && j.allow(-1, 1) == Status::invalid_argument));
+  CHECK((j.allow(1, 0) == Status::invalid_argument && j.allow(1, 5) == Status::invalid_argument));
+  CHECK((j.allowed() == 0 && keeper.jobs == 0 && work.done == 0));
+  // A job function that is handed another kind of job, or none, does nothing.
+  work.feed(1.0, 0);
+  REQUIRE(j.allow(1, 2) == Status::ok);
+  keeper.job.fn(bdsm::rt::JobCall{&j, nullptr, 1, 0, 1, 2, bdsm::rt::JobKind::step});
+  keeper.job.fn(bdsm::rt::JobCall{nullptr, nullptr, 1, 0, 1, 2, bdsm::rt::JobKind::ahead});
+  j.finish();
+  CHECK((j.done() && work.wrong == 0 && work.done == 1));
+  // From the beginning again, with an earlier job's rounds under way: they are finished first.
+  work.feed(1.0, 1);
+  REQUIRE(j.allow(1, 2) == Status::ok);
+  Work fresh(12);
+  REQUIRE(j.init(fresh.spec(2)) == Status::ok);
+  CHECK((work.done == 2 && j.allowed() == 0 && j.done() && !j.has_result(1)));
+  fresh.feed(1.0, 0);
+  REQUIRE((j.allow(1, 2) == Status::ok && j.work_until(1) == Status::ok));
+  j.finish();
+  CHECK((fresh.wrong == 0 && fresh.done == 1));
+}

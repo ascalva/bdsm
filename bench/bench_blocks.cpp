@@ -25,6 +25,8 @@
 //   BM_BlockDampers<B>/s          tail and head of a block of B samples of strings on which a damper's felt
 //                                 rests with two points, its pulls and what they push
 //   BM_BlockPedal<B>/s            the same while every damper changes its strength at each control tick
+//   BM_BlockPedalTwins<B>/0       the same, each string's second direction taking its damper's numbers over
+//                                 from the first
 //   BM_PairPedal<B>/s             these strings by PairDamper, B = 16 and 32: last block's moves of the
 //                                 bridge as the free string takes them, and the next block under the felt
 //   BM_PairDampers<B>/s           likewise with the felts at rest, whose answer to the moves comes with them
@@ -32,7 +34,8 @@
 //   BM_BlockOwn<B>/s              strings on which a felt rests, by the partials that string and felt have
 //                                 together
 //   BM_OwnChange/w                all strings of the piano that have a damper from the free string's partials
-//                                 to their own (w = 0) and back (w = 1), once
+//                                 to their own (w = 0) and back (w = 1), once; and the same with a string's
+//                                 two directions in one pass (w = 2 and 3)
 //   BM_OwnPartials                finding the own partials of C2 under its damper, at plan time
 //   BM_BlockKeys<B>/c/n           ten keys struck at full force, their dampers up, for the first n samples
 //                                 after the throw: the hammers' small steps and their strings' visits
@@ -276,9 +279,12 @@ struct DampedStrings {
   bool ok = true;  ///< everything was built
 };
 
+/// What the dampers of damped_blocks() do: they rest; or every one gets another strength at the tick, which
+/// each string works out by itself, or which a string's second direction takes over from the first.
+enum class Pedal { rests, moves, moves_twins };
 /// A control period of the damped strings, tail and next head block by block, each string's pushes added to
-/// one of 32 rows; `Pedal`: at the tick every damper gets another strength.
-template <int B, bool Pedal>
+/// one of 32 rows.
+template <int B, Pedal kPedal>
 void damped_blocks(benchmark::State& state) {
   bdsm::DenormalGuard guard;
   DampedStrings<B> rig(state.range(0) == 1);
@@ -296,9 +302,12 @@ void damped_blocks(benchmark::State& state) {
       for (std::size_t i = 0; i < count_of; ++i) {
         auto& s = *rig.strings[i];
         const double* row_moves = &d[static_cast<std::size_t>(m)];
-        if (Pedal && m == 0) {
+        if (kPedal != Pedal::rests && m == 0) {
           s.block.settle(row_moves);
-          (void)s.block.set_strength(up ? s.full : 0.99 * s.full);
+          if (kPedal == Pedal::moves_twins && i % 2 == 1)  // add() has the two directions side by side
+            (void)s.block.set_strength_as(rig.strings[i - 1]->block);
+          else
+            (void)s.block.set_strength(up ? s.full : 0.99 * s.full);
         }
         s.block.tail_head(row_moves, 0.0, &pushes[(i * kRows / count_of) * B]);
       }
@@ -311,7 +320,7 @@ void damped_blocks(benchmark::State& state) {
 /// Dampers at rest on their strings.
 template <int B>
 void BM_BlockDampers(benchmark::State& state) {
-  damped_blocks<B, false>(state);
+  damped_blocks<B, Pedal::rests>(state);
 }
 BENCHMARK(BM_BlockDampers<8>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockDampers<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
@@ -319,11 +328,17 @@ BENCHMARK(BM_BlockDampers<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 /// Dampers that move with the pedal, all of them at every tick.
 template <int B>
 void BM_BlockPedal(benchmark::State& state) {
-  damped_blocks<B, true>(state);
+  damped_blocks<B, Pedal::moves>(state);
 }
 BENCHMARK(BM_BlockPedal<8>)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockPedal<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockPedal<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
+/// The same with each damper's numbers worked out once for a string's two directions.
+template <int B>
+void BM_BlockPedalTwins(benchmark::State& state) {
+  damped_blocks<B, Pedal::moves_twins>(state);
+}
+BENCHMARK(BM_BlockPedalTwins<16>)->Arg(0)->Unit(benchmark::kMicrosecond);
 
 /// The damped strings with both directions of each together. The two share their numbers; of C2 alone the
 /// second one is a copy of the first.
@@ -361,9 +376,9 @@ struct PairStrings : DampedStrings<16> {
 };
 
 /// A control period of the damped strings, both directions of a string and two strings at once: the bridge's
-/// moves of the last block, then the next block under the felt. `Pedal`: the felts move, and the moves go to
+/// moves of the last block, then the next block under the felt. `kMoves`: the felts move, and the moves go to
 /// the free string; otherwise they rest, and it takes the moves together with their answer.
-template <int B, bool Pedal>
+template <int B, bool kMoves>
 void pair_blocks(benchmark::State& state) {
   bdsm::DenormalGuard guard;
   PairStrings<B> rig(state.range(0) == 1);
@@ -388,12 +403,12 @@ void pair_blocks(benchmark::State& state) {
         for (std::size_t k = 0; k < strings; ++k) {
           auto& s = *rig.pairs[i + k];
           const double* row_moves = &both[static_cast<std::size_t>(2 * m)];
-          if (Pedal)
+          if (kMoves)
             s.felt.take_answer(row_moves, s.next.data(), s.state.data());
           else
             s.felt.take_rested(row_moves, s.next.data(), s.state.data());
           visit[k].felt = &s.felt;
-          visit[k].strength = Pedal && up ? 0.99 * s.full : s.full;
+          visit[k].strength = kMoves && up ? 0.99 * s.full : s.full;
           visit[k].from = s.state.data();
           visit[k].to = s.next.data();
           visit[k].pulls = {pulls.data() + k * pulls.size() / 2, s.felt.small_steps()};
@@ -502,7 +517,8 @@ void BM_BlockOwn(benchmark::State& state) {
 BENCHMARK(BM_BlockOwn<8>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockOwn<16>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockOwn<32>)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
-/// Every damped string of the piano over to its own partials, or back.
+/// Every damped string of the piano over to its own partials, or back; one after the other, or a string's two
+/// directions in one pass.
 void BM_OwnChange(benchmark::State& state) {
   bdsm::DenormalGuard guard;
   OwnStrings<16> rig(false);
@@ -510,20 +526,28 @@ void BM_OwnChange(benchmark::State& state) {
     state.SkipWithError("the strings were not built");
     return;
   }
-  const bool back = state.range(0) == 1;
+  const bool back = state.range(0) % 2 == 1, together = state.range(0) >= 2;
+  using Own = bdsm::BlockOwnString<16>;
   for (auto _ : state) {
-    for (std::size_t i = 0; i < rig.own.size(); ++i)
-      if (back)
-        rig.own[i]->give(rig.strings[i]->block, 0.0);
+    for (std::size_t i = 0; i < rig.own.size(); i += together ? 2 : 1) {
+      Own& own = *rig.own[i];
+      bdsm::BlockPartials& free = rig.strings[i]->block;
+      if (together && back)
+        Own::give_both({&own, rig.own[i + 1].get()}, {&free, &rig.strings[i + 1]->block}, {0.0, 0.0});
+      else if (together)
+        Own::take_both({&own, rig.own[i + 1].get()}, {&free, &rig.strings[i + 1]->block}, {0.0, 0.0});
+      else if (back)
+        own.give(free, 0.0);
       else
-        rig.own[i]->take(rig.strings[i]->block, 0.0);
+        own.take(free, 0.0);
+    }
     benchmark::ClobberMemory();
   }
   state.counters["us_a_string"] =
       benchmark::Counter(static_cast<double>(state.iterations()) * static_cast<double>(rig.own.size()) * 1e-6,
                          benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
 }
-BENCHMARK(BM_OwnChange)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_OwnChange)->DenseRange(0, 3)->Unit(benchmark::kMicrosecond);
 /// The plan-time work for one string, C2's, of 97 partials.
 void BM_OwnPartials(benchmark::State& state) {
   DampedStrings<16> rig(true);
