@@ -2221,6 +2221,11 @@ path without claims is needed. P4's half falls away with S2 (ADR-0017).
   clusters; two fast cores stay free. It needs five of them at least, so its light blocks do not
   go to the audio thread alone. It stays awake while the host's transport runs and for two
   minutes after its last sound.
+  **Built 2026-12-28:** the instrument says both numbers itself. `Engine::threads_best()`: under
+  Auto the plan goes on into the next cluster for it, as far as the cores go that the host leaves.
+  `Engine::threads_needed()`: neither the stall detector nor the adaptive cap lowers its count
+  below that; the rules that look after the machine still do. That piano will answer six and five
+  when the plug-in offers it. The others answer as before.
 - **More than one cluster** only where a quiet machine shows that a larger scene, or a
   schedule with fewer synchronizations, gains from it (M-series Max and Ultra chips have more
   clusters). Not in M3's defaults. **Amended 2026-12-23:** the live board is such a scene (ADR-0012
@@ -2432,6 +2437,14 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   platform, so no first-touch page fault, a kernel entry like any other, lands in a block;
   tests count page faults per thread window (`task_events_info.faults` on macOS, `getrusage`
   on Linux).
+- **Built 2026-12-28 (ADR-0021, section 9):** memory that has been touched may go again. When
+  macOS is short of memory it takes away pages that nobody has read for 16 to 30 s, such as those
+  of a string that rests, and the next blow on that key waits for them. So while a host plays live
+  the piano's memory is wired: `mlock` at the prepare, `munlock` at the release and at a prepare
+  for a render, both off the audio thread (`rt/memory_keeper.hpp`; the system's calls are in
+  `pools/wired_memory.hpp`). What the system refuses, as Linux does beyond `ulimit -l`, is counted
+  and logged, and the piano plays on without it. The plug-in's own code cannot be wired on Apple
+  silicon (`mlock` answers "Operation not permitted"); it is read at the prepare, as before.
 - Ways around the exception: workers that spin between blocks (demoted after about 1 s, 3.7:
   rejected); self-timed workers (no system call on the audio thread, but 15-73% of blocks
   missed with 25% callback jitter: rejected as the default); a sentinel, one self-timed worker
