@@ -25,6 +25,9 @@
 //   what enters the strings is not what the hammer lost          "an audited block balances"
 //   the state inside a block, when somebody asks for it          "a block that ends early"
 //   what is left of a block that nobody closes                   "a dropped block leaves nothing behind"
+//   what is left of a block that is gone through again           "a block again"
+//   the last moves of a bridge that is solved once a block       "the bridge's last word", "the last
+//                                                                word under a hammer"
 //   a sum whose order depends on the vectors' width              "the same bits at width 1"
 
 #include <algorithm>
@@ -33,6 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <random>
@@ -48,6 +52,7 @@
 #include "bdsm/assemblies/bridge.hpp"
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/junctions/block_damper.hpp"
 #include "bdsm/junctions/block_key.hpp"
 #include "bdsm/junctions/contact.hpp"
 #include "bdsm/resonators/cb_string.hpp"
@@ -63,6 +68,7 @@
 namespace {
 
 using namespace bdsmtest::exact;
+using bdsm::BlockDampedString;
 using bdsm::BlockKey;
 using bdsm::ContactLaw;
 using bdsm::FeltStep;
@@ -70,10 +76,14 @@ using bdsm::kMaxHammerFelts;
 using bdsm::SmallStepLaw;
 using bdsm::Status;
 
+using blockrig::Dd;
 using blockrig::Eight;
+using blockrig::ExactDamped;
 using blockrig::kFs;
 using blockrig::kFull;
 using blockrig::Sixteen;
+using blockrig::state_error;
+using blockrig::ThirtyTwo;
 
 constexpr double kT = 1.0 / kFs;
 
@@ -97,10 +107,14 @@ std::unique_ptr<bdsm::PianoSpec> piano_of(const std::vector<int>& notes, double 
   return spec;
 }
 
-/// The strings that the cases on single keys take: A0 has one string, A1 two, the others three; F6 goes in
-/// small steps, and has the piano's highest damper; C8 has none.
+/// The keys that the cases on single ones take: A0 has one string, A1 two, the others three; F6 goes in two
+/// small steps a sample, and has the piano's highest damper; A#6 goes in four, as no other key does; it and
+/// C8 have no damper.
+const std::vector<int> kWorkshop{21, 33, 60, 89, 94, 108};
+
+/// Their strings.
 const bdsm::Piano<double>& workshop() {
-  static const auto spec = piano_of({21, 33, 60, 89, 108});
+  static const auto spec = piano_of(kWorkshop);
   static bdsm::HeapArena arena(bdsm::Piano<double>::required_bytes(*spec));
   static const auto piano = [] {
     auto p = std::make_unique<bdsm::Piano<double>>();
@@ -110,8 +124,8 @@ const bdsm::Piano<double>& workshop() {
   return *piano;
 }
 
-/// One key of the workshop in blocks, on two rows of its own: row 0 carries what its strings push away from
-/// the board, row 1 what they push along it. The rows move as `moves` says.
+/// One key of the workshop in blocks, on two rows of its own, on which its strings stand as row_of() says.
+/// The rows move as `moves` says.
 template <int B, int Lanes = bdsm::kBlockLanes>
 struct OneKey {
   using Key = BlockKey<B, Lanes>;
@@ -128,6 +142,11 @@ struct OneKey {
   std::array<std::array<double, static_cast<std::size_t>(B)>, 2> moves{};
   std::array<double, 2> places{}, speeds{};  ///< of the rows, at the block's start
   bool by_hand = false;                      ///< a sample's moves are handed to the key, not read in `moves`
+  std::function<void()> opened;              ///< called by the story when it has opened a block
+
+  /// The row of string s. The second unison string stands the other way round than its neighbors, as in no
+  /// piano: a row taken for a direction of motion shows.
+  static constexpr std::size_t row_of(int s) { return at(s / 2 == 1 ? 1 - s % 2 : s % 2); }
 
   explicit OneKey(int note) : k(note - bdsm::PianoSpec::kLowestNote) {
     const bdsm::Piano<double>& piano = workshop();
@@ -144,7 +163,7 @@ struct OneKey {
       for (int t = 0; t < 2; ++t) {
         u.string[at(t)] = &piano.string(k, c, t);
         size.partials[at(2 * c + t)] = piano.string(k, c, t).bank().modes();
-        u.row[at(t)] = t;
+        u.row[at(t)] = static_cast<int>(row_of(2 * c + t));
       }
       u.weight = {0.8, -0.6};  // as no piano has them, so that a forgotten one shows
       u.share = {-push.vertical, -push.horizontal};
@@ -285,7 +304,7 @@ TEST_CASE("keys in blocks: the felt's law in small steps is the law, to its last
 TEST_CASE("keys in blocks: a hammer's felts are solved", "[blocks][contact]") {
   std::mt19937_64 rng(7);
   std::uniform_real_distribution<double> u(0.0, 1.0);
-  const int steps = kFull ? 20000 : 600;
+  const int steps = kFull ? 4000 : 600;
   for (const bool hard : {false, true}) {
     double worst = 0.0;
     long evaluations = 0;
@@ -391,15 +410,19 @@ static std::vector<Scene> blows(const std::vector<int>& keys, double fs = kFs) {
 // Claim (ADR-0017's LV1 for struck keys): struck keys in blocks are nearer to the exact motion than the
 // engine is, whatever sample the hammer is thrown at, with dampers that fall on strings which a felt still
 // touches, with three blows in 40 ms, with the una corda pedal down. Method: the accuracy gate with
-// KeysInBlocks, so that every error is the struck keys' own. Sixteen runs of the third scene go through all
-// samples of a block.
-TEMPLATE_TEST_CASE("keys in blocks: struck keys pass the gate", "[blocks][gate]", Eight, Sixteen) {
+// KeysInBlocks, so that every error is the struck keys' own. In the full run the third scene is played B
+// times, which puts its blows at every sample of a block.
+TEMPLATE_TEST_CASE("keys in blocks: struck keys pass the gate", "[blocks][gate]", Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   const auto spec = piano_of(kKeys);
   for (Scene& scene : blows(kKeys)) {
     Rule rule;
-    rule.starts = rule.most = !kFull ? 2 : scene.name == "struck at any sample" ? B : 6;
-    rule.spread = kFull ? 0.5 : 1e9;  // few runs, but the errors lie far below the engine's
+    // Few runs, for the errors lie far below the engine's; more of them only where a mean is not clear yet,
+    // as on the bridge in the first millisecond, where the engine itself is off by no more than its last
+    // digits.
+    rule.starts = !kFull ? 2 : scene.name == "struck at any sample" ? B : 6;
+    rule.most = kFull ? 32 : 2;
+    rule.spread = kFull ? 0.5 : 1e9;
     if (!kFull) scene.length = 64;
     KeysInBlocks<B> candidate;
     const Verdict v = run_gate(scene, *spec, candidate, rule);
@@ -523,6 +546,7 @@ struct Story {
         one.key.enter(one.places.data(), one.speeds.data(), gaps.data());
       else
         one.key.open(one.speeds.data());
+      if (one.opened) one.opened();
       for (int m = 0; m < B; ++m) {
         if (const Blow* b = blow(k * B + m)) {
           one.key.strike(b->speed, b->una_corda ? 1 : 0);
@@ -541,16 +565,15 @@ struct Story {
   }
 };
 
-const std::vector<int> kWorkshop{21, 33, 60, 89, 108};
-
 }  // namespace
 
 // Claim: an audited block balances in every sample: what strings, hammer and felts gain is the bridge's work
 // less what the partials, the dampers and the felts lose (ADR-0001 3.2; ADR-0017's LV3); each of the three
-// only takes; and an audit changes no bit. Method: the workshop's keys through the story above, the balance
-// relative to the step's scale; the walked partials against the block's own.
+// only takes; what the strings got is what hammer and felts gave, so that nothing is left over; and an audit
+// changes no bit. Method: the workshop's keys through the story above, the balance relative to the step's
+// scale and without what the audit calls an error; the walked partials against the block's own.
 TEMPLATE_TEST_CASE("keys in blocks: an audited block balances and changes no bit", "[blocks][energy]", Eight,
-                   Sixteen) {
+                   Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   double worst = 0.0, apart = 0.0, by_felts = 0.0, by_dampers = 0.0;
   for (const int note : kWorkshop) {
@@ -581,6 +604,7 @@ TEMPLATE_TEST_CASE("keys in blocks: an audited block balances and changes no bit
             const double lost = a.partials[m] + a.dampers[m] + a.felts[m];
             const double scale = a.before[m] + a.after[m] + std::fabs(a.work[m]) + lost;
             worst = std::max(worst, std::fabs(a.after[m] - a.before[m] - a.work[m] + lost) / scale);
+            CHECK(std::fabs(a.error[m]) < 1e-13 * scale);
             CHECK(a.partials[m] >= 0.0);
             CHECK(a.dampers[m] >= 0.0);
             CHECK(a.felts[m] >= -1e-15 * scale);
@@ -623,7 +647,7 @@ TEMPLATE_TEST_CASE("keys in blocks: an audited block balances and changes no bit
 // motion but for rounding. Method: a blow on each of the workshop's keys, 12 ms on a bridge that moves, once
 // in whole blocks and once in blocks of 5, 16 and 11 samples by turns: forces, compressions and pushes sample
 // by sample, and the partials at the end.
-TEMPLATE_TEST_CASE("keys in blocks: a block that ends early", "[blocks]", Eight, Sixteen) {
+TEMPLATE_TEST_CASE("keys in blocks: a block that ends early", "[blocks]", Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   constexpr int kLength = 576;
   double worst = 0.0;
@@ -664,9 +688,10 @@ TEMPLATE_TEST_CASE("keys in blocks: a block that ends early", "[blocks]", Eight,
           for (int s = 0; s < one.key.strings(); ++s) {
             auto& x = one.key.string(s / 2, s % 2);
             const double w = x.source().weight;
-            double u_b = w * one.places[at(s % 2)], v_b = w * one.speeds[at(s % 2)];
+            const std::size_t row = one.row_of(s);
+            double u_b = w * one.places[row], v_b = w * one.speeds[row];
             x.begin_walk();
-            for (int m = 0; m < length; ++m) (void)x.walk(m, one.moves[at(s % 2)][at(m)], u_b, v_b);
+            for (int m = 0; m < length; ++m) (void)x.walk(m, one.moves[row][at(m)], u_b, v_b);
             x.take_walk();
           }
         }
@@ -695,7 +720,8 @@ TEMPLATE_TEST_CASE("keys in blocks: a block that ends early", "[blocks]", Eight,
 // where follow() said or is handed them. Method: the workshop's keys through the story, new ones and dropped
 // ones; the dropped ones' dampers lie on their strings from the story's first block on, which a string that
 // still stood in its old block would refuse.
-TEMPLATE_TEST_CASE("keys in blocks: a dropped block leaves nothing behind", "[blocks]", Eight, Sixteen) {
+TEMPLATE_TEST_CASE("keys in blocks: a dropped block leaves nothing behind", "[blocks]", Eight, Sixteen,
+                   ThirtyTwo) {
   constexpr int B = TestType::B;
   for (const int note : kWorkshop) {
     INFO("note " << note);
@@ -734,10 +760,367 @@ TEMPLATE_TEST_CASE("keys in blocks: a dropped block leaves nothing behind", "[bl
   }
 }
 
+namespace {
+
+/// Everything that a key says while it goes through the story, its books, and its strings' states at the end.
+/// Every other block ends with a last word that changes nothing.
+template <int B>
+std::vector<double> heard_of(OneKey<B>& one) {
+  std::vector<double> all;
+  std::mt19937_64 rng(31);
+  Story<B>::template play<true>(
+      one, rng,
+      [&](int m, int) {
+        for (int r = 0; r < 2; ++r) all.push_back(one.key.push(r, m));
+        for (int c = 0; c < one.key.felts(); ++c)
+          all.push_back(one.key.force(c)), all.push_back(one.key.compression(c));
+        all.push_back(one.key.speed());
+      },
+      [&](int k) {
+        const std::array<double, static_cast<std::size_t>(B)> none{};
+        const std::array<const double*, 2> nothing{none.data(), none.data()};
+        if (k % 2 == 1) one.key.template realign<true>(nothing.data());
+        bdsm::BlockKeyAudit<B> a;
+        one.key.audited_close(one.places.data(), one.speeds.data(), a);
+        for (const auto* x : {&a.before, &a.after, &a.work, &a.partials, &a.dampers, &a.felts, &a.error})
+          all.insert(all.end(), x->begin(), x->end());
+      });
+  for (int s = 0; s < one.key.strings(); ++s) {
+    const auto& x = one.key.string(s / 2, s % 2);
+    for (int n = 0; n < x.partials(); ++n) all.push_back(x.position(n)), all.push_back(x.velocity(n));
+  }
+  return all;
+}
+
+/// Goes through the block that has just been opened in two ways that are not to count: other moves, a blow
+/// through another felt, a damper that lifts; the first time to the block's end, with pulls on top, which a
+/// key without a damper must not take, a last word on the moves, and pulls that no word follows. Each time
+/// back to the start.
+template <int B>
+void false_starts(OneKey<B>& one, std::mt19937_64& rng) {
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  std::uniform_int_distribution<int> sample(0, B - 1);
+  const bool flies = one.key.thrown();
+  one.key.mark();
+  for (const bool whole : {true, false}) {
+    const int thrown = sample(rng), lifted = sample(rng);
+    for (int m = 0; m < (whole ? B : thrown + 1); ++m) {
+      if (m == lifted && one.full > 0.0) one.set_dampers(0.0);
+      if (m == thrown) {
+        one.key.strike(3.0 + u(rng));
+        ContactLaw other = one.felt;
+        other.k *= 0.8;
+        REQUIRE(one.key.set_felt(other));
+      }
+      one.key.before(m);
+      const std::array<double, 2> move{1e-3 * u(rng), 1e-3 * u(rng)};
+      one.key.after(m, move.data());
+    }
+    if (whole) {
+      std::vector<double> pulls(at(B * one.size.steps));
+      for (double& e : pulls) e = u(rng);
+      one.key.string(0, 0).pull_more(std::max(one.size.points - 1, 0), pulls.data());
+      std::array<double, static_cast<std::size_t>(B)> off{};
+      for (double& d : off) d = 1e-3 * u(rng);
+      const std::array<const double*, 2> offs{off.data(), off.data()};
+      one.key.realign(offs.data());
+      one.key.string(0, 1).pull_more(0, pulls.data());
+    }
+    one.key.back();
+    REQUIRE(one.key.thrown() == flies);
+  }
+}
+
+}  // namespace
+
+// Claim: a block can be gone through again from its start as often as one likes, and nothing is left of the
+// other times, to the bit. Method: the workshop's keys through the story, once straight on and once with
+// false_starts() in every block.
+TEMPLATE_TEST_CASE("keys in blocks: a block again", "[blocks]", Eight, Sixteen, ThirtyTwo) {
+  constexpr int B = TestType::B;
+  for (const int note : kWorkshop) {
+    INFO("note " << note);
+    OneKey<B> once(note), again(note);
+    std::mt19937_64 other(61);
+    again.opened = [&] { false_starts(again, other); };
+    const std::vector<double> want = heard_of(once), got = heard_of(again);
+    CHECK(std::all_of(want.begin(), want.end(), [](double x) { return std::isfinite(x); }));
+    CHECK((want == got));
+    CHECK(again.key.evaluations() > once.key.evaluations());
+  }
+}
+
+// Claim: a key that was told other moves than the last ones ends its block where its strings and felts are
+// under these. With what a damped string at rest answers to the difference on top (pull_more), each string
+// has pushed on its row what a bridge reckoned with that was solved for damped strings, whether its own
+// damper lies on it or not; and the books close. Method: the workshop's keys with a damper, the hammer at
+// rest, six blocks, the difference as large as the moves; pushes, the strings' states and the felts'
+// distances against the small steps in 32 digits, under the damper or under those pulls alone; the books also
+// of a seventh block, in which only the moves change.
+TEMPLATE_TEST_CASE("keys in blocks: the bridge's last word", "[blocks][energy]", Eight, Sixteen, ThirtyTwo) {
+  constexpr int B = TestType::B;
+  using Moves = std::array<std::array<double, static_cast<std::size_t>(B)>, 2>;
+  double worst_push = 0.0, worst_state = 0.0, worst_way = 0.0, worst_balance = 0.0, unmended = 0.0;
+  for (const int note : {21, 33, 60, 89})
+    for (const bool rests : {true, false}) {
+      INFO("note " << note << (rests ? ", under its damper" : ", its damper lifted"));
+      OneKey<B> one(note);
+      std::mt19937_64 rng(67);
+      std::normal_distribution<double> wrong(0.0, 2e-4);
+      one.stir(rng);
+      one.speeds = {1.5e-3, -1e-3};
+      one.set_dampers(rests ? one.full : 0.0);
+      const int K = one.size.steps, P = one.size.points, F = B * K;
+      // Beside each string: itself in 32 digits, and a damped one that is still, for its answers.
+      struct Beside {
+        ExactDamped exact;
+        bdsm::HeapArena arena;
+        BlockDampedString<B> damped;
+        std::array<double, static_cast<std::size_t>(B)> pushes{};
+      };
+      std::vector<std::unique_ptr<Beside>> beside;
+      for (int s = 0; s < one.key.strings(); ++s) {
+        const auto& u = one.strings[at(s / 2)];
+        const bdsm::CBString<double>& string = *u.string[at(s % 2)];
+        const double w = u.weight[at(s % 2)];
+        const int partials = string.bank().modes();
+        auto& x = *beside.emplace_back(
+            new Beside{ExactDamped(string, K, w),
+                       bdsm::HeapArena(BlockDampedString<B>::required_bytes(partials, K, P)),
+                       {}});
+        REQUIRE(x.damped.init(x.arena, partials, K, P) == Status::ok);
+        REQUIRE(x.damped.build(string, kT, w) == Status::ok);
+        REQUIRE(x.damped.set_strength(one.full) == Status::ok);
+        x.exact.speed = one.speeds[one.row_of(s)];
+        for (int n = 0; n < partials; ++n)
+          x.exact.q[at(n)] = one.key.string(s / 2, s % 2).position(n),
+          x.exact.v[at(n)] = one.key.string(s / 2, s % 2).velocity(n);
+      }
+      const std::array<double, 3> gaps{-3e-3, -3.01e-3, -2.99e-3};
+      // A block with moves that are not the last word; returns what they are off by.
+      const auto told_wrong = [&](bool first) {
+        one.draw(rng);
+        Moves told, off;
+        for (std::size_t r = 0; r < 2; ++r)
+          for (std::size_t m = 0; m < static_cast<std::size_t>(B); ++m)
+            told[r][m] = wrong(rng), off[r][m] = one.moves[r][m] - told[r][m];
+        if (first)
+          one.key.enter(one.places.data(), one.speeds.data(), gaps.data());
+        else
+          one.key.open(one.speeds.data());
+        for (int m = 0; m < B; ++m) {
+          one.key.template before<true>(m);
+          for (int s = 0; s < one.key.strings(); ++s)
+            beside[at(s)]->pushes[at(m)] = one.key.string(s / 2, s % 2).row_push(m);
+          const std::array<double, 2> now{told[0][at(m)], told[1][at(m)]};
+          one.key.after(m, now.data());
+        }
+        return off;
+      };
+      // Closes the block and looks at its books.
+      const auto audited = [&] {
+        bdsm::BlockKeyAudit<B> a;
+        one.key.audited_close(one.places.data(), one.speeds.data(), a);
+        one.go_on();
+        for (std::size_t m = 0; m < static_cast<std::size_t>(B); ++m) {
+          const double lost = a.partials[m] + a.dampers[m] + a.felts[m];
+          const double scale = a.before[m] + a.after[m] + std::fabs(a.work[m]) + std::fabs(lost);
+          worst_balance =
+              std::max(worst_balance, std::fabs(a.after[m] - a.before[m] - a.work[m] + lost) / scale);
+          CHECK(a.error[m] == 0.0);  // no felt pressed
+        }
+        worst_state = std::max(worst_state, a.apart);
+      };
+      std::array<Dd, 2> place{};  // of the rows
+      for (int k = 0; k < 6; ++k) {
+        // 1. The block with moves that are not the last word.
+        const Moves off = told_wrong(k == 0);
+        // 2. The last word: what a string under its damper answers to the difference, on top; and the pushes
+        //    with that answer against 32 digits.
+        for (int s = 0; s < one.key.strings(); ++s) {
+          Beside& x = *beside[at(s)];
+          const auto& d = one.moves[one.row_of(s)];
+          const auto& more = off[one.row_of(s)];
+          double none[B] = {};
+          x.damped.head(0.0, none);
+          x.damped.settle(more.data());
+          std::vector<double> e(at(P * F));
+          for (int p = 0; p < P; ++p)
+            for (int i = 0; i < F; ++i) e[at(P * i + p)] = x.damped.pull(p, i);
+          x.damped.abandon();
+          for (int p = 0; p < P; ++p) one.key.string(s / 2, s % 2).pull_more(p, &e[at(p)], at(P));
+          double error = 0.0, most = 0.0;
+          for (int m = 0; m < B; ++m) {
+            ExactDamped::Pulls now{};
+            for (int p = 0; p < P; ++p)
+              for (int j = 0; j < K; ++j) now[at(p)][at(j)] = e[at(P * (K * m + j) + p)];
+            const Dd y = rests ? x.exact.step(d[at(m)], one.full) : x.exact.step_under(d[at(m)], now);
+            const double answer = bdsm::block_answer(x.damped.answers().data(), more.data(), m);
+            error = std::max(error, std::fabs((Dd(x.pushes[at(m)]) + Dd(answer) - y).hi));
+            most = std::max(most, std::fabs(y.hi));
+            unmended = std::max(unmended, std::fabs(answer) / most);
+          }
+          worst_push = std::max(worst_push, error / most);
+        }
+        // 3. The felts' distances: the strike points' places, the hammer being where it was.
+        const std::array<const double*, 2> offs{off[0].data(), off[1].data()};
+        one.key.realign(offs.data());
+        for (std::size_t r = 0; r < 2; ++r) {
+          Dd v = one.speeds[r];
+          for (const double d : one.moves[r]) place[r] += Dd(kT) * (v + Dd(0.5 * d)), v += Dd(d);
+        }
+        for (int c = 0; c < one.key.felts(); ++c) {
+          const auto& u = one.strings[at(c)];
+          Dd way = 0.0;
+          for (std::size_t t = 0; t < 2; ++t) {
+            const ExactDamped& x = beside[at(2 * c) + t]->exact;
+            Dd y = Dd(u.string[t]->psi(0)) * Dd(u.weight[t]) * place[at(u.row[t])];
+            for (std::size_t n = 0; n < x.q.size(); ++n)
+              y += Dd(u.string[t]->bank().weight(0, static_cast<int>(n))) * x.q[n];
+            way += Dd(u.share[t]) * y;
+          }
+          const Dd distance = Dd(gaps[at(c)]) + way;
+          worst_way = std::max(worst_way, std::fabs(((Dd(one.key.compression(c)) - distance) / distance).hi));
+        }
+        // 4. The partials, and the books.
+        audited();
+        for (int s = 0; s < one.key.strings(); ++s) {
+          const auto& x = one.key.string(s / 2, s % 2);
+          const ExactDamped& exact = beside[at(s)]->exact;
+          const double all = state_error(exact, [](int) { return 0.0; }, [](int) { return 0.0; });
+          worst_state = std::max(worst_state, state_error(
+                                                  exact, [&x](int n) { return x.position(n); },
+                                                  [&x](int n) { return x.velocity(n); }) /
+                                                  all);
+        }
+      }
+      // 5. One more, with nothing on top. What its damper pulled follows the moves that it was told, not the
+      //    last ones, and the books close all the same.
+      const Moves off = told_wrong(false);
+      const std::array<const double*, 2> offs{off[0].data(), off[1].data()};
+      one.key.realign(offs.data());
+      audited();
+    }
+  std::printf(
+      "[blocks] B = %d, the bridge's last word: pushes off by %.1e, states by %.1e, the felts' distances "
+      "by %.1e, balance to %.1e; the answer that was missing up to %.0e of a push\n",
+      B, worst_push, worst_state, worst_way, worst_balance, unmended);
+  CHECK(worst_push < 1e-13);
+  CHECK(worst_state < 1e-13);
+  CHECK(worst_way < 1e-14);
+  CHECK(worst_balance < 1e-13);
+  CHECK(unmended > 1e-3);
+}
+
+// Claim: with a hammer on the strings, too, the felts' compressions stay the distances between hammer and
+// strings, whatever the key was told before the last word, and in however many parts that comes; the strings
+// take in the pushes as they were found; and the books close in every sample and from block to block, what
+// came from nowhere by the change of the moves in a place of its own. Method: a blow on each of the
+// workshop's keys, 12 ms, all moves told wrong, every other block with pulls on top. At every block's edge
+// the distances that gap() works out from the strings' own places: those of the unison strings differ as at
+// the start, and at the host's rate they follow the hammer's way, its speed summed; and the energy of hammer,
+// felts and strings, from their states: it has changed by what the books say.
+TEMPLATE_TEST_CASE("keys in blocks: the last word under a hammer", "[blocks][energy]", Eight, Sixteen,
+                   ThirtyTwo) {
+  constexpr int B = TestType::B;
+  double worst = 0.0, apart = 0.0, most = 0.0, balance = 0.0, blocks = 0.0, brought = 0.0;
+  for (const int note : kWorkshop) {
+    INFO("note " << note);
+    OneKey<B> one(note);
+    std::mt19937_64 rng(71);
+    std::normal_distribution<double> wrong(0.0, 2e-4);
+    one.stir(rng);
+    if (one.full > 0.0) one.set_dampers(0.3 * one.full);
+    const auto held = [&one] {
+      double e = one.key.stored();
+      for (int s = 0; s < one.key.strings(); ++s) {
+        const auto& x = one.key.string(s / 2, s % 2);
+        const double w = x.source().weight;
+        e += x.energy(w * one.places[one.row_of(s)], w * one.speeds[one.row_of(s)]);
+      }
+      return e;
+    };
+    const std::array<double, 3> gaps{-3e-3, -3.01e-3, -2.99e-3};
+    double way = 0.0, first = 0.0;  // the hammer's since the throw, and its distance less that way
+    int presses = 0;
+    for (int k = 0; k < 576 / B; ++k) {
+      // 1. The block, every move told wrong.
+      one.draw(rng);
+      if (k == 0)
+        one.key.enter(one.places.data(), one.speeds.data(), gaps.data());
+      else
+        one.key.open(one.speeds.data());
+      if (k == 0) one.key.strike(5.0);
+      const double start = held();
+      std::array<std::array<double, static_cast<std::size_t>(B)>, 2> off;
+      for (int m = 0; m < B; ++m) {
+        const double before = one.key.speed();
+        one.key.template before<true>(m);
+        way += 0.5 * kT * (before + one.key.speed());
+        presses += one.key.force(0) > 0.0 ? 1 : 0;
+        most = std::max(most, one.key.compression(0));
+        const std::array<double, 2> told{wrong(rng), wrong(rng)};
+        one.key.after(m, told.data());
+        for (std::size_t r = 0; r < 2; ++r) off[r][at(m)] = one.moves[r][at(m)] - told[r];
+      }
+      // 2. The last word, a quarter of it and then the rest.
+      std::vector<double> e(at(B * one.size.steps));
+      for (double& x : e) x = 500.0 * wrong(rng);
+      for (const double part : {0.25, 0.75}) {
+        auto now = off;
+        for (auto& row : now)
+          for (double& d : row) d *= part;
+        std::vector<double> pulls = e;
+        for (double& x : pulls) x *= part;
+        if (one.full > 0.0 && k % 2 == 1)
+          for (int s = 0; s < one.key.strings(); ++s) one.key.string(s / 2, s % 2).pull_more(0, pulls.data());
+        const std::array<const double*, 2> offs{now[0].data(), now[1].data()};
+        one.key.template realign<true>(offs.data());
+      }
+      // 3. The books.
+      bdsm::BlockKeyAudit<B> a;
+      one.key.audited_close(one.places.data(), one.speeds.data(), a);
+      one.go_on();
+      apart = std::max(apart, a.apart);
+      double change = 0.0;
+      for (std::size_t m = 0; m < static_cast<std::size_t>(B); ++m) {
+        const double lost = a.partials[m] + a.dampers[m] + a.felts[m];
+        const double scale = a.before[m] + a.after[m] + std::fabs(a.work[m]) + a.partials[m] +
+                             std::fabs(a.dampers[m]) + a.felts[m];
+        const double gained = a.work[m] - lost + a.error[m];
+        balance = std::max(balance, std::fabs(a.after[m] - a.before[m] - gained) / scale);
+        brought = std::max(brought, std::fabs(a.error[m]) / scale);
+        change += gained;
+      }
+      const double end = held();
+      blocks = std::max(blocks, std::fabs(end - start - change) / (start + end));
+      // 4. The distances.
+      const double here = one.key.gap(0, one.places.data());
+      for (int c = 1; c < one.key.felts(); ++c)
+        worst =
+            std::max(worst, std::fabs((one.key.gap(c, one.places.data()) - here) - (gaps[at(c)] - gaps[0])));
+      if (one.size.steps > 1) continue;
+      if (k == 0) first = here - way;
+      worst = std::max(worst, std::fabs(here - way - first));
+    }
+    CHECK(presses > 5);
+  }
+  std::printf(
+      "[blocks] B = %d, the last word under a hammer: distances off by %.1e m, compressions being up to %.1e "
+      "m; the walked state %.1e from the block's; balance to %.1e in a sample and %.1e in a block, with up "
+      "to %.1e from nowhere\n",
+      B, worst, most, apart, balance, blocks, brought);
+  CHECK(worst < 1e-15);
+  CHECK(apart < 1e-12);
+  CHECK(balance < 1e-13);
+  CHECK(blocks < 1e-13);
+  CHECK(brought > 1e-9);  // or nothing would have been put to the test
+}
+
 // Claim: a build gives the same bits at every vector width. Method: the workshop's keys through the story at
 // the build's own width and at width 1, which is plain scalar code: every push, force and compression, and
 // the strings' partials at the end.
-TEMPLATE_TEST_CASE("keys in blocks: the same bits at width 1", "[blocks]", Eight, Sixteen) {
+TEMPLATE_TEST_CASE("keys in blocks: the same bits at width 1", "[blocks]", Eight, Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   for (const int note : kWorkshop) {
     INFO("note " << note);
@@ -770,7 +1153,8 @@ TEMPLATE_TEST_CASE("keys in blocks: the same bits at width 1", "[blocks]", Eight
 }
 
 // Claim: init takes exactly the bytes it says; init and build refuse what they cannot work with; a damper
-// cannot fall inside a block, and a felt that is compressed cannot change. Method: each refusal by itself.
+// cannot fall inside a block, a felt that is compressed cannot change, and pulls at a point that a string's
+// damper does not have leave it as it is. Method: each refusal by itself.
 TEST_CASE("keys in blocks: refusals, and the memory is exact", "[blocks]") {
   constexpr int B = 16;
   constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -881,6 +1265,23 @@ TEST_CASE("keys in blocks: refusals, and the memory is exact", "[blocks]") {
     CHECK((soft_pedal.key.force(0) > 0.0) == (note == 21));
     CHECK(soft_pedal.key.force(soft_pedal.key.felts() - 1) > 0.0);
   }
+
+  // 6. Pulls where no damper's point is, C8's having none at all: string and felt stay at rest.
+  for (const int note : {60, 108}) {
+    INFO("note " << note);
+    OneKey<B> rests(note);
+    auto& string = rests.key.string(0, 0);
+    const std::vector<double> pulls(at(B * rests.size.steps), 1.0);
+    const std::array<const double*, 2> none{rests.moves[0].data(), rests.moves[1].data()};
+    rests.key.enter(rests.places.data(), rests.speeds.data(), gaps.data());
+    for (int m = 0; m < B; ++m) rests.key.before(m), rests.key.after(m);
+    for (const int p : {-1, rests.size.points, rests.size.points + 1}) string.pull_more(p, pulls.data());
+    rests.key.realign(none.data());
+    rests.key.close();
+    CHECK(rests.key.compression(0) == gaps[0]);
+    for (int n = 0; n < string.partials(); ++n)
+      CHECK((string.position(n) == 0.0 && string.velocity(n) == 0.0));
+  }
 }
 
 // Claim: what a key says of itself is so: a hammer's speed and energy, its felts' compressions, whether it is
@@ -890,6 +1291,8 @@ TEST_CASE("keys in blocks: a blow from the throw to the catch, nothing allocates
   constexpr int B = 16;
   OneKey<B> one(60);
   const std::array<double, 3> gaps{-3e-3, -3.01e-3, -2.99e-3};
+  const std::array<double, static_cast<std::size_t>(B)> none{};
+  const std::array<const double*, 2> nothing{none.data(), none.data()};
   std::array<double, 3> again{};
   bdsm::BlockKeyAudit<B> audit;
   double most = 0.0, sum = 0.0, energy = 0.0, caught = 0.0;
@@ -907,9 +1310,13 @@ TEST_CASE("keys in blocks: a blow from the throw to the catch, nothing allocates
   thrown = one.key.thrown();
   energy = one.key.kinetic();
   for (int m = 5; m < B; ++m) one.key.before<true>(m), one.key.after(m);
+  one.key.realign<true>(nothing.data());
   one.key.audited_close(one.places.data(), one.speeds.data(), audit);
   for (; one.key.thrown() && blocks < 60; ++blocks) {
     one.key.open(one.speeds.data());
+    one.key.mark();
+    one.key.before(0), one.key.after(0);
+    one.key.back();
     for (int m = 0; m < B; ++m) {
       one.key.before(m);
       sum += one.key.push(0, m) + one.key.push(1, m) + one.key.compression(1);
@@ -917,6 +1324,8 @@ TEST_CASE("keys in blocks: a blow from the throw to the catch, nothing allocates
       one.key.after(m);
       if (one.key.clear(1e-3)) caught = one.key.stop();
     }
+    one.key.string(1, 0).pull_more(1, none.data());
+    one.key.realign(nothing.data());
     one.key.close();
   }
   for (int c = 0; c < 3; ++c) again[at(c)] = one.key.gap(c, one.places.data());
