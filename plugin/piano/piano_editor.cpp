@@ -1,0 +1,357 @@
+// -- Plugin / PianoEditor: its parts, made and laid out -----------------------------------------------------
+// OBJECT:    PianoEditor (piano_editor.hpp).
+// INVARIANT: that header's.
+// ENFORCED:  test: as piano_editor.hpp says.
+// SEE:       piano_editor.hpp (the window, and who changes what).
+
+#include "piano_editor.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+#include <utility>
+
+#include "pen.hpp"
+#include "piano_plugin.hpp"
+#include "sheet.hpp"
+#include "state.hpp"
+
+namespace bdsm::plugin::piano {
+
+namespace {
+
+using Box = juce::Rectangle<int>;
+using Where = juce::Justification;
+using Sheet = PianoEditor::Sheet;
+
+// Where everything stands [px].
+const Box kSheetArea{6, 6, PianoEditor::kWidth - 12, PianoEditor::kHeight - 12};  // the frame
+constexpr int kTopLine = 56;                                                      // under the top row
+const Box kViews{32, 80, 780, 676};                                               // the three views
+const Box kKeyRow{32, 760, KeyRow::kWidth, KeyRow::kHeight};                      // the keys
+constexpr int kTable = 826;                  // the right part's left edge
+constexpr int kTableTop = 62;                // and its upper one
+constexpr int kPairHead = 20, kPairGap = 8;  // the line over a pair of strips, and the room between two pairs
+constexpr int kFirstPair = kTableTop + 42;   // the first of those lines
+constexpr int kPairHigh = kPairHead + 2 * MicStrip::kHeight + kPairGap;
+const Box kTitle{kTable, 702, MicStrip::kWidth, 130};  // the title block
+const Box kNotes{kTable, 596, MicStrip::kWidth, 98};   // the notes over it
+const Box kList{32, 84, 780, 668};                     // all parameters
+constexpr int kRow = 22;                               // a control's height
+
+/// The ways to count the travel times as the menu has them, in MicTravel's order: "distance delay: ...". (A
+/// project keeps shorter names, kMicTravelNames, which never change.)
+constexpr std::array<const char*, engine::kMicTravels> kDelays{"from the nearest mic", "as in the room",
+                                                               "none"};
+/// What one needs to know to use the first sheet.
+constexpr std::array<const char*, 5> kHints{
+    "measures in mm: X from the hammers, Y from the bass side, Z from the board",
+    "double click on a number to type it",
+    "the knob at the arrow\xe2\x80\x99s end turns the chosen microphone",
+    "the ring around a microphone is where it is heard already",
+    "the mouse\xe2\x80\x99s wheel shows more of the room, or less"};
+
+/// Where the line over pair `p` of the strips begins.
+constexpr int pair_top(int p) noexcept { return kFirstPair + p * kPairHigh; }
+
+}  // namespace
+
+// ===========================================================================================================
+// Made
+// ===========================================================================================================
+
+/// Everything is there from the start, but for the list. The controls have made themselves in JUCE's own look
+/// by then: so at the end all of them hear of this one.
+PianoEditor::PianoEditor(GrandProcessor& piano)
+    : juce::AudioProcessorEditor(piano),
+      processor_(piano),
+      look_(piano.style()),
+      tips_(this),
+      view_([this](const MicSetup& s) { give(s); },
+            [this](output::Vec3 place) { return processor_.allowed(place); },
+            [this](int mic) { choose(mic); }),
+      keys_(piano, piano.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
+  setLookAndFeel(&look_);
+  setOpaque(true);
+  setWantsKeyboardFocus(keys_.letters());
+  make_top();
+  addAndMakeVisible(view_);
+  make_table();
+  addAndMakeVisible(keys_);
+
+  setSize(kWidth, kHeight);
+  show(piano.mics());
+  choose(0);
+  look();
+  view_.fit();
+  wear(piano.style());
+  startTimerHz(kLooksPerS);
+}
+
+/// The controls let go of the look before it goes.
+PianoEditor::~PianoEditor() {
+  stopTimer();
+  setLookAndFeel(nullptr);
+}
+
+/// Two switches of two buttons each, and two of the host's parameters. JUCE clicks both buttons of a switch,
+/// the one that goes off first.
+void PianoEditor::make_top() {
+  constexpr std::array<const char*, 2> kSheets{"sheet 1   arrangement and microphones",
+                                               "sheet 2   all parameters"};
+  constexpr std::array<const char*, 2> kStyles{"blueprint", "paper"};
+  for (std::size_t i = 0; i < 2; ++i) {
+    sheets_[i].setButtonText(kSheets[i]);
+    sheets_[i].onClick = [this, i] {
+      if (sheets_[i].getToggleState()) show_sheet(static_cast<Sheet>(i));
+    };
+    styles_[i].setButtonText(kStyles[i]);
+    styles_[i].setTooltip("How the drawing looks. The project keeps it");
+    styles_[i].onClick = [this, i] {
+      if (!styles_[i].getToggleState()) return;
+      processor_.set_style(static_cast<Style>(i));
+      wear(static_cast<Style>(i));
+    };
+    for (auto* const pair : {&sheets_, &styles_}) {
+      (*pair)[i].setClickingTogglesState(true);
+      (*pair)[i].setRadioGroupId(pair == &sheets_ ? 1 : 2);
+      addAndMakeVisible((*pair)[i]);
+    }
+  }
+  sheets_[0].setToggleState(true, juce::dontSendNotification);
+
+  if (juce::RangedAudioParameter* const p = processor_.host_param("soundboard"); p != nullptr) {
+    board_.addItemList(p->getAllValueStrings(), 1);
+    board_link_ = std::make_unique<juce::ComboBoxParameterAttachment>(*p, board_);
+  }
+  board_.setTooltip("The soundboard. A change builds the piano anew: a moment of silence");
+  output_.setSliderStyle(juce::Slider::LinearBar);
+  output_.setTooltip("The output's level");
+  if (juce::RangedAudioParameter* const p = processor_.host_param("output_gain_db"); p != nullptr)
+    output_link_ = std::make_unique<juce::SliderParameterAttachment>(*p, output_);
+  output_.textFromValueFunction = [](double x) { return "output: " + juce::String(x, 1) + " dB"; };
+  output_.valueFromTextFunction = [](const juce::String& text) {
+    return text.retainCharacters("-+0123456789.").getDoubleValue();
+  };
+  output_.updateText();
+  plays_.setFont(letters(13.0F));
+  plays_.setBorderSize({0, 2, 0, 0});
+  plays_.setMinimumHorizontalScale(1.0F);
+  room_.setTooltip("Twice as much of the room, or back; the wheel does it by degrees");
+  room_.onClick = [this] { view_.zoom(); };
+  for (juce::Component* const c : std::initializer_list<juce::Component*>{&board_, &output_, &plays_, &room_})
+    addAndMakeVisible(*c);
+}
+
+/// Four strips, two links, and two controls for all of the microphones.
+void PianoEditor::make_table() {
+  for (int m = 0; m < engine::MicRig::kMics; ++m) {
+    auto& strip = strips_[static_cast<std::size_t>(m)];
+    strip = std::make_unique<MicStrip>(
+        processor_, m, [this](const MicSetup& s) { give(s); }, [this, m] { choose(m); },
+        [this](output::Vec3 place) { return processor_.allowed(place); });
+    addAndMakeVisible(*strip);
+  }
+  for (std::size_t p = 0; p < linked_.size(); ++p) {
+    linked_[p].setButtonText("linked");
+    linked_[p].setTooltip("The two move, turn and change their kind together");
+    linked_[p].onClick = [this, p] {
+      MicSetup to = setup_;
+      to.linked[p] = linked_[p].getToggleState();
+      give(to);
+    };
+    addAndMakeVisible(linked_[p]);
+  }
+  for (std::size_t t = 0; t < kDelays.size(); ++t)
+    travel_.addItem("distance delay: " + juce::String(kDelays[t]), static_cast<int>(t) + 1);
+  travel_.setTooltip(
+      "Sound takes 2.9 ms for every meter. Count it from the nearest microphone, which is then heard at "
+      "once; or in full, as in the room; or not at all");
+  travel_.onChange = [this] {
+    MicSetup to = setup_;
+    to.rig.travel = static_cast<engine::MicTravel>(travel_.getSelectedItemIndex());
+    give(to);
+  };
+  addAndMakeVisible(travel_);
+  even_.setTooltip(
+      "On: as loud wherever a microphone stands as from a meter away, so that only the tone changes. Off: "
+      "loud near the piano and soft far away, as in the room");
+  even_.onClick = [this] {
+    MicSetup to = setup_;
+    for (engine::MicStand& s : to.rig.stand) s.at.even = even_.getToggleState();
+    give(to);
+  };
+  addAndMakeVisible(even_);
+}
+
+// ===========================================================================================================
+// What it shows
+// ===========================================================================================================
+
+/// To the processor, which has the engine and its helpers told at once, and to every part of the window.
+void PianoEditor::give(const MicSetup& setup) {
+  show(setup);
+  processor_.set_mics(setup);
+}
+
+/// Without a word to anybody.
+void PianoEditor::show(const MicSetup& setup) {
+  setup_ = setup;
+  view_.show(setup);
+  for (const auto& strip : strips_) strip->show(setup);
+  constexpr auto kQuiet = juce::dontSendNotification;
+  for (std::size_t p = 0; p < linked_.size(); ++p) linked_[p].setToggleState(setup.linked[p], kQuiet);
+  travel_.setSelectedItemIndex(static_cast<int>(setup.rig.travel), kQuiet);
+  const auto& stands = setup.rig.stand;
+  even_.setToggleState(std::all_of(stands.begin(), stands.end(), [](const auto& s) { return s.at.even; }),
+                       kQuiet);
+}
+
+/// In the picture and among the strips.
+void PianoEditor::choose(int mic) {
+  view_.choose(mic);
+  for (int m = 0; m < engine::MicRig::kMics; ++m) strip(m).show_chosen(m == mic);
+}
+
+/// Every control asks for its colors again.
+void PianoEditor::wear(Style style) {
+  look_.use(style);
+  for (std::size_t i = 0; i < styles_.size(); ++i)
+    styles_[i].setToggleState(static_cast<Style>(i) == style, juce::dontSendNotification);
+  sendLookAndFeelChange();
+}
+
+/// What a project that is loaded, a prepare, the helpers or the audio thread have changed.
+void PianoEditor::look() {
+  if (processor_.style() != look_.style()) wear(processor_.style());
+  if (const MicSetup now = processor_.mics(); !(now == setup_)) show(now);
+  if (std::optional<BoardShape> board = processor_.shape(); board) {
+    for (const auto& strip : strips_) strip->show_plan(board->plan);
+    // The title says how long the piano is.
+    if (view_.show_board(std::move(board->outline), board->plan)) repaint();
+  }
+  const bool plays = processor_.has_mics();
+  view_.show_playing(plays);
+  for (int m = 0; m < engine::MicRig::kMics; ++m) {
+    const std::optional<output::MicHeard> heard = processor_.heard(m);
+    view_.show_heard(m, heard ? std::optional(heard->setting.place) : std::nullopt);
+  }
+  const juce::String line = to_juce(processor_.what_plays());
+  plays_.setText(line.isEmpty() ? juce::String("Nothing yet: the host has not begun") : "Plays: " + line,
+                 juce::dontSendNotification);
+  plays_.setColour(juce::Label::textColourId, color_of(*this, plays ? Ink::soft : Ink::text));
+  keys_.look();
+  // Letters go nowhere while the window is in front but none of its parts has the focus.
+  if (keys_.letters() && isShowing()) {
+    const juce::Component* const has = getCurrentlyFocusedComponent();
+    const juce::ComponentPeer* const window = getPeer();
+    if (window != nullptr && window->isFocused() && (has == nullptr || has->isParentOf(this)))
+      grabKeyboardFocus();
+  }
+}
+
+/// f(component) for everything that the second sheet doesn't have.
+template <class F>
+void PianoEditor::each_of_arrangement(F&& f) {
+  f(view_), f(travel_), f(even_), f(room_);
+  for (const auto& strip : strips_) f(*strip);
+  for (juce::ToggleButton& link : linked_) f(link);
+}
+
+/// The list is another editor of JUCE's, a child of this one.
+void PianoEditor::show_sheet(Sheet sheet) {
+  sheet_ = sheet;
+  sheets_[static_cast<std::size_t>(sheet)].setToggleState(true, juce::dontSendNotification);
+  const bool list = sheet == Sheet::parameters;
+  if (list && list_ == nullptr) {
+    list_ = std::make_unique<juce::GenericAudioProcessorEditor>(processor);
+    addChildComponent(*list_);
+    list_->setBounds(kList);
+    list_->sendLookAndFeelChange();
+  }
+  if (list_ != nullptr) list_->setVisible(list);
+  each_of_arrangement([list](juce::Component& c) { c.setVisible(!list); });
+  repaint();
+}
+
+// ===========================================================================================================
+// The letters of the computer's keyboard
+// ===========================================================================================================
+
+/// Those that nobody nearer to the focus has wanted.
+bool PianoEditor::keyPressed(const juce::KeyPress& key) { return keys_.letter(key); }
+/// JUCE tells only that something has changed. While somebody types a number no letter plays.
+bool PianoEditor::keyStateChanged(bool) {
+  if (dynamic_cast<const juce::TextEditor*>(getCurrentlyFocusedComponent()) != nullptr) return false;
+  return keys_.letters_changed();
+}
+/// The letters go somewhere else from now on, and nobody would hear of their end.
+void PianoEditor::focusLost(FocusChangeType) { keys_.let_go(); }
+
+// ===========================================================================================================
+// The sheet
+// ===========================================================================================================
+
+/// What isn't a control: frame, title, words, notes.
+void PianoEditor::paint(juce::Graphics& g) {
+  const Pen pen(g, *this);
+  g.fillAll(pen[Ink::ground]);
+  const juce::Rectangle<float> frame = kSheetArea.toFloat(), inner = frame.reduced(kStrip);
+  paint_frame(pen, frame);
+  const float line = static_cast<float>(kTopLine);
+  pen.line({inner.getX(), line}, {inner.getRight(), line}, pen[Ink::line], Pen::kMiddle);
+  pen.words("BDSM PIANO", {34.0F, inner.getY(), 130.0F, line - inner.getY()}, Where::centredLeft,
+            pen[Ink::text], 20.0F, Weight::bold);
+  pen.words("soundboard", board_.getBounds().translated(-76, 0).withWidth(70).toFloat(), Where::centredRight,
+            pen[Ink::soft], 12.0F);
+
+  const bool first = sheet_ == Sheet::arrangement;
+  paint_title(pen, kTitle.toFloat(), view_.piano(),
+              first ? "general arrangement, microphones" : "all parameters", first ? 1 : 2, 2);
+  if (!first) return;
+  paint_notes(pen, kNotes.toFloat(), kHints);
+
+  // The table's title and head.
+  const auto left = static_cast<float>(kTable);
+  const juce::Rectangle<float> title(left, static_cast<float>(kTableTop), MicStrip::kWidth, 20.0F);
+  const float wide = Pen::width("MICROPHONES", 15.0F, Weight::bold);
+  pen.words("MICROPHONES", title, Where::centredLeft, pen[Ink::text], 15.0F, Weight::bold);
+  pen.words("drag one in any of the three views", title.withTrimmedLeft(wide + 9.0F), Where::centredLeft,
+            pen[Ink::soft], 12.0F);
+  for (const MicStrip::Column& c : MicStrip::kColumns)
+    pen.words(
+        c.head,
+        {left + static_cast<float>(c.from), title.getBottom() + 4.0F, static_cast<float>(c.wide), 14.0F},
+        c.right ? Where::centredRight : Where::centredLeft, pen[Ink::soft], 12.0F);
+  const float under = title.getBottom() + 20.0F;
+  pen.line({left, under}, {left + MicStrip::kWidth, under}, pen[Ink::line], Pen::kMiddle);
+  for (int p = 0; p < static_cast<int>(linked_.size()); ++p)
+    pen.words(p == 0 ? "PAIR A" : "PAIR B", {left, static_cast<float>(pair_top(p)), 60.0F, kPairHead},
+              Where::centredLeft, pen[pair_ink(2 * p)], 13.0F, Weight::bold);
+}
+
+/// As the overview draws it. The window has one size.
+void PianoEditor::resized() {
+  sheets_[0].setBounds(176, 28, 226, kRow), sheets_[1].setBounds(402, 28, 150, kRow);
+  sheets_[0].setConnectedEdges(juce::Button::ConnectedOnRight);
+  sheets_[1].setConnectedEdges(juce::Button::ConnectedOnLeft);
+  styles_[0].setBounds(720, 28, 74, kRow), styles_[1].setBounds(794, 28, 62, kRow);
+  board_.setBounds(970, 28, 116, kRow);
+  output_.setBounds(1108, 28, 160, kRow);
+  plays_.setBounds(32, 58, 640, 20);
+  room_.setBounds(702, 59, 110, 18);
+
+  view_.setBounds(kViews);
+  keys_.setBounds(kKeyRow);
+  for (int m = 0; m < engine::MicRig::kMics; ++m)
+    strip(m).setBounds(kTable, pair_top(m / 2) + kPairHead + m % 2 * MicStrip::kHeight, MicStrip::kWidth,
+                       MicStrip::kHeight);
+  for (int p = 0; p < static_cast<int>(linked_.size()); ++p)
+    linked_[static_cast<std::size_t>(p)].setBounds(kTable + 52, pair_top(p), 70, kPairHead);
+  const int under = pair_top(2) + 4;
+  travel_.setBounds(kTable, under, 236, kRow);
+  even_.setBounds(kTable + 262, under, 180, kRow);
+  if (list_ != nullptr) list_->setBounds(kList);
+}
+
+}  // namespace bdsm::plugin::piano
