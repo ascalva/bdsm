@@ -144,19 +144,32 @@
 // table for that, for the one strength that a damper has at rest. When does a string change over?
 //
 //   to its own partials   in its visit, when its damper has lain at that strength for some blocks. One in
-//                         sixteen does in the same block, because a pedal that comes up lets all dampers down
-//                         at once. A string in which nothing moves need not wait: it has nothing to change
+//                         sixty-four does in the same block, because a pedal that comes up lets all dampers
+//                         down at once. On a body that solves (the live board) none does before a second has
+//                         gone by without a pedal (kCalm). A string in which nothing moves need not wait: it
+//                         has nothing to change
 //   back                  at the edge of the block in which its damper moves, or its hammer is thrown. For
 //                         all strings of a piano together that is a millisecond's work. But a pedal that is
 //                         pressed takes some milliseconds to the first damper, and whoever plays knows that
 //                         it is coming (expect_dampers): then a few come back in each block
 //
-// It depends on the damper and on the string's own motion alone, so the bits are the same whoever takes a
-// piece and whoever asks. And whoever asks for such a string gets it by the free string's partials: the
-// table under the computed damper takes the state that the string had at the block's start, and walks from
-// there. For all strings of a piano that is a millisecond and a half, too long for a buffer of samples that
-// someone waits for. Who only wants to know whether the strings are as good as still asks for a bound
-// (energy_at_most), which takes a sum over the partials.
+// Why the second after a pedal? To change a string over, its numbers have to be fetched, some hundred
+// kilobytes each, and for all strings of a piano that is more than the processor keeps at hand. In the mean
+// it is next to nothing. But it falls into a few blocks, just when a pedal is on its way and there is most to
+// do, and who plays live waits for the longest buffer, not for the mean one. On the live board, whose own
+// tables are large too, in a piece whose pedal goes down every two seconds, the buffer of 128 samples in
+// which it did took 91% of its time when the strings had changed over in between, and 74% when they had not;
+// any other buffer 61% (2026-12-27; engine/grand_piano.hpp, "How near it comes to a buffer's end"). Whoever
+// plays with the pedal presses it again within a second or so. There the strings stay with their computed
+// dampers; and without the pedal, where the dampers lie for long and cost the most, the strings go by their
+// own partials. On the simplified board every buffer has room enough for the change, and the mean counts.
+//
+// It depends on the damper, on what is known of a pedal and on the string's own motion, so the bits are the
+// same whoever takes a piece and whoever asks. And whoever asks for such a string gets it by the free
+// string's partials: the table under the computed damper takes the state that the string had at the block's
+// start, and walks from there. For all strings of a piano that is a millisecond and a half, too long for a
+// buffer of samples that someone waits for. Who only wants to know whether the strings are as good as still
+// asks for a bound (energy_at_most), which takes a sum over the partials.
 //
 // Rounding. A row's speed comes from the body, which keeps the rounding of its sums and takes the speeds anew
 // from the modes at every control tick (board_blocks.hpp); the strings are given its differences, so that
@@ -466,6 +479,7 @@ class ClusterBlocks {
   /// into its own). For tests that compare two forms of the step from one state.
   bool enter(const Cluster<T>& from) noexcept BDSM_NONBLOCKING {
     if (!ready_ || !can_take(from)) return false;
+    calm_ = calm_needed_ + kSpread;  // nobody knows of a pedal
     // 1. The body. Its rows' speeds are known once its first block has begun.
     body_->load(*from.banks_[at(cluster_->hosts_[0].bank)]);
     begin_body();
@@ -650,11 +664,15 @@ class ClusterBlocks {
     return Status::ok;
   }
   /// Whoever plays knows sometimes that dampers will move before they do: a pedal is on its way and has not
-  /// reached them yet. While `soon` holds, no string goes over to its own partials, and those that go by them
-  /// come back a few in each block, all of them within kWayBack blocks. It only spreads the work: what is not
-  /// back when its damper moves comes back in that block. O(1).
+  /// reached them yet. While `soon` holds, and on a body that solves for kCalm blocks after it, no string
+  /// goes over to its own partials, and those that go by them come back a few in each block, all of them
+  /// within kWayBack blocks. It only spreads the work: what is not back when its damper moves comes back in
+  /// that block. O(1).
   void expect_dampers(bool soon) noexcept BDSM_NONBLOCKING {
-    if (!soon) back_ = 0;
+    if (soon)
+      calm_ = 0;
+    else
+      back_ = 0;
     soon_ = soon;
   }
 
@@ -1038,7 +1056,10 @@ class ClusterBlocks {
   /// A damper has lain still for so many blocks at least before its string goes over to its own partials.
   static constexpr int kWait = 2;
   /// ... and one string in so many goes over in the same block, when a pedal has let all dampers down.
-  static constexpr int kSpread = 16;
+  static constexpr int kSpread = 64;
+  /// And for so many blocks at least nobody has expected the dampers to move (expect_dampers): on a body that
+  /// solves a second at 48 kHz. Why: the overview's "Dampers at rest".
+  static constexpr int kCalm = kSolves ? 48000 / B : 0;
   /// The strings come back within so many blocks when their dampers are expected to move (expect_dampers):
   /// 3.6 ms at 44.1 kHz. A pedal that is pressed at once reaches the first damper after 4.7 ms, of which the
   /// next control tick may take 0.7.
@@ -1545,7 +1566,8 @@ class ClusterBlocks {
     //    if nothing moves in the string.
     if (moved || !rests || soon_) m.lain = 0;
     if (!rests || soon_) return moved;
-    if (m.lain < kWait + m.string % kSpread && !damped.at_rest()) return ++m.lain, moved;
+    const int turn = m.string % kSpread;
+    if ((m.lain < kWait + turn || calm_ < calm_needed_ + turn) && !damped.at_rest()) return ++m.lain, moved;
     own_[at(m.string)].take(damped, speed);
     m.form = Form::own;
     return true;
@@ -1574,6 +1596,7 @@ class ClusterBlocks {
     begin_walks();
     m_ = 0;
     back_ += soon_ && back_ < kWayBack ? 1 : 0;
+    calm_ += !soon_ && calm_ < calm_needed_ + kSpread ? 1 : 0;
     for (int k = 0; starting_ > 0 && k < keys_; ++k) {
       Key& key = key_[at(k)];
       if (key.start == Key::Start::none) continue;
@@ -2103,6 +2126,8 @@ class ClusterBlocks {
   int starting_ = 0;               ///< ... and those that go in with the next block (Key::start)
   int shapes_ = 0;                 ///< how many different own partials there are, the first of shape_
   int back_ = 0;                   ///< for how many blocks soon_ has held, up to kWayBack
+  int calm_ = 0;                   ///< for how many it has not, up to calm_needed_ + kSpread
+  int calm_needed_ = kCalm;        ///< how many it takes before strings go over; the tests take fewer
   bool soon_ = false;              ///< expect_dampers()'s
   double out_ = 0.0;               ///< how far the owner holds a felt that cannot touch (init's) [m]
   /// The samples of the block under way that are done. B: all, and its moves wait to be taken into the state

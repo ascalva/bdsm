@@ -66,7 +66,7 @@ constexpr std::array<const char*, 5> kStringHints{
     "a mark is one partial of a key, over that key and as high as its pitch",
     "its level is the energy that the key\xe2\x80\x99s strings have in it, as the piano computes them",
     "the bars are the last key\xe2\x80\x99s, or those of the key under the mouse in the chart",
-    "a new tuning is heard after half a second to two",
+    "a new tuning is heard after one to three seconds",
     "the tuning belongs to the project; a host saves it but does not automate it"};
 
 /// Where the line over pair `p` of the strips begins.
