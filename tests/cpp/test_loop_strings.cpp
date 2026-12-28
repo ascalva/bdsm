@@ -107,7 +107,7 @@ TEST_CASE("loop strings: on an exact board they are the strings solved sample by
   const std::vector<Motion> start = struck(keys, 31);
   Loop loop(keys);
   Stepped stepped(keys, start);
-  loop.start(start);  // everybody is asked, unless somebody says otherwise
+  loop.start(start);
   double most_d = 0.0, most_e = 0.0, off_d = 0.0, off_e = 0.0;
   int most_asks = 0, asked = 0, down = 0;
   LoopStrings::Census seen;

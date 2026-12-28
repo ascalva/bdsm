@@ -17,8 +17,8 @@
 //
 //   pedal = 0               up: every damper rests but on the keys that are held, and the strings under
 //                           dampers go by their own partials
-//   pedal = 64              halfway, the dearest place: every damped string goes by small steps, and is asked
-//                           how it would push before the loop is closed for good
+//   pedal = 64              halfway, the dearest place: every damped string goes by small steps, and through
+//                           every block twice
 //   pedal = 127             down: all strings are free
 //   P = 1, 4                participants of the pool, which has no real-time class here
 //

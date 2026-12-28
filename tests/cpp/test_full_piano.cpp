@@ -279,7 +279,7 @@ TEST_CASE("full piano: the engine's piano, on the same modes", "[full_piano]") {
   const Score score = a_short_piece();
   EnginePiano engine(*small.spec, small.strings, small.board.board);
   FullPianoPlan plan = small.plan();
-  plan.rounds.looks = LoopRounds::kMostLooks;
+  plan.rounds = {.asks = Asks::all, .looks = LoopRounds::kMostLooks};
   Played<Dense> ours(small, plan, kBlocks);
   Radiator board(small.board.board, small.fs);
   std::array<std::vector<double>, 2> knocks;
@@ -358,8 +358,9 @@ TEST_CASE("full piano: on the board that is played", "[full_piano]") {
 // ===========================================================================================================
 
 // Claim: a sound for which every string is asked once is right to a millionth, and so it is if only struck
-// keys are asked; and whether the rows that are asked are few or many makes no difference on a board that is
-// solved exactly, and only a rounding on the other one. Method: the piece above, against eight looks.
+// keys are asked, which is what happens unless somebody says otherwise; and whether the rows that are asked
+// are few or many makes no difference on a board that is solved exactly, and only a rounding on the other
+// one. Method: the piece above, against eight looks.
 TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
   const Small small(48000.0);
   const Score score = a_short_piece();
@@ -373,16 +374,17 @@ TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
   };
   const std::type_identity<Dense> dense;
   const std::type_identity<Tabled> tabled;
-  const auto exact = play(dense, {.looks = 8});
-  const auto once = play(dense, {}), twice = play(dense, {.looks = 2});
-  const double all = off_by(exact, once), again = off_by(exact, twice);
-  const double alone = off_by(exact, play(dense, {.asks = Asks::struck}));
+  const auto exact = play(dense, {.asks = Asks::all, .looks = 8});
+  const auto once = play(dense, {.asks = Asks::all}), twice = play(dense, {.asks = Asks::all, .looks = 2});
+  const auto struck = play(dense, {.asks = Asks::struck});
+  const double all = off_by(exact, once), again = off_by(exact, twice), alone = off_by(exact, struck);
   std::printf("[join] asked once off by %.2g, twice %.2g, only struck keys %.2g\n", all, again, alone);
   CHECK(all < 1e-6);
   CHECK(again < 0.1 * all);
   CHECK(alone < 2e-6);
-  CHECK(play(dense, {.few = 0}) == once);
-  const auto few = play(tabled, {}), many = play(tabled, {.few = 0});
+  CHECK(play(dense, {}) == struck);
+  CHECK(play(dense, {.asks = Asks::all, .few = 0}) == once);
+  const auto few = play(tabled, {.asks = Asks::all}), many = play(tabled, {.asks = Asks::all, .few = 0});
   const double ways = off_by(few, many);
   std::printf("[join] few or many: %.2g\n", ways);
   CHECK(ways < 1e-9);
@@ -408,7 +410,9 @@ TEST_CASE("full piano: what it says in time", "[full_piano]") {
   const Score score({on(10, 45, 90), on(11, 60, 90), on(12, 76, 90), on(13, 93, 90), off(1600, 45),
                      off(1600, 60), off(1600, 76), off(1600, 93), cc(kDown * kB + 5, 64, 127),
                      cc(kUp * kB + 21, 64, 0)});
-  Played<Tabled> p(small, small.plan(), 400);
+  FullPianoPlan plan = small.plan();
+  plan.rounds.asks = Asks::all;  // the rule by which there is more to say
+  Played<Tabled> p(small, plan, 400);
 
   // 1. A pedal goes down and comes up again under strings that ring. The top key has no damper.
   const int damped = p.piano.strings().strings() - 3;
@@ -439,7 +443,6 @@ TEST_CASE("full piano: what it says in time", "[full_piano]") {
 
   // 2. One key, three strings in two directions: six rows.
   const auto with = [&](int few) {
-    FullPianoPlan plan = small.plan();
     plan.rounds.few = few;
     Played<Tabled> one(small, plan, 1);
     return one.block(Score({on(3, 60, 90)}));
@@ -449,7 +452,8 @@ TEST_CASE("full piano: what it says in time", "[full_piano]") {
   CHECK((with(7) == as_few && with(0) == as_many));
 
   // 3. A reset while the pedal is down.
-  Played<Tabled> fresh(small, small.plan(), 20);
+  plan.rounds.few = LoopRounds{}.few;
+  Played<Tabled> fresh(small, plan, 20);
   p.piano.reset();
   for (int k = 0; k < kDown + 50; ++k) p.block(score);
   CHECK(p.piano.control().engagement_now(0) == 0.0);
@@ -472,18 +476,20 @@ TEST_CASE("full piano: what it says in time", "[full_piano]") {
 // ===========================================================================================================
 
 // Claim: the forces have the same bits whoever does the units of a list, in whatever order, and however
-// many lists the ears work in. Method: the piece in order, shuffled, and on threads that come and go
-// (rt/list_job.hpp).
+// many lists the ears work in, by both rules of who is asked. Method: the piece in order, shuffled, and on
+// threads that come and go (rt/list_job.hpp).
 TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
   const Small small(48000.0);
+  FullPianoPlan plan = small.plan();
+  plan.rounds.asks = GENERATE(Asks::struck, Asks::all);
   const Score score = a_short_piece();
   const int blocks = bdsmtest::pool::kTsan ? 220 : kBlocks;
-  Played<Tabled> plain(small, small.plan(), blocks);
+  Played<Tabled> plain(small, plan, blocks);
   for (int k = 0; k < blocks; ++k) plain.block(score);
   const std::span<const double> want = plain.ears.all();
   CHECK(largest(want) > 1.0);
 
-  Played<Tabled> shuffled(small, small.plan(), blocks, Listener::kMostSteps);
+  Played<Tabled> shuffled(small, plan, blocks, Listener::kMostSteps);
   shuffled.shuffled = true;
   for (int k = 0; k < blocks; ++k) shuffled.block(score);
   CHECK(std::equal(want.begin(), want.end(), shuffled.ears.all().begin()));
@@ -493,7 +499,7 @@ TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
   struct Rounds {
     Played<Tabled> p;
     std::vector<std::vector<bdsm::TimedMidi>> messages;
-  } on_threads{{small, small.plan(), blocks, 3}, {}};
+  } on_threads{{small, plan, blocks, 3}, {}};
   for (int k = 0; k < blocks; ++k) on_threads.messages.push_back(score.in(k * kB, kB));
   bdsm::rt::ListSpec spec;
   spec.ctx = &on_threads;
@@ -884,7 +890,7 @@ TEST_CASE("full piano: refusals, memory, and nothing allocates", "[full_piano][r
     const std::vector<bdsm::TimedMidi>& now = messages[at(k)];
     p.piano.play(now.data(), static_cast<int>(now.size()));
     if (k == 300) p.piano.clear();
-    if (k == 500) (void)p.piano.set_rounds({.asks = Asks::struck});
+    if (k == 500) (void)p.piano.set_rounds({.asks = Asks::all, .looks = 2});
   }
   const std::int64_t slept = p.ears.slept();
   p.piano.reset();

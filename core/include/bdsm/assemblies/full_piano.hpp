@@ -58,6 +58,8 @@
 // look would change in the forces is less than a millionth of them. Whether the strings under other felts
 // than the loop has are asked as well is a matter of what a computer has time for. They go by their own
 // laws in any case, and what the bridge does not hear of them is small (loop_strings.hpp, "Who is asked").
+// So whoever plays leaves them alone, and that is what happens if nobody says otherwise. A render has the
+// time to ask them all, and twice, which leaves only rounding.
 //
 // Who listens
 // -----------
@@ -189,8 +191,11 @@ static_assert(EarsInLoop<NoEars>);
 struct LoopRounds {
   static constexpr int kMostLooks = 8;  ///< more change nothing any more
 
-  LoopStrings::Asks asks = LoopStrings::Asks::all;  ///< who is asked beside the struck keys
-  int looks = 1;  ///< how often each of them is asked, 1 to kMostLooks. More than one is for tests
+  /// Who is asked beside the struck keys: nobody, for playing; all, for a render.
+  LoopStrings::Asks asks = LoopStrings::Asks::struck;
+  /// How often whoever is asked is asked, 1 to kMostLooks: once for playing, twice for a render. More is
+  /// for tests.
+  int looks = 1;
   /// Up to so many rows are asked by themselves, 0 or more. It changes the work, not the sound. Every
   /// such row costs the board about 1 / 100 of a whole closing: here the two ways take equally long on a
   /// grand's.
