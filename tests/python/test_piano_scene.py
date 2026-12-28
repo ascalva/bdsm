@@ -324,6 +324,7 @@ GOOD = {
     "sleep off": _with("assembly.sleep", {"enabled": False}),
     "double": _with("assembly.precision", "double"),
     "a piano by its name": _with("assembly.model", "grand_211"),
+    "the concert grand by its name": _with("assembly.model", "grand_274"),
     "a tuner's usual work": _with("assembly.tuning", {}),
     "an old temperament": _with(
         "assembly.tuning",
