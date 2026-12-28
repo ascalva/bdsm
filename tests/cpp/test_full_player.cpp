@@ -22,6 +22,7 @@
 //   the audio thread and the workers at the same place at the      "on several threads" (ThreadSanitizer)
 //   same time
 //   a piano at rest that keeps the threads busy, or its ears       "asleep"
+//   one that is to stay awake and falls asleep, or never does      "kept awake"
 //   an event without a place; a plan that is none; an allocation   "refusals, a full ring, and nothing
 //                                                                  allocates"
 
@@ -596,6 +597,47 @@ TEST_CASE("full player: asleep", "[full_player]") {
   CHECK((host.player.quiet() && mics.ears.rests()));
 }
 
+// Claim: a player that is to stay awake does so from the coming buffer on, and one that sleeps wakes in it.
+// To say the same again is no event: a player that sleeps stays quiet. The word holds over a reset, also one
+// that comes before the word has reached the piano; it can be said again when there was no room for it; and
+// when it is taken back the piano falls asleep. Method: no notes; buffers of 128.
+TEST_CASE("full player: kept awake", "[full_player]") {
+  constexpr double kForEver = std::numeric_limits<double>::infinity();
+  FullPlayerPlan plan{.piano = small().plan()};
+  plan.piano.silent_j = 1e-7;
+  Microphones mics;
+  Host<LoopMicrophones> host(mics.ears, Score({}), plan);
+  auto& player = host.player;
+  const auto quiet_after = [&](int buffers) {
+    for (int k = 0; k < buffers; ++k) host.buffer(128);
+    return player.quiet();
+  };
+  CHECK((player.linger_for(0.0) && player.linger_for(-2.0) && player.quiet()));  // nothing new
+  CHECK(quiet_after(3));
+  CHECK(player.linger_for(kForEver));
+  CHECK_FALSE(player.quiet());
+  CHECK_FALSE(quiet_after(100));
+  CHECK((player.linger_for(kForEver) && !player.piano().asleep()));
+  // Taken back, but there is no room; then there is.
+  while (player.send(Score({cc(3, 1, 64)}).in(0, 32)[0])) {
+  }
+  CHECK_FALSE(player.linger_for(0.0));
+  CHECK_FALSE(quiet_after(100));
+  CHECK(player.linger_for(0.0));
+  CHECK(quiet_after(100));
+  // The word and a reset, whichever comes first.
+  CHECK(player.linger_for(kForEver));
+  player.reset();
+  CHECK_FALSE((player.quiet() || player.piano().asleep()));
+  CHECK_FALSE(quiet_after(100));
+  player.reset();
+  CHECK_FALSE(quiet_after(100));
+  CHECK(player.linger_for(0.0));
+  player.reset();
+  CHECK((player.quiet() && player.piano().asleep()));
+  for (const std::vector<double>& x : host.sound) CHECK(largest(x) == 0.0);
+}
+
 // ===========================================================================================================
 // What cannot be
 // ===========================================================================================================
@@ -622,7 +664,7 @@ TEST_CASE("full player: refusals, a full ring, and nothing allocates", "[full_pl
   const auto does_nothing = [&] {
     CHECK_FALSE(player.ready());
     CHECK_FALSE(player.send({}));
-    CHECK_FALSE(player.change(1, 1.0, 0));
+    CHECK_FALSE((player.change(1, 1.0, 0) || player.linger_for(1.0) || player.linger_for(0.0)));
     player.play(100, 1), player.finish(), player.reset();
     CHECK((player.time() == 0 && player.lost() == 0));
     CHECK_FALSE(player.quiet());
@@ -678,6 +720,7 @@ TEST_CASE("full player: refusals, a full ring, and nothing allocates", "[full_pl
   for (int k = 0; k < 100; ++k) {
     for (const TimedMidi& m : messages[at(k)]) (void)host.player.send(m);
     (void)host.player.change(1, 1.0, 99);
+    (void)host.player.linger_for(static_cast<double>(k));
     host.player.play(100, 1);
     mics.ears.sound(0, host.player.heard() - 100, 100, out.data());
     host.player.knocks().sound(0, host.player.heard() - 100, 100, out.data());

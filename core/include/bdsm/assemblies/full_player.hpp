@@ -13,7 +13,7 @@
 //            itself (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_full_player.cpp (any buffers, on one thread and on several that come and go, with
 //            the microphones' filters and with ears that hear block by block; changes between two notes;
-//            all sound off; asleep; a full ring; a reset); static: BDSM_NONBLOCKING, by
+//            all sound off; asleep, and kept awake; a full ring; a reset); static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       full_piano.hpp (the piano, and what a block is); loop_microphones.hpp (its ears, and why
 //            there is no delay with them); list_job.hpp (the threads' part); case_ahead.hpp (the sound of
@@ -67,13 +67,16 @@
 // whatever thread begins that block: nobody else is at work then, and control() of the piano may be used.
 // Levels and panoramas need none of that, because they act behind the sound, on the audio thread.
 //
-// Asleep. A piano at rest needs nobody but the audio thread: quiet() says so before a call.
+// Asleep. A piano at rest needs nobody but the audio thread: quiet() says so before a call. linger_for()
+// keeps piano and threads awake for a while, or as long as a song runs, so that the next chord finds them
+// ready (full_piano.hpp, "Asleep"). It takes the way of the changes.
 //
 // Not here: the pool, and who may have how many threads; the desk, the case's level and place, the
 // limiter; the parameters' numbers and names (engine/grand_piano.hpp).
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -184,6 +187,18 @@ class FullPlayer {
     return wait_for_block({.sample = 0, .value = value, .what = what, .message = {}}, offset);
   }
 
+  /// FullPiano::linger_for(seconds) from the coming play() on: so long the piano stays awake when it has
+  /// fallen silent. To say what was said last costs nothing and wakes nobody, so a host's transport may be
+  /// asked before every buffer. It holds over reset(). False, and nothing changes, if there is no room for
+  /// it among the events that wait.
+  bool linger_for(double seconds) noexcept BDSM_NONBLOCKING {
+    const double most = std::fmax(seconds, 0.0);
+    if (most == lingers_s_) return ready_;
+    if (!wait_for_block({.sample = 0, .value = most, .what = kLinger, .message = {}}, 0)) return false;
+    lingers_s_ = most;
+    return true;
+  }
+
   /// The next `samples` samples, 0 to kMostSamples, with at most `participants` threads of the executor,
   /// the calling one among them. When it returns, the ears' sound and the case's can be read up to, but
   /// not including, sample heard(), the last `samples` of which are what the host gets now. A host that
@@ -224,13 +239,14 @@ class FullPlayer {
   static constexpr int kMostAhead = 16 * kBlock;
 
  private:
-  static constexpr int kMessage = -1;  ///< Waiting::what of a message
+  static constexpr int kMessage = -1;  ///< Waiting::what of a message,
+  static constexpr int kLinger = -2;   ///< and of a linger_for(), whose value is its time [s]
 
   /// An event that waits for its block.
   struct Waiting {
     std::int64_t sample = 0;  ///< when it acts, counted from the reset
     double value = 0.0;       ///< a change's
-    int what = kMessage;      ///< which change it is, or kMessage
+    int what = kMessage;      ///< which change it is, or one of the two above
     TimedMidi message{};      ///< the message
   };
 
@@ -262,6 +278,7 @@ class FullPlayer {
   std::int64_t needed_ = 0;   ///< blocks without which some sound up to heard() would be missing
   std::uint64_t rounds_ = 0;  ///< the job's rounds before the reset: block k is its round rounds_ + k + 1
   std::int64_t lost_ = 0;     ///< lost()
+  double lingers_s_ = 0.0;    ///< what linger_for() has said last [s]
 
   // -- The ring's ends ------------------------------------------------------------------------------
   /// Events taken out so far: written by whoever begins a block, read by the audio thread.
@@ -312,7 +329,7 @@ Status FullPlayer<Board, Ears>::init(const FullPlayerPlan& plan, Board& board, E
   };
   work.max_participants = plan.max_participants;
   if (const Status s = job_.init(work); s != Status::ok) return s;
-  lost_ = 0;
+  lost_ = 0, lingers_s_ = 0.0;
   ready_ = true;
   reset();
   return Status::ok;
@@ -375,6 +392,7 @@ template <BoardInLoop Board, SoundInLoop Ears>
 void FullPlayer<Board, Ears>::reset() noexcept BDSM_NONBLOCKING {
   if (!ready_) return;
   finish();
+  piano_.linger_for(lingers_s_);  // the event that says so may be one of those that go now
   piano_.reset();
   now_ = allowed_ = needed_ = 0;
   rounds_ = job_.allowed();
@@ -401,6 +419,8 @@ rt::NextList FullPlayer<Board, Ears>::begin_block() noexcept BDSM_NONBLOCKING {
     piano_.pass(static_cast<int>(event.sample - piano_.time()));
     if (event.what == kMessage) {
       piano_.message(event.message);
+    } else if (event.what == kLinger) {
+      piano_.linger_for(event.value);
     } else if (changed_ != nullptr) {
       changed_(owner_, event.what, event.value);
     }
