@@ -23,12 +23,13 @@
 
 #include <algorithm>
 #include <atomic>
-#include <barrier>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <span>
 #include <string>
@@ -692,6 +693,9 @@ TEST_CASE("rows that pull otherwise are found by looking again", "[block_board]"
 // ===========================================================================================================
 
 /// Runs lists of steps on three threads, which take the units as they come; and a list of closing steps too.
+///
+/// The threads meet after every step by a lock and a condition. std::barrier would say the same in a line,
+/// but under the thread sanitizer on macOS 27 it left all three asleep in one run of eight.
 class Crew {
  public:
   static constexpr int kThreads = 3;  ///< this one and two more
@@ -702,7 +706,7 @@ class Crew {
     const auto work = [&] {
       for (const auto step : list) {
         for (int unit = next_.fetch_add(1); unit < units(step); unit = next_.fetch_add(1)) run(step, unit);
-        together_.arrive_and_wait();
+        meet();
       }
     };
     std::vector<std::thread> others;
@@ -712,13 +716,25 @@ class Crew {
   }
 
  private:
-  /// Between two steps, when all have arrived.
-  struct FromTheFirst {
-    std::atomic<int>* next;  ///< the counter
-    void operator()() noexcept { next->store(0); }
-  };
-  std::atomic<int> next_{0};  ///< the next unit
-  std::barrier<FromTheFirst> together_{kThreads, FromTheFirst{&next_}};
+  /// Waits until all threads are through with the step. The last one sets the counter back for the next.
+  void meet() {
+    std::unique_lock lock(mutex_);
+    const int step = steps_;
+    if (++here_ == kThreads) {
+      here_ = 0;
+      next_.store(0);
+      ++steps_;
+      all_here_.notify_all();
+    } else {
+      all_here_.wait(lock, [&] { return steps_ != step; });
+    }
+  }
+
+  std::atomic<int> next_{0};          ///< the next unit
+  std::mutex mutex_;                  ///< holds the two numbers below
+  std::condition_variable all_here_;  ///< told when the last thread is through with a step
+  int here_ = 0;                      ///< how many are through with it
+  int steps_ = 0;                     ///< steps done so far
 };
 
 /// Three ways through the units of a step: in turn, backwards, and by any of three threads.
