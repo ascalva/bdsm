@@ -52,8 +52,8 @@ if(NOT BDSM_EMBEDDED)
   # The piano's strings, felts and hammers on it, and what the whole of it is made from (assemblies/full_piano.hpp).
   target_sources(bdsm_core PRIVATE src/junctions/loop_string.cpp src/junctions/loop_strings.cpp
     src/junctions/loop_key.cpp src/assemblies/loop_sources.cpp)
-  # The piano behind the facade: engine/grand_piano.hpp.
-  target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp)
+  # The piano behind the facade: engine/grand_piano.hpp, and its microphones, engine/grand_microphones.hpp.
+  target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp src/engine/grand_microphones.cpp)
 endif()
 # These five make the tables of a piano in blocks, with 32 digits (la/dd.hpp), when it is built. In a build
 # without any optimization, the sanitizers', that would take half a minute for every whole piano that a test

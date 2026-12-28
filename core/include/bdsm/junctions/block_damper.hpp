@@ -7,13 +7,15 @@
 // INVARIANT: the same step as the engine's own string under its dashpot (cb_string.hpp at the host's rate, or
 //            a sub-stepped key's fast string), exactly in exact arithmetic, for any strength c >= 0 that is
 //            constant over a block; the felt only takes energy, tau c fbar^2 >= 0 in every small step at
-//            each point; the bridge feels the damped string through its answers alone, its immediate answer
-//            stays the undamped one; the same bits at every vector width; the audio-path functions never
-//            allocate, lock or call the system (BDSM_NONBLOCKING).
+//            each point (pulls that come from outside, settle_as(), may bring some, and the audit says so);
+//            the bridge feels the damped string through its answers alone, its immediate answer stays the
+//            undamped one; the same bits at every vector width; the audio-path functions never allocate,
+//            lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_block_dampers.cpp (against the step in 32 digits at every sample and block's edge;
-//            against the engine's own damped strings; a strength that moves; the audit's balance; the same
-//            bits at width 1; refusals); structural (set_strength refuses while a block is open); static:
-//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+//            against the engine's own damped strings; a strength that moves; pulls from outside; the audit's
+//            balance; the same bits at width 1; refusals); structural (set_strength refuses while a block is
+//            open); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler
+//            has it.
 // SEE:       ADR-0017 3.3 and A.2 (dampers in blocks); ADR-0016 7 (why a damper's pull stays in its string);
 //            pair_damper.hpp (a felt that moves, both directions of a string at once);
 //            ADR-0002 Q3 (a felt at two points); block_touch.hpp (the passes over the partials, and what is

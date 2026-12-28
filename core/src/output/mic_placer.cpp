@@ -210,8 +210,14 @@ void MicPlacer::hand_over(std::int64_t from) noexcept {
 }
 
 /// All in one go, as if a hand had asked and there were one helper; what was asked for before is overtaken.
+/// The helpers that have left may have done so in the middle of a table. That one is given up: the builder is
+/// needed here, and whoever came back to finish it would write into the table of this one. Its wish stays.
 bool MicPlacer::make(int mic, const MicSetting& s, std::int64_t from, std::byte* scratch) noexcept {
   if (!usable(mic, s)) return false;
+  if (Turn(turn_.load(std::memory_order_acquire)).phase < Turn::kIdle) {
+    filters_->give_back(job_.table);
+    step_back();
+  }
   job_ = {mic, filters_->borrow(), s, true};
   if (job_.table == MicFilters::kNone) return false;
   builder_->build(request(job_), {filters_->numbers(job_.table), builder_->plan().numbers()}, scratch);
