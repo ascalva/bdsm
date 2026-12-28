@@ -38,9 +38,9 @@ tables of the whole board, whichever board the strings stand on, and the small l
 build, has those tables too. So on music the two are equally loud within 0.2 dB in every third of an octave, and what
 separates them lies 28 to 38 dB below the music (m, four passages). What the small one gets a little wrong is how the
 strings pull on each other, and so how a note dies. In the first half second that is next to nothing. After it, it is
-most in C5 and C6, where strong partials lie 1 to 3 dB apart (m). There the full board keeps ADR-0012's limits
-(section 3). It also leaves time: in music its longest buffers take less than half of what there is, those of the small
-one nearly all (section 7). That is the room which the metal in the bass or the concert grand needs.
+most in C5 and C6, where strong partials lie 1 to 3 dB apart (m). There the full board keeps ADR-0012's limits (section
+3). It also leaves time: with buffers of 128 its longest ones in music take less than half of what there is, those of
+the small one nearly all (section 7). That is the room which the metal in the bass or the concert grand needs.
 
 **What is left out.** Beside the exact step the difference lies 45 to 54 dB below the sound (m, twelve passages), about
 half a percent of it or less. That was measured at two test ears that listen to the board itself; through the four
@@ -425,7 +425,8 @@ Let $q$ be a mode's place, $v$ its speed, $\Omega$ its frequency, its mass 1, an
 energy is $|x|^2/2$. The exact step for one sample is $x^+ = A x + b f$. With $\varphi$ the mean of the last block's
 forces and $\sigma = \tfrac{1}{32}\sum_m (-1)^m e(m)$ their swing,
 
-$$g(m) = e(m) - \varphi - \sigma(-1)^m, \qquad x = \xi + (1/\Omega, 0)\,\varphi + (0, -T/2)\,\sigma, \qquad \xi^+ = A^{32}\xi + B g ,$$
+$$g(m) = e(m) - \varphi - \sigma(-1)^m, \qquad x = \xi + (1/\Omega, 0)\,\varphi + (0, -T/2)\,\sigma,
+\qquad \xi^+ = A^{32}\xi + B g ,$$
 
 where the $2 \times 32$ matrix $B$ holds what the block's forces leave in the state, less what belongs to $\varphi$ and
 $\sigma$. What these two do to the rows is one matrix each over the points. When nothing changes, $g = 0$, and with it
@@ -466,7 +467,7 @@ In the ADRs the old sentences stay, and the new text is added beside them as a d
 | ADR-0003 1.1 "no reduced precision"; 2.1 "Precision: decided on 2026-12-07" (question 2) | "the whole path in double" | "ADR-0021 stores tables of the full board played live in single." |
 | ADR-0003 4.10 and 12, multi-sample forms; a lag; 5-8 threads across both clusters | rejected but for ADR-0012's board group and ADR-0017's strings | "ADR-0021's piano solves strings and board once for 32 samples, without a lag, on six threads over both clusters." |
 | ADR-0003 5.5 | the caps per group; "light blocks run on the audio thread alone, with no wake" | "ADR-0021's piano has one group of up to six threads over both clusters; two fast cores stay free. It stays awake while the host's transport runs and for two minutes after its last sound." |
-| ADR-0003 5.7, 8, 9.1 | "The live board of ADR-0012 is your exception ..." | "Beside it, since ADR-0021, the full board in blocks. A bounce \"as played\" goes by its live rule." |
+| ADR-0003 5.7, 8, 9.1 | "the live board of ADR-0012 is your exception ..." | "Beside it, since ADR-0021, the full board in blocks. A bounce \"as played\" goes by its live rule." |
 | ADR-0004 1.1, 1.2, 1.4; 10, risk 5 | "Per-string ports do not run in real time on the M2 Pro at 48 kHz yet"; "No form runs the per-string piano in real time on the M2 Pro at 48 kHz" | "Still so for the ports themselves. Since ADR-0021 every string plays live at its own place all the same: 176 points stand for the ports, in blocks of 32 samples, without the motion along the strings." |
 | ADR-0012 1 and 7.3 | "Not on this Mac, and not by cleverer programming alone."; "*On this Mac: no.*" | "For a program that asks every mode in every sample. ADR-0021 has another form, which does." |
 | ADR-0012 8 | the plug-in's choices "simplified" and "live" | "And, since ADR-0021, \"full, live\": the full board in blocks. \"Full\" among the bounces and in a scene stays the exact step." |
