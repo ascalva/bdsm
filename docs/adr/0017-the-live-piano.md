@@ -454,7 +454,9 @@ off, so `main` stays playable at every step.
    gate and renews the digests once more. (Built 2026-12-26: a string goes over once its damper has come to rest,
    wherever the strings go in blocks. The gate found at most 0.53 of the engine's own rounding error, with 1.1 as the
    limit. No digest changed, for the reason given at point 5. At rest the piano takes 10.3 µs of one core instead of
-   25.3.)
+   25.3. On the live board, since 27 December, a string also waits until no pedal has been down for a second: the
+   change of all strings falls into the very buffer in which a pedal goes down, and music with a pedal would pay for
+   it again and again.)
 
 The live board's first half (ADR-0012, steps 1 and 2) does not depend on this and goes on beside it. Its second half
 follows step 6. Steps 1 to 6 take P4's place in milestone 3, which ends after them. The piano's budgets (A8) are

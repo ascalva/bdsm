@@ -212,6 +212,35 @@ TEST_CASE("live piano: its blocks can stop at an edge and go on", "[piano][live]
   CHECK(a->solver_failures() == 0);
 }
 
+// Claim: on the live board a damped string goes over to its own partials some blocks after its damper has
+// come down, but not before a second has gone by without a pedal: the change of all strings would fall into
+// the buffer in which the pedal goes down again (cluster_blocks.hpp, "Dampers at rest"; the piano on the
+// simplified board, which has no such second, is test_own_in_blocks.cpp's). Method: a note, then the pedal
+// down and up; the strings that go by their own partials are counted before the pedal, under it, just before
+// that second is over and some blocks after it.
+TEST_CASE("live piano: after a pedal its strings wait for a second", "[piano][live]") {
+  const auto spec = live_of(kTwelve, 2);
+  int damped = 0;  // the strings with a damper, each direction counted
+  for (const bdsm::PianoKeySpec& key : spec->keys)
+    if (key.present && key.key.damper.has_damper) damped += 2 * key.key.unison;
+  REQUIRE(damped > 0);
+  constexpr std::size_t kDown = 4800, kUp = 9600, kSecond = 48000, kEnd = kUp + kSecond + 4800;
+  const int note = *kTwelve.begin();
+  const std::vector<At> script{on(100, note, 90), off(1200, note), cc(kDown, kSustain, 127),
+                               cc(kUp, kSustain, 0)};
+  Live a(*spec, kEnd);
+  const auto& blocks = (*a.piano).*reveal(bdsmtest::exact::LiveBlocksMember{});
+  std::size_t at = 0;
+  const auto own_at = [&](std::size_t until) {
+    for (; at < until; at += 32) a.call<false>(script, at, 32, pressures());
+    return blocks.own_strings();
+  };
+  CHECK(own_at(kDown) == damped);
+  CHECK(own_at(kUp) == 0);
+  CHECK(own_at(kUp + kSecond - 320) == 0);
+  CHECK(own_at(kEnd) == damped);
+}
+
 // Claim: a live piano that is stilled between two of its control ticks has its blocks where they would stand
 // if it had made every sample since the tick, its strings' and its board's: the notes after it have the same
 // bits, whatever the look-ahead. A piano that a note wakes goes the same way. Method: two pianos, stilled at

@@ -118,26 +118,29 @@
 //
 // - *A piece without the pedal.* Nearly every string has its damper on it then, and computing all of them is
 //   two thirds of the strings' work. So they go by their own partials ("Building", above).
-// - *A pedal that goes down.* Every string has to change over from its own partials to the free string's
-//   before its damper moves, a millisecond's work in all, within a few milliseconds (cluster_blocks.hpp,
-//   "Dampers at rest").
+// - *A pedal that goes down.* All strings would have to change over from those to the free string's partials
+//   before their dampers move, a millisecond's work and more within a few milliseconds. So while a pedal is
+//   in use, and for a second after it, they stay with their computed dampers (cluster_blocks.hpp, "Dampers at
+//   rest").
 //
-// Which of the two weighs more only a clock can tell, on a host's threads. Measured on an M2 Pro with the
-// Steinway B's board, three threads ahead, the movable microphones and buffers of 128 at 48 kHz (2026-12-27);
-// in % of a buffer's time: the median, what 99 of 100 keep below, and the longest of 7,125; then how many of
-// them were late.
+// Whether that is right only a clock can tell, on a host's threads. Measured on an M2 Pro with the Steinway
+// B's board, four threads for the strings and three ahead of them, the movable microphones and buffers of 128
+// at 48 kHz (2026-12-27); in % of a buffer's time: the median, what 99 of 100 and 999 of 1,000 keep below,
+// the longest of 7,000 to 21,000, and the median of those in which a pedal goes down.
 //
-//                                              by their own partials       every damper computed
-//   four threads for the strings
-//     a dense piece without the pedal            63   71   99     0          77   84   98     0
-//     every 0.6 s a chord and a new pedal        63   89   99     0          63   83   97     0
-//   three
-//     a dense piece without the pedal            76   83  110     5          95  106  123   825
-//     every 0.6 s a chord and a new pedal        75  111  126   192          74  101  120    96
+//                                              median    99  99.9  longest   pedal
+//   a dense piece without the pedal                63    71    77       99
+//      every damper computed                       77    84    91       98
+//   a sparse piece, every 2 s a new pedal          61    80    83       91      74
+//      no wait after a pedal                       60    74    90       98      91
+//      every damper computed                       62    82    86       91      75
+//   every 0.6 s a chord and a new pedal            61    80    91       95      72
+//      no wait after a pedal                       61    88    95      105      90
+//      every damper computed                       59    78    89       97      71
 //
-// With four threads a new pedal's buffers become a little longer and none is late, and without the pedal a
-// seventh of a buffer's time comes free. Three don't get through every pedal, whichever form the strings
-// have; so it takes four (kThreadsNeeded).
+// With three threads for the strings instead of four, one buffer in forty to seventy was late in the last of
+// these pieces, whichever way the strings went; and one in nine without the pedal, with every damper
+// computed. So it takes four (kThreadsNeeded).
 //
 // The table is read in prepare() and no longer needed after it. Its microphones are its own, and so is how
 // loud it is there: the board computed for the Steinway B, with its crown and the strings' steel, is 3.8 LU
