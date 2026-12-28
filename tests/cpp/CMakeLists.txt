@@ -813,6 +813,12 @@ foreach(t test_full_piano test_full_player)
   catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 endforeach()
+# The same piano on its board of record, which is no part of the repository: every case is skipped unless the
+# environment names the table, as the file's header says. Then they take some minutes.
+bdsm_test_executable(test_full_record test_full_record.cpp)
+target_compile_definitions(test_full_record PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+target_compile_options(test_full_record PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
+catch_discover_tests(test_full_record DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1800)
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
 # parts on threads.
 bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
