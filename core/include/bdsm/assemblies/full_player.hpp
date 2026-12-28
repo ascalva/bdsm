@@ -45,6 +45,12 @@
 // longer delay, to ears that have none. A call for one thread alone does all its blocks, because nobody
 // else would.
 //
+// With buffers of 64 or 32 samples a call finds its sound ready, made since the last one. It does not leave
+// at once, though: the pool's workers have only just been called, and would find the host's block closed.
+// Then nobody would do the new blocks before the next call, which had the work of two (measured with 32
+// samples: every other call took 550 to 690 us, where there are 667). So the audio thread works along until
+// all have come, or until the first of the new blocks is done (list_job.hpp, "Seeing the workers in").
+//
 // Who does what
 // -------------
 //   the audio thread    send(), change()     into the ring, with their samples
@@ -376,15 +382,16 @@ void FullPlayer<Board, Ears>::play(int samples, int participants) noexcept BDSM_
   if (!ready_) return;
   const DenormalGuard small_numbers;  // near zero is zero, here and on the workers (rt/denormal.hpp)
   now_ += std::clamp(samples, 0, kMostSamples);
-  const std::int64_t known = now_ / kBlock;
+  const std::int64_t known = now_ / kBlock, before = allowed_;
   // Whatever the executor answers, the blocks get done: by this thread if by nobody else.
-  if (known > allowed_) (void)job_.allow(static_cast<int>(known - allowed_), participants);
+  if (known > before) (void)job_.allow(static_cast<int>(known - before), participants);
   allowed_ = known;
   while (ears_->heard_after(needed_) < heard()) ++needed_;
   (void)job_.work_until(rounds_ + static_cast<std::uint64_t>(needed_));
   // Alone there is nobody to leave the rest to. The next call would have to do it, and quiet() could
   // never say that nothing is left.
-  if (participants <= 1) job_.finish();
+  if (participants <= 1) return job_.finish();
+  if (known > before) (void)job_.work_until_joined(rounds_ + static_cast<std::uint64_t>(before) + 1);
 }
 
 /// Declared in the class.
