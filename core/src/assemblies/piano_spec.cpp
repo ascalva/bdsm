@@ -37,6 +37,7 @@ namespace bdsm {
 PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
   PianoSpec spec;
   spec.fs = fs;
+  spec.model = model;
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
     const int note = PianoSpec::kLowestNote + i;
     StringKeySpec& key = spec.keys[i].key;
@@ -55,7 +56,7 @@ PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
     key.damper = default_piano_damper(note, model);
     // One contact step per sample where the table finds that accurate enough: such a key stays at the host
     // rate (0), it is not sub-stepped by 1.
-    const int substeps = substep_count(note, fs);
+    const int substeps = substep_count(note, fs, kSubstepDefaultTolDb, kSubstepTableKMax, model);
     key.substeps = substeps >= 2 ? substeps : 0;
   }
   spec.board = default_board_standin(model);  // its bridges are the same table's
@@ -115,7 +116,7 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept {
 
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
     DamperKeySpec& damper = spec.keys[i].key.damper;
-    if (!damper.has_damper) damper = default_piano_damper(PianoSpec::kLowestNote + i);
+    if (!damper.has_damper) damper = default_piano_damper(PianoSpec::kLowestNote + i, spec.model);
     damper.has_damper = PianoSpec::kLowestNote + i <= note;
     if (damper.has_damper) fit_felt(damper, spec.keys[i].key);
   }
@@ -199,6 +200,7 @@ const char* invalid_running(const PianoSpec& spec) noexcept {
 /// All of it, in the order of the overview's parts: the first field that is wrong.
 const char* first_invalid(const PianoSpec& spec, int& key) noexcept {
   if (!(spec.fs > 0.0 && spec.fs <= StringKeySpec::kMaxFsHz)) return "fs";
+  if (static_cast<int>(spec.model) >= kPianoModels) return "model";  // no piano: there is no table for it
   bool lifted[PianoSpec::kKeys] = {};
   if (const char* field = invalid_control(spec, lifted, key)) return field;
   bool any_key = false;
