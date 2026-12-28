@@ -1,6 +1,8 @@
-// -- Benchmarks / Output: the safety limiter on a block, from nothing to do to every sample bent ------------
+// -- Benchmarks / Output: the safety limiter on a block, and the microphones' desk --------------------------
 // OBJECT:    BM_SafetyLimiter/signal: the last stage of every output (output/safety_limiter.hpp) on one
-//            stereo block of 128 float samples a channel, which is 2.7 ms of sound at 48 kHz.
+//            stereo block of 128 float samples a channel, which is 2.7 ms of sound at 48 kHz; and
+//            BM_MicDesk/moving: four microphones mixed to two channels (output/mic_desk.hpp), a control
+//            period of 32 samples an iteration.
 // INVARIANT: one iteration copies the same two source blocks in, as an instrument writes a new block, and
 //            limits them in place, one channel after the other, as the engine facade does. The two copies of
 //            512 bytes are part of the time. items_per_second counts samples per channel (128 an iteration);
@@ -24,7 +26,11 @@
 // takes each of them through a curve with a square root and a division. /1 sends just over half of the
 // samples that way, and /2 all of them, the most a block can ask for.
 //
-// Not here: the facade around the limiter (bench_engine.cpp's BM_EngineStub times both together).
+// BM_MicDesk/0 has every strip at rest, as most of the time; in /1 all four levels glide, each period to
+// another place, which is more than a player's hand can do. items_per_second counts samples.
+//
+// Not here: the facade around the limiter (bench_engine.cpp's BM_EngineStub times both together); the filters
+// that make the microphones' pressures.
 
 #include <array>
 #include <cmath>
@@ -34,6 +40,7 @@
 #include <benchmark/benchmark.h>
 
 #include "bdsm/config.hpp"
+#include "bdsm/output/mic_desk.hpp"
 #include "bdsm/output/safety_limiter.hpp"
 
 namespace {
@@ -102,3 +109,44 @@ static void BM_SafetyLimiter(benchmark::State& state) {
   state.counters["over_share"] = channel_samples > 0.0 ? over / channel_samples : 0.0;
 }
 BENCHMARK(BM_SafetyLimiter)->Arg(0)->Arg(1)->Arg(2);
+
+/// A control period of four microphones through the desk, per iteration: at rest (range(0) = 0), or with
+/// every level on its way (1).
+static void BM_MicDesk(benchmark::State& state) {
+  constexpr int kMics = 4;
+  constexpr int kPeriod = bdsm::kControlPeriod;
+  std::array<std::array<double, kPeriod>, kMics> pressure{};
+  std::mt19937 rng(13);
+  std::normal_distribution<double> noise;
+  for (auto& row : pressure)
+    for (double& x : row) x = noise(rng);
+  std::array<const double*, kMics> in{};
+  for (std::size_t m = 0; m < in.size(); ++m) in[m] = pressure[m].data();
+  bdsm::output::MicDesk desk;
+  if (desk.prepare(48000.0, kMics) != bdsm::Status::ok) {
+    state.SkipWithError("the desk was refused");
+    return;
+  }
+  for (int m = 0; m < kMics; ++m) (void)desk.set(m, {.level = 0.8, .pan = 0.5 * m - 0.75});
+  std::array<double, kPeriod> l{};
+  std::array<double, kPeriod> r{};
+  const bool moving = state.range(0) != 0;
+  int n = kPeriod;
+  double level = 0.8;
+  benchmark::DoNotOptimize(n);
+  benchmark::DoNotOptimize(in.data());
+  for (auto _ : state) {
+    if (moving) {
+      level = 1.6 - level;
+      for (int m = 0; m < kMics; ++m) (void)desk.set(m, {.level = level + 0.1, .pan = 0.5 * m - 0.75});
+    }
+    l.fill(0.0);
+    r.fill(0.0);
+    desk.mix(in.data(), l.data(), r.data(), n);
+    benchmark::DoNotOptimize(l.data());
+    benchmark::DoNotOptimize(r.data());
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(state.iterations() * kPeriod);
+}
+BENCHMARK(BM_MicDesk)->Arg(0)->Arg(1);

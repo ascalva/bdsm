@@ -1,0 +1,421 @@
+// -- Engine / GrandMicrophones: how they are made, what a tick decides, and the mix -------------------------
+// OBJECT:    grand_microphones.hpp's functions: the parts built from the two files (misfit, init, make), the
+//            first tables (settle), what the audio thread does at a tick (tick, aim_ways, listen) and for a
+//            sub-block (before, mix, add_knocks).
+// INVARIANT: that header's. Whatever can change a sample is decided at a control tick or at a parameter's own
+//            sample, never at a block's edge.
+// ENFORCED:  test: test_grand_microphones.cpp, as that header says.
+// SEE:       grand_microphones.hpp (the model: the ways, the case, the sleep); mic_filters.hpp (what a way
+//            is, and when a table takes its place).
+
+#include "bdsm/engine/grand_microphones.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <new>
+
+#include "bdsm/fp.hpp"
+#include "bdsm/tables/sha256.hpp"
+
+namespace bdsm::engine {
+
+using output::GlidingDelay;
+using output::MicBuilder;
+using output::MicFilters;
+using output::MicPlan;
+
+namespace {
+
+/// How long after it was handed over a table has taken its place everywhere [s]. The filters' longest layer
+/// waits up to 75 ms for its next block, fades in that one, and lets the old table go in the one after it; a
+/// way glides for some 0.2 s.
+constexpr double kSettlesInS = 0.3;
+/// A loudness this close to where it goes has arrived.
+constexpr double kArrived = output::MicDesk::kArrived;
+
+/// The points of the bridges by runs, and what each of them has of every pattern, as the filters want them.
+struct Patterns {
+  /// Copied from the board's file, whose arrays misfit() has looked at.
+  explicit Patterns(const ModeTable& board) noexcept
+      : weight(board.find("pattern.weight")),
+        first(board.find("run.first")),
+        memory(Arena::bytes_for<double>(weight.size()) + Arena::bytes_for<int>(first.size())),
+        weights(memory.alloc<double>(weight.size())),
+        run(memory.alloc<int>(first.size())) {
+    if (memory.failed()) return;
+    for (std::size_t i = 0; i < weights.size(); ++i)
+      weights[i] = weight.number(i / weight.cols, i % weight.cols);
+    for (std::size_t i = 0; i < run.size(); ++i) run[i] = static_cast<int>(first.number(i));
+  }
+  TableArray weight, first;   ///< the file's arrays
+  HeapArena memory;           ///< for the two below
+  std::span<double> weights;  ///< [points][patterns]
+  std::span<int> run;         ///< [runs + 1]
+};
+
+}  // namespace
+
+// ===========================================================================================================
+// The preparing thread
+// ===========================================================================================================
+
+/// The files against each other, then against the soundboard, then what only the filters read of them.
+const char* GrandMicrophones::misfit(std::span<const std::byte> live, std::span<const std::byte> board,
+                                     std::span<const std::byte> air) noexcept {
+  ModeTable of_board, of_air;
+  if (of_board.open(board) != Status::ok) return "the board's file";
+  if (of_air.open(air) != Status::ok) return "the air's file";
+  if (const char* const name = MicBuilder::missing(of_board, of_air); name != nullptr) return name;
+  // Made for this soundboard, and not for another one that looks like it.
+  const TableArray mark = of_board.find("microphones.board");
+  const Sha256 its = sha256(live);
+  if (!mark.is_bytes(its.size())) return "microphones.board";
+  for (std::size_t i = 0; i < its.size(); ++i)
+    if (mark.byte(i) != its[i]) return "microphones.board";
+  const TableArray first = of_board.find("run.first"), weight = of_board.find("pattern.weight");
+  if (!first.is(first.rows, 1) || first.rows < 2) return "run.first";
+  const double points = first.number(first.rows - 1);
+  const auto patterns = static_cast<std::size_t>(MicBuilder::patterns(of_board)[0]);
+  if (weight.cols < patterns || !weight.is(static_cast<std::size_t>(points), weight.cols))
+    return "pattern.weight";
+  return nullptr;
+}
+
+/// The parts, then the rig as it stands before anything has sounded.
+Status GrandMicrophones::init(LivePiano& piano, const LiveBoard& live, std::span<const std::byte> live_file,
+                              std::span<const std::byte> board, std::span<const std::byte> air,
+                              const MicRig& rig, int ahead) noexcept {
+  leave();
+  piano_ = nullptr;
+  if (!piano.ready() || misfit(live_file, board, air) != nullptr) return Status::invalid_argument;
+  ModeTable of_board, of_air;  // opened by misfit() once: they can be
+  (void)of_board.open(board), (void)of_air.open(air);
+  piano_ = &piano;
+  fs_ = piano.spec().fs;
+  if (const Status made = make(live, of_board, of_air, ahead); made != Status::ok) {
+    piano_ = nullptr;
+    return made;
+  }
+  find_case();
+  glide_ = 1.0 - std::exp(-1.0 / (kGlideS * fs_));
+  settle_in_ = static_cast<int>(kSettlesInS * fs_);
+  ring_out_ = plan_.end() + static_cast<int>(most_way_) + settle_in_;
+  heard_.fill({}), placed_.fill(false);
+  arranged_.clear();
+  for (auto& box : shown_) box.clear();
+  clean_ = true, time_ = 0;
+  take_rig(rig);
+  wanted_ = rig;
+  for (int m = 0; m < kMics; ++m) placer_.ask(m, rig.stand[at(m)].at);
+  reset();
+  return Status::ok;
+}
+
+/// The plan first, since the sizes of the rest follow from it.
+Status GrandMicrophones::make(const LiveBoard& live, const ModeTable& board, const ModeTable& air,
+                              int ahead) noexcept {
+  // 1. How a response of three seconds is cut at this rate.
+  MicPlan::Spec cut;
+  cut.sample_rate = fs_, cut.patterns = MicBuilder::patterns(board);
+  plan_memory_.reset(new (std::nothrow) HeapArena(MicPlan::required_bytes(cut)));
+  if (plan_memory_ == nullptr) return Status::out_of_memory;
+  if (const Status s = plan_.init(*plan_memory_, cut); s != Status::ok) return s;
+  // 2. What the filters are made for.
+  const Patterns patterns(board);
+  if (patterns.memory.failed()) return Status::out_of_memory;
+  most_way_ = std::ceil(kFarthestS * fs_);
+  MicFilters::Spec spec;
+  spec.plan = &plan_;
+  spec.pattern = patterns.weights, spec.run = patterns.run;
+  spec.mics = kMics, spec.tables = kTables;
+  spec.most_delay = static_cast<int>(most_way_), spec.most_block = kControlPeriod;
+  // 3. Room for everything.
+  const std::size_t ring = std::bit_ceil(
+      static_cast<std::size_t>(GlidingDelay::reach(static_cast<int>(most_way_)) + kControlPeriod));
+  const std::size_t of_builder = MicBuilder::required_bytes(board, air, plan_);
+  const std::size_t of_filters = LiveMicrophones::required_bytes(live, spec, ahead);
+  if (of_builder == 0 || of_filters == 0) return Status::invalid_argument;
+  memory_.reset(new (std::nothrow)
+                    HeapArena(of_builder + of_filters + output::BetweenSamples::required_bytes() +
+                              kSides * Arena::bytes_for<double>(ring)));
+  if (memory_ == nullptr) return Status::out_of_memory;
+  for (std::span<double>& side : ring_) side = memory_->alloc<double>(ring);
+  ring_mask_ = ring - 1;
+  // 4. The parts, one on the other.
+  if (const Status s = between_.init(*memory_); s != Status::ok) return s;
+  if (const Status s = builder_.init(*memory_, board, air, plan_); s != Status::ok) return s;
+  if (const Status s = mics_.init(*memory_, *piano_, live, spec, ahead); s != Status::ok) return s;
+  HeapArena scratch(builder_.scratch());
+  const std::span<std::byte> room = scratch.alloc<std::byte>(builder_.scratch());
+  if (scratch.failed()) return Status::out_of_memory;
+  if (const Status s = placer_.init(builder_, mics_.filters(), room.data()); s != Status::ok) return s;
+  for (Knocks& k : knocks_) k = Knocks{}, k.delay.init(between_, fs_, 0.0);
+  return desk_.prepare(fs_, kMics);
+}
+
+/// The case's middle is given from the middle of the board, with z away from the lid: the microphones' frame
+/// begins at a corner of the board and has z towards the lid.
+void GrandMicrophones::find_case() noexcept {
+  const CaseBankSpec& bank = piano_->spec().case_spec.bank;
+  case_at_ = {0.5 * builder_.long_m() + bank.centre_dx_m, 0.5 * builder_.wide_m() + bank.centre_dy_m,
+              -bank.centre_z_m};
+  sound_m_s_ = bank.sound_speed_m_s;
+  const CaseDescription& description = piano_->case_noise().description();
+  for (int j = 0; j < kSides; ++j) {
+    // Without a case there is no distance to it either, and its knocks stay out.
+    r0_[at(j)] =
+        piano_->spec().case_noise ? description.mic_distance_m[std::min(j, bank.mic_count - 1)] : 0.0;
+    late_[at(j)] = piano_->case_delay(j);
+  }
+}
+
+/// Only a board that is computed from a piano's plan has an outline, and on all of these the hammers strike
+/// along its front edge. Half-way along it, a line across the board leaves it for the last time at the open
+/// side.
+PianoPlan GrandMicrophones::plan() const noexcept {
+  PianoPlan p = kPlate;
+  p.long_m = builder_.long_m(), p.wide_m = p.side_m = builder_.wide_m();
+  const TableArray corner = builder_.outline_m();
+  if (corner.rows < 3) return p;
+  p.strike_m = kSteinwayB.strike_m, p.side_m = 0.0;
+  const double half = 0.5 * p.long_m;
+  for (std::size_t i = 0; i < corner.rows; ++i) {
+    const std::size_t j = i + 1 < corner.rows ? i + 1 : 0;
+    const double x0 = corner.number(i, 0), x1 = corner.number(j, 0);
+    if ((x0 < half) == (x1 < half)) continue;
+    const double part = (half - x0) / (x1 - x0);
+    p.side_m = std::fmax(p.side_m, corner.number(i, 1) + part * (corner.number(j, 1) - corner.number(i, 1)));
+  }
+  return p;
+}
+
+/// The filters' job lets go of the threads, and the piano of the filters.
+void GrandMicrophones::leave() noexcept {
+  if (piano_ != nullptr) mics_.leave(*piano_);
+  listening_ = false, participants_ = 1;
+}
+
+/// The placer moves a wish to the nearest place that is allowed, and says so.
+bool GrandMicrophones::stands(int m, const output::MicSetting& s) const noexcept {
+  output::MicSetting there = s;
+  there.place = placer_.allowed(s.place);
+  return placed_[at(m)] && heard_[at(m)].best && heard_[at(m)].setting == there;
+}
+
+/// A round of the filters without a force lets tables that have been handed over take their places, and tells
+/// their ways; a clear() frees those that they have replaced. One such turn comes first, so that there is
+/// room for what is missing, whatever has been moved while no audio ran; the other one puts that into place,
+/// so that the ways are aimed before the first sample.
+Status GrandMicrophones::settle() noexcept {
+  if (piano_ == nullptr) return Status::not_ready;
+  const auto inputs = static_cast<std::size_t>(piano_->listener_inputs());
+  HeapArena room(Arena::bytes_for<std::byte>(builder_.scratch()) + Arena::bytes_for<double>(inputs));
+  const std::span<std::byte> scratch = room.alloc<std::byte>(builder_.scratch());
+  const std::span<double> nothing = room.alloc<double>(inputs);
+  if (room.failed()) return Status::out_of_memory;
+  std::fill(nothing.begin(), nothing.end(), 0.0);
+  const auto turn = [&]() noexcept {
+    mics_.rest();
+    MicFilters& f = mics_.filters();
+    while (!f.full()) f.put(nothing.data());
+    f.begin();
+    f.run();
+    clean_ = false;
+    time_ = 0;  // what follows is before the first sample, so it applies at once
+    (void)look();
+    aim_ways();
+    reset();
+  };
+
+  MicRig rig;
+  if (arranged_.take(rig)) take_rig(rig);
+  turn();
+  for (int m = 0; m < kMics; ++m)
+    if (const output::MicSetting& s = wanted_.stand[at(m)].at; !stands(m, s))
+      (void)placer_.make(m, s, 0, scratch.data());
+  turn();
+  return Status::ok;
+}
+
+// ===========================================================================================================
+// The message thread
+// ===========================================================================================================
+
+/// The places to the placer, which forgets those that are overtaken; the switches into the box.
+void GrandMicrophones::arrange(const MicRig& rig) noexcept {
+  if (piano_ == nullptr) return;
+  wanted_ = rig;
+  for (int m = 0; m < kMics; ++m) placer_.ask(m, rig.stand[at(m)].at);
+  arranged_.put(rig);
+}
+
+// ===========================================================================================================
+// The audio thread: what a tick decides
+// ===========================================================================================================
+
+/// Nothing sounds, so every glide may be at its end.
+void GrandMicrophones::reset() noexcept BDSM_NONBLOCKING {
+  if (piano_ == nullptr) return;
+  if (!clean_) mics_.clear();
+  clean_ = true;
+  for (const std::span<double> side : ring_) std::fill(side.begin(), side.end(), 0.0);
+  for (Knocks& k : knocks_) k.gain = k.target, k.delay.rest(k.delay.goal());
+  desk_.reset();
+  time_ = 0, left_ = 0;
+  listen(false);
+}
+
+/// The parameters' three and the rig's two. A desk refuses only numbers that are none: then the strip stays.
+void GrandMicrophones::give_strip(int m) noexcept BDSM_NONBLOCKING { (void)desk_.set(m, strip_[at(m)]); }
+
+/// A microphone that is off neither counts for the ways nor hears the case.
+void GrandMicrophones::take_rig(const MicRig& rig) noexcept BDSM_NONBLOCKING {
+  travel_ = rig.travel;
+  for (int m = 0; m < kMics; ++m) {
+    const MicStand& s = rig.stand[at(m)];
+    on_[at(m)] = s.on;
+    mics_.filters().set_on(m, s.on);
+    strip_[at(m)].flipped = s.flipped, strip_[at(m)].solo = s.solo;
+    give_strip(m);
+    place_knocks(m);
+  }
+}
+
+/// Each new table: where its microphone now is, for the case; and on to whoever draws it.
+bool GrandMicrophones::look() noexcept BDSM_NONBLOCKING {
+  bool any = false;
+  for (int m = 0; m < kMics; ++m) {
+    if (!placer_.heard(m, heard_[at(m)])) continue;
+    placed_[at(m)] = any = true;
+    place_knocks(m);
+    shown_[at(m)].put(heard_[at(m)]);
+  }
+  return any;
+}
+
+/// Its way, and its loudness: 1 / r, as much louder as the filters make the board.
+void GrandMicrophones::place_knocks(int m) noexcept BDSM_NONBLOCKING {
+  Knocks& k = knocks_[at(m)];
+  const double r = length(heard_[at(m)].setting.place - case_at_);
+  k.way = r / sound_m_s_ * fs_;
+  const bool heard = on_[at(m)] && placed_[at(m)];
+  k.target = heard ? r0_[at(m % kSides)] / std::max(r, kNearCase) * heard_[at(m)].gain : 0.0;
+  if (time_ == 0) k.gain = k.target;
+}
+
+/// The rule of the overview. What it does to the board's sound, `moved`, it does to the case's.
+void GrandMicrophones::aim_ways() noexcept BDSM_NONBLOCKING {
+  MicFilters& f = mics_.filters();
+  double nearest = 0.0;
+  bool any = false;
+  for (int m = 0; m < kMics; ++m) {
+    if (!on_[at(m)] || !f.has_table(m)) continue;
+    nearest = any ? std::fmin(nearest, f.way(m)) : f.way(m);
+    any = true;
+  }
+  for (int m = 0; m < kMics; ++m) {
+    const double way = f.way(m);
+    double offset = trim_s_[at(m)] * fs_;
+    if (travel_ == MicTravel::nearest_first) offset -= nearest;
+    if (travel_ == MicTravel::aligned) offset -= way;
+    f.set_offset(m, offset);
+    // Whole samples: what bangs needs no better time, and a delay at rest on one is a copy. (Every delay
+    // reads some samples behind the present; it is the same kind that the filters have, so that cancels.)
+    const double moved = std::clamp(way + offset, 0.0, most_way_) - way;
+    Knocks& k = knocks_[at(m)];
+    const double late = k.way + moved - late_[at(m % kSides)];
+    k.delay.aim(std::round(std::clamp(late, 0.0, most_way_)));
+    if (time_ == 0) k.delay.rest(k.delay.goal());
+  }
+}
+
+/// Between two process() calls of the piano. A round that nobody has finished is done here before the
+/// filters are left alone; all it can hold is silence.
+void GrandMicrophones::listen(bool on) noexcept BDSM_NONBLOCKING {
+  if (on == listening_) return;
+  listening_ = on;
+  if (on) {
+    mics_.listen_to(*piano_);
+  } else {
+    mics_.rest();
+    piano_->set_listener(nullptr, nullptr);
+  }
+}
+
+/// New places and tables, then the ways, which depend on them, then who sleeps.
+void GrandMicrophones::tick() noexcept BDSM_NONBLOCKING {
+  bool changed = false;
+  if (MicRig rig; arranged_.take(rig)) take_rig(rig), changed = true;
+  changed = look() || changed;
+  aim_ways();
+  if (!piano_->asleep())
+    left_ = ring_out_;
+  else if (changed)
+    left_ = std::max(left_, settle_in_);
+  listen(left_ > 0);
+  left_ = std::max(0, left_ - kControlPeriod);
+}
+
+// ===========================================================================================================
+// The audio thread: a sub-block
+// ===========================================================================================================
+
+/// A note between two ticks wakes the piano, and its first force must not be missed.
+void GrandMicrophones::before() noexcept BDSM_NONBLOCKING {
+  if (!listening_ && !piano_->asleep()) {
+    left_ = ring_out_;
+    listen(true);
+  }
+  if (!listening_ || offered_) return;
+  mics_.begin_buffer(participants_);
+  offered_ = true;
+}
+
+/// The board through the filters, the case beside it, and the desk.
+void GrandMicrophones::mix(const double* const* knocks, double* left, double* right,
+                           int n) noexcept BDSM_NONBLOCKING {
+  std::array<double*, kMics> row{};
+  for (int m = 0; m < kMics; ++m) row[at(m)] = row_[at(m)].data();
+  if (listening_) {
+    mics_.take(row.data(), n);
+    clean_ = false;
+  } else {
+    for (Row& r : row_) std::fill_n(r.begin(), n, 0.0);
+  }
+  add_knocks(knocks, n);
+  std::fill_n(left, n, 0.0);
+  std::fill_n(right, n, 0.0);
+  desk_.mix(row.data(), left, right, n);
+  time_ += n;
+}
+
+/// The two built-in microphones' samples into their rings, and from there to each microphone of a side with
+/// its own delay and loudness.
+void GrandMicrophones::add_knocks(const double* const* knocks, int n) noexcept BDSM_NONBLOCKING {
+  for (int j = 0; j < kSides; ++j)
+    for (int i = 0; i < n; ++i) ring_[at(j)][static_cast<std::size_t>(time_ + i) & ring_mask_] = knocks[j][i];
+  Row late;
+  for (int m = 0; m < kMics; ++m) {
+    Knocks& k = knocks_[at(m)];
+    if (k.gain == 0.0 && k.target == 0.0) {
+      k.delay.rest(k.delay.goal());
+      continue;
+    }
+    k.delay.run(ring_[at(m % kSides)].data(), ring_mask_, time_, late.data(), n);
+    Row& row = row_[at(m)];
+    if (k.gain == k.target) {
+      for (int i = 0; i < n; ++i) row[at(i)] = fmadd(k.gain, late[at(i)], row[at(i)]);
+      continue;
+    }
+    for (int i = 0; i < n; ++i) {
+      const double left_over = k.target - k.gain;
+      k.gain = std::fabs(left_over) < kArrived ? k.target : fmadd(glide_, left_over, k.gain);
+      row[at(i)] = fmadd(k.gain, late[at(i)], row[at(i)]);
+    }
+  }
+}
+
+}  // namespace bdsm::engine

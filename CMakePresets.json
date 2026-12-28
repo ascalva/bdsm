@@ -154,17 +154,18 @@
     },
     {
       "name": "fuzz-full",
+      "description": "The nightly's long tests. They are registered for the configuration `long` only (tests/cpp/CMakeLists.txt), so that no other ctest starts them",
       "configurePreset": "release",
-      "configuration": "Release",
+      "configuration": "long",
       "output": { "outputOnFailure": true },
       "execution": { "jobs": 4, "noTestsAction": "error" },
       "filter": { "include": { "label": "fuzz-full" } }
     },
     {
       "name": "exit-matrix",
-      "description": "P3's exit (ADR-0003 9.1): T21's Leg A for every scene at every P, policy, precision and floating-point mode, one test at a time",
+      "description": "P3's exit (ADR-0003 9.1): T21's Leg A for every scene at every P, policy, precision and floating-point mode, one test at a time; registered for the configuration `long` only, like the nightly's",
       "configurePreset": "dev",
-      "configuration": "RelWithDebInfo",
+      "configuration": "long",
       "output": { "outputOnFailure": true },
       "execution": { "jobs": 1, "noTestsAction": "error" },
       "filter": { "include": { "label": "exit-matrix" } }
