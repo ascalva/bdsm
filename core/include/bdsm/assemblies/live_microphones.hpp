@@ -25,8 +25,8 @@
 //   the instrument     begin_buffer(p); piano.process(...), which tells the forces, sample after sample;
 //                      take(out, n): the sound of the same samples, one signal for each microphone
 //
-// The sound comes 1.7 ms after the force at the earliest, the time in which a sound goes 0.6 m, so the
-// filters' work can wait for a gap between the passes.
+// The first sample of a sound comes 1.5 ms after the force at the earliest, the time in which a sound goes
+// half a meter, so the filters' work can wait for a gap between the passes.
 //
 // Not here: the tables, and where a microphone stands (whoever has filters() lends and hands them over);
 // level, place between the speakers, the mix; the sound of the case and of the network, which come from the
