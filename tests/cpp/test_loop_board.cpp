@@ -16,10 +16,8 @@
 #include <memory>
 #include <random>
 #include <span>
-#include <type_traits>
 #include <vector>
 
-#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -47,24 +45,22 @@ using bdsmtest::WideBlockBoard;
 
 using namespace bdsmtest::blocks;
 
-/// What two ways to the same numbers may differ by, as a part of the largest: in double what some hundred
-/// additions round, in float what the numbers of a signal round. The closed loop is the same both times.
-template <class T>
-constexpr double kRounding = std::is_same_v<T, float> ? 1e-5 : 1e-12;
-/// What a board may differ by from one whose loop is not rounded (test_block_board.cpp has the same bounds):
-/// the forces, and the moves of a board that strings hold.
-constexpr double kLoopRounding = 3e-6;
-constexpr double kMoveRounding = 2e-5;
+/// What two ways to the same numbers may differ by, as a part of the largest: what some hundred additions
+/// round. The closed loop is the same both times.
+constexpr double kRounding = 1e-13;
+/// What a board may differ by from one that is solved sample by sample (test_block_board.cpp has the same
+/// bounds): the forces, and the moves of a board that strings hold.
+constexpr double kLoopRounding = 1e-12;
+constexpr double kMoveRounding = 1e-11;
 
 /// A board in an arena of exactly the bytes that it asks for.
-template <class T>
 struct Rig {
-  HeapArena arena;     ///< the memory
-  LoopBoard<T> board;  ///< the board
+  HeapArena arena;  ///< the memory
+  LoopBoard board;  ///< the board
 
-  explicit Rig(const LoopTable& t) : arena(LoopBoard<T>::required_bytes(t)) {
+  explicit Rig(const LoopTable& t) : arena(LoopBoard::required_bytes(t)) {
     REQUIRE(board.init(arena, t) == Status::ok);
-    CHECK(arena.used() == LoopBoard<T>::required_bytes(t));
+    CHECK(arena.used() == LoopBoard::required_bytes(t));
   }
   /// All units of a row of steps.
   template <class Steps>
@@ -80,18 +76,17 @@ struct Rig {
 Hangers free_strings(const LoopTable& t) { return {t, 12.0, 4e5}; }
 Hangers damped_strings(const LoopTable& t) { return {t, 15.0, 6e5}; }
 
-TEMPLATE_TEST_CASE("loop board: whoever is asked, the last closing knows all that is pulled", "[loop_board]",
-                   double, float) {
+TEST_CASE("loop board: whoever is asked, the last closing knows all that is pulled", "[loop_board]") {
   const WideBlockBoard wide(48000);
   const LoopTable& t = wide.loop;
-  using Board = LoopBoard<TestType>;
+  using Board = LoopBoard;
   const LoopRows all_rows{t.counts().strings, t.counts().directions};
   const Numbers z = free_strings(t).answers();
   // The second key's middle string and the last key's first, both ways.
   const std::vector<int> rows = {4, all_rows.row(4, 1), 9, all_rows.row(9, 1)};
   const int n = static_cast<int>(rows.size());
-  Rig<TestType> asked(t), told(t);
-  for (Rig<TestType>* rig : {&asked, &told}) {
+  Rig asked(t), told(t);
+  for (Rig* rig : {&asked, &told}) {
     CHECK(rig->board.rows() == all_rows);
     REQUIRE(rig->board.close_loop(LoopDampers::up, z.data()) == Status::ok);
     REQUIRE(rig->board.use(LoopDampers::up) == Status::ok);
@@ -122,8 +117,8 @@ TEMPLATE_TEST_CASE("loop board: whoever is asked, the last closing knows all tha
     told.board.set_pulls(sum.data());
     told.run(Board::kClosing);
     const Numbers d = asked.copy(asked.board.moves()), e = asked.copy(asked.board.forces());
-    CHECK(apart(d, told.copy(told.board.moves())) < kRounding<TestType> * largest(d));
-    CHECK(apart(e, told.copy(told.board.forces())) < kRounding<TestType> * largest(e));
+    CHECK(apart(d, told.copy(told.board.moves())) < kRounding * largest(d));
+    CHECK(apart(e, told.copy(told.board.forces())) < kRounding * largest(e));
     // The strings' law, with the moves that they are given: to the last digits, whatever the loop rounds.
     Numbers law(e.size());
     for (int i = 0; i < all_rows.count(); ++i)
@@ -135,18 +130,17 @@ TEMPLATE_TEST_CASE("loop board: whoever is asked, the last closing knows all tha
     CHECK(apart(e, law) < 1e-13 * largest(e));
     asked.run(Board::kFar), told.run(Board::kFar);
     const Numbers a = asked.copy(asked.board.free_moves());
-    CHECK(apart(a, told.copy(told.board.free_moves())) < kRounding<TestType> * largest(a));
+    CHECK(apart(a, told.copy(told.board.free_moves())) < kRounding * largest(a));
   }
-  CHECK(std::fabs(asked.board.energy() - told.board.energy()) < kRounding<TestType> * told.board.energy());
+  CHECK(std::fabs(asked.board.energy() - told.board.energy()) < kRounding * told.board.energy());
 }
 
-TEMPLATE_TEST_CASE("loop board: a pull more after a whole closing does what the local answers say",
-                   "[loop_board]", double, float) {
+TEST_CASE("loop board: a pull more after a whole closing does what the local answers say", "[loop_board]") {
   const WideBlockBoard wide(44100);
   const LoopTable& t = wide.loop;
-  using Board = LoopBoard<TestType>;
+  using Board = LoopBoard;
   const int S = t.counts().strings;
-  Rig<TestType> rig(t);
+  Rig rig(t);
   REQUIRE(rig.board.close_loop(LoopDampers::down, damped_strings(t).answers().data()) == Status::ok);
   REQUIRE(rig.board.use(LoopDampers::down) == Status::ok);
   rig.run(Board::kFar);
@@ -175,15 +169,14 @@ TEMPLATE_TEST_CASE("loop board: a pull more after a whole closing does what the 
   CHECK(off < kLoopRounding * most);
 }
 
-TEMPLATE_TEST_CASE("loop board: the loop may change from one block to the next", "[loop_board]", double,
-                   float) {
+TEST_CASE("loop board: the loop may change from one block to the next", "[loop_board]") {
   const WideBlockBoard wide(48000);
   const LoopTable& t = wide.loop;
-  using Board = LoopBoard<TestType>;
+  using Board = LoopBoard;
   Hangers strings[] = {free_strings(t), damped_strings(t)};
   const Numbers z[] = {strings[0].answers(), strings[1].answers()};
   constexpr LoopDampers kWhich[] = {LoopDampers::up, LoopDampers::down};
-  Rig<TestType> rig(t);
+  Rig rig(t);
   PlainBoard plain(t);
   for (std::size_t i = 0; i < 2; ++i) REQUIRE(rig.board.close_loop(kWhich[i], z[i].data()) == Status::ok);
   rig.run(Board::kFar);
@@ -272,16 +265,15 @@ struct Played {
   }
 };
 
-TEMPLATE_TEST_CASE("loop board: strings on it do what they do on the engine's own full board", "[loop_board]",
-                   double, float) {
+TEST_CASE("loop board: strings on it do what they do on the engine's own full board", "[loop_board]") {
   const int rate = GENERATE(48000, 44100);
   const SmallBlockBoard small(rate);
   const LoopTable& t = small.loop;
   EngineBoard engine(rate);
-  Rig<TestType> rig(t);
+  Rig rig(t);
   REQUIRE(rig.board.rows() == engine.rows->rows());
   Hangers strings = free_strings(t);
-  Played<LoopBoard<TestType>> ours(rig.board, strings);
+  Played<LoopBoard> ours(rig.board, strings);
   Played<DenseBoard> theirs(*engine.rows, strings);
   // Every row is pulled by a swell of 330 Hz that dies away, each by its own strength: low enough for the
   // spring that stands for the highest modes at 44.1 kHz, and near the board's own modes.
@@ -311,7 +303,7 @@ TEMPLATE_TEST_CASE("loop board: strings on it do what they do on the engine's ow
 TEST_CASE("loop board: a loop that is not there is not used", "[loop_board]") {
   const WideBlockBoard wide(48000);
   const LoopTable& t = wide.loop;
-  Rig<double> rig(t);
+  Rig rig(t);
   Numbers z = free_strings(t).answers(), out(at(4 * K), 7.0);
   const int one_key[] = {0, 1}, two_keys[] = {2, 3};
   CHECK_FALSE(rig.board.closed(LoopDampers::up));
@@ -331,8 +323,8 @@ TEST_CASE("loop board: a loop that is not there is not used", "[loop_board]") {
   CHECK(rig.board.local(LoopDampers::up, one_key, 2, out.data()) == Status::ok);
   CHECK(out[0] < 0.0);  // a string that pulls more brings its own end down with it
   // Too little memory, and no table.
-  HeapArena small(LoopBoard<double>::required_bytes(t) - bdsm::Arena::kMaxAlign);
-  LoopBoard<double> none;
+  HeapArena small(LoopBoard::required_bytes(t) - bdsm::Arena::kMaxAlign);
+  LoopBoard none;
   CHECK(none.init(small, t) == Status::out_of_memory);
   CHECK(none.rows() == LoopRows{});
   CHECK(none.init(rig.arena, LoopTable{}) == Status::invalid_argument);

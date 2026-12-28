@@ -147,8 +147,8 @@ TEST_CASE("loop table: the small board's counts and strings") {
 // Claim: bands, narrow bands, modes, spring and resistances are each found where they are and in their order.
 // Method: how the points move l samples after a force is put together from the single parts, as the tool did:
 // the modes' weights at the points, through the patterns, and each mode's course; the spring; the
-// resistances. The table's own `lags` must come out. Tolerance: the courses are rounded to single precision,
-// 6e-8 of each; the largest difference measured is 3e-8 of the largest answer.
+// resistances. The table's own `lags` must come out. Tolerance: rounding, over some 40 sums; the largest
+// difference measured is 3e-16 of the largest answer.
 TEST_CASE("loop table: the points' answers are those of the parts") {
   const int rate = GENERATE(48000, 44100);
   const SmallBlockBoard board(rate);
@@ -183,7 +183,7 @@ TEST_CASE("loop table: the points' answers are those of the parts") {
       }
   }
   CAPTURE(rate, worst / largest);
-  CHECK(worst < 1e-6 * largest);
+  CHECK(worst < 1e-14 * largest);
 }
 
 // Claim: a mode's step over a block is its own: 32 samples of swinging at its frequency and dying away at its
@@ -207,7 +207,7 @@ TEST_CASE("loop table: a block of a mode is 32 samples of its frequency and its 
 
 // Claim: the few numbers of LoopSpring say what the 32 lags say. Method: a force of 1 N in sample 0, and one
 // of -2 N in sample 3; the speeds after them by the sum over the lags, and by the numbers carried along from
-// sample to sample. Tolerance: ten times the largest difference measured, 3e-14 of the largest change.
+// sample to sample. Tolerance: ten times the largest difference measured, 9e-14 of the largest change.
 TEST_CASE("loop table: the spring's answer goes on by its rule") {
   const int rate = GENERATE(48000, 44100);
   const SmallBlockBoard board(rate);
@@ -226,7 +226,7 @@ TEST_CASE("loop table: the spring's answer goes on by its rule") {
     left = -(left + s.resistance * force(m));
   }
   CAPTURE(rate, worst / largest);
-  CHECK(worst < 3e-13 * largest);
+  CHECK(worst < 1e-12 * largest);
 }
 
 // ===========================================================================================================
@@ -275,8 +275,8 @@ TEST_CASE("loop table: every array is needed, whole and finite") {
 }
 
 // Claim: numbers that point somewhere stay inside, parts follow each other without a gap, what is played from
-// one half for both is symmetric to the bit, what is played in single is single, and columns that nobody
-// plays are empty. Method: one number changed at a time, to the smallest wrong one.
+// one half for both is symmetric to the bit, and columns that nobody plays are empty. Method: one number
+// changed at a time, to the smallest wrong one.
 TEST_CASE("loop table: what cannot be is refused by name") {
   const SmallBlockBoard board(48000);
   std::vector<Copied> arrays = all_arrays(board);
@@ -317,16 +317,6 @@ TEST_CASE("loop table: what cannot be is refused by name") {
     CHECK(with("spring.lags", lag, 1.0001 * named(arrays, "spring.lags").numbers.at(lag)) == "spring.lags");
   }
   CHECK(with("spring.resistance", 0, 1e-3) == "spring.lags");
-  // One digit more than a float has, and a number that no float can hold. (spring.points is asked on its
-  // diagonal, where it is its own mirror image.)
-  for (const std::string name :
-       {"mode.into", "mode.out", "mode.course", "spring.points", "band0.point_weight", "band1.mode_weight"}) {
-    CAPTURE(name);
-    const double x = named(arrays, name).numbers.at(0);
-    REQUIRE(x != 0.0);
-    CHECK(with(name, 0, std::nextafter(x, 1.0)) == spoken(name));
-    CHECK(with(name, 0, 1e39) == spoken(name));
-  }
   // The last two of eight columns, where a narrow band has six patterns: the last one of the small board.
   const LoopCounts& n = board.loop.counts();
   REQUIRE(board.loop.narrow(n.narrow - 1).patterns == 6);

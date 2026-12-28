@@ -1,14 +1,15 @@
 # -- Blocks / Closing: the loop between the strings and the board, closed for 32 samples at once ---
 # OBJECT:    the constant table with which the loop between the strings and the points is closed;
-#            and how large the points' resistance must be, so that rounding this table cannot make
-#            energy.
+#            and how much resistance the points must meet, so that what rounding does to this table
+#            cannot make energy.
 # INVARIANT: the bound holds for every sequence of forces, and also if the table changes from one
 #            block to the next, as long as the resistance covers each of them.
 # ENFORCED:  test: tests/python/test_blocks.py (the table against the loop solved sample by sample;
-#            the bound against the errors of random tables); proof.py asks again, from the finished
+#            the bound against the errors of random tables); proof.py asks it of every finished
 #            file.
 # SEE:       strings.py (how the strings answer); courses.py (references, anchors, resistances);
-#            design.py (`finish`); core/include/bdsm/junctions/closed_loop.hpp (the core's table).
+#            design.py (which resistances there are); proof.py (`share_there`);
+#            core/include/bdsm/junctions/closed_loop.hpp (the core's table).
 r"""The closed loop.
 
 Inside a block the board answers the strings by a table of lags, h (design.py, `lags`), and so do
@@ -25,7 +26,7 @@ nothing moved, and s the strings' answers as the points feel them. Put into each
 
 G is a constant table as long as the strings answer alike: one for the dampers up, one for the
 dampers down, a new one for a new tuning. The core works it out from its own strings and from h, and
-plays it by its spectra, most of them in single precision. The file has no such table.
+plays it by its spectra, all in double precision. The file has no such table.
 
 The strings' own springs come first: a row's end also gives way through the small matrix D of its
 key (design.py), so that what the points feel is z' = (1 + z * y)^-1 * z, y being D times the
@@ -38,11 +39,11 @@ the board's that is broken: with the forces g the points move by (1 + h * s) * d
 otherwise, dG being the error of the table. That motion is not in the modes, so the anchors take it
 back in the next block. And it works on g, which has neither a steady force nor a swing in it. So
 the energy that it can make falls with the square of the frequency on both sides, just as what a
-resistance at the points takes, and one constant share covers it at all frequencies. With
+resistance at the points takes, and one constant covers it at all frequencies. With
 
     N    the error, as speeds at the edges of the block's samples, each point's force and speed
          measured so that its own mean speed in the sample of a force is 1,
-    r    the resistance at the points in the same measure (`Spec.resistance`),
+    r    the least resistance that a motion of the points meets, in the same measure,
 
 and summed over the frequencies theta from block to block,
 
@@ -59,38 +60,33 @@ the next block.
 
 How much is enough
 ------------------
-The table is played as 33 spectra, from 0 to half the sample rate. With all of them in single,
-nearly everything that it asks for comes from 21 to 22.5 kHz, where the strings' ends and the
-board's spring swing against each other and the loop turns a few points' errors up. The Steinway B's
-first board asked for 5e-5 with a piano's strings and for 1.2e-4 with strings twice as strong, and a
-dozen roundings of tables that differ by a millionth for anything from 4.4e-5 to 9.4e-5.
+Little, for all of it is worked out and played in double precision. The way from h and s to G loses
+nothing that matters: with the points in another order, so that every sum is rounded in another way,
+the Steinway B's table differs by 4e-15 where its largest number is 1.3. But s is known to its last
+digits only, and where it is off by e, the points move by h * e * h otherwise than they should,
+which adds up over a block. The core's s for the Steinway B is off by 1.4e-14 where the largest
+number is 19, and that alone puts 7e-14 into its table.
 
-So the core keeps the spectra from FLOAT_BINS on, those above 18.75 kHz at 48 kHz, in double. What
-is left asks for 1.2e-5 with a piano's strings, for 1.1e-5 with strings twice as strong and for
-1.3e-5 with strings half as strong; the glued plate asks for less (27 December 2026). A table has at
-least LEAST_SHARE, four times that. So dampers, and another tuning, need no other table, and the
-core need not ask while it plays. Rounding is chance all the same: `needed` takes the largest of
-`ROUNDINGS`, and a table that asks for much is given half as much again (`SPARE`).
-
-The resistance itself costs little. The median error of the decay times below 8 kHz is 0.10 percent
-with a share of 1e-4 and 0.18 percent with 2e-4.
+So `needed` works the table out again with the points in other orders and with every number of s
+off, at random, by up to `LAST_DIGITS` of itself. That asks for as much as the core's own table does
+or for up to five times as much; this was measured once, against a table whose s had been worked out
+with 40 digits, for both grands and for strings as strong as a piano's, twice and half as strong. It
+is 5.4e-11 for the Steinway B and 1.1e-10 for the concert grand, and twice as much for strings twice
+as strong (28 December 2026). What the modes have for it is 2.7e-9 and 3.6e-9. So the points need no
+resistance of their own, dampers and another tuning need no other table, and the core need not ask
+while it plays.
 """
 
 from __future__ import annotations
-
-import math
-from collections.abc import Iterator
 
 import numpy as np
 import scipy.sparse.linalg
 
 from bdsmtools.blocks.courses import BUMP, HELD, MEAN, STEADY, K
-from bdsmtools.blocks.design import BlockBoard, Draft, groups_of_rows
+from bdsmtools.blocks.design import BlockBoard, groups_of_rows, mirrored
 
-SPARE = 1.5  # by how much the points' resistance exceeds what free strings ask for
-ROUNDINGS = 5  # how many ways to round the closed loop are looked at
-LEAST_SHARE = 5e-5  # no table has less at the points
-FLOAT_BINS = 25  # the spectra 0 .. 24 are kept in single (closed_loop.hpp, kFloatBins)
+ORDERS = 3  # in how many other orders of the points the closed loop is worked out again
+LAST_DIGITS = 2.0**-50  # by up to how much of itself each of the strings' answers is off then
 
 
 # ==================================================================================================
@@ -133,11 +129,11 @@ def closed_loop(h: np.ndarray, s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     G = np.zeros_like(h)
     for m in range(K):
         G[m] = first @ (h[m] - sum((u[m - i] @ G[i] for i in range(m)), np.zeros((n, n))))
-    return 0.5 * (G + G.transpose(0, 2, 1)), u
+    return mirrored(G), u
 
 
 # ==================================================================================================
-# What rounding it asks for
+# What its rounding asks for
 # ==================================================================================================
 
 
@@ -196,50 +192,27 @@ def error_norm(h: np.ndarray, error: np.ndarray, u: np.ndarray) -> float:
     return float(found[0])
 
 
-def rounding_errors(G: np.ndarray) -> Iterator[np.ndarray]:
-    """(2 K, P, P) what is wrong with the table when its first FLOAT_BINS spectra are kept in single
-    precision: as they are, and then, as other samples of the same chance, moved by about a
-    millionth."""
-    F = np.fft.rfft(G, 2 * K, axis=0)
-    F, wrong = F[:FLOAT_BINS], np.zeros_like(F)
-    rng = np.random.default_rng(1)  # so that two runs say the same
-    for i in range(ROUNDINGS):
-        by = rng.normal(size=F.shape) if i > 0 else np.zeros(F.shape)
-        exact = F * (1.0 + 1e-6 * (by + by.transpose(0, 2, 1)))  # as symmetric as the table
-        wrong[:FLOAT_BINS] = exact.astype(np.complex64).astype(complex) - exact
-        yield np.fft.irfft(wrong, 2 * K, axis=0)
+def table_errors(board: BlockBoard, s: np.ndarray) -> tuple[list[np.ndarray], np.ndarray]:
+    """What may be wrong with the closed loop's table, as samples of it: (2 K, P, P) by how much the
+    table differs that is worked out with the points in another order and with other last digits of
+    the strings' answers, and is played by its spectra; and h * s. s: `through_own_springs`."""
+    h = board.lags
+    G, u = closed_loop(h, s)
+    rng, errors = np.random.default_rng(3), []  # so that two runs say the same
+    for _ in range(ORDERS):
+        order = rng.permutation(h.shape[1])
+        there, back = np.ix_(range(K), order, order), np.argsort(order)
+        other = s * (1.0 + rng.uniform(-LAST_DIGITS, LAST_DIGITS, s.shape))
+        again = closed_loop(h[there], other[there])[0][np.ix_(range(K), back, back)]
+        wrong = np.fft.irfft(np.fft.rfft(again, 2 * K, axis=0), 2 * K, axis=0)
+        wrong[:K] -= G
+        errors.append(wrong)
+    return errors, u
 
 
 def needed(board: BlockBoard, note: np.ndarray, z: np.ndarray) -> float:
-    """The least share of resistance at the points that covers the rounding of the closed loop with
-    strings that answer by z (strings.py), for the worst of its roundings."""
-    G, u = closed_loop(board.lags, through_own_springs(board, note, z))
-    return COVER * max(error_norm(board.lags, error, u) for error in rounding_errors(G))
-
-
-def finished(draft: Draft, note: np.ndarray, z: np.ndarray, share: float | None) -> BlockBoard:
-    """The draft with this share of resistance at the points; for None with LEAST_SHARE, or with
-    SPARE times what the strings' answers z ask for if that is more, two digits of it, rounded up.
-
-    Raises ValueError if a share that is given is less than what they ask for."""
-    given, share = share, LEAST_SHARE if share is None else share
-    board = draft.finish(share)
-    asked = needed(board, note, z)
-    if given is None:
-        # What is asked for hardly depends on what is there; once more makes sure of it.
-        for _ in range(2):
-            wanted = max(LEAST_SHARE, SPARE * asked)
-            unit = 10.0 ** (math.floor(math.log10(wanted)) - 1)
-            wanted = math.ceil(wanted / unit * (1.0 - 1e-9)) * unit
-            if math.isclose(wanted, share):
-                break
-            share, board = wanted, draft.finish(wanted)
-            asked = needed(board, note, z)
-    draft.said["loop_asks"] = asked
-    if not asked <= share:
-        raise ValueError(
-            f"the closed loop's rounding asks for {asked:.1e} of resistance at the points; "
-            f"there is {share:.1e}"
-        )
-    draft.said["share"] = share
-    return board
+    """The least resistance at the points, in the overview's measure, that covers the rounding of
+    the closed loop with strings that answer by z (strings.py)."""
+    errors, u = table_errors(board, through_own_springs(board, note, z))
+    # numpy's max, unlike Python's, does not pass over a number that is not one.
+    return COVER * float(np.max([error_norm(board.lags, wrong, u) for wrong in errors]))

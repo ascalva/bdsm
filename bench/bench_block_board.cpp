@@ -1,7 +1,7 @@
 // -- Benchmarks / BlockBoard: the full soundboard in blocks of 32 samples, and closing its loop ------------
 // OBJECT:    what the full board of ADR-0012 9 costs for each sample on one thread, whole and in its three
-//            parts, with signals in doubles and in floats (BM_BlockBoard); one more look at some keys within
-//            a block (BM_BlockBoardLook); how long a table of the closed loop takes to make (BM_CloseLoop).
+//            parts (BM_BlockBoard); one more look at some keys within a block (BM_BlockBoardLook); how long a
+//            table of the closed loop takes to make (BM_CloseLoop).
 // INVARIANT: one iteration is one block, one look, or one loop closed. The board has the sizes of the
 //            Steinway B's as it was computed; its numbers are made up, and the strings are two numbers for
 //            each row, not strings.
@@ -12,8 +12,8 @@
 //            made_loop_table.hpp (the board); bench_live_board.cpp (the live board, for comparison).
 //
 //   entry, argument              one iteration    what it times
-//   BM_BlockBoard<T>             32 samples       a block: kFar, kClosing, kEnd
-//   BM_BlockBoardLook<T>/k       one look         kAgain for the six rows of each of k keys
+//   BM_BlockBoard                32 samples       a block: kFar, kClosing, kEnd
+//   BM_BlockBoardLook/k          one look         kAgain for the six rows of each of k keys
 //   BM_CloseLoop                 one loop         LoopCloser::close
 //
 //   counter         what it says
@@ -50,16 +50,14 @@ constexpr int kBlocks = 4;                       ///< blocks of forces, taken in
 /// i as an index.
 constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
 
-/// The board of the overview with signals of type T, its loop closed with strings on every row, and forces
-/// that keep it moving.
-template <class T>
+/// The board of the overview, its loop closed with strings on every row, and forces that keep it moving.
 struct Piano {
   bdsmtest::MadeLoop made{bdsmtest::MadeLoop::grand()};  ///< the numbers
   std::unique_ptr<bdsm::HeapArena> memory;               ///< room for all below
   bdsm::BoardRows rows;                                  ///< who reads what
   bdsm::LoopCloser closer;                               ///< makes the loop
   bdsm::ClosedLoop loop;                                 ///< the loop
-  bdsm::BlockBoard<T> board;                             ///< the board
+  bdsm::BlockBoard board;                                ///< the board
   std::vector<double> z;                                 ///< [row][lag]: how the strings answer
   std::vector<double> pulls;                             ///< [block][row][sample]: tones, one a row
   bool ready = false;                                    ///< whether all of it was built
@@ -70,7 +68,7 @@ struct Piano {
     if (made.status != Status::ok) return;
     const LoopTable& t = made.loop;
     memory = std::make_unique<HeapArena>(BoardRows::required_bytes(t) + LoopCloser::required_bytes(t) +
-                                         ClosedLoop::required_bytes(t) + BlockBoard<T>::required_bytes(t));
+                                         ClosedLoop::required_bytes(t) + BlockBoard::required_bytes(t));
     const int n = t.counts().rows();
     // A resistance of 12 N s/m and a spring of 4e5 N/m on every row, for a speed that changes in sample 0.
     for (int r = 0; r < n; ++r)
@@ -94,12 +92,11 @@ struct Piano {
 
 /// Blocks one after the other. The clock is read four times in each, some tens of nanoseconds in a
 /// millisecond.
-template <class T>
 void BM_BlockBoard(benchmark::State& state) {
-  using Board = bdsm::BlockBoard<T>;
+  using Board = bdsm::BlockBoard;
   using Clock = std::chrono::steady_clock;
   bdsm::DenormalGuard guard;
-  const auto piano = std::make_unique<Piano<T>>();
+  const auto piano = std::make_unique<Piano>();
   if (!piano->ready) {
     state.SkipWithError("the board did not build");
     return;
@@ -131,11 +128,10 @@ void BM_BlockBoard(benchmark::State& state) {
 }
 
 /// Looks at the rows of range(0) keys, an octave apart, each after they have pulled a little otherwise.
-template <class T>
 void BM_BlockBoardLook(benchmark::State& state) {
-  using Board = bdsm::BlockBoard<T>;
+  using Board = bdsm::BlockBoard;
   bdsm::DenormalGuard guard;
-  const auto piano = std::make_unique<Piano<T>>();
+  const auto piano = std::make_unique<Piano>();
   if (!piano->ready) {
     state.SkipWithError("the board did not build");
     return;
@@ -164,7 +160,7 @@ void BM_BlockBoardLook(benchmark::State& state) {
 
 /// One loop after the other for the same strings.
 void BM_CloseLoop(benchmark::State& state) {
-  const auto piano = std::make_unique<Piano<double>>();
+  const auto piano = std::make_unique<Piano>();
   if (!piano->ready) {
     state.SkipWithError("the board did not build");
     return;
@@ -173,10 +169,8 @@ void BM_CloseLoop(benchmark::State& state) {
     if (piano->closer.close(piano->loop, piano->z.data()) != Status::ok) state.SkipWithError("no loop");
 }
 
-BENCHMARK(BM_BlockBoard<double>)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_BlockBoard<float>)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_BlockBoardLook<double>)->Arg(1)->Arg(4)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_BlockBoardLook<float>)->Arg(1)->Arg(4)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockBoard)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockBoardLook)->Arg(1)->Arg(4)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_CloseLoop)->Unit(benchmark::kMillisecond);
 
 }  // namespace
