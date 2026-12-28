@@ -192,6 +192,46 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The first chord after a rest is in time: on the live soundboard the piano stays awake (ADR-0002, note in 3.1) — PR #142
+
+When nothing of it can be heard any longer, the piano goes to sleep, and the next note wakes it. On the live soundboard that note's buffer came late after
+most rests. Now the piano on that board stays awake.
+
+Ten blows after rests of 6 s, played live on 4 + 3 threads with the Steinway B's board and its four microphones (M2 Pro, beside other work); how many of
+the ten came late, and the longest buffer in the 0.6 s after a blow, in % of its time:
+
+| | buffers of 128 | buffers of 256 |
+| --- | --- | --- |
+| it falls asleep, as before | 7 of 10; 149 | 10 of 10; 243 |
+| asleep, but every thread busy for a tenth, or a quarter, of each buffer | 6 of 10; 116, and 5 of 10; 122 | |
+| **it stays awake** | none; 83 | none; 75 |
+| **it sleeps until the transport starts, 0.2 s before the blow** | none; 79 | none; 80 |
+| the same, 0.02 s before it | none; 91 | none; 75 |
+
+**What it does now.** The piano on the live board stays awake while the host's transport runs, and for two minutes of silence when it stands or when the host
+says nothing of one. Then it sleeps as before. When the transport starts, a piano that sleeps wakes at the end of that buffer, which it has left empty. On the
+simplified board, and in a render, nothing changes. An awake piano that is silent takes as much of the Mac as one that plays, some 60 % of each buffer on its
+seven threads, against half a percent asleep; so it does sleep in the end.
+
+**Why a wake is late.** Three things come together. The wake itself is 0.9 ms of work on the audio thread, on numbers that have left the caches. On a Mac
+that has nothing else to do the fast cores have slowed down. And macOS wakes threads that have been idle for some seconds on its four *slow* cores: in the
+first buffer after a sleep all six workers began there, two of them only when another one made room, and all moved to fast cores once they had used up the
+computation time that a real-time thread declares, which is half a buffer here: 1.3 ms at 128 samples, 2.7 ms at 256. That is why the longer buffer came
+out worse. A smaller load that keeps the threads on the fast cores meanwhile left the first of the three, too much at 128 samples.
+
+**What is left.** After more than two minutes of silence with the transport standing, one buffer may come late: the next chord's, or the one after the
+transport's start: at 256 samples by 4 to 8 ms in each of 25 such starts, at 128 in three of 25, by less than one. The remedy would be to bring the threads
+up to speed for a buffer before the piano wakes; that comes later.
+
+**How.** `Piano::linger_for(seconds)`: so long the piano goes on being stepped after the look at which it would have fallen asleep; 0 as ever, infinity for
+one that never sleeps, and that wakes in this very call if it does. Nobody hears it: it is what sleep would have left out, below -110 dBFS.
+`GrandPiano::linger_for()` hands it to the piano on the live board and to every one that takes its place; the plug-in says it anew after each buffer.
+
+**Tests** on this Mac, at 12076a12 (after it came comments and this entry): 1,678 of the core's 1,679 tests passed and one is for debug builds only; all 116
+of the plug-in's passed, and 1,718 of Python's, with 5 skipped. New are three cases in the core and one in the plug-in: the time, in a piano alone and in blocks; one
+that never sleeps, and its wake between two control ticks, with the bits of a wake by a note; through a prepare and a change of the piano; on two groups of threads,
+with the bits of one; and what the plug-in asks for, with and without a transport.
+
 ### What every string does, to look at; four more stereo outputs; and playing without the pedal (ADR-0007, note in section 6; ADR-0017) — PR #138
 
 The third part of the pull request that brings the tunings (the next entry).
@@ -233,8 +273,8 @@ Three threads for the strings lose blocks at every new pedal, whichever way, so 
 seconds to build instead of 1.5, and 104 MB instead of 71 (297 instead of 265 with the microphones).
 What one hears is the same but for rounding (5e-15 of the loudest sample). With #132 in as well, three of these runs again: none late, 88, 97 and 91 % at most.
 
-**Tests** on this Mac, on all of it together, #132 included: 1,620 of the core's 1,621 tests passed and one is for debug builds only; all 115 of the plug-in's passed,
-and 1,656 of Python's, with 5 skipped. New are 43 cases in the core, 31 in the plug-in and 2 in Python. GitHub's jobs for the plug-in now build only the plug-in and its own
+**Tests** on this Mac, on the commit that was merged (718e1a07): 1,675 of the core's 1,676 tests passed and one is for debug builds only; all 115 of the plug-in's
+passed, and 1,718 of Python's, with 5 skipped. New are 43 cases in the core, 31 in the plug-in and 2 in Python. GitHub's jobs for the plug-in now build only the plug-in and its own
 tests (`plugin_layer`): 50 of the 58 minutes that one of them compiled went into the core's tests, which it never ran, and it may take 60.
 
 ### The tunings in the plug-in, and a piano that is in tune on its soundboard (ADR-0013) — PR #138
