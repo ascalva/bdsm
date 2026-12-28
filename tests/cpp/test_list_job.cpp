@@ -177,12 +177,14 @@ Status allow(ListJob& j, int rounds, int participants) noexcept BDSM_NONBLOCKING
   return j.allow(rounds, participants);
 }
 Status work_until(ListJob& j, std::uint64_t r) noexcept BDSM_NONBLOCKING { return j.work_until(r); }
+Status see_in(ListJob& j, std::uint64_t r) noexcept BDSM_NONBLOCKING { return j.work_until_joined(r); }
 void finish(ListJob& j) noexcept BDSM_NONBLOCKING { j.finish(); }
 
 /// Some `rounds` rounds on pool `ex`, against the same alone. At every turn the caller allows up to three
 /// more of them, for a number of participants that is drawn too, and then asks for the result of one of those
-/// under way, or for the end of all, or for nothing yet. The pool's blocks begin and end anywhere in between,
-/// and at times none is open: the pool refuses the job then, and the caller has to do it.
+/// under way, or for the end of all, or for nothing yet, or sees in whom it has called. The pool's blocks
+/// begin and end anywhere in between, and at times none is open: the pool refuses the job then, and the
+/// caller has to do it.
 template <class Wait, class Pool>
 void against_alone(Pool& ex, unsigned seed, int rounds, double small = 1.0) {
   Work work(seed), twin(seed);
@@ -213,7 +215,7 @@ void against_alone(Pool& ex, unsigned seed, int rounds, double small = 1.0) {
       REQUIRE(allow(job, n, cap) == (in_block || cap == 1 ? Status::ok : Status::not_ready));
       twin.alone(n);  // meanwhile the caller has something else to do
     }
-    switch (draw(4)) {
+    switch (draw(5)) {
       case 0:
         finish(job);
         REQUIRE(job.done());
@@ -221,6 +223,9 @@ void against_alone(Pool& ex, unsigned seed, int rounds, double small = 1.0) {
         heard = work.fed;
         break;
       case 1:
+        break;
+      case 2:
+        REQUIRE(see_in(job, static_cast<std::uint64_t>(heard + draw(work.fed - heard + 1))) == Status::ok);
         break;
       default:
         heard += draw(work.fed - heard + 1);
@@ -538,6 +543,55 @@ TEST_CASE("list job: nobody goes with units that it has not reported", "[list_jo
   CHECK((w.log == "b012,01," && w.by == std::vector<int>{1, 1, 1, 0, 0}));
 }
 
+/// Waits that spin, and send every worker away as soon as it has come.
+struct Passing : bdsm::rt::SpinWait {
+  using SpinWait::SpinWait;
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& /*at*/) const noexcept {
+    return bdsm::rt::ClaimAdvice::leave;
+  }
+};
+static_assert(bdsm::rt::WaitPolicy<Passing>);
+
+// Claim: a caller that sees its workers in does units until as many have come as it has called, and leaves
+// then, in the middle of a list. If they do not all come it leaves when the round is over, and the next one
+// is there for whoever comes later. If nobody was called, or all have come, it does nothing. Method: an
+// executor without threads; the workers come while the caller is in a unit, and go at once.
+TEST_CASE("list job: the caller sees the workers in", "[list_job]") {
+  Keeper keeper;
+  Lists w;
+  w.lengths = {4, 3};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<Passing>(keeper) == Status::ok));
+  // Two are called, and come in the caller's second and third unit.
+  w.at_unit = [&] {
+    if (w.log.size() == 3) keeper.participant(1);
+    if (w.log.size() == 4) keeper.participant(2);
+  };
+  REQUIRE((job.allow(1, 3) == Status::ok && see_in(job, 1) == Status::ok));
+  CHECK(w.log == "b012");
+  CHECK((see_in(job, 1) == Status::ok && w.log == "b012"));  // they are here
+  job.finish();
+  CHECK(w.log == "b0123,012,");
+  // One of the two comes; and two rounds are allowed, of which the caller does the first.
+  w.log.clear();
+  w.at_unit = [&] {
+    if (w.log.size() == 3) keeper.participant(1);
+  };
+  REQUIRE((job.allow(2, 3) == Status::ok && see_in(job, 2) == Status::ok));
+  CHECK((w.log == "b0123,012,b" && !job.done()));
+  // Whoever comes too late for that call does not count for the next one.
+  keeper.participant(2);
+  w.log.clear(), w.at_unit = nullptr;
+  REQUIRE((job.allow(1, 2) == Status::ok && see_in(job, 3) == Status::ok));
+  CHECK(w.log == "0123,012,b");
+  // Nobody is called.
+  w.log.clear();
+  REQUIRE((job.allow(1, 1) == Status::ok && see_in(job, 5) == Status::ok));
+  CHECK(w.log.empty());
+  job.finish();
+  CHECK((w.log == "0123,012,b0123,012," && job.done()));
+}
+
 /// Waits that spin; but a worker that waits for work gives up after a thousand looks, and is to go home.
 struct HasPatience : bdsm::rt::SpinWait {
   using SpinWait::SpinWait;
@@ -789,6 +843,7 @@ TEST_CASE("list job: what it refuses", "[list_job]") {
   ListJob j;
   CHECK((j.allow(1, 1) == Status::not_ready && j.bind<bdsm::rt::SpinWait>(keeper) == Status::not_ready));
   CHECK((j.work_until(0) == Status::ok && j.work_until(1) == Status::invalid_argument));
+  CHECK((j.work_until_joined(0) == Status::ok && j.work_until_joined(1) == Status::invalid_argument));
   j.finish(), j.unbind();  // nothing is under way: nothing
   REQUIRE((j.init(work.spec(4)) == Status::ok && j.ready() && j.done()));
   REQUIRE(j.bind<bdsm::rt::SpinWait>(keeper) == Status::ok);

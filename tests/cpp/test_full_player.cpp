@@ -15,6 +15,8 @@
 //   sound read before it is there; a delay that nobody needs
 //   a delay that is too short for ears that hear at once; a call   "how late, and how long a call waits"
 //   that waits for more blocks than it has to
+//   a call that leaves before a worker has come, and all its       "small buffers, and nobody comes"
+//   work to the next one
 //   a change that acts before a note that was sent ahead of it,    "changes between two notes"
 //   or behind the next one
 //   an "all sound off" that reaches back into sound that some      "all sound off"
@@ -45,7 +47,9 @@
 #include "bdsm/control/control_layer.hpp"
 #include "bdsm/junctions/loop_contract.hpp"
 #include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
 #include "bdsm/rt/list_job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "full_piano_rig.hpp"
 #include "mic_filters_fixture.hpp"
@@ -202,6 +206,7 @@ struct Host {
   Ears& ears;
   Score score;
   FullPlayer<Board, Ears> player;
+  bool ahead = false;  ///< a buffer's messages come in a call before it, which is for no samples
   std::array<std::vector<double>, 2> sound, knocks;  ///< [microphone][sample]: all that it got
 
   Host(Ears& e, Score s, const FullPlayerPlan& plan = {.piano = small().plan()})
@@ -213,6 +218,7 @@ struct Host {
     int refused = 0;
     for (const TimedMidi& m : score.in(player.time(), n)) refused += !player.send(m);
     if (refused > 0) FAIL("no place for " << refused << " messages");
+    if (ahead) player.play(0, participants);
     for (int left = n; left > 0;) {
       const int part = std::min(left, player.kMostSamples);
       player.play(part, participants);
@@ -240,6 +246,21 @@ struct Host {
   }
 };
 
+/// An executor whose workers never come.
+struct Deserted final : bdsm::rt::Executor {
+  int calls = 0;  ///< how many jobs it was given
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return 4; }
+  [[nodiscard]] Status begin_block(std::uint64_t, int) noexcept BDSM_NONBLOCKING override {
+    return Status::ok;
+  }
+  void end_block() noexcept BDSM_NONBLOCKING override {}
+  [[nodiscard]] Status run(const bdsm::rt::Job& /*j*/, int) noexcept BDSM_NONBLOCKING override {
+    ++calls;
+    return Status::ok;
+  }
+  void quiesce() noexcept override {}
+};
+
 /// Buffers as no host has them.
 std::vector<int> any_buffers(unsigned seed) {
   std::mt19937 g(seed);
@@ -254,6 +275,7 @@ std::vector<int> any_buffers(unsigned seed) {
 
 // Claim: whatever buffers a host asks for, it hears the piano as the microphones do, to the last bit and
 // without any delay; the case likewise, and as much later as it is given room to be behind with its work.
+// That holds too if the messages come in calls for no samples.
 // Method: the forces of the piano without a player, through filters that are fed by hand.
 TEST_CASE("full player: any buffers, and the microphones without a delay", "[full_player]") {
   const Score score = a_short_piece();
@@ -274,6 +296,13 @@ TEST_CASE("full player: any buffers, and the microphones without a delay", "[ful
     CHECK((host.knocks == plain.knocks));
     CHECK(host.player.lost() == 0);
   }
+  // A host may call for no samples, to bring messages alone.
+  Microphones others;
+  Host<LoopMicrophones> empty_calls(others.ears, score);
+  empty_calls.ahead = true;
+  empty_calls.play_to(kSamples, any_buffers(5));
+  CHECK((empty_calls.sound == want && empty_calls.knocks == plain.knocks));
+
   Microphones mics;
   FullPlayerPlan with_room{.piano = small().plan()};
   with_room.piano.case_spare = 48;
@@ -333,6 +362,30 @@ TEST_CASE("full player: how late, and how long a call waits", "[full_player]") {
   Microphones mics;
   for (const int n : {64, 100, 128}) CHECK(left(mics.ears, 0, n, 2) == kB);
   CHECK(left(mics.ears, 0, 128, 1) == 0);
+}
+
+// Claim: a call that has its sound ready stays for the workers whom it has called. If none of them comes it
+// does the first of its new blocks itself, so that no call ever has the new blocks of two to do. Method: an
+// executor whose workers never come. The case's sound is made in the middle of a block's work, and says how
+// far that is.
+TEST_CASE("full player: small buffers, and nobody comes", "[full_player]") {
+  for (const int n : {32, 64, 100}) {
+    CAPTURE(n);
+    Microphones mics;
+    Deserted nobody;
+    Host<LoopMicrophones> host(mics.ears, a_short_piece(), {.piano = small().plan(), .max_participants = 4});
+    REQUIRE(host.player.bind<bdsm::rt::SpinWait>(nobody) == Status::ok);
+    std::int64_t missing = 0;  // the most samples of a call's first new block that were not made in it
+    for (int i = 0; i < 100; ++i) {
+      const std::int64_t before = host.player.time() / kB;
+      host.buffer(n, 4);
+      const std::int64_t first = std::min(before + 1, host.player.time() / kB);  // this one, or the last
+      missing = std::max(missing, first * kB - host.player.knocks().time());
+    }
+    CHECK(nobody.calls > 0);
+    CHECK(missing == 0);
+    host.player.unbind();
+  }
 }
 
 // ===========================================================================================================
@@ -500,8 +553,8 @@ TEST_CASE("full player: all sound off", "[full_player]") {
 // ===========================================================================================================
 
 // Claim: with threads that come and go the host hears the same bits, while the last blocks of each call
-// are still under way when it reads. So it does after a reset in the middle of it all. Method: against
-// one thread.
+// are still under way when it reads. So it does after a reset in the middle of it all, and if its calls
+// for messages alone fall among the threads' work. Method: against one thread.
 TEST_CASE("full player: on several threads", "[full_player][tsan]") {
   const Score score = with_a_silence();
   const int samples = bdsmtest::pool::kTsan ? 220 * kB : kSamples;
@@ -538,6 +591,7 @@ TEST_CASE("full player: on several threads", "[full_player][tsan]") {
   for (std::vector<double>* x : {&many.sound[0], &many.sound[1], &many.knocks[0], &many.knocks[1]})
     x->clear();
   constexpr int kMore = 100 * kB;
+  many.ahead = true;  // and the messages in calls for no samples, from here on
   play_to(kMore);
   for (std::size_t j = 0; j < 2; ++j) {
     CHECK(apart(many.sound[j], std::span(one.sound[j]).first(kMore)) == 0.0);

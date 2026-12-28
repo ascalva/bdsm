@@ -17,7 +17,8 @@
 //            under seeded delays, stops, absences and stragglers, with spinning and with parking waits, also
 //            under ThreadSanitizer; small jobs in every order of their steps in which the turn is taken up to
 //            3, 5 or 7 times from a thread that could go on; the floating-point control; how long a worker
-//            stays, and that it goes when it is sent home; who waits where; the refusals); static:
+//            stays, and that it goes when it is sent home; until when the caller sees the workers in; who
+//            waits where; the refusals); static:
 //            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ahead_job.hpp (its elder sister, whose pieces are fixed when the job is built); job.hpp (the
 //            engine's jobs sample by sample); ADR-0003 5.2 to 5.4 (the rules that these protocols follow);
@@ -63,6 +64,13 @@
 // It may allow several rounds at once (a host's buffer of 128 samples is four blocks of 32). A round that has
 // ended is followed by the next one, if that is allowed, on the same thread and without a pause.
 //
+// Seeing the workers in. The caller may find that all it needs is there already, and leave at once. But a
+// pool lets a worker in only while the caller's block of it is open, and one that has slept takes 10 to 50 us
+// to come (pools/block_pool.hpp). If the caller closes the block before that, nobody comes at all, and the
+// rounds that it has allowed wait for the next buffer, which then has the work of two. So a caller that
+// leaves early does better to stay a little (work_until_joined()): it does units, until all are there whom
+// it has called, or one round is over. Who has not come by then will not come.
+//
 // Rest. When a round has ended and no other is allowed, the job rests. Whoever ended the round puts down a
 // token (`rest`) and goes. To begin the next round is to take the token, which only one thread can. The
 // caller takes it when it has allowed a round. But the two may meet: the caller looks for the token just
@@ -87,6 +95,7 @@
 //   rest      the token: nobody will begin a round     who puts it down or takes it  the same
 //   done      how many rounds are done to their end    who ends a round              everybody
 //   result    the last round whose result is there     who is between two lists      the caller
+//   came      how many times a worker has come         every worker, as it comes     the caller
 //
 // Why it is safe:
 // - What stands before a list reaches its units by the word `open`: to open a list releases, to add to the
@@ -198,8 +207,9 @@ class ListJob {
              spec.max_participants >= 1 && spec.max_participants <= kMaxParticipants;
     if (!ready_) return Status::invalid_argument;
     spec_ = spec;
-    for (Rounds* const count : {&allowed_, &done_, &result_})
+    for (Rounds* const count : {&allowed_, &done_, &result_, &came_})
       count->rounds.store(0, std::memory_order_relaxed);
+    called_ = 0;
     return Status::ok;
   }
   /// The rounds from now on go to ex's workers too; Wait is ex's wait policy. What is under way is finished
@@ -255,7 +265,9 @@ class ListJob {
     // The round begins before the workers are called: an executor may be one that comes back only when its
     // workers have left, such as a host's own pool, and they would wait for the round for ever.
     caller_part_(*this, Until::begun, 0);
+    called_ = came_.rounds.load(std::memory_order_relaxed);
     if (executor_ == nullptr || participants == 1) return Status::ok;
+    called_ += static_cast<std::uint64_t>(participants - 1);
     return executor_->run(Job{enter_, this, JobKind::ahead, fp_control_}, participants);
   }
   /// Round r's result is needed (the first round is number 1): the caller works with the others until it is
@@ -263,6 +275,14 @@ class ListJob {
   Status work_until(std::uint64_t r) noexcept BDSM_NONBLOCKING {
     if (r > allowed()) return Status::invalid_argument;
     if (!has_result(r)) caller_part_(*this, Until::result, r);
+    return Status::ok;
+  }
+  /// The caller works with the others until as many have come as the last allow() has called, or until round
+  /// r is done to its end if that is sooner (the overview, "Seeing the workers in"). Nothing if nobody was
+  /// called. invalid_argument for a round that has not been allowed.
+  Status work_until_joined(std::uint64_t r) noexcept BDSM_NONBLOCKING {
+    if (r > allowed()) return Status::invalid_argument;
+    if (!all_have_come() && !is_done(r)) caller_part_(*this, Until::joined, r);
     return Status::ok;
   }
   /// The caller works with the others until every allowed round is done to its end. Then nothing is under
@@ -290,7 +310,7 @@ class ListJob {
   struct alignas(kSharingGranule) Units {
     std::atomic<std::uint64_t> units{0};
   };
-  /// The words `allowed`, `done` and `result`, which only grow.
+  /// The words `allowed`, `done`, `result` and `came`, which only grow.
   struct alignas(kSharingGranule) Rounds {
     std::atomic<std::uint64_t> rounds{0};
   };
@@ -302,6 +322,11 @@ class ListJob {
   /// Round r is done to its end, and with it all before it.
   [[nodiscard]] bool is_done(std::uint64_t r) const noexcept BDSM_NONBLOCKING {
     return done_.rounds.load(std::memory_order_acquire) >= r;
+  }
+  /// As many workers have come since the last allow() as it has called. For the caller. Relaxed: nothing but
+  /// the caller's own leaving hangs on it.
+  [[nodiscard]] bool all_have_come() const noexcept BDSM_NONBLOCKING {
+    return came_.rounds.load(std::memory_order_relaxed) >= called_;
   }
 
   // -- The open list ----------------------------------------------------------------------------------------
@@ -498,6 +523,7 @@ class ListJob {
       j.caller_ = call;
       return;
     }
+    j.came_.rounds.fetch_add(1, std::memory_order_relaxed);
     const std::uint64_t last = j.allowed();
     Participant<Wait>(j, call).work([&j, last]() noexcept { return j.is_done(last); });
   }
@@ -505,6 +531,7 @@ class ListJob {
   enum class Until : std::uint8_t {
     begun,   ///< that the round which it has just allowed begins
     result,  ///< a round's result
+    joined,  ///< the workers whom it has called, or a round's end
     done,    ///< a round's end
   };
   /// The caller's part, under the bound executor's policy, until that is so (of round r).
@@ -516,6 +543,8 @@ class ListJob {
         return me.begin();
       case Until::result:
         return me.work([&j, r]() noexcept { return j.has_result(r); });
+      case Until::joined:
+        return me.work([&j, r]() noexcept { return j.all_have_come() || j.is_done(r); });
       case Until::done:
         return me.work([&j, r]() noexcept { return j.is_done(r); });
     }
@@ -538,10 +567,12 @@ class ListJob {
   Token rest_;         ///< who begins the next round, when the job rests
   Rounds done_;        ///< how many are done to their end
   Rounds result_;      ///< the last one whose result is there
+  Rounds came_;        ///< how many times a worker has come
   Progress progress_;  ///< what parked waiters sleep on
 
   // The caller's own, on a granule that no worker reads, because it changes with every allow().
   alignas(kSharingGranule) JobCall caller_;  ///< what the executor handed participant 0, for its waits
+  std::uint64_t called_ = 0;                 ///< where `came` stands when all have come whom it has called
 };
 
 }  // namespace bdsm::rt
