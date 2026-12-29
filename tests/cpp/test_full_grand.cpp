@@ -19,12 +19,15 @@
 //   not hear of it
 //   sound or a parameter that hangs on the host's buffers       "the same bits whatever the blocks"
 //   the audio thread and a worker at the same place             "... whatever the threads"
+//   a buffer in pieces, for each of which the audio thread      "a buffer is played at once"
+//   waits until the workers have come over
 //   a parameter that overtakes a note, or the other way round   "a parameter that moves"
 //   a player who turns the dampers and never hears it           "dampers and felt are built in"
 //   threads that are called for silence; a chord after a        "asleep it wakes nobody"
 //   rest, and one thread alone to play it
 //   a picture that shows nothing, or that can be heard          "what each partial holds"
 //   a click or a wrong first sample when another piano comes    "another piano while it plays"
+//   a key that both pianos strike                               "a change in the middle of a buffer"
 //   a key that stays down for ever, for its release was lost    "one that is left in the middle of a
 //                                                               block", "more messages than there is room
 //                                                               for"
@@ -37,12 +40,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <random>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -64,6 +69,7 @@
 #include "bdsm/junctions/loop_board.hpp"
 #include "bdsm/junctions/loop_string.hpp"
 #include "bdsm/junctions/loop_strings.hpp"
+#include "bdsm/pools/escape.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/executor.hpp"
 #include "bdsm/rt/job.hpp"
@@ -183,9 +189,12 @@ class ByHand : public MicsByHand {
   Player player_;               ///< the piano. The last one, since it uses all the others
 };
 
-/// An executor without workers. It writes down for how many threads the last block was opened.
+/// An executor without workers. It writes down for how many threads the last block was opened, and how often
+/// work was offered.
 struct NoWorkers final : bdsm::rt::Executor {
-  int opened = 0;  ///< of the last block
+  int opened = 0;                    ///< of the last block
+  int offers = 0;                    ///< since this was set to 0
+  std::function<void()> at_offer{};  ///< if there is one: called at the next offer, once
   /// As many as the full piano can use.
   [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override {
     return FullGrand::kMostThreads;
@@ -199,6 +208,10 @@ struct NoWorkers final : bdsm::rt::Executor {
   void end_block() noexcept BDSM_NONBLOCKING override {}
   /// Nobody comes, so the caller does the work.
   [[nodiscard]] Status run(const bdsm::rt::Job& /*j*/, int) noexcept BDSM_NONBLOCKING override {
+    ++offers;
+    BDSM_POOLS_ESCAPE_BEGIN  // what a test wants to happen just here
+        if (at_offer) std::exchange(at_offer, nullptr)();
+    BDSM_POOLS_ESCAPE_END
     return Status::ok;
   }
   /// Nobody is there.
@@ -326,8 +339,9 @@ std::vector<Timed> turned_performance() {
 }
 
 // Claim: the samples do not depend on the host's blocks: the piano's own blocks of 32 begin where its samples
-// have all come, and everything that is turned is taken at its sample. Method: turned_performance() in blocks
-// of 512, 100, 7 and lengths by chance, on the main output and the pairs' own.
+// have all come, and everything that is turned is taken at its sample, also where the piano plays many
+// samples at once. Method: turned_performance() in blocks of 512, 2048, 100, 7 and lengths by chance, on the
+// main output and the pairs' own.
 TEST_CASE("full grand: the same bits whatever the blocks", "[grand_piano][full][identity]") {
   const std::vector<Timed> score = turned_performance();
   const auto in_blocks = [&](auto&& length) {
@@ -339,6 +353,7 @@ TEST_CASE("full grand: the same bits whatever the blocks", "[grand_piano][full][
     check_same(got.main, ref.main), check_same(got.own[0], ref.own[0]), check_same(got.own[1], ref.own[1]);
   };
   std::mt19937 rng(3);
+  check(in_blocks([] { return 2048; }));
   check(in_blocks([] { return 100; }));
   check(in_blocks([] { return 7; }));
   check(in_blocks([&] { return static_cast<int>(rng() % 300); }));
@@ -394,6 +409,38 @@ TEST_CASE("full grand: the same bits whatever the threads", "[grand_piano][full]
   const Stereo alone = roused(*on_full(), [] {});
   CHECK(loudest(alone) > 1e-3);
   check_same(woken, alone);
+}
+
+// Claim: the piano plays as much of a host's buffer at once as holds nothing but messages. So its threads are
+// called once, and the audio thread never waits in between until they have come over. A level of the mix cuts
+// the buffer in two; what the piano or its microphones' filters go by also cuts it at the tick behind that.
+// More than play_ahead() takes goes in several pieces. Method: how often work is offered to an executor, in
+// buffers that begin on a tick and in others.
+TEST_CASE("full grand: a buffer is played at once", "[grand_piano][full]") {
+  NoWorkers nobody;
+  const std::unique_ptr<GrandPiano> grand = on_full();
+  REQUIRE(grand->prepare(kFs, 2048, &nobody) == Status::ok);
+  REQUIRE(grand->bind_executor<bdsm::rt::SpinWait>(nobody) == Status::ok);
+  REQUIRE(grand->microphones()->settle() == Status::ok);
+  grand->set_participants(FullGrand::kMostThreads);
+  std::vector<float> l(2048), r(2048);
+  const auto offers = [&](int n) {
+    nobody.offers = 0;
+    grand->process(l.data(), r.data(), n);
+    return nobody.offers;
+  };
+  push(*grand, {0x90, 60, 80}, 3), push(*grand, {0x90, 36, 60}, 77), push(*grand, {0x80, 60, 64}, 200);
+  CHECK(offers(256) == 1);
+  REQUIRE(grand->set_param(pp::output_gain_db, -3.0F, 100));
+  CHECK(offers(256) == 2);  // as far as 100, and the rest
+  REQUIRE(grand->set_param(pp::touch_gamma, 1.5F, 100));
+  CHECK(offers(256) == 3);  // as far as 100, as far as 128, and the rest
+  REQUIRE(grand->set_param(pp::mic_a1_trim_ms, 1.0F, 0));
+  CHECK(offers(256) == 1);
+  CHECK((offers(2048) == 4 && offers(100) == 1 && offers(100) == 1));
+  CHECK(grand->sample_time() == 4 * 256 + 2048 + 200);
+  CHECK(grand->full_piano()->sample_time() == 4 * 256 + 2048 + 200);
+  REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // the executor goes before the instrument
 }
 
 // Claim: a parameter acts from its sample on, on the notes behind it and on none before, also if all three
@@ -579,6 +626,50 @@ TEST_CASE("full grand: another piano while it plays", "[grand_piano][full][chang
   CAPTURE(by_chance);
   change_and_compare([](const bdsm::PianoTuning* tuning) { return in_tuning(tuning); },
                      [&] { return by_chance ? 1 + static_cast<int>(rng() % 300) : 100; });
+}
+
+// Claim: a change that is asked for while the piano plays a buffer at once begins when that buffer is out, as
+// if it had been asked for behind it; and a key that has gone down in the buffer is not struck a second time
+// on the new piano. Method: a front end that asks at the moment when the buffer's messages have been sent and
+// the threads are called, and one that asks after the buffer: the same bits.
+TEST_CASE("full grand: a change in the middle of a buffer", "[grand_piano][full][change]") {
+  const bdsm::PianoTuning low = bdsmtest::grand_change::meantone(415.0);
+  const auto played = [&](bool within) {
+    NoWorkers nobody;
+    const std::unique_ptr<GrandPiano> grand = on_full();
+    REQUIRE(grand->prepare(kFs, 512, &nobody) == Status::ok);
+    REQUIRE(grand->bind_executor<bdsm::rt::SpinWait>(nobody) == Status::ok);
+    REQUIRE(grand->microphones()->settle() == Status::ok);
+    grand->set_participants(FullGrand::kMostThreads);
+    GrandPiano::Made made;
+    REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+    Stereo out;
+    std::array<float, 512> l{}, r{};
+    const auto run = [&](int buffers) {
+      for (int b = 0; b < buffers; ++b) {
+        grand->process(l.data(), r.data(), 512);
+        out.l.insert(out.l.end(), l.begin(), l.end()), out.r.insert(out.r.end(), r.begin(), r.end());
+      }
+    };
+    push(*grand, {0x90, 36, 90}, 10);
+    run(1);
+    Status asked = Status::not_ready;
+    if (within) nobody.at_offer = [&] { asked = grand->ask_for(made); };
+    push(*grand, {0x90, 60, 100}, 300);
+    run(1);
+    if (!within) asked = grand->ask_for(made);
+    REQUIRE((asked == Status::ok && !grand->has_left()));
+    int waited = 0;
+    while (!grand->has_left() && waited < 10) run(1), ++waited;
+    CHECK(waited == 3);  // the fade's 1,440 samples, and the tick behind them
+    REQUIRE(grand->change(made) == Status::ok);
+    made.drop();
+    push(*grand, {0x90, 100, 90}, 5);
+    run(4);
+    REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // the executor goes before the instrument
+    return out;
+  };
+  check_same(played(true), played(false));
 }
 
 // Claim: a front end's thread may change the piano while a pool's threads play it and another thread makes

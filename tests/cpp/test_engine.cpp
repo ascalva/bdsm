@@ -24,6 +24,7 @@
 #include <memory>
 #include <random>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -541,6 +542,95 @@ TEST_CASE("B24 offsets past the block end and empty blocks", "[engine][B24]") {
   p->process(l.data(), r.data(), -3);
   CHECK(p->calls() == std::vector<Call>{midi_call(65, 60)});
   CHECK(p->sample_time() == 65);
+}
+
+/// An instrument that asks in every render() for how long only messages come, and writes down what it is
+/// told.
+class Scout final : public Engine {
+ public:
+  /// A message on the way.
+  struct Heard {
+    int at = 0;    ///< its sample in the block
+    int data = 0;  ///< its second byte
+    bool operator==(const Heard&) const = default;
+  };
+  /// What it was told in one sub-block.
+  struct Look {
+    int at = 0, n = 0;                ///< the sub-block's first sample in the block, and its length
+    int way = 0;                      ///< only_messages_for(most)
+    int count = 0;                    ///< how many messages there are on the way,
+    std::array<Heard, 64> message{};  ///< and which
+    bool in_block = true;             ///< each one's own offset is the one in the block
+  };
+
+  Scout() noexcept : Engine(Probe::kTable) {}
+  int most = 1;                  ///< how far it wants to go
+  int looks = 0;                 ///< the sub-blocks since this was set to 0,
+  std::array<Look, 256> look{};  ///< and each one's answers
+
+ private:
+  bdsm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override { return bdsm::Status::ok; }
+  void on_reset() noexcept BDSM_NONBLOCKING override {}
+  void on_midi(const MidiMessage& /*m*/) noexcept BDSM_NONBLOCKING override {}
+  void on_param(int /*index*/, float /*value*/) noexcept BDSM_NONBLOCKING override {}
+  void render(const float* /*in_l*/, const float* /*in_r*/, float* out_l, float* out_r,
+              int n) noexcept BDSM_NONBLOCKING override {
+    std::fill_n(out_l, n, 0.0F), std::fill_n(out_r, n, 0.0F);
+    Look& now = look[static_cast<std::size_t>(looks)];
+    const int at = looks == 0 ? 0
+                              : look[static_cast<std::size_t>(looks - 1)].at +
+                                    look[static_cast<std::size_t>(looks - 1)].n;
+    now = {.at = at, .n = n, .way = only_messages_for(most)};
+    messages_within(now.way, [&now](const MidiMessage& m, int offset) noexcept BDSM_NONBLOCKING {
+      now.in_block = now.in_block && std::cmp_equal(m.offset, now.at + offset);
+      now.message[static_cast<std::size_t>(now.count++)] = {now.at + offset, m.bytes[1]};
+    });
+    ++looks;
+  }
+};
+
+// Claim: in every sub-block an instrument can hear for how long nothing but messages comes, and each message
+// on that way once, in order, with its sample. The way ends at the first parameter that changes, at the end
+// of the block, or where the instrument wants no more; what comes just there is not on it. Method: blocks
+// with up to twelve events at samples by chance, some of them behind the end; every answer against the list.
+TEST_CASE("B24 looking ahead: as far as only messages come", "[engine][B24]") {
+  std::mt19937 rng(41);
+  const auto up_to = [&rng](int most) { return static_cast<int>(rng() % static_cast<unsigned>(most + 1)); };
+  const auto e = std::make_unique<Scout>();
+  REQUIRE(e->prepare(48000.0, 700) == bdsm::Status::ok);
+  int cut = 0, met = 0;  // ways that a parameter ended, and messages on ways
+  for (int round = 0; round < 400; ++round) {
+    const int n = 1 + up_to(699);
+    e->most = 1 + up_to(599), e->looks = 0;
+    std::vector<Scout::Heard> coming(static_cast<std::size_t>(up_to(12)));  // data -1: a parameter
+    for (std::size_t i = 0; i < coming.size(); ++i) {
+      coming[i] = {up_to(n + 40), up_to(3) == 0 ? -1 : static_cast<int>(i)};
+      const std::array<std::uint8_t, 3> key{0x90, static_cast<std::uint8_t>(i), 1};
+      REQUIRE((coming[i].data < 0 ? e->set_param(0, 0.5F, coming[i].at)
+                                  : e->push_midi(key.data(), 3, coming[i].at)));
+    }
+    std::stable_sort(coming.begin(), coming.end(),
+                     [](const Scout::Heard& a, const Scout::Heard& b) { return a.at < b.at; });
+    e->process(nullptr, nullptr, n);
+    int at = 0;
+    for (int k = 0; k < e->looks; ++k) {
+      const Scout::Look& look = e->look[static_cast<std::size_t>(k)];
+      CAPTURE(round, n, e->most, at);
+      REQUIRE(look.at == at);
+      int way = std::min(n - at, e->most);
+      for (const Scout::Heard& c : coming)
+        if (c.data < 0 && c.at > at && c.at < at + way) way = c.at - at, ++cut;
+      std::vector<Scout::Heard> want;
+      for (const Scout::Heard& c : coming)
+        if (c.data >= 0 && c.at > at && c.at < at + way) want.push_back(c);
+      CHECK(look.way == way);
+      CHECK(std::vector(look.message.begin(), look.message.begin() + look.count) == want);
+      CHECK(look.in_block);
+      met += look.count, at += look.n;
+    }
+    REQUIRE(at == n);
+  }
+  CHECK((cut > 500 && met > 500));
 }
 
 TEST_CASE("Engine parameters: by index or ID, queued with MIDI, replayed by prepare, kept by reset",

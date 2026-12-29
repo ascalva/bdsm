@@ -103,7 +103,7 @@ Status FullGrand::init(const PianoSpec& spec, const PianoStringTable& strings, c
   touch_ = taken_touch_ = spec_.control.params;
   pedal_ = taken_pedal_ = LiftCurve{};
   told_.fill(kNothingYet);
-  bound_ = behind_ = false, participants_ = 1, linger_s_ = 0.0;
+  bound_ = behind_ = false, participants_ = 1, ahead_ = 0, linger_s_ = 0.0;
   ready_ = true;
   return Status::ok;
 }
@@ -135,24 +135,34 @@ void FullGrand::reset() noexcept BDSM_NONBLOCKING {
   finish();
   take_back([](const TimedMidi& /*message*/) noexcept BDSM_NONBLOCKING {});
   player_.reset();
-  behind_ = false;
+  behind_ = false, ahead_ = 0;
 }
 
-/// The messages into the ring; then, if there are samples, the blocks that are full now, and what the case
-/// brings in these samples. The board's sound is the ears' to give.
+/// The blocks that are full now begin, and their sound is there when it returns.
+void FullGrand::play_ahead(int samples) noexcept BDSM_NONBLOCKING {
+  if (!ready_ || ahead_ > 0) return;
+  if (behind_) make_up();
+  (void)player_.linger_for(linger_s_);  // costs nothing if it is as it was
+  ahead_ = std::clamp(samples, 0, kFarthest);
+  player_.play(ahead_, participants_);
+}
+
+/// The messages into the ring; then, if there are samples, their blocks, and what the case brings in them.
+/// The board's sound is the ears' to give. In the middle of a way that has been played at once only the case
+/// is left to do.
 void FullGrand::process(const TimedMidi* messages, int count, std::nullptr_t /*left*/,
                         std::nullptr_t /*right*/, int n,
                         const PianoTelemetry* record) noexcept BDSM_NONBLOCKING {
   if (!ready_) return;
-  for (int i = 0; i < count; ++i) send(messages[i]);
+  if (ahead_ == 0) {
+    for (int i = 0; i < count; ++i) send(messages[i]);
+    if (n > 0) play_ahead(n);
+  }
   if (n <= 0) return;
-  if (behind_) make_up();
-  (void)player_.linger_for(linger_s_);  // costs nothing if it is as it was
-  player_.play(n, participants_);
+  ahead_ -= std::min(n, ahead_);
   if (record == nullptr) return;
   for (int j = 0; j < CaseAhead::kChannels; ++j) {
-    if (record->case_noise[j] != nullptr)
-      player_.knocks().sound(j, player_.heard() - n, n, record->case_noise[j]);
+    if (record->case_noise[j] != nullptr) player_.knocks().sound(j, heard() - n, n, record->case_noise[j]);
     for (double* const none : {record->board[j], record->fdn[j]})
       if (none != nullptr) std::fill_n(none, n, 0.0);
   }

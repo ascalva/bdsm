@@ -65,6 +65,14 @@ TimedMidi controller(int channel, int number, int value) noexcept BDSM_NONBLOCKI
   return m;
 }
 
+/// The engine's message as a piano takes it, for the present sample.
+TimedMidi for_the_piano(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
+  TimedMidi now;
+  now.size = m.size;
+  for (std::size_t i = 0; i < m.bytes.size(); ++i) now.bytes[i] = m.bytes[i];
+  return now;
+}
+
 }  // namespace
 
 // ===========================================================================================================
@@ -398,9 +406,8 @@ void GrandPiano::on_reset() noexcept BDSM_NONBLOCKING {
 
 /// A call of process() with the message and without samples.
 void GrandPiano::on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
-  TimedMidi now;
-  now.size = m.size;
-  for (std::size_t i = 0; i < m.bytes.size(); ++i) now.bytes[i] = m.bytes[i];
+  const TimedMidi now = for_the_piano(m);
+  if (plays_ahead()) return;  // it was sent with the samples it falls into, also if a change has come since
   if (change_.waits()) return change_.keep(now);
   // No samples: it acts at the piano's present one.
   with_piano([&](auto& piano) { piano.process(&now, 1, nullptr, nullptr, 0); });
@@ -438,6 +445,7 @@ void GrandPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
 /// them. (One on the full board has two of the ten built in, and lets them pass.)
 void GrandPiano::give(int index, float value) noexcept BDSM_NONBLOCKING {
   const double v = decimal(value);
+  turned_ = true;
   switch (index) {
     // How velocities become speeds and times, and what the sostenuto catches: one set of numbers, given
     // whole.
@@ -575,13 +583,15 @@ void GrandPiano::on_control_tick() noexcept BDSM_NONBLOCKING {
     take_up();
   } else if (change_.fading()) {
     if (change_.faded()) return leave();
-  } else if (change_.asked()) {
-    // A piano that sleeps has nothing to fade, once its microphones have rung out.
+  } else if (change_.asked() && !plays_ahead()) {
+    // Not before: the messages up to there are this piano's. A piano that sleeps has nothing to fade, once
+    // its microphones have rung out.
     const bool asleep = with_piano([](const auto& piano) { return piano.asleep(); });
     if (asleep && (mics_ == nullptr || !mics_->awake())) return leave();
     change_.begin_fade();
   }
   if (mics_ != nullptr) mics_->tick();
+  turned_ = false;
 }
 
 /// The pedals first, as the messages that bring another piano there. The sostenuto goes before the others: it
@@ -642,6 +652,21 @@ void GrandPiano::take_up() noexcept BDSM_NONBLOCKING {
   change_.forget();
 }
 
+/// Only while nothing else is to happen on the way. A parameter that has changed since the last tick may have
+/// something to tell the microphones' filters at the next one; and while another piano is to come, the
+/// messages may be for that one. Otherwise it goes as far as only messages come, and if that is too far, to a
+/// tick: there the sub-blocks end too.
+void GrandPiano::play_at_once() noexcept BDSM_NONBLOCKING {
+  FullGrand& piano = *piano_.full;
+  if (piano.ahead() > 0 || turned_ || change_.waits()) return;
+  const auto past = static_cast<int>(sample_time() % static_cast<std::uint64_t>(kControlPeriod));
+  const int way = only_messages_for(FullGrand::kFarthest - past);
+  messages_within(way, [&piano](const MidiMessage& m, int offset) noexcept BDSM_NONBLOCKING {
+    piano.send_ahead(for_the_piano(m), offset);
+  });
+  piano.play_ahead(way);
+}
+
 /// The piano writes its parts into stems_ and nothing to the outputs; the last sum is mix()'s. Where there is
 /// no piano the parts are silent, and only the levels and the sidechain go on.
 void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, float* out_r,
@@ -657,6 +682,7 @@ void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, floa
   // The block's own numbers of threads, one if an executor refused the block. (Without an executor the piano
   // refuses the number, and steps on this thread as it would anyway.)
   with_piano([&](auto& piano) { (void)piano.set_job_participants(block_participants()); });
+  if (piano_.full != nullptr) play_at_once();
   if (piano_.live != nullptr) piano_.live->set_board_participants(block_participants_ahead());
   if (mics_ != nullptr) {
     if (new_block_) mics_->begin_block(block_participants_ahead());

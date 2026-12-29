@@ -237,7 +237,8 @@
 //     but with the new tuning
 //   make(): 0.8 to 2 s; the piano is then at
 //     rest in its blocks
-//   ask_for() the change                          at its next control tick the sound begins to fade
+//   ask_for() the change                          at its next control tick the sound begins to fade (on the
+//                                                 full board once all is out that it has played at once)
 //   waits until has_left()                        30 ms later it leaves the piano, and plays silence
 //   change(): microphones and workers let go of
 //     the old piano; the new one gets the
@@ -647,6 +648,14 @@ class GrandPiano final : public Engine {
   /// It plays the new one, which hears what has waited for it.
   void take_up() noexcept BDSM_NONBLOCKING;
 
+  /// The full piano has played samples that are still to be handed out, and had the messages that fall into
+  /// them (full_grand.hpp, "At once").
+  [[nodiscard]] bool plays_ahead() const noexcept BDSM_NONBLOCKING {
+    return !change_.gone() && piano_.full != nullptr && piano_.full->ahead() > 0;
+  }
+  /// In render(), on the full board: it plays at once as much of the host's buffer as it may.
+  void play_at_once() noexcept BDSM_NONBLOCKING;
+
   /// The level that a parameter sets; null: it sets none.
   Level* level_of(int index) noexcept BDSM_NONBLOCKING;
   /// Every level at its target, without a glide.
@@ -681,6 +690,7 @@ class GrandPiano final : public Engine {
   Order next_;                ///< what the next prepare() builds, but for what that one says itself
   MicRig rig_ = usual_rig();  ///< where the movable microphones stand, and what they are
   bool new_block_ = false;    ///< the microphones have not been told of this block yet
+  bool turned_ = false;       ///< a parameter has changed since the last tick, which may have to act on it
   bool ahead_bound_ = false;  ///< the live board's passes are bound to ahead()
 
   // For a change to another piano:

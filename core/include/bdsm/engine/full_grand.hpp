@@ -8,10 +8,10 @@
 //            soon as the host asks for it, without a delay; nothing that a host has sent is forgotten, not
 //            even when the piano is left in the middle of one of its blocks; what the audio thread calls
 //            allocates nothing, locks nothing and calls no system.
-// ENFORCED:  test: test_full_grand.cpp ("the same bits whatever the blocks", "... whatever the threads",
-//            "a parameter that moves", "one that is left in the middle of a block", "more messages than there
-//            is room for", "asleep it wakes nobody", "what each partial holds", "another piano while it
-//            plays", "refusals", "which table is whose", "T5 ...");
+// ENFORCED:  test: test_full_grand.cpp ("the same bits whatever the blocks", "... whatever the threads", "a
+//            buffer is played at once", "a parameter that moves", "one that is left in the middle of a
+//            block", "more messages than there is room for", "asleep it wakes nobody", "what each partial
+//            holds", "another piano while it plays", "refusals", "which table is whose", "T5 ...");
 //            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0021 (why the loop between strings and board is closed once a block, what that costs, and
 //            how many threads it takes); full_player.hpp (blocks, and a host that asks for any number of
@@ -31,13 +31,24 @@
 //   set_control_params, set_half_pedal    the numbers that have changed go there, one by one, and behind them
 //                                           the word to take them all at once ("Numbers through a ring")
 //   process(nothing, n samples)           the blocks may begin whose samples have all come; it returns when
-//                                           the sound of these n is there
+//                                           the sound of these n is there; or it hands out n samples of those
+//                                           that have been played at once ("At once")
 //   asleep()                              strings and board are at rest and no block is under way: the next
 //                                           call has work for one thread only
 //   reset(), and to leave it              what is under way is finished first
 //
 // No delay. The microphones' filters hear a force 72 samples later at the earliest, and a block that is one
 // late is therefore still in time (loop_microphones.hpp). So the player never has to hold the sound back.
+//
+// At once. GrandPiano asks for 32 samples at the most, since its messages and ticks come in between. For the
+// workers each such call is a new job, and the audio thread stays with it until they have come over from the
+// last one (list_job.hpp, "Seeing the workers in"). A host would wait for that in every buffer: measured with
+// six threads, for 37% of a buffer of 128 samples and for 23% of one of 64. But the host's buffer brings all
+// its messages at the beginning. So GrandPiano sends them ahead, each for its sample, and has all their
+// samples played in one go (play_ahead()). The calls for these then find them done, and the host waits for 25
+// to 27% and for 2%. No parameter may change on the way, for it would come too late. What another thread
+// brings in the meantime (a microphone's new place, another piano) has no sample of its own, and acts behind
+// them.
 //
 // Numbers through a ring. The touch, the dampers' times and the pedal's curve are the control layer's, which
 // runs on the thread that begins a block. The audio thread may not write there. What it wants to say goes
@@ -220,7 +231,8 @@ class FullGrand {
   /// `count` messages for the present sample, then the next n samples, 0 to kControlPeriod. `record`, unless
   /// it is null: the case's pressure at its two places [Pa] goes there, and zeros in the place of the board's
   /// two microphones and of the network, which this piano has not got. (The two nulls stand where other
-  /// pianos have their outputs.)
+  /// pianos have their outputs.) While ahead() is more than 0 the messages are ignored, since they have been
+  /// sent, and n is no more than that.
   void process(const TimedMidi* messages, int count, std::nullptr_t /*left*/, std::nullptr_t /*right*/, int n,
                const PianoTelemetry* record = nullptr) noexcept BDSM_NONBLOCKING;
   /// How many threads the coming blocks may have: `participants`, but no more than kMostThreads and than
@@ -248,8 +260,8 @@ class FullGrand {
 
   /// Strings and board are at rest, nothing waits, and no block is under way. (The ears may ring on.)
   [[nodiscard]] bool asleep() const noexcept BDSM_NONBLOCKING { return player_.quiet(); }
-  /// How many samples it has played since the reset.
-  [[nodiscard]] std::int64_t sample_time() const noexcept BDSM_NONBLOCKING { return player_.time(); }
+  /// How many samples process() has given since the reset.
+  [[nodiscard]] std::int64_t sample_time() const noexcept BDSM_NONBLOCKING { return player_.time() - ahead_; }
   /// The piano's description.
   [[nodiscard]] const PianoSpec& spec() const noexcept { return spec_; }
   /// The player's keys and pedals. After finish().
@@ -266,6 +278,18 @@ class FullGrand {
   // =========================================================================================================
   // What only this one needs
   // =========================================================================================================
+
+  /// The most samples that play_ahead() takes: whole blocks.
+  static constexpr int kFarthest = Player::kMostSamples;
+  static_assert(kFarthest % kLoopBlock == 0);
+  /// A message for a sample that play_ahead() is about to play, `offset` samples behind the present one; in
+  /// the order of the offsets. Only while ahead() is 0.
+  void send_ahead(const TimedMidi& message, int offset) noexcept BDSM_NONBLOCKING { send(message, offset); }
+  /// The next `samples` samples at once, 1 to kFarthest (the overview). process() then hands them out. Only
+  /// while ahead() is 0.
+  void play_ahead(int samples) noexcept BDSM_NONBLOCKING;
+  /// So many samples have been played that nobody has fetched yet.
+  [[nodiscard]] int ahead() const noexcept BDSM_NONBLOCKING { return ahead_; }
 
   /// What has been begun is done, here if nobody else does it. Then no other thread is in the piano.
   void finish() noexcept BDSM_NONBLOCKING { player_.finish(); }
@@ -284,8 +308,9 @@ class FullGrand {
   /// MicsInLoop::change(what, value) at the present sample. False, and nothing happens, if the ring is full:
   /// then say it again.
   bool tell_ears(int what, double value) noexcept BDSM_NONBLOCKING { return say(kEars + what, value); }
-  /// The sample up to which, but not including, the sound can be read.
-  [[nodiscard]] std::int64_t heard() const noexcept BDSM_NONBLOCKING { return player_.heard(); }
+  /// The sample up to which, but not including, process() has come. The sound can be read as far as that, and
+  /// ahead() samples farther.
+  [[nodiscard]] std::int64_t heard() const noexcept BDSM_NONBLOCKING { return player_.heard() - ahead_; }
 
   /// The player, for reports and tests.
   [[nodiscard]] Player& player() noexcept BDSM_NONBLOCKING { return player_; }
@@ -312,11 +337,12 @@ class FullGrand {
   /// Both boards have the same strings, and number them alike.
   [[nodiscard]] static bool same_strings(const LoopTable& table, const LiveBoard& small) noexcept;
 
-  /// A message into the ring. If there is no room, process() sees to what may hang on it.
-  void send(const TimedMidi& message) noexcept BDSM_NONBLOCKING {
-    TimedMidi now = message;
-    now.offset = 0;
-    if (!player_.send(now)) behind_ = true;
+  /// A message into the ring, for `offset` samples behind the player's present one. If there is no room, the
+  /// next play_ahead() sees to what may hang on it.
+  void send(const TimedMidi& message, int offset = 0) noexcept BDSM_NONBLOCKING {
+    TimedMidi there = message;
+    there.offset = offset;
+    if (!player_.send(there)) behind_ = true;
   }
   /// A change into the ring; false if there is no room.
   bool say(int what, double value) noexcept BDSM_NONBLOCKING {
@@ -349,6 +375,7 @@ class FullGrand {
   bool bound_ = false;                   ///< executor_bound()
   bool behind_ = false;                  ///< the ring was full
   int participants_ = 1;                 ///< of the coming blocks
+  int ahead_ = 0;                        ///< ahead()
   double linger_s_ = 0.0;                ///< linger_for()'s
   ControlParams touch_;                  ///< set_control_params()'s last,
   LiftCurve pedal_;                      ///< and set_half_pedal()'s
