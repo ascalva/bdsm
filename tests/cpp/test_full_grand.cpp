@@ -194,7 +194,8 @@ class ByHand : public MicsByHand {
 struct NoWorkers final : bdsm::rt::Executor {
   int opened = 0;                    ///< of the last block
   int offers = 0;                    ///< since this was set to 0
-  std::function<void()> at_offer{};  ///< if there is one: called at the next offer, once
+  std::function<void()> at_offer{};  ///< what a test wants to happen at an offer
+  bool at_next = false;              ///< at the next one it does, once
   /// As many as the full piano can use.
   [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override {
     return FullGrand::kMostThreads;
@@ -209,8 +210,8 @@ struct NoWorkers final : bdsm::rt::Executor {
   /// Nobody comes, so the caller does the work.
   [[nodiscard]] Status run(const bdsm::rt::Job& /*j*/, int) noexcept BDSM_NONBLOCKING override {
     ++offers;
-    BDSM_POOLS_ESCAPE_BEGIN  // what a test wants to happen just here
-        if (at_offer) std::exchange(at_offer, nullptr)();
+    BDSM_POOLS_ESCAPE_BEGIN  // the test's own doing. It is not let go of here, for that may free memory
+        if (std::exchange(at_next, false)) at_offer();
     BDSM_POOLS_ESCAPE_END
     return Status::ok;
   }
@@ -654,7 +655,8 @@ TEST_CASE("full grand: a change in the middle of a buffer", "[grand_piano][full]
     push(*grand, {0x90, 36, 90}, 10);
     run(1);
     Status asked = Status::not_ready;
-    if (within) nobody.at_offer = [&] { asked = grand->ask_for(made); };
+    nobody.at_offer = [&] { asked = grand->ask_for(made); };
+    nobody.at_next = within;
     push(*grand, {0x90, 60, 100}, 300);
     run(1);
     if (!within) asked = grand->ask_for(made);
