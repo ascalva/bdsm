@@ -1,6 +1,7 @@
 // -- Tests / the pools' platform parts: topology, thread classes, page rounds, the fork guard ---------------
 // OBJECT:    the tests of pools/'s platform headers (the P6 plan, P6.1): topology.hpp's rules and
-//            fallbacks and read_topology() against the system's own answers; thread_class.hpp's
+//            fallbacks and read_topology() against the system's own answers; core_group.hpp's groups on
+//            machines of several kinds; thread_class.hpp's
 //            interactive class read back on the worker itself whoever creates it, its refusals, the
 //            stack touch, and ScopedInteractiveQos; page_rounds.hpp's reading against the system's own
 //            word on which pages are in memory; fork_guard.hpp's epoch in forked children; and
@@ -12,8 +13,8 @@
 //            one thread, make one more, or wait for a lock, and print).
 // ENFORCED:  test (these); the cases that create threads or fork are in the tsan label, RUN_SERIAL,
 //            with a TIMEOUT (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
-// SEE:       pools/include/bdsm/pools/{topology,thread_class,page_rounds,fork_guard}.hpp; ADR-0003 5.5-5.8
-//            and 5.2's P6 note of 2026-12-20 (items (f), (g)).
+// SEE:       pools/include/bdsm/pools/{topology,core_group,thread_class,page_rounds,fork_guard}.hpp; ADR-0003
+//            5.5-5.8 and 5.2's P6 note of 2026-12-20 (items (f), (g)).
 //
 // Why these tests. The pools size themselves by the topology, so its rules must give sane counts
 // when a virtual machine hides the keys (CI's 3-vCPU macOS runner may), and must read the fastest
@@ -58,6 +59,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "bdsm/config.hpp"
+#include "bdsm/pools/core_group.hpp"
 #include "bdsm/pools/fork_guard.hpp"
 #include "bdsm/pools/page_rounds.hpp"
 #include "bdsm/pools/page_touch.hpp"
@@ -467,6 +469,44 @@ TEST_CASE("topology: read_topology() on this machine, against the system's own a
   CHECK_FALSE(t.from_sysctl);
 #endif
   CHECK(bdsm::pools::usable_cpu_count() == t.usable_cpus);
+}
+
+// ===========================================================================================================
+// The groups of fast cores
+// ===========================================================================================================
+
+// Claim: the slow CPUs have the first numbers and count as group 0, then comes one group of fast ones after
+// the other; and whatever number is asked for, the answer is a group that there is. Where all CPUs are alike,
+// or nobody has asked the system, there is one. Method: the counts of some machines, and this one.
+TEST_CASE("core groups: the slow CPUs first, then group after group", "[topology]") {
+  using bdsm::pools::CoreGroups;
+  /// The groups of CPU 0 to the last one, one digit each.
+  const auto groups = [](const Topology& t) {
+    const CoreGroups g(t);
+    std::string of;
+    for (int cpu = 0; cpu < t.usable_cpus; ++cpu) of += static_cast<char>('0' + g.of(cpu));
+    return std::to_string(g.count()) + ": " + of;
+  };
+  const auto machine = [](int levels, int fast, int in_a_group, int all) {
+    return Topology{levels, fast, in_a_group, all, true};
+  };
+  CHECK(groups(machine(2, 4, 4, 8)) == "1: 00000000");                    // an M2
+  CHECK(groups(machine(2, 8, 4, 12)) == "2: 000000001111");               // an M2 Pro
+  CHECK(groups(machine(2, 16, 4, 24)) == "4: 000000000000111122223333");  // an M2 Ultra
+  CHECK(groups(machine(2, 10, 6, 14)) == "2: 00000000001111");            // groups of 6 and 4
+  CHECK(groups(machine(1, 8, 8, 8)) == "1: 00000000");                    // one kind of core
+  CHECK(groups(machine(1, 6, 2, 6)) == "3: 001122");                      // the same in pairs
+  CHECK(groups(bdsm::pools::topology_from_cpus(5)) == "1: 00000");        // Linux
+  const CoreGroups pro(machine(2, 8, 4, 12)), unknown;
+  CHECK((pro.of(-1) == 0 && pro.of(12) == 1 && pro.of(1 << 20) == 1));  // no CPUs
+  CHECK((unknown.count() == 1 && unknown.of(7) == 0 && unknown.here() == 0));
+  // This machine: where this thread is now.
+  const CoreGroups mine(bdsm::pools::read_topology());
+  const int here = mine.here();
+  CHECK((here >= 0 && here < mine.count()));
+#if defined(__APPLE__) || defined(__linux__)
+  CHECK(bdsm::pools::current_cpu() >= 0);
+#endif
 }
 
 // ===========================================================================================================

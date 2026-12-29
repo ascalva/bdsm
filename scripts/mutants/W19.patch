@@ -1,0 +1,11 @@
+--- a/pools/include/bdsm/pools/timed_spin.hpp
++++ b/pools/include/bdsm/pools/timed_spin.hpp
+@@ -567,7 +567,7 @@
+     std::uint64_t now = began, waited = 0;
+     for (;;) {
+       old = old || too_old(*clock_, now);
+-      if (may_go && (old || clock_->patience.over || waited > clock_->patience.most)) {
++      if (may_go && old) {  // W19: no patience: a worker waits in vain until its block is too old
+         clock_->patience.over = true;
+         return;
+       }

@@ -7,13 +7,15 @@
 //            ProbeObserver, which attaches each worker and opens its regions, run_rt_instance, one fresh
 //            instance run from its block one, with RtHooks for what a test adds around the pool and
 //            idle_before for the idle time between its blocks, and run_rt_instances, as many of them as the
-//            windows need.
+//            windows need, each made again if the machine spoiled it.
 // INVARIANT: every wait here is bounded; ProbeObserver's calls into the probe are named escapes of the
 //            tests, outside what the probe measures; run_rt_instance opens its window and its region only
-//            once every worker is in the block, and closes both before the block ends.
+//            once every worker is in the block, and closes both before the block ends; no test judges an
+//            instance in which a worker gave its class up.
 // ENFORCED:  test: the cases that use it ("realtime pool: the probe from block one ...", "workgroups: the
-//            probe ..."), which check what the probe counted; static: the pool's calls from nonblocking
-//            functions, under -Werror=function-effects.
+//            probe ..."), which check what the probe counted, and "realtime pool: an instance ... made
+//            again ...", two cases; static: the pool's calls from nonblocking functions, under
+//            -Werror=function-effects.
 // SEE:       block_pool_fixture.hpp (the pools' seams and bounds); rt_probe.hpp (the probe);
 //            job_fixture.hpp (the synthetic job and its twin); test_pool.cpp (the same run on the test pool).
 //
@@ -28,6 +30,15 @@
 // window (task-wide counters, so no worker may be parking in it) and its own region around the jobs. Every
 // second block begins once every worker is parked, as after a host's idle time, so that the probe has wakes
 // and parks to count; the others follow the block before at once.
+//
+// An instance that the machine spoils. A virtual machine, as GitHub's Macs are, may take a thread's core away
+// for more than a tenth of a second. If it does so in the middle of a job, the real-time workers that wait
+// there give their class up, and no block has them again until a front end gives it back (block_pool.hpp: a
+// block that is far too late). The pool is right to do so, but the rest of that instance shows nothing, and
+// whoever waits for its workers waits in vain. So the run ends at once and says so (RtRun::spoiled), and
+// run_rt_instances makes the instance again, kMostSpoiled times at most: what the code does by itself, it
+// does every time. (On GitHub's Mac both workers of block one had gone so, 2026-12-29. The test then waited
+// for them for 5 s, and failed.)
 //
 // Judging the windows (run_rt_instances). macOS counts system calls and faults for the whole process, so
 // another thread's can land in a window; one on the measured path recurs in its block in every fresh
@@ -376,6 +387,9 @@ struct RtRun {
   /// run has failed and no later block waits: 200 such waits would outlast ctest's TIMEOUT.
   int late = 0;
   bool identical = false;
+  /// A worker gave its class up, because the machine took a thread's core away in the middle of a job (the
+  /// overview): the run ended there, after `blocks` blocks, and its counts say nothing.
+  bool spoiled = false;
   std::uint64_t moved = 0;  ///< pages that the kernel moved or took back while it ran (rt::pages_moved)
 
   /// The page faults of all its threads, where they are counted by thread (Linux); else 0.
@@ -398,8 +412,11 @@ struct RtHooks {
 /// its block one by a probe thread as test_pool.cpp's run_rt_instance runs the test pool: each block waits
 /// for every worker to join it, then opens the macOS window and its region around the jobs. Unlike there,
 /// every second block begins after an idle time (idle_before): the test pool's workers note a park after
-/// every block, this pool's only where they find none open. `hooks`: what the test adds around the pool.
-inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
+/// every block, this pool's only where they find none open. A run in which a worker gives its class up ends
+/// with that block, spoiled (the overview). `hooks`: what the test adds around the pool; Wait: the job's
+/// policy, the pool's own but for a test that has something happen in a job.
+template <class Wait = bdsm::pools::TimedSpin>
+RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
   RtRun out;
   Probe probe;
 #if defined(__linux__)
@@ -416,7 +433,7 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
     const bdsmtest::job::Shape shape{3, true, true, p};
     bdsmtest::job::SynthJob job(shape);
     REQUIRE(job.init() == Status::ok);
-    REQUIRE(job.bind<bdsm::pools::TimedSpin>(pool) == Status::ok);
+    REQUIRE(job.bind<Wait>(pool) == Status::ok);
     std::vector<int> lengths;
     lengths.reserve(3 * 200);
     std::atomic<int> refused{0};
@@ -431,14 +448,16 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
         }
         return true;
       };
-      for (int b = 0; b < 48 || (b < 200 && !entered_all()); ++b) {
+      // Who gave its class up joins no block any more: neither the next block nor a wait for it has a point.
+      const auto spoiled = [&pool] { return pool.gave_up() > 0; };
+      for (int b = 0; !spoiled() && (b < 48 || (b < 200 && !entered_all())); ++b) {
         if (late == 0 && !idle_before(pool, p - 1, b)) ++late;
         if (hooks.before_block) hooks.before_block(pool);
         if (pool.begin_block(static_cast<std::uint64_t>(b), p) != Status::ok) refused.fetch_add(1);
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(late == 0 ? 5 : 0);
         bool in = true;
         for (int w = 1; w < p; ++w) {
-          while (pool.worker_counts(w).joins < static_cast<std::uint64_t>(b) + 1) {
+          while (!spoiled() && pool.worker_counts(w).joins < static_cast<std::uint64_t>(b) + 1) {
             if (std::chrono::steady_clock::now() > until) {
               in = false;
               break;
@@ -465,6 +484,7 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
     out.blocks = blocks;
     out.refused = refused.load();
     out.late = late;
+    out.spoiled = pool.gave_up() > 0;  // the last block's too; before the pool stops, which forgets it
     bdsmtest::job::Twin twin(shape);
     for (const int n : lengths) twin.run(n);
     out.identical = job.digest() == twin.job.digest();
@@ -584,12 +604,38 @@ RtRuns run_counted_by_process(Instance&& instance, int more) {
   return r;
 }
 
-/// `instance()`, which runs run_rt_instance with the test's hooks and makes the test's own checks of it, run
-/// as often as this system's way of counting needs, with `more` as each of the two says.
+/// So often is an instance made again that the machine has spoiled.
+inline constexpr int kMostSpoiled = 5;
+
+/// `instance()`, made again as long as the machine spoils it (the overview). After kMostSpoiled more it comes
+/// back spoiled: then it was not the machine.
+template <class Instance>
+RtRun unspoiled(Instance&& instance) {
+  RtRun run = instance();
+  for (int again = 0; run.spoiled && again < kMostSpoiled; ++again) run = instance();
+  return run;
+}
+
+/// `instance()`, which runs run_rt_instance with the test's hooks and makes the test's own checks of it,
+/// unless it is spoiled, run as often as this system's way of counting needs, with `more` as each of the two
+/// says. None of those that it returns is spoiled, or the test has failed.
 template <class Instance>
 RtRuns run_rt_instances(Instance&& instance, int more = 2) {
-  if (Probe::task_wide_counts()) return run_counted_by_process(instance, more);
-  return run_counted_by_thread(instance, more, bdsmtest::rt::pages_moved);
+  const auto whole = [&instance] {
+    int made = 0;
+    const RtRun run = unspoiled([&] {
+      ++made;
+      return instance();
+    });
+    if (made > 1) {
+      WARN("a thread lost its core for so long that a worker gave its class up: "
+           << made - 1 << " spoiled, another instance in its place");
+    }
+    CHECK_FALSE(run.spoiled);
+    return run;
+  };
+  if (Probe::task_wide_counts()) return run_counted_by_process(whole, more);
+  return run_counted_by_thread(whole, more, bdsmtest::rt::pages_moved);
 }
 
 }  // namespace bdsmtest::rt_pool

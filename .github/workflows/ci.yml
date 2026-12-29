@@ -28,6 +28,11 @@ permissions:
 # CMAKE_CXX_COMPILER_LAUNCHER is set per job, only where ccache-action installs ccache:
 # CMake reads it from the environment even for project()'s compiler check, so a job
 # without ccache would fail at configure time.
+# The compiler's cache (ccache-action): max-size and save. A whole build of a big job fills 600 to 850 MB. With the
+# action's usual 500 MB the cache threw out during a build what the same build still needed: 16 to 50 % of the
+# files were found where about 85 % had not changed (pull request 146, 29 December 2026), and GCC's job ran into
+# its limit. So a cache may hold 1 GB. GitHub keeps 10 GB for the whole repository, room for main's caches and
+# little more. So only main's runs save theirs, and a pull request reads them.
 # BDSM_P3_MAX_P: the most threads that the pools' tests give a job. By themselves they take four at most, so that
 # nobody's Mac is filled with spinning threads by a plain ctest (tests/cpp/block_pool_fixture.hpp). Here they may take
 # eight, which is more than a runner has cores: the pools whose threads park are tested there too. The spinning ones
@@ -123,7 +128,8 @@ jobs:
           - { name: linux-clang, os: ubuntu-24.04, preset: dev, cxx: clang++-18 }
           - { name: linux-gcc, os: ubuntu-24.04, preset: dev, cxx: g++-14 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # GCC without a cache: 61 minutes for the build and some 35 for the tests (29 December 2026).
+    timeout-minutes: 120
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps: &build_test_steps # the Mac's too, in the next job
@@ -131,6 +137,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: ${{ matrix.name }}
+          max-size: 1000MB
+          save: ${{ github.ref == 'refs/heads/main' }}
       - name: Install ninja (Linux)
         if: runner.os == 'Linux'
         run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
@@ -258,9 +266,9 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: asan
-          # The shards build the same objects, so one saves them: the repository's 10 GB of caches
-          # is full, and main's ASan cache was evicted before a14b247's run.
-          save: ${{ matrix.shard == 1 }}
+          max-size: 1000MB
+          # The shards build the same objects, so one saves them.
+          save: ${{ matrix.shard == 1 && github.ref == 'refs/heads/main' }}
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset asan
       # Four compile jobs, not the build preset's eight. Under ASan P3.3's largest tests take 2.0-3.3 GiB
@@ -295,6 +303,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: rtsan
+          max-size: 1000MB
+          save: ${{ github.ref == 'refs/heads/main' }}
       # From apt.llvm.org's repository, with no script run as root. apt trusts the repository's
       # key for this repository only (signed-by), and only after the key file matches its
       # pinned SHA-256 (fingerprint 6084 F3CF 814B 57C1 CF12 EFD5 15CF 4D18 AF4F 7421, as
@@ -366,6 +376,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: macos-pools
+          max-size: 1000MB
+          save: ${{ github.ref == 'refs/heads/main' }}
       - name: Install ninja
         run: command -v ninja >/dev/null || brew install ninja
       - name: The compiler (Xcode's clang if it can, else Homebrew's LLVM)
@@ -461,6 +473,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: tsan
+          max-size: 1000MB
+          save: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - name: vm.mmap_rnd_bits (TSan needs 28 or less)
         run: |
@@ -493,6 +507,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: float
+          max-size: 1000MB
+          save: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset float
       - run: cmake --build --preset float
@@ -535,9 +551,11 @@ jobs:
       matrix:
         os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    # A few minutes normally; the limit ends a deadlocked thread test instead of the
-    # 6-hour default.
-    timeout-minutes: 20
+    # 9 to 20 minutes in December 2026, here, on the Mac and in python-float below. The limit ends a
+    # deadlocked thread test instead of the 6-hour default. It was 20 minutes for all three until
+    # python-float met it on two slow runners on 29 December, once in the second in which its last test
+    # passed.
+    timeout-minutes: 30
     steps: &python_steps # the Mac's too, in the next job
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -566,7 +584,7 @@ jobs:
       matrix:
         os: [macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30 # as above
     steps: *python_steps
 
   # bdsmcore built as the float configuration (BDSM_FLOAT), in its own environment and build tree,
@@ -576,7 +594,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30 # as the python job's; the reason stands there
     env:
       UV_PROJECT_ENVIRONMENT: build/venv-float
     steps:
@@ -681,6 +699,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: plugins-${{ matrix.name }}
+          max-size: 1000MB
+          save: ${{ github.ref == 'refs/heads/main' }}
       # JUCE's Linux packages for the modules the plugins use (docs/Linux Dependencies.md in
       # JUCE 9.0.6), without WebKit or curl (JUCE_WEB_BROWSER=0, JUCE_USE_CURL=0), Xvfb so
       # pluginval's editor tests have a display, and gdb to say where a crash was
@@ -810,6 +830,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: plugins-rtsan
+          max-size: 1000MB
+          save: ${{ github.ref == 'refs/heads/main' }}
       # The rtsan job's install (key pinned by SHA-256, signed-by), plus JUCE's packages.
       - name: Install clang 20 (RealtimeSanitizer) and JUCE's build dependencies
         run: |
