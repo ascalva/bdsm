@@ -1,7 +1,8 @@
 // -- Benchmarks / BlockBoard: the full soundboard in blocks of 32 samples, and closing its loop ------------
 // OBJECT:    what the full board of ADR-0012 9 costs for each sample on one thread, whole and in its three
-//            parts (BM_BlockBoard); one more look at some keys within a block (BM_BlockBoardLook); how long a
-//            table of the closed loop takes to make (BM_CloseLoop).
+//            parts (BM_BlockBoard), and the same with the strings' third direction (BM_BlockBoardAlong); one
+//            more look at some keys within a block (BM_BlockBoardLook); how long a table of the closed loop
+//            takes to make (BM_CloseLoop).
 // INVARIANT: one iteration is one block, one look, or one loop closed. The board has the sizes of the
 //            Steinway B's as it was computed; its numbers are made up, and the strings are two numbers for
 //            each row, not strings.
@@ -13,6 +14,8 @@
 //
 //   entry, argument              one iteration    what it times
 //   BM_BlockBoard                32 samples       a block: kFar, kClosing, kEnd
+//   BM_BlockBoardAlong           32 samples       the same on 200 points, with a rod along for every
+//                                                 string of the lowest 27 keys and for every key above
 //   BM_BlockBoardLook/k          one look         kAgain for the six rows of each of k keys
 //   BM_CloseLoop                 one loop         LoopCloser::close
 //
@@ -23,9 +26,11 @@
 //   end_ns          and in kEnd, all three by the clock on the wall: on a busy machine they are longer
 //   MB              what is in the arena [10^6 bytes]: a board, its rows, a loop and a closer
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <memory>
 #include <vector>
 
@@ -52,18 +57,28 @@ constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
 
 /// The board of the overview, its loop closed with strings on every row, and forces that keep it moving.
 struct Piano {
-  bdsmtest::MadeLoop made{bdsmtest::MadeLoop::grand()};  ///< the numbers
-  std::unique_ptr<bdsm::HeapArena> memory;               ///< room for all below
-  bdsm::BoardRows rows;                                  ///< who reads what
-  bdsm::LoopCloser closer;                               ///< makes the loop
-  bdsm::ClosedLoop loop;                                 ///< the loop
-  bdsm::BlockBoard board;                                ///< the board
-  std::vector<double> z;                                 ///< [row][lag]: how the strings answer
-  std::vector<double> pulls;                             ///< [block][row][sample]: tones, one a row
-  bool ready = false;                                    ///< whether all of it was built
-  int block = 0;                                         ///< which pulls come next
+  bdsmtest::MadeLoop made;                  ///< the numbers
+  std::unique_ptr<bdsm::HeapArena> memory;  ///< room for all below
+  bdsm::BoardRows rows;                     ///< who reads what
+  bdsm::LoopCloser closer;                  ///< makes the loop
+  bdsm::ClosedLoop loop;                    ///< the loop
+  bdsm::BlockBoard board;                   ///< the board
+  std::vector<double> z;                    ///< [row][lag]: how the strings answer
+  std::vector<double> pulls;                ///< [block][row][sample]: tones, one a row
+  bool ready = false;                       ///< whether all of it was built
+  int block = 0;                            ///< which pulls come next
 
-  Piano() {
+  /// The size of the board; `along`: with the third direction, its 24 points, and the patterns that these add
+  /// to the bands below 9 kHz, as the same piano's table of 2026-12-29 has them.
+  static bdsmtest::MadeLoop::Size size(bool along) {
+    bdsmtest::MadeLoop::Size size = bdsmtest::MadeLoop::grand();
+    if (!along) return size;
+    size.directions = 3, size.points = 200;
+    constexpr int kPatterns[] = {69, 77, 86, 93, 100};
+    for (std::size_t b = 0; b < std::size(kPatterns); ++b) size.bands[b].patterns = kPatterns[b];
+    return size;
+  }
+  explicit Piano(bool along = false) : made(size(along)) {
     using namespace bdsm;
     if (made.status != Status::ok) return;
     const LoopTable& t = made.loop;
@@ -78,9 +93,20 @@ struct Piano {
       for (int r = 0; r < n; ++r)
         for (int i = 0; i < kBlock; ++i)
           pulls.push_back(10.0 * std::sin(0.01 * (r % 40 + 1) * (m * kBlock + i)));
-    ready = rows.init(*memory, t) == Status::ok && closer.init(*memory, t, rows) == Status::ok &&
-            loop.init(*memory, rows) == Status::ok && board.init(*memory, t, rows) == Status::ok &&
-            closer.close(loop, z.data()) == Status::ok && board.use(loop) == Status::ok;
+    // Along, a key above the 27th has one rod, on its middle string.
+    bool empty[BoardRows::kMostRows] = {};
+    for (int r = 2 * t.counts().strings; r < n; ++r) {
+      const int s = r % t.counts().strings;
+      empty[r] = t.note(s) - LoopTable::kLowNote >= 27 && t.unison(s) != 1;
+      if (!empty[r]) continue;
+      std::fill_n(z.begin() + r * kBlock, kBlock, 0.0);
+      for (int m = 0; m < kBlocks; ++m) std::fill_n(pulls.begin() + (m * n + r) * kBlock, kBlock, 0.0);
+    }
+    if (rows.init(*memory, t) != Status::ok) return;
+    rows.leave_out(empty);
+    ready = closer.init(*memory, t, rows) == Status::ok && loop.init(*memory, rows) == Status::ok &&
+            board.init(*memory, t, rows) == Status::ok && closer.close(loop, z.data()) == Status::ok &&
+            board.use(loop) == Status::ok;
   }
 
   /// The next block's forces for the board. After kFar.
@@ -92,11 +118,11 @@ struct Piano {
 
 /// Blocks one after the other. The clock is read four times in each, some tens of nanoseconds in a
 /// millisecond.
-void BM_BlockBoard(benchmark::State& state) {
+void play(benchmark::State& state, bool along) {
   using Board = bdsm::BlockBoard;
   using Clock = std::chrono::steady_clock;
   bdsm::DenormalGuard guard;
-  const auto piano = std::make_unique<Piano>();
+  const auto piano = std::make_unique<Piano>(along);
   if (!piano->ready) {
     state.SkipWithError("the board did not build");
     return;
@@ -126,6 +152,11 @@ void BM_BlockBoard(benchmark::State& state) {
   state.counters["end_ns"] = each(end);
   state.counters["MB"] = 1e-6 * static_cast<double>(piano->memory->used());
 }
+
+/// The board of the overview.
+void BM_BlockBoard(benchmark::State& state) { play(state, false); }
+/// And with the third direction.
+void BM_BlockBoardAlong(benchmark::State& state) { play(state, true); }
 
 /// Looks at the rows of range(0) keys, an octave apart, each after they have pulled a little otherwise.
 void BM_BlockBoardLook(benchmark::State& state) {
@@ -170,6 +201,7 @@ void BM_CloseLoop(benchmark::State& state) {
 }
 
 BENCHMARK(BM_BlockBoard)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BlockBoardAlong)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_BlockBoardLook)->Arg(1)->Arg(4)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_CloseLoop)->Unit(benchmark::kMillisecond);
 

@@ -964,6 +964,8 @@ TEST_CASE("full piano: refusals, memory, and nothing allocates", "[full_piano][r
   CHECK_FALSE(deaf.ready());
   REQUIRE(piano.init(good, on.board, ears) == Status::ok);
   CHECK_FALSE(piano.set_rounds({.looks = 0}));
+  CHECK_FALSE(piano.set_rounds({.few = -1}));
+  CHECK_FALSE(piano.set_rounds({.few_along = -1}));
   CHECK(piano.set_rounds({.looks = 2}));
   CHECK((piano.key_of(45) == 0 && piano.key_of(93) == 3 && piano.key_of(46) == -1 && piano.key_of(-1) == -1));
 
