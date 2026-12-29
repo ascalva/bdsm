@@ -33,6 +33,7 @@
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/control/tuning.hpp"
+#include "bdsm/engine/piano_params.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "host_fixture.hpp"
@@ -50,6 +51,7 @@ namespace {
 using bdsm::PianoSpec;
 using bdsm::PianoTuning;
 using bdsm::Temperament;
+using bdsm::engine::piano::Soundboard;
 using bdsm::plugin::piano::key_name;
 using bdsm::plugin::piano::read_file;
 using bdsm::plugin::piano::to_state;
@@ -72,6 +74,7 @@ using bdsm::plugin::test::grand::kBlock;
 using bdsm::plugin::test::grand::kBlocks;
 using bdsm::plugin::test::grand::kRate;
 using bdsm::plugin::test::grand::made_board;
+using bdsm::plugin::test::grand::made_full_board;
 using bdsm::plugin::test::grand::make_grand;
 using bdsm::plugin::test::grand::midi_of;
 using bdsm::plugin::test::grand::played;
@@ -166,7 +169,9 @@ class Folder {
 // ===========================================================================================================
 
 /// What a piano stands on, and who hears it.
-enum class Stage { simplified, live, live_with_microphones };
+enum class Stage { simplified, live, live_with_microphones, full };
+/// Movable microphones hear it.
+constexpr bool has_microphones(Stage s) { return s == Stage::live_with_microphones || s == Stage::full; }
 
 /// The files of an instance on any of them. They must outlive its prepares.
 class Files {
@@ -178,14 +183,18 @@ class Files {
     };
     write("mine-microphones.bdsmt", pair.board);
     write("mine-microphones-open.bdsmt", pair.air);
+    write("mine-blocks.bdsmt", made_full_board());
   }
   /// One that is not prepared yet.
   [[nodiscard]] std::unique_ptr<Grand> make(Stage stage, const SettingsFile& settings) const {
     auto p = make_grand(settings);
     p->set_live_board_file(board_.file());
-    p->set_mic_folder(stage == Stage::live_with_microphones ? folder_.path()
-                                                            : folder_.path().getChildFile("not there"));
-    set_plain(param(*p, "soundboard"), stage == Stage::simplified ? 0.0F : 1.0F);
+    p->set_board_folder(folder_.path());
+    p->set_mic_folder(has_microphones(stage) ? folder_.path() : folder_.path().getChildFile("not there"));
+    const Soundboard board = stage == Stage::simplified ? Soundboard::simplified
+                             : stage == Stage::full     ? Soundboard::full
+                                                        : Soundboard::live;
+    set_plain(param(*p, "soundboard"), static_cast<float>(board));
     if (stage != Stage::simplified)
       set_plain(param(*p, "output_gain_db"), -24.0F);  // what is made up is loud
     return p;
@@ -487,24 +496,26 @@ TEST_CASE("BDSM Piano's tuning: a scale too far for some strings", "[plugin][poo
 // ===========================================================================================================
 
 // Claim: an instance that plays takes another tuning without a prepare; its piano is then the one that a
-// prepare would have made, on either board and with microphones, and its threads play it. Method: blocks as a
+// prepare would have made, on every board and with microphones, and its threads play it. Method: blocks as a
 // host has them; then a reset, and the samples against an instance that was prepared in the tuning.
 TEST_CASE("BDSM Piano's tuning: another tuning while it plays", "[plugin][pool][grand][tuning]") {
   SettingsFile settings;
   settings.write("", "offline:3");
   const Files files;
-  for (const Stage stage : {Stage::simplified, Stage::live, Stage::live_with_microphones}) {
+  for (const Stage stage : {Stage::simplified, Stage::live, Stage::live_with_microphones, Stage::full}) {
     CAPTURE(static_cast<int>(stage));
     const auto p = files.make(stage, settings), q = files.make(stage, settings);
     p->prepareToPlay(kRate, kBlock);
-    REQUIRE(p->has_mics() == (stage == Stage::live_with_microphones));
+    REQUIRE(p->has_mics() == has_microphones(stage));
+    REQUIRE(p->concrete_engine().on_full_board() == (stage == Stage::full));
     const auto prepares = p->thread_report().prepares;
     REQUIRE(p->set_tuning(at(415.0)).empty());
     REQUIRE(p->set_tuning(meantone()).empty());  // it takes the first one's place
     CHECK(is_tuning(*p));
     REQUIRE(play_until_tuned(*p));
     CHECK((has(*p, meantone()) && p->thread_report().prepares == prepares));
-    CHECK(p->has_mics() == (stage == Stage::live_with_microphones));
+    CHECK(p->has_mics() == has_microphones(stage));
+    CHECK(p->concrete_engine().on_full_board() == (stage == Stage::full));
     p->reset();
     REQUIRE(q->set_tuning(meantone()).empty());
     q->prepareToPlay(kRate, kBlock);

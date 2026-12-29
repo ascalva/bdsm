@@ -99,6 +99,7 @@
 #include "bdsm/rt/denormal.hpp"
 #include "bdsm/rt/executor.hpp"
 #include "bdsm/rt/list_job.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 #include "bdsm/rt/sync.hpp"
 
 #if !defined(BDSM_EMBEDDED)
@@ -165,6 +166,12 @@ class FullPlayer {
   Status init(const FullPlayerPlan& plan, Board& board, Ears& ears) noexcept;
   /// init() has succeeded.
   [[nodiscard]] bool ready() const noexcept BDSM_NONBLOCKING { return ready_; }
+  /// The memory that it owns, and the piano's, goes into `keeper`'s hands (rt/memory_keeper.hpp), until the
+  /// next init() makes it anew; null: into nobody's. The board's is its owner's to keep.
+  void keep(rt::MemoryKeeper* keeper) noexcept {
+    piano_.keep(keeper);
+    if (memory_ != nullptr) (void)memory_->keep(keeper);
+  }
 
   /// The blocks from now on go to ex's workers too; Wait is ex's wait policy. ListJob::bind().
   template <rt::WaitPolicy Wait>
@@ -230,6 +237,19 @@ class FullPlayer {
     const DenormalGuard small_numbers;
     job_.finish();
   }
+  /// After finish(): whatever still waits for its block leaves the ring. A change acts now, and a message
+  /// goes to f(message) instead of the piano; f may send() it again. For whoever leaves the piano in the
+  /// middle of a block, and must not lose what a host has sent; and before a reset(), which would forget
+  /// the changes too.
+  template <class F>
+  void take_back(F&& f) noexcept BDSM_NONBLOCKING {
+    const std::uint64_t last = last_.load(std::memory_order_relaxed);
+    for (std::uint64_t first = first_.load(std::memory_order_relaxed); first != last; ++first) {
+      const Waiting event = waiting_[first % kMostWaiting];  // a copy, for f may need the place
+      first_.store(first + 1, std::memory_order_release);
+      act(event, f);
+    }
+  }
   /// As after init(): the piano's reset(), no event waits, and time begins at 0. The same events bring
   /// the same bits again.
   void reset() noexcept BDSM_NONBLOCKING;
@@ -237,6 +257,8 @@ class FullPlayer {
   /// The piano. To look at only after finish(), but for knocks().sound(), and to change only then or in
   /// changed().
   [[nodiscard]] Piano& piano() noexcept BDSM_NONBLOCKING { return piano_; }
+  /// The same, to look at only.
+  [[nodiscard]] const Piano& piano() const noexcept BDSM_NONBLOCKING { return piano_; }
   /// The case, whose sound may be read as the ears' is.
   [[nodiscard]] const CaseAhead& knocks() const noexcept BDSM_NONBLOCKING { return piano_.knocks(); }
   /// Events that found no room since init().
@@ -264,6 +286,18 @@ class FullPlayer {
 
   /// Puts an event into the ring, at `offset` samples from the coming play()'s first.
   bool wait_for_block(Waiting event, std::int64_t offset) noexcept BDSM_NONBLOCKING;
+
+  /// An event of the ring takes effect: a message through `message`, all else by itself.
+  template <class F>
+  void act(const Waiting& event, F&& message) noexcept BDSM_NONBLOCKING {
+    if (event.what == kMessage) {
+      message(event.message);
+    } else if (event.what == kLinger) {
+      piano_.linger_for(event.value);
+    } else if (changed_ != nullptr) {
+      changed_(owner_, event.what, event.value);
+    }
+  }
 
   /// The next block begins (rt::ListSpec::begin), on whatever thread.
   rt::NextList begin_block() noexcept BDSM_NONBLOCKING;
@@ -425,13 +459,7 @@ rt::NextList FullPlayer<Board, Ears>::begin_block() noexcept BDSM_NONBLOCKING {
     const Waiting& event = waiting_[first % kMostWaiting];
     if (event.sample >= start + kBlock) break;
     piano_.pass(static_cast<int>(event.sample - piano_.time()));
-    if (event.what == kMessage) {
-      piano_.message(event.message);
-    } else if (event.what == kLinger) {
-      piano_.linger_for(event.value);
-    } else if (changed_ != nullptr) {
-      changed_(owner_, event.what, event.value);
-    }
+    act(event, [this](const TimedMidi& message) noexcept BDSM_NONBLOCKING { piano_.message(message); });
   }
   first_.store(first, std::memory_order_release);
   return piano_.go();

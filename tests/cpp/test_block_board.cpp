@@ -611,6 +611,11 @@ TEST_CASE("the far part is the plain board's", "[block_board]") {
   check_far_part(wide.loop);
 }
 
+TEST_CASE("the far part is the plain board's along the strings too", "[block_board]") {
+  const SmallBlockBoard along(48000, true);
+  check_far_part(along.loop);
+}
+
 /// Springs of different strength and a resistance on every row, somewhat like a piano's strings.
 Hangers some_strings(const LoopTable& t) {
   Hangers strings(t, 12.0, 4e5);
@@ -652,6 +657,11 @@ void check_loop(const LoopTable& t, int blocks) {
 TEST_CASE("strings and board in blocks are the loop solved sample by sample", "[block_board]") {
   const WideBlockBoard wide(GENERATE(48000, 44100), GENERATE(false, true));
   check_loop(wide.loop, 80);
+}
+
+TEST_CASE("strings along themselves are in the loop as the others are", "[block_board]") {
+  const SmallBlockBoard along(48000, true);
+  check_loop(along.loop, 80);
 }
 
 /// Boards of awkward sizes, their numbers made up: panels, tiles, pieces and strips that do not come out
@@ -930,14 +940,10 @@ TEST_CASE("a loop's bits do not depend on who made it", "[block_board][tsan]") {
 // Energy, and rest
 // ===========================================================================================================
 
-TEST_CASE("no energy comes out of strings and board", "[block_board]") {
-  const int rate = GENERATE(48000, 44100);
-  const WideBlockBoard wide(rate, GENERATE(false, true));
-  const LoopTable& t = wide.loop;
+/// 20 blocks of noise on a table's board with these strings on it, and then nothing any more: what both have
+/// falls from block to block.
+void check_energy(const LoopTable& t, Hangers strings) {
   const int R = t.counts().rows();
-  // Hardly any resistance in the strings, so that little covers what might come out.
-  Hangers strings = some_strings(t);
-  strings.resistance.assign(at(R), GENERATE(0.0, 0.5));
   const Numbers z = strings.answers();
   Rig rig(t, z);
   std::mt19937_64 rng(4);
@@ -955,11 +961,30 @@ TEST_CASE("no energy comes out of strings and board", "[block_board]") {
     rig.close(strings.pulls(rig.board.speeds(), rig.board.places()));
     before -= strings.lost(rig.board.speeds(), rig.board.moves());
   }
-  CAPTURE(rate, first, before, worst);
+  CAPTURE(t.rate_hz(), R, first, before, worst);
   CHECK(first > 0.0);
   CHECK(before < 0.9 * first);
   // Not even rounding adds to it: what the modes and the points lose besides is more.
   CHECK(worst <= 0.0);
+}
+
+TEST_CASE("no energy comes out of strings and board", "[block_board]") {
+  const WideBlockBoard wide(GENERATE(48000, 44100), GENERATE(false, true));
+  // Hardly any resistance in the strings, so that little covers what might come out.
+  Hangers strings = some_strings(wide.loop);
+  strings.resistance.assign(at(strings.rows()), GENERATE(0.0, 0.5));
+  check_energy(wide.loop, strings);
+}
+
+// Along themselves strings hold as hard as their steel is stiff, the shortest by some 4e6 N/m. There the loop
+// rounds the most, and the points have a resistance of their own for it (design.py, "Along the strings").
+TEST_CASE("no energy comes out along the strings", "[block_board]") {
+  const SmallBlockBoard along(48000, true);
+  const int S = along.loop.counts().strings;
+  Hangers strings = some_strings(along.loop);
+  strings.resistance.assign(at(strings.rows()), 0.0);
+  for (int s = 0; s < S; ++s) strings.stiffness[at(2 * S + s)] *= 10.0;
+  check_energy(along.loop, strings);
 }
 
 /// The small board with nothing left of it but resistances at its points: its modes and springs are there,

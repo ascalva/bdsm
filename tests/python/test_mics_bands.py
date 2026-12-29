@@ -2,8 +2,8 @@
 # OBJECT:    bdsmtools.mics.bands: the choice of functions, the answers of the patterns, and their
 #            bytes.
 # INVARIANT: a response worked out from the file's bytes by the overview's formula is that of all
-#            modes and all functions of the board, but for what the choice leaves out; its sign and
-#            size are those of a board that moves in a wall.
+#            modes and all functions of the board, but for what the choice leaves out, for a pull in
+#            any of three directions; its sign and size are those of a board that moves in a wall.
 # ENFORCED:  test: this file.
 # SEE:       mics_piano.py (the made-up piano, and band_answer(), which reads the bytes).
 """The upper three bands of a made-up piano."""
@@ -53,19 +53,35 @@ def field(place: np.ndarray, freq_hz: float, half_waves: np.ndarray) -> np.ndarr
     return np.sign(place[2]) * ((along @ p) * across).sum(axis=1) * cell
 
 
-def test_a_response_from_the_file_is_that_of_all_modes(piano):
+@pytest.fixture(scope="module")
+def along():
+    """The same board's patterns along the strings, and what the bands have for them."""
+    board = mics_piano.board(along=True)
+    points = patterns.Points.of_live_table(mics_piano.live_table()).along()
+    found = patterns.find(points, board.along, board.freq_hz, patterns.ALONG_MISS_DB)
+    arrays = {}
+    for number, band in enumerate(bands.BANDS):
+        arrays |= bands.work_out(board, found, band).of_patterns(f"band{number}.along_")
+    return found, arrays
+
+
+@pytest.mark.parametrize("third", ["", "along_"])
+def test_a_response_from_the_file_is_that_of_all_modes(piano, along, third):
     """T_q = sum_n answer_qn F_n from the bytes, against the sum over every mode and every function
     of the board, at four places that nobody chose the functions for, for every ninth frequency.
     What makes the difference is what the choice left out and the rounding to 8 bits: 1.2, 2.3 and
     2.9 % of the sound in the three bands, measured on 25 December 2026 (and 1.1, 2.0 and 2.6 % at
-    the trial places themselves)."""
+    the trial places themselves). The same for the patterns along the strings, by what the file has
+    of theirs beside the band's own numbers: 0.9, 2.5 and 3.0 % (29 December 2026)."""
     board, found, arrays = piano
+    if third:
+        found, arrays = along[0], arrays | along[1]
     w0 = 2.0 * math.pi * board.freq_hz
     every_function = board.face.half_waves
     for number, most in enumerate((0.02, 0.035, 0.04)):
-        count = int(arrays[f"band{number}.patterns"][0])
+        count = int(arrays[f"band{number}.{third}patterns"][0])
         off, whole = [], []
-        for freq, functions, answer, _ in mics_piano.band_answer(arrays, number)[::9]:
+        for freq, functions, answer, _ in mics_piano.band_answer(arrays, number, third)[::9]:
             w = 2.0 * math.pi * freq
             response = -w * w / (w0**2 - w * w + 2j * board.decay_per_s * w)
             for place in PLACES:

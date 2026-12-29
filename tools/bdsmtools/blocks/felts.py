@@ -50,6 +50,10 @@ r(f) being the least eigenvalue of the real part of its impedance Y(f)^-1 (`leas
 That each row has at least this for itself, whatever the others do, is what lets every string be
 looked at alone.
 
+On a table with rows along the strings the board is asked with all strings along themselves on it
+(check.py, `Laden`): they hold the bridges, whether a felt lies on them or not, and so take part in
+what a motion up and down meets. The third question below is asked on the board without them.
+
 Three questions
 ---------------
 A motion that turns by the angle theta from one block to the next is a mixture of the tones
@@ -124,12 +128,12 @@ import numpy as np
 import scipy.linalg
 
 from bdsmtools.analysis.live_board_check import Board
-from bdsmtools.blocks.check import Blocks, as_stepped
+from bdsmtools.blocks.check import Blocks, Laden, as_stepped
 from bdsmtools.blocks.courses import MEAN, K
 from bdsmtools.blocks.growth import Held, Loop
-from bdsmtools.blocks.stepped import SteppedBoard, below, stepped_board
+from bdsmtools.blocks.stepped import SteppedBoard
 from bdsmtools.blocks.strings import String, piano_of, strings_of
-from bdsmtools.blocks.table import read_both, strings_digest
+from bdsmtools.blocks.table import axes_of, made_of, read_both, strings_digest
 from bdsmtools.fem.live_board import AXES
 from bdsmtools.fem.mode_table import ModeTable
 
@@ -334,13 +338,16 @@ class Felts:
 def look(table: ModeTable, stepped: SteppedBoard, strings: list[String]) -> Felts:
     """The three questions for a block table, the board that it was made of, without the modes above
     its bands, and the strings that hang on it, one for each row (`strings_of`)."""
-    key = np.tile(table["string.note"], AXES)
+    key, axes = np.tile(table["string.note"], AXES), axes_of(table)
+    strings, along = strings[: len(key)], strings[len(key) :]
     damped = np.array([len(s.felt) > 0 and s.full_kg_s > 0.0 for s in strings])
     if not damped.any():
         return Felts(*np.zeros((3, 0)), {})
     # 1. The bounds. What the board takes is asked of the table: that is what will be played, and
     #    its resistances take some more than the board that it was made of.
-    played = Blocks(table, stepped.level)
+    played: Board = Blocks(table, stepped.level, axes)
+    if axes > AXES:
+        played = Laden(played, along)
     tones = Tones.on(board_takes(played, stepped.freq_hz, stepped.rate_hz), stepped.rate_hz)
     ours = [strings[r] for r in np.flatnonzero(damped)]
     share, held = np.array([any_order(s, tones) for s in ours]), np.zeros(len(ours))
@@ -371,12 +378,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     start, rate_hz = time.monotonic(), float(table["block.rate_hz"][0])
     piano, note, unison = piano_of(a.scene, rate_hz), table["string.note"], table["string.unison"]
-    strings = strings_of(piano, note, unison, rate_hz)
+    strings = strings_of(piano, note, unison, rate_hz, axes_of(table))
     if strings_digest(strings) != table.recipe["strings"]:
         print("the table was made for other strings or felts; these are the scene's")
-    found = look(
-        table, below(stepped_board(whole, rate_hz), float(table["block.top_hz"][0])), strings
-    )
+    found = look(table, made_of(whole, table), strings)
     print(found)
     print(f"{time.monotonic() - start:.0f} s")
     return 1 if found.faults else 0

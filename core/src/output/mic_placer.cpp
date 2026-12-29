@@ -195,14 +195,14 @@ void MicPlacer::end_phase(int phase) noexcept {
 void MicPlacer::hand_over(std::int64_t from) noexcept {
   const MicPlan& plan = builder_->plan();
   const std::span<double> numbers(filters_->numbers(job_.table), plan.numbers());
-  MicHeard now{job_.setting, job_.best, 1.0};
+  MicHeard now{job_.setting, job_.best, 1.0, builder_->delay()};
   now.setting.place = builder_->allowed(job_.setting.place);
   if (job_.setting.even) {
     // max(): a table without any sound stays so.
     now.gain = std::min(kMostGain, usual_ / std::max(loudness_of(plan, numbers), 1e-30));
     scale(numbers, now.gain);
   }
-  filters_->hand_over(job_.table, job_.mic, builder_->delay(), from);
+  filters_->hand_over(job_.table, job_.mic, now.way, from);
   heard_[at(job_.mic)].put(now);
   Wish& wish = wish_[at(job_.mic)];
   wish.rough = false;

@@ -10,8 +10,9 @@
 //            cannot be had the log says so.
 // ENFORCED:  test: tests/plugin/test_plugin.cpp (the state's schema and scene), test_plugin_pool.cpp (the
 //            environment), test_plugin_grand.cpp (the whole piano in the processor, whichever is chosen
-//            here, and its soundboards), test_plugin_mics.cpp (its microphones), test_plugin_tuning.cpp (its
-//            tuning) and test_plugin_window.cpp (its window); review for a change.
+//            here, and the smaller of its soundboards), test_plugin_boards.cpp (the full one, and what plays
+//            where it cannot), test_plugin_mics.cpp (its microphones), test_plugin_tuning.cpp (its tuning)
+//            and test_plugin_window.cpp (its window); review for a change.
 // SEE:       engine_processor.hpp (everything else the plug-in is); bdsm/engine/grand_piano.hpp and
 //            stub_piano.hpp (the two engines); plugin/identity.cmake (the names and codes hosts know it by).
 //
@@ -20,21 +21,39 @@
 // the piano, and to look at MIDI, parameters and threads without it. The two take the same table of
 // parameters, so a project saved with one opens with the other.
 //
-// The soundboard (ADR-0012 8). The parameter `soundboard` is the project's choice: the simplified board,
-// which a new project has, or the live one, on which every mode of a computed soundboard up to 10 kHz sounds.
-// That board is a table, 3 MB in a file that bdsmtools computes (tables/mode_table.hpp). The plug-in has one
-// built in if CMake was told of it (BDSM_LIVE_BOARD_FILE); the environment may name another
-// (BDSM_PIANO_LIVE_BOARD, a path). Where there is none, or where the engine refuses it, the simplified board
-// plays, the log says why, and the project keeps its choice: on a machine that has the table it has its board
-// again. A change of the board builds the piano anew, which ends the notes and, for the live one, takes some
-// two seconds of silence.
+// The soundboard (ADR-0012 8, ADR-0021). The parameter `soundboard` is the project's choice: the simplified
+// board, which a new project has; the live one, on which every mode of a computed soundboard up to 10 kHz
+// sounds; or the full one, with all of that board's modes up to 16 kHz. The last two are tables that
+// bdsmtools computes (board_files.hpp). The plug-in has a live board's built in if CMake was told of it
+// (BDSM_LIVE_BOARD_FILE); the environment may name another (BDSM_PIANO_LIVE_BOARD, a path). The full one's it
+// looks for in a folder.
+//
+// What plays. A computer may lack a table, and a sample rate may be too high for playing live. Then a smaller
+// board plays:
+//
+//   the project's choice    live, up to 48 kHz    live, above it    a render
+//   simplified              simplified            simplified        simplified
+//   live                    live                  simplified        live
+//   full, live              full                  simplified        full if there is a table for the rate,
+//                                                                   else live
+//
+// Where a table is missing or the engine refuses it, the live board plays for the full one, and the
+// simplified one for the live one. The full board also needs the microphones' files, since nothing else hears
+// it. The window always says what plays and why, and the log says it once. The project keeps its choice: on a
+// machine that has the table it has its board again. A change of the board builds the piano anew, which ends
+// the notes and, for a computed one, takes one or two seconds of silence.
+//
+// Nothing here goes by how busy the machine is, and no board is taken away because it might be late. What
+// could be better the window says beside what plays (advice()), and the choice is the player's (ADR-0012 8):
+// that the board needs more threads than it has, that the host's buffers are short for it, and on the full
+// board, where these two are built in, that the dampers or the soft pedal's felt have been changed since.
 //
 // The microphones (ADR-0007). The live board has two of its own that stand still. Where the two files for the
-// movable ones are at hand (mic_files.hpp), four of those hear it instead. Their levels, pans, trims and
-// mutes are host parameters; where they stand and what they are is the project's (mic_setup.hpp), given by
-// set_mics(), which an editor may call as often as the mouse moves: threads of the instance's own
-// (mic_helpers.hpp) then make the new filters, and the sound follows. Without the files the project keeps its
-// microphones, the board's own two play, and the log says what is missing.
+// movable ones are at hand (mic_files.hpp), four of those hear it instead, as they do the full one. Their
+// levels, pans, trims and mutes are host parameters; where they stand and what they are is the project's
+// (mic_setup.hpp), given by set_mics(), which an editor may call as often as the mouse moves: threads of the
+// instance's own (mic_helpers.hpp) then make the new filters, and the sound follows. Without the files the
+// project keeps its microphones, the live board's own two play, and the log says what is missing.
 //
 //   a prepare      the helpers leave the engine; it is built, or kept; every microphone gets the filter for
 //                  its place, on the preparing thread (some 0.1 s each if it is a new one), so that the first
@@ -49,21 +68,24 @@
 //                  instance plays: at once, like its soundboard, so that a render has it from its first block
 //   set_tuning()   what a hand does in the window: the piano plays on, a thread of the instance's own
 //                  (tuning_maker.hpp) makes another one beside it, and the two change places, a second
-//                  later on the simplified board and two on the live one. What rings fades out in 30 ms
+//                  later on the simplified board and two or three on the others. What rings fades out in
+//                  30 ms
 //
 // What the strings cannot have, set_tuning() refuses in words, and nothing changes. A project that asks for
 // such a thing (a text that is no scale) keeps it, the piano plays in the tuning of its tables, and the log
 // and the window say why. The same if the engine should refuse to build the piano in it: a tuning is never
 // the reason for silence.
 //
-// Awake. A piano that nobody plays falls asleep and costs nothing, but the live board's wakes too slowly for
-// the first note after it (piano.hpp, "To linger"). So it goes on being stepped at rest for as long as the
-// host's transport runs, where that note may come at any moment, and otherwise for kLingerS after it has
-// fallen silent or the transport has stopped. When the transport starts and the piano sleeps, it wakes at the
-// end of that block. What is left is a click after a rest longer than kLingerS without a transport: at the
-// next chord, or in the block after the transport's start, where the workers begin on slow cores (at 256
-// samples it came 4 to 8 ms late in each of 25 trials, at 128 in three, by less than one). A render needs
-// none of this.
+// Awake. A piano that nobody plays falls asleep and costs nothing, but on the computed boards it wakes too
+// slowly for the first note after it (piano.hpp, "To linger"). So it goes on being stepped at rest for as
+// long as the host's transport runs, where that note may come at any moment, and otherwise for kLingerS after
+// it has fallen silent or the transport has stopped. When the transport starts and the piano sleeps, it wakes
+// at the end of that block. On the full board it also sleeps after a prepare, for kThreadsS, until its
+// threads have come: awake it would keep the audio thread, alone by then, longer than any block lasts. Then
+// it wakes, transport or not, for the first chord is soon to come. (The small live one is awake from the
+// start.) What is left is a click after a rest longer than kLingerS without a transport: at the next chord,
+// or in the block after the wake, where the workers begin on slow cores (on the live board it came 4 to 8 ms
+// late in each of 25 trials at 256 samples, at 128 in three, by less than one). A render needs none of this.
 //
 // The outputs. Besides the main one, which has the mix, there are four stereo outputs that a host may switch
 // on (ADR-0007 6). They carry the microphones that the project sends there, before level, pan and mute
@@ -86,6 +108,7 @@
 #include "bdsm/engine/grand_piano.hpp"
 #include "bdsm/engine/stub_piano.hpp"
 
+#include "board_files.hpp"
 #include "engine_processor.hpp"
 #include "key_tables.hpp"
 #include "look.hpp"
@@ -113,14 +136,24 @@ struct BoardShape {
 /// The processor with the whole piano in it, on the soundboard that the project asks for (above).
 class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
  public:
-  static constexpr double kLingerS = 120.0;  ///< so long the live board stays awake in silence [s]
+  static constexpr double kLingerS = 120.0;  ///< so long the piano stays awake in silence [s]
+  /// So long after a prepare its threads have come [s], and what keeps the piano awake may begin.
+  static constexpr double kThreadsS = 0.1;
+  /// Up to this sample rate the computed boards keep up with a live host [Hz].
+  static constexpr double kLiveRateHz = 48000.0;
+  /// In buffers from this length on they do so with something in hand [samples]: the live board.
+  static constexpr int kShortestLive = 256;
+  /// The full board, whose threads do most of their work while the host is away.
+  static constexpr int kShortestFull = 32;
 
   using Processor<bdsm::engine::GrandPiano>::Processor;
   /// The timer first: on_look() and choose_plan() use what goes next.
   ~GrandProcessor() override { end_watch(); }
   /// The live board's table from this file, whatever the environment and the build say (tests).
   void set_live_board_file(const juce::File& file) { board_file_ = file; }
-  /// The microphones' files from this folder, whatever the environment says (tests).
+  /// The full board's tables from this folder, whatever the environment says (tests).
+  void set_board_folder(const juce::File& folder) { board_folder_ = folder; }
+  /// The microphones' files from this folder, likewise (tests).
   void set_mic_folder(const juce::File& folder) { mic_folder_ = folder; }
 
   /// The project's microphones are these from now on. Any thread but the audio thread; it doesn't wait for a
@@ -161,6 +194,9 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
 
   /// What plays, and why not more: a line for a window. Any thread but the audio thread.
   [[nodiscard]] std::string what_plays() const;
+  /// What could be better about it, by the timer's last look (the overview): mostly nothing, else a sentence
+  /// without its period, to go behind that line. Any thread but the audio thread.
+  [[nodiscard]] std::string advice() const;
   /// The window looks like this from now on: the project's to keep. Any thread.
   void set_style(Style style) noexcept { style_.store(style, std::memory_order_relaxed); }
   /// The project's.
@@ -169,21 +205,26 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   juce::AudioProcessorEditor* createEditor() override;
 
  protected:
-  /// The strength of the project's dampers, for which the piano is built: it costs less then. The project's
-  /// tuning. And choose_board().
+  /// The strength of the project's dampers and the softness of its una corda felt: on the full board they are
+  /// built in, and on the others the first one costs less if it is. The project's tuning. And choose_board().
   std::string choose_plan() override;
-  /// The piano in the tuning of its tables, if the engine refused another one; the live board without
-  /// microphones, if it refused them; the simplified board, if it refused that.
+  /// The piano in the tuning of its tables, if the engine refused another one; the live board for the full
+  /// one; the live one without movable microphones; the simplified board.
   std::string choose_simpler_plan() override;
-  /// The microphones' helpers leave, and what was heard and seen is no longer.
-  void engine_goes() override { helpers_.stop(), heard_ = {}, partials_.clear(); }
+  /// The microphones' helpers leave, and what was heard and seen is no longer. A piano that is kept sleeps
+  /// from its reset on: nobody asks it to stay awake any more.
+  void engine_goes() override {
+    helpers_.stop(), heard_ = {}, partials_.clear();
+    concrete_engine().linger_for(0.0);
+  }
   /// The project's microphones to the engine, and with time enough their filters made and the helpers back.
   void engine_comes(bool ordinary) override;
   /// Microphones that a prepare kept from the engine, and helpers that it could not start; a tuning that the
-  /// piano hasn't got from a prepare on a real-time thread.
+  /// piano hasn't got from a prepare on a real-time thread; and advice().
   void on_look() override;
-  /// How long the piano is to stay awake, by what this block has said of the transport. Then some keys'
-  /// partials, if a window looks at them and the block has time left.
+  /// How long the piano is to stay awake, by what this block has said of the transport and by the time since
+  /// the last prepare, and how long the block was. Then some keys' partials, if a window looks at them and
+  /// the block has time left.
   void on_block_end(int samples) noexcept override;
   /// A project has been loaded, and the piano is in another tuning than its.
   bool wants_prepare() override;
@@ -193,33 +234,49 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   void take_from_state(const juce::DynamicObject& state) override;
 
  private:
-  /// The parameter `soundboard`, turned into a table for the engine or none, and the microphones' files for
-  /// it. The table is read when the board is first asked for, and kept until another one is; and so are they,
-  /// but looked for anew at every prepare that finds none. What the log should hear of it.
+  /// The parameter `soundboard`, turned into tables for the engine or none, and the microphones' files for
+  /// them (the overview, "What plays"). They are read when they are first asked for and kept until the
+  /// simplified board plays, the full board's until another one or another sample rate does; what is missing
+  /// is looked for anew at every prepare. What the log should hear of it.
   std::string choose_board();
+  /// The engine is told of the simplified board, and nothing of a computed one is kept.
+  void use_no_files();
   /// The project's tuning to the engine that is about to be prepared, as far as its strings can have it. What
   /// the log should hear if they cannot, once.
   std::string choose_tuning();
   /// The engine has refused the piano in the project's tuning: the tables' one instead, and what the log
   /// should hear. If it has refused that one too, the project's is back, and there is nothing to say.
   std::string put_tuning_by();
-  /// The live board's table read, if it isn't there: what the log should hear if it cannot be had.
+  /// The live board's table read: what the log should hear if it cannot be had.
   std::string read_board();
-  /// The folder in which the microphones' files are looked for.
-  [[nodiscard]] juce::File mic_folder() const;
+  /// The folder `name` of the plug-in's own files (board_files.hpp): `test`, if a test has named one; else
+  /// the one in the environment's variable `variable` ("_BOARD_FILES"); else the bundle's or the user's.
+  [[nodiscard]] juce::File folder_of(const char* name, const char* variable, const juce::File& test) const;
   /// The project's microphones to the engine, and the helpers told. Between prepares.
   void give_mics();
   /// `line` is what plays now; returned as well.
   std::string plays(std::string line);
+  /// `line` for the log, or nothing if that is what it has heard last.
+  std::string news(std::string line);
+  /// advice(), worked out from how things are now. Between prepares.
+  [[nodiscard]] std::string think();
 
   juce::File board_file_;          ///< set_live_board_file(); none: the environment's or the built-in one
-  juce::File mic_folder_;          ///< set_mic_folder(); none: as mic_files.hpp says
-  BoardBytes board_;               ///< the live board's table, for as long as anybody may read it; or null
+  juce::File board_folder_;        ///< set_board_folder(); none: as board_files.hpp says
+  juce::File mic_folder_;          ///< set_mic_folder(), likewise
+  BoardBytes board_;               ///< the computed board's tables, for as long as anybody may read them
   MicFiles mic_files_;             ///< its microphones' files, while the engine may
-  mutable std::mutex mics_mutex_;  ///< for the three below; the audio thread never takes it
+  std::string told_board_;         ///< the last line about them that the log has heard; empty: none
+  float dampers_ = 1.0F;           ///< the dampers' strength that the last choose_plan() found
+  float felt_ = 0.6F;              ///< and the una corda felt
+  double played_s_ = 0.0;          ///< the audio thread's: since the last prepare, up to 2 kThreadsS [s]
+  std::atomic<int> longest_{0};    ///< the longest block since the timer's last look [samples]
+  int buffer_ = 0;                 ///< the longest of the last span with blocks: the host's buffer
+  mutable std::mutex mics_mutex_;  ///< for the four below; the audio thread never takes it
   MicSetup mics_;                  ///< the project's microphones
   bool mics_wait_ = false;         ///< the engine doesn't know of them yet
   std::string plays_;              ///< what_plays()
+  std::string advice_;             ///< advice()
   std::atomic<Style> style_{Style::blueprint};                                  ///< set_style()'s
   std::array<std::optional<output::MicHeard>, engine::MicRig::kMics> heard_{};  ///< between prepares
   PartialWatch partials_;  ///< between the audio thread and a window

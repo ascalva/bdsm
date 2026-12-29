@@ -37,6 +37,7 @@ using bdsm::ModeTable;
 using bdsm::Status;
 using bdsm::output::MicLow;
 using bdsm::output::MicModes;
+using bdsm::output::MicPulls;
 using bdsm::output::MicShot;
 using bdsm::output::Vec3;
 using mic_fixture::MadeGrid;
@@ -125,15 +126,18 @@ std::vector<std::vector<double>> reference(const MadeGrid& grid, const MadeModes
   return out;
 }
 
-/// A grid made from files, and room for one thread.
+/// A grid made from files, and room for one thread. `along`: how the modes move the patterns along the
+/// strings, if there are any; `pulls`: whether the grid is asked for these.
 struct Made {
-  Made(const MadeGrid& known, const MadeModes& known_modes, int samples) {
+  Made(const MadeGrid& known, const MadeModes& known_modes, int samples, const MadeModes* along = nullptr,
+       MicPulls pulls = MicPulls::two) {
     bdsmtest::MadeTable b, a;
     known_modes.put(b), known.put(a);
+    if (along != nullptr) along->put_moves(b, "mode.along");
     board = b.file(), air = a.file();
     REQUIRE(board_table.open(board) == Status::ok);
     REQUIRE(air_table.open(air) == Status::ok);
-    const MicModes modes(board_table);
+    const MicModes modes(board_table, pulls);
     REQUIRE(modes.missing() == nullptr);
     const char* const missing = MicLow::missing(air_table, modes, known.number);
     REQUIRE((missing == nullptr ? std::string() : std::string(missing)) == "");
@@ -157,10 +161,10 @@ struct Made {
     phase(low.rings(), [&](int i) { low.ring(i, scratch); });
     phase(low.joins(), [&](int i) { low.join(i); });
   }
-  /// The responses at sample t.
+  /// The responses at sample t, those along the strings behind the others.
   [[nodiscard]] std::vector<float> at(int t) const {
     std::vector<float> out(static_cast<std::size_t>(8 * low.groups()), 0.0F);
-    low.add(t, out.data());
+    low.add(t, out.data(), low.groups() > low.others() ? out.data() + 8 * low.others() : nullptr);
     return out;
   }
   std::vector<std::byte> board, air;
@@ -343,6 +347,91 @@ TEST_CASE("pieces of a grid in any order", "[mic_low]") {
   bool same = true;
   for (int t = -8; t < 5000; t += 3) same = same && one.at(t) == other.at(t);
   CHECK(same);
+}
+
+// Two kinds of patterns in one file. Where the grid steps modes both hear the same channels; where it steps
+// none those along the strings have channels of their own. Each kind has to sound as if it were alone, to the
+// bit, and a grid that is asked for the first one only must not know of the other.
+TEST_CASE("two kinds of patterns on a grid", "[mic_low]") {
+  const std::vector<double> hz{70.0, 150.0, 260.0, 420.0, 700.0, 900.0, 1100.0, 1300.0, 1500.0},
+      decay(9, 8.0);
+  const MadeModes modes(hz, decay, 24, 45), along(hz, decay, 16, 46);
+  for (const int number : {0, 1, 2}) {
+    CAPTURE(number);
+    MadeGrid grid(number, modes, number, number == 2 ? 0 : 6, 21, 7, 47);
+    grid.add_along(16, number == 2 ? 12 : 0, 48);
+    constexpr int kSamples = 4000;
+    Made both(grid, modes, kSamples, &along, MicPulls::three), first(grid, modes, kSamples, &along);
+    Made alone(grid, modes, kSamples), second(grid.only_along(), along, kSamples);
+    REQUIRE((both.low.others() == 3 && both.low.groups() == 5));
+    REQUIRE((first.low.others() == 3 && first.low.groups() == 3));
+    const MicShot shot = shot_at({0.5, 0.9, 0.7}, {0.3, -0.2, -1.0}, 0.4, 0.6);
+    for (Made* const m : {&both, &first, &alone, &second}) m->run(shot);
+    bool same = true, sounds = false;
+    for (int t = -8; t < kSamples; t += 7) {
+      std::vector<float> right = alone.at(t);
+      same = same && first.at(t) == right;
+      const std::vector<float> theirs = second.at(t);
+      right.insert(right.end(), theirs.begin(), theirs.end());
+      same = same && both.at(t) == right;
+      for (const float x : theirs) sounds = sounds || x != 0.0F;
+    }
+    CHECK(same);
+    CHECK(sounds);
+    // What the modes ring with in the end does not depend on whom they move.
+    std::vector<Complex> a(9, 0.0), b(9, 0.0);
+    both.low.ringing(a.data()), alone.low.ringing(b.data());
+    CHECK(a == b);
+  }
+}
+
+// The arrays for the pulls along the strings, when these are asked for; else nobody looks at them.
+TEST_CASE("patterns along the strings that do not fit are refused", "[mic_low]") {
+  const MadeModes known_modes({150.0, 300.0}, {5.0, 6.0}, 16, 49), along({150.0, 300.0}, {5.0, 6.0}, 8, 50);
+  using Spoil = std::function<void(bdsmtest::MadeTable&)>;
+  // The first thing amiss in the files of a grid whose patterns along the strings have channels of their own,
+  // or share its own.
+  const auto refused = [&](bool own, const Spoil& air_spoil, const Spoil& board_spoil) -> std::string {
+    const int number = own ? 2 : 1;
+    MadeGrid known(number, known_modes, 0, own ? 0 : 2, 5, 3, 51);
+    known.add_along(8, own ? 4 : 0, 52);
+    bdsmtest::MadeTable b, a;
+    known_modes.put(b), along.put_moves(b, "mode.along"), known.put(a);
+    if (air_spoil) air_spoil(a);
+    if (board_spoil) board_spoil(b);
+    const std::vector<std::byte> board = b.file(), air = a.file();
+    ModeTable board_table, air_table;
+    REQUIRE(board_table.open(board) == Status::ok);
+    REQUIRE(air_table.open(air) == Status::ok);
+    const MicModes modes(board_table, MicPulls::three), two(board_table);
+    CHECK((two.missing() == nullptr && MicLow::missing(air_table, two, number) == nullptr));
+    const char* name = modes.missing();
+    if (name == nullptr) name = MicLow::missing(air_table, modes, number);
+    if (name == nullptr) return "";
+    HeapArena memory(1 << 20);
+    MicLow low;
+    CHECK(low.init(memory, air_table, modes, number, 1000) == Status::invalid_argument);
+    return name;
+  };
+  CHECK(refused(false, {}, {}).empty());
+  CHECK(refused(true, {}, {}).empty());
+  CHECK(refused(false, {}, [](bdsmtest::MadeTable& t) { t.drop("mode.along"); }) == "mode.along");
+  CHECK(refused(false, {}, [](bdsmtest::MadeTable& t) { t.shorten("mode.along"); }) == "mode.along");
+  const double none = std::numeric_limits<double>::quiet_NaN();
+  CHECK(refused(false, {}, [&](bdsmtest::MadeTable& t) { t.spoil("mode.along", none); }) == "mode.along");
+  for (const std::string name : {"along_rest", "along_rest_step"}) {
+    CAPTURE(name);
+    CHECK(refused(false, [&](bdsmtest::MadeTable& t) { t.drop("air1." + name); }, {}) == name);
+    CHECK(refused(true, [&](bdsmtest::MadeTable& t) { t.shorten("air2." + name); }, {}) == name);
+  }
+  CHECK(refused(false, [&](bdsmtest::MadeTable& t) { t.spoil("air1.along_rest_step", none); }, {}) ==
+        "along_rest_step");
+  // Channels of their own: how many, and what the sources give them. One without the others is refused too.
+  for (const std::string name : {"along_channels", "along_strength", "along_strength_step"}) {
+    CAPTURE(name);
+    CHECK(refused(true, [&](bdsmtest::MadeTable& t) { t.shorten("air2." + name); }, {}) == name);
+    CHECK(refused(true, [&](bdsmtest::MadeTable& t) { t.drop("air2." + name); }, {}) != "");
+  }
 }
 
 // Every array is taken away and shortened once, and a few numbers are made such as no file has: missing()

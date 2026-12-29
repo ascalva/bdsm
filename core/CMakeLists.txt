@@ -45,7 +45,7 @@ if(NOT BDSM_EMBEDDED)
     src/resonators/pair_body.cpp src/junctions/pair_damper.cpp)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
-    src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp)
+    src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp src/output/mic_points.cpp)
   # The full soundboard in blocks (junctions/block_board.hpp): its tables have 50 MB.
   target_sources(bdsm_core PRIVATE src/junctions/board_rows.cpp src/junctions/closed_loop.cpp
     src/junctions/block_board.cpp)
@@ -54,22 +54,16 @@ if(NOT BDSM_EMBEDDED)
     src/junctions/loop_strings.cpp src/junctions/loop_key.cpp src/junctions/loud_string.cpp
     src/junctions/loud_key.cpp src/assemblies/loop_sources.cpp)
   # The piano behind the facade: engine/grand_piano.hpp, and its microphones, engine/grand_microphones.hpp.
-  target_sources(bdsm_core PRIVATE src/engine/grand_piano.cpp src/engine/grand_microphones.cpp)
+  target_sources(bdsm_core PRIVATE src/engine/full_grand.cpp src/engine/grand_piano.cpp
+                                   src/engine/grand_microphones.cpp)
 endif()
-# These five make the tables of a piano in blocks, with 32 digits (la/dd.hpp), when it is built. In a build
-# without any optimization, the sanitizers', that would take half a minute for every whole piano that a test
-# makes; with a little of it, three seconds.
+# A Debug build is not optimized, and the sanitizers' build is one. There every small function of the core is a call
+# with checks of its own: the tables of one piano in blocks, with 32 digits (la/dd.hpp), took half a minute, and the
+# tests that play a whole piano many minutes. With a little optimization it is a tenth to a twentieth of that, for a
+# minute more of compiling, and the sanitizers check the same. (At -O1 clang does not unroll the loops that the kernels
+# ask it to, and warns of each.) The tests that run long have it too: tests/cpp/CMakeLists.txt, at the end.
 if(NOT MSVC)
-  set_source_files_properties(
-    src/assemblies/board_blocks.cpp src/resonators/block_tables.cpp src/resonators/block_touch.cpp
-    src/resonators/own_partials.cpp src/junctions/pair_damper.cpp
-    PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O1>")
-  # And these play it: the tests of the full piano would take many minutes in such a build. (At -O1 clang does not
-  # unroll the loops that the kernels ask it to, and warns of each.)
-  set_source_files_properties(
-    src/junctions/loop_string.cpp src/junctions/loop_strings.cpp src/junctions/loop_key.cpp
-    src/junctions/loud_string.cpp src/junctions/loud_key.cpp
-    PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
+  target_compile_options(bdsm_core PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
 endif()
 
 target_include_directories(bdsm_core PUBLIC

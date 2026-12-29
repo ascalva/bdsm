@@ -55,6 +55,10 @@ A place needs only a part of a group's functions, and which ones the engine sees
 column's size is in the file for that (power). The functions stand in the order of what they brought
 at the trial places, so that a place needs most of the first ones and few of the last.
 
+The patterns along the strings (patterns.py) get an answer of their own for each band, with
+functions of their own: a bridge that tips moves the board in other ways than one that goes up and
+down. The engine works out the field once and takes both from it.
+
 The three bands
 ---------------
 Each is worked out with a time window of its own, long enough for the last reflection to arrive and
@@ -310,6 +314,12 @@ class BandAnswer:
             name + "edge_hz": np.array(self.band.edge_hz),
             name + "first": np.array([float(self.band.first)]),
             name + "frequencies": np.array([float(self.band.count)]),
+        } | self.of_patterns(name)
+
+    def of_patterns(self, name: str) -> dict[str, np.ndarray]:
+        """Those of its arrays that belong to its patterns, under names that begin with `name`: so a
+        band can answer for the patterns along the strings beside the others."""
+        return {
             name + "patterns": np.array([float(self.patterns)]),
             name + "functions": np.array([float(len(f)) for f in self.functions]),
             name + "function": np.concatenate(self.functions).astype(np.uint8),
