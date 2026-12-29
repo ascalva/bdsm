@@ -14,9 +14,9 @@
 //
 // Two tables of one soundboard:
 //
-//   the small live board's   3 MB, every mode below 10 kHz (ADR-0012). Built into the plug-in, or a file that
-//                            the environment names. The piano has its pitch and its level from it on either
-//                            board, so it is always there
+//   the small live board's   2 to 4 MB, every mode below 10 kHz (ADR-0012). Built into the plug-in, or a
+//                            file that the environment names. The piano has its pitch and its level from it
+//                            on either board, so it is always there
 //   the full board's         16 to 21 MB, every mode up to 16 kHz with its numbers for blocks of 32 samples
 //                            (ADR-0021). One file for each sample rate
 //
