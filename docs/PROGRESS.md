@@ -247,6 +247,91 @@ piano that changes while it plays; the microphones' part), the rounds (every pag
 class, a block that others write to), the pool with an instrument that brings memory, and the plug-in with the whole piano. The pool's cases on stalls and on
 the number of threads ask for six as well.
 
+### The full soundboard live, first part: the board in blocks of 32 samples and the strings in pairs, all in double (ADR-0021) — PR #143
+
+The board's side of the full soundboard for live playing (ADR-0021), and the free strings beside it. Nothing in the piano calls it yet: the
+parts that join the two to the keys, the hammers and the dampers follow, and until then no scene and no plug-in sounds any different.
+
+*How it works.* A string pulls the bridge, the bridge gives way, and because it does the string pulls less, in the same sample. Here strings
+and board settle that once for 32 samples. The board says how the strings' ends will move if no string pulls; each string says what it would
+pull on an end that moves so; and one matrix for each of 33 frequencies turns that into the pulls that suit both. The matrices hang only on
+how the board and the free strings answer, which does not change while you play; a new tuning needs new ones. So they are worked out
+beforehand, in a sixth of a second.
+
+*What came in:* `junctions/loop_contract.hpp`, the words between strings and board; `tables/loop_table.hpp`, the reader of the tables of
+PR #131, which refuses what a wrong file could say; `junctions/block_board.hpp`, the board, a list of steps in units that any threads may
+take, with the same bits however they do; `junctions/closed_loop.hpp`, the matrices; `junctions/loop_board.hpp`, all of it under the
+contract's names; `resonators/pair_string.hpp`, both directions of a string in one pass.
+
+*All in double.* In the branch where this was built the board's tables and the matrices were in single precision, and a resistance at the
+board's 176 points paid for the rounding. Both are gone. What is rounded in double is paid for by the small resistance that every mode has.
+The lowest notes gain by it: on the B the decay of the fundamentals of notes 21 to 28 is now within 0.01% of the board that is stepped
+sample by sample, at worst; it was within 0.07%.
+
+**Tests with numbers.** The tables of both grands were made again, for 48 and 44.1 kHz. Beside the full board stepped sample by sample all
+four hold all 20 limits of ADR-0012. Beside the table of the whole board they miss the same ones by a hair as before, and as that stepped
+board does: energy after a blow in C6 to C8 on all four (1.1 to 1.4% in the median where 1% is allowed), decay time there on the B at 44.1 kHz
+(2.0% where 2% is), pitch on the concert grand (at worst 0.27 and 0.29 cent where 0.2 is).
+
+| | B, 48 kHz | B, 44.1 kHz | concert grand, 48 kHz | concert grand, 44.1 kHz |
+| --- | --- | --- | --- | --- |
+| modes proved, with 60 digits, to give no energy | 4,607 of 4,607 | 4,607 of 4,607 | 7,355 of 7,355 | 7,355 of 7,355 |
+| resistance at the points that the matrices' rounding asks for | 5.3e-11 | 5.3e-11 | 1.1e-10 | 1.0e-10 |
+| what the modes have for it there | 50 times that | 86 times | 34 times | 75 times |
+| moves beside a plain program, a part of the largest | 1.4e-12 | 1.6e-12 | 2.5e-12 | 3.4e-12 |
+| the strings' pulls beside it, of some 170 N | 2.2e-10 N | 3.1e-10 N | 0.8e-10 N | 3.1e-10 N |
+
+The plain program writes every mode out and settles strings and board in every sample, one after the other. The energy of strings and board
+falls in each of 1,460 blocks once nothing drives them, for strings as strong as a piano's, twenty times weaker, four times stronger, and
+with losses. `test_block_board`, `test_loop_board`, `test_loop_table`, `test_loop_contract` and `test_pair_string`: 48,923 assertions; the
+first three also under the address, undefined-behavior and thread sanitizers of this Mac, all of them under GitHub's. Thirteen small mistakes
+built into the products and the units were each seen.
+
+**Benchmarks.** A block of 32 samples at 48 kHz, the board alone, on one core of a busy M2 Pro (it lasts 667 µs, so no single core plays it
+in time; six share it):
+
+| | with floats | in double |
+| --- | --- | --- |
+| Steinway B, 4,607 modes | 15.6 million instructions, 3.24 million cycles | 14.2 and 3.07 |
+| concert grand, 7,355 modes | 19.9 and 4.15 | 18.0 and 3.97 |
+| memory of board and matrices: Steinway B; concert grand | 13.2; 15.5 MB | 18.7; 22.7 MB, of which a block reads 14.8; 18.5 |
+
+On one core double costs nothing here, because nothing has to be widened and the patterns along the bridges are kept once and read both ways.
+With six threads, whose cores share two caches, the whole piano takes 4 to 6% longer in double (ADR-0021, section 7). All free strings of the
+piano, both directions, take 298 µs a block in pairs, 343 before.
+
+**Found on the way.** The proof had asked for too little. It worked the matrices out with the points in another order and took the
+difference for all that rounding does. But the strings' answers are themselves known to their last digits only, and that matters fifteen
+times more. Now both are changed; the core's own matrices, held against some with 40 digits, ask for no more than that.
+
+### The concert grand's microphones have their two files (ADR-0007, 13.10) — PR #147
+
+The air around the concert grand is solved as well: the same 423 frequencies up to 4.7 kHz as for the Steinway B, for its own outline of
+2.09 m by 1.44 m, in some 19 hours of two cores beside other work. From it come the two files with which the program makes movable
+microphones for this piano. At rest a microphone is as exact as the Steinway B's; while the hand moves, the sound above 4.7 kHz is 1 to 3 dB
+less so.
+
+**Status:** made and checked. They lie on this Mac only, like all tables of the boards, and come into the plug-in after the full soundboard.
+No code changed.
+
+| | concert grand | Steinway B |
+| --- | --- | --- |
+| the two files, for the board and for the air with the lid open | 1,088 MB and 723 MB | 625 MB and 396 MB |
+| the finished filters against the exact air, 80 Hz to 4.2 kHz, nine places, omni and cardioid | error 35 to 52 dB below the sound | 34 to 53 dB |
+| ... one string at one pitch is off by, typically (one in ten by more than) | 0.02 to 0.1 dB (0.1 to 0.3) | 0.02 to 0.1 dB (0.1 to 0.35) |
+| ... 50 to 80 Hz | 41 dB; 0.1 dB (0.8) | 50 dB; 0.1 dB (1.0) |
+| ... a microphone right at the rim, 80 Hz to 4.2 kHz | 22 to 35 dB; 0.1 to 0.4 dB (0.5 to 1.4) | 21 to 34 dB; 0.2 to 0.4 dB (0.6 to 1.5) |
+| above 4.7 kHz, against the same straight lines worked out in another way, ten places | 25 dB at 5 kHz to 19 at 12; 0.3 to 0.6 dB (1.0 to 2.5) | 25 dB to 17; 0.3 to 0.7 dB (0.9 to 2.9) |
+| ... while the hand moves | 15 dB up to 7.3 kHz, 7 to 9 above; 1 to 2.3 dB (3.2 to 8.1) | 16 to 18 dB, 9 to 11; 0.7 to 2 dB (2.4 to 6.7) |
+| ... the same at the weakest of the ten places, at the tail | 10 dB falling to 2 | 12 dB falling to 4 |
+| eleven kinds of microphone at ten places: there, finite, and silent until 1.5 ms and the way through the air have passed | 110 of 110 | 110 of 110 |
+| the time for a new place on one core, hand at rest and moving | 108 to 138 ms, 74 to 93 | 75 to 98 ms, 51 to 64 |
+| the builder's memory | 128 MB | 104 MB |
+
+This board has 166 points and 176 patterns, the Steinway B's 136 and 144, and a place takes 1.44 times as long. Between 4.2 and 4.7 kHz the
+exact sound fades into that of the straight lines (ADR-0007, 13.10), so the table leaves this band out. (The Mac's load was 4 for the
+concert grand and 8 to 32 for the Steinway B; the figures are the least of 25 rounds.)
+
 ### ADR-0021: the full soundboard, live, accepted on 28 December — PR #140
 
 **Status: decided; the code is on a branch.** The piano can play live on its whole computed soundboard: strings and
