@@ -192,6 +192,51 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The microphones learn the pull along the strings (ADR-0007, 13.11) — PR #152
+
+A string that is struck hard pulls its bridge along itself too, and the full piano is to have that pull with the metal of the bass (ADR-0009). It is heard
+through the microphones only, and their files knew up and down and across. Now the tool writes a third direction beside the two, and the core can read it.
+Nothing asks for it yet, so nothing sounds any different.
+
+**One pair of files for both boards.** What belongs to the new direction stands in arrays of its own. All others keep their bytes. The small live board asks
+for two directions and gets the same tables as before, bit for bit; the full piano will ask for three. The air around the piano serves as it was solved.
+
+**What came in.** `output/mic_pulls.hpp`: which pulls are wanted, and in which row the filters have the patterns of both kinds. `output/mic_points.hpp`: what
+a pull at each string's end does to them. The second kind in the bands, the grids, the tables and the builder. In the tool, `Points.along()`, the class
+`Along` and what belongs to them.
+
+**Tests with numbers.** The tool's bytes for a small made-up board, read back and held against the sum over all its modes: the grids 2.1e-4 off for the pulls
+along (1.8e-4 for the others), the bands 0.9, 2.5 and 3.0 percent (1.2, 2.3 and 2.9). In the core each kind of patterns sounds as if it were alone in the
+files, bit for bit: in the bands at rest and while the hand moves, in the grids with channels that both share and with channels of their own, and in whole
+tables for both forms of the case. On this Mac all of ctest (1,781 of 1,782, one skipped that is for debug builds only) and pytest (1,728 passed, 5 skipped).
+
+**The files of both pianos** are made and lie beside the files of record. All 376 arrays of those are in them for either piano, bit for bit, and the core
+makes the same responses for the old two directions as before, bit for bit (24 of 24 for each piano: from the old files, from the new ones, and from the new
+ones with the third direction beside them). The pulls along, held against the exact sum over all modes with each string's own motion (above 4.7 kHz against
+the straight lines): so many dB does the error lie below the sound, medians over ten places.
+
+| kHz | 0.08 to 0.35 | to 1 | to 1.7 | to 2.6 | to 4.2 | 4.8 to 7.3 | to 9 | to 13 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Steinway B | 39 | 40 | 39 to 36 | 36 | 35 to 32 | 25 to 23 | 16 | 9 to 7 |
+| concert grand | 41 | 39 | 38 to 35 | 36 to 35 | 35 to 32 | 24 to 21 | 16 | 12 to 7 |
+
+From 1 to 7.3 kHz that is within 4 dB of what the files reach for the pulls up and down and across. Close over the treble strings it is 19 to 30 dB for the
+Steinway and 22 to 32 for the concert grand. From 7.3 kHz on the number of patterns is the limit, 48 for the Steinway and 56 for the concert grand. Eleven
+kinds of microphone at ten places are all good with both, never a sound before 72 samples after its force and way. The files take 1.40 GB instead of 1.02 and
+2.51 instead of 1.81.
+
+**Benchmarks.** A new place's table on one core of the busy M2 Pro (load 7), from made-up files, before and after by turns, the fastest of five: for two
+directions 51.7 ms before and 51.6 after at rest, 37.9 and 37.2 while the hand moves; for three 56.4 and 41.1. From the Steinway's real files (load 8 to 11):
+for two 74 to 98 ms at rest and 50 to 63 moving, for three 92 to 118 and 61 to 75, a fifth more. The filters' code is untouched. They will have a third more
+patterns to do when a piano asks for three directions.
+
+**A false alarm on the way (PR #157).** A test of the microphones on two groups of threads was ended by its watchdog on a slow machine of GitHub's: "a hang".
+None of its threads hung. A third of the test, at its end, is played by a lone piano on one thread, and nothing in it tells the watchdog that it goes on. The
+lone piano plays first now, before there is a watchdog.
+
+**Open.** How long a new place takes from the concert grand's files. More patterns above 7.3 kHz, if anybody hears the difference: they cost the filters'
+time.
+
 ### The full soundboard's tables may have a third direction, along the strings (ADR-0009, ADR-0021) — PR #154
 
 The first part of the metal in the bass on the live soundboard: the tables and what reads them. Where a soundboard slopes, the bridge on it leans over, and so
