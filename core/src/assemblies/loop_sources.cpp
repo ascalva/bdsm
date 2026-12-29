@@ -130,7 +130,21 @@ double LoopSources::silent_energy(const PianoSpec& piano, const LoopTable& board
 }
 
 /// Declared in the header.
-std::size_t LoopSources::required_bytes(const PianoSpec& piano, const PianoStringTable& table) noexcept {
+int LoopSources::alongs(const StringKeySpec& key, int k) noexcept {
+  return PianoSpec::kLowestNote + k <= kEachToNote ? key.unison : 1;
+}
+
+/// Declared in the header. Tuned by its tension, a string has the same steel and weight as before: nothing of
+/// this depends on it.
+StringAlong LoopSources::along_of(const StringKeySpec& key, int k, int n, int& row) noexcept {
+  const bool each = PianoSpec::kLowestNote + k <= kEachToNote;
+  row = each ? n : key.unison / 2;
+  return string_along(StringKey<double>::tuned(key, row), each ? 1 : key.unison);
+}
+
+/// Declared in the header.
+std::size_t LoopSources::required_bytes(const PianoSpec& piano, const PianoStringTable& table,
+                                        bool along) noexcept {
   std::size_t keys = 0, strings = 0, bytes = 0;
   for (int k = 0; k < kKeys; ++k) {
     const PianoKeySpec& key = piano.keys[k];
@@ -140,17 +154,22 @@ std::size_t LoopSources::required_bytes(const PianoSpec& piano, const PianoStrin
       for (int axis = 0; axis < kAxes; ++axis, ++strings)
         bytes += CBString<double>::required_bytes(piano_bank_modes(table.at(k, i, axis), piano.fs),
                                                   ports_of(piano, key.key).count);
+    for (int n = 0, row = 0; along && n < alongs(key.key, k); ++n, ++strings)
+      bytes += CBString<double>::required_bytes(along_modes(along_of(key.key, k, n, row), kAlongTopHz), 0);
   }
   return bytes + Arena::bytes_for<LoopKeySource>(keys) + Arena::bytes_for<CBString<double>>(strings);
 }
 
 /// Declared in the header.
-Status LoopSources::init(Arena& arena, const PianoSpec& piano, const PianoStringTable& table) noexcept {
+Status LoopSources::init(Arena& arena, const PianoSpec& piano, const PianoStringTable& table,
+                         bool along) noexcept {
   keys_ = {};
   if (invalid_field(piano) != nullptr) return Status::invalid_argument;
   std::size_t keys = 0, strings = 0;
-  for (const PianoKeySpec& key : piano.keys)
-    if (key.present) ++keys, strings += at(kAxes * key.key.unison);
+  for (int k = 0; k < kKeys; ++k) {
+    const StringKeySpec& key = piano.keys[k].key;
+    if (piano.keys[k].present) ++keys, strings += at(kAxes * key.unison + (along ? alongs(key, k) : 0));
+  }
   if (keys == 0) return Status::invalid_argument;
   const std::span<LoopKeySource> source = arena.alloc<LoopKeySource>(keys);
   const std::span<CBString<double>> string = arena.alloc<CBString<double>>(strings);
@@ -182,6 +201,15 @@ Status LoopSources::init(Arena& arena, const PianoSpec& piano, const PianoString
       }
       // Its damper presses on both directions alike: PairBody refuses strings of which that is not so.
       to.string[at(i)].damper = ports.damper >= 0 ? string[s - 1].dashpot() : 0.0;
+    }
+    // Along themselves they go at the host's rate, whatever the key's hammer needs.
+    for (int i = 0, row = 0; along && i < alongs(ks, k); ++i, ++s) {
+      const StringAlong own = along_of(ks, k, i, row);
+      if (const Status st = string[s].init(arena, along_modes(own, kAlongTopHz), 0, piano.fs);
+          st != Status::ok)
+        return st;
+      if (const Status st = configure_string_along(string[s], own, kAlongTopHz); st != Status::ok) return st;
+      to.string[at(row)].along = &string[s];
     }
   }
   keys_ = source;

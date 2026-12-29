@@ -17,13 +17,14 @@
 //            cluster_blocks.hpp (the same strings on a bridge that is solved sample by sample); tables/
 //            loop_table.hpp (the board's numbers); ADR-0021 (why the loop is closed once a block).
 //
-// The two sides. A string ends on the bridge, and its end moves with it: up and down, and across. Each end in
-// one direction is a row. The board says how its rows move, the strings with what forces they pull on them,
-// and each needs the other's answer: in the very sample, not in the next one. Solved sample by sample that is
-// a system of equations over all rows, 48,000 times a second. But the board answers linearly, and so do all
-// strings except the few that a hammer or a moving felt is at. So 32 samples can be solved in one go: each
-// side says what it would do if the other did nothing, and how it answers; the board, which has the larger
-// part, closes the loop.
+// The two sides. A string ends on the bridge, and its end moves with it: up and down, across and, if the
+// board's table knows it, along the string (resonators/string_along.hpp). Each end in one direction is a row.
+// The board says how its rows move, the strings with what forces they pull on them, and each needs the
+// other's answer: in the very sample, not in the next one. Solved sample by sample that is a system of
+// equations over all rows, 48,000 times a second. But the board answers linearly, and so do all strings
+// except the few that a hammer or a moving felt is at. So 32 samples can be solved in one go: each side says
+// what it would do if the other did nothing, and how it answers; the board, which has the larger part, closes
+// the loop.
 //
 // The letters. Everything is about one block, whose samples are m = 0 .. 31 and last T each. v and u are the
 // row's speed and place at the block's start. A sum over the lags l = 0 .. m inside the block is written *:
