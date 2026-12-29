@@ -58,9 +58,10 @@
 //            far too late ..." (a worker held in a unit, the others out of their class within the bound, kept
 //            out of the next blocks, and back with the caller's class; a worker between jobs, which only
 //            parks); "realtime pool: a worker that waits in vain goes home until the next block" (from a job
-//            that goes ahead, from no other, and back with the next block's one wake); the budget across
-//            pools; the block's stamps and records, a stop inside the block
-//            included; WorkerGroups' calls, each worker's in order, around its regions and never in one; the
+//            that goes ahead, from no other, and back with the next block's one wake), how long each of them
+//            waits, and that the caller does not wait for a stuck worker when it has all it needs; the budget
+//            across pools; the block's stamps and records, a stop inside the block included;
+//            WorkerGroups' calls, each worker's in order, around its regions and never in one; the
 //            probe's per-thread checks from block one; RealtimeSanitizer at P = 1, 2 and min(4, cores); the
 //            lifecycle fuzz with class failures; test_workgroups.cpp's (macOS), on the same pool with its
 //            workers in workgroups; and the pool's mutants, checked patches of this file (scripts/mutants,
@@ -282,12 +283,24 @@
 //
 // A worker that waits in vain. Much sooner than that a worker may be of no use. In a job that goes ahead of
 // the audio thread in lists of units (rt/list_job.hpp) nobody can go on before the last unit of a list is
-// done, and if the worker that has it has lost its core, all others spin in vain, on cores that it might go
-// on with. So each has a patience: half the longest block, 1 ms at least (PoolTiming::patience_s). When it
-// has waited so long for work, it leaves job and block and parks, as after the spin cap, and the next
-// block's wake is the one that fetches it back: one wake and one park a block, as ever. What is left of the
-// block's work is done by those who are still there. As the bound, this is for real-time workers: from the
-// others the system takes a core whenever it needs one.
+// done, and if the thread that has it has lost its core, all others spin in vain, on cores that it might go
+// on with. So each has a patience. When it has waited so long for work, it leaves job and block and parks, as
+// after the spin cap. The next begin_block's wake is the one that fetches it back: one wake and one park a
+// block, as ever. (If a newer block is open by then, it joins that at once.) What is left of the block's work
+// is done by those who are still there.
+//
+// They go one after the other, because one core is enough for the thread that has lost its own, and when it
+// comes back the others have work again:
+//
+//   worker            1        2      3      4      5             the audio thread, while it does no more
+//   its patience      0.5 ms   1 ms   2 ms   4 ms   8 ms  ...     than see the workers in: 0.1 ms
+//
+// Reckoned for six threads that play a full piano, one of which loses its core for 0.4 to 3 ms (2026-12-29):
+// with buffers of 128 or 256 samples no buffer is late then, if a core that has become free is all that the
+// thread needs. If all five went at the same time, after half a buffer, a third of these mishaps would make a
+// buffer of 128 late, twice as many as if nobody went at all: two threads, or one, cannot do what is left of
+// the block. As the bound, all this is for real-time workers: from the others the system takes a core
+// whenever it needs one.
 //
 // The bound holds for one block of the pool's. A front end that makes several of one block of its host's has
 // one for each, and blocks that end, but late, one right after the other, meet none. Both are the front end's
@@ -587,9 +600,9 @@ inline constexpr double kParkPollS = 4e-6;
 /// class up (the overview): 100 ms. No host's buffer can still be saved then, and it is a tenth of the
 /// second after which macOS steps in itself.
 inline constexpr double kGiveUpS = 0.1;
-/// A real-time worker's shortest patience by default (the overview: a worker that waits in vain): 1 ms, three
-/// times as long as the longest unit that anybody waits for in a full piano.
-inline constexpr double kMinPatienceS = 1e-3;
+/// The patience of the first real-time worker (the overview: a worker that waits in vain): half a
+/// millisecond, longer than the longest unit that anybody waits for in a full piano.
+inline constexpr double kPatienceS = 0.5e-3;
 /// The bounds a pool's timing is clamped into (resolved_timing).
 inline constexpr double kMinSpinCapS = 1e-6;    ///< the shortest spin cap: 1 us
 inline constexpr double kMinRestAfterS = 1e-3;  ///< the shortest rest_after: 1 ms
@@ -612,10 +625,10 @@ struct PoolTiming {
   /// How much later than due a block may get before a real-time worker leaves it (the overview: a block that
   /// is far too late). Longer only in tests that hold a worker for longer.
   double give_up_s = kGiveUpS;
-  /// How long a worker waits for work, in a job that can spare it, before it parks until the next block (the
-  /// overview: a worker that waits in vain). 0: a real-time worker half the longest block's length
-  /// (WorkerSetup::period_s), kMinPatienceS at least, and any other as long as it takes. More, for tests:
-  /// that long, whatever its class.
+  /// How long the first worker waits for work, in a job that can spare it, before it parks until the next
+  /// block (the overview: a worker that waits in vain); how long everybody else does follows from it
+  /// (patience_of). 0: kPatienceS in a pool of real-time workers, and as long as it takes in any other. More,
+  /// for tests: that long, whatever the workers' class.
   double patience_s = 0.0;
   /// Tests: measure in spins and steady_clock, as where no counter is usable (the overview's clock),
   /// though one is.
@@ -627,7 +640,7 @@ struct PoolTiming {
 /// into kMinRestAfterS .. kMaxTimingS (0 or less, or NaN: kRestAfterS); rest_min_s into 0 ..
 /// rest_after_s (below 0, or NaN: kRestMinS, then clamped); give_up_s into kMinGiveUpS .. kMaxTimingS (0 or
 /// less, or NaN: kGiveUpS); patience_s into kMinSpinCapS .. kMaxTimingS (0 or less, or NaN: 0, which start()
-/// fills in when it knows the block's length). Pure.
+/// fills in when it knows the workers' class). Pure.
 [[nodiscard]] constexpr PoolTiming resolved_timing(PoolTiming t, bool parking) noexcept {
   // Each test is written so that NaN fails it ("> 0.0" is false for NaN) and takes the default.
   t.spin_cap_s = t.spin_cap_s > 0.0 ? std::clamp(t.spin_cap_s, kMinSpinCapS, kMaxTimingS)
@@ -638,6 +651,16 @@ struct PoolTiming {
   t.give_up_s = t.give_up_s > 0.0 ? std::clamp(t.give_up_s, kMinGiveUpS, kMaxTimingS) : kGiveUpS;
   t.patience_s = t.patience_s > 0.0 ? std::clamp(t.patience_s, kMinSpinCapS, kMaxTimingS) : 0.0;
   return t;
+}
+
+/// How long participant p waits in vain where worker 1 does so for `first_s` seconds (the overview: a worker
+/// that waits in vain): each further worker twice as long as the one before it, kMaxTimingS at most, and the
+/// caller, participant 0, a fifth of `first_s`. In seconds; 0 (as long as it takes) for 0. Pure.
+[[nodiscard]] constexpr double patience_of(int p, double first_s) noexcept {
+  if (p == 0) return 0.2 * first_s;
+  double s = first_s;
+  for (int w = 1; w < p && s < kMaxTimingS; ++w) s *= 2.0;
+  return std::min(s, kMaxTimingS);
 }
 
 // ===========================================================================================================
@@ -995,11 +1018,13 @@ class BlockPool final : public rt::Executor {
     // How old a block may get for a real-time worker (the overview: far too late); others have no bound.
     const std::uint64_t bound =
         realtime_class_ ? to_ticks(setup.period_s + timing_.give_up_s, 1.0 / tick_s_) : 0;
-    // How long it waits in vain (the overview); the others without an end, unless a test asks for one.
-    const double patience_s = timing_.patience_s > 0.0 || !realtime_class_
-                                  ? timing_.patience_s
-                                  : std::max(0.5 * setup.period_s, kMinPatienceS);
-    const std::uint64_t patience = patience_s > 0.0 ? to_ticks(patience_s, 1.0 / tick_s_) : 0;
+    // How long each waits in vain (the overview), the caller too. In a pool of others nobody goes, unless a
+    // test asks for it.
+    const double first_s = timing_.patience_s > 0.0 || !realtime_class_ ? timing_.patience_s : kPatienceS;
+    const auto patience = [&](int p) {
+      return Patience{first_s > 0.0 ? to_ticks(patience_of(p, first_s), 1.0 / tick_s_) : 0};
+    };
+    records_[0].clock.patience = patience(0);
     int made = 0;
     int error = 0;
     Status failed = Status::ok;
@@ -1008,7 +1033,7 @@ class BlockPool final : public rt::Executor {
       reset(s, w);
       WaitClock& clock = records_[static_cast<std::size_t>(w)].clock;
       clock.bound = ClassBound{bound, 0, &gave_up_mask_, bit_of(w)};
-      clock.patience = Patience{patience};
+      clock.patience = patience(w);
       const Status c = create_thread(setup, &entry, &s, handles_[static_cast<std::size_t>(w)], &error);
       if (c != Status::ok) {
         s.phase.store(WorkerPhase::stopped, std::memory_order_relaxed);
@@ -1333,6 +1358,7 @@ class BlockPool final : public rt::Executor {
       }
     }
     running_ = true;
+    p0->patience.spared = job.kind == rt::JobKind::ahead;  // as take() does for a worker
     job.fn(rt::JobCall{job.ctx, p0, g, job.fp_control, 0, participants, job.kind, core_groups_.here()});
     running_ = false;
     return Status::ok;
@@ -1791,7 +1817,6 @@ class BlockPool final : public rt::Executor {
         c.joined = true;
         rec.clock.reset();
         rec.clock.bound.start = info.start;  // what its waits measure the block's age from (the fallback: 0)
-        rec.clock.bound.out = rec.clock.patience.over = false;
         rec.join.store(spin_clock_ ? 0 : counter_now(), std::memory_order_relaxed);
         write_record(rec, info.seq, RecordRole::joined);
         bump(me.joins);

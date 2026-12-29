@@ -496,7 +496,7 @@ class ProbedPool final : public bdsm::rt::Executor {
   }
   void quiesce() noexcept override { pool_.quiesce(); }
   /// Times a worker was not in its block 5 s after it opened. After the first no block waits any more
-  /// (RtRun::late says why).
+  /// (RtRun::late says why), nor for a worker without its class (RtRun::spoiled).
   [[nodiscard]] int late() const noexcept { return late_; }
 
  private:
@@ -507,7 +507,9 @@ class ProbedPool final : public bdsm::rt::Executor {
     ++joined_;
     const TimeBound on(late_ == 0 ? 5.0 : 0.0);
     for (int w = 1; w < participants; ++w) {
-      while (pool_.worker_counts(w).joins < joined_ && on.left()) bdsm::rt::cpu_relax();
+      while (pool_.worker_counts(w).joins < joined_ && pool_.gave_up() == 0 && on.left()) {
+        bdsm::rt::cpu_relax();
+      }
       if (pool_.worker_counts(w).joins < joined_) ++late_;
     }
     id_ = static_cast<long>(id);
@@ -533,7 +535,8 @@ class ProbedPool final : public bdsm::rt::Executor {
 /// One fresh instance: a probe, a pool of `p` participants and a stub piano on it, run from its first block
 /// by a thread that plays the audio thread: 48 blocks of 128 samples, more (200 at most) until every worker
 /// has run a job, every second one after an idle time in which the workers park (idle_before), with notes and
-/// parameter changes in each; the output against a serial piano's, given the same.
+/// parameter changes in each; the output against a serial piano's, given the same. It ends early, spoiled, if
+/// a worker gives its class up (realtime_pool_fixture.hpp: an instance that the machine spoils).
 RtRun probe_instance(int p) {
   RtRun out;
   Probe probe;
@@ -575,7 +578,7 @@ RtRun probe_instance(int p) {
         }
         return true;
       };
-      for (int b = 0; b < 48 || (b < kMostBlocks && !entered_all()); ++b) {
+      for (int b = 0; pool.gave_up() == 0 && (b < 48 || (b < kMostBlocks && !entered_all())); ++b) {
         push(*piano, b);
         if (probed.late() + awake == 0 && !idle_before(pool, p - 1, b)) ++awake;
         float* const block = got[static_cast<std::size_t>(b)].data();
@@ -588,6 +591,7 @@ RtRun probe_instance(int p) {
     out.blocks = blocks.load();
     out.refused = static_cast<int>(piano->refused_blocks());
     out.late = probed.late() + awake;
+    out.spoiled = pool.gave_up() > 0;
     out.units = units;
     for (int q = 0; q < p; ++q) out.entered.push_back(q == 0 ? 0 : pool.worker_counts(q).jobs);
   }

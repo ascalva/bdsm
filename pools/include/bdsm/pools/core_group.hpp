@@ -24,8 +24,9 @@
 //           slow      group 0   group 1
 //
 // A thread on a slow core counts as one of group 0. The order of the numbers is what macOS does (powermetrics
-// lists them so), and not what it promises. If a machine counted otherwise the answers would be wrong. That
-// would cost time and nothing else: nothing but speed may hang on them.
+// lists them so), and not what it promises; on a Mac of two chips (an Ultra) nobody has looked yet. If a
+// machine counts otherwise the answers are wrong. That costs time and nothing else: nothing but speed may
+// hang on them.
 //
 // Where all CPUs are alike to a pool, as on Linux (topology.hpp), there is one group, and nobody asks the
 // system.

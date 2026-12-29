@@ -49,7 +49,8 @@
 // at once, though: the pool's workers have only just been called, and would find the host's block closed.
 // Then nobody would do the new blocks before the next call, which had the work of two (measured with 32
 // samples: every other call took 550 to 690 us, where there are 667). So the audio thread works along until
-// all have come, or until the first of the new blocks is done (list_job.hpp, "Seeing the workers in").
+// all have come, or until the first of the new blocks is done, or until there has been nothing for it to do
+// for a tenth of a millisecond (list_job.hpp, "Seeing the workers in").
 //
 // Who does what
 // -------------

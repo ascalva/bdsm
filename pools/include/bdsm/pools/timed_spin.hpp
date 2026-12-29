@@ -5,13 +5,13 @@
 //            count that replaces it where no counter is usable (spin_rate()); the wait sites a timed spin
 //            tells apart (WaitSite, wait_site()); WaitClock, one participant's record of its units and, for
 //            participant 0, its waits; ClassBound, how old a block may get before a real-time worker gives
-//            its class up; Patience, how long a worker waits in vain; and BasicTimedSpin / TimedSpin, the
-//            real-time pool's wait policy: SpinWait's spin, which reads the counter only in a wait that has
-//            outlasted kLazyChecks checks, then times participant 0's waits on units another participant has
-//            claimed, by site, and ends a real-time worker's spin once its block is too old, or sooner where
-//            nobody needs it.
+//            its class up; Patience, how long a participant waits in vain; and BasicTimedSpin / TimedSpin,
+//            the real-time pool's wait policy: SpinWait's spin, which reads the counter only in a wait that
+//            has outlasted kLazyChecks checks, then times participant 0's waits on units another participant
+//            has claimed, by site, and ends a real-time worker's spin once its block is too old, or sooner
+//            where nobody needs it.
 // INVARIANT: a timed spin waits exactly as SpinWait does (it returns once done() holds, a cpu_relax between
-//            checks; before that only from a worker's wait for work, wait_work, in a job that can spare it,
+//            checks; before that only from a wait for work, wait_work, in a job that can spare whoever waits,
 //            with the advice to leave), so a job's bits under it are SpinWait's: it adds no allocation, and
 //            no acquire or release on any protocol word (its own state is per participant, written relaxed by
 //            its owner); a wait that ends within kLazyChecks checks reads no counter; only participant 0's
@@ -98,9 +98,10 @@
 // wait less that busy time, is what a descheduled holder adds. The busy time is the time from the job's
 // start (the policy's construction, which the job code makes as the participant enters the job) to the
 // wait's first counter read, less the sample-scope waits timed meanwhile. The plans' per-unit cost
-// estimates replace it once they are calibrated (the P6 plan's question 2(e)). wait_work is a worker's
-// wait for work, never participant 0's: it is not timed. The total is kept for reports and never
-// decides anything: a slow but progressing unit and a descheduled holder look alike in it.
+// estimates replace it once they are calibrated (the P6 plan's question 2(e)). A wait for work, wait_work,
+// is not timed: it is a worker's, and participant 0's only while that sees the workers in and needs nothing
+// (rt/list_job.hpp). The total is kept for reports and never decides anything: a slow but progressing unit
+// and a descheduled holder look alike in it.
 //
 // No wait without an end. A worker that waits in a job waits for others: for a unit that one of them holds,
 // or for the audio thread to come with more work. If the system takes that other thread off its core, the
@@ -127,18 +128,31 @@
 // Where no counter is usable the spins of the worker's long waits in the block stand for the block's age.
 //
 // Nobody waits in vain for long. That bound is for the worst that can happen, a computer that stands still.
-// A smaller mishap is more frequent: one worker loses its core in the middle of a unit. In a job whose every
+// A smaller mishap is more frequent: one thread loses its core in the middle of a unit. In a job whose every
 // step needs all of the one before it (rt/list_job.hpp) the others then have nothing to do, and spin until
-// that one unit is done, perhaps on the very cores that its worker could go on with. Nobody would miss them.
-// So a worker that waits for work and for nothing else (wait_work) has a patience (Patience): half a buffer,
-// but a millisecond at least. When one such wait has lasted so long, it returns without done(), and the
-// advice at the next claim is to leave; the pool then parks the worker until the next block (block_pool.hpp),
-// which wakes it as it always does. An ordinary wait of this kind is as long as somebody else's unit, 0.3 ms
-// at the most, so that nobody goes home by mistake.
+// that one unit is done, perhaps on the very core that its thread could go on with. One core less in use is
+// what helps it, and no more than one: when it comes back there is work for everybody again. So whoever waits
+// for work and for nothing else (wait_work) has a patience (Patience), and the workers go home one after the
+// other: the first after half a millisecond, each further one after twice as long as the one before it. When
+// one such wait has lasted so long, it returns without done(), and the advice at the next claim is to leave;
+// the pool then parks the worker until the next block (block_pool.hpp), which wakes it as it always does.
 //
-// Only jobs that go ahead of the audio thread (rt::JobKind::ahead) can spare a worker. In a job that goes
-// sample by sample all of them wait for the audio thread now and then, and if that one had lost its core it
-// would need them more than ever when it comes back. The pool says before each job which kind it is.
+//   five workers wait; the audio thread is away, in a unit      0.5 ms   1 ms   2 ms   4 ms   8 ms
+//   so many of them are still there                             4        3      2      1      0
+//
+// An ordinary wait of this kind is as long as somebody else's unit, 0.3 ms at the most, and nearly always
+// much shorter: with a first patience of 0.1 ms nobody went home either, in 12,000 buffers of 128 samples of
+// a full piano (six threads, an M2 Pro, 2026-12-29). If a wait is longer all the same, or if the thread that
+// waits has been off its own core for so long, one worker goes home without need, and the block goes on with
+// the rest.
+//
+// The audio thread waits for the others' units because it needs them (wait_count), and has no patience to
+// lose. Only while it does no more than see the workers in (rt/list_job.hpp) it waits as they do, at
+// wait_work, with a patience of its own: a tenth of a millisecond, for its sound is there and its host waits.
+//
+// Only jobs that go ahead of the audio thread (rt::JobKind::ahead) can spare anybody. In a job that goes
+// sample by sample all of them wait for the audio thread now and then, and a worker may hold units at
+// wait_work that others need. The pool says before each job which kind it is.
 //
 // Units. Every participant counts the units it begins (at unit_boundary's unit_begin), for the pool's
 // reports and the exit's checker; participant 0 alone times its waits.
@@ -349,7 +363,7 @@ struct ClockPair {
 
 /// How a timed spin treats a wait, by its switch point (the overview's table).
 enum class WaitSite : std::uint8_t {
-  none = 0,    ///< not a wait on a claimed unit (wait_work, a worker's), or not a wait at all: never timed
+  none = 0,    ///< not a wait on a claimed unit (wait_work), or not a wait at all: never timed
   sample = 1,  ///< a sample-scope wait (wait_count, wait_capture): the longest single wait is kept
   job = 2,     ///< the job-scope wait (wait_subblock): the excess over participant 0's busy time is kept
 };
@@ -363,7 +377,7 @@ enum class WaitSite : std::uint8_t {
       return WaitSite::sample;
     case rt::Switch::wait_subblock:
       return WaitSite::job;
-    case rt::Switch::wait_work:  // a worker with nothing to claim: participant 0 never makes it
+    case rt::Switch::wait_work:  // for whatever there may be to do: nobody's unit
     case rt::Switch::claim_unit:
     case rt::Switch::claim_subblock:
     case rt::Switch::unit_begin:
@@ -400,13 +414,13 @@ struct ClassBound {
   bool out = false;  ///< it has given its class up in this block, and claims nothing more in it
 };
 
-/// How long a worker waits in vain for something to do before it goes home (the overview: nobody waits in
-/// vain for long). A worker's own, as its ClassBound is; `most` is set before its thread starts, `spared` on
-/// its thread before each job.
+/// How long a participant waits in vain for something to do before it goes (the overview: nobody waits in
+/// vain for long). Its own, as its ClassBound is; `most` is set before any job, `spared` on its thread before
+/// each job.
 struct Patience {
   std::uint64_t most = 0;  ///< so long may one such wait last [ticks]; 0: as long as it takes
   bool spared = false;     ///< the job that it is in goes ahead, and can spare it
-  bool over = false;       ///< it has waited so long in this block, and claims nothing more in it
+  bool over = false;       ///< it has waited so long in this block, and waits for work no more in it
 };
 
 /// One participant's record for its pool's current block (the overview): the units it began and, for
@@ -414,9 +428,9 @@ struct Patience {
 /// its own (block_pool.hpp's ParticipantRecord holds it). The two flags are the pool's, set before any
 /// job runs and never changed while one does; the counts are their owner's, relaxed, reset by the owner
 /// for each block (participant 0's by begin_block, on the caller), and read by the caller after the
-/// block's end. Durations are in the pool's ticks: counter ticks, or spins where spin_clock is set. A
-/// worker's record holds its bound and its patience too. Not padded: an owner keeps it on a granule of its
-/// own (ParticipantRecord does), or shares a line it alone writes.
+/// block's end. Durations are in the pool's ticks: counter ticks, or spins where spin_clock is set. The
+/// record holds the participant's bound and its patience too. Not padded: an owner keeps it on a granule of
+/// its own (ParticipantRecord does), or shares a line it alone writes.
 struct WaitClock {
   bool timed = false;       ///< its waits are timed: participant 0's record (the pool sets it)
   bool spin_clock = false;  ///< durations in spins (the fallback), not counter ticks (the pool sets it)
@@ -426,10 +440,12 @@ struct WaitClock {
   std::atomic<std::uint64_t> job_excess{0};      ///< the largest job-scope excess of any job in it, ticks
   std::atomic<std::uint64_t> total{0};           ///< every timed wait in it, ticks (reported only)
   ClassBound bound;   ///< a real-time worker's: when it gives its class up; without one for all others
-  Patience patience;  ///< a worker's: when it goes home; without an end for all others
+  Patience patience;  ///< when it goes home; without an end where the pool sets none
 
-  /// Zeroes the counts for a new block (its owner, between blocks or before its first job).
+  /// For a new block: the counts at zero, the participant in its class and with all its patience (its owner,
+  /// between blocks or before its first job).
   void reset() noexcept BDSM_NONBLOCKING {
+    bound.out = patience.over = false;
     units.store(0, std::memory_order_relaxed);
     waits.store(0, std::memory_order_relaxed);
     sample_longest.store(0, std::memory_order_relaxed);
@@ -477,8 +493,8 @@ class BasicTimedSpin {
     if (clock_ != nullptr && clock_->timed && !clock_->spin_clock) job_start_ = Counter::now();
   }
 
-  /// Claim, as SpinWait has it; but a worker that has given its class up, or whose patience is over, is to
-  /// leave the job (the overview).
+  /// Claim, as SpinWait has it; but whoever has given its class up, or whose patience is over, is to leave
+  /// the job (the overview), if it can.
   [[nodiscard]] rt::ClaimAdvice before_claim(const rt::SwitchPoint& /*at*/) noexcept BDSM_NONBLOCKING {
     const bool leave = clock_ != nullptr && (clock_->bound.out || clock_->patience.over);
     return leave ? rt::ClaimAdvice::leave : rt::ClaimAdvice::claim;
@@ -492,8 +508,9 @@ class BasicTimedSpin {
 
   /// Spins until done() holds, a cpu_relax between checks, as SpinWait does; done() makes the acquire
   /// loads (R7). A wait still unmet after Lazy checks, at a timed site on participant 0, is timed from
-  /// then until it ends; a real-time worker's looks at the age of its block from then on, and a worker's at
-  /// wait_work returns without done() when its patience is over, if its job can spare it (the overview).
+  /// then until it ends; a real-time worker's looks at the age of its block from then on, and one at
+  /// wait_work returns without done() when the participant's patience is over, if its job can spare it (the
+  /// overview).
   template <class Done>
   void wait_for(const rt::SwitchPoint& at, Done&& done,
                 rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING {
@@ -537,10 +554,11 @@ class BasicTimedSpin {
   void relax() noexcept BDSM_NONBLOCKING { rt::cpu_relax(); }
 
  private:
-  /// The wait of a worker with a bound, or (`may_go`) with a patience: SpinWait's spin, with a look at the
-  /// counter at once and then every kAgeEvery spins. When its patience is over it returns, without done(). It
-  /// does so too in a block that is too old: whoever can go need not give its class up, for a parked thread
-  /// holds no core. If it cannot go, it waits on as an ordinary thread then.
+  /// The wait of a participant with a bound, or (`may_go`) with a patience: SpinWait's spin, with a look at
+  /// the counter at once and then every kAgeEvery spins. When its patience is over it returns, without
+  /// done(), and so does every later wait of this kind in the block, at once. It does so too in a block that
+  /// is too old: whoever can go need not give its class up, for a parked thread holds no core. If it cannot
+  /// go, it waits on as an ordinary thread then.
   template <class Done>
   void spin_to_an_end(Done& done, bool may_go) noexcept BDSM_NONBLOCKING {
     ClassBound& bound = clock_->bound;
@@ -549,7 +567,7 @@ class BasicTimedSpin {
     std::uint64_t now = began, waited = 0;
     for (;;) {
       old = old || too_old(*clock_, now);
-      if (may_go && (old || waited > clock_->patience.most)) {
+      if (may_go && (old || clock_->patience.over || waited > clock_->patience.most)) {
         clock_->patience.over = true;
         return;
       }
