@@ -2101,6 +2101,7 @@ TEST_CASE("workgroups: the probe from block one, the named calls outside every r
       };
       const bdsmtest::rt_pool::RtRun run = bdsmtest::rt_pool::run_rt_instance(p, hooks);
       CHECK(groups.release() == Status::ok);
+      if (run.spoiled) return run;  // the machine took a core away for long: run_rt_instances makes it again
       CHECK(run.refused == 0);
       CHECK(run.late == 0);
       CHECK(run.identical);
