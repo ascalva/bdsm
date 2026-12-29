@@ -12,7 +12,7 @@
 // SEE:       assemblies/full_player.hpp (who plays); bench_loop.cpp and bench_block_board.cpp (the same
 //            piano's strings, struck keys and board by themselves); bench_microphones.cpp (what is not here).
 //
-//   BM_FullPiano/pedal/P    a call of 128 samples, four blocks. A key is struck in every fourth call, 23 a
+//   BM_FullPiano/pedal/P    a call of 128 samples, four blocks. A key is struck in every fourth call, 94 a
 //                           second, up and down the keyboard, and let go twelve calls later.
 //
 //   pedal = 0               up: every damper rests but on the keys that are held, and the strings under
