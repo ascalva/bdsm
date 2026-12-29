@@ -192,6 +192,33 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The full soundboard takes strings that also pull along themselves (ADR-0021; for ADR-0009) — PR #155
+
+Every string of a grand holds its bridge in its own direction too, like a thin rod, and the metallic sound of the bass comes from there (ADR-0009). For the
+full soundboard that is a third direction: 236 rows more in its table, and 24 points more on the bridges. This is the board's side of it. **Nothing uses it
+yet,** and today's piano plays the same bits as before.
+
+**What** (`core/include/bdsm/`):
+- *Rows without a string cost nothing* (`junctions/board_rows.hpp`, `loop_board.hpp`). Above B2 the three strings of a key are one rod, so 122 of the 708 rows
+  have nobody. The strings say so with their first word, an answer of 0 at every lag, and the board leaves these rows out of all its work.
+- *A limit of its own for asked rows* (`assemblies/full_piano.hpp`, `LoopRounds::few_along`). Struck keys are asked by themselves up to this many rows; with
+  more, the loop is closed twice for all. With up to nine rows a key instead of six it is 160, where it stays 96 with two directions.
+
+**What it costs,** one thread of an M2 Pro with other work beside, microseconds a sample, ahead of the block and within it:
+
+| | before | now |
+| --- | --- | --- |
+| 176 points, two directions, today's piano | 16.5 + 9.9 | 16.5 + 9.9 |
+| 200 points, three directions | 18.4 + 13.4 | 18.0 + 12.7 |
+
+The Steinway B's real table with three directions has more patterns in its bands, too: with these the board takes a fifth more work than today's
+(`BM_BlockBoardAlong` 34.8, `BM_BlockBoard` 29.0, by turns on a busy Mac).
+
+**Tests:** three new cases in `test_loop_board` (2,213 assertions in all) and one in `test_block_board` (44,687): with rows left out beside the plain board
+that is solved sample by sample, also when a key is asked in the middle of a block; another piano on the same board begins as a new one. Four scenes on the
+Steinway B's table of record, by both rules of who is asked: every bit of all moves and forces as before. The whole suites on an M2 Pro: ctest 1,812 of 1,813
+(one is for debug builds only), pytest 1,719 passed, 5 skipped.
+
 ### The microphones learn the pull along the strings (ADR-0007, 13.11) — PR #152
 
 A string that is struck hard pulls its bridge along itself too, and the full piano is to have that pull with the metal of the bass (ADR-0009). It is heard
