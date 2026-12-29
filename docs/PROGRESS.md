@@ -192,6 +192,46 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The full soundboard's tables may have a third direction, along the strings (ADR-0009, ADR-0021) — PR #154
+
+The first part of the metal in the bass on the live soundboard: the tables and what reads them. Where a soundboard slopes, the bridge on it leans over, and so
+it moves along the strings too. All strings hold it there with their steel, and one that is struck hard pulls there. The tables of the full board knew two
+directions of a string's end; with `--along 8,16` they have the third. Without it every table comes out as before, to the last bit. No sound changes yet.
+
+**What is in them.** A third row for each string; 24 points for these rows beside the 176 of today, 8 on the bass bridge and 16 on the treble bridge; and the
+modes up to 9 kHz move these too. The points stand closer together at the low end of each bridge, where the strings that push are. Against the exact step an
+even spread was worse in most measures, and so were 10 and 14 points.
+
+**Two things came out otherwise than planned.** The steel holds the bridge some four hundred times as hard as the tension does across. So the rounding of the
+closed loop asks for more resistance in this direction than the modes have there (3.5e-9 m/(N s) where 9e-10 are, on the Steinway B), and each of these points
+has a little of its own now: less than a hundredth of what the board itself conducts there. And above 2 kHz the 24 points are too few to say exactly where the
+steel holds the bridge. A partial across then dies away by 5 % faster or slower in the median, one in twenty by 18 % and more. To leave the steel out, as the
+piano does today, is further off: 7 and 25 %. With 32 points the error from 2 to 5 kHz would be a third on the Steinway B, and half on the concert grand. But the
+first times of the whole piano with 24 points leave no room for more.
+
+| worst band below 8 kHz: median / 95 of 100 | Steinway B, 48 kHz | 44.1 kHz | concert grand, 48 kHz | 44.1 kHz |
+| --- | --- | --- | --- | --- |
+| decay time of a partial | 0.13 / 0.66 % | 0.13 / 0.63 % | 0.26 / 1.0 % | 0.26 / 0.99 % |
+| the same with all strings holding the bridge along themselves | 4.7 / 18 % | 4.4 / 18 % | 4.7 / 17 % | 4.7 / 17 % |
+| energy of a key after a blow, with these | 0.18 / 1.9 % | 0.18 / 1.9 % | 0.32 / 2.0 % | 0.30 / 2.0 % |
+| level of a push along a string, up to C4, 125 Hz to 8 kHz | 0.08 / 2.3 dB | 0.08 / 2.2 dB | 0.12 / 3.0 dB | 0.12 / 2.9 dB |
+| limits kept beside the engine's exact step | 40 of 40 | 40 of 40 | 40 of 40 | 40 of 40 |
+| resistance there, over what the closed loop's rounding asks for | 28.8 | 32.9 | 28.7 | 58 |
+
+The 40 limits are the 18 of ADR-0012, section 9, with the two for the lowest octaves, and the same once more with the strings along themselves on the board,
+without the one that they cannot change and with one for what pushes there. In this second list four of the tests have wider limits than ADR-0012's;
+`blocks/check.py` says by how much and why. The proof that no music can draw energy from the board holds for every mode of all four tables. And the core plays
+them: with nothing pulling any more, the energy of board and strings falls in each of 1,460 blocks for four kinds of strings, ten times as hard along themselves
+as across; beside the tests' plain board, which solves the loop sample by sample, the moves agree to 3e-12 of the largest and the forces to 5e-10 N of 170.
+
+**Tests** on this Mac at 7619af78: 1,777 of the core's passed, 306 of them with threads of their own, and one skipped itself; 1,732 of Python's passed, with 5
+skipped. New are eleven Python tests and four C++ cases, and a small made-up board with the third direction for both. On GitHub every Linux job is green, and
+Python on the Mac; the other three Mac jobs got no machine, and this Mac's runs stand in for them. Merged on 29 December as 8bf726a3.
+
+**Benchmarks:** none; nothing that the piano plays has changed. What the loop costs with 200 points instead of 176 comes with the strings' part.
+
+**To listen to:** nothing yet; the first piano with metal in its bass on the live soundboard comes with the strings' part.
+
 ### BDSM Piano plays on the full soundboard: "Full, live" is the third choice (ADR-0021, section 9; ADR-0012, section 8) — PR #148
 
 The plug-in's `Soundboard` has a third entry. With it strings and board are the whole computed piano, every mode of the board up to 16 kHz, heard by the four
