@@ -326,7 +326,11 @@ struct AlwaysDone {
 ///   static-asserts it (the protocol note's question 2(a)): instantiated with ParkWait, which
 ///   declares it false (test_park_wait.cpp checks that), it does not compile (the mutant W7).
 /// - before_claim, unit_boundary: the switch points (SwitchPoint).
-/// - wait_for(at, done, progress): returns once done() holds; may park on progress.word.
+/// - wait_for(at, done, progress): returns once done() holds; may park on progress.word. At wait_work, in
+///   a job that goes ahead, it may also give up before that: there a participant holds nothing, and nobody
+///   waits for it. Its before_claim says `leave` from then on, and the job lets the participant go
+///   (list_job.hpp). Not in a job that goes sample by sample: a worker may hold units at wait_work there
+///   that others need (job.hpp).
 /// - signal(progress): after a store someone may wait on (a count, a release, a capture).
 /// - relax(): the spin hint.
 /// Every member is noexcept and called only from job code, which is BDSM_NONBLOCKING: a policy's
