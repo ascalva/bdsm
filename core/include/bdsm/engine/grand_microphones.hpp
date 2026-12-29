@@ -74,7 +74,9 @@
 // its way glides to the new length, and shown() says where the microphone is heard now.
 //
 // Memory, at 48 kHz: the builder 83 MB, the filters 16 MB, and 10 MB for each of the eight tables. The two
-// files, 890 MB, are read where they lie: whoever has them maps them, and they must stay.
+// files, 890 MB, are read where they lie: whoever has them maps them, and they must stay. What the audio
+// thread reads, the filters and the tables, somebody may keep in place while the piano sleeps (keep()); the
+// builder and the files are for whoever makes a table, who may wait for them.
 //
 // Not here: the helper threads and the files (the front end's); the parameters' numbers and their glide in
 // decibels (grand_piano.hpp); more than four microphones and other states of the lid (ADR-0007 13.6).
@@ -99,6 +101,7 @@
 #include "bdsm/output/mic_placer.hpp"
 #include "bdsm/output/mic_plan.hpp"
 #include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 #include "bdsm/rt/newest.hpp"
 #include "bdsm/tables/mode_table.hpp"
 
@@ -154,6 +157,9 @@ class GrandMicrophones {
   /// audio thread has left it; the old one must still be there. The message thread and the helpers may go on
   /// meanwhile. share_threads() again afterwards.
   void move_to(LivePiano& piano) noexcept;
+  /// What the audio thread hears with goes into `keeper`'s hands (rt/memory_keeper.hpp), some 100 MB, until
+  /// the next init() makes it anew; null: into nobody's.
+  void keep(rt::MemoryKeeper* keeper) noexcept;
   /// Every microphone has the table for where it stands, made on this thread if it isn't there yet (80 ms
   /// each), and what sounded is forgotten: the next sample is the first. For a front end after each
   /// prepare() on an ordinary thread: a project then has its microphones from its first sample on, and a
@@ -310,16 +316,19 @@ class GrandMicrophones {
   bool clean_ = true;                            ///< nothing has been told since the last reset
 
   // The memory, then what stands on it. The filters go first: their end waits for the threads.
-  std::unique_ptr<HeapArena> plan_memory_, memory_;  ///< the plan's; everything else's
-  std::array<std::span<double>, kSides> ring_{};     ///< the case's last samples, for the delays
-  std::size_t ring_mask_ = 0;                        ///< a power of two less 1
-  output::BetweenSamples between_;                   ///< how the delays read them
-  output::MicPlan plan_;                             ///< how the filters are cut
-  output::MicBuilder builder_;                       ///< who makes a table
-  output::MicDesk desk_;                             ///< levels, pans, and the sum
-  std::array<output::MicDesk, kOwn> own_desk_;       ///< the outputs of their own
-  LiveMicrophones mics_;                             ///< the filters, on the board's threads
-  output::MicPlacer placer_;                         ///< which table is made next
+  std::unique_ptr<HeapArena> plan_memory_;        ///< the plan's
+  std::unique_ptr<HeapArena> builder_memory_;     ///< the builder's
+  std::unique_ptr<HeapArena> memory_;             ///< everything else's
+  rt::KeptMemory kept_;                           ///< this object, in a keeper's hands; or nothing
+  std::array<std::span<double>, kSides> ring_{};  ///< the case's last samples, for the delays
+  std::size_t ring_mask_ = 0;                     ///< a power of two less 1
+  output::BetweenSamples between_;                ///< how the delays read them
+  output::MicPlan plan_;                          ///< how the filters are cut
+  output::MicBuilder builder_;                    ///< who makes a table
+  output::MicDesk desk_;                          ///< levels, pans, and the sum
+  std::array<output::MicDesk, kOwn> own_desk_;    ///< the outputs of their own
+  LiveMicrophones mics_;                          ///< the filters, on the board's threads
+  output::MicPlacer placer_;                      ///< which table is made next
 };
 
 }  // namespace bdsm::engine
