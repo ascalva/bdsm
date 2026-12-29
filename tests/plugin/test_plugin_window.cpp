@@ -958,7 +958,7 @@ TEST_CASE("window: a mouse on the keys", "[grand][window]") {
 // Not a test: the window as images, "<BDSM_WINDOW_PNG>-blueprint.png" and so on, and how long its parts take
 // to draw. With BDSM_PIANO_LIVE_BOARD and BDSM_PIANO_MIC_FILES in the environment it plays the live board,
 // and its microphones are heard; with BDSM_PIANO_BOARD_FILES too it ends on the full one, in buffers that are
-// too short for that. BDSM_PIANO_TEST_POOL=offline:5 gives it the threads, none of them a real-time one.
+// too short for that. Its workers are real-time threads, as in a host.
 TEST_CASE("window: as images", "[.window-image]") {
   const char* const prefix = std::getenv("BDSM_WINDOW_PNG");
   REQUIRE(prefix != nullptr);
@@ -1047,7 +1047,7 @@ TEST_CASE("window: as images", "[.window-image]") {
   play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
   save("full");
   w.grand->watch_threads();  // what it has to say of the buffers so far
-  buffer.setSize(2, 64);
+  buffer.setSize(2, 16);
   play({down(69, 96)}, half_a_second);
   w.grand->watch_threads();
   play({}, 1);
