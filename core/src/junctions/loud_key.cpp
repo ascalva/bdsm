@@ -68,6 +68,13 @@ double work_of(const double* f, const double* d, double speed, double sample) no
 // Plan time
 // ===========================================================================================================
 
+/// Declared in the header. Something that is no number is not 0, either.
+bool LoudKey::wanted(const LoopKeySource& key) noexcept {
+  for (int i = 0; i < std::min(key.unisons, kLoopUnison); ++i)
+    if (key.string[at(i)].stretch_n != 0.0) return true;
+  return false;
+}
+
 /// Declared in the header.
 int LoudKey::rods_of(const LoopKeySource& key) noexcept {
   int rods = 0;
@@ -212,6 +219,7 @@ void LoudKey::run(One& x, const double* state, LoopDampers loop, const std::arra
   }
   block.felt = felt;
   block.share = x.share;
+  block.kept = x.stretch;
   x.string.pass(motion(x, state, along.data(), x.along_place, x.along_speed), block);
   x.passed = true;
 }
@@ -276,12 +284,18 @@ double LoudKey::work(const One& x, const double* d, const double* e) const noexc
 }
 
 /// Declared in the header.
-double LoudKey::holds(const One& x, const double* state, const double* along, double along_place,
-                      bool loud) const noexcept BDSM_NONBLOCKING {
+double LoudKey::holds(const One& x, const double* state, const double* along,
+                      double along_place) const noexcept BDSM_NONBLOCKING {
   double all = 0.0;
   for (int t = 0; t < kD; ++t) all += x.calm->body().energy(state, t, x.calm->place(t), x.calm->speed(t));
   if (own_) all += x.rod->body().energy(along, 0, along_place, x.rod->speed(0));
-  return loud ? all + x.string.energy(motion(x, state, along, along_place, 0.0)) : all;
+  return all;
+}
+
+/// Declared in the header.
+double LoudKey::stretch(const One& x, const double* state, const double* along,
+                        double along_place) noexcept BDSM_NONBLOCKING {
+  return x.string.energy(motion(x, state, along, along_place, 0.0));
 }
 
 /// Declared in the header.
@@ -290,7 +304,7 @@ void LoudKey::book(One& x) noexcept BDSM_NONBLOCKING {
   AlongState along;
   x.calm->free_state(state.data());
   if (own_) x.rod->free_state(along.data());
-  x.have = holds(x, state.data(), along.data(), x.rod->place(0), false);
+  x.have = holds(x, state.data(), along.data(), x.rod->place(0));
   x.booked = true;
 }
 
@@ -309,16 +323,21 @@ void LoudKey::add_speeds(const One& x, const double* state, Speeds& all) noexcep
   all.mixed += handed[0] * x.calm->speed(0) + handed[1] * x.calm->speed(1);
 }
 
-/// Declared in the header. With all speeds (1 - x) of what they are, the energy becomes less by
-/// (2 square + mixed) x - square x^2. If that is never enough, the speeds take as much as they can, at the
-/// place where it is largest, and the rest is owed.
+/// Declared in the header.
+double LoudKey::lost(const Speeds& of, double by) noexcept BDSM_NONBLOCKING {
+  return fmadd(2.0 * of.square + of.mixed, by, -of.square * by * by);
+}
+
+/// Declared in the header. With all speeds (1 - x) of what they are, the energy becomes less by lost(x). If
+/// that is never enough, the speeds take as much as they can, at the x where it is largest, and the rest is
+/// owed.
 LoudKey::Settled LoudKey::settle(double over, const Speeds& of) noexcept BDSM_NONBLOCKING {
   if (!(over > 0.0)) return {};
   const double b = 2.0 * of.square + of.mixed, inside = b * b - 4.0 * of.square * over;
-  if (!(b > 0.0)) return {.keep = 1.0, .done = false};
+  if (!(b > 0.0)) return {.keep = 1.0, .took = 0.0, .done = false};
   const bool enough = inside >= 0.0;
   const double x = std::fmin(1.0, enough ? 2.0 * over / (b + std::sqrt(inside)) : 0.5 * b / of.square);
-  return {.keep = 1.0 - x, .done = enough && x < 1.0};
+  return {.keep = 1.0 - x, .took = lost(of, x), .done = enough && x < 1.0};
 }
 
 /// Declared in the header.
@@ -369,14 +388,15 @@ void LoudKey::finish(int i, const double* d, const double* e, double floor) noex
   //    gone; if it pulled the string along itself, it was less than nothing, and that has to be paid for.
   x.level = std::fmax(x.string.level(), kFades * x.level);
   const bool stays = x.level >= x.quiet && x.level >= floor;
-  const double may = x.have + came, now = holds(x, state.data(), along.data(), end, stays);
+  const double may = x.have + came, now = holds(x, state.data(), along.data(), end) +
+                                          (stays ? stretch(x, state.data(), along.data(), end) : 0.0);
   Settled how;
   if (const double over = now - may; over > 0.0) {
     Speeds of;
     add_speeds(x, state.data(), of);
     how = settle(over, of);
     slow(x, how.keep, state.data());
-    x.paid += over;
+    x.paid += how.took;
   }
   x.calm->set_state(state.data(), places(x), speeds(x));
   x.have = how.done ? std::fmin(now, may) : may;
@@ -404,8 +424,18 @@ void LoudKey::look(int i, double floor) noexcept BDSM_NONBLOCKING {
 /// Declared in the header.
 void LoudKey::go_in() noexcept BDSM_NONBLOCKING {
   have_ = 0.0;
+  State state;
+  AlongState along;
   for (One& x : one_) {
-    if (!x.booked) book(x);
+    // The ledger of a loud string has its stretch in it, that of any other not.
+    x.stretch = 0.0;
+    if (x.booked) {
+      x.calm->free_state(state.data());
+      if (own_) x.rod->free_state(along.data());
+      x.stretch = stretch(x, state.data(), along.data(), x.rod->place(0));
+    } else {
+      book(x);
+    }
     have_ += x.have;
   }
   asked_ = false;
@@ -498,7 +528,10 @@ void LoudKey::take(LoopDampers loop, const double* d, const double* e) noexcept 
     hammer_->give(i, at_end);
     AlongState along;
     take_rod(x, d, along);
-    held[at(i)] = holds(x, at_end, along.data(), x.rod->place(0), true);
+    // Without kicks a string does not pay for its stretch as that comes, nor get it back as it goes: the most
+    // that it has been under the felt stays in the books until the kicks go on.
+    x.stretch = x.string.waiting() ? x.string.kept() : stretch(x, at_end, along.data(), x.rod->place(0));
+    held[at(i)] = holds(x, at_end, along.data(), x.rod->place(0)) + x.stretch;
     now += held[at(i)];
     add_speeds(x, at_end, of);
     x.level = std::fmax(x.string.level(), kFades * x.level);
@@ -514,12 +547,11 @@ void LoudKey::take(LoopDampers loop, const double* d, const double* e) noexcept 
     One& x = one_[at(i)];
     Speeds own;
     add_speeds(x, state[at(i)].data(), own);
-    const double by = 1.0 - how.keep;
-    held[at(i)] -= fmadd(2.0 * own.square + own.mixed, by, -own.square * by * by);
+    held[at(i)] -= lost(own, 1.0 - how.keep);
     slow(x, how.keep, state[at(i)].data());
     hammer_->give(i, state[at(i)].data());
   }
-  if (over > 0.0) one_[0].paid += over;
+  one_[0].paid += how.took;
 
   // 4. Each string's own, for when the hammer is gone. What they still owe is the first one's.
   double all = hammer_->spine().stored();
@@ -549,7 +581,7 @@ void LoudKey::clear() noexcept BDSM_NONBLOCKING {
 /// Declared in the header.
 void LoudKey::forget(int i) noexcept BDSM_NONBLOCKING {
   One& x = one_[at(i)];
-  x.level = x.have = 0.0;
+  x.level = x.have = x.stretch = 0.0;
   x.booked = x.passed = false;
 }
 
@@ -560,10 +592,11 @@ double LoudKey::energy() const noexcept BDSM_NONBLOCKING {
   AlongState along;
   for (int i = 0; i < strings_; ++i) {
     const One& x = one_[at(i)];
-    if (!x.booked) continue;
-    struck_ ? hammer_->free_state(i, state.data()) : x.calm->free_state(state.data());
+    if (struck_) all += x.stretch;
+    if (struck_ || !x.booked) continue;
+    x.calm->free_state(state.data());
     if (own_) x.rod->free_state(along.data());
-    all += x.string.energy(motion(x, state.data(), along.data(), x.rod->place(0), 0.0));
+    all += stretch(x, state.data(), along.data(), x.rod->place(0));
   }
   return all;
 }

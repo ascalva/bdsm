@@ -7,12 +7,13 @@
 // INVARIANT: all its forces are the slopes of one energy, energy(), which depends on the string's shape
 //            alone, so a string that lies still in any shape is neither driven nor braked by them; a string
 //            without a swing gets none. What the partials are given and what the bridge is pulled with is one
-//            and the same momentum, to rounding. The same bits on every thread and for vectors of any width.
-//            No function on the audio path allocates, locks or calls the system (BDSM_NONBLOCKING).
+//            and the same momentum, to rounding. Whatever a pass is given, what it hands on are finite
+//            numbers. The same bits on every thread and for vectors of any width. No function on the audio
+//            path allocates, locks or calls the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_loud_string.cpp (its energy against the integral over the string's length; its forces
-//            against that energy; a pass against the same string solved with sums written out; its momentum;
-//            refusals); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the
-//            compiler has it.
+//            against that energy; a pass against the same string solved with sums written out, with a felt
+//            and without; its momentum; which partials take part; a pass that runs away; refusals); static:
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0009 (2 to 4: the physics, the exact step, and what of it is heard); loud_key.hpp (which
 //            strings are loud, the bridge's answers, and the ledger that keeps the energy from rising);
 //            loop_string.hpp (the same string without a stretch); resonators/string_along.hpp (its motion
@@ -20,11 +21,11 @@
 //
 // A string that is plucked aside is longer than one that lies straight. The steel resists that, so the pull
 // inside it rises, and it does so twice in every swing, once on each side. For a quiet note this is nothing.
-// But the low strings of a piano are long, and at fortissimo they swing by millimetres. Then the pull inside
-// them rises by up to 4 % of itself (A0 at 6 m/s, in the mean over its length), and as it rises and falls it
-// pushes the string along itself, against the bridge. That is heard as a growl, as metal: tones that belong
-// to no partial of the string but to their sums and differences, strongest where the string has a partial
-// along itself.
+// But the low strings of a piano are long, and at fortissimo they swing by millimetres. After a blow of 6 m/s
+// the pull inside the A0 of a Steinway B rises by 4 % of itself, in the mean over its length, and as it rises
+// and falls it pushes the string along itself, against the bridge. That is heard as a growl, as metal: tones
+// that belong to no partial of the string but to their sums and differences, strongest where the string has a
+// partial along itself.
 //
 // The shape. Let x run from the far end (0) to the bridge (L). Across, in each of its two directions t, the
 // string's slope is
@@ -57,9 +58,9 @@
 //
 // Two of these are left out. Only the direction in which the hammer strikes, up and down, makes the pull
 // uneven (S_k, p_k for k > 0); across counts for the even part S_0 alone. That is 0.1 dB after one blow. And
-// partials take part only up to where they matter and the step can still follow them: all across below kTopHz
-// and all along below kAlongTopHz, and above these as many as the last registers have room for, which cost
-// nothing. A string without partials along of its own has the even part alone.
+// partials take part only up to where they matter: all across below kTopHz and all along below kAlongTopHz,
+// and above these as many as the last registers have room for, which cost nothing, but none that is out of
+// the kicks' reach (below). A string without partials along of its own has the even part alone.
 //
 // A block. The stretch is a force that depends on where the string is, so nobody knows its course before the
 // string has gone through the block. But between two samples the string is linear, and that is known exactly.
@@ -82,6 +83,28 @@
 // moves, l samples later, when this string pulls by one newton more. With these it adds what its own pulls
 // do to its end as they come. How the pulls of other loud strings change in the same 32 samples it does not
 // hear; that comes with the next block (loud_key.hpp).
+//
+// Under a hammer. How hard the felt pushes depends on where the string is, and that is worked out before the
+// pass (loop_key.hpp), for the string without the stretch of this block. In the bass this is as good as the
+// truth, for in 32 samples a long string hardly gets anywhere. A short one swings several times. If kicks
+// moved it under a felt that knows nothing of them, its tone would come to depend on where in a block the
+// blow falls: by 1 dB at C5 and by 11 at C7. And there the stretch does little while the felt is at the
+// string. Solved in 64 steps a sample, a blow of 6 m/s leaves no partial of C5 louder or softer by more than
+// 0.1 dB because of it, none of C6 by more than 0.2, and of the first five of C7 none, either. So a string
+// whose stretch is even gets no kicks in a sample in which the felt pushes. It pulls on the bridge as its
+// shape says, but its partials do not feel that. When the felt has let go, the kicks go on with the very next
+// sample. What the stretch has come to hold in the meantime its partials have not paid for; kept() says how
+// much that is, and the ledger sees to it (loud_key.hpp).
+//
+// How far kicks reach. A kick a sample stands for a pull that acts all the time. For a partial that turns by
+// the angle x in a sample this is good only while the pull inside the string has not risen by more than
+// (2 / x) cot(x / 2) of itself. Beyond that the kicks do not hold the partial any more, they drive it, and it
+// swings up without end. At a quarter of the sample rate the limit is 127 %, at 20 kHz of 48 it is 20 %, and
+// a top string that is struck hard a few times comes near that. So no partial above kReach takes part. And
+// every pass is looked at when it is over. A string breaks when it is about a hundredth longer than it would
+// be without any tension, and its tension takes up half of that already. So a pull of more than kMostStretch
+// C is none that a string could show, and one that is no number is none at all. Then the pass has run away
+// and has found nothing: the string goes through this block without its stretch.
 //
 // Partials in steps. A partial that goes in steps is a little too fast for the place that it has, by
 // tan(x) / x, x being half the angle by which it turns in a small step. Its slope counts twice in what the
@@ -123,6 +146,10 @@ class LoudString {
   static constexpr double kTopHz = 4500.0;
   /// and all along below this one, likewise.
   static constexpr double kAlongTopHz = 8000.0;
+  /// But none from this share of the sample rate on: the overview's "How far kicks reach".
+  static constexpr double kReach = 0.25;
+  /// A string that its swing makes longer by this share of itself breaks.
+  static constexpr double kMostStretch = 0.005;
   /// Most places in its rows: its end and its partials across, in whole chunks.
   static constexpr int kMostPlaces = 192;
   /// Most lags of its products, 0 included: one more than partials along can take part.
@@ -160,6 +187,8 @@ class LoudString {
     const double* felt = nullptr;
     /// By how much the felt closes per speed of the strike point, up and across (LoopHammerSource::share).
     std::array<double, kPairDirections> share{};
+    /// kept() of the block before if that has ended waiting(), otherwise what the stretch holds now [J].
+    double kept = 0.0;
     /// What the string pulls on the bridge beyond a string without a stretch [N]: written by the pass.
     std::array<double*, kLoopAxes> pulls{};
   };
@@ -193,7 +222,7 @@ class LoudString {
   // ---------------------------------------------------------------------------------------------------------
 
   /// Through a block from `from`, the string's motion at its start. Keeps what the kicks have made for
-  /// give() and give_along().
+  /// give() and give_along(). If it runs away (the overview), all of that is 0, and so are the pulls.
   void pass(const Motion& from, const Block& block) noexcept BDSM_NONBLOCKING;
   /// What the last pass's kicks have made comes on top of `state` at the block's end, by free partials.
   void give(double* state) const noexcept BDSM_NONBLOCKING;
@@ -201,6 +230,10 @@ class LoudString {
   void give_along(double* state) const noexcept BDSM_NONBLOCKING;
   /// How loud the string was where the last pass began: the overview's "How loud" [N^2].
   [[nodiscard]] double level() const noexcept BDSM_NONBLOCKING { return level_; }
+  /// Whether the last pass has ended without kicks, because a felt pushed: the overview's "Under a hammer".
+  [[nodiscard]] bool waiting() const noexcept BDSM_NONBLOCKING { return waiting_; }
+  /// And if so, what the stretch has held at its last kick or since then, whichever is more [J].
+  [[nodiscard]] double kept() const noexcept BDSM_NONBLOCKING { return kept_; }
 
   /// The same for any motion,
   [[nodiscard]] double level(const Motion& at) const noexcept BDSM_NONBLOCKING;
@@ -302,6 +335,8 @@ class LoudString {
   void go(const Motion& from, const Block& block) noexcept BDSM_NONBLOCKING {
     block.felt != nullptr ? go<J, true>(from, block) : go<J, false>(from, block);
   }
+  /// go() for whichever J the string has: pass() before it looks at what has been found.
+  void go_on(const Motion& from, const Block& block) noexcept BDSM_NONBLOCKING;
 
   /// Column c of the table across at place i.
   [[nodiscard]] double& cell(int c, int i) noexcept {
@@ -316,6 +351,7 @@ class LoudString {
   double length_m_ = 0.0;          ///< L [m]
   double sample_ = 0.0;            ///< T [s]
   double level_ = 0.0;             ///< level()
+  double kept_ = 0.0;              ///< kept()
   int all_ = 0;                    ///< partials across that the string has,
   int all_along_ = 0;              ///< and along
   int room_ = 0;                   ///< places for which the tables have room,
@@ -324,6 +360,7 @@ class LoudString {
   int partials_ = 0;               ///< partials()
   int along_ = 0;                  ///< along()
   int groups_ = 0;                 ///< J: groups of lags in use
+  bool waiting_ = false;           ///< waiting()
 };
 
 }  // namespace bdsm

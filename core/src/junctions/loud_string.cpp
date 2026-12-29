@@ -228,7 +228,8 @@ Status LoudString::build(const Source& source) noexcept {
   cell(kGq, 0) = 0.5 * T, cell(kGv, 0) = 1.0;
   cell(kSlope, 0) = 2.0 / L;
   const BlockSource& bank = across->source();
-  const int most = std::min(all_, room_ - 1), partials = filled(below(bank, most, kTopHz), kPlaces, most);
+  const int most = below(bank, std::min(all_, room_ - 1), kReach / T);
+  const int partials = filled(below(bank, most, kTopHz), kPlaces, most);
   for (int n = 0; n < partials; ++n) {
     const int i = n + 1;
     const Step place = through(bank, n, {1.0, 0.0}, 0.0), speed = through(bank, n, {0.0, 1.0}, 0.0);
@@ -251,7 +252,7 @@ Status LoudString::build(const Source& source) noexcept {
   int lags = 0;
   if (along != nullptr) {
     const BlockSource& rod = along->source();
-    const int most_along = std::min(all_along_, lags_ - 1);
+    const int most_along = below(rod, std::min(all_along_, lags_ - 1), kReach / T);
     lags = below(rod, most_along, kAlongTopHz);
     if (lags > 0) lags = filled(lags, kGroup, most_along);
     // A bank cannot be empty: a string without a partial below the limit has one that hangs on nothing.
@@ -271,7 +272,8 @@ Status LoudString::build(const Source& source) noexcept {
   }
   std::fill(own_.begin(), own_.end(), 0.0);
   std::fill(own_along_.begin(), own_along_.end(), 0.0);
-  level_ = 0.0;
+  level_ = kept_ = 0.0;
+  waiting_ = false;
   partials_ = partials, along_ = lags;
   places_ = places_for(partials);
   groups_ = lags == 0 ? 0 : (lags + kGroup) / kGroup;
@@ -586,19 +588,30 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
     for (const double*& a : row)
       if (a == nullptr) a = kNoAnswer.data() + kLead;
 
-  // 1. The first kick. Half of it was in the block before: the string's motion has it already.
+  // 1. The first kick. Half of it was in the block before: the string's motion has it already. If the stretch
+  //    is even, a sample in which the felt pushes has none, neither at its beginning nor at its end.
   const auto halve_kicks = [&x, this]() noexcept BDSM_NONBLOCKING {
     for (std::array<double, at(kMostPlaces)>& kick : x.kick)
       for (int n = 0; n < places_; ++n) kick[at(n)] *= 0.5;
     for (int k = 0; k < kGroup * J; ++k) x.kick_along[at(k)] *= 0.5;
   };
+  const auto no_kicks = [&x, this]() noexcept BDSM_NONBLOCKING {
+    for (std::array<double, at(kMostPlaces)>& kick : x.kick) std::fill_n(kick.begin(), places_, 0.0);
+  };
+  const auto kicked = [&]([[maybe_unused]] int m) noexcept BDSM_NONBLOCKING {
+    if constexpr (Struck && J == 0)
+      return b.felt[m] == 0.0;
+    else
+      return true;
+  };
   Looked before = look<J>(x, squares(x), end_along);
   level_ = loudness(x, before);
-  halve_kicks();
+  kicked(0) ? halve_kicks() : no_kicks();
 
   alignas(kCacheLine) std::array<std::array<double, kB>, kLoopAxes> felt_by_end{};  // of its own pulls
   std::array<double, kLoopAxes> owed{};    // the end's moves in the sample before
   std::array<double, kLoopAxes> handed{};  // the momentum that the kicks' motion has given the end so far
+  kept_ = b.kept;
   const double per = 1.0 / sample_;
   for (int m = 0; m < kB; ++m) {
     // 2. The string to the end of the sample, all but its end's move in it.
@@ -613,7 +626,16 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
     end_along = fmadd(sample_, speed_along, end_along);
 
     // 3. Its shape there: the next kicks. Of what they hand to the end one half belongs to this sample.
-    const Looked now = look<J>(x, sums, end_along);
+    Looked now = look<J>(x, sums, end_along);
+    if constexpr (Struck && J == 0) {
+      const double holds = stretch_n_ * now.even * fmadd(0.5 * length_m_, now.even, end_along);
+      kept_ = kicked(m) ? holds : std::fmax(kept_, holds);
+      if (!kicked(m)) now.push = {};
+      // What stands in the room is for the end of this sample and the beginning of the next. After the last
+      // there is only an end, and step 5 has that.
+      if (const bool next = m + 1 == kB || kicked(m + 1); !kicked(m) || !next)
+        kicked(m) || next ? halve_kicks() : no_kicks();
+    }
     std::array<double, kLoopAxes> pulls;
     for (std::size_t t = 0; t < pulls.size(); ++t) {
       const double all = free[t] + now.push[t];
@@ -631,6 +653,8 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
   }
 
   // 5. Half of the last kick still belongs to this block.
+  waiting_ = !kicked(kB - 1);
+  if (waiting_) return;
   halve_kicks();
   for (int t = 0; t < kD; ++t)
     for (int n = 0; n < places_; ++n)
@@ -639,7 +663,7 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
 }
 
 /// Declared in the header.
-void LoudString::pass(const Motion& from, const Block& block) noexcept BDSM_NONBLOCKING {
+void LoudString::go_on(const Motion& from, const Block& block) noexcept BDSM_NONBLOCKING {
   static_assert(kMostGroups == 6);
   switch (groups_) {
     case 0:
@@ -657,6 +681,21 @@ void LoudString::pass(const Motion& from, const Block& block) noexcept BDSM_NONB
     default:
       return go<6>(from, block);
   }
+}
+
+/// Declared in the header; the overview's "How far kicks reach". Every speed that the kicks have made goes
+/// into the pulls, so if one of them is not a number, neither is a pull; and that is not less than anything.
+void LoudString::pass(const Motion& from, const Block& block) noexcept BDSM_NONBLOCKING {
+  go_on(from, block);
+  const double most = kMostStretch * stretch_n_;
+  int good = 0;
+  for (const double* const pulls : block.pulls)
+    for (int m = 0; m < kB; ++m) good += std::fabs(pulls[m]) <= most;
+  if (good == kLoopAxes * kB) return;
+  waiting_ = false;
+  for (double* const pulls : block.pulls) std::fill_n(pulls, kB, 0.0);
+  std::fill(own_.begin(), own_.end(), 0.0);
+  std::fill(own_along_.begin(), own_along_.end(), 0.0);
 }
 
 /// Declared in the header.
