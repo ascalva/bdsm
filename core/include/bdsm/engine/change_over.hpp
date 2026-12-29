@@ -53,6 +53,7 @@
 // Not here: what is exchanged, and how a parameter reaches the new one (grand_piano.cpp); the thread that
 // makes it (the front end's).
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -163,6 +164,14 @@ class ChangeOver {
       message_[at(count_++)] = m;
     else
       lost_ = true;
+  }
+  /// How many messages wait.
+  [[nodiscard]] int kept() const noexcept BDSM_NONBLOCKING { return count_; }
+  /// Whatever was kept after the first `count` messages had been sent before those: it goes in front of them,
+  /// in its own order. For an instrument that has messages itself which it has not played yet, and hands them
+  /// back when it is left.
+  void put_last_first(int count) noexcept BDSM_NONBLOCKING {
+    std::rotate(message_.begin(), message_.begin() + count, message_.begin() + count_);
   }
   /// The pedals that were kept.
   [[nodiscard]] std::span<const TimedMidi> pedals() const noexcept BDSM_NONBLOCKING {

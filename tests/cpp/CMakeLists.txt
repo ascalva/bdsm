@@ -205,8 +205,9 @@ catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS 
 # pools, in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
 # test_grand_piano_live: the same instrument on the live soundboard, with a second group of threads;
 # test_grand_microphones: heard by its movable microphones; test_grand_change: its tuning, and another piano in the
-# place of the one that plays (engine/change_over.hpp).
-foreach(t test_grand_piano test_grand_piano_live test_grand_microphones test_grand_change)
+# place of the one that plays (engine/change_over.hpp); test_full_grand: on the full soundboard
+# (engine/full_grand.hpp), with one larger group of threads.
+foreach(t test_grand_piano test_grand_piano_live test_grand_microphones test_grand_change test_full_grand)
   bdsm_pools_test_executable(${t} ${t}.cpp)
   target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(${t} PRIVATE bdsm_rt_probe)

@@ -135,7 +135,7 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
   }};
   // What came later, behind them.
   const std::array<Pin, 17> later{{
-      {pp::soundboard, "soundboard", 2, K::choice, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::soundboard, "soundboard", 2, K::choice, 0.0F, 2.0F, 0.0F, 0.0F, 0.0F},
       {pp::mic_a1_level_db, "mic_a1_level_db", 3, K::continuous, -60.0F, 24.0F, 0.0F, 0.1F, 0.0F},
       {pp::mic_a1_pan, "mic_a1_pan", 3, K::continuous, -1.0F, 1.0F, -1.0F, 0.0F, 0.0F},
       {pp::mic_a1_trim_ms, "mic_a1_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
@@ -191,9 +191,10 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
   REQUIRE(table[pp::sostenuto_mode].choices.size() == 2);
   CHECK(table[pp::sostenuto_mode].choices[0] == "Mechanical");
   CHECK(table[pp::sostenuto_mode].choices[1] == "Keys down only");
-  REQUIRE(table[pp::soundboard].choices.size() == 2);
+  REQUIRE(table[pp::soundboard].choices.size() == 3);
   CHECK(table[pp::soundboard].choices[0] == "Simplified");
   CHECK(table[pp::soundboard].choices[1] == "Live");
+  CHECK(table[pp::soundboard].choices[2] == "Full, live");
   STATIC_REQUIRE(bdsm::engine::valid_table(bdsm::engine::piano::kParams));
 }
 
