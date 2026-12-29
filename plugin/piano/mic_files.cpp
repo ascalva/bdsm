@@ -1,5 +1,5 @@
 // -- Plugin / Microphones' files: the search in a folder ----------------------------------------------------
-// OBJECT:    MicFiles::find, and where a bundle's folder is (mic_files.hpp).
+// OBJECT:    MicFiles::find (mic_files.hpp).
 // INVARIANT: that header's.
 // ENFORCED:  test: as mic_files.hpp says.
 // SEE:       mic_files.hpp (the names and the folder); grand_microphones.hpp (misfit()).
@@ -11,11 +11,6 @@
 #include "bdsm/engine/grand_microphones.hpp"
 
 namespace bdsm::plugin::piano {
-
-/// The program's folder and Resources lie side by side in Contents.
-juce::File mic_folder_in_bundle(const juce::File& code) {
-  return code.getParentDirectory().getSiblingFile("Resources").getChildFile(kMicFolder);
-}
 
 /// Every file whose name ends as a board's does, with the air's file beside it; the first pair that says it
 /// was made for this soundboard. A pair for another one is no fault, and nobody hears of it unless there is
@@ -39,7 +34,8 @@ std::string MicFiles::find(const juce::File& folder, std::span<const std::byte> 
     }
     auto board = std::make_unique<juce::MemoryMappedFile>(of_board, juce::MemoryMappedFile::readOnly);
     auto air = std::make_unique<juce::MemoryMappedFile>(of_air, juce::MemoryMappedFile::readOnly);
-    const char* const wrong = engine::GrandMicrophones::misfit(live, bytes(board.get()), bytes(air.get()));
+    const char* const wrong =
+        engine::GrandMicrophones::misfit(live, bytes_of(board.get()), bytes_of(air.get()));
     if (wrong == nullptr) {
       board_ = std::move(board), air_ = std::move(air);
       return {};

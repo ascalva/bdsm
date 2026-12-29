@@ -152,7 +152,11 @@ void PianoEditor::make_top() {
     board_.addItemList(p->getAllValueStrings(), 1);
     board_link_ = std::make_unique<juce::ComboBoxParameterAttachment>(*p, board_);
   }
-  board_.setTooltip("The soundboard. A change builds the piano anew: a moment of silence");
+  board_.setTooltip(
+      "What the strings stand on. Simplified: a board that costs little. Live: every mode of a computed one "
+      "up to 10 kHz, for seven fast cores. Full, live: all of them up to 16 kHz, for six. A change builds "
+      "the piano anew, which takes some seconds of silence. On the full one the dampers' strength and the "
+      "soft pedal's felt are built in as well");
   output_.setSliderStyle(juce::Slider::LinearBar);
   output_.setTooltip("The output's level");
   if (juce::RangedAudioParameter* const p = processor_.host_param("output_gain_db"); p != nullptr)
@@ -285,10 +289,14 @@ void PianoEditor::look() {
   for (std::size_t o = 0; o < used.size(); ++o)
     used[o] = processor_.getChannelCountOfBus(false, static_cast<int>(o)) > 0;
   outputs_.show_used(used);
-  const juce::String line = to_juce(processor_.what_plays());
-  plays_.setText(line.isEmpty() ? juce::String("Nothing yet: the host has not begun") : "Plays: " + line,
-                 juce::dontSendNotification);
-  plays_.setColour(juce::Label::textColourId, color_of(*this, plays ? Ink::soft : Ink::text));
+  juce::String line = to_juce(processor_.what_plays());
+  const juce::String advice = to_juce(processor_.advice());
+  line = line.isEmpty() ? juce::String("Nothing yet: the host has not begun") : "Plays: " + line;
+  if (advice.isNotEmpty()) line += ". " + advice;
+  plays_.setText(line, juce::dontSendNotification);
+  plays_.setTooltip(line);  // a path in it may be longer than the window has room for
+  plays_.setColour(juce::Label::textColourId,
+                   color_of(*this, plays && advice.isEmpty() ? Ink::soft : Ink::text));
   keys_.look();
   if (sheet_ != Sheet::parameters) processor_.look_at_partials(energies_);
   if (sheet_ == Sheet::arrangement) light_strings();
@@ -417,7 +425,7 @@ void PianoEditor::resized() {
   styles_[0].setBounds(720, 28, 74, kRow), styles_[1].setBounds(794, 28, 62, kRow);
   board_.setBounds(970, 28, 116, kRow);
   output_.setBounds(1108, 28, 160, kRow);
-  plays_.setBounds(32, 58, 640, 20);
+  plays_.setBounds(32, 58, 664, 20);
   room_.setBounds(702, 59, 110, 18);
 
   view_.setBounds(kViews);
