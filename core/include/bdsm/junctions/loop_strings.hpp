@@ -96,6 +96,15 @@
 // each key that nobody else writes. The strings themselves lie in the caches of whoever has had them
 // last.
 //
+// The strings along themselves. A string also holds the bridge in its own direction, as a stiff rod with
+// partials of its own (resonators/string_along.hpp). If the board knows that direction, a third row for each
+// string, and the keys' sources have such rods, they play in the same loop. Neither hammer nor felt touches
+// them there, so they are always regular, with either loop: they take their moves and say what they will pull
+// at the end of every block, each in the unit of the string whose row it holds, and nobody asks them
+// anything. A rod is a LoopString without a damper. That has two directions and the rod but one, so both are
+// the same: they get the same moves, move alike and write the same pull. A row that has no rod says nothing,
+// r = 0 and z = 0, and gets no force.
+//
 // Not here: how fast a hammer flies for a key pressed, and the noise of its catch
 // (assemblies/full_piano.hpp); how a pedal's way becomes a damper's strength (assemblies/dampers.hpp);
 // when the lists are run, and how often is asked (assemblies/full_piano.hpp).
@@ -155,17 +164,20 @@ class LoopStrings {
   // Plan time
   // ------------------------------------------------------------------------------------------------
 
-  /// Arena bytes init() uses (exactly) for these keys; 0 for what init() refuses.
-  [[nodiscard]] static std::size_t required_bytes(std::span<const LoopKeySource> keys) noexcept;
+  /// Arena bytes init() uses (exactly) for these keys on a board with rows in `axes` directions; 0 for what
+  /// init() refuses.
+  [[nodiscard]] static std::size_t required_bytes(std::span<const LoopKeySource> keys,
+                                                  int axes = kPairDirections) noexcept;
   /// Numbers of scratch that build() needs for them.
   [[nodiscard]] static std::size_t scratch(std::span<const LoopKeySource> keys) noexcept;
 
-  /// Carves all strings from the arena, all keys with a hammer, and the arrays of the contract.
+  /// Carves all strings from the arena, all keys with a hammer, and the arrays of the contract. axes: the
+  /// directions in which the board has a row for each string, 2 (up and across) or 3 (along as well).
   /// invalid_argument, with the arena untouched, for no keys, a key without strings or with more than
-  /// kLoopUnison, a string without a direction, dampers on some strings of a key only, and what
-  /// LoopString::init or LoopKey::init refuses; out_of_memory if they do not fit. After a failure there
-  /// are no strings. Plan time.
-  Status init(Arena& arena, std::span<const LoopKeySource> keys) noexcept;
+  /// kLoopUnison, a string without a direction, dampers on some strings of a key only, other axes, a string
+  /// along itself on a board that has two, and what LoopString::init or LoopKey::init refuses;
+  /// out_of_memory if they do not fit. After a failure there are no strings. Plan time.
+  Status init(Arena& arena, std::span<const LoopKeySource> keys, int axes = kPairDirections) noexcept;
   /// Makes all tables, for samples of `sample_s` seconds, from the keys that init() was given. scratch:
   /// scratch(keys) numbers. Then every damper rests, and clear().
   ///
@@ -174,13 +186,14 @@ class LoopStrings {
   /// some milliseconds a string, on one thread.
   Status build(std::span<const LoopKeySource> keys, double sample_s, std::span<la::Dd> scratch) noexcept;
 
-  /// The contract's: the rows, two directions of every string.
+  /// The contract's: the rows, every string in each direction that the board has.
   [[nodiscard]] LoopRows rows() const noexcept BDSM_NONBLOCKING {
-    return {.strings = strings(), .axes = kPairDirections};
+    return {.strings = strings(), .axes = axes_};
   }
   /// The contract's: z of all rows, [row][32], when loop `which` holds. Plan time.
   void answers(LoopDampers which, double* out) const noexcept;
-  /// The contract's: the rows of a key, string by string, up and across of each. Returns how many.
+  /// The contract's: the rows of a key on which its hammer and its felts can be felt at once, string by
+  /// string, up and across of each. Returns how many.
   int rows_of(int key, int* out) const noexcept;
   /// The contract's: how the board answers these rows, its loop `which` closed (BoardInLoop's local()).
   /// Nothing happens for a key without a hammer. Plan time.
@@ -292,6 +305,9 @@ class LoopStrings {
   [[nodiscard]] const LoopKey& hammer(int key) const noexcept BDSM_NONBLOCKING {
     return hammer_[static_cast<std::size_t>(key)].key;
   }
+  /// String s along itself, both of whose directions are that one; nullptr if it has no part of its own
+  /// there.
+  [[nodiscard]] const LoopString* along(int s) const noexcept BDSM_NONBLOCKING;
   /// The motion of string s, wherever it is: LoopString::free_state.
   void free_state(int s, double* state) const noexcept BDSM_NONBLOCKING;
   /// Puts string s into motion: LoopString::set_state. Not while a hammer is near.
@@ -313,6 +329,11 @@ class LoopStrings {
   struct alignas(rt::kSharingGranule) String {
     LoopString string;  ///< the string
   };
+  /// A string along itself likewise, a rod (the overview, "The strings along themselves").
+  struct alignas(rt::kSharingGranule) Rod {
+    LoopString string;  ///< the rod, in both of its directions
+    int row = 0;        ///< the row that it holds
+  };
   /// A struck key likewise.
   struct alignas(rt::kSharingGranule) Hammer {
     LoopKey key;  ///< the key
@@ -331,9 +352,10 @@ class LoopStrings {
   };
   /// No share equals it: these strings have to say anew what they pull.
   static constexpr double kNever = std::numeric_limits<double>::quiet_NaN();
+  static constexpr int kNoRod = -1;  ///< in rod_of_
 
   /// What init() refuses.
-  static bool fits(std::span<const LoopKeySource> keys) noexcept;
+  static bool fits(std::span<const LoopKeySource> keys, int axes) noexcept;
   /// Deals out the blocks in which each string changes its partials when a pedal moves.
   void turns() noexcept;
   /// Cuts the strings into the units of `finish`.
@@ -345,6 +367,8 @@ class LoopStrings {
   void deviation_unit(int unit) noexcept BDSM_NONBLOCKING;  ///< likewise
   void finish_unit(int unit) noexcept BDSM_NONBLOCKING;     ///< likewise
   void finish_key(int k) noexcept BDSM_NONBLOCKING;         ///< the unit of a struck key in it
+  /// The rod on string s's row in it, if there is one: always in the string's own unit.
+  void finish_rod(int s) noexcept BDSM_NONBLOCKING;
 
   /// Whether the strings of a key that no hammer is near are asked in the coming block (the overview,
   /// "Who is asked").
@@ -368,7 +392,19 @@ class LoopStrings {
     return {x + kLoopBlock * rows().row(s, 0), x + kLoopBlock * rows().row(s, 1)};
   }
 
+  /// A rod's line, for each of its two directions the same.
+  [[nodiscard]] LoopLines lines(std::span<double> x, const Rod& of) const noexcept BDSM_NONBLOCKING {
+    double* const line = x.data() + kLoopBlock * of.row;
+    return {line, line};
+  }
+  /// The same, to read.
+  [[nodiscard]] LoopLinesIn lines(const double* x, const Rod& of) const noexcept BDSM_NONBLOCKING {
+    return {x + kLoopBlock * of.row, x + kLoopBlock * of.row};
+  }
+
   std::span<String> string_;         ///< [s]
+  std::span<Rod> rod_;               ///< the strings along themselves, string by string
+  std::span<int> rod_of_;            ///< [s]: which of them is on string s's row, kNoRod if none
   std::span<Hammer> hammer_;         ///< [k]: hammer()
   std::span<Key> key_;               ///< [k]
   std::span<LoopKey::Throw> throw_;  ///< [k][kMostThrows]: the blows of the coming block
@@ -386,17 +422,18 @@ class LoopStrings {
   LoopOutlook outlook_{};                 ///< what the strings are told in the `finish` that was begun last
   LoopDampers loop_ = LoopDampers::down;  ///< the loop in use,
   LoopDampers told_loop_ =
-      LoopDampers::down;      ///< and that for which the strings have last said what they pull
-  Asks asks_ = Asks::struck;  ///< ask()
-  Lift lift_ = Lift::none;    ///< expect_dampers(),
-  int warned_ = 0;            ///< and for how many blocks it has said `soon`, kWayBack at most
-  int irregular_ = 0;         ///< irregular(),
-  int calm_irregular_ = 0;    ///< and how many of them, the first, are calm strings'
-  int listed_ = 0;            ///< strings in the list of `pulls`,
-  int listed_keys_ = 0;       ///< and struck keys
-  int struck_ = 0;            ///< struck keys in this block
-  int units_ = 0;             ///< units of `finish` with calm strings
-  int blocks_ = 0;            ///< blocks since clear(), modulo kLooks: who looks if it may sleep
+      LoopDampers::down;        ///< and that for which the strings have last said what they pull
+  Asks asks_ = Asks::struck;    ///< ask()
+  Lift lift_ = Lift::none;      ///< expect_dampers(),
+  int warned_ = 0;              ///< and for how many blocks it has said `soon`, kWayBack at most
+  int irregular_ = 0;           ///< irregular(),
+  int calm_irregular_ = 0;      ///< and how many of them, the first, are calm strings'
+  int listed_ = 0;              ///< strings in the list of `pulls`,
+  int listed_keys_ = 0;         ///< and struck keys
+  int struck_ = 0;              ///< struck keys in this block
+  int units_ = 0;               ///< units of `finish` with calm strings
+  int blocks_ = 0;              ///< blocks since clear(), modulo kLooks: who looks if it may sleep
+  int axes_ = kPairDirections;  ///< directions that the board has: rows()
 };
 static_assert(StringsInLoop<LoopStrings>);
 

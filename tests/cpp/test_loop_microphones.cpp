@@ -435,6 +435,13 @@ TEST_CASE("loop microphones: refusals, memory, and nothing allocates", "[loop_mi
   CHECK(enough.used() == bytes);
   CHECK((mics.ready() && mics.fits(LoopRows{b.inputs, 1}) && mics.fits(LoopRows{b.inputs / 3, 3})));
   CHECK_FALSE(mics.fits(LoopRows{b.inputs - 1, 1}));
+  // Made for the first two directions of six strings they also listen to a piano that has the third; but not
+  // to one with other strings.
+  const Bridges six(false);
+  Filters for_six(six, 1, 4);
+  const Ears ears(for_six.spec);
+  CHECK((ears.mics.fits(LoopRows{6, 2}) && ears.mics.fits(LoopRows{6, 3})));
+  CHECK_FALSE((ears.mics.fits(LoopRows{12, 2}) || ears.mics.fits(LoopRows{5, 3})));
 
   // 4. Nothing allocates.
   std::vector<double> forces(at(b.inputs * kB), 1.0);
