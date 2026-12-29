@@ -360,6 +360,26 @@ fifth are built since that evening (ADR-0003, notes in 5.5 and 5.8), and the ful
 six at best, five at least. The memory is read every four seconds instead of being wired, for every piano that a host
 plays live: wiring cost up to four hundredths of a buffer's time, reading costs nothing (m).
 
+The times in the plug-in were taken that night (m): the whole of it as a host calls it, from a real-time thread in its
+device's workgroup, with six threads, four microphones, 48 kHz and some light work beside it. Of a buffer's time the
+host waits:
+
+| Buffers | in the median | at the longest |
+| --- | --- | --- |
+| 32 | 4% | 17%; 95% with forty keys at once |
+| 64 | 2% | 10% |
+| 128 | 25 to 27% | 47% |
+| 256 | 37 to 38% | 58% |
+| 512 and 1,024 | 44 and 47% | 67% |
+| 128 to 1,024, cut by the host into pieces of any length | 40 to 50% | 70% |
+| 128 and 256, five threads beside a track that is busy half the time | 32 to 41% | 61% |
+
+None of these 610,000 buffers was late. For that the piano plays a buffer at once, as far as nothing but notes and
+pedals comes in it; in pieces of 32 the host waited 23% at 64 and 37% at 128. All 88 keys at once are in time from 128
+samples on. **The ten minutes of LF8:** the first chord after the start took one buffer of 126%; after it none of
+235,000 took more than 42.5%, and the system did not stall once. Still to be done: the hour in Live, and beside two
+tracks, which would take more real-time threads than a test of ours may use on this Mac.
+
 Then the third choice in the plug-in's list of soundboards (ADR-0012, section 8), with tunings; then the metal in the
 bass and the concert grand, each timed before it is offered.
 
