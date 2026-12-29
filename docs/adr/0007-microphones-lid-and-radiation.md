@@ -1193,6 +1193,51 @@ plate's 670 and 217). Once the air has been solved, the tool makes both in under
 the tables keeps 104 MB in memory (91 for the plate). For a new place it needs one performance core for 75 to 98 ms when
 the hand rests, and for 51 to 64 ms while it moves, on the busy Mac (the plate 57 to 100 and 36 to 56).
 
+### 13.11 The pull along the strings
+
+Added on 2026-12-29. A string that is struck hard gets longer and shorter while it swings. So it pulls its bridge along
+itself too, and that pull carries much of the metallic sound of the bass (ADR-0009). The small live board leaves it out.
+The full piano is to have it, and a listener hears that piano only through the microphones' filters. So the filters have
+to know what a pull in this direction does.
+
+**What is new.** The bridges get patterns for this direction, found in the same way as the others (13.2), and each of
+them has answers of its own in all grids and bands. The air around the piano need not be solved again. Its solution says
+what sound a given motion of the board makes, and it does not ask what has set the board moving. All that the tool needs
+besides is how far each of the board's modes moves the bridges along the strings, and the table of the computed board
+has that.
+
+The two kinds of patterns are kept apart. A pull along a string moves only those that are made for it, and what the
+files say about the pulls up and down and across stands there as before, number for number. So one pair of files does
+for both boards. The small live board asks for two directions and sounds exactly as it did. The full piano asks for
+three.
+
+**How many.** The small live board gathers the strings' forces on 68 points of the Steinway B's bridges for the pulls up
+and down. The same 68 serve for the pulls along the strings as well. Of the patterns that they can make we keep 48. The
+filters begin with all of them, go on with 32 after 21 ms and with 16 after 0.16 s. (For the concert grand it is 83
+points and 56 patterns.) The table says how far below the sound of such a pull the part lies that is left out, for the
+middle one of all strings.
+
+| | 50 to 300 Hz | to 1 kHz | to 2.1 kHz | to 3 kHz | to 4.7 kHz | to 7 kHz | to 9 kHz | to 14 kHz |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Steinway B | 19 dB | 30 dB | 31 dB | 28 dB | 27 dB | 24 dB | 21 dB | 9 dB |
+| Concert grand | 21 dB | 29 dB | 28 dB | 28 dB | 27 dB | 23 dB | 19 dB | 12 dB |
+
+That is less than the pulls up and down get (43 to 47 dB up to 1 kHz, 35 at 4), because a newton along a string is
+itself the softer one. Up to 1 kHz it sounds 8 to 30 dB softer than a newton down, and above that 2 to 8 dB.
+
+The full board and its strings settle their moves among themselves (ADR-0021), and for that 24 points will do in this
+direction. For the microphones they would be too few. Between 1 and 2 kHz the part left out would lie only 15 dB below
+the sound, and above that 4 to 8 dB.
+
+**What it costs.** The filters have a third more patterns to do, but only while a piano with this pull is heard. A new
+place takes the builder about a tenth longer (measured with made-up files). The two files of the Steinway B grow by
+about a third.
+
+**How right it is.** The tool has been held against the sum over all modes on a small made-up board. Its answers for the
+air are off by two parts in ten thousand and those of the bands by 1 to 3 percent, as they are for the other directions.
+Every table for three directions has, bit for bit, the numbers that either kind of patterns has alone. The check against
+the exact sum with the Steinway B's own files is still to come.
+
 ## Notes and sources
 
 1. Modartt, *Pianoteq 9 - User Manual*, section 12, modartt.com/user_manual.
