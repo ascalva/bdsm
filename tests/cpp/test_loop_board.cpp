@@ -375,7 +375,7 @@ TEST_CASE("loop board: rows without a string are left out, and the others do the
     plain.block(told, z);
     const Numbers d = sparse.there(rig.copy(rig.board.moves())), e = rig.copy(rig.board.forces());
     largest_d = std::max(largest_d, largest(plain.d)), largest_e = std::max(largest_e, largest(plain.e));
-    d_off = std::max(d_off, apart(d, sparse.there(plain.d)));
+    d_off = std::max(d_off, apart(d, sparse.there(rig.copy(plain.d.data()))));
     e_off = std::max(e_off, apart(e, plain.e));
     for (const int gone : sparse.gone)  // nobody pulls there: exactly nothing
       CHECK(std::all_of(e.begin() + gone * K, e.begin() + (gone + 1) * K, [](double x) { return x == 0.0; }));
