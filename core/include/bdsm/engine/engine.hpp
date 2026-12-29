@@ -14,8 +14,9 @@
 //            process(), closed in the same call, and never opened for an instrument without jobs, for no
 //            samples or before prepare(); what the audio thread calls is BDSM_NONBLOCKING and allocates
 //            nothing.
-// ENFORCED:  test: test_engine.cpp (the "B24 ..." cases: events, ticks and splits; "Engine ..." the
-//            queue, the refusals and the executor's block, on a recording executor), test_engine_jobs.cpp
+// ENFORCED:  test: test_engine.cpp (the "B24 ..." cases: events, ticks, splits and looking ahead; "Engine
+//            ..." the queue, the refusals and the executor's block, on a recording executor),
+//            test_engine_jobs.cpp
 //            (the same bits with an instrument's jobs on the real pools at every count; one wake per
 //            block; the probe from block one), test_realtime.cpp's "T5 ... the engine facade" (no
 //            allocation); the mutant W14, a block never closed (scripts/mutants); static: BDSM_NONBLOCKING,
@@ -73,6 +74,12 @@
 //     block, before that block's own events. A block of n = 0 applies its events at sample_time() and
 //     leaves the tick to the next block.
 // So the output does not depend on the blocks, if the events sit at the same absolute samples.
+//
+// Looking ahead. All events of a block are there before its first sample. An instrument that does better with
+// many samples at once can play them in its first render() and hand them out in the next ones. There it asks
+// for how long nothing but messages comes (only_messages_for()), and which messages these are
+// (messages_within()). A parameter that changes ends the way, for it may concern anything. The hooks are
+// called all the same, each at its sample.
 //
 // Threads. An instrument may share the work of a sub-block among several threads: a job (rt/job.hpp). The
 // threads are the front end's, an executor (rt/executor.hpp: a pool of workers), which it hands over at
@@ -392,6 +399,21 @@ class Engine {
   [[nodiscard]] rt::Executor* ahead() const noexcept BDSM_NONBLOCKING { return ahead_.executor; }
   /// In render(): the participants of this block on it.
   [[nodiscard]] int block_participants_ahead() const noexcept BDSM_NONBLOCKING { return ahead_.participants; }
+  /// In render(): for how many samples from the sub-block's first one on nothing but messages comes in this
+  /// block (the overview, "Looking ahead"); `most` at the most, and at least 1.
+  [[nodiscard]] int only_messages_for(int most) const noexcept BDSM_NONBLOCKING;
+  /// In render(): f(message, offset) for each message that comes within the next `samples` of these, in their
+  /// order. The offset counts from the sub-block's first sample: 1 to samples - 1, for those that came before
+  /// it are out. (The message's own is still the one in the block.)
+  template <class F>
+  void messages_within(int samples, const F& f) const noexcept BDSM_NONBLOCKING {
+    for (int e = walk_.event; e < queued_; ++e) {
+      const Event& ev = queue_[static_cast<std::size_t>(e)];
+      const std::int64_t offset = std::int64_t{ev.offset} - walk_.at;
+      if (offset >= samples) return;
+      if (ev.param < 0) f(MidiMessage{ev.offset, ev.size, ev.bytes}, static_cast<int>(offset));
+    }
+  }
   /// In render(): where the sub-block's samples of further output `j`, 0 to kMostFurther - 1, go, on side 0,
   /// the left one, or 1; they are 0 so far. Null: nobody wants them.
   [[nodiscard]] float* further(int j, int side) const noexcept BDSM_NONBLOCKING {
@@ -406,6 +428,13 @@ class Engine {
     std::uint8_t size = 0;                ///< a message's length in bytes, 1-3
     std::array<std::uint8_t, 3> bytes{};  ///< its bytes
     float value = 0.0F;                   ///< a change's sanitized value
+  };
+
+  /// How far process() has come in its block, for an instrument that looks ahead.
+  struct Walk {
+    int event = 0;  ///< the first event in the queue that is still to come
+    int at = 0;     ///< the sub-block's first sample
+    int end = 0;    ///< how many samples the block has
   };
 
   /// A group of threads, and the blocks that the facade opens on it.
@@ -436,6 +465,7 @@ class Engine {
   std::array<float, kMaxParams> values_{};         ///< each entry's value after every queued change
   std::array<Event, kMaxEventsPerBlock> queue_{};  ///< the next block's events, by offset, then push order
   int queued_ = 0;                                 ///< how many
+  Walk walk_;                                      ///< where the present render() is among them
   std::array<float, kControlPeriod> side_l_{};     ///< the sub-block's sidechain, left (a copy)
   std::array<float, kControlPeriod> side_r_{};     ///< right
   std::array<float, kControlPeriod> discard_l_{};  ///< where a null left output goes
