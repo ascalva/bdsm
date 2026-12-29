@@ -76,6 +76,18 @@ inline std::unique_ptr<Grand> make_grand(const SettingsFile& file) {
   return p;
 }
 
+/// A host's transport, of which it says only whether it runs. It has to outlive the instance that asks it.
+struct Transport final : juce::AudioPlayHead {
+  bool runs = false;  ///< what the instance hears at the end of its next block
+
+  /// JUCE's question.
+  juce::Optional<PositionInfo> getPosition() const override {
+    PositionInfo at;
+    at.setIsPlaying(runs);
+    return at;
+  }
+};
+
 /// Block b of a performance: a chord, the pedal, a key let go under it, single notes, the pedal up.
 inline juce::MidiBuffer midi_of(int b) {
   juce::MidiBuffer m;
