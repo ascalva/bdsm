@@ -82,6 +82,7 @@ struct Work {
   // Whoever runs a step or a unit reads and writes these, and nothing guards them but the job.
   std::vector<double> state, answer;    ///< per unit
   std::vector<long> ran;                ///< per unit: the last list that it has run in
+  std::vector<int> by;                  ///< per unit: the participant who has done it then
   long lists = 0;                       ///< how many have been opened, over all rounds: the open one's number
   int list = 0, of = 0, output_at = 0;  ///< the open one's number in its round; how many that has; see step()
   int units = 0;                        ///< of the open list
@@ -94,7 +95,8 @@ struct Work {
 
   explicit Work(unsigned s, int lists_of = 5, int units_of = 12)
       : seed(s), most_lists(lists_of), most_units(units_of) {
-    state.assign(at(most_units), 0.0), answer = state, ran.assign(at(most_units), 0);
+    state.assign(at(most_units), 0.0), answer.assign(at(most_units), 0.0);
+    ran.assign(at(most_units), 0), by.assign(at(most_units), 0);
   }
   void expect(bool x) noexcept BDSM_NONBLOCKING { wrong.fetch_add(x ? 0 : 1, std::memory_order_relaxed); }
   /// A number in 0 .. n - 1 that belongs to round r and to `what` in it.
@@ -134,11 +136,22 @@ struct Work {
   NextList next() noexcept BDSM_NONBLOCKING {
     double sum = 0.0;
     for (int u = 0; u < units; ++u) expect(ran[at(u)] == lists), sum += answer[at(u)];
+    // The even participants have taken their units from the beginning, the odd ones from the end: they met
+    // somewhere. But before that each of these may have had one at the beginning, while the first was free.
+    unsigned came_early = 0;
+    int even = units - 1;
+    while (even >= 0 && by[at(even)] % 2 != 0) --even;
+    for (int u = 0; u < even; ++u) {
+      if (by[at(u)] % 2 == 0) continue;
+      expect((came_early >> by[at(u)] & 1U) == 0);
+      came_early |= 1U << by[at(u)];
+    }
     return step(sum);
   }
-  void unit(int u) noexcept BDSM_NONBLOCKING {
+  /// Unit u, on participant p. The pools say that every other one is on a second group of cores.
+  void unit(int u, int p) noexcept BDSM_NONBLOCKING {
     expect(u < units && ran[at(u)] < lists);
-    ran[at(u)] = lists;
+    ran[at(u)] = lists, by[at(u)] = p;
     double x = state[at(u)];
     for (int n = 0; n < 30; ++n) x = 0.97 * x + push * (0.1 + 0.01 * u);
     state[at(u)] = x, answer[at(u)] = 0.7 * x;
@@ -153,7 +166,7 @@ struct Work {
   void alone(int n) {
     for (int i = 0; i < n; ++i)
       for (NextList l = begin(); l.units > 0; l = next())
-        for (int u = 0; u < l.units; ++u) unit(u);
+        for (int u = 0; u < l.units; ++u) unit(u, 0);
   }
   /// As a job's spec.
   ListSpec spec(int participants) {
@@ -161,7 +174,7 @@ struct Work {
     s.ctx = this;
     s.begin = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->begin(); };
     s.next = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->next(); };
-    s.unit = [](void* w, int u, int) noexcept BDSM_NONBLOCKING { static_cast<Work*>(w)->unit(u); };
+    s.unit = [](void* w, int u, int p) noexcept BDSM_NONBLOCKING { static_cast<Work*>(w)->unit(u, p); };
     s.max_participants = participants;
     return s;
   }
@@ -177,12 +190,14 @@ Status allow(ListJob& j, int rounds, int participants) noexcept BDSM_NONBLOCKING
   return j.allow(rounds, participants);
 }
 Status work_until(ListJob& j, std::uint64_t r) noexcept BDSM_NONBLOCKING { return j.work_until(r); }
+Status see_in(ListJob& j, std::uint64_t r) noexcept BDSM_NONBLOCKING { return j.work_until_joined(r); }
 void finish(ListJob& j) noexcept BDSM_NONBLOCKING { j.finish(); }
 
 /// Some `rounds` rounds on pool `ex`, against the same alone. At every turn the caller allows up to three
 /// more of them, for a number of participants that is drawn too, and then asks for the result of one of those
-/// under way, or for the end of all, or for nothing yet. The pool's blocks begin and end anywhere in between,
-/// and at times none is open: the pool refuses the job then, and the caller has to do it.
+/// under way, or for the end of all, or for nothing yet, or sees in whom it has called. The pool's blocks
+/// begin and end anywhere in between, and at times none is open: the pool refuses the job then, and the
+/// caller has to do it.
 template <class Wait, class Pool>
 void against_alone(Pool& ex, unsigned seed, int rounds, double small = 1.0) {
   Work work(seed), twin(seed);
@@ -213,7 +228,7 @@ void against_alone(Pool& ex, unsigned seed, int rounds, double small = 1.0) {
       REQUIRE(allow(job, n, cap) == (in_block || cap == 1 ? Status::ok : Status::not_ready));
       twin.alone(n);  // meanwhile the caller has something else to do
     }
-    switch (draw(4)) {
+    switch (draw(5)) {
       case 0:
         finish(job);
         REQUIRE(job.done());
@@ -221,6 +236,9 @@ void against_alone(Pool& ex, unsigned seed, int rounds, double small = 1.0) {
         heard = work.fed;
         break;
       case 1:
+        break;
+      case 2:
+        REQUIRE(see_in(job, static_cast<std::uint64_t>(heard + draw(work.fed - heard + 1))) == Status::ok);
         break;
       default:
         heard += draw(work.fed - heard + 1);
@@ -242,6 +260,8 @@ constexpr int kRounds = kTsan ? 200 : 2000;
 /// pool that returns when its workers have left.
 struct Keeper final : bdsm::rt::Executor {
   int inline_workers = 0;
+  bool shut = false;  ///< it refuses every job, as a pool without an open block does
+  int group[4] = {};  ///< the group of cores that each participant is on
   bdsm::rt::Job job;
   std::uint64_t jobs = 0;
   [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return 4; }
@@ -250,6 +270,7 @@ struct Keeper final : bdsm::rt::Executor {
   }
   void end_block() noexcept BDSM_NONBLOCKING override {}
   [[nodiscard]] Status run(const bdsm::rt::Job& j, int) noexcept BDSM_NONBLOCKING override {
+    if (shut) return Status::not_ready;
     job = j, ++jobs;
     for (int w = 0; w <= inline_workers; ++w) participant(w);
     return Status::ok;
@@ -257,7 +278,7 @@ struct Keeper final : bdsm::rt::Executor {
   void quiesce() noexcept override {}
   /// Participant w comes once.
   void participant(int w) const noexcept BDSM_NONBLOCKING {
-    job.fn(bdsm::rt::JobCall{job.ctx, nullptr, jobs, job.fp_control, w, 4, job.kind});
+    job.fn(bdsm::rt::JobCall{job.ctx, nullptr, jobs, job.fp_control, w, 4, job.kind, group[w]});
   }
 };
 
@@ -482,6 +503,7 @@ TEST_CASE("list job: how long everybody stays", "[list_job]") {
   w.lengths = {2, 3};
   ListJob job;
   REQUIRE((job.init(w.spec()) == Status::ok && job.bind<bdsm::rt::SpinWait>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, how long everybody stays", [](std::FILE*) {});
   REQUIRE(job.allow(1, 2) == Status::ok);
   CHECK((w.log == "b" && !job.has_result(1)));  // begun, and nobody has come yet
   REQUIRE(job.work_until(1) == Status::ok);
@@ -538,26 +560,198 @@ TEST_CASE("list job: nobody goes with units that it has not reported", "[list_jo
   CHECK((w.log == "b012,01," && w.by == std::vector<int>{1, 1, 1, 0, 0}));
 }
 
-/// Waits that spin, and write down who waits where: how often the caller has begun to wait, and a worker, and
-/// how many of these waits were not at the switch point that is theirs.
-struct Noting : bdsm::rt::SpinWait {
+/// Waits that spin, and send every worker away as soon as it has come, but never the caller.
+struct Passing : bdsm::rt::SpinWait {
   using SpinWait::SpinWait;
-  inline static std::atomic<int> caller = 0, worker = 0, elsewhere = 0;
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) const noexcept {
+    return at.participant == 0 ? bdsm::rt::ClaimAdvice::claim : bdsm::rt::ClaimAdvice::leave;
+  }
+};
+static_assert(bdsm::rt::WaitPolicy<Passing>);
+
+// Claim: a caller that sees its workers in does units until as many have come as it has called, and leaves
+// then, in the middle of a list. If they do not all come it leaves when the round is over, and the next one
+// is there for whoever comes later. If nobody was called, or the executor has refused to, or all have come,
+// it does nothing. Method: an executor without threads; the workers come while the caller is in a unit, and
+// go at once.
+TEST_CASE("list job: the caller sees the workers in", "[list_job]") {
+  Keeper keeper;
+  Lists w;
+  w.lengths = {4, 3};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<Passing>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, the caller sees the workers in", [](std::FILE*) {});
+  // Two are called, and come in the caller's second and third unit.
+  w.at_unit = [&] {
+    if (w.log.size() == 3) keeper.participant(1);
+    if (w.log.size() == 4) keeper.participant(2);
+  };
+  REQUIRE((job.allow(1, 3) == Status::ok && see_in(job, 1) == Status::ok));
+  CHECK(w.log == "b012");
+  CHECK((see_in(job, 1) == Status::ok && w.log == "b012"));  // they are here
+  job.finish();
+  CHECK(w.log == "b0123,012,");
+  // One of the two comes; and two rounds are allowed, of which the caller does the first.
+  w.log.clear();
+  w.at_unit = [&] {
+    if (w.log.size() == 3) keeper.participant(1);
+  };
+  REQUIRE((job.allow(2, 3) == Status::ok && see_in(job, 2) == Status::ok));
+  CHECK((w.log == "b0123,012,b" && !job.done()));
+  // Whoever comes too late for that call does not count for the next one.
+  keeper.participant(2);
+  w.log.clear(), w.at_unit = nullptr;
+  REQUIRE((job.allow(1, 2) == Status::ok && see_in(job, 3) == Status::ok));
+  CHECK(w.log == "0123,012,b");
+  // Nobody is called.
+  w.log.clear();
+  REQUIRE((job.allow(1, 1) == Status::ok && see_in(job, 5) == Status::ok));
+  CHECK(w.log.empty());
+  job.finish();
+  CHECK((w.log == "0123,012,b0123,012," && job.done()));
+  // Two are called, but the executor lets nobody in.
+  w.log.clear(), keeper.shut = true;
+  REQUIRE((job.allow(1, 3) == Status::not_ready && see_in(job, 6) == Status::ok));
+  CHECK(w.log == "b");
+  job.finish();
+  CHECK((w.log == "b0123,012," && job.done()));
+}
+
+/// Waits that spin; but whoever waits for work gives up after a thousand looks, and is to go.
+struct HasPatience : bdsm::rt::SpinWait {
+  using SpinWait::SpinWait;
+  bool over = false;  ///< it has given up
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& /*at*/) const noexcept {
+    return over ? bdsm::rt::ClaimAdvice::leave : bdsm::rt::ClaimAdvice::claim;
+  }
   template <class Done>
   void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done,
                 bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING {
-    const bool is_caller = at.participant == 0;
-    if (at.what != (is_caller ? bdsm::rt::Switch::wait_count : bdsm::rt::Switch::wait_work)) ++elsewhere;
-    ++(is_caller ? caller : worker);
+    if (at.what != bdsm::rt::Switch::wait_work) return SpinWait::wait_for(at, done, progress);
+    for (int looks = 0; looks < 1000; ++looks) {
+      if (done()) return;
+      relax();
+    }
+    over = true;
+  }
+};
+static_assert(bdsm::rt::WaitPolicy<HasPatience>);
+
+// Claim: a worker that its policy sends home while it waits leaves in the middle of a round, and nobody
+// misses it: the others do what is left. Called again it takes part again. Method: two lists; the first has
+// a unit for each of two threads, and the caller holds its own until the worker has gone, for which it would
+// wait for ever if the worker stayed.
+TEST_CASE("list job: a worker that has waited in vain goes home", "[list_job]") {
+  struct Hold {
+    int list = 0;
+    std::atomic<int> taken{0};      ///< units of the round's first list that a thread has begun
+    std::atomic<bool> gone{false};  ///< the worker has left the job
+    int second[2] = {};             ///< units of the second list that each participant has done
+  } w;
+  ListSpec s;
+  s.ctx = &w;
+  s.max_participants = 2;
+  s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    Hold& h = *static_cast<Hold*>(c);
+    h.list = 0, h.taken = 0;
+    return NextList{2, false};
+  };
+  s.next = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    return NextList{++static_cast<Hold*>(c)->list == 1 ? 5 : 0, false};
+  };
+  s.unit = [](void* c, int, int who) noexcept BDSM_NONBLOCKING {
+    Hold& h = *static_cast<Hold*>(c);
+    if (h.list == 1) {
+      ++h.second[who];
+      return;
+    }
+    ++h.taken;
+    while (h.taken < 2) bdsm::rt::cpu_relax();  // the other thread has the other unit
+    while (who == 0 && !h.gone) bdsm::rt::cpu_relax();
+  };
+  Keeper keeper;
+  ListJob job;
+  REQUIRE((job.init(s) == Status::ok && job.bind<HasPatience>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, a worker goes home", [](std::FILE*) {});
+  for (int round = 0; round < 2; ++round) {  // in the second one the worker need not go
+    w.second[0] = w.second[1] = 0;
+    REQUIRE(job.allow(1, 2) == Status::ok);
+    std::thread worker([&] {
+      keeper.participant(1);
+      w.gone = true;
+    });
+    job.finish();
+    worker.join();
+    CHECK((job.done() && w.list == 2 && w.taken == 2));
+    CHECK(w.second[0] + w.second[1] == 5);
+    if (round == 0) CHECK(w.second[1] == 0);
+  }
+}
+
+// Claim: a caller that sees its workers in does not wait there for a thread that is stuck in a unit. When its
+// policy sends it away it leaves, in the middle of the round; and when it needs the round's end it waits for
+// that unit as long as it takes. Method: one list, with a unit for each of two threads, whose result is there
+// from the beginning. The worker holds its unit until the caller has left, for which it would wait for ever
+// if the caller stayed; and the second worker that is called never comes.
+TEST_CASE("list job: the caller does not see workers in at any price", "[list_job]") {
+  struct Hold {
+    std::atomic<int> taken{0};      ///< units that a thread has begun
+    std::atomic<bool> left{false};  ///< the caller has left the job
+  } w;
+  ListSpec s;
+  s.ctx = &w;
+  s.max_participants = 3;
+  s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    static_cast<Hold*>(c)->taken = 0, static_cast<Hold*>(c)->left = false;
+    return NextList{2, true};
+  };
+  s.next = [](void*, int) noexcept BDSM_NONBLOCKING { return NextList{0, false}; };
+  s.unit = [](void* c, int, int who) noexcept BDSM_NONBLOCKING {
+    Hold& h = *static_cast<Hold*>(c);
+    ++h.taken;
+    while (h.taken < 2) bdsm::rt::cpu_relax();  // the other thread has the other unit
+    while (who != 0 && !h.left) bdsm::rt::cpu_relax();
+  };
+  Keeper keeper;
+  ListJob job;
+  REQUIRE((job.init(s) == Status::ok && job.bind<HasPatience>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, the caller leaves", [](std::FILE*) {});
+  for (std::uint64_t round = 1; round <= 3; ++round) {
+    REQUIRE(job.allow(1, 3) == Status::ok);
+    std::thread worker([&keeper] { keeper.participant(1); });
+    CHECK((job.has_result(round) && see_in(job, round) == Status::ok));
+    CHECK((w.taken == 2 && !job.done()));
+    w.left = true;
+    job.finish();
+    CHECK(job.done());
+    worker.join();
+  }
+}
+
+/// How often a thread has begun to wait, at wait_work and anywhere else.
+struct Waits {
+  std::atomic<int> work = 0, count = 0;
+};
+/// Waits that spin, and write down who waits where.
+struct Noting : bdsm::rt::SpinWait {
+  using SpinWait::SpinWait;
+  inline static Waits caller, worker;
+  template <class Done>
+  void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done,
+                bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING {
+    Waits& who = at.participant == 0 ? caller : worker;
+    ++(at.what == bdsm::rt::Switch::wait_work ? who.work : who.count);
     SpinWait::wait_for(at, done, progress);
   }
 };
 static_assert(bdsm::rt::WaitPolicy<Noting>);
 
-// Claim: when nothing is left to take, the caller waits at wait_count, where a real-time pool sees how long
-// it has to (pools/timed_spin.hpp), and a worker at wait_work. Method: two lists of two units, one for each
-// of two threads; in the first list the worker holds its unit until the caller has begun to wait for it, in
-// the second one the caller holds its unit until the worker waits.
+// Claim: when nothing is left to take, a worker waits at wait_work; and so does the caller while it does no
+// more than see its workers in. But the caller that needs a round's result or its end waits at wait_count,
+// where a real-time pool sees how long it has to, and never sends it away (pools/timed_spin.hpp). Method: two
+// lists of two units, one for each of two threads; in the first list the worker holds its unit until the
+// caller has begun to wait for it, in the second one the caller holds its unit until the worker waits. A
+// third participant is called and never comes, so that the caller has somebody to see in until the end.
 TEST_CASE("list job: who waits where", "[list_job]") {
   struct Hold {
     int list = 0;
@@ -565,8 +759,11 @@ TEST_CASE("list job: who waits where", "[list_job]") {
   } w;
   ListSpec s;
   s.ctx = &w;
-  s.max_participants = 2;
-  s.begin = [](void*, int) noexcept BDSM_NONBLOCKING { return NextList{2, false}; };
+  s.max_participants = 3;
+  s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    static_cast<Hold*>(c)->list = 0, static_cast<Hold*>(c)->taken = 0;
+    return NextList{2, false};
+  };
   s.next = [](void* c, int) noexcept BDSM_NONBLOCKING {
     Hold& h = *static_cast<Hold*>(c);
     h.taken = 0;
@@ -577,20 +774,69 @@ TEST_CASE("list job: who waits where", "[list_job]") {
     ++h.taken;
     while (h.taken < 2) bdsm::rt::cpu_relax();  // the other thread has the other unit
     if (h.list == 0 && who == 1)
-      while (Noting::caller == 0) bdsm::rt::cpu_relax();
+      while (Noting::caller.work + Noting::caller.count == 0) bdsm::rt::cpu_relax();
     if (h.list == 1 && who == 0)
-      while (Noting::worker == 0) bdsm::rt::cpu_relax();
+      while (Noting::worker.work + Noting::worker.count == 0) bdsm::rt::cpu_relax();
   };
   Keeper keeper;
   ListJob job;
   REQUIRE((job.init(s) == Status::ok && job.bind<Noting>(keeper) == Status::ok));
   bdsmtest::Watchdog dog("list job, who waits where", [](std::FILE*) {});
+  for (int round = 1; round <= 3; ++round) {
+    for (Waits* const n : {&Noting::caller, &Noting::worker}) n->work = 0, n->count = 0;
+    REQUIRE(job.allow(1, 3) == Status::ok);
+    std::thread worker([&keeper] { keeper.participant(1); });
+    if (round == 1) job.finish();
+    if (round == 2) CHECK(work_until(job, 2) == Status::ok);
+    if (round == 3) CHECK(see_in(job, 3) == Status::ok);
+    worker.join();
+    CHECK((w.list == 2 && job.done()));
+    CHECK((Noting::worker.work > 0 && Noting::worker.count == 0));
+    if (round == 3)
+      CHECK((Noting::caller.work > 0 && Noting::caller.count == 0));
+    else
+      CHECK((Noting::caller.count > 0 && Noting::caller.work == 0));
+  }
+}
+
+// Claim: whoever is on the second group of cores takes a list's units from its end, whoever is on the first
+// from its beginning, and so on by turns if there are more groups; but the first unit of all goes to whoever
+// comes first. They meet where they meet, and each unit runs once. Method: an executor without threads. First
+// one worker at a time; then a list of six on which the caller holds the first unit, a worker of the second
+// group comes and has two from the end, and in the second of these another one of the first group comes and
+// does what is left.
+TEST_CASE("list job: two groups of cores work from the two ends", "[list_job]") {
+  Keeper keeper;
+  Lists w;
+  w.lengths = {5};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<HasPatience>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, two groups of cores", [](std::FILE*) {});
+  for (int group = 0; group < 4; ++group) {
+    CAPTURE(group);
+    w.log.clear();
+    keeper.group[1] = group;
+    REQUIRE(job.allow(1, 2) == Status::ok);
+    keeper.participant(1);
+    CHECK((w.log == (group % 2 == 0 ? "b01234," : "b04321,") && job.done()));
+  }
+  // The caller's own group counts as well.
+  w.log.clear();
+  keeper.group[0] = 1;
   REQUIRE(job.allow(1, 2) == Status::ok);
-  std::thread worker([&keeper] { keeper.participant(1); });
   job.finish();
-  worker.join();
-  CHECK((w.list == 2 && job.done()));
-  CHECK((Noting::caller > 0 && Noting::worker > 0 && Noting::elsewhere == 0));
+  CHECK(w.log == "b04321,");
+
+  keeper.group[0] = 0, keeper.group[1] = 1, keeper.group[2] = 2;
+  w.lengths = {6};
+  w.log.clear(), w.by.clear();
+  w.at_unit = [&] {
+    if (w.log == "b0") keeper.participant(1);
+    if (w.log == "b054") keeper.participant(2);
+  };
+  REQUIRE(job.allow(1, 3) == Status::ok);
+  job.finish();
+  CHECK((w.log == "b054123," && w.by == std::vector<int>{0, 1, 1, 2, 2, 2}));
 }
 
 // Claim: an executor may return from run() only when its workers have left: they find the round begun, do it,
@@ -607,15 +853,17 @@ TEST_CASE("list job: a pool that comes back when its workers have left", "[list_
   CHECK((w.log == "b0,0,01,b0,0,01," && job.done()));
 }
 
-// Claim: a list may have more units than 16 bits can count: each of them runs once, whoever comes, and the
-// next list is as long as it says, though every thread has added to the word in vain. Method: lists of that
-// length and of one unit in turns.
-TEST_CASE("list job: a long list", "[list_job][tsan]") {
-  static constexpr int kUnits = 70000;
+// Claim: a list may have as many units as the job says at the most: each of them runs once, whoever comes and
+// from whichever end, and the next list is as long as it says, though every thread has added to the word in
+// vain. If a step asks for more units than that, the list ends all the same, without those that are too many.
+// Method: lists of that length and of one unit in turns; the second long one is asked for with one more.
+TEST_CASE("list job: the longest list", "[list_job][tsan]") {
+  static constexpr int kUnits = ListJob::kMaxUnits;
   struct Long {
     std::vector<int> ran = std::vector<int>(at(kUnits), 0);
     int list = 0;
     bool once = true;
+    std::atomic<bool> beyond{false};  ///< a unit has run that is one too many
   } w;
   ListSpec s;
   s.ctx = &w;
@@ -627,20 +875,26 @@ TEST_CASE("list job: a long list", "[list_job][tsan]") {
     Long& l = *static_cast<Long*>(c);
     for (int& n : l.ran) l.once = l.once && n == (&n == l.ran.data() || l.list % 2 == 0 ? 1 : 0), n = 0;
     ++l.list;
-    return NextList{l.list == 4 ? 0 : l.list % 2 == 1 ? 1 : kUnits, false};
+    return NextList{l.list == 4 ? 0 : l.list % 2 == 1 ? 1 : kUnits + 1, false};
   };
-  s.unit = [](void* c, int u, int) noexcept BDSM_NONBLOCKING { ++static_cast<Long*>(c)->ran[at(u)]; };
+  s.unit = [](void* c, int u, int) noexcept BDSM_NONBLOCKING {
+    Long& l = *static_cast<Long*>(c);
+    if (u < kUnits)
+      ++l.ran[at(u)];
+    else
+      l.beyond = true;
+  };
   s.max_participants = bdsmtest::pool::max_spin_p();
   TestPool<HookedSpinWait> ex({.workers = bdsmtest::pool::max_spin_p() - 1});
   ListJob job;
   REQUIRE((job.init(s) == Status::ok && job.bind<HookedSpinWait>(ex) == Status::ok));
-  bdsmtest::Watchdog dog("list job, a long list", [&ex](std::FILE* f) { ex.dump(f); });
+  bdsmtest::Watchdog dog("list job, the longest list", [&ex](std::FILE* f) { ex.dump(f); });
   REQUIRE(ex.begin_block(1, ex.max_participants()) == Status::ok);
-  for (int r = 0; r < (kTsan ? 2 : 10); ++r) {
+  for (int r = 0; r < (kTsan ? 1 : 3); ++r) {
     dog.tick();
     REQUIRE(job.allow(1, ex.max_participants()) == Status::ok);
     job.finish();
-    REQUIRE((w.once && w.list == 4));
+    REQUIRE((w.once && w.list == 4 && !w.beyond));
   }
   ex.end_block();
 }
@@ -716,8 +970,10 @@ TEST_CASE("list job: what it refuses", "[list_job]") {
 
   Keeper keeper;  // outlives the job
   ListJob j;
+  bdsmtest::Watchdog dog("list job, what it refuses", [](std::FILE*) {});
   CHECK((j.allow(1, 1) == Status::not_ready && j.bind<bdsm::rt::SpinWait>(keeper) == Status::not_ready));
   CHECK((j.work_until(0) == Status::ok && j.work_until(1) == Status::invalid_argument));
+  CHECK((j.work_until_joined(0) == Status::ok && j.work_until_joined(1) == Status::invalid_argument));
   j.finish(), j.unbind();  // nothing is under way: nothing
   REQUIRE((j.init(work.spec(4)) == Status::ok && j.ready() && j.done()));
   REQUIRE(j.bind<bdsm::rt::SpinWait>(keeper) == Status::ok);

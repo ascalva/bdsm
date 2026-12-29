@@ -463,7 +463,9 @@ class TurnPool final : public bdsm::rt::Executor {
     me.job = generation_;
     ++me.jobs;
     me.stands = Stands::ready;
-    job_.fn(bdsm::rt::JobCall{job_.ctx, &me, generation_, job_.fp_control, me.number, cap_, job_.kind});
+    // Every other participant is on a second group of cores.
+    job_.fn(bdsm::rt::JobCall{job_.ctx, &me, generation_, job_.fp_control, me.number, cap_, job_.kind,
+                              me.number % 2});
     me.stands = Stands::outside;
   }
   /// A worker's thread: a job for each first turn it gets outside one; it leaves the job by handing the turn

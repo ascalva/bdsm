@@ -26,9 +26,9 @@
 #   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6]), which
 #   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
 #   W2, the fence pairing that ThreadSanitizer does not model, under ThreadSanitizer too. The real-time
-#   pool's (P6.2): W9 of block_pool.hpp, W10, W10b of pools/include/bdsm/pools/thread_class.hpp and W18 of
-#   timed_spin.hpp beside it, built from tests/cpp/test_realtime_pool.cpp, each failing its tagged case ([W9],
-#   [W10], [W18]) in a plain build. The
+#   pool's (P6.2): W9 of block_pool.hpp, W10, W10b of pools/include/bdsm/pools/thread_class.hpp and W18 and
+#   W19 of timed_spin.hpp beside it, built from tests/cpp/test_realtime_pool.cpp, each failing its tagged
+#   case ([W9], [W10], [W18], [W19]) in a plain build. The
 #   workgroups' (P6.3, macOS only): W11 and W16 of pools/workgroups/include/bdsm/pools/work_interval.hpp and
 #   W12 and W15 of workgroup_ring.hpp beside it, built from tests/cpp/test_workgroups.cpp, each failing its
 #   tagged cases on the pretend libdispatch. The engine facade's and the stub piano's job's (P6.4), of the
@@ -183,6 +183,7 @@ ROWS=(
   "W13|dev|[W13]|1 to min(8, cores) (spin) and 1 to 8 (offline), a new count before every block|RealtimePool<TimedSpin> and OfflinePool|the stub piano's units mixed in the order they finished, not in key order"
   "W14|dev|[W14]|2, then min(4, cores), every worker parked before each block|RealtimePool<TimedSpin>|the facade leaves the executor's block open (no end_block)"
   "W18|dev|[W18]|min(4, cores), 3 at least (one worker held in a unit, the others waiting for it)|RealtimePool<TimedSpin>|a worker's wait without its end: no block is ever too old for a real-time worker to spin on in it"
+  "W19|dev|[W19]|none (one wait on one thread), then min(4, cores), 3 at least, and min(3, cores) (one worker held in a unit)|TimedSpin; RealtimePool<TimedSpin>|nobody has any patience: whoever waits in vain for work does so until the block is too old"
   "W17|dev|[W17]|2|both pools, behind a plug-in instance's WorkerPool|a prepare taken for one on the render thread because its thread called the last block, whatever that thread's class"
 )
 if [ "$(uname -s)" = Darwin ]; then # the workgroups are macOS's
@@ -257,7 +258,7 @@ for b in dev tsan; do # the controls: the real headers' checks pass
     spec=""
     [ "$t" = test_executor ] && spec="[slots]"
     [ "$t" = test_block_pool ] && spec="[W1],[W2],[W3],[W4],[W5],[W6]" # the cases the W mutants must fail
-    [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10],[W18]"
+    [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10],[W18],[W19]"
     [ "$t" = test_engine_jobs ] && spec="[W13],[W14]"
     [ "$t" = test_worker_pool ] && spec="[W17]"
     [ "$t" = test_workgroups ] && spec="[W11],[W12],[W15],[W16]"
