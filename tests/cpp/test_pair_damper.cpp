@@ -166,6 +166,8 @@ struct Beside {
       if (m % B != B - 1)
         for (int d = 0; d < kBoth; ++d) moves[at(kBoth * m + d)] = 0.0;
   }
+  /// press() is told the row's moves from now on.
+  void tell_moves() { told = true; }
   /// The moves of block k.
   [[nodiscard]] const double* moves_of(int k) const { return &moves[at(kBoth * k * B)]; }
   /// The pulls of the last block.
@@ -178,6 +180,7 @@ struct Beside {
     a.felt = &felt.pair, a.strength = c;
     for (int d = 0; d < kBoth; ++d) a.speed[at(d)] = exact[at(d)].speed.hi;
     a.from = motion.data(), a.to = next.data(), a.pulls = pulls(), a.pushes = pushes.data();
+    if (told) a.moves = moves_of(k);
     pushes.fill(0.0);
     PairDamper<B>::press(a);
     for (int m = 0; m < B; ++m)
@@ -199,6 +202,7 @@ struct Beside {
 
   Felt<B> felt;
   int blocks, steps, points;
+  bool told = false;                          ///< whether press() hears of the row's moves
   std::vector<ExactDamped> exact;             ///< one for each direction
   Motion motion, next;                        ///< the string at a block's start, and what press() makes of it
   std::vector<double> moves;                  ///< of the row, up and across in turn [m/s]
@@ -264,9 +268,79 @@ TEMPLATE_TEST_CASE("pair damper: a block under the felt is the string's own smal
   CHECK(slow < chunks);
 }
 
+// Claim: a block whose moves press() is told is the string's own small steps over a row that moves so, for
+// any strength of the felt: pulls, pushes and the motion at the end need nothing after it. Moves of nothing
+// give the bits of a row that keeps its speed. Method: the strings and strengths of the case above over
+// bridges that move in every sample; the bounds are more than twice the worst that was measured: pushes
+// 1.7e-14, pulls 7.0e-15, motions 3.7e-14.
+TEMPLATE_TEST_CASE("pair damper: a block over a row that moves as it is told", "[blocks][damper]", Sixteen,
+                   ThirtyTwo) {
+  constexpr int B = TestType::B;
+  std::mt19937_64 rng(11);
+  double worst_push = 0.0, worst_pull = 0.0, worst_state = 0.0, untold = 0.0;
+  int differ = 0;
+  for (const Which& which : kStrings) {
+    const KeyString key(which.note, which.points, which.steps);
+    for (const double strength : {0.0, 0.01, 1.0, 100.0}) {
+      INFO("note " << which.note << ", " << which.points << " points, " << key.steps
+                   << " small steps, strength " << strength);
+      Beside<B> run(rng, key, 0.7, kSamples / B);
+      run.tell_moves();
+      Off push, pull;
+      double state = 0.0;
+      const std::array<double, at(kBoth * B)> none{};
+      for (int k = 0; k < run.blocks; ++k) {
+        // Moves of nothing beside no moves.
+        typename PairDamper<B>::Block still;
+        std::array<Motion, 2> end{run.next, run.next};
+        std::array<std::array<double, at(kBoth * B)>, 2> pushes{};
+        std::array<std::vector<double>, 2> pulls{run.numbers, run.numbers};
+        still.felt = &run.felt.pair, still.strength = strength * key.full;
+        still.speed = {2e-3, -1e-3}, still.from = run.motion.data();
+        for (std::size_t i = 0; i < 2; ++i) {
+          still.to = end[i].data(), still.pushes = pushes[i].data();
+          still.pulls = {pulls[i].data(), key.steps * B}, still.moves = i == 0 ? nullptr : none.data();
+          PairDamper<B>::press(still);
+        }
+        differ += end[0] == end[1] && pushes[0] == pushes[1] && pulls[0] == pulls[1] ? 0 : 1;
+
+        run.block(k, strength * key.full);
+        for (std::size_t i = 0; i < run.pushes.size(); ++i) push.add(run.pushes[i], run.want_pushes[i]);
+        for (std::size_t i = 0; i < run.numbers.size(); ++i) pull.add(run.numbers[i], run.want_pulls[i]);
+        run.motion.swap(run.next);
+        state = std::max(state, run.state_off());
+        if (k == 0 && strength == 100.0) {
+          // What a block that is not told of them has left out, so that the case is seen to look at
+          // something.
+          std::fill(end[0].begin(), end[0].end(), 0.0);
+          still.moves = nullptr, still.to = end[0].data(), still.from = run.next.data();
+          for (int d = 0; d < kBoth; ++d) still.speed[at(d)] = d == 0 ? 1.5e-3 : -0.7e-3;
+          PairDamper<B>::press(still);
+          run.felt.pair.take_answer(run.moves_of(0), end[0].data(), end[1].data());
+          untold = std::max({untold, off_by(run.exact[0], end[1], 0), off_by(run.exact[1], end[1], 1)});
+        }
+      }
+      CHECK(push.relative() < 5e-14);
+      CHECK(pull.relative() < 1.5e-14);
+      CHECK(state < 1e-13);
+      worst_push = std::max(worst_push, push.relative());
+      worst_pull = std::max(worst_pull, pull.relative());
+      worst_state = std::max(worst_state, state);
+    }
+  }
+  std::printf(
+      "[pair] B = %d over a row that moves as it is told: pushes off by %.1e of the largest, pulls by %.1e, "
+      "motions by %.1e (%.1e with the moves taken in afterwards)\n",
+      B, worst_push, worst_pull, worst_state, untold);
+  CHECK(differ == 0);
+  CHECK(untold > 1e-6);
+}
+
 // Claim: with the felt at its resting strength press() and take_rested() are the exact string for any moves
 // of the row; answers() is what the string pushes because of them, and answer_moves() what the felt pulls.
-// Method: the same strings over bridges that move in every sample.
+// Method: the same strings over bridges that move in every sample; the bounds are more than twice the worst
+// that was measured: pushes 1.6e-14, pulls 3.1e-15, motions 5.6e-15, and 1.03e-14 where a multiply-add rounds
+// twice.
 TEMPLATE_TEST_CASE("pair damper: with the felt at rest a block is exact for any moves", "[blocks][damper]",
                    Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
@@ -298,7 +372,7 @@ TEMPLATE_TEST_CASE("pair damper: with the felt at rest a block is exact for any 
     CHECK(felt.answers()[0] == 0.0);
     CHECK(push.relative() < 4e-14);
     CHECK(pull.relative() < 1e-14);
-    CHECK(state < 1e-14);
+    CHECK(state < 2.5e-14);
     worst_push = std::max(worst_push, push.relative());
     worst_pull = std::max(worst_pull, pull.relative());
     worst_state = std::max(worst_state, state);
@@ -713,7 +787,7 @@ TEMPLATE_TEST_CASE("pair damper: the same bits by every way", "[blocks][damper]"
   using Wide = PairDamper<B>;
   using Narrow = PairDamper<B, Plain>;
   std::mt19937_64 rng(31);
-  int differ = 0, inert = 0, moving = 0;
+  int differ = 0, inert = 0, moving = 0, heard = 0;
   const auto same = [&differ](const std::vector<double>& a, const std::vector<double>& b) {
     differ += a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0 ? 0 : 1;
   };
@@ -769,6 +843,38 @@ TEMPLATE_TEST_CASE("pair damper: the same bits by every way", "[blocks][damper]"
         differ += plain.pushes[j] == with_one ? 0 : 1;
         differ += turn[0].pushes[j] == with_one + alone[1].pushes[j] ? 0 : 1;
       }
+      // The same over rows that move as they are told: alone, in turn, and by plain code.
+      std::vector<Results> told, told_turn;
+      for (std::size_t s = 0; s < 2; ++s) {
+        told.emplace_back(run[s].felt.pair), told_turn.emplace_back(run[s].felt.pair);
+        a[s].moves = run[s].moves_of(k);
+      }
+      Wide::press(into(a[0], told[0])), Wide::press(into(a[1], told[1]));
+      Wide::press(into(a[0], told_turn[0]), into(a[1], told_turn[1]));
+      Results told_plain(wide);
+      told_plain.motion = run[0].motion;
+      b.from = told_plain.motion.data(), b.moves = d;
+      Narrow::press(into(b, told_plain));
+      told_turn.push_back(told_plain);
+      for (std::size_t s = 0; s < 3; ++s) {
+        const Results& want = told[s % 2];
+        same(want.motion, told_turn[s].motion), same(want.pulls, told_turn[s].pulls);
+        same(want.pushes, told_turn[s].pushes);
+      }
+      for (std::size_t s = 0; s < 2; ++s) heard += told[s].motion == alone[s].motion ? 0 : 1;
+      // One that is told beside one that is not, either way round.
+      for (std::size_t s = 0; s < 2; ++s) {
+        std::array<typename Wide::Block, 2> of = a;
+        of[1 - s].moves = nullptr;
+        std::vector<Results> mixed;
+        for (const Beside<B>& either : run) mixed.emplace_back(either.felt.pair);
+        Wide::press(into(of[0], mixed[0]), into(of[1], mixed[1]));
+        for (std::size_t n = 0; n < 2; ++n) {
+          const Results& want = n == s ? told[n] : alone[n];
+          same(want.motion, mixed[n].motion), same(want.pulls, mixed[n].pulls);
+          same(want.pushes, mixed[n].pushes);
+        }
+      }
       // 2. The moves and the pulls: into another place, and by plain code in place.
       const auto both_ways = [&](auto&& take) {
         Motion there(alone[0].motion.size()), here = alone[0].motion;
@@ -788,13 +894,12 @@ TEMPLATE_TEST_CASE("pair damper: the same bits by every way", "[blocks][damper]"
       for (int m = 0; m < B; ++m) differ += wide.answers()[at(m)] == narrow.pair.answers()[at(m)] ? 0 : 1;
       for (std::size_t s = 0; s < 2; ++s) run[s].motion = alone[s].motion;
       for (int n = wide.partials(); n < wide.chunks() * bdsm::kBlockLanes; ++n, ++inert)
-        for (int dir = 0; dir < kBoth; ++dir)
-          moving +=
-              run[0].motion[at(pair_place(n) + dir)] == 0.0 && run[0].motion[at(pair_speed(n) + dir)] == 0.0
-                  ? 0
-                  : 1;
+        for (const Motion* x : {&run[0].motion, &told[0].motion})
+          for (int dir = 0; dir < kBoth; ++dir)
+            moving += (*x)[at(pair_place(n) + dir)] == 0.0 && (*x)[at(pair_speed(n) + dir)] == 0.0 ? 0 : 1;
     }
   }
+  CHECK(heard == static_cast<int>(2 * 20 * kStrings.size()));
   CHECK(differ == 0);
   CHECK(inert > 0);
   CHECK(moving == 0);
@@ -804,19 +909,22 @@ TEMPLATE_TEST_CASE("pair damper: the same bits by every way", "[blocks][damper]"
 // the felt's loss as lost() reports it, and the felt only takes (ADR-0001 3.2, ADR-0002 Q3). Method: beside
 // the pair, each direction goes sample by sample through the audit of its table by sums over time
 // (BlockDampedString::audited_tail), which says what the bridge did and what the partials lost; the felt's
-// strength changes at every tick, and the row moves in a block's last sample, for which take_answer() is
-// exact.
+// strength changes at every tick. The row moves in a block's last sample, for which take_answer() is exact,
+// and then once more in every sample, as press() is told.
 TEMPLATE_TEST_CASE("pair damper: a block balances, and the felt only takes", "[blocks][damper][energy]",
                    Sixteen, ThirtyTwo) {
   constexpr int B = TestType::B;
   std::mt19937_64 rng(23);
   double worst = 0.0, worst_loss = 0.0, share = 0.0;
-  for (const Which& which : kStrings) {
+  for (std::size_t i = 0; i < 2 * kStrings.size(); ++i) {
+    const Which& which = kStrings[i / 2];
+    const bool told = i % 2 == 1;
     const KeyString key(which.note, which.points, which.steps);
-    INFO("note " << which.note << ", " << which.points << " points, " << key.steps << " small steps");
+    INFO("note " << which.note << ", " << which.points << " points, " << key.steps << " small steps"
+                 << (told ? ", moves told" : ""));
     const double w = 0.8;
     Beside<B> run(rng, key, w, 20);
-    run.move_only_last();
+    told ? run.tell_moves() : run.move_only_last();
     Felt<B> table_up(key, w), table_across(key, w), twin_up(key, w), twin_across(key, w);
     const std::array<BlockDampedString<16>*, kBoth> table = {&table_up.single, &table_across.single};
     const std::array<BlockDampedString<16>*, kBoth> twin = {&twin_up.single, &twin_across.single};
@@ -845,7 +953,10 @@ TEMPLATE_TEST_CASE("pair damper: a block balances, and the felt only takes", "[b
           }
         }
       }
-      run.felt.pair.take_answer(run.moves_of(k), run.next.data(), run.motion.data());
+      if (told)
+        run.motion.swap(run.next);
+      else
+        run.felt.pair.take_answer(run.moves_of(k), run.next.data(), run.motion.data());
       bdsm::scatter_pair(run.motion.data(), *table[0], *table[1]);
       for (int d = 0; d < kBoth; ++d) {
         const double after = table[at(d)]->energy(u[at(d)], v[at(d)]);
