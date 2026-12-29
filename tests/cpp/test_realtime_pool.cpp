@@ -3246,6 +3246,97 @@ TEST_CASE("realtime pool: a call of the measured code is told from another threa
   CHECK((all.calls_recur && all.runs.size() == 2 + bdsmtest::rt_pool::kMostInstances));
 }
 
+// Claim: an instance that the machine spoils is made again until one is whole, and one that is spoiled each
+// time comes back as such after kMostSpoiled more. Method: made-up instances, no thread.
+TEST_CASE("realtime pool: an instance that the machine spoils is made again, a few times at most",
+          "[rt_pool][probe][judge]") {
+  using bdsmtest::rt_pool::kMostSpoiled;
+  for (const int spoiled : {0, 1, kMostSpoiled, kMostSpoiled + 1, 100}) {
+    INFO("the first " << spoiled << " are spoiled");
+    int made = 0;
+    const RtRun run = bdsmtest::rt_pool::unspoiled([&] {
+      RtRun r;
+      r.spoiled = made++ < spoiled;
+      return r;
+    });
+    CHECK(made == 1 + std::min(spoiled, kMostSpoiled));
+    CHECK(run.spoiled == (spoiled > kMostSpoiled));
+  }
+}
+
+namespace {
+
+/// TimedSpin on an audio thread that loses its core in the middle of a job, as on a machine that is not alone
+/// on its hardware: at the next unit of its own cluster after `pool` has been set, participant 0 stands still
+/// until every worker of that pool has given its class up. All of them wait in the job then, since a job is
+/// open as long as the caller's cluster is (job.hpp).
+class LosesItsCore : public bdsm::pools::TimedSpin {
+  using Base = bdsm::pools::TimedSpin;
+
+ public:
+  using Base::Base;
+
+  /// Where it happens next, once (null: nowhere): set by the test, between two blocks.
+  static inline std::atomic<const RtPool*> pool{nullptr};
+
+  /// TimedSpin's, and the standstill.
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
+    Base::unit_boundary(at);
+    const bool own = at.participant == 0 && at.cluster == 0 && at.sample >= 0;
+    if (!own || at.what != bdsm::rt::Switch::unit_begin) return;
+    const RtPool* const p = pool.exchange(nullptr, std::memory_order_relaxed);
+    if (p == nullptr) return;
+    // One to four seconds at most, where the workers need an eighth of one: they give up when the block is
+    // 24 + 100 ms old.
+    for (int i = 0; i < 100'000'000 && p->gave_up() < p->workers(); ++i) bdsm::rt::cpu_relax();
+  }
+};
+
+}  // namespace
+
+// Claim: if a thread of the probe's run loses its core for so long that the workers give their class up, the
+// run ends with that block, waits for nobody, and says that it is spoiled; its samples are the serial twin's
+// all the same; and run_rt_instances returns whole instances only. Method: LosesItsCore in the second block
+// of the first instance, as GitHub's Mac had it (2026-12-29), at P = min(4, the cores).
+TEST_CASE("realtime pool: an instance whose audio thread loses its core ends there and is made again",
+          "[rt_pool][probe][rt][tsan]") {
+  if (!realtime_granted()) SKIP("the real-time class is not granted: no worker gives it up");
+  const int p = rt_participants(4);
+  if (p < 2) SKIP("one core: no worker can run beside the caller");
+  std::size_t made = 0;
+  RtRun first;
+  double took_s = 0.0;
+  const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_rt_instances([&] {
+    const bool loses = made++ == 0;
+    int blocks = 0;
+    bdsmtest::rt_pool::RtHooks hooks;
+    hooks.before_block = [&](RtPool& pool) {
+      if (loses && blocks++ == 1) LosesItsCore::pool.store(&pool, std::memory_order_relaxed);
+    };
+    const auto began = std::chrono::steady_clock::now();
+    const RtRun run = run_rt_instance<LosesItsCore>(p, hooks);
+    LosesItsCore::pool.store(nullptr, std::memory_order_relaxed);  // that pool is gone, whatever happened
+    if (loses) {
+      first = run;
+      took_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    }
+    return run;
+  });
+  CHECK(first.spoiled);
+  CHECK((first.blocks >= 2 && first.blocks < 48));
+  CHECK((first.late == 0 && first.refused == 0));
+  CHECK(first.identical);
+  CHECK(made > all.runs.size());
+  for (const RtRun& run : all.runs) {
+    CHECK_FALSE(run.spoiled);
+    CHECK((run.late == 0 && run.refused == 0 && run.blocks >= 48));
+    CHECK(run.identical);
+  }
+  WARN("the audio thread without its core: the instance ended after "
+       << first.blocks << " blocks and " << took_s << " s; " << made << " made, " << all.runs.size()
+       << " of them whole and kept");
+}
+
 // Claim: the real-time instantiation's per-thread checks (the probe, rt_probe.hpp), from block one in a
 // fresh instance at P = 2 and min(4, the cores): nothing in a region (no allocation or free; on Linux no
 // system call and, in a fresh instance, no page fault), per block id at most one wake on the audio thread
