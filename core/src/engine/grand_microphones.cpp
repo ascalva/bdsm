@@ -139,15 +139,15 @@ Status GrandMicrophones::make(const LiveBoard& live, const ModeTable& board, con
   const std::size_t of_builder = MicBuilder::required_bytes(board, air, plan_);
   const std::size_t of_filters = LiveMicrophones::required_bytes(live, spec, ahead);
   if (of_builder == 0 || of_filters == 0) return Status::invalid_argument;
-  memory_.reset(new (std::nothrow)
-                    HeapArena(of_builder + of_filters + output::BetweenSamples::required_bytes() +
-                              kSides * Arena::bytes_for<double>(ring)));
-  if (memory_ == nullptr) return Status::out_of_memory;
+  builder_memory_.reset(new (std::nothrow) HeapArena(of_builder));
+  memory_.reset(new (std::nothrow) HeapArena(of_filters + output::BetweenSamples::required_bytes() +
+                                             kSides * Arena::bytes_for<double>(ring)));
+  if (builder_memory_ == nullptr || memory_ == nullptr) return Status::out_of_memory;
   for (std::span<double>& side : ring_) side = memory_->alloc<double>(ring);
   ring_mask_ = ring - 1;
   // 4. The parts, one on the other.
   if (const Status s = between_.init(*memory_); s != Status::ok) return s;
-  if (const Status s = builder_.init(*memory_, board, air, plan_); s != Status::ok) return s;
+  if (const Status s = builder_.init(*builder_memory_, board, air, plan_); s != Status::ok) return s;
   if (const Status s = mics_.init(*memory_, *piano_, live, spec, ahead); s != Status::ok) return s;
   HeapArena scratch(builder_.scratch());
   const std::span<std::byte> room = scratch.alloc<std::byte>(builder_.scratch());
@@ -207,6 +207,13 @@ void GrandMicrophones::move_to(LivePiano& piano) noexcept {
   leave();
   piano_ = &piano;
   reset();
+}
+
+/// All but the builder's memory. The plan says where the filters' pieces lie, so it is theirs as well.
+void GrandMicrophones::keep(rt::MemoryKeeper* keeper) noexcept {
+  if (plan_memory_ != nullptr) (void)plan_memory_->keep(keeper);
+  if (memory_ != nullptr) (void)memory_->keep(keeper);
+  (void)kept_.keep(keeper, this, sizeof(*this));
 }
 
 /// The placer moves a wish to the nearest place that is allowed, and says so.

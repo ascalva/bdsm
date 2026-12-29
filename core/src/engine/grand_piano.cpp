@@ -137,6 +137,7 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
   controls_ = piano_.touch;  // for what no parameter of the table sets; the facade replays the rest
   full_scale_ = piano_.full_scale;
   if (piano_.live != nullptr) piano_.live->linger_for(linger_s_);
+  keep_memory(next_.keeper);  // the piano may be a new one
   smooth_ = 1.0 - std::exp(-1.0 / (kSmoothingS * sample_rate_hz));
   on_reset();
   return Status::ok;
@@ -161,6 +162,24 @@ bool GrandPiano::serves(const Made& made, const Order& wanted) noexcept {
   return !built_in || has.dampers == wanted.dampers;
 }
 
+/// Two blocks: the piano is built in the one, and the other is its own object, 4 MB of keys that rest like
+/// their strings.
+void GrandPiano::Made::keep(rt::MemoryKeeper* keeper) noexcept {
+  order.keeper = keeper;
+  if (arena != nullptr) (void)arena->keep(keeper);
+  if (live != nullptr)
+    (void)kept.keep(keeper, live.get(), sizeof(LivePiano));
+  else
+    (void)kept.keep(keeper, simple.get(), sizeof(Piano<sample_t>));  // or nothing, where there is none
+}
+
+/// Of the piano, and of those that hear it.
+void GrandPiano::keep_memory(rt::MemoryKeeper* keeper) noexcept {
+  next_.keeper = keeper;
+  piano_.keep(keeper);
+  if (mics_ != nullptr) mics_->keep(keeper);
+}
+
 /// Nothing is freed on the way.
 void GrandPiano::Made::swap(Made& other) noexcept {
   std::swap(order, other.order);
@@ -169,17 +188,20 @@ void GrandPiano::Made::swap(Made& other) noexcept {
   arena.swap(other.arena);
   simple.swap(other.simple);
   live.swap(other.live);
+  kept.swap(other.kept);
 }
 
 /// Without microphones: those that there are will hear it. And in its blocks already: else the audio thread
 /// would take it there in its first block, alone, which on the live board is 4 ms of work on top of the
-/// block's own, and that block would come too late.
+/// block's own, and that block would come too late. Kept in place from here on: it may wait a while before it
+/// plays.
 Status GrandPiano::make(const Order& order, Made& made) noexcept {
   if (const Status s = make(order, made, nullptr, nullptr); s != Status::ok) return s;
   if (made.live != nullptr)
     (void)made.live->enter_blocks();
   else
     (void)made.simple->enter_blocks();
+  made.keep(order.keeper);
   return Status::ok;
 }
 
@@ -289,6 +311,7 @@ Status GrandPiano::change(Made& made) noexcept {
   if (!made.ready() || !alike(made.order, piano_.order)) return Status::invalid_argument;
   let_go();
   piano_.swap(made);
+  piano_.keep(next_.keeper);  // nothing to do, unless the keeper is another one since the order was given
   next_.tuned = piano_.order.tuned, next_.tuning = piano_.order.tuning;
   if (mics_ != nullptr) mics_->move_to(*piano_.live);
   controls_ = piano_.touch;

@@ -13,8 +13,8 @@
 //            topology.hpp and thread_class.hpp (the clamp among them);
 //            the functions that make system calls (start, stop, quiesce, apply_caller_class, the
 //            thread, class and topology calls, the way out of the real-time class among them, the caller's
-//            class read, the page touch, the counter's measurement, the fork guard's install) are compiled in
-//            ordinary functions.
+//            class read, the page touch, the wiring of memory, the counter's measurement, the fork guard's
+//            install) are compiled in ordinary functions.
 // ENFORCED:  static: -Werror=function-effects on this object (pools/CMakeLists.txt, wherever the compiler
 //            has -Wfunction-effects: clang 20+), so a blocking call on those paths outside an escape's
 //            marks fails every build that has the flag, the dev build included.
@@ -39,6 +39,7 @@
 #include "bdsm/pools/escape.hpp"
 #include "bdsm/pools/fork_guard.hpp"
 #include "bdsm/pools/late_watch.hpp"
+#include "bdsm/pools/page_rounds.hpp"
 #include "bdsm/pools/page_touch.hpp"
 #include "bdsm/pools/park_wait.hpp"
 #include "bdsm/pools/participation.hpp"
@@ -222,12 +223,17 @@ void* check_entry(void* arg) noexcept { return arg; }
 [[maybe_unused]] void check_caller_name(bdsm::pools::CallerSlot& slot) noexcept BDSM_NONBLOCKING {
   slot.publish();
 }
-/// And another thread reads its class; page_touch.hpp's call, off the audio thread as well.
+/// And another thread reads its class; page_touch.hpp's calls and page_rounds.hpp's, off the audio thread as
+/// well.
 [[maybe_unused]] bool check_caller_read(bdsm::pools::CallerSlot& slot) noexcept {
   const auto c = slot.read();
   slot.forget();
+  bdsm::pools::PageRounds rounds;
+  const bool kept = rounds.keep(&slot, sizeof(slot));
+  rounds.go_round();
+  if (kept) rounds.let_go(&slot, sizeof(slot));
   return slot.empty() && c.has_value() && bdsm::pools::same_class(*c, *c) &&
-         bdsm::pools::touch_image_pages(&slot).pages > 0;
+         bdsm::pools::touch_image_pages(&slot).pages > 0 && rounds.report().blocks == 0;
 }
 
 }  // namespace
