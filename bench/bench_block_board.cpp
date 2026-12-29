@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <memory>
 #include <vector>
 
@@ -67,10 +68,14 @@ struct Piano {
   bool ready = false;                       ///< whether all of it was built
   int block = 0;                            ///< which pulls come next
 
-  /// The size of the board; `along`: with 24 points more and the third direction.
+  /// The size of the board; `along`: with the third direction, its 24 points, and the patterns that these add
+  /// to the bands below 9 kHz, as the same piano's table of 2026-12-29 has them.
   static bdsmtest::MadeLoop::Size size(bool along) {
     bdsmtest::MadeLoop::Size size = bdsmtest::MadeLoop::grand();
-    if (along) size.directions = 3, size.points = 200;
+    if (!along) return size;
+    size.directions = 3, size.points = 200;
+    constexpr int kPatterns[] = {69, 77, 86, 93, 100};
+    for (std::size_t b = 0; b < std::size(kPatterns); ++b) size.bands[b].patterns = kPatterns[b];
     return size;
   }
   explicit Piano(bool along = false) : made(size(along)) {
