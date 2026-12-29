@@ -779,6 +779,11 @@ target_compile_definitions(test_loop_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRE
 # same board done plainly. One case runs its units on threads.
 bdsm_add_threaded_test(test_block_board test_block_board.cpp)
 target_compile_definitions(test_block_board PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+# The address sanitizer's build is not optimized, and the board's inner loops are many small functions: 24,000
+# blocks of a board that rings until it rests took 165 seconds on an M2 Pro and ran out of their five minutes on a
+# CI runner. A little optimization of this one file makes that 12 seconds, although it is the core that runs the
+# board: those loops stand in a header, and the program keeps this file's copy of them. See test_cluster_blocks.
+target_compile_options(test_block_board PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
 # One string on the full board against the continuous equations: ADR-0004's treble gate.
 bdsm_add_test(test_treble_gate test_treble_gate.cpp)
 # What strings and the full soundboard say to each other when they play in blocks (junctions/loop_contract.hpp),
