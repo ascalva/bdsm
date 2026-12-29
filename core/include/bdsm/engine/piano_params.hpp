@@ -35,10 +35,12 @@
 //   high_band_level_db           the level of the simplified board's high band (a feedback delay network
 //                                there, in place of modes)
 //   sidechain_monitor            routes the sidechain input to the output, to hear that it arrives
-//   soundboard                   what the strings stand on: the simplified board, or the live one
-//                                (ADR-0012), whose every mode up to 10 kHz is the computed board's. A choice
-//                                of what is built (ParamSpec::plan_time): the front end hands the live
-//                                board's table to GrandPiano::use_live_board() and prepares again
+//   soundboard                   what the strings stand on (Soundboard): the simplified board; the live one
+//                                (ADR-0012), whose every mode up to 10 kHz is a computed board's; or, for
+//                                playing live too, the full one with all of that board's modes up to 16 kHz
+//                                (ADR-0021). A choice of what is built (ParamSpec::plan_time): the front end
+//                                hands the boards' tables to GrandPiano (use_live_board(),
+//                                use_full_board()) and prepares again
 //   mic_<which>_level_db, _pan,  what a mixing desk has for each of the four movable microphones, the pairs a
 //     _trim_ms, _mute            and b with a left and a right one (ADR-0007 6): its level, its place between
 //                                the loudspeakers (-1 left, 1 right), how much later it is heard than its
@@ -51,13 +53,15 @@
 // DESIGN.md), which will set their ranges and expose them with version 2. Until then the ranges are
 // placeholders and nothing uses the values.
 //
-// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry; on the live board
-// high_band_level_db has nothing to move, because that board has modes where the simplified one has the
-// network, and the microphones' entries have only something to move where there are movable microphones. The
+// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry. On the two
+// computed boards high_band_level_db has nothing to move, because those have modes where the simplified one
+// has the network. On the full one damper_strength_scale and una_corda_felt_scale are heard once the piano is
+// built again. The microphones' entries have only something to move where there are movable microphones. The
 // stub (stub_piano.hpp: a sine per key, for tests and to look at a host without the piano) applies
 // output_gain_db and sidechain_monitor and stores the rest.
 
 #include <array>
+#include <cstdint>
 #include <string_view>
 
 #include "bdsm/engine/params.hpp"
@@ -91,7 +95,7 @@ enum : int {
   strike_offset,            ///< reserved: how far the hammer's place on the string is moved
   board_material,           ///< reserved: the board's wood
   segment_resistance_kg_s,  ///< reserved: the resistance at each bridge segment [kg/s]
-  soundboard,               ///< an index into kSoundboards: what the piano is built on
+  soundboard,               ///< a Soundboard: what the piano is built on
   mic_a1_level_db,          ///< the first microphone's level [dB]; three more, then the same for the others
   mic_a1_pan,               ///< its place between the loudspeakers, -1 to 1
   mic_a1_trim_ms,           ///< how much later it is heard [ms]
@@ -124,8 +128,15 @@ static_assert(count == mic_a1_level_db + kMics * mic_entries);
 
 /// The plugin version that exposed the version-1 entries: their version hint (ParamSpec::version).
 inline constexpr int kTableVersion = 1;
-/// The labels of soundboard (ADR-0012 8). A new project has the first.
-inline constexpr std::array<std::string_view, 2> kSoundboards{"Simplified", "Live"};
+/// What the piano can stand on, by the values of `soundboard`, which projects have saved: a new one comes
+/// behind the last.
+enum class Soundboard : std::uint8_t {
+  simplified,  ///< modes by a rule, and a network above them: what a new project has
+  live,        ///< every mode of a computed board up to 10 kHz (ADR-0012)
+  full         ///< and up to 16 kHz, in blocks of 32 samples (ADR-0021)
+};
+/// Their labels (ADR-0012 8, with its note of 28 December 2026).
+inline constexpr std::array<std::string_view, 3> kSoundboards{"Simplified", "Live", "Full, live"};
 
 /// The labels of sostenuto_mode, by control_spec.hpp's SostenutoMode: "Mechanical" catches every damper that
 /// is at least half lifted when the pedal goes down, whoever lifted it; "Keys down only" catches the dampers
@@ -182,7 +193,7 @@ inline constexpr std::array<ParamSpec, param::count> kParams{{
    .min = 0.0F, .max = 2000.0F, .def = 400.0F, .version = 0},
   // Version 2: what came after the first exposed table.
   {.id = "soundboard", .name = "Soundboard", .unit = "", .kind = ParamKind::choice,
-   .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 2, .choices = kSoundboards, .plan_time = true},
+   .min = 0.0F, .max = 2.0F, .def = 0.0F, .version = 2, .choices = kSoundboards, .plan_time = true},
   // Version 3: the movable microphones (ADR-0007). The pair b stands farther away and 4 dB lower.
   {.id = "mic_a1_level_db", .name = "Mic A Left Level", .unit = "dB",
    .min = -60.0F, .max = 24.0F, .def = 0.0F, .step = 0.1F, .version = 3},

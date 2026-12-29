@@ -47,9 +47,11 @@ const PluginInfo& info() noexcept {
   return kInfo;
 }
 
-/// The dampers that the piano is built for, its strings, and what it is to stand on.
+/// The dampers and the felt that the piano is built for, its strings, and what it is to stand on.
 std::string GrandProcessor::choose_plan() {
-  concrete_engine().use_dampers(value_of("damper_strength_scale"));
+  dampers_ = value_of("damper_strength_scale"), felt_ = value_of("una_corda_felt_scale");
+  concrete_engine().use_dampers(dampers_);
+  concrete_engine().use_una_corda(felt_);
   const std::string tuning = choose_tuning(), board = choose_board();
   return tuning + (tuning.empty() || board.empty() ? "" : "; ") + board;
 }
@@ -58,27 +60,55 @@ std::string GrandProcessor::choose_plan() {
 // The soundboard, and the microphones' files
 // ===========================================================================================================
 
-/// What the piano is to stand on, from the parameter; then who hears it.
+/// What the piano is to stand on, from the parameter, and who hears it. The live board's table comes first,
+/// since the piano has its pitch from it on the full one too; then the microphones' files, without which
+/// nobody hears that one; then its own.
 std::string GrandProcessor::choose_board() {
+  using bdsm::engine::piano::Soundboard;
   bdsm::engine::GrandPiano& piano = concrete_engine();
-  if (value_of("soundboard") < 0.5F) {
-    piano.use_live_board({});
-    piano.use_microphones({}, {});
-    board_ = {}, mic_files_ = {};
+  const auto wanted = static_cast<Soundboard>(juce::roundToInt(value_of("soundboard")));
+  if (wanted == Soundboard::simplified) {
+    use_no_files();
     (void)plays("the simplified soundboard");
+    told_board_.clear();  // what is asked for needs no word, and what comes after it is news
     return {};
   }
-  if (mic_files_.found()) return {};  // it has everything
-  const bool new_board = board_ == nullptr;
-  if (new_board) {
-    if (std::string why = read_board(); !why.empty()) return plays(std::move(why));
-    piano.use_live_board(*board_);
+  if (rate_hz() > kLiveRateHz && !isNonRealtime()) {
+    use_no_files();
+    return news(plays("the simplified soundboard: above 48 kHz the others are for renders only"));
   }
-  const std::string missing = mic_files_.find(mic_folder(), *board_);
-  piano.use_microphones(mic_files_.board(), mic_files_.air());
-  if (missing.empty()) return plays("the live soundboard, four microphones");
-  const std::string said = plays("the live soundboard; " + missing);
-  return new_board ? said : "";  // the second time the log doesn't want to hear it
+  if (board_.live().empty()) {
+    if (std::string why = read_board(); !why.empty()) return news(plays(std::move(why)));
+    piano.use_live_board(board_.live());
+  }
+  std::string no_mics;  // why there are none to move
+  if (!mic_files_.found()) {
+    no_mics = mic_files_.find(folder_of(kMicFolder, "_MIC_FILES", mic_folder_), board_.live());
+    piano.use_microphones(mic_files_.board(), mic_files_.air());
+  }
+  std::string no_full;  // and why not the full board
+  if (wanted != Soundboard::full || !no_mics.empty()) {
+    board_.drop_full();
+    piano.use_full_board({});
+    if (wanted == Soundboard::full) no_full = "and nothing else hears the full one";
+  } else if (!board_.has_full(rate_hz())) {
+    piano.use_full_board({});  // before the one for another rate goes
+    no_full = board_.find_full(folder_of(kBoardFolder, "_BOARD_FILES", board_folder_), rate_hz());
+    piano.use_full_board(board_.full());
+  }
+  std::string line = board_.full().empty() ? "the live soundboard" : "the full soundboard";
+  line += no_mics.empty() ? ", four microphones" : "; " + no_mics;
+  if (!no_full.empty()) line += (no_mics.empty() ? "; " : ", ") + no_full;
+  return news(plays(std::move(line)));
+}
+
+/// The engine first, which reads them.
+void GrandProcessor::use_no_files() {
+  bdsm::engine::GrandPiano& piano = concrete_engine();
+  piano.use_full_board({});
+  piano.use_live_board({});
+  piano.use_microphones({}, {});
+  board_ = {}, mic_files_ = {};
 }
 
 /// Kept for the window.
@@ -91,6 +121,36 @@ std::string GrandProcessor::plays(std::string line) {
 std::string GrandProcessor::what_plays() const {
   const std::lock_guard<std::mutex> lock(mics_mutex_);
   return plays_;
+}
+/// A host may prepare as often as it likes, and mostly nothing has changed.
+std::string GrandProcessor::news(std::string line) {
+  if (line == told_board_) return {};
+  told_board_ = line;
+  return line;
+}
+
+/// The gravest first, and no more than one: a window has a line for it.
+std::string GrandProcessor::think() {
+  if (const int longest = longest_.exchange(0, std::memory_order_relaxed); longest > 0) buffer_ = longest;
+  const bdsm::engine::GrandPiano& piano = concrete_engine();
+  if (!piano.prepared() || isNonRealtime()) return {};
+  if (const int has = pool().allowed(), needs = piano.threads_needed(); has < needs)
+    return "It needs " + std::to_string(needs) + " threads and has " + std::to_string(has);
+  const int shortest = piano.on_full_board() ? kShortestFull : piano.on_live_board() ? kShortestLive : 0;
+  if (buffer_ > 0 && buffer_ < shortest)
+    return "Buffers of " + std::to_string(buffer_) + " samples are short for it: better " +
+           std::to_string(shortest);
+  if (!piano.on_full_board()) return {};
+  if (value_of("damper_strength_scale") != dampers_)
+    return "New dampers are heard after the next change of soundboard";
+  if (value_of("una_corda_felt_scale") != felt_)
+    return "A new felt is heard after the next change of soundboard";
+  return {};
+}
+/// A copy.
+std::string GrandProcessor::advice() const {
+  const std::lock_guard<std::mutex> lock(mics_mutex_);
+  return advice_;
 }
 
 /// The table that a test names goes before the environment's, and that one before the one built in.
@@ -107,12 +167,12 @@ std::string GrandProcessor::read_board() {
       return "the live soundboard's table cannot be read, the simplified one plays: " +
              file.getFullPathName().toStdString();
     const auto* const from = static_cast<const std::byte*>(bytes.getData());
-    board_ = std::make_shared<const std::vector<std::byte>>(from, from + bytes.getSize());
+    board_.set_live({from, from + bytes.getSize()});
     return {};
   }
 #if defined(BDSM_PIANO_HAS_LIVE_BOARD)
   const auto* const from = reinterpret_cast<const std::byte*>(bdsm_piano_data::live_board_bdsmt);
-  board_ = std::make_shared<const std::vector<std::byte>>(from, from + bdsm_piano_data::live_board_bdsmtSize);
+  board_.set_live({from, from + bdsm_piano_data::live_board_bdsmtSize});
   return {};
 #else
   return "no live soundboard is built in, and BDSM_PIANO_LIVE_BOARD names none: the simplified one plays";
@@ -121,15 +181,15 @@ std::string GrandProcessor::read_board() {
 
 /// The bundle's if it has one, else the one beside the settings' file, unless somebody says otherwise. A path
 /// that is none finds nothing, which the log then says.
-juce::File GrandProcessor::mic_folder() const {
-  if (mic_folder_ != juce::File()) return mic_folder_;
-  if (const std::string path = environment("_MIC_FILES");
+juce::File GrandProcessor::folder_of(const char* name, const char* variable, const juce::File& test) const {
+  if (test != juce::File()) return test;
+  if (const std::string path = environment(variable);
       !path.empty() && juce::File::isAbsolutePath(to_juce(path)))
     return juce::File(to_juce(path));
   // In a plug-in the "executable" is the plug-in's own program, not the host's.
   const juce::File code = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-  if (const juce::File ours = mic_folder_in_bundle(code); ours.isDirectory()) return ours;
-  return settings_path().getSiblingFile(kMicFolder);
+  if (const juce::File ours = folder_in_bundle(code, name); ours.isDirectory()) return ours;
+  return settings_path().getSiblingFile(name);
 }
 
 /// One step back at a time, and each of them first in the tables' tuning: if the project's was to blame,
@@ -137,7 +197,13 @@ juce::File GrandProcessor::mic_folder() const {
 /// a file may have been mended.
 std::string GrandProcessor::choose_simpler_plan() {
   if (std::string line = put_tuning_by(); !line.empty()) return line;
-  if (board_ == nullptr) return {};
+  if (board_.live().empty()) return {};
+  told_board_.clear();  // the log hears what comes next, whatever it has heard before
+  if (!board_.full().empty()) {
+    concrete_engine().use_full_board({});
+    board_.drop_full();
+    return plays("the live soundboard, four microphones; the full one's table is refused");
+  }
   if (mic_files_.found()) {
     concrete_engine().use_microphones({}, {});
     mic_files_ = {};
@@ -240,17 +306,24 @@ std::string GrandProcessor::tuning_says() const {
 /// After the block and not before it: a piano that sleeps when the transport starts wakes here, where it has
 /// just slept through a block and left it all its time, and has every thread in the next one. (With a note in
 /// the very block in which the transport starts it woke by that note.) The host answers from what it has
-/// handed over with this block. The partials' rate is the engine's: JUCE's getSampleRate() is 0 in a host
-/// that prepares the plug-in without telling JUCE of it.
+/// handed over with this block. The sample rate is the engine's: JUCE's getSampleRate() is 0 in a host that
+/// prepares the plug-in without telling JUCE of it.
 void GrandProcessor::on_block_end(int samples) noexcept {
+  const double rate_hz = engine().sample_rate_hz();
   const juce::AudioPlayHead* const host = getPlayHead();
   const auto at = host != nullptr ? host->getPosition() : juce::Optional<juce::AudioPlayHead::PositionInfo>();
   const bool runs = at.hasValue() && at->getIsPlaying();
+  // Once its threads have come after a prepare, the piano wakes as if a transport ran for a moment.
+  const bool alone = played_s_ < kThreadsS;
+  const bool is_new = played_s_ < 2.0 * kThreadsS;
+  if (is_new) played_s_ += samples / rate_hz;
+  const bool for_ever = !alone && (runs || is_new);
   concrete_engine().linger_for(isNonRealtime() ? 0.0
-                               : runs          ? std::numeric_limits<double>::infinity()
+                               : for_ever      ? std::numeric_limits<double>::infinity()
                                                : kLingerS);
+  if (samples > longest_.load(std::memory_order_relaxed)) longest_.store(samples, std::memory_order_relaxed);
   partials_.after_block(
-      samples, engine().sample_rate_hz(), [this] { return pool().used(); },
+      samples, rate_hz, [this] { return pool().used(); }, [this] { concrete_engine().finish(); },
       [this](int key, std::span<double> to) { (void)concrete_engine().partial_energies(key, to); });
 }
 
@@ -261,6 +334,7 @@ void GrandProcessor::on_block_end(int samples) noexcept {
 /// On a real-time thread nothing is made: the filters are those of the last prepare or of the helpers, and
 /// the next look starts the helpers again if they had to go.
 void GrandProcessor::engine_comes(bool ordinary) {
+  played_s_ = 0.0;
   give_mics();
   bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones();
   if (there == nullptr || !ordinary) return;
@@ -276,6 +350,11 @@ void GrandProcessor::on_look() {
     waits = mics_wait_;
   }
   if (waits) give_mics();
+  std::string advice = think();
+  {
+    const std::lock_guard<std::mutex> lock(mics_mutex_);
+    advice_ = std::move(advice);
+  }
   bdsm::engine::GrandPiano& piano = concrete_engine();
   if (piano.microphones() != nullptr && !helpers_.running()) helpers_.start(*piano.microphones());
   // A wish that has failed is not tried again: it would fail twice a second.

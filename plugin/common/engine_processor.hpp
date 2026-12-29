@@ -304,8 +304,8 @@ class EngineProcessor : public juce::AudioProcessor {
   /// lock.
   [[nodiscard]] virtual bool wants_prepare() { return false; }
   /// On the audio thread, once the engine has played all `samples` of a block and before anybody measures how
-  /// long it took: a look at the engine, for a window. It is a part of the block: it neither allocates nor
-  /// waits, and what it takes the block takes longer.
+  /// long it took: a look at the engine, for a window. It is a part of the block: it does not allocate, nor
+  /// wait for anybody but the engine's own threads, and what it takes the block takes longer.
   virtual void on_block_end(int /*samples*/) noexcept {}
   /// What the project keeps besides the parameters, added to a state that is being saved. Any thread, while
   /// blocks run.

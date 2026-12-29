@@ -75,6 +75,7 @@ using bdsm::plugin::test::grand::make_grand;
 using bdsm::plugin::test::grand::midi_of;
 using bdsm::plugin::test::grand::played;
 using bdsm::plugin::test::grand::same_sound;
+using bdsm::plugin::test::grand::Transport;
 using bdsm::pools::ThreadClass;
 using bdsmtest::host::AudioThread;
 
@@ -236,18 +237,12 @@ TEST_CASE("BDSM Piano with the whole piano: on the plug-in's threads", "[plugin]
 }
 
 // Claim: on the live board the piano is to stay awake while the host's transport runs, and for two minutes of
-// silence when it stands or when the host says nothing of it; in a render, not at all. Method: what the
-// engine has been told after a block of each kind; and a piano that sleeps is awake after the block in which
-// the transport has started.
+// silence when it stands or when the host says nothing of it; in a render, not at all. After a prepare the
+// transport counts once the threads have come, a tenth of a second later, and for a tenth more it is as if
+// one ran (which wakes the piano on the full board: test_plugin_boards.cpp). Method: what the engine has been
+// told after a block of each kind; and a piano that sleeps is awake after the block in which the transport
+// has started.
 TEST_CASE("BDSM Piano with the whole piano: awake while the transport runs", "[plugin][grand][board]") {
-  struct Transport final : juce::AudioPlayHead {
-    bool runs = false;
-    juce::Optional<PositionInfo> getPosition() const override {
-      PositionInfo at;
-      at.setIsPlaying(runs);
-      return at;
-    }
-  };
   constexpr double kForEver = std::numeric_limits<double>::infinity();
   SettingsFile file;
   file.write("off");
@@ -264,7 +259,17 @@ TEST_CASE("BDSM Piano with the whole piano: awake while the transport runs", "[p
     p->processBlock(buffer, none);
     return p->concrete_engine().lingers_for();
   };
-  CHECK(told() == Grand::kLingerS);
+  const auto told_after = [&](double seconds) {
+    for (int b = 0; b < static_cast<int>(seconds * kRate) / kBlock; ++b) (void)told();
+    return told();
+  };
+  p->setPlayHead(&transport);
+  transport.runs = true;
+  CHECK(told_after(0.5 * Grand::kThreadsS) == Grand::kLingerS);
+  transport.runs = false;
+  CHECK(told_after(Grand::kThreadsS) == kForEver);
+  p->setPlayHead(nullptr);
+  CHECK(told_after(Grand::kThreadsS) == Grand::kLingerS);
   p->setPlayHead(&transport);
   CHECK(told() == Grand::kLingerS);
   transport.runs = true;
@@ -273,8 +278,7 @@ TEST_CASE("BDSM Piano with the whole piano: awake while the transport runs", "[p
   CHECK(told() == Grand::kLingerS);
   p->setNonRealtime(true);
   transport.runs = true;
-  CHECK(told() == 0.0);
-  for (int b = 0; b < static_cast<int>(kRate) / kBlock; ++b) (void)told();
+  CHECK(told_after(1.0) == 0.0);
   CHECK(p->concrete_engine().live_piano()->asleep());
   p->setNonRealtime(false);
   CHECK(told() == kForEver);
