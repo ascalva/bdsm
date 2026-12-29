@@ -204,6 +204,10 @@ class MicPlan {
   /// The samples between two blocks of the first layer. All other layers' blocks begin and end at multiples
   /// of it, so everything the filters do is done once a tick.
   [[nodiscard]] int tick() const noexcept { return layers_[0].hop; }
+  /// The same for whoever has no plan yet: what tick() says of every plan at this rate [Hz].
+  [[nodiscard]] static int tick_at(double sample_rate) noexcept {
+    return lengths_of(0, longer_at(sample_rate)).hop;
+  }
   /// The first sample of the response that a filter can hold, tick(): no sound leaves the filters earlier.
   [[nodiscard]] int start() const noexcept { return layers_[0].start; }
   /// The sample after the last one that a filter holds.
@@ -261,8 +265,7 @@ class MicPlan {
 
   /// The layers' lengths, without their bins.
   static std::array<MicLayer, kLayers> cut(const Spec& s) noexcept {
-    // The same times at every rate, as nearly as powers of two allow.
-    const int longer = s.sample_rate > 128000.0 ? 4 : s.sample_rate > 64000.0 ? 2 : 1;
+    const int longer = longer_at(s.sample_rate);
     std::array<MicLayer, kLayers> layers;
     int start = kFirstStart * longer;
     for (std::size_t j = 0; j < layers.size(); ++j) {
@@ -287,6 +290,11 @@ class MicPlan {
     return layers;
   }
 
+  /// By what factor all lengths are those at 48 kHz: the same times at every rate, as nearly as powers of two
+  /// allow.
+  static int longer_at(double sample_rate) noexcept {
+    return sample_rate > 128000.0 ? 4 : sample_rate > 64000.0 ? 2 : 1;
+  }
   /// The size, guard and hop of layer j, at a rate where every length is `longer` times that at 48 kHz.
   static MicLayer lengths_of(std::size_t j, int longer) noexcept {
     MicLayer layer;
