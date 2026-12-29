@@ -15,13 +15,15 @@
 //   it will make; a motion that does not take what the pass
 //   has found; a rod that is moved twice, or not at all
 //   a felt that does not go along with its string, or whose     "under a hammer"
-//   force is not the one that brakes the hammer
+//   force is not the one that brakes the hammer; a key that
+//   is asked ahead and reckons with other moves than it gets
 //   a tone that hangs on where in a block the blow falls        "where in a block a blow falls"
 //   a top string that is driven by its own kicks                "quick hard blows at the top"
 //   strings that disturb each other more than they should       "several strings"
 //   energy out of nothing, in any block, whatever is played     "the books"
 //   a ledger that takes too much, too little, or the wrong      "the ledger's law"
 //   root
+//   a struck key that is asked twice, or by nobody              "asked ahead or after a closing"
 //   a string that is loud for too long or too late              "who is loud"
 //   a quiet string that plays as if it were loud                "quiet strings"
 //   bits that depend on the threads; a rest that is none        "whoever runs the units", "clear"
@@ -307,43 +309,61 @@ double hammer_place(const Keys& keys, const LoopStrings& strings, int k, int s, 
 // Claim: when a struck key has been asked until it has nothing new to say, each of its strings has gone
 // through its pass by the moves that the bridge makes and by the felt's force, whether it is alone under the
 // hammer or not. The felts' forces are what brakes the hammer, and what a stretch does to a strike point is
-// done to the felt there, not to the hammer. Asked once, as the piano is played, a string by itself knows
-// all of that, too; among others a pass is off by what their stretches do. Method: Again; the hammer's change
-// of speed times its mass; and its way in the blocks in which no felt pushes, which is its speed times the
-// time.
+// done to the felt there, not to the hammer. Asked once after a closing, a string by itself knows all of
+// that, too; among others a pass is off by what their stretches do. Asked ahead of the closing it is the same
+// in the first block. Later a string is also off by what others pull that the bridge has set going, for this
+// board takes nothing for granted. Method: Again; the hammer's change of speed times its mass; and its way in
+// the blocks in which no felt pushes, which is its speed times the time. Another key swings beside the struck
+// one. Asked ahead that one is struck, too, or nobody would be: its strings lie still, and its hammer creeps
+// up to them and moves nobody.
 TEST_CASE("loud key: under a hammer", "[loop][loud_key]") {
+  constexpr double kCreeps = 1e-9;  // [m/s]
   const bool several = GENERATE(false, true);
   CAPTURE(several);
-  const std::vector<Keys::Key> three{{{57, 58, 59}, 2, 0, true, one, true}, {{33, 34}}};
+  // A string by itself, or three; and the other key, without a hammer or with one that creeps.
   const std::vector<Keys::Key> single{{{28}, 2, 0, true, each, true}, {{33, 34}}};
-  const Keys keys(several ? three : single);
-  const std::vector<Motion> start = struck(keys, 54);
-  const double mass = kT / keys.sources[0].steps / keys.sources[0].hammer.y0;
-  for (const int asks : {40, 1}) {
+  const std::vector<Keys::Key> three{{{57, 58, 59}, 2, 0, true, one, true}, {{33, 34}}};
+  const std::vector<Keys::Key> single_ahead{{{28}, 2, 0, true, each, true},
+                                            {{33, 34}, 2, 0, true, each, true}};
+  const std::vector<Keys::Key> three_ahead{{{57, 58, 59}, 2, 0, true, one, true},
+                                           {{33, 34}, 2, 0, true, each, true}};
+  for (const auto& [who, asks] :
+       {std::pair{Asks::all, 40}, std::pair{Asks::all, 1}, std::pair{Asks::ahead, 40}}) {
+    const bool ahead = who == Asks::ahead;
+    const Keys keys(ahead ? several ? three_ahead : single_ahead : several ? three : single);
+    const double mass = kT / keys.sources[0].steps / keys.sources[0].hammer.y0;
     Loop loop(keys);
+    loop.strings.ask(who);
+    std::vector<Motion> start = struck(keys, 54);
+    for (std::size_t s = at(keys.sources[0].unisons); s < start.size() && ahead; ++s) {
+      std::fill(start[s].state.begin(), start[s].state.end(), 0.0);
+      start[s].place = start[s].speed = {};
+    }
     loop.start(start);
-    for (int k = 0; k < 2; ++k) loop.strings.set_damper(k, 0.0);
+    for (int k = 0; k < loop.strings.keys(); ++k) loop.strings.set_damper(k, 0.0);
+    if (ahead) REQUIRE(loop.strings.strike(1, 0, kCreeps));
     std::vector<std::unique_ptr<Again>> again;
     for (int i = 0; i < keys.sources[0].unisons; ++i)
       again.push_back(std::make_unique<Again>(keys, loop.strings, 0, i));
-    double off = 0.0, braked = 0.0, pushed = 0.0, way = 0.0;
+    double first = 0.0, off = 0.0, braked = 0.0, pushed = 0.0, way = 0.0;
     int blocks = 0, free = 0, most_asks = 0;
     for (int k = 0; k < 60; ++k) {
       for (const auto& x : again) x->begin(loop.strings);
-      const bool blow = k == 1 || k == 12 || k == 36;
+      const bool blow = k == 0 || k == 12 || k == 36;
       if (blow) REQUIRE(loop.strings.strike(0, 7, k == 12 ? 3.0 : 6.0));
       const bool was_near = loop.strings.struck(0);
       const double speed = was_near ? loop.strings.hammer(0).spine().speed() : 0.0;
       const double place = was_near ? hammer_place(keys, loop.strings, 0, 0, 0) : 0.0;
       loop.play(asks);
-      most_asks = std::max(most_asks, loop.asks);
       double push = 0.0;
       if (was_near || blow) {
         ++blocks;
+        most_asks = std::max(most_asks, loop.asks);
         for (const auto& x : again) {
           off = std::fmax(off, x->off(loop));
           for (int m = 0; m < kB; ++m) push += kT * loop.strings.hammer(0).felt_force(x->i)[m];
         }
+        if (k == 0) first = off;
       }
       loop.finish();
       if (!was_near || blow || !loop.strings.struck(0)) continue;
@@ -355,11 +375,17 @@ TEST_CASE("loud key: under a hammer", "[loop][loud_key]") {
       way = std::fmax(way, std::fabs(hammer_place(keys, loop.strings, 0, 0, 0) - place - kB * kT * now));
     }
     std::printf(
-        "[loud key] %d strings under a hammer, asked %d times at the most: pulls off by %.1e; the hammer's "
-        "momentum by %.1e, its way by %.1e m; %d blocks, %d of them without a push\n",
-        keys.sources[0].unisons, most_asks, off, braked / pushed, way, blocks, free);
+        "[loud key] %d strings under a hammer, asked %s%d times at the most: pulls off by %.1e in the first "
+        "block, by %.1e at the most; the hammer's momentum by %.1e, its way by %.1e m; %d blocks, %d of them "
+        "without a push\n",
+        keys.sources[0].unisons, ahead ? "ahead, and after a closing " : "", most_asks, first, off,
+        braked / pushed, way, blocks, free);
     CHECK((blocks > 15 && free > 3));
-    CHECK(off < (several && asks == 1 ? 0.2 : 1e-10));
+    CHECK((most_asks > 0) != ahead);
+    if (ahead) CHECK(loop.strings.struck(1));
+    const bool others = several && (ahead || asks == 1);
+    CHECK((first > 0.0 && first < (others ? 0.2 : 1e-10)));
+    CHECK(off < (others ? 0.2 : ahead ? 0.02 : 1e-10));
     CHECK(braked < 1e-11 * pushed);
     CHECK(way < 1e-15);
   }
@@ -529,25 +555,29 @@ double paid(const LoopStrings& strings) {
 // hard blows, under every kind of damper, and however often it is asked. Where the speeds cannot pay for
 // that, because the string is just about to swing back, the key owes a little, and never for more than a
 // block or two. The whole piano never has more than it was given. Method: 300 blocks with 22 blows; everybody
-// asked until nobody has anything new to say; and as the piano is played, where struck keys are asked once
-// and no damper is.
+// asked until nobody has anything new to say; struck keys asked once, and no damper; and as the piano is
+// played, struck keys ahead of the closing, unless there is but one.
 TEST_CASE("loud key: the books", "[loop][loud_key]") {
-  const bool often = GENERATE(false, true);
-  CAPTURE(often);
+  const Asks who = GENERATE(Asks::all, Asks::struck, Asks::ahead);
+  const bool often = who == Asks::all;
+  CAPTURE(who);
   const Keys& keys = small_piano();
   Loop loop(keys);
-  if (!often) loop.strings.ask(Asks::struck);
+  loop.strings.ask(who);
   tell(loop.strings, -1);
   const int count = loop.strings.keys();
   double held = 0.0, most = 0.0, brought = 0.0, worst = -1.0, debt = 0.0;
   std::vector<double> allowed(at(count)), may(at(count));  // what each key may hold
   std::vector<int> owes(at(count));                        // for how many blocks now
-  int thrown = 0, loud_blocks = 0, most_loud = 0, debts = 0, longest = 0;
+  int thrown = 0, loud_blocks = 0, most_loud = 0, debts = 0, longest = 0, by_itself = 0, together = 0;
   for (int k = 0; k < kBlocks; ++k) {
     thrown += strike(loop.strings, k);
     std::vector<double> speeds;
     for (int r = 0; r < loop.strings.rows().count(); ++r) speeds.push_back(loop.host.bank.flow_now(r));
     loop.play(often ? 40 : 1);
+    const std::size_t near = loop.strings.struck_keys().size();
+    by_itself += near == 1, together += near > 1;
+    if (who == Asks::ahead) CHECK((loop.strings.irregular() > 0) == (near == 1));
     brought += loop.strings.brought();
     double all = held;
     for (int i = 0; i < count; ++i) {
@@ -575,13 +605,73 @@ TEST_CASE("loud key: the books", "[loop][loud_key]") {
       "[loud key] the books, asked %s: %d blows brought %.2f J; the piano at most %.1e above what it had; %d "
       "debts of a key, the largest %.1e of all energy, the longest %d blocks; loud in %d blocks, %d of 9 "
       "strings at once; the ledgers took %.1e of all energy\n",
-      often ? "often" : "once", thrown, brought, worst, debts, debt, longest, loud_blocks, most_loud,
-      paid(loop.strings) / brought);
+      often                 ? "often"
+      : who == Asks::struck ? "once"
+                            : "ahead",
+      thrown, brought, worst, debts, debt, longest, loud_blocks, most_loud, paid(loop.strings) / brought);
   CHECK(thrown == static_cast<int>(kBlows.size()));
+  CHECK((by_itself > 10 && together > 10));
   CHECK(worst < 1e-12);
   CHECK((debts <= 10 && longest <= 2 && debt < 1e-6));
   CHECK((loud_blocks > 150 && most_loud >= 6));
   CHECK(paid(loop.strings) < 0.01 * brought);
+}
+
+// Claim: by the rule `ahead` struck keys whose strings can be stretched are asked ahead of the closing if
+// there are several, and after it if there is one; those without a stretch always after it; and no other row
+// is asked. Every hammer flies, and comes back, and nothing comes from nowhere, also where a key goes from
+// one way to the other while its hammer is at the strings. Method: three keys, the middle one without a
+// stretch, struck all together, two of them, one alone, and one after the other.
+TEST_CASE("loud key: asked ahead or after a closing", "[loop][loud_key]") {
+  const Keys keys({{{33, 34}, 2, 0, true, each, true},
+                   {{57, 58, 59}, 2, 0, true, one, false},
+                   {{93, 94}, 0, 0, true, one, true}});
+  struct Struck {
+    int block, key;
+  };
+  const std::vector<Struck> blows{{2, 0}, {2, 1}, {2, 2}, {50, 0}, {50, 1}, {90, 2}, {120, 0}, {121, 2}};
+  Loop loop(keys);
+  loop.strings.ask(Asks::ahead);
+  double held = 0.0, most = 0.0, worst = -1.0;
+  int alone = 0, together = 0, third = 0, over = 0, caught = 0;
+  std::array<bool, 3> was_ahead{};
+  for (int k = 0; k < 200; ++k) {
+    for (int key = 0; key < 3; ++key) loop.strings.set_damper(key, key == 1 && k > 100 ? 0.4 : 0.0);
+    for (const Struck& blow : blows)
+      if (blow.block == k) REQUIRE(loop.strings.strike(blow.key, 5 * blow.key, 6.0));
+    loop.play(1);
+    const bool several = loop.strings.struck(0) && loop.strings.struck(2);
+    std::vector<int> want;
+    for (int key = 0; key < 3; ++key) {
+      if (!loop.strings.struck(key)) continue;
+      const bool ahead = several && key != 1;
+      std::array<int, bdsm::kLoopKeyRows> row{};
+      const int rows = loop.strings.rows_of(key, row.data());
+      if (!ahead) want.insert(want.end(), row.begin(), row.begin() + rows);
+      over += ahead != was_ahead[at(key)] && key != 1;
+      was_ahead[at(key)] = ahead;
+    }
+    REQUIRE(loop.strings.irregular() == static_cast<int>(want.size()));
+    CHECK(std::equal(want.begin(), want.end(), loop.strings.irregular_rows()));
+    together += several, alone += loop.strings.struck(0) != loop.strings.struck(2);
+    third += loop.strings.struck(1);
+    double given = loop.strings.brought();
+    for (const int key : loop.strings.struck_keys())
+      for (const LoopKey::Catch& back : loop.strings.hammer(key).catches()) given -= back.energy, ++caught;
+    loop.finish();
+    const double now = loop.energy();
+    most = std::fmax(most, now);
+    worst = std::fmax(worst, now - held - given);
+    held = now;
+  }
+  std::printf(
+      "[loud key] two stretched keys are asked ahead in %d blocks, one of them by itself after a closing in "
+      "%d, going from one way to the other %d times; the third after a closing in %d; %d hammers caught; the "
+      "most that comes from nowhere in a block is %.1e of all energy\n",
+      together, alone, over, third, caught, worst / most);
+  CHECK((together >= 10 && alone > 10 && over >= 5 && third > 10));
+  CHECK(caught == static_cast<int>(blows.size()));
+  CHECK(worst < 1e-12 * most);
 }
 
 // Claim: settle() says how far the speeds have to go down for the energy to become less by what is too much;
@@ -622,15 +712,20 @@ TEST_CASE("loud key: the ledger's law", "[loop][loud_key]") {
 // hammers fly, with nothing to damp them but the bridge, every number stays finite, and what they and the
 // bridge hold is never more than the blows have brought. Struck as hard as the piano strikes, up to thirty
 // times a second, no block leaves them more than it found and the blows brought; only C8 may owe a hundredth
-// for a block. Method: three equal strings; blows 2 to 20 ms apart at 8 m/s, and 30 to 60 at 6.
+// for a block. Method: three equal strings, or two such keys at once, which are asked ahead of the closing;
+// blows 2 to 20 ms apart at 8 m/s, and 30 to 60 at 6.
 TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
+  const int count = GENERATE(1, 2);
+  CAPTURE(count);
   for (const int note : {84, 96, 108})
     for (const bool wild : {false, true}) {
       CAPTURE(note, wild);
-      const Keys keys({{{note, note, note}, 0, 0, true, one, true}});
+      std::vector<Keys::Key> of{{{note, note, note}, 0, 0, true, one, true}};
+      if (count == 2) of.push_back({{note - 1, note - 1, note - 1}, 0, 0, true, one, true});
+      const Keys keys(of);
       Loop loop(keys);
-      loop.strings.ask(Asks::struck);
-      loop.strings.set_damper(0, 0.0);
+      loop.strings.ask(Asks::ahead);
+      for (int key = 0; key < count; ++key) loop.strings.set_damper(key, 0.0);
       std::mt19937_64 rng(17);
       std::uniform_real_distribution<double> unit(0.0, 1.0);
       const int least = wild ? 3 : 45, more = wild ? 27 : 45;
@@ -638,11 +733,14 @@ TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
       double held = 0.0, brought = 0.0, worst = 0.0, share = 0.0;
       for (int k = 0; k < 2000; ++k) {
         if (k == next) {
-          blows += loop.strings.strike(0, static_cast<int>(kB * unit(rng)), wild ? 8.0 : 6.0);
+          for (int key = 0; key < count; ++key)
+            blows += loop.strings.strike(key, static_cast<int>(kB * unit(rng)), wild ? 8.0 : 6.0);
           next = k + least + static_cast<int>(more * unit(rng));
         }
         loop.play(1);
-        const double given = thrown_into(loop.strings, 0), may = held + given;
+        double given = 0.0;
+        for (int key = 0; key < count; ++key) given += thrown_into(loop.strings, key);
+        const double may = held + given;
         brought += given;
         loop.finish();
         held = loop.energy();
@@ -651,9 +749,10 @@ TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
         share = std::fmax(share, held / brought);
       }
       std::printf(
-          "[loud key] note %d, %d blows of %.0f m/s: at the most %.2f of what they had brought; %d blocks "
-          "above what they may, by %.1e at the most; the ledger took %.1e of it all\n",
-          note, blows, wild ? 8.0 : 6.0, share, above, worst, paid(loop.strings) / brought);
+          "[loud key] note %d, %d at once, %d blows of %.0f m/s: at the most %.2f of what they had brought; "
+          "%d "
+          "blocks above what they may, by %.1e at the most; the ledgers took %.1e of it all\n",
+          note, count, blows, wild ? 8.0 : 6.0, share, above, worst, paid(loop.strings) / brought);
       CHECK(share < 1.0);
       if (!wild) CHECK((note == 108 ? above <= 3 && worst < 0.01 : above == 0));
     }
@@ -805,7 +904,10 @@ TEST_CASE("loud key: quiet strings play as if they had no stretch", "[loop][loud
 // Claim: the order of the units leaves every bit as it is, and who is loud does not depend on it either.
 // Method: the books' playing twice, once with the units of every list of the strings shuffled.
 TEST_CASE("loud key: whoever runs the units", "[loop][loud_key]") {
+  const Asks who = GENERATE(Asks::all, Asks::ahead);
+  CAPTURE(who);
   Loop a(small_piano()), b(small_piano());
+  for (Loop* x : {&a, &b}) x->strings.ask(who);
   b.shuffled = true;
   int differ = 0, loud = 0;
   for (int k = 0; k < 150; ++k) {
@@ -906,7 +1008,10 @@ TEST_CASE("loud key: refusals, memory, and nothing allocates", "[loop][loud_key]
   REQUIRE(s.build(good, kT, scratch) == Status::ok);
 
   // 3. The audio path, watched. The board is the test's own and is not on it.
+  const Asks who = GENERATE(Asks::all, Asks::ahead);
+  CAPTURE(who);
   Loop loop(keys);
+  loop.strings.ask(who);
   int loud = 0;
   for (int k = 0; k < 100; ++k) {
     tell(loop.strings, k - 1);

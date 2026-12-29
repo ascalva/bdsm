@@ -43,13 +43,25 @@
 // So a calm key's loud strings are done in the strings' first list, before the board closes its loop at all,
 // and what they find is simply more pull in r. The loop is closed once, as without them.
 //
-// A struck key cannot do that. Its strings' motion depends on what the hammer does, and this comes out when
-// the key is asked, after the first closing. There the passes follow right behind (ask()): the moves are
-// those that LoopKey has just worked out, the felt's force is known for each sample, and what the stretches
-// pull is more dr. If the key is asked again, LoopKey gets to see only the dr that it has said itself, and
-// each pass takes the moves without what its own pulls of the last time have done to them. The felt is the
-// third that hears nothing of a stretch in time. Long strings do not mind, and those whose stretch is even
-// get no kicks before it has let go (loud_string.hpp, "Under a hammer").
+// A struck key. How its strings move depends on what the hammer does. So the key first goes through the block
+// with LoopKey, and the passes follow right behind: the moves are those that LoopKey has just worked out, the
+// felt's force is known for each sample, and what the stretches pull is more dr. The felt is the third that
+// hears nothing of a stretch in time. Long strings do not mind, and those whose stretch is even get no kicks
+// before it has let go (loud_string.hpp, "Under a hammer"). A key can be asked at two times:
+//
+//   after a closing   ask(), as every struck key is asked: by the moves that the board has worked out. If it
+//                     is asked again, LoopKey gets to see only the dr that it has said itself, and each pass
+//                     takes the moves without what its own pulls of the last time have done to them
+//   ahead of it       ask_ahead(), in the strings' first list: by the moves d0 of the sum above, which the
+//                     key reckons for all of its rows. What it pulls beyond r + z * d is then simply more
+//                     pull in r, as with a calm key, and the loop is closed once
+//
+// Asked ahead, a key does not hear in time what other keys do otherwise than in the last block. Asked after a
+// closing it hears that of the calm ones. But of the other struck keys that closing has no word yet beyond
+// what they would pull by themselves, and what their stretches pull is missing from it altogether, even the
+// part that goes on from block to block, which a and s hold. So for a key that is struck by itself the time
+// after the closing is better, and if many are struck at once, hard and low, the time ahead of it is
+// (loop_strings.hpp, "With the metal", has numbers).
 //
 // Who is loud. A string under its hammer always goes through a pass. Afterwards it stays loud while its
 // stretch matters. The measure is LoudString::level(), the square of what the stretch adds to the pull inside
@@ -111,7 +123,7 @@ namespace bdsm {
 ///   pass       in the strings' first list, if a string is loud
 ///   finish     when the block is over, for each string that passed(); look for each other one now and then
 ///
-/// or for a struck one go_in before LoopKey's, then ask and take in the place of LoopKey's.
+/// or for a struck one go_in before LoopKey's, then ask or ask_ahead, and take in the place of LoopKey's.
 ///
 /// Its rows are counted string by string, up and across of each, and behind them the rows along: one for each
 /// string if every string is a rod of its own, else a single one. It owns no memory: its arrays are views of
@@ -199,6 +211,13 @@ class LoudKey {
   /// written.
   void ask(LoopDampers loop, std::span<const LoopKey::Throw> throws, const double* d, const double* r,
            double* dr) noexcept BDSM_NONBLOCKING;
+  /// The same ahead of the board's closing, r being what the key's strings have said: the key goes by moves
+  /// that it reckons itself, from what pass() is given. They are written into `moves`, an array of the
+  /// contract, in the key's lines, and what the key pulls beyond is written into dr and added to r. Then it
+  /// may not be asked any more in this block.
+  void ask_ahead(LoopDampers loop, std::span<const LoopKey::Throw> throws, const double* a,
+                 const double* steady, const double* swinging, double* r, double* moves,
+                 double* dr) noexcept BDSM_NONBLOCKING;
   /// LoopKey::take(), the passes' part of the motions, the rods that are the strings' own, and the ledger. A
   /// rod that they share has taken the moves d before. e: the board's last forces.
   void take(LoopDampers loop, const double* d, const double* e) noexcept BDSM_NONBLOCKING;
@@ -258,7 +277,8 @@ class LoudKey {
   static constexpr int kLed = kLead + kB;          ///< and the row with them
   static constexpr int kRows = kLoopKeyRows;       ///< most rows of a key
   using Lines = std::array<double, kB>;            ///< a number for each sample
-  using Ends = std::array<double, kD>;             ///< and for each direction across
+  using RowLines = std::array<Lines, kRows>;       ///< the same for each row of a key
+  using Ends = std::array<double, kD>;             ///< and a number for each direction across
   /// A string's motion by its free partials, and a rod's.
   using State = std::array<double, static_cast<std::size_t>(pair_state_size(LoopString::kMostPartials))>;
   using AlongState = std::array<double, static_cast<std::size_t>(pair_state_size(kMostAlong))>;
@@ -307,6 +327,13 @@ class LoudKey {
     return answers_.data() + (static_cast<int>(loop) * rows() + q) * kLed + kLead;
   }
 
+  /// What all rows of the key pull if the bridge moves by a, that is under its references alone:
+  /// r + s + z * a (the overview, "When it knows enough"),
+  void push(LoopDampers loop, const double* a, const double* steady, const double* swinging, const double* r,
+            RowLines& pushed) const noexcept BDSM_NONBLOCKING;
+  /// and by that the moves of its row q without any stretch: a + sum_j L_qj * pushed_j.
+  void reckon(LoopDampers loop, int q, const double* a, const RowLines& pushed,
+              double* moves) const noexcept BDSM_NONBLOCKING;
   /// The motion of string x as LoudString wants it: `state` across, `along` its rod's.
   [[nodiscard]] static LoudString::Motion motion(const One& x, const double* state, const double* along,
                                                  double along_place,

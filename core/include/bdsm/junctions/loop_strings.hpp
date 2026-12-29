@@ -43,11 +43,15 @@
 //
 // Who is asked. An irregular string answers the bridge's moves otherwise than the board's loop has it. To
 // ask it means to go through the block with it once more, and to close the loop once more. Struck keys
-// are always asked, for nobody can know beforehand what a hammer does. For the others there are two rules
-// (Asks):
+// are always asked, for nobody can know beforehand what a hammer does. When that is, and who else is asked,
+// is for one of three rules to say (Asks):
 //
-//   struck   nobody but the struck keys. So the piano plays unless somebody says otherwise
-//   all      every irregular string is asked: for renders, which have the time
+//   ahead    nobody but the struck keys. If several are struck at once whose strings can be stretched, these
+//            are asked ahead of the closing, in the list of `pulls`, by moves that they reckon themselves
+//            (loud_key.hpp, "A struck key"). The board closes its loop once then, and the block is one like
+//            any other. So the piano plays unless somebody says otherwise
+//   struck   the same keys, but all of them after a closing
+//   all      every irregular string is asked, after a closing: for renders, which have the time
 //
 // Whichever rule holds, every string goes by its own law under the moves that the bridge has made in the
 // end: no felt hears of a move late. The rule only decides whether the bridge hears, in the very block,
@@ -81,6 +85,32 @@
 // but for what the hammers have brought. Nor does it add up: ten notes that are held for twenty seconds
 // die away as if everybody had been asked twice, each of their strings to 3e-4 dB until it has lost 60.
 //
+// With the metal. If strings are stretched, one look after a closing is no longer that good, for of the
+// other struck keys that closing does not know what their stretches pull. A key that is struck by itself
+// misses nothing by that. So it is asked after the closing, by `ahead` too. Of several each misses something
+// either way, and asked ahead they are as near to the truth or nearer (loud_key.hpp, "A struck key"),
+// without the second closing, and that in just those blocks that have most to do. On the same grand, how far
+// the forces on the bridges are from those of two looks at everybody; and what a block takes, in the mean
+// over the four in a row that take most:
+//
+//                                               struck               ahead
+//   a dense piece                               -38 dB   1.00        -38 dB   0.94
+//   low notes, as hard as can be, one by one    -74                  -74
+//   ten of them at once                         -44                  -53
+//   twenty keys at once, the pedal halfway      -47                  -56
+//   clusters                                    -46                  -57
+//
+// What one look gets wrong at low and middle notes lies high up, by either rule: in the first tenth of a
+// second of a hard blow a microphone hears up to 3 dB too much above 9 kHz, in thirds of an octave that lie
+// 40 dB and more below the loudest one.
+//
+// In the top octaves such numbers say little. How a string takes a blow while it still rings depends on its
+// phase, and that on how hard it has been struck before. There one look is another throw of the dice, by
+// either rule: a C7 that is struck six times in the pedal is louder or softer than with eight looks by 4 dB
+// in any 33 ms, in roots of the mean squares. So it is with eight looks, too, if the blows fall up to 2 ms
+// later. In the mean over ten such turns nothing is left of it that is more than chance: 0.35 dB after the
+// closing, with an error of 0.29, and ahead of it 0.02 with an error of 0.42.
+//
 // A pedal goes down. While dampers rest, their strings go by partials that they have only then. Before
 // the dampers lift, every string has to change back to its free partials, and that takes the square of
 // their number. For all strings at once it would take longer than a block lasts. So whoever moves the
@@ -113,8 +143,9 @@
 //
 //   pulls       a calm key with a loud string is a unit by itself: its strings say what is missing of r, and
 //               then the loud ones add what their stretches pull. That takes the moves that the bridge would
-//               make by itself, so give_free_moves() has to come before
-//   deviation   a struck key's strings are stretched as soon as it has been asked
+//               make by itself, so give_free_moves() has to come before. The same holds for a struck key that
+//               is asked ahead: its hammer flies here, and everything that it pulls beyond is added to r
+//   deviation   any other struck key's strings are stretched as soon as it has been asked
 //   finish      a loud string takes in what its stretch has done to it, and its ledger is kept: that takes
 //               the board's forces, give_forces(). Of the quiet ones that are awake and on which no damper
 //               rests, one in kLooks is looked at
@@ -153,11 +184,12 @@ namespace bdsm {
 /// each with a unit of its own. It must not move once it is built.
 class LoopStrings {
  public:
-  /// Which irregular strings are asked before the board closes its loop for the last time (the overview,
-  /// "Who is asked").
+  /// Which irregular strings are asked before the board closes its loop for the last time, and when (the
+  /// overview, "Who is asked").
   enum class Asks : std::uint8_t {
-    struck,  ///< those of struck keys, and no other
-    all      ///< all of them
+    ahead,   ///< those of struck keys, and no other: ahead of any closing if several can be stretched
+    struck,  ///< those of struck keys, and no other: after a closing
+    all      ///< all of them, after a closing
   };
   /// What is known of a pedal that lifts the dampers (the overview, "A pedal goes down").
   enum class Lift : std::uint8_t {
@@ -244,7 +276,8 @@ class LoopStrings {
   bool strike(int key, int sample, double speed, bool una_corda = false) noexcept BDSM_NONBLOCKING;
   /// Once in every block, before `finish` begins: what is known of a pedal that lifts the dampers.
   void expect_dampers(Lift lift) noexcept BDSM_NONBLOCKING;
-  /// Who is asked beside the struck keys, from the next block on. At first nobody is (Asks::struck).
+  /// Who is asked and when, from the next block on. At first the struck keys, after a closing
+  /// (Asks::struck).
   void ask(Asks who) noexcept BDSM_NONBLOCKING { asks_ = who; }
 
   // ------------------------------------------------------------------------------------------------
@@ -264,7 +297,7 @@ class LoopStrings {
   /// r, [row][32] [N].
   [[nodiscard]] const double* pulls() const noexcept BDSM_NONBLOCKING { return r_.data(); }
   /// After begin(pulls): how many rows are asked in this block, and which. A string's two stand together,
-  /// and all rows of a struck key.
+  /// and all rows of a struck key. One that is asked ahead is not among them.
   [[nodiscard]] int irregular() const noexcept BDSM_NONBLOCKING { return irregular_; }
   /// See irregular().
   [[nodiscard]] const int* irregular_rows() const noexcept BDSM_NONBLOCKING { return irregular_row_.data(); }
@@ -276,8 +309,8 @@ class LoopStrings {
 
   /// One thread, before begin(pulls): how the rows would move in the coming block by themselves, the
   /// contract's a, [row][32] [m/s], and the references under which they would, the two parts of its s, [row]
-  /// [N]. Only a loud string reads them. These and what the next two are given stay the board's, and must
-  /// stand still while a list runs.
+  /// [N]. Only loud strings read them, and keys that are asked ahead. These and what the next two are given
+  /// stay the board's, and must stand still while a list runs.
   void give_free_moves(const double* a, const double* steady,
                        const double* swinging) noexcept BDSM_NONBLOCKING {
     a_ = a;
@@ -291,8 +324,9 @@ class LoopStrings {
   void give_forces(const double* e) noexcept BDSM_NONBLOCKING { e_ = e; }
 
   /// The keys whose strings are their hammers' in the block under way, in the order of their numbers.
-  /// After the block's last `deviation` their hammer(key).catches() tells which hammers were caught in it
-  /// on their way back, for the noise that this makes. One thread, from begin(pulls) to the next one.
+  /// After the block's last `deviation`, or after `pulls` if nobody is asked in that, their
+  /// hammer(key).catches() tells which hammers were caught in it on their way back, for the noise that this
+  /// makes. One thread, from begin(pulls) to the next one.
   [[nodiscard]] std::span<const int> struck_keys() const noexcept BDSM_NONBLOCKING {
     return struck_key_.first(static_cast<std::size_t>(struck_));
   }
@@ -385,7 +419,9 @@ class LoopStrings {
     int rows = 0;          ///< how many rows_of() it has
     int throws = 0;        ///< hammers thrown in the coming block, or in the one under way
     bool damped = false;   ///< it has a damper
-    bool in = false;       ///< in the block under way its strings are its hammer's
+    bool in = false;       ///< in the block under way its strings are its hammer's,
+    bool anew = false;     ///< and they have to say at its start what they pull: they have just gone over to
+                           ///< the hammer, or their damper presses otherwise than they had been told
   };
   /// No share equals it: these strings have to say anew what they pull.
   static constexpr double kNever = std::numeric_limits<double>::quiet_NaN();
@@ -405,7 +441,8 @@ class LoopStrings {
   void deviation_unit(int unit) noexcept BDSM_NONBLOCKING;  ///< likewise
   void finish_unit(int unit) noexcept BDSM_NONBLOCKING;     ///< likewise
   void finish_key(int k) noexcept BDSM_NONBLOCKING;         ///< the unit of a struck key in it
-  void loud_unit(int k) noexcept BDSM_NONBLOCKING;  ///< that of a calm key with loud strings in `pulls`
+  void struck_unit(int k) noexcept BDSM_NONBLOCKING;        ///< that of one in `pulls`,
+  void loud_unit(int k) noexcept BDSM_NONBLOCKING;          ///< and of a calm key with loud strings there
   /// The rod on string s's row in `finish`, if there is one, always in the string's own unit: the block's
   /// moves into it,
   void take_rod(int s) noexcept BDSM_NONBLOCKING;
@@ -424,6 +461,15 @@ class LoopStrings {
   /// Whether the strings of a key that no hammer is near are asked in the coming block (the overview,
   /// "Who is asked").
   [[nodiscard]] bool asked(const Key& key) const noexcept BDSM_NONBLOCKING;
+  /// Whether key k, which is struck in the block under way, is asked ahead of the closing.
+  [[nodiscard]] bool ahead(int k) const noexcept BDSM_NONBLOCKING {
+    return asks_ == Asks::ahead && several_ && stretch(k).strings() > 0;
+  }
+  /// The hammers thrown at key k in the block under way.
+  [[nodiscard]] std::span<const LoopKey::Throw> blows(int k) const noexcept BDSM_NONBLOCKING {
+    return throw_.subspan(static_cast<std::size_t>(k * LoopKey::kMostThrows),
+                          static_cast<std::size_t>(key_[static_cast<std::size_t>(k)].throws));
+  }
   /// The key of string s.
   [[nodiscard]] const Key& key_of(int s) const noexcept BDSM_NONBLOCKING {
     return key_[static_cast<std::size_t>(key_of_[static_cast<std::size_t>(s)])];
@@ -466,11 +512,14 @@ class LoopStrings {
   std::span<int> unit_;              ///< [u]: the first string of unit u of `finish`; behind the last unit: S
   std::span<double> r_;              ///< [row][32]: pulls()
   std::span<double> dr_;             ///< [row][32]: deviations()
+  std::span<double> reckoned_;       ///< [row][32]: the moves by which keys go that are asked ahead [m/s];
+                                     ///< empty if no strings can be stretched
   std::span<int> irregular_row_;     ///< irregular_rows(): first the calm strings', then the struck keys'
   std::span<int> listed_string_;     ///< the strings in the list of `pulls`
   std::span<int> listed_key_;        ///< and the struck keys in it
   std::span<int> loud_key_;          ///< and the calm keys with loud strings
   std::span<int> struck_key_;        ///< struck_keys()
+  std::span<int> asked_key_;         ///< those of them that are asked in `deviation`
 
   const double* a_ = nullptr;             ///< give_free_moves(),
   const double* steady_ = nullptr;        ///< likewise,
@@ -490,10 +539,12 @@ class LoopStrings {
   int listed_ = 0;              ///< strings in the list of `pulls`,
   int listed_keys_ = 0;         ///< struck keys,
   int loud_keys_ = 0;           ///< and calm ones with loud strings
-  int struck_ = 0;              ///< struck keys in this block
+  int struck_ = 0;              ///< struck keys in this block,
+  int asked_keys_ = 0;          ///< and how many of them are asked in `deviation`
   int units_ = 0;               ///< units of `finish` with calm strings
   int blocks_ = 0;              ///< blocks since clear(), modulo kLooks: who looks if it may sleep
   int axes_ = kPairDirections;  ///< directions that the board has: rows()
+  bool several_ = false;        ///< more than one key that can be stretched is struck in this block
 };
 static_assert(StringsInLoop<LoopStrings>);
 

@@ -63,6 +63,9 @@
 // itself every string answers alike, since neither a hammer nor a damper reaches the bridge within the sample
 // in which it pushes (ADR-0016). So dr(m) depends on the moves before m only, and asking settles quickly.
 // Which of the irregular strings are asked, and how often, is the join's to choose. A struck key always is.
+// It can also be asked ahead of the closing, by moves that it reckons itself from a, s and its own rows' part
+// of the closed loop. What it pulls beyond r + z * d is then a part of its r, and for the board its rows are
+// regular ones (loud_key.hpp, "A struck key").
 //
 // After the last closing. The last closing changes the moves once more, and nobody asks again. The strings
 // take these moves as they are. If one of them answers otherwise than the loop has it, by y instead of z, and

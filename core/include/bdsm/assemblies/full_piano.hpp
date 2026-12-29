@@ -49,18 +49,23 @@
 //
 // Three ways through the closing. Which one a block takes depends on how many rows have to be asked:
 //
-//   calm      nobody. The loop is closed, and that is all
+//   calm      nobody, or only struck keys that have been asked ahead, among the heads. The loop is closed,
+//             and that is all
 //   few       up to LoopRounds::few (few_along on a board with three directions). The board works out the
 //             moves of those rows alone, their strings go through the block under them and say what they
 //             pull more, dr, and the loop is closed for all
 //   many      more. To close it for all rows twice is no more work then, and simpler
 //
-// LoopRounds says who is asked and how often. Struck keys always are, and once is enough: what a second
-// look would change in the forces is less than a millionth of them. Whether the strings under other felts
-// than the loop has are asked as well is a matter of what a computer has time for. They go by their own
-// laws in any case, and what the bridge does not hear of them is small (loop_strings.hpp, "Who is asked").
-// So whoever plays leaves them alone, and that is what happens if nobody says otherwise. A render has the
-// time to ask them all, and twice, which leaves only rounding.
+// LoopRounds says who is asked, when, and how often. Struck keys always are, and once is enough: what a
+// second look would change in the forces is less than a millionth of them. With the metal it is some
+// hundredth, and in the top octaves up to a third, which is no more than chance does there (loop_strings.hpp,
+// "With the metal"). Keys that are struck at once are then asked ahead of the closing, unless somebody says
+// otherwise: that is as good, and it saves the second closing where a block has most to do. Whether the
+// strings under other felts than the loop has are asked as well is a matter of what a computer has time
+// for. They go by their own laws in any case, and what the bridge does not hear of them is small
+// (loop_strings.hpp, "Who is asked"). So whoever plays leaves them alone, and that is what happens if
+// nobody says otherwise. A render has the time to ask them all, and twice, which leaves only rounding; or
+// with the metal three times, for the strings at the top.
 //
 // Who listens
 // -----------
@@ -201,8 +206,9 @@ static_assert(EarsInLoop<NoEars>);
 struct LoopRounds {
   static constexpr int kMostLooks = 8;  ///< more change nothing any more
 
-  /// Who is asked beside the struck keys: nobody, for playing; all, for a render.
-  LoopStrings::Asks asks = LoopStrings::Asks::struck;
+  /// Who is asked, and when: the struck keys, several at once ahead of the closing, for playing; everybody
+  /// for a render. Without the metal `ahead` and `struck` are the same.
+  LoopStrings::Asks asks = LoopStrings::Asks::ahead;
   /// How often whoever is asked is asked, 1 to kMostLooks: once for playing, twice for a render. More is
   /// for tests.
   int looks = 1;
