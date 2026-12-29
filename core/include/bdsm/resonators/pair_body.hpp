@@ -106,6 +106,9 @@ class PairBody : private BlockPartials {
 
   using BlockPartials::built;
   using BlockPartials::partials;
+  /// M_n / m_n: how much of its end's speed partial n takes; and k_n [N/m].
+  using BlockPartials::share;
+  using BlockPartials::stiffness;
   /// The partials and the string's place in the sample. A view of this object's own columns.
   using BlockPartials::source;
   /// The points of the damper's felt: 0 for a string that has none.
