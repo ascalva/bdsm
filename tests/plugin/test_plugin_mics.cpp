@@ -8,19 +8,15 @@
 //            the files are made up; nothing outside a temporary folder is read or written.
 // ENFORCED:  test (these cases), each with a TIMEOUT (tests/plugin/CMakeLists.txt); every wait is bounded.
 // SEE:       test_grand_microphones.cpp (the engine's side: whether the sound is right);
-//            test_plugin_grand.cpp (the soundboards); piano_plugin.hpp ("The microphones").
+//            test_plugin_grand.cpp and test_plugin_boards.cpp (the soundboards); plugin_grand_fixture.hpp
+//            (the files, and what the cases compare with); piano_plugin.hpp ("The microphones").
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
-#include <initializer_list>
-#include <memory>
-#include <span>
+#include <optional>
 #include <string>
 #include <thread>
-#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -41,14 +37,11 @@
 
 namespace {
 
-using bdsm::Status;
-using bdsm::engine::GrandPiano;
 using bdsm::engine::MicRig;
 using bdsm::engine::MicTravel;
 using bdsm::engine::usual_rig;
 using bdsm::output::MicHeard;
 using bdsm::output::MicKind;
-using bdsm::output::Vec3;
 using bdsm::plugin::piano::MicSetup;
 using bdsm::plugin::test::Environment;
 using bdsm::plugin::test::Log;
@@ -56,89 +49,22 @@ using bdsm::plugin::test::param;
 using bdsm::plugin::test::set_plain;
 using bdsm::plugin::test::SettingsFile;
 using bdsm::plugin::test::grand::alone;
+using bdsm::plugin::test::grand::alone_heard;
 using bdsm::plugin::test::grand::BoardFile;
-using bdsm::plugin::test::grand::Grand;
+using bdsm::plugin::test::grand::Folder;
 using bdsm::plugin::test::grand::kBlock;
-using bdsm::plugin::test::grand::kBlocks;
+using bdsm::plugin::test::grand::kQuietDb;
 using bdsm::plugin::test::grand::kRate;
 using bdsm::plugin::test::grand::made_board;
+using bdsm::plugin::test::grand::made_mics;
 using bdsm::plugin::test::grand::make_grand;
-using bdsm::plugin::test::grand::midi_of;
 using bdsm::plugin::test::grand::played;
 using bdsm::plugin::test::grand::same_sound;
+using bdsm::plugin::test::grand::with_folder;
 using bdsm::pools::ThreadClass;
 using bdsmtest::MicBytes;
 using bdsmtest::host::AudioThread;
 namespace pp = bdsm::engine::piano::param;
-
-/// The output's level in these cases [dB]: made-up filters are loud.
-constexpr float kQuietDb = -24.0F;
-
-/// The microphones' files for the made-up board.
-const MicBytes& files() {
-  static const MicBytes made(made_board());
-  return made;
-}
-
-/// A folder of the test's own, gone at the end.
-class Folder {
- public:
-  Folder() { REQUIRE(folder_.createDirectory().wasOk()); }
-  ~Folder() { folder_.deleteRecursively(); }
-  Folder(const Folder&) = delete;
-  Folder& operator=(const Folder&) = delete;
-  /// A file with these bytes in it, in the place of one of that name.
-  void write(const char* name, std::span<const std::byte> bytes) const {
-    REQUIRE(folder_.getChildFile(name).replaceWithData(bytes.data(), bytes.size()));
-  }
-  /// The pair for a soundboard, under a name of its own.
-  void write_pair(const std::string& name, const MicBytes& pair) const {
-    write((name + "-microphones.bdsmt").c_str(), pair.board);
-    write((name + "-microphones-open.bdsmt").c_str(), pair.air);
-  }
-  /// Where it is.
-  [[nodiscard]] const juce::File& path() const noexcept { return folder_; }
-
- private:
-  const juce::File folder_ = juce::File::createTempFile("microphones");
-};
-
-/// An instance on the made-up live board that looks for microphones in `folder`, not prepared yet. The board
-/// must outlive its prepares.
-std::unique_ptr<Grand> with_folder(const SettingsFile& settings, const BoardFile& board,
-                                   const Folder& folder) {
-  auto p = make_grand(settings);
-  p->set_live_board_file(board.file());
-  p->set_mic_folder(folder.path());
-  set_plain(param(*p, "soundboard"), 1.0F);
-  set_plain(param(*p, "output_gain_db"), kQuietDb);
-  return p;
-}
-
-/// The performance from the engine alone, heard by these microphones: the main output's two channels in each
-/// block, then those of the microphones' own outputs `further`, 0 the first.
-std::vector<float> alone_with(const MicRig& rig, std::initializer_list<std::size_t> further = {}) {
-  GrandPiano engine;
-  engine.use_live_board(made_board());
-  engine.use_microphones(files().board, files().air);
-  engine.set_mic_rig(rig);
-  REQUIRE(engine.set_param(pp::output_gain_db, kQuietDb));
-  REQUIRE(engine.prepare(kRate, kBlock) == Status::ok);
-  REQUIRE(engine.microphones()->settle() == Status::ok);
-  std::vector<float> out;
-  std::vector<std::array<float, kBlock>> channel(2 + 2 * further.size());
-  bdsm::engine::BlockBuffers io{.out_l = channel[0].data(), .out_r = channel[1].data()};
-  std::size_t next = 2;
-  for (const std::size_t j : further)
-    io.further[j] = {channel[next].data(), channel[next + 1].data()}, next += 2;
-  for (int b = 0; b < kBlocks; ++b) {
-    for (const juce::MidiMessageMetadata m : midi_of(b))
-      REQUIRE(engine.push_midi(m.data, m.numBytes, m.samplePosition));
-    engine.process(io, kBlock);
-    for (const std::array<float, kBlock>& c : channel) out.insert(out.end(), c.begin(), c.end());
-  }
-  return out;
-}
 
 /// Microphones that are not the usual ones in any of the things a project keeps.
 MicSetup other_setup() {
@@ -173,19 +99,19 @@ TEST_CASE("BDSM Piano's microphones: a host hears them", "[plugin][grand][mics]"
     return bytes;
   }();
   folder.write_pair("a board of somebody else", MicBytes(other_board));
-  folder.write_pair("ours", files());
+  folder.write_pair("ours", made_mics());
   Log log;
   const auto p = with_folder(settings, board, folder);
   CHECK_FALSE(p->has_mics());
   p->prepareToPlay(kRate, kBlock);
   CHECK(log.take().find("the live soundboard, four microphones") != std::string::npos);
   REQUIRE(p->has_mics());
-  CHECK(same_sound(played(*p), alone_with(usual_rig())));
+  CHECK(same_sound(played(*p), alone_heard(usual_rig())));
   const void* const piano = p->concrete_engine().live_piano();
   p->set_mics(other_setup());
   p->prepareToPlay(kRate, kBlock);
   CHECK(p->concrete_engine().live_piano() == piano);
-  CHECK(same_sound(played(*p), alone_with(other_setup().rig)));
+  CHECK(same_sound(played(*p), alone_heard(other_setup().rig)));
   // Without the live board there are none, and the project keeps them.
   set_plain(param(*p, "soundboard"), 0.0F);
   p->prepareToPlay(kRate, kBlock);
@@ -193,7 +119,7 @@ TEST_CASE("BDSM Piano's microphones: a host hears them", "[plugin][grand][mics]"
   CHECK(p->mics() == other_setup());
   set_plain(param(*p, "soundboard"), 1.0F);
   p->prepareToPlay(kRate, kBlock);
-  CHECK(same_sound(played(*p), alone_with(other_setup().rig)));
+  CHECK(same_sound(played(*p), alone_heard(other_setup().rig)));
 }
 
 // Claim: a host that switches on some of the microphones' own outputs has in each of them the very samples of
@@ -205,7 +131,7 @@ TEST_CASE("BDSM Piano's microphones: outputs of their own", "[plugin][grand][mic
   settings.write("off");
   const BoardFile board;
   const Folder folder;
-  folder.write_pair("mine", files());
+  folder.write_pair("mine", made_mics());
   const auto p = with_folder(settings, board, folder);
   MicSetup setup;
   setup.rig.stand[1].to[4] = true;
@@ -213,14 +139,14 @@ TEST_CASE("BDSM Piano's microphones: outputs of their own", "[plugin][grand][mic
   for (const int bus : {2, 4}) REQUIRE(p->getBus(false, bus)->enable(true));  // "Output 5-6", "Output 9-10"
   p->prepareToPlay(kRate, kBlock);
   REQUIRE((p->has_mics() && p->getTotalNumOutputChannels() == 6));
-  const std::vector<float> want = alone_with(setup.rig, {1, 3});
+  const std::vector<float> want = alone_heard(setup.rig, {1, 3});
   CHECK(same_sound(played(*p), want));
   REQUIRE(p->getBus(true, 0)->enable(true));
   p->prepareToPlay(kRate, kBlock);
   CHECK(same_sound(played(*p), want));  // it is not heard: its parameter is at 0
   for (const int bus : {2, 4}) REQUIRE(p->getBus(false, bus)->enable(false));
   p->prepareToPlay(kRate, kBlock);
-  CHECK(same_sound(played(*p), alone_with(setup.rig)));
+  CHECK(same_sound(played(*p), alone_heard(setup.rig)));
 }
 
 // Claim: a window learns the outline and the measures of the board that the microphones hear, corner by
@@ -280,15 +206,15 @@ TEST_CASE("BDSM Piano's microphones: files that cannot be had", "[plugin][grand]
     CHECK((heard(what) && p->concrete_engine().on_live_board() && !p->has_mics()));
   };
   says("no files in");
-  folder.write("mine-microphones.bdsmt", files().board);
+  folder.write("mine-microphones.bdsmt", made_mics().board);
   says("mine-microphones-open.bdsmt is missing");
-  std::vector<std::byte> half = files().air;
+  std::vector<std::byte> half = made_mics().air;
   half.resize(half.size() / 2);
   folder.write("mine-microphones-open.bdsmt", half);
   const auto p = with_folder(settings, board, folder);
   p->prepareToPlay(kRate, kBlock);
   CHECK((heard("does not belong to this soundboard (the air's file)") && !p->has_mics()));
-  folder.write_pair("mine", files());
+  folder.write_pair("mine", made_mics());
   p->prepareToPlay(kRate, kBlock);
   CHECK((heard("the live soundboard, four microphones") && p->has_mics()));
   const Environment path("BDSM_PIANO_MIC_FILES", folder.path().getFullPathName().toRawUTF8());
@@ -296,16 +222,6 @@ TEST_CASE("BDSM Piano's microphones: files that cannot be had", "[plugin][grand]
   q->set_mic_folder({});
   q->prepareToPlay(kRate, kBlock);
   CHECK(q->has_mics());
-}
-
-// Claim: the folder in a bundle lies in its Resources, on either system. Method: the two layouts of a VST3.
-TEST_CASE("BDSM Piano's microphones: the folder in a bundle", "[plugin][grand][mics]") {
-  const juce::File contents =
-      juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("Piano.vst3/Contents");
-  const juce::File there = contents.getChildFile("Resources/Microphones");
-  using bdsm::plugin::piano::mic_folder_in_bundle;
-  CHECK(mic_folder_in_bundle(contents.getChildFile("MacOS/Piano")) == there);
-  CHECK(mic_folder_in_bundle(contents.getChildFile("x86_64-linux/Piano.so")) == there);
 }
 
 // Claim: a microphone that is moved while the piano plays is heard at its new place soon after, by the work
@@ -319,7 +235,7 @@ TEST_CASE("BDSM Piano's microphones: a microphone that is moved", "[plugin][pool
   settings.write("off");
   const BoardFile board;
   const Folder folder;
-  folder.write_pair("mine", files());
+  folder.write_pair("mine", made_mics());
   const auto p = with_folder(settings, board, folder);
   p->prepareToPlay(kRate, kBlock);
   REQUIRE(p->has_mics());
@@ -364,7 +280,7 @@ TEST_CASE("BDSM Piano's microphones: a microphone that is moved", "[plugin][pool
   CHECK(p->concrete_engine().mic_rig() == setup.rig);
   CHECK(p->mics() == setup);
   p->prepareToPlay(kRate, kBlock);
-  CHECK(same_sound(played(*p), alone_with(setup.rig)));
+  CHECK(same_sound(played(*p), alone_heard(setup.rig)));
 }
 
 // Claim: a sample rate that no engine takes silences the instance and costs it nothing else. The engine then
@@ -412,7 +328,7 @@ TEST_CASE("BDSM Piano's microphones: a prepare on the audio thread", "[plugin][p
   settings.write("off");
   const BoardFile board;
   const Folder folder;
-  folder.write_pair("mine", files());
+  folder.write_pair("mine", made_mics());
   const auto p = with_folder(settings, board, folder);
   p->set_mics(other_setup());
   p->prepareToPlay(kRate, kBlock);
@@ -430,7 +346,7 @@ TEST_CASE("BDSM Piano's microphones: a prepare on the audio thread", "[plugin][p
   p->watch_threads();
   p->set_mics({});
   p->prepareToPlay(kRate, kBlock);
-  CHECK(same_sound(played(*p), alone_with(usual_rig())));
+  CHECK(same_sound(played(*p), alone_heard(usual_rig())));
 }
 
 // Claim: a project keeps its microphones, every number of them, also on a machine that cannot play them; one

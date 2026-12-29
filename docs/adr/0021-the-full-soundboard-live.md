@@ -333,6 +333,9 @@ but for seven late buffers in its heaviest piece, and broke down on four beside 
 - **Other machines.** It needs six fast cores as quick as this Mac's. With fewer the plug-in says so beside the setting
   (ADR-0012, section 8). Where the board's table is missing the simplified board plays, the log says why, and the
   project keeps its choice. On other Macs and on Linux nobody has timed it.
+  *(Built 2026-12-28:)* where its table is missing, or the microphones' files, without which nothing hears it, the
+  small live board plays, which is the nearer one. With too few threads it plays all the same: nobody but the player
+  changes a soundboard. In both cases the window says so.
 - Not in the first version: keys held down silently, the dampers' strength and the soft pedal's felt as live sliders.
 
 ## 9. Order of work
@@ -353,9 +356,31 @@ offers it, these stand, each with its test:
 
 On 28 December the first three are built, on branches, each with its test, and so is the piano's side of the sixth; the
 small live board stays awake on `main` already. The others belong to the plug-in's part. Of these the fourth and the
-fifth are built since that evening (ADR-0003, notes in 5.5 and 5.8). The numbers of threads wait for the full board to
-give them. The memory is read every four seconds instead of being wired, for every piano that a host plays live: wiring
-cost up to four hundredths of a buffer's time, reading costs nothing (m).
+fifth are built since that evening (ADR-0003, notes in 5.5 and 5.8), and the full board gives the numbers of threads:
+six at best, five at least. The memory is read every four seconds instead of being wired, for every piano that a host
+plays live: wiring cost up to four hundredths of a buffer's time, reading costs nothing (m).
+
+The times in the plug-in were taken that night (m): the whole of it as a host calls it, from a real-time thread in its
+device's workgroup, with six threads, four microphones, 48 kHz and some light work beside it. Of a buffer's time the
+host waits:
+
+| Buffers | in the median | at the longest |
+| --- | --- | --- |
+| 32 | 4% | 17%; 95% with forty keys at once |
+| 64 | 2% | 10% |
+| 128 | 25 to 27% | 47% |
+| 256 | 37 to 38% | 58% |
+| 512 and 1,024 | 44 and 47% | 67% |
+| 128 to 1,024, cut by the host into pieces of any length | 40 to 50% | 70% |
+| 128 and 256, five threads beside a track that is busy half the time | 32 to 41% | 61% |
+
+None of these 610,000 buffers was late. For that the piano plays a buffer at once, as far as nothing but notes and
+pedals comes in it; in pieces of 32 the host waited 23% at 64 and 37% at 128. All 88 keys at once are in time from 128
+samples on. **The ten minutes of LF8:** the first chord, a tenth of a second after the start, took one buffer of 126%;
+after it none of 235,000 took more than 42.5%, and the system did not stall once. Since then a new piano wakes by
+itself at that moment, when its threads have come: a chord three seconds after the start takes 33% of a buffer of 128
+at the longest, where it had taken 55. Still to be done: the hour in Live, and beside two tracks, which would take
+more real-time threads than a test of ours may use on this Mac.
 
 The third is finer since 29 December: the workers go home one after the other, the first after half a millisecond, each
 further one after twice as long as the one before it, whatever the buffer's length. If all go at once, too few are left

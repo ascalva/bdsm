@@ -88,6 +88,7 @@ struct MicHeard {
   MicSetting setting;  ///< as it was asked for, but for the place, which is the nearest allowed one
   bool best = false;   ///< false: made while the hand moved, and a better one follows
   double gain = 1.0;   ///< how much louder than in reality, for `even`
+  double way = 0.0;    ///< how much later than the filters' own beginning its sound arrives [samples]
 };
 
 /// Takes places, gives tables (the overview). It owns no memory; the builder and the filters must outlive it.

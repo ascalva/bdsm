@@ -45,20 +45,29 @@ ctest --preset plugins          # the plugin-layer tests (tests/plugin)
 scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3"
 ```
 
-- What it plays: the whole piano, 88 keys and three pedals, on the simplified soundboard. On an
-  M2 Pro at 48 kHz a dense performance takes a fifth of the time there is on four threads, and
-  half of it in the worst block; on one thread it takes half, and nearly all in the worst
-  (`docs/adr/0017-the-live-piano.md`). The full soundboard comes next.
+- What it plays: the whole piano, 88 keys and three pedals, on one of three soundboards. On the
+  simplified one, on an M2 Pro at 48 kHz, a dense performance takes a fifth of the time there is
+  on four threads, and half of it in the worst block; on one thread it takes half, and nearly all
+  in the worst (`docs/adr/0017-the-live-piano.md`).
   `-DBDSM_PIANO_ENGINE=stub` builds the plugin with a quiet sine per key instead, to look at
   MIDI, parameters and threads alone.
-- The soundboard is a parameter of the plugin, `Soundboard`, saved with the project: `Simplified`
-  (in a new project) or `Live`, on which every mode of a computed board up to 10 kHz sounds. The
-  live board is a table of 3 MB that `tools/bdsmtools` computes and the repository doesn't hold.
-  Build one in with `-DBDSM_LIVE_BOARD_FILE=<table>.bdsmt`, or name one in the environment
-  variable `BDSM_PIANO_LIVE_BOARD`. Without one the simplified board plays, and the log says
-  so. Changing the board ends the notes and takes up to two seconds. The live board wants eight
-  performance cores: a second group of threads works out its motion ahead of the strings.
-- On the live board four microphones hear the piano, in two pairs: one over the hammers and one in
+- The soundboard is a parameter of the plugin, `Soundboard`, saved with the project. The last two
+  are one computed board, in tables that `tools/bdsmtools` makes and the repository doesn't hold:
+
+  | `Soundboard` | what sounds | what it needs |
+  | --- | --- | --- |
+  | `Simplified`, in a new project | a plate with 81 modes | nothing |
+  | `Live` | every mode up to 10 kHz | a table of 2 to 4 MB; eight performance cores, for a second group of threads works out the board's motion ahead of the strings |
+  | `Full, live` | every mode up to 16 kHz (`docs/adr/0021-the-full-soundboard-live.md`) | that table, the microphones' files (below), and a table of its own of 16 to 21 MB for the project's sample rate, 44.1 or 48 kHz; six threads, and five at least |
+
+  Build the live board's table in with `-DBDSM_LIVE_BOARD_FILE=<table>.bdsmt`, or name one in the
+  environment variable `BDSM_PIANO_LIVE_BOARD`. The full one's, `<board>-blocks-48k-<...>.bdsmt`,
+  the plugin looks for in its own bundle, in `Contents/Resources/Soundboards`, and then in the
+  folder `Soundboards` beside its settings file (below); `BDSM_PIANO_BOARD_FILES` may name another.
+  Where something is missing the next smaller board plays, and above 48 kHz the simplified one,
+  but for renders. The window says what plays and why, and so does the log. Changing the board ends
+  the notes and takes one or two seconds.
+- On the computed boards four microphones hear the piano, in two pairs: one over the hammers and one in
   the audience, in a new project. The plugin's window shows the piano from the audience and from
   above. Take a microphone with the mouse and it moves, take the knob of its arrow and it turns, and
   the sound follows while notes ring. Each has one of nine kinds, one of six listed places if you
@@ -68,12 +77,13 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   computes and the repository doesn't hold: `<name>-microphones.bdsmt` and
   `<name>-microphones-open.bdsmt`. The plugin looks for them in its own bundle, in
   `Contents/Resources/Microphones`, and then in the folder `Microphones` beside its settings file
-  (below); `BDSM_PIANO_MIC_FILES` may name another. Without them the board is heard by two
+  (below); `BDSM_PIANO_MIC_FILES` may name another. Without them the live board is heard by two
   microphones of its own that stand still, and the window says what is missing.
 - The strings can be tuned while the piano plays, in the window's column `TUNING`: the pitch of A4,
   one of eight temperaments on any key, how far the octaves are stretched, and a scale and a map of
   the keys from Scala's `.scl` and `.kbm` files. The old piano plays on while another one is built,
-  half a second on the simplified board and two on the live one; then what rings fades out in 30 ms.
+  half a second on the simplified board and one or two on the others; then what rings fades out
+  in 30 ms.
   The project keeps the tuning, the files' texts included. A scale that lies more than 300 cents
   from what the strings are made for is refused, unless you tell them to follow all the same.
 - The bundles stay in `build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/`
