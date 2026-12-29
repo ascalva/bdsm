@@ -179,6 +179,18 @@ void Engine::open(Group& g, int participants) noexcept BDSM_NONBLOCKING {
   }
 }
 
+/// The queue goes by the offsets, and an event past the block's end is due after its last sample.
+int Engine::only_messages_for(int most) const noexcept BDSM_NONBLOCKING {
+  const int way = std::min(most, walk_.end - walk_.at);
+  for (int e = walk_.event; e < queued_; ++e) {
+    const Event& ev = queue_[static_cast<std::size_t>(e)];
+    const std::int64_t offset = std::int64_t{ev.offset} - walk_.at;
+    if (offset >= way) break;
+    if (ev.param >= 0) return static_cast<int>(offset);
+  }
+  return way;
+}
+
 /// Never a block that somebody else left open: g.open is false for it.
 void Engine::close(Group& g) noexcept BDSM_NONBLOCKING {
   if (g.open) g.executor->end_block();
@@ -245,6 +257,7 @@ void Engine::process(const BlockBuffers& io, int n) noexcept BDSM_NONBLOCKING {
       sr = side_r_.data();
     }
     further_ = here.further;
+    walk_ = {.event = e, .at = pos, .end = n};
     render(sl, sr, here.out_l != nullptr ? here.out_l : discard_l_.data(),
            here.out_r != nullptr ? here.out_r : discard_r_.data(), len);
     sample_time_ += static_cast<std::uint64_t>(len);

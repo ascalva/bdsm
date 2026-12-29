@@ -37,12 +37,12 @@
 //
 // What a preference means here (plan_for). "auto" stops at the cores of one performance cluster, since
 // threads that share a cache hand work over fastest, and leaves one performance core to the host: 4 on an M2
-// Pro. An instrument may say that it goes best with more than one cluster has (Engine::threads_best()), as
-// the piano on the full soundboard does with six (ADR-0021): "auto" then goes on into the next cluster, as
-// far as the cores go that the host leaves. A count may cross clusters, but leaves that core too: 8 asked for
-// gives 7 there, which the log and the report say. Each is a ceiling that the pool's safety rules may lower
-// for a while (participation.hpp). With one participant there is nobody to share with, so there is no pool
-// then.
+// Pro. A count may cross clusters, but leaves that core too: 8 asked for gives 7 there, which the log and
+// the report say. An instrument may say with how many it goes best (Engine::threads_best()), as the piano on
+// the full soundboard does with six (ADR-0021): "auto" then takes these, into the next cluster if it has to,
+// as far as the cores go that the host leaves; and no count takes more, since the instrument has no use for
+// them and the host may. Each is a ceiling that the pool's safety rules may lower for a while
+// (participation.hpp). With one participant there is nobody to share with, so there is no pool then.
 //
 // The second group. An instrument may have work that is done ahead of the samples, by a group of threads of
 // its own on other cores (engine.hpp): the piano on the live soundboard has it, and works best with three
@@ -255,8 +255,8 @@ struct PoolPlan {
 };
 
 /// The plan for `settings` on `machine`, for a host that renders `offline` or plays live, and for an
-/// instrument that has work for `ahead` workers of a second group and goes best with `best` participants (0:
-/// with one cluster's).
+/// instrument that has work for `ahead` workers of a second group and goes best with `best` participants, for
+/// more than which it has no use (0: with one cluster's, or as many as the user says).
 [[nodiscard]] constexpr PoolPlan plan_for(const ThreadSettings& settings, const pools::Topology& machine,
                                           bool offline, int ahead = 0, int best = 0) noexcept {
   PoolPlan plan;
@@ -271,15 +271,16 @@ struct PoolPlan {
     return plan;
   }
   const int spare = std::max(1, machine.performance_cores - 1);  // one performance core stays the host's
+  const int most = best > 0 ? std::min(spare, best) : spare;
   int wanted = 1;
   switch (settings.threads.mode) {
     case ThreadPreference::Mode::off:
       break;
     case ThreadPreference::Mode::automatic:
-      wanted = std::min(spare, std::max(machine.cluster_cores, best));
+      wanted = best > 0 ? most : std::min(spare, machine.cluster_cores);
       break;
     case ThreadPreference::Mode::count:
-      wanted = std::min(spare, settings.threads.count);
+      wanted = std::min(most, settings.threads.count);
       plan.asked = settings.threads.count;
       break;
   }
