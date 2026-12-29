@@ -567,7 +567,12 @@ TEST_CASE("grand microphones: the same bits on two groups of threads",
           "[grand_piano][mics][identity][tsan]") {
   const int cores = rt_participants(5);
   if (cores < 3) SKIP("fewer than three cores: no room for a worker in each group");
+  // What one thread plays comes first, before the threads and their watchdog: there is nobody to watch in it,
+  // and nothing in it ticks. At the end of the test it took a third of the whole time, and on a slow machine
+  // of GitHub's, under AddressSanitizer, longer than the watchdog's minute (2026-12-29).
   const Stereo ref = render(*with_microphones());
+  const Stereo alone = roused(*with_microphones(), [] {});
+  CHECK(loudest(alone) > 1e-3);
   const int first = cores >= 4 ? 3 : 2, second = cores - first + 1;  // the caller is in both
   RtPool now(first, rt_timing());
   RtPool later(second, rt_timing());
@@ -610,8 +615,6 @@ TEST_CASE("grand microphones: the same bits on two groups of threads",
   grand->linger_for(0.0);
   REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // without either; the pools may go
   check_same(render(*grand), ref);
-  const Stereo alone = roused(*with_microphones(), [] {});
-  CHECK(loudest(alone) > 1e-3);
   check_same(woken, alone);
 }
 
