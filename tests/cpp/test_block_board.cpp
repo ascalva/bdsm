@@ -452,6 +452,98 @@ TEST_CASE("every row stands where the table has it", "[block_board]") {
   CHECK(n.reach == reach);
 }
 
+TEST_CASE("rows without a string are in no group and in no key", "[block_board]") {
+  const bool alone = GENERATE(false, true);
+  const WideBlockBoard wide(48000, alone);
+  const LoopTable& t = wide.loop;
+  const int R = t.counts().rows(), P = t.counts().points, S = t.counts().strings;
+  HeapArena arena(BoardRows::required_bytes(t));
+  BoardRows rows;
+  REQUIRE(rows.init(arena, t) == Status::ok);
+  // The second key has lost its middle string up and down, the third all of them across, the last its first
+  // one both ways.
+  bool empty[BoardRows::kMostRows] = {};
+  const std::vector<int> gone = {4, S + 6, S + 7, S + 8, 9, S + 9};
+  for (const int r : gone) empty[r] = true;
+  rows.leave_out(empty);
+
+  // 1. Nobody finds them any more: not at a point, not in a group, not in a key. The others are all there.
+  std::vector<int> read(at(R), 0), grouped(at(R), 0), played(at(R), 0);
+  for (int p = 0; p < P; ++p) {
+    int before = -1;
+    for (const bdsm::PointRow& of : rows.readers(p)) {
+      CHECK(of.row > before);
+      CHECK(of.weight == t.arrays().point_weight.number(at(before = of.row), at(read[at(of.row)]++)));
+    }
+  }
+  int pairs = 0;
+  for (std::size_t g = 0; g < rows.groups().size(); ++g) {
+    const RowGroup& group = rows.groups()[g];
+    REQUIRE(group.rows > 0);
+    CHECK(group.first_pair == pairs);
+    pairs += group.rows * group.rows;
+    for (int i = 0; i < group.rows; ++i) {
+      const int r = group.row[i];
+      ++grouped[at(r)];
+      CHECK(rows.group_of(r) == static_cast<int>(g));
+      CHECK((r / S == group.row[0] / S && t.note(r % S) == t.note(group.row[0] % S)));
+      for (int j = 0; j < group.rows; ++j)  // what they give each other is the table's
+        CHECK(group.give[i][j] == t.arrays().own_spring.number(at(r), at(t.unison(group.row[j] % S))));
+    }
+  }
+  int key_pairs = 0;
+  REQUIRE(rows.keys().size() == 4);
+  for (int k = 0; k < 4; ++k) {
+    const KeyRows& key = rows.keys()[at(k)];
+    CHECK(key.note == t.note(3 * k));
+    CHECK(key.first_pair == key_pairs);
+    key_pairs += key.rows * key.rows;
+    for (int i = 0; i < key.rows; ++i) {
+      ++played[at(key.row[i])];
+      CHECK((key.row[i] % S / 3 == k && (i == 0 || key.row[i] > key.row[i - 1])));
+    }
+  }
+  for (int r = 0; r < R; ++r) {
+    CAPTURE(r);
+    const int there = empty[r] ? 0 : 1;
+    CHECK((read[at(r)] == 4 * there && grouped[at(r)] == there && played[at(r)] == there));
+    CHECK(rows.left_out(r) == empty[r]);
+    CHECK((there == 1 || rows.group_of(r) == -1));
+  }
+  const bdsm::RowCounts& n = rows.counts();
+  CHECK((n.rows == R && n.points == P && n.keys == 4));
+  CHECK((n.groups == static_cast<int>(rows.groups().size()) && n.pairs == pairs && n.key_pairs == key_pairs));
+  CHECK(n.groups == (alone ? R - static_cast<int>(gone.size()) : 7));
+  // A loop that is made now has the memory for all of them, for they may come back.
+  HeapArena of_loop(ClosedLoop::required_bytes(t));
+  ClosedLoop loop;
+  REQUIRE(loop.init(of_loop, rows) == Status::ok);
+  CHECK(of_loop.used() == ClosedLoop::required_bytes(t));
+
+  // 2. If they come back, all is as the table has it.
+  HeapArena other(BoardRows::required_bytes(t));
+  BoardRows as_new;
+  REQUIRE(as_new.init(other, t) == Status::ok);
+  std::fill(std::begin(empty), std::end(empty), false);
+  rows.leave_out(empty);
+  REQUIRE(rows.groups().size() == as_new.groups().size());
+  for (std::size_t g = 0; g < rows.groups().size(); ++g) {
+    const RowGroup &one = rows.groups()[g], &two = as_new.groups()[g];
+    CHECK((one.rows == two.rows && one.first_pair == two.first_pair));
+    CHECK(std::equal(std::begin(one.row), std::end(one.row), std::begin(two.row)));
+    CHECK(std::equal(&one.give[0][0], &one.give[0][0] + 9, &two.give[0][0]));
+  }
+  for (int p = 0; p < P; ++p)
+    CHECK(std::equal(rows.readers(p).begin(), rows.readers(p).end(), as_new.readers(p).begin(),
+                     as_new.readers(p).end(), [](const bdsm::PointRow& x, const bdsm::PointRow& y) {
+                       return x.row == y.row && x.weight == y.weight;
+                     }));
+  for (int k = 0; k < 4; ++k)
+    CHECK(std::equal(std::begin(rows.keys()[at(k)].row), std::end(rows.keys()[at(k)].row),
+                     std::begin(as_new.keys()[at(k)].row)));
+  CHECK((n.pairs == as_new.counts().pairs && n.key_pairs == as_new.counts().key_pairs));
+}
+
 // ===========================================================================================================
 // The board and its strings
 // ===========================================================================================================

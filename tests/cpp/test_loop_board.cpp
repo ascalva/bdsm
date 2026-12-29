@@ -7,7 +7,7 @@
 // ENFORCED:  by construction (each case names its comparison and where its tolerance comes from).
 // SEE:       junctions/loop_contract.hpp (the words, and the order of a block); plain_block_board.hpp (the
 //            plain board, and the strings); dense_board.hpp (the engine's modes under the same contract);
-//            small_block_board.hpp (the board that is played).
+//            small_block_board.hpp, made_loop_table.hpp (the boards that are played).
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +28,7 @@
 #include "bdsm/rt/arena.hpp"
 
 #include "dense_board.hpp"
+#include "made_loop_table.hpp"
 #include "plain_block_board.hpp"
 #include "small_block_board.hpp"
 
@@ -355,6 +356,165 @@ TEST_CASE("loop board: strings on it do what they do on the engine's own full bo
   CHECK(off < 1e-2);
   CHECK(places < 1e-2);
   CHECK(energy < 1e-2);
+}
+
+/// Three keys of three, two and three strings, with three directions, and strings on them: along, a key has
+/// one rod, on its second string; and one string is missing up and down, too.
+struct Sparse {
+  bdsmtest::MadeLoop made{size()};  ///< the board's numbers, made up
+  LoopRows rows{8, 3};              ///< its rows
+  Hangers strings{made.loop, 12.0, 4e5};
+  std::vector<int> gone{16, 18, 19, 21, 23, 6};  ///< the rows without a string
+
+  /// The size of the board.
+  static bdsmtest::MadeLoop::Size size() {
+    bdsmtest::MadeLoop::Size size;
+    size.strings = {3, 2, 3}, size.directions = 3, size.points = 56;
+    size.bands = {{51, 6, {130, 7}}, {40, 8, {16, 15, 8}}};
+    return size;
+  }
+  Sparse() {
+    REQUIRE(made.status == Status::ok);
+    for (const int r : gone) strings.resistance[at(r)] = strings.stiffness[at(r)] = 0.0;
+  }
+  /// Whether row r has no string.
+  [[nodiscard]] bool empty(int r) const { return std::find(gone.begin(), gone.end(), r) != gone.end(); }
+  /// New pulls of the strings' own.
+  void pull(std::mt19937_64& rng) {
+    strings.pull = random_numbers(rng, rows.count() * K);
+    for (const int r : gone) std::fill_n(strings.pull.begin() + r * K, K, 0.0);
+  }
+  /// An array [row][sample] without the rows that have no string.
+  [[nodiscard]] Numbers there(Numbers x) const {
+    for (const int r : gone) std::fill_n(x.begin() + r * K, K, 0.0);
+    return x;
+  }
+};
+
+TEST_CASE("loop board: rows without a string are left out, and the others do the same", "[loop_board]") {
+  using Board = LoopBoard;
+  Sparse sparse;
+  const LoopTable& t = sparse.made.loop;
+  const Numbers z = sparse.strings.answers();
+  // The plain board solves for all rows, with nobody on some of them.
+  Rig rig(t);
+  PlainBoard plain(t);
+  REQUIRE(rig.board.close_loop(LoopDampers::up, z.data()) == Status::ok);
+  REQUIRE(rig.board.use(LoopDampers::up) == Status::ok);
+  for (int r = 0; r < sparse.rows.count(); ++r)
+    CHECK(rig.board.board().rows().left_out(r) == sparse.empty(r));
+  rig.run(Board::kFar);
+  std::mt19937_64 rng(6);
+  double largest_d = 0.0, d_off = 0.0, largest_e = 0.0, e_off = 0.0;
+  // The second key's two strings both ways, and its rod; and one that is not there.
+  const std::vector<int> asked = {3, 11, 4, 12, 20, 19};
+  for (int block = 0; block < 12; ++block) {
+    sparse.pull(rng);
+    // In every other block a part of the second key's pulls is only told when it is asked.
+    Numbers told = sparse.strings.pulls(plain.speed.data(), plain.place.data());
+    Numbers more(asked.size() * at(K), 0.0);
+    Numbers r = sparse.strings.pulls(rig.board.board().speeds(), rig.board.board().places());
+    for (std::size_t i = 0; block % 2 == 1 && i + 1 < asked.size(); ++i)
+      for (int m = 0; m < K; ++m) {
+        more[i * at(K) + at(m)] = 0.3 * sparse.strings.pull[at(asked[i] * K + m)];
+        r[at(asked[i] * K + m)] -= more[i * at(K) + at(m)];
+      }
+    rig.board.set_pulls(r.data());
+    if (block % 2 == 0) {
+      rig.run(Board::kClosing);
+    } else {
+      rig.run(Board::kBegin);
+      rig.board.ask(asked.data(), static_cast<int>(asked.size()));
+      rig.run(Board::kPeek);
+      rig.board.more_pull(asked.data(), static_cast<int>(asked.size()), more.data());
+      rig.run(Board::kFinish);
+    }
+    plain.block(told, z);
+    const Numbers d = sparse.there(rig.copy(rig.board.moves())), e = rig.copy(rig.board.forces());
+    largest_d = std::max(largest_d, largest(plain.d)), largest_e = std::max(largest_e, largest(plain.e));
+    d_off = std::max(d_off, apart(d, sparse.there(rig.copy(plain.d.data()))));
+    e_off = std::max(e_off, apart(e, plain.e));
+    for (const int gone : sparse.gone)  // nobody pulls there: exactly nothing
+      CHECK(std::all_of(e.begin() + gone * K, e.begin() + (gone + 1) * K, [](double x) { return x == 0.0; }));
+    rig.run(Board::kFar);
+  }
+  CAPTURE(largest_d, d_off, largest_e, e_off);
+  CHECK(d_off < kMoveRounding * largest_d);
+  CHECK(e_off < kLoopRounding * largest_e);
+  // They can say how a key's rows answer, but not one that nobody is on.
+  Numbers out(at(2 * 2 * K), 7.0);
+  const int there[] = {4, 20}, not_there[] = {4, 19};
+  CHECK(rig.board.local(LoopDampers::up, not_there, 2, out.data()) == Status::invalid_argument);
+  CHECK(out == Numbers(at(2 * 2 * K), 7.0));
+  CHECK(rig.board.local(LoopDampers::up, there, 2, out.data()) == Status::ok);
+  CHECK(out[0] < 0.0);
+}
+
+TEST_CASE("loop board: another piano on it begins anew", "[loop_board]") {
+  using Board = LoopBoard;
+  Sparse sparse;
+  const LoopTable& t = sparse.made.loop;
+  const Numbers some = sparse.strings.answers(), every = Hangers(t, 12.0, 4e5).answers();
+  Rig used(t), fresh(t);
+  const auto play = [&sparse](Rig& rig, int blocks) {
+    std::mt19937_64 rng(7);
+    Numbers moves;
+    rig.run(Board::kFar);
+    for (int block = 0; block < blocks; ++block) {
+      sparse.pull(rng);
+      const Numbers& r = sparse.strings.pull;
+      rig.board.set_pulls(r.data());
+      rig.run(Board::kClosing);
+      moves.insert(moves.end(), rig.board.moves(), rig.board.moves() + r.size());
+      rig.run(Board::kFar);
+    }
+    return moves;
+  };
+  // First the piano with rows that have no string. Both of its loops leave the same rows out, so the second
+  // one does not touch the first.
+  REQUIRE(used.board.close_loop(LoopDampers::up, some.data()) == Status::ok);
+  REQUIRE(used.board.close_loop(LoopDampers::down, some.data()) == Status::ok);
+  CHECK(used.board.closed(LoopDampers::up));
+  REQUIRE(used.board.use(LoopDampers::up) == Status::ok);
+  (void)play(used, 5);
+  CHECK(used.board.energy() > 0.0);
+  // Then one with a string on every row: nothing is left of the first, not even its other loop.
+  REQUIRE(used.board.close_loop(LoopDampers::down, every.data()) == Status::ok);
+  CHECK(used.board.closed(LoopDampers::down));
+  CHECK_FALSE(used.board.closed(LoopDampers::up));
+  CHECK(used.board.use(LoopDampers::up) == Status::invalid_argument);
+  CHECK(used.board.units(Board::Step::solve) == 0);  // there is no loop to play it with, as at first
+  CHECK(used.board.energy() == 0.0);
+  REQUIRE(used.board.use(LoopDampers::down) == Status::ok);
+  REQUIRE(fresh.board.close_loop(LoopDampers::down, every.data()) == Status::ok);
+  REQUIRE(fresh.board.use(LoopDampers::down) == Status::ok);
+  CHECK(play(used, 5) == play(fresh, 5));
+}
+
+TEST_CASE("loop board: a loop that failed leaves nothing behind for a piano with fewer strings",
+          "[loop_board]") {
+  using Board = LoopBoard;
+  Sparse sparse;
+  const LoopTable& t = sparse.made.loop;
+  const std::size_t numbers = at(sparse.rows.count() * K);
+  Rig rig(t);
+  // Strings that answer a sample late, and then beyond all measure: from lag to lag the loop runs away.
+  Numbers late(numbers, 1e300);
+  for (std::size_t i = 0; i < numbers; i += at(K)) late[i] = 0.0;
+  CHECK(rig.board.close_loop(LoopDampers::up, late.data()) == Status::unstable);
+  CHECK_FALSE(rig.board.closed(LoopDampers::up));
+  CHECK(rig.board.close_loop(LoopDampers::up, sparse.strings.answers().data()) == Status::ok);
+  CHECK(rig.board.closed(LoopDampers::up));
+  // Nor does a board mind that nobody is on it at all: it plays, and nothing pushes it.
+  REQUIRE(rig.board.close_loop(LoopDampers::up, Numbers(numbers, 0.0).data()) == Status::ok);
+  REQUIRE(rig.board.use(LoopDampers::up) == Status::ok);
+  for (int block = 0; block < 3; ++block) {
+    rig.run(Board::kFar);
+    rig.board.set_pulls(Numbers(numbers, 0.0).data());
+    rig.run(Board::kClosing);
+    CHECK(largest(rig.copy(rig.board.forces())) == 0.0);
+  }
+  CHECK(rig.board.energy() == 0.0);
 }
 
 TEST_CASE("loop board: a loop that is not there is not used", "[loop_board]") {

@@ -1,8 +1,10 @@
 // -- Junctions / BoardRows, plan time: the rows taken from a block table ------------------------------------
-// OBJECT:    BoardRows::count and init.
-// INVARIANT: every row is in one group and in one key; a point's readers are its rows in rising order; the
-//            pairs of all groups, and those of all keys, are numbered without a gap.
-// ENFORCED:  test: tests/cpp/test_block_board.cpp ("every row stands where the table has it").
+// OBJECT:    BoardRows::count, init and leave_out.
+// INVARIANT: every row that has a string is in one group and in one key, and no other is in any; a point's
+//            readers are its rows in rising order; the pairs of all groups, and those of all keys, are
+//            numbered without a gap.
+// ENFORCED:  test: tests/cpp/test_block_board.cpp ("every row stands where the table has it", "rows without a
+//            string are in no group and in no key").
 // SEE:       board_rows.hpp (what a row, a point, a group is); tables/loop_table.hpp (the table).
 //
 // The table is checked when it is opened, so the numbers are taken as they are: points in range and rising,
@@ -64,7 +66,7 @@ RowCounts BoardRows::count(const LoopTable& t) noexcept {
   return c;
 }
 
-/// The rows, then the points' readers, then groups and keys.
+/// The rows, then the table's groups and keys; what is made of them is leave_out()'s.
 Status BoardRows::init(Arena& arena, const LoopTable& t) noexcept {
   *this = BoardRows{};
   const LoopCounts& n = t.counts();
@@ -83,51 +85,80 @@ Status BoardRows::init(Arena& arena, const LoopTable& t) noexcept {
       reads_[at(r)].weight[i] = t.arrays().point_weight.number(at(r), at(i));
     }
 
-  // 2. Who reads every point: how many first, and from that where each point's readers begin; then the rows
-  //    in their order, each behind those that are there.
-  for (const RowReads& row : reads_)
-    for (const int p : row.point) ++first_reader_[at(p) + 1];
-  for (int p = 0; p < c.points; ++p) first_reader_[at(p) + 1] += first_reader_[at(p)];
-  for (int r = 0; r < c.rows; ++r)
-    for (int i = 0; i < LoopTable::kReads; ++i) {
-      int& next = first_reader_[at(reads_[at(r)].point[i])];
-      reader_[at(next++)] = {r, reads_[at(r)].weight[i]};
-    }
-  // Every beginning now stands at its end, which is the next one's beginning: one place back.
-  for (int p = c.points; p > 0; --p) first_reader_[at(p)] = first_reader_[at(p) - 1];
-  first_reader_[0] = 0;
-
-  // 3. The keys.
-  int k = 0, pairs = 0;
+  // 2. The table's keys.
+  int k = 0;
   for (int note = LoopTable::kLowNote; note < LoopTable::kLowNote + LoopTable::kKeys; ++note) {
     if (t.strings_of(note) == 0) continue;
-    KeyRows& key = keys_[at(k++)];
+    KeyRows& key = all_keys_[at(k++)];
     key.note = note;
     for (int d = 0; d < n.directions; ++d)
       for (int u = 0; u < t.strings_of(note); ++u) key.row[key.rows++] = d * n.strings + t.string_of(note, u);
-    key.first_pair = pairs;
-    pairs += key.rows * key.rows;
   }
 
-  // 4. The groups, in the order of their first rows.
+  // 3. And its groups, in the order of their first rows.
   const bool share = strings_share(t);
-  pairs = 0;
   for (int r = 0, g = 0; r < c.rows; ++g) {
-    RowGroup& group = groups_[at(g)];
+    RowGroup& group = all_groups_[at(g)];
     const int s = r % n.strings;
     group.rows = share ? t.strings_of(t.note(s)) : 1;
-    group.first_pair = pairs;
-    pairs += group.rows * group.rows;
     for (int i = 0; i < group.rows; ++i) {
       group.row[i] = r + i;
-      group_of_[at(r + i)] = g;
       for (int j = 0; j < group.rows; ++j)
         group.give[i][j] = t.arrays().own_spring.number(at(r + i), at(t.unison(s + j)));
     }
     r += group.rows;
   }
-  counts_ = c;
+
+  counts_ = most_ = c;
+  constexpr bool kNoneEmpty[kMostRows] = {};
+  leave_out(kNoneEmpty);
   return Status::ok;
+}
+
+/// Readers, keys and groups, each from what the table has.
+void BoardRows::leave_out(const bool* empty) noexcept {
+  // 1. Who reads every point: how many first, and from that where each point's readers begin; then the rows
+  //    in their order, each behind those that are there.
+  std::fill(first_reader_.begin(), first_reader_.end(), 0);
+  for (int r = 0; r < counts_.rows; ++r)
+    for (const int p : reads_[at(r)].point) first_reader_[at(p) + 1] += empty[r] ? 0 : 1;
+  for (int p = 0; p < counts_.points; ++p) first_reader_[at(p) + 1] += first_reader_[at(p)];
+  for (int r = 0; r < counts_.rows; ++r)
+    for (int i = 0; !empty[r] && i < LoopTable::kReads; ++i) {
+      int& next = first_reader_[at(reads_[at(r)].point[i])];
+      reader_[at(next++)] = {r, reads_[at(r)].weight[i]};
+    }
+  // Every beginning now stands at its end, which is the next one's beginning: one place back.
+  for (int p = counts_.points; p > 0; --p) first_reader_[at(p)] = first_reader_[at(p) - 1];
+  first_reader_[0] = 0;
+
+  // 2. The keys. One that has lost all its rows stays, with none.
+  counts_.key_pairs = 0;
+  for (std::size_t k = 0; k < all_keys_.size(); ++k) {
+    KeyRows& key = keys_[k];
+    key = KeyRows{.note = all_keys_[k].note, .first_pair = counts_.key_pairs};
+    for (int i = 0; i < all_keys_[k].rows; ++i)
+      if (const int r = all_keys_[k].row[i]; !empty[r]) key.row[key.rows++] = r;
+    counts_.key_pairs += key.rows * key.rows;
+  }
+
+  // 3. The groups: each without its empty rows, and those that have no other are gone.
+  counts_.groups = counts_.pairs = 0;
+  std::fill(group_of_.begin(), group_of_.end(), -1);
+  for (const RowGroup& all : all_groups_) {
+    RowGroup group{.first_pair = counts_.pairs};
+    int from[LoopTable::kUnison] = {};  // where its rows stand among the table's
+    for (int i = 0; i < all.rows; ++i)
+      if (!empty[all.row[i]]) from[group.rows++] = i;
+    if (group.rows == 0) continue;
+    for (int i = 0; i < group.rows; ++i) {
+      group.row[i] = all.row[from[i]];
+      group_of_[at(group.row[i])] = counts_.groups;
+      for (int j = 0; j < group.rows; ++j) group.give[i][j] = all.give[from[i]][from[j]];
+    }
+    counts_.pairs += group.rows * group.rows;
+    groups_[at(counts_.groups++)] = group;
+  }
 }
 
 }  // namespace bdsm
