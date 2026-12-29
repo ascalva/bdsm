@@ -2,8 +2,8 @@
 // OBJECT:    engine/grand_microphones.hpp and mic_rig.hpp, through GrandPiano (use_microphones, set_mic_rig,
 //            the microphones' parameters): what the four microphones make of a performance; how their travel
 //            times count; the case at their places; the outputs that they have besides the mix; when they
-//            sleep; a microphone that is moved; another piano in the place of the one that they hear; and
-//            what belongs to which soundboard.
+//            sleep; a microphone that is moved; another piano in the place of the one that they hear; which
+//            of their memory is kept in place; and what belongs to which soundboard.
 // INVARIANT: the sound that these cases compare with is made here (ByHand): the live piano without a facade,
 //            the filters and tables that have tests of their own, and the overview's formulas written out
 //            sample by sample. The files are made up; nothing is read from the disk.
@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <span>
@@ -48,6 +49,7 @@
 #include "engine_fixture.hpp"
 #include "grand_change_fixture.hpp"
 #include "grand_live_fixture.hpp"
+#include "memory_keeper_fixture.hpp"
 #include "mic_bytes_fixture.hpp"
 #include "mic_files_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
@@ -1218,6 +1220,50 @@ TEST_CASE("grand microphones: another piano while two groups of threads play",
   CHECK(loudest(want) > 1e-3);
   CHECK(apart(heard, want) < 1e-4 * loudest(want));
   REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // without either; the pools may go
+}
+
+// Claim: with microphones a keeper has five blocks in all: the piano's two (test_grand_change.cpp), the
+// filters' plan, their memory with the tables and the case's rings, and the object that holds them; not the
+// builder's memory, which no block of the audio thread reads. A prepare that keeps the piano keeps them
+// there, and another piano in the old one's place leaves the microphones' three as they are. Method: a keeper
+// that writes down what it has; the builder's memory is known by its size.
+TEST_CASE("grand microphones: what they hear with is kept in place", "[grand_piano][mics][change][kept]") {
+  bdsm::ModeTable of_board, of_air;
+  REQUIRE((of_board.open(files().board) == Status::ok && of_air.open(files().air) == Status::ok));
+  MicPlan::Spec cut;
+  cut.sample_rate = kFs, cut.patterns = MicBuilder::patterns(of_board);
+  bdsm::HeapArena room(MicPlan::required_bytes(cut));
+  MicPlan plan;
+  REQUIRE(plan.init(room, cut) == Status::ok);
+  const std::size_t of_builder = MicBuilder::required_bytes(of_board, of_air, plan);
+
+  bdsmtest::NotingKeeper keeper;
+  {
+    const auto grand = with_microphones();
+    grand->keep_memory(&keeper);
+    REQUIRE(keeper.holds.size() == 5);
+    CHECK((keeper.holds.contains(grand->live_piano()) && keeper.holds.contains(grand->microphones())));
+    for (const auto& [block, bytes] : keeper.holds) CHECK(bytes != of_builder);
+
+    const std::map<const void*, std::size_t> before = keeper.holds;
+    REQUIRE(grand->prepare(kFs, 64) == Status::ok);
+    CHECK(keeper.holds == before);
+    const bdsm::PianoTuning low = bdsmtest::grand_change::meantone(415.0);
+    GrandPiano::Made made;
+    REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+    REQUIRE(grand->change_now(made) == Status::ok);
+    made.drop();
+    CHECK(keeper.holds.size() == 5);
+    CHECK((keeper.holds.contains(grand->live_piano()) && keeper.holds.contains(grand->microphones())));
+    int stayed = 0;
+    for (const auto& block : keeper.holds) stayed += before.contains(block.first) ? 1 : 0;
+    CHECK(stayed == 3);  // the new piano was made beside the old one, so it lies elsewhere
+
+    grand->use_microphones({}, {});
+    REQUIRE(grand->prepare(kFs, 512) == Status::ok);
+    CHECK((grand->microphones() == nullptr && keeper.holds.size() == 2));
+  }
+  CHECK((keeper.holds.empty() && keeper.wrong == 0));
 }
 
 // Claim: the files have to belong to the soundboard that the piano stands on: others are named by misfit()

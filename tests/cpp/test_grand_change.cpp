@@ -3,7 +3,8 @@
 //            the one that plays and takes its place (order, make, ask_for, change; change_over.hpp): what is
 //            heard before, in and after the change, what becomes of the player's notes, pedals and parameters
 //            meanwhile, what a reset or a prepare does to a change under way, what is refused, two real
-//            threads at it, and the memory.
+//            threads at it, and the memory: that none is asked for on the audio thread, and that the piano
+//            which plays has all of its own in a keeper's hands (keep_memory).
 // INVARIANT: the pianos these cases compare with are never changed: one that is alone (tuned here, by
 //            tune_piano), or an instrument that was prepared with the tuning; every wait for a thread is
 //            bounded.
@@ -22,7 +23,8 @@
 // - a note is lost or struck twice, or a key or a pedal hangs for ever;
 // - one thread touches what the other one has: the audio thread in a piano that is being freed, or the other
 //   one in a piano whose jobs still run;
-// - the new piano is played before a block of the executors is open for it, and does all its work alone.
+// - the new piano is played before a block of the executors is open for it, and does all its work alone;
+// - its memory is in nobody's hands, or the old one's is freed while somebody still has it.
 
 #include <algorithm>
 #include <array>
@@ -53,6 +55,7 @@
 #include "block_pool_fixture.hpp"
 #include "engine_fixture.hpp"
 #include "grand_change_fixture.hpp"
+#include "memory_keeper_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
 #include "rt_probe.hpp"
 #include "watchdog.hpp"
@@ -689,6 +692,65 @@ TEST_CASE("GrandPiano, a change: two threads", "[grand_piano][change][tsan]") {
   OfflinePool pool(3);
   REQUIRE(start(pool, 2));
   changed_by_another_thread(pool, 3, 6);
+}
+
+// Claim: from keep_memory() on the keeper has the memory that the piano plays from and the piano's own
+// object, and nothing else: of the piano there is at once, of one that a prepare() keeps or builds, and of
+// one that is made for a change from before it takes the place until it is dropped; whoever is named last has
+// them; null gives them back, and so does the end of the engine. Without a keeper none is asked. Method: a
+// keeper that writes down what it has. Each piano's object is known by its address, its memory by its size.
+TEST_CASE("GrandPiano: what it plays from is kept in place", "[grand_piano][change][kept]") {
+  const PianoTuning low = meantone(415.0);
+  bdsmtest::NotingKeeper keeper, next;
+  {
+    const auto grand = grand_in(nullptr);
+    const std::size_t size =
+        bdsm::Piano<sample_t>::required_bytes(grand->piano()->spec());  // of the memory it is built in
+    /// `k` has this piano, whole, and `more` blocks besides.
+    const auto has = [&](const bdsmtest::NotingKeeper& k, const bdsm::Piano<sample_t>* piano,
+                         std::size_t more) {
+      const auto it = k.holds.find(piano);
+      return it != k.holds.end() && it->second == sizeof(*piano) && k.holds.size() == 2 + more;
+    };
+    grand->keep_memory(&keeper);
+    CHECK(has(keeper, grand->piano(), 0));
+    CHECK(keeper.bytes() >= sizeof(*grand->piano()) + size / 2);
+    // The same piano, prepared again; then another one, for another rate.
+    const int asked = keeper.asked;
+    REQUIRE(grand->prepare(kFs, 64) == Status::ok);
+    CHECK((has(keeper, grand->piano(), 0) && keeper.asked == asked));
+    REQUIRE(grand->prepare(44100.0, 64) == Status::ok);
+    CHECK((has(keeper, grand->piano(), 0) && keeper.wrong == 0));
+    REQUIRE(grand->prepare(kFs, 512) == Status::ok);
+    // One that is made for a change.
+    GrandPiano::Made made;
+    REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+    CHECK(has(keeper, grand->piano(), 2));
+    CHECK(has(keeper, made.simple.get(), 2));
+    const auto* const coming = made.simple.get();
+    REQUIRE(grand->change_now(made) == Status::ok);
+    CHECK((grand->piano() == coming && has(keeper, coming, 2)));
+    made.drop();
+    CHECK(has(keeper, coming, 0));
+    // Another keeper, while one is on its way to the last one's.
+    REQUIRE(GrandPiano::make(grand->order(nullptr), made) == Status::ok);
+    grand->keep_memory(&next);
+    CHECK(has(next, coming, 0));
+    CHECK(has(keeper, made.simple.get(), 0));
+    REQUIRE(grand->change_now(made) == Status::ok);
+    CHECK(has(next, grand->piano(), 2));  // the old one as well, until it is dropped
+    CHECK(keeper.holds.empty());
+    made.drop();
+    CHECK(has(next, grand->piano(), 0));
+    // Nobody; and one again, who keeps it to the engine's end.
+    grand->keep_memory(nullptr);
+    CHECK(next.holds.empty());
+    REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+    CHECK((keeper.holds.empty() && next.holds.empty()));
+    grand->keep_memory(&keeper);
+    CHECK(has(keeper, grand->piano(), 0));
+  }
+  CHECK((keeper.holds.empty() && next.holds.empty() && keeper.wrong == 0 && next.wrong == 0));
 }
 
 // Claim: the audio thread's part in a change allocates nothing: the fade, the silence, the new piano's first
