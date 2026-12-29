@@ -90,6 +90,15 @@ bool whole(double x, double least, double most) noexcept {
   return x >= least && x <= most && x == std::floor(x);
 }
 
+/// What the arrays of one kind of patterns are called, behind the band's own name.
+struct Names {
+  const char *patterns, *waves, *wave, *answer, *step, *power;
+};
+/// For the pulls up and down and across, and for those along the strings.
+constexpr std::array<Names, 2> kNames{
+    {{"patterns", "functions", "function", "answer", "step", "power"},
+     {"along_patterns", "along_functions", "along_function", "along_answer", "along_step", "along_power"}}};
+
 }  // namespace
 
 // ===========================================================================================================
@@ -98,37 +107,54 @@ bool whole(double x, double least, double most) noexcept {
 
 /// Where the arrays of one band lie in the board's file; bands.py says what each of them holds.
 struct MicBand::Arrays {
+  /// What belongs to one kind of patterns (kNames).
+  struct Its {
+    const Names& name;    ///< what they are called
+    TableArray patterns;  ///< (1) how many
+    TableArray waves;     ///< (groups) how many of the board's waves each group of frequencies has
+    TableArray wave;      ///< (all groups' waves, 2) bytes: half waves along, and across
+    TableArray answer;    ///< bytes: B
+    TableArray step;      ///< what 1 in B is worth, a number for each frequency and wave
+    TableArray power;     ///< in the same order: the sum of |B|^2 over the patterns
+
+    /// Finds them; those that are missing are empty.
+    Its(const ModeTable& file, int number, const Names& its_name) noexcept
+        : name(its_name),
+          patterns(array_of(file, number, name.patterns)),
+          waves(array_of(file, number, name.waves)),
+          wave(array_of(file, number, name.wave)),
+          answer(array_of(file, number, name.answer)),
+          step(array_of(file, number, name.step)),
+          power(array_of(file, number, name.power)) {}
+    /// The first of them that is missing or does not fit the others, in a band of so many frequencies; null
+    /// if there is none.
+    [[nodiscard]] const char* missing(int band_frequencies) const noexcept;
+  };
+
   TableArray size;         ///< (2) the board's sides [m]
   TableArray window;       ///< (1) [s]
   TableArray edge;         ///< (4) where the band fades in and out [Hz]
   TableArray first;        ///< (1) the number of the first frequency
   TableArray frequencies;  ///< (1) how many
-  TableArray patterns;     ///< (1) how many
-  TableArray waves;        ///< (groups) how many of the board's waves each group of frequencies has
-  TableArray wave;         ///< (all groups' waves, 2) bytes: half waves along, and across
-  TableArray answer;       ///< bytes: B
-  TableArray step;         ///< what 1 in B is worth, a number for each frequency and wave
-  TableArray power;        ///< in the same order: the sum of |B|^2 over the patterns
+  Its its[kKinds];         ///< for the pulls up and down and across, and for those along the strings
+  int kinds;               ///< how many of these two are asked for
 
   /// Finds them; those that are missing are empty.
-  Arrays(const ModeTable& file, int number) noexcept
+  Arrays(const ModeTable& file, int number, MicPulls pulls) noexcept
       : size(file.find("board.size_m")),
         window(array_of(file, number, "window_s")),
         edge(array_of(file, number, "edge_hz")),
         first(array_of(file, number, "first")),
         frequencies(array_of(file, number, "frequencies")),
-        patterns(array_of(file, number, "patterns")),
-        waves(array_of(file, number, "functions")),
-        wave(array_of(file, number, "function")),
-        answer(array_of(file, number, "answer")),
-        step(array_of(file, number, "step")),
-        power(array_of(file, number, "power")) {}
+        its{{file, number, kNames[0]}, {file, number, kNames[1]}},
+        kinds(pulls == MicPulls::three ? 2 : 1) {}
 };
 
-/// Read from arrays that missing() has passed so far as this reads them.
+/// Read from arrays that missing() has passed so far as this reads them. "Of all" means of both kinds of
+/// patterns, as far as they are asked for.
 struct MicBand::Shape {
   int frequencies = 0, choices = 0;  ///< and how many groups of frequencies share a choice of waves
-  int patterns = 0;                  ///< a multiple of sixteen
+  int patterns = 0;                  ///< of all; a multiple of sixteen
   int out = 0;                       ///< samples in the window
   int nx = 0, ny = 0;                ///< cells along and across the board; 0: no grid is fine enough
   int length = 0;                    ///< of a history; 0: there is none so long
@@ -140,18 +166,24 @@ struct MicBand::Shape {
   /// Counts, and chooses the cells and the histories' length for the band.
   Shape(const Arrays& a, int number) noexcept
       : frequencies(static_cast<int>(a.frequencies.number(0))),
-        choices(static_cast<int>(a.waves.size())),
-        patterns(static_cast<int>(a.patterns.number(0))),
+        choices((frequencies + kGroup - 1) / kGroup),
         out(static_cast<int>(std::lround(a.window.number(0) * kMicRate))) {
-    for (int g = 0; g < choices; ++g) {
-      const int n = static_cast<int>(a.waves.number(static_cast<std::size_t>(g))), filled = (n + 7) / 8 * 8;
-      widest = std::max(widest, filled);
-      waves += static_cast<std::size_t>(n);
-      numbers += static_cast<std::size_t>(filled) * static_cast<std::size_t>(frequencies_of(g));
-    }
-    for (std::size_t n = 0; n < waves; ++n) {
-      most_i = std::max(most_i, static_cast<int>(a.wave.byte(2 * n)));
-      most_j = std::max(most_j, static_cast<int>(a.wave.byte(2 * n + 1)));
+    for (int kind = 0; kind < a.kinds; ++kind) {
+      const Arrays::Its& its = a.its[kind];
+      patterns += static_cast<int>(its.patterns.number(0));
+      std::size_t own = 0;  // this kind's waves
+      for (int g = 0; g < choices; ++g) {
+        const int n = static_cast<int>(its.waves.number(static_cast<std::size_t>(g)));
+        const int filled = (n + 7) / 8 * 8;
+        widest = std::max(widest, filled);
+        own += static_cast<std::size_t>(n);
+        numbers += static_cast<std::size_t>(filled) * static_cast<std::size_t>(frequencies_of(g));
+      }
+      for (std::size_t n = 0; n < own; ++n) {
+        most_i = std::max(most_i, static_cast<int>(its.wave.byte(2 * n)));
+        most_j = std::max(most_j, static_cast<int>(its.wave.byte(2 * n + 1)));
+      }
+      waves += own;
     }
     length = at_least(kLengths, kBeside * frequencies);
     const double cell = kCell[static_cast<std::size_t>(number)] * 1.02;  // a hair more is no harm
@@ -169,11 +201,38 @@ bool MicBand::there(const ModeTable& file, int number) noexcept {
   return array_of(file, number, "window_s").first != nullptr;
 }
 
-/// First each array by itself; then the long ones against the numbers that say how long they are; last
-/// whether the builder has a grid of cells and a length of history that fit the band.
-const char* MicBand::missing(const ModeTable& file, int number) noexcept {
-  const Arrays a(file, number);
-  // 1. Each array by itself.
+/// First how many patterns and waves there are; then the long arrays, which have to be as long as that says.
+const char* MicBand::Arrays::Its::missing(int band_frequencies) const noexcept {
+  if (!patterns.is(1, 1) || !whole(patterns.number(0) / Tiles8::kRows, 1.0, 256.0)) return name.patterns;
+  const auto choices = static_cast<std::size_t>((band_frequencies + kGroup - 1) / kGroup);
+  if (!waves.is(choices, 1)) return name.waves;
+  for (std::size_t g = 0; g < choices; ++g)
+    if (!whole(waves.number(g), 1.0, 65000.0)) return name.waves;
+  std::size_t all = 0, entries = 0;
+  for (std::size_t g = 0; g < choices; ++g) {
+    const auto n = static_cast<std::size_t>(waves.number(g));
+    all += n;
+    entries += n * std::min<std::size_t>(kGroup, static_cast<std::size_t>(band_frequencies) - g * kGroup);
+  }
+  if (wave.first == nullptr || wave.numbers || wave.size() != 2 * all) return name.wave;
+  for (std::size_t n = 0; n < 2 * all; ++n)
+    if (wave.byte(n) == 0) return name.wave;
+  const auto tiles = static_cast<std::size_t>(patterns.number(0)) / Tiles8::kRows;
+  if (answer.first == nullptr || answer.numbers || answer.size() != entries * tiles * Tiles8::kColumn)
+    return name.answer;
+  const auto numbers_are = [&](const TableArray& x) noexcept {
+    return x.first != nullptr && x.numbers && x.size() == entries && x.within(kMicMost);
+  };
+  if (!numbers_are(step)) return name.step;
+  if (!numbers_are(power)) return name.power;
+  return nullptr;
+}
+
+/// First what both kinds of patterns share; then each kind; last whether the builder has a grid of cells and
+/// a length of history that fit the band.
+const char* MicBand::missing(const ModeTable& file, int number, MicPulls pulls) noexcept {
+  const Arrays a(file, number, pulls);
+  // 1. What they share.
   if (!a.size.is(2, 1) || !(a.size.number(0) > 0.1 && a.size.number(1) > 0.1 && a.size.number(0) < 10.0 &&
                             a.size.number(1) < 10.0))
     return "board.size_m";
@@ -191,30 +250,10 @@ const char* MicBand::missing(const ModeTable& file, int number) noexcept {
     return "first";
   if (!a.frequencies.is(1, 1) || !whole(a.frequencies.number(0), 1.0, 4096.0)) return "frequencies";
   if (a.first.number(0) + a.frequencies.number(0) > out / 2) return "frequencies";
-  if (!a.patterns.is(1, 1) || !whole(a.patterns.number(0) / Tiles8::kRows, 1.0, 256.0)) return "patterns";
-  // 2. The groups, and whether the long arrays are as long as they say.
-  const int frequencies = static_cast<int>(a.frequencies.number(0));
-  const auto choices = static_cast<std::size_t>((frequencies + kGroup - 1) / kGroup);
-  if (!a.waves.is(choices, 1)) return "functions";
-  for (std::size_t g = 0; g < choices; ++g)
-    if (!whole(a.waves.number(g), 1.0, 65000.0)) return "functions";
-  std::size_t waves = 0, entries = 0;
-  for (std::size_t g = 0; g < choices; ++g) {
-    const auto n = static_cast<std::size_t>(a.waves.number(g));
-    waves += n;
-    entries += n * std::min<std::size_t>(kGroup, static_cast<std::size_t>(frequencies) - g * kGroup);
-  }
-  if (a.wave.first == nullptr || a.wave.numbers || a.wave.size() != 2 * waves) return "function";
-  for (std::size_t n = 0; n < 2 * waves; ++n)
-    if (a.wave.byte(n) == 0) return "function";
-  const auto tiles = static_cast<std::size_t>(a.patterns.number(0)) / Tiles8::kRows;
-  if (a.answer.first == nullptr || a.answer.numbers || a.answer.size() != entries * tiles * Tiles8::kColumn)
-    return "answer";
-  const auto numbers_are = [&](const TableArray& x) noexcept {
-    return x.first != nullptr && x.numbers && x.size() == entries && x.within(kMicMost);
-  };
-  if (!numbers_are(a.step)) return "step";
-  if (!numbers_are(a.power)) return "power";
+  // 2. Each kind's own.
+  for (int kind = 0; kind < a.kinds; ++kind)
+    if (const char* its = a.its[kind].missing(static_cast<int>(a.frequencies.number(0))); its != nullptr)
+      return its;
   // 3. Whether the builder has a grid and a history for it.
   const Shape s(a, number);
   if (s.nx == 0 || s.ny == 0) return "board.size_m";
@@ -305,10 +344,11 @@ struct MicBand::Back {
 
 /// What init() fills in, for good.
 struct MicBand::Tables {
-  Group* group;          ///< [groups of frequencies]
-  std::int32_t* place;   ///< [all groups' waves]: see Group
-  std::int32_t* reach;   ///< [group][half waves across, less 1]: the same
-  float *scale, *power;  ///< [group][frequency][wave, filled up to eights]: the same
+  Group* group;          ///< [kind][groups of frequencies]
+  Sums* sums;            ///< [groups of frequencies]
+  std::int32_t* place;   ///< [kind][all groups' waves]: see Group
+  std::int32_t* reach;   ///< [group][half waves across, less 1]: see Sums
+  float *scale, *power;  ///< [kind][group][frequency][wave, filled up to eights]: see Group
   float* bump;           ///< [kBump + 1][8]
 };
 
@@ -322,7 +362,8 @@ MicBand::Tables MicBand::lay_out(Taker& taker, const Shape& s) noexcept {
   sound_ = taker.take<float>(2 * static_cast<std::size_t>(s.frequencies) * patterns);
   time_ = taker.take<float>(static_cast<std::size_t>(s.out) * patterns);
   Tables t;
-  t.group = taker.take<Group>(choices);
+  t.group = taker.take<Group>(kKinds * choices);
+  t.sums = taker.take<Sums>(choices);
   t.place = taker.take<std::int32_t>(s.waves);
   t.reach = taker.take<std::int32_t>(choices * across);
   t.scale = taker.take<float>(s.numbers), t.power = taker.take<float>(s.numbers);
@@ -333,22 +374,24 @@ MicBand::Tables MicBand::lay_out(Taker& taker, const Shape& s) noexcept {
 }
 
 /// lay_out() with a taker that takes nothing.
-std::size_t MicBand::required_bytes(const ModeTable& file, int number) noexcept {
+std::size_t MicBand::required_bytes(const ModeTable& file, int number, MicPulls pulls) noexcept {
   Taker count;
-  MicBand().lay_out(count, Shape(Arrays(file, number), number));
+  MicBand().lay_out(count, Shape(Arrays(file, number, pulls), number));
   return count.bytes();
 }
 
-/// The patterns are a multiple of sixteen (missing()), so this is even. 0 for a file without the band.
-int MicBand::groups(const ModeTable& file, int number) noexcept {
-  const TableArray patterns = array_of(file, number, "patterns");
+/// The patterns are a multiple of sixteen (missing()), so this is even. 0 for a file without the band, or
+/// without this kind.
+int MicBand::groups(const ModeTable& file, int number, bool along) noexcept {
+  const TableArray patterns = array_of(file, number, kNames[along ? 1 : 0].patterns);
   return patterns.first == nullptr ? 0 : static_cast<int>(patterns.number(0)) / 8;
 }
 
 /// The lengths first, because the transforms' depend on them; then the memory; then what the tables hold.
-Status MicBand::init(Arena& arena, const ModeTable& file, int number) noexcept {
-  if (number < 0 || number >= kBands || missing(file, number) != nullptr) return Status::invalid_argument;
-  const Arrays a(file, number);
+Status MicBand::init(Arena& arena, const ModeTable& file, int number, MicPulls pulls) noexcept {
+  if (number < 0 || number >= kBands || missing(file, number, pulls) != nullptr)
+    return Status::invalid_argument;
+  const Arrays a(file, number, pulls);
   const Shape s(a, number);
   take_sizes(a, s, number);
 
@@ -398,43 +441,56 @@ double MicBand::sharpness() const noexcept {
   return kPi * taps_ * (1.0 - 0.5 * frequencies_ / length_) * 0.97;
 }
 
-/// Group after group in the file's order. What a byte of B is worth takes in all that is known beforehand:
-/// the file's step, the area of a cell, the band's edges, and the bump's own spectrum, which is divided out.
+/// Kind after kind, and in each of them group after group in the file's order. What a byte of B is worth
+/// takes in all that is known beforehand: the file's step, the area of a cell, the band's edges, and the
+/// bump's own spectrum, which is divided out.
 void MicBand::take_groups(const Arrays& a, const Shape& s, const Tables& t) noexcept {
   const double edges[4] = {a.edge.number(0), a.edge.number(1), a.edge.number(2), a.edge.number(3)};
   const double cell_area = static_cast<double>(dx_) * static_cast<double>(dy_), beta = sharpness();
-  const std::byte* bytes = a.answer.first;
-  std::size_t wave = 0, entry = 0, filled = 0;  // counted over all groups: in the file, and in memory
-  for (int g = 0; g < s.choices; ++g) {
-    Group& group = t.group[g];
-    group.waves = static_cast<int>(a.waves.number(static_cast<std::size_t>(g)));
-    group.place = t.place + wave;
-    std::int32_t* const its_reach = t.reach + static_cast<std::ptrdiff_t>(g) * most_j_;
-    group.reach = its_reach;
-    for (int n = 0; n < group.waves; ++n, ++wave) {
-      const int i = a.wave.byte(2 * wave), j = a.wave.byte(2 * wave + 1);
-      t.place[wave] = (j - 1) * (most_i_ + 1) + i;
-      its_reach[j - 1] = std::max(its_reach[j - 1], i);
-      group.across = std::max(group.across, j);
-    }
-    group.answer = bytes;
-    group.scale = t.scale + filled, group.power = t.power + filled;
-    for (int f = g * kGroup; f < g * kGroup + s.frequencies_of(g); ++f) {
-      const double hz = frequency_hz(f);
-      const double fade = fade_in(hz, edges[0], edges[1]) * (1.0 - fade_in(hz, edges[2], edges[3]));
-      const double turns = static_cast<double>(first_ + f - middle_) / length_;
-      const double worth = cell_area * fade / bump_spectrum(turns, taps_, beta);
-      for (std::size_t n = 0; n < static_cast<std::size_t>(group.waves); ++n, ++entry) {
-        t.scale[filled + n] =
-            static_cast<float>(a.step.number(entry / a.step.cols, entry % a.step.cols) * worth);
-        t.power[filled + n] = static_cast<float>(a.power.number(entry / a.power.cols, entry % a.power.cols));
+  for (int g = 0; g < s.choices; ++g) t.sums[g].reach = t.reach + static_cast<std::ptrdiff_t>(g) * most_j_;
+  std::size_t before = 0, filled = 0;  // waves of the kind before this one; numbers of all groups before
+  int first = 0;                       // groups of eight patterns of the kind before
+  for (int k = 0; k < a.kinds; ++k) {
+    const Arrays::Its& its = a.its[k];
+    Group* const groups = t.group + static_cast<std::ptrdiff_t>(k) * s.choices;
+    Kind& kind = kind_[k];
+    kind.group = groups, kind.first = first, kind.groups = static_cast<int>(its.patterns.number(0)) / 8;
+    first += kind.groups;
+    const std::byte* bytes = its.answer.first;
+    std::size_t wave = 0, entry = 0;  // counted over this kind's groups, as the file has them
+    for (int g = 0; g < s.choices; ++g) {
+      Group& group = groups[g];
+      Sums& sums = t.sums[g];
+      std::int32_t* const reach = t.reach + static_cast<std::ptrdiff_t>(g) * most_j_;
+      group.waves = static_cast<int>(its.waves.number(static_cast<std::size_t>(g)));
+      group.place = t.place + before + wave;
+      for (int n = 0; n < group.waves; ++n, ++wave) {
+        const int i = its.wave.byte(2 * wave), j = its.wave.byte(2 * wave + 1);
+        t.place[before + wave] = (j - 1) * (most_i_ + 1) + i;
+        reach[j - 1] = std::max(reach[j - 1], i);
+        sums.across = std::max(sums.across, j);
       }
-      filled += static_cast<std::size_t>((group.waves + 7) / 8 * 8);
-      bytes +=
-          static_cast<std::size_t>(groups_ / 2) * static_cast<std::size_t>(group.waves) * Tiles8::kColumn;
+      group.answer = bytes;
+      group.scale = t.scale + filled, group.power = t.power + filled;
+      for (int f = g * kGroup; f < g * kGroup + s.frequencies_of(g); ++f) {
+        const double hz = frequency_hz(f);
+        const double fade = fade_in(hz, edges[0], edges[1]) * (1.0 - fade_in(hz, edges[2], edges[3]));
+        const double turns = static_cast<double>(first_ + f - middle_) / length_;
+        const double worth = cell_area * fade / bump_spectrum(turns, taps_, beta);
+        for (std::size_t n = 0; n < static_cast<std::size_t>(group.waves); ++n, ++entry) {
+          t.scale[filled + n] =
+              static_cast<float>(its.step.number(entry / its.step.cols, entry % its.step.cols) * worth);
+          t.power[filled + n] =
+              static_cast<float>(its.power.number(entry / its.power.cols, entry % its.power.cols));
+        }
+        filled += static_cast<std::size_t>((group.waves + 7) / 8 * 8);
+        bytes += static_cast<std::size_t>(kind.groups / 2) * static_cast<std::size_t>(group.waves) *
+                 Tiles8::kColumn;
+      }
     }
+    before += wave;
   }
-  group_ = t.group;
+  sums_ = t.sums;
 }
 
 /// Row i is the bump whose first number lies i / kBump of a step behind its left end.
@@ -470,7 +526,7 @@ void MicBand::gather(int piece, const MicWays& ways, const MicShot& shot, int cu
   for (int r = 0; r < kTogether; ++r)
     row_of_cells(kTogether * piece + r, ways, shot, curves, s, s.lines + r * lines);
   for (int b = 0; b < answers(); ++b) {
-    const int across = group_[b * kTogether * every_ / kGroup].across;
+    const int across = sums_[b * kTogether * every_ / kGroup].across;
     for (int r = 0; r < kTogether; ++r)
       across_.run(s.lines + r * lines + b * a_line, s.sums + r * sums, across, s.work);
     // The four rows' sums side by side, where answer() reads a whole line of rows.
@@ -652,17 +708,24 @@ void MicBand::to_frequencies(const float* const (&from)[2], int cell, float* re,
 // Four frequencies: the sums along the board, and what the patterns make of its waves
 // ===========================================================================================================
 
-/// The other half of step 3, along the board, and step 4.
+/// The other half of step 3, along the board: for each number of half waves across, the sums that some wave
+/// needs, so F_n for all waves of both kinds. Then step 4 for each kind.
 void MicBand::answer(int piece, std::byte* scratch) noexcept {
   Answer s(*this, scratch);
-  const Group& g = group_[piece * kTogether * every_ / kGroup];
-  // 1. For each number of half waves across, the sums along the board: F_n for all waves.
+  const Sums& sums = sums_[piece * kTogether * every_ / kGroup];
   const float* rows = rows_ + static_cast<std::ptrdiff_t>(piece) * most_j_ * nx_ * 8;
-  for (int j = 0; j < g.across; ++j)
-    if (g.reach[j] > 0)
+  for (int j = 0; j < sums.across; ++j)
+    if (sums.reach[j] > 0)
       along_.run(rows + static_cast<std::ptrdiff_t>(j) * nx_ * 8,
-                 s.waves + static_cast<std::ptrdiff_t>(j) * (most_i_ + 1) * 8, g.reach[j], s.work);
-  // 2. The group's waves in the file's order, each frequency by itself.
+                 s.waves + static_cast<std::ptrdiff_t>(j) * (most_i_ + 1) * 8, sums.reach[j], s.work);
+  for (const Kind& kind : kind_)
+    if (kind.groups > 0) sum_over_waves(kind, piece, s);
+}
+
+/// The kind's waves are picked from the sums first, because the file's answers stand in their order.
+void MicBand::sum_over_waves(const Kind& kind, int piece, Answer& s) noexcept {
+  const Group& g = kind.group[piece * kTogether * every_ / kGroup];
+  // 1. Its waves in the file's order, each frequency by itself.
   for (int n = 0; n < g.waves; n += 8) {
     Eight x[8];
     for (int i = 0; i < 8; ++i)
@@ -671,8 +734,8 @@ void MicBand::answer(int piece, std::byte* scratch) noexcept {
     rows_to_columns(x);
     for (int f = 0; f < kTogether; ++f) x[2 * f].store(s.re[f] + n), x[2 * f + 1].store(s.im[f] + n);
   }
-  // 3. The sum over those waves that count here.
-  const int tiles = groups_ / 2;
+  // 2. The sum over those waves that count here.
+  const int tiles = kind.groups / 2;
   const std::ptrdiff_t filled = (g.waves + 7) / 8 * 8;
   for (int f = 0; f < kTogether && kTogether * piece + f < used_; ++f) {
     const int k = kTogether * piece + f, m = k * every_ % kGroup;  // its number in the group
@@ -682,7 +745,7 @@ void MicBand::answer(int piece, std::byte* scratch) noexcept {
     const Tiles8 its{g.answer + static_cast<std::size_t>(m) * static_cast<std::size_t>(tiles) *
                                     static_cast<std::size_t>(g.waves) * Tiles8::kColumn,
                      tiles, g.waves};
-    float* const to = sound_ + 2 * static_cast<std::ptrdiff_t>(k) * groups_ * 8;
+    float* const to = sound_ + (2 * static_cast<std::ptrdiff_t>(k) * groups_ + kind.first) * 8;
     multiply(its, chosen, to, to + static_cast<std::ptrdiff_t>(groups_) * 8);
   }
 }

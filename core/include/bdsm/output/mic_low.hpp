@@ -9,8 +9,9 @@
 //            on how the pieces of the work are shared between threads or in which order each phase's are
 //            done. The pieces neither allocate nor lock nor call the system.
 // ENFORCED:  test: test_mic_low.cpp's "a mode rings as its equation says", "a source is a dipole and its
-//            mirror image", "a grid without modes", "the grid's own modes, and two curves" and "pieces of a
-//            grid in any order".
+//            mirror image", "a grid without modes", "the grid's own modes, and two curves", "pieces of a
+//            grid in any order", "two kinds of patterns on a grid" (each sounds as if it were alone) and
+//            "patterns along the strings that do not fit are refused".
 // SEE:       ADR-0007 3.2, 13.3 and its derivations (the elements, and why the solution serves every place);
 //            mic_band.hpp (the frequencies above); mic_kernels.hpp (the products);
 //            tools/bdsmtools/mics/air.py (who makes the file, and what its numbers mean).
@@ -80,6 +81,12 @@
 //
 // Back to 48 kHz: sixteen samples of the slow rate make one, weighted by a sinc under a window.
 //
+// Two kinds of patterns. For the pulls along the strings (mic_pulls.hpp) the bridges have patterns of their
+// own. The sources and the stepped modes are the same for both kinds, for the air does not ask what moves
+// the board. Only g and `rest` say how a kind of pulls does it, so a file that has these patterns has both
+// once more for them. The high grid steps no modes: there the channels are what its own patterns need and no
+// more, and the patterns along the strings have channels of their own.
+//
 // Pieces: hear() takes eight frequencies, ring() eight modes or eight patterns, join() a stretch of time. The
 // pieces of each phase depend on nothing but the phase before and write to places of their own.
 //
@@ -93,6 +100,7 @@
 #include "bdsm/config.hpp"
 #include "bdsm/output/mic_band.hpp"
 #include "bdsm/output/mic_kernels.hpp"
+#include "bdsm/output/mic_pulls.hpp"
 #include "bdsm/output/real_fft.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/tables/mode_table.hpp"
@@ -105,15 +113,22 @@ struct MicModes {
   TableArray decay;    ///< [modes] sigma [1/s]
   TableArray angular;  ///< [modes] w_d, the damped angular frequency [rad/s]
   TableArray pattern;  ///< [modes][low patterns] g: how far a unit of the mode moves each pattern
+  TableArray along;    ///< [modes][low patterns] the same for the patterns along the strings
+  bool both;           ///< whether these are asked for
 
-  /// The board's modes.
-  explicit MicModes(const ModeTable& board) noexcept;
+  /// The board's modes, and how they move the patterns for `pulls`.
+  explicit MicModes(const ModeTable& board, MicPulls pulls = MicPulls::two) noexcept;
   /// The name of the first array that is missing or does not fit the others; null if there is none.
   [[nodiscard]] const char* missing() const noexcept;
   /// How many modes there are.
   [[nodiscard]] int modes() const noexcept { return static_cast<int>(decay.rows); }
-  /// How many patterns they move, in groups of eight.
-  [[nodiscard]] int groups() const noexcept { return static_cast<int>(pattern.cols / 8); }
+  /// How many patterns they move, in groups of eight: first those for the pulls up and down and across, so
+  /// many, and behind them those for the pulls along the strings.
+  [[nodiscard]] int groups() const noexcept {
+    return others() + (both ? static_cast<int>(along.cols / 8) : 0);
+  }
+  /// How many of these groups are the first.
+  [[nodiscard]] int others() const noexcept { return static_cast<int>(pattern.cols / 8); }
   /// The angular frequency of mode m without its loss [rad/s], by which the modes are in order. The damped
   /// one need not rise: where the air takes most of a mode's energy it is a few percent lower.
   [[nodiscard]] double undamped(int m) const noexcept {
@@ -159,8 +174,10 @@ class MicLow {
   [[nodiscard]] int frequencies() const noexcept { return frequencies_; }
   /// Frequency i [Hz].
   [[nodiscard]] double frequency_hz(int i) const noexcept { return at_[i].number * step_hz_; }
-  /// The patterns that it answers for, in groups of eight.
+  /// The patterns that it answers for, in groups of eight, of both kinds.
   [[nodiscard]] int groups() const noexcept { return groups_; }
+  /// How many of these groups are for the pulls up and down and across.
+  [[nodiscard]] int others() const noexcept { return others_; }
 
   // -- For each place ---------------------------------------------------------------------------------------
 
@@ -184,9 +201,10 @@ class MicLow {
 
   // -- The result -------------------------------------------------------------------------------------------
 
-  /// Adds sample t of the responses at kMicRate, for one newton during one sample [Pa]: to[group][8]. t
-  /// counts from the first sound; it is kEarliest or more, and less than init()'s `samples`.
-  void add(int t, float* to) const noexcept;
+  /// Adds sample t of the responses at kMicRate, for one newton during one sample [Pa]: to[group][8] for the
+  /// pulls up and down and across, along[group][8] for those along the strings, which may be null if there
+  /// are none. t counts from the first sound; it is kEarliest or more, and less than init()'s `samples`.
+  void add(int t, float* to, float* along = nullptr) const noexcept;
   /// Adds what each stepped mode rings with once nothing drives it any more: A in A e^(s t) + its conjugate,
   /// t in seconds from the first sound, for one newton during one sample at kMicRate. a [all modes of the
   /// board].
@@ -202,6 +220,8 @@ class MicLow {
     Blocks16 strength;              ///< [channels][sources]
     Blocks16 drive;                 ///< [stepped modes][channels]: V
     Blocks16 rest;                  ///< [patterns][channels]
+    Blocks16 along_strength;        ///< the strengths for the patterns along the strings; empty: the same
+    Blocks16 along_rest;            ///< [patterns along the strings][their channels]
     float share = 0.0F;             ///< of the sum of all grids and bands
   };
   /// The grid's arrays in the file, and how many there are of everything.
@@ -217,6 +237,8 @@ class MicLow {
   void take_modes(const MicModes& modes, const Tables& t) noexcept;
   /// Its third: where each frequency's numbers lie in the file, and what each mode makes of its drive there.
   void take_frequencies(const ModeTable& air, const Arrays& a, const Shape& s, const Tables& t) noexcept;
+  /// The same for what only the patterns along the strings need.
+  void take_along(const Arrays& a, const Shape& s, const ModeTable& air, const Tables& t) noexcept;
   /// Its fourth: the weights that bring the slow samples to kMicRate.
   void take_weights(const Tables& t) noexcept;
 
@@ -246,11 +268,12 @@ class MicLow {
   int first_ = 0;                               ///< the first of the board's modes that is stepped here
   int modes_ = 0;                               ///< how many of them
   int mode_groups_ = 0;                         ///< the same in groups of eight
-  int groups_ = 0;                              ///< patterns in groups of eight
+  int groups_ = 0;                              ///< patterns of both kinds in groups of eight
+  int others_ = 0;                              ///< how many of these are for the pulls up, down and across
   const std::complex<double>* pole_ = nullptr;  ///< [mode of the grid]: s
   const float* again_ = nullptr;                ///< [group of modes]{8 of a1, 8 of a2}
   const float* answer_ = nullptr;  ///< [frequency][group of modes]{8 real, 8 imaginary}: share x R D
-  const float* moves_ = nullptr;   ///< [mode of the grid][pattern]: g
+  const float* moves_ = nullptr;   ///< [mode of the grid][pattern of either kind]: g
 
   // Back to kMicRate:
   RealFft<float> to_t_;             ///< of size_ samples

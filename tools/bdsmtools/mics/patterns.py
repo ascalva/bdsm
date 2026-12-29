@@ -4,7 +4,8 @@
 # INVARIANT: over the strings' ends the patterns are orthonormal. A pattern moves the points of one
 #            run only (one bridge in one direction) and is exactly zero at all others. Up to each
 #            edge of EDGES_HZ the patterns that upto() names leave out no more of the modes there
-#            than MISS_DB says, of what the points can show at all.
+#            than MISS_DB says, of what the points can show at all (along the strings:
+#            ALONG_MISS_DB).
 # ENFORCED:  test: tests/python/test_mics_patterns.py.
 # SEE:       ADR-0007 13 (why patterns, and what it saves); fem's live board table (where the points
 #            come from); core's output/mic_filters.hpp (which gathers the forces onto the patterns);
@@ -55,6 +56,30 @@ is.
 
 Why their number is filled up. The engine multiplies 16 patterns at a time. A pattern of zeros that
 fills up the last sixteen costs nothing to add here and spares it a special case.
+
+Along the strings
+-----------------
+A string that is struck hard gets longer and shorter, and so it pulls its bridge along itself too.
+The small live board does not know that pull, but the full one does, and its microphones have to
+hear it. These are 236 forces more, and they have patterns of their own, found in the same way (the
+second call of find(), with Points.along() and ALONG_MISS_DB). A pattern of the pulls along does not
+mix with the others, so whoever has no such forces leaves these patterns out and changes nothing.
+
+Where they act: at the places of the pulls up and down, with the same weights. What a set of places
+can show depends on how finely the bridges bend and tip, and that is the same for all directions.
+For the Steinway B's board these places lose as little of the sound of a pull along as of one up or
+across: 41 dB below it up to 3 kHz, 36 at 4, 31 at 6. A set of 24 places, which is enough for what
+the strings feel, would miss it by 15 dB at 1.5 kHz and by 6 at 4 (29 December 2026).
+
+How much these patterns may leave out. At one newton a pull along is heard more softly than a pull
+up: by some 28 dB below 300 Hz, by 8 to 17 up to 1 kHz, and by 2 to 8 above. So ALONG_MISS_DB is
+looser than MISS_DB, by 20 dB at the lowest pitches and by 8 to 15 above, and 48 patterns do instead
+of 80. What they leave out, beside the sound of an equal pull up and beside what the others leave
+out of that one [dB]:
+
+    up to         300 Hz    1 kHz    2.1    3.0    4.7    7    9    14
+    a pull along     -47      -42    -35    -32    -30  -26  -26   -16
+    a pull up        -47      -43    -42    -40    -35  -31  -28   -17
 """
 
 from __future__ import annotations
@@ -72,6 +97,7 @@ from bdsmtools.mics.shapes import MicsError
 # (ADR-0007 13).
 EDGES_HZ = (0, 300, 600, 1000, 1500, 2100, 3000, 4200, 6000, 8200, 10000, 12000, 14000)
 MISS_DB = (-40, -40, -40, -40, -40, -40, -36, -32, -28, -24, -18, -18)
+ALONG_MISS_DB = (-20, -25, -28, -28, -28, -28, -27, -24, -20, -10, -5, -3)  # along the strings
 
 _NOTHING = 1e-6  # a direction that the points show so much weaker than the strongest is rounding
 
@@ -111,6 +137,27 @@ class Points:
             points = np.arange(low, high)
             out.append((np.flatnonzero(np.abs(self.read[:, points]).sum(axis=1) > 0.0), points))
         return out
+
+    def along(self) -> Points:
+        """The points of the pulls along the strings: those of the pulls up and down once more, at
+        the same places and with the same weights (overview). Its rows are the S strings."""
+        strings = len(self.four) // 2
+        first, read, arc = [0], [], []
+        number = np.zeros(len(self.arc_m), dtype=int)  # of each point among the new ones
+        for ends, points in self.runs():
+            if ends[0] >= strings:  # a run of the pulls across
+                continue
+            number[points] = first[-1] + np.arange(len(points))
+            first.append(first[-1] + len(points))
+            read.append(self.read[:strings, points])
+            arc.append(self.arc_m[points])
+        return Points(
+            np.hstack(read),
+            np.concatenate(arc),
+            np.array(first),
+            number[self.four[:strings]],
+            self.share[:strings],
+        )
 
 
 @dataclass(frozen=True)
@@ -154,15 +201,15 @@ def _new_in(motion: np.ndarray, found: np.ndarray, miss_db: float) -> tuple[np.n
 
 
 def _of_one_run(
-    read: np.ndarray, motion: np.ndarray, freq_hz: np.ndarray
+    read: np.ndarray, motion: np.ndarray, freq_hz: np.ndarray, miss_db: tuple[float, ...]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One run's patterns as orthonormal columns over its strings' ends, the band that asked for
-    each, and how strong it is there."""
+    each, and how strong it is there. miss_db: what each band may leave out."""
     can = _directions(read)
     found, band, strength = np.zeros((len(read), 0)), [], []
     for b, (low, high) in enumerate(pairwise(EDGES_HZ)):
         here = motion[:, (freq_hz >= low) & (freq_hz < high)]
-        new, how = _new_in(can @ (can.T @ here), found, MISS_DB[b])
+        new, how = _new_in(can @ (can.T @ here), found, miss_db[b])
         room = can.shape[1] - found.shape[1]  # after so many there is nothing left to find
         new, how = new[:, :room], how[:room]
         # Once more orthonormal, because each step leaves a little rounding. Either sign of a
@@ -174,17 +221,23 @@ def _of_one_run(
     return found, np.array(band, dtype=int), np.array(strength)
 
 
-def find(points: Points, strings: np.ndarray, freq_hz: np.ndarray) -> Patterns:
+def find(
+    points: Points,
+    strings: np.ndarray,
+    freq_hz: np.ndarray,
+    miss_db: tuple[float, ...] = MISS_DB,
+) -> Patterns:
     """The patterns of a board (overview).
 
-    strings: how far each mode moves the strings' ends (2 S, M), as Shapes has it. Raises MicsError
-    if there are no modes to find any in."""
+    strings: how far each mode moves the strings' ends, a row for each row of points.read: (2 S, M)
+    as Shapes has it, or (S, M) along the strings. miss_db: what each band of EDGES_HZ may leave
+    out. Raises MicsError if there are no modes to find any in."""
     if len(strings) != len(points.read):
         raise MicsError(f"{len(strings)} strings' ends in the shapes, {len(points.read)} on points")
     weight, motion, band, strength = [], [], [], []
     for ends, of_run in points.runs():
         read = points.read[np.ix_(ends, of_run)]
-        columns, b, how = _of_one_run(read, strings[ends], freq_hz)
+        columns, b, how = _of_one_run(read, strings[ends], freq_hz, miss_db)
         # The same motion in terms of the points: read x here = columns. Written into the run's own
         # rows, so that everything else is exactly zero.
         here = np.zeros((points.read.shape[1], len(b)))

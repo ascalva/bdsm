@@ -67,8 +67,9 @@ def strings_on(bridge: int) -> tuple[np.ndarray, np.ndarray]:
     return x0 + (x1 - x0) * along, y0 + (y1 - y0) * along
 
 
-def board(outline: bool = False) -> Shapes:
-    """The board's modes with their shapes, of 1 kg each; with OUTLINE or without."""
+def board(outline: bool = False, along: bool = False) -> Shapes:
+    """The board's modes with their shapes, of 1 kg each; with OUTLINE or without, and with the
+    motion of the strings' ends along the strings or without."""
     i, j = np.meshgrid(np.arange(1, 25), np.arange(1, 17), indexing="ij")
     half_waves = np.stack([i.ravel(), j.ravel()], axis=1)
     freq = STIFF * ((half_waves / np.array(SIDES)) ** 2).sum(axis=1)
@@ -78,8 +79,10 @@ def board(outline: bool = False) -> Shapes:
     amount = 2.0 / math.sqrt(MASS_KG) * _mixed(len(freq), np.random.default_rng(1))
     x, y = (np.concatenate(c) for c in zip(strings_on(0), strings_on(1), strict=True))
     up_and_down = sines(half_waves, x, y) @ amount
-    # Across the strings the top of a bridge moves as the board under it tips: by its height, 2 cm.
+    # Across the strings and along them the top of a bridge moves as the board under it tips: by its
+    # height, 2 cm.
     tip = 0.02 * (sines(half_waves, x, y + 1e-4) - sines(half_waves, x, y - 1e-4)) / 2e-4
+    nod = 0.02 * (sines(half_waves, x + 1e-4, y) - sines(half_waves, x - 1e-4, y)) / 2e-4
     return Shapes(
         freq_hz=freq,
         decay_per_s=0.01 * 2.0 * math.pi * freq,
@@ -88,6 +91,7 @@ def board(outline: bool = False) -> Shapes:
         air_density_kg_m3=1.204,
         about=dict(RECIPE),
         outline_m=OUTLINE if outline else None,
+        along=nod @ amount if along else None,
     )
 
 
@@ -168,10 +172,16 @@ def packed(raw: np.ndarray, kind: str, steps: np.ndarray, together: int, columns
     return out
 
 
-def band_answer(a: dict[str, np.ndarray], number: int):
+def of_third(a: dict[str, np.ndarray], group: str, third: str):
+    """Reads a band's or a grid's arrays by the last part of their names. third: "", or "along_" for
+    the patterns along the strings: what they have of their own, and the group's for all else."""
+    return lambda what: a.get(f"{group}.{third}{what}", a.get(f"{group}.{what}"))
+
+
+def band_answer(a: dict[str, np.ndarray], number: int, third: str = ""):
     """What a band says at each of its frequencies: (frequency [Hz], half-waves (N, 2), the answer
-    (patterns, N), the power (N))."""
-    get = lambda what: a[f"band{number}.{what}"]  # noqa: E731
+    (patterns, N), the power (N)). third: of_third()'s."""
+    get = of_third(a, f"band{number}", third)
     patterns, count = int(get("patterns")[0]), int(get("frequencies")[0])
     at_function = at_byte = at_step = 0
     out = []
@@ -193,13 +203,14 @@ def band_answer(a: dict[str, np.ndarray], number: int):
     return out
 
 
-def grid_answer(a: dict[str, np.ndarray], number: int):
+def grid_answer(a: dict[str, np.ndarray], number: int, third: str = ""):
     """What a grid says at each of its frequencies: a dictionary with freq, wave, share, source and
     the matrices strength (channels, sources), mode (stepped modes, channels) and rest (patterns,
     channels), without the zeros that fill the last blocks. A grid that steps no modes has no
-    matrix of them in the file."""
-    get = lambda what: a[f"air{number}.{what}"]  # noqa: E731
-    stepped, patterns = int(get("modes")[1]), a["mode.pattern"].shape[1]
+    matrix of them in the file. third: of_third()'s."""
+    get = of_third(a, f"air{number}", third)
+    stepped = int(get("modes")[1])
+    patterns = a["mode.along" if third else "mode.pattern"].shape[1]
     byte, step = dict.fromkeys(("strength", "rest") + (("mode",) if stepped else ()), 0), {}
     step |= byte
     out = []
