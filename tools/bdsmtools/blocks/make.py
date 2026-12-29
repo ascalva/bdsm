@@ -129,6 +129,7 @@ def make(
     points does not suit the engine, if the table does not go up far enough for the rate, or if its
     strings are not the piano's."""
     spec = spec or Spec()
+    spec.check()
     _points_suit(spec)
     note, bridge, arc_m = (whole[f"string.{x}"] for x in ("note", "bridge", "arc_m"))
     draft = make_draft(stepped_board(whole, rate_hz, spec.axes), note, bridge, arc_m, spec)

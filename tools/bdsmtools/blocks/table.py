@@ -98,7 +98,8 @@ played as it stands.
                                         lag below lag: modes, spring and resistances together
     point.rest             P x P        the points' place under steady forces [m/N]
     point.swing            P x P        their speed at a block's start under swinging ones
-    point.resistance       P x P        what of these is the resistance of the modes and the spring
+    point.resistance       P x P        what of these is resistance: that of the modes and the
+                                        spring, and what each point along the strings has of its own
                                         [m/(N s)]; for the proof
 
 What is not in it

@@ -1,8 +1,9 @@
 #pragma once
 // -- Tests / small block board: a soundboard of four keys, as files -----------------------------------------
-// OBJECT:    the three files small_board*.bdsmt of tests/cpp/data, read into memory: the whole table of a
+// OBJECT:    the files small_board*.bdsmt of tests/cpp/data, read into memory: the whole table of a
 //            soundboard with four keys, and what the Python tool makes of it for blocks of 32 samples at 48
-//            and at 44.1 kHz; and a wider board, three of the small ones that the same strings join.
+//            and at 44.1 kHz; both once more with rows along the strings, at 48 kHz; and a wider board, three
+//            of the small ones that the same strings join.
 // INVARIANT: the bytes are the files'; a file that is not there or empty stops the test that asks for it.
 // ENFORCED:  by construction. That the files are what the tool makes today: tests/python/test_blocks.py's
 //            test_the_cores_small_board.
@@ -13,11 +14,14 @@
 // modes from 40 to 850 Hz and seven from 21.0 to 21.6 kHz, which are too high for 44.1 kHz: there a spring
 // stands for them.
 //
-// It has eight points only, and all rows read the same ones. Whoever plays a board has more to do: points
-// that some rows read and others do not, bands beside bands. So there is a wide one, made here: three small
-// boards side by side, which know nothing of each other, with 24 points, and the same strings, whose rows now
-// read points here and there. It is a board like any other, for a row may read what it likes, as long as it
-// pushes by the same weights.
+// The board with rows along the strings has the same modes and strings, and a third row for each of these: 36
+// rows. Its sixteen points stand in three groups, six for up and down, six for across, four for along.
+//
+// The board has eight points only, and all rows read the same ones. Whoever plays a board has more to do:
+// points that some rows read and others do not, bands beside bands. So there is a wide one, made here: three
+// small boards side by side, which know nothing of each other, with 24 points, and the same strings, whose
+// rows now read points here and there. It is a board like any other, for a row may read what it likes, as
+// long as it pushes by the same weights.
 
 #include <cstddef>
 #include <cstring>
@@ -46,16 +50,18 @@ inline std::vector<std::byte> data_file(const std::string& name) {
   return out;
 }
 
-/// The small board's block table for one of its two sample rates, opened. It stays where it is: the views
-/// point into its own bytes.
+/// The small board's block table for one of its two sample rates, or the one with rows along the strings,
+/// opened. It stays where it is: the views point into its own bytes.
 struct SmallBlockBoard {
   std::vector<std::byte> file;  ///< the file
   bdsm::ModeTable table;        ///< its arrays
   bdsm::LoopTable loop;         ///< and what they are for
 
-  /// The table for this rate, 48000 or 44100 [Hz].
-  explicit SmallBlockBoard(int rate_hz)
-      : file(data_file(rate_hz == 48000 ? "small_board_blocks_48k.bdsmt" : "small_board_blocks_44k.bdsmt")) {
+  /// The table for this rate, 48000 or 44100 [Hz]; along: with rows along the strings, for 48000 only.
+  explicit SmallBlockBoard(int rate_hz, bool along = false)
+      : file(data_file(along              ? "small_board_along_blocks_48k.bdsmt"
+                       : rate_hz == 48000 ? "small_board_blocks_48k.bdsmt"
+                                          : "small_board_blocks_44k.bdsmt")) {
     REQUIRE(table.open(file) == bdsm::Status::ok);
     REQUIRE(loop.open(table) == bdsm::Status::ok);
   }
