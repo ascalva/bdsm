@@ -192,6 +192,74 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### What the full piano's threads needed (ADR-0021, step 3) — PR #149
+
+A block of the full piano is a chain of eleven lists of units, and every list needs all of the one before it (`rt/list_job.hpp`). Playing it on six real-time
+threads has shown three things that cost time. **Nothing sounds different,** and the pianos of the plug-in use no such lists.
+
+- *Two ends.* A Mac with many fast cores has them in two groups with a cache each (M2 Pro: 16 MB), and a grand reads 14.8 MB of its soundboard's tables in
+  every block. The threads on one group now take a list's units from its beginning, those on the other from its end (`pools/core_group.hpp` says where a
+  thread is), so either cache needs only its half. The first unit, the dearest, goes to whoever comes first.
+- *Patience.* Workers that wait in vain park until the next buffer, one after the other: the first after half a millisecond, each further one after twice as
+  long as the one before it. A thread that has lost its core in the middle of a unit then gets one back. One wake and one park a block, as ADR-0003 has it. In
+  a model of the six threads with 28 lost cores of 0.4 to 3 ms, 4 buffers of 128 samples are late if nobody goes, 9 if all go at once, none this way (5 if a
+  free core does not bring the thread back); on this Mac it is too rare to measure.
+- *Seeing in.* With buffers of 32 or 64 samples a call finds its sound ready, and it closed the pool's block before one worker was awake. Now it can do units
+  until they have come (the full player, which comes next, does), but for a tenth of a millisecond at most if there are none.
+
+**Benchmarks,** with the whole piano, which comes next: six real-time threads, four microphones, the Steinway B, 48 kHz, an M2 Pro; microseconds a sample, of
+20.83. Two ends at 128, medians before and after: Ocean 6.4 and 5.5, the pedal halfway 8.1 and 7.0, fluttering 7.8 and 6.6, clusters 7.0 and 6.0; the longest
+buffer of 40,000 was 10.0 and is 8.7. Seeing in at 32 on a busy Mac, late buffers of 12,000: 744 and none with the pedal halfway, 188 and none with clusters.
+
+**GitHub's runs of 29 December** have shown two things besides. Two jobs met their time limits on slow runners: the three Python jobs may take 30 minutes now
+instead of 20, `build-test` 120 instead of 90. The compiler's caches threw out during a build what the same build still needed (500 MB, where a whole build
+fills 600 to 850): they may hold 1 GB now, and only `main`'s runs save theirs. And a Mac there took the audio thread's core away for more than a tenth of a
+second in the middle of a job; the pool's workers gave their real-time class up, as they should, and a test waited for them in vain. Three tests make such an
+instance again now. Shown by an audio thread that stands still in the middle of a job: the old test gives GitHub's picture to the number, no worker in 46 of
+48 blocks; the new one ends after two and judges the next instance.
+
+**Tests:** `test_list_job` (1,173,269 assertions), `test_block_pool` (217,362), `test_realtime_pool` (some 66,000), `test_pool_platform` (441); eleven
+deliberate faults in these rules, each caught, two of them kept as the mutants W18 and W19. The whole suites on an M2 Pro: ctest 1,748 of 1,749 (one is for
+debug builds only), pytest 1,719 passed, 5 skipped.
+
+### The strings, felts and hammers of the full soundboard, in blocks of 32 (ADR-0021, step 2) — PR #146
+
+With the closed loop (PR #143, further down) the soundboard meets all 236 strings once in a block of 32 samples. This is the strings' side of it: what they
+pull with if the bridge keeps its speed, what they answer to its moves, and the hammers and dampers on them. **Nothing in the piano uses it yet;** the piano
+itself follows.
+
+**What** (`core/include/bdsm/`):
+- *`junctions/loop_string.hpp`*: `LoopString`, a string while no hammer is near, up and across in one pass: free, under a damper that moves or rests, by its
+  own partials once its damper has rested for two blocks, or asleep. It changes from one to the other by itself, at the edges of blocks.
+- *`junctions/loop_key.hpp`*: `LoopKey`, a struck key: hammer, felts, its one to three strings and their damper, in small steps, up to four blows in a block
+  at their own samples.
+- *`junctions/loop_strings.hpp`*: `LoopStrings`, all of them. It says which of the board's two loops suits them, who has to be asked for more than its first
+  answer, and gives a block's work as units that any threads may do in any order, with the same bits.
+- *`assemblies/loop_sources.hpp`*: `LoopSources`, what all this is made from: a piano's description and its table of strings. Its test comes with the piano.
+
+**Who is asked.** The loop is closed with what each string says about itself. What it cannot say that way (a hammer's felt, which is not linear) it is asked
+for, with the block's moves in hand, and the loop is closed again. `Asks::struck`, the usual rule, asks the struck keys and nobody else: the forces on the
+bridges are then 102 to 144 dB below those of three looks at everybody, in nine playings on the Steinway's board of record. `Asks::all` is for renders.
+
+**What it costs** on one thread (M2 Pro, medians of five runs, other work beside; a sample lasts 20.8 us):
+
+| all 236 strings, both directions | us a sample |
+| --- | --- |
+| free, or their felts at rest | 7.9 |
+| every felt half down (each string goes through the block twice) | 28 |
+| the same, and everybody asked once more | 46 |
+| asleep | 0.8 |
+
+A struck key costs 6 to 13 us in a block of 667 us, for the 9 to 35 blocks in which its hammer is near.
+
+**How exact.** Beside strings, hammers and a small board that are solved together sample by sample, by an independent program in the tests: pulls within
+8.9e-14 and motion within 1.9e-14 of the largest; with hammers 7.5e-14, 5.8e-14 and 1.5e-13 (pulls, motion, hammers). Whatever the board answers, the strings
+never hold more than was put in.
+
+**Tests:** `test_loop_string` (39,466 assertions), `test_loop_key` (15,190), `test_loop_strings` (1,919), and more in `test_pair_damper` (21,019) and
+`test_own_partials` (13,061). They also pass without a fused multiply-add, in the float configuration and under the sanitizers. The whole suites on an M2 Pro:
+ctest 1,747 of 1,748 (one is for debug builds only), pytest 1,717 passed, 5 skipped. Playings on the real board of record come with the piano, the next part.
+
 ### The piano's memory stays in use while you rest, and an instrument may ask for six threads (ADR-0021, section 9; ADR-0003, notes in 5.5 and 5.8) — PR #145
 
 Two of the things that have to stand before the plug-in offers the full soundboard. No sample changes.
