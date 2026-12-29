@@ -192,33 +192,6 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The microphones learn the pull along the strings (ADR-0007, 13.11) — PR #152
-
-A string that is struck hard pulls its bridge along itself too, and the full piano is to have that pull with the metal of the bass (ADR-0009). It is heard
-through the microphones only, and their files knew up and down and across. Now the tool writes a third direction beside the two, and the core can read it.
-Nothing asks for it yet, so nothing sounds any different.
-
-**One pair of files for both boards.** What belongs to the new direction stands in arrays of its own. All others keep their bytes. The small live board asks for
-two directions and gets the same tables as before, bit for bit; the full piano will ask for three. The air around the piano serves as it was solved.
-
-**What came in.** `output/mic_pulls.hpp`: which pulls are wanted, and in which row the filters have the patterns of both kinds. `output/mic_points.hpp`: what a
-pull at each string's end does to them. The second kind in the bands, the grids, the tables and the builder. In the tool, `Points.along()`, the class `Along`
-and what belongs to them.
-
-**Tests with numbers.** The tool's bytes for a small made-up board, read back and held against the sum over all its modes: the grids 2.1e-4 off for the pulls
-along (1.8e-4 for the others), the bands 0.9, 2.5 and 3.0 percent (1.2, 2.3 and 2.9). In the core each kind of patterns sounds as if it were alone in the files,
-bit for bit: in the bands at rest and while the hand moves, in the grids with channels that both share and with channels of their own, and in whole tables for
-both forms of the case. What the Steinway B's 48 patterns leave out lies 19 to 31 dB below the sound of such a pull up to 9 kHz and 9 dB above that; a newton
-along a string is itself 8 to 30 dB softer than one down below 1 kHz, and 2 to 8 dB above. On this Mac all of ctest (1,781 of 1,782, one skipped that is for
-debug builds only) and pytest (1,728 passed, 5 skipped).
-
-**Benchmarks.** A new place's table on one core of the busy M2 Pro (load 7), from made-up files, before and after by turns, the fastest of five: for two
-directions 51.7 ms before and 51.6 after at rest, 37.9 and 37.2 while the hand moves; for three 56.4 and 41.1, about a tenth more. The filters' code is
-untouched. They will have a third more patterns to do when a piano asks for three directions; that is reckoned, not measured.
-
-**Open.** The two files of the Steinway B with the third direction, and their check against the exact sum, wait for room on this Mac's disk; then the concert
-grand's.
-
 ### The piano's memory stays in use while you rest, and an instrument may ask for six threads (ADR-0021, section 9; ADR-0003, notes in 5.5 and 5.8) — PR #145
 
 Two of the things that have to stand before the plug-in offers the full soundboard. No sample changes.
