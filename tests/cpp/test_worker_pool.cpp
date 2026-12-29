@@ -5,7 +5,7 @@
 //            the pool chosen at each prepare, its workers' class, and the participants block by block, with a
 //            stub piano or a holdable instrument as the engine; blocks that are late for good, instances
 //            that leave each other no pause, and a block that does not end; the prepare on a real-time
-//            thread; the test mode; the reports; and a random life.
+//            thread; the test mode; the keeper of the instrument's memory; the reports; and a random life.
 // INVARIANT: every wait for a thread is bounded; a case that needs real-time threads is skipped where the
 //            system gives none (Linux without a real-time limit); each case that runs a pool does so under
 //            the watchdog.
@@ -73,6 +73,7 @@
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/executor.hpp"
 #include "bdsm/rt/job.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 #if defined(__APPLE__)
 #include "bdsm/pools/membership.hpp"
 #endif
@@ -306,6 +307,37 @@ TEST_CASE("thread settings: the plan on each machine", "[worker_pool][settings]"
     ThreadSettings s;
     s.test = {Test::realtime, n};
     CHECK(plan_for(s, machine(2, 2, 2), false, 3).ahead == std::min(n - 1, 3));
+  }
+  // An instrument that goes best with more than one cluster has: "auto" follows it as far as there are cores,
+  // and what is left over goes to the second group; a count, "off" and the test mode are the user's word.
+  struct Best {
+    Topology m;
+    ThreadPreference threads;
+    int best, gets, ahead;
+  };
+  const Best more[] = {{machine(8, 4, 12), {Mode::automatic, 0}, 6, 6, 1},
+                       {machine(8, 4, 12), {Mode::automatic, 0}, 5, 5, 2},
+                       {machine(8, 4, 12), {Mode::automatic, 0}, 3, 4, 3},
+                       {machine(8, 4, 12), {Mode::automatic, 0}, 99, 7, 0},
+                       {machine(8, 4, 12), {Mode::automatic, 0}, -1, 4, 3},
+                       {machine(8, 4, 12), {Mode::count, 2}, 6, 2, 3},
+                       {machine(8, 4, 12), {Mode::count, 8}, 6, 7, 0},
+                       {machine(8, 4, 12), {Mode::off, 0}, 6, 1, 0},
+                       {machine(4, 4, 8), {Mode::automatic, 0}, 6, 3, 0},
+                       {machine(6, 6, 8), {Mode::automatic, 0}, 6, 5, 0},
+                       {machine(10, 5, 14), {Mode::automatic, 0}, 6, 6, 3},
+                       {machine(24, 6, 32), {Mode::automatic, 0}, 99, 8, 3}};
+  for (const Best& b : more) {
+    for (const bool offline : {false, true}) {
+      INFO(b.m.performance_cores << " cores, a count of " << b.threads.count << ", best with " << b.best);
+      ThreadSettings s;
+      s.threads = b.threads;
+      const PoolPlan p = plan_for(s, b.m, offline, 3, b.best);
+      CHECK((p.participants == b.gets && p.ahead == b.ahead));
+      CHECK(p.clusters == (b.gets > b.m.cluster_cores));
+      s.test = {Test::offline, 3};
+      CHECK(plan_for(s, b.m, offline, 0, b.best).participants == 3);
+    }
   }
   // Never more than the pools are built for, nor fewer than one, whatever the machine or the caller says.
   for (const bool offline : {false, true}) {
@@ -608,7 +640,7 @@ class Instance {
     const auto here = reinterpret_cast<const void*>(&in_this_binary);
     in_full = pool.prepare(
         PrepareInfo{fs, max_block, offline, here, "BDSM test", engine->threads_ahead(),
-                    engine->threads_needed()},
+                    engine->threads_needed(), engine->threads_best()},
         [this] {
           ++reads;
           return settings;
@@ -1722,10 +1754,63 @@ TEST_CASE("thread reports: a line is JSON whatever the format's name", "[worker_
   CHECK(line.back() == '\n');
 }
 
+// Claim: the pool's keeper keeps what it is given in place until it is given back, whatever the pool does in
+// the meantime, and the report says how much that is. Method: 64 KB, through a prepare, blocks and a release.
+TEST_CASE("worker pool: a keeper for the instrument's memory", "[worker_pool][report][tsan]") {
+  Instance<StubPiano> x;
+  x.settings = threads(2);
+  x.offline = true;  // a render's workers do as well
+  bdsmtest::Watchdog wd = watch("the keeper", x);
+  std::vector<std::byte> memory(64 * 1024);
+  bdsm::rt::KeptMemory kept;
+  const auto now = [&] { return x.pool.report().kept; };
+  CHECK((now().blocks == 0 && now().bytes == 0));
+  REQUIRE(kept.keep(&x.pool.memory_keeper(), memory.data(), memory.size()));
+  const auto as_given = [&] {
+    return now().blocks == 1 && now().bytes == memory.size() && now().refused == 0;
+  };
+  CHECK(as_given());
+  x.prepare(256);
+  x.blocks(3, 256);
+  CHECK(as_given());
+  CHECK(bdsm::plugin::json_line(x.pool.report())
+            .find("\"kept_bytes\": 65536, \"kept_blocks\": 1, \"keep_refused\": 0, \"page_rounds\": ") !=
+        std::string::npos);
+  x.pool.release();
+  CHECK(as_given());
+  kept.let_go();
+  CHECK((now().blocks == 0 && now().bytes == 0));
+}
+
+// Claim: while a host plays live the plug-in's own code is in the keeper's hands, all that a prepare reads of
+// it, once however often it prepares; not after the release, nor while the host renders to a file. Method:
+// this binary's code, on one thread, so that nothing here is real time.
+TEST_CASE("worker pool: the plug-in's code is kept as well", "[worker_pool][report]") {
+  bdsm::plugin::WorkerPool<bdsm::plugin::NoGroups> pool;
+  const void* const image = reinterpret_cast<const void*>(&in_this_binary);
+  const std::size_t bytes = bdsm::pools::touch_image_pages(image).bytes;
+  REQUIRE(bytes > 0);
+  const auto prepare = [&](bool offline) {
+    (void)pool.prepare(
+        {.sample_rate_hz = kFs, .max_block = 128, .offline = offline, .image = image},
+        [] { return threads(1); }, [](auto*, auto*) { return true; });
+  };
+  prepare(false);
+  CHECK(pool.report().kept.bytes == bytes);
+  prepare(false);
+  CHECK(pool.report().kept.bytes == bytes);
+  prepare(true);
+  CHECK((pool.report().kept.bytes == 0 && pool.report().kept.blocks == 0));
+  prepare(false);
+  CHECK(pool.report().kept.bytes == bytes);
+  pool.release();
+  CHECK((pool.report().kept.bytes == 0 && pool.report().kept.blocks == 0));
+}
+
 // Claim: the log hears of what changes a user's threads, in words that are true of the case: the plan, with
 // the reason for fewer threads than asked and the pool's kind; each rule that acted, what follows from it,
-// and under a test mode that nothing does; and nothing at all while only counts of blocks move. Method:
-// made-up reports, one after the other.
+// and under a test mode that nothing does; once, that not all of the memory is kept in place; and nothing at
+// all while only counts of blocks move. Method: made-up reports, one after the other.
 TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   using bdsm::plugin::news;
   const PoolReport none;
@@ -1805,6 +1890,13 @@ TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   c.turned = c.lowered = 0;
   c.stalls = 1;
   CHECK(news(b, c) == "waited too long for a worker: fewer threads for a while (1 so far)");
+  b = a;  // memory that nobody keeps: told once
+  b.kept.refused = 1;
+  CHECK(news(a, b) ==
+        "not all of its memory is kept in place: a first chord after a long rest may come late");
+  c = b;
+  c.kept.refused = 3;
+  CHECK(news(b, c).empty());
   // A test mode: its name and its own count, whatever became of it; nothing follows from a rule.
   PoolReport t;
   t.prepares = 1;
@@ -1854,7 +1946,9 @@ class HoldEngine final : public Engine {
   std::atomic<double> worker_s{20e-6};  ///< and on a worker
   std::atomic<bool> light{false};       ///< under a ceiling it asks for one participant, its units nothing
   int needed = 1;                       ///< threads_needed(), for the next prepare
+  int best = 0;                         ///< threads_best(), likewise
   [[nodiscard]] int threads_needed() const noexcept override { return needed; }
+  [[nodiscard]] int threads_best() const noexcept override { return best; }
 
  private:
   struct Unit {
@@ -1968,49 +2062,63 @@ TEST_CASE("worker pool: a stall lowers the count for a while, and in a test mode
   }
 }
 
-// Claim: an instrument that cannot keep up with fewer than two participants keeps two whichever rule acts,
-// after a stall and under a cap that has been lowered twice; when the reason has passed all three come back.
-// Method: three participants asked for; units of 5 ms on the workers until a stall is counted; then, freshly
-// prepared, worker 1 held away until the adaptive cap has gone down twice.
+// Claim: an instrument that cannot keep up with fewer participants than it says keeps that many whichever
+// rule acts, after a stall and under a cap that has been lowered twice; when the reason has passed all of
+// them come back. Under "auto" one that goes best with six gets six, on more than one cluster of cores, and
+// plays on with the five that it needs. Method: three participants by the user's count, of which the
+// instrument needs two; then as many as it asks for itself, six or what the machine has, of which it needs
+// all but one; units of 5 ms on the workers until a stall is counted; then, freshly prepared, worker 1 held
+// away until the adaptive cap has gone down twice.
 TEST_CASE("worker pool: the rules leave an instrument the threads it needs",
           "[worker_pool][realtime][tsan]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
   if (up_to(3) < 3) SKIP("too few performance cores for three participants");
   if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no counter: no stamps");
-  Held away;
-  Instance<HoldEngine> x;
-  const LetGo at_the_end{away};
-  x.settings = threads(3);
-  x.engine->needed = 2;
-  AudioThread host(ThreadClass::realtime);
-  bdsmtest::Watchdog wd = watch("threads that are needed", x);
-  x.pool.realtime().set_observer(&away);
-  const auto one = [&] { x.block(256); };
-  const auto begin = [&] {
-    x.prepare(256);
-    host.run(one);
-    REQUIRE(x.pool.poll());
-    wd.tick();
-  };
-  int participants = 0;
-  begin();
-  x.engine->worker_s = 5e-3 * kSlow;
-  for (const TimeBound on(kPatienceS); x.pool.report().stalls == 0 && on.left(); wd.tick()) host.run(one);
-  REQUIRE(x.pool.report().stalls > 0);
-  x.engine->worker_s = 20e-6;
-  host.run([&] { participants = x.blocks(5, 256); });
-  CHECK(participants == 2);
-  CHECK(settled(x, host, 1, 3, 256) == 3);
+  for (const bool asks : {false, true}) {
+    const int all = asks ? up_to(6) : 3;
+    INFO(all << " participants" << (asks ? ", as many as the instrument asks for" : ", the user's count"));
+    Held away;
+    Instance<HoldEngine> x;
+    const LetGo at_the_end{away};
+    if (!asks) x.settings = threads(all);
+    x.engine->best = asks ? all : 0;
+    x.engine->needed = all - 1;
+    AudioThread host(ThreadClass::realtime);
+    bdsmtest::Watchdog wd = watch("threads that are needed", x);
+    x.pool.realtime().set_observer(&away);
+    const auto one = [&] { x.block(256); };
+    const auto begin = [&] {
+      x.prepare(256);
+      REQUIRE(x.pool.report().plan.participants == all);
+      host.run(one);
+      REQUIRE(x.pool.poll());
+      wd.tick();
+    };
+    int participants = 0;
+    begin();
+    x.engine->worker_s = 5e-3 * kSlow;
+    for (const TimeBound on(kPatienceS); x.pool.report().stalls == 0 && on.left(); wd.tick()) host.run(one);
+    REQUIRE(x.pool.report().stalls > 0);
+    x.engine->worker_s = 20e-6;
+    host.run([&] { participants = x.blocks(5, 256); });
+    CHECK(participants == all - 1);
+    CHECK(settled(x, host, 1, all, 256) == all);
 
-  begin();
-  x.engine->unit_s = 60e-6;
-  away.hold = true;
-  for (const TimeBound on(kPatienceS); x.pool.report().lowered < 2 && on.left(); wd.tick()) host.run(one);
-  REQUIRE(x.pool.report().lowered >= 2);
-  host.run([&] { participants = x.blocks(5, 256); });
-  CHECK(participants == 2);
-  away.hold = false;
-  CHECK(settled(x, host, 1, 3, 256) == 3);
+    begin();
+    x.engine->unit_s = 60e-6;
+    away.hold = true;
+    for (const TimeBound on(kPatienceS); x.pool.report().lowered < 2 && on.left(); wd.tick()) host.run(one);
+    REQUIRE(x.pool.report().lowered >= 2);
+    host.run([&] { participants = x.blocks(5, 256); });
+    CHECK(participants == all - 1);
+    away.hold = false;
+    CHECK(settled(x, host, 1, all, 256) == all);
+    // The same number once the user has said "off" and then "auto" again, or the count, while it plays.
+    x.pool.prefer({Mode::off, 0});
+    CHECK(x.pool.report().allowed == 1);
+    x.pool.prefer(asks ? ThreadPreference{} : threads(all).threads);
+    CHECK((x.pool.report().allowed == all && x.pool.report().wanted == all));
+  }
 }
 
 // Claim: a worker that comes late to a block is counted; one that stays away from eight in a row costs the
