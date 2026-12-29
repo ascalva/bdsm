@@ -144,6 +144,22 @@ TEST_CASE("loop table: the small board's counts and strings") {
   CHECK((low.loop.counts().modes == 11 && low.loop.counts().bands == 1));
 }
 
+// Claim: a table with rows along the strings has three rows for each, and those along read points of their
+// own that no other row reads. Method: the numbers of small_block_board.py: six points up and down, six
+// across, four along.
+TEST_CASE("loop table: the third direction has its own rows and points") {
+  const SmallBlockBoard along(48000, true);
+  const bdsm::LoopCounts& n = along.loop.counts();
+  CHECK((n.strings == 12 && n.directions == 3 && n.rows() == 36));
+  CHECK((n.points == 16 && n.modes == 14 && n.bands == 2 && n.mics == 2));
+  const int first[] = {0, 6, 12, 16};  // of each direction's points, and the end
+  for (int r = 0; r < n.rows(); ++r)
+    for (int i = 0; i < LoopTable::kReads; ++i) {
+      const int p = along.loop.arrays().point.byte(at(r * LoopTable::kReads + i)), axis = r / n.strings;
+      CHECK((p >= first[axis] && p < first[axis + 1]));
+    }
+}
+
 // Claim: bands, narrow bands, modes, spring and resistances are each found where they are and in their order.
 // Method: how the points move l samples after a force is put together from the single parts, as the tool did:
 // the modes' weights at the points, through the patterns, and each mode's course; the spring; the
@@ -151,7 +167,9 @@ TEST_CASE("loop table: the small board's counts and strings") {
 // difference measured is 3e-16 of the largest answer.
 TEST_CASE("loop table: the points' answers are those of the parts") {
   const int rate = GENERATE(48000, 44100);
-  const SmallBlockBoard board(rate);
+  const bool along = GENERATE(false, true);
+  if (along && rate != 48000) return;  // there is no such file
+  const SmallBlockBoard board(rate, along);
   const LoopTable& loop = board.loop;
   const bdsm::LoopArrays& a = loop.arrays();
   const int P = loop.counts().points;
@@ -182,7 +200,7 @@ TEST_CASE("loop table: the points' answers are those of the parts") {
         worst = std::fmax(worst, std::fabs(sum - says)), largest = std::fmax(largest, std::fabs(says));
       }
   }
-  CAPTURE(rate, worst / largest);
+  CAPTURE(rate, along, worst / largest);
   CHECK(worst < 1e-14 * largest);
 }
 

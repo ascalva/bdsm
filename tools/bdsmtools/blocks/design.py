@@ -5,8 +5,8 @@
 #            board without its modes.
 # INVARIANT: every mode of the stepped board is in it, by itself or, from the end of the bands on,
 #            as part of the spring; each mode has at least three times the resistance that its
-#            patterns miss, and the points have none but the modes' and the spring's; the spring's
-#            parts have no negative eigenvalue.
+#            patterns miss, and the points have none but the modes' and the spring's, those along
+#            the strings excepted; the spring's parts have no negative eigenvalue.
 # ENFORCED:  test: tests/python/test_blocks.py (against the engine's steps in time; the parts'
 #            eigenvalues); proof.py (the balance of energy); check.py (the limits of ADR-0012 9).
 # SEE:       stepped.py (the board that it describes); courses.py (one mode over a block, and the
@@ -73,9 +73,9 @@ patterns miss, and at least `LEAST_RESISTANCE`. Half of it is more than the mode
 The other half pays for rounding: over the points, these halves together come to more than ten times
 what the rounding of the closed loop can do to the balance of energy in double precision, even with
 strings twice as strong as a piano's (closing.py; proof.py counts it for every table). So the points
-have no resistance of their own. And what the modes have is next to nothing: by all of it together a
-point conducts some 3e-8 m/(N s), at most points less than a ten-thousandth of what the board
-conducts there.
+have no resistance of their own, but for those along the strings. And what the modes have is next to
+nothing: by all of it together a point conducts some 3e-8 m/(N s), at most points less than a
+ten-thousandth of what the board conducts there.
 
 Along the strings
 -----------------
@@ -90,7 +90,11 @@ third direction is put behind the two others, which stay as they are without it:
   left of their motion gets some ten patterns more, in which the other points stand still;
 - modes from `Spec.along_hz` on stand still in this direction (stepped.py, `still_along`);
 - its springs L and D are found for themselves. Of M every mode has a part there and not the highest
-  only, because the few points miss some of the give of most of them.
+  only, because the few points miss some of the give of most of them;
+- each of its points has a small resistance of its own (`ALONG_RESISTANCE`). In this direction the
+  strings hold the bridge some four hundred times as hard as across, and what the closed loop is off
+  by grows with the square of that; what the modes have there would pay for a quarter of it. The
+  points then conduct 1e-7 m/(N s) more, still a thousandth of what the board does at most.
 
 So the modes tie the third direction to the two others, and nothing else does; and as long as
 nothing pulls along the strings, a board that has it does what one without it does.
@@ -138,6 +142,8 @@ MISFIT = (
 OWN_FROM_HZ = 12600.0  # modes from here on lend their missing give to the strings' own springs
 ALONG_FROM_HZ = 0.0  # and along the strings from here on
 LEAST_RESISTANCE = 5e-8  # of every mode and of the spring [T]: for all that is rounded in double
+# And of each point along the strings by itself, beside half of what it answers at once.
+ALONG_RESISTANCE = 2e-7
 SPARE = 3.0  # by how much a mode's resistance exceeds what its patterns miss
 SPRING_TURNS = 1000  # of L and D
 
@@ -191,9 +197,12 @@ class Spec:
     # needs more of them than its motion up and down: with 16 it lacks some of the give that a
     # string feels in its own place at 60 Hz, and misses the limit for that.
     points: tuple[Group, ...] = (16, 20, 66, 74)
-    # Points of the bass bridge and of the treble bridge for the motion along the strings, said in
-    # the same way; none at all: the table has no rows for that direction.
+    # Points of the bass bridge and of the treble bridge for the motion along the strings: how many,
+    # or the place of each [m]; none at all: the table has no rows for that direction.
     along: tuple[Group, ...] = ()
+    # Where only their number is said, the last two of a bridge stand so many times as far apart as
+    # its first two (points.py).
+    along_widen: float = 2.5
     # The modes from here on stand still along the strings [Hz]. As rods they have no partials that
     # matter above it.
     along_hz: float = 9000.0
@@ -237,12 +246,13 @@ class Spec:
             "narrow_hz": float(self.narrow_hz),
             "misfit": [[float(x) for x in pair] for pair in self.misfit],
         }
-        for optional in ("gap_m", "along", "along_hz"):
+        for optional in ("gap_m", "along", "along_widen", "along_hz"):
             del said[optional]
         if self.gap_m is not None:
             said["gap_m"] = float(self.gap_m)
         if self.along:
-            said |= {"along": plain(self.along), "along_hz": float(self.along_hz)}
+            said["along"] = plain(self.along)
+            said |= {k: float(getattr(self, k)) for k in ("along_widen", "along_hz")}
         return said
 
     @classmethod
@@ -269,6 +279,8 @@ class Spec:
             )
         if not self.along_hz > 0.0:
             raise ValueError(f"modes that stand still along the strings from {self.along_hz:g} Hz")
+        if not 0.0 < self.along_widen < math.inf:
+            raise ValueError(f"distances that grow {self.along_widen:g} times along a bridge")
         if self.gap_m is not None and not self.gap_m > 0.0:
             raise ValueError(f"bare bridge that counts for {self.gap_m:g} m")
         edges = self.bands_hz
@@ -364,7 +376,9 @@ class BlockBoard:
     spring: SpringPart
     spring_points: np.ndarray  # (P, P) L: what the points weigh for the spring's modes
     spring_own: np.ndarray  # (rows, rows) D: the same for the strings' own, 0 but within the keys
-    point_resistance: np.ndarray  # (P, P) the modes' and the spring's, as the points have them
+    # (P, P) the modes' and the spring's, as the points have them, and what those along the strings
+    # have of their own.
+    point_resistance: np.ndarray
     lags: np.ndarray  # (K, P, P)
     rest: np.ndarray  # (P, P)
     swing: np.ndarray  # (P, P)
@@ -411,8 +425,10 @@ class Draft:
         Q, c, s, L = self.weights(), self.courses, self.spring_courses, self.spring_points
         # 1. Lag by lag what the points answer: the modes, exactly as they are stepped, the spring.
         lags = np.stack([(Q * c.lags[k]) @ Q.T + s.lags[k, 0] * L for k in range(K)])
-        # 2. The resistances of both.
+        # 2. The resistances of both, and those of the points along the strings.
         resistance = mirrored(T * ((Q * self.resistance) @ Q.T + LEAST_RESISTANCE * L))
+        along = np.flatnonzero(self.places.direction == ALONG)
+        resistance[along, along] += ALONG_RESISTANCE * 0.5 * lags[0, along, along]
         lags += RESISTOR_LAGS[:, None, None] * resistance
         # 3. What the references stand for: a steady force moves the points once and for all, a
         #    swinging one leaves them swinging, and each resistance has its part in both.
@@ -510,15 +526,14 @@ def make_draft(
     band = np.searchsorted(edges, freq, side="right") - 1
     may_lose, bounds = spec.may_lose(freq), (0, AXES * len(note), len(stepped.weight))
     carried = []
-    for (a, b), groups, directions in zip(
-        itertools.pairwise(bounds), (spec.points, spec.along), (range(AXES), (ALONG,)), strict=True
-    ):
+    kinds = ((spec.points, range(AXES), None), (spec.along, (ALONG,), spec.along_widen))
+    for (a, b), (groups, directions, widen) in zip(itertools.pairwise(bounds), kinds, strict=True):
         if not groups:
             continue
         W = stepped.weight[a:b]
         size = np.sqrt(np.bincount(band, (W**2).sum(axis=0), len(edges) - 1))
         size[size == 0.0] = 1.0  # a band in which nothing moves this way
-        first_ones = first_points(arc_m, bridge, groups, spec.gap_m, tuple(directions))
+        first_ones = first_points(arc_m, bridge, groups, spec.gap_m, tuple(directions), widen)
         carried.append(_Carried.by(W, first_ones, may_lose * size[band]))
     # 2. The bands with their patterns.
     c = courses(stepped.modes, stepped.rate_hz)
