@@ -267,12 +267,19 @@ had, and the simplified and the small live board play them sample for sample as 
 **Not yet:** beside two other busy tracks, and the hour in Live of LF8, which only you can play; a chord in the very first tenth of a second, which may come
 late; the metal in the bass; the concert grand.
 
-**Tests** on this Mac: all 126 of the plug-in's at fcd79c74. Of the core's 1,819 at d1454db3, 1,813 passed, one is for debug builds only, and five want the
-full board's tables of record; of Python's 1,716 passed and 5 were skipped, and three that failed are mended since: two patches of deliberate faults whose
-lines had moved. After d1454db3 only the plug-in has changed, and one line of a test's helper. New are 30 cases: 18 of the full piano behind the plug-in's
-interface (against the engine's own piano bit for bit, whatever the blocks and threads; a buffer at once; a change in the middle of one; refusals; no
-allocation), one of the look ahead, one without allocation, and ten of the plug-in (which table is taken, what plays without one, what a project keeps, what
-the window says, the first chord). Six deliberate faults in the new way of playing a buffer are each seen by at least one of them.
+**Tests** on this Mac at 18588e33, with the full piano's last part (PR #150) merged in: all 126 of the plug-in's; of the core's 1,824, 1,818 passed, one is
+for debug builds only, and five want the full board's tables of record; of Python's 1,719 passed and 5 were skipped. New are 30 cases: 18 of the full piano
+behind the plug-in's interface (against the engine's own piano bit for bit, whatever the blocks and threads; a buffer at once; a change in the middle of
+one; refusals; no allocation), one of the look ahead, one without allocation, and ten of the plug-in (which table is taken, what plays without one, what a
+project keeps, what the window says, the first chord). Six deliberate faults in the new way of playing a buffer are each seen by at least one of them.
+
+That last part has a finer rule for the moment when macOS takes a core away. Where nothing of the kind happens, the times are as they were. The dense piece
+of T19, before and after, each twice and by turns: a median of 26.2 to 26.3 % at 128 and of 35.2 to 35.4 % at 256 both times, the longest buffers 41 and 44
+% before, 42 and 48 % after, none late.
+
+CI's sanitizer build, which is not optimized, was too slow for the new cases: one met its limit of ten minutes, and two of the job's four parts took 139
+and 142 of their 150 minutes. The core's library and the thirteen test programs that run longest are compiled with `-O1` there now. These thirteen need ten
+minutes of computing on this Mac, where CI's machines had needed 338, and the sanitizers find nothing in them.
 
 **To play and to look at:** `artifacts/m3/owner-build/BDSM Piano 2026-12-29/` with its page; the window on this board, `artifacts/m3/full/window/w-full.png`,
 and in buffers of 16, `w-full-short-buffers.png`.
