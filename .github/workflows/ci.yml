@@ -254,6 +254,9 @@ jobs:
     #   changed. With 1,313, a day later, they took 50, 90, 97 and 115 for PR #109, on runners a third slower
     #   than PR #108's: 11.6 hours of tests, dealt out as 92, 180, 186 and 238 minutes. A fifth shard would build
     #   everything once more; a longer limit costs nothing unless a job hangs.
+    # - With 1,795 tests, on 2026-12-29, two of the four took 139 and 142 minutes for PR #148: 14.7 hours of tests.
+    #   Since then the core's library and the programs that run longest are compiled with -O1 here
+    #   (tests/cpp/CMakeLists.txt, at the end).
     strategy:
       fail-fast: false
       matrix:

@@ -1,9 +1,10 @@
 #pragma once
 // -- Engine / GrandMicrophones: four microphones around the piano, from its strings to its outputs ---------
-// OBJECT:    GrandMicrophones, everything between a live piano and its stereo sound when a player has
-//            microphones to set up: the filters that hear the soundboard, the builder and the placer that
-//            make them for any place, the knocks of the case as each microphone hears them, the travel times,
-//            the desk that mixes all of it, and the outputs that have the microphones before the mix.
+// OBJECT:    GrandMicrophones, everything between a piano on a computed soundboard, the small live one or the
+//            full one, and its stereo sound when a player has microphones to set up: the filters that hear
+//            the board, the builder and the placer that make them for any place, the knocks of the case as
+//            each microphone hears them, the travel times, the desk that mixes all of it, and the outputs
+//            that have the microphones before the mix.
 // INVARIANT: the sound depends on the piano's events, on the rig and the parameters and on the samples at
 //            which they act, never on a host's blocks or on who does the work; a microphone hears the board
 //            and the case by one rule for the travel time; with settle() called after prepare the first
@@ -12,11 +13,13 @@
 // ENFORCED:  test: test_grand_microphones.cpp ("the filters' own sound at the desk", "the same bits whatever
 //            the blocks and the threads", "how the travel times count", "the case at a microphone's place",
 //            "asleep they cost nothing, and wake", "a place that changes while it plays", "outputs of their
-//            own", "refusals");
+//            own", "refusals"), all of them on the small live board; test_full_grand.cpp (the full one);
 //            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
 // SEE:       ADR-0007 6 and 13 (what a microphone is, and how it follows a hand); mic_rig.hpp (what is set
-//            up); live_microphones.hpp (the filters on the board's threads); mic_placer.hpp (tables for
-//            places); mic_desk.hpp (the mix); grand_piano.hpp (the piano, and who owns this).
+//            up); mic_delays.hpp (how the travel times count); live_microphones.hpp (the filters on the
+//            small live board's threads); mics_in_loop.hpp (the filters inside a full piano);
+//            mic_placer.hpp (tables for places); mic_desk.hpp (the mix); grand_piano.hpp (the pianos, and
+//            who owns this).
 //
 // From a string to a loudspeaker:
 //
@@ -54,6 +57,15 @@
 // microphone of a pair takes the left one's sound, the right one the right one's. Nearer than kNearCase the
 // case is no longer small, and r stays there. All that was done to the board's sound is done to it too: the
 // filter's loudness correction (MicSetting::even) and the rule for the ways.
+//
+// On the full soundboard. Everything so far holds for either board. But a full piano goes in blocks, which
+// any of its threads may begin, and the filters hear the forces from whoever does (full_grand.hpp). So
+// whatever sets them has to be there as well, and this class then has two halves: MicsInLoop with the
+// filters and their delays, inside the piano; and here the rig, the tables, the case and the desk. At each
+// control tick this half tells the other one what has changed, through the piano's own ring of events, so
+// that it acts at that sample. The sound of the last samples lies ready for mix() when the piano comes back.
+// Such ears need no waking: they work as long as they have something in them, beside the piano's own work.
+// The rest of this overview is about the small live board, where the audio thread does it all.
 //
 // Asleep. A piano that nobody plays sleeps and costs nothing, but its microphones still ring: the filters
 // hold three seconds. When those are over and nothing changes any more, the filters stop too: nobody tells
@@ -93,7 +105,10 @@
 #include "bdsm/assemblies/piano.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/control/control_spec.hpp"
+#include "bdsm/engine/full_grand.hpp"
+#include "bdsm/engine/mic_delays.hpp"
 #include "bdsm/engine/mic_rig.hpp"
+#include "bdsm/engine/mics_in_loop.hpp"
 #include "bdsm/output/gliding_delay.hpp"
 #include "bdsm/output/mic_builder.hpp"
 #include "bdsm/output/mic_desk.hpp"
@@ -107,11 +122,11 @@
 
 namespace bdsm::engine {
 
-/// The microphones of one live piano (the overview). It owns its memory; the two files' bytes and the piano
-/// must outlive it, or a leave(). Neither copyable nor movable: the piano holds its address.
+/// The microphones of one piano (the overview). It owns its memory; the two files' bytes and the piano must
+/// outlive it, or a leave(). Neither copyable nor movable: the piano holds its address.
 class GrandMicrophones {
  public:
-  /// The piano that they hear.
+  /// The piano on the small live board, one of the two that they can hear; the other is FullGrand.
   using LivePiano = Piano<double, LiveBodyAhead>;
   using Placer = output::MicPlacer;  ///< who makes the tables
 
@@ -146,10 +161,18 @@ class GrandMicrophones {
   Status init(LivePiano& piano, const LiveBoard& live, std::span<const std::byte> live_file,
               std::span<const std::byte> board, std::span<const std::byte> air, const MicRig& rig,
               int ahead) noexcept;
-  /// The threads that make the board's passes work on the filters too. After the piano's
-  /// bind_board_executor(); not_ready without.
-  Status share_threads() noexcept { return mics_.share_threads(*piano_); }
-  /// They let go of the piano and of its threads: before it loses either. The next tick listens again.
+  /// The microphones of a piano on the full board, which has been made with the same strings as `live`, the
+  /// small one of the same soundboard: the files belong to that one's table, and the points of the bridges
+  /// are its own. All else as above.
+  Status init(FullGrand& piano, const LiveBoard& live, std::span<const std::byte> live_file,
+              std::span<const std::byte> board, std::span<const std::byte> air, const MicRig& rig) noexcept;
+  /// The threads that make the small live board's passes work on the filters too. After that piano's
+  /// bind_board_executor(); not_ready without, and for the full board, whose own threads have them anyway.
+  Status share_threads() noexcept {
+    return piano_ != nullptr ? mics_.share_threads(*piano_) : Status::not_ready;
+  }
+  /// They let go of the piano and of its threads: before it loses either. The next tick listens again. (To
+  /// one on the full board only move_to() does.)
   void leave() noexcept;
   /// They hear another piano from now on, one made from the same table and with the same case, and what
   /// sounded is forgotten; the places, the tables and the desk stay. It writes 30 MB, some milliseconds. For
@@ -157,6 +180,9 @@ class GrandMicrophones {
   /// audio thread has left it; the old one must still be there. The message thread and the helpers may go on
   /// meanwhile. share_threads() again afterwards.
   void move_to(LivePiano& piano) noexcept;
+  /// The same from one on the full board to another. Its executor's workers have been let go
+  /// (FullGrand::unbind_executor), or are about to be.
+  void move_to(FullGrand& piano) noexcept;
   /// What the audio thread hears with goes into `keeper`'s hands (rt/memory_keeper.hpp), some 100 MB, until
   /// the next init() makes it anew; null: into nobody's.
   void keep(rt::MemoryKeeper* keeper) noexcept;
@@ -215,17 +241,18 @@ class GrandMicrophones {
   }
   /// How much later microphone m is heard than the ways say, or earlier (negative) [s]: from the next tick
   /// on, with a glide, or a fade if it is more than half a millisecond (gliding_delay.hpp).
-  void set_trim(int m, double seconds) noexcept BDSM_NONBLOCKING { trim_s_[at(m)] = seconds; }
+  void set_trim(int m, double seconds) noexcept BDSM_NONBLOCKING { delays_.trim[at(m)] = seconds * fs_; }
 
-  /// A host's block begins, with so many participants of the board's group, the caller among them. After the
-  /// pools' begin_block(), before anything else in the block.
+  /// A host's block begins, with so many participants of the small live board's group, the caller among them.
+  /// After the pools' begin_block(), before anything else in the block. The full board has no such group.
   void begin_block(int participants) noexcept BDSM_NONBLOCKING {
     participants_ = participants, offered_ = false;
   }
   /// A control tick, before the sample it falls on: what has been set up anew, new tables, the ways, and
   /// whether to go on listening.
   void tick() noexcept BDSM_NONBLOCKING;
-  /// Before the piano's process() with samples in it: they listen if it is awake.
+  /// Before the piano's process() with samples in it: they listen if it is awake. (The full piano's do so by
+  /// themselves.)
   void before() noexcept BDSM_NONBLOCKING;
   /// After it: the sound of its n samples, 1 to kControlPeriod, into left and right (overwritten) [Pa].
   /// knocks[j]: the case's pressure at the piano's built-in microphone j [Pa], as it is to be heard.
@@ -234,12 +261,12 @@ class GrandMicrophones {
   /// left and right (overwritten) [Pa].
   void own(int j, double* left, double* right, int n) noexcept BDSM_NONBLOCKING;
   /// The filters have work: a sound, or a table that fades in. Then the board's threads are worth waking.
-  [[nodiscard]] bool awake() const noexcept BDSM_NONBLOCKING { return listening_; }
+  [[nodiscard]] bool awake() const noexcept BDSM_NONBLOCKING {
+    return full_ != nullptr ? !(full_->asleep() && loop_.rests()) : listening_;
+  }
 
   /// The filters, for reports and tests.
-  [[nodiscard]] const LiveMicrophones::Filters& filters() noexcept BDSM_NONBLOCKING {
-    return mics_.filters();
-  }
+  [[nodiscard]] const output::MicFilters& filters() noexcept BDSM_NONBLOCKING { return its_filters(); }
 
  private:
   using Row = std::array<double, kControlPeriod>;  ///< a value per sample of a sub-block
@@ -255,11 +282,21 @@ class GrandMicrophones {
 
   /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
+  /// The filters, wherever they are.
+  [[nodiscard]] output::MicFilters& its_filters() noexcept BDSM_NONBLOCKING {
+    return in_loop_ ? loop_.filters() : mics_.filters();
+  }
+  /// init() for either piano, which it only looks at; `piano_` or `full_` is it already.
+  template <class AnyPiano>
+  Status set_up(const AnyPiano& piano, const LiveBoard& live, std::span<const std::byte> live_file,
+                std::span<const std::byte> board, std::span<const std::byte> air, const MicRig& rig,
+                int ahead) noexcept;
   /// The plan, the builder, the filters, the placer and the case's rings, in memory of their own; init()'s
   /// parts that can fail.
   Status make(const LiveBoard& live, const ModeTable& board, const ModeTable& air, int ahead) noexcept;
-  /// Where the case is, and what the piano's built-in microphones have of it.
-  void find_case() noexcept;
+  /// Where the piano's case is, and what its built-in microphones have of it.
+  template <class AnyPiano>
+  void find_case(const AnyPiano& piano) noexcept;
   /// Microphone m's newest table is the best one for `s`.
   [[nodiscard]] bool stands(int m, const output::MicSetting& s) const noexcept;
   /// Microphone m's strip, from the parameters and the rig, to the desk.
@@ -270,8 +307,13 @@ class GrandMicrophones {
   bool look() noexcept BDSM_NONBLOCKING;
   /// Microphone m is heard at a new place, or as loud as never before: what the case is to it.
   void place_knocks(int m) noexcept BDSM_NONBLOCKING;
-  /// Every way, by the rule for the travel times, to the filters and to the case's delays.
+  /// Every way, by the rule for the travel times, to the filters, if they are here, and to the case's delays.
   void aim_ways() noexcept BDSM_NONBLOCKING;
+  /// What the ears' half in a full piano has to know (MicsInLoop's kTravel, kOn and kTrim), as it is now.
+  [[nodiscard]] double setting(int what) const noexcept BDSM_NONBLOCKING;
+  /// Whatever of that has changed goes there: through the piano's ring; or at once, while no audio runs and
+  /// the piano has caught up.
+  void tell_ears(bool at_once = false) noexcept BDSM_NONBLOCKING;
   /// The filters hear the piano from its next sample on, or no longer.
   void listen(bool on) noexcept BDSM_NONBLOCKING;
   /// n samples of the case added to the microphones' rows.
@@ -280,7 +322,9 @@ class GrandMicrophones {
   // From init(); only move_to() changes whom they hear, and only the preparing thread and the one that has
   // the audio thread's part may look at that:
   bool ready_ = false;                 ///< the last init() succeeded
-  LivePiano* piano_ = nullptr;         ///< whom they hear; null: not ready
+  bool in_loop_ = false;               ///< they are a full piano's: the filters are in loop_, not in mics_
+  LivePiano* piano_ = nullptr;         ///< whom they hear, on the small live board; or null
+  FullGrand* full_ = nullptr;          ///< and on the full one; both null: not ready, or it has been left
   double fs_ = 0.0;                    ///< the sample rate [Hz]
   double sound_m_s_ = 0.0;             ///< the speed of sound for the case
   output::Vec3 case_at_{};             ///< its middle, in the piano's frame [m]
@@ -299,11 +343,9 @@ class GrandMicrophones {
   std::array<rt::Newest<output::MicHeard>, kMics> shown_;  ///< from it
 
   // The audio thread's:
-  MicTravel travel_ = MicTravel::nearest_first;  ///< how the ways count
-  std::array<bool, kMics> on_{};                 ///< which microphones are on
+  MicDelays delays_;                             ///< which are on, their trims and ways, and how these count
   std::array<output::MicStrip, kMics> strip_{};  ///< each one's settings at the desk
   std::array<bool, kMics> in_mix_{};             ///< which go to the mix
-  std::array<double, kMics> trim_s_{};           ///< set_trim()'s [s]
   std::array<output::MicHeard, kMics> heard_{};  ///< what each one's newest table was made for
   std::array<bool, kMics> placed_{};             ///< it has had one
   std::array<Knocks, kMics> knocks_{};           ///< the case at each
@@ -314,6 +356,9 @@ class GrandMicrophones {
   bool offered_ = false;                         ///< they know of this block
   bool listening_ = false;                       ///< the piano tells them its forces
   bool clean_ = true;                            ///< nothing has been told since the last reset
+  std::array<double, MicsInLoop::kSettings> told_{};  ///< setting()s as the ears' half has them; not a
+                                                      ///< number: it has not been told yet
+  bool news_ = false;  ///< it has to be told to work on, for a table or a switch
 
   // The memory, then what stands on it. The filters go first: their end waits for the threads.
   std::unique_ptr<HeapArena> plan_memory_;        ///< the plan's
@@ -327,7 +372,8 @@ class GrandMicrophones {
   output::MicBuilder builder_;                    ///< who makes a table
   output::MicDesk desk_;                          ///< levels, pans, and the sum
   std::array<output::MicDesk, kOwn> own_desk_;    ///< the outputs of their own
-  LiveMicrophones mics_;                          ///< the filters, on the board's threads
+  LiveMicrophones mics_;                          ///< the filters, on the small live board's threads,
+  MicsInLoop loop_;                               ///< or inside a full piano: one of the two is used
   output::MicPlacer placer_;                      ///< which table is made next
 };
 

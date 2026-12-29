@@ -20,6 +20,7 @@
 //   BM_RealFft/n               1 transform     forward() of n samples of eight signals
 //   BM_MicBuilder/v            1 table         a new place's table, at rest (0) or while the hand moves (1),
 //                                              from made-up files that are smaller than the real ones
+//   BM_MicBuilderAlong/v       1 table         the same with the patterns for the pulls along the strings
 //   BM_MicLevel                1 table         loudness_of() and scale(): what a level that stays costs more
 //
 // A microphone that moves gets its next table as soon as the last one has faded in, so its layers hear two
@@ -245,10 +246,10 @@ namespace {
 
 /// A builder with files that have as many patterns, frequencies and cells as the piano's, and fewer waves,
 /// sources and channels. How long a real table takes is in ADR-0007 13; this is for comparing one commit with
-/// the next.
+/// the next. For three pulls there are 48 patterns along the strings more, as the Steinway B has them.
 struct Tables {
   /// Makes the files and gets the builder ready; ok says whether that went well.
-  Tables() {
+  explicit Tables(bdsm::output::MicPulls pulls) {
     using mic_fixture::MadeBand;
     using mic_fixture::MadeGrid;
     std::vector<double> hz, decay;
@@ -257,7 +258,16 @@ struct Tables {
     MadeBand(0, 80, 300, 72).put(board), MadeBand(1, 112, 700, 73).put(board),
         MadeBand(2, 144, 1200, 74).put(board);
     modes.put(board);
-    MadeGrid(0, modes, 0, 40, 600, 24, 75).put(air), MadeGrid(1, modes, 20, 236, 900, 96, 76).put(air);
+    MadeGrid grids[2] = {MadeGrid(0, modes, 0, 40, 600, 24, 75), MadeGrid(1, modes, 20, 236, 900, 96, 76)};
+    if (pulls == bdsm::output::MicPulls::three) {
+      MadeBand(0, 32, 300, 77).put_answers(board, "along_");
+      MadeBand(1, 48, 700, 78).put_answers(board, "along_");
+      MadeBand(2, 48, 1200, 79).put_answers(board, "along_");
+      mic_fixture::MadeModes(hz, decay, 24, 80).put_moves(board, "mode.along");
+      board.numbers("along.layers", 4, 1, {48, 48, 32, 16});
+      for (MadeGrid& grid : grids) grid.add_along(24, 0, 81);
+    }
+    for (const MadeGrid& grid : grids) grid.put(air);
     for (bdsmtest::MadeTable* const t : {&board, &air}) {
       t->numbers("microphones.version", 1, 1, {1.0});
       t->bytes("microphones.board", std::vector<std::uint8_t>(32, 7));
@@ -271,13 +281,13 @@ struct Tables {
     board_bytes = board.file(), air_bytes = air.file();
     bdsm::ModeTable b, a;
     if (b.open(board_bytes) != bdsm::Status::ok || a.open(air_bytes) != bdsm::Status::ok) return;
-    if (bdsm::output::MicBuilder::missing(b, a) != nullptr) return;
+    if (bdsm::output::MicBuilder::missing(b, a, pulls) != nullptr) return;
     MicPlan::Spec cut;
-    cut.sample_rate = kFs, cut.patterns = bdsm::output::MicBuilder::patterns(b);
+    cut.sample_rate = kFs, cut.patterns = bdsm::output::MicBuilder::patterns(b, pulls);
     plan_memory = std::make_unique<bdsm::HeapArena>(MicPlan::required_bytes(cut));
     if (plan.init(*plan_memory, cut) != bdsm::Status::ok) return;
-    memory = std::make_unique<bdsm::HeapArena>(bdsm::output::MicBuilder::required_bytes(b, a, plan));
-    if (builder.init(*memory, b, a, plan) != bdsm::Status::ok) return;
+    memory = std::make_unique<bdsm::HeapArena>(bdsm::output::MicBuilder::required_bytes(b, a, plan, pulls));
+    if (builder.init(*memory, b, a, plan, pulls) != bdsm::Status::ok) return;
     room = std::make_unique<bdsm::HeapArena>(builder.scratch());
     scratch = room->alloc<std::byte>(builder.scratch()).data();
     table.resize(plan.numbers());
@@ -295,9 +305,8 @@ struct Tables {
 
 }  // namespace
 
-/// The whole table on one thread.
-static void BM_MicBuilder(benchmark::State& state) {
-  static Tables x;  // made once: it takes a second
+/// The whole table on one thread, from files that `x` holds.
+static void build_tables(benchmark::State& state, Tables& x) {
   if (!x.ok) return state.SkipWithError("the made-up files were refused");
   bdsm::output::MicRequest r;
   r.place = {0.9, 0.7, 0.3}, r.aim = {0.3, -0.2, -0.9}, r.pressure = 0.5, r.moving = state.range(0) != 0;
@@ -307,7 +316,20 @@ static void BM_MicBuilder(benchmark::State& state) {
   }
   state.SetItemsProcessed(state.iterations());
 }
+
+/// At rest, and while the hand moves.
+static void BM_MicBuilder(benchmark::State& state) {
+  static Tables x(bdsm::output::MicPulls::two);  // made once: it takes a second
+  build_tables(state, x);
+}
 BENCHMARK(BM_MicBuilder)->Arg(0)->Arg(1)->Unit(benchmark::kMillisecond);
+
+/// The same with the pulls along the strings.
+static void BM_MicBuilderAlong(benchmark::State& state) {
+  static Tables x(bdsm::output::MicPulls::three);
+  build_tables(state, x);
+}
+BENCHMARK(BM_MicBuilderAlong)->Arg(0)->Arg(1)->Unit(benchmark::kMillisecond);
 
 /// Of a table that lies in the cache, as a new one does. It has the plan of the piano, unlike
 /// BM_MicBuilder's.

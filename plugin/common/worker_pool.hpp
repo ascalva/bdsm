@@ -457,7 +457,8 @@ struct PoolReport {
   const PoolPlan& plan = r.plan;
   std::string s = "threads: " + std::to_string(plan.participants);
   if (plan.asked > plan.participants) {
-    s += " of the " + std::to_string(plan.asked) + " asked for (one performance core stays the host's)";
+    s +=
+        " of the " + std::to_string(plan.asked) + " asked for (what is left of the fast cores is the host's)";
   }
   if (plan.clusters) s += ", on more than one cluster of cores";
   if (plan.ahead > 0) s += ", and " + std::to_string(plan.ahead) + " that work ahead of them";
@@ -572,7 +573,7 @@ struct PrepareInfo {
   const char* name = "BDSM worker pool";  ///< the private interval's name, for macOS's own tools
   int ahead = 0;                          ///< workers that the instrument has work for ahead of the samples
   int needed = 1;                         ///< participants without which it cannot keep up (threads_needed)
-  int best = 0;                           ///< and those it goes best with; 0: one cluster's (threads_best)
+  int best = 0;  ///< and those it goes best with, for more of which it has no use (threads_best); 0: any
 };
 
 /// An instance's threads (the overview). Groups: the workers' workgroups, Membership<...> on macOS, NoGroups
@@ -842,6 +843,9 @@ class WorkerPool {
     ++changes_;
   }
 
+  /// How many participants a block may have now, by the user's choice and by this machine's cores
+  /// (PoolReport::allowed). Any thread.
+  [[nodiscard]] int allowed() const noexcept { return allowed_.load(std::memory_order_relaxed).count; }
   /// Everything the overview's report holds, now. Any thread but the audio thread.
   [[nodiscard]] PoolReport report() const {
     const std::lock_guard<std::mutex> lock(mutex_);

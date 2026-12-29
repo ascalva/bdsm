@@ -174,8 +174,7 @@ struct MicTables::Shape {
   std::size_t edges[MicPlan::kLayers] = {};  ///< bins of all parts, for the layers whose bands are cut
 
   /// Counts. The board's modes rise, so those that the last layer can hold are the first ones.
-  Shape(const MicPlan& plan, const MicModes& board) noexcept
-      : patterns(static_cast<int>(board.pattern.cols)) {
+  Shape(const MicPlan& plan, const MicModes& board) noexcept : patterns(8 * plan.layer(kLast).groups) {
     const MicLayer& last = plan.layer(kLast);
     bins = last.most_bins();
     const double top = plan.top_hz(kLast, 0) + MicPlan::kEdge * plan.spec().sample_rate / last.guard;
@@ -255,15 +254,20 @@ int MicTables::samples(const MicPlan& plan) noexcept {
 }
 
 /// The counts first, then the memory, then what the tables hold.
-Status MicTables::init(Arena& arena, const MicPlan& plan, const MicModes& modes) noexcept {
-  if (!plan.ready() || modes.missing() != nullptr || modes.groups() < plan.layer(kLast).groups)
-    return Status::invalid_argument;
+Status MicTables::init(Arena& arena, const MicPlan& plan, const MicModes& modes,
+                       const MicOrder& order) noexcept {
+  if (!plan.ready() || modes.missing() != nullptr) return Status::invalid_argument;
+  for (int g = 0; g < plan.layer(kLast).groups; ++g) {
+    const MicOrder::Group its = order[g];
+    if (its.number >= (its.along ? modes.groups() - modes.others() : modes.others()))
+      return Status::invalid_argument;
+  }
   const Shape s(plan, modes);
-  plan_ = &plan;
+  plan_ = &plan, order_ = order;
   slower_ = kMicRate / plan.spec().sample_rate;
   onset_ = plan.start() + kOnset * (plan.start() / 64);
   for (int j = 0; j < MicPlan::kLayers; ++j) parts_[j + 1] = parts_[j] + plan.layer(j).parts;
-  modes_ = s.modes, groups_ = modes.groups(), bins_ = s.bins;
+  modes_ = s.modes, groups_ = plan.layer(kLast).groups, bins_ = s.bins;
   Taker taker(arena);
   const Tables t = lay_out(taker, plan, s);
   for (int j = 0; j < kLast; ++j) {
@@ -291,19 +295,25 @@ void MicTables::take_edges(const MicPlan& plan, const Tables& t) noexcept {
   }
 }
 
-/// Four sums for a mode and four for its conjugate at each bin: in the first part, which rises where the
-/// layer before falls, and in any other; as they are, and under a falling half cosine.
+/// How a mode moves the patterns, in the order of the filters' row. Then four sums for the mode and four for
+/// its conjugate at each bin: in the first part, which rises where the layer before falls, and in any other;
+/// as they are, and under a falling half cosine.
 void MicTables::take_modes(const MicPlan& plan, const MicModes& modes, const Tables& t) noexcept {
   const MicLayer& last = plan.layer(kLast);
   const double rate = plan.spec().sample_rate;
-  const std::size_t patterns = modes.pattern.cols, wide = static_cast<std::size_t>(modes_) * 4;
+  const std::size_t wide = static_cast<std::size_t>(modes_) * 4;
   const int hop = last.hop, rise = plan.layer(kLast - 1).hop;
   const Windows windows(hop, rise);
   for (int m = 0; m < modes_; ++m) {
     const auto i = static_cast<std::size_t>(m);
     t.pole[i] = modes.pole(m);
-    for (std::size_t q = 0; q < patterns; ++q)
-      t.moves[i * patterns + q] = static_cast<float>(modes.pattern.number(i, q));
+    float* move = t.moves + i * static_cast<std::size_t>(groups_) * 8;
+    for (int g = 0; g < groups_; ++g) {
+      const MicOrder::Group its = order_[g];
+      const TableArray& from = its.along ? modes.along : modes.pattern;
+      for (std::size_t l = 0; l < 8; ++l)
+        *move++ = static_cast<float>(from.number(i, 8 * static_cast<std::size_t>(its.number) + l));
+    }
     for (int other = 0; other < 2; ++other) {  // the mode, and its conjugate
       const Complex s_t = (other == 0 ? t.pole[i] : std::conj(t.pole[i])) / rate;
       const Complex once = std::exp(s_t), to_rise = std::exp(s_t * static_cast<double>(rise)),
@@ -383,14 +393,17 @@ void MicTables::from_response(int j, int p, const MicResponse& r, std::span<doub
     return sum;
   };
   // 2. Group after group: the part, its spectrum, and that of its fall.
+  const int others = r.groups - r.along;
   for (int g = 0; g < layer.groups; ++g) {
     const auto to = [&](int k) noexcept { return &table[plan_->at(j, p, k, g)]; };
-    if (g >= r.groups) {  // patterns that nobody has worked out
+    const MicOrder::Group its = order_[g];
+    const int column = its.along ? others + its.number : its.number;  // where its responses stand
+    if (its.number >= (its.along ? r.along : others)) {               // patterns that nobody has worked out
       for (int k = 0; k < bins; ++k) put(to(k), Eight::zero(), Eight::zero());
       continue;
     }
     for (int t = 0; t < layer.hop; ++t) {
-      Eight x = read(t, g);
+      Eight x = read(t, column);
       if (falls) x = x * Eight::of(falling_[j][t]);
       x.store(s.x + 8 * t);
       if (layer.guard > 0) (x * Eight::of(falling_[j][t])).store(s.y + 8 * t);

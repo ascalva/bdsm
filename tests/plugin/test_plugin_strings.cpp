@@ -313,6 +313,7 @@ TEST_CASE("strings: the bars of one key", "[grand][window]") {
 struct Asked {
   float loud = 1.0F;      ///< all of it
   std::vector<int> keys;  ///< who has been asked
+  int stops = 0;          ///< how often it was told that somebody is going to ask
   double gone = 0.0;      ///< how much of the block's time is gone
   double each = 0.0;      ///< and how much of it a key takes
   /// GrandPiano::partial_energies() of it.
@@ -336,7 +337,8 @@ struct Asked {
 
 // Claim: while nobody looks the piano is asked for nothing. A look buys one round over all keys, each once, a
 // fifteenth of a second long, whether the blocks are short or long. When no block comes any more, the table
-// is dark after 15 looks, and lit again as soon as one does. Without a sample rate nothing is asked.
+// is dark after 15 looks, and lit again as soon as one does. Without a sample rate nothing is asked. The
+// piano is told before it is asked, and only then.
 TEST_CASE("strings: the watch over the partials", "[grand][window]") {
   constexpr int kRound = 3200;  // samples at 48 kHz
   for (const int block : {16, 100, 480, 4096}) {
@@ -347,14 +349,15 @@ TEST_CASE("strings: the watch over the partials", "[grand][window]") {
     const auto clock = [&piano] { return piano.gone; };  // it stands still
     const auto play = [&](int samples) {
       for (int done = 0; done < samples; done += block)
-        watch.after_block(block, kRate, clock, std::ref(piano));
+        watch.after_block(block, kRate, clock, [&piano] { ++piano.stops; }, std::ref(piano));
     };
     play(48000);
-    CHECK(piano.keys.empty());
+    CHECK((piano.keys.empty() && piano.stops == 0));
     watch.look(table);
     CHECK(table == PartialTable{});
-    watch.after_block(block, 0.0, clock, std::ref(piano));  // a block at no rate has no length
-    CHECK(piano.keys.empty());
+    // A block at no rate has no length.
+    watch.after_block(block, 0.0, clock, [&piano] { ++piano.stops; }, std::ref(piano));
+    CHECK((piano.keys.empty() && piano.stops == 0));
     play(kRound / 2);
     CHECK(std::abs(static_cast<int>(piano.keys.size()) - kKeys / 2) <= 1 + kKeys * block / kRound);
     play(kRound / 2 + block);
@@ -388,7 +391,8 @@ TEST_CASE("strings: the watch over the partials", "[grand][window]") {
 // Claim: no key is read after a block that has a quarter of its time left or less, and none after one whose
 // reading has taken 3 % of that time. What is due comes later, each key once in a round, and never more than
 // one round of it. A window that gets its keys slowly stays lit; one that gets none is dark after 15 looks,
-// and lit again with the first key. Method: a clock of our own, on which a key takes what the case says, and
+// and lit again with the first key. The piano is told once before a block's keys, and not where none is read
+// for want of time. Method: a clock of our own, on which a key takes what the case says, and
 // a look before each block of 128 samples, after which 3.52 keys are due.
 TEST_CASE("strings: the watch leaves a block its time", "[grand][window]") {
   PartialWatch watch;
@@ -399,13 +403,16 @@ TEST_CASE("strings: the watch leaves a block its time", "[grand][window]") {
     const std::size_t before = piano.keys.size();
     piano.gone = gone, piano.each = each;
     watch.look(table);
-    watch.after_block(128, kRate, [&piano] { return piano.gone; }, std::ref(piano));
+    watch.after_block(
+        128, kRate, [&piano] { return piano.gone; }, [&piano] { ++piano.stops; }, std::ref(piano));
     return static_cast<int>(piano.keys.size() - before);
   };
   CHECK(block(0.5, 0.0) == 3);
   CHECK(block(0.5, 0.0) == 4);
+  CHECK(piano.stops == 2);
   CHECK(block(0.75, 0.0) == 0);
   CHECK(block(1.3, 0.0) == 0);
+  CHECK(piano.stops == 2);
   CHECK(block(0.74, 0.004) == 3);  // at 0.740, 0.744 and 0.748
   CHECK(block(0.5, 0.02) == 2);    // at 0.50 and 0.52
   CHECK(block(0.5, 0.2) == 1);

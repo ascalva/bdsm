@@ -36,9 +36,10 @@ anchors and resistance. W falls apart in the same way. It is therefore enough to
 3. The other halves. They are not needed for the modes, so they can pay for what the rounding of the
    closed loop does (closing.py). Over the points they are a matrix, and every motion of the points
    meets at least its least eigenvalue. The report says how many times over that is enough, with
-   free strings.
+   free strings. Points along the strings, if there are any, have a resistance of their own beside
+   the modes', which is counted in the same way.
 4. The program plays the sums over all modes as matrices: `point.lags`, `.rest` and `.swing`. They
-   must be those of the modes, the spring and their resistances, and nothing else. And each must be
+   must be those of the modes, the spring and the resistances, and nothing else. And each must be
    its own mirror image: a push at one point moves another as a push there moves the first. A
    matrix whose halves differ could be drawn from, whatever its eigenvalues say.
 
@@ -62,12 +63,13 @@ from pathlib import Path
 import numpy as np
 
 from bdsmtools.blocks import many_digits
-from bdsmtools.blocks.closing import needed
+from bdsmtools.blocks.closing import measure, needed
 from bdsmtools.blocks.courses import RESISTOR_LAGS, K, courses
 from bdsmtools.blocks.design import BlockBoard, groups_of_rows
-from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board
+from bdsmtools.blocks.points import ALONG
+from bdsmtools.blocks.stepped import SteppedBoard, Steps
 from bdsmtools.blocks.strings import answers_of, piano_of, strings_of
-from bdsmtools.blocks.table import from_table, read_both, strings_digest
+from bdsmtools.blocks.table import axes_of, from_table, made_of, read_both, strings_digest
 
 HALF = 0.5  # of every resistance is for its own mode, the rest for the closed loop's rounding
 MOST_NEGATIVE = -1e-12  # of the largest: an eigenvalue that is only rounding
@@ -170,7 +172,8 @@ def least_of(case: Case) -> float:
 
 def least_eigenvalues(board: BlockBoard, note: np.ndarray) -> dict[str, float]:
     """For each matrix that must not have a negative eigenvalue the least one over the largest."""
-    keys = [board.spring_own[np.ix_(g, g)] for g in groups_of_rows(note)]
+    axes = len(board.spring_own) // len(note)
+    keys = [board.spring_own[np.ix_(g, g)] for g in groups_of_rows(note, axes)]
 
     def least(matrices: list[np.ndarray]) -> float:
         if not all(np.isfinite(m).all() for m in matrices):
@@ -200,7 +203,7 @@ def lopsided(board: BlockBoard) -> list[str]:
 def share_there(board: BlockBoard) -> float:
     """What the modes leave for the loop's rounding: the least that a motion of the points meets of
     the other halves, in closing.py's measure, against half of what each point answers in lag 0."""
-    size = 1.0 / np.sqrt(0.5 * np.diag(board.lags[0]))
+    size = measure(board)
     left = (1.0 - HALF) * board.point_resistance * np.outer(size, size)
     return float(np.linalg.eigvalsh(left)[0])
 
@@ -211,8 +214,11 @@ def how_far_off(board: BlockBoard, stepped: SteppedBoard) -> float:
     c, s = courses(stepped.modes, board.rate_hz), courses(stepped.spring_step, board.rate_hz)
     Q, L, R, T = board.weights(), board.spring_points, board.point_resistance, 1.0 / board.rate_hz
     part, r = board.spring, board.spring.resistance * T
+    of_modes = T * ((Q * board.resistance) @ Q.T + part.resistance * L)
+    # The points along the strings may have more, each for itself, but none can have less.
+    more = np.where(board.places.direction == ALONG, np.diag(R - of_modes), 0.0)
     pairs = [
-        (R, T * ((Q * board.resistance) @ Q.T + part.resistance * L)),
+        (R, of_modes + np.diag(np.maximum(more, 0.0))),
         (board.block_step, c.block_step),
         (board.turn_per_s, stepped.modes.turn_per_s),
         (part.block_step, s.block_step[0]),
@@ -288,12 +294,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     start, board = time.monotonic(), from_table(table)
     note, unison = table["string.note"], table["string.unison"]
-    strings = strings_of(piano_of(a.scene, board.rate_hz), note, unison, board.rate_hz)
+    piano = piano_of(a.scene, board.rate_hz)
+    strings = strings_of(piano, note, unison, board.rate_hz, axes_of(table))
     if strings_digest(strings) != table.recipe["strings"]:
         print("the table was made for other strings or felts; here the scene's close the loop")
     proof = prove(
         board,
-        below(stepped_board(whole, board.rate_hz), board.top_hz),
+        made_of(whole, table),
         note,
         answers_of(strings),
         a.every,

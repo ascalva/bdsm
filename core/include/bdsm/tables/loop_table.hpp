@@ -13,16 +13,18 @@
 //            beside it (what each is used for, in forty lines); mode_table.hpp (the file's layout);
 //            assemblies/full_board.hpp (the same board, stepped sample by sample).
 //
-// The full soundboard has some 8,000 modes, and each of the 236 strings meets it with the two directions of
-// its end: 472 rows. Stepped sample by sample every row pushes every mode. Over 32 samples at once it can be
+// The full soundboard has some 8,000 modes, and each of the 236 strings meets it with two directions of its
+// end: 472 rows. Stepped sample by sample every row pushes every mode. Over 32 samples at once it can be
 // had with a fraction of the work, and every mode that is played keeps its frequency and its decay. (Those
 // above a table's last band are part of its spring: no string has a partial up there.) The Python tool finds
 // the numbers for that; this file knows how they are ordered:
 //
 //   row      one direction of one string's end. Row s is string s up and down, row S + s the same string
-//            across, S strings in all, key by key from the bass.
+//            across, S strings in all, key by key from the bass. A table may have a third row for each, 2 S +
+//            s: string s along itself, by which its steel holds the bridge.
 //   point    the bridges are stiff bars, so some 180 places along them carry the motion of all rows. A row
-//            reads four points of its bridge, in rising order, and pushes them by the same weights.
+//            reads four points of its bridge, in rising order, and pushes them by the same weights. Rows of
+//            different directions share no point.
 //   band     modes of 1.8 kHz. They bend the bridges in some 100 patterns, and in time, over a block, in 12.
 //   narrow   300 Hz of a band. Its modes run so much alike for 32 samples that 6 or 8 mixtures of the band's
 //   band     patterns in time are enough.
@@ -76,7 +78,7 @@ struct LoopSpring {
 /// How many of everything a block table has (the overview's words).
 struct LoopCounts {
   int strings = 0;     ///< S
-  int directions = 0;  ///< of a string's end: up and down, across, and perhaps a third
+  int directions = 0;  ///< of a string's end: up and down, across, and perhaps along the string
   int points = 0;      ///< P, a multiple of 8
   int bands = 0;       ///< B
   int narrow = 0;      ///< narrow bands, over all bands

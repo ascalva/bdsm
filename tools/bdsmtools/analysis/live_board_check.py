@@ -216,11 +216,12 @@ def _give(weight: np.ndarray, boost: np.ndarray, stiffness: np.ndarray) -> np.nd
     return (weight * (boost / stiffness)) @ weight.T
 
 
-def full_board(full: ModeTable) -> ModalBoard:
+def full_board(full: ModeTable, axes: int = AXES) -> ModalBoard:
     """The full board as its table describes it: all modes, not stepped, and the spring for what
-    they leave out of its give at rest."""
+    they leave out of its give at rest. axes: the directions whose rows are wanted; the tests here
+    know two."""
     scale = 1.0 / np.sqrt(full["mode.mass_kg"])
-    weight = full["port.weight"][: AXES * len(full["string.note"])] * scale
+    weight = full["port.weight"][: axes * len(full["string.note"])] * scale
     stiffness = (2.0 * math.pi * full["mode.freq_hz"]) ** 2
     boost = np.ones(len(stiffness))
     n = len(weight)
