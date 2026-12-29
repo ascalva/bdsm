@@ -391,10 +391,19 @@ void BlockBoard::cut_work(const LoopTable& t) noexcept {
     return cost(x) != cost(y) ? cost(x) > cost(y) : x < y;
   });
 
-  // The rows' steps: all groups, four by four. (The list of those asked for is free before the first block.)
+  cut_rows();
+}
+
+/// All groups, four by four. The list of those asked for serves to name them: it is free between two blocks,
+/// and what it said before means nothing for other groups.
+void BlockBoard::cut_rows() noexcept {
+  loop_ = nullptr;
+  clear();
   const int groups = rows_->counts().groups;
   for (int g = 0; g < groups; ++g) asked_[at(g)] = g;
   row_units_ = side_by_side(asked_.data(), groups, row_unit_);
+  n_asked_ = n_changed_ = n_asked_units_ = n_changed_units_ = 0;
+  n_in_strips_ = n_out_strips_ = n_in_eights_ = n_out_eights_ = 0;
 }
 
 /// Neighbours of the list come together, so the rows of a unit mostly lie side by side in memory.
@@ -948,7 +957,8 @@ int BlockBoard::groups_of(const int* rows, int n, int* groups) const noexcept BD
   int count = 0;
   for (int i = 0; i < n; ++i) {
     const int g = rows_->group_of(rows[i]);
-    if (!there[g]) groups[count++] = g;
+    if (g < 0 || there[g]) continue;
+    groups[count++] = g;
     there[g] = true;
   }
   return count;

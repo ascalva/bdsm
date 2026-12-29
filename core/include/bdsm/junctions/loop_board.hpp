@@ -19,12 +19,20 @@
 //             other.
 //   closing   to make a loop takes a LoopCloser, 26 MB more. It stays, so that a piano can be tuned again.
 //
+// Who has a string. The table has a row for every string in every direction, and the strings need not stand
+// on all of them (board_rows.hpp, "Rows without a string"). They say so with their first word: a row whose
+// answer z is 0 at every lag has nobody, for an end that a string hangs on has mass and a spring at the
+// least. The board then leaves these rows out of all its work: a and d of such a row mean nothing, e is 0,
+// and nobody can ask it. Who that is is part of a piano, as its table is. If a loop comes with other rows
+// than the last one, there is another piano on the board, and it begins anew.
+//
 // When a loop is safe. What a loop is off by in its last digits could make energy. The resistances of the
 // board's modes pay for it, which are part of its table: half of each is kept for this. How much it takes was
 // worked out for free strings, for the same twice as strong and half as strong: less than a tenth of what is
 // kept, each time (closed_loop.hpp, "What rounding does"; tools/bdsmtools/blocks/closing.py has the bound).
 // So it is not worked out again here for every tuning; proof.py does it for the strings of any scene.
 
+#include <algorithm>
 #include <cstddef>
 
 #include "bdsm/config.hpp"
@@ -84,7 +92,11 @@ class LoopBoard {
   /// Makes the loop for strings that answer by z [row][32], on this thread: some tenths of a second for a
   /// grand. Whoever plays the board meanwhile must play it with the other loop. invalid_argument if a number
   /// of z is not finite, unstable if no finite loop comes out; then this one may not be used.
+  ///
+  /// If other rows than before have no string (the overview, "Who has a string"), nobody may play meanwhile:
+  /// the board is at rest afterwards, and the other loop has to be made again, too. At first all have one.
   Status close_loop(LoopDampers which, const double* z) noexcept {
+    if (axes_.count() > 0 && z != nullptr) seat(z);
     return closer_.close(loops_[at(which)], z);
   }
   /// Whether a loop can be used.
@@ -145,6 +157,20 @@ class LoopBoard {
   [[nodiscard]] const Board& board() const noexcept BDSM_NONBLOCKING { return board_; }
 
  private:
+  /// Leaves the rows out that have no string by these answers z [row][32], if it has not done so yet.
+  void seat(const double* z) noexcept {
+    bool empty[BoardRows::kMostRows] = {};
+    bool others = false;
+    for (int r = 0; r < axes_.count(); ++r) {
+      const double* const of = z + kLoopBlock * r;
+      empty[r] = std::all_of(of, of + kLoopBlock, [](double x) noexcept { return x == 0.0; });
+      others = others || empty[r] != rows_.left_out(r);
+    }
+    if (!others) return;
+    for (ClosedLoop& loop : loops_) loop.forget();
+    rows_.leave_out(empty);
+    board_.cut_rows();
+  }
   /// A loop's place in the list.
   static constexpr std::size_t at(LoopDampers which) noexcept { return static_cast<std::size_t>(which); }
   /// Where each of the n rows stands among a key's; whether all of them do.
