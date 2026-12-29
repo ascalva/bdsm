@@ -147,8 +147,11 @@ class LoopMicrophones {
   // What the piano asks of its ears (EarsInLoop)
   // =========================================================================================================
 
-  /// They are made for these rows.
-  [[nodiscard]] bool fits(LoopRows rows) const noexcept { return ready_ && rows.count() == inputs_; }
+  /// They are made for these rows, or for the strings' first two directions of three: then they do not hear
+  /// what the strings pull along themselves.
+  [[nodiscard]] bool fits(LoopRows rows) const noexcept {
+    return ready_ && (rows.count() == inputs_ || (rows.axes == kLoopAxes && 2 * rows.strings == inputs_));
+  }
 
   /// The block that begins at sample `first`, and the forces in it, [row][32] [N]; nullptr: none.
   void hear(std::int64_t first, const double* forces) noexcept BDSM_NONBLOCKING {

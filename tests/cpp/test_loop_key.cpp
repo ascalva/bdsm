@@ -41,6 +41,7 @@
 
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/junctions/loop_contract.hpp"
 #include "bdsm/junctions/loop_key.hpp"
@@ -64,14 +65,20 @@ using namespace looprig;
 // ===========================================================================================================
 
 /// Five keys: two and three strings, one key without a hammer, one whose string goes in five small steps
-/// a sample, and one without a damper.
-const Keys& small_piano() {
-  static const Keys keys({{{33, 34}, 2, 0, true},
-                          {{57, 58, 59}, 2, 0, true},
-                          {{76, 77, 78}},
-                          {{84}, 2, 5, true},
-                          {{93, 94}, 0, 0, true}});
-  return keys;
+/// a sample, and one without a damper. `along`: some of them hold the board along themselves as well.
+const Keys& small_piano(bool along = false) {
+  using enum Keys::Along;
+  static const Keys two({{{33, 34}, 2, 0, true},
+                         {{57, 58, 59}, 2, 0, true},
+                         {{76, 77, 78}},
+                         {{84}, 2, 5, true},
+                         {{93, 94}, 0, 0, true}});
+  static const Keys three({{{33, 34}, 2, 0, true, each},
+                           {{57, 58, 59}, 2, 0, true, one},
+                           {{76, 77, 78}, 2, 0, false, one},
+                           {{84}, 2, 5, true, one},
+                           {{93, 94}, 0, 0, true}});
+  return along ? three : two;
 }
 
 /// A hammer thrown.
@@ -137,9 +144,12 @@ void strike(Stepped& stepped, int block, int m) {
 // Claim: with everybody asked until nobody has anything new to say, strings, hammers, felts and dampers
 // on an exact board are those that are solved with it in every sample: the rows' moves and forces, the
 // catches with their samples and energies, which hammers are near, what the throws have brought, and at
-// the end every motion and the energy. Method: 110 blocks with 21 blows, under all kinds of dampers.
+// the end every motion and the energy. Method: 110 blocks with 21 blows, under all kinds of dampers; once
+// with the strings across alone, and once with strings that hold the board along themselves too, which
+// nobody strikes and which give the struck keys another board.
 TEST_CASE("struck keys: hammers in the loop are those solved sample by sample", "[loop][key]") {
-  const Keys& keys = small_piano();
+  const bool along = GENERATE(false, true);
+  const Keys& keys = small_piano(along);
   const std::vector<Motion> start = struck(keys, 41);
   Loop loop(keys);
   Stepped stepped(keys, start);
@@ -198,16 +208,18 @@ TEST_CASE("struck keys: hammers in the loop are those solved sample by sample", 
     CHECK(std::fabs(caught[i].energy - stepped.caught[i].energy) < 1e-9 * stepped.caught[i].energy);
   }
   std::printf(
-      "[loop] hammers in the loop: moves off by %.1e, forces by %.1e, motions by %.1e; %d catches; asked %d "
-      "times at the most\n",
-      off_d / most_d, off_e / most_e, off_state, static_cast<int>(caught.size()), most_asks);
+      "[loop] hammers in the loop%s: moves off by %.1e, forces by %.1e, motions by %.1e; %d catches; asked "
+      "%d times at the most\n",
+      along ? ", strings along as well" : "", off_d / most_d, off_e / most_e, off_state,
+      static_cast<int>(caught.size()), most_asks);
 }
 
 // Claim: with the board's answers a key that is struck alone is right after one asking, with either loop.
 // Without them it takes three or more, and comes to the same. Method: one hammer, all other strings
-// regular; the moves of 12 blocks beside the reference.
+// regular; the moves of 12 blocks beside the reference. The strings along themselves belong to the board
+// that the key feels.
 TEST_CASE("struck keys: a key feels itself", "[loop][key]") {
-  const Keys& keys = small_piano();
+  const Keys& keys = small_piano(GENERATE(false, true));
   const std::vector<Motion> start = struck(keys, 42);
   for (const bool up : {false, true})
     for (const bool local : {true, false}) {
@@ -484,7 +496,7 @@ TEST_CASE("struck keys: it pulls what the board was told", "[loop][key]") {
 // says. Method: the first case's playing twice, once with the units of every list of the strings
 // shuffled.
 TEST_CASE("struck keys: whoever runs the units", "[loop][key]") {
-  const Keys& keys = small_piano();
+  const Keys& keys = small_piano(GENERATE(false, true));
   const std::vector<Motion> start = struck(keys, 45);
   Loop a(keys), b(keys);
   b.shuffled = true;
@@ -529,7 +541,7 @@ TEST_CASE("struck keys: whoever runs the units", "[loop][key]") {
 // bit for bit. Method: a playing on new strings, and the same after a clear() with three hammers near and
 // one thrown.
 TEST_CASE("struck keys: clear", "[loop][key]") {
-  const Keys& keys = small_piano();
+  const Keys& keys = small_piano(GENERATE(false, true));
   const std::vector<Motion> start = struck(keys, 46);
   const auto playing = [&](Loop& loop, int blocks) {
     std::vector<double> all;

@@ -107,6 +107,10 @@ struct LoopStringSource {
   /// one (PairBody::build says what the two must have in common).
   std::array<const CBString<double>*, kPairDirections> direction{};
   double damper = 0.0;  ///< the strength of its damper when it rests on it [kg/s]; 0: it has none
+  /// The string prepared for its own direction, along (resonators/string_along.hpp): by it the string holds
+  /// the bridge. Several strings of a key may be one here, on the row of the one that has it. nullptr: this
+  /// string does nothing in that direction.
+  const CBString<double>* along = nullptr;
 };
 
 /// The hammer of a key.

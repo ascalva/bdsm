@@ -28,6 +28,8 @@
 //                              the block's moves, and once more for the next block's pulls
 //                           3  the same, everybody asked once: three times through the block
 //                           4  asleep
+//                           5  as 0, and the strings hold the bridge along themselves as well: what comes on
+//                              top of 0 are those 114, whose partials the counters leave out
 //
 //   BM_LoopKeys/note      a blow on one key from rest at 3 m/s, all blocks from the one in which the
 //                         hammer is thrown to the one in which it has gone: the same three lists, for this
@@ -222,14 +224,14 @@ BENCHMARK(BM_PairStrings)->ArgsProduct({{0, 1, 2}, {1, 0}})->Unit(benchmark::kMi
 // The closed loop's strings
 // ===========================================================================================================
 
-/// The default piano's keys as the closed loop takes them.
+/// The default piano's keys as the closed loop takes them; `along`: with the strings along themselves.
 struct Keys {
-  Keys() : spec(std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs))) {
+  explicit Keys(bool along = false) : spec(std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs))) {
     bdsm::HeapArena rows(bdsm::PianoStringTable::required_bytes(*spec));
     bdsm::PianoStringTable table;
     if (bdsm::make_piano_strings(*spec, rows, table) != bdsm::Status::ok) return;
-    arena = std::make_unique<bdsm::HeapArena>(bdsm::LoopSources::required_bytes(*spec, table));
-    ok = sources.init(*arena, *spec, table) == bdsm::Status::ok;
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::LoopSources::required_bytes(*spec, table, along));
+    ok = sources.init(*arena, *spec, table, along) == bdsm::Status::ok;
   }
   std::unique_ptr<bdsm::PianoSpec> spec;
   std::unique_ptr<bdsm::HeapArena> arena;
@@ -239,11 +241,11 @@ struct Keys {
 
 /// Strings in the closed loop, over a bridge that makes the same moves in every block.
 struct LoopRig {
-  /// All strings of these keys.
-  explicit LoopRig(std::span<const bdsm::LoopKeySource> keys) {
+  /// All strings of these keys, on a board that knows so many directions.
+  explicit LoopRig(std::span<const bdsm::LoopKeySource> keys, int axes = 2) {
     std::vector<bdsm::la::Dd> scratch(bdsm::LoopStrings::scratch(keys));
-    arena = std::make_unique<bdsm::HeapArena>(bdsm::LoopStrings::required_bytes(keys));
-    ok = strings.init(*arena, keys) == bdsm::Status::ok &&
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::LoopStrings::required_bytes(keys, axes));
+    ok = strings.init(*arena, keys, axes) == bdsm::Status::ok &&
          strings.build(keys, 1.0 / kFs, scratch) == bdsm::Status::ok;
     if (!ok) return;
     for (int i = 0; i < strings.strings(); ++i) partials += strings.string(i).partials();
@@ -282,14 +284,23 @@ struct LoopRig {
 void BM_LoopStrings(benchmark::State& state) {
   const int how = static_cast<int>(state.range(0));
   bdsm::DenormalGuard guard;
-  static const Keys keys;
-  static LoopRig rig(keys.sources.keys());  // building it takes a second or two
-  if (!keys.ok || !rig.ok) {
+  const auto across = []() -> LoopRig& {
+    static const Keys keys;
+    static LoopRig made(keys.sources.keys());  // building it takes a second or two
+    return made;
+  };
+  const auto along = []() -> LoopRig& {
+    static const Keys keys(true);
+    static LoopRig made(keys.sources.keys(), 3);
+    return made;
+  };
+  LoopRig& rig = how == 5 ? along() : across();
+  if (!rig.ok) {
     state.SkipWithError("the strings were not built");
     return;
   }
   rig.strings.ask(how == 3 ? bdsm::LoopStrings::Asks::all : bdsm::LoopStrings::Asks::struck);
-  rig.start(how == 0 ? 0.0 : how == 1 ? 1.0 : 0.5);
+  rig.start(how == 0 || how == 5 ? 0.0 : how == 1 ? 1.0 : 0.5);
   if (how == 4) rig.strings.clear(), std::fill(rig.d.begin(), rig.d.end(), 0.0);
   for (int i = 0; i < 20; ++i) rig.block();  // until all go by the partials that suit them
   for (auto _ : state) {
@@ -303,7 +314,7 @@ void BM_LoopStrings(benchmark::State& state) {
   state.counters["own"] = c.own;
   count(state, rig.partials);
 }
-BENCHMARK(BM_LoopStrings)->DenseRange(0, 4)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_LoopStrings)->DenseRange(0, 5)->Unit(benchmark::kMicrosecond);
 
 /// A blow. The bridge stands still: what it does changes nothing of the work.
 void BM_LoopKeys(benchmark::State& state) {

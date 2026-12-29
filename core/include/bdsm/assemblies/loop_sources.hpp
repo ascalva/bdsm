@@ -34,6 +34,13 @@
 // key was let go (its undamped top strings take the longest), and every factor of ten less takes it
 // another 1.2 s.
 //
+// The strings along themselves. If the piano is to have them (`along`), its strings hold the bridge in their
+// own direction, too, as they do in every grand, loud or soft (resonators/string_along.hpp). Up to B2 each
+// string does so by itself, for there each may be played so hard that it is lengthened by its own swing,
+// and pulls along itself (ADR-0009). Above, the strings of a key are one, on the row of the middle one: the
+// Steinway B has 114 of them so instead of 236. Their partials along go to kAlongTopHz: so far the points
+// on the bridges tell the strings' ends apart in this direction.
+//
 // Plan time only. A piano's strings take some 10 MB here, which nobody needs once LoopStrings is built.
 //
 // Not here: the case that a hammer falls back on (case_ahead.hpp); how fast it is thrown (the control
@@ -48,6 +55,7 @@
 #include "bdsm/config.hpp"
 #include "bdsm/junctions/loop_key.hpp"
 #include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/string_along.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/tables/loop_table.hpp"
 
@@ -58,6 +66,9 @@ namespace bdsm {
 class LoopSources {
  public:
   static constexpr int kKeys = PianoSpec::kKeys;  ///< 88
+  /// The highest key each of whose strings is a string along itself, B2. Above it a key's strings are one.
+  static constexpr int kEachToNote = 47;
+  static constexpr double kAlongTopHz = 9000.0;  ///< the strings' partials along lie below [Hz]
 
   /// Nothing until init().
   LoopSources() noexcept = default;
@@ -77,12 +88,15 @@ class LoopSources {
                                             double louder = 1.0) noexcept;
 
   /// Arena bytes that init() takes (exactly) for a piano that it does not refuse.
-  [[nodiscard]] static std::size_t required_bytes(const PianoSpec& piano,
-                                                  const PianoStringTable& table) noexcept;
-  /// Builds every string of `piano` from `table`. invalid_argument for a piano that invalid_field() names
-  /// something in, for one without keys, and for a string whose row is none; what configure_piano_string
-  /// says of a string that cannot be built; out_of_memory. After each there are no keys.
-  Status init(Arena& arena, const PianoSpec& piano, const PianoStringTable& table) noexcept;
+  [[nodiscard]] static std::size_t required_bytes(const PianoSpec& piano, const PianoStringTable& table,
+                                                  bool along = false) noexcept;
+  /// Builds every string of `piano` from `table`, and with `along` the strings along themselves from their
+  /// physics (the overview). invalid_argument for a piano that invalid_field() names something in, for one
+  /// without keys, and for a string whose row is none; what configure_piano_string or
+  /// configure_string_along says of a string that cannot be built; out_of_memory. After each there are no
+  /// keys.
+  Status init(Arena& arena, const PianoSpec& piano, const PianoStringTable& table,
+              bool along = false) noexcept;
 
   /// The keys that the piano has, from the bass on; none before init().
   [[nodiscard]] std::span<const LoopKeySource> keys() const noexcept { return keys_; }
@@ -95,6 +109,10 @@ class LoopSources {
 
   /// Key k's hammer.
   static LoopHammerSource hammer_of(const PianoSpec& piano, int k) noexcept;
+  /// How many strings key k has along themselves: all of its own, or one for all of them.
+  static int alongs(const StringKeySpec& key, int k) noexcept;
+  /// The n-th of them, and on which string's row it is.
+  static StringAlong along_of(const StringKeySpec& key, int k, int n, int& row) noexcept;
 
   std::span<const LoopKeySource> keys_;  ///< keys()
   std::array<int, kKeys> key_{};         ///< key()

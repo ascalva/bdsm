@@ -27,6 +27,8 @@
 //   a piano that is to stay awake and does not, or   "it can stay awake"
 //   for longer than that
 //   something that goes on after "all sound off"     "all sound off, clear and reset"
+//   a string that pulls along itself where it has    "the strings along themselves"
+//   no part, or on a board that does not know it
 //   ears that hear a block twice, or never; a        every case: the Listener and Played::block() look
 //   result that is not there yet
 //   a piano made of nonsense; an allocation          "refusals, memory, and nothing allocates"
@@ -92,16 +94,19 @@ using Asks = LoopStrings::Asks;
 /// much they have to do changes from block to block.
 class Listener {
  public:
-  /// Room for so many blocks of 24 rows, and work in up to `most_steps` lists.
-  explicit Listener(int blocks, int most_steps = 0)
-      : kept_(at(blocks) * kNumbers), ran_(at(kMostSteps * kUnits)), most_(most_steps) {}
+  /// Room for so many blocks of so many rows, and work in up to `most_steps` lists.
+  explicit Listener(int blocks, int most_steps = 0, int rows = 24)
+      : numbers_(at(rows) * 32),
+        kept_(at(blocks) * numbers_),
+        ran_(at(kMostSteps * kUnits)),
+        most_(most_steps) {}
 
-  [[nodiscard]] bool fits(LoopRows rows) const noexcept { return rows.count() == 24; }
+  [[nodiscard]] bool fits(LoopRows rows) const noexcept { return rows.numbers() == numbers_; }
   void hear(std::int64_t first, const double* forces) noexcept BDSM_NONBLOCKING {
     expect(first == at_ * kB && all_done());
     forces_ = forces;
-    if (std::size_t from = static_cast<std::size_t>(at_) * kNumbers; from + kNumbers <= kept_.size())
-      for (std::size_t i = 0; i < kNumbers; ++i) kept_[from + i] = forces != nullptr ? forces[i] : 0.0;
+    if (std::size_t from = static_cast<std::size_t>(at_) * numbers_; from + numbers_ <= kept_.size())
+      for (std::size_t i = 0; i < numbers_; ++i) kept_[from + i] = forces != nullptr ? forces[i] : 0.0;
     slept_ += forces == nullptr;
     ++at_;
     steps_ = static_cast<int>(at_ % (most_ + 1)), opened_ = 0;
@@ -120,9 +125,9 @@ class Listener {
   void run(int step, int unit) noexcept BDSM_NONBLOCKING {
     expect(step == opened_ - 1);
     ++ran_[at(step * kUnits + unit)];  // nobody else has this unit
-    const std::size_t from = static_cast<std::size_t>(at_ - 1) * kNumbers;
-    if (forces_ == nullptr || from + kNumbers > kept_.size()) return;
-    for (std::size_t i = at(unit); i < kNumbers; i += at(units(step))) expect(forces_[i] == kept_[from + i]);
+    const std::size_t from = static_cast<std::size_t>(at_ - 1) * numbers_;
+    if (forces_ == nullptr || from + numbers_ > kept_.size()) return;
+    for (std::size_t i = at(unit); i < numbers_; i += at(units(step))) expect(forces_[i] == kept_[from + i]);
   }
   void clear() noexcept BDSM_NONBLOCKING { ++clears_; }
   void reset() noexcept BDSM_NONBLOCKING { at_ = 0, slept_ = 0, steps_ = opened_ = 0; }
@@ -136,22 +141,22 @@ class Listener {
   }
   /// The forces of block k, [row][32].
   [[nodiscard]] std::span<const double> block(std::int64_t k) const {
-    return std::span(kept_).subspan(static_cast<std::size_t>(k) * kNumbers, kNumbers);
+    return std::span(kept_).subspan(static_cast<std::size_t>(k) * numbers_, numbers_);
   }
   /// Those of all blocks so far.
   [[nodiscard]] std::span<const double> all() const {
-    return std::span(kept_).first(static_cast<std::size_t>(at_) * kNumbers);
+    return std::span(kept_).first(static_cast<std::size_t>(at_) * numbers_);
   }
   [[nodiscard]] std::int64_t blocks() const noexcept { return at_; }
   [[nodiscard]] std::int64_t slept() const noexcept { return slept_; }
   [[nodiscard]] int clears() const noexcept { return clears_; }
   [[nodiscard]] int wrong() const noexcept { return wrong_.load(); }
 
-  static constexpr std::size_t kNumbers = 24 * 32;  ///< of a block
   static constexpr int kMostSteps = 8, kUnits = 5;
 
  private:
   void expect(bool x) noexcept BDSM_NONBLOCKING { wrong_.fetch_add(x ? 0 : 1, std::memory_order_relaxed); }
+  std::size_t numbers_;  ///< of a block
   std::vector<double> kept_;
   std::vector<int> ran_;  ///< [step][unit]: how often in this block. Plain: a data race shows
   int most_;
@@ -169,6 +174,17 @@ struct Dense {
   Board board;
   explicit Dense(const Small& small)
       : modes(small.board.board, small.fs), board(modes.bridge.board(), LoopRows{12, 2}) {}
+};
+/// The board that is played, with rows along the strings.
+struct Held {
+  using Board = LoopBoard;
+  bdsmtest::SmallBlockBoard table{48000, true};
+  bdsm::HeapArena arena;
+  Board board;
+  explicit Held(const Small& small) : arena(Board::required_bytes(table.loop)) {
+    REQUIRE(LoopSources::fits(*small.spec, table.loop));
+    REQUIRE(board.init(arena, table.loop) == Status::ok);
+  }
 };
 /// The board that is played, but it says that it holds more than it does: as if it rang on for ever.
 struct Ringing {
@@ -241,7 +257,7 @@ struct Played {
   int late = 0;           ///< steps after which the result was told too early or too late
 
   Played(const Small& small, const FullPianoPlan& plan, int blocks, int ear_steps = 0)
-      : on(small), ears(blocks, ear_steps) {
+      : on(small), ears(blocks, ear_steps, on.board.rows().count()) {
     REQUIRE(piano.init(plan, on.board, ears) == Status::ok);
   }
   /// The next block of the score. How many units each of its lists had.
@@ -570,6 +586,82 @@ TEST_CASE("full piano: the books", "[full_piano]") {
   for (const double gain : gains) std::printf(" %.2g", gain);
   std::printf("\n");
   for (const double gain : gains) CHECK(gain < 1e-13);
+}
+
+// ===========================================================================================================
+// The strings along themselves
+// ===========================================================================================================
+
+// Claim: a piano whose strings hold their bridge along themselves plays like any other: nothing comes from
+// nowhere, the bits are the same whoever does the units, and after a reset it plays as new. It pulls in that
+// direction where loop_sources.hpp says, by each string of the key below B2 and by one of each key above,
+// and nowhere else; and a board with that direction plays without such strings too, and is not pulled there.
+// Method: the piece on the board with three rows a string, with and without, and once more in any order.
+TEST_CASE("full piano: the strings along themselves", "[full_piano]") {
+  const Small small(48000.0);
+  const Score score = a_short_piece();
+  FullPianoPlan plan = small.plan();
+  Played<Held> without(small, plan, kBlocks);
+  plan.along = true;
+  Played<Held> with(small, plan, kBlocks), shuffled(small, plan, kBlocks, Listener::kMostSteps);
+  shuffled.shuffled = true;
+
+  // 1. The books, as above.
+  double before = 0.0, came = 0.0, most = 0.0, gain = 0.0;
+  for (int k = 0; k < kBlocks; ++k) {
+    for (Played<Held>* p : {&with, &without, &shuffled}) p->block(score);
+    const double now = with.piano.energy(), in = with.piano.books().thrown - with.piano.books().caught;
+    gain = std::fmax(gain, (now - before) - (in - came));
+    most = std::fmax(most, now);
+    before = now, came = in;
+  }
+  CHECK(gain < 1e-13 * most);
+  CHECK(before < 0.1 * most);
+  const std::vector<double> want(with.ears.all().begin(), with.ears.all().end());
+  CHECK(std::equal(want.begin(), want.end(), shuffled.ears.all().begin()));
+
+  // 2. Who pulls. The keys are 45, 60, 76 and 93 with three strings each, and the last twelve rows are those
+  //    along the strings.
+  std::array<double, 36> pulls{}, silent{};
+  double across = 0.0, apart_by = 0.0;
+  for (std::size_t i = 0; i < want.size(); ++i) {
+    const std::size_t row = i / 32 % 36;
+    const double other = without.ears.all()[i];
+    pulls[row] = std::fmax(pulls[row], std::fabs(want[i]));
+    silent[row] = std::fmax(silent[row], std::fabs(other));
+    if (row < 24)
+      across = std::fmax(across, std::fabs(other)),
+      apart_by = std::fmax(apart_by, std::fabs(want[i] - other));
+  }
+  for (int s = 0; s < 12; ++s) {
+    CAPTURE(s);
+    const bool has = s < 3 || s % 3 == 1;
+    CHECK((pulls[at(24 + s)] > 1e-6 * across) == has);
+    CHECK((pulls[at(24 + s)] == 0.0) == !has);
+    CHECK((with.piano.strings().along(s) != nullptr) == has);
+    CHECK(silent[at(24 + s)] == 0.0);
+    CHECK(without.piano.strings().along(s) == nullptr);
+  }
+  const double loudest = *std::max_element(pulls.begin() + 24, pulls.end());
+  std::printf(
+      "[join] strings along themselves: they pull with %.2g of the largest force up and across, which "
+      "they change by %.2g\n",
+      loudest / across, apart_by / across);
+
+  // 3. A clear ends their motion as well, and from the beginning it plays as new.
+  with.piano.clear();
+  CHECK(with.piano.energy() == 0.0);
+  with.piano.reset();
+  for (int k = 0; k < 90; ++k) with.block(score);
+  CHECK(std::equal(with.ears.all().begin(), with.ears.all().end(), want.begin()));
+  for (const Played<Held>* p : {&with, &without, &shuffled}) CHECK(p->ears.wrong() + p->late == 0);
+
+  // 4. A board that does not know the direction.
+  Tabled two(small);
+  Listener ears(0);
+  FullPiano<LoopBoard, Listener> none;
+  CHECK(none.init(plan, two.board, ears) == Status::invalid_argument);
+  CHECK_FALSE(none.ready());
 }
 
 // ===========================================================================================================
@@ -976,6 +1068,15 @@ TEST_CASE("full piano: refusals, memory, and nothing allocates", "[full_piano][r
   CHECK((sources.keys().size() == 4 && sources.key(0) == 45 - 21 && sources.key(3) == 93 - 21));
   CHECK(sources.init(little, *small.spec, small.strings.table) == Status::out_of_memory);
   CHECK(sources.keys().empty());
+  // With the strings along themselves it takes more, and says how much; without, as much as before.
+  const std::size_t more = LoopSources::required_bytes(*small.spec, small.strings.table, true);
+  bdsm::HeapArena for_all(more);
+  CHECK(more > bytes);
+  REQUIRE(sources.init(for_all, *small.spec, small.strings.table, true) == Status::ok);
+  CHECK(for_all.used() == more);
+  for (const bdsm::LoopKeySource& key : sources.keys())
+    for (int i = 0; i < key.unisons; ++i)
+      CHECK((key.string[at(i)].along != nullptr) == (&key == &sources.keys()[0] || i == 1));
   const auto nobody = piano_of({}, 48000.0);
   CHECK(sources.init(enough, *nobody, small.strings.table) == Status::invalid_argument);
 
