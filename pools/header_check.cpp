@@ -9,8 +9,9 @@
 //            readiness reports on the three pools (the spin pool, RealtimePool<TimedSpin> and OfflinePool),
 //            the stall detector's, the adaptive cap's, the late watch's and the common pause's members and
 //            the budget's, an escape as the pools write one, the fork epoch's reads, the caller's name put in
-//            its slot, and the plain values and pure rules of topology.hpp and thread_class.hpp (the clamp
-//            among them); the functions that make system calls (start, stop, quiesce, apply_caller_class, the
+//            its slot, the CPU a thread is on and its group of cores, and the plain values and pure rules of
+//            topology.hpp and thread_class.hpp (the clamp among them);
+//            the functions that make system calls (start, stop, quiesce, apply_caller_class, the
 //            thread, class and topology calls, the way out of the real-time class among them, the caller's
 //            class read, the page touch, the counter's measurement, the fork guard's install) are compiled in
 //            ordinary functions.
@@ -34,6 +35,7 @@
 #include "bdsm/config.hpp"
 #include "bdsm/pools/block_pool.hpp"
 #include "bdsm/pools/caller_class.hpp"
+#include "bdsm/pools/core_group.hpp"
 #include "bdsm/pools/escape.hpp"
 #include "bdsm/pools/fork_guard.hpp"
 #include "bdsm/pools/late_watch.hpp"
@@ -156,6 +158,11 @@ BDSM_POOLS_ESCAPE_END
 /// fork_guard.hpp: the epoch's reads, as a pool's begin_block, run and quiesce make them.
 [[maybe_unused]] bool check_fork_epoch(std::uint32_t born) noexcept BDSM_NONBLOCKING {
   return bdsm::pools::forked_since(born) || bdsm::pools::fork_epoch() == born;
+}
+
+/// core_group.hpp: where a thread is, as a pool asks for every job that the thread takes part in.
+[[maybe_unused]] int check_core_group(const bdsm::pools::CoreGroups& groups) noexcept BDSM_NONBLOCKING {
+  return groups.count() + groups.of(bdsm::pools::current_cpu()) + groups.here();
 }
 
 /// topology.hpp and thread_class.hpp: their values (plain copies a pool may read on the audio thread) and
