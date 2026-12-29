@@ -308,8 +308,9 @@ TEST_CASE("thread settings: the plan on each machine", "[worker_pool][settings]"
     s.test = {Test::realtime, n};
     CHECK(plan_for(s, machine(2, 2, 2), false, 3).ahead == std::min(n - 1, 3));
   }
-  // An instrument that goes best with more than one cluster has: "auto" follows it as far as there are cores,
-  // and what is left over goes to the second group; a count, "off" and the test mode are the user's word.
+  // An instrument that says with how many it goes best: "auto" follows it as far as there are cores, a count
+  // gets no more than these, and what is left over goes to the second group; fewer, "off" and the test mode
+  // are the user's word.
   struct Best {
     Topology m;
     ThreadPreference threads;
@@ -317,11 +318,12 @@ TEST_CASE("thread settings: the plan on each machine", "[worker_pool][settings]"
   };
   const Best more[] = {{machine(8, 4, 12), {Mode::automatic, 0}, 6, 6, 1},
                        {machine(8, 4, 12), {Mode::automatic, 0}, 5, 5, 2},
-                       {machine(8, 4, 12), {Mode::automatic, 0}, 3, 4, 3},
+                       {machine(8, 4, 12), {Mode::automatic, 0}, 3, 3, 3},
                        {machine(8, 4, 12), {Mode::automatic, 0}, 99, 7, 0},
                        {machine(8, 4, 12), {Mode::automatic, 0}, -1, 4, 3},
                        {machine(8, 4, 12), {Mode::count, 2}, 6, 2, 3},
-                       {machine(8, 4, 12), {Mode::count, 8}, 6, 7, 0},
+                       {machine(8, 4, 12), {Mode::count, 8}, 6, 6, 1},
+                       {machine(8, 4, 12), {Mode::count, 8}, 0, 7, 0},
                        {machine(8, 4, 12), {Mode::off, 0}, 6, 1, 0},
                        {machine(4, 4, 8), {Mode::automatic, 0}, 6, 3, 0},
                        {machine(6, 6, 8), {Mode::automatic, 0}, 6, 5, 0},
@@ -1826,7 +1828,8 @@ TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   b.plan = PoolPlan{PoolKind::realtime, 7, 8, true, true, ThreadClass::realtime, true};
   b.workers = 6;
   CHECK(news(a, b) ==
-        "threads: 7 of the 8 asked for (one performance core stays the host's), on more than one cluster of "
+        "threads: 7 of the 8 asked for (what is left of the fast cores is the host's), on more than one "
+        "cluster of "
         "cores");
   b.plan = PoolPlan{PoolKind::offline, 4, 0, false, false, ThreadClass::interactive, true};
   b.workers = 2;

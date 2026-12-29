@@ -241,11 +241,11 @@ class Engine {
   /// that needs its threads would be late in every block then, and not only in the one. Asked before that
   /// prepare() too.
   [[nodiscard]] virtual int threads_needed() const noexcept { return 1; }
-  /// The participants that the instrument goes best with, as the next prepare() will build it, where these
-  /// are more than the cores of one cluster; 0: no more than one cluster has, as for most, since threads that
-  /// share a cache hand work over fastest. A front end that chooses the number itself goes by it as far as
-  /// the machine has the cores. No fewer than threads_needed(), unless it is 0. Asked before that prepare()
-  /// too.
+  /// The participants that the instrument goes best with, as the next prepare() will build it, where the
+  /// cores of one cluster are not the right number; for more than these it has no use. 0: as many as one
+  /// cluster has, as for most, since threads that share a cache hand work over fastest, and more if a user
+  /// wants them. A front end goes by it as far as the machine has the cores, and no further whoever asks. No
+  /// fewer than threads_needed(), unless it is 0. Asked before that prepare() too.
   [[nodiscard]] virtual int threads_best() const noexcept { return 0; }
   /// The last prepare() succeeded.
   [[nodiscard]] bool prepared() const noexcept { return prepared_; }
