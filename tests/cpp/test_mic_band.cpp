@@ -36,6 +36,7 @@ using bdsm::HeapArena;
 using bdsm::ModeTable;
 using bdsm::Status;
 using bdsm::output::MicBand;
+using bdsm::output::MicPulls;
 using bdsm::output::MicShot;
 using bdsm::output::MicWays;
 using bdsm::output::Vec3;
@@ -61,18 +62,21 @@ MicShot shot_at(Vec3 place, Vec3 aim, double pressure, bool moving) {
   return s;
 }
 
-/// A band made from a file, the ways, and room for one thread.
+/// A band made from a file, the ways, and room for one thread. `along`: the file has patterns along the
+/// strings too; `pulls`: whether the band is asked for them.
 struct Made {
-  explicit Made(const MadeBand& known, const std::vector<double>& walls = kBoardOnly) {
+  explicit Made(const MadeBand& known, const std::vector<double>& walls = kBoardOnly,
+                const MadeBand* along = nullptr, MicPulls pulls = MicPulls::two) {
     bdsmtest::MadeTable t;
     t.numbers("board.size_m", 2, 1, {kBoardLong, kBoardWide});
     known.put(t);
+    if (along != nullptr) along->put_answers(t, "along_");
     file = t.file();
     REQUIRE(table.open(file) == Status::ok);
-    REQUIRE(MicBand::missing(table, known.number) == nullptr);
-    memory.emplace_back(MicBand::required_bytes(table, known.number));
-    REQUIRE(band.init(memory.back(), table, known.number) == Status::ok);
-    REQUIRE(memory.back().used() == MicBand::required_bytes(table, known.number));
+    REQUIRE(MicBand::missing(table, known.number, pulls) == nullptr);
+    memory.emplace_back(MicBand::required_bytes(table, known.number, pulls));
+    REQUIRE(band.init(memory.back(), table, known.number, pulls) == Status::ok);
+    REQUIRE(memory.back().used() == MicBand::required_bytes(table, known.number, pulls));
     memory.emplace_back(MicWays::required_bytes());
     REQUIRE(ways.init(memory.back(), walls) == Status::ok);
   }
@@ -324,6 +328,37 @@ TEST_CASE("pieces in any order", "[mic_band]") {
   }
 }
 
+// Two kinds of patterns in one file, each with waves and answers of its own. The sums over the board are made
+// once for both; still each kind has to sound as if it were alone, to the bit, and a band that is asked for
+// the first one only must not know of the other.
+TEST_CASE("two kinds of patterns", "[mic_band]") {
+  for (const int number : {0, 1, 2}) {
+    CAPTURE(number);
+    const MadeBand others(number, 48, 60, 27), along(number, 16, 45, 28);
+    Made both(others, kBoardOnly, &along, MicPulls::three), first(others, kBoardOnly, &along);
+    Made alone(others), second(along);
+    REQUIRE((both.band.others() == 6 && both.band.groups() == 8));
+    REQUIRE((first.band.others() == 6 && first.band.groups() == 6));
+    CHECK(MicBand::groups(both.table, number, false) == 6);
+    CHECK(MicBand::groups(both.table, number, true) == 2);
+    for (const bool moving : {false, true}) {
+      CAPTURE(moving);
+      const MicShot shot = shot_at({1.7, 0.3, 0.8}, {-0.2, 0.4, -1.0}, 0.6, moving);
+      for (Made* const m : {&both, &first, &alone, &second}) m->run(shot);
+      bool same = true, sounds = false;
+      for (int t = 0; t < both.band.turn(); ++t)
+        for (int g = 0; g < both.band.groups(); ++g)
+          for (int l = 0; l < 8; ++l) {
+            const float right = g < 6 ? alone.band.at(t, g)[l] : second.band.at(t, g - 6)[l];
+            same = same && both.band.at(t, g)[l] == right && (g >= 6 || first.band.at(t, g)[l] == right);
+            sounds = sounds || right != 0.0F;
+          }
+      CHECK(same);
+      CHECK(sounds);
+    }
+  }
+}
+
 // Each array of the file is missed when it is not there, and refused when it does not fit the others.
 TEST_CASE("a file that does not fit is refused", "[mic_band]") {
   const MadeBand known(2, 16, 3, 25);
@@ -365,4 +400,23 @@ TEST_CASE("a file that does not fit is refused", "[mic_band]") {
       CAPTURE(name, x);
       CHECK(refused([&](bdsmtest::MadeTable& t) { t.spoil("band2." + name, x); }) == name);
     }
+  // The arrays for the pulls along the strings, when these are asked for; else nobody looks at them.
+  const MadeBand along(2, 32, 4, 29);
+  for (const std::string name :
+       {"along_patterns", "along_functions", "along_function", "along_answer", "along_step", "along_power"}) {
+    CAPTURE(name);
+    bdsmtest::MadeTable t;
+    t.numbers("board.size_m", 2, 1, {kBoardLong, kBoardWide});
+    known.put(t), along.put_answers(t, "along_");
+    for (const bool gone : {false, true}) {
+      gone ? t.drop("band2." + name) : t.shorten("band2." + name);
+      const std::vector<std::byte> file = t.file();
+      ModeTable table;
+      REQUIRE(table.open(file) == Status::ok);
+      const char* const its = MicBand::missing(table, 2, MicPulls::three);
+      REQUIRE(its != nullptr);
+      CHECK(its == name);
+      CHECK(MicBand::missing(table, 2) == nullptr);
+    }
+  }
 }

@@ -192,6 +192,232 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The strings along themselves, live (ADR-0009, sections 2 and 6) — PR #156
+
+A string also holds its bridge along its own length, like a thin rod of steel that is fixed at its far end. Struck or not, it does so for every note of the
+piano, soft ones too, and moves single bands by a few decibels. The full piano on the live board can have this now: `FullPianoPlan::along`, **off by default**,
+and only on a table with three directions (PR #154). Without it every bit is as before. The plug-in does not use it yet.
+
+**What:** `resonators/string_along` has a string's numbers along itself, from its wire: stiffness, partials, losses. In the closed loop it is a string like any
+other, without a damper. `LoopSources` makes 114 rods for the Steinway B's 236 strings: up to B2 each string is one, above it the strings of a key are one
+together. Their partials go to 9 kHz.
+
+**How close:** a rod answers a move of its end like the continuous rod, off by 1% and its loss factor at the most, up to a third of its top. A small piano with
+rods in blocks of 32 is the same piano solved sample by sample: moves within 7e-14, forces 3e-14, motions 3e-13 of their size.
+
+**Benchmarks,** µs a block of 32 on one thread, an M2 Pro: all dampers up 269.7 with the rods, 244.2 without (`BM_LoopStrings/5` and `/0`). On six real-time
+threads with four microphones and buffers of 128 (measured with PR #155), µs a sample of 20.83, median and longest: Ocean with the pedal halfway 8.3 to 8.5 and
+10.2 (7.1 and 8.7 without the rods), twenty keys at 127 7.9 to 8.1 and 12.4 (6.7 and 10.5), none late.
+
+**Tests:** `test_string_along` (new), and cases in `test_loop_strings`, `test_loop_key` and `test_full_piano`. On an M2 Pro the light ctest suite passes (1,537 tests),
+and pytest (1,719, 5 skipped); 126 of the plug-in's tests ran there in place of GitHub's Mac job, which got no machine. GCC 14, which only GitHub has, refused a
+test at first; `scripts/ci_local.sh gcc` finds the same with GCC 16.
+
+### The full soundboard takes strings that also pull along themselves (ADR-0021; for ADR-0009) — PR #155
+
+Every string of a grand holds its bridge in its own direction too, like a thin rod, and the metallic sound of the bass comes from there (ADR-0009). For the
+full soundboard that is a third direction: 236 rows more in its table, and 24 points more on the bridges. This is the board's side of it. **Nothing uses it
+yet,** and today's piano plays the same bits as before.
+
+**What** (`core/include/bdsm/`):
+- *Rows without a string cost nothing* (`junctions/board_rows.hpp`, `loop_board.hpp`). Above B2 the three strings of a key are one rod, so 122 of the 708 rows
+  have nobody. The strings say so with their first word, an answer of 0 at every lag, and the board leaves these rows out of all its work.
+- *A limit of its own for asked rows* (`assemblies/full_piano.hpp`, `LoopRounds::few_along`). Struck keys are asked by themselves up to this many rows; with
+  more, the loop is closed twice for all. With up to nine rows a key instead of six it is 160, where it stays 96 with two directions.
+
+**What it costs,** one thread of an M2 Pro with other work beside, microseconds a sample, ahead of the block and within it:
+
+| | before | now |
+| --- | --- | --- |
+| 176 points, two directions, today's piano | 16.5 + 9.9 | 16.5 + 9.9 |
+| 200 points, three directions | 18.4 + 13.4 | 18.0 + 12.7 |
+
+The Steinway B's real table with three directions has more patterns in its bands, too: with these the board takes a fifth more work than today's
+(`BM_BlockBoardAlong` 34.8, `BM_BlockBoard` 29.0, by turns on a busy Mac).
+
+**Tests:** three new cases in `test_loop_board` (2,213 assertions in all) and one in `test_block_board` (44,687): with rows left out beside the plain board
+that is solved sample by sample, also when a key is asked in the middle of a block; another piano on the same board begins as a new one. Four scenes on the
+Steinway B's table of record, by both rules of who is asked: every bit of all moves and forces as before. The whole suites on an M2 Pro: ctest 1,812 of 1,813
+(one is for debug builds only), pytest 1,719 passed, 5 skipped.
+
+### The microphones learn the pull along the strings (ADR-0007, 13.11) — PR #152
+
+A string that is struck hard pulls its bridge along itself too, and the full piano is to have that pull with the metal of the bass (ADR-0009). It is heard
+through the microphones only, and their files knew up and down and across. Now the tool writes a third direction beside the two, and the core can read it.
+Nothing asks for it yet, so nothing sounds any different.
+
+**One pair of files for both boards.** What belongs to the new direction stands in arrays of its own. All others keep their bytes. The small live board asks
+for two directions and gets the same tables as before, bit for bit; the full piano will ask for three. The air around the piano serves as it was solved.
+
+**What came in.** `output/mic_pulls.hpp`: which pulls are wanted, and in which row the filters have the patterns of both kinds. `output/mic_points.hpp`: what
+a pull at each string's end does to them. The second kind in the bands, the grids, the tables and the builder. In the tool, `Points.along()`, the class
+`Along` and what belongs to them.
+
+**Tests with numbers.** The tool's bytes for a small made-up board, read back and held against the sum over all its modes: the grids 2.1e-4 off for the pulls
+along (1.8e-4 for the others), the bands 0.9, 2.5 and 3.0 percent (1.2, 2.3 and 2.9). In the core each kind of patterns sounds as if it were alone in the
+files, bit for bit: in the bands at rest and while the hand moves, in the grids with channels that both share and with channels of their own, and in whole
+tables for both forms of the case. On this Mac all of ctest (1,781 of 1,782, one skipped that is for debug builds only) and pytest (1,728 passed, 5 skipped).
+
+**The files of both pianos** are made and lie beside the files of record. All 376 arrays of those are in them for either piano, bit for bit, and the core
+makes the same responses for the old two directions as before, bit for bit (24 of 24 for each piano: from the old files, from the new ones, and from the new
+ones with the third direction beside them). The pulls along, held against the exact sum over all modes with each string's own motion (above 4.7 kHz against
+the straight lines): so many dB does the error lie below the sound, medians over ten places.
+
+| kHz | 0.08 to 0.35 | to 1 | to 1.7 | to 2.6 | to 4.2 | 4.8 to 7.3 | to 9 | to 13 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Steinway B | 39 | 40 | 39 to 36 | 36 | 35 to 32 | 25 to 23 | 16 | 9 to 7 |
+| concert grand | 41 | 39 | 38 to 35 | 36 to 35 | 35 to 32 | 24 to 21 | 16 | 12 to 7 |
+
+Beside the pulls up and down and across, as the files have them, that is 8 to 14 dB less exact below 1 kHz, 3 to 5 from there to 4.2 kHz and 1 to 3 up to 7.3.
+Close over the treble strings it is 19 to 30 dB for the Steinway and 22 to 32 for the concert grand. From 7.3 kHz on the number of patterns is the limit, 48
+for the Steinway and 56 for the concert grand. Eleven kinds of microphone at ten places are all good with both, never a sound before 72 samples after its
+force and way. The files take 1.40 GB instead of 1.02 and 2.51 instead of 1.81.
+
+**Benchmarks.** A new place's table on one core of the busy M2 Pro (load 7), from made-up files, before and after by turns, the fastest of five: for two
+directions 51.7 ms before and 51.6 after at rest, 37.9 and 37.2 while the hand moves; for three 56.4 and 41.1. From the Steinway's real files (load 8 to 11):
+for two 74 to 98 ms at rest and 50 to 63 moving, for three 92 to 118 and 61 to 75, a fifth more. The filters' code is untouched. They will have a third more
+patterns to do when a piano asks for three directions.
+
+**A false alarm on the way (PR #157).** A test of the microphones on two groups of threads was ended by its watchdog on a slow machine of GitHub's: "a hang".
+None of its threads hung. A third of the test, at its end, is played by a lone piano on one thread, and nothing in it tells the watchdog that it goes on. The
+lone piano plays first now, before there is a watchdog.
+
+**Open.** How long a new place takes from the concert grand's files. More patterns above 7.3 kHz, if anybody hears the difference: they cost the filters'
+time.
+
+### The full soundboard's tables may have a third direction, along the strings (ADR-0009, ADR-0021) — PR #154
+
+The first part of the metal in the bass on the live soundboard: the tables and what reads them. Where a soundboard slopes, the bridge on it leans over, and so
+it moves along the strings too. All strings hold it there with their steel, and one that is struck hard pulls there. The tables of the full board knew two
+directions of a string's end; with `--along 8,16` they have the third. Without it every table comes out as before, to the last bit. No sound changes yet.
+
+**What is in them.** A third row for each string; 24 points for these rows beside the 176 of today, 8 on the bass bridge and 16 on the treble bridge; and the
+modes up to 9 kHz move these too. The points stand closer together at the low end of each bridge, where the strings that push are. Against the exact step an
+even spread was worse in most measures, and so were 10 and 14 points.
+
+**Two things came out otherwise than planned.** The steel holds the bridge some four hundred times as hard as the tension does across. So the rounding of the
+closed loop asks for more resistance in this direction than the modes have there (3.5e-9 m/(N s) where 9e-10 are, on the Steinway B), and each of these points
+has a little of its own now: less than a hundredth of what the board itself conducts there. And above 2 kHz the 24 points are too few to say exactly where the
+steel holds the bridge. A partial across then dies away by 5 % faster or slower in the median, one in twenty by 18 % and more. To leave the steel out, as the
+piano does today, is further off: 7 and 25 %. With 32 points the error from 2 to 5 kHz would be a third on the Steinway B, and half on the concert grand. But the
+first times of the whole piano with 24 points leave no room for more.
+
+| worst band below 8 kHz: median / 95 of 100 | Steinway B, 48 kHz | 44.1 kHz | concert grand, 48 kHz | 44.1 kHz |
+| --- | --- | --- | --- | --- |
+| decay time of a partial | 0.13 / 0.66 % | 0.13 / 0.63 % | 0.26 / 1.0 % | 0.26 / 0.99 % |
+| the same with all strings holding the bridge along themselves | 4.7 / 18 % | 4.4 / 18 % | 4.7 / 17 % | 4.7 / 17 % |
+| energy of a key after a blow, with these | 0.18 / 1.9 % | 0.18 / 1.9 % | 0.32 / 2.0 % | 0.30 / 2.0 % |
+| level of a push along a string, up to C4, 125 Hz to 8 kHz | 0.08 / 2.3 dB | 0.08 / 2.2 dB | 0.12 / 3.0 dB | 0.12 / 2.9 dB |
+| limits kept beside the engine's exact step | 40 of 40 | 40 of 40 | 40 of 40 | 40 of 40 |
+| resistance there, over what the closed loop's rounding asks for | 28.8 | 32.9 | 28.7 | 58 |
+
+The 40 limits are the 18 of ADR-0012, section 9, with the two for the lowest octaves, and the same once more with the strings along themselves on the board,
+without the one that they cannot change and with one for what pushes there. In this second list four of the tests have wider limits than ADR-0012's;
+`blocks/check.py` says by how much and why. The proof that no music can draw energy from the board holds for every mode of all four tables. And the core plays
+them: with nothing pulling any more, the energy of board and strings falls in each of 1,460 blocks for four kinds of strings, ten times as hard along themselves
+as across; beside the tests' plain board, which solves the loop sample by sample, the moves agree to 3e-12 of the largest and the forces to 5e-10 N of 170.
+
+**Tests** on this Mac at 7619af78: 1,777 of the core's passed, 306 of them with threads of their own, and one skipped itself; 1,732 of Python's passed, with 5
+skipped. New are eleven Python tests and four C++ cases, and a small made-up board with the third direction for both. On GitHub every Linux job is green, and
+Python on the Mac; the other three Mac jobs got no machine, and this Mac's runs stand in for them. Merged on 29 December as 8bf726a3.
+
+**Benchmarks:** none; nothing that the piano plays has changed. What the loop costs with 200 points instead of 176 comes with the strings' part.
+
+**To listen to:** nothing yet; the first piano with metal in its bass on the live soundboard comes with the strings' part.
+
+### BDSM Piano plays on the full soundboard: "Full, live" is the third choice (ADR-0021, section 9; ADR-0012, section 8) — PR #148
+
+The plug-in's `Soundboard` has a third entry. With it strings and board are the whole computed piano, every mode of the board up to 16 kHz, heard by the four
+microphones that you move, while you play. The keys answer at once: nothing is held back for the threads' sake.
+
+| `Soundboard` | in a host that plays live, up to 48 kHz | above 48 kHz | in a render |
+| --- | --- | --- | --- |
+| Simplified | the simplified one | the same | the same |
+| Live | the small live board | simplified, and the window says so | the small live board |
+| Full, live | the full one; without its table or the microphones' files the small live board, and the window says so | simplified, and the window says so | the full one if there is a table for the rate, else the small live board |
+
+**What it needs.** The small board's table, from which the piano has its pitch and its level; the microphones' two files; a table of its own for the project's
+rate, 44.1 or 48 kHz (16 MB for the Steinway B), in the plug-in's bundle, in a folder beside its settings, or where the environment says. It finds the right
+one by its numbers, not by its name: the small board's modes have to be the first of the full one's, bit for bit. And six threads, five at least. With fewer
+it plays on, and the window says "It needs 5 threads and has 4"; no board is ever changed because threads are few.
+
+**What goes on while it plays.** The four microphones, the tunings and the change to another piano work as on the small board. The dampers' strength and the
+felt of the una corda are built into this piano, so another one is heard after the next change of soundboard; the window says that too.
+
+**A buffer at once.** At first the plug-in took more than the piano by itself does. The facade cuts a buffer at every 32 samples, and for the threads each
+piece was a job of its own; the audio thread stays with a job until the workers have come over from the last one, and that cost time in every buffer. Now the
+piano looks ahead: as long as nothing but notes and pedals comes, it plays up to 512 samples of the host's buffer in one go and then hands them out. A
+parameter that changes in the middle ends the way there. The samples are the same. Share of a buffer's time that the host waits, median and longest, in the
+typical piece of T19:
+
+| buffer | 64 | 128 | 256 | 512 |
+| --- | --- | --- | --- | --- |
+| in pieces of 32 | 23, 39 % | 37, 57 | 43, 65 | 46, 67 |
+| at once | **2, 6 %** | **27, 40** | **38, 58** | **44, 67** |
+
+**Its times.** The whole plug-in as a host calls it, on a real-time thread in its device's workgroup; six threads, four microphones, 48 kHz, 20 to 60 s of
+each piece, this M2 Pro with light work beside it. The first twentieth of each run is left out; there, as on every board, a chord in the very first buffer
+comes late, since the workers join only after some 20 ms.
+
+| buffer | pieces | median | 99 of 100 | the longest | late |
+| --- | --- | --- | --- | --- | --- |
+| 32 | 8 | 4 % | 5 to 6 %; 30 with forty keys at once | 17 %; 95 with forty keys at once | 0 of 313,500 |
+| 64 | 9 | 2 | 3 | 10 | 0 of 178,125 |
+| 128 | 4 | 25 to 27 | 31 to 37 | 47 | 0 of 42,752 |
+| 256 | 2 | 37 to 38 | 48 to 49 | 58 | 0 of 10,688 |
+| 512 | 1 | 44 | 56 | 67 | 0 of 2,672 |
+| 1,024 | 1 | 47 | 57 | 64 | 0 of 1,336 |
+| 128, which the host cuts into pieces of 1 to 127 | 1 | 40 | 50 | 65 | 0 of 10,688 |
+| 256, in pieces of 1 to 255 | 1 | 44 | 56 | 70 | 0 of 5,344 |
+| 128, five threads beside a track that is busy for half of each buffer | 1 | 32 | 40 | 49 | 0 of 21,375 |
+| 256, likewise | 2 | 40 to 41 | 50 to 55 | 61 | 0 of 21,376 |
+
+Short buffers are the easiest: the microphones hear a force 72 samples later at the earliest, so in buffers of 64 and 32 the threads have a block ready before
+the host asks for it. All 88 keys struck at once, twice a second, are in time at 128 (75 % at the longest) and 256 (84); at 64 some 30 of 21,375 buffers are
+late, at 32 it is 129 of 28,500. So the window calls a buffer short for this board only below 32 samples, on the small live board still below 256.
+
+**Ten minutes (ADR-0021's test LF8).** Buffers of 128; the typical and the dense piece of T19, a moonlight and an étude in turn, 6,825 notes with the pedal;
+after each a rest of 0.05 to 25 s and then ten notes at velocity 120. The very first chord came a tenth of a second after the start and took one buffer of
+126 %. After it the longest of 235,000 buffers took 42.5 % (median 23.7, 999 of 1,000 within 34.5), where the test allows 95, and the system did not stall
+once.
+
+**The first chord.** A piano that nobody has played yet sleeps, and it was the first chord that had to wake it. Now it wakes by itself a tenth of a second
+after a prepare, when its threads have come, as it does when a transport starts. A chord three seconds after the start then takes 33 to 34 % of a buffer of
+128 at the longest, where it had taken 55 to 56; the buffers in which the piano wakes take 45 %, and 53 to 58 at 256.
+
+**Numbers of this Mac** (M2 Pro, Steinway B, 48 kHz): the piano is built in 1.3 s and takes 208 MB in 7 blocks (board 54, strings and dampers 56, the
+microphones' filters 97); another tuning is ready after 1.1 s.
+
+**Decided on the way** (small, and easy to take back): the small live board as the stand-in; no change of board at too few threads; an instrument's best
+number of threads is also the most that it gets, also when the user sets more; the computed boards no longer play above 48 kHz live, the small one included
+(new); `soundboard` now goes from 0 to 2, and a project keeps the plain value.
+
+**The bundle itself.** Build 3 for you, made from fcd79c74, was played by a small host of ours for 24 minutes on this board: buffers of 64 to 512, 44.1 and
+48 kHz, rests, and beside a track. The longest buffer in music took 46 % at 128 and 80 with all 88 keys at once. Late were only notes in the first tenth of a
+second after the sound was switched on, and one buffer of 256 when the piano woke after two minutes' sleep. Projects of build 2 open on the board that they
+had, and the simplified and the small live board play them sample for sample as before.
+
+**Not yet:** beside two other busy tracks, and the hour in Live of LF8, which only you can play; a chord in the very first tenth of a second, which may come
+late; the metal in the bass; the concert grand.
+
+**Tests** on this Mac at 18588e33, with the full piano's last part (PR #150) merged in: all 126 of the plug-in's; of the core's 1,824, 1,818 passed, one is
+for debug builds only, and five want the full board's tables of record; of Python's 1,719 passed and 5 were skipped. New are 30 cases: 18 of the full piano
+behind the plug-in's interface (against the engine's own piano bit for bit, whatever the blocks and threads; a buffer at once; a change in the middle of
+one; refusals; no allocation), one of the look ahead, one without allocation, and ten of the plug-in (which table is taken, what plays without one, what a
+project keeps, what the window says, the first chord). Six deliberate faults in the new way of playing a buffer are each seen by at least one of them.
+
+That last part has a finer rule for the moment when macOS takes a core away. Where nothing of the kind happens, the times are as they were. The dense piece
+of T19, before and after, each twice and by turns: a median of 26.2 to 26.3 % at 128 and of 35.2 to 35.4 % at 256 both times, the longest buffers 41 and 44
+% before, 42 and 48 % after, none late.
+
+CI's sanitizer build, which is not optimized, was too slow for the new cases: one met its limit of ten minutes, and two of the job's four parts took 139
+and 142 of their 150 minutes. The core's library and the thirteen test programs that run longest are compiled with `-O1` there now. These thirteen need ten
+minutes of computing on this Mac, where CI's machines had needed 338, and the sanitizers find nothing in them. On GitHub the four
+parts take 48, 64, 89 and 104 minutes now.
+
+**To play and to look at:** `artifacts/m3/owner-build/BDSM Piano 2026-12-29/` with its page; the window on this board, `artifacts/m3/full/window/w-full.png`,
+and in buffers of 16, `w-full-short-buffers.png`.
+
 ### The whole piano on its full soundboard, in the core (ADR-0021, step 4) — PR #150
 
 All strings with their hammers and dampers, every mode of the soundboard up to 16 kHz (4,607 on the Steinway B), the case and the four movable microphones, 32
@@ -355,11 +581,11 @@ So an instrument can now say so (`Engine::threads_best()`), and "auto" goes on i
 thread is held up, the rules that then send some away for a while stop at the number that the instrument needs (`threads_needed()`, there since the live
 board): of the six, five go on. The pianos there are ask for what they had.
 
-**Tests** on this Mac at 2a580f58 (after it came only this entry): 1,691 of the core's 1,692 tests passed and one is for debug builds only; all 117 of the
-plug-in's passed, and 1,718 of Python's, with 5 skipped. New are fourteen cases: the core's hand-over (what is given back, once, and before it is freed; a
-piano that changes while it plays; the microphones' part), the rounds (every page of what is kept and no other, memory that goes while the thread reads, its
-class, a block that others write to), the pool with an instrument that brings memory, and the plug-in with the whole piano. The pool's cases on stalls and on
-the number of threads ask for six as well.
+**Tests** on this Mac at 2a580f58 (after it came this entry and one line of a test's helper): 1,691 of the core's 1,692 tests passed and one is for debug
+builds only; all 117 of the plug-in's passed, and 1,718 of Python's, with 5 skipped. New are fourteen cases: the core's hand-over (what is given back, once,
+and before it is freed; a piano that changes while it plays; the microphones' part), the rounds (every page of what is kept and no other, memory that goes
+while the thread reads, its class, a block that others write to), the pool with an instrument that brings memory, and the plug-in with the whole piano. The
+pool's cases on stalls and on the number of threads ask for six as well.
 
 ### The full soundboard live, first part: the board in blocks of 32 samples and the strings in pairs, all in double (ADR-0021) — PR #143
 

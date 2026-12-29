@@ -54,6 +54,7 @@ inline constexpr std::uint64_t kFade = 1440;
 
 /// How many samples the piano that plays has rendered.
 inline std::uint64_t clock_of(const GrandPiano& grand) {
+  if (grand.on_full_board()) return static_cast<std::uint64_t>(grand.full_piano()->sample_time());
   return static_cast<std::uint64_t>(grand.on_live_board() ? grand.live_piano()->sample_time()
                                                           : grand.piano()->sample_time());
 }

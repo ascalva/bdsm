@@ -34,6 +34,11 @@ sum has no jump to draw. Of a mode's motion it misses 41 dB below the whole at 3
 and 20 dB at 11 kHz, in the median of the modes. What is missing there are waves far shorter than
 the air's at that pitch, which bring next to nothing to a microphone.
 
+The strings' ends. The table says of each end how far a mode moves it in three directions: all
+strings up and down, then all across, then all along the strings, away from the hammers. The first
+two are what every live board has; the third comes by itself (Shapes.along), for the boards on which
+the strings pull along themselves as well. A table without it is taken as it is.
+
 For 8,016 modes and 11,826 points this takes about half a minute and 2 GB.
 """
 
@@ -92,15 +97,17 @@ def read(table: Path) -> Shapes:
         if not math.isclose(point_m2, GRID_M**2):
             raise MicsError(f"{beside}: its points are not {GRID_M} m apart")
         sides = (float(sides_m[0]), float(sides_m[1]))
+        ends, strings = whole["port.weight"], len(whole["string.note"])
         out = Shapes(
             freq_hz=whole["mode.freq_hz"],
             decay_per_s=whole["mode.decay_per_s"],
-            strings=whole["port.weight"][: 2 * len(whole["string.note"])],
+            strings=ends[: 2 * strings],
             face=on_patterns(patterns(sides, SHORTEST_RAD_M), sides, places_m, down),
             air_density_kg_m3=whole.recipe["air_density_kg_m3"],
             about=whole.recipe,
             sha256=_one_sha256(table, beside),
             outline_m=outline_of(piano),
+            along=ends[2 * strings : 3 * strings] if len(ends) >= 3 * strings else None,
         )
     except (mode_table.TableError, KeyError, ValueError, OSError) as e:
         raise MicsError(f"{table}: {e}") from e

@@ -2,7 +2,7 @@
 # OBJECT:    the full soundboard at one sample rate: the step of every mode that the rate can carry,
 #            its weights at the strings' places and at the microphones, and the matrix of the spring
 #            that stands for everything above; and the same board with its highest modes made a part
-#            of that spring.
+#            of that spring, altogether or along the strings only.
 # INVARIANT: `stepped_board` has the numbers of the core's FullBoard and ModalBank, to rounding; the
 #            spring has no negative eigenvalue but by rounding, so nothing here can give energy;
 #            whatever is made spring gives at rest what it gave before.
@@ -27,7 +27,9 @@ chosen so that the mode swings at its frequency and dies away at its rate (`step
 (m v^2 + k q^2) / 2 with the mass m and the stiffness k that belong to these numbers.
 
 Rows. The strings stand on the bridges, each at its own place. A row is one string's end in one
-direction: with S strings, row s is string s up and down and row S + s the same string across.
+direction: with S strings, row s is string s up and down and row S + s the same string across. If
+asked for, row 2 S + s is the same string along itself, away from the hammers. The core's FullBoard
+does not read these; they follow its rules like the others.
 
 Weights for 1 kg. A mode of mass m that a row pushes with the weight w is the same thing as one of
 1 kg with the weight w / sqrt(m). All weights here are for modes of 1 kg, which saves a mass in
@@ -59,6 +61,15 @@ number of modes was (`row_acceleration`, `row_velocity`).
 On the Steinway B's board, with 4,607 of 8,006 modes left, what is then wrong with the strings'
 motion and with the sound at the microphones lies 93 dB under both at 1 kHz, and 48 dB at 8 kHz. If
 the microphones did not hear these modes at all, it would be 43 dB and 24 dB.
+
+Along the strings this can begin earlier. What pushes there is the strings' steel, which as a rod
+has its partials between two still ends at multiples of 1 to 5 kHz in the lower half of the piano
+and of more in the upper, and hardly any that matter above 9 kHz (ADR-0009). And the few points that
+a table has for that direction could not follow the bridges' short waves higher up (design.py). So
+`still_along` lets the modes from a frequency on stand still in these rows. They go on moving the
+others as before. What they would give at rest along the strings joins the spring there, and the
+microphones hear it by the rows; that they also tie this direction to the two others is left out.
+The spring stays one that can only take: it gets the products w w' / k of some modes more.
 """
 
 from __future__ import annotations
@@ -130,7 +141,7 @@ def steps(
 
 @dataclass(frozen=True)
 class SteppedBoard:
-    """The board of the overview. Carried modes: N; rows: AXES times the strings."""
+    """The board of the overview. Carried modes: N; rows: two or three times the strings."""
 
     rate_hz: float
     freq_hz: np.ndarray  # (N,) at which each mode swings, its loss counted
@@ -142,7 +153,7 @@ class SteppedBoard:
     mic_acceleration: np.ndarray  # (microphones, N) for 1 kg, as the engine has them
     mic_velocity: np.ndarray  # (microphones, N)
     row_acceleration: np.ndarray  # (microphones, rows) by what they hear the spring's mode of 1 kg
-    row_velocity: np.ndarray  # that a row pushes alone: 0 but for modes that `below` made spring
+    row_velocity: np.ndarray  # that a row pushes alone: 0 but for modes that were made spring
     spring_step: Steps  # (1,) the step that all modes of the spring have, for 1 kg
     spring: np.ndarray  # (rows, rows) what they give at rest [m/N]
     directions: int  # how many of them there are: the principal directions of `spring`
@@ -155,17 +166,22 @@ class SteppedBoard:
         return self.spring * self.spring_step.turn_per_s[0] ** 2
 
 
-def stepped_board(whole: ModeTable, rate_hz: float) -> SteppedBoard:
-    """The whole board's table at this sample rate (full_board.hpp, steps 1 to 3).
+def stepped_board(whole: ModeTable, rate_hz: float, axes: int = AXES) -> SteppedBoard:
+    """The whole board's table at this sample rate (full_board.hpp, steps 1 to 3). axes: how many of
+    the strings' directions it has rows for: up and down and across, or along them too.
 
-    Raises ValueError for a table that does not go up as far as the rate asks for, and for one whose
-    compliance cannot be that of its modes."""
+    Raises ValueError for a table that does not go up as far as the rate asks for, for one without
+    rows along the strings if they are asked for, and for one whose compliance cannot be that of its
+    modes."""
     needed_hz = min(MODES_END * rate_hz, MODES_END_HZ)
     if whole["mode.complete_to_hz"][0] < needed_hz * (1.0 - 1e-12):
         raise ValueError(
             f"the table has every mode up to {whole['mode.complete_to_hz'][0]:g} Hz; "
             f"a board at {rate_hz:g} Hz needs them up to {needed_hz:g}"
         )
+    rows = axes * len(whole["string.note"])
+    if len(whole["port.weight"]) < rows:
+        raise ValueError("the table says nothing of the board's motion along the strings")
     # 1. The modes, at the frequencies at which they swing.
     undamped = whole["mode.freq_hz"]
     n = slice(0, int(np.searchsorted(undamped, MODES_END * rate_hz)))
@@ -184,7 +200,6 @@ def stepped_board(whole: ModeTable, rate_hz: float) -> SteppedBoard:
     acceleration = np.select([at_resonance, plain], [np.ones(len(x)), g * heavier], 0.0)
     acceleration = np.where(plain, acceleration * x / np.sin(x), 1.0)
     for_1_kg = 1.0 / np.sqrt(modes.mass_kg)
-    rows = AXES * len(whole["string.note"])
     weight = whole["port.weight"][:rows, n] * (port * for_1_kg)
     # 3. What the table gives at rest beyond these modes, without the directions that would give
     #    energy.
@@ -231,7 +246,6 @@ def below(s: SteppedBoard, top_hz: float) -> SteppedBoard:
     give = s.weight[:, cut] / s.modes.turn_per_s[cut] ** 2
     spring = s.spring + give @ s.weight[:, cut].T
     spring = 0.5 * (spring + spring.T)  # the two halves of a product round apart
-    least = SPRING_LEAST * np.diag(spring).max()
     # The same beside what the spring's mode of 1 kg gives, for the microphones.
     beside = (give * s.spring_step.turn_per_s[0] ** 2).T
     return dataclasses.replace(
@@ -247,5 +261,38 @@ def below(s: SteppedBoard, top_hz: float) -> SteppedBoard:
         row_acceleration=s.row_acceleration + s.mic_acceleration[:, cut] @ beside,
         row_velocity=s.row_velocity + s.mic_velocity[:, cut] @ beside,
         spring=spring,
-        directions=int((np.linalg.eigvalsh(spring) > least).sum()),
+        directions=_directions(spring),
+    )
+
+
+def _directions(spring: np.ndarray) -> int:
+    """How many principal directions a spring has that are more than rounding."""
+    least = SPRING_LEAST * np.diag(spring).max()
+    return int((np.linalg.eigvalsh(spring) > least).sum())
+
+
+def still_along(s: SteppedBoard, from_hz: float) -> SteppedBoard:
+    """A board with rows along the strings, but its modes from from_hz on stand still there (the
+    overview's last part)."""
+    first = len(s.weight) // (AXES + 1) * AXES  # the first of these rows
+    along = slice(first, None)
+    cut = slice(int(np.searchsorted(np.maximum.accumulate(s.freq_hz), from_hz)), None)
+    # What each of these modes gives there at rest for 1 N, (rows along, modes), and all together.
+    give = s.weight[along, cut] / s.modes.turn_per_s[cut] ** 2
+    more = give @ s.weight[along, cut].T
+    weight, spring = s.weight.copy(), s.spring.copy()
+    weight[along, cut] = 0.0
+    spring[along, along] += 0.5 * (more + more.T)
+    # And what the microphones hear of that.
+    beside = (give * s.spring_step.turn_per_s[0] ** 2).T
+    row_acceleration, row_velocity = s.row_acceleration.copy(), s.row_velocity.copy()
+    row_acceleration[:, along] += s.mic_acceleration[:, cut] @ beside
+    row_velocity[:, along] += s.mic_velocity[:, cut] @ beside
+    return dataclasses.replace(
+        s,
+        weight=weight,
+        row_acceleration=row_acceleration,
+        row_velocity=row_velocity,
+        spring=spring,
+        directions=_directions(spring),
     )

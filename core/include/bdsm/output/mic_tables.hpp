@@ -45,6 +45,11 @@
 //
 // Pieces: one for each part of each layer.
 //
+// Two kinds of patterns. If the microphones hear the pulls along the strings too, the responses of the
+// patterns for these stand behind all the others, as the builder works them out; in the filters' row each
+// layer has the first ones of both kinds. MicOrder (mic_pulls.hpp) says for each group of the row which one
+// it is.
+//
 // Not here: the responses (mic_band.hpp, mic_low.hpp, mic_builder.hpp).
 
 #include <complex>
@@ -56,6 +61,7 @@
 #include "bdsm/output/mic_kernels.hpp"
 #include "bdsm/output/mic_low.hpp"
 #include "bdsm/output/mic_plan.hpp"
+#include "bdsm/output/mic_pulls.hpp"
 #include "bdsm/output/real_fft.hpp"
 #include "bdsm/rt/arena.hpp"
 
@@ -70,6 +76,7 @@ struct MicResponse {
   int samples = 0;                    ///< from the first sound on
   int groups = 0;                     ///< groups of eight patterns
   const std::complex<double>* ringing = nullptr;  ///< [modes]: A of each, MicLow::ringing()
+  int along = 0;  ///< how many of the groups, the last ones, are for the pulls along the strings
 };
 
 /// Makes tables for one plan (the overview). init() at plan time; piece() is const and may run on several
@@ -82,10 +89,11 @@ class MicTables {
 
   /// The bytes of arena that init() takes; for a plan that is ready and modes without anything missing.
   [[nodiscard]] static std::size_t required_bytes(const MicPlan& plan, const MicModes& modes) noexcept;
-  /// Ready for tables of `plan`, which must outlive it. The modes are read now and not again.
-  /// invalid_argument if the plan is not ready, something of the modes is missing, or they move fewer
-  /// patterns than the plan's last layer takes; out_of_memory if the arena is too small.
-  Status init(Arena& arena, const MicPlan& plan, const MicModes& modes) noexcept;
+  /// Ready for tables of `plan`, which must outlive it, with the patterns in the row that `order` says. The
+  /// modes are read now and not again. invalid_argument if the plan is not ready, something of the modes is
+  /// missing, or they do not move all patterns that the plan's last layer takes; out_of_memory if the arena
+  /// is too small.
+  Status init(Arena& arena, const MicPlan& plan, const MicModes& modes, const MicOrder& order = {}) noexcept;
 
   /// Bytes of scratch, at a multiple of 64, that a thread needs for any piece.
   [[nodiscard]] std::size_t scratch() const noexcept { return scratch_; }
@@ -121,6 +129,7 @@ class MicTables {
 
   // The cut:
   const MicPlan* plan_ = nullptr;         ///< layers and parts
+  MicOrder order_;                        ///< which patterns stand where in the row
   int parts_[MicPlan::kLayers + 1] = {};  ///< the parts of all layers before each one
   int onset_ = 0;                         ///< onset()
   std::size_t scratch_ = 0;               ///< scratch()
@@ -135,10 +144,10 @@ class MicTables {
 
   // From the modes to the last layer:
   int modes_ = 0;                               ///< modes that are still heard in it
-  int groups_ = 0;                              ///< groups of patterns that they move
+  int groups_ = 0;                              ///< groups of patterns in it
   int bins_ = 0;                                ///< bins of its first part, which has the most
   const std::complex<double>* pole_ = nullptr;  ///< [mode]: s
-  const float* moves_ = nullptr;                ///< [mode][pattern]: g
+  const float* moves_ = nullptr;                ///< [mode][pattern of the row]: g
   const float* ring_ = nullptr;                 ///< [first part, others][whole, falling][bin][mode][4]: W for
                                                 ///< the mode and for its conjugate, real and imaginary part
 };

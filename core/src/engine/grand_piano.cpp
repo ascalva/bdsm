@@ -26,6 +26,7 @@
 #include "bdsm/control/control_layer.hpp"
 #include "bdsm/control/midi.hpp"
 #include "bdsm/fp.hpp"
+#include "bdsm/tables/loop_table.hpp"
 #include "bdsm/tables/mode_table.hpp"
 
 namespace bdsm::engine {
@@ -64,6 +65,14 @@ TimedMidi controller(int channel, int number, int value) noexcept BDSM_NONBLOCKI
   return m;
 }
 
+/// The engine's message as a piano takes it, for the present sample.
+TimedMidi for_the_piano(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
+  TimedMidi now;
+  now.size = m.size;
+  for (std::size_t i = 0; i < m.bytes.size(); ++i) now.bytes[i] = m.bytes[i];
+  return now;
+}
+
 }  // namespace
 
 // ===========================================================================================================
@@ -84,6 +93,12 @@ void GrandPiano::use_live_board(std::span<const std::byte> file) noexcept {
   next_.board = file;
 }
 
+/// As with the live board.
+void GrandPiano::use_full_board(std::span<const std::byte> file) noexcept {
+  if (!file.empty() || !next_.full.empty()) ++next_.ground;
+  next_.full = file;
+}
+
 /// As with the board: only no microphones before and after are the same ones.
 void GrandPiano::use_microphones(std::span<const std::byte> board, std::span<const std::byte> air) noexcept {
   if (!board.empty() || !next_.mic_board.empty()) ++next_.ground;
@@ -92,6 +107,9 @@ void GrandPiano::use_microphones(std::span<const std::byte> board, std::span<con
 
 /// The same number that give() makes of the parameter, or the piano would not know it again.
 void GrandPiano::use_dampers(float strength_scale) noexcept { next_.dampers = decimal(strength_scale); }
+
+/// Likewise.
+void GrandPiano::use_una_corda(float felt_scale) noexcept { next_.felt = decimal(felt_scale); }
 
 /// A copy: whoever has it may change it.
 void GrandPiano::use_tuning(const PianoTuning* tuning) noexcept {
@@ -105,10 +123,10 @@ void GrandPiano::set_mic_rig(const MicRig& rig) noexcept {
   if (mics_ != nullptr) mics_->arrange(rig);
 }
 
-/// The workers may still look at the piano's last job. The microphones' job stands behind the board's, so it
-/// goes before that.
+/// The workers may still look at the piano's last job. On the live board the microphones' job stands behind
+/// the board's, so it goes before that. In a piano on the full one they are at home, and stay.
 void GrandPiano::let_go() noexcept {
-  if (mics_ != nullptr) mics_->leave();
+  if (mics_ != nullptr && piano_.live != nullptr) mics_->leave();
   if (has_piano()) with_piano([](auto& piano) { piano.unbind_executor(); });
   if (piano_.live != nullptr) piano_.live->unbind_board_executor();
   ahead_bound_ = false;
@@ -136,7 +154,7 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
   }
   controls_ = piano_.touch;  // for what no parameter of the table sets; the facade replays the rest
   full_scale_ = piano_.full_scale;
-  if (piano_.live != nullptr) piano_.live->linger_for(linger_s_);
+  say_how_long();
   keep_memory(next_.keeper);  // the piano may be a new one
   smooth_ = 1.0 - std::exp(-1.0 / (kSmoothingS * sample_rate_hz));
   on_reset();
@@ -146,31 +164,35 @@ Status GrandPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept
 /// All that a piano is made from but the strings' tensions.
 bool GrandPiano::alike(const Order& a, const Order& b) noexcept {
   return a.spec_of == b.spec_of && a.fs == b.fs && a.threads == b.threads && a.dampers == b.dampers &&
-         a.ground == b.ground;
+         a.felt == b.felt && a.ground == b.ground;
 }
 
-/// It may have room for more threads than there are, and the strength of its dampers counts only where they
-/// are built into its strings.
+/// It may have room for more threads than there are; and the strength of its dampers, or the softness of a
+/// felt, counts only where that is built into its strings.
 bool GrandPiano::serves(const Made& made, const Order& wanted) noexcept {
   const Order& has = made.order;
   if (!made.ready() || has.spec_of != wanted.spec_of || has.fs != wanted.fs || has.ground != wanted.ground ||
       has.threads < wanted.threads || has.tuned != wanted.tuned ||
       (has.tuned && !same_tuning(has.tuning, wanted.tuning)))
     return false;
+  if (made.full != nullptr) return has.dampers == wanted.dampers && has.felt == wanted.felt;
   const bool built_in =
       made.live != nullptr ? made.live->spec().own_partials : made.simple->spec().own_partials;
   return !built_in || has.dampers == wanted.dampers;
 }
 
-/// Two blocks: the piano is built in the one, and the other is its own object, 4 MB of keys that rest like
-/// their strings.
+/// The memory that the piano is built in, and its own object: some MB of keys that rest like their strings.
 void GrandPiano::Made::keep(rt::MemoryKeeper* keeper) noexcept {
   order.keeper = keeper;
   if (arena != nullptr) (void)arena->keep(keeper);
-  if (live != nullptr)
+  if (full != nullptr) {
+    full->keep(keeper);
+    (void)kept.keep(keeper, full.get(), sizeof(FullGrand));
+  } else if (live != nullptr) {
     (void)kept.keep(keeper, live.get(), sizeof(LivePiano));
-  else
+  } else {
     (void)kept.keep(keeper, simple.get(), sizeof(Piano<sample_t>));  // or nothing, where there is none
+  }
 }
 
 /// Of the piano, and of those that hear it.
@@ -188,6 +210,7 @@ void GrandPiano::Made::swap(Made& other) noexcept {
   arena.swap(other.arena);
   simple.swap(other.simple);
   live.swap(other.live);
+  full.swap(other.full);
   kept.swap(other.kept);
 }
 
@@ -197,10 +220,8 @@ void GrandPiano::Made::swap(Made& other) noexcept {
 /// plays.
 Status GrandPiano::make(const Order& order, Made& made) noexcept {
   if (const Status s = make(order, made, nullptr, nullptr); s != Status::ok) return s;
-  if (made.live != nullptr)
-    (void)made.live->enter_blocks();
-  else
-    (void)made.simple->enter_blocks();
+  if (made.live != nullptr) (void)made.live->enter_blocks();
+  if (made.simple != nullptr) (void)made.simple->enter_blocks();
   made.keep(order.keeper);
   return Status::ok;
 }
@@ -219,6 +240,7 @@ Status GrandPiano::make(const Order& order, Made& made, const MicRig* rig,
   }
   spec.max_participants = order.threads;
   spec.own_partials_strength = order.dampers;
+  if (!order.full.empty()) spec.damper_strength *= order.dampers, spec.una_corda_felt_scale = order.felt;
   // What it decides its sleep by: the largest gains that the levels can reach (the overview's "Levels and
   // sleep"). In the mix below neither has a part.
   spec.output_gain = factor(most_db(param::output_gain_db));
@@ -228,7 +250,8 @@ Status GrandPiano::make(const Order& order, Made& made, const MicRig* rig,
 
   if (invalid_field(spec) != nullptr) return Status::invalid_argument;
   made.touch = spec.control.params;
-  if (!order.board.empty()) return make_live(spec, made, rig, mics);
+  if (!order.board.empty()) return make_on_computed(spec, made, rig, mics);
+  if (!order.full.empty()) return Status::invalid_argument;  // which needs the other one as well
 
   // The strings' table is needed while the piano is built and no longer.
   HeapArena table_memory(PianoStringTable::required_bytes(spec));
@@ -243,11 +266,14 @@ Status GrandPiano::make(const Order& order, Made& made, const MicRig* rig,
   return made.simple->init(*made.arena, spec, strings);
 }
 
-/// The board from its table at this rate, for as long as the piano is built; the strings, set by how this
-/// board pulls them; then the piano, which takes what it needs of both.
-Status GrandPiano::make_live(PianoSpec& spec, Made& made, const MicRig* rig,
-                             std::unique_ptr<GrandMicrophones>* mics) noexcept {
+/// The small live board from its table at this rate, for as long as the piano is built; the strings, set by
+/// how this board pulls them; the piano, which takes what it needs of both, or of the strings and the full
+/// board; and who hears it.
+Status GrandPiano::make_on_computed(PianoSpec& spec, Made& made, const MicRig* rig,
+                                    std::unique_ptr<GrandMicrophones>* mics) noexcept {
   const Order& order = made.order;
+  const bool full = !order.full.empty();
+  if (full && !with_microphones(order)) return Status::invalid_argument;  // nobody would hear it
   ModeTable table;
   if (table.open(order.board) != Status::ok) return Status::invalid_argument;
   const std::size_t board_bytes = LiveBoard::required_bytes(table);
@@ -262,26 +288,45 @@ Status GrandPiano::make_live(PianoSpec& spec, Made& made, const MicRig* rig,
   PianoStringTable strings;
   if (const Status s = make_piano_strings(spec, table_memory, strings); s != Status::ok) return s;
 
-  spec.blocks = true;                 // the only way in which this board keeps up
-  spec.high_band = spec.fdn = false;  // it has modes for what these stand for
-  spec.board_ahead = kBlocksAhead;
-  spec.board_participants = 1 + kMostThreadsAhead;
+  spec.high_band = spec.fdn = false;   // either board has modes for what these stand for
   spec.mic_gain_per_pa *= kLiveLevel;  // the sleep goes by it, too
   made.full_scale = spec.mic_gain_per_pa;
   if (with_microphones(order)) made.full_scale = spec.mic_gain_per_pa / kLiveLevel * kMicsLevel;
-  const std::size_t bytes = LivePiano::required_bytes(spec, strings, board);
-  if (bytes == 0) return Status::invalid_argument;
-  made.arena.reset(new (std::nothrow) HeapArena(bytes));
-  made.live.reset(new (std::nothrow) LivePiano);
-  if (made.arena == nullptr || made.live == nullptr) return Status::out_of_memory;
-  if (const Status s = made.live->init(*made.arena, spec, strings, board); s != Status::ok) return s;
-  if (mics == nullptr || !with_microphones(order)) return Status::ok;
+  const Status s = full ? make_full(spec, strings, board, made) : make_live(spec, strings, board, made);
+  if (s != Status::ok || mics == nullptr || !with_microphones(order)) return s;
 
   // The movable microphones, which want the board's points as long as it is there.
   mics->reset(new (std::nothrow) GrandMicrophones);
   if (*mics == nullptr) return Status::out_of_memory;
+  if (full) return (*mics)->init(*made.full, board, order.board, order.mic_board, order.mic_air, *rig);
   return (*mics)->init(*made.live, board, order.board, order.mic_board, order.mic_air, *rig,
                        1 + kMostThreadsAhead);
+}
+
+/// Piano, with the board's modes some blocks ahead of its strings.
+Status GrandPiano::make_live(PianoSpec& spec, const PianoStringTable& strings, const LiveBoard& small,
+                             Made& made) noexcept {
+  spec.blocks = true;  // the only way in which this board keeps up
+  spec.board_ahead = kBlocksAhead;
+  spec.board_participants = 1 + kMostThreadsAhead;
+  const std::size_t bytes = LivePiano::required_bytes(spec, strings, small);
+  if (bytes == 0) return Status::invalid_argument;
+  made.arena.reset(new (std::nothrow) HeapArena(bytes));
+  made.live.reset(new (std::nothrow) LivePiano);
+  if (made.arena == nullptr || made.live == nullptr) return Status::out_of_memory;
+  return made.live->init(*made.arena, spec, strings, small);
+}
+
+/// The table is needed while the piano is built and no longer, as the small one is.
+Status GrandPiano::make_full(const PianoSpec& spec, const PianoStringTable& strings, const LiveBoard& small,
+                             Made& made) noexcept {
+  ModeTable file;
+  LoopTable table;
+  if (file.open(made.order.full) != Status::ok || table.open(file) != Status::ok)
+    return Status::invalid_argument;
+  made.full.reset(new (std::nothrow) FullGrand);
+  if (made.full == nullptr) return Status::out_of_memory;
+  return made.full->init(spec, strings, table, small, made.order.threads);
 }
 
 // ===========================================================================================================
@@ -313,7 +358,10 @@ Status GrandPiano::change(Made& made) noexcept {
   piano_.swap(made);
   piano_.keep(next_.keeper);  // nothing to do, unless the keeper is another one since the order was given
   next_.tuned = piano_.order.tuned, next_.tuning = piano_.order.tuning;
-  if (mics_ != nullptr) mics_->move_to(*piano_.live);
+  if (mics_ != nullptr && piano_.full != nullptr)
+    mics_->move_to(*piano_.full);
+  else if (mics_ != nullptr)
+    mics_->move_to(*piano_.live);
   controls_ = piano_.touch;
   for (int i = 0; i < param::count; ++i) give(i, left_with_[at(i)]);
   Status bound = Status::ok;
@@ -358,9 +406,8 @@ void GrandPiano::on_reset() noexcept BDSM_NONBLOCKING {
 
 /// A call of process() with the message and without samples.
 void GrandPiano::on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
-  TimedMidi now;
-  now.size = m.size;
-  for (std::size_t i = 0; i < m.bytes.size(); ++i) now.bytes[i] = m.bytes[i];
+  const TimedMidi now = for_the_piano(m);
+  if (plays_ahead()) return;  // it was sent with the samples it falls into, also if a change has come since
   if (change_.waits()) return change_.keep(now);
   // No samples: it acts at the piano's present one.
   with_piano([&](auto& piano) { piano.process(&now, 1, nullptr, nullptr, 0); });
@@ -395,9 +442,10 @@ void GrandPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
 }
 
 /// The ten numbers that the piano itself goes by, and its microphones' sixteen. Anything else is not for
-/// them.
+/// them. (One on the full board has two of the ten built in, and lets them pass.)
 void GrandPiano::give(int index, float value) noexcept BDSM_NONBLOCKING {
   const double v = decimal(value);
+  turned_ = true;
   switch (index) {
     // How velocities become speeds and times, and what the sostenuto catches: one set of numbers, given
     // whole.
@@ -471,7 +519,13 @@ void GrandPiano::give_half_pedal() noexcept BDSM_NONBLOCKING {
 /// A piano that the audio thread has left is not its to touch: the next one hears of it in take_up().
 void GrandPiano::linger_for(double seconds) noexcept BDSM_NONBLOCKING {
   linger_s_ = seconds;
-  if (may_ask() && piano_.live != nullptr) piano_.live->linger_for(seconds);
+  if (may_ask()) say_how_long();
+}
+
+/// The two on computed boards do.
+void GrandPiano::say_how_long() noexcept BDSM_NONBLOCKING {
+  if (piano_.live != nullptr) piano_.live->linger_for(linger_s_);
+  if (piano_.full != nullptr) piano_.full->linger_for(linger_s_);
 }
 
 /// now + a (target - now), and the target itself once it is as good as there.
@@ -505,9 +559,15 @@ int GrandPiano::on_block_participants_ahead(int cap) noexcept BDSM_NONBLOCKING {
   return mics_ != nullptr && mics_->awake() ? cap : on_block_participants(cap);
 }
 
+/// The two others have done everything when process() returns.
+void GrandPiano::finish() const noexcept BDSM_NONBLOCKING {
+  if (may_ask() && piano_.full != nullptr) piano_.full->finish();
+}
+
 /// A piano that sleeps has been cleared: nobody needs to look. Nor may anybody while another one is made in
 /// its place.
 int GrandPiano::partial_energies(int key, std::span<double> to) const noexcept BDSM_NONBLOCKING {
+  finish();
   if (may_ask() && has_piano() && with_piano([](const auto& piano) { return !piano.asleep(); }))
     return with_piano([&](const auto& piano) { return piano.partial_energies(key, to); });
   std::fill(to.begin(), to.end(), 0.0);
@@ -523,18 +583,22 @@ void GrandPiano::on_control_tick() noexcept BDSM_NONBLOCKING {
     take_up();
   } else if (change_.fading()) {
     if (change_.faded()) return leave();
-  } else if (change_.asked()) {
-    // A piano that sleeps has nothing to fade, once its microphones have rung out.
+  } else if (change_.asked() && !plays_ahead()) {
+    // Not before: the messages up to there are this piano's. A piano that sleeps has nothing to fade, once
+    // its microphones have rung out.
     const bool asleep = with_piano([](const auto& piano) { return piano.asleep(); });
     if (asleep && (mics_ == nullptr || !mics_->awake())) return leave();
     change_.begin_fade();
   }
   if (mics_ != nullptr) mics_->tick();
+  turned_ = false;
 }
 
 /// The pedals first, as the messages that bring another piano there. The sostenuto goes before the others: it
-/// holds the dampers that are up when it goes down, and of those there are none now.
+/// holds the dampers that are up when it goes down, and of those there are none now. Then, if the piano goes
+/// in blocks, the messages that it has not come to.
 void GrandPiano::leave() noexcept BDSM_NONBLOCKING {
+  if (piano_.full != nullptr) piano_.full->finish();  // or another thread may be moving the pedals
   with_piano([&](const auto& piano) {
     const ControlSpec& control = piano.spec().control;
     const int channel = std::countr_zero(control.channel_mask) & 15;
@@ -546,6 +610,11 @@ void GrandPiano::leave() noexcept BDSM_NONBLOCKING {
           change_.keep_pedal(controller(channel, pedal.controller, value));
       }
   });
+  if (piano_.full != nullptr) {
+    const int since = change_.kept();  // those that came when it was asked to go
+    piano_.full->take_back([this](const TimedMidi& m) noexcept BDSM_NONBLOCKING { change_.keep(m); });
+    change_.put_last_first(since);
+  }
   for (auto* const part : {&stems_.board, &stems_.high_band, &stems_.knocks})
     for (Stems::Row& row : *part) row.fill(0.0);  // what mix() finds until another piano plays
   left_with_ = given_;
@@ -564,7 +633,7 @@ bool GrandPiano::may_take_up() const noexcept BDSM_NONBLOCKING {
 /// that have moved since then, how long it is to linger, the pedals, and what the player has done.
 void GrandPiano::take_up() noexcept BDSM_NONBLOCKING {
   change_.take_up();
-  if (piano_.live != nullptr) piano_.live->linger_for(linger_s_);
+  say_how_long();
   for (int i = 0; i < param::count; ++i)
     if (given_[at(i)] != left_with_[at(i)]) give(i, given_[at(i)]);
   with_piano([&](auto& piano) {
@@ -583,6 +652,21 @@ void GrandPiano::take_up() noexcept BDSM_NONBLOCKING {
   change_.forget();
 }
 
+/// Only while nothing else is to happen on the way. A parameter that has changed since the last tick may have
+/// something to tell the microphones' filters at the next one; and while another piano is to come, the
+/// messages may be for that one. Otherwise it goes as far as only messages come, and if that is too far, to a
+/// tick: there the sub-blocks end too.
+void GrandPiano::play_at_once() noexcept BDSM_NONBLOCKING {
+  FullGrand& piano = *piano_.full;
+  if (piano.ahead() > 0 || turned_ || change_.waits()) return;
+  const auto past = static_cast<int>(sample_time() % static_cast<std::uint64_t>(kControlPeriod));
+  const int way = only_messages_for(FullGrand::kFarthest - past);
+  messages_within(way, [&piano](const MidiMessage& m, int offset) noexcept BDSM_NONBLOCKING {
+    piano.send_ahead(for_the_piano(m), offset);
+  });
+  piano.play_ahead(way);
+}
+
 /// The piano writes its parts into stems_ and nothing to the outputs; the last sum is mix()'s. Where there is
 /// no piano the parts are silent, and only the levels and the sidechain go on.
 void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, float* out_r,
@@ -598,6 +682,7 @@ void GrandPiano::render(const float* in_l, const float* in_r, float* out_l, floa
   // The block's own numbers of threads, one if an executor refused the block. (Without an executor the piano
   // refuses the number, and steps on this thread as it would anyway.)
   with_piano([&](auto& piano) { (void)piano.set_job_participants(block_participants()); });
+  if (piano_.full != nullptr) play_at_once();
   if (piano_.live != nullptr) piano_.live->set_board_participants(block_participants_ahead());
   if (mics_ != nullptr) {
     if (new_block_) mics_->begin_block(block_participants_ahead());

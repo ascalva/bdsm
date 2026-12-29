@@ -51,6 +51,8 @@ A mode table's format (fem/mode_table.py):
     face.amount         (N, 4 M)   X, as 32-bit floating point numbers kept as bytes
     air.density_kg_m3   (1)
     board.outline_m     (C, 2)     the board's outline, if it is not the rectangle itself
+    port.along          (S, M)     how far each mode moves each string's end along the string, away
+                                   from the hammers, if the body's table says so
 
 A board with a bent side does not fill its rectangle. Then the functions are still those of the
 rectangle, but they describe the motion inside the outline only: outside there is no board, and the
@@ -95,6 +97,8 @@ class Shapes:
     sha256: str = ""  # of the file it came from; empty if it came from none
     outline_m: np.ndarray | None = None  # (C, 2) the board's corners, counterclockwise, in the
     # frame of the rectangle; None if it fills the rectangle
+    along: np.ndarray | None = None  # (S, M) V along the strings, away from the hammers
+    # [1/sqrt(kg)]; None for a body whose table does not have that direction, such as a plate
 
     @property
     def damped_per_s(self) -> np.ndarray:
@@ -118,8 +122,14 @@ _MEANING = {
     "face.amount": ("1/sqrt(kg)", "32-bit numbers: how much of each function each mode holds"),
     "air.density_kg_m3": ("kg/m^3", "one number: the density of the air that the face moves"),
 }
-_OUTLINE = "board.outline_m"  # only for a board that does not fill the rectangle
-_ITS_MEANING = ("m", "the corners of the board's outline in the rectangle, counterclockwise")
+# What only some bodies have: the outline of a board that does not fill the rectangle, and the third
+# direction of the strings' ends.
+_OUTLINE = "board.outline_m"
+_ALONG = "port.along"
+_MORE_MEANING = {
+    _OUTLINE: ("m", "the corners of the board's outline in the rectangle, counterclockwise"),
+    _ALONG: ("1/sqrt(kg)", "motion of the strings' ends along the strings, away from the hammers"),
+}
 
 
 def write(path: Path, shapes: Shapes) -> str:
@@ -135,8 +145,9 @@ def write(path: Path, shapes: Shapes) -> str:
         "air.density_kg_m3": np.array([shapes.air_density_kg_m3]),
     }
     meaning = dict(_MEANING)
-    if shapes.outline_m is not None:
-        arrays[_OUTLINE], meaning[_OUTLINE] = np.asarray(shapes.outline_m, float), _ITS_MEANING
+    for name, more in ((_OUTLINE, shapes.outline_m), (_ALONG, shapes.along)):
+        if more is not None:
+            arrays[name], meaning[name] = np.asarray(more, float), _MORE_MEANING[name]
     return mode_table.write(path, mode_table.ModeTable(arrays, meaning, shapes.about))
 
 
@@ -161,6 +172,7 @@ def read(path: Path) -> Shapes:
             about=table.recipe,
             sha256=json.loads(path.with_suffix(".json").read_text())["sha256"],
             outline_m=table.arrays.get(_OUTLINE),
+            along=table.arrays.get(_ALONG),
         )
     except (mode_table.TableError, KeyError, ValueError, OSError) as e:
         raise MicsError(f"{path}: {e}") from e
@@ -176,6 +188,8 @@ def check(shapes: Shapes, name: str) -> None:
         raise MicsError(f"{name}: not one shape, one row and one loss for each of {modes} modes")
     if shapes.strings.shape[0] % 2 != 0:
         raise MicsError(f"{name}: the strings' ends do not have two directions each")
+    if shapes.along is not None and shapes.along.shape != (len(shapes.strings) // 2, modes):
+        raise MicsError(f"{name}: not one motion along itself for each string and mode")
     if len(shapes.face.half_waves) != len(shapes.face.amount) or shapes.face.half_waves.min() < 1:
         raise MicsError(f"{name}: its functions and their amounts do not belong together")
     if not (np.diff(shapes.freq_hz) >= 0.0).all() or shapes.freq_hz[0] <= 0.0:
@@ -184,8 +198,8 @@ def check(shapes: Shapes, name: str) -> None:
     swings = shapes.decay_per_s < 2.0 * math.pi * shapes.freq_hz
     if not swings.all() or not (shapes.decay_per_s > 0.0).all():
         raise MicsError(f"{name}: a mode without loss, or one that does not swing")
-    every = (shapes.freq_hz, shapes.decay_per_s, shapes.strings, shapes.face.amount)
-    if not all(np.isfinite(a).all() for a in every):
+    every = (shapes.freq_hz, shapes.decay_per_s, shapes.strings, shapes.face.amount, shapes.along)
+    if not all(np.isfinite(a).all() for a in every if a is not None):
         raise MicsError(f"{name}: a number in it is not finite")
     if shapes.outline_m is not None:
         check_outline(shapes.outline_m, shapes.face.sides_m, name)
