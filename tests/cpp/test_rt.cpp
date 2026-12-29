@@ -1,5 +1,5 @@
-// Real-time building blocks: arena, SPSC queue, floating-point control and denormal guard, SIMD
-// helpers.
+// Real-time building blocks: arena, memory in a keeper's hands, SPSC queue, floating-point control and
+// denormal guard, SIMD helpers.
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -17,9 +17,12 @@
 #include "bdsm/config.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 #include "bdsm/rt/spsc_queue.hpp"
 #include "bdsm/simd/simd.hpp"
 #include "bdsm/version.hpp"
+
+#include "memory_keeper_fixture.hpp"
 
 TEST_CASE("version and sample type are reported", "[rt]") {
   REQUIRE(std::strlen(bdsm::version()) > 0);
@@ -363,6 +366,82 @@ TEST_CASE("the arena refuses a granule-aligned request that does not fit, or who
     CHECK(a.failed());
     CHECK(a.used() == 0);
   }
+}
+
+// Claim: a block is in a keeper's hands from keep() until let_go(), another keep() or the object's end, and
+// is given back once; the same block in the same hands is no news to the keeper; null, no block and no bytes
+// keep nothing; two objects that swap give nothing back.
+TEST_CASE("kept memory: given back once, before another block and when it goes", "[rt][kept]") {
+  std::array<std::byte, 64> a{}, b{};
+  bdsmtest::NotingKeeper one, two;
+  {
+    bdsm::rt::KeptMemory kept;
+    CHECK_FALSE(kept.kept());
+    CHECK(kept.keep(&one, a.data(), a.size()));
+    CHECK((kept.kept() && one.holds.size() == 1 && one.holds.at(a.data()) == a.size()));
+    CHECK(kept.keep(&one, a.data(), a.size()));
+    CHECK(one.asked == 1);
+    CHECK(kept.keep(&one, b.data(), 32));  // another block: the first one goes back
+    CHECK((one.holds.size() == 1 && one.holds.at(b.data()) == 32));
+    CHECK(kept.keep(&two, b.data(), 32));  // other hands
+    CHECK((one.holds.empty() && two.holds.size() == 1));
+    CHECK_FALSE(kept.keep(nullptr, b.data(), 32));
+    CHECK((!kept.kept() && two.holds.empty()));
+    CHECK_FALSE(kept.keep(&one, nullptr, 32));
+    CHECK_FALSE(kept.keep(&one, a.data(), 0));
+    CHECK(one.asked == 2);
+
+    bdsm::rt::KeptMemory other;
+    REQUIRE(kept.keep(&one, a.data(), a.size()));
+    REQUIRE(other.keep(&two, b.data(), b.size()));
+    kept.swap(other);
+    CHECK((one.holds.size() == 1 && two.holds.size() == 1));
+    other.let_go();
+    other.let_go();
+    CHECK((one.holds.empty() && two.holds.size() == 1));
+  }
+  CHECK(two.holds.empty());
+  CHECK((one.wrong == 0 && two.wrong == 0));
+}
+
+// Claim: a keeper that refuses a block has nothing to give back, and it is asked again at the next keep().
+TEST_CASE("kept memory: a refusal leaves nothing behind, and is asked again", "[rt][kept]") {
+  std::array<std::byte, 64> a{};
+  bdsmtest::NotingKeeper keeper;
+  bdsm::rt::KeptMemory kept;
+  keeper.refuses = true;
+  CHECK_FALSE(kept.keep(&keeper, a.data(), a.size()));
+  CHECK_FALSE(kept.kept());
+  kept.let_go();
+  CHECK((keeper.asked == 1 && keeper.wrong == 0));
+  keeper.refuses = false;
+  CHECK(kept.keep(&keeper, a.data(), a.size()));
+  CHECK((keeper.asked == 2 && keeper.holds.size() == 1));
+}
+
+// Claim: a heap arena gives the whole block to the keeper, everything that is carved from it, and has it back
+// before the block is freed, also where the arena is no longer in use; one without a block has nothing to
+// give. (That the memory is still there the fixture reads: AddressSanitizer would say if it were not.)
+TEST_CASE("kept memory: a heap arena's block is given back before it is freed", "[rt][arena][kept]") {
+  bdsmtest::NotingKeeper keeper;
+  {
+    bdsm::HeapArena arena(4096), none(0);
+    CHECK(arena.keep(&keeper));
+    CHECK_FALSE(none.keep(&keeper));
+    REQUIRE(keeper.holds.size() == 1);
+    const auto [block, bytes] = *keeper.holds.begin();
+    CHECK(bytes == 4096);
+    const std::span<double> carved = arena.alloc<double>(100);
+    CHECK(static_cast<const void*>(carved.data()) >= block);
+    CHECK(static_cast<const void*>(carved.data() + carved.size()) <=
+          static_cast<const std::byte*>(block) + bytes);
+    CHECK_FALSE(arena.keep(nullptr));
+    CHECK(keeper.holds.empty());
+    CHECK(arena.keep(&keeper));
+    arena.reset();
+    CHECK(keeper.holds.size() == 1);
+  }
+  CHECK((keeper.holds.empty() && keeper.wrong == 0));
 }
 
 TEST_CASE("a failed spsc queue init leaves an empty queue", "[rt]") {

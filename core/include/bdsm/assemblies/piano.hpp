@@ -21,7 +21,7 @@
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_piano_jobs.cpp
 //            (a performance through jobs against the serial one, bit for bit, sample by sample and in
 //            blocks); test_piano_full_board.cpp (every string at its own place, held against the segments);
-//            test_piano_sleep.cpp (sleep); test_piano_turned.cpp (what a player may turn);
+//            test_piano_sleep.cpp (sleep, and lingering); test_piano_turned.cpp (what a player may turn);
 //            test_cluster_blocks.cpp (in blocks: the accuracy gate, the energy, to and fro, the same bits
 //            for every buffer); test_realtime.cpp's "T5 no allocation in the piano: ..."; static:
 //            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it, and at
@@ -134,7 +134,18 @@
 // stop before everything is nearly silent (measured on this piano, 2026-12-23: none for a single sample of
 // playing). What sleep saves is the case of a piano that is loaded and not played.
 //
-// Three things go on meanwhile. The case, which hears the pedals (a pedal pressed is heard, and wakes
+// To linger. A wake has its price where every buffer counts. The piano begins its blocks anew, alone on the
+// audio thread, and its numbers have left the caches meanwhile. Above all, macOS wakes the threads that
+// share its work on the slow cores once they have been idle for some seconds, and moves them to fast ones
+// only after a millisecond or more. On the live board, with movable microphones, the first note after a
+// sleep took 1.2 to 2.4 times a buffer of 256 samples, and 0.6 to 0.8 of it if the piano had stayed awake
+// (M2 Pro, 2026-12-28). So a front end that plays live may have the piano go on being stepped at rest, for
+// minutes or for ever, once it has nothing more to say (linger_for). Nobody hears the difference: it is what
+// falling asleep would have left out. A front end that sees notes coming, as when a song starts, may also
+// have it woken before the first of them, in a buffer in which it slept and which therefore has room for a
+// wake.
+//
+// While it sleeps, three things go on. The case, which hears the pedals (a pedal pressed is heard, and wakes
 // nothing: no string moves with it) and sleeps by a rule of its own. The dampers, which follow the keys and
 // pedals as ever, so that the next note finds them where they belong. And time. A piano that sleeps gives
 // the same samples, bit for bit, as one that was stilled at the same sample and went on stepping. (Only what
@@ -641,6 +652,25 @@ class Piano {
     wake();
     look_in_ = hold_ticks_;
     lay_dampers();
+  }
+
+  /// From now on the piano goes on being stepped for `seconds` after the look at which it would have fallen
+  /// asleep, if no note comes, and then sleeps (the overview's "To linger"). 0, as after init(): it sleeps at
+  /// once. Infinity: it never does, and one that sleeps now wakes, at rest, in this very call: that is all
+  /// of a wake's own work, on the thread that asks. A time that follows an infinite one counts from the call
+  /// at the earliest. Less than 0, or not a number, is 0. clear() and reset() leave it as it is; to a piano
+  /// without sleep (PianoSpec::sleep) it says nothing. Between two process() calls.
+  void linger_for(double seconds) noexcept BDSM_NONBLOCKING {
+    if (!ready_) return;
+    constexpr double kForEver = std::numeric_limits<double>::infinity();
+    const double before = linger_looks_;
+    linger_looks_ = std::fmax(0.0, seconds) * spec_.fs / (static_cast<double>(hold_ticks_) * kControlPeriod);
+    if (linger_looks_ < kForEver) {
+      if (before == kForEver) lingered_ = 0.0;
+    } else if (asleep_) {
+      wake();
+      go_in_blocks_at_rest();
+    }
   }
 
   /// The motion into the blocks now, instead of in the next process() call, whose first control tick would
@@ -1310,6 +1340,7 @@ class Piano {
     spec_ = spec;
     books_ = PianoBooks{};
     prev_gross_ = 0.0;
+    linger_looks_ = 0.0;
     still_ = false;
     wake();
     in_flight_[0] = in_flight_[1] = 0;
@@ -1726,14 +1757,15 @@ class Piano {
   }
 
   /// Whether what the piano holds can still be heard (piano_sleep.hpp), and if two looks in a row said no,
-  /// hold_ticks_ apart, to sleep (the overview). Between them nothing can have come back: only a throw brings
-  /// energy, and a second look finds the energy of any that came and went. What the strings and the board
-  /// lost between the two may still be on its way to the network, so the second counts what the first found
-  /// (piano_sleep.hpp, "The filter between them"). The energy takes a pass over every mode, so it is asked
-  /// for only when nothing plainer says that the piano sounds: a hammer in flight, or the last sample. And in
-  /// blocks a bound on it has to do (ClusterBlocks::energy_at_most), since the energy itself would take
-  /// longer than some buffers are long. Under an audit the bound decides too, so that the piano falls asleep
-  /// at the same tick; but then nobody waits for a buffer, and the books get the energy itself.
+  /// hold_ticks_ apart, to sleep (the overview); if it is to linger, after as many more as that takes.
+  /// Between two looks nothing can have come back: only a throw brings energy, and a second look finds the
+  /// energy of any that came and went. What the strings and the board lost between the two may still be on
+  /// its way to the network, so the second counts what the first found (piano_sleep.hpp, "The filter between
+  /// them"). The energy takes a pass over every mode, so it is asked for only when nothing plainer says that
+  /// the piano sounds: a hammer in flight, or the last sample. And in blocks a bound on it has to do
+  /// (ClusterBlocks::energy_at_most), since the energy itself would take longer than some buffers are long.
+  /// Under an audit the bound decides too, so that the piano falls asleep at the same tick; but then nobody
+  /// waits for a buffer, and the books get the energy itself.
   template <bool Audit>
   void look() noexcept BDSM_NONBLOCKING {
     look_in_ = hold_ticks_;
@@ -1745,7 +1777,9 @@ class Piano {
       silent = loudness_.silent(coupled, network_energy());
       looked_ = now;
     }
-    if (silent && was_silent_) fall_asleep((Audit ? coupled_energy() : looked_) + network_energy());
+    if (!silent) lingered_ = 0.0;
+    if (silent && was_silent_ && ++lingered_ > linger_looks_)
+      fall_asleep((Audit ? coupled_energy() : looked_) + network_energy());
     was_silent_ = silent;
   }
   /// Everything but the case to rest, what it held [J] booked as lost, and no step until the next throw.
@@ -1754,11 +1788,11 @@ class Piano {
     still_strings();
     asleep_ = true;
   }
-  /// The piano steps again, from rest if it slept (a throw, or a new beginning). The looks begin anew: two
-  /// more must find it silent.
+  /// The piano steps again, from rest if it slept (a throw, a new beginning, or one that is not to sleep any
+  /// more). The looks begin anew: two more must find it silent.
   void wake() noexcept BDSM_NONBLOCKING {
     asleep_ = was_silent_ = false;
-    heard_ = 0.0;
+    heard_ = lingered_ = 0.0;
   }
 
   /// Every damper on its strings. One that reaches the bridge has updated the bridge's block in place when it
@@ -2456,6 +2490,8 @@ class Piano {
   int look_in_ = 1;             ///< control ticks to the next look (look())
   double looked_ = 0.0;         ///< the coupled system's energy at the last look that asked for it [J]
   bool was_silent_ = false;     ///< the last look found nothing that could be heard
+  double linger_looks_ = 0.0;   ///< looks for which it stays awake when it could sleep: linger_for()
+  double lingered_ = 0.0;       ///< looks since it could, or since it need no longer stay awake for ever
   bool asleep_ = false;         ///< asleep()
   bool still_ = false;          ///< nothing has happened since the last clear (clear())
   bool ready_ = false;          ///< ready()

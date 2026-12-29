@@ -2,8 +2,8 @@
 // OBJECT:    engine/grand_microphones.hpp and mic_rig.hpp, through GrandPiano (use_microphones, set_mic_rig,
 //            the microphones' parameters): what the four microphones make of a performance; how their travel
 //            times count; the case at their places; the outputs that they have besides the mix; when they
-//            sleep; a microphone that is moved; another piano in the place of the one that they hear; and
-//            what belongs to which soundboard.
+//            sleep; a microphone that is moved; another piano in the place of the one that they hear; which
+//            of their memory is kept in place; and what belongs to which soundboard.
 // INVARIANT: the sound that these cases compare with is made here (ByHand): the live piano without a facade,
 //            the filters and tables that have tests of their own, and the overview's formulas written out
 //            sample by sample. The files are made up; nothing is read from the disk.
@@ -19,6 +19,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <span>
@@ -46,6 +49,7 @@
 #include "engine_fixture.hpp"
 #include "grand_change_fixture.hpp"
 #include "grand_live_fixture.hpp"
+#include "memory_keeper_fixture.hpp"
 #include "mic_bytes_fixture.hpp"
 #include "mic_files_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
@@ -521,9 +525,44 @@ TEST_CASE("grand microphones: the same bits whatever the blocks", "[grand_piano]
   check(in_blocks([&] { return static_cast<int>(rng() % 300); }));
 }
 
+/// What `grand` plays when it is woken without a note, between two blocks: three times a chord, everything
+/// still, asleep; then it is told to stay awake (GrandPiano::linger_for), so many samples after a control
+/// tick, and struck again two blocks later. `woken` is called after the first block of each time awake.
+template <class Woken>
+Stereo roused(GrandPiano& grand, const Woken& woken) {
+  Stereo out;
+  std::array<float, 512> l{}, r{};
+  const auto push = [&](std::array<std::uint8_t, 3> m, int offset) {
+    REQUIRE(grand.push_midi(m.data(), 3, offset));
+  };
+  const auto run = [&](int n) {
+    grand.process(l.data(), r.data(), n);
+    out.l.insert(out.l.end(), l.begin(), l.begin() + n);
+    out.r.insert(out.r.end(), r.begin(), r.begin() + n);
+  };
+  for (const int past : {0, 7, 31}) {
+    grand.linger_for(0.0);
+    push({0x90, 60, 90}, 3), push({0x90, 24, 70}, 100);
+    run(512);
+    push({0x80, 60, 64}, 0), push({0x80, 24, 64}, 0), push({0xB0, 120, 0}, 0);
+    for (int b = 0; b < 40 && !grand.live_piano()->asleep(); ++b) run(480);
+    run(32 - static_cast<int>(grand.sample_time() % 32) + past);
+    REQUIRE(grand.live_piano()->asleep());
+    grand.linger_for(std::numeric_limits<double>::infinity());
+    run(128);
+    woken();
+    run(128);
+    push({0x90, 60, 80}, 0), push({0x90, 64, 80}, 77);
+    for (int b = 0; b < 6; ++b) run(256);
+    push({0xB0, 120, 0}, 0);
+  }
+  return out;
+}
+
 // Claim: nor on the threads. With the strings on one pool, and the board's passes and the microphones' rounds
 // on another, the samples are those of one thread, however many threads each block has; workers of both did
-// some of it. Method: as test_grand_piano_live.cpp's case of this kind.
+// some of it. And a piano that is woken between two blocks goes on so in the very next one, which has all the
+// threads that it may have. Method: as test_grand_piano_live.cpp's case of this kind; then roused().
 TEST_CASE("grand microphones: the same bits on two groups of threads",
           "[grand_piano][mics][identity][tsan]") {
   const int cores = rt_participants(5);
@@ -560,8 +599,20 @@ TEST_CASE("grand microphones: the same bits on two groups of threads",
     grand->reset();
   } while (by_second == 0 && on.left());
   CHECK(by_second > 0);
+
+  grand->set_participants(first), grand->set_participants_ahead(second);
+  const Stereo woken = roused(*grand, [&] {
+    CHECK((now.last_block().participants == first && later.last_block().participants == second));
+    wd.tick();
+  });
+  CHECK((grand->refused_blocks() == 0 && grand->refused_blocks_ahead() == 0));
+  CHECK(grand->live_piano()->last_job_status() == Status::ok);
+  grand->linger_for(0.0);
   REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // without either; the pools may go
   check_same(render(*grand), ref);
+  const Stereo alone = roused(*with_microphones(), [] {});
+  CHECK(loudest(alone) > 1e-3);
+  check_same(woken, alone);
 }
 
 // ===========================================================================================================
@@ -795,6 +846,65 @@ TEST_CASE("grand microphones: asleep they cost nothing, and wake", "[grand_piano
   }
   CAPTURE(most, off);
   CHECK((most > 1e-4 && off < 1e-6 * most));
+}
+
+// Claim: on the live board the piano lingers as long as the front end says, and its microphones listen
+// meanwhile: this piano, the same one after another prepare, and one that takes its place; for ever, and one
+// that sleeps wakes. On the simplified board it says nothing. Method: a short note and everything still; how
+// long each then stays awake, in blocks of 10 ms, against one without a word about it. (Short times all: a
+// second of this piano takes more than a minute under the sanitizers.)
+TEST_CASE("grand microphones: a piano that lingers, and they with it", "[grand_piano][mics][change]") {
+  using namespace bdsmtest::grand_change;
+  constexpr double kForEver = std::numeric_limits<double>::infinity();
+  constexpr int kLong = 15;  // blocks: a piano without a word is asleep before that
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  std::array<float, 480> l{}, r{};
+  const auto stilled = [&](GrandPiano& g) {
+    const std::array<std::uint8_t, 3> on{0x90, 60, 80}, off{0x80, 60, 64}, still{0xB0, 120, 0};
+    REQUIRE((g.push_midi(on.data(), 3, 5) && g.push_midi(off.data(), 3, 479)));
+    g.process(l.data(), r.data(), 480);
+    REQUIRE(g.push_midi(still.data(), 3, 0));
+  };
+  // Blocks until the live board's piano sleeps; `longest` if it doesn't.
+  const auto awake_for = [&](GrandPiano& g, int longest) {
+    int b = 0;
+    for (; b < longest && !g.live_piano()->asleep(); ++b) g.process(l.data(), r.data(), 480);
+    return b;
+  };
+  stilled(*grand);
+  const int usual = awake_for(*grand, 4 * kLong);
+  CHECK((usual > 0 && usual < kLong && grand->lingers_for() == 0.0));
+
+  grand->linger_for(0.1);
+  stilled(*grand);
+  CHECK(std::abs(awake_for(*grand, 4 * kLong) - usual - 10) <= 6);  // a look more or less, and a block
+  CHECK(grand->microphones()->awake());
+
+  // Told while it sleeps: awake before the next block, which therefore has all its threads.
+  REQUIRE(grand->live_piano()->asleep());
+  grand->linger_for(kForEver);
+  CHECK_FALSE(grand->live_piano()->asleep());
+  grand->process(l.data(), r.data(), 480);
+  CHECK((!grand->live_piano()->asleep() && grand->microphones()->awake()));
+  CHECK(awake_for(*grand, kLong) == kLong);
+  // The same piano prepared again, and another one in its place.
+  REQUIRE(grand->prepare(kFs, 512) == Status::ok);
+  CHECK(awake_for(*grand, kLong) == kLong);
+  GrandPiano::Made made;
+  const bdsm::PianoTuning low = meantone(415.0);
+  REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+  REQUIRE(grand->change_now(made) == Status::ok);
+  CHECK((awake_for(*grand, kLong) == kLong && grand->has_tuning(&low)));
+  grand->linger_for(0.0);
+  CHECK(awake_for(*grand, kLong) < kLong);
+
+  // The simplified board.
+  GrandPiano simple(&few_keys);
+  simple.linger_for(kForEver);
+  REQUIRE(simple.prepare(kFs, 512) == Status::ok);
+  stilled(simple);
+  for (int b = 0; b < kLong; ++b) simple.process(l.data(), r.data(), 480);
+  CHECK(simple.piano()->asleep());
 }
 
 // Claim: a prepare() keeps the piano and its microphones, and a settle() after it makes what a project has
@@ -1110,6 +1220,50 @@ TEST_CASE("grand microphones: another piano while two groups of threads play",
   CHECK(loudest(want) > 1e-3);
   CHECK(apart(heard, want) < 1e-4 * loudest(want));
   REQUIRE(grand->prepare(kFs, 512) == Status::ok);  // without either; the pools may go
+}
+
+// Claim: with microphones a keeper has five blocks in all: the piano's two (test_grand_change.cpp), the
+// filters' plan, their memory with the tables and the case's rings, and the object that holds them; not the
+// builder's memory, which no block of the audio thread reads. A prepare that keeps the piano keeps them
+// there, and another piano in the old one's place leaves the microphones' three as they are. Method: a keeper
+// that writes down what it has; the builder's memory is known by its size.
+TEST_CASE("grand microphones: what they hear with is kept in place", "[grand_piano][mics][change][kept]") {
+  bdsm::ModeTable of_board, of_air;
+  REQUIRE((of_board.open(files().board) == Status::ok && of_air.open(files().air) == Status::ok));
+  MicPlan::Spec cut;
+  cut.sample_rate = kFs, cut.patterns = MicBuilder::patterns(of_board);
+  bdsm::HeapArena room(MicPlan::required_bytes(cut));
+  MicPlan plan;
+  REQUIRE(plan.init(room, cut) == Status::ok);
+  const std::size_t of_builder = MicBuilder::required_bytes(of_board, of_air, plan);
+
+  bdsmtest::NotingKeeper keeper;
+  {
+    const auto grand = with_microphones();
+    grand->keep_memory(&keeper);
+    REQUIRE(keeper.holds.size() == 5);
+    CHECK((keeper.holds.contains(grand->live_piano()) && keeper.holds.contains(grand->microphones())));
+    for (const auto& [block, bytes] : keeper.holds) CHECK(bytes != of_builder);
+
+    const std::map<const void*, std::size_t> before = keeper.holds;
+    REQUIRE(grand->prepare(kFs, 64) == Status::ok);
+    CHECK(keeper.holds == before);
+    const bdsm::PianoTuning low = bdsmtest::grand_change::meantone(415.0);
+    GrandPiano::Made made;
+    REQUIRE(GrandPiano::make(grand->order(&low), made) == Status::ok);
+    REQUIRE(grand->change_now(made) == Status::ok);
+    made.drop();
+    CHECK(keeper.holds.size() == 5);
+    CHECK((keeper.holds.contains(grand->live_piano()) && keeper.holds.contains(grand->microphones())));
+    int stayed = 0;
+    for (const auto& block : keeper.holds) stayed += before.contains(block.first) ? 1 : 0;
+    CHECK(stayed == 3);  // the new piano was made beside the old one, so it lies elsewhere
+
+    grand->use_microphones({}, {});
+    REQUIRE(grand->prepare(kFs, 512) == Status::ok);
+    CHECK((grand->microphones() == nullptr && keeper.holds.size() == 2));
+  }
+  CHECK((keeper.holds.empty() && keeper.wrong == 0));
 }
 
 // Claim: the files have to belong to the soundboard that the piano stands on: others are named by misfit()

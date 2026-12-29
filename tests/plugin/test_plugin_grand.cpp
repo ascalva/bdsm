@@ -39,6 +39,8 @@
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/engine/grand_piano.hpp"
 #include "bdsm/engine/piano_params.hpp"
+#include "bdsm/pools/page_rounds.hpp"
+#include "bdsm/pools/page_touch.hpp"
 #include "bdsm/pools/thread_class.hpp"
 
 #include "block_pool_fixture.hpp"
@@ -163,6 +165,42 @@ TEST_CASE("BDSM Piano with the whole piano: the project's dampers", "[plugin][gr
   CHECK(same_sound(played(*loaded), want));
 }
 
+// Claim: while a host plays live the memory that the piano plays from is kept in place, from the prepare on
+// and for a piano built later too; not after the release, nor while the host renders to a file. Method: what
+// the pool's keeper holds after each of the host's calls: beside the program's own code the piano's two
+// blocks.
+TEST_CASE("BDSM Piano with the whole piano: its memory is kept in place", "[plugin][grand][B31]") {
+  SettingsFile file;
+  file.write("off");
+  const auto p = make_grand(file);
+  const auto kept = [&] { return p->pool().report().kept; };
+  std::size_t stretches = 0, code = 0;
+  bdsm::pools::each_constant_range(reinterpret_cast<const void*>(&make_grand),
+                                   [&](const std::uint8_t* /*begin*/, std::size_t bytes) {
+                                     ++stretches;
+                                     code += bytes;
+                                   });
+  p->prepareToPlay(kRate, kBlock);
+  const bdsm::pools::RoundsReport live = kept();
+  CHECK((live.blocks == stretches + 2 && live.refused == 0));
+  CHECK(live.bytes > code + sizeof(bdsm::Piano<bdsm::sample_t>));
+  const auto as_at_first = [&] { return kept().blocks == live.blocks && kept().bytes == live.bytes; };
+  p->prepareToPlay(kRate, 2 * kBlock);  // the same piano
+  CHECK(as_at_first());
+  p->releaseResources();
+  CHECK((kept().blocks == 0 && kept().bytes == 0));
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(as_at_first());
+  p->setNonRealtime(true);
+  p->prepareToPlay(kRate, kBlock);
+  CHECK((kept().blocks == 0 && kept().bytes == 0));
+  p->setNonRealtime(false);
+  p->prepareToPlay(44100.0, kBlock);  // another piano
+  CHECK(kept().blocks == live.blocks);
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(as_at_first());
+}
+
 // Claim: on the plug-in's own threads the piano gives the samples it gives alone, for a render to a file and
 // in the test mode of the live pool, and its workers take part; so it does on the live board, which has a
 // second group of threads besides, where every block is opened too. Method: three participants on the offline
@@ -195,6 +233,52 @@ TEST_CASE("BDSM Piano with the whole piano: on the plug-in's threads", "[plugin]
                   : p->concrete_engine().piano()->last_job_status()) == bdsm::Status::ok);
     }
   }
+}
+
+// Claim: on the live board the piano is to stay awake while the host's transport runs, and for two minutes of
+// silence when it stands or when the host says nothing of it; in a render, not at all. Method: what the
+// engine has been told after a block of each kind; and a piano that sleeps is awake after the block in which
+// the transport has started.
+TEST_CASE("BDSM Piano with the whole piano: awake while the transport runs", "[plugin][grand][board]") {
+  struct Transport final : juce::AudioPlayHead {
+    bool runs = false;
+    juce::Optional<PositionInfo> getPosition() const override {
+      PositionInfo at;
+      at.setIsPlaying(runs);
+      return at;
+    }
+  };
+  constexpr double kForEver = std::numeric_limits<double>::infinity();
+  SettingsFile file;
+  file.write("off");
+  const BoardFile board;
+  Transport transport;  // it outlives the processor
+  const auto p = make_grand(file);
+  p->set_live_board_file(board.file());
+  set_plain(param(*p, "soundboard"), 1.0F);
+  p->prepareToPlay(kRate, kBlock);
+  REQUIRE(p->concrete_engine().on_live_board());
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer none;
+  const auto told = [&] {
+    p->processBlock(buffer, none);
+    return p->concrete_engine().lingers_for();
+  };
+  CHECK(told() == Grand::kLingerS);
+  p->setPlayHead(&transport);
+  CHECK(told() == Grand::kLingerS);
+  transport.runs = true;
+  CHECK(told() == kForEver);
+  transport.runs = false;
+  CHECK(told() == Grand::kLingerS);
+  p->setNonRealtime(true);
+  transport.runs = true;
+  CHECK(told() == 0.0);
+  for (int b = 0; b < static_cast<int>(kRate) / kBlock; ++b) (void)told();
+  CHECK(p->concrete_engine().live_piano()->asleep());
+  p->setNonRealtime(false);
+  CHECK(told() == kForEver);
+  CHECK_FALSE(p->concrete_engine().live_piano()->asleep());
 }
 
 // ===========================================================================================================
