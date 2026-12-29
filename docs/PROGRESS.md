@@ -192,6 +192,61 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The piano's memory stays in use while you rest, and an instrument may ask for six threads (ADR-0021, section 9; ADR-0003, notes in 5.5 and 5.8) — PR #145
+
+Two of the things that have to stand before the plug-in offers the full soundboard. No sample changes.
+
+**The memory.** A key that rests is asleep, and nobody reads what belongs to it. When macOS is short of memory it takes such pages away, after 16 to 30 s on
+this Mac on 27 December, and the next blow waits until they are back: with a prototype of the full board ten rested keys struck together fetched 250 to 520
+pages, 1 to 4 ms, where a buffer of 128 samples lasts 2.7. Now, from the moment a host prepares to play live until it lets go of the instance or prepares for
+a render, an ordinary thread of the plug-in's reads one byte of each of these pages every four seconds, so none of them counts as unused.
+
+| the piano on the small live board with four microphones, 48 kHz | |
+| --- | --- |
+| read: strings, dampers, board; the piano's own object; what the microphones hear with; the plug-in's code and constants | 217 MB, 7 blocks |
+| not read: what a microphone's filters are made with (only helper threads use it); the microphones' two files | 83 MB; 890 MB, read where they lie |
+| one round | 0.5 ms by itself for the piano's own 205 MB, 12,491 pages; while the piano played on a busy Mac the longest took 4.7 and 6.3 ms |
+
+The core only says which memory it is (`rt/memory_keeper.hpp`): the piano puts its memory into the hands of whoever the front end names, also that of a piano
+that takes its place in another tuning, and takes it back before it frees it. The rounds are in `pools/page_rounds.hpp`.
+
+*Does it cost anything while it plays?* The typical piece on 4 + 3 threads in buffers of 256, 90 s, the code before and now in turn; share of the time that a
+buffer lasts:
+
+| | median | 90 % | 99 % | 99.9 % | the longest |
+| --- | --- | --- | --- | --- | --- |
+| before | 57.5, 57.6 % | 70.4, 70.4 | 72.8, 72.8 | 74.5, 74.4 | 78.1, 78.6 |
+| now | 57.5, 57.6 % | 70.2, 70.3 | 72.7, 72.7 | 74.7, 74.5 | **936**, 80.3 |
+
+*The one buffer of 936 %.* The thread that plays the audio device was itself woken 10 ms late, on another core than before, and then the buffer took 50 ms. In
+that second, at 21:49:20, macOS was writing a diagnostic report about one of its own programs, for which it samples every process on the Mac. That is likely
+the cause, and not proven. The thread that reads made 22 rounds in this run, the longest of 4.7 ms, and the second run with it had no such buffer. Two gaps of
+27 and 82 ms that the code before had earlier on the same day are not explained.
+
+*In which class the thread is.* It reads at utility class from its birth. The first version was born at the class of the thread that prepares, and in 3 of 38
+starts the two groups of the small live board's threads then came to lie mixed over the two clusters of fast cores, for the whole run: 75 % of a buffer's time
+in the median in place of 58. As it is now 54 starts out of 54 were good, and so were 38 of 38 with the old code.
+
+*Why not wired.* ADR-0021 has the memory wired (`mlock`), which forbids the system to take it. That was built first, and it cost playing time: the same piano
+then took up to 4 points more of a buffer's time (99 % of the buffers within 74.7 to 77.9 % in four runs, against 73.1 and 73.6 without). The cores did the
+same work at the same clock and waited longer for it; why, we do not know, and the memory stayed slow after it was let go. macOS on Apple silicon doesn't wire
+code either. The price of reading is a weaker promise: when the system needs a great deal at once, a page may go between two rounds. It is then fetched by the
+thread that reads, not by the next blow.
+
+*Not shown:* that it helps when the Mac is short of memory. Nobody makes it short on purpose on this Mac, and in two pianos that rested side by side for 2 h
+48 min, one of them wired, not one page was missing at any of 160 looks.
+
+**The threads.** "auto" gave an instrument the cores of one cluster at most, four on an M2 Pro. The piano on the full board goes best with six and needs five.
+So an instrument can now say so (`Engine::threads_best()`), and "auto" goes on into the next cluster for it, as far as the cores go that the host leaves. If a
+thread is held up, the rules that then send some away for a while stop at the number that the instrument needs (`threads_needed()`, there since the live
+board): of the six, five go on. The pianos there are ask for what they had.
+
+**Tests** on this Mac at 2a580f58 (after it came only this entry): 1,691 of the core's 1,692 tests passed and one is for debug builds only; all 117 of the
+plug-in's passed, and 1,718 of Python's, with 5 skipped. New are fourteen cases: the core's hand-over (what is given back, once, and before it is freed; a
+piano that changes while it plays; the microphones' part), the rounds (every page of what is kept and no other, memory that goes while the thread reads, its
+class, a block that others write to), the pool with an instrument that brings memory, and the plug-in with the whole piano. The pool's cases on stalls and on
+the number of threads ask for six as well.
+
 ### ADR-0021: the full soundboard, live, accepted on 28 December — PR #140
 
 **Status: decided; the code is on a branch.** The piano can play live on its whole computed soundboard: strings and
