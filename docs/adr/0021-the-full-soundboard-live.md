@@ -376,9 +376,11 @@ host waits:
 
 None of these 610,000 buffers was late. For that the piano plays a buffer at once, as far as nothing but notes and
 pedals comes in it; in pieces of 32 the host waited 23% at 64 and 37% at 128. All 88 keys at once are in time from 128
-samples on. **The ten minutes of LF8:** the first chord after the start took one buffer of 126%; after it none of
-235,000 took more than 42.5%, and the system did not stall once. Still to be done: the hour in Live, and beside two
-tracks, which would take more real-time threads than a test of ours may use on this Mac.
+samples on. **The ten minutes of LF8:** the first chord, a tenth of a second after the start, took one buffer of 126%;
+after it none of 235,000 took more than 42.5%, and the system did not stall once. Since then a new piano wakes by
+itself at that moment, when its threads have come: a chord three seconds after the start takes 33% of a buffer of 128
+at the longest, where it had taken 55. Still to be done: the hour in Live, and beside two tracks, which would take
+more real-time threads than a test of ours may use on this Mac.
 
 Then the third choice in the plug-in's list of soundboards (ADR-0012, section 8), with tunings; then the metal in the
 bass and the concert grand, each timed before it is offered.
