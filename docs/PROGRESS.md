@@ -279,10 +279,58 @@ of T19, before and after, each twice and by turns: a median of 26.2 to 26.3 % at
 
 CI's sanitizer build, which is not optimized, was too slow for the new cases: one met its limit of ten minutes, and two of the job's four parts took 139
 and 142 of their 150 minutes. The core's library and the thirteen test programs that run longest are compiled with `-O1` there now. These thirteen need ten
-minutes of computing on this Mac, where CI's machines had needed 338, and the sanitizers find nothing in them.
+minutes of computing on this Mac, where CI's machines had needed 338, and the sanitizers find nothing in them. On GitHub the four
+parts take 48, 64, 89 and 104 minutes now.
 
 **To play and to look at:** `artifacts/m3/owner-build/BDSM Piano 2026-12-29/` with its page; the window on this board, `artifacts/m3/full/window/w-full.png`,
 and in buffers of 16, `w-full-short-buffers.png`.
+
+### The whole piano on its full soundboard, in the core (ADR-0021, step 4) — PR #150
+
+All strings with their hammers and dampers, every mode of the soundboard up to 16 kHz (4,607 on the Steinway B), the case and the four movable microphones, 32
+samples at a time, on as many threads as there are. **The plug-in cannot play it yet;** its third soundboard comes with PR #148.
+
+**What** (`core/include/bdsm/assemblies/`):
+- *`full_piano.hpp`*: `FullPiano`, a block of the piano as a chain of lists of units: the player's events, the strings' pulls, the loop with the board, those
+  who are asked, and then the work that may be done while the block is already being heard. The same bits whoever does the units. It falls asleep when nothing
+  can be heard any more, or stays awake if it is told to.
+- *`full_player.hpp`*: `FullPlayer`, what a host sees: buffers of any size, every message at its own sample, the same sound however the time is cut. With the
+  microphones it adds no delay.
+- *`case_ahead.hpp`*: `CaseAhead`, the knocks on the case a block ahead of the ear, spread over the next blocks after many keys at once.
+- *`loop_microphones.hpp`*: `LoopMicrophones`, the microphones' filters as this piano's ears.
+
+**How close.** On a small board with the same modes, everybody asked until nobody has anything new to say: 2.5e-10 of the loudest sample from the engine's own
+piano; by the rule for playing, which asks the struck keys only, 5.2e-7. Beside the research's program, which was written apart from this one, the forces on
+the bridges are 128 to 135 dB down in eleven playings of the Steinway B. On the boards of record, both grands at both rates (`test_full_record`, by hand):
+
+| | Steinway B, 48 kHz | 44.1 kHz | concert grand, 48 kHz | 44.1 kHz |
+| --- | --- | --- | --- | --- |
+| 1 N on every eighth row for 20 s; left two seconds later | 0.0027 nm | 0.0018 nm | 0.0012 nm | 0.0014 nm |
+| silent after the last key | 4.0 s | 4.4 s | 5.3 s | 5.2 s |
+| what playing leaves out of the forces (three seconds of blows, every damper trembling halfway) | -94 dB | -89 dB | -94 dB | -88 dB |
+| no block gains energy with this fault times | 100 | 200 | 100 | 100 |
+| one does with it times | 200 | 300 | 200 | 200 |
+
+**Benchmarks.** Six real-time threads, four microphones, the Steinway B, 48 kHz, no added delay, an M2 Pro with one other thread at work; microseconds a
+sample, of 20.83; 10,000 buffers of 128 each, none late:
+
+| | median | longest |
+| --- | --- | --- |
+| Ocean as played | 5.6 | 8.5 |
+| the pedal always halfway | 7.1 | 8.7, and one buffer of 16.4 |
+| the pedal fluttering | 6.6 | 7.7 |
+| clusters | 6.0 | 8.3 |
+| 40 keys at once, every half second | 5.5 | 10.3 |
+| all 88 | 5.2 | 15.6 |
+
+With buffers of 256 all 88 keys take 18.2 at the longest, music at most 12.3. `bdsm_threads --parts full` plays all this; `bench_full_piano` takes a made-up
+board of the same size and strikes 94 keys a second: 40, 54 and 36 us a sample on one thread (the pedal up, halfway, down), 12.3, 16.6 and 11.7 on four
+without the real-time class, medians of five runs with little else at work.
+
+**Tests:** `test_full_piano` (4,323 assertions), `test_full_player` (972), `test_case_ahead` (5,635), `test_loop_microphones` (2,167); they also pass without
+a fused multiply-add and without vectors, in the float configuration and under the sanitizers. The whole suites on an M2 Pro: ctest 1,808 of 1,809 (one is for
+debug builds only), pytest 1,719 passed, 5 skipped; on GitHub all 21 jobs, the four on Macs included.
+
 ### What the full piano's threads needed (ADR-0021, step 3) — PR #149
 
 A block of the full piano is a chain of eleven lists of units, and every list needs all of the one before it (`rt/list_job.hpp`). Playing it on six real-time
