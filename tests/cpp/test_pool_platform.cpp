@@ -1,10 +1,10 @@
-// -- Tests / the pools' platform parts: topology, thread classes, wired memory, the fork guard --------------
+// -- Tests / the pools' platform parts: topology, thread classes, page rounds, the fork guard ---------------
 // OBJECT:    the tests of pools/'s platform headers (the P6 plan, P6.1): topology.hpp's rules and
 //            fallbacks and read_topology() against the system's own answers; thread_class.hpp's
 //            interactive class read back on the worker itself whoever creates it, its refusals, the
-//            stack touch, and ScopedInteractiveQos; wired_memory.hpp's blocks against the system's own
-//            count of what is wired; fork_guard.hpp's epoch in forked children; and run_guard.hpp's ends
-//            of a program, in children too.
+//            stack touch, and ScopedInteractiveQos; page_rounds.hpp's reading against the system's own
+//            word on which pages are in memory; fork_guard.hpp's epoch in forked children; and
+//            run_guard.hpp's ends of a program, in children too.
 // INVARIANT: every claim below is checked on the thread or in the process it is about: a worker's class
 //            on the worker, as a worker reads it at its start; a child's epoch in the child; a child the
 //            test waits for and that runs past 10 s is killed, and the test fails; between fork and
@@ -12,7 +12,7 @@
 //            one thread, make one more, or wait for a lock, and print).
 // ENFORCED:  test (these); the cases that create threads or fork are in the tsan label, RUN_SERIAL,
 //            with a TIMEOUT (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
-// SEE:       pools/include/bdsm/pools/{topology,thread_class,wired_memory,fork_guard}.hpp; ADR-0003 5.5-5.8
+// SEE:       pools/include/bdsm/pools/{topology,thread_class,page_rounds,fork_guard}.hpp; ADR-0003 5.5-5.8
 //            and 5.2's P6 note of 2026-12-20 (items (f), (g)).
 //
 // Why these tests. The pools size themselves by the topology, so its rules must give sane counts
@@ -59,9 +59,10 @@
 
 #include "bdsm/config.hpp"
 #include "bdsm/pools/fork_guard.hpp"
+#include "bdsm/pools/page_rounds.hpp"
+#include "bdsm/pools/page_touch.hpp"
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/topology.hpp"
-#include "bdsm/pools/wired_memory.hpp"
 #include "bdsm/rt/memory_keeper.hpp"
 
 #include "run_guard.hpp"
@@ -69,7 +70,6 @@
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_time.h>
-#include <mach/mach_vm.h>
 #include <mach/thread_policy.h>
 #include <pthread/qos.h>
 #include <sys/sysctl.h>
@@ -735,133 +735,206 @@ TEST_CASE("ScopedInteractiveQos: leaves a real-time thread alone", "[thread_clas
 #endif
 
 // ===========================================================================================================
-// Wired memory
+// Page rounds
 // ===========================================================================================================
 
-/// The size of a page [bytes].
-std::size_t page_size() { return static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); }
+/// Memory that nobody has touched yet: whole pages between two that nobody may read, so that whoever reads a
+/// byte too far ends this program. It is unmapped at the end, and reading it then does the same.
+class Fresh {
+ public:
+  explicit Fresh(std::size_t pages) : bytes_(pages * kPage) {
+    void* const at = mmap(nullptr, bytes_ + 2 * kPage, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (at == MAP_FAILED) return;
+    map_ = static_cast<std::byte*>(at);
+    (void)mprotect(map_, kPage, PROT_NONE);
+    (void)mprotect(map_ + kPage + bytes_, kPage, PROT_NONE);
+  }
+  ~Fresh() {
+    if (map_ != nullptr) munmap(map_, bytes_ + 2 * kPage);
+  }
+  Fresh(const Fresh&) = delete;
+  Fresh& operator=(const Fresh&) = delete;
 
-/// The bytes that the system has wired for this process, by its own count: on macOS of the pages that
-/// [block, block + bytes) reaches into, on Linux of all there are.
-std::size_t wired_by_the_system([[maybe_unused]] const void* block, [[maybe_unused]] std::size_t bytes) {
-  std::size_t sum = 0;
+  /// The first byte; null: the system gave no memory.
+  [[nodiscard]] std::byte* data() const { return map_ == nullptr ? nullptr : map_ + kPage; }
+  /// How many there are.
+  [[nodiscard]] std::size_t size() const { return bytes_; }
+  /// The pages that are in memory, by the system's own word: none until somebody reads or writes them.
+  [[nodiscard]] std::size_t in_memory() const {
 #if defined(__APPLE__)
-  const mach_vm_address_t begin = mach_vm_trunc_page(reinterpret_cast<mach_vm_address_t>(block));
-  const mach_vm_address_t end = mach_vm_round_page(reinterpret_cast<mach_vm_address_t>(block) + bytes);
-  for (mach_vm_address_t at = begin; at < end;) {
-    mach_vm_size_t size = 0;
-    natural_t depth = 8;  // into whatever maps of maps there are
-    vm_region_submap_info_data_64_t info{};
-    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
-    if (mach_vm_region_recurse(mach_task_self(), &at, &size, &depth,
-                               reinterpret_cast<vm_region_recurse_info_t>(&info), &count) != KERN_SUCCESS)
-      break;
-    if (info.user_wired_count > 0 && at < end)
-      sum += static_cast<std::size_t>(std::min(at + size, end) - std::max(at, begin));
-    at += size;
-  }
+    std::vector<char> page(bytes_ / kPage);
 #else
-  if (std::FILE* const f = std::fopen("/proc/self/status", "r"); f != nullptr) {
-    char line[256];
-    unsigned long kb = 0;
-    while (std::fgets(line, sizeof line, f) != nullptr)
-      if (std::sscanf(line, "VmLck: %lu kB", &kb) == 1) sum = kb * 1024;
-    std::fclose(f);
-  }
+    std::vector<unsigned char> page(bytes_ / kPage);
 #endif
-  return sum;
+    if (mincore(data(), bytes_, page.data()) != 0) return 0;
+    return static_cast<std::size_t>(std::count_if(page.begin(), page.end(), [](auto p) { return p & 1; }));
+  }
+
+  static inline const std::size_t kPage = bdsm::pools::page_size_bytes();  ///< the system's page [bytes]
+
+ private:
+  std::size_t bytes_;         ///< between the two pages at the ends
+  std::byte* map_ = nullptr;  ///< all of it, from the first page on that nobody may read
+};
+
+/// `done` within ten seconds, asked every millisecond.
+template <class Done>
+bool comes_true(Done&& done) {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!done()) {
+    if (std::chrono::steady_clock::now() > until) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
 }
 
-#if defined(BDSMTEST_PLATFORM_SANITIZED)
-constexpr bool kWires = false;  ///< the sanitizers answer mlock() themselves, and wire nothing
-#else
-constexpr bool kWires = true;
-#endif
+// Claim: a round reads each page of every block that is kept, and no page of one that was let go of; the
+// report has the blocks, their bytes and the pages read. Method: three blocks of 64 pages that nobody has
+// touched, of which the system says after the round which are in memory.
+TEST_CASE("page rounds: every page of what is kept, and no other", "[rounds]") {
+  const Fresh a(64), b(64), c(64);
+  REQUIRE((a.data() != nullptr && b.data() != nullptr && c.data() != nullptr));
+  bdsm::pools::PageRounds rounds(3600.0);  // its thread does not come round in this test
+  {
+    bdsm::rt::KeptMemory first, second, third;
+    REQUIRE((first.keep(&rounds, a.data(), a.size()) && second.keep(&rounds, b.data(), b.size()) &&
+             third.keep(&rounds, c.data(), c.size())));
+    second.let_go();
+    REQUIRE((a.in_memory() == 0 && b.in_memory() == 0 && c.in_memory() == 0));
+    rounds.go_round();
+    CHECK((a.in_memory() == 64 && c.in_memory() == 64));
+    CHECK(b.in_memory() == 0);
+    const bdsm::pools::RoundsReport r = rounds.report();
+    CHECK((r.blocks == 2 && r.bytes == a.size() + c.size() && r.refused == 0));
+    CHECK((r.rounds == 1 && r.pages == 128 && r.longest_ms > 0.0));
+  }
+  CHECK((rounds.report().blocks == 0 && rounds.report().bytes == 0));
+}
 
-// Claim: from keep() on the system counts the block's pages as wired, until let_go(), and the report has the
-// blocks and their bytes. Method: a block of 1 MB on the heap, looked at through the system's own account of
-// the process. (A Linux that lets a process wire less than that refuses, which the next case is about.)
-TEST_CASE("wired memory: what is kept the system says is wired", "[wired]") {
-  if (!kWires) SKIP("a sanitizer answers mlock() here");
-  std::vector<std::byte> block(1 << 20);
-  bdsm::pools::WiredMemory wired;
+// Claim: its thread goes round by itself, stops when nothing is kept any more, and goes on with the next
+// block. Method: a millisecond between two rounds; the count of them, which stands still in between.
+TEST_CASE("page rounds: the thread goes by itself, as long as there is a block", "[rounds][tsan]") {
+  const Fresh memory(64);
+  REQUIRE(memory.data() != nullptr);
+  bdsm::pools::PageRounds rounds(1e-3);
   bdsm::rt::KeptMemory kept;
-  REQUIRE(wired_by_the_system(block.data(), block.size()) == 0);
-  if (!kept.keep(&wired, block.data(), block.size())) {
-    CHECK(wired.report().refused == 1);
-    SKIP("the system lets this process wire less than 1 MB");
-  }
-  const std::size_t now = wired_by_the_system(block.data(), block.size());
-  CHECK((now >= block.size() && now <= block.size() + 2 * page_size()));
-  const bdsm::pools::WiredReport r = wired.report();
-  CHECK((r.bytes == block.size() && r.blocks == 1 && r.refused == 0 && r.error == 0));
+  REQUIRE(kept.keep(&rounds, memory.data(), memory.size()));
+  REQUIRE(comes_true([&] { return rounds.report().rounds >= 3; }));
+  CHECK(memory.in_memory() == 64);
   kept.let_go();
-  CHECK(wired_by_the_system(block.data(), block.size()) == 0);
-  CHECK((wired.report().bytes == 0 && wired.report().blocks == 0));
+  const std::uint64_t done = rounds.report().rounds;
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(rounds.report().rounds == done);
+  REQUIRE(kept.keep(&rounds, memory.data(), memory.size()));
+  CHECK(comes_true([&] { return rounds.report().rounds > done; }));
 }
 
-// Claim: a block that the system refuses to wire is counted with its size and the reason, nothing of it stays
-// wired, and there is nothing to let go. Method: eight pages of which the last four are not there any more.
-TEST_CASE("wired memory: a block that cannot be wired is counted, and nothing else", "[wired]") {
-  if (!kWires) SKIP("a sanitizer answers mlock() here");
-  const std::size_t page = page_size();
-  void* const eight = mmap(nullptr, 8 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  REQUIRE(eight != MAP_FAILED);
-  REQUIRE(munmap(static_cast<std::byte*>(eight) + 4 * page, 4 * page) == 0);
-  bdsm::pools::WiredMemory wired;
-  {
-    bdsm::rt::KeptMemory kept;
-    CHECK_FALSE(kept.keep(&wired, eight, 8 * page));
-    CHECK(wired_by_the_system(eight, 4 * page) == 0);
-  }
-  const bdsm::pools::WiredReport r = wired.report();
-  CHECK((r.bytes == 0 && r.blocks == 0));
-  CHECK((r.refused == 1 && r.refused_bytes == 8 * page && r.error == ENOMEM));
-  munmap(eight, 4 * page);
+// Claim: once let_go() has returned nothing reads the block, so its memory may go at once, whoever goes round
+// at that moment. Method: three threads that map memory, have it kept, let go of it and unmap it, a few
+// hundred times, each with a round of its own now and then, and the keeper's thread, which hardly pauses. A
+// byte read too late ends this program.
+TEST_CASE("page rounds: memory may go as soon as it is let go of", "[rounds][tsan]") {
+  bdsm::pools::PageRounds rounds(20e-6);
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 3; ++i)
+    threads.emplace_back([&rounds] {
+      for (int k = 0; k < 300; ++k) {
+        const Fresh memory(16);
+        bdsm::rt::KeptMemory kept;  // goes before the memory does
+        (void)kept.keep(&rounds, memory.data(), memory.size());
+        if (k % 3 == 0) rounds.go_round();
+      }
+    });
+  for (std::thread& t : threads) t.join();
+  const bdsm::pools::RoundsReport r = rounds.report();
+  CHECK((r.blocks == 0 && r.bytes == 0 && r.refused == 0));
+  CHECK(r.rounds >= 300);
+}
+
+// Claim: it takes as many blocks as there is room for; one more is refused and counted, and there is room
+// again when another has gone. Method: that many bytes of one page.
+TEST_CASE("page rounds: no more than there is room for", "[rounds]") {
+  constexpr std::size_t kRoom = bdsm::pools::PageRounds::kMostBlocks;
+  const Fresh page(1);
+  REQUIRE(page.data() != nullptr);
+  bdsm::pools::PageRounds rounds(3600.0);
+  std::array<bdsm::rt::KeptMemory, kRoom> kept;
+  for (std::size_t i = 0; i < kRoom; ++i) REQUIRE(kept[i].keep(&rounds, page.data() + i, 1));
+  bdsm::rt::KeptMemory one_more;
+  CHECK_FALSE(one_more.keep(&rounds, page.data() + kRoom, 1));
+  CHECK((rounds.report().blocks == kRoom && rounds.report().refused == 1));
+  kept[7].let_go();
+  CHECK(one_more.keep(&rounds, page.data() + kRoom, 1));
+  CHECK((rounds.report().blocks == kRoom && rounds.report().bytes == kRoom && rounds.report().refused == 1));
+}
+
+// Claim: a round changes nothing of what others write there meanwhile, and ThreadSanitizer, which is told
+// that this race is meant, does not stop a test over it. Method: a thread that writes the very bytes that the
+// rounds read, 300 times over, beside 300 rounds.
+TEST_CASE("page rounds: beside a thread that writes there", "[rounds][tsan]") {
+  constexpr int kTimes = 300;
+  const Fresh memory(64);
+  REQUIRE(memory.data() != nullptr);
+  bdsm::pools::PageRounds rounds(20e-6);
+  bdsm::rt::KeptMemory kept;
+  REQUIRE(kept.keep(&rounds, memory.data(), memory.size()));
+  std::thread writer([&memory] {
+    for (int k = 1; k <= kTimes; ++k)
+      for (std::size_t at = 0; at < memory.size(); at += Fresh::kPage)
+        memory.data()[at] = static_cast<std::byte>(k & 0xFF);
+  });
+  for (int k = 0; k < kTimes; ++k) rounds.go_round();
+  writer.join();
+  std::size_t right = 0;
+  for (std::size_t at = 0; at < memory.size(); at += Fresh::kPage)
+    right += memory.data()[at] == static_cast<std::byte>(kTimes & 0xFF) ? 1 : 0;
+  CHECK(right == 64);
 }
 
 #if defined(__APPLE__)
-// Claim (macOS): two blocks that share a page are wired and let go each by itself: the page stays wired until
-// both have gone. Method: the two halves of a page.
-TEST_CASE("wired memory: two blocks on one page", "[wired]") {
-  if (!kWires) SKIP("a sanitizer answers mlock() here");
-  const std::size_t page = page_size();
-  void* const one = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  REQUIRE(one != MAP_FAILED);
-  auto* const half = static_cast<std::byte*>(one) + page / 2;
-  bdsm::pools::WiredMemory wired;
-  bdsm::rt::KeptMemory a, b;
-  REQUIRE((a.keep(&wired, one, page / 2) && b.keep(&wired, half, page / 2)));
-  a.let_go();
-  CHECK(wired_by_the_system(one, page) == page);
-  b.let_go();
-  CHECK(wired_by_the_system(one, page) == 0);
-  munmap(one, page);
+/// The threads of this program, by their names in the kernel, and the priority that each has by its class.
+std::map<mach_port_t, int> priorities() {
+  std::map<mach_port_t, int> found;
+  thread_act_array_t threads = nullptr;
+  mach_msg_type_number_t count = 0;
+  if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return found;
+  for (mach_msg_type_number_t i = 0; i < count; ++i) {
+    thread_extended_info_data_t info{};
+    mach_msg_type_number_t size = THREAD_EXTENDED_INFO_COUNT;
+    if (thread_info(threads[i], THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&info), &size) ==
+        KERN_SUCCESS)
+      found[threads[i]] = info.pth_priority;
+    mach_port_deallocate(mach_task_self(), threads[i]);
+  }
+  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+  return found;
+}
+
+// Claim: its thread is slower than an ordinary one from its first moment on, and does not ask for a fast core
+// just when the real-time threads look for theirs (page_rounds.hpp, make_thread()). Method: twenty keepers,
+// and the kernel's word on the thread that each has made, as soon as keep() is back. An ordinary thread has
+// 31 there, one that is made as a pool's worker 46 or 47.
+TEST_CASE("page rounds: its thread is in no hurry, from the first moment on", "[rounds]") {
+  constexpr int kUtility = 20;  // what macOS gives a thread of QOS_CLASS_UTILITY
+  const Fresh memory(1);
+  REQUIRE(memory.data() != nullptr);
+  for (int k = 0; k < 20; ++k) {
+    const std::map<mach_port_t, int> before = priorities();
+    bdsm::pools::PageRounds rounds(3600.0);
+    bdsm::rt::KeptMemory kept;
+    REQUIRE(kept.keep(&rounds, memory.data(), memory.size()));
+    int made = 0;
+    int highest = 0;
+    for (const auto& [thread, priority] : priorities()) {
+      if (before.contains(thread)) continue;
+      ++made;
+      highest = std::max(highest, priority);
+    }
+    CHECK(made == 1);
+    CHECK(highest <= kUtility);
+  }
 }
 #endif
-
-// Claim: several threads may give it blocks of their own at once, and the report's sums are right afterwards.
-// Method: four threads, each of which keeps and lets go of a block a few hundred times and holds it at the
-// end; ThreadSanitizer looks on in its job.
-TEST_CASE("wired memory: from several threads", "[wired][tsan]") {
-  constexpr std::size_t kThreads = 4, kBytes = 4096;
-  std::vector<std::byte> block(kThreads * kBytes);
-  bdsm::pools::WiredMemory wired;
-  {
-    std::array<bdsm::rt::KeptMemory, kThreads> kept;
-    std::vector<std::thread> threads;
-    for (std::size_t i = 0; i < kThreads; ++i)
-      threads.emplace_back([&, i] {
-        for (int k = 0; k < 300; ++k)
-          (void)kept[i].keep(k % 2 == 0 ? nullptr : &wired, &block[i * kBytes], kBytes);
-      });
-    for (std::thread& t : threads) t.join();
-    const bdsm::pools::WiredReport r = wired.report();
-    CHECK(r.bytes == r.blocks * kBytes);
-    CHECK((r.refused > 0 || r.blocks == kThreads));  // the last of each thread's calls kept it
-  }
-  CHECK((wired.report().bytes == 0 && wired.report().blocks == 0));
-}
 
 // ===========================================================================================================
 // The fork guard

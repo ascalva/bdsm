@@ -2440,11 +2440,15 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
 - **Built 2026-12-28 (ADR-0021, section 9):** memory that has been touched may go again. When
   macOS is short of memory it takes away pages that nobody has read for 16 to 30 s, such as those
   of a string that rests, and the next blow on that key waits for them. So while a host plays live
-  the piano's memory is wired: `mlock` at the prepare, `munlock` at the release and at a prepare
-  for a render, both off the audio thread (`rt/memory_keeper.hpp`; the system's calls are in
-  `pools/wired_memory.hpp`). What the system refuses, as Linux does beyond `ulimit -l`, is counted
-  and logged, and the piano plays on without it. The plug-in's own code cannot be wired on Apple
-  silicon (`mlock` answers "Operation not permitted"); it is read at the prepare, as before.
+  an ordinary thread of the plug-in's reads one byte of each of these pages every four seconds
+  (`pools/page_rounds.hpp`), and none of them counts as unused. The core only says which memory it
+  is (`rt/memory_keeper.hpp`); the plug-in's own code and constants, read at the prepare as before,
+  are in the round too. One round over the 205 MB of the piano on the small live board takes
+  0.5 ms, and its blocks take no longer than without. A page that goes all the same is fetched by
+  that thread. *Wiring the memory* (`mlock`) would be a promise where this is a habit. It was built
+  first and given up: on the M2 Pro the piano's blocks then took up to 61.8 % of the buffer's time
+  in the median instead of 58, for a reason that we do not know, and macOS on Apple silicon wires
+  no code (`mlock` answers "Operation not permitted").
 - Ways around the exception: workers that spin between blocks (demoted after about 1 s, 3.7:
   rejected); self-timed workers (no system call on the audio thread, but 15-73% of blocks
   missed with 25% callback jitter: rejected as the default); a sentinel, one self-timed worker

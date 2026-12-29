@@ -33,9 +33,9 @@
 //   threads          the host's prepares, releases and blocks go to a WorkerPool, which says how many
 //                    participants each block of the engine may have; a timer on the message thread keeps
 //                    its watch over the calling thread's class
-//   memory           what the engine plays from is in the hands of the pool's keeper, which has the system
-//                    leave it in place: from a prepare for playing live until the release, or until a prepare
-//                    for a render to a file
+//   memory           what the engine plays from is in the hands of the pool's keeper, which sees to it that
+//                    the system leaves it in place: from a prepare for playing live until the release, or
+//                    until a prepare for a render to a file
 //
 // Whose thread is whose. A host does not prepare, release or reset an instance while a block of it runs: that
 // is its part of the bargain. JUCE's wrappers pass a call on that breaks it, and an instance prepares itself
