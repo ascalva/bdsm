@@ -535,9 +535,11 @@ jobs:
       matrix:
         os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    # A few minutes normally; the limit ends a deadlocked thread test instead of the
-    # 6-hour default.
-    timeout-minutes: 20
+    # 9 to 20 minutes in December 2026, here, on the Mac and in python-float below. The limit ends a
+    # deadlocked thread test instead of the 6-hour default. It was 20 minutes for all three until
+    # python-float met it on two slow runners on 29 December, once in the second in which its last test
+    # passed.
+    timeout-minutes: 30
     steps: &python_steps # the Mac's too, in the next job
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -566,7 +568,7 @@ jobs:
       matrix:
         os: [macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30 # as above
     steps: *python_steps
 
   # bdsmcore built as the float configuration (BDSM_FLOAT), in its own environment and build tree,
@@ -576,7 +578,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30 # as the python job's; the reason stands there
     env:
       UV_PROJECT_ENVIRONMENT: build/venv-float
     steps:
