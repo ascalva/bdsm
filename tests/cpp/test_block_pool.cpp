@@ -2,8 +2,9 @@
 // OBJECT:    the tests of block_pool.hpp (the P6 plan, P6.1) on both of its pools, BlockPool<SpinWait> (the
 //            real-time pool's mechanics, spinning in jobs) and OfflinePool (ParkWait<UnitCount>, parking
 //            between jobs too), on the synthetic job (job_fixture.hpp): the serial twin's bits through every
-//            participant count and every way a worker can be left out; the published cap; the fence
-//            pairing between begin_block and a worker about to park, stopped between their steps; the rest
+//            participant count and every way a worker can be left out; the published cap, and where each
+//            participant is; the fence pairing between begin_block and a worker about to park, stopped
+//            between their steps; the rest
 //            rule; the parks and wakes per block id, and the parking pool's second wake; quiesce() with a
 //            straggler; the lifecycle from one caller, and from a caller handed between threads; forks;
 //            the block's statistics and facts; no allocation after start().
@@ -73,8 +74,10 @@
 
 #include "bdsm/config.hpp"
 #include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/core_group.hpp"
 #include "bdsm/pools/fork_guard.hpp"
 #include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/topology.hpp"
 #include "bdsm/rt/executor.hpp"
 #include "bdsm/rt/sync.hpp"
 
@@ -412,6 +415,65 @@ void check_g1(const char* what, Pool& pool) {
   REQUIRE(g.cap[0].load(std::memory_order_relaxed) == top);
   REQUIRE(g.arrived.load(std::memory_order_relaxed) == 0);
   for (int p = 1; p < top; ++p) REQUIRE(g.generation[static_cast<std::size_t>(p)].load() == 0);
+}
+
+/// A raw job whose participants hold the group of cores that their JobCall names against the one on which
+/// they find themselves a moment later. The caller stays for a while, so that workers can come.
+struct Where {
+  /// Participants, by what they found.
+  struct Count {
+    std::atomic<int> same{0}, other{0};
+  };
+  bdsm::pools::CoreGroups groups{bdsm::pools::read_topology()};  ///< this machine's
+  Count caller, workers;
+  std::atomic<int> caller_away{0};  ///< how often the caller found itself on another group than the first
+  std::atomic<int> none{0};         ///< participants whose group does not exist
+};
+/// Where's job function.
+void where_job(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
+  Where& w = *static_cast<Where*>(call.ctx);
+  const auto one = [](std::atomic<int>& n) { n.fetch_add(1, std::memory_order_relaxed); };
+  const int here = w.groups.here();
+  Where::Count& mine = call.participant == 0 ? w.caller : w.workers;
+  one(call.core_group == here ? mine.same : mine.other);
+  if (call.core_group < 0 || call.core_group >= w.groups.count()) one(w.none);
+  if (call.participant != 0) return;
+  if (here != 0) one(w.caller_away);
+  for (int i = 0; i < 1000; ++i) bdsm::rt::cpu_relax();
+}
+/// Such jobs through a pool, until its workers have taken part a thousand times and the caller has been on
+/// another group than the first a hundred times. Nobody can send a thread there, but a new one may begin
+/// anywhere. So one caller follows another: 40 of them at the most, for the system may keep all on one group.
+template <class Pool>
+void check_where(const char* what, Pool& pool) {
+  Where w;
+  bdsmtest::Watchdog wd = guard(what, pool);
+  const int top = pool.max_participants(), enough = top > 1 ? 1000 : 0;
+  std::uint64_t block = 0;
+  bool ok = true;
+  const auto seen = [&w, enough] {
+    return w.workers.same.load() + w.workers.other.load() >= enough &&
+           (w.groups.count() == 1 || w.caller_away.load() >= 100);
+  };
+  const auto some_blocks = [&] {
+    for (const std::uint64_t end = block + 20; block < end; ++block) {
+      ok = ok && pool.begin_block(block, top) == Status::ok;
+      for (int i = 0; i < 50; ++i) ok = ok && pool.run(bdsm::rt::Job{&where_job, &w}, top) == Status::ok;
+      pool.end_block();
+    }
+  };
+  for (int caller = 0; caller < 40 && (caller == 0 || !seen()); ++caller) {
+    std::thread(some_blocks).join();
+    wd.tick();
+  }
+  pool.quiesce();
+  INFO(what << ": " << w.groups.count() << " groups; the caller " << w.caller.same << " times as told and "
+            << w.caller.other << " times elsewhere (" << w.caller_away
+            << " times on another than the first), "
+            << "the workers " << w.workers.same << " and " << w.workers.other);
+  CHECK((ok && w.none.load() == 0));
+  CHECK(9 * w.caller.other.load() < w.caller.same.load());
+  CHECK((top == 1 || 9 * w.workers.other.load() < w.workers.same.load()));
 }
 
 }  // namespace
@@ -767,6 +829,24 @@ TEST_CASE("block pool: every participant's JobCall carries the cap run() was giv
     OfflinePool pool(max_p(), timing);
     REQUIRE(pool.start(WorkerSetup{}, pool.max_participants() - 1) == Status::ok);
     check_g1("G1, OfflinePool", pool);
+  }
+}
+
+// Every participant's JobCall names the group of cores that its thread is on (core_group.hpp), the caller's
+// too. The system may move a thread between the pool's look and the job's, so a few may find themselves
+// elsewhere: fewer than one of ten here. On a machine with one group, as every virtual one is, all are told
+// 0, and that is all this shows there; nor does it show more of the caller where the system keeps that on the
+// first group all the time.
+TEST_CASE("block pool: every participant is told on which group of cores it is", "[pool][block_pool][tsan]") {
+  {
+    SpinPool pool(max_spin_p(), spin_timing());
+    REQUIRE(pool.start(WorkerSetup{}, pool.max_participants() - 1) == Status::ok);
+    check_where("where, BlockPool<SpinWait>", pool);
+  }
+  {
+    OfflinePool pool(max_p());
+    REQUIRE(pool.start(WorkerSetup{}, pool.max_participants() - 1) == Status::ok);
+    check_where("where, OfflinePool", pool);
   }
 }
 

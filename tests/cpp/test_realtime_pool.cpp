@@ -1,8 +1,9 @@
 // -- Tests / Real-time pool: TimedSpin's records, the workers' class, the budget, the block's records -------
 // OBJECT:    the tests of the P6 plan's step P6.2: timed_spin.hpp (the counter, TimedSpin's records by
-//            site, its lazy reads, the bound of a worker's wait), thread_class.hpp's real-time half (the
-//            clamp; time constraints declared and read back on macOS, copied to the workers through their
-//            ports; SCHED_FIFO refused or matched on Linux; the way out of the class and back), and
+//            site, its lazy reads, the bound and the patience of a worker's wait), thread_class.hpp's
+//            real-time half (the clamp; time constraints declared and read back on macOS, copied to the
+//            workers through their ports; SCHED_FIFO refused or matched on Linux; the way out of the class
+//            and back), and
 //            block_pool.hpp's RealtimePool<TimedSpin> (the class pending, matched, failed and unmatched;
 //            given up in a block that is far too late; the budget; the block's stamps and participant 0's
 //            waits; the stall detector and the adaptive cap on a real pool's blocks; the serial twin's bits
@@ -40,6 +41,9 @@
 //   that wait in the job give the class up, those between two jobs park, and the class comes back when it is
 //   given again; and the worst case, for GitHub's Mac alone ("[.worst-case]"): a real-time thread of ours on
 //   every core, and how long an ordinary one goes without, with the guard and without it;
+// - the worker that waits in vain: in a job that can spare it, it goes home until the next block, which finds
+//   it there again; in a job that cannot, it stays. And the caller that has all it needs does not wait for a
+//   worker that is stuck;
 // - the block's records and the rules that read them: the counter's stamps (start, joins, end) and
 //   participant 0's waits; the stall detector fires on a held unit at a sample-scope site and at the
 //   job-scope site, not on a slow but progressing unit; the adaptive cap falls for absent and late
@@ -61,7 +65,7 @@
 // outside RealtimeOff, which RealtimeSanitizer reports on Linux ("[W8]", run under the rtsan build by
 // tests/cpp/CMakeLists.txt as an expected failure there); W9, a worker whose class call failed still
 // admitted ("[W9]"); W10 and W10b, the clamp without its 50 ms ceiling or its 50 us floor ("[W10]"); W18, a
-// worker's wait without its bound ("[W18]").
+// worker's wait without its bound ("[W18]"); W19, nobody with any patience ("[W19]").
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -90,8 +94,10 @@
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/timed_spin.hpp"
 #include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 #include "bdsm/rt/executor.hpp"
 #include "bdsm/rt/job.hpp"
+#include "bdsm/rt/list_job.hpp"
 #include "bdsm/rt/sync.hpp"
 
 #include "block_pool_fixture.hpp"
@@ -107,6 +113,7 @@ using bdsm::Status;
 using bdsm::pools::BlockStats;
 using bdsm::pools::CallerClass;
 using bdsm::pools::ClassBound;
+using bdsm::pools::Patience;
 using bdsm::pools::PoolTiming;
 using bdsm::pools::ProcessBudget;
 using bdsm::pools::RealtimePool;
@@ -115,7 +122,9 @@ using bdsm::pools::TimeConstraint;
 using bdsm::pools::TimedSpin;
 using bdsm::pools::WaitClock;
 using bdsm::pools::WorkerCounts;
+using bdsm::pools::WorkerPhase;
 using bdsm::pools::WorkerSetup;
+using bdsm::rt::JobKind;
 using bdsmtest::block_pool::all_parked;
 using bdsmtest::block_pool::cores;
 using bdsmtest::block_pool::env_int;
@@ -639,6 +648,93 @@ TEST_CASE("timed spin: a wait in a block that gets too old ends the worker's cla
     CHECK(reads() == r0);
   });
   worker.join();
+}
+
+// Claim: a worker's wait for work, in a job that can spare it, ends when its patience is over, whether or not
+// there is anything to do (timed_spin.hpp: nobody waits in vain for long); the worker is to leave then, and
+// so is every policy that is built for it in that block, whose waits for work end at once. The patience is
+// that of one wait, not of several together, and a new block brings a new one. A worker that waits for
+// anything else, or in a job that cannot spare it, waits as long as it takes. The same holds for participant
+// 0, and its wait for work is not among those that are timed. In a block that is too old a worker that can go
+// goes at once and keeps its class. In the fallback the wait's spins are its length. Method: BasicTimedSpin
+// on a counter that stands where the test sets it, moved by done() after a set number of checks.
+TEST_CASE("timed spin: a worker that waits in vain goes home, from a job that can spare it",
+          "[timed_spin][patience][W19]") {
+  using Spin = bdsm::pools::BasicTimedSpin<SetCounter, 64>;
+  using bdsm::pools::kAgeEvery;
+  using bdsm::rt::Switch;
+  constexpr std::uint64_t kNow = 7'000, kMost = 500;   // the counter as each wait begins; the patience
+  constexpr std::uint64_t kLong = 64 + 5 * kAgeEvery;  // so many checks a wait makes that ends by itself
+  bdsm::rt::Progress progress;
+  // A wait of participant `who` that ends at check `last` at the latest, the counter moved to `to` at check
+  // 70. How many checks it has made.
+  const auto wait = [&](Spin& s, std::uint64_t to, Switch what = Switch::wait_work,
+                        std::uint64_t last = 64 + 5 * kAgeEvery, int who = 2) {
+    SetCounter::at = kNow;
+    std::uint64_t calls = 0;
+    s.wait_for(
+        at(what, who),
+        [&] {
+          if (++calls == 70) SetCounter::at.store(to, std::memory_order_relaxed);
+          return calls >= last;
+        },
+        progress);
+    return calls;
+  };
+  const auto leaves = [&](Spin& s) {
+    return s.before_claim(at(Switch::claim_unit, 2)) == bdsm::rt::ClaimAdvice::leave;
+  };
+  PaddedClock c;
+  c.clock.patience = Patience{kMost, true};
+  Spin s(&c.clock);
+  // 1. As long as its patience, twice: it waits on until there is something. Without reads if that is soon.
+  for (int k = 0; k < 2; ++k) CHECK(wait(s, kNow + kMost) == kLong);
+  const std::uint64_t reads = SetCounter::reads.load();
+  CHECK(wait(s, kNow + 2 * kMost, Switch::wait_work, 64) == 64);
+  CHECK(SetCounter::reads.load() == reads);
+  CHECK_FALSE((leaves(s) || c.clock.patience.over));
+  // 2. In a job that cannot spare it, and for anything but work, as long as it takes.
+  c.clock.patience.spared = false;
+  CHECK(wait(s, kNow + 2 * kMost) == kLong);
+  c.clock.patience.spared = true;
+  for (const Switch what : {Switch::wait_count, Switch::wait_capture, Switch::wait_subblock})
+    CHECK(wait(s, kNow + 2 * kMost, what) == kLong);
+  CHECK_FALSE((leaves(s) || c.clock.patience.over));
+  // 3. Longer: it goes at the next look, and from then on after the lazy checks, until the block is over. For
+  //    anything but work it still waits.
+  CHECK(wait(s, kNow + kMost + 1) == 64 + kAgeEvery);
+  CHECK((leaves(s) && c.clock.patience.over));
+  Spin next(&c.clock);
+  CHECK(leaves(next));
+  CHECK(wait(next, kNow) == 64);
+  CHECK(wait(next, kNow, Switch::wait_count) == kLong);
+  c.clock.reset();
+  CHECK_FALSE((leaves(next) || c.clock.patience.over));
+  CHECK(wait(next, kNow) == kLong);
+  // 4. Participant 0: its wait for a unit of somebody else's is timed and lasts; the one for work has an end.
+  PaddedClock first;
+  first.clock.timed = true;
+  first.clock.patience = Patience{kMost, true};
+  Spin caller(&first.clock);
+  CHECK(wait(caller, kNow + 2 * kMost, Switch::wait_count, kLong, 0) == kLong);
+  CHECK((first.clock.waits.load() == 1 && !first.clock.patience.over));
+  CHECK(wait(caller, kNow + kMost + 1, Switch::wait_work, kLong, 0) == 64 + kAgeEvery);
+  CHECK((first.clock.waits.load() == 1 && first.clock.patience.over));
+  // 5. A block that is too old: whoever can go goes, and nobody's class is given up for it.
+  std::atomic<std::uint64_t> mask{0};
+  c.clock.bound = ClassBound{100, kNow - 101, &mask, 4};
+  CHECK(wait(next, kNow) == 64);
+  CHECK((leaves(next) && c.clock.patience.over && !c.clock.bound.out && mask.load() == 0));
+  // 6. The fallback: three looks of kAgeEvery spins each.
+  PaddedClock f;
+  f.clock.spin_clock = true;
+  f.clock.patience = Patience{3 * kAgeEvery - 1, true};
+  Spin counted(&f.clock);
+  for (int k = 0; k < 2; ++k)
+    CHECK(wait(counted, kNow, Switch::wait_work, 64 + 3 * kAgeEvery) == 64 + 3 * kAgeEvery);
+  CHECK_FALSE(leaves(counted));
+  CHECK(wait(counted, kNow) == 64 + 3 * kAgeEvery);
+  CHECK((leaves(counted) && f.clock.patience.over));
 }
 
 namespace {
@@ -2291,6 +2387,268 @@ TEST_CASE("realtime pool: a block far too late: a worker between two jobs parks 
   CHECK(judged);
 }
 
+namespace {
+
+/// Rounds of two lists on a pool: the first has a unit for every participant, each of whom waits in it until
+/// all are there; worker 1 may stay in its own until every other worker has parked, or for a while. The
+/// second list has units for whoever is left.
+struct StuckRound {
+  static constexpr int kSecond = 40;  ///< units of the second list
+  const RtPool& pool;
+  const int p;               ///< participants
+  const double hz;           ///< of the counter
+  bool stuck = false;        ///< worker 1 stays in its unit
+  bool others_home = false;  ///< it has seen the others parked
+  int list = 0;
+  std::atomic<int> here{0};                  ///< who has come to the first list
+  std::array<std::atomic<int>, 4> second{};  ///< units of the second list, by participant
+
+  /// As a job's spec.
+  bdsm::rt::ListSpec spec() {
+    bdsm::rt::ListSpec s;
+    s.ctx = this;
+    s.max_participants = p;
+    s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING {
+      auto& r = *static_cast<StuckRound*>(c);
+      r.list = 0, r.here = 0;
+      for (auto& n : r.second) n = 0;
+      return bdsm::rt::NextList{r.p, false};
+    };
+    s.next = [](void* c, int) noexcept BDSM_NONBLOCKING {
+      return bdsm::rt::NextList{++static_cast<StuckRound*>(c)->list == 1 ? kSecond : 0, false};
+    };
+    s.unit = [](void* c, int, int who) noexcept BDSM_NONBLOCKING { static_cast<StuckRound*>(c)->unit(who); };
+    return s;
+  }
+
+ private:
+  /// Every worker but the first is parked.
+  [[nodiscard]] bool parked() const noexcept BDSM_NONBLOCKING {
+    for (int w = 2; w < p; ++w)
+      if (pool.phase(w) != WorkerPhase::parked) return false;
+    return true;
+  }
+  void unit(int who) noexcept BDSM_NONBLOCKING {
+    if (list == 1) {
+      ++second[static_cast<std::size_t>(who)];
+      return;
+    }
+    ++here;
+    while (here < p) bdsm::rt::cpu_relax();  // under the watchdog
+    if (!stuck || who != 1) return;
+    const std::uint64_t from = bdsm::pools::counter_now();
+    const auto most = static_cast<std::uint64_t>(kBoundS * kSlow * hz);
+    while (!(others_home = parked()) && bdsm::pools::counter_now() - from < most) bdsm::rt::cpu_relax();
+  }
+};
+
+/// Rounds of one list with a unit for each of `threads` threads, who wait in it until all are there. The
+/// round's result is there from the beginning, so that the caller needs nothing. But worker 1 stays in its
+/// unit until the caller has left, or for `most` ticks of the counter.
+struct LeftRound {
+  const int threads;
+  const std::uint64_t most;
+  std::atomic<int> here{0};       ///< who has come
+  std::atomic<bool> left{false};  ///< the caller has left the job
+  bool in_time = false;           ///< worker 1 has seen that before its time was over
+
+  /// As a job's spec, for one participant more than there are threads.
+  bdsm::rt::ListSpec spec() {
+    bdsm::rt::ListSpec s;
+    s.ctx = this;
+    s.max_participants = threads + 1;
+    s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING {
+      auto& r = *static_cast<LeftRound*>(c);
+      r.here = 0, r.left = false;
+      return bdsm::rt::NextList{r.threads, true};
+    };
+    s.next = [](void*, int) noexcept BDSM_NONBLOCKING { return bdsm::rt::NextList{0, false}; };
+    s.unit = [](void* c, int, int who) noexcept BDSM_NONBLOCKING { static_cast<LeftRound*>(c)->unit(who); };
+    return s;
+  }
+
+ private:
+  void unit(int who) noexcept BDSM_NONBLOCKING {
+    ++here;
+    while (here < threads) bdsm::rt::cpu_relax();  // under the watchdog
+    if (who != 1) return;
+    const std::uint64_t from = bdsm::pools::counter_now();
+    while (!(in_time = left.load()) && bdsm::pools::counter_now() - from < most) bdsm::rt::cpu_relax();
+  }
+};
+
+/// A job in which every worker waits for work that never comes, until the caller lets it go: when all of them
+/// have been sent home by their policy, or `hold` ticks of the counter after the last has come.
+struct IdleJob {
+  std::uint64_t hold;
+  std::atomic<int> here{0}, sent{0};  ///< workers that have come, and that have been sent home
+  std::atomic<bool> over{false};
+  /// The job function.
+  static void run(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
+    auto& j = *static_cast<IdleJob*>(call.ctx);
+    if (call.participant == 0) {
+      while (j.here < call.participants - 1) bdsm::rt::cpu_relax();  // under the watchdog
+      const std::uint64_t from = bdsm::pools::counter_now();
+      while (j.sent < call.participants - 1 && bdsm::pools::counter_now() - from < j.hold)
+        bdsm::rt::cpu_relax();
+      j.over = true;
+      return;
+    }
+    TimedSpin spin(call.wait_ctx);
+    bdsm::rt::Progress progress;
+    ++j.here;
+    spin.wait_for(
+        at(bdsm::rt::Switch::wait_work, call.participant), [&j]() noexcept { return j.over.load(); },
+        progress);
+    if (!j.over) ++j.sent;
+  }
+};
+
+}  // namespace
+
+// Claim: when one worker is stuck in a unit of a list, the others, for whom there is nothing to do before it
+// is done, do not hold their cores for long (block_pool.hpp: a worker that waits in vain): each leaves the
+// job and the block when its own patience is over, and parks. The round is finished by those who are left,
+// every unit once. The next block fetches them back with its one wake, and between two wakes nobody parks
+// twice. In a job that does not go ahead every worker waits as long as it takes. The same in the fallback.
+// Method: StuckRound at P = min(4, the cores) with interactive workers, the first of whom has a patience of
+// 2 ms; IdleJob as a job of each kind, held five times as long as the longest patience where nobody is to go.
+TEST_CASE("realtime pool: a worker that waits in vain goes home until the next block",
+          "[rt_pool][patience][W19][tsan]") {
+  const bdsm::pools::CounterInfo counter = bdsm::pools::counter_info();
+  if (counter.source == bdsm::pools::CounterSource::none) SKIP("no usable counter to hold a unit by");
+  const int p = std::min(4, bdsmtest::block_pool::max_spin_p());
+  if (p < 3) SKIP("fewer than two workers beside the caller: none would wait for the one that is stuck");
+  constexpr double kPatienceS = 2e-3;
+  for (const bool spins : {false, true}) {
+    INFO((spins ? "the fallback: the wait in spins" : "the wait by the counter"));
+    PoolTiming t = rt_timing();
+    t.patience_s = kPatienceS;
+    t.spin_clock = spins;
+    RtPool pool(p, t);
+    REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
+    StuckRound round{.pool = pool, .p = p, .hz = counter.hz};
+    bdsm::rt::ListJob job;
+    REQUIRE((job.init(round.spec()) == Status::ok && job.bind<TimedSpin>(pool) == Status::ok));
+    bdsmtest::Watchdog wd = guard("a worker that waits in vain", pool);
+    std::uint64_t id = 0, in_vain = 0;
+    for (int k = 0; k < 6; ++k) {
+      REQUIRE(wait_until([&] { return all_parked(pool, p - 1); }, kBoundS * kSlow));
+      std::array<std::uint64_t, 4> parks{};
+      for (int w = 1; w < p; ++w) parks[static_cast<std::size_t>(w)] = pool.worker_counts(w).parks;
+      round.stuck = k % 2 == 0;
+      REQUIRE(pool.begin_block(id++, p) == Status::ok);
+      REQUIRE(job.allow(1, p) == Status::ok);
+      job.finish();
+      pool.end_block();
+      CHECK(pool.last_block().wakes == 1);
+      REQUIRE(wait_until([&] { return all_parked(pool, p - 1); }, kBoundS * kSlow));
+      int done = 0;
+      for (const auto& n : round.second) done += n;
+      CHECK(done == StuckRound::kSecond);
+      if (round.stuck) {
+        CHECK(round.others_home);
+        for (int w = 2; w < p; ++w) CHECK(round.second[static_cast<std::size_t>(w)] == 0);
+        CHECK(sum_of(pool, p - 1, &WorkerCounts::in_vain) >= in_vain + static_cast<std::uint64_t>(p - 2));
+      }
+      for (int w = 1; w < p; ++w) {
+        INFO("worker " << w);
+        CHECK(pool.worker_counts(w).parks - parks[static_cast<std::size_t>(w)] == 1);
+      }
+      in_vain = sum_of(pool, p - 1, &WorkerCounts::in_vain);  // a busy machine may send somebody home as well
+      wd.tick();
+    }
+    job.unbind();
+    for (const JobKind kind : {JobKind::step, JobKind::tick, JobKind::ahead}) {
+      const double hold_s =
+          kind == JobKind::ahead ? kBoundS * kSlow : 5.0 * bdsm::pools::patience_of(p - 1, kPatienceS);
+      IdleJob idle{.hold = static_cast<std::uint64_t>(hold_s * counter.hz)};
+      REQUIRE(pool.begin_block(id++, p) == Status::ok);
+      REQUIRE(pool.run({&IdleJob::run, &idle, kind, bdsm::rt::fp_control_copy()}, p) == Status::ok);
+      pool.end_block();
+      pool.quiesce();
+      INFO("kind " << static_cast<int>(kind));
+      CHECK(idle.sent == (kind == JobKind::ahead ? p - 1 : 0));
+      wd.tick();
+    }
+  }
+}
+
+// Claim: a pool's workers do not go home all at once: the first real-time worker's patience is half a
+// millisecond, whatever the block's length, and each further one's twice that of the one before it; the
+// caller, whose sound is there when it has a patience at all, waits a fifth of the first one's. Ordinary
+// workers wait for ever, unless the timing says otherwise. Method: the numbers of patience_of, and those in
+// the records of pools that have been started and have run nothing.
+TEST_CASE("realtime pool: how long each participant waits in vain", "[rt_pool][patience][fifo]") {
+  using bdsm::pools::patience_of;
+  const double first[] = {0.1e-3, 0.5e-3, 1e-3, 2e-3, 4e-3, 8e-3};
+  for (int w = 0; w < 6; ++w) {
+    CHECK(std::fabs(patience_of(w, 0.5e-3) - first[w]) < 1e-12);
+    CHECK(patience_of(w, 0.0) == 0.0);
+  }
+  CHECK(patience_of(63, 0.5e-3) == bdsm::pools::kMaxTimingS);
+  const bdsm::pools::CounterInfo counter = bdsm::pools::counter_info();
+  if (counter.source == bdsm::pools::CounterSource::none) SKIP("no usable counter to tell a pool's times by");
+  // Every record of a pool with these workers holds the time that follows from the first worker's.
+  const auto follow_from = [&](double first_s, const WorkerSetup& setup, int p, double timing_s) {
+    PoolTiming t = rt_timing();
+    t.patience_s = timing_s;
+    RtPool pool(p, t);
+    REQUIRE(pool.start(setup, p - 1) == Status::ok);
+    for (int w = 0; w < p; ++w) {
+      INFO("participant " << w << " of " << p);
+      const double s = static_cast<double>(pool.record(w).clock.patience.most) / counter.hz;
+      CHECK(std::fabs(s - patience_of(w, first_s)) < 1e-6);
+    }
+  };
+  const int p = std::min(4, bdsmtest::block_pool::max_spin_p());
+  follow_from(0.0, WorkerSetup{}, p, 0.0);
+  follow_from(2e-3, WorkerSetup{}, p, 2e-3);
+  if (!realtime_granted()) return;
+  follow_from(0.5e-3, realtime_setup(64.0 / 48000.0), rt_participants(4), 0.0);
+  follow_from(0.5e-3, realtime_setup(1024.0 / 48000.0), rt_participants(4), 0.0);
+  follow_from(3e-3, realtime_setup(64.0 / 48000.0), rt_participants(4), 3e-3);
+}
+
+// Claim: a caller that has all it needs and only sees its workers in (rt/list_job.hpp) does not wait for one
+// that is stuck in a unit: its own patience over, it leaves, while that worker still has the unit. When it
+// needs the round's end it waits for it. The same in the fallback. Method: LeftRound on a pool that has one
+// worker fewer than the caller asks for, so that it has somebody to wait for until the end; the first
+// worker's patience is 2 ms, the caller's a fifth of that.
+TEST_CASE("realtime pool: the caller does not wait for a stuck worker when it has all it needs",
+          "[rt_pool][patience][W19][tsan]") {
+  const bdsm::pools::CounterInfo counter = bdsm::pools::counter_info();
+  if (counter.source == bdsm::pools::CounterSource::none) SKIP("no usable counter to hold a unit by");
+  const int threads = std::min(3, bdsmtest::block_pool::max_spin_p());
+  if (threads < 2) SKIP("one core: no worker can run beside the caller");
+  for (const bool spins : {false, true}) {
+    INFO((spins ? "the fallback: the wait in spins" : "the wait by the counter"));
+    PoolTiming t = rt_timing();
+    t.patience_s = 2e-3;
+    t.spin_clock = spins;
+    RtPool pool(threads + 1, t);
+    REQUIRE(pool.start(WorkerSetup{}, threads - 1) == Status::ok);
+    LeftRound round{.threads = threads, .most = static_cast<std::uint64_t>(kBoundS * kSlow * counter.hz)};
+    bdsm::rt::ListJob job;
+    REQUIRE((job.init(round.spec()) == Status::ok && job.bind<TimedSpin>(pool) == Status::ok));
+    bdsmtest::Watchdog wd = guard("the caller and a stuck worker", pool);
+    for (std::uint64_t r = 1; r <= 5; ++r) {
+      REQUIRE(wait_until([&] { return all_parked(pool, threads - 1); }, kBoundS * kSlow));
+      REQUIRE(pool.begin_block(r, threads + 1) == Status::ok);
+      REQUIRE(job.allow(1, threads + 1) == Status::ok);
+      CHECK((job.has_result(r) && job.work_until_joined(r) == Status::ok));
+      CHECK((pool.record(0).clock.patience.over && !job.done()));
+      round.left = true;
+      job.finish();
+      pool.end_block();
+      CHECK((job.done() && round.in_time));
+      if (!round.in_time) break;  // it has waited until the worker's time was over: once is enough
+      wd.tick();
+    }
+    job.unbind();
+  }
+}
+
 // Claim: a block that is late, but not by as much, changes nothing; and an ordinary worker, which the system
 // can interrupt for anybody, has no bound at all, however late its block. Method: HoldJob with a row unit
 // held for 10 ms on a worker, under the default bound (a tenth of a second past the period); and, with
@@ -2886,6 +3244,97 @@ TEST_CASE("realtime pool: a call of the measured code is told from another threa
   };
   const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_counted_by_process(always, 2);
   CHECK((all.calls_recur && all.runs.size() == 2 + bdsmtest::rt_pool::kMostInstances));
+}
+
+// Claim: an instance that the machine spoils is made again until one is whole, and one that is spoiled each
+// time comes back as such after kMostSpoiled more. Method: made-up instances, no thread.
+TEST_CASE("realtime pool: an instance that the machine spoils is made again, a few times at most",
+          "[rt_pool][probe][judge]") {
+  using bdsmtest::rt_pool::kMostSpoiled;
+  for (const int spoiled : {0, 1, kMostSpoiled, kMostSpoiled + 1, 100}) {
+    INFO("the first " << spoiled << " are spoiled");
+    int made = 0;
+    const RtRun run = bdsmtest::rt_pool::unspoiled([&] {
+      RtRun r;
+      r.spoiled = made++ < spoiled;
+      return r;
+    });
+    CHECK(made == 1 + std::min(spoiled, kMostSpoiled));
+    CHECK(run.spoiled == (spoiled > kMostSpoiled));
+  }
+}
+
+namespace {
+
+/// TimedSpin on an audio thread that loses its core in the middle of a job, as on a machine that is not alone
+/// on its hardware: at the next unit of its own cluster after `pool` has been set, participant 0 stands still
+/// until every worker of that pool has given its class up. All of them wait in the job then, since a job is
+/// open as long as the caller's cluster is (job.hpp).
+class LosesItsCore : public bdsm::pools::TimedSpin {
+  using Base = bdsm::pools::TimedSpin;
+
+ public:
+  using Base::Base;
+
+  /// Where it happens next, once (null: nowhere): set by the test, between two blocks.
+  static inline std::atomic<const RtPool*> pool{nullptr};
+
+  /// TimedSpin's, and the standstill.
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
+    Base::unit_boundary(at);
+    const bool own = at.participant == 0 && at.cluster == 0 && at.sample >= 0;
+    if (!own || at.what != bdsm::rt::Switch::unit_begin) return;
+    const RtPool* const p = pool.exchange(nullptr, std::memory_order_relaxed);
+    if (p == nullptr) return;
+    // One to four seconds at most, where the workers need an eighth of one: they give up when the block is
+    // 24 + 100 ms old.
+    for (int i = 0; i < 100'000'000 && p->gave_up() < p->workers(); ++i) bdsm::rt::cpu_relax();
+  }
+};
+
+}  // namespace
+
+// Claim: if a thread of the probe's run loses its core for so long that the workers give their class up, the
+// run ends with that block, waits for nobody, and says that it is spoiled; its samples are the serial twin's
+// all the same; and run_rt_instances returns whole instances only. Method: LosesItsCore in the second block
+// of the first instance, as GitHub's Mac had it (2026-12-29), at P = min(4, the cores).
+TEST_CASE("realtime pool: an instance whose audio thread loses its core ends there and is made again",
+          "[rt_pool][probe][rt][tsan]") {
+  if (!realtime_granted()) SKIP("the real-time class is not granted: no worker gives it up");
+  const int p = rt_participants(4);
+  if (p < 2) SKIP("one core: no worker can run beside the caller");
+  std::size_t made = 0;
+  RtRun first;
+  double took_s = 0.0;
+  const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_rt_instances([&] {
+    const bool loses = made++ == 0;
+    int blocks = 0;
+    bdsmtest::rt_pool::RtHooks hooks;
+    hooks.before_block = [&](RtPool& pool) {
+      if (loses && blocks++ == 1) LosesItsCore::pool.store(&pool, std::memory_order_relaxed);
+    };
+    const auto began = std::chrono::steady_clock::now();
+    const RtRun run = run_rt_instance<LosesItsCore>(p, hooks);
+    LosesItsCore::pool.store(nullptr, std::memory_order_relaxed);  // that pool is gone, whatever happened
+    if (loses) {
+      first = run;
+      took_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    }
+    return run;
+  });
+  CHECK(first.spoiled);
+  CHECK((first.blocks >= 2 && first.blocks < 48));
+  CHECK((first.late == 0 && first.refused == 0));
+  CHECK(first.identical);
+  CHECK(made > all.runs.size());
+  for (const RtRun& run : all.runs) {
+    CHECK_FALSE(run.spoiled);
+    CHECK((run.late == 0 && run.refused == 0 && run.blocks >= 48));
+    CHECK(run.identical);
+  }
+  WARN("the audio thread without its core: the instance ended after "
+       << first.blocks << " blocks and " << took_s << " s; " << made << " made, " << all.runs.size()
+       << " of them whole and kept");
 }
 
 // Claim: the real-time instantiation's per-thread checks (the probe, rt_probe.hpp), from block one in a

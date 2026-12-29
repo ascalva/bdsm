@@ -9,15 +9,15 @@
 // ENFORCED:  test: ctest's bdsm_threads_smoke builds and runs it on every CI platform; review: its numbers
 //            are report only.
 // SEE:       crew.hpp (the participants), main.cpp (the runs); pools/include/bdsm/pools/{thread_class.hpp,
-//            topology.hpp, timed_spin.hpp} (the classes, the core counts and the counter read here);
-//            ADR-0003 3.7 (what placement and class do to these numbers).
+//            topology.hpp, core_group.hpp, timed_spin.hpp} (the classes, the core counts, the CPU and its
+//            group, and the counter read here); ADR-0003 3.7 (what placement and class do to these numbers).
 //
 // Why the CPU matters. An Apple silicon Mac has groups of cores that share an L2 cache: on an M2 Pro one of
 // four efficiency cores and two of four performance cores. A job whose participants all run in one group
 // hands its cache lines over about three times faster than one that spans two (ADR-0003 3.7), and an
 // efficiency core takes about three times as long over the same work, so a run's time says little without
-// where its threads ran. The system tells a thread its CPU's index (pthread_cpu_number_np, a register read).
-// The indices follow powermetrics' order: the efficiency cores first, then the performance groups.
+// where its threads ran. The system tells a thread its CPU's index, and the groups follow from the index
+// (core_group.hpp).
 //
 // Why the clock matters. A core runs faster while fewer of the cores around it are busy: an M2 Pro's
 // performance cores were read at 3.39 GHz with little else running, and at 3.24 with four or more of them
@@ -41,6 +41,7 @@
 #endif
 
 #include "bdsm/config.hpp"
+#include "bdsm/pools/core_group.hpp"
 #include "bdsm/pools/escape.hpp"
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/timed_spin.hpp"
@@ -150,33 +151,24 @@ inline constexpr int kCpus = 256;
 /// The most groups of cores told apart: the efficiency cores and seven groups of performance cores.
 inline constexpr int kGroups = 8;
 
-BDSM_POOLS_ESCAPE_BEGIN
-/// The CPU the calling thread runs on now (0 .. kCpus - 1), or -1 where the system does not say. A register
-/// read on Apple silicon, the vDSO on Linux.
+/// The CPU the calling thread runs on now (0 .. kCpus - 1), or -1 where the system does not say.
 [[nodiscard]] inline int cpu_now() noexcept BDSM_NONBLOCKING {
-  int cpu = -1;
-#if defined(__APPLE__)
-  std::size_t n = 0;
-  if (pthread_cpu_number_np(&n) == 0) cpu = static_cast<int>(n);
-#elif defined(__linux__)
-  cpu = sched_getcpu();
-#endif
-  return cpu >= 0 && cpu < kCpus ? cpu : -1;
+  const int cpu = bdsm::pools::current_cpu();
+  return cpu < kCpus ? cpu : -1;
 }
-BDSM_POOLS_ESCAPE_END
 
 /// The machine's cores in groups that share a cache: group 0 the efficiency cores (none on a machine of one
 /// tier), then the performance groups in index order.
 class Cores {
  public:
-  Cores() noexcept : topology_(bdsm::pools::read_topology()) {
+  Cores() noexcept : topology_(bdsm::pools::read_topology()), fast_(topology_) {
     efficiency_ = topology_.levels > 1 ? topology_.usable_cpus - topology_.performance_cores : 0;
   }
   /// CPU `cpu`'s group: 0 for an efficiency core, 1 .. for the performance groups; -1 for an unknown CPU.
   [[nodiscard]] int group(int cpu) const noexcept {
     if (cpu < 0) return -1;
     if (cpu < efficiency_) return 0;
-    return std::min(1 + (cpu - efficiency_) / topology_.cluster_cores, kGroups - 1);
+    return std::min(1 + fast_.of(cpu), kGroups - 1);
   }
   /// The machine in words, for a report's head.
   [[nodiscard]] std::string text() const {
@@ -191,6 +183,7 @@ class Cores {
 
  private:
   bdsm::pools::Topology topology_;  ///< the counts the system gives
+  bdsm::pools::CoreGroups fast_;    ///< the performance groups
   int efficiency_ = 0;              ///< the CPUs below the performance cores' indices
 };
 

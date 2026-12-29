@@ -918,7 +918,8 @@ class TestPool final : public bdsm::rt::Executor {
     }
     // 4. The job.
     bdsm::rt::JobCall call = d.call(w);
-    call.wait_ctx = &part;  // its own state: the hooks are per participant
+    call.wait_ctx = &part;    // its own state: the hooks are per participant
+    call.core_group = w % 2;  // as if every other worker were on a second group of cores
     if (c.drop_fp_copy) call.fp_control = bdsm::rt::fp_control_copy();  // R9 defeated: its own control
     bump(part.counts.jobs);
     me.phase.store(kInFn, std::memory_order_relaxed);
