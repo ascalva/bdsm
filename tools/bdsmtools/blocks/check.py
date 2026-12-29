@@ -1,11 +1,13 @@
 # -- Blocks / Check: does the full board in blocks come close enough to the full board? ------------
 # OBJECT:    the 18 limits of ADR-0012 9, and two more for the lowest octaves, for a block table;
-#            and the command that holds a table against them.
+#            for one with rows along the strings most of them once more with the strings along
+#            themselves on it, and one for what pushes there; and the command that holds a table
+#            against all of these.
 # INVARIANT: the block board is read from its table alone, and answers as it is played: lags,
 #            patterns, references, anchors and resistances together; nothing is taken from the way
 #            it was made; and it is held against the whole board, whatever it leaves out.
 # ENFORCED:  test: tests/python/test_blocks.py (the answer to a tone against play.py's, block after
-#            block).
+#            block; a laden board against the whole system of equations).
 # SEE:       bdsmtools.analysis.live_board_check (the tests and the limits, which are the same for
 #            the live board); play.py (what is played); courses.py (references and anchors);
 #            ADR-0012 9.
@@ -13,7 +15,8 @@ r"""Holds a block table against the full board's.
 
     uv run python -m bdsmtools.blocks.check WHOLE.bdsmt BLOCKS.bdsmt
 
-prints two lists and ends with status 1 if a limit of the first is missed. It takes two minutes.
+prints two lists and ends with status 1 if a limit of the first is missed. It takes two minutes, and
+eight for a table with rows along the strings.
 
 The first list holds the blocks against the full board as the engine steps it sample by sample: that
 is the board which an offline render plays, and which the blocks take the place of. The second holds
@@ -59,11 +62,48 @@ references stand for. The rows get more than the modes: `point.lags`, `.rest` an
 spring and all resistances in them. `beside` is therefore what the table's matrices say less what
 the modes say of them, lag by lag. If a table's matrices did not belong to its modes, it would show
 here.
+
+With the strings along themselves
+---------------------------------
+If a table has rows along the strings, each string that is there along itself (strings.py) hangs on
+its row whatever is played, and holds the bridge. `Laden` is a board with all of them on it. With A
+for their rows, Y the board's mobility and Z the impedances of the strings along themselves, a force
+f on A leaves (1 + Z Y_AA)^-1 f of itself for the board, so that
+
+    between two other rows    Y'_ab = Y_ab - Y_aA (1 + Z Y_AA)^-1 Z Y_Ab,
+
+and what a microphone hears of a row changes in the same way. Such a board is a Board like any
+other, and goes through the same tests against the full board that is laden as well: a dozen
+partials of each string and all below 200 Hz, for each frequency costs a system of 114 equations.
+Test x is not among them, as it looks at nothing but the modes.
+
+What pushes along itself is a string that is struck hard, up to some 6 kHz (ADR-0009). So there is
+one more test: the level of a push on each of these rows at every microphone, by thirds of an octave
+from 125 Hz to 8 kHz, for the keys up to C4.
+
+What few points along the strings get wrong
+-------------------------------------------
+24 points along two bridges cannot follow waves shorter than some 25 cm, and those begin at 2 kHz.
+Below that a laden table is as good as any. Above it the strings along themselves hold the bridge in
+places that are a little off, and what gives way across there does so a little otherwise. On both
+grands a partial across dies away by up to a fifth faster or slower than it should (95 of 100 in the
+worst band below 8 kHz are closer than that, half of them within 5 %), its pitch is off by a third
+of a cent at most, and its level at one microphone by 2 dB, or 9 in the worst of 20 cases. For
+comparison: if the strings along themselves were left out, half of the partials there would die away
+by 7 % otherwise, and one in twenty by a quarter and more. A hammer moves the strings up and down,
+and there the errors are small: after a blow the energy of a key falls as it should, within 2 %.
+
+So four of the tests have wider limits for a laden board (`LADEN_WIDER`). Nobody asked for these
+numbers: they are what 24 points come to on both grands, and a little more. With a third more
+points, 32, the errors between 2 and 5 kHz would be a third on the Steinway B and half on the
+concert grand.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,13 +116,23 @@ from bdsmtools.analysis.live_board_check import Board, ModalBoard, Partials, Ver
 from bdsmtools.blocks.courses import BUMP, EDGE_SWING, MEAN, SWING, K
 from bdsmtools.blocks.play import ears_of
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, stepped_board
-from bdsmtools.blocks.strings import piano_of
-from bdsmtools.blocks.table import MOST, from_table, read_both
+from bdsmtools.blocks.strings import String, along_itself, piano_of
+from bdsmtools.blocks.table import MOST, axes_of, from_table, read_both
 from bdsmtools.fem.live_board import AXES, LOWEST_NOTE
 from bdsmtools.fem.mode_table import ModeTable
 
 LOW_HZ = 200.0  # the partials that test + looks at
 LOWEST_KEYS = 8  # and the fundamentals: A0 to E1
+FEW = 12  # partials of a string that the tests look at on a laden board, and all below LOW_HZ
+REMEMBERED = 64  # frequencies for which a laden board keeps what it has worked out
+# The test of what pushes along the strings: thirds of an octave around 1 kHz times a power of
+# 2^(1/3), at how many frequencies each, for which keys, and what it allows [dB].
+THIRDS = range(-9, 10)
+IN_A_THIRD = 12
+PUSHING_TO_NOTE = 60
+PUSH_LIMIT_DB = (1.0, 4.0)
+# By how much wider a laden board's limits are, by how the test's line begins (the overview).
+LADEN_WIDER = {"1": 6.0, "2": 2.0, "3": 2.5, "4  level": 6.0}
 
 # ==================================================================================================
 # The two boards
@@ -191,12 +241,14 @@ class _Tones:
 class Blocks(Board):
     """The full board as a block table plays it."""
 
-    def __init__(self, table: ModeTable, level: np.ndarray) -> None:
+    def __init__(self, table: ModeTable, level: np.ndarray, axes: int = AXES) -> None:
         """level: the engine's weights over the whole board's table's, mode by mode
         (stepped.py), so that `weight` can be compared with that table's. The table may have fewer
-        modes than there are levels."""
+        modes than there are levels. axes: the directions whose rows are wanted; the tests know up
+        and down and across."""
         b = from_table(table)
-        n, S, L, D = b.modes, b.row_weight, b.spring_points, b.spring_own
+        rows = slice(0, axes * len(table["string.note"]))
+        n, S, L, D = b.modes, b.row_weight[rows], b.spring_points, b.spring_own[rows, rows]
         s, level = b.spring, level[: b.modes]
         self.T = 1.0 / b.rate_hz
         engine = S @ b.weights()
@@ -299,6 +351,84 @@ class Blocks(Board):
         return out
 
 
+class Laden(Board):
+    """A board with strings along themselves on it, as the motion up and down and across meets it
+    (the overview): A strings along themselves."""
+
+    def __init__(self, board: Board, along: list[String]) -> None:
+        """board: with rows in all three directions. along: what hangs on each of those along the
+        strings (`strings.along_itself`)."""
+        there = np.flatnonzero([s.stiffness_n_m > 0.0 for s in along])
+        self.board, self.weight = board, board.weight[: AXES * len(along)]
+        self.along, self.rows = [along[i] for i in there], AXES * len(along) + there
+        self.known: dict[float, tuple[np.ndarray, ...]] = {}
+
+    def _between(self, a: np.ndarray, b: np.ndarray, h: np.ndarray, omega: float) -> np.ndarray:
+        """Y between these rows of the board alone, whose modes answer h."""
+        x, y = self.board.weight[a], self.board.weight[b].T
+        beside = self.board.beside(a[:, None], b, np.array(omega))
+        return (x * h.real) @ y + 1j * ((x * h.imag) @ y) + beside
+
+    def _at(self, omega: float) -> tuple[np.ndarray, ...]:
+        """At this frequency: (N,) how the modes answer, (A, A) Y between the laden rows, (A, A)
+        (1 + Z Y)^-1, what they leave of a force there, and that times Z."""
+        if omega not in self.known:
+            if len(self.known) >= REMEMBERED:
+                self.known.clear()
+            h = self.board.answer(np.array([omega]))[0]
+            Y = self._between(self.rows, self.rows, h, omega)
+            Z = np.array([s.impedance(np.array([omega]))[0] for s in self.along])
+            leaves = np.linalg.inv(np.eye(len(Z)) + Z[:, None] * Y)
+            self.known[omega] = h, Y, leaves, leaves * Z
+        return self.known[omega]
+
+    def answer(self, omega: np.ndarray) -> np.ndarray:
+        """The modes are the board's own; what the strings make of them lies beside them."""
+        return self.board.answer(omega)
+
+    def heard(self, omega: np.ndarray) -> list[np.ndarray]:
+        """The same for the microphones."""
+        return self.board.heard(omega)
+
+    def _held(self, a: np.ndarray, b: np.ndarray, omega: float) -> np.ndarray:
+        """By how much less the rows a move under a force on the rows b, because the strings hold
+        the board; a and b fit together."""
+        h, _, _, holds = self._at(omega)
+        rows = np.union1d(a, b)
+        to = self._between(self.rows, rows, h, omega)
+        return (to.T @ holds @ to)[np.searchsorted(rows, a), np.searchsorted(rows, b)]
+
+    def beside(self, a: Any, b: Any, omega: np.ndarray) -> np.ndarray:
+        """What the board has beside its modes, less what the strings hold."""
+        a, b, omega = (np.asarray(x) for x in (a, b, omega))
+        shape = np.broadcast_shapes(a.shape, b.shape, omega.shape)
+        out = np.zeros(shape, dtype=complex) + self.board.beside(a, b, omega)
+        if omega.size == 1:  # all pairs of many rows, perhaps: these are not to be sorted
+            return out - self._held(a, b, float(omega.ravel()[0]))
+        a, b, omega = np.broadcast_arrays(a, b, omega)
+        for w in np.unique(omega):
+            here = omega == w
+            out[here] -= self._held(a[here], b[here], float(w))
+        return out
+
+    def heard_beside(self, rows: np.ndarray, omega: np.ndarray) -> np.ndarray:
+        """The same for what the microphones hear."""
+        rows, omega = np.broadcast_arrays(rows, omega)
+        mics = len(self.board.sound(self.rows[:1], float(omega[0])))
+        out = self.board.heard_beside(rows, omega) + np.zeros((mics, len(rows)), dtype=complex)
+        for w in np.unique(omega):
+            here = omega == w
+            h, _, _, holds = self._at(float(w))
+            to = self._between(self.rows, rows[here], h, float(w))
+            out[:, here] -= self.board.sound(self.rows, float(w)) @ holds @ to
+        return out
+
+    def pushed_along(self, omega: float) -> np.ndarray:
+        """(microphones, A) the pressure for a push of 1 N along each of these strings, at its end
+        on the bridge, beside what it pulls there itself."""
+        return self.board.sound(self.rows, omega) @ self._at(omega)[2]
+
+
 # ==================================================================================================
 # The limits
 # ==================================================================================================
@@ -331,17 +461,71 @@ def held_against(full: Board, blocks: Blocks, p: Partials) -> list[Verdict]:
     ]
 
 
+def fewer(p: Partials) -> Partials:
+    """FEW partials of every string, spread evenly over their logarithm, the same ones for all
+    strings of a key, and all below LOW_HZ."""
+    kept = p.freq_hz < LOW_HZ
+    for k in np.unique(p.key):
+        mine = p.key == k
+        shared = min(p.number[mine & (p.string == i)].max() for i in np.unique(p.string[mine]))
+        kept |= mine & np.isin(p.number, np.round(np.geomspace(1, shared, FEW)))
+    return Partials(*(getattr(p, x.name)[kept] for x in dataclasses.fields(p)))
+
+
+def pushes(full: Laden, blocks: Laden) -> np.ndarray:
+    """(thirds of an octave, microphones, strings) how much louder than on the full board a push
+    along each of the strings is that are there along themselves [dB]."""
+    steps = (np.arange(IN_A_THIRD) + 0.5) / IN_A_THIRD - 0.5
+    out = []
+    for third in THIRDS:
+        omega = 2.0 * math.pi * 1000.0 * 2.0 ** ((third + steps) / 3.0)
+        a, b = (
+            sum(np.abs(board.pushed_along(float(w))) ** 2 for w in omega)
+            for board in (full, blocks)
+        )
+        out.append(10.0 * np.log10(b / a))
+    return np.array(out)
+
+
+def held_against_laden(full: Laden, blocks: Laden, p: Partials, note: np.ndarray) -> list[Verdict]:
+    """The limits for a board that is laden, but for test x, some of them wider; and the one for
+    pushes along."""
+
+    def for_laden(v: Verdict) -> Verdict:
+        by = next((x for test, x in LADEN_WIDER.items() if v.what.startswith(test)), 1.0)
+        return dataclasses.replace(v, what=f"laden: {v.what}", limit=tuple(by * x for x in v.limit))
+
+    lines = [*limits.verdicts(p, full, blocks), *lowest(p, full, blocks)]
+    if len(full.board.sound(full.rows[:1], 1000.0)):
+        off = np.abs(pushes(full, blocks))
+        low = note[full.rows - AXES * len(note)] <= PUSHING_TO_NOTE
+        got = tuple(float(np.percentile(off[:, :, low], q)) for q in (50, 95))
+        what = f"a  level of a push along a string, up to note {PUSHING_TO_NOTE}, 125 Hz to 8 kHz"
+        lines.append(Verdict(what, "dB", got, PUSH_LIMIT_DB))
+    return [for_laden(v) for v in lines]
+
+
 def compare(
     whole: ModeTable, blocks: ModeTable, piano: Any = None
 ) -> tuple[list[Verdict], list[Verdict]]:
     """The overview's two lists for the strings of a piano (a `bdsmcore.PianoSpec`; the engine's
-    default one if none is given): against the engine's steps, against the table."""
-    rate_hz = float(blocks["block.rate_hz"][0])
+    default one if none is given): against the engine's steps, against the table. A table with rows
+    along the strings has the tests with these on it at the end of both."""
+    rate_hz, note = float(blocks["block.rate_hz"][0]), whole["string.note"]
     stepped = stepped_board(whole, rate_hz)
     board = Blocks(blocks, stepped.level)
     p = limits.engine_strings(whole, rate_hz, piano)
-    of_steps = held_against(as_stepped(stepped), board, p)
-    return of_steps, held_against(limits.full_board(whole), board, p)
+    lists = [held_against(b, board, p) for b in (as_stepped(stepped), limits.full_board(whole))]
+    axes = axes_of(blocks)
+    if axes > AXES:
+        piano = piano or piano_of(None, rate_hz)
+        each = zip(note.tolist(), whole["string.unison"].tolist(), strict=True)
+        along, few = [along_itself(piano, n, u, rate_hz) for n, u in each], fewer(p)
+        laden = Laden(Blocks(blocks, stepped.level, axes), along)
+        full = (as_stepped(stepped_board(whole, rate_hz, axes)), limits.full_board(whole, axes))
+        for found, b in zip(lists, full, strict=True):
+            found += held_against_laden(Laden(b, along), laden, few, note)
+    return lists[0], lists[1]
 
 
 def as_text(steps: list[Verdict], table: list[Verdict]) -> str:

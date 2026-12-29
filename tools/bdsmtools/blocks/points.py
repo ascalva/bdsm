@@ -16,8 +16,9 @@ strings of the treble stand every few millimeters. So the motion of all strings'
 curve along each bridge, and 160 to 200 numbers say what 472 rows do (a row: one string's end in
 one direction).
 
-Each bridge has its points for the motion up and down and others for the one across. Row r reads
-four neighboring points of its own group,
+Each bridge has its points for the motion up and down and others for the one across, and more for
+the one along the strings if a table has it (design.py, "Along the strings"). Row r reads four
+neighboring points of its own group,
 
     motion of row r  =  sum over its four points  S[r, p] (motion of point p),
 
@@ -32,11 +33,14 @@ over the rows, X X' of the modes' weights X, each mode counted by how little of 
 Where a point stands
 --------------------
 A spline is a hill, and its middle is the place of its point (`middles`). With an even spread they
-stand at equal distances, but for the two at each end of a bridge, which stand closer. Whoever wants
-more of them in one part of a bridge gives the places himself. Then the bridge's length is stretched
-and squeezed, piece by piece in straight lines, until these places lie where the middles of the even
-splines are, and the rest is as before. The improved weights leave the splines behind; what the
-places decide for good is which four points a row reads.
+stand at equal distances, but for the two at each end of a bridge, which stand closer. The points
+along the strings are few, and most of what they have to carry comes from the bass strings, whose
+places on the treble bridge are at its low end: there they may stand closer, and from distance to
+distance farther apart (`widen`). And whoever wants more points in one part of a bridge gives the
+places himself. In both cases the bridge's length is stretched and squeezed, piece by piece in
+straight lines, until these places lie where the middles of the even splines are, and the rest is as
+before. The improved weights leave the splines behind; what the places decide for good is which four
+points a row reads.
 
 Where the strings stand
 -----------------------
@@ -61,6 +65,7 @@ import numpy as np
 
 from bdsmtools.fem.live_board import AXES
 
+ALONG = AXES  # the direction that comes behind up and down (0) and across (1): along the strings
 READS = 4  # the points that a row reads
 TURNS = 40  # of the least squares
 # Beside the largest numbers of a system of equations: keeps it solvable where points say the same.
@@ -78,7 +83,7 @@ class Places:
     """Where the points stand, one entry each."""
 
     bridge: np.ndarray  # 0 the bass bridge, 1 the treble bridge
-    direction: np.ndarray  # of the motion that it carries: 0 up and down, 1 across
+    direction: np.ndarray  # of the motion that it carries: 0 up and down, 1 across, 2 along
     arc_m: np.ndarray  # its place along its bridge, measured as the strings' are
 
 
@@ -121,23 +126,37 @@ def spline_weights(x: float, count: int) -> tuple[int, np.ndarray]:
 
 
 def _along(
-    arc_m: np.ndarray, group: Group, count: int, gap_m: float | None
+    arc_m: np.ndarray, group: Group, count: int, gap_m: float | None, widen: float | None
 ) -> tuple[np.ndarray, np.ndarray]:
     """For the strings of a bridge at these places and the points of one direction there: where each
     string stands among the even splines, 0 to 1, and where each point stands on the bridge [m].
-    gap_m: what bare bridge between two strings counts for at most, when the points are spread.
+    gap_m, widen: as `first_points` has them.
 
     Raises ValueError for places that do not rise, or do not reach from the first string to the
     last."""
     first, length = arc_m.min(), np.ptp(arc_m)
     if isinstance(group, int):
+        # 1. The strings on a bridge of length 1, and the way from there back to the real one.
         if gap_m is None:
-            return (arc_m - first) / length, first + length * middles(count)
-        # The strings in order, on the bridge as it is and on the one whose gaps are cut.
-        stand = np.unique(arc_m)
-        cut = np.concatenate([[0.0], np.cumsum(np.minimum(np.diff(stand), gap_m))])
-        among = np.interp(arc_m, stand, cut / cut[-1])
-        return among, np.interp(cut[-1] * middles(count), cut, stand)
+            among = (arc_m - first) / length
+
+            def back(x: np.ndarray) -> np.ndarray:
+                return first + length * x
+        else:
+            # In order, on the bridge as it is and on the one whose gaps are cut.
+            stand = np.unique(arc_m)
+            cut = np.concatenate([[0.0], np.cumsum(np.minimum(np.diff(stand), gap_m))])
+            among = np.interp(arc_m, stand, cut / cut[-1])
+
+            def back(x: np.ndarray) -> np.ndarray:
+                return np.interp(cut[-1] * x, cut, stand)
+
+        # 2. The points there.
+        if widen is None:
+            return among, back(middles(count))
+        apart = np.geomspace(1.0, widen, count - 1)
+        spread = np.append(0.0, np.cumsum(apart)) / apart.sum()
+        return np.interp(among, spread, middles(count)), back(spread)
     places, slack = np.asarray(group, dtype=float), 1e-9 * length
     if not (np.diff(places) > 0.0).all():
         raise ValueError("the places of the points along a bridge have to rise")
@@ -150,35 +169,44 @@ def _along(
 
 
 def first_points(
-    arc_m: np.ndarray, bridge: np.ndarray, groups: Sequence[Group], gap_m: float | None = None
+    arc_m: np.ndarray,
+    bridge: np.ndarray,
+    groups: Sequence[Group],
+    gap_m: float | None = None,
+    directions: Sequence[int] = tuple(range(AXES)),
+    widen: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, Places]:
     """(rows, points) which four points each row may read, and the splines' weights to begin with;
-    and where the points stand.
+    and where the points stand. The rows are the strings in the first of the directions, then in the
+    next.
 
     arc_m, bridge: each string's place along its bridge, and which bridge. groups: the points of the
-    first bridge up and down, of it across, then of the second bridge, and so on; 0 for a bridge
-    without strings. gap_m: what a stretch without strings counts for at most, for the groups that
-    are spread; None: for as much as it is long.
+    first bridge in each of the directions, then of the second bridge, and so on; 0 for a bridge
+    without strings. For the groups that are spread: gap_m, what a stretch without strings counts
+    for at most; None: for as much as it is long. widen: how many times as far apart the last two
+    points of a bridge stand as the first two, the distances between growing evenly; None: the even
+    spread.
 
     Raises ValueError for fewer points than a row reads, or more than there are strings on the
     bridge: these could not be found; for places that do not suit the strings; and for a point that
     no string would read."""
-    strings, points = len(arc_m), how_many(groups)
-    allowed = np.zeros((AXES * strings, points), dtype=bool)
-    weight = np.zeros((AXES * strings, points))
+    strings, points, axes = len(arc_m), how_many(groups), len(directions)
+    allowed = np.zeros((axes * strings, points), dtype=bool)
+    weight = np.zeros((axes * strings, points))
     of_bridge, of_direction, place = [], [], []
     first = 0
     for number, group in enumerate(groups):
-        here, count = np.flatnonzero(bridge == number // AXES), how_many([group])
+        on, axis = divmod(number, axes)
+        here, count = np.flatnonzero(bridge == on), how_many([group])
         if count == len(here) == 0:
             continue
         if not READS <= count <= len(here):
             raise ValueError(f"{count} points for the {len(here)} strings of a bridge")
-        x, stands = _along(arc_m[here], group, count, gap_m)
-        of_bridge += [number // AXES] * count
-        of_direction += [number % AXES] * count
+        x, stands = _along(arc_m[here], group, count, gap_m, widen)
+        of_bridge += [on] * count
+        of_direction += [directions[axis]] * count
         place.append(stands)
-        for row, at in zip(here + number % AXES * strings, x, strict=True):
+        for row, at in zip(here + axis * strings, x, strict=True):
             begin, four = spline_weights(float(at), count)
             weight[row, first + begin : first + begin + READS] = four
             # The four points around the middle of what the splines spread.
