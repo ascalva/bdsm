@@ -50,9 +50,9 @@
 // Three ways through the closing. Which one a block takes depends on how many rows have to be asked:
 //
 //   calm      nobody. The loop is closed, and that is all
-//   few       up to LoopRounds::few. The board works out the moves of those rows alone, their strings go
-//             through the block under them and say what they pull more, dr, and the loop is closed for
-//             all
+//   few       up to LoopRounds::few (few_along on a board with three directions). The board works out the
+//             moves of those rows alone, their strings go through the block under them and say what they
+//             pull more, dr, and the loop is closed for all
 //   many      more. To close it for all rows twice is no more work then, and simpler
 //
 // LoopRounds says who is asked and how often. Struck keys always are, and once is enough: what a second
@@ -206,10 +206,14 @@ struct LoopRounds {
   /// How often whoever is asked is asked, 1 to kMostLooks: once for playing, twice for a render. More is
   /// for tests.
   int looks = 1;
-  /// Up to so many rows are asked by themselves, 0 or more. It changes the work, not the sound. Every
-  /// such row costs the board about 1 / 100 of a whole closing: here the two ways take equally long on a
-  /// grand's.
+  /// Up to so many rows are asked by themselves, 0 or more. It changes the work, not the sound. Which way is
+  /// the shorter one depends on how many points of the board the rows read, and so on which keys they are.
+  /// On a grand's board both take equally long at some 50 rows for keys spread evenly over the whole
+  /// compass, and at 120 to 250 for keys as hands strike them. Near these numbers they differ by a few
+  /// percent of a closing.
   int few = 96;
+  /// The same for a board that has the third direction, where a key has up to nine rows and not six.
+  int few_along = 160;
 };
 
 /// What FullPiano::init() needs beside the board and the ears. What it points to may go afterwards.
@@ -319,7 +323,8 @@ class FullPiano {
   void linger_for(double seconds) noexcept BDSM_NONBLOCKING;
   /// Who is asked from now on, and how often. False, and nothing changes, for numbers out of range.
   bool set_rounds(const LoopRounds& rounds) noexcept BDSM_NONBLOCKING {
-    if (rounds.looks < 1 || rounds.looks > LoopRounds::kMostLooks || rounds.few < 0) return false;
+    if (rounds.looks < 1 || rounds.looks > LoopRounds::kMostLooks) return false;
+    if (rounds.few < 0 || rounds.few_along < 0) return false;
     rounds_ = rounds;
     strings_.ask(rounds.asks);
     return true;
@@ -900,13 +905,15 @@ void FullPiano<Board, Ears>::leave() noexcept BDSM_NONBLOCKING {
       if (!asleep_) return enter_heads();
       let_hear(nullptr);
       return enter(Stage::after);
-    case Stage::heads:
+    case Stage::heads: {
       board_->set_pulls(strings_.pulls());
       asked_rows_ = strings_.irregular();
       look_ = 0;
+      const int few = strings_.rows().axes == kLoopAxes ? rounds_.few_along : rounds_.few;
       // Only the way for few can ask a second time.
-      return enter(asked_rows_ > 0 && (asked_rows_ <= rounds_.few || rounds_.looks > 1) ? Stage::begin
-                                                                                        : Stage::closing);
+      return enter(asked_rows_ > 0 && (asked_rows_ <= few || rounds_.looks > 1) ? Stage::begin
+                                                                                : Stage::closing);
+    }
     case Stage::begin:
       board_->ask(strings_.irregular_rows(), asked_rows_);
       return enter(Stage::peek);
