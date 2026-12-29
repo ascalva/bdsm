@@ -24,6 +24,7 @@
 //   a sum whose order depends on the vectors' width               "the same bits at width 1"
 //   two strings that change over in one pass and mix their        "two strings in one pass"
 //   sums, or take each other's end
+//   states that lie otherwise in memory, put twice or never       "states that lie side by side"
 //   a string taken for another one; a felt that cannot be         "refusals, memory, and nothing allocates"
 //   worked with
 //   a state that is no number, which never leaves a table         "a string is healed of a state that is no
@@ -532,6 +533,69 @@ TEST_CASE("own partials: two strings in one pass", "[blocks][damper]") {
   CHECK(compared > 0);
 }
 
+// Claim: how the states lie in memory is the caller's affair: two directions of a string that stand side by
+// side in one array, as the full board's strings keep them (pair_body.hpp), change over and back to the bits
+// of the strings in blocks, and every partial is put once each way. Method: each string of kStrings struck in
+// two ways, over and back through functions that read and write such arrays, and by take_both() and
+// give_both().
+TEST_CASE("own partials: states that lie side by side", "[blocks][damper]") {
+  constexpr int B = 16;
+  std::mt19937_64 rng(41);
+  int differ = 0, compared = 0;
+  for (const Which& which : kStrings) {
+    INFO("note " << which.note << ", " << which.points << " points");
+    const KeyString key(which.note, which.points, which.steps);
+    Both<B> first(key.string, key.steps, 0.9), second(key.string, key.steps, 0.6);
+    REQUIRE(first.find(key.full) == Status::ok);
+    REQUIRE(second.own.build(first.shape, second.weight) == Status::ok);
+    const std::array<Both<B>*, 2> twin = {&first, &second};
+    const std::array<double, 2> speed = {0.3, -0.7};
+    const std::array<double, 2> end = {first.weight * speed[0], second.weight * speed[1]};
+    /// Place and speed of partial n of string d, at [n][0][d] and [n][1][d].
+    using Side = std::vector<std::array<std::array<double, 2>, 2>>;
+    const auto N = static_cast<std::size_t>(first.partials);
+    Side struck(N), own(N), back(N);
+    std::vector<std::array<int, 2>> puts(N);
+    const auto of = [](const Side& side, std::size_t what) {
+      return
+          [&side, what](std::size_t d, int n) noexcept { return side[static_cast<std::size_t>(n)][what][d]; };
+    };
+    const auto into = [&puts](Side& side) {
+      return [&puts, &side](std::size_t d, int n, double q, double v) noexcept {
+        const auto at = static_cast<std::size_t>(n);
+        side[at][0][d] = q, side[at][1][d] = v;
+        ++puts[at][d];
+      };
+    };
+    for (std::size_t d = 0; d < 2; ++d) {
+      std::vector<double> q, v;
+      strike(rng, key.string, q, v);
+      for (std::size_t n = 0; n < N; ++n) {
+        struck[n][0][d] = q[n], struck[n][1][d] = v[n];
+        twin[d]->damped.set_state(static_cast<int>(n), q[n], v[n]);
+      }
+    }
+    std::vector<double> sums(16 * N);
+    first.shape.to_own(of(struck, 0), of(struck, 1), end, std::array{sums.data(), sums.data() + 8 * N},
+                       into(own));
+    first.shape.to_free(of(own, 0), of(own, 1), end, into(back));
+    CHECK(std::all_of(puts.begin(), puts.end(),
+                      [](const std::array<int, 2>& n) { return n[0] == 2 && n[1] == 2; }));
+    BlockOwnString<B>::take_both({&first.own, &second.own}, {&first.damped, &second.damped}, speed);
+    BlockOwnString<B>::give_both({&first.own, &second.own}, {&first.damped, &second.damped}, speed);
+    for (std::size_t d = 0; d < 2; ++d)
+      for (std::size_t n = 0; n < N; ++n, ++compared) {
+        const auto at = static_cast<int>(n);
+        differ +=
+            back[n][0][d] == twin[d]->damped.position(at) && back[n][1][d] == twin[d]->damped.velocity(at)
+                ? 0
+                : 1;
+      }
+  }
+  CHECK(differ == 0);
+  CHECK(compared > 0);
+}
+
 // Claim: energy_at_most() is above the energy of every state; and not far above when a string has rung for
 // half a second under its damper, which is when somebody asks. (Right after a blow it can be thirty times
 // the energy, and more over an end that moves, since the bound counts the end and the partials each by
@@ -558,9 +622,10 @@ TEST_CASE("own partials: a bound on the energy", "[blocks][damper]") {
       const std::size_t two_N = 2 * at(both.partials);
       std::vector<std::vector<double>> U(two_N, std::vector<double>(two_N));
       for (int i = 0; i < 2 * both.partials; ++i) {
-        both.shape.to_free([i](std::size_t, int k) noexcept { return i == 2 * k ? 1.0 : 0.0; },
-                           [i](std::size_t, int k) noexcept { return i == 2 * k + 1 ? 1.0 : 0.0; },
-                           std::array{0.0}, std::array<bdsm::BlockPartials*, 1>{&both.damped});
+        both.shape.to_free(
+            [i](std::size_t, int k) noexcept { return i == 2 * k ? 1.0 : 0.0; },
+            [i](std::size_t, int k) noexcept { return i == 2 * k + 1 ? 1.0 : 0.0; }, std::array{0.0},
+            [&both](std::size_t, int n, double q, double v) noexcept { both.damped.set_state(n, q, v); });
         for (int n = 0; n < both.partials; ++n) {
           const auto& bank = key.string.bank();
           U[at(i)][at(2 * n)] = std::sqrt(bank.c_q(n) / bank.y0(n)) * both.damped.position(n);
