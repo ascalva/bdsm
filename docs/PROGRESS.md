@@ -220,10 +220,10 @@ the straight lines): so many dB does the error lie below the sound, medians over
 | Steinway B | 39 | 40 | 39 to 36 | 36 | 35 to 32 | 25 to 23 | 16 | 9 to 7 |
 | concert grand | 41 | 39 | 38 to 35 | 36 to 35 | 35 to 32 | 24 to 21 | 16 | 12 to 7 |
 
-From 1 to 7.3 kHz that is within 4 dB of what the files reach for the pulls up and down and across. Close over the treble strings it is 19 to 30 dB for the
-Steinway and 22 to 32 for the concert grand. From 7.3 kHz on the number of patterns is the limit, 48 for the Steinway and 56 for the concert grand. Eleven
-kinds of microphone at ten places are all good with both, never a sound before 72 samples after its force and way. The files take 1.40 GB instead of 1.02 and
-2.51 instead of 1.81.
+Beside the pulls up and down and across, as the files have them, that is 8 to 14 dB less exact below 1 kHz, 3 to 5 from there to 4.2 kHz and 1 to 3 up to 7.3.
+Close over the treble strings it is 19 to 30 dB for the Steinway and 22 to 32 for the concert grand. From 7.3 kHz on the number of patterns is the limit, 48
+for the Steinway and 56 for the concert grand. Eleven kinds of microphone at ten places are all good with both, never a sound before 72 samples after its
+force and way. The files take 1.40 GB instead of 1.02 and 2.51 instead of 1.81.
 
 **Benchmarks.** A new place's table on one core of the busy M2 Pro (load 7), from made-up files, before and after by turns, the fastest of five: for two
 directions 51.7 ms before and 51.6 after at rest, 37.9 and 37.2 while the hand moves; for three 56.4 and 41.1. From the Steinway's real files (load 8 to 11):
