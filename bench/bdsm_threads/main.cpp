@@ -1,11 +1,12 @@
 // -- Bench / bdsm_threads: the job path on several cores, report only ---------------------------------------
 // OBJECT:    bdsm_threads, a tool that measures the engine's jobs on a real-time pool as a plug-in runs them
-//            (ADR-0003 7.5; the P3 plan, P3.6), in six parts: "scaling", a sample's time at 1 to 6
+//            (ADR-0003 7.5; the P3 plan, P3.6), in seven parts: "scaling", a sample's time at 1 to 6
 //            participants and on the serial step, for the loads of T21's library; "worst", the longest of
 //            many blocks as a share of their period, at 4 and 6; "joins", a job with next to no work, the
 //            wake of the workers and the last one's arrival; "costs", the plan's cost estimates against its
 //            units' times; and, asked for by name, "phases", where a sample's time goes, "board", the live
-//            board's passes on a group of threads of their own, and "live", the whole piano on that board.
+//            board's passes on a group of threads of their own, "live", the whole piano on that board, and
+//            "full", the whole piano on the full soundboard in blocks of 32 samples.
 //            It prints tables and, with --json, one line per run.
 //            "--smoke" makes one tiny run of each.
 // INVARIANT: it reports and judges nothing: it exits 0 after its rounds (1 for a bad argument, 2 where a load
@@ -20,10 +21,10 @@
 //            and running; review: its numbers are report only, so check_counters.py and bench/compare.py
 //            never see them (bdsm_bench holds the single-threaded entries they check).
 // SEE:       crew.hpp (the participants: the pools, the caller, the workgroups), loads.hpp (what they run),
-//            joins.hpp, unit_costs.hpp, phases.hpp, board.hpp, live_piano.hpp, machine.hpp; ADR-0003 3.6 and
-//            3.7 (the prototypes' numbers these replace), 8 (deadline and CPU); PROGRESS.md's P3.6 entry (the
-//            numbers, with their loads); tests/cpp/{pool_bench.cpp, workgroup_bench.cpp} (the pools and the
-//            workgroups alone).
+//            joins.hpp, unit_costs.hpp, phases.hpp, board.hpp, live_piano.hpp, full_piano.hpp, machine.hpp;
+//            ADR-0003 3.6 and 3.7 (the prototypes' numbers these replace), 8 (deadline and CPU);
+//            PROGRESS.md's P3.6 entry (the numbers, with their loads); tests/cpp/{pool_bench.cpp,
+//            workgroup_bench.cpp} (the pools and the workgroups alone).
 //
 // How a number is made. A run is one configuration: a load, a count of participants, what the workers are in
 // (crew.hpp's Arm). It makes a new pool and a new caller, paces blocks of 128 samples at 48 kHz through them,
@@ -74,6 +75,25 @@
 // (kAttackBlocks), and how often the board's group had cores to itself. --plays names the plays
 // (loads.hpp's kPianoPlays; "typical" and "dense" need --midi).
 //
+// "full": full_piano.hpp's piano in the same plays, on the one group of threads that --strings names, with
+// four microphones. --table gives it the real board's table for blocks; without one the board is made up.
+// --asks says which strings are asked in a block (loop_strings.hpp, "Who is asked"): "struck", as it is
+// played, or "all". Its time is the caller's: it leaves a block when the sound is there that the host wants
+// now, while the others finish what is heard later, and a block that they do not finish in time makes the
+// next one longer. A play may be any performance here: a name that ends with ".mid" is a file in --midi's
+// folder.
+//
+// --buffers names the host's buffers for "full", each by its samples: "128,64,1+127". A sum is a buffer that
+// the host cuts, with a call for each part, as hosts do that let a parameter change between two calls; it has
+// to be done by the time that one uncut has. --linger says how many seconds the piano stays awake when it has
+// fallen silent ("forever": for good, as in a plug-in while its host plays). A play with pauses and
+// "--linger 0" shows what the first chord after a rest costs.
+//
+// "home" in its table is how often one of its threads has gone home in the middle of a buffer because it had
+// waited in vain (pools/block_pool.hpp). A thread that has lost its core sends another one home, and nothing
+// else should: a patience that is too short shows here. --patience gives the first worker another one, in
+// seconds.
+//
 // Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
 // "key_beside_key" for the job of two clusters; and the piano itself, "piano:rest", ":ring", ":chord",
@@ -83,9 +103,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -99,6 +121,7 @@
 
 #include "bdsm_threads/board.hpp"
 #include "bdsm_threads/crew.hpp"
+#include "bdsm_threads/full_piano.hpp"
 #include "bdsm_threads/joins.hpp"
 #include "bdsm_threads/live_piano.hpp"
 #include "bdsm_threads/loads.hpp"
@@ -116,10 +139,19 @@ constexpr int kBlock = 128;                                   ///< a block's sam
 constexpr int kJobsPerBlock = kBlock / bdsm::kControlPeriod;  ///< its jobs
 constexpr double kPeriodS = kBlock / kFs;                     ///< its period: 2.67 ms
 constexpr int kAttackBlocks = 3;  ///< an attack: the block with a strike and the two behind it
+constexpr int kAttackSamples = kAttackBlocks * kBlock;  ///< as long, in buffers of any size
 
 // ===========================================================================================================
 // What to run
 // ===========================================================================================================
+
+/// A buffer of the host's sound card, and the calls that the host cuts it into.
+struct HostBuffer {
+  std::string name;        ///< as --buffers has it: "128", "1+127"
+  std::vector<int> calls;  ///< the samples of each call, in order: 1 to 512, Crew::kMostCalls of them at most
+  int samples = 0;         ///< all of them
+  [[nodiscard]] double period_s() const noexcept { return samples / kFs; }
+};
 
 /// The command line's choices (usage()).
 struct Settings {
@@ -130,8 +162,15 @@ struct Settings {
   std::vector<int> participants{0, 1, 2, 3, 4, 5, 6};
   std::vector<int> worst_participants{4, 6};  ///< worst's (0: the serial step)
   std::vector<int> beside{0, 1, 2, 3, 4};     ///< board's and live's: workers of the second pool
-  std::vector<int> strings{1, 4};             ///< live's: the threads that share a sample
-  std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's
+  std::vector<int> strings{1, 4};             ///< live's and full's: the threads that share a sample
+  std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's and full's
+  std::string table;            ///< full's: the board's table for blocks, a file; empty: made up
+  std::string asks = "struck";  ///< full's: which strings are asked, struck or all
+  /// full's: the buffers of the host's sound card
+  std::vector<HostBuffer> buffers{{std::to_string(kBlock), {kBlock}, kBlock}};
+  /// full's: how long the piano stays awake when it has fallen silent [s]
+  double linger_s = std::numeric_limits<double>::infinity();
+  double patience_s = 0.0;        ///< full's: how long the first worker waits in vain; 0: the pool's own time
   std::vector<int> visits{3, 6};  ///< board's: the strings' visits, us a sample
   std::vector<int> ahead{1, 2};   ///< board's and live's: how many blocks the passes run ahead
   std::vector<Arm> arms;          ///< the workers' workgroups, in the order printed
@@ -995,6 +1034,123 @@ bool live(const Settings& s, int ahead) {
   return ended("live", refused);
 }
 
+/// "full" (the file comment). False where the piano or a play was not built or a run was refused.
+bool full(const Settings& s) {
+  using Asks = bdsm::LoopStrings::Asks;
+  FullPianoLoad piano(s.table, s.asks == "struck" ? Asks::struck : Asks::all);
+  if (!piano.ready()) {
+    std::fprintf(stderr, "bdsm_threads: the full piano did not build\n");
+    return false;
+  }
+  // 1. The runs: every play in every buffer, on every number of threads that the machine has cores for.
+  struct Run {
+    std::string name;
+    std::size_t buffer = 0;  ///< of the settings'
+    int threads = 1;
+    [[nodiscard]] auto operator<=>(const Run&) const = default;
+  };
+  const auto play_of = [](const std::string& name) {
+    const auto* const known = std::find_if(std::begin(kPianoPlays), std::end(kPianoPlays),
+                                           [&](const PianoPlay& x) { return x.name == name; });
+    if (known != std::end(kPianoPlays)) return *known;
+    return PianoPlay{.name = name, .notes = {}, .pedal = false, .file = name.c_str()};
+  };
+  std::vector<Run> runs;
+  for (const std::string& name : s.plays) {
+    if (!PianoMessages(play_of(name)).ready()) {
+      std::fprintf(stderr, "bdsm_threads: no play \"%s\", or no file for it\n", name.c_str());
+      return false;
+    }
+    for (std::size_t b = 0; b < s.buffers.size(); ++b)
+      for (const int threads : s.strings)
+        if (threads >= 1 && threads <= FullPianoLoad::kMostThreads && may_run(threads, 0))
+          runs.push_back({name, b, threads});
+  }
+  // 2. The rounds.
+  struct Row {
+    std::vector<double> block, attack, mhz;
+    int late = 0, blocks = 0;
+    std::uint64_t went_home = 0;
+  };
+  std::map<Run, Row> rows;
+  int refused = 0;
+  std::mt19937_64 rng(s.seed + 7);
+  std::printf("\nfull, on %s, asked: %s, awake %s; %d rounds of %zu runs, %d buffers each\n",
+              piano.text().c_str(), s.asks.c_str(),
+              std::isinf(s.linger_s) ? "for ever" : ("for " + std::to_string(s.linger_s) + " s").c_str(),
+              s.rounds, runs.size(), s.blocks);
+  for (int r = 0; r < s.rounds; ++r) {
+    std::shuffle(runs.begin(), runs.end(), rng);
+    const double load_start = load_1m();
+    for (const Run& x : runs) {
+      PianoMessages messages(play_of(x.name));
+      const double load = load_1m();
+      const HostBuffer& buffer = s.buffers[x.buffer];
+      const Config c{"full:" + x.name, x.threads, x.threads > 1 ? s.arms.front() : Arm::none};
+      Crew crew(x.threads, buffer.period_s(), c.arm, 0, s.patience_s);
+      BlockLog log;
+      std::vector<double> attack;
+      attack.reserve(static_cast<std::size_t>(s.blocks));
+      std::vector<char> in_attack(static_cast<std::size_t>(s.blocks), 0);
+      int since_strike = kAttackSamples;  // samples since the last buffer with a strike began
+      bool ok = crew.ready() && piano.bind(crew, x.threads, s.linger_s);
+      ok = ok && crew.run(
+                     s.blocks,
+                     [&](int b) {
+                       bool struck = false;
+                       for (const int n : buffer.calls) {
+                         bool now = false;
+                         if (!piano.call(crew, messages, n, now)) return false;
+                         struck = struck || now;
+                       }
+                       since_strike = struck ? 0 : std::min(since_strike + buffer.samples, kAttackSamples);
+                       if (b >= 0) in_attack[static_cast<std::size_t>(b)] = since_strike < kAttackSamples;
+                       return true;
+                     },
+                     log, true);
+      piano.unbind();
+      if (!ok) {
+        complain(c, crew);
+        ++refused;
+        continue;
+      }
+      Row& row = rows[x];
+      for (std::size_t b = 0; b < log.block_us.size(); ++b) {
+        const double us = log.block_us[b] / buffer.samples;
+        row.block.push_back(us);
+        row.late += log.block_us[b] > 1e6 * buffer.period_s() ? 1 : 0;
+        if (in_attack[b] != 0) row.attack.push_back(us), attack.push_back(us);
+      }
+      row.blocks += log.blocks;
+      row.went_home += log.went_home;
+      row.mhz.push_back(log.mhz());
+      if (s.json != nullptr) {
+        json_run(s.json, "full", c, r, load, crew.realtime(), log);
+        std::fprintf(s.json, ",\"buffer\":\"%s\",\"linger_s\":%.4g,\"patience_s\":%.4g,\"went_home\":%llu",
+                     buffer.name.c_str(), std::isinf(s.linger_s) ? -1.0 : s.linger_s, s.patience_s,
+                     static_cast<unsigned long long>(log.went_home));
+        json_quantiles(s.json, "block_us", log.block_us);
+        json_quantiles(s.json, "attack_us", attack);
+        std::fprintf(s.json, "}\n");
+      }
+    }
+    round_done(s, r, s.rounds, load_start);
+  }
+  // 3. The table.
+  std::printf(
+      "\na buffer over its samples, microseconds, of which there are %.2f: of all, and of an attack's\n"
+      "%-14s %-12s %7s   %7s %7s %7s %7s   %7s %7s %7s   %12s %5s %6s\n",
+      1e6 / kFs, "play", "buffer", "threads", "p50", "p99", "p99.9", "longest", "p50", "p99", "longest",
+      "late", "home", "MHz");
+  for (const auto& [x, row] : rows)
+    std::printf("%-14s %-12s %7d   %7.2f %7.2f %7.2f %7.2f   %7.2f %7.2f %7.2f   %5d/%6d %5llu %6.0f\n",
+                x.name.c_str(), s.buffers[x.buffer].name.c_str(), x.threads, quantile(row.block, 0.5),
+                quantile(row.block, 0.99), quantile(row.block, 0.999), quantile(row.block, 1.0),
+                quantile(row.attack, 0.5), quantile(row.attack, 0.99), quantile(row.attack, 1.0), row.late,
+                row.blocks, static_cast<unsigned long long>(row.went_home), median(row.mhz));
+  return ended("full", refused);
+}
+
 // ===========================================================================================================
 // The command line
 // ===========================================================================================================
@@ -1002,13 +1158,15 @@ bool live(const Settings& s, int ahead) {
 void usage() {
   std::fprintf(
       stderr,
-      "usage: bdsm_threads [--smoke] [--parts scaling,worst,joins,costs,phases,board,live]\n"
+      "usage: bdsm_threads [--smoke] [--parts scaling,worst,joins,costs,phases,board,live,full]\n"
       "                  [--loads NAME,...]\n"
       "                  [--participants 0,1,...] [--worst-participants 4,8] [--arms own,none,host]\n"
       "                  [--rounds N] [--blocks N] [--worst-rounds N] [--worst-blocks N]\n"
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
       "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
-      "                  [--strings 1,4] [--plays rest,ring,chord,ten]\n"
+      "                  [--strings 1,4] [--plays rest,ring,chord,ten] [--table FILE]\n"
+      "                  [--asks struck|all] [--buffers 128,64,1+127,...] [--linger SECONDS|forever]\n"
+      "                  [--patience SECONDS]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
       "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
@@ -1024,6 +1182,21 @@ std::vector<std::string> split(const std::string& list) {
     at = comma + 1;
   }
   return out;
+}
+
+/// A buffer from its name, "128" or a sum of calls, "1+127"; false for one that is none, or that has a call
+/// of more samples than the piano takes at once, or too many calls.
+bool parse_buffer(const std::string& name, HostBuffer& out) {
+  out = HostBuffer{name, {}, 0};
+  for (std::size_t at = 0; at <= name.size();) {
+    const std::size_t plus = std::min(name.find('+', at), name.size());
+    const int n = std::atoi(name.substr(at, plus - at).c_str());
+    if (n < 1 || n > 512) return false;
+    out.calls.push_back(n);
+    out.samples += n;
+    at = plus + 1;
+  }
+  return out.calls.size() <= static_cast<std::size_t>(Crew::kMostCalls);
 }
 
 /// The command line into s; false for one usage() should answer.
@@ -1042,9 +1215,10 @@ bool parse(int argc, char** argv, Settings& s) {
     if (a == "--smoke") {
       // One tiny run of each part: a cluster scene, an assembly, the job of two clusters and the piano, at
       // one and two participants (one where there is no second core).
-      s.parts = {"scaling", "worst", "joins", "costs", "phases", "board", "live"};
+      s.parts = {"scaling", "worst", "joins", "costs", "phases", "board", "live", "full"};
       s.loads = {"proxy_8_pedal", "wired_key", "key_beside_key", "piano:pedal"};
       s.plays = {"ten"};
+      s.buffers = {{"1+127", {1, 127}, 128}};
       s.cost_scenes = {"proxy_8_pedal"};
       s.participants = {0, 1, 2};
       s.worst_participants = {2};
@@ -1075,7 +1249,7 @@ bool parse(int argc, char** argv, Settings& s) {
       s.parts = split(v);
       for (const std::string& p : s.parts)
         if (p != "scaling" && p != "worst" && p != "joins" && p != "costs" && p != "phases" && p != "board" &&
-            p != "live")
+            p != "live" && p != "full")
           return false;
     } else if (a == "--loads") {
       s.loads = split(v);
@@ -1106,6 +1280,24 @@ bool parse(int argc, char** argv, Settings& s) {
       s.seed = std::strtoull(v.c_str(), nullptr, 10);
     } else if (a == "--midi") {
       PianoFiles::folder = v;
+    } else if (a == "--table") {
+      s.table = v;
+    } else if (a == "--asks") {
+      if (v != "all" && v != "struck") return false;
+      s.asks = v;
+    } else if (a == "--buffers") {
+      s.buffers.clear();
+      for (const std::string& x : split(v)) {
+        HostBuffer buffer;
+        if (!parse_buffer(x, buffer)) return false;
+        s.buffers.push_back(buffer);
+      }
+      if (s.buffers.empty()) return false;
+    } else if (a == "--linger") {
+      s.linger_s = v == "forever" ? std::numeric_limits<double>::infinity() : std::atof(v.c_str());
+    } else if (a == "--patience") {
+      s.patience_s = std::atof(v.c_str());
+      if (!(s.patience_s >= 0.0)) return false;
     } else if (a == "--json") {
       s.json = std::fopen(v.c_str(), "w");
       if (s.json == nullptr) return false;
@@ -1150,6 +1342,7 @@ int main(int argc, char** argv) {
     if (asked("board")) ok = board(s, ahead) && ok;
   for (const int ahead : s.ahead)
     if (asked("live")) ok = live(s, ahead) && ok;
+  if (asked("full")) ok = full(s) && ok;
   if (s.json != nullptr) std::fclose(s.json);
   return ok ? 0 : 2;
 }
