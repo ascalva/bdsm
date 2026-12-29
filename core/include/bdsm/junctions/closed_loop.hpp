@@ -110,6 +110,9 @@ class ClosedLoop {
 
   /// Whether a LoopCloser has filled it to the end, and with finite numbers.
   [[nodiscard]] bool ready() const noexcept BDSM_NONBLOCKING { return ready_; }
+  /// It may not be played any more, until a LoopCloser fills it again: the rows that it was made for are no
+  /// longer the board's (BoardRows::leave_out). Plan time.
+  void forget() noexcept { ready_ = false; }
   /// For how many points it is; 0 before init().
   [[nodiscard]] int points() const noexcept BDSM_NONBLOCKING { return points_; }
 
