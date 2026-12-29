@@ -2,7 +2,8 @@
 # OBJECT:    bdsmtools.mics.make, the command; and shapes.py and fields.py, the files that it reads.
 # INVARIANT: the two files hold the arrays that make.py's overview lists, in the shapes that it
 #            gives, and name the live board's table that they belong to; equal inputs give equal
-#            files; inputs that are broken or do not belong together are refused in a sentence.
+#            files; a third direction adds arrays and changes no other; inputs that are broken or do
+#            not belong together are refused in a sentence.
 # ENFORCED:  test: this file.
 # SEE:       mics_piano.py (the made-up piano); test_mics_patterns.py, test_mics_bands.py,
 #            test_mics_air.py and test_mics_case.py (whether the numbers in the files are right);
@@ -140,6 +141,62 @@ def test_the_files_of_a_board_with_an_outline(tmp_path):
         mics_piano.grid_answer(air | board, g)
 
 
+@pytest.mark.parametrize("outline", [False, True])
+def test_the_pulls_along_the_strings(outline, tmp_path):
+    """Once more for a board whose table has the strings' third direction: what is new are the
+    arrays that make.py lists, with `along` in their names, and all others are the same bytes as
+    without it. 34 points in two runs; every layer's number of patterns is a multiple of 8, and the
+    modes have a row of numbers for as many as a sound at 4.7 kHz (or 3) needs."""
+    around = str(fields.write(tmp_path, mics_piano.sound_around(outline=outline)))
+    files = []
+    for third in (False, True):
+        folder = tmp_path / str(third)
+        shapes.write(folder / "board-shapes.bdsmt", mics_piano.board(outline, third))
+        write_live(folder / "board-live.bdsmt", {"full_board": mics_piano.RECIPE})
+        assert make.main([str(folder), *inputs(folder), "--fields", around]) == 0
+        names = ("board-live-microphones.bdsmt", "board-live-microphones-open.bdsmt")
+        files.append([mode_table.read(folder / name) for name in names])
+    a, air = (table.arrays for table in files[1])
+    for (before, after), kind in zip(zip(*files, strict=True), ("board", "air"), strict=True):
+        new = {name for name in after.arrays if "along" in name}
+        assert set(after.arrays) - new == set(before.arrays)
+        for name, numbers in before.arrays.items():
+            assert after[name].tobytes() == numbers.tobytes(), name
+        # Its recipe says so, and is the same otherwise (the shapes come from another file).
+        assert set(after.recipe) - set(before.recipe) == {"along"}
+        same = set(before.recipe) - {"shapes_sha256"}
+        assert all(after.recipe[k] == before.recipe[k] for k in same)
+        if kind == "board":
+            listed = {"along.arc_m", "along.first", "along.point", "along.point_weight"}
+            listed |= {"along.weight", "along.layers", "mode.along"}
+            parts = ("patterns", "functions", "function", "answer", "step", "power")
+            its_bands = (1, 2) if outline else (0, 1, 2)
+            assert new == listed | {f"band{b}.along_{what}" for b in its_bands for what in parts}
+            assert (after["along.weight"] != 0.0).any(axis=1).all()
+        else:
+            grids = range(3 if outline else 2)
+            listed = {f"air{g}.along_{what}" for g in grids for what in ("rest", "rest_step")}
+            own = ("channels", "strength", "strength_step") if outline else ()
+            assert new == listed | {f"air2.along_{what}" for what in own}
+        assert all(unit and meaning for unit, meaning in (after.meaning[name] for name in new))
+    np.testing.assert_array_equal(a["along.first"], [0, 12, 34])
+    np.testing.assert_array_equal(a["along.arc_m"], a["point.arc_m"][:34])
+    np.testing.assert_array_equal(a["along.point"], a["string.point"][:48])
+    np.testing.assert_array_equal(a["along.point_weight"], a["string.point_weight"][:48])
+    layers, patterns = a["along.layers"], a["along.weight"].shape[1]
+    assert patterns % 16 == 0 and 0 < layers[0] <= patterns
+    assert (np.diff(layers) <= 0.0).all() and not (layers % 8).any()
+    # What the first layer leaves out is nothing but zeros.
+    assert not a["along.weight"][:, int(layers[0]) :].any()
+    assert a["mode.along"].shape[0] == a["mode.pattern"].shape[0]
+    assert a["mode.along"].shape[1] % 8 == 0 and a["mode.along"].shape[1] <= patterns
+    for g in range(3 if outline else 2):
+        mics_piano.grid_answer(air | a, g, "along_")
+    for b in (1, 2) if outline else (0, 1, 2):
+        assert a[f"band{b}.along_patterns"][0] % 16 == 0
+        mics_piano.band_answer(a, b, "along_")
+
+
 def test_equal_inputs_give_equal_files(made, tmp_path, capsys):
     """The command once more, for the open lid: the same bytes. And where the files are, it leaves
     them alone, unless they were made from something else, or it is told to."""
@@ -170,7 +227,7 @@ def test_equal_inputs_give_equal_files(made, tmp_path, capsys):
 
 def test_the_files_that_it_reads(tmp_path):
     """Shapes and fields come back as they were written; the shapes' amounts have 32 bits. An
-    outline comes back if there was one."""
+    outline comes back if there was one, and so do the motions along the strings."""
     board = mics_piano.board()
     shapes.write(tmp_path / "x.bdsmt", board)
     back = shapes.read(tmp_path / "x.bdsmt")
@@ -189,6 +246,10 @@ def test_the_files_that_it_reads(tmp_path):
             a, b = getattr(ours, field.name), getattr(theirs, field.name)
             np.testing.assert_array_equal(a, b)
     assert back.outline_m is None and shapes.read(tmp_path / "x.bdsmt").outline_m is None
+    assert shapes.read(tmp_path / "x.bdsmt").along is None
+    board = mics_piano.board(along=True)
+    shapes.write(tmp_path / "z.bdsmt", board)
+    np.testing.assert_array_equal(shapes.read(tmp_path / "z.bdsmt").along, board.along)
     shapes.write(tmp_path / "y.bdsmt", mics_piano.board(outline=True))
     path = fields.write(tmp_path, mics_piano.sound_around(outline=True))
     for read in (shapes.read(tmp_path / "y.bdsmt"), fields.read(path)):
@@ -248,6 +309,7 @@ def test_shapes_that_cannot_be_a_bodys(tmp_path):
         "does not swing": {"decay_per_s": slow},
         "not finite": {"strings": nan},
         "two directions": {"strings": board.strings[:-1]},
+        "along itself": {"along": board.strings[:47]},
     }
     for number, (sentence, fault) in enumerate(faults.items()):
         path = tmp_path / f"{number}.bdsmt"

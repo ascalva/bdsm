@@ -60,8 +60,8 @@ def few_functions(monkeypatch):
 
 def test_the_sines_draw_the_motion(tmp_path):
     """At every point of the panel the sum of the sines is the hill, to 2 thousandths of its height;
-    the strings are the table's rows up and down and across, without those along; and pitch, loss
-    and the air's density are the table's."""
+    the strings are the table's rows up and down and across, those along the strings by themselves;
+    and pitch, loss and the air's density are the table's."""
     places, down, rows = write(tmp_path)
     board = body.read(tmp_path / "board.bdsmt")
     (a, b), (i, j) = board.face.sides_m, board.face.half_waves.T
@@ -69,9 +69,22 @@ def test_the_sines_draw_the_motion(tmp_path):
     waves *= np.sin(np.outer(places[:, 1], j * math.pi / b))
     assert np.abs(waves @ board.face.amount - down).max() < 2e-3
     np.testing.assert_array_equal(board.strings, rows[: 2 * STRINGS])
+    np.testing.assert_array_equal(board.along, rows[2 * STRINGS :])
     np.testing.assert_array_equal(board.freq_hz, [50.0, 80.0, 125.0])
     np.testing.assert_array_equal(board.decay_per_s, [3.0, 4.0, 5.0])
     assert board.air_density_kg_m3 == 1.2 and board.about["piano"] == PIANO.numbers
+
+
+def test_a_table_with_two_directions(tmp_path):
+    """Its board has no motion along the strings; all else is as with three."""
+    write(tmp_path)
+    path = tmp_path / "board.bdsmt"
+    old, before = mode_table.read(path), body.read(path)
+    old.arrays["port.weight"] = old.arrays["port.weight"][: 2 * STRINGS]
+    mode_table.write(path, old)
+    after = body.read(path)
+    assert after.along is None and before.along is not None
+    np.testing.assert_array_equal(after.strings, before.strings)
 
 
 def test_the_outline_in_the_microphones_frame():
