@@ -57,7 +57,7 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   | `Soundboard` | what sounds | what it needs |
   | --- | --- | --- |
   | `Simplified`, in a new project | a plate with 81 modes | nothing |
-  | `Live` | every mode up to 10 kHz | a table of 3 MB; eight performance cores, for a second group of threads works out the board's motion ahead of the strings |
+  | `Live` | every mode up to 10 kHz | a table of 2 to 4 MB; eight performance cores, for a second group of threads works out the board's motion ahead of the strings |
   | `Full, live` | every mode up to 16 kHz (`docs/adr/0021-the-full-soundboard-live.md`) | that table, the microphones' files (below), and a table of its own of 16 to 21 MB for the project's sample rate, 44.1 or 48 kHz; six threads, and five at least |
 
   Build the live board's table in with `-DBDSM_LIVE_BOARD_FILE=<table>.bdsmt`, or name one in the

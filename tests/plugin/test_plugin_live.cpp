@@ -17,16 +17,20 @@
 //
 //   BDSM_LIVE_MIDI        the performance, a MIDI file (tests/python/data/t19_dense.mid)
 //   BDSM_LIVE_S           how long [s] (20); a performance that is over begins again
-//   BDSM_LIVE_BLOCK       the host's block [samples] (256), at 48 kHz
+//   BDSM_LIVE_BLOCK       the device's buffer [samples] (256), at 48 kHz
+//   BDSM_LIVE_CUT         the host cuts it into pieces for the plug-in, as some do where an automation or a
+//                         loop asks for it: 1 to so many samples each, by chance (0: it does not). All times
+//                         are the whole buffer's
 //   BDSM_LIVE_THREADS     the plug-in's thread setting ("auto"); more than six threads are refused, or more
 //                         than seven with those of a second group (run_guard.hpp)
 //   BDSM_LIVE_SOUNDBOARD  the project's (0: the simplified one; 1: the live one, whose table the plug-in has
 //                         built in or finds by BDSM_PIANO_LIVE_BOARD; 2: the full one, live, whose table it
 //                         finds in the folder BDSM_PIANO_BOARD_FILES, and which has to have the microphones'
 //                         files, in BDSM_PIANO_MIC_FILES). The first line says which one it plays
-//   BDSM_LIVE_HOST        what the audio thread is to macOS, whose scheduler this decides much for: "none" (a
-//                         real-time thread alone), "vst3" (in its audio device's workgroup, as every host's
-//                         is, and the plug-in is not told: it has no way to be), "au" (and it is told)
+//   BDSM_LIVE_HOST        what the audio thread is to macOS, whose scheduler this decides much for: "vst3",
+//                         the usual one (in its audio device's workgroup, as every host's is, and the plug-in
+//                         is not told: it has no way to be), "au" (and it is told), "none" (a real-time
+//                         thread alone)
 //   BDSM_LIVE_BESIDE      how many other tracks the host plays at the same time (0): each one a real-time
 //                         thread that begins with the piano's block and computes for a share of the period,
 //                         BDSM_LIVE_BESIDE_SHARE (0.5). They count among the program's real-time threads
@@ -40,8 +44,10 @@
 //                         and tuning", and the audio thread reads partials after its blocks
 //                         (partial_watch.hpp)
 //   BDSM_LIVE_TRACE       a file for a line per block: when it began [s], its messages, what it took of its
-//                         period, and, read at its end, the audio thread's core and that core's clock [MHz].
-//                         A performance's late blocks come in patterns, and the pattern names the cause
+//                         period, read at its end the audio thread's core and that core's clock [MHz], and
+//                         the time of day at which it began. A performance's late blocks come in patterns,
+//                         and the pattern names the cause; for one that stands alone, look up in the system's
+//                         log what else the machine did at that time
 
 #include <algorithm>
 #include <array>
@@ -55,6 +61,7 @@
 #include <ctime>
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
@@ -99,6 +106,19 @@ using Clock = std::chrono::steady_clock;
 std::string setting(const char* name, const char* otherwise) {
   const char* const value = std::getenv(name);
   return value != nullptr ? value : otherwise;
+}
+
+/// The local time `after_s` after `from`, "21:49:20.934".
+std::string time_of_day(std::chrono::system_clock::time_point from, double after_s) {
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(from.time_since_epoch()).count() +
+                  std::llround(1e3 * after_s);
+  const auto s = static_cast<std::time_t>(ms / 1000);
+  std::tm day{};
+  (void)localtime_r(&s, &day);
+  std::array<char, 16> text{};
+  (void)std::snprintf(text.data(), text.size(), "%02d:%02d:%02d.%03d", day.tm_hour, day.tm_min, day.tm_sec,
+                      static_cast<int>(ms % 1000));
+  return text.data();
 }
 
 /// Waits until `then`, as a device's callback would come. On macOS by the system's own clock call, which
@@ -284,6 +304,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   constexpr double kRate = 48000.0;
   const std::string file = setting("BDSM_LIVE_MIDI", "tests/python/data/t19_dense.mid");
   const int block = std::atoi(setting("BDSM_LIVE_BLOCK", "256").c_str());
+  const int cut = std::atoi(setting("BDSM_LIVE_CUT", "0").c_str());
   const double seconds = std::atof(setting("BDSM_LIVE_S", "20").c_str());
   const std::string threads = setting("BDSM_LIVE_THREADS", "auto");
   const double soundboard = std::atof(setting("BDSM_LIVE_SOUNDBOARD", "0").c_str());
@@ -291,7 +312,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   const double beside_share = std::atof(setting("BDSM_LIVE_BESIDE_SHARE", "0.5").c_str());
   const std::vector<bdsmbench::TimedMessage> music = bdsmbench::read_midi_file(file, kRate);
   REQUIRE_FALSE(music.empty());
-  REQUIRE(block > 0);
+  REQUIRE((block > 0 && cut >= 0));
   REQUIRE((beside >= 0 && beside_share >= 0.0 && beside_share < 1.0));
 
   SettingsFile settings;
@@ -323,7 +344,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
 
   const bool chain = std::getenv("BDSM_LIVE_CHAIN") != nullptr;
 #if defined(__APPLE__)
-  const std::string kind = setting("BDSM_LIVE_HOST", "none");
+  const std::string kind = setting("BDSM_LIVE_HOST", "vst3");
   Device device;
   if (kind == "au") proc->audioWorkgroupContextChanged(device.group());
 #endif
@@ -336,6 +357,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
 #endif
   // All of them begin together, a moment from now.
   const Clock::time_point begin = Clock::now() + std::chrono::milliseconds(20);
+  const auto begin_of_day = std::chrono::system_clock::now() + std::chrono::milliseconds(20);
   for (std::size_t k = 0; k < tracks.size(); ++k) {
     std::function<void()> in = [begin] { wait_until(begin); };
     std::function<void()> out;
@@ -352,6 +374,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
     if (kind != "none") device.enter();
 #endif
     juce::AudioBuffer<float> buffer(2, block);
+    std::mt19937 rng(5);
     std::size_t next = 0;
     std::int64_t from = 0;  // the block's first sample in the performance
     const bdsmbench::Stopwatch& watch = bdsmbench::stopwatch();
@@ -359,25 +382,30 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
     Clock::time_point due = begin;
     for (std::size_t b = 0; b < blocks; ++b) {
       buffer.clear();
-      juce::MidiBuffer midi;
-      for (; next < music.size() && music[next].sample < from + block; ++next)
-        midi.addEvent(music[next].bytes, 3, static_cast<int>(music[next].sample - from));
-      from += block;
-      if (next == music.size()) next = 0, from = 0;
+      int messages = 0;
       const Clock::time_point start = Clock::now();
       caller.here();
 #if defined(__APPLE__)
       device.begin(period.count());
 #endif
-      proc->processBlock(buffer, midi);
+      for (int at = 0; at < block;) {
+        const int n =
+            cut > 0 ? std::min(block - at, 1 + static_cast<int>(rng() % static_cast<unsigned>(cut))) : block;
+        juce::AudioBuffer<float> piece(buffer.getArrayOfWritePointers(), 2, at, n);  // the same samples
+        juce::MidiBuffer midi;
+        for (; next < music.size() && music[next].sample < from + n; ++next, ++messages)
+          midi.addEvent(music[next].bytes, 3, static_cast<int>(music[next].sample - from));
+        from += n, at += n;
+        if (next == music.size()) next = 0, from = 0;
+        proc->processBlock(piece, midi);
+      }
 #if defined(__APPLE__)
       device.end();
 #endif
       share[b] = std::chrono::duration<double>(Clock::now() - start) / period;
       const double chain_us = chain ? bdsmbench::core_clock_us(watch) : 0.0;  // some 3 us, outside its time
       trace[b] = {std::chrono::duration<double>(start - begin).count(),
-                  chain_us > 0.0 ? bdsmbench::kClockChain / chain_us : 0.0, midi.getNumEvents(),
-                  bdsmbench::cpu_now()};
+                  chain_us > 0.0 ? bdsmbench::kClockChain / chain_us : 0.0, messages, bdsmbench::cpu_now()};
       loudest = std::max(loudest, buffer.getMagnitude(0, block));
       due += std::chrono::duration_cast<Clock::duration>(period);
       guard.block(std::chrono::duration<double>(Clock::now() - due).count());
@@ -416,10 +444,10 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   if (const std::string to = setting("BDSM_LIVE_TRACE", ""); !to.empty()) {
     std::FILE* const f = std::fopen(to.c_str(), "w");
     REQUIRE(f != nullptr);
-    std::fprintf(f, "at_s,messages,share,cpu,mhz\n");
+    std::fprintf(f, "at_s,messages,share,cpu,mhz,time_of_day\n");
     for (std::size_t b = 0; b < blocks; ++b)
-      std::fprintf(f, "%.6f,%d,%.4f,%d,%.0f\n", trace[b].at, trace[b].messages, share[b], trace[b].cpu,
-                   trace[b].mhz);
+      std::fprintf(f, "%.6f,%d,%.4f,%d,%.0f,%s\n", trace[b].at, trace[b].messages, share[b], trace[b].cpu,
+                   trace[b].mhz, time_of_day(begin_of_day, trace[b].at).c_str());
     std::fclose(f);
   }
   std::vector<double> sorted(share.begin() + static_cast<std::ptrdiff_t>(blocks / 20), share.end());
@@ -433,11 +461,13 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
       share.begin() + static_cast<std::ptrdiff_t>(blocks / 20);  // what `sorted` leaves out
   const auto late_at_first = std::count_if(share.begin(), start_end, over_time);
   std::printf(
-      "%s, host %s, soundboard %g, blocks of %d, threads \"%s\": of a block's period p50 %.1f%%, p90 %.1f%%, "
+      "%s, host %s, soundboard %g, blocks of %d%s, threads \"%s\": of a block's period p50 %.1f%%, p90 "
+      "%.1f%%, "
       "p99 %.1f%%, p99.9 %.1f%%, the longest %.1f%%; %td of %zu late; of the first %td blocks %td late, the "
       "longest %.1f%%; peak %.3f; %s\n",
-      file.c_str(), setting("BDSM_LIVE_HOST", "none").c_str(), soundboard, block, threads.c_str(), at(0.5),
-      at(0.9), at(0.99), at(0.999), at(1.0), late, sorted.size(), start_end - share.begin(), late_at_first,
+      file.c_str(), setting("BDSM_LIVE_HOST", "vst3").c_str(), soundboard, block,
+      cut > 0 ? (" in pieces of 1 to " + std::to_string(cut)).c_str() : "", threads.c_str(), at(0.5), at(0.9),
+      at(0.99), at(0.999), at(1.0), late, sorted.size(), start_end - share.begin(), late_at_first,
       100.0 * *std::max_element(share.begin(), start_end), static_cast<double>(loudest), report.c_str());
   if (looks)
     std::printf("a window's looks at the strings: %d, %d of them with something new, %d dark\n", looked, news,

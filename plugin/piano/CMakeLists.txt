@@ -15,7 +15,7 @@ if(BDSM_PIANO_ENGINE STREQUAL "grand")
   target_compile_definitions(BdsmPiano PUBLIC BDSM_PIANO_GRAND=1)
 endif()
 
-# The live soundboard's table (ADR-0012), 3 MB, computed by tools/bdsmtools and not in the repository. Given one, the
+# The live soundboard's table (ADR-0012), 2 to 4 MB, computed by tools/bdsmtools and not in the repository. Given one, the
 # plug-in has it built in, and its `soundboard` parameter works on any machine; without one it asks the environment's
 # BDSM_PIANO_LIVE_BOARD for a file (piano_plugin.hpp).
 set(BDSM_LIVE_BOARD_FILE "" CACHE FILEPATH "A live soundboard's table (*.bdsmt) to build into BDSM Piano; empty: none")
@@ -28,5 +28,5 @@ if(BDSM_PIANO_ENGINE STREQUAL "grand" AND BDSM_LIVE_BOARD_FILE)
   target_link_libraries(BdsmPiano PRIVATE BdsmPianoData)
   target_compile_definitions(BdsmPiano PRIVATE BDSM_PIANO_HAS_LIVE_BOARD=1)
 endif()
-# The full soundboard's tables (ADR-0021), 16 MB for each sample rate, and the movable microphones' two files, a gigabyte,
+# The full soundboard's tables (ADR-0021), 16 to 21 MB for each sample rate, and the movable microphones' two files, a gigabyte,
 # are not built in. The plug-in looks for them in its own bundle first and then in the user's folder (board_files.hpp).
