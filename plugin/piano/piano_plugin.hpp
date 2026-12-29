@@ -80,10 +80,12 @@
 // slowly for the first note after it (piano.hpp, "To linger"). So it goes on being stepped at rest for as
 // long as the host's transport runs, where that note may come at any moment, and otherwise for kLingerS after
 // it has fallen silent or the transport has stopped. When the transport starts and the piano sleeps, it wakes
-// at the end of that block. What is left is a click after a rest longer than kLingerS without a transport: at
-// the next chord, or in the block after the transport's start, where the workers begin on slow cores (on the
-// live board it came 4 to 8 ms late in each of 25 trials at 256 samples, at 128 in three, by less than one).
-// A render needs none of this.
+// at the end of that block. On the full board it also sleeps after a prepare, for kThreadsS, until its
+// threads have come: awake it would keep the audio thread, alone by then, longer than any block lasts. Then
+// it wakes, transport or not, for the first chord is soon to come. (The small live one is awake from the
+// start.) What is left is a click after a rest longer than kLingerS without a transport: at the next chord,
+// or in the block after the wake, where the workers begin on slow cores (on the live board it came 4 to 8 ms
+// late in each of 25 trials at 256 samples, at 128 in three, by less than one). A render needs none of this.
 //
 // The outputs. Besides the main one, which has the mix, there are four stereo outputs that a host may switch
 // on (ADR-0007 6). They carry the microphones that the project sends there, before level, pan and mute
@@ -135,6 +137,8 @@ struct BoardShape {
 class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
  public:
   static constexpr double kLingerS = 120.0;  ///< so long the piano stays awake in silence [s]
+  /// So long after a prepare its threads have come [s], and what keeps the piano awake may begin.
+  static constexpr double kThreadsS = 0.1;
   /// Up to this sample rate the computed boards keep up with a live host [Hz].
   static constexpr double kLiveRateHz = 48000.0;
   /// In buffers from this length on they do so with something in hand [samples]: the live board.
@@ -207,15 +211,20 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// The piano in the tuning of its tables, if the engine refused another one; the live board for the full
   /// one; the live one without movable microphones; the simplified board.
   std::string choose_simpler_plan() override;
-  /// The microphones' helpers leave, and what was heard and seen is no longer.
-  void engine_goes() override { helpers_.stop(), heard_ = {}, partials_.clear(); }
+  /// The microphones' helpers leave, and what was heard and seen is no longer. A piano that is kept sleeps
+  /// from its reset on: nobody asks it to stay awake any more.
+  void engine_goes() override {
+    helpers_.stop(), heard_ = {}, partials_.clear();
+    concrete_engine().linger_for(0.0);
+  }
   /// The project's microphones to the engine, and with time enough their filters made and the helpers back.
   void engine_comes(bool ordinary) override;
   /// Microphones that a prepare kept from the engine, and helpers that it could not start; a tuning that the
   /// piano hasn't got from a prepare on a real-time thread; and advice().
   void on_look() override;
-  /// How long the piano is to stay awake, by what this block has said of the transport, and how long the
-  /// block was. Then some keys' partials, if a window looks at them and the block has time left.
+  /// How long the piano is to stay awake, by what this block has said of the transport and by the time since
+  /// the last prepare, and how long the block was. Then some keys' partials, if a window looks at them and
+  /// the block has time left.
   void on_block_end(int samples) noexcept override;
   /// A project has been loaded, and the piano is in another tuning than its.
   bool wants_prepare() override;
@@ -260,6 +269,7 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   std::string told_board_;         ///< the last line about them that the log has heard; empty: none
   float dampers_ = 1.0F;           ///< the dampers' strength that the last choose_plan() found
   float felt_ = 0.6F;              ///< and the una corda felt
+  double played_s_ = 0.0;          ///< the audio thread's: since the last prepare, up to 2 kThreadsS [s]
   std::atomic<int> longest_{0};    ///< the longest block since the timer's last look [samples]
   int buffer_ = 0;                 ///< the longest of the last span with blocks: the host's buffer
   mutable std::mutex mics_mutex_;  ///< for the four below; the audio thread never takes it

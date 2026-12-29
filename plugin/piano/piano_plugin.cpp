@@ -306,19 +306,24 @@ std::string GrandProcessor::tuning_says() const {
 /// After the block and not before it: a piano that sleeps when the transport starts wakes here, where it has
 /// just slept through a block and left it all its time, and has every thread in the next one. (With a note in
 /// the very block in which the transport starts it woke by that note.) The host answers from what it has
-/// handed over with this block. The partials' rate is the engine's: JUCE's getSampleRate() is 0 in a host
-/// that prepares the plug-in without telling JUCE of it.
+/// handed over with this block. The sample rate is the engine's: JUCE's getSampleRate() is 0 in a host that
+/// prepares the plug-in without telling JUCE of it.
 void GrandProcessor::on_block_end(int samples) noexcept {
+  const double rate_hz = engine().sample_rate_hz();
   const juce::AudioPlayHead* const host = getPlayHead();
   const auto at = host != nullptr ? host->getPosition() : juce::Optional<juce::AudioPlayHead::PositionInfo>();
   const bool runs = at.hasValue() && at->getIsPlaying();
+  // Once its threads have come after a prepare, the piano wakes as if a transport ran for a moment.
+  const bool alone = played_s_ < kThreadsS;
+  const bool is_new = played_s_ < 2.0 * kThreadsS;
+  if (is_new) played_s_ += samples / rate_hz;
+  const bool for_ever = !alone && (runs || is_new);
   concrete_engine().linger_for(isNonRealtime() ? 0.0
-                               : runs          ? std::numeric_limits<double>::infinity()
+                               : for_ever      ? std::numeric_limits<double>::infinity()
                                                : kLingerS);
   if (samples > longest_.load(std::memory_order_relaxed)) longest_.store(samples, std::memory_order_relaxed);
   partials_.after_block(
-      samples, engine().sample_rate_hz(), [this] { return pool().used(); },
-      [this] { concrete_engine().finish(); },
+      samples, rate_hz, [this] { return pool().used(); }, [this] { concrete_engine().finish(); },
       [this](int key, std::span<double> to) { (void)concrete_engine().partial_energies(key, to); });
 }
 
@@ -329,6 +334,7 @@ void GrandProcessor::on_block_end(int samples) noexcept {
 /// On a real-time thread nothing is made: the filters are those of the last prepare or of the helpers, and
 /// the next look starts the helpers again if they had to go.
 void GrandProcessor::engine_comes(bool ordinary) {
+  played_s_ = 0.0;
   give_mics();
   bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones();
   if (there == nullptr || !ordinary) return;

@@ -66,6 +66,7 @@ using bdsm::plugin::test::grand::made_full_board;
 using bdsm::plugin::test::grand::made_mics;
 using bdsm::plugin::test::grand::played;
 using bdsm::plugin::test::grand::same_sound;
+using bdsm::plugin::test::grand::Transport;
 using bdsm::plugin::test::grand::with_folder;
 
 /// The full board's table for kRate, made once.
@@ -338,6 +339,41 @@ juce::String line_about_the_board(Grand& p) {
     return label->getText();
   }
   return {};
+}
+
+// Claim: on the full board the piano sleeps after a prepare for the tenth of a second in which its threads
+// come, even if the transport runs, so that the audio thread is not alone with an awake one; then it wakes by
+// itself, even if the transport stands, so that the first chord finds it awake. That holds for a new piano
+// and for one that a later prepare keeps. In a render it sleeps on. Method: blocks of silence after a
+// prepare, and whether the piano sleeps in the middle of that time, a tenth of a second later and another one
+// later.
+TEST_CASE("BDSM Piano's full soundboard: awake before the first chord", "[plugin][grand][board][full]") {
+  const BoardFile board;
+  const Folder folder;
+  folder.write_pair("mine", made_mics());
+  folder.write("mine.bdsmt", ours());
+  SettingsFile settings;
+  settings.write("off");
+  Transport transport;  // it outlives the instance
+  const auto p = with_folder(settings, board, folder, Soundboard::full);
+  p->setPlayHead(&transport);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer none;
+  const auto asleep_after = [&](double seconds) {
+    for (int b = 0; b < static_cast<int>(seconds * kRate) / kBlock; ++b) p->processBlock(buffer, none);
+    return p->concrete_engine().full_piano()->asleep();
+  };
+  for (const bool runs : {true, false}) {
+    transport.runs = runs;
+    p->prepareToPlay(kRate, kBlock);
+    REQUIRE(p->concrete_engine().on_full_board());
+    CHECK(asleep_after(0.5 * Grand::kThreadsS));
+    CHECK_FALSE(asleep_after(Grand::kThreadsS));
+    CHECK_FALSE(asleep_after(Grand::kThreadsS));
+  }
+  p->setNonRealtime(true);
+  p->prepareToPlay(kRate, kBlock);
+  CHECK(asleep_after(3.0 * Grand::kThreadsS));
 }
 
 // Claim: the window hears that the board needs more threads than it has, and if it has them that the host's
