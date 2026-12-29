@@ -59,7 +59,7 @@ from bdsmtools.blocks.play import Player, ears_of
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board, steps
 from bdsmtools.blocks.strings import String, Walk, piano_of, string_of, strings_of
 from bdsmtools.fem import mode_table
-from bdsmtools.fem.live_board import LOWEST_NOTE
+from bdsmtools.fem.live_board import AXES, LOWEST_NOTE
 from bdsmtools.fem.mode_table import ModeTable
 
 FS = 48000.0
@@ -567,7 +567,7 @@ def test_springs_of_rows_or_of_keys(whole: ModeTable, made: make.Made) -> None:
     np.testing.assert_array_equal(by_row, np.diag(np.diag(by_row)))
     by_key = made.board.spring_own
     inside = np.zeros(by_key.shape, dtype=bool)
-    for g in groups_of_rows(whole["string.note"]):
+    for g in groups_of_rows(whole["string.note"], AXES):
         inside[np.ix_(g, g)] = True
     assert (by_key[~inside] == 0.0).all() and np.count_nonzero(by_key) > len(by_key)
     with pytest.raises(ValueError, match="springs"):

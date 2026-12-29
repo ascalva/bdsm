@@ -77,6 +77,24 @@ have no resistance of their own. And what the modes have is next to nothing: by 
 point conducts some 3e-8 m/(N s), at most points less than a ten-thousandth of what the board
 conducts there.
 
+Along the strings
+-----------------
+A string also pulls along itself, by its steel: it is a rod too, and the bridge holds its end
+(strings.py). A table may have a third row for that, for every string, and points of its own that
+carry this motion (`Spec.along`). They are few, for it is not a string's end that moves along it
+but the top of the whole bridge, and what they miss is hardly heard: check.py asks how much. The
+third direction is put behind the two others, which stay as they are without it:
+
+- its points stand behind the others, and its rows read them only;
+- in each band these points move with the patterns that are there as far as those go, and what is
+  left of their motion gets some ten patterns more, in which the other points stand still;
+- modes from `Spec.along_hz` on stand still in this direction (stepped.py, `still_along`);
+- its springs L and D are found for themselves. Of M every mode has a part there and not the highest
+  only, because the few points miss some of the give of most of them.
+
+So the modes tie the third direction to the two others, and nothing else does; and as long as
+nothing pulls along the strings, a board that has it does what one without it does.
+
 What is known without the modes
 -------------------------------
 `finish` puts together what holds for all modes at once, as matrices over the points: `lags`, the
@@ -95,11 +113,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+import scipy.linalg
 
 from bdsmtools.blocks.courses import RESISTOR_LAGS, Courses, K, courses, missing_resistance
-from bdsmtools.blocks.points import Group, Places, first_points, fit_points, told_apart
-from bdsmtools.blocks.stepped import MODES_END, SteppedBoard, below
-from bdsmtools.fem.live_board import AXES
+from bdsmtools.blocks.points import (
+    ALONG,
+    Group,
+    Places,
+    first_points,
+    fit_points,
+    how_many,
+    told_apart,
+)
+from bdsmtools.blocks.stepped import MODES_END, SteppedBoard, below, still_along
+from bdsmtools.fem.live_board import AXES, BRIDGES
 
 TIME_PATTERNS = 12  # of a band
 # How much of a mode's weights may be lost, from each frequency on [Hz]: root of a mean square.
@@ -109,6 +136,7 @@ MISFIT = (
     (19800.0, 0.3),
 )
 OWN_FROM_HZ = 12600.0  # modes from here on lend their missing give to the strings' own springs
+ALONG_FROM_HZ = 0.0  # and along the strings from here on
 LEAST_RESISTANCE = 5e-8  # of every mode and of the spring [T]: for all that is rounded in double
 SPARE = 3.0  # by how much a mode's resistance exceeds what its patterns miss
 SPRING_TURNS = 1000  # of L and D
@@ -163,6 +191,12 @@ class Spec:
     # needs more of them than its motion up and down: with 16 it lacks some of the give that a
     # string feels in its own place at 60 Hz, and misses the limit for that.
     points: tuple[Group, ...] = (16, 20, 66, 74)
+    # Points of the bass bridge and of the treble bridge for the motion along the strings, said in
+    # the same way; none at all: the table has no rows for that direction.
+    along: tuple[Group, ...] = ()
+    # The modes from here on stand still along the strings [Hz]. As rods they have no partials that
+    # matter above it.
+    along_hz: float = 9000.0
     # What a stretch of bridge without strings counts for at most when points are spread [m]; None:
     # for as much as it is long. For a long bridge, whose keys stand far apart at one end
     # (points.py).
@@ -179,18 +213,37 @@ class Spec:
     # number per "row", for the glued plate of ADR-0004.
     springs: str = "key"
 
+    @property
+    def axes(self) -> int:
+        """How many directions of the strings' ends the table has rows for."""
+        return AXES + bool(self.along)
+
+    @property
+    def all_points(self) -> int:
+        """The points of all directions."""
+        return how_many(self.points) + how_many(self.along)
+
     def recipe(self) -> dict[str, Any]:
         """The same as plain values that JSON can hold, and the same ones for the same choices: 300
         and 300.0 are written alike, for a table's name depends on it. Gaps that count for as much
-        as they are long are not spoken of."""
+        as they are long are not spoken of, nor is a third direction that is not there."""
+
+        def plain(groups: tuple[Group, ...]) -> list[Any]:
+            return [g if isinstance(g, int) else [float(x) for x in g] for g in groups]
+
         said = dataclasses.asdict(self) | {
-            "points": [g if isinstance(g, int) else [float(x) for x in g] for g in self.points],
+            "points": plain(self.points),
             "bands_hz": [float(x) for x in self.bands_hz],
             "narrow_hz": float(self.narrow_hz),
             "misfit": [[float(x) for x in pair] for pair in self.misfit],
         }
-        del said["gap_m"]
-        return said if self.gap_m is None else said | {"gap_m": float(self.gap_m)}
+        for optional in ("gap_m", "along", "along_hz"):
+            del said[optional]
+        if self.gap_m is not None:
+            said["gap_m"] = float(self.gap_m)
+        if self.along:
+            said |= {"along": plain(self.along), "along_hz": float(self.along_hz)}
+        return said
 
     @classmethod
     def from_recipe(cls, said: dict[str, Any]) -> Spec:
@@ -199,8 +252,9 @@ class Spec:
         unknown = set(said) - {f.name for f in dataclasses.fields(cls)}
         if unknown:
             raise ValueError(f"no such setting: {', '.join(sorted(unknown))}")
-        lists = {k: tuple(said[k]) for k in ("points", "bands_hz", "misfit") if k in said}
-        for k in {"points", "misfit"} & set(lists):
+        names = ("points", "along", "bands_hz", "misfit")
+        lists = {k: tuple(said[k]) for k in names if k in said}
+        for k in {"points", "along", "misfit"} & set(lists):
             lists[k] = tuple(g if isinstance(g, int) else tuple(g) for g in said[k])
         return cls(**(said | lists))
 
@@ -208,6 +262,13 @@ class Spec:
         """Raises ValueError for what cannot be, whatever the board is."""
         if self.springs not in ("key", "row"):
             raise ValueError(f'springs: "key" or "row", not {self.springs!r}')
+        if len(self.points) != BRIDGES * AXES or len(self.along) not in (0, BRIDGES):
+            raise ValueError(
+                f"the points are said for {BRIDGES * AXES} groups, those along the strings for "
+                f"{BRIDGES}, not for {len(self.points)} and {len(self.along)}"
+            )
+        if not self.along_hz > 0.0:
+            raise ValueError(f"modes that stand still along the strings from {self.along_hz:g} Hz")
         if self.gap_m is not None and not self.gap_m > 0.0:
             raise ValueError(f"bare bridge that counts for {self.gap_m:g} m")
         edges = self.bands_hz
@@ -292,6 +353,7 @@ class BlockBoard:
 
     rate_hz: float
     top_hz: float  # the modes end here; what the whole board has above is in the spring
+    along_hz: float  # from here on they stand still along the strings; 0 without that direction
     places: Places  # where the points stand
     row_weight: np.ndarray  # (rows, P) S: four numbers in each row
     bands: tuple[Band, ...]
@@ -330,6 +392,7 @@ class Draft:
     courses: Courses  # of the modes
     spring_courses: Courses  # of the spring's one step
     top_hz: float
+    along_hz: float
     places: Places
     row_weight: np.ndarray
     bands: tuple[Band, ...]
@@ -361,6 +424,7 @@ class Draft:
         return BlockBoard(
             rate_hz=self.stepped.rate_hz,
             top_hz=self.top_hz,
+            along_hz=self.along_hz,
             places=self.places,
             row_weight=self.row_weight,
             bands=self.bands,
@@ -389,33 +453,74 @@ class Draft:
         )
 
 
+@dataclass(frozen=True)
+class _Carried:
+    """Some of the rows, the points that carry them and nothing else, and what the modes do
+    there."""
+
+    rows: np.ndarray  # (rows, modes) W, the modes' weights at these rows
+    places: Places
+    reads: np.ndarray  # (rows, points) S: four numbers in each row
+    # The modes' weights at the points in coordinates of these in which each counts by what the rows
+    # have of it: S = V R with V'V = 1, and this is V'W. (points, modes)
+    even: np.ndarray
+    from_even: np.ndarray  # (points, points) R^-1, the way back from there
+    to_points: np.ndarray  # (points, rows) what the rows do as what the points do, by least squares
+    lost: float  # the part of the modes' weights that the points cannot follow
+
+    @classmethod
+    def by(
+        cls, W: np.ndarray, first: tuple[np.ndarray, np.ndarray, Places], against: np.ndarray
+    ) -> _Carried:
+        """first: `first_points` for these rows; against: (modes,) what a mode's weights are held
+        against when all modes are fitted together."""
+        X = W / against
+        S, lost = fit_points(X @ X.T, *first[:2])
+        told_apart(S, first[2])
+        R = np.linalg.cholesky(S.T @ S).T
+        back, from_even = np.linalg.solve(R.T, S.T), np.linalg.inv(R)
+        return cls(W, first[2], S, back @ W, from_even, from_even @ back, lost)
+
+    def patterns(self, n: slice, left: np.ndarray, may_lose: np.ndarray) -> np.ndarray:
+        """(points, r) as many of the strongest patterns of `left`, in even coordinates, as leave of
+        it, all in all, no more than these modes n may lose of their weights at the rows."""
+        weighted = left / may_lose[n]
+        values, vectors = np.linalg.eigh(weighted @ weighted.T)
+        room = (self.rows[:, n] ** 2).sum()
+        left_out = np.searchsorted(np.cumsum(np.maximum(values, 0.0)), room, side="right")
+        return vectors[:, ::-1][:, : len(values) - int(left_out)]
+
+
 def make_draft(
     stepped: SteppedBoard, note: np.ndarray, bridge: np.ndarray, arc_m: np.ndarray, spec: Spec
 ) -> Draft:
     """The overview's three steps and the springs, for strings of these keys on these bridges at
-    these places."""
+    these places. stepped: with rows for as many directions as the choices ask for."""
     spec.check()
+    assert len(stepped.weight) == spec.axes * len(note)
     edges = np.array(spec.bands_hz)
     stepped = below(stepped, spec.bands_hz[-1])
+    if spec.along:
+        stepped = still_along(stepped, spec.along_hz)
     if not len(stepped.freq_hz):
         raise ValueError(f"the board has no mode below {edges[-1]:g} Hz")
     # Two modes that nearly meet may stand in the other order once their losses are counted.
     freq = np.maximum.accumulate(stepped.freq_hz)
-    W = stepped.weight
     # 1. The points. Every band counts alike, whatever its size, less what it may lose.
     band = np.searchsorted(edges, freq, side="right") - 1
-    size, may_lose = (
-        np.sqrt(np.bincount(band, (W**2).sum(axis=0), len(edges) - 1)),
-        spec.may_lose(freq),
-    )
-    X = W / (may_lose * size[band])
-    allowed, start, places = first_points(arc_m, bridge, spec.points, spec.gap_m)
-    S, lost = fit_points(X @ X.T, allowed, start)
-    told_apart(S, places)
-    # 2. The modes' weights in orthonormal coordinates of the points' space: S = V R, V'V = 1.
-    R = np.linalg.cholesky(S.T @ S).T
-    back, R_inverse = np.linalg.solve(R.T, S.T), np.linalg.inv(R)
-    X = back @ W
+    may_lose, bounds = spec.may_lose(freq), (0, AXES * len(note), len(stepped.weight))
+    carried = []
+    for (a, b), groups, directions in zip(
+        itertools.pairwise(bounds), (spec.points, spec.along), (range(AXES), (ALONG,)), strict=True
+    ):
+        if not groups:
+            continue
+        W = stepped.weight[a:b]
+        size = np.sqrt(np.bincount(band, (W**2).sum(axis=0), len(edges) - 1))
+        size[size == 0.0] = 1.0  # a band in which nothing moves this way
+        first_ones = first_points(arc_m, bridge, groups, spec.gap_m, tuple(directions))
+        carried.append(_Carried.by(W, first_ones, may_lose * size[band]))
+    # 2. The bands with their patterns.
     c = courses(stepped.modes, stepped.rate_hz)
     missing = np.zeros(len(freq))
     bands = []
@@ -423,31 +528,59 @@ def make_draft(
         first, last = np.searchsorted(freq, [low, high])
         if last > first:
             inner = (*np.arange(low, high * (1.0 - 1e-9), spec.narrow_hz).tolist(), high)
-            bands.append(_band(c, freq, W, X, R_inverse, may_lose, inner, first, last, missing))
+            bands.append(_band(c, freq, carried, may_lose, inner, first, last, missing))
     # 3. The springs.
     draft = Draft(
         stepped=stepped,
         courses=c,
         spring_courses=courses(stepped.spring_step, stepped.rate_hz),
         top_hz=min(float(edges[-1]), MODES_END * stepped.rate_hz),
-        places=places,
-        row_weight=S,
+        along_hz=spec.along_hz if spec.along else 0.0,
+        places=Places(
+            *(
+                np.concatenate([getattr(x.places, name.name) for x in carried])
+                for name in dataclasses.fields(Places)
+            )
+        ),
+        row_weight=scipy.linalg.block_diag(*(x.reads for x in carried)),
         bands=tuple(bands),
         resistance=np.maximum(LEAST_RESISTANCE, SPARE * missing),
         spring_points=np.zeros((0, 0)),
         spring_own=np.zeros((0, 0)),
     )
-    _springs(draft, freq, R_inverse @ back, note, spec.springs)
-    draft.said |= {"points_lose": lost, "missing": missing}
+    _springs(draft, freq, carried, note, spec.springs)
+    draft.said |= {"points_lose": [x.lost for x in carried], "missing": missing}
     return draft
+
+
+def _along_the_bridges(
+    carried: list[_Carried], n: slice, may_lose: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The patterns along the bridges of these modes: (points, r) P and (modes, r) M'."""
+    two, *third = carried
+    # 1. Up and down and across: the strongest.
+    U = two.patterns(n, two.even[:, n], may_lose)
+    point_weight, mode_weight = two.from_even @ U, two.even[:, n].T @ U
+    for x in third:
+        # 2. Along the strings: with the patterns that are there as far as these go, by least
+        #    squares over the modes, and then the strongest of what is left.
+        goes = np.linalg.lstsq(mode_weight / may_lose[n, None], (x.even[:, n] / may_lose[n]).T)[0].T
+        left = x.even[:, n] - goes @ mode_weight.T
+        U = x.patterns(n, left, may_lose)
+        point_weight = np.block(
+            [
+                [point_weight, np.zeros((len(point_weight), U.shape[1]))],
+                [x.from_even @ goes, x.from_even @ U],
+            ]
+        )
+        mode_weight = np.hstack([mode_weight, left.T @ U])
+    return point_weight, mode_weight
 
 
 def _band(
     c: Courses,
     freq: np.ndarray,
-    W: np.ndarray,
-    X: np.ndarray,
-    R_inverse: np.ndarray,
+    carried: list[_Carried],
     may_lose: np.ndarray,
     inner_hz: tuple[float, ...],
     first: int,
@@ -457,14 +590,8 @@ def _band(
     """The band of the modes first to last - 1, whose narrow bands have these edges; writes into
     `missing` what each mode misses of resistance."""
     n = slice(first, last)
-    # 1. Along the bridges: as many of the strongest patterns as leave, all in all, no more than
-    #    the misfit allows of the modes' weights.
-    weighted = X[:, n] / may_lose[n]
-    values, vectors = np.linalg.eigh(weighted @ weighted.T)
-    room = (W[:, n] ** 2).sum()
-    left_out = np.searchsorted(np.cumsum(np.maximum(values, 0.0)), room, side="right")
-    U = vectors[:, ::-1][:, : len(values) - int(left_out)]
-    point_weight, mode_weight = R_inverse @ U, X[:, n].T @ U
+    # 1. Along the bridges.
+    point_weight, mode_weight = _along_the_bridges(carried, n, may_lose)
     # 2. In time: the band's patterns, each mode's courses counted by their shape and not by their
     #    size.
     mine = c.take(n)
@@ -510,52 +637,88 @@ def _band(
 
 
 def _springs(
-    draft: Draft, freq: np.ndarray, to_points: np.ndarray, note: np.ndarray, kind: str
+    draft: Draft, freq: np.ndarray, carried: list[_Carried], note: np.ndarray, kind: str
 ) -> None:
     """The spring at the points and the strings' own (the overview, "What the points cannot
-    carry"), into the draft. to_points: (P, rows), what the rows do as what the points do, by least
-    squares."""
-    S, W = draft.row_weight, draft.stepped.weight
-    of_spring = draft.stepped.spring_weights
-    high = freq > OWN_FROM_HZ
-    turn2 = draft.stepped.modes.turn_per_s[high] ** 2
+    carry"), into the draft: for the first two directions together, and for the third by itself."""
+    weights, of_spring = draft.weights(), draft.stepped.spring_weights
+    modes_turn2 = draft.stepped.modes.turn_per_s**2
     spring_turn2 = draft.stepped.spring_step.turn_per_s[0] ** 2
-    made = S @ draft.weights()[:, high]
-    L = mirrored(to_points @ of_spring @ to_points.T)
+    found, leave, row, point = [], [], 0, 0
+    for x, lend_from_hz in zip(carried, (OWN_FROM_HZ, ALONG_FROM_HZ), strict=False):
+        rows, points = (slice(a, a + n) for a, n in zip((row, point), x.reads.shape, strict=True))
+        row, point = rows.stop, points.stop
+        high = freq > lend_from_hz
+        L, own, left = _spring(
+            x,
+            of_spring[rows, rows],
+            weights[points][:, high],
+            high,
+            modes_turn2[high],
+            spring_turn2,
+            groups_of_rows(note, len(x.rows) // len(note)),
+            kind,
+        )
+        found.append((L, own))
+        leave += left
+    draft.spring_points, draft.spring_own = (
+        scipy.linalg.block_diag(*matrices) for matrices in zip(*found, strict=True)
+    )
+    if leave:
+        draft.said["springs_leave"] = leave
+
+
+def _spring(
+    x: _Carried,
+    of_spring: np.ndarray,
+    at_points: np.ndarray,
+    high: np.ndarray,
+    turn2: np.ndarray,
+    spring_turn2: float,
+    groups: list[np.ndarray],
+    kind: str,
+) -> tuple[np.ndarray, np.ndarray, list[float]]:
+    """L and D for these rows and their points; and what they leave of M, the root of the mean
+    square within the keys and between them, where every row counts by its own size.
+
+    of_spring: the board's spring between the rows; at_points: what the points have of the modes
+    `high`, those that lend what is missing of them; turn2, spring_turn2: their Omega^2 and that of
+    the spring's step; groups: the rows of every key in one direction."""
+    S, W = x.reads, x.rows
+    made = S @ at_points
+    L = mirrored(x.to_points @ of_spring @ x.to_points.T)
     if kind == "row":
         # Each row gets back what it misses itself: one more mode of the spring's step for it.
         give = ((W[:, high] ** 2 - made**2) / turn2).sum(axis=1)
         give += (np.diag(of_spring) - np.einsum("ij,jk,ik->i", S, L, S)) / spring_turn2
-        own = np.diag(np.maximum(give, 0.0) * spring_turn2)
-    else:
-        M = (W[:, high] / turn2) @ W[:, high].T - (made / turn2) @ made.T
-        M = M * spring_turn2 + of_spring
-        # Every row counts by its own size: the light strings of the treble beside the bass.
-        size = np.sqrt(np.maximum(np.diag(M), 1e-3 * np.diag(M).max()))
-        M, A = M / np.outer(size, size), S / size[:, None]
-        back = np.linalg.pinv(A)
-        keys = [np.ix_(g, g) for g in groups_of_rows(note)]
-        own = np.zeros_like(M)
-        for _ in range(SPRING_TURNS):
-            rest = M - A @ L @ A.T
-            for g in keys:
-                own[g] = not_negative(rest[g])
-            L = not_negative(back @ (M - own) @ back.T)
+        return L, np.diag(np.maximum(give, 0.0) * spring_turn2), []
+    M = (W[:, high] / turn2) @ W[:, high].T - (made / turn2) @ made.T
+    M = M * spring_turn2 + of_spring
+    # Every row counts by its own size: the light strings of the treble beside the bass.
+    size = np.sqrt(np.maximum(np.diag(M), 1e-3 * np.diag(M).max()))
+    M, A = M / np.outer(size, size), S / size[:, None]
+    back = np.linalg.pinv(A)
+    keys = [np.ix_(g, g) for g in groups]
+    own = np.zeros_like(M)
+    for _ in range(SPRING_TURNS):
         rest = M - A @ L @ A.T
         for g in keys:
             own[g] = not_negative(rest[g])
-        inside = own != 0.0
-        left = (rest - own) ** 2
-        draft.said["springs_leave"] = [float(np.sqrt(left[q].mean())) for q in (inside, ~inside)]
-        own *= np.outer(size, size)
-    draft.spring_points, draft.spring_own = L, own
+        L = not_negative(back @ (M - own) @ back.T)
+    rest = M - A @ L @ A.T
+    for g in keys:
+        own[g] = not_negative(rest[g])
+    inside = own != 0.0
+    left = (rest - own) ** 2
+    leave = [float(np.sqrt(left[q].mean())) for q in (inside, ~inside)]
+    return L, own * np.outer(size, size), leave
 
 
-def groups_of_rows(note: np.ndarray) -> list[np.ndarray]:
+def groups_of_rows(note: np.ndarray, axes: int) -> list[np.ndarray]:
     """The rows of every key in one direction: first those up and down, key by key from the bass,
-    then those across."""
+    then those across, and so on for as many directions as there are."""
     return [
         np.flatnonzero(note == key) + axis * len(note)
-        for axis in range(AXES)
+        for axis in range(axes)
         for key in np.unique(note)
     ]

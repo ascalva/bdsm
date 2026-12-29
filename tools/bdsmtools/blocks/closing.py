@@ -99,7 +99,7 @@ def through_own_springs(board: BlockBoard, note: np.ndarray, z: np.ndarray) -> n
     * z behind the strings' own springs. note: the key of every string."""
     S, own, lags = board.row_weight, board.spring_own, board.spring.lags
     s = np.zeros((K, S.shape[1], S.shape[1]))
-    for rows in groups_of_rows(note):
+    for rows in groups_of_rows(note, len(S) // len(note)):
         n = len(rows)
         give = own[np.ix_(rows, rows)]
         loop = np.zeros((K, n, n))  # z * y

@@ -12,8 +12,8 @@
 """Makes the table with which the engine can play a full soundboard live.
 
     uv run python -m bdsmtools.blocks.make WHOLE.bdsmt [--fs 48000] [--springs key]
-        [--points 16,20,66,74] [--gap 0.03] [--band 1800] [--narrow 300] [--top 16200]
-        [--settings SETTINGS.json] [--scene SCENE.json] [--processes 1] [--unchecked]
+        [--points 16,20,66,74] [--along 10,14] [--gap 0.03] [--band 1800] [--narrow 300]
+        [--top 16200] [--settings SETTINGS.json] [--scene SCENE.json] [--processes 1] [--unchecked]
 
 It works two minutes on the numbers and two on the limits, proves every mode, which takes a quarter
 of an hour on one core (`--processes` spreads this over several), and looks for half as long at the
@@ -32,7 +32,11 @@ What the work of playing depends on is chosen here, and the limits and the proof
 whatever was chosen:
 
 - `--points`: those of the bass bridge up and down, across, of the treble bridge up and down,
-  across. Together they must be a multiple of 8.
+  across.
+- `--along`: for a table with rows along the strings too, by which the piano's strings hold their
+  bridges and pull when they are struck hard (design.py, "Along the strings"): the points for this
+  of the bass bridge and of the treble bridge. The whole table must have such rows. All points
+  together must be a multiple of 8.
 - `--gap`: what a stretch of bridge without strings counts for at most when these points are spread
   [m]. Without it, for as much as it is long. A concert grand wants it, whose keys stand up to 88 mm
   apart at the low end of the long bridge (points.py).
@@ -61,7 +65,6 @@ import numpy as np
 from bdsmtools.blocks import check
 from bdsmtools.blocks.design import BlockBoard, Spec, even_bands, make_draft
 from bdsmtools.blocks.felts import look
-from bdsmtools.blocks.points import how_many
 from bdsmtools.blocks.proof import Proof, prove
 from bdsmtools.blocks.stepped import SteppedBoard, stepped_board
 from bdsmtools.blocks.strings import String, answers_of, piano_of, strings_of
@@ -97,13 +100,14 @@ class Made:
         return (
             f"{b.modes} modes up to {b.top_hz:g} Hz at {b.rate_hz:g} Hz on "
             f"{b.row_weight.shape[1]} points; patterns by band: {patterns}\n"
-            f"the points lose {100.0 * s['points_lose']:.2g}% of the modes' weights"
+            f"the points lose {' and '.join(f'{100.0 * x:.2g}%' for x in s['points_lose'])} "
+            f"of the modes' weights"
         )
 
 
 def _points_suit(spec: Spec) -> None:
     """Raises ValueError for a number of points that the engine cannot take."""
-    points = how_many(spec.points)
+    points = spec.all_points
     if points % LANES or points > MOST_POINTS:
         raise ValueError(
             f"{points} points: the engine takes a multiple of {LANES}, {MOST_POINTS} at most"
@@ -127,10 +131,10 @@ def make(
     spec = spec or Spec()
     _points_suit(spec)
     note, bridge, arc_m = (whole[f"string.{x}"] for x in ("note", "bridge", "arc_m"))
-    draft = make_draft(stepped_board(whole, rate_hz), note, bridge, arc_m, spec)
+    draft = make_draft(stepped_board(whole, rate_hz, spec.axes), note, bridge, arc_m, spec)
     board = draft.finish()
     piano = piano or piano_of(None, rate_hz)
-    strings = strings_of(piano, note, whole["string.unison"], rate_hz)
+    strings = strings_of(piano, note, whole["string.unison"], rate_hz, spec.axes)
     recipe = recipe_of(whole, rate_hz, spec, strings, checked)
     table = to_table(board, draft.stepped, whole, recipe)
     return Made(table, board, draft.stepped, strings, answers_of(strings), draft.said)
@@ -151,11 +155,25 @@ def _points(text: str) -> tuple[int, ...]:
     return out
 
 
+def _along(text: str) -> tuple[int, ...]:
+    """The two numbers of --along."""
+    out = tuple(int(x) for x in text.split(","))
+    if len(out) != 2:
+        raise argparse.ArgumentTypeError("two numbers, as in 10,14")
+    return out
+
+
 def _spec(a: argparse.Namespace) -> Spec:
     """What the options choose: first what the file says, then the options that were given. Raises
     ValueError for what cannot be, before anything is worked out."""
     said = json.loads(a.settings.read_text()) if a.settings else {}
-    given = {"points": a.points, "gap_m": a.gap, "springs": a.springs, "narrow_hz": a.narrow}
+    given = {
+        "points": a.points,
+        "along": a.along,
+        "gap_m": a.gap,
+        "springs": a.springs,
+        "narrow_hz": a.narrow,
+    }
     if a.band is not None or a.top is not None:
         if "bands_hz" in said:
             raise ValueError(f"--band and --top make even bands, but {a.settings} has its own")
@@ -176,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fs", type=float, default=48000.0, help="the sample rate [Hz]")
     ap.add_argument("--springs", choices=("key", "row"), help="see overview")
     ap.add_argument("--points", type=_points, help="see overview")
+    ap.add_argument("--along", type=_along, help="points along the strings, see overview")
     ap.add_argument("--gap", type=float, help="what bare bridge counts for at most [m]")
     ap.add_argument("--band", type=float, help="how wide a band is [Hz]")
     ap.add_argument("--narrow", type=float, help="how wide a narrow band is [Hz]")
@@ -196,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as why:  # a broken settings file is a ValueError
         ap.error(str(why))
     whole, piano, checked = mode_table.read(a.whole), piano_of(a.scene, a.fs), not a.unchecked
-    strings = strings_of(piano, whole["string.note"], whole["string.unison"], a.fs)
+    strings = strings_of(piano, whole["string.note"], whole["string.unison"], a.fs, spec.axes)
     recipe = recipe_of(whole, a.fs, spec, strings, checked)
     path = path_beside(a.whole, recipe)
     if not a.again and is_there(path, recipe):
