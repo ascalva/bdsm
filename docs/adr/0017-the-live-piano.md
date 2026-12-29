@@ -290,6 +290,9 @@ that pays depends on the number of motions, because the tables grow with its squ
   found that smaller groups do not stay on a core cluster each.
 - **The full board, offline.** In blocks of 16 a render takes less than half the time on one core. It still does not
   run live (ADR-0012, 7.3). The fast kernels that ADR-0004 planned for it give way to products of matrices.
+  **Amended 2026-12-28 by ADR-0021:** in blocks of 32, with its answers and the strings' solved beforehand, it does
+  run live. It falls asleep two minutes after its last sound (section 6, line 8), and not while the host's transport
+  runs.
 
 ## 5. What everything costs
 

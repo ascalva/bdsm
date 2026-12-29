@@ -10,7 +10,8 @@
 //            kAlign (64 bytes), or to alignof(T) or what the caller asks for where that is more (at most
 //            kMaxAlign, the 128-byte sharing granule), and its objects are value-initialized; a request that
 //            does not fit, or whose byte count overflows, returns an empty span, sets failed() and
-//            consumes nothing; no object is ever destroyed, and nothing is freed one by one.
+//            consumes nothing; no object is ever destroyed, and nothing is freed one by one; a heap block
+//            that somebody keeps in place is given back before it is freed.
 // ENFORCED:  static: alloc's static_asserts (T trivially destructible; alignof(T) <= kMaxAlign);
 //            test: test_rt.cpp's "arena hands out zeroed, aligned blocks and reports overflow",
 //            "static arena works without the heap", "arena refuses a request whose byte count
@@ -18,13 +19,14 @@
 //            granules of its own", "both arenas' storage is 128-aligned, so a granule block's padding
 //            depends on the blocks before it", "a required_bytes summed from bytes_for is exact with
 //            granule-aligned blocks", "the arena refuses a granule-aligned request that does not
-//            fit, or whose byte count overflows" and "a sub-arena carves inside its block, exactly
-//            as the arenas do"; the components' own exactness checks, such as test_modal_bank.cpp's
+//            fit, or whose byte count overflows", "a sub-arena carves inside its block, exactly
+//            as the arenas do" and "kept memory: a heap arena's block is given back before it is freed";
+//            the components' own exactness checks, such as test_modal_bank.cpp's
 //            "ModalBank::required_bytes is exactly what init uses".
 // SEE:       DESIGN.md "Rules" (all memory from an arena sized when the plan compiles); ADR-0003 5.2
 //            (the 128-byte granule: why the protocol's words need it) and 5.8 (memory touched at
 //            prepare()); config.hpp (kCacheLine, kSharingGranule); job.hpp (the largest user of the
-//            128-byte path).
+//            128-byte path); memory_keeper.hpp (who keeps a heap block in place).
 //
 // Bump arena: all audio-path memory is carved from one block sized when a plan
 // is built. Allocation never throws; on overflow it returns an empty span and
@@ -58,7 +60,8 @@
 //
 // Why every object is value-initialized. The components start from a defined state (zero for the
 // plain types they carve), and the pages are written now, at plan time, so no first-touch page fault
-// lands in an audio block later (ADR-0003 5.8).
+// lands in an audio block later (ADR-0003 5.8). Pages that nobody reads for a while the system may take away
+// again; a HeapArena may therefore be put into the hands of whoever keeps it in place (keep()).
 //
 // Not here: who sizes the arena (each component's required_bytes); the plan swap that replaces one
 // (DESIGN.md's Tier C).
@@ -70,6 +73,7 @@
 #include <type_traits>
 
 #include "bdsm/config.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 
 namespace bdsm {
 
@@ -249,14 +253,21 @@ class HeapArena final : public Arena {
   /// Not copyable: the block has one owner.
   HeapArena(const HeapArena&) = delete;
   HeapArena& operator=(const HeapArena&) = delete;
-  /// Frees the block with the alignment it was allocated with.
+  /// Whoever keeps the block gets it back; then it is freed with the alignment it was allocated with.
   ~HeapArena() {
+    kept_.let_go();
     if (block_ != nullptr) ::operator delete(block_, std::align_val_t{kMaxAlign});
   }
+
+  /// `keeper` keeps the whole block in place while nobody reads it (memory_keeper.hpp), from now on until
+  /// another one is named or the arena goes; null: nobody does. False if nobody does now, which changes
+  /// nothing for those whose memory it is. Any time at which the audio thread is not in this memory.
+  bool keep(rt::MemoryKeeper* keeper) noexcept { return kept_.keep(keeper, block_, bytes_); }
 
  private:
   void* block_ = nullptr;  ///< the heap block (null: none)
   std::size_t bytes_ = 0;  ///< its size in bytes (0: none)
+  rt::KeptMemory kept_;    ///< and whose hands it is in
 };
 #endif
 

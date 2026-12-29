@@ -238,6 +238,7 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   least as accurate as what it replaces (2.1, your condition of 2026-12-07). **Amended
   2026-12-23:** one exception, made for live playing: ADR-0012's live board, which you
   approved as an approximation of the full board.
+  **Amended 2026-12-28:** a second one is ADR-0021's form of the full board for live playing.
 - **Offline what does not change, live what reacts, performance always** (your decisions of
   2026-12-06, PROGRESS.md open question 22). Tables that do not change while playing are
   computed offline; everything that reacts to the player runs live, the body's coupling at
@@ -580,6 +581,10 @@ their kind. Level-0 work needs no gate: it changes no bit.
   board: a reduced-order form of the full board, made for live playing, offline only when asked
   for by name, and never a test's reference. Its look-ahead is not a lag: every force acts in its
   own sample.
+  **Amended 2026-12-28:** and ADR-0021's form of the full board, made for live playing, offline
+  only when asked for by name, never a test's reference. Its blocks are not a lag: every force
+  that acts does so in its own sample. Left out is a small part of what strings under felts
+  answer (ADR-0021, 2.5).
 
 **Amended 2026-12-23 by ADR-0017 (your answers to its questions 1 and 2; not built yet).** Blocks
 of 16 samples for the strings and the simplified board are a Level 1 change of the step. They
@@ -1775,6 +1780,10 @@ in blocks too. Each row's speed is carried through the block with its rounding b
 no drift builds up. And the cost counted here left out the way to memory, which is where the time
 goes.
 
+**Amended 2026-12-28 by ADR-0021 (your answer to its question 1; built on a branch).** The full
+board played live solves strings and board once for 32 samples, by a solution made beforehand and
+without a lag.
+
 ---
 
 ## 5. Threading model
@@ -2208,6 +2217,15 @@ path without claims is needed. P4's half falls away with S2 (ADR-0017).
   **Amended 2026-12-23:** the caps hold per group: the live board (ADR-0012) has two, each on a
   core cluster of its own. With three threads for the board one core of the chip stays free; with
   four, which today's plate and ADR-0007's four microphones need, none.
+  **Amended 2026-12-28:** ADR-0021's piano has one group of up to six threads over both
+  clusters; two fast cores stay free. It needs five of them at least, so its light blocks do not
+  go to the audio thread alone. It stays awake while the host's transport runs and for two
+  minutes after its last sound.
+  **Built 2026-12-28:** the instrument says both numbers itself. `Engine::threads_best()`: under
+  Auto the plan goes on into the next cluster for it, as far as the cores go that the host leaves.
+  `Engine::threads_needed()`: neither the stall detector nor the adaptive cap lowers its count
+  below that; the rules that look after the machine still do. That piano will answer six and five
+  when the plug-in offers it. The others answer as before.
 - **More than one cluster** only where a quiet machine shows that a larger scene, or a
   schedule with fewer synchronizations, gains from it (M-series Max and Ultra chips have more
   clusters). Not in M3's defaults. **Amended 2026-12-23:** the live board is such a scene (ADR-0012
@@ -2354,6 +2372,8 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   scene runs while the work goes on, not where it stops: the live parts are built for real
   time. **Amended 2026-12-23:** the live board of ADR-0012 is your exception, beside the full model
   and not instead of it. An offline bounce gives a live run's bits when it is set to "as played".
+  **Amended 2026-12-28:** beside it, since ADR-0021, the full board in blocks. A bounce "as
+  played" goes by its live rule.
 - **The plugin's offline bounces** (`isNonRealtime()`) use the spin-then-park policy with
   non-real-time workers (5.6); workers park every block (5.3), and the output is identical to
   a real-time render.
@@ -2417,6 +2437,18 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   platform, so no first-touch page fault, a kernel entry like any other, lands in a block;
   tests count page faults per thread window (`task_events_info.faults` on macOS, `getrusage`
   on Linux).
+- **Built 2026-12-28 (ADR-0021, section 9):** memory that has been touched may go again. When
+  macOS is short of memory it takes away pages that nobody has read for 16 to 30 s, such as those
+  of a string that rests, and the next blow on that key waits for them. So while a host plays live
+  an ordinary thread of the plug-in's reads one byte of each of these pages every four seconds
+  (`pools/page_rounds.hpp`), and none of them counts as unused. The core only says which memory it
+  is (`rt/memory_keeper.hpp`); the plug-in's own code and constants, read at the prepare as before,
+  are in the round too. One round over the 205 MB of the piano on the small live board takes
+  0.5 ms, and its blocks take no longer than without. A page that goes all the same is fetched by
+  that thread. *Wiring the memory* (`mlock`) would be a promise where this is a habit. It was built
+  first and given up: on the M2 Pro the piano's blocks then took up to 61.8 % of the buffer's time
+  in the median instead of 58, for a reason that we do not know, and macOS on Apple silicon wires
+  no code (`mlock` answers "Operation not permitted").
 - Ways around the exception: workers that spin between blocks (demoted after about 1 s, 3.7:
   rejected); self-timed workers (no system call on the audio thread, but 15-73% of blocks
   missed with 25% callback jitter: rejected as the default); a sentinel, one self-timed worker
@@ -2875,7 +2907,8 @@ are targets for the optimization work, which is never deferred; they are never a
 simplify the model. A scenario that misses them renders offline (5.7) until that work makes
 it fit, and the live, reactive parts are built to meet them. A8 reports every scenario in the
 form above, the ones that do not fit yet included, with what they miss by. **Amended 2026-12-23:**
-the live board of ADR-0012 is your exception, beside the full model and not instead of it.
+the live board of ADR-0012 is your exception, beside the full model and not instead of it. **Amended
+2026-12-28:** and so is ADR-0021's form of the full board.
 
 ---
 
@@ -2945,7 +2978,8 @@ rows at 4 participants the 8-key ff chord's contact samples need 126-146% of the
 L0 and 104-127% with A or B (section 10). A scene that does not fit in real time yet renders
 offline in bdsmrender with the same bits while that work continues (5.7), in M3 and after it,
 until the scene fits. Nothing in the model is simplified to fit. **Amended 2026-12-23:** the live
-board of ADR-0012 is your exception, beside the full model and not instead of it.
+board of ADR-0012 is your exception, beside the full model and not instead of it. **Amended
+2026-12-28:** and so is ADR-0021's form of the full board.
 
 ### 9.2 What changes in A4-A9
 
@@ -3294,7 +3328,7 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
 | Self-timed workers as the default | 15-73% of blocks missed with 25% callback jitter; kept as an option for hosts with a regular cadence | `threads/` |
 | Mach semaphores for parking | One `semaphore_signal` per parked worker breaks "one call per block"; the C++ atomic wait costs the same as `os_sync` with one call | `host/data/summary_all.txt` |
 | Task parallelism only, the cluster single-threaded | At most about 0.9 µs gained (the output path), about 4% | `profile/` |
-| 5-8 threads across both clusters by default | Slower than 4 on this scene (cross-cluster synchronization about 3×). Amended 2026-12-23: rejected for the strings' step; ADR-0012's board group meets the strings twice a sample instead of three times | `threads/`, `math/` |
+| 5-8 threads across both clusters by default | Slower than 4 on this scene (cross-cluster synchronization about 3×). Amended 2026-12-23: rejected for the strings' step; ADR-0012's board group meets the strings twice a sample instead of three times. Amended 2026-12-28: and for ADR-0021's piano, whose six threads meet a few times in 32 samples | `threads/`, `math/` |
 | A static gang without the elastic rule | Collapses when a participant is descheduled; deadlocks under a host pool that serializes | `host/` |
 | Partition by key with two-level row sums | Level 1, and rows balance to 1.03 up to 12 participants | `profile/` |
 | A third-party SIMD library | Unfused multiply-add on some targets, or not available on Apple libc++ or arm64 | 6.2 |

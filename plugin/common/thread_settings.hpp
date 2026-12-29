@@ -9,7 +9,7 @@
 //            text that is not a setting changes nothing but the complaint; a plan never has fewer than one
 //            participant, nor more than kMostThreads.
 // ENFORCED:  test: test_worker_pool.cpp's "thread settings" cases (every text form, the order of the sources,
-//            and plan_for over preferences, modes and machines).
+//            and plan_for over preferences, modes, machines and what an instrument asks for).
 // SEE:       ADR-0003 5.5 (how many threads, and where) and 5.6 (the scheduling-class rule);
 //            docs/PROGRESS.md, open question 30, its Q5 (the preference and the test mode, as decided) and
 //            P6.5's entry (when the preference is read);
@@ -37,9 +37,12 @@
 //
 // What a preference means here (plan_for). "auto" stops at the cores of one performance cluster, since
 // threads that share a cache hand work over fastest, and leaves one performance core to the host: 4 on an M2
-// Pro. A count may cross clusters, but leaves that core too: 8 asked for gives 7 there, which the log and the
-// report say. Each is a ceiling that the pool's safety rules may lower for a while (participation.hpp). With
-// one participant there is nobody to share with, so there is no pool then.
+// Pro. An instrument may say that it goes best with more than one cluster has (Engine::threads_best()), as
+// the piano on the full soundboard does with six (ADR-0021): "auto" then goes on into the next cluster, as
+// far as the cores go that the host leaves. A count may cross clusters, but leaves that core too: 8 asked for
+// gives 7 there, which the log and the report say. Each is a ceiling that the pool's safety rules may lower
+// for a while (participation.hpp). With one participant there is nobody to share with, so there is no pool
+// then.
 //
 // The second group. An instrument may have work that is done ahead of the samples, by a group of threads of
 // its own on other cores (engine.hpp): the piano on the live soundboard has it, and works best with three
@@ -252,9 +255,10 @@ struct PoolPlan {
 };
 
 /// The plan for `settings` on `machine`, for a host that renders `offline` or plays live, and for an
-/// instrument that has work for `ahead` workers of a second group.
+/// instrument that has work for `ahead` workers of a second group and goes best with `best` participants (0:
+/// with one cluster's).
 [[nodiscard]] constexpr PoolPlan plan_for(const ThreadSettings& settings, const pools::Topology& machine,
-                                          bool offline, int ahead = 0) noexcept {
+                                          bool offline, int ahead = 0, int best = 0) noexcept {
   PoolPlan plan;
   if (settings.test.mode != TestPool::Mode::none) {
     plan.pool = settings.test.mode == TestPool::Mode::offline ? PoolKind::offline : PoolKind::realtime;
@@ -272,7 +276,7 @@ struct PoolPlan {
     case ThreadPreference::Mode::off:
       break;
     case ThreadPreference::Mode::automatic:
-      wanted = std::min(spare, machine.cluster_cores);
+      wanted = std::min(spare, std::max(machine.cluster_cores, best));
       break;
     case ThreadPreference::Mode::count:
       wanted = std::min(spare, settings.threads.count);
