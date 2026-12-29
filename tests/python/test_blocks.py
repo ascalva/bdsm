@@ -1,8 +1,8 @@
 # -- Tests / Blocks: the full soundboard in blocks of 32 samples -----------------------------------
 # OBJECT:    tests of the package bdsmtools.blocks: the board as the engine steps it, with and
 #            without its highest modes, a mode's courses, the points, the numbers that are played,
-#            the loop, the strings and their felts, what grows under these, the file, the limits,
-#            the proof of energy and the commands.
+#            the direction along the strings, the loop, the strings and their felts, what grows
+#            under these, the file, the limits, the proof of energy and the commands.
 # INVARIANT: every check goes against something worked out in another way: the core, one mode or a
 #            whole board stepped sample by sample, double precision against 60 digits, a tone that
 #            is played against the formula for it.
@@ -56,10 +56,28 @@ from bdsmtools.blocks.design import (
     make_draft,
 )
 from bdsmtools.blocks.play import Player, ears_of
-from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board, steps
-from bdsmtools.blocks.strings import String, Walk, piano_of, string_of, strings_of
+from bdsmtools.blocks.stepped import (
+    SteppedBoard,
+    Steps,
+    below,
+    stepped_board,
+    steps,
+    still_along,
+)
+from bdsmtools.blocks.strings import (
+    ALONG_ENDS_M_N,
+    ALONG_STEEL,
+    ALONG_WINDING,
+    EACH_TO_NOTE,
+    String,
+    Walk,
+    along_itself,
+    piano_of,
+    string_of,
+    strings_of,
+)
 from bdsmtools.fem import mode_table
-from bdsmtools.fem.live_board import LOWEST_NOTE
+from bdsmtools.fem.live_board import AXES, LOWEST_NOTE
 from bdsmtools.fem.mode_table import ModeTable
 
 FS = 48000.0
@@ -75,11 +93,13 @@ OTHER = Spec(
     narrow_hz=400.0,
     misfit=((0.0, 0.0004), (3000.0, 0.005), (10000.0, 0.03)),
 )
+# And with points for the motion along the strings, behind the usual ones.
+THREE = dataclasses.replace(SPEC, along=(4, 12))
 
 
-def small_board(every_hz: float = 150.0) -> ModeTable:
-    """Eleven keys on a board with modes up to 21.7 kHz."""
-    return made_up_board(21700.0, every_hz, NOTES)
+def small_board(every_hz: float = 150.0, along: bool = False) -> ModeTable:
+    """Eleven keys on a board with modes up to 21.7 kHz; along: with rows along the strings."""
+    return made_up_board(21700.0, every_hz, NOTES, along)
 
 
 @pytest.fixture(scope="module")
@@ -98,6 +118,28 @@ def made(whole: ModeTable) -> make.Made:
 def other(whole: ModeTable) -> make.Made:
     """What is made of it by the other choices."""
     return make.make(whole, FS, OTHER)
+
+
+@pytest.fixture(scope="module")
+def whole_along() -> ModeTable:
+    """The small board with rows along the strings, each of which gives way a little more by itself,
+    so that no direction of the spring is refused, as on a board that was computed."""
+    whole = small_board(along=True)
+    give = whole["port.compliance"]
+    whole.arrays["port.compliance"] = give + 0.01 * np.diag(give).max() * np.eye(len(give))
+    return whole
+
+
+@pytest.fixture(scope="module")
+def three(whole_along: ModeTable) -> make.Made:
+    """What is made of it with points for all three directions."""
+    return make.make(whole_along, FS, THREE)
+
+
+def strings_along(whole: ModeTable) -> list[String]:
+    """The default piano's strings along themselves, one for each string of the table."""
+    note, unison = whole["string.note"], whole["string.unison"]
+    return strings_of(piano_of(None, FS), note, unison, FS, AXES + 1)[AXES * len(note) :]
 
 
 # ==================================================================================================
@@ -408,6 +450,32 @@ def test_bare_bridge_counts_for_no_more_than_it_is_said_to() -> None:
     np.testing.assert_array_equal(stay.arc_m[:9], given[0])
 
 
+def test_points_may_stand_closer_at_the_low_end() -> None:
+    """With `widen` the distances between the points of a bridge grow by the same factor from one to
+    the next, until the last is so many times the first; and each string reads the points as if
+    these places had been given. Where bare bridge counts for less, all this holds on the bridge
+    that is left."""
+    one, dense = np.zeros(20, dtype=np.uint8), 0.02 * np.arange(20)
+    allowed, weight, places = points.first_points(dense, one, (9, 12), widen=2.5)
+    for stand in (places.arc_m[:9], places.arc_m[9:]):
+        apart = np.diff(stand)
+        assert stand[0] == 0.0 and stand[-1] == pytest.approx(dense[-1], rel=1e-12)
+        assert apart[-1] == pytest.approx(2.5 * apart[0], rel=1e-9)
+        np.testing.assert_allclose(apart[1:] / apart[:-1], 2.5 ** (1.0 / (len(apart) - 1)))
+    given = tuple(tuple(x.tolist()) for x in np.split(places.arc_m, [9]))
+    given = points.first_points(dense, one, given)
+    np.testing.assert_array_equal(allowed, given[0])
+    np.testing.assert_allclose(weight, given[1], atol=1e-12)
+    wide = dense + 0.18 * (np.arange(20) >= 10)
+    which, same, there = points.first_points(wide, one, (9, 12), gap_m=0.02, widen=2.5)
+    np.testing.assert_array_equal(which, allowed)
+    np.testing.assert_allclose(same, weight, atol=1e-12)
+    before = places.arc_m < dense[9]
+    np.testing.assert_allclose(there.arc_m[before], places.arc_m[before], atol=1e-12)
+    behind = places.arc_m > dense[10]
+    np.testing.assert_allclose(there.arc_m[behind], places.arc_m[behind] + 0.18, atol=1e-12)
+
+
 def test_points_that_no_string_tells_apart_are_refused() -> None:
     """Four keys of three strings each, 88 mm from key to key as at the low end of the concert
     grand's long bridge, and eight more that stand close, under waves of every length down to 60 mm.
@@ -513,6 +581,16 @@ def test_choices_that_cannot_be(whole: ModeTable) -> None:
     for shares, why in ((((0.0, 1.0),), "between 0 and 1"), (((300.0, 0.1),), "from 0 Hz on")):
         with pytest.raises(ValueError, match=why):
             make.make(whole, FS, dataclasses.replace(SPEC, misfit=shares))
+    for along, why in (
+        ({"along": (16,)}, "those along the strings for 2, not for 4 and 1"),
+        ({"along": (4, 12), "along_hz": 0.0}, "from 0 Hz"),
+        ({"along": (4, 12), "along_widen": 0.0}, "grow 0 times"),
+        ({"along": (4, 12), "along_widen": math.inf}, "grow inf times"),
+        ({"along": (4, 12)}, "nothing of the board's motion along"),  # this whole table does not
+        ({"along": (4, 13)}, "49 points: the engine takes a multiple of 8"),
+    ):
+        with pytest.raises(ValueError, match=why):
+            make.make(whole, FS, dataclasses.replace(SPEC, **along))
     even = np.linspace(0.07, 0.84, 12)
     crowded = np.append(np.linspace(0.0, 0.05, 8), even[-4:])
     for places, why in (
@@ -567,11 +645,116 @@ def test_springs_of_rows_or_of_keys(whole: ModeTable, made: make.Made) -> None:
     np.testing.assert_array_equal(by_row, np.diag(np.diag(by_row)))
     by_key = made.board.spring_own
     inside = np.zeros(by_key.shape, dtype=bool)
-    for g in groups_of_rows(whole["string.note"]):
+    for g in groups_of_rows(whole["string.note"], AXES):
         inside[np.ix_(g, g)] = True
     assert (by_key[~inside] == 0.0).all() and np.count_nonzero(by_key) > len(by_key)
     with pytest.raises(ValueError, match="springs"):
         make_draft(s, *strings, dataclasses.replace(SPEC, springs="none"))
+
+
+# ==================================================================================================
+# The direction along the strings
+# ==================================================================================================
+
+
+def test_high_modes_stand_still_along_the_strings(whole_along: ModeTable) -> None:
+    """From 9 kHz on. Far below that nobody notices, neither a row nor a microphone: what these
+    modes give there is in the spring and is heard by the rows. Up and down and across nothing
+    changes."""
+    s = stepped_board(whole_along, FS, AXES + 1)
+    cut = still_along(s, 9000.0)
+    strings = len(whole_along["string.note"])
+    first, rows = AXES * strings, np.arange(len(s.weight))
+    high = s.freq_hz >= 9000.0
+    assert high.any() and (cut.weight[first:, high] == 0.0).all()
+    np.testing.assert_array_equal(cut.weight[first:, ~high], s.weight[first:, ~high])
+    np.testing.assert_array_equal(cut.weight[:first], s.weight[:first])
+    np.testing.assert_array_equal(cut.spring[:first, :first], s.spring[:first, :first])
+    a, b = check.as_stepped(s), check.as_stepped(cut)
+    along = rows[first:]
+    for hz, off in ((50.0, 1e-4), (500.0, 5e-3)):
+        omega = 2.0 * math.pi * hz
+        for x, y in (
+            (a.mobility(along, omega), b.mobility(along, omega)),
+            (a.sound(along, omega), b.sound(along, omega)),
+        ):
+            assert np.abs(y - x).max() < off * np.abs(x).max()
+
+
+def test_the_third_direction_changes_nothing_in_the_others(
+    whole_along: ModeTable, three: make.Made
+) -> None:
+    """What a table has for up and down and across is what it has without rows along the strings;
+    the numbers for these lie behind. A row along reads the points along only, and none of them is
+    read by another. And as long as nothing pulls along the strings, the rows move as they do
+    without."""
+    two, b = make.make(whole_along, FS, SPEC), three.board
+    rows, count = two.board.row_weight.shape
+    assert b.row_weight.shape == (rows // 2 * 3, count + 16) and three.stepped.refused == 0
+    assert not b.row_weight[:rows, count:].any() and not b.row_weight[rows:, :count].any()
+    np.testing.assert_array_equal(b.places.direction[count:], 2)
+    assert b.places.bridge[count:].tolist() == [0] * 4 + [1] * 12
+    np.testing.assert_array_equal(b.block_step, two.board.block_step)
+    np.testing.assert_array_equal(b.resistance, two.board.resistance)
+    for name in ("row_weight", "lags", "rest", "swing", "spring_points", "spring_own"):
+        ours, theirs = getattr(b, name), getattr(two.board, name)
+        ours = ours[..., : theirs.shape[-2], : theirs.shape[-1]]
+        np.testing.assert_allclose(ours, theirs, atol=1e-9 * np.abs(theirs).max(), err_msg=name)
+    force = np.random.default_rng(3).normal(size=(len(b.row_weight), 8 * K))
+    force[rows:] = 0.0
+    theirs = play(two.board, force[:rows])[0]
+    np.testing.assert_allclose(play(b, force)[0][:rows], theirs, atol=1e-8 * np.abs(theirs).max())
+
+
+def test_a_band_loses_no_more_than_it_may_along_the_strings(three: make.Made) -> None:
+    """By the same rule as in the other directions. Where all modes stand still along the strings,
+    the points there stand still too."""
+    b, s = three.board, three.stepped
+    rows, along = AXES * len(b.row_weight) // 3, b.places.direction == 2
+    S = b.row_weight[rows:]
+    for band in b.bands:
+        n = slice(band.first, band.last)
+        W, may_lose = s.weight[rows:, n], THREE.may_lose(s.freq_hz[n])
+        at_best = S @ np.linalg.lstsq(S, W, rcond=None)[0]
+        has = S @ band.point_weight @ band.mode_weight.T
+        assert (((at_best - has) / may_lose) ** 2).sum() <= (1.0 + 1e-3) * (W**2).sum()
+        if band.low_hz >= 9000.0:
+            assert np.abs(band.point_weight[along] @ band.mode_weight.T).max() < 1e-12
+
+
+def test_the_blocks_play_the_engines_board_along_the_strings_too(three: make.Made) -> None:
+    """Pushed there and across, by tones below 9 kHz: 30 dB below the loudest row, or better, for
+    there are few points; and its rounding is paid for, although the strings hold on to this
+    direction by some four hundred times as much as to the others."""
+    b = three.board
+    rows, strings = len(b.row_weight), len(b.row_weight) // 3
+    t = np.arange(40 * K) * T
+    force = np.zeros((rows, len(t)))
+    for r, hz in (
+        (0, 220.0),
+        (strings + 9, 1000.0),
+        (2 * strings, 330.0),
+        (2 * strings + 11, 2300.0),
+    ):
+        force[r] = np.sin(2.0 * math.pi * hz * t) * np.exp(-t * 40.0) * (1.0 - np.exp(-t * 2000.0))
+    true, got = engine(three.stepped, force), play(b, force)[0]
+    assert np.abs(got - true).max() < 3e-2 * np.abs(true).max()
+    found = make.proved(three, every=10)
+    assert found.faults == [] and found.reserve > 1.0
+
+
+def test_no_energy_comes_out_along_the_strings(three: make.Made) -> None:
+    """From rest, pushed in all directions by noise, steadily and swinging: the work done on the
+    board is never negative."""
+    rng, b = np.random.default_rng(14), three.board
+    p, work = Player(b), 0.0
+    for i in range(90):
+        kinds = (rng.normal(size=K), 5.0 * STEADY, 5.0 * SWING)
+        force = np.outer(rng.normal(size=len(b.row_weight)), kinds[i // 30])
+        before = p.speed
+        speed = np.cumsum(np.column_stack([before, p.block(force)]), axis=1)
+        work += T * float((force * (speed @ MEAN.T)).sum())
+        assert work > 0.0
 
 
 # ==================================================================================================
@@ -635,7 +818,7 @@ def test_the_rounding_norm_is_the_largest_singular_value() -> None:
     sums = np.kron(np.tril(np.ones((K, K))), np.eye(n))
     whole = each @ sums @ (one + loop) @ over_lags(error, True) @ (one + turned) @ each
     largest = np.linalg.norm(whole, 2)
-    assert closing.error_norm(h, error, u) == pytest.approx(largest, rel=0.02)
+    assert closing.error_norm(np.diag(size), error, u) == pytest.approx(largest, rel=0.02)
 
 
 def test_the_proof_counts_more_than_is_wrong_with_the_table() -> None:
@@ -669,9 +852,10 @@ def test_the_proof_counts_more_than_is_wrong_with_the_table() -> None:
     assert 0.0 < np.abs(wrong).max() < 1e-13
     errors, u = closing.table_errors(SimpleNamespace(lags=h), s)
     assert len(errors) == closing.ORDERS
-    true = closing.error_norm(h, wrong, u)
+    size = 1.0 / np.sqrt(0.5 * np.diag(h[0]))
+    true = closing.error_norm(size, wrong, u)
     for error in errors:
-        assert true < closing.error_norm(h, error, u) < 50.0 * true
+        assert true < closing.error_norm(size, error, u) < 50.0 * true
 
 
 # ==================================================================================================
@@ -687,6 +871,52 @@ def test_the_strings_take_their_pianos_small_steps(whole: ModeTable) -> None:
     there = [s.small_steps for s in strings_of(piano, note, whole["string.unison"], FS)]
     asked = [max(1, piano.keys[n - LOWEST_NOTE].key.substeps) for n in note.tolist()]
     assert there == asked * 2 and max(there) > 1
+
+
+@pytest.mark.parametrize("note", [22, 44, 60])
+def test_a_string_along_itself_is_a_rod(note: int) -> None:
+    """Moved at one end by x and held at the other, a uniform rod pulls back by E A k cot(k L) x,
+    with k = w sqrt(mu / (E A)); at a partial by what its losses leave, as an E A that turns by the
+    loss factor says. So does each string up to B2, wound or plain; above, all strings of a key do
+    so as one, on the row of the middle one, and on the others' hangs nothing."""
+    piano = piano_of(None, FS)
+    key = piano.keys[note - LOWEST_NOTE].key
+    ones = [1] * key.unison if note <= EACH_TO_NOTE else [0, key.unison, 0]
+    for unison, (s, as_one) in enumerate(zip(key.strings[: key.unison], ones, strict=True)):
+        hold = s.youngs_pa * math.pi / 4.0 * s.core_diameter_m**2
+        first_hz = math.sqrt(hold / s.mu) / (2.0 * s.length_m)
+        hz = first_hz * np.array([0.3, 0.7, 1.4, 4.6])
+        omega = 2.0 * math.pi * hz[hz < 3500.0]  # far below the partials that are left out
+        turn = omega * s.length_m * math.sqrt(s.mu / hold)
+        rod = hold / s.length_m * turn / np.tan(turn) / (1j * omega)
+        loss = ALONG_STEEL + 2.0 * ALONG_ENDS_M_N * hold / s.length_m
+        loss += ALONG_WINDING * (s.winding_mass_kg_m > 0.0)
+        peak = 2.0 * math.sqrt(s.mu * hold) / (math.pi * loss)
+        string = along_itself(piano, note, unison, FS)
+        z = string.impedance(omega)
+        np.testing.assert_allclose(z.imag, as_one * rod.imag, rtol=0.03)
+        assert (z.real >= 0.0).all()
+        at_first = string.impedance(np.array([2.0 * math.pi * first_hz]))[0]
+        assert at_first.real == pytest.approx(as_one * peak, rel=0.03)
+
+
+def test_a_strings_impedance_is_what_it_does_in_a_tone() -> None:
+    """The end moves in a tone that grows from nothing, so that nothing is left of the beginning:
+    what the string pulls back in the last block is `impedance` times the mean speed. For a string
+    up and down and for one along itself."""
+    piano = piano_of(None, FS)
+    for string in (string_of(piano, 30, 0, 0, FS), along_itself(piano, 30, 0, FS)):
+        for hz in (180.0, 2900.0):
+            omega = 2.0 * math.pi * hz - 1j * 30.0 / (40 * K * T)
+            speed = np.exp(1j * omega * T * (np.arange(40 * K + 1) - 40 * K))
+            d, state = np.diff(speed), None
+            for block in np.split(np.column_stack([d.real, d.imag]), 40):
+                walk = string.walk(block, state)
+                state = walk.end
+            pull = walk.pull[:, 0] + 1j * walk.pull[:, 1]
+            mean = 0.5 * (speed[:-1] + speed[1:])[-K:]
+            said = string.impedance(np.array([omega]))[0] * mean
+            np.testing.assert_allclose(pull, said, atol=1e-8 * np.abs(said).max())
 
 
 @pytest.fixture(scope="module", params=[(30, 0), (84, 1)], ids=["30", "84 across"])
@@ -912,11 +1142,13 @@ def test_a_board_that_takes_nothing_is_no_board_for_late_felts(monkeypatch) -> N
     monkeypatch.setattr(felts, "CLOSE_HZ", 25.0)
     asked = []
 
-    def look(losses: float) -> felts.Felts:
-        """At such a board, with losses that are smaller by this."""
-        whole = made_up_board(21700.0, 300.0, (84, 102))
+    def look(losses: float, along: tuple[int, ...] = ()) -> felts.Felts:
+        """At such a board, with losses that are smaller by this. along: points for a third
+        direction, by which the strings along themselves hold the board."""
+        whole = made_up_board(21700.0, 300.0, (84, 102), bool(along))
         whole.arrays["mode.decay_per_s"] = whole["mode.decay_per_s"] * losses
-        made = make.make(whole, FS, dataclasses.replace(SPEC, points=(0, 0, 4, 4)))
+        spec = dataclasses.replace(SPEC, points=(0, 0, 4 + len(along), 4 + len(along)), along=along)
+        made = make.make(whole, FS, spec)
         asked.append(made)
         return felts.look(made.table, made.stepped, made.strings)
 
@@ -933,6 +1165,8 @@ def test_a_board_that_takes_nothing_is_no_board_for_late_felts(monkeypatch) -> N
     none = [dataclasses.replace(s, felt=s.felt[:0], lever=s.lever[:0]) for s in asked[1].strings]
     nothing = felts.look(asked[1].table, asked[1].stepped, none)
     assert nothing.faults == nothing.open_keys == [] and "no dampers" in str(nothing)
+    held = look(1.0, (0, 4))
+    assert held.faults == [] and (held.note == 84).all() and held.any_order.max() < 1.0
 
 
 def test_a_count_that_is_not_near_nothing_is_a_fault() -> None:
@@ -958,7 +1192,9 @@ def test_a_count_that_is_not_near_nothing_is_a_fault() -> None:
 # ==================================================================================================
 
 
-def test_a_table_is_read_as_it_was_written(made: make.Made, other: make.Made, tmp_path) -> None:
+def test_a_table_is_read_as_it_was_written(
+    made: make.Made, other: make.Made, three: make.Made, tmp_path
+) -> None:
     """Every number of the board, bit for bit, through the file and back, whatever was chosen; and
     every array has its meaning."""
 
@@ -970,7 +1206,7 @@ def test_a_table_is_read_as_it_was_written(made: make.Made, other: make.Made, tm
         return np.array_equal(a, b)
 
     path = tmp_path / "board.bdsmt"
-    for one in (made, other):
+    for one in (made, other, three):
         mode_table.write(path, one.table)
         back = table.from_table(mode_table.read(path))
         assert same(*(dataclasses.asdict(b) for b in (one.board, back)))
@@ -978,18 +1214,32 @@ def test_a_table_is_read_as_it_was_written(made: make.Made, other: make.Made, tm
         assert one.table.meaning.keys() == one.table.arrays.keys()
 
 
+def test_a_finished_table_says_which_board_it_is(
+    whole: ModeTable, whole_along: ModeTable, other: make.Made, three: make.Made
+) -> None:
+    """`made_of` finds the board that a table was made of: how many directions it has, which modes
+    are part of its spring, and which stand still along the strings."""
+    for one, source, axes in ((other, whole, AXES), (three, whole_along, AXES + 1)):
+        assert table.axes_of(one.table) == axes
+        again = dataclasses.asdict(table.made_of(source, one.table))
+        for name, x in dataclasses.asdict(one.stepped).items():
+            np.testing.assert_equal(again[name], x, err_msg=name)
+
+
 def test_the_cores_small_board() -> None:
-    """The files in tests/cpp/data are what the tool makes today: the same whole board, and tables
+    """The files in tests/cpp/data are what the tool makes today: the same whole boards, and tables
     that play the same. (Not every number of them is the same on every machine: which patterns carry
     next to nothing is a matter of rounding.) And they are good boards, as near to the engine's own
     steps as the larger one."""
-    whole = cores.read(cores.WHOLE)
-    for name, x in cores.small_board().arrays.items():
-        np.testing.assert_allclose(whole[name], x, rtol=1e-11, err_msg=name)
+    wholes = {False: cores.read(cores.WHOLE), True: cores.read(cores.ALONG_WHOLE)}
+    for along, whole in wholes.items():
+        for name, x in cores.small_board(along).arrays.items():
+            np.testing.assert_allclose(whole[name], x, rtol=1e-11, err_msg=name)
     rng = np.random.default_rng(8)
-    for rate, path in cores.BLOCKS.items():
+    files = [(rate, cores.SPECS[rate], path) for rate, path in cores.BLOCKS.items()]
+    for rate, spec, path in [*files, (48000, cores.ALONG_SPEC, cores.ALONG_BLOCKS)]:
         board = table.from_table(cores.read(path))
-        made = make.make(whole, float(rate), cores.SPECS[rate])
+        made = make.make(wholes[bool(spec.along)], float(rate), spec)
         rows = len(board.row_weight)
         force = rng.normal(size=(rows, 8 * K)) + 1.0
         ours, today = play(board, force)[0], play(made.board, force)[0]
@@ -1039,6 +1289,74 @@ def test_the_check_knows_what_a_long_tone_does() -> None:
         heard = ((real.pressure + 1j * imaginary.pressure) * tone.conj()).mean(axis=1)
         says = board.sound(rows, omega) @ shape
         np.testing.assert_allclose(heard, says, atol=1e-9 * np.abs(says).max())
+
+
+def test_a_laden_board_is_the_whole_system(whole_along: ModeTable, three: make.Made) -> None:
+    """With the strings' impedances Z on the rows along them, a force f on all rows moves these by
+    (1 + Y Z)^-1 Y f, and the board feels f - Z v. `Laden` comes to the same with a system of
+    equations for the strings that are there only, for the stepped board and for the blocks."""
+    s = stepped_board(whole_along, FS, AXES + 1)
+    along, rows = strings_along(whole_along), np.arange(len(s.weight))
+    first = AXES * len(along)
+    for board in (check.as_stepped(s), check.Blocks(three.table, s.level, AXES + 1)):
+        laden = check.Laden(board, along)
+        assert len(laden.weight) == first and len(laden.rows) < len(along)
+        for hz in (90.0, 1234.0, 5100.0):
+            at = np.array([2.0 * math.pi * hz])
+            Z = np.zeros(len(rows), dtype=complex)
+            Z[first:] = [x.impedance(at)[0] for x in along]
+            Y = board.mobility(rows, at[0])
+            moves = np.linalg.solve(np.eye(len(rows)) + Y * Z, Y)
+            heard = board.sound(rows, at[0]) @ (np.eye(len(rows)) - Z[:, None] * moves)
+            two = rows[:first]
+            for got, true in (
+                (laden.mobility(two, at[0]), moves[:first, :first]),
+                (laden.sound(two, at[0]), heard[:, :first]),
+                (laden.pushed_along(at[0]), heard[:, laden.rows]),
+            ):
+                np.testing.assert_allclose(got, true, atol=1e-9 * np.abs(true).max())
+
+
+def test_the_check_of_a_board_with_strings_along_themselves(
+    whole_along: ModeTable, three: make.Made, monkeypatch
+) -> None:
+    """A table with rows along the strings is asked for more: the usual limits, and then these again
+    with the strings along themselves on it, and how loud a push along them is. Twice as loud a
+    board is 6 dB louder in this. The partials that are looked at are the same ones for the strings
+    of a key."""
+    # The partials of a whole piano's strings, less those that are not on the small board.
+    p = limits.engine_strings(made_up_board(100.0), FS)
+    here = np.isin(p.key + LOWEST_NOTE, NOTES)
+    p = limits.Partials(*(getattr(p, x.name)[here] for x in dataclasses.fields(p)))
+    p = dataclasses.replace(p, string=np.unique(p.string, return_inverse=True)[1])
+    monkeypatch.setattr(limits, "engine_strings", lambda *_: p)
+    monkeypatch.setattr(limits, "HALO_NOTES", (36, 66))
+    monkeypatch.setattr(check, "FEW", 5)  # and of these a few only, for the time that it takes
+    monkeypatch.setattr(check, "IN_A_THIRD", 3)
+    few = check.fewer(p)
+    for key in np.unique(p.key):
+        of_key = [
+            few.number[(few.key == key) & (few.string == i)]
+            for i in np.unique(p.string[p.key == key])
+        ]
+        assert all(np.array_equal(of_key[0], x) for x in of_key) and 1 in of_key[0]
+        high = few.freq_hz[few.key == key] >= check.LOW_HZ
+        assert np.count_nonzero(high) <= check.FEW * len(of_key)
+    steps, of_table = check.compare(whole_along, three.table)
+    for lines in (steps, of_table):
+        said = [v.what for v in lines]
+        laden = [x.removeprefix("laden: ") for x in said if x.startswith("laden: ")]
+        plain = said[: len(said) - len(laden)]
+        assert len(laden) > 15 and not any(x.startswith("laden") for x in plain)
+        assert [x for x in laden if x not in plain] == [laden[-1]] and "push along" in laden[-1]
+    full = check.as_stepped(stepped_board(whole_along, FS, AXES + 1))
+    loud = dataclasses.replace(
+        full, **{x: 2.0 * getattr(full, x) for x in ("accel", "vel", "row_accel", "row_vel")}
+    )
+    along = strings_along(whole_along)
+    louder = check.pushes(check.Laden(full, along), check.Laden(loud, along))
+    np.testing.assert_allclose(louder, 20.0 * math.log10(2.0), rtol=1e-9)
+    assert louder.shape == (len(check.THIRDS), 2, len(check.Laden(full, along).rows))
 
 
 def test_the_proof_finds_what_is_wrong(made: make.Made) -> None:
@@ -1255,6 +1573,9 @@ def test_the_options_say_what_is_made(whole: ModeTable, tmp_path, monkeypatch, c
     assert ask(f"{{{points}}}")["bands_hz"] == list(even_bands(1800.0, 16200.0))
     assert ask(f"{{{points}}}", "--top", "21600")["bands_hz"] == list(even_bands(1800.0, 21600.0))
     assert ask(f"{{{points}}}", "--band", "2000")["bands_hz"] == list(even_bands(2000.0, 16200.0))
+    said = ask(f"{{{points}}}", "--along", "4,12")
+    assert (said["along"], said["along_widen"], said["along_hz"]) == ([4, 12], 2.5, 9000.0)
+    assert ask(f'{{{points}, "along": [4, 12], "along_widen": 2}}')["along_widen"] == 2.0
     done = len(asked)
     for said, options, why in (
         (integers, ("--top", "16200"), "has its own"),
@@ -1262,6 +1583,8 @@ def test_the_options_say_what_is_made(whole: ModeTable, tmp_path, monkeypatch, c
         (f"{{{points}}}", ("--band", "0"), "bands of 0 Hz"),
         (f"{{{points}}}", ("--top", "0"), "up to 0 Hz"),
         (f"{{{points}}}", ("--points", "4,4,12,13"), "multiple of 8"),
+        (f"{{{points}}}", ("--along", "4,13"), "multiple of 8"),
+        (f"{{{points}}}", ("--along", "16"), "two numbers"),
         (f"{{{points}, ", (), "Expecting"),
         ('{"point": 3}', (), "no such setting: point"),
     ):
@@ -1306,8 +1629,11 @@ def test_a_recipe_tells_tables_apart(whole: ModeTable, made: make.Made) -> None:
     assert len(names) == 13
     single = but(felt=ours[20].felt.astype(np.float32).astype(float))
     assert table.recipe_of(whole, FS, SPEC, single, True) == first
-    for spec in (SPEC, OTHER, dataclasses.replace(SPEC, gap_m=0.03)):  # a recipe says every choice
-        assert Spec.from_recipe(json.loads(json.dumps(spec.recipe()))) == spec
+    places = dataclasses.replace(THREE, along=((0.0, 0.05, 0.1, 0.4), 12), along_widen=1.0)
+    for spec in (SPEC, OTHER, dataclasses.replace(SPEC, gap_m=0.03), THREE, places):
+        assert Spec.from_recipe(json.loads(json.dumps(spec.recipe()))) == spec  # every choice
+    # What is not chosen is not spoken of, so that the names of the tables before stay as they were.
+    assert SPEC.recipe().keys() == {"points", "bands_hz", "narrow_hz", "misfit", "springs"}
 
 
 def test_a_scenes_dampers_are_in_the_recipe(tmp_path) -> None:

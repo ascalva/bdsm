@@ -2224,8 +2224,9 @@ path without claims is needed. P4's half falls away with S2 (ADR-0017).
   **Built 2026-12-28:** the instrument says both numbers itself. `Engine::threads_best()`: under
   Auto the plan goes on into the next cluster for it, as far as the cores go that the host leaves.
   `Engine::threads_needed()`: neither the stall detector nor the adaptive cap lowers its count
-  below that; the rules that look after the machine still do. That piano will answer six and five
-  when the plug-in offers it. The others answer as before.
+  below that; the rules that look after the machine still do. That piano answers six and five.
+  It has no use for more than its best, so a count that the user sets gets no more either. The
+  others answer as before.
 - **More than one cluster** only where a quiet machine shows that a larger scene, or a
   schedule with fewer synchronizations, gains from it (M-series Max and Ultra chips have more
   clusters). Not in M3's defaults. **Amended 2026-12-23:** the live board is such a scene (ADR-0012

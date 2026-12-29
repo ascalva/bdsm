@@ -1193,6 +1193,57 @@ plate's 670 and 217). Once the air has been solved, the tool makes both in under
 the tables keeps 104 MB in memory (91 for the plate). For a new place it needs one performance core for 75 to 98 ms when
 the hand rests, and for 51 to 64 ms while it moves, on the busy Mac (the plate 57 to 100 and 36 to 56).
 
+### 13.11 The pull along the strings
+
+Added on 2026-12-29. A string that is struck hard gets longer and shorter while it swings. So it pulls its bridge along
+itself too, and that pull carries much of the metallic sound of the bass (ADR-0009). The small live board leaves it out.
+The full piano is to have it, and a listener hears that piano only through the microphones' filters. So the filters have
+to know what a pull in this direction does.
+
+**What is new.** The bridges get patterns for this direction, found in the same way as the others (13.2), and each of
+them has answers of its own in all grids and bands. The air around the piano need not be solved again. Its solution says
+what sound a given motion of the board makes, and it does not ask what has set the board moving. All that the tool needs
+besides is how far each of the board's modes moves the bridges along the strings, and the table of the computed board
+has that.
+
+The two kinds of patterns are kept apart. A pull along a string moves only those that are made for it, and what the
+files say about the pulls up and down and across stands there as before, number for number. So one pair of files does
+for both boards. The small live board asks for two directions and sounds exactly as it did. The full piano asks for
+three.
+
+**How many.** The small live board gathers the strings' forces on 68 points of the Steinway B's bridges for the pulls up
+and down. The same 68 serve for the pulls along the strings as well. At first sight fewer would do. The full board and
+its strings settle their moves among themselves (ADR-0021), and for that 24 points are enough in this direction. For a
+microphone they are not. Of the patterns that the 68 points can make we keep 48. (For the concert grand it is 83 points
+and 56 patterns.) The table says how far below the sound of all these pulls together the part lies that is left out, for
+the middle one of the places and pitches.
+
+| | 50 to 300 Hz | to 1 kHz | to 2.1 kHz | to 3 kHz | to 4.7 kHz | to 7 kHz | to 9 kHz | to 14 kHz |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Steinway B, 48 patterns | 53 dB | 51 dB | 47 dB | 42 dB | 37 dB | 34 dB | 21 dB | 9 dB |
+| Concert grand, 56 patterns | 55 dB | 52 dB | 46 dB | 42 dB | 35 dB | 31 dB | 20 dB | 12 dB |
+| Steinway B, 24 points | 21 dB | 19 dB | 15 dB | 8 dB | 6 dB | 6 dB | 5 dB | 4 dB |
+
+The other two directions have 67 patterns each, nearly all that their points can make. This one can do with fewer,
+because a newton along a string is itself the softer one: up to 1 kHz it sounds 8 to 30 dB softer than a newton down,
+and above that 2 to 8 dB. The filters begin with all 48. They go on with 32 after 21 ms, when the highest tones have
+died away, and with 16 after 0.16 s.
+
+**What it costs.** The filters have a third more patterns to do, but only while a piano with this pull is heard. A new
+place takes the builder a fifth longer: 92 to 118 ms of one performance core when the hand rests and 61 to 75 while it
+moves, where two directions take 74 to 98 and 50 to 63 (on the busy Mac). It keeps 124 MB in memory instead of 104. The
+two files of the Steinway B grow from 1.02 to 1.40 GB.
+
+**How right it is.** We have held the finished filters of the Steinway B against the exact sound as in 13.10, at the
+same places. This time the sum was made with each string's own motion, so what the patterns leave out counts too. From
+80 Hz to 4.2 kHz the error lies 32 to 40 dB below the sound for the middle one of the strings and microphones, and at
+one pitch a string is typically 0.1 dB too loud or too soft. While the hand moves it is the same within 1.5 dB. Right at
+the rim the error lies 19 to 30 dB below the sound. Above 4.7 kHz, against the straight lines, it is 25 dB at first, 23
+dB up to 7.3 kHz, 16 dB up to 9 and 9 to 7 dB beyond.
+
+The pulls up and down and across have the same tables as before, bit for bit, whether the files know the third direction
+or not, and whether one asks for it or not.
+
 ## Notes and sources
 
 1. Modartt, *Pianoteq 9 - User Manual*, section 12, modartt.com/user_manual.

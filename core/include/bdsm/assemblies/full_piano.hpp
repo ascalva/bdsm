@@ -144,6 +144,7 @@
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/denormal.hpp"
 #include "bdsm/rt/list_job.hpp"
+#include "bdsm/rt/memory_keeper.hpp"
 
 namespace bdsm {
 
@@ -270,6 +271,11 @@ class FullPiano {
   Status init(const FullPianoPlan& plan, Board& board, Ears& ears) noexcept;
   /// init() has succeeded. Before that there is nothing to play.
   [[nodiscard]] bool ready() const noexcept BDSM_NONBLOCKING { return ready_; }
+  /// All the memory that it owns goes into `keeper`'s hands (rt/memory_keeper.hpp), until the next init()
+  /// makes it anew; null: into nobody's. Off the audio thread.
+  void keep(rt::MemoryKeeper* keeper) noexcept {
+    if (memory_ != nullptr) (void)memory_->keep(keeper);
+  }
 
   // =========================================================================================================
   // A block

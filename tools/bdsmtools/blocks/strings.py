@@ -1,15 +1,15 @@
 # -- Blocks / Strings: a piano's strings as the core steps them, seen from the bridge --------------
 # OBJECT:    a String, one string in one direction at one sample rate, with the felt of its damper;
-#            its walk through a block of 32 samples; all strings of a piano, and how they answer
-#            their ends.
+#            its walk through a block of 32 samples and its answer to a tone; all strings of a
+#            piano, along themselves too if that is asked for, and how they answer their ends.
 # INVARIANT: the numbers of the core's strings (piano_strings.hpp, cb_string.hpp, substep.hpp), to
 #            rounding; in a sample in which the bridge's speed changes, a felt feels nothing of it.
 # ENFORCED:  test: tests/python/test_blocks.py (the answers against the strings' own equations; the
-#            books of a string under its felt).
+#            books of a string under its felt; a string along itself against a rod's impedance).
 # SEE:       core/include/bdsm/assemblies/piano_strings.hpp (what a string is made of);
 #            resonators/cb_string.hpp ("The added partial", "A pair"); junctions/substep.hpp (small
 #            steps, and a lever for each); closing.py (what the answers are for); felts.py (what the
-#            felts are for).
+#            felts are for); ADR-0009 (6 and 13: a string along itself, and what it loses there).
 r"""The strings of a piano, for the tables of a board.
 
 A block table is made for strings: the loop between them and the board is closed with their answers,
@@ -49,6 +49,25 @@ A wave needs time from the bridge to the felt. The added partial has such a weig
 that a jump of the end is not felt there in the sample in which it happens: what the partials' own
 jumps make of it in a small step and the share of the end's speed in the same small step (`lever`)
 cancel. Later both go on, and the wave arrives.
+
+Along itself
+------------
+A string is a thin rod of steel too. When the bridge moves along it, it is made longer or shorter,
+and with E its steel's stiffness and A the core's cross-section it pulls back by E A / L times that
+way: on a Steinway B's A0 by 275 N/mm, some four hundred times as much as across. So all strings
+hold the bridge in this direction, struck or not. For a table with rows along the strings they are
+the third kind of strings that hang on it. The equation is the same as across, with E A in the place
+of the tension, so a String says it: partials at multiples of sqrt(E A / mu) / (2 L), each of half
+the string's mass, moved by the end with M_k = mu L / (k pi), every second one the other way round.
+
+- The winding of a bass string weighs but does not hold: sound runs along A0 at 1,460 m/s, along
+  plain steel at 5,050.
+- All partials lose the same part of their energy in a turn: the steel's own, more for the rubbing
+  of a winding, and most of all what the string's ends take.
+- Those above `ALONG_TOP_HZ` are left out. Their mass stays at the end.
+- Up to `EACH_TO_NOTE` every string is there for itself; so the core has them, for these can be
+  struck so hard that they are lengthened by their own swing and pull of their own accord. Above,
+  the strings of a key are one, on the row of the middle one, and the others' rows carry nothing.
 """
 
 from __future__ import annotations
@@ -68,6 +87,13 @@ from bdsmtools.fem.live_board import AXES, LOWEST_NOTE
 # higher than this part of the sample rate, and 60 dB down in 2 ms (kAddedMaxShare, kAddedDecay).
 ADDED_AT = 0.42
 ADDED_DECAY_PER_S = math.log(1000.0) / 0.002
+
+# A string along itself: the loss factor of its steel, what a winding adds, what the ends add for
+# each N/m of its spring, halved [m/N]; the end of its partials; and the highest key each of whose
+# strings is one for itself.
+ALONG_STEEL, ALONG_WINDING, ALONG_ENDS_M_N = 3.5e-4, 1.0e-3, 1.0e-8
+ALONG_TOP_HZ = 9000.0
+EACH_TO_NOTE = 47
 
 
 @dataclass(frozen=True)
@@ -129,6 +155,31 @@ class String:
             v = v - 0.5 * jump * d
             place, speed = place + T * mean, speed + d
         return Walk(pull, heard, pulled, (q, v, place, speed))
+
+    def impedance(self, omega: np.ndarray) -> np.ndarray:
+        """By how much the end is pulled back when it moves in a tone, over its mean speed in each
+        sample: (F,) [N s/m] for F angular frequencies. For a string without small steps, and with
+        no felt on it."""
+        assert self.small_steps == 1
+        s, T = self.steps, self.period_s
+        z = np.exp(1j * T * np.asarray(omega))[:, None]
+        # For a jump of 1 m/s that turns by z from sample to sample: the partials from
+        #     z q = q + h (mid + after),  z v = after - jump / 2,  mid = v - jump / 2,
+        #     after = keeps * mid - c_q q,
+        # which are two equations for q and v.
+        half, keeps, h = 0.5 * self.end_kg / s.mass_kg, 1.0 - s.delta - 0.5 * T * s.c_q, 0.5 * T
+        a, b = z - keeps, h * (1.0 + keeps)  # a v + c_q q = -(1 + keeps) half
+        d = z - 1.0 + h * s.c_q  # -b v + d q = -b half
+        whole = a * d + b * s.c_q
+        v = (-(1.0 + keeps) * half * d + s.c_q * b * half) / whole
+        q = (-b * half * a - b * (1.0 + keeps) * half) / whole
+        change = (keeps - 1.0) * (v - half) - s.c_q * q
+        # The end itself: its speed at the sample's start, the mean, its place.
+        z = z[:, 0]
+        mean = 0.5 + 1.0 / (z - 1.0)
+        place = T * mean / (z - 1.0)
+        pull = self.bare_kg / T + self.stiffness_n_m * (place + h * mean)
+        return (pull + change @ self.end_kg / T) / mean
 
     def energy(self, state: tuple[np.ndarray, ...]) -> np.ndarray:
         """What the string holds in such a state [J], for each case: the partials, the string's
@@ -202,6 +253,38 @@ def string_of(piano: Any, note: int, unison: int, axis: int, rate_hz: float) -> 
     )
 
 
+def along_itself(piano: Any, note: int, unison: int, rate_hz: float) -> String:
+    """What hangs on the row along a string of a piano (the overview, "Along itself"): the string,
+    or all strings of its key as one, or nothing, which is a string without weight or stiffness."""
+    key, T = piano.keys[note - LOWEST_NOTE].key, 1.0 / rate_hz
+    s = key.strings[unison]
+    as_one = 1 if note <= EACH_TO_NOTE else key.unison if unison == key.unison // 2 else 0
+    hold = s.youngs_pa * math.pi / 4.0 * s.core_diameter_m**2  # E A of one [N]
+    loss = ALONG_STEEL + 2.0 * ALONG_ENDS_M_N * hold / s.length_m
+    loss += ALONG_WINDING if s.winding_mass_kg_m > 0.0 else 0.0
+    # 1. Its partials below the limit.
+    first_hz = math.sqrt(hold / s.mu) / (2.0 * s.length_m)
+    k = np.arange(1, math.ceil(ALONG_TOP_HZ / first_hz)) if as_one else np.zeros(0)
+    freq, mass = k * first_hz, as_one * s.mu * s.length_m
+    of_partials = steps(
+        freq, math.pi * freq * loss, np.full(len(k), 0.5 * mass), rate_hz, np.zeros(len(k), bool)
+    )
+    # 2. How the end moves them, at its level for the bridge's rate; and the end itself.
+    x = math.pi * freq * T
+    end = np.where(k % 2 == 1, 1.0, -1.0) * mass / (math.pi * k) * x / np.sin(x)
+    return String(
+        period_s=T,
+        small_steps=1,
+        steps=of_partials,
+        end_kg=end,
+        bare_kg=mass / 3.0 - float((end**2 / of_partials.mass_kg).sum()),
+        stiffness_n_m=as_one * hold / s.length_m,
+        felt=np.zeros((0, len(k))),
+        lever=np.zeros((0, 1)),
+        full_kg_s=0.0,
+    )
+
+
 def piano_of(scene: Path | None, rate_hz: float) -> Any:
     """The piano (a `bdsmcore.PianoSpec`) of this scene file; the engine's default one for None. Its
     dampers have their own strength, whatever factor the scene puts on it: a player can change that
@@ -219,19 +302,22 @@ def piano_of(scene: Path | None, rate_hz: float) -> Any:
     return piano
 
 
-def strings_of(piano: Any, note: np.ndarray, unison: np.ndarray, rate_hz: float) -> list[String]:
+def strings_of(
+    piano: Any, note: np.ndarray, unison: np.ndarray, rate_hz: float, axes: int = AXES
+) -> list[String]:
     """One for each row: these keys' strings with these numbers within their keys, all of them up
-    and down first and then across.
+    and down first, then across and, if there are three axes, along themselves.
 
     Raises ValueError if the piano has more or fewer strings on one of these keys."""
     for n, count in zip(*np.unique(note, return_counts=True), strict=True):
         there = piano.keys[int(n) - LOWEST_NOTE].key.unison
         if there != count:
             raise ValueError(f"note {n} has {count} strings in the table, {there} in the piano")
+    each = list(zip(note.tolist(), unison.tolist(), strict=True))
     return [
-        string_of(piano, n, u, axis, rate_hz)
-        for axis in range(AXES)
-        for n, u in zip(note.tolist(), unison.tolist(), strict=True)
+        string_of(piano, n, u, axis, rate_hz) if axis < AXES else along_itself(piano, n, u, rate_hz)
+        for axis in range(axes)
+        for n, u in each
     ]
 
 

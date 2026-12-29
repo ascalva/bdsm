@@ -73,6 +73,14 @@ A place can tell some 450 channels apart at 4 kHz, but the board has only 104 pa
 104 channels are enough. Some fewer are taken: the singular value decomposition finds the strongest
 combinations of sources and patterns, and what lies 60 dB below them together is left out. That
 saves four fifths of the file and of the engine's work.
+
+The patterns along the strings
+------------------------------
+The channels hold every motion of the board that a place can hear. So the pulls along the strings,
+which move the same board in other ways, need no solution of the air of their own. In the fine and
+the wide grid their patterns get a second `rest` on the same channels, and the stepped modes serve
+both. In the high grid the few channels are those that a set of patterns needs, so there they have
+their own: a second pair of matrices, U' and rest'.
 """
 
 from __future__ import annotations
@@ -175,6 +183,32 @@ def mode_sounds(shapes: Shapes, solution: Solution) -> np.ndarray:
     return -((v.real @ amount) + 1j * (v.imag @ amount))
 
 
+def _joined(parts: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
+    """Packed matrices one after the other."""
+    raw, step = zip(*parts, strict=True)
+    return np.concatenate(raw), np.concatenate(step)
+
+
+@dataclass(frozen=True)
+class AlongAnswer:
+    """What the file holds of one grid for the patterns along the strings, frequency after
+    frequency, as GridAnswer has it for the others."""
+
+    rest: tuple[np.ndarray, np.ndarray]  # [eight patterns][channel]
+    # In a folded grid these patterns have channels of their own, otherwise None: how many, and the
+    # sources' strengths for them.
+    channels: list[int] | None
+    strength: tuple[np.ndarray, np.ndarray] | None
+
+    def arrays(self, name: str) -> dict[str, np.ndarray]:
+        """Its arrays, under names that begin with `name`."""
+        out = {name + "rest": self.rest[0], name + "rest_step": self.rest[1]}
+        if self.channels is not None and self.strength is not None:
+            out[name + "channels"] = np.array(self.channels, dtype=float)
+            out[name + "strength"], out[name + "strength_step"] = self.strength
+        return out
+
+
 @dataclass(frozen=True)
 class GridAnswer:
     """What the file holds of one grid."""
@@ -188,6 +222,7 @@ class GridAnswer:
     strength: tuple[np.ndarray, np.ndarray]  # U: [eight channels][source]
     mode: tuple[np.ndarray, np.ndarray] | None  # Z: [eight stepped modes][channel]
     rest: tuple[np.ndarray, np.ndarray]  # all other modes: [eight patterns][channel]
+    along: AlongAnswer | None = None  # the same for the patterns along the strings
 
     def arrays(self, number: int) -> dict[str, np.ndarray]:
         """Its arrays under the names that the file of grid `number` has."""
@@ -205,13 +240,7 @@ class GridAnswer:
         for what in ("strength", "mode", "rest"):
             if (packed := getattr(self, what)) is not None:
                 out |= {name + what: packed[0], f"{name}{what}_step": packed[1]}
-        return out
-
-
-def _joined(parts: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
-    """Packed matrices one after the other."""
-    raw, step = zip(*parts, strict=True)
-    return np.concatenate(raw), np.concatenate(step)
+        return out if self.along is None else out | self.along.arrays(name + "along_")
 
 
 def check_boards(shapes: Shapes, fields: Fields) -> None:
@@ -241,38 +270,59 @@ def _folded(strength: np.ndarray, rest: np.ndarray) -> tuple[np.ndarray, np.ndar
 
 
 def work_out(
-    shapes: Shapes, patterns: Patterns, fields: Fields, grid: Grid, sets: SourceSets
+    shapes: Shapes,
+    patterns: Patterns,
+    fields: Fields,
+    grid: Grid,
+    sets: SourceSets,
+    along: Patterns | None = None,
 ) -> GridAnswer:
-    """One grid's part of the file (overview). sets gets the sources that are new.
+    """One grid's part of the file (overview). sets gets the sources that are new. along: the
+    patterns along the strings, if the file is to have them.
 
-    Raises MicsError if the fields are another board's or lack a frequency of the grid."""
+    Raises MicsError if the fields are another board's or lack a frequency of the grid, and if there
+    are patterns along the strings but no motion of the board for them."""
     check_boards(shapes, fields)
-    motion = patterns.motion[: patterns.upto(patterns_to_hz(grids_of(shapes)), BLOCK)]
+    if along is not None and shapes.along is None:
+        raise MicsError("the body's table does not say how its modes move along the strings")
+    to_hz = patterns_to_hz(grids_of(shapes))
+    motion = [p.motion[: p.upto(to_hz, BLOCK)] for p in (patterns, along) if p is not None]
     folds = grid.stepped_hz is None
     low, high = (0, 0) if folds else np.searchsorted(shapes.freq_hz, grid.stepped_hz)
     others = np.r_[0:low, high : len(shapes.freq_hz)]
-    wave, which, channels, strength, mode, rest = [], [], [], [], [], []
+    wave, which, mode = [], [], []
+    # Of the patterns up and down and across, and of those along the strings:
+    channels, strength, rest = ([[] for _ in motion] for _ in range(3))
     for number in grid.numbers:
         freq = number * grid.step_hz
         solution = fields.at(freq)
         sounds = mode_sounds(shapes, solution)
-        moved = motion[:, others] * shapes.response(freq)[0, others]
-        of_sources, of_patterns = solution.strength, moved @ sounds[:, others].T
-        if folds:
-            of_sources, of_patterns = _folded(of_sources, of_patterns)
+        response, of_others = shapes.response(freq)[0, others], sounds[:, others].T
         wave.append((solution.wave_per_m, solution.loss_per_m))
         which.append(sets.number_of(solution.source))
-        channels.append(of_sources.shape[1])
-        strength.append(blocks(of_sources.T))
         mode.append(blocks(sounds[:, low:high].T))
-        rest.append(blocks(of_patterns))
+        for k, g in enumerate(motion):
+            of_sources, of_patterns = solution.strength, (g[:, others] * response) @ of_others
+            if folds:
+                of_sources, of_patterns = _folded(of_sources, of_patterns)
+            channels[k].append(of_sources.shape[1])
+            if folds or k == 0:  # otherwise the channels are the grid's own, and are there already
+                strength[k].append(blocks(of_sources.T))
+            rest[k].append(blocks(of_patterns))
     return GridAnswer(
         grid,
         np.array(wave),
         (int(low), int(high - low)),
         which,
-        channels,
-        _joined(strength),
+        channels[0],
+        _joined(strength[0]),
         None if folds else _joined(mode),
-        _joined(rest),
+        _joined(rest[0]),
+        None
+        if along is None
+        else AlongAnswer(
+            _joined(rest[1]),
+            channels[1] if folds else None,
+            _joined(strength[1]) if folds else None,
+        ),
     )
