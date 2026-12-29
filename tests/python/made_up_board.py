@@ -12,6 +12,9 @@
 The piano's 236 strings, a mode every 19 Hz up to 17 kHz, and as the modes' motion along each bridge
 two waves of random strength and phase, 46 cm long at 1 kHz and 11 cm at 10 kHz. A real board's
 table takes minutes to compute, this one a tenth of a second.
+
+If it is asked for, the board has the strings' third direction, too: along them the bridges move
+half as much as up and down.
 """
 
 from __future__ import annotations
@@ -31,10 +34,14 @@ def wave_length_m(freq_hz: np.ndarray) -> np.ndarray:
 
 
 def made_up_board(
-    to_hz: float = 17000.0, every_hz: float = 19.0, notes: Iterable[int] = range(21, 109)
+    to_hz: float = 17000.0,
+    every_hz: float = 19.0,
+    notes: Iterable[int] = range(21, 109),
+    along: bool = False,
 ) -> ModeTable:
-    """The table (overview), or one like it: with modes up to another frequency, farther apart, or
-    with the strings of these keys only."""
+    """The table (overview), or one like it: with modes up to another frequency, farther apart,
+    with the strings of these keys only, or with the direction along the strings, which changes none
+    of the other numbers."""
     rng = np.random.default_rng(20261223)
     unisons = bs.default_unisons()
     note = np.repeat(np.arange(21, 109), unisons)
@@ -48,20 +55,29 @@ def made_up_board(
     freq = np.sort(freq + rng.uniform(-8.0, 8.0, len(freq)))
     omega = 2.0 * math.pi * freq
     k = 2.0 * math.pi / wave_length_m(freq)
-    rows = np.zeros((2, len(note), len(freq)))
-    for axis in range(2):
+
+    def moves(rng: np.random.Generator, size: float) -> np.ndarray:
+        """The strings' ends in one direction, (strings, modes)."""
+        out = np.zeros((len(note), len(freq)))
         for b in range(2):
             here = bridge == b
             for _ in range(2):
-                size = rng.normal(0.0, 0.5 if axis == 0 else 0.2, len(freq))
+                strong = rng.normal(0.0, size, len(freq))
                 phase = rng.uniform(0.0, 2.0 * math.pi, len(freq))
                 turn = rng.uniform(0.6, 1.0, len(freq))  # waves that run at an angle look longer
-                rows[axis, here] += size * np.cos(turn * k * arc[here, None] + phase)
-    weight = rows.reshape(2 * len(note), len(freq))
-    more = rng.normal(0.0, 1.0e-5, (2 * len(note), 40))  # what gives way beyond the modes
+                out[here] += strong * np.cos(turn * k * arc[here, None] + phase)
+        return out
+
+    # What gives way beyond the modes, too.
+    weight = np.concatenate([moves(rng, 0.5), moves(rng, 0.2)])
+    more = rng.normal(0.0, 1.0e-5, (len(weight), 40))
+    if along:
+        own = np.random.default_rng(20261229)
+        weight = np.concatenate([weight, moves(own, 0.25)])
+        more = np.concatenate([more, own.normal(0.0, 1.0e-5, (len(note), 40))])
     held = weight / omega
     kept = np.flatnonzero(np.isin(note, list(notes)))
-    rows = np.concatenate([kept, kept + len(note)])
+    rows = np.concatenate([kept + axis * len(note) for axis in range(3 if along else 2)])
     arrays = {
         "mode.complete_to_hz": np.array([to_hz]),
         "mode.freq_hz": freq,

@@ -16,16 +16,20 @@ writes it.
 
 What is in the file
 -------------------
-S strings; two rows for each (row s: string s up and down, row S + s: the same string across); P
-points; N modes in rising order of their frequencies; B bands; J narrow bands; M microphones; K =
-32. All these numbers but K are the table's own: whoever reads it takes them from the arrays. What
-is not said to be bytes is float64, and is played as it stands.
+S strings; two rows for each (row s: string s up and down, row S + s: the same string across), or
+three (row 2 S + s: along itself, away from the hammers); P points; N modes in rising order of their
+frequencies; B bands; J narrow bands; M microphones; K = 32. All these numbers but K are the table's
+own: whoever reads it takes them from the arrays. What is not said to be bytes is float64, and is
+played as it stands.
 
     block.rate_hz          1            the sample rate for which all of this holds [Hz]
     block.samples          1            K
     block.top_hz           1            here the modes end: those that the whole board has above are
                                         in the spring [Hz]. At 44.1 kHz it is 19845 at most, 0.45 of
                                         the sample rate, whatever was asked for
+    block.along_hz         1            only with three rows a string: from here on the modes stand
+                                        still along the strings, and what they give there is in the
+                                        spring [Hz]
 
     string.note, .unison, .bridge  S    bytes, and .arc_m, S: as in the whole board's table
     row.point              rows x 4     bytes: the points that a row reads
@@ -86,7 +90,9 @@ is not said to be bytes is float64, and is played as it stands.
     spring.swing           1            its speed at a block's start under a swinging one [m/s]
 
     point.bridge           P            bytes: 0 the bass bridge, 1 the treble bridge
-    point.direction        P            bytes: 0 up and down, 1 across
+    point.direction        P            bytes: 0 up and down, 1 across, 2 along the strings. Those
+                                        of the third stand behind all others, and only the third
+                                        rows read them
     point.place_m          P            where it stands along its bridge, as string.arc_m
     point.lags             K P x P      the change of speed at the points l samples after a force,
                                         lag below lag: modes, spring and resistances together
@@ -133,7 +139,7 @@ from bdsmtools.blocks.design import (
     groups_of_rows,
 )
 from bdsmtools.blocks.points import READS, Places
-from bdsmtools.blocks.stepped import SteppedBoard
+from bdsmtools.blocks.stepped import SteppedBoard, below, stepped_board, still_along
 from bdsmtools.blocks.strings import String, answers_of
 from bdsmtools.fem import mode_table
 from bdsmtools.fem.live_board import AXES
@@ -149,11 +155,12 @@ MEANING = {
     "block.rate_hz": ("Hz", "the sample rate that everything here holds for"),
     "block.samples": ("1", "samples in a block"),
     "block.top_hz": ("Hz", "where the modes end; the whole board's above are in the spring"),
+    "block.along_hz": ("Hz", "from here on the modes stand still along the strings"),
     "string.note": ("1", "MIDI note, in the order of the rows"),
     "string.unison": ("1", "which string of the key"),
     "string.bridge": ("1", "0 the bass bridge, 1 the treble bridge"),
     "string.arc_m": ("m", "the string's place along its bridge"),
-    "row.point": ("1", "the points that the row reads; rows: strings vertical, then across"),
+    "row.point": ("1", "the points that the row reads; rows: strings vertical, across, along"),
     "row.point_weight": ("1", "by what numbers it reads them, and its force goes in"),
     "row.own_spring": ("1/kg", "the row's answer to a force on each string of its key"),
     "band.edge_hz": ("Hz", "from where to where each band goes"),
@@ -197,7 +204,7 @@ MEANING = {
     "spring.rest": ("m", "its place under a steady 1 N"),
     "spring.swing": ("m/s", "its speed at a block's start under a swinging 1 N"),
     "point.bridge": ("1", "0 the bass bridge, 1 the treble bridge"),
-    "point.direction": ("1", "of the motion that the point carries: 0 up and down, 1 across"),
+    "point.direction": ("1", "of the motion that it carries: 0 up and down, 1 across, 2 along"),
     "point.place_m": ("m", "where it stands along its bridge"),
     "point.lags": ("m/(N s)", "the points' change of speed after 1 N, a matrix for each lag"),
     "point.rest": ("m/N", "their place under steady forces"),
@@ -217,6 +224,8 @@ def to_table(
     """The file's contents for a board made from this whole table by this recipe (`recipe_of`).
     stepped: the board that it was made of (`design.Draft.stepped`)."""
     S, strings = board.row_weight, len(whole["string.note"])
+    axes = len(S) // strings
+    assert strings * axes == len(S)
     # 1. The rows: four points each, and the strings' own springs key by key.
     point = np.empty((len(S), READS), dtype=np.uint8)
     weight = np.empty((len(S), READS))
@@ -224,7 +233,7 @@ def to_table(
         point[r] = np.flatnonzero(row)
         weight[r] = row[point[r]]
     own = np.zeros((len(S), UNISON))
-    for rows in groups_of_rows(whole["string.note"]):
+    for rows in groups_of_rows(whole["string.note"], axes):
         own[rows[:, None], np.arange(len(rows))] = board.spring_own[np.ix_(rows, rows)]
     # 2. The bands.
     bands = board.bands
@@ -291,7 +300,8 @@ def to_table(
     for b, band in enumerate(bands):
         arrays[f"band{b}.point_weight"] = band.point_weight
         arrays[f"band{b}.mode_weight"] = band.mode_weight
-    assert strings * AXES == len(S)
+    if axes > AXES:
+        arrays["block.along_hz"] = np.array([board.along_hz])
     return ModeTable(arrays=arrays, meaning=_meaning(arrays), recipe=recipe)
 
 
@@ -305,16 +315,31 @@ def _meaning(arrays: dict[str, Any]) -> dict[str, tuple[str, str]]:
     return out
 
 
+def axes_of(blocks: ModeTable) -> int:
+    """How many directions of the strings' ends a block table has rows for: 2 or 3."""
+    return len(blocks["row.point"]) // len(blocks["string.note"])
+
+
+def made_of(whole: ModeTable, blocks: ModeTable) -> SteppedBoard:
+    """The stepped board that a block table describes (`design.Draft.stepped`), from the whole one
+    that it was made from: with the same directions, and with the same modes made spring."""
+    stepped = stepped_board(whole, float(blocks["block.rate_hz"][0]), axes_of(blocks))
+    stepped = below(stepped, float(blocks["block.top_hz"][0]))
+    if axes_of(blocks) == AXES:
+        return stepped
+    return still_along(stepped, float(blocks["block.along_hz"][0]))
+
+
 def from_table(table: ModeTable) -> BlockBoard:
     """The BlockBoard that the file describes. Raises ValueError for another kind of table."""
     if "block.samples" not in table.arrays or table["block.samples"][0] != K:
         raise ValueError(f"no table for blocks of {K} samples")
     points = len(table["point.rest"])
     n, note = len(table["mode.turn_per_s"]), table["string.note"]
-    S = np.zeros((AXES * len(note), points))
+    S = np.zeros((len(table["row.point"]), points))
     np.put_along_axis(S, table["row.point"].astype(int), table["row.point_weight"], axis=1)
     own = np.zeros((len(S), len(S)))
-    for rows in groups_of_rows(note):
+    for rows in groups_of_rows(note, axes_of(table)):
         own[np.ix_(rows, rows)] = table["row.own_spring"][rows, : len(rows)]
     edges = table["band.first_mode"].astype(int)
     inner = table["narrow.first_mode"].astype(int)
@@ -353,6 +378,7 @@ def from_table(table: ModeTable) -> BlockBoard:
     return BlockBoard(
         rate_hz=float(table["block.rate_hz"][0]),
         top_hz=float(table["block.top_hz"][0]),
+        along_hz=float(table["block.along_hz"][0]) if axes_of(table) > AXES else 0.0,
         places=Places(table["point.bridge"], table["point.direction"], table["point.place_m"]),
         row_weight=S,
         bands=tuple(bands),

@@ -16,8 +16,9 @@ strings of the treble stand every few millimeters. So the motion of all strings'
 curve along each bridge, and 160 to 200 numbers say what 472 rows do (a row: one string's end in
 one direction).
 
-Each bridge has its points for the motion up and down and others for the one across. Row r reads
-four neighboring points of its own group,
+Each bridge has its points for the motion up and down and others for the one across, and more for
+the one along the strings if a table has it (design.py, "Along the strings"). Row r reads four
+neighboring points of its own group,
 
     motion of row r  =  sum over its four points  S[r, p] (motion of point p),
 
@@ -61,6 +62,7 @@ import numpy as np
 
 from bdsmtools.fem.live_board import AXES
 
+ALONG = AXES  # the direction that comes behind up and down (0) and across (1): along the strings
 READS = 4  # the points that a row reads
 TURNS = 40  # of the least squares
 # Beside the largest numbers of a system of equations: keeps it solvable where points say the same.
@@ -78,7 +80,7 @@ class Places:
     """Where the points stand, one entry each."""
 
     bridge: np.ndarray  # 0 the bass bridge, 1 the treble bridge
-    direction: np.ndarray  # of the motion that it carries: 0 up and down, 1 across
+    direction: np.ndarray  # of the motion that it carries: 0 up and down, 1 across, 2 along
     arc_m: np.ndarray  # its place along its bridge, measured as the strings' are
 
 
@@ -150,35 +152,41 @@ def _along(
 
 
 def first_points(
-    arc_m: np.ndarray, bridge: np.ndarray, groups: Sequence[Group], gap_m: float | None = None
+    arc_m: np.ndarray,
+    bridge: np.ndarray,
+    groups: Sequence[Group],
+    gap_m: float | None = None,
+    directions: Sequence[int] = tuple(range(AXES)),
 ) -> tuple[np.ndarray, np.ndarray, Places]:
     """(rows, points) which four points each row may read, and the splines' weights to begin with;
-    and where the points stand.
+    and where the points stand. The rows are the strings in the first of the directions, then in the
+    next.
 
     arc_m, bridge: each string's place along its bridge, and which bridge. groups: the points of the
-    first bridge up and down, of it across, then of the second bridge, and so on; 0 for a bridge
+    first bridge in each of the directions, then of the second bridge, and so on; 0 for a bridge
     without strings. gap_m: what a stretch without strings counts for at most, for the groups that
     are spread; None: for as much as it is long.
 
     Raises ValueError for fewer points than a row reads, or more than there are strings on the
     bridge: these could not be found; for places that do not suit the strings; and for a point that
     no string would read."""
-    strings, points = len(arc_m), how_many(groups)
-    allowed = np.zeros((AXES * strings, points), dtype=bool)
-    weight = np.zeros((AXES * strings, points))
+    strings, points, axes = len(arc_m), how_many(groups), len(directions)
+    allowed = np.zeros((axes * strings, points), dtype=bool)
+    weight = np.zeros((axes * strings, points))
     of_bridge, of_direction, place = [], [], []
     first = 0
     for number, group in enumerate(groups):
-        here, count = np.flatnonzero(bridge == number // AXES), how_many([group])
+        on, axis = divmod(number, axes)
+        here, count = np.flatnonzero(bridge == on), how_many([group])
         if count == len(here) == 0:
             continue
         if not READS <= count <= len(here):
             raise ValueError(f"{count} points for the {len(here)} strings of a bridge")
         x, stands = _along(arc_m[here], group, count, gap_m)
-        of_bridge += [number // AXES] * count
-        of_direction += [number % AXES] * count
+        of_bridge += [on] * count
+        of_direction += [directions[axis]] * count
         place.append(stands)
-        for row, at in zip(here + number % AXES * strings, x, strict=True):
+        for row, at in zip(here + axis * strings, x, strict=True):
             begin, four = spline_weights(float(at), count)
             weight[row, first + begin : first + begin + READS] = four
             # The four points around the middle of what the splines spread.

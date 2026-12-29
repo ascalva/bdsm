@@ -65,9 +65,9 @@ from bdsmtools.blocks import many_digits
 from bdsmtools.blocks.closing import needed
 from bdsmtools.blocks.courses import RESISTOR_LAGS, K, courses
 from bdsmtools.blocks.design import BlockBoard, groups_of_rows
-from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board
+from bdsmtools.blocks.stepped import SteppedBoard, Steps
 from bdsmtools.blocks.strings import answers_of, piano_of, strings_of
-from bdsmtools.blocks.table import from_table, read_both, strings_digest
+from bdsmtools.blocks.table import axes_of, from_table, made_of, read_both, strings_digest
 
 HALF = 0.5  # of every resistance is for its own mode, the rest for the closed loop's rounding
 MOST_NEGATIVE = -1e-12  # of the largest: an eigenvalue that is only rounding
@@ -170,7 +170,8 @@ def least_of(case: Case) -> float:
 
 def least_eigenvalues(board: BlockBoard, note: np.ndarray) -> dict[str, float]:
     """For each matrix that must not have a negative eigenvalue the least one over the largest."""
-    keys = [board.spring_own[np.ix_(g, g)] for g in groups_of_rows(note)]
+    axes = len(board.spring_own) // len(note)
+    keys = [board.spring_own[np.ix_(g, g)] for g in groups_of_rows(note, axes)]
 
     def least(matrices: list[np.ndarray]) -> float:
         if not all(np.isfinite(m).all() for m in matrices):
@@ -288,12 +289,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     start, board = time.monotonic(), from_table(table)
     note, unison = table["string.note"], table["string.unison"]
-    strings = strings_of(piano_of(a.scene, board.rate_hz), note, unison, board.rate_hz)
+    piano = piano_of(a.scene, board.rate_hz)
+    strings = strings_of(piano, note, unison, board.rate_hz, axes_of(table))
     if strings_digest(strings) != table.recipe["strings"]:
         print("the table was made for other strings or felts; here the scene's close the loop")
     proof = prove(
         board,
-        below(stepped_board(whole, board.rate_hz), board.top_hz),
+        made_of(whole, table),
         note,
         answers_of(strings),
         a.every,
