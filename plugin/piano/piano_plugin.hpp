@@ -139,8 +139,8 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   static constexpr double kLiveRateHz = 48000.0;
   /// In buffers from this length on they do so with something in hand [samples]: the live board.
   static constexpr int kShortestLive = 256;
-  /// The full board.
-  static constexpr int kShortestFull = 128;
+  /// The full board, whose threads do most of their work while the host is away.
+  static constexpr int kShortestFull = 32;
 
   using Processor<bdsm::engine::GrandPiano>::Processor;
   /// The timer first: on_look() and choose_plan() use what goes next.

@@ -368,23 +368,23 @@ TEST_CASE("BDSM Piano's full soundboard: what could be better", "[plugin][pool][
     const auto p = with_folder(settings, board, folder, Soundboard::full);
     CHECK(p->advice().empty());
     p->prepareToPlay(kRate, kBlock);
-    CHECK(advice_after(*p, 64) == "It needs 5 threads and has 1");
+    CHECK(advice_after(*p, 16) == "It needs 5 threads and has 1");
     CHECK(p->concrete_engine().on_full_board());
     p->setNonRealtime(true);
-    CHECK(advice_after(*p, 64).empty());
+    CHECK(advice_after(*p, 16).empty());
     p->setNonRealtime(false);
     ask_for(*p, Soundboard::simplified);
     p->watch_threads();  // prepares it
-    CHECK(advice_after(*p, 32).empty());
+    CHECK(advice_after(*p, 16).empty());
   }
   SettingsFile settings;
   settings.write("", "offline:5");
   const auto p = with_folder(settings, board, folder, Soundboard::full);
   p->prepareToPlay(kRate, kBlock);
-  CHECK(advice_after(*p, 64) == "Buffers of 64 samples are short for it: better 128");
+  CHECK(advice_after(*p, 16) == "Buffers of 16 samples are short for it: better 32");
   p->watch_threads();
   CHECK_FALSE(p->advice().empty());  // no block came since
-  CHECK(advice_after(*p, 128).empty());
+  CHECK(advice_after(*p, 32).empty());
   set_plain(param(*p, "una_corda_felt_scale"), 0.8F);
   CHECK(advice_after(*p, 128) == "A new felt is heard after the next change of soundboard");
   set_plain(param(*p, "damper_strength_scale"), 2.0F);
