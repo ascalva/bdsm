@@ -494,7 +494,7 @@ TEST_CASE("full piano: what it says in time", "[full_piano]") {
 // ===========================================================================================================
 
 // Claim: the forces have the same bits whoever does the units of a list, in whatever order, and however
-// many lists the ears work in, by both rules of who is asked. Method: the piece in order, shuffled, and on
+// many lists the ears work in, by all rules of who is asked. Method: the piece in order, shuffled, and on
 // threads that come and go (rt/list_job.hpp).
 template <class On>
 void whoever_does_the_units(const Small& small, const FullPianoPlan& plan, const Score& score) {
@@ -551,8 +551,9 @@ void whoever_does_the_units(const Small& small, const FullPianoPlan& plan, const
 TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
   const Small small(48000.0);
   FullPianoPlan plan = small.plan();
-  plan.rounds.asks = GENERATE(Asks::struck, Asks::all);
-  whoever_does_the_units<Tabled>(small, plan, a_short_piece());
+  plan.rounds.asks = GENERATE(Asks::ahead, Asks::struck, Asks::all);
+  // Where no string can be stretched the first two are the same.
+  if (plan.rounds.asks != Asks::ahead) whoever_does_the_units<Tabled>(small, plan, a_short_piece());
   // And with loud strings that are stretched.
   plan.along = plan.metal = true;
   whoever_does_the_units<Held>(small, plan, a_hard_piece());
@@ -737,6 +738,60 @@ TEST_CASE("full piano: the metal", "[full_piano]") {
   for (int k = 0; k < 90; ++k) with.block(score);
   CHECK(std::equal(with.ears.all().begin(), with.ears.all().end(), want.begin()));
   for (const Played<Held>* p : {&with, &without, &shuffled}) CHECK(p->ears.wrong() + p->late == 0);
+}
+
+// Claim: with the metal, and unless somebody says otherwise, keys that are struck at once are asked ahead of
+// the closing. That takes fewer lists, and every key is as loud on the bridge as if everybody had been asked
+// eight times. And without the metal that rule changes no bit. Method: hard blows on several keys at once,
+// while another one rings; how loud the strings of a key are together, up, in every 33 ms of the first third
+// of a second. (Force by force the two part sooner. A stretched string sounds higher the harder it has been
+// struck, so a blow that is off by a hundredth of itself is out of phase after some hundred swings.)
+TEST_CASE("full piano: the metal, and when struck keys are asked", "[full_piano]") {
+  const Small small(48000.0);
+  const Score score = a_hard_piece();
+  FullPianoPlan plan = small.plan();
+  plan.along = true;
+  constexpr int kWindow = 50, kWindows = 10, kKeys = 4;
+  std::size_t lists = 0;  // that all blocks had when it was played last
+  const auto forces = [&](const LoopRounds& rounds, bool metal) {
+    plan.rounds = rounds, plan.metal = metal, lists = 0;
+    Played<Held> p(small, plan, kBlocks);
+    for (int k = 0; k < kBlocks; ++k) lists += p.block(score).size();
+    CHECK(p.ears.wrong() + p.late == 0);
+    return std::vector<double>(p.ears.all().begin(), p.ears.all().end());
+  };
+  // Of each key in each window; on that board every key has the room of three strings.
+  const auto loudness = [&](const std::vector<double>& x) {
+    std::array<double, at(kWindows * kKeys)> all{};
+    for (int k = 0; k < kWindows * kWindow; ++k)
+      for (int key = 0; key < kKeys; ++key)
+        for (int m = 0; m < kB; ++m) {
+          double sum = 0.0;
+          for (int s = 3 * key; s < 3 * key + 3; ++s) sum += x[at((k * 36 + s) * kB + m)];
+          all[at(k / kWindow * kKeys + key)] += sum * sum;
+        }
+    return all;
+  };
+  const auto truth = loudness(forces({.asks = Asks::all, .looks = LoopRounds::kMostLooks}, true));
+  const auto off = [&](const std::vector<double>& x) {  // [dB] at the most
+    const auto now = loudness(x);
+    double most = 0.0;
+    for (std::size_t i = 0; i < now.size(); ++i)
+      most = std::fmax(most, std::fabs(10.0 * std::log10(now[i] / truth[i])));
+    return most;
+  };
+  const std::vector<double> played = forces({}, true);
+  const std::size_t once = lists;
+  const double ahead = off(played), after = off(forces({.asks = Asks::struck}, true));
+  std::printf(
+      "[join] the metal: in 33 ms a key is too loud or too soft by %.3f dB at the most if keys struck at "
+      "once "
+      "are asked ahead of the closing, by %.3f after it; %zu lists, and %zu\n",
+      ahead, after, once, lists);
+  CHECK(once < lists);
+  CHECK(forces({.asks = Asks::ahead}, true) == played);
+  CHECK((ahead < 0.1 && after < 0.1));
+  CHECK(forces({.asks = Asks::ahead}, false) == forces({.asks = Asks::struck}, false));
 }
 
 // ===========================================================================================================

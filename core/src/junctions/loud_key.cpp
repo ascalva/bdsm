@@ -224,17 +224,9 @@ void LoudKey::run(One& x, const double* state, LoopDampers loop, const std::arra
   x.passed = true;
 }
 
-/// Declared in the header; the overview's "When it knows enough".
-void LoudKey::pass(LoopDampers loop, const double* a, const double* steady, const double* swinging,
-                   double* r) noexcept BDSM_NONBLOCKING {
-  // 1. Who has become loud when the last block ended.
-  for (One& x : one_)
-    if (x.level > 0.0 && !x.booked) book(x);
-
-  // 2. What all rows of the key pull if the bridge moves as by itself, beyond the references that it has in
-  //    that already, and with it their moves without a stretch.
-  std::array<Lines, kRows> pushed;
-  std::array<const double*, kRows> from{};
+/// Declared in the header.
+void LoudKey::push(LoopDampers loop, const double* a, const double* steady, const double* swinging,
+                   const double* r, RowLines& pushed) const noexcept BDSM_NONBLOCKING {
   for (int q = 0; q < rows(); ++q) {
     const double even = steady[row_[at(q)]] + swinging[row_[at(q)]];
     const double odd = steady[row_[at(q)]] - swinging[row_[at(q)]];
@@ -242,18 +234,33 @@ void LoudKey::pass(LoopDampers loop, const double* a, const double* steady, cons
     const double* const own = own_answers(loop, q);
     const double* const free = line(a, q);
     add_answers(pushed[at(q)].data(), &own, &free, 1);
-    from[at(q)] = pushed[at(q)].data();
   }
+}
+
+/// Declared in the header.
+void LoudKey::reckon(LoopDampers loop, int q, const double* a, const RowLines& pushed,
+                     double* moves) const noexcept BDSM_NONBLOCKING {
+  std::array<const double*, kRows> by{}, from{};
+  for (int j = 0; j < rows(); ++j) by[at(j)] = answers(loop, q, j), from[at(j)] = pushed[at(j)].data();
+  std::copy_n(line(a, q), kB, moves);
+  add_answers(moves, by.data(), from.data(), rows());
+}
+
+/// Declared in the header; the overview's "When it knows enough".
+void LoudKey::pass(LoopDampers loop, const double* a, const double* steady, const double* swinging,
+                   double* r) noexcept BDSM_NONBLOCKING {
+  // 1. Who has become loud when the last block ended.
+  for (One& x : one_)
+    if (x.level > 0.0 && !x.booked) book(x);
+
+  // 2. The moves of the loud ones' rows without a stretch, and with them the passes.
+  RowLines pushed;
+  push(loop, a, steady, swinging, r, pushed);
   State state;
   for (One& x : one_) {
     if (!(x.level > 0.0)) continue;
     std::array<Lines, kLoopAxes> moves;
-    for (std::size_t t = 0; t < moves.size(); ++t) {
-      std::copy_n(line(a, x.row[t]), kB, moves[t].begin());
-      std::array<const double*, kRows> by{};
-      for (int j = 0; j < rows(); ++j) by[at(j)] = answers(loop, x.row[t], j);
-      add_answers(moves[t].data(), by.data(), from.data(), rows());
-    }
+    for (std::size_t t = 0; t < moves.size(); ++t) reckon(loop, x.row[t], a, pushed, moves[t].data());
     x.calm->free_state(state.data());
     run(x, state.data(), loop, moves, nullptr);
   }
@@ -504,6 +511,19 @@ void LoudKey::ask(LoopDampers loop, std::span<const LoopKey::Throw> throws, cons
       double* const to = line(dr, x.row[t]);
       for (int m = 0; m < kB; ++m) to[m] += x.pulls[t][at(m)];
     }
+}
+
+/// Declared in the header. Nobody has told the board yet what the key pulls beyond r + z * d. So it is with
+/// every key that is asked for the first time in a block, whoever worked out the moves: ask() does the rest.
+void LoudKey::ask_ahead(LoopDampers loop, std::span<const LoopKey::Throw> throws, const double* a,
+                        const double* steady, const double* swinging, double* r, double* moves,
+                        double* dr) noexcept BDSM_NONBLOCKING {
+  RowLines pushed;
+  push(loop, a, steady, swinging, r, pushed);
+  for (int q = 0; q < rows(); ++q) reckon(loop, q, a, pushed, line(moves, q));
+  ask(loop, throws, moves, r, dr);
+  for (int q = 0; q < rows(); ++q)
+    for (int m = 0; m < kB; ++m) line(r, q)[m] += line(dr, q)[m];
 }
 
 /// Declared in the header.

@@ -227,7 +227,7 @@ TEST_CASE("loop strings: a long time with nobody asked", "[loop][strings]") {
   const std::vector<Motion> start = struck(keys, 38);
   constexpr double kBarely = 0.01;  // of a damper's full strength
   for (const bool held : {true, false}) {
-    std::array<std::vector<double>, 2> holds;  // [rule][string]
+    std::array<std::vector<double>, 2> holds;  // [everybody asked][string]
     for (const Asks who : {Asks::struck, Asks::all}) {
       Loop loop(keys);
       loop.strings.ask(who);
@@ -242,8 +242,8 @@ TEST_CASE("loop strings: a long time with nobody asked", "[loop][strings]") {
       }
       CHECK((asked > 0) == (who == Asks::all));
       for (int s = 0; s < keys.strings(); ++s)
-        holds[at(static_cast<int>(who))].push_back(loop.strings.string(s).energy(0) +
-                                                   loop.strings.string(s).energy(1));
+        holds[who == Asks::all ? 1 : 0].push_back(loop.strings.string(s).energy(0) +
+                                                  loop.strings.string(s).energy(1));
     }
     double most = 0.0;
     for (std::size_t s = 0; s < holds[0].size(); ++s)

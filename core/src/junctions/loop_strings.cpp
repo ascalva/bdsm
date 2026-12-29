@@ -92,8 +92,9 @@ std::size_t LoopStrings::required_bytes(std::span<const LoopKeySource> keys, int
          Arena::bytes_for<LoopKey::Throw>(keys.size() * at(LoopKey::kMostThrows)) +
          Arena::bytes_for<Loud>(stretched) + Arena::bytes_for<double, kRowAlign>(strings) +
          Arena::bytes_for<bool>(keys.size()) + 3 * Arena::bytes_for<int>(strings) +
-         3 * Arena::bytes_for<int>(keys.size()) + Arena::bytes_for<int>(at(kMostUnits) + 1) +
-         Arena::bytes_for<int>(rows) + 2 * Arena::bytes_for<double, kRowAlign>(rows * at(kLoopBlock));
+         4 * Arena::bytes_for<int>(keys.size()) + Arena::bytes_for<int>(at(kMostUnits) + 1) +
+         Arena::bytes_for<int>(rows) +
+         (stretched > 0 ? 3 : 2) * Arena::bytes_for<double, kRowAlign>(rows * at(kLoopBlock));
 }
 
 /// Declared in the header: the room for one string after the other is the longest one's.
@@ -133,10 +134,12 @@ Status LoopStrings::init(Arena& arena, std::span<const LoopKeySource> keys, int 
   listed_key_ = arena.alloc<int>(keys.size());
   loud_key_ = arena.alloc<int>(keys.size());
   struck_key_ = arena.alloc<int>(keys.size());
+  asked_key_ = arena.alloc<int>(keys.size());
   unit_ = arena.alloc<int>(at(kMostUnits) + 1);
   irregular_row_ = arena.alloc<int>(rows);
   r_ = arena.alloc<double, kRowAlign>(rows * at(kLoopBlock));
   dr_ = arena.alloc<double, kRowAlign>(rows * at(kLoopBlock));
+  reckoned_ = arena.alloc<double, kRowAlign>(stretched > 0 ? rows * at(kLoopBlock) : 0);
   if (arena.failed()) return Status::out_of_memory;
   int s = 0, r = 0;
   for (std::size_t k = 0; k < keys.size(); ++k) {
@@ -368,7 +371,9 @@ void LoopStrings::clear() noexcept BDSM_NONBLOCKING {
   }
   lift_ = Lift::none;
   outlook_ = {};
-  warned_ = irregular_ = calm_irregular_ = listed_ = listed_keys_ = loud_keys_ = struck_ = blocks_ = 0;
+  warned_ = irregular_ = calm_irregular_ = listed_ = listed_keys_ = loud_keys_ = 0;
+  struck_ = asked_keys_ = blocks_ = 0;
+  several_ = false;
 }
 
 /// Declared in the header.
@@ -393,26 +398,22 @@ void LoopStrings::set_state(int s, const double* state, const std::array<double,
 int LoopStrings::begin(LoopPhase phase) noexcept BDSM_NONBLOCKING {
   if (phase == LoopPhase::pulls) return begin_pulls();
   if (phase == LoopPhase::finish) return begin_finish();
-  return struck_ + (calm_irregular_ + kRowsAUnit - 1) / kRowsAUnit;
+  return asked_keys_ + (calm_irregular_ + kRowsAUnit - 1) / kRowsAUnit;
 }
 
 /// Declared in the header.
 int LoopStrings::begin_pulls() noexcept BDSM_NONBLOCKING {
-  listed_ = listed_keys_ = loud_keys_ = struck_ = irregular_ = 0;
+  listed_ = listed_keys_ = loud_keys_ = struck_ = asked_keys_ = irregular_ = 0;
   const bool other_loop = loop_ != told_loop_;
   told_loop_ = loop_;
   for (int k = 0; k < keys(); ++k) {
     Key& key = key_[at(k)];
     key.in = near_[at(k)] || key.throws > 0;
-    // 1. A struck key: it goes in, or its damper presses otherwise than it was told when the block before
-    //    ended.
     if (key.in) {
       struck_key_[at(struck_++)] = k;
-      if (!near_[at(k)] || key.share != key.told) listed_key_[at(listed_keys_++)] = k;
-      key.told = key.share;
       continue;
     }
-    // 2. Whose word does not hold any more. The strings are only looked at if something has changed for
+    // 1. Whose word does not hold any more. The strings are only looked at if something has changed for
     //    their key, for they lie in other threads' caches. A key with loud strings sees to that by itself.
     if (is_loud(key)) {
       loud_key_[at(loud_keys_++)] = k;
@@ -422,12 +423,25 @@ int LoopStrings::begin_pulls() noexcept BDSM_NONBLOCKING {
       for (int s = key.first; s < key.first + key.strings; ++s)
         if (!string(s).stands(key.share * string(s).full(), loop_)) listed_string_[at(listed_++)] = s;
     }
-    // 3. Who will be asked.
+    // 2. Who will be asked.
     if (asked(key)) irregular_ += rows_across(k, &irregular_row_[at(irregular_)]);
   }
   calm_irregular_ = irregular_;
-  for (int i = 0; i < struck_; ++i)
-    irregular_ += rows_of(struck_key_[at(i)], &irregular_row_[at(irregular_)]);
+  // 3. Struck keys. Whether they are asked ahead of the closing is known when all of them are.
+  int stretched = 0;
+  for (int i = 0; i < struck_; ++i) stretched += stretch(struck_key_[at(i)]).strings() > 0;
+  several_ = stretched > 1;
+  for (int i = 0; i < struck_; ++i) {
+    const int k = struck_key_[at(i)];
+    Key& key = key_[at(k)];
+    // It goes in, or its damper presses otherwise than it was told when the block before ended.
+    key.anew = !near_[at(k)] || key.share != key.told;
+    key.told = key.share;
+    if (key.anew || ahead(k)) listed_key_[at(listed_keys_++)] = k;
+    if (ahead(k)) continue;
+    asked_key_[at(asked_keys_++)] = k;
+    irregular_ += rows_of(k, &irregular_row_[at(irregular_)]);
+  }
   return listed_keys_ + loud_keys_ + (listed_ + kStringsAUnit - 1) / kStringsAUnit;
 }
 
@@ -450,14 +464,14 @@ int LoopStrings::begin_finish() noexcept BDSM_NONBLOCKING {
 /// Declared in the header. In the list of `deviation` the struck keys come first, among the rows they
 /// stand behind the calm ones.
 void LoopStrings::rows_of_unit(int unit, int& first, int& count) const noexcept BDSM_NONBLOCKING {
-  if (unit >= struck_) {
-    first = (unit - struck_) * kRowsAUnit;
+  if (unit >= asked_keys_) {
+    first = (unit - asked_keys_) * kRowsAUnit;
     count = std::min(kRowsAUnit, calm_irregular_ - first);
     return;
   }
   first = calm_irregular_;
-  for (int i = 0; i < unit; ++i) first += key_[at(struck_key_[at(i)])].rows;
-  count = key_[at(struck_key_[at(unit)])].rows;
+  for (int i = 0; i < unit; ++i) first += key_[at(asked_key_[at(i)])].rows;
+  count = key_[at(asked_key_[at(unit)])].rows;
 }
 
 // ===========================================================================================================
@@ -476,14 +490,7 @@ void LoopStrings::run_unit(LoopPhase phase, int unit) noexcept BDSM_NONBLOCKING 
 
 /// Declared in the header.
 void LoopStrings::pulls_unit(int unit) noexcept BDSM_NONBLOCKING {
-  if (unit < listed_keys_) {
-    const int k = listed_key_[at(unit)];
-    LoopKey& hammer = hammer_[at(k)].key;
-    if (!near_[at(k)] && stretch(k).strings() > 0) loud_[at(k)].key.go_in();
-    near_[at(k)] ? hammer.open(key_[at(k)].told, r_.data()) : hammer.go_in(key_[at(k)].told, r_.data());
-    near_[at(k)] = true;
-    return;
-  }
+  if (unit < listed_keys_) return struck_unit(listed_key_[at(unit)]);
   unit -= listed_keys_;
   if (unit < loud_keys_) return loud_unit(loud_key_[at(unit)]);
   const int first = (unit - loud_keys_) * kStringsAUnit;
@@ -495,6 +502,20 @@ void LoopStrings::pulls_unit(int unit) noexcept BDSM_NONBLOCKING {
     waiting = say(waiting, s);
   }
   say_last(waiting);
+}
+
+/// Declared in the header.
+void LoopStrings::struck_unit(int k) noexcept BDSM_NONBLOCKING {
+  const Key& key = key_[at(k)];
+  LoopKey& hammer = hammer_[at(k)].key;
+  if (key.anew) {
+    if (!near_[at(k)] && stretch(k).strings() > 0) loud_[at(k)].key.go_in();
+    near_[at(k)] ? hammer.open(key.told, r_.data()) : hammer.go_in(key.told, r_.data());
+    near_[at(k)] = true;
+  }
+  if (ahead(k))
+    loud_[at(k)].key.ask_ahead(loop_, blows(k), a_, steady_, swinging_, r_.data(), reckoned_.data(),
+                               dr_.data());
 }
 
 /// Declared in the header. All strings of the key have to have said what they pull before the loud ones ask
@@ -515,12 +536,10 @@ void LoopStrings::loud_unit(int k) noexcept BDSM_NONBLOCKING {
 
 /// Declared in the header.
 void LoopStrings::deviation_unit(int unit) noexcept BDSM_NONBLOCKING {
-  if (unit < struck_) {
-    const int k = struck_key_[at(unit)];
-    const std::span<const LoopKey::Throw> blows =
-        throw_.subspan(at(k * LoopKey::kMostThrows), at(key_[at(k)].throws));
-    stretch(k).strings() > 0 ? loud_[at(k)].key.ask(loop_, blows, d_, r_.data(), dr_.data())
-                             : hammer_[at(k)].key.ask(loop_, blows, d_, r_.data(), dr_.data());
+  if (unit < asked_keys_) {
+    const int k = asked_key_[at(unit)];
+    stretch(k).strings() > 0 ? loud_[at(k)].key.ask(loop_, blows(k), d_, r_.data(), dr_.data())
+                             : hammer_[at(k)].key.ask(loop_, blows(k), d_, r_.data(), dr_.data());
     return;
   }
   int first = 0, count = 0;
