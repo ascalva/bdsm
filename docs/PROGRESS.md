@@ -231,6 +231,7 @@ Python on the Mac; the other three Mac jobs got no machine, and this Mac's runs 
 **Benchmarks:** none; nothing that the piano plays has changed. What the loop costs with 200 points instead of 176 comes with the strings' part.
 
 **To listen to:** nothing yet; the first piano with metal in its bass on the live soundboard comes with the strings' part.
+
 ### BDSM Piano plays on the full soundboard: "Full, live" is the third choice (ADR-0021, section 9; ADR-0012, section 8) — PR #148
 
 The plug-in's `Soundboard` has a third entry. With it strings and board are the whole computed piano, every mode of the board up to 16 kHz, heard by the four
