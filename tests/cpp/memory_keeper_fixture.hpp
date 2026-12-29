@@ -29,7 +29,7 @@ class NotingKeeper final : public bdsm::rt::MemoryKeeper {
   /// Given back: what it holds, in the size it was given, and memory that is still there.
   void let_go(const void* block, std::size_t bytes) noexcept override {
     const auto it = holds.find(block);
-    if (it == holds.end() || it->second != bytes) {
+    if (block == nullptr || it == holds.end() || it->second != bytes) {
       ++wrong;
       return;
     }
