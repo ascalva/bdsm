@@ -140,6 +140,10 @@ TEST_CASE("loop contract: a closed block obeys the board's law and the strings'"
       board.set_pulls(r.data());
       run(board, DenseBoard::kClosing);
       const double *a = board.free_moves(), *d = board.moves(), *e = board.forces();
+      // The forces that a takes for granted.
+      const auto s = [&](int row, int m) {
+        return board.steady()[row] + (m % 2 == 0 ? board.swinging()[row] : -board.swinging()[row]);
+      };
       std::vector<double> by_board(kRows.numbers()), by_strings(kRows.numbers());
       for (int i = 0; i < kRows.count(); ++i)
         for (int m = 0; m < kLoopBlock; ++m) {
@@ -147,7 +151,7 @@ TEST_CASE("loop contract: a closed block obeys the board's law and the strings'"
           for (int l = 0; l <= m; ++l) {
             pull += z[at(i, l)] * d[at(i, m - l)];
             for (int j = 0; j < kRows.count(); ++j)
-              move += answer[static_cast<std::size_t>(j)][at(i, l)] * e[at(j, m - l)];
+              move += answer[static_cast<std::size_t>(j)][at(i, l)] * (e[at(j, m - l)] - s(j, m - l));
           }
           by_board[at(i, m)] = move;
           by_strings[at(i, m)] = -pull;
