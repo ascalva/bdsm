@@ -2,7 +2,7 @@
 # OBJECT:    bdsmtools.mics.patterns: the points of a live board's table, and the patterns that are
 #            found on them.
 # INVARIANT: what the header of patterns.py says: orthonormal over the strings' ends, one run each,
-#            and a prefix that misses no more than it may at every edge.
+#            and a prefix that misses no more than it may at every edge; the same along the strings.
 # ENFORCED:  test: this file.
 # SEE:       mics_piano.py (the made-up piano).
 """The patterns of a made-up piano with two bridges, 48 strings and 68 points."""
@@ -92,6 +92,42 @@ def test_the_first_patterns_are_enough_for_what_sounds_low_and_none_is_idle(pian
                 without_one = so_far.copy()
                 without_one[new[-1]] = False
                 assert missing(points, motion, w[:, without_one], run) > most
+
+
+def test_the_points_of_the_pulls_along_the_strings(piano):
+    """Those of the pulls up and down: the first two runs, with the same places and weights, for the
+    48 strings. A table whose runs stand in another order, bridge by bridge, gives the same."""
+    _, points, _ = piano
+    table = mics_piano.live_table()
+    order = np.r_[0:12, 34:46, 12:34, 46:68]  # the points as the other table counts them
+    other = {k: table[k][order] for k in ("point.bridge", "point.axis", "point.arc_m")}
+    other["string.point"] = np.argsort(order)[table["string.point"]]
+    other["string.point_weight"] = table["string.point_weight"]
+    for some in (points, patterns.Points.of_live_table(other)):
+        there = some.along()
+        np.testing.assert_array_equal(there.first, [0, 12, 34])
+        np.testing.assert_array_equal(there.arc_m, table["point.arc_m"][:34])
+        np.testing.assert_array_equal(there.read, points.read[:48, :34])
+        np.testing.assert_array_equal(there.four, table["string.point"][:48])
+        np.testing.assert_array_equal(there.share, table["string.point_weight"][:48])
+
+
+def test_the_patterns_along_the_strings():
+    """They are orthonormal over the strings' ends, and in each band and run they leave out no more
+    than ALONG_MISS_DB says. So they are fewer than with the limits of the other directions."""
+    board = mics_piano.board(along=True)
+    points = patterns.Points.of_live_table(mics_piano.live_table()).along()
+    found = patterns.find(points, board.along, board.freq_hz, patterns.ALONG_MISS_DB)
+    w = points.read @ found.weight
+    real = np.abs(w).max(axis=0) > 0.0
+    np.testing.assert_allclose(w[:, real].T @ w[:, real], np.eye(real.sum()), atol=1e-11)
+    for band, (low, high) in enumerate(pairwise(patterns.EDGES_HZ)):
+        motion = board.along[:, (board.freq_hz >= low) & (board.freq_hz < high)]
+        most = 10.0 ** (patterns.ALONG_MISS_DB[band] / 20.0)
+        for run in range(2):
+            assert missing(points, motion, w[:, found.band <= band], run) <= most
+    stricter = patterns.find(points, board.along, board.freq_hz)
+    assert real.sum() < (np.abs(stricter.weight).max(axis=0) > 0.0).sum()
 
 
 def test_the_order(piano):
