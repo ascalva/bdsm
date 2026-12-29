@@ -790,6 +790,14 @@ bdsm_add_test(test_loop_contract test_loop_contract.cpp)
 # The full soundboard under the contract's names (junctions/loop_board.hpp).
 bdsm_add_test(test_loop_board test_loop_board.cpp)
 target_compile_definitions(test_loop_board PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+# The strings on it (junctions/loop_string.hpp, loop_strings.hpp) and the struck keys (loop_key.hpp), against the same
+# loop solved sample by sample on a small board (dense_board.hpp).
+foreach(t test_loop_string test_loop_strings test_loop_key)
+  bdsm_add_test(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)  # T5's hook
+  target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+  target_compile_options(${t} PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
+endforeach()
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
 # parts on threads.
 bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
