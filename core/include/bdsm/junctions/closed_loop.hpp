@@ -67,8 +67,9 @@
 // off by moves the points in a way that no mode knows of, and out of that energy could come. The resistances
 // pay for it that the table gives every mode and the spring, on what a block changes in the forces: half of
 // each is kept for this. It is more than ten times what the rounding can ask for, be the strings a piano's,
-// twice as strong or half as strong. closing.py says how that is worked out, and proof.py does it for every
-// table of record.
+// twice as strong or half as strong. Along the strings, where these hold the bridge by their steel and the
+// loop rounds much more, the table's points have a resistance of their own for it. closing.py says how all
+// this is worked out, and proof.py does it for every table of record.
 //
 // A key's own rows. While a hammer lies on a string, or a damper sinks into it, that string answers otherwise
 // than z says, and the difference has to be settled within the block. For that one wants to know how the rows

@@ -42,7 +42,7 @@ the energy that it can make falls with the square of the frequency on both sides
 resistance at the points takes, and one constant covers it at all frequencies. With
 
     N    the error, as speeds at the edges of the block's samples, each point's force and speed
-         measured so that its own mean speed in the sample of a force is 1,
+         measured so that its own mean speed in the sample of a force is 1 (`measure`),
     r    the least resistance that a motion of the points meets, in the same measure,
 
 and summed over the frequencies theta from block to block,
@@ -75,15 +75,28 @@ is 5.3e-11 for the Steinway B and 1.1e-10 for the concert grand, and twice as mu
 as strong (28 December 2026). What the modes have for it is 2.7e-9 and 3.6e-9 at 48 kHz, 4.5e-9 and
 7.7e-9 at 44.1 kHz. So the points need no resistance of their own, dampers and another tuning need
 no other table, and the core need not ask while it plays.
+
+Along the strings
+-----------------
+A table may have points for the motion along the strings (design.py), which the steel of all strings
+holds. There h * s is not 5 but 200, and the last digits of G alone put (h * s)^2 times as much into
+N: it asks for 3.5e-9 on the Steinway B, where the modes have 9e-10. So those points have a
+resistance of their own, some forty times what the others meet, and one number for all of them would
+count the errors along the strings against the resistance across. But the measure of a point's force
+is free as long as its speed is measured the other way round. So along the strings it is chosen so
+that the least resistance there is what it is in the other directions.
 """
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 import scipy.sparse.linalg
 
 from bdsmtools.blocks.courses import BUMP, HELD, MEAN, STEADY, K
 from bdsmtools.blocks.design import BlockBoard, groups_of_rows, mirrored
+from bdsmtools.blocks.points import ALONG
 
 ORDERS = 3  # in how many other orders of the points the closed loop is worked out again
 LAST_DIGITS = 2.0**-50  # by up to how much of itself each of the strings' answers is off then
@@ -99,7 +112,7 @@ def through_own_springs(board: BlockBoard, note: np.ndarray, z: np.ndarray) -> n
     * z behind the strings' own springs. note: the key of every string."""
     S, own, lags = board.row_weight, board.spring_own, board.spring.lags
     s = np.zeros((K, S.shape[1], S.shape[1]))
-    for rows in groups_of_rows(note):
+    for rows in groups_of_rows(note, len(S) // len(note)):
         n = len(rows)
         give = own[np.ix_(rows, rows)]
         loop = np.zeros((K, n, n))  # z * y
@@ -157,11 +170,23 @@ def _cover() -> float:
 COVER = _cover()
 
 
-def error_norm(h: np.ndarray, error: np.ndarray, u: np.ndarray) -> float:
+def measure(board: BlockBoard) -> np.ndarray:
+    """(P,) the measure of each point's force in the overview, as a multiple of 1 N."""
+    size = 1.0 / np.sqrt(0.5 * np.diag(board.lags[0]))
+    along = board.places.direction == ALONG
+    if along.any():
+        resistance = board.point_resistance * np.outer(size, size)
+        two, third = (
+            np.linalg.eigvalsh(resistance[np.ix_(here, here)])[0] for here in (~along, along)
+        )
+        size[along] *= math.sqrt(two / third)
+    return size
+
+
+def error_norm(size: np.ndarray, error: np.ndarray, u: np.ndarray) -> float:
     """|N| of the overview for the error of the table, (2 K, P, P) as the transform of 64 samples
-    gives it back; u = h * s. By Lanczos' method, to a percent."""
-    points = h.shape[1]
-    size = 1.0 / np.sqrt(0.5 * np.diag(h[0]))
+    gives it back. size: `measure`; u = h * s. By Lanczos' method, to a percent."""
+    points = len(size)
     # Sums over lags as products of spectra. The lags of s * h are the transposes of those of h * s.
     loop, turned, wrong = (np.fft.rfft(x, 2 * K, axis=0) for x in (u, u.transpose(0, 2, 1), error))
 
@@ -214,5 +239,6 @@ def needed(board: BlockBoard, note: np.ndarray, z: np.ndarray) -> float:
     """The least resistance at the points, in the overview's measure, that covers the rounding of
     the closed loop with strings that answer by z (strings.py)."""
     errors, u = table_errors(board, through_own_springs(board, note, z))
+    size = measure(board)
     # numpy's max, unlike Python's, does not pass over a number that is not one.
-    return COVER * float(np.max([error_norm(board.lags, wrong, u) for wrong in errors]))
+    return COVER * float(np.max([error_norm(size, wrong, u) for wrong in errors]))
