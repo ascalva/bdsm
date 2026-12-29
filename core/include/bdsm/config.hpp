@@ -47,8 +47,8 @@
 // allocation, lock, system call or other blocking call. -Wfunction-effects checks the promise at
 // compile time (bdsm_warnings enables it where the compiler has it, and the tests make it an error),
 // and RealtimeSanitizer (the rtsan preset) at run time. BDSM_RESTRICT promises that a pointer is the
-// only way a function reaches what it points to. BDSM_ALWAYS_INLINE and BDSM_NOINLINE fix where a
-// function's machine code lives.
+// only way a function reaches what it points to. BDSM_ALWAYS_INLINE, BDSM_KERNEL_LAMBDA and
+// BDSM_NOINLINE fix where a function's machine code lives.
 //
 // Not here: the floating-point rules (fp.hpp: a multiply-add is fused only where the source writes
 // fmadd); the arena (rt/arena.hpp); the job protocol's words and wait policies (rt/sync.hpp).

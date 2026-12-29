@@ -1,7 +1,7 @@
 #pragma once
 // -- SIMD / vec: the few vector operations the kernels are written in, each bit for bit its plain C++ -------
-// OBJECT:    vec<T, W>, W numbers of type T (its lanes) that one instruction works on at once, and about
-//            fifteen operations on them; ref<T, W>, the same in plain C++, lane by lane, which says what each
+// OBJECT:    vec<T, W>, W numbers of type T (its lanes) that one instruction works on at once, and some
+//            sixteen operations on them; ref<T, W>, the same in plain C++, lane by lane, which says what each
 //            operation means; the choice of a backend (NEON, SSE2, AVX2 or none) per build. And two sums
 //            over arrays, dot and abs_sum, for code outside the kernels.
 // INVARIANT: every lane of a native operation is the reference's, bit for bit, signed zeros and subnormal
@@ -43,6 +43,8 @@
 //   fmadd                                    a * b + c, by bdsm::fmadd's rule (below)
 //   bit_clear, abs                           the bits of a without those of m; |a|
 //   widen_lo, widen_hi, narrow               float lanes to double, half a vector at a time, and back
+//   add_pairs                                the sums of neighbours, a's and then b's: a0 + a1, ..., b0 + b1
+//                                            and so on
 //   reduce_tree                              the sum of all the lanes of J vectors in one fixed order,
 //                                            neighbours first: for eight lanes,
 //                                            ((x0 + x1) + (x2 + x3)) + ((x4 + x5) + (x6 + x7))
@@ -98,7 +100,7 @@
 // so a program that chose by the machine would render differently on two machines (ADR-0003 2.5).
 //
 // Why not a library. The candidates round a multiply-add by other rules than fp.hpp's on some target, or do
-// not exist in every standard library (ADR-0003 6.2 compares them); fifteen operations are quickly written.
+// not exist in every standard library (ADR-0003 6.2 compares them); sixteen operations are quickly written.
 //
 // Not here: the kernels themselves (mode_kernels.hpp, junctions/substep_idle.hpp); turning flush-to-zero on
 // (rt/denormal.hpp's DenormalGuard); vector versions of pow, sin or exp.
@@ -325,6 +327,19 @@ BDSM_ALWAYS_INLINE ref<float, 2 * W> narrow(ref<double, W> a, ref<double, W> b) 
   return r;
 }
 
+/// The sums of neighbours: a0 + a1, a2 + a3, ..., and then b0 + b1, .... Two of them, one after the other,
+/// make reduce_tree's tree of four vectors of four lanes, all four at once.
+template <class T, int W>
+BDSM_ALWAYS_INLINE ref<T, W> add_pairs(ref<T, W> a, ref<T, W> b) noexcept BDSM_NONBLOCKING {
+  static_assert(W % 2 == 0, "neighbours come in twos");
+  ref<T, W> r;
+  for (int i = 0; i < W / 2; ++i) {
+    r.lane[i] = a.lane[2 * i] + a.lane[2 * i + 1];
+    r.lane[W / 2 + i] = b.lane[2 * i] + b.lane[2 * i + 1];
+  }
+  return r;
+}
+
 namespace detail {
 /// a * b + c with one rounding, by std::fma: the reference's form of the backends' fused instructions below.
 /// Only the tests call it. The reference's fmadd is bdsm::fmadd, which makes the choice itself.
@@ -384,6 +399,14 @@ BDSM_ALWAYS_INLINE f64x2 widen_lo(f32x4 a) noexcept BDSM_NONBLOCKING {
   return {vcvt_f64_f32(vget_low_f32(a.v))};
 }
 BDSM_ALWAYS_INLINE f64x2 widen_hi(f32x4 a) noexcept BDSM_NONBLOCKING { return {vcvt_high_f64_f32(a.v)}; }
+/// a0 + a1, b0 + b1.
+BDSM_ALWAYS_INLINE f64x2 add_pairs(f64x2 a, f64x2 b) noexcept BDSM_NONBLOCKING {
+  return {vpaddq_f64(a.v, b.v)};
+}
+/// a0 + a1, a2 + a3, b0 + b1, b2 + b3.
+BDSM_ALWAYS_INLINE f32x4 add_pairs(f32x4 a, f32x4 b) noexcept BDSM_NONBLOCKING {
+  return {vpaddq_f32(a.v, b.v)};
+}
 BDSM_ALWAYS_INLINE f32x4 narrow(f64x2 a, f64x2 b) noexcept BDSM_NONBLOCKING {
   return {vcvt_high_f32_f64(vcvt_f32_f64(a.v), b.v)};
 }
@@ -522,6 +545,15 @@ BDSM_ALWAYS_INLINE float first_pair(__m128 a) noexcept BDSM_NONBLOCKING {
 }
 }  // namespace detail
 
+/// a0 + a1, b0 + b1.
+BDSM_ALWAYS_INLINE f64x2 add_pairs(f64x2 a, f64x2 b) noexcept BDSM_NONBLOCKING {
+  return {detail::pairs(a.v, b.v)};
+}
+/// a0 + a1, a2 + a3, b0 + b1, b2 + b3.
+BDSM_ALWAYS_INLINE f32x4 add_pairs(f32x4 a, f32x4 b) noexcept BDSM_NONBLOCKING {
+  return {detail::pairs(a.v, b.v)};
+}
+
 // The trees over one, two or four vectors.
 BDSM_ALWAYS_INLINE double reduce_tree(const f64x2 (&x)[1]) noexcept BDSM_NONBLOCKING {
   return detail::first_pair(x[0].v);
@@ -594,6 +626,17 @@ BDSM_ALWAYS_INLINE f64x4 widen_lo(f32x8 a) noexcept BDSM_NONBLOCKING {
 }
 BDSM_ALWAYS_INLINE f64x4 widen_hi(f32x8 a) noexcept BDSM_NONBLOCKING {
   return {_mm256_cvtps_pd(_mm256_extractf128_ps(a.v, 1))};
+}
+/// a0 + a1, a2 + a3, b0 + b1, b2 + b3. The instruction adds within each half of its registers: (a0 + a1,
+/// b0 + b1 | a2 + a3, b2 + b3), in pairs of floats the same. So the two middle quarters change places
+/// afterwards.
+BDSM_ALWAYS_INLINE f64x4 add_pairs(f64x4 a, f64x4 b) noexcept BDSM_NONBLOCKING {
+  return {_mm256_permute4x64_pd(_mm256_hadd_pd(a.v, b.v), _MM_SHUFFLE(3, 1, 2, 0))};
+}
+/// The same for floats, four sums of a and four of b.
+BDSM_ALWAYS_INLINE f32x8 add_pairs(f32x8 a, f32x8 b) noexcept BDSM_NONBLOCKING {
+  const __m256d halves = _mm256_castps_pd(_mm256_hadd_ps(a.v, b.v));
+  return {_mm256_castpd_ps(_mm256_permute4x64_pd(halves, _MM_SHUFFLE(3, 1, 2, 0)))};
 }
 BDSM_ALWAYS_INLINE f32x8 narrow(f64x4 a, f64x4 b) noexcept BDSM_NONBLOCKING {
   return {_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(a.v)), _mm256_cvtpd_ps(b.v), 1)};

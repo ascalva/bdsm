@@ -13,8 +13,8 @@
 r"""The strings of a piano, for the tables of a board.
 
 A block table is made for strings: the loop between them and the board is closed with their answers,
-and the resistance that covers its rounding depends on them (closing.py). A few of them have felts
-on them that hear the bridge a block late, and whether this is safe depends on the board (felts.py).
+and what its rounding can do depends on them (closing.py). A few of them have felts on them that
+hear the bridge a block late, and whether this is safe depends on the board (felts.py).
 This file has what both need.
 
 A string

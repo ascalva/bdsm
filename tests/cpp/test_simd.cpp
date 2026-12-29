@@ -71,9 +71,9 @@ int first_difference(N n, R r) {
 struct OpTally {
   long checked = 0;
   long add = 0, sub = 0, mul = 0, neg = 0, fmadd = 0, factor = 0, bit_clear = 0, abs = 0, widen = 0,
-       narrow = 0, tree = 0, memory = 0;
+       narrow = 0, pairs = 0, tree = 0, memory = 0;
   long total() const {
-    return add + sub + mul + neg + fmadd + factor + bit_clear + abs + widen + narrow + tree + memory;
+    return add + sub + mul + neg + fmadd + factor + bit_clear + abs + widen + narrow + pairs + tree + memory;
   }
 };
 
@@ -144,6 +144,7 @@ OpTally check_ops(std::uint64_t seed, int count) {
       ((t.factor += differs(f.template all<L>(), f.template mul<L>(na), f.template fmadd<L>(na, nc), b[L])),
        ...);
     }(std::make_integer_sequence<int, simd::factors<N>::count>{});
+    if (first_difference(simd::add_pairs(na, nb), simd::add_pairs(ra, rb)) >= 0) ++t.pairs;
     if (first_difference(simd::bit_clear(na, nb), simd::bit_clear(ra, rb)) >= 0) ++t.bit_clear;
     if (first_difference(simd::abs(na), simd::abs(ra)) >= 0) ++t.abs;
     if constexpr (std::is_same_v<T, float> && W >= 4) {
@@ -217,7 +218,8 @@ void check_type(bool ftz) {
     INFO("argument sets " << t.checked << "; differences: add " << t.add << ", sub " << t.sub << ", mul "
                           << t.mul << ", neg " << t.neg << ", fmadd " << t.fmadd << ", factors " << t.factor
                           << ", bit_clear " << t.bit_clear << ", abs " << t.abs << ", widen " << t.widen
-                          << ", narrow " << t.narrow << ", tree " << t.tree << ", load/store " << t.memory);
+                          << ", narrow " << t.narrow << ", pairs " << t.pairs << ", tree " << t.tree
+                          << ", load/store " << t.memory);
     CHECK(t.checked == 20000);
     CHECK(t.total() == 0);
     if (!ftz) check_fmadd_rule<T, W>();
