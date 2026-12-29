@@ -12,14 +12,15 @@
 """Makes the table with which the engine can play a full soundboard live.
 
     uv run python -m bdsmtools.blocks.make WHOLE.bdsmt [--fs 48000] [--springs key]
-        [--points 16,20,66,74] [--along 10,14] [--gap 0.03] [--band 1800] [--narrow 300]
+        [--points 16,20,66,74] [--along 8,16] [--gap 0.03] [--band 1800] [--narrow 300]
         [--top 16200] [--settings SETTINGS.json] [--scene SCENE.json] [--processes 1] [--unchecked]
 
-It works two minutes on the numbers and two on the limits, proves every mode, which takes a quarter
-of an hour on one core (`--processes` spreads this over several), and looks for half as long at the
-felts of the dampers (felts.py). The table is written beside the whole board's. `--unchecked` leaves
-out all of this but the numbers, for a trial. A table that is there already, whole and made from the
-same things, is not made again, but for `--again`.
+It works a minute or two on the numbers and two on the limits, or eight if there are rows along the
+strings; proves every mode, which takes some ten minutes on one core (`--processes` spreads this
+over several); and looks for half as long at the felts of the dampers (felts.py). The table is
+written beside the whole board's. `--unchecked` leaves out all of this but the numbers, for a trial.
+A table that is there already, whole and made from the same things, is not made again, but for
+`--again`.
 
 A board is stepped differently at every sample rate, so there is one table for each. `--springs row`
 is for the glued plate of ADR-0004, whose bridges do not give way under a single string; a board
@@ -35,8 +36,8 @@ whatever was chosen:
   across.
 - `--along`: for a table with rows along the strings too, by which the piano's strings hold their
   bridges and pull when they are struck hard (design.py, "Along the strings"): the points for this
-  of the bass bridge and of the treble bridge. The whole table must have such rows. All points
-  together must be a multiple of 8.
+  of the bass bridge and of the treble bridge, 8 and 16 on both grands. The whole table must have
+  such rows. All points together must be a multiple of 8.
 - `--gap`: what a stretch of bridge without strings counts for at most when these points are spread
   [m]. Without it, for as much as it is long. A concert grand wants it, whose keys stand up to 88 mm
   apart at the low end of the long bridge (points.py).
@@ -160,7 +161,7 @@ def _along(text: str) -> tuple[int, ...]:
     """The two numbers of --along."""
     out = tuple(int(x) for x in text.split(","))
     if len(out) != 2:
-        raise argparse.ArgumentTypeError("two numbers, as in 10,14")
+        raise argparse.ArgumentTypeError("two numbers, as in 8,16")
     return out
 
 

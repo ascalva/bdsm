@@ -85,17 +85,18 @@ What few points along the strings get wrong
 -------------------------------------------
 24 points along two bridges cannot follow waves shorter than some 25 cm, and those begin at 2 kHz.
 Below that a laden table is as good as any. Above it the strings along themselves hold the bridge in
-places that are a little off, and what gives way across there does so a little otherwise. On the
-Steinway B a partial across dies away by a fifth faster or slower than it should (95 of 100
-partials between 2 and 8 kHz are closer than that; half of them are within 5 %), and one partial's
-level at one microphone is off by 2 dB, 9 in the worst of 20 cases. For comparison: without the
-strings along themselves those partials are off by a quarter and more. A hammer moves the strings up
-and down, and there the errors are small: after a blow the energy of a key falls as it should,
-within 2 %.
+places that are a little off, and what gives way across there does so a little otherwise. On both
+grands a partial across dies away by up to a fifth faster or slower than it should (95 of 100 in the
+worst band below 8 kHz are closer than that, half of them within 5 %), its pitch is off by a third
+of a cent at most, and its level at one microphone by 2 dB, or 9 in the worst of 20 cases. For
+comparison: if the strings along themselves were left out, half of the partials there would die away
+by 7 % otherwise, and one in twenty by a quarter and more. A hammer moves the strings up and down,
+and there the errors are small: after a blow the energy of a key falls as it should, within 2 %.
 
-So three of the tests have wider limits for a laden board (`LADEN_WIDER`). Nobody asked for these
-numbers; they are what 24 points come to on both grands, and a fifth more. With a third of the
-points more, 32, the errors between 2 and 5 kHz would be a third.
+So four of the tests have wider limits for a laden board (`LADEN_WIDER`). Nobody asked for these
+numbers: they are what 24 points come to on both grands, and a little more. With a third more
+points, 32, the errors between 2 and 5 kHz would be a third on the Steinway B and half on the
+concert grand.
 """
 
 from __future__ import annotations
@@ -130,8 +131,8 @@ THIRDS = range(-9, 10)
 IN_A_THIRD = 12
 PUSHING_TO_NOTE = 60
 PUSH_LIMIT_DB = (1.0, 4.0)
-# By how much wider a laden board's limits are, by the number of the test (the overview).
-LADEN_WIDER = {"1": 6.0, "3": 2.5, "4": 6.0}
+# By how much wider a laden board's limits are, by how the test's line begins (the overview).
+LADEN_WIDER = {"1": 6.0, "2": 2.0, "3": 2.5, "4  level": 6.0}
 
 # ==================================================================================================
 # The two boards
@@ -389,17 +390,25 @@ class Laden(Board):
         """The same for the microphones."""
         return self.board.heard(omega)
 
+    def _held(self, a: np.ndarray, b: np.ndarray, omega: float) -> np.ndarray:
+        """By how much less the rows a move under a force on the rows b, because the strings hold
+        the board; a and b fit together."""
+        h, _, _, holds = self._at(omega)
+        rows = np.union1d(a, b)
+        to = self._between(self.rows, rows, h, omega)
+        return (to.T @ holds @ to)[np.searchsorted(rows, a), np.searchsorted(rows, b)]
+
     def beside(self, a: Any, b: Any, omega: np.ndarray) -> np.ndarray:
         """What the board has beside its modes, less what the strings hold."""
+        a, b, omega = (np.asarray(x) for x in (a, b, omega))
+        shape = np.broadcast_shapes(a.shape, b.shape, omega.shape)
+        out = np.zeros(shape, dtype=complex) + self.board.beside(a, b, omega)
+        if omega.size == 1:  # all pairs of many rows, perhaps: these are not to be sorted
+            return out - self._held(a, b, float(omega.ravel()[0]))
         a, b, omega = np.broadcast_arrays(a, b, omega)
-        out = np.array(self.board.beside(a, b, omega) + np.zeros(a.shape, dtype=complex))
         for w in np.unique(omega):
             here = omega == w
-            h, _, _, holds = self._at(float(w))
-            rows, where = np.unique(np.stack([a[here], b[here]]), return_inverse=True)
-            to = self._between(self.rows, rows, h, float(w))
-            i, j = where.reshape(2, -1)
-            out[here] -= (to.T @ holds @ to)[i, j]
+            out[here] -= self._held(a[here], b[here], float(w))
         return out
 
     def heard_beside(self, rows: np.ndarray, omega: np.ndarray) -> np.ndarray:
@@ -483,7 +492,7 @@ def held_against_laden(full: Laden, blocks: Laden, p: Partials, note: np.ndarray
     pushes along."""
 
     def for_laden(v: Verdict) -> Verdict:
-        by = LADEN_WIDER.get(v.what[0], 1.0)
+        by = next((x for test, x in LADEN_WIDER.items() if v.what.startswith(test)), 1.0)
         return dataclasses.replace(v, what=f"laden: {v.what}", limit=tuple(by * x for x in v.limit))
 
     lines = [*limits.verdicts(p, full, blocks), *lowest(p, full, blocks)]

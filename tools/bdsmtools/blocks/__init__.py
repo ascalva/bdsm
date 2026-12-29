@@ -31,7 +31,8 @@ The way of a table through this package, which is also the order in which to rea
     closing.py      the loop with the strings, and what its rounding asks of the resistances
     play.py         the numbers at work, in plain numpy
     table.py        the file and what is in it
-    check.py        the 18 limits of ADR-0012 9, and two more for the lowest octaves
+    check.py        the 18 limits of ADR-0012 9, two more for the lowest octaves, and those for a
+                    board that all strings hold along themselves
     many_digits.py  the balance of energy of one mode, with 60 digits
     proof.py        the same for every mode, and for all that is not a mode
     growth.py       how many motions of some strings on a board grow under felts that hear the
