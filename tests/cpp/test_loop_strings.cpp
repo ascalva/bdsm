@@ -38,6 +38,7 @@
 
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/junctions/loop_contract.hpp"
 #include "bdsm/junctions/loop_string.hpp"
@@ -59,9 +60,17 @@ using namespace looprig;
 // ===========================================================================================================
 
 /// Five keys: the bass, where no move reaches a damper within a block, up to the treble, which has none.
-const Keys& small_piano() {
-  static const Keys keys({{{33, 34}}, {{57, 58, 59}}, {{76, 77, 78}}, {{84}, 2, 5}, {{93, 94}, 0}});
-  return keys;
+/// `along`: they hold the board along themselves as well, in the bass each string for itself; one key does
+/// not, as if the board had a row there that nobody uses. The two in the treble have no partial there.
+const Keys& small_piano(bool along = false) {
+  using enum Keys::Along;
+  static const Keys two({{{33, 34}}, {{57, 58, 59}}, {{76, 77, 78}}, {{84}, 2, 5}, {{93, 94}, 0}});
+  static const Keys three({{{33, 34}, 2, 0, false, each},
+                           {{57, 58, 59}, 2, 0, false, one},
+                           {{76, 77, 78}},
+                           {{84}, 2, 5, false, one},
+                           {{93, 94}, 0, 0, false, one}});
+  return along ? three : two;
 }
 
 /// The share of its full strength with which each of the four dampers presses, block by block: a pedal
@@ -101,9 +110,12 @@ void press(Stepped& stepped, int block) {
 // Claim: with all asked, the strings on an exact board are the strings that are solved with it in every
 // sample: their rows' moves, their forces, and at the end their motions and their energy. Method: 100
 // blocks of eleven struck strings, their dampers as share_of() has them; now they are told before the
-// block's finish, now after it.
+// block's finish, now after it. Once on a board with two directions, and once with three, which some of
+// them hold along themselves; a row there that nobody holds gets no force.
 TEST_CASE("loop strings: on an exact board they are the strings solved sample by sample", "[loop][strings]") {
-  const Keys& keys = small_piano();
+  const bool along = GENERATE(false, true);
+  CAPTURE(along);
+  const Keys& keys = small_piano(along);
   const std::vector<Motion> start = struck(keys, 31);
   Loop loop(keys);
   Stepped stepped(keys, start);
@@ -141,21 +153,27 @@ TEST_CASE("loop strings: on an exact board they are the strings solved sample by
   CHECK(std::fabs(loop.energy() - stepped.energy()) < 1e-11 * stepped.energy());
   const double off_state = motions_apart(loop.strings, stepped);
   CHECK(off_state < 1e-10);
+  CHECK(loop.strings.rows() == LoopRows{keys.strings(), along ? 3 : 2});
+  for (int s = 0; along && s < keys.strings(); ++s) {
+    const double* const e = loop.board.forces() + at(loop.strings.rows().row(s, 2), 0);
+    const bool still = std::all_of(e, e + kB, [](double x) { return x == 0.0; });
+    CHECK(still == (loop.strings.along(s) == nullptr));
+  }
   // All ways were gone.
   CHECK((seen.free >= 9 && seen.pressed >= 9 && seen.own >= 8));
   CHECK(asked == 10 + 10 + 3 + 10 + 30);  // held, let go, the pedal's way down, half up, held
   CHECK(down == 48 + 30);
   std::printf(
-      "[loop] a small piano in the loop: moves off by %.1e, forces by %.1e, motions by %.1e; asked %d "
+      "[loop] a small piano in the loop%s: moves off by %.1e, forces by %.1e, motions by %.1e; asked %d "
       "times at the most\n",
-      off_d / most_d, off_e / most_e, off_state, most_asks);
+      along ? ", along as well" : "", off_d / most_d, off_e / most_e, off_state, most_asks);
 }
 
 // Claim: if nobody is asked, no energy comes from nowhere for that, and what is left out is small. Method:
 // the same playing beside the reference. By the way: energy_at_most() is never below what the strings hold,
 // and it stops as soon as it has enough.
 TEST_CASE("loop strings: nobody is asked", "[loop][strings]") {
-  const Keys& keys = small_piano();
+  const Keys& keys = small_piano(GENERATE(false, true));
   const std::vector<Motion> start = struck(keys, 32);
   Loop loop(keys);
   Stepped stepped(keys, start);
@@ -243,7 +261,7 @@ TEST_CASE("loop strings: a long time with nobody asked", "[loop][strings]") {
 // Claim: the order of the units leaves every bit as it is. Method: the same playing twice, once with the
 // units of every list of the strings shuffled.
 TEST_CASE("loop strings: whoever runs the units", "[loop][strings]") {
-  const Keys& keys = small_piano();
+  const Keys& keys = small_piano(GENERATE(false, true));
   const std::vector<Motion> start = struck(keys, 33);
   Loop a(keys), b(keys);
   b.shuffled = true;
@@ -383,7 +401,7 @@ TEST_CASE("loop strings: a pedal goes down", "[loop][strings]") {
 // Claim: after clear() the strings play as new, bit for bit, whatever they did before, even if that was
 // no number any more. Method: a playing on new strings, and the same after another one and clear().
 TEST_CASE("loop strings: clear", "[loop][strings]") {
-  const Keys& keys = small_piano();
+  const Keys& keys = small_piano(GENERATE(false, true));
   const std::vector<Motion> start = struck(keys, 35);
   const auto playing = [&](Loop& loop) {
     std::vector<double> all;
@@ -418,9 +436,10 @@ TEST_CASE("loop strings: clear", "[loop][strings]") {
 // Claim: init() and build() refuse what loop_strings.hpp says they do, and the audio path does not
 // allocate.
 TEST_CASE("loop strings: refusals, memory, and nothing allocates", "[loop][strings][rt]") {
-  const Keys& keys = small_piano();
+  const bool along = GENERATE(false, true);
+  const Keys& keys = small_piano(along);
   const std::vector<LoopKeySource>& good = keys.sources;
-  const std::size_t bytes = LoopStrings::required_bytes(good);
+  const std::size_t bytes = LoopStrings::required_bytes(good, keys.axes);
   REQUIRE(bytes > 0);
   bdsm::HeapArena arena(bytes), short_by_one(bytes - 1);
   std::vector<bdsm::la::Dd> scratch(LoopStrings::scratch(good));
@@ -430,9 +449,9 @@ TEST_CASE("loop strings: refusals, memory, and nothing allocates", "[loop][strin
   const auto refused = [&](auto&& change) {
     std::vector<LoopKeySource> bad = good;
     change(bad);
-    CHECK(LoopStrings::required_bytes(bad) == 0);
+    CHECK(LoopStrings::required_bytes(bad, keys.axes) == 0);
     CHECK(LoopStrings::scratch(bad) == 0);
-    CHECK(s.init(arena, bad) == Status::invalid_argument);
+    CHECK(s.init(arena, bad, keys.axes) == Status::invalid_argument);
     CHECK((arena.used() == 0 && s.strings() == 0));
   };
   refused([](auto& k) { k.clear(); });
@@ -441,17 +460,30 @@ TEST_CASE("loop strings: refusals, memory, and nothing allocates", "[loop][strin
   refused([](auto& k) { k[1].steps = 0; });
   refused([](auto& k) { k[1].string[2].direction[1] = nullptr; });
   refused([](auto& k) { k[1].string[2].damper = 0.0; });
-  CHECK(s.init(short_by_one, good) == Status::out_of_memory);
+  // A board with other directions, and with two for strings that need the third.
+  for (const int axes : {1, 4, along ? 2 : 0}) {
+    CHECK(LoopStrings::required_bytes(good, axes) == 0);
+    CHECK(s.init(arena, good, axes) == Status::invalid_argument);
+  }
+  CHECK(s.init(short_by_one, good, keys.axes) == Status::out_of_memory);
   CHECK((s.strings() == 0 && s.rows().count() == 0));
   CHECK(s.build(good, kT, scratch) == Status::invalid_argument);
 
   // 2. The right ones, and then others to build from.
-  REQUIRE(s.init(arena, good) == Status::ok);
+  REQUIRE(s.init(arena, good, keys.axes) == Status::ok);
   CHECK(arena.used() == bytes);
-  CHECK((s.strings() == 11 && s.keys() == 5 && s.rows() == LoopRows{11, 2}));
+  CHECK((s.strings() == 11 && s.keys() == 5 && s.rows() == LoopRows{11, along ? 3 : 2}));
   std::vector<LoopKeySource> other = good;
   std::swap(other[0], other[1]);
   CHECK(s.build(other, kT, scratch) == Status::invalid_argument);
+  if (along) {
+    other = good;
+    other[0].string[1].along = nullptr;  // one fewer than there is room for, and one more
+    CHECK(s.build(other, kT, scratch) == Status::invalid_argument);
+    other = good;
+    other[1].string[0].along = other[1].string[1].along;
+    CHECK(s.build(other, kT, scratch) == Status::invalid_argument);
+  }
   CHECK(s.build(good, 0.0, scratch) == Status::invalid_argument);
   CHECK(s.build(good, kT, {scratch.data(), 1}) == Status::invalid_argument);
   REQUIRE(s.build(good, kT, scratch) == Status::ok);

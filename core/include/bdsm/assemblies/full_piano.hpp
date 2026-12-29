@@ -230,6 +230,10 @@ struct FullPianoPlan {
   /// once").
   int case_spare = 0;
   LoopRounds rounds{};  ///< who is asked, and how often
+  /// The strings hold the bridge in their own direction, too (loop_sources.hpp, "The strings along
+  /// themselves"). It takes a board whose rows have that direction. Without it such a board plays as well,
+  /// and nothing pulls there.
+  bool along = false;
   /// Strings and board may be put to rest when they hold no more than this together [J]; 0: they never
   /// are, but by clear(). LoopSources::silent_energy() has the number for a piano, a board and how loud
   /// somebody listens.
@@ -554,17 +558,20 @@ Status FullPiano<Board, Ears>::make(const FullPianoPlan& plan) noexcept {
     return Status::invalid_argument;
   const PianoSpec& piano = *plan.piano;
   if (invalid_field(piano) != nullptr) return Status::invalid_argument;
-  HeapArena engine_strings(LoopSources::required_bytes(piano, *plan.table));
+  HeapArena engine_strings(LoopSources::required_bytes(piano, *plan.table, plan.along));
   LoopSources sources;
-  if (const Status s = sources.init(engine_strings, piano, *plan.table); s != Status::ok) return s;
+  if (const Status s = sources.init(engine_strings, piano, *plan.table, plan.along); s != Status::ok)
+    return s;
 
   // 2. The memory.
   std::size_t strings = 0;
   for (const LoopKeySource& key : sources.keys()) strings += at(key.unisons);
-  const LoopRows rows{.strings = static_cast<int>(strings), .axes = kPairDirections};
-  if (rows != board_->rows() || !ears_->fits(rows)) return Status::invalid_argument;
+  // The board says in how many directions its strings are felt.
+  const LoopRows rows{.strings = static_cast<int>(strings), .axes = board_->rows().axes};
+  const std::size_t of_strings = Strings::required_bytes(sources.keys(), rows.axes);
+  if (rows != board_->rows() || !ears_->fits(rows) || of_strings == 0) return Status::invalid_argument;
   memory_.reset(new (std::nothrow) HeapArena(
-      Strings::required_bytes(sources.keys()) +
+      of_strings +
       CaseAhead::required_bytes(piano, plan.mics, plan.case_delay, plan.case_kept, plan.case_spare) +
       2 * Arena::bytes_for<double, Arena::kMaxAlign>(rows.numbers())));
   if (memory_ == nullptr) return Status::out_of_memory;
@@ -577,7 +584,7 @@ Status FullPiano<Board, Ears>::make(const FullPianoPlan& plan) noexcept {
           case_.init(*memory_, piano, plan.mics, plan.case_delay, plan.case_kept, plan.case_spare);
       s != Status::ok)
     return s;
-  if (const Status s = strings_.init(*memory_, sources.keys()); s != Status::ok) return s;
+  if (const Status s = strings_.init(*memory_, sources.keys(), rows.axes); s != Status::ok) return s;
   if (memory_->failed()) return Status::out_of_memory;
   const std::size_t digits = Strings::scratch(sources.keys());
   HeapArena room(Arena::bytes_for<la::Dd>(digits) + Arena::bytes_for<double>(rows.numbers()));
