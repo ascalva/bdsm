@@ -382,6 +382,11 @@ itself at that moment, when its threads have come: a chord three seconds after t
 at the longest, where it had taken 55. Still to be done: the hour in Live, and beside two tracks, which would take
 more real-time threads than a test of ours may use on this Mac.
 
+The third is finer since 29 December: the workers go home one after the other, the first after half a millisecond, each
+further one after twice as long as the one before it, whatever the buffer's length. If all go at once, too few are left
+for the rest of the block. In a model of the six threads with 28 lost cores of 0.4 to 3 ms, 9 buffers of 128 samples were
+late by the first rule, 4 if nobody went, and none by this one, or 5 if a free core does not bring the thread back.
+
 Then the third choice in the plug-in's list of soundboards (ADR-0012, section 8), with tunings; then the metal in the
 bass and the concert grand, each timed before it is offered.
 
@@ -447,7 +452,7 @@ was saved beside it (section 7).
 *Decided with it (minor):* the live rule of 2.5, for playing and for a bounce "as played"; everybody asked twice in a
 render that asks for this board by name; the friction at the points as small as double's rounding allows, which is none;
 the points of 2.2; 44.1 and 48 kHz only; the one pair of notes over its limit; half a buffer, and at least 1 ms, until a
-worker goes home; two minutes until the piano may sleep.
+worker goes home (since 29 December one after the other, section 9); two minutes until the piano may sleep.
 
 ## Appendix A: derivations
 
