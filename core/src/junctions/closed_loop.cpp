@@ -82,7 +82,7 @@ void add_band(int points, int reach, const double* h, const double* s, double* u
 Status ClosedLoop::init(Arena& arena, const BoardRows& rows) noexcept {
   *this = ClosedLoop{};
   if (!rows.ready()) return Status::invalid_argument;
-  carve(arena, rows.counts());
+  carve(arena, rows.most());
   if (arena.failed()) {
     *this = ClosedLoop{};
     return Status::out_of_memory;
@@ -101,7 +101,7 @@ Status LoopCloser::init(Arena& arena, const LoopTable& t, const BoardRows& rows)
   const LoopCounts& n = t.counts();
   if (n.points == 0 || !rows.ready() || rows.counts().points != n.points || rows.counts().rows != n.rows())
     return Status::invalid_argument;
-  carve(arena, rows.counts());
+  carve(arena, rows.most());
   if (arena.failed()) {
     *this = LoopCloser{};
     return Status::out_of_memory;
@@ -172,8 +172,9 @@ void LoopCloser::run(int step, int unit) noexcept BDSM_NONBLOCKING {
 /// Asks every strip, and the answers of the keys' own rows, whether a number went astray.
 Status LoopCloser::finish() noexcept BDSM_NONBLOCKING {
   if (out_ == nullptr) return Status::invalid_argument;
-  // Whatever goes wrong before arrives in G; the answers of the rows are made of G and of q and z'.
-  bool good = finite(out_->local_.data(), out_->local_.size());
+  // Whatever goes wrong before arrives in G; the answers of the rows are made of G and of q and z'. Behind
+  // them there may be some of an earlier loop, which had more rows with a string: these do not count.
+  bool good = finite(out_->local_.data(), at(rows_->counts().key_pairs) * at(kBlock));
   for (const bool wrong : wrong_) good = good && !wrong;
   out_->ready_ = good;
   out_ = nullptr;

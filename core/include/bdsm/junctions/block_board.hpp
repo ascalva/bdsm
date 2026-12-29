@@ -180,6 +180,10 @@ class BlockBoard {
   [[nodiscard]] bool ready() const noexcept BDSM_NONBLOCKING { return rows_ != nullptr; }
   /// The rows, points and groups.
   [[nodiscard]] const BoardRows& rows() const noexcept BDSM_NONBLOCKING { return *rows_; }
+  /// After its rows have left some out, or taken them in again (BoardRows::leave_out): the steps that go over
+  /// rows go over those that have a string. The moves and forces of the others stay 0. The board is at rest
+  /// then, as after clear(), and without a loop. Plan time.
+  void cut_rows() noexcept;
 
   // -- Between two blocks, on one thread --------------------------------------------------------------------
 
@@ -248,7 +252,7 @@ class BlockBoard {
   static constexpr int kSpeed = kBlock;                       ///< where the speed at the start stands in it
   static constexpr int kPlace = kBlock + 1;                   ///< and the place
   static constexpr int kAbreast = block_board_detail::kAbreast;  ///< groups of rows that go side by side
-  static constexpr int kMostRows = LoopTable::kKeys * KeyRows::kMost;                      ///< of any board
+  static constexpr int kMostRows = BoardRows::kMostRows;         ///< of any board
   static constexpr int kMostStrips = LoopTable::kMostPoints / block_board_detail::kStrip;  ///< of its points
 
   /// A band of modes: its patterns along the bridges.
@@ -352,7 +356,7 @@ class BlockBoard {
   void spectra_some(int group) noexcept BDSM_NONBLOCKING;         ///< BoardStep::spectra_some, the same
   /// Puts n groups side by side, those with the most rows first; returns how many units that makes.
   int side_by_side(const int* groups, int n, std::span<Abreast> units) const noexcept BDSM_NONBLOCKING;
-  /// The groups of n rows, each once.
+  /// The groups of n rows, each once. A row without a string has none.
   int groups_of(const int* rows, int n, int* groups) const noexcept BDSM_NONBLOCKING;
   /// The strips and the groups of eight points that some groups of rows read, in rising order.
   void points_of(const int* groups, int n, int* strips, int& n_strips, int* eights,
