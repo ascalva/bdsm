@@ -12,6 +12,10 @@
 // Why made up. The piano's own files have hundreds of megabytes, and what they give is only known from a long
 // calculation. Here a pattern of the bridges answers to a handful of waves by numbers drawn at random, so a
 // test can work out in a few lines what a microphone must hear.
+//
+// The pulls along the strings. A file may have patterns for these too, in arrays of their own
+// (mic_pulls.hpp). MadeFiles makes the same piano with them, without them, and one whose only patterns they
+// are: so a test can ask whether either kind sounds as if it were alone.
 
 #include <algorithm>
 #include <array>
@@ -170,6 +174,16 @@ struct MadeBand {
   /// Its arrays, into the board's file.
   void put(bdsmtest::MadeTable& t) const {
     const std::string name = "band" + std::to_string(number) + ".";
+    t.numbers(name + "window_s", 1, 1, {window_s});
+    t.numbers(name + "edge_hz", 4, 1, {edge_hz[0], edge_hz[1], edge_hz[2], edge_hz[3]});
+    t.numbers(name + "first", 1, 1, {static_cast<double>(first)});
+    t.numbers(name + "frequencies", 1, 1, {static_cast<double>(frequencies)});
+    put_answers(t, "");
+  }
+  /// Only what belongs to its patterns, into the file of a band with the same frequencies. `before`: what
+  /// stands before the names, "along_" for the patterns along the strings.
+  void put_answers(bdsmtest::MadeTable& t, const std::string& before) const {
+    const std::string name = "band" + std::to_string(number) + "." + before;
     std::vector<double> counts;
     std::vector<std::uint8_t> pairs;
     for (const auto& group : waves) {
@@ -177,10 +191,6 @@ struct MadeBand {
       for (const auto& w : group)
         pairs.push_back(static_cast<std::uint8_t>(w[0])), pairs.push_back(static_cast<std::uint8_t>(w[1]));
     }
-    t.numbers(name + "window_s", 1, 1, {window_s});
-    t.numbers(name + "edge_hz", 4, 1, {edge_hz[0], edge_hz[1], edge_hz[2], edge_hz[3]});
-    t.numbers(name + "first", 1, 1, {static_cast<double>(first)});
-    t.numbers(name + "frequencies", 1, 1, {static_cast<double>(frequencies)});
     t.numbers(name + "patterns", 1, 1, {static_cast<double>(patterns)});
     t.numbers(name + "functions", counts.size(), 1, counts);
     t.bytes(name + "function", pairs);
@@ -270,7 +280,12 @@ struct MadeModes {
   void put(bdsmtest::MadeTable& t) const {
     t.numbers("mode.decay_per_s", decay_per_s.size(), 1, decay_per_s);
     t.numbers("mode.angular_per_s", angular_per_s.size(), 1, angular_per_s);
-    t.numbers("mode.pattern", decay_per_s.size(), static_cast<std::size_t>(patterns), moves);
+    put_moves(t, "mode.pattern");
+  }
+  /// Only how they move their patterns, into the file of the same modes: "mode.along" for the patterns along
+  /// the strings.
+  void put_moves(bdsmtest::MadeTable& t, const std::string& name) const {
+    t.numbers(name, decay_per_s.size(), static_cast<std::size_t>(patterns), moves);
   }
 };
 
@@ -291,6 +306,11 @@ struct MadeGrid {
   std::vector<std::complex<double>> strength;  ///< [channel][source]
   std::vector<std::complex<double>> drive;     ///< [mode][channel]
   std::vector<std::complex<double>> rest;      ///< [pattern][channel], times stiff(hz)
+  // The patterns along the strings, if there are any:
+  int along_patterns = 0;  ///< a multiple of 8
+  int along_channels = 0;  ///< channels that only they have; 0: they share the grid's
+  std::vector<std::complex<double>> along_strength;  ///< [channel][source]: of these
+  std::vector<std::complex<double>> along_rest;      ///< [pattern][channel], times stiff(hz)
 
   /// `to_high`: the wide grid ends where the high one begins, and not where the lowest band does.
   MadeGrid(int number_, const MadeModes& board, int first_mode_, int modes_, int sources_, int channels_,
@@ -323,6 +343,23 @@ struct MadeGrid {
     for (int i = 0; i < modes * channels; ++i) drive.push_back(any());
     for (int i = 0; i < patterns * channels; ++i) rest.push_back(any());
   }
+  /// Gives it patterns along the strings, with `own` channels for themselves or, if that is 0, with its own.
+  void add_along(int count_patterns, int own, std::uint32_t start) {
+    along_patterns = count_patterns, along_channels = own;
+    Dice dice(start);
+    const auto any = [&] { return std::complex<double>(dice.between(-1.0, 1.0), dice.between(-1.0, 1.0)); };
+    for (int i = 0; i < own * sources; ++i) along_strength.push_back(any());
+    for (int i = 0; i < count_patterns * (own > 0 ? own : channels); ++i) along_rest.push_back(any());
+  }
+  /// The same air for a board that has no other patterns than those along the strings. A grid that steps
+  /// modes must not have channels apart for this: its modes are driven by the grid's own.
+  [[nodiscard]] MadeGrid only_along() const {
+    MadeGrid g = *this;
+    g.patterns = along_patterns, g.rest = along_rest;
+    if (along_channels > 0) g.channels = along_channels, g.strength = along_strength;
+    g.along_patterns = 0;
+    return g;
+  }
   /// How strongly the higher modes answer at `hz`: far below its own frequency a mode is a spring, whose
   /// acceleration grows with the square of the frequency. In the other grids it is left out.
   [[nodiscard]] double stiff(double hz) const { return number == 0 ? hz * hz / 9e4 : 1.0; }
@@ -339,7 +376,8 @@ struct MadeGrid {
     const std::string name = "air" + std::to_string(number) + ".";
     const auto count = static_cast<std::size_t>(frequencies);
     std::vector<double> numbers, wave, shares;
-    MadeBlocks u, v, r;
+    MadeBlocks u, v, r, along_u, along_r;
+    const int theirs = along_channels > 0 ? along_channels : channels;
     for (int f = 0; f < frequencies; ++f) {
       const double hz = (first + f) * step_hz;
       numbers.push_back(first + f);
@@ -350,6 +388,11 @@ struct MadeGrid {
       v.add(modes, channels, [&](int m, int c) { return drive[static_cast<std::size_t>(m * channels + c)]; });
       r.add(patterns, channels,
             [&](int q, int c) { return stiff(hz) * rest[static_cast<std::size_t>(q * channels + c)]; });
+      along_u.add(along_channels, sources,
+                  [&](int c, int s) { return along_strength[static_cast<std::size_t>(c * sources + s)]; });
+      along_r.add(along_patterns, theirs, [&](int q, int c) {
+        return stiff(hz) * along_rest[static_cast<std::size_t>(q * theirs + c)];
+      });
     }
     t.numbers("air.floor_m", 1, 1, {floor_m});
     t.numbers("source" + std::to_string(set), static_cast<std::size_t>(sources), 6, source);
@@ -364,6 +407,13 @@ struct MadeGrid {
     if (modes > 0)
       t.bytes(name + "mode", raw(v.numbers)), t.numbers(name + "mode_step", v.step.size(), 1, v.step);
     t.bytes(name + "rest", raw(r.numbers)), t.numbers(name + "rest_step", r.step.size(), 1, r.step);
+    if (along_patterns == 0) return;
+    t.bytes(name + "along_rest", raw(along_r.numbers));
+    t.numbers(name + "along_rest_step", along_r.step.size(), 1, along_r.step);
+    if (along_channels == 0) return;
+    t.numbers(name + "along_channels", count, 1, std::vector<double>(count, along_channels));
+    t.bytes(name + "along_strength", raw(along_u.numbers));
+    t.numbers(name + "along_strength_step", along_u.step.size(), 1, along_u.step);
   }
 };
 
@@ -372,8 +422,14 @@ struct MadeGrid {
 /// the board answer in smooth resonances, the same ones in all bands.
 ///
 /// `bent`: a piano whose board has a bent side. Its sound comes from three grids and the two upper bands.
+///
+/// `along`: what the files know of the pulls along the strings, whose numbers are drawn apart, so that all
+/// others stay the same.
 struct MadeFiles {
-  explicit MadeFiles(std::uint32_t start = 61, bool bent = false)
+  /// Nothing; as much as the tool writes; or nothing else: patterns along the strings in the others' places.
+  enum class Along : std::uint8_t { none, too, only };
+
+  explicit MadeFiles(std::uint32_t start = 61, bool bent = false, Along along = Along::none)
       : walls(bent ? bent_piano() : box_piano()), modes(tones(), decays(), 40, start) {
     Dice dice(start + 1);
     std::vector<std::array<int, 2>> waves;
@@ -394,6 +450,11 @@ struct MadeFiles {
     grids.emplace_back(1, modes, 5, 7, 13, 11, start + 3, bent);
     grids[1].set = 3;  // any numbers will do
     if (bent) grids.emplace_back(2, modes, 0, 0, 10, 14, start + 4);
+    if (along != Along::none) add_along(waves, answer, start + 5);
+    if (along == Along::only) {
+      modes = along_modes[0], bands = along_bands;
+      for (MadeGrid& g : grids) g = g.only_along();
+    }
 
     const std::vector<std::uint8_t> which(32, static_cast<std::uint8_t>(start));
     for (bdsmtest::MadeTable* const t : {&board, &air}) {
@@ -401,9 +462,15 @@ struct MadeFiles {
       t->bytes("microphones.board", which);
       t->numbers("board.size_m", 2, 1, {kBoardLong, kBoardWide});
     }
-    board.numbers("layer.patterns", 4, 1, {48, 48, 32, 16});
+    const std::vector<double> layers{48, 48, 32, 16}, along_layers{32, 16, 16, 8};
+    board.numbers("layer.patterns", 4, 1, along == Along::only ? along_layers : layers);
     modes.put(board);
     for (const MadeBand& b : bands) b.put(board);
+    if (along == Along::too) {
+      board.numbers("along.layers", 4, 1, along_layers);
+      along_modes[0].put_moves(board, "mode.along");
+      for (const MadeBand& b : along_bands) b.put_answers(board, "along_");
+    }
     air.numbers("air.sound_m_s", 1, 1, {343.0});
     air.numbers("air.absorb_per_m", 1, 1, {0.02});
     air.numbers("wall.corner", walls.corner.size() / 9, 9, walls.corner);
@@ -425,11 +492,28 @@ struct MadeFiles {
   }
   MadeWalls walls;
   MadeModes modes;
-  std::vector<MadeBand> bands;  ///< those that are there
-  std::vector<MadeGrid> grids;  ///< the same
+  std::vector<MadeBand> bands;         ///< those that are there
+  std::vector<MadeGrid> grids;         ///< the same
+  std::vector<MadeModes> along_modes;  ///< the modes with their patterns along the strings; or none
+  std::vector<MadeBand> along_bands;   ///< the bands with these; or none
   bdsmtest::MadeTable board, air;
 
  private:
+  /// The patterns along the strings: 24 in the modes and the grids, 32 in the bands and 16 in the lowest one.
+  /// They answer to waves of the others and to some that only they have. In the grid without modes they have
+  /// channels of their own.
+  template <class Answer>
+  void add_along(const std::vector<std::array<int, 2>>& others, const Answer& others_answer,
+                 std::uint32_t start) {
+    along_modes.emplace_back(tones(), decays(), 24, start);
+    Dice dice(start + 1);
+    std::vector<std::array<int, 2>> waves(others.begin(), others.begin() + 4);
+    for (int n = 0; n < 5; ++n) waves.push_back({dice.whole(1, 50), dice.whole(1, 50)});
+    const auto answer = [=](int q, int n, double hz) { return others_answer(47 - q, 9 - n, hz); };
+    for (const MadeBand& b : bands)
+      along_bands.emplace_back(b.number, b.number == 0 ? 16 : 32, waves, answer, grids.size() == 3);
+    for (MadeGrid& g : grids) g.add_along(24, g.modes == 0 ? 9 : 0, start + 2);
+  }
   static std::vector<double> tones() {
     std::vector<double> hz;
     for (int m = 0; m < 12; ++m) hz.push_back(52.0 * std::pow(1.34, m));  // to 1,300 Hz

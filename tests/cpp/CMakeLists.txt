@@ -70,6 +70,8 @@ bdsm_add_test(test_mic_ways test_mic_ways.cpp)
 bdsm_add_test(test_mic_band test_mic_band.cpp)
 bdsm_add_test(test_mic_low test_mic_low.cpp)
 bdsm_add_test(test_mic_tables test_mic_tables.cpp)
+# Which of the bridges' patterns a string's end moves (mic_points.hpp), and in which row they stand (mic_pulls.hpp).
+bdsm_add_test(test_mic_points test_mic_points.cpp)
 # How loud a microphone hears the piano, read from its table (mic_level.hpp).
 bdsm_add_test(test_mic_level test_mic_level.cpp)
 

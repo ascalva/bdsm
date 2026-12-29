@@ -8,8 +8,9 @@
 //            work are shared between threads or in which order each phase's are done. begin() and the pieces
 //            neither allocate nor lock nor call the system.
 // ENFORCED:  test: test_mic_band.cpp's "one wave of the board over an endless mirror", which holds the band
-//            against an integral that is summed by hand, "two curves are a pattern" and "pieces in any
-//            order"; test_mic_builder.cpp's "any number of workers" (the whole builder on several threads).
+//            against an integral that is summed by hand, "two curves are a pattern", "pieces in any order"
+//            and "two kinds of patterns" (each sounds as if it were alone); test_mic_builder.cpp's "any
+//            number of workers" (the whole builder on several threads).
 // SEE:       ADR-0007 3.2, 13.3 and 13.4 (the method, and how far it is off); mic_ways.hpp (the ways);
 //            mic_kernels.hpp (the products); tools/bdsmtools/mics/bands.py (who makes the file, and what its
 //            numbers mean); L. Greengard and J.-Y. Lee, "Accelerating the nonuniform fast Fourier
@@ -54,6 +55,12 @@
 // 5 by eight patterns. The pieces of each of the three phases depend on nothing but the phase before, and
 // write to places of their own. So several threads may take them, each with a scratch of its own.
 //
+// Two kinds of patterns. The full piano's strings pull their bridges along themselves as well
+// (mic_pulls.hpp). The file has patterns of their own for these pulls, with waves of their own and a B of
+// their own. The sound field on the board is the same for both, so steps 1 and 2 and the sums of step 3 are
+// made once, for all the waves that either kind wants; 4 and 5 go through both, first the pulls up and down
+// and across.
+//
 // Which bands there are. The first one runs from 1.7 to 4.2 kHz, the second from there to 8.2 kHz and the
 // third to 14 kHz. For a board that moves in waves as short as the air's, straight ways are no good in the
 // first one, nor at the second one's beginning: the air is solved for up to 4.7 kHz, a grid of mic_low.hpp
@@ -66,6 +73,7 @@
 
 #include "bdsm/config.hpp"
 #include "bdsm/output/mic_kernels.hpp"
+#include "bdsm/output/mic_pulls.hpp"
 #include "bdsm/output/mic_ways.hpp"
 #include "bdsm/output/real_fft.hpp"
 #include "bdsm/rt/arena.hpp"
@@ -108,13 +116,15 @@ class MicBand {
   /// and no samples.
   [[nodiscard]] static bool there(const ModeTable& file, int number) noexcept;
   /// The name of the first array of band `number` that is missing from the board's file or does not fit the
-  /// others; null if there is none.
-  [[nodiscard]] static const char* missing(const ModeTable& file, int number) noexcept;
+  /// others; null if there is none. What the file has for pulls that are not asked for does not count.
+  [[nodiscard]] static const char* missing(const ModeTable& file, int number,
+                                           MicPulls pulls = MicPulls::two) noexcept;
   /// The bytes of arena that init() takes; for a file without anything missing.
-  [[nodiscard]] static std::size_t required_bytes(const ModeTable& file, int number) noexcept;
+  [[nodiscard]] static std::size_t required_bytes(const ModeTable& file, int number,
+                                                  MicPulls pulls = MicPulls::two) noexcept;
   /// Takes band `number` from the board's file, whose bytes must stay where they are: the answers are read
   /// from there each time. invalid_argument if something is missing, out_of_memory if the arena is too small.
-  Status init(Arena& arena, const ModeTable& file, int number) noexcept;
+  Status init(Arena& arena, const ModeTable& file, int number, MicPulls pulls = MicPulls::two) noexcept;
 
   /// Bytes of scratch, at a multiple of 64, that a thread needs for any piece.
   [[nodiscard]] std::size_t scratch() const noexcept { return scratch_; }
@@ -122,10 +132,13 @@ class MicBand {
   [[nodiscard]] int frequencies() const noexcept { return frequencies_; }
   /// Frequency i [Hz].
   [[nodiscard]] double frequency_hz(int i) const noexcept { return (first_ + i) / window_s_; }
-  /// The patterns that it answers for, in groups of eight: the first ones.
+  /// The patterns that it answers for, in groups of eight: the first ones of either kind.
   [[nodiscard]] int groups() const noexcept { return groups_; }
-  /// The same from the file, before init().
-  [[nodiscard]] static int groups(const ModeTable& file, int number) noexcept;
+  /// How many of these groups are for the pulls up and down and across. They come first; behind them come
+  /// those for the pulls along the strings.
+  [[nodiscard]] int others() const noexcept { return kind_[0].groups; }
+  /// The groups of one kind from the file, before init().
+  [[nodiscard]] static int groups(const ModeTable& file, int number, bool along) noexcept;
 
   // -- For each place ---------------------------------------------------------------------------------------
 
@@ -165,16 +178,28 @@ class MicBand {
  private:
   static constexpr int kGroup = 16;  ///< so many neighboring frequencies share a choice of waves
 
-  /// The waves that the file has for sixteen neighboring frequencies, and what it says about them. `filled`
-  /// stands for the number of waves filled up to a multiple of eight.
+  static constexpr int kKinds = 2;  ///< of patterns: for the pulls up and down and across, and along
+
+  /// The waves that the file has for sixteen neighboring frequencies and one kind of patterns, and what it
+  /// says about them. `filled` stands for the number of waves filled up to a multiple of eight.
   struct Group {
     int waves = 0;                        ///< how many
-    int across = 0;                       ///< the most half waves across the board that one of them has
     const std::int32_t* place = nullptr;  ///< [waves]: where each lies among the sums over sines
-    const std::int32_t* reach = nullptr;  ///< [most_j_]: for each j the most half waves along, or 0
     const std::byte* answer = nullptr;    ///< B in bytes, from the first frequency on; they lie in the file
     const float* scale = nullptr;         ///< [frequency][filled]: what 1 in B is worth, a cell's area in it
     const float* power = nullptr;         ///< [frequency][filled]: the sum of |B|^2 over the patterns
+  };
+  /// Which sums over sines are made at sixteen neighboring frequencies: those that a wave of either kind
+  /// needs.
+  struct Sums {
+    int across = 0;                       ///< the most half waves across the board that a wave has
+    const std::int32_t* reach = nullptr;  ///< [most_j_]: for each j the most half waves along, or 0
+  };
+  /// One kind of patterns.
+  struct Kind {
+    const Group* group = nullptr;  ///< [frequencies / kGroup, rounded up]
+    int first = 0;                 ///< the groups of eight patterns before its own
+    int groups = 0;                ///< its patterns in groups of eight; even; 0: the kind is not asked for
   };
   /// How many there are of everything, as the file says it or the builder chooses it.
   struct Shape;
@@ -197,6 +222,9 @@ class MicBand {
   struct Gather;
   struct Answer;
   struct Back;
+
+  /// Step 4 for one kind of patterns: their sums over the waves, at the four frequencies of a piece.
+  void sum_over_waves(const Kind& kind, int piece, Answer& s) noexcept;
 
   /// The histories of one row of cells, and their spectra: lines [four frequencies][cell]{real, imaginary}.
   void row_of_cells(int row, const MicWays& ways, const MicShot& shot, int curves, Gather& s,
@@ -221,7 +249,7 @@ class MicBand {
   float dx_ = 0.0F, dy_ = 0.0F;  ///< a cell's sides [m]
   int most_i_ = 0, most_j_ = 0;  ///< the most half waves along and across that any wave has
   int widest_ = 0;               ///< the most waves that a group has, filled up to eights
-  int groups_ = 0;               ///< patterns in groups of eight; even
+  int groups_ = 0;               ///< patterns of both kinds in groups of eight; even
 
   // A cell's history:
   int length_ = 0;               ///< its numbers at rest
@@ -234,14 +262,15 @@ class MicBand {
   bool halves_ = false;  ///< every second frequency does while the hand moves
 
   // What the phases work with, and what they hand on:
-  Group* group_ = nullptr;   ///< [frequencies / kGroup, rounded up]
-  RealFft<float> to_f_[2];   ///< of a history's length: at rest, and half as long
-  RealFft<float> to_t_[2];   ///< of the window: the same
-  SineSums along_, across_;  ///< of nx_ and ny_ cells
-  float* rows_ = nullptr;    ///< [four frequencies][j - 1][row of cells][4]{re, im}: phase 1 to 2
-  float* sound_ = nullptr;   ///< [frequency]{re, im}[pattern]: phase 2 to 3
-  float* time_ = nullptr;    ///< [sample][pattern]: the result
-  std::size_t scratch_ = 0;  ///< scratch()
+  Kind kind_[kKinds];           ///< the pulls up and down and across; and along the strings
+  const Sums* sums_ = nullptr;  ///< [frequencies / kGroup, rounded up]
+  RealFft<float> to_f_[2];      ///< of a history's length: at rest, and half as long
+  RealFft<float> to_t_[2];      ///< of the window: the same
+  SineSums along_, across_;     ///< of nx_ and ny_ cells
+  float* rows_ = nullptr;       ///< [four frequencies][j - 1][row of cells][4]{re, im}: phase 1 to 2
+  float* sound_ = nullptr;      ///< [frequency]{re, im}[pattern]: phase 2 to 3
+  float* time_ = nullptr;       ///< [sample][pattern]: the result
+  std::size_t scratch_ = 0;     ///< scratch()
 
   // This place:
   int every_ = 1;        ///< 2: only every second frequency
