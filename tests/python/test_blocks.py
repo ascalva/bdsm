@@ -23,6 +23,7 @@ import copy
 import dataclasses
 import json
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -53,7 +54,6 @@ from bdsmtools.blocks.design import (
     even_bands,
     groups_of_rows,
     make_draft,
-    single,
 )
 from bdsmtools.blocks.play import Player, ears_of
 from bdsmtools.blocks.stepped import SteppedBoard, Steps, below, stepped_board, steps
@@ -548,16 +548,9 @@ def test_no_energy_comes_out(made: make.Made) -> None:
     assert work < 0.95 * greatest  # some of it did come back
 
 
-def test_what_is_played_in_single_is_single(made: make.Made) -> None:
-    """Making floats of these numbers changes none of them. What the points answer is symmetric to
-    the bit, for the core plays one half for both; and the spring's parts have no negative
-    eigenvalue."""
-    for name, x in made.table.arrays.items():
-        end = name.partition(".")[2]
-        if end in ("point_weight", "mode_weight") and name != "row.point_weight":
-            np.testing.assert_array_equal(x, single(x))
-    for name in ("mode.into", "mode.out", "mode.course", "spring.points"):
-        np.testing.assert_array_equal(made.table[name], single(made.table[name]))
+def test_the_points_answers_are_mirror_images(made: make.Made) -> None:
+    """To the bit, for the core plays one half of each for both; and the spring's parts have no
+    negative eigenvalue."""
     b = made.board
     for m in (*b.lags, b.rest, b.swing, b.point_resistance):
         np.testing.assert_array_equal(m, m.T)
@@ -645,31 +638,40 @@ def test_the_rounding_norm_is_the_largest_singular_value() -> None:
     assert closing.error_norm(h, error, u) == pytest.approx(largest, rel=0.02)
 
 
-def test_the_resistance_covers_what_the_loop_asks_for(made: make.Made, whole: ModeTable) -> None:
-    """The share that was chosen is half as much again as the free strings ask for, or the least
-    there is; one that is too small is refused, and so is one of which nothing can be said."""
-    said = made.said
-    assert said["share"] >= max(closing.LEAST_SHARE, 0.99 * closing.SPARE * said["loop_asks"])
-    s = stepped_board(whole, FS)
-    strings = (whole["string.note"], whole["string.bridge"], whole["string.arc_m"])
-    draft = make_draft(s, *strings, dataclasses.replace(SPEC, springs="row"))
-    with pytest.raises(ValueError, match="resistance"):
-        closing.finished(draft, strings[0], made.answers, 1e-9)
-
-
-def test_only_the_low_spectra_are_rounded() -> None:
-    """The error of a closed loop has nothing in the spectra that the core keeps in double, and
-    about a float's last digit in the others."""
+def test_the_proof_counts_more_than_is_wrong_with_the_table() -> None:
+    """The closed loop of six points in double precision, its strings' answers rounded to doubles,
+    against the same with 60 digits and the answers before they were rounded: what the proof takes
+    for its errors is more than that, and not beyond all measure."""
     rng = np.random.default_rng(8)
-    G = rng.normal(size=(K, 4, 4))
-    G = G + G.transpose(0, 2, 1)
-    size = np.abs(np.fft.rfft(G, 2 * K, axis=0)).max(axis=(1, 2))
-    errors = list(closing.rounding_errors(G))
-    assert len(errors) == closing.ROUNDINGS
+    n = 6
+    fall = np.exp(-0.2 * np.arange(K))[:, None, None]
+    h, s = rng.normal(size=(2, K, n, n)) * fall * 0.1
+    h, s = h + h.transpose(0, 2, 1), s + s.transpose(0, 2, 1)
+    h[0] += 3.0 * np.eye(n)
+    s[0] += 2.0 * np.eye(n)
+    G = closing.closed_loop(h, s)[0]
+    half = rng.uniform(-(2.0**-53), 2.0**-53, s.shape)  # of a last digit, which s has lost
+    wrong, exact, loop = np.zeros((2 * K, n, n)), [], []
+    with many_digits.many_digits():
+        times, plus = many_digits.times, many_digits.plus
+        H, Z, last = ([many_digits.exact(x) for x in a] for a in (h, s, s * half))
+        Z = [plus(x, y) for x, y in zip(Z, last, strict=True)]
+        for m in range(K):
+            loop.append(times(H[0], Z[m]))  # h * s, and then G from (1 + h * s) * G = h
+            for i in range(1, m + 1):
+                loop[m] = plus(loop[m], times(H[i], Z[m - i]))
+            right = H[m]
+            for i in range(m):
+                right = plus(right, times(loop[m - i], exact[i]), -1)
+            exact.append(many_digits.solved(plus(many_digits.identity(n), loop[0]), right))
+            off = plus(many_digits.exact(G[m]), exact[m], -1)
+            wrong[m] = [[float(x) for x in row] for row in off]
+    assert 0.0 < np.abs(wrong).max() < 1e-13
+    errors, u = closing.table_errors(SimpleNamespace(lags=h), s)
+    assert len(errors) == closing.ORDERS
+    true = closing.error_norm(h, wrong, u)
     for error in errors:
-        wrong = np.abs(np.fft.rfft(error, axis=0)).max(axis=(1, 2)) / size
-        low, high = wrong[: closing.FLOAT_BINS], wrong[closing.FLOAT_BINS :]
-        assert low.min() > 1e-9 and low.max() < 1e-7 and high.max() < 1e-15
+        assert true < closing.error_norm(h, error, u) < 50.0 * true
 
 
 # ==================================================================================================
@@ -978,8 +980,9 @@ def test_a_table_is_read_as_it_was_written(made: make.Made, other: make.Made, tm
 
 def test_the_cores_small_board() -> None:
     """The files in tests/cpp/data are what the tool makes today: the same whole board, and tables
-    that play the same but for the rounding of their single numbers. And they are good boards, as
-    near to the engine's own steps as the larger one."""
+    that play the same. (Not every number of them is the same on every machine: which patterns carry
+    next to nothing is a matter of rounding.) And they are good boards, as near to the engine's own
+    steps as the larger one."""
     whole = cores.read(cores.WHOLE)
     for name, x in cores.small_board().arrays.items():
         np.testing.assert_allclose(whole[name], x, rtol=1e-11, err_msg=name)
@@ -1041,10 +1044,10 @@ def test_the_check_knows_what_a_long_tone_does() -> None:
 def test_the_proof_finds_what_is_wrong(made: make.Made) -> None:
     """The board as it was made passes (every tenth mode). A slow mode with one number off by a
     millionth, a spring that pushes back, a changed lag, another frequency for the spring's energy
-    and too little resistance at the points are each found."""
+    and resistances that do not pay for the loop's rounding are each found."""
     whole = make.proved(made, every=10)
     assert whole.faults == [] and whole.looked_at == math.ceil(made.board.modes / 10)
-    assert "has to look at every mode" in str(whole)
+    assert "has to look at every mode" in str(whole) and whole.reserve > 1.0
     note, b = made.table["string.note"], made.board
 
     def faults(board: BlockBoard) -> list[str]:
@@ -1058,17 +1061,19 @@ def test_the_proof_finds_what_is_wrong(made: make.Made) -> None:
     said = faults(dataclasses.replace(b, spring_points=lifted))
     assert any("negative eigenvalue" in x for x in said)
     lags = b.lags.copy()
-    lags[3, 0, 0] += 1e-9 * np.abs(b.lags[3]).max()
+    lags[3, 0, 0] += 1e-12 * np.abs(b.lags[3]).max()
     assert faults(dataclasses.replace(b, lags=lags)) == [
         "the points' matrices are not those of the modes"
     ]
-    turn = dataclasses.replace(b.spring, turn_per_s=b.spring.turn_per_s * (1.0 + 1e-9))
+    turn = dataclasses.replace(b.spring, turn_per_s=b.spring.turn_per_s * (1.0 + 1e-12))
     assert faults(dataclasses.replace(b, spring=turn)) == [
         "the points' matrices are not those of the modes"
     ]
-    less = b.point_resistance - np.diag(0.45 * made.said["share"] * np.diag(b.lags[0]))
-    said = faults(dataclasses.replace(b, point_resistance=less))
-    assert "the closed loop's rounding is not covered" in said
+    less = 0.5 / whole.reserve * b.point_resistance
+    assert faults(dataclasses.replace(b, point_resistance=less)) == [
+        "the closed loop's rounding is not covered",
+        "the points' matrices are not those of the modes",
+    ]
 
 
 def test_the_proof_wants_mirror_images(made: make.Made) -> None:
@@ -1212,7 +1217,7 @@ def test_the_commands_for_a_finished_table(
     assert [len(s.freq_hz) for s in asked] == [other.board.modes] * 3
     moved = dataclasses.replace(whole, arrays=whole.arrays | {"mic.distance_m": np.ones(2)})
     mode_table.write(tmp_path / "moved.bdsmt", moved)
-    old = {"made_by": "bdsmtools.blocks.table 3"}
+    old = {"made_by": "bdsmtools.blocks.table 4"}
     old = dataclasses.replace(other.table, recipe=other.table.recipe | old)
     mode_table.write(tmp_path / "old.bdsmt", old)
     for command in (proof.main, check.main, felts.main):

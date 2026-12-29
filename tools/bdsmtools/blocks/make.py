@@ -23,9 +23,10 @@ same things, is not made again, but for `--again`.
 
 A board is stepped differently at every sample rate, so there is one table for each. `--springs row`
 is for the glued plate of ADR-0004, whose bridges do not give way under a single string; a board
-with bridges of solid wood needs `key` (design.py). The strings of the piano count in three places:
-how much resistance the closed loop asks for, whether the limits are kept, and whether their felts
-are safe. For a piano that is not the engine's default one, name its scene.
+with bridges of solid wood needs `key` (design.py). The strings of the piano change no number of the
+table, but they are asked about in three places: what the closed loop's rounding takes, whether the
+limits are kept, and whether their felts are safe. For a piano that is not the engine's default one,
+name its scene.
 
 What the work of playing depends on is chosen here, and the limits and the proof are asked of
 whatever was chosen:
@@ -58,7 +59,6 @@ from typing import Any
 import numpy as np
 
 from bdsmtools.blocks import check
-from bdsmtools.blocks.closing import finished
 from bdsmtools.blocks.design import BlockBoard, Spec, even_bands, make_draft
 from bdsmtools.blocks.felts import look
 from bdsmtools.blocks.points import how_many
@@ -86,9 +86,9 @@ class Made:
     table: ModeTable
     board: BlockBoard
     stepped: SteppedBoard  # the board that it is made of: without the modes above its bands
-    strings: list[String]  # what it is made for, one for each row
+    strings: list[String]  # what it is checked with, one for each row
     answers: np.ndarray  # (rows, K) and how they answer (`strings.answers_of`)
-    said: dict[str, Any]  # what came out on the way (design.py, closing.py)
+    said: dict[str, Any]  # what came out on the way (design.py)
 
     def __str__(self) -> str:
         """A few words on it."""
@@ -97,8 +97,7 @@ class Made:
         return (
             f"{b.modes} modes up to {b.top_hz:g} Hz at {b.rate_hz:g} Hz on "
             f"{b.row_weight.shape[1]} points; patterns by band: {patterns}\n"
-            f"the points lose {100.0 * s['points_lose']:.2g}% of the modes' weights; the loop asks "
-            f"for {s['loop_asks']:.2g} of resistance, it has {s['share']:.2g}"
+            f"the points lose {100.0 * s['points_lose']:.2g}% of the modes' weights"
         )
 
 
@@ -129,13 +128,12 @@ def make(
     _points_suit(spec)
     note, bridge, arc_m = (whole[f"string.{x}"] for x in ("note", "bridge", "arc_m"))
     draft = make_draft(stepped_board(whole, rate_hz), note, bridge, arc_m, spec)
+    board = draft.finish()
     piano = piano or piano_of(None, rate_hz)
     strings = strings_of(piano, note, whole["string.unison"], rate_hz)
-    z = answers_of(strings)
-    board = finished(draft, note, z, spec.resistance)
     recipe = recipe_of(whole, rate_hz, spec, strings, checked)
     table = to_table(board, draft.stepped, whole, recipe)
-    return Made(table, board, draft.stepped, strings, z, draft.said)
+    return Made(table, board, draft.stepped, strings, answers_of(strings), draft.said)
 
 
 def proved(made: Made, every: int = 1, processes: int = 1) -> Proof:

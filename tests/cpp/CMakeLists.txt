@@ -617,6 +617,12 @@ bdsm_add_test(test_own_partials test_own_partials.cpp)
 target_link_libraries(test_own_partials PRIVATE bdsm_rt_probe)  # T5's hook
 target_include_directories(test_own_partials PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
 target_compile_options(test_own_partials PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
+# Both directions of a string in one pass (resonators/pair_string.hpp, pair_body.hpp): the strings of the full
+# soundboard, 32 samples at a time.
+bdsm_add_test(test_pair_string test_pair_string.cpp)
+target_link_libraries(test_pair_string PRIVATE bdsm_rt_probe)  # T5's hook
+target_include_directories(test_pair_string PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # exact/
+target_compile_options(test_pair_string PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")  # see test_cluster_blocks
 # Struck keys (junctions/block_key.hpp, contact.hpp's SmallStepLaw; ADR-0017 3.3), one by one and among exact
 # neighbours in the accuracy gate (exact/keys_in_blocks.hpp). In the default run on seven keys; all 88 at every
 # rate are hidden: test_block_key "[.gate]".
@@ -763,8 +769,27 @@ bdsm_add_test(test_sha256 test_sha256.cpp)
 bdsm_add_test(test_mode_table test_mode_table.cpp)
 target_compile_definitions(test_mode_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 bdsm_add_test(test_full_board test_full_board.cpp)
+# The same board's numbers for blocks of 32 samples (tables/loop_table.hpp), on the small tables that the Python tool
+# made (data/small_board*.bdsmt).
+bdsm_add_test(test_loop_table test_loop_table.cpp)
+target_compile_definitions(test_loop_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+# The board that plays them (junctions/block_board.hpp), its inner loops and the loop with the strings, against the
+# same board done plainly. One case runs its units on threads.
+bdsm_add_threaded_test(test_block_board test_block_board.cpp)
+target_compile_definitions(test_block_board PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+# The address sanitizer's build is not optimized, and the board's inner loops are many small functions: 24,000
+# blocks of a board that rings until it rests took 165 seconds on an M2 Pro and ran out of their five minutes on a
+# CI runner. A little optimization of this one file makes that 12 seconds, although it is the core that runs the
+# board: those loops stand in a header, and the program keeps this file's copy of them. See test_cluster_blocks.
+target_compile_options(test_block_board PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
 # One string on the full board against the continuous equations: ADR-0004's treble gate.
 bdsm_add_test(test_treble_gate test_treble_gate.cpp)
+# What strings and the full soundboard say to each other when they play in blocks (junctions/loop_contract.hpp),
+# tried on a small board of the tests' own (dense_board.hpp).
+bdsm_add_test(test_loop_contract test_loop_contract.cpp)
+# The full soundboard under the contract's names (junctions/loop_board.hpp).
+bdsm_add_test(test_loop_board test_loop_board.cpp)
+target_compile_definitions(test_loop_board PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 # The simplified board in blocks of samples (assemblies/board_blocks.hpp; ADR-0017's step 3). One case runs its
 # parts on threads.
 bdsm_add_threaded_test(test_board_blocks test_board_blocks.cpp)
