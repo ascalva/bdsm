@@ -25,6 +25,11 @@
 // So what a picture shows is as a rule a fifteenth of a second old at most, and its keys are not all of the
 // same moment. The eye sees neither.
 //
+// On the full soundboard other threads are still at work on the last 32 samples when a block returns
+// (full_grand.hpp), and nobody can look at a string then. So before the first key after a block the piano is
+// asked to come to an end with them (`ready`), and the audio thread helps. That is the piano's own work, a
+// little earlier than it would have been done.
+//
 // What it costs. A string that rings freely is read in no time. One that lies under its damper is kept by
 // other numbers than its partials' (own_partials.hpp), and to work these out takes a table of the square of
 // how many there are, too large for the processor's nearest memory. The dearest keys, those in the middle of
@@ -36,7 +41,7 @@
 // No block is late for it. A picture must not cost the sound anything, and there are blocks that need most of
 // their time for themselves. So the watch goes by the block's own clock, before each key:
 //
-//   a quarter of the block's time or less is left       no key is read
+//   a quarter of the block's time or less is left       no key is read, and the piano is not asked either
 //   reading has taken 3 % of the block's time so far    no other one is
 //
 // What is not read then waits for the next blocks, one round of it at most. The first rule keeps the piano in
@@ -80,19 +85,16 @@ class PartialWatch {
 
   /// The audio thread has played `samples` at `rate_hz`; without a rate (0) there is no turn to take. The
   /// keys whose turn it is are read by `read(key, to)`, which fills all of `to` as
-  /// GrandPiano::partial_energies() does. `used()` is the block's clock: how much of its time is gone, 1 when
-  /// it is due (WorkerPool::used()).
-  template <class Used, class Read>
-  void after_block(int samples, double rate_hz, Used&& used, Read&& read) noexcept {
+  /// GrandPiano::partial_energies() does; before the first of them comes `ready()`, after which they can be.
+  /// `used()` is the block's clock: how much of its time is gone, 1 when it is due (WorkerPool::used()).
+  template <class Used, class Ready, class Read>
+  void after_block(int samples, double rate_hz, Used&& used, Ready&& ready, Read&& read) noexcept {
     if (!(rate_hz > 0.0)) return;
     due_ = std::min(due_ + kKeys * kRoundsPerS * samples / rate_hz, static_cast<double>(kKeys));
-    if (due_ < 1.0) return;
+    if (due_ < 1.0 || nobody_looks() || used() >= kUntil) return;  // what is due stays due
+    ready();
     for (const double until = std::min(kUntil, used() + kShare); due_ >= 1.0; due_ -= 1.0) {
-      if (next_ == 0 && !asked_.load(std::memory_order_relaxed)) {
-        due_ = 0.0;  // nobody looks, so nothing is owed later either
-        return;
-      }
-      if (used() >= until) return;  // what is due stays due
+      if (nobody_looks() || used() >= until) return;
       if (next_ == 0) asked_.store(false, std::memory_order_relaxed);
       std::array<double, kPartials> held{};
       read(next_, std::span<double>(held));
@@ -112,6 +114,13 @@ class PartialWatch {
   }
 
  private:
+  /// A round is over and no other one has been asked for: then nothing is owed later either.
+  bool nobody_looks() noexcept {
+    if (next_ != 0 || asked_.load(std::memory_order_relaxed)) return false;
+    due_ = 0.0;
+    return true;
+  }
+
   std::array<std::array<std::atomic<float>, kPartials>, kKeys> energy_{};  ///< the table [J]
   std::atomic<bool> asked_{false};  ///< there has been a look since the last round began
   std::atomic<unsigned> read_{0};   ///< how many keys the audio thread has read, round and round

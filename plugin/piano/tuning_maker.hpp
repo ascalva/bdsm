@@ -15,8 +15,8 @@
 //            when a prepare does its work); mic_helpers.hpp (the other threads of an instance).
 //
 // Why a thread. A tuning is in every mode of every string, so another one takes another piano, and that takes
-// 0.8 s to make, on the live board two seconds. On the message thread the window would stand still for so
-// long, and a prepare, which could do it as well, would end the music.
+// 0.8 s to make, on the live board two and on the full one a little over one. On the message thread the
+// window would stand still for so long, and a prepare, which could do it as well, would end the music.
 //
 // One wish, step by step:
 //
@@ -26,7 +26,7 @@
 //   3. ask      in a visit: the audio thread is to leave its piano. If a prepare has put another piano there,
 //               for another sample rate or board, the new one doesn't fit any more: once more from 1
 //   4. change   in a visit, as soon as the audio thread has left: some milliseconds
-//   5. drop     the old piano, 70 to 100 MB, outside again
+//   5. drop     the old piano, 70 to 110 MB, outside again
 //
 // A visit is the processor's business (Visit): it keeps prepares away while it lasts, and doesn't take place
 // while one is under way. Then the maker looks again a little later.
@@ -42,15 +42,12 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
 #include <utility>
-#include <vector>
 
 #if defined(__APPLE__)
 #include <pthread/qos.h>
@@ -60,10 +57,9 @@
 #include "bdsm/config.hpp"
 #include "bdsm/engine/grand_piano.hpp"
 
-namespace bdsm::plugin::piano {
+#include "board_files.hpp"
 
-/// The bytes of a live board's table, for as long as somebody reads them; null: there is none.
-using BoardBytes = std::shared_ptr<const std::vector<std::byte>>;
+namespace bdsm::plugin::piano {
 
 /// The maker of one instance (the overview). make(), forget() and stop() for one thread at a time.
 class TuningMaker {

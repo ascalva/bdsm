@@ -333,6 +333,9 @@ but for seven late buffers in its heaviest piece, and broke down on four beside 
 - **Other machines.** It needs six fast cores as quick as this Mac's. With fewer the plug-in says so beside the setting
   (ADR-0012, section 8). Where the board's table is missing the simplified board plays, the log says why, and the
   project keeps its choice. On other Macs and on Linux nobody has timed it.
+  *(Built 2026-12-28:)* where its table is missing, or the microphones' files, without which nothing hears it, the
+  small live board plays, which is the nearer one. With too few threads it plays all the same: nobody but the player
+  changes a soundboard. In both cases the window says so.
 - Not in the first version: keys held down silently, the dampers' strength and the soft pedal's felt as live sliders.
 
 ## 9. Order of work
@@ -353,9 +356,9 @@ offers it, these stand, each with its test:
 
 On 28 December the first three are built, on branches, each with its test, and so is the piano's side of the sixth; the
 small live board stays awake on `main` already. The others belong to the plug-in's part. Of these the fourth and the
-fifth are built since that evening (ADR-0003, notes in 5.5 and 5.8). The numbers of threads wait for the full board to
-give them. The memory is read every four seconds instead of being wired, for every piano that a host plays live: wiring
-cost up to four hundredths of a buffer's time, reading costs nothing (m).
+fifth are built since that evening (ADR-0003, notes in 5.5 and 5.8), and the full board gives the numbers of threads:
+six at best, five at least. The memory is read every four seconds instead of being wired, for every piano that a host
+plays live: wiring cost up to four hundredths of a buffer's time, reading costs nothing (m).
 
 Then the third choice in the plug-in's list of soundboards (ADR-0012, section 8), with tunings; then the metal in the
 bass and the concert grand, each timed before it is offered.

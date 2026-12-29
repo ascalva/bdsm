@@ -5,10 +5,10 @@ bdsm_add_plugin(BdsmPiano
   BUNDLE_ID "${BDSM_PIANO_BUNDLE_ID}"
   DESCRIPTION "Physical-modeling piano"
   KIND instrument
-  SOURCES piano_plugin.cpp piano_editor.cpp drawing_grand_211.cpp key_row.cpp key_tables.cpp look.cpp mic_files.cpp
-          mic_place.cpp mic_setup.cpp mic_strip.cpp mic_view.cpp output_table.cpp partial_bars.cpp partial_map.cpp
-          pattern.cpp pen.cpp piano_drawing.cpp piano_lines.cpp pitch_chart.cpp sheet.cpp tuning_setup.cpp
-          tuning_strip.cpp)
+  SOURCES piano_plugin.cpp piano_editor.cpp board_files.cpp drawing_grand_211.cpp key_row.cpp key_tables.cpp look.cpp
+          mic_files.cpp mic_place.cpp mic_setup.cpp mic_strip.cpp mic_view.cpp output_table.cpp partial_bars.cpp
+          partial_map.cpp pattern.cpp pen.cpp piano_drawing.cpp piano_lines.cpp pitch_chart.cpp sheet.cpp
+          tuning_setup.cpp tuning_strip.cpp)
 # The instrument in it (BDSM_PIANO_ENGINE, the top-level CMakeLists.txt). Public: piano_plugin.hpp names its type, and
 # the tests, which read that header too, must see the same one.
 if(BDSM_PIANO_ENGINE STREQUAL "grand")
@@ -28,5 +28,5 @@ if(BDSM_PIANO_ENGINE STREQUAL "grand" AND BDSM_LIVE_BOARD_FILE)
   target_link_libraries(BdsmPiano PRIVATE BdsmPianoData)
   target_compile_definitions(BdsmPiano PRIVATE BDSM_PIANO_HAS_LIVE_BOARD=1)
 endif()
-# The movable microphones' two files for that table, a gigabyte, are too large to build in. The plug-in looks for them in its
-# own bundle first and then in the user's folder (mic_files.hpp).
+# The full soundboard's tables (ADR-0021), 16 MB for each sample rate, and the movable microphones' two files, a gigabyte,
+# are not built in. The plug-in looks for them in its own bundle first and then in the user's folder (board_files.hpp).

@@ -21,7 +21,9 @@
 //   BDSM_LIVE_THREADS     the plug-in's thread setting ("auto"); more than six threads are refused, or more
 //                         than seven with those of a second group (run_guard.hpp)
 //   BDSM_LIVE_SOUNDBOARD  the project's (0: the simplified one; 1: the live one, whose table the plug-in has
-//                         built in or finds by BDSM_PIANO_LIVE_BOARD)
+//                         built in or finds by BDSM_PIANO_LIVE_BOARD; 2: the full one, live, whose table it
+//                         finds in the folder BDSM_PIANO_BOARD_FILES, and which has to have the microphones'
+//                         files, in BDSM_PIANO_MIC_FILES). The first line says which one it plays
 //   BDSM_LIVE_HOST        what the audio thread is to macOS, whose scheduler this decides much for: "none" (a
 //                         real-time thread alone), "vst3" (in its audio device's workgroup, as every host's
 //                         is, and the plug-in is not told: it has no way to be), "au" (and it is told)
