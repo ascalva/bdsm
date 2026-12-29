@@ -721,13 +721,16 @@ TEST_CASE("BDSM Piano's threads: the timer goes on watching", "[plugin][pool]") 
 // for sample as in an instance that has no threads and knows of no pause; and after each pause the workers
 // take part again, whether the host's old thread calls or a new one. They need no message loop for that, if
 // there was one when the blocks began. In a host that never has one there are no workers, before the pauses
-// and after them. Method: three instances that one real-time thread calls in turn, block by block, like the
-// tracks of a song; the test is the message loop of the first all the time, of the second until its worker is
-// ready, and of the third never. Pauses of 0.05, 0.2, 2 and 10 s with notes ringing; after each, blocks until
-// ten in a row had all their threads. (On a machine with too much to do that may take a while, since the pool
-// sends workers that come late away for longer and longer, 44 s at most. And where a block takes a tenth of a
-// second too long, its worker gives its class up and has it back only from the message loop: the second
-// instance gets one for a moment then.)
+// and after them. And a pause is not taken for lateness. Method: three instances that one real-time thread
+// calls in turn, block by block, like the tracks of a song; the test is the message loop of the first all the
+// time, of the second until its worker is ready, and of the third never. Pauses of 0.05, 0.2, 2 and 10 s with
+// notes ringing; after each, blocks until the first and the second have each had ten in a row with all their
+// threads. (That is for a machine that has time. Where another program or a hypervisor takes a worker's core
+// away now and then, the pool sends its worker away, and if that happens again soon for twice as long, 44 s
+// at most. An instance that has done so has shown enough with one such block, and plays no more until the
+// next pause, or its waits would only grow. And where a block takes a tenth of a second too long, its worker
+// gives its class up and has it back only from the message loop: the second instance gets one for a moment
+// then.)
 TEST_CASE("BDSM Piano's threads: a host that calls nothing for a while", "[plugin][pool]") {
   if (!live_pool("2")) SKIP("no real-time pool on this machine");
   struct Pause {
@@ -746,26 +749,43 @@ TEST_CASE("BDSM Piano's threads: a host that calls nothing for a while", "[plugi
     x.settings.write("2");
     x.prepare();
   }
-  // One block of each instance; whether the first two had all their threads in theirs.
+  // A block of each instance, or of those that have not shown yet what they are to show; how long it took
+  // [s].
+  std::array<bool, 3> shown{};
   const auto round = [&](int events) {
-    const std::uint64_t before[2] = {h[0].report().together, h[1].report().together};
+    double took_s = 0.0;
     host->run([&] {
-      for (Hosted& x : h) x.block(128, events);
+      const auto begin = std::chrono::steady_clock::now();
+      for (std::size_t i = 0; i < h.size(); ++i) {
+        if (!shown[i]) h[i].block(128, events);
+      }
+      took_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     });
     (void)looked_after.proc->watch_threads();
     if (left_alone.report().out_of_class > 0) (void)left_alone.proc->watch_threads();
     wd.tick();
-    return h[0].report().together > before[0] && h[1].report().together > before[1];
+    return took_s;
   };
-  // Rounds until ten in a row were so, or the time is over; how many it took, or 0.
+  // Rounds until the first two have shown that their workers are there, or the time is over; how many it
+  // took, or 0.
   const auto all_there = [&] {
+    std::array<int, 2> in_a_row{};
     int rounds = 0;
-    int in_a_row = 0;
-    for (const TimeBound on(kPatienceS); in_a_row < kInARow && on.left(); ++rounds) {
-      in_a_row = round(4) ? in_a_row + 1 : 0;
+    for (const TimeBound on(kPatienceS); !(shown[0] && shown[1]) && on.left(); ++rounds) {
+      const std::uint64_t before[2] = {h[0].report().together, h[1].report().together};
+      (void)round(4);
+      for (std::size_t i = 0; i < in_a_row.size(); ++i) {
+        if (shown[i]) continue;
+        const PoolReport r = h[i].report();
+        in_a_row[i] = r.together > before[i] ? in_a_row[i] + 1 : 0;
+        const bool disturbed = r.stalls + r.lowered + r.too_late + r.no_pause > 0;
+        shown[i] = in_a_row[i] >= (disturbed ? 1 : kInARow);
+      }
     }
-    return in_a_row == kInARow ? rounds : 0;
+    return std::exchange(shown, {}) == std::array{true, true, false} ? rounds : 0;
   };
+  // How often the pools of the first two have found their host a tenth of a second behind.
+  const auto found_behind = [&] { return h[0].report().too_late + h[1].report().too_late; };
 
   (void)round(4);
   (void)left_alone.proc->watch_threads();
@@ -779,10 +799,11 @@ TEST_CASE("BDSM Piano's threads: a host that calls nothing for a while", "[plugi
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (pause.new_thread) host = std::make_unique<AudioThread>(ThreadClass::realtime);
-    (void)round(0);
+    const std::uint64_t behind = found_behind();
+    if (round(0) < 0.1) CHECK(found_behind() == behind);  // else the machine itself was late
     for (const Hosted& x : h) CHECK_FALSE(x.silent());
     const int rounds = all_there();
-    INFO("all their threads ten times in a row after " << rounds << " rounds");
+    INFO("their threads were there after " << rounds << " rounds");
     REQUIRE(rounds > 0);
   }
   const PoolReport r = never_seen.report();

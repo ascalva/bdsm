@@ -343,6 +343,9 @@ L0 at 468.
   7.75 ms per 0.667 ms tick at 4 participants. Offline it renders at about 22 times real time
   single-threaded with L0 (an estimate) and 12-13 times with A or O, while the optimization
   work goes on, not deferred; the coupling at the bridge is built to run live.
+  **Amended 2026-12-28:** that holds for the ports themselves. Since ADR-0021 every string
+  plays live at its own place all the same: 176 points stand for the ports, in blocks of 32
+  samples, without the motion along the strings.
 - The accurate counts cost more: with Mindlin's count per string the board alone takes, at 4
   participants, up to about 325 µs with L0 (an estimate) and about 147-198 µs with A, B' and O
   (the 8700-mode proxy scaled to 9264 modes); at 96 kHz per string, with every mode to 0.45 fs
