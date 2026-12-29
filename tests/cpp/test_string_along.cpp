@@ -202,7 +202,9 @@ TEST_CASE("string along: its losses, and strings as one", "[string][along]") {
   for (const int note : {21, 40, 60}) {
     CAPTURE(note);
     Made x(note);
-    std::vector<double> state(static_cast<std::size_t>(bdsm::pair_state_size(x.body.partials())), 0.0);
+    // Room for as many partials as a string can have. A vector as long as the body says might be empty for
+    // all that GCC knows, and it warns of the write (-Wnull-dereference).
+    std::array<double, static_cast<std::size_t>(bdsm::pair_state_size(bdsm::kMostAlong))> state{};
     state[static_cast<std::size_t>(bdsm::pair_place(0))] = 1e-6;
     x.body.begin_walk(state.data(), 0);
     double u = 0.0, v = 0.0;
