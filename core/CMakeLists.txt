@@ -45,7 +45,7 @@ if(NOT BDSM_EMBEDDED)
     src/resonators/pair_body.cpp src/junctions/pair_damper.cpp)
   target_sources(bdsm_core PRIVATE src/output/mic_filters.cpp src/output/mic_builder.cpp
     src/output/mic_ways.cpp src/output/mic_band.cpp src/output/mic_low.cpp src/output/mic_tables.cpp
-    src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp)
+    src/output/mic_kernels.cpp src/output/mic_placer.cpp src/output/mic_level.cpp src/output/mic_points.cpp)
   # The full soundboard in blocks (junctions/block_board.hpp): its tables have 50 MB.
   target_sources(bdsm_core PRIVATE src/junctions/board_rows.cpp src/junctions/closed_loop.cpp
     src/junctions/block_board.cpp)

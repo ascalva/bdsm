@@ -8,8 +8,9 @@
 //            allocates, locks or calls the system. The builder is not for the audio thread: a table takes
 //            some fifty milliseconds.
 // ENFORCED:  test: test_mic_builder.cpp's "a table is the sum of its bands and grids", "any number of
-//            workers", "at every sample rate the same sound", "a real kind takes its own curves" and "a place
-//            inside a wall is moved out", for a board that fills its rectangle and for one with a bent side.
+//            workers", "at every sample rate the same sound", "a real kind takes its own curves", "the pulls
+//            along the strings" and "a place inside a wall is moved out", for a board that fills its
+//            rectangle and for one with a bent side.
 //            Against the exact fields of the air it was held once, on the files of ADR-0007 13.4 and 13.10:
 //            that takes gigabytes, so it is evidence and no test.
 // SEE:       ADR-0007 13 (what it is for, and how right it is); mic_ways.hpp, mic_band.hpp, mic_low.hpp and
@@ -51,6 +52,12 @@
 // for up to 4.7 kHz, and its sound comes from three grids and the two upper bands, which begin there. So from
 // 1.7 kHz on it is either the lowest band that comes next or the third grid.
 //
+// Two pulls or three. The strings pull their bridges up and down and across; in the full piano they pull them
+// along themselves too. Whoever wants tables for that asks for MicPulls::three, of files that have patterns
+// for it (mic_pulls.hpp). The filters' plan then has to have as many patterns as patterns() says, and what
+// the strings do to them is what mic_points.hpp reads from the same file. A table for two pulls is the same
+// whether the files know of a third one or not.
+//
 // Where a microphone may be. Within five meters of the piano on every side and up to four over the board: the
 // air was solved for that. Not nearer than kNear to a wall, where the packed sources are not exact, and not
 // where the strings are. allowed() moves a place to the nearest one that is.
@@ -67,6 +74,7 @@
 #include "bdsm/output/mic_band.hpp"
 #include "bdsm/output/mic_low.hpp"
 #include "bdsm/output/mic_plan.hpp"
+#include "bdsm/output/mic_pulls.hpp"
 #include "bdsm/output/mic_tables.hpp"
 #include "bdsm/output/mic_ways.hpp"
 #include "bdsm/rt/arena.hpp"
@@ -113,16 +121,20 @@ class MicBuilder {
 
   // -- Plan time --------------------------------------------------------------------------------------------
 
-  /// The name of the first thing that is missing from the two files, or in which they do not fit each other;
-  /// null if there is none.
-  [[nodiscard]] static const char* missing(const ModeTable& board, const ModeTable& air) noexcept;
+  /// The name of the first thing that is missing from the two files for tables with `pulls`, or in which they
+  /// do not fit each other; null if there is none.
+  [[nodiscard]] static const char* missing(const ModeTable& board, const ModeTable& air,
+                                           MicPulls pulls = MicPulls::two) noexcept;
   /// The bytes of arena that init() takes; for files without anything missing.
   [[nodiscard]] static std::size_t required_bytes(const ModeTable& board, const ModeTable& air,
-                                                  const MicPlan& plan) noexcept;
+                                                  const MicPlan& plan,
+                                                  MicPulls pulls = MicPulls::two) noexcept;
   /// Ready for tables of `plan`, whose last layer may take no more patterns than the board's lower modes
-  /// move. The two files' bytes must stay where they are. invalid_argument if something is missing or does
-  /// not fit; out_of_memory if the arena is too small.
-  Status init(Arena& arena, const ModeTable& board, const ModeTable& air, const MicPlan& plan) noexcept;
+  /// move. For three pulls its layers have to have just the patterns that patterns() says. The two files'
+  /// bytes must stay where they are. invalid_argument if something is missing or does not fit; out_of_memory
+  /// if the arena is too small.
+  Status init(Arena& arena, const ModeTable& board, const ModeTable& air, const MicPlan& plan,
+              MicPulls pulls = MicPulls::two) noexcept;
   /// init() has succeeded.
   [[nodiscard]] bool ready() const noexcept { return plan_ != nullptr; }
   /// What the tables are cut by, once ready().
@@ -134,8 +146,12 @@ class MicBuilder {
   /// The corners of its outline, x and y of each in a row [m], counterclockwise: an array of the board's
   /// file. Without a first number for a board that fills the rectangle of these two sides.
   [[nodiscard]] TableArray outline_m() const noexcept { return outline_; }
-  /// How many patterns each layer of the filters should take for this board: for MicPlan::Spec.
-  [[nodiscard]] static std::array<int, MicPlan::kLayers> patterns(const ModeTable& board) noexcept;
+  /// How many patterns each layer of the filters should take for this board, all kinds of pulls together: for
+  /// MicPlan::Spec. Zeros if the file does not say it: MicPlan refuses them.
+  [[nodiscard]] static std::array<int, MicPlan::kLayers> patterns(const ModeTable& board,
+                                                                  MicPulls pulls = MicPulls::two) noexcept {
+    return MicOrder(board, pulls).patterns();
+  }
   /// Bytes of scratch, at a multiple of 64, that a thread needs for any piece.
   [[nodiscard]] std::size_t scratch() const noexcept { return scratch_; }
 
@@ -173,7 +189,8 @@ class MicBuilder {
   /// Finds room for it, for the response and for the modes' ringing.
   Tables lay_out(Taker& taker, std::size_t frequencies) noexcept;
   /// init()'s first step: the bands, the grids and the tables, each by its own init().
-  Status take_parts(Arena& arena, const ModeTable& board, const ModeTable& air, const MicPlan& plan) noexcept;
+  Status take_parts(Arena& arena, const ModeTable& board, const ModeTable& air, const MicPlan& plan,
+                    MicPulls pulls) noexcept;
   /// Its second: the walls, the air and the kinds' curves.
   Status take_air(Arena& arena, const ModeTable& air, const Tables& t, std::size_t frequencies) noexcept;
   /// The point of the board that is nearest to p.
@@ -201,7 +218,8 @@ class MicBuilder {
   std::array<const float*, kMicKinds> curves_{};  ///< [frequency][4] of each kind; null: not in the file
 
   // The response, from phase 4 to phase 5:
-  int groups_ = 0;                           ///< its patterns in groups of eight
+  int groups_ = 0;                           ///< its patterns of both kinds in groups of eight
+  int others_ = 0;                           ///< those for pulls up and down and across; they come first
   int samples_ = 0;                          ///< its samples from the first sound on
   float* response_ = nullptr;                ///< [MicResponse::kBefore + samples + kBehind][group][8]
   int modes_ = 0;                            ///< the board's lower modes

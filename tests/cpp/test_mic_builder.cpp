@@ -46,6 +46,7 @@ using bdsm::output::MicLayer;
 using bdsm::output::MicLow;
 using bdsm::output::MicModes;
 using bdsm::output::MicPlan;
+using bdsm::output::MicPulls;
 using bdsm::output::MicRequest;
 using bdsm::output::MicShot;
 using bdsm::output::MicWays;
@@ -60,17 +61,17 @@ constexpr double kPi = 3.14159265358979323846, kSound = 343.0;
 
 /// A builder for one sample rate, with its plan.
 struct Made {
-  Made(const Files& files, double rate) {
+  Made(const Files& files, double rate, MicPulls pulls = MicPulls::two) {
     REQUIRE(files.ok);
     MicPlan::Spec cut;
-    cut.sample_rate = rate, cut.patterns = MicBuilder::patterns(files.board), cut.seconds = 1.0;
+    cut.sample_rate = rate, cut.patterns = MicBuilder::patterns(files.board, pulls), cut.seconds = 1.0;
     memory.emplace_back(MicPlan::required_bytes(cut));
     REQUIRE(plan.init(memory.back(), cut) == Status::ok);
-    const char* const missing = MicBuilder::missing(files.board, files.air);
+    const char* const missing = MicBuilder::missing(files.board, files.air, pulls);
     REQUIRE((missing == nullptr ? std::string() : std::string(missing)) == "");
-    const std::size_t bytes = MicBuilder::required_bytes(files.board, files.air, plan);
+    const std::size_t bytes = MicBuilder::required_bytes(files.board, files.air, plan, pulls);
     memory.emplace_back(bytes);
-    REQUIRE(builder.init(memory.back(), files.board, files.air, plan) == Status::ok);
+    REQUIRE(builder.init(memory.back(), files.board, files.air, plan, pulls) == Status::ok);
     REQUIRE(memory.back().used() == bytes);
     table.assign(plan.numbers(), std::numeric_limits<double>::quiet_NaN());
   }
@@ -250,6 +251,58 @@ TEST_CASE("a table is the sum of its bands and grids", "[mic_builder]") {
       }
     CHECK(most > 0.0);
     CHECK(wrong < (round < 2 ? 1e-5 : bent ? 3e-4 : 1e-4) * most);
+  }
+}
+
+// Files that know the pulls along the strings, against the same files without them and against others that
+// have nothing else. A table for all pulls has the patterns of both kinds in the row that the four layers
+// want: with 48, 48, 32 and 16 patterns of the one and 32, 16, 16 and 8 of the other, in groups of eight,
+//
+//   the last layer's    the third's more    the second's    the first's
+//   0 1 | a0            2 3 | a1            4 5             a2 a3
+//
+// Each of them has to be, to the bit, what it is where its kind is alone. And a builder that nobody asks for
+// the third pull gives the same table from either file.
+TEST_CASE("the pulls along the strings", "[mic_builder]") {
+  const bool bent = GENERATE(false, true), moving = GENERATE(false, true);
+  CAPTURE(bent, moving);
+  using Along = MadeFiles::Along;
+  const Files files(MadeFiles(61, bent, Along::too)), without(MadeFiles(61, bent)),
+      only(MadeFiles(61, bent, Along::only));
+  Made all(files, 48000.0, MicPulls::three), two(files, 48000.0), others(without, 48000.0),
+      alone(only, 48000.0);
+  MicRequest r;
+  r.place = {0.8, 1.6, 0.9}, r.aim = {0.5, -1.0, -1.0}, r.pressure = 0.7, r.moving = moving;
+  for (Made* const m : {&all, &two, &others, &alone}) m->builder.build(r, m->table, m->scratch());
+  CHECK(two.table == others.table);
+  CHECK(all.builder.delay() == two.builder.delay());
+
+  struct Place {
+    bool along;
+    int group;
+  };
+  constexpr Place kRow[10] = {{false, 0}, {false, 1}, {true, 0},  {false, 2}, {false, 3},
+                              {true, 1},  {false, 4}, {false, 5}, {true, 2},  {true, 3}};
+  constexpr int kGroups[MicPlan::kLayers] = {10, 8, 6, 3};
+  for (int j = 0; j < MicPlan::kLayers; ++j) {
+    CAPTURE(j);
+    const MicLayer& layer = all.plan.layer(j);
+    REQUIRE(layer.groups == kGroups[j]);
+    bool same = true, sounds = false;
+    for (int g = 0; g < layer.groups; ++g) {
+      const Place& its = kRow[g];
+      const Made& from = its.along ? alone : others;
+      REQUIRE(its.group < from.plan.layer(j).groups);
+      for (int p = 0; p < layer.parts; ++p)
+        for (int k = 0; k < layer.bins[static_cast<std::size_t>(p)]; ++k)
+          for (std::size_t i = 0; i < 16; ++i) {
+            const double x = from.table[from.plan.at(j, p, k, its.group) + i];
+            same = same && all.table[all.plan.at(j, p, k, g) + i] == x;
+            sounds = sounds || (its.along && x != 0.0);
+          }
+    }
+    CHECK(same);
+    CHECK(sounds);
   }
 }
 
@@ -496,4 +549,45 @@ TEST_CASE("files that do not belong together are refused", "[mic_builder]") {
     }
   }
   CHECK(bdsm::output::curves_of(MicKind::ideal) == nullptr);
+}
+
+// The same for what the pulls along the strings need, and a plan whose layers take other numbers of patterns
+// than the files say: then the row of the two kinds would be another one.
+TEST_CASE("files without the pulls along the strings are refused where these are asked for",
+          "[mic_builder]") {
+  const auto refused = [](const auto& spoil) -> std::string {
+    MadeFiles made(61, true, MadeFiles::Along::too);
+    spoil(made);
+    const Files files(made);
+    CHECK(MicBuilder::missing(files.board, files.air) == nullptr);
+    const char* const name = MicBuilder::missing(files.board, files.air, MicPulls::three);
+    return name == nullptr ? "" : name;
+  };
+  CHECK(refused([](MadeFiles&) {}).empty());
+  CHECK(refused([](MadeFiles& m) { m.board.drop("band2.along_power"); }) == "along_power");
+  CHECK(refused([](MadeFiles& m) { m.board.drop("mode.along"); }) == "mode.along");
+  CHECK(refused([](MadeFiles& m) { m.air.drop("air2.along_strength"); }) == "along_strength");
+  CHECK(refused([](MadeFiles& m) { m.air.drop("air0.along_rest"); }) == "along_rest");
+  CHECK(refused([](MadeFiles& m) { m.board.drop("along.layers"); }) == "along.layers");
+  for (const std::vector<double>& layers :
+       {std::vector<double>{32, 16, 16, 4}, {32, 16, 24, 8}, {32, 16, 16, 0}, {32.5, 16, 16, 8}})
+    CHECK(refused([&](MadeFiles& m) { m.board.numbers("along.layers", 4, 1, layers); }) == "along.layers");
+  // More patterns in the last layer than the modes move.
+  const auto init = [](const std::vector<double>& layers, std::array<int, MicPlan::kLayers> patterns) {
+    MadeFiles made(61, true, MadeFiles::Along::too);
+    made.board.numbers("along.layers", 4, 1, layers);
+    const Files files(made);
+    REQUIRE(MicBuilder::missing(files.board, files.air, MicPulls::three) == nullptr);
+    MicPlan::Spec cut;
+    cut.patterns = patterns, cut.seconds = 0.5;
+    HeapArena plan_memory(MicPlan::required_bytes(cut));
+    MicPlan plan;
+    REQUIRE(plan.init(plan_memory, cut) == Status::ok);
+    HeapArena memory(MicBuilder::required_bytes(files.board, files.air, plan, MicPulls::three));
+    MicBuilder builder;
+    return builder.init(memory, files.board, files.air, plan, MicPulls::three);
+  };
+  CHECK(init({32, 16, 16, 8}, {80, 64, 48, 24}) == Status::ok);
+  CHECK(init({32, 16, 16, 8}, {80, 64, 48, 16}) == Status::invalid_argument);
+  CHECK(init({32, 32, 32, 32}, {80, 80, 64, 48}) == Status::invalid_argument);
 }

@@ -57,13 +57,28 @@ The board's file
     band0.*, band1.*, band2.*       bands.py; no band 0 for a board with an outline
     board.outline_m        (C, 2)   that outline, as it is
 
+and for a body whose table has the strings' third direction, for the pulls along the strings
+(patterns.py, "Along the strings"):
+
+    along.arc_m            (A)      where on its bridge each of their points lies
+    along.first            (R' + 1) their runs, as run.first has the others': one for each bridge
+    along.point            (S, 4)   the four of these points that a string pulls along itself, and
+    along.point_weight     (S, 4)   how much of its pull each of them gets
+    along.weight           (A, Q')  a point's share in each pattern along the strings
+    along.layers           (4)      how many of these patterns each layer takes, multiples of 8
+    mode.along             (M, L')  how far each stepped mode moves the first L' of them
+    band1.along_*, band2.along_*    the bands' answers for them: _patterns, _functions, _function,
+                                    _answer, _step and _power, as the bands' own arrays
+
 The air's file
 --------------
     microphones.version, microphones.board, board.size_m
     air.sound_m_s, air.absorb_per_m, air.floor_m
     wall.corner            (W, 9)   the case's walls (case.py)
     source0, source1, ...  (n, 6)   the sets of point sources (fields.py)
-    air0.*, air1.*, air2.*          the grids (air.py); air2 only for a board with an outline
+    air0.*, air1.*, air2.*          the grids (air.py); air2 only for a board with an outline. With
+                                    the pulls along the strings each has an along_rest and its
+                                    steps too, and air2 along_channels, along_strength and steps
     kind.*                 (F, 4)   the microphones' curves (kinds.py), at the frequencies of the
                                     bands in their order and then of the grids
 
@@ -82,6 +97,12 @@ since the force: its beginning, and what still sounds from 5, 21 and 160 ms on. 
 0.55 dB in each of its periods (the board's loss of 2 % in every radian). So what lies above 5 kHz
 has lost 58 dB or more after 21 ms, and the layer that begins there can do with the patterns that
 lower sounds need.
+
+One pair of files for two kinds of boards. The small live board knows the pulls up and down and
+across only, the full one those along the strings as well. What belongs to the third direction
+stands in arrays of its own, whose names have `along` in them, and all others are the same, bit for
+bit, as in a file without them. So one pair serves both boards, and whoever knows two directions
+need not know that there is a third.
 """
 
 from __future__ import annotations
@@ -108,6 +129,9 @@ VERSION = 1.0  # of the two files' contents
 # Up to where each layer of the filters takes patterns [Hz]. When the second, third and fourth layer
 # begin, what is higher has died away by 29, 58 and 88 dB or more (overview).
 LAYERS_TO_HZ = (14000.0, 10000.0, 5000.0, 1000.0)
+# And of the patterns along the strings. Above 4.2 kHz a sound has lost 49 dB when the third layer
+# begins, and one from a pull along is 4 dB softer to begin with.
+ALONG_LAYERS_TO_HZ = (14000.0, 10000.0, 4200.0, 1000.0)
 
 
 # What the arrays mean: name, unit, meaning. First those that both files have.
@@ -127,6 +151,13 @@ _BOARD = _BOTH | {
     "mode.angular_per_s": ("rad/s", "their angular frequency, with their loss"),
     "mode.pattern": ("1/sqrt(kg)", "how far each of them moves each pattern; modal mass 1 kg"),
     "board.outline_m": ("m", "the corners of the board's outline, counterclockwise"),
+    "along.arc_m": ("m", "where on its bridge each point lies that is pulled along the strings"),
+    "along.first": ("1", "first point of each run of these (one bridge), and one past the end"),
+    "along.point": ("1", "the four of these points that a string pulls along itself"),
+    "along.point_weight": ("1", "and how much of its pull each of them gets"),
+    "along.weight": ("1", "a point's share in each pattern along the strings, slow patterns first"),
+    "along.layers": ("1", "how many patterns along the strings each layer takes, the first ones"),
+    "mode.along": ("1/sqrt(kg)", "how far each stepped mode moves each pattern along the strings"),
 }
 _BAND = {
     "window_s": ("s", "the time that its responses cover: frequency i is i / window_s"),
@@ -165,6 +196,7 @@ _GRID = {
     "rest": ("Pa/N", "16 bits: all other modes, [8 patterns][channel]{8, 8}"),
     "rest_step": ("Pa/N", "what a step is worth, for each eight patterns"),
 }
+_ALONG = "along_"  # so begin a band's and a grid's names for the pulls along the strings
 
 
 def _meaning(arrays: dict[str, np.ndarray], fixed: dict[str, tuple[str, str]]) -> dict[str, Any]:
@@ -174,14 +206,14 @@ def _meaning(arrays: dict[str, np.ndarray], fixed: dict[str, tuple[str, str]]) -
         group, _, last = name.partition(".")
         if name in fixed:
             out[name] = fixed[name]
-        elif group.startswith("band"):
-            out[name] = _BAND[last]
         elif group.startswith("source"):
             out[name] = ("m, 1", "point sources: place, and direction of the dipole")
         elif group == "kind":
             out[name] = ("1", "Re A, Im A, Re B, Im B: the signal is A p - B U . u")
         else:
-            out[name] = _GRID[last]
+            known = _BAND if group.startswith("band") else _GRID
+            unit, meaning = known[last.removeprefix(_ALONG)]
+            out[name] = (unit, "along the strings: " * last.startswith(_ALONG) + meaning)
     return out
 
 
@@ -194,9 +226,37 @@ def _both(live_sha256: str, sides_m: tuple[float, float]) -> dict[str, np.ndarra
     }
 
 
-def board_recipe(board: shapes.Shapes, live_sha256: str) -> dict[str, Any]:
+@dataclasses.dataclass(frozen=True)
+class Along:
+    """The pulls along the strings, for a body whose table has them: where they act, and the
+    patterns there."""
+
+    points: patterns.Points  # S rows
+    found: patterns.Patterns
+
+    @classmethod
+    def of(cls, board: shapes.Shapes, points: patterns.Points) -> Along | None:
+        """points: the live board's. None for a body whose table does not have that direction."""
+        if board.along is None:
+            return None
+        there = points.along()
+        limits = patterns.ALONG_MISS_DB
+        return cls(there, patterns.find(there, board.along, board.freq_hz, limits))
+
+    def recipe(self) -> dict[str, Any]:
+        """What the choice of its patterns goes by."""
+        return {
+            "miss_db": list(patterns.ALONG_MISS_DB),
+            "layers_to_hz": list(ALONG_LAYERS_TO_HZ),
+        }
+
+
+def board_recipe(
+    board: shapes.Shapes, live_sha256: str, along: Along | None = None
+) -> dict[str, Any]:
     """What the board's file is made from."""
-    return {
+    third = {} if along is None else {"along": along.recipe()}
+    return third | {
         "generator": GENERATOR,
         "live_board_sha256": live_sha256,
         "shapes_sha256": board.sha256,
@@ -208,10 +268,35 @@ def board_recipe(board: shapes.Shapes, live_sha256: str) -> dict[str, Any]:
     }
 
 
+def _along_strings(
+    board: shapes.Shapes, along: Along, stepped: int, to_hz: float
+) -> dict[str, np.ndarray]:
+    """The board's file's arrays for the pulls along the strings (overview). stepped: how many modes
+    are stepped one by one. to_hz: up to where their patterns have a row for each of these modes."""
+    points, found = along.points, along.found
+    arrays = {
+        "along.arc_m": points.arc_m,
+        "along.first": points.first.astype(float),
+        "along.point": points.four.astype(float),
+        "along.point_weight": points.share,
+        "along.weight": found.weight,
+        "along.layers": np.array([float(found.upto(f, BLOCK)) for f in ALONG_LAYERS_TO_HZ]),
+        "mode.along": found.motion[: found.upto(to_hz, BLOCK), :stepped].T,
+    }
+    for number, band in bands.bands_of(board).items():
+        arrays |= bands.work_out(board, found, band).of_patterns(f"band{number}.{_ALONG}")
+    return arrays
+
+
 def board_file(
-    board: shapes.Shapes, points: patterns.Points, found: patterns.Patterns, live_sha256: str
+    board: shapes.Shapes,
+    points: patterns.Points,
+    found: patterns.Patterns,
+    live_sha256: str,
+    along: Along | None = None,
 ) -> mode_table.ModeTable:
-    """The board's file (overview). found: the points' patterns (patterns.find()).
+    """The board's file (overview). found: the points' patterns (patterns.find()). along: the pulls
+    along the strings, if the file is to have them.
 
     Raises MicsError if the board's modes do not reach 14 kHz."""
     grids = air.grids_of(board)
@@ -232,13 +317,18 @@ def board_file(
         arrays["board.outline_m"] = board.outline_m
     for number, band in bands.bands_of(board).items():
         arrays |= bands.work_out(board, found, band).arrays(number)
-    recipe = board_recipe(board, live_sha256)
+    if along is not None:
+        arrays |= _along_strings(board, along, stepped, air.patterns_to_hz(grids))
+    recipe = board_recipe(board, live_sha256, along)
     return mode_table.ModeTable(arrays, _meaning(arrays, _BOARD), recipe)
 
 
-def air_recipe(board: shapes.Shapes, around: fields.Fields, live_sha256: str) -> dict[str, Any]:
+def air_recipe(
+    board: shapes.Shapes, around: fields.Fields, live_sha256: str, along: Along | None = None
+) -> dict[str, Any]:
     """What the air's file is made from."""
-    return {
+    third = {} if along is None else {"along": along.recipe()}
+    return third | {
         "generator": GENERATOR,
         "live_board_sha256": live_sha256,
         "shapes_sha256": board.sha256,
@@ -251,16 +341,21 @@ def air_recipe(board: shapes.Shapes, around: fields.Fields, live_sha256: str) ->
 
 
 def air_file(
-    board: shapes.Shapes, found: patterns.Patterns, around: fields.Fields, live_sha256: str
+    board: shapes.Shapes,
+    found: patterns.Patterns,
+    around: fields.Fields,
+    live_sha256: str,
+    along: Along | None = None,
 ) -> mode_table.ModeTable:
-    """The air's file for one state of the lid (overview).
+    """The air's file for one state of the lid (overview). found and along: as board_file()'s.
 
     Raises MicsError if the sound around the piano was worked out for another board's outline or
     another floor, or not at every frequency."""
     if around.floor_m != case.FLOOR_M:
         raise MicsError(f"the air's floor lies at {around.floor_m} m, the case's at {case.FLOOR_M}")
     sets, grids = air.SourceSets(), air.grids_of(board)
-    answers = [air.work_out(board, found, around, grid, sets) for grid in grids]
+    third = None if along is None else along.found
+    answers = [air.work_out(board, found, around, grid, sets, third) for grid in grids]
     freq = [band.freq_hz for band in bands.bands_of(board).values()]
     freq += [grid.numbers * grid.step_hz for grid in grids]
     arrays = _both(live_sha256, board.face.sides_m) | {
@@ -275,7 +370,7 @@ def air_file(
     for number, answer in enumerate(answers):
         arrays |= answer.arrays(number)
     arrays |= kinds.table(np.concatenate(freq))
-    recipe = air_recipe(board, around, live_sha256)
+    recipe = air_recipe(board, around, live_sha256, along)
     return mode_table.ModeTable(arrays, _meaning(arrays, _AIR), recipe)
 
 
@@ -332,15 +427,23 @@ def run(a: argparse.Namespace, say: Callable[[str], None]) -> None:
     board = body.read(a.body) if a.shapes is None else shapes.read(a.shapes)
     points, sha256 = read_live_table(a.live, board)
     found = patterns.find(points, board.strings, board.freq_hz)
-    say(f"{len(board.freq_hz)} modes, {len(points.arc_m)} points, {found.count} patterns")
+    along = Along.of(board, points)
+    say(
+        f"{len(board.freq_hz)} modes, {len(points.arc_m)} points, {found.count} patterns"
+        + ("" if along is None else f"; along the strings {along.found.count} more")
+    )
     # Each file is written before the next is made: they are hundreds of megabytes.
-    make_once("", board_recipe(board, sha256), lambda: board_file(board, points, found, sha256))
+    make_once(
+        "",
+        board_recipe(board, sha256, along),
+        lambda: board_file(board, points, found, sha256, along),
+    )
     for path in a.fields:
         around = fields.read(path)
         make_once(
             f"-{around.lid}",
-            air_recipe(board, around, sha256),
-            lambda around=around: air_file(board, found, around, sha256),
+            air_recipe(board, around, sha256, along),
+            lambda around=around: air_file(board, found, around, sha256, along),
         )
 
 

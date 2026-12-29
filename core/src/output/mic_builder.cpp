@@ -122,7 +122,7 @@ const char* missing_outline(const ModeTable& board, const ModeTable& air, std::s
 
 /// The two files against each other first; then each part asks for its own arrays; then what the builder
 /// itself reads.
-const char* MicBuilder::missing(const ModeTable& board, const ModeTable& air) noexcept {
+const char* MicBuilder::missing(const ModeTable& board, const ModeTable& air, MicPulls pulls) noexcept {
   // 1. Two files of one kind, for one board.
   for (const ModeTable* const file : {&board, &air}) {
     const TableArray version = file->find("microphones.version");
@@ -141,16 +141,13 @@ const char* MicBuilder::missing(const ModeTable& board, const ModeTable& air) no
   if (band && grid) return "air2.step_hz";
   for (int b = 0; b < MicBand::kBands; ++b)
     if (b > 0 || !grid)
-      if (const char* const name = MicBand::missing(board, b)) return name;
-  const MicModes modes(board);
+      if (const char* const name = MicBand::missing(board, b, pulls)) return name;
+  const MicModes modes(board, pulls);
   if (const char* const name = modes.missing()) return name;
   for (int g = 0; g < MicLow::kGrids; ++g)
     if (g < MicLow::kGrids - 1 || grid)
       if (const char* const name = MicLow::missing(air, modes, g)) return name;
-  const TableArray layers = board.find("layer.patterns");
-  if (!layers.is(MicPlan::kLayers, 1)) return "layer.patterns";
-  for (std::size_t j = 0; j < MicPlan::kLayers; ++j)
-    if (!whole(layers.number(j), 1.0, j == 0 ? 4096.0 : layers.number(j - 1))) return "layer.patterns";
+  if (const char* const name = MicOrder::missing(board, pulls)) return name;
   // 3. The air, and the walls: wall 0 is the board, with its corner where the frame begins.
   const TableArray sound = air.find("air.sound_m_s"), loss = air.find("air.absorb_per_m");
   if (!sound.is(1, 1) || !(sound.number(0) > 100.0 && sound.number(0) < 1000.0)) return "air.sound_m_s";
@@ -171,15 +168,6 @@ const char* MicBuilder::missing(const ModeTable& board, const ModeTable& air) no
     if (curves.first != nullptr && (!curves.is(frequencies, 4) || !curves.within(kMicMost))) return name;
   }
   return nullptr;
-}
-
-/// Zeros if the file does not say it: MicPlan refuses them.
-std::array<int, MicPlan::kLayers> MicBuilder::patterns(const ModeTable& board) noexcept {
-  std::array<int, MicPlan::kLayers> out{};
-  const TableArray layers = board.find("layer.patterns");
-  if (layers.is(MicPlan::kLayers, 1))
-    for (std::size_t j = 0; j < out.size(); ++j) out[j] = static_cast<int>(layers.number(j));
-  return out;
 }
 
 /// What init() fills in, for good.
@@ -206,18 +194,21 @@ MicBuilder::Tables MicBuilder::lay_out(Taker& taker, std::size_t frequencies) no
 
 /// Each part's own count, and lay_out() with a taker that takes nothing, on a builder that knows only what
 /// lay_out() asks for.
-std::size_t MicBuilder::required_bytes(const ModeTable& board, const ModeTable& air,
-                                       const MicPlan& plan) noexcept {
-  const MicModes modes(board);
+std::size_t MicBuilder::required_bytes(const ModeTable& board, const ModeTable& air, const MicPlan& plan,
+                                       MicPulls pulls) noexcept {
+  const MicModes modes(board, pulls);
   MicBuilder b;
-  b.samples_ = MicTables::samples(plan), b.modes_ = modes.modes(), b.groups_ = modes.groups();
+  b.samples_ = MicTables::samples(plan), b.modes_ = modes.modes();
+  int others = modes.others(), along = modes.groups() - others;
   Taker count;
   count.add(MicWays::required_bytes() + MicTables::required_bytes(plan, modes));
   for (int n = 0; n < MicBand::kBands; ++n) {
     if (!MicBand::there(board, n)) continue;
-    count.add(MicBand::required_bytes(board, n));
-    b.groups_ = std::max(b.groups_, MicBand::groups(board, n));
+    count.add(MicBand::required_bytes(board, n, pulls));
+    others = std::max(others, MicBand::groups(board, n, false));
+    if (modes.both) along = std::max(along, MicBand::groups(board, n, true));
   }
+  b.groups_ = others + along;
   for (int n = 0; n < MicLow::kGrids; ++n)
     if (MicLow::there(air, n)) count.add(MicLow::required_bytes(air, modes, n, b.samples_));
   b.lay_out(count, all_frequencies(board, air));
@@ -225,11 +216,14 @@ std::size_t MicBuilder::required_bytes(const ModeTable& board, const ModeTable& 
 }
 
 /// plan_ comes last: until then ready() says no.
-Status MicBuilder::init(Arena& arena, const ModeTable& board, const ModeTable& air,
-                        const MicPlan& plan) noexcept {
+Status MicBuilder::init(Arena& arena, const ModeTable& board, const ModeTable& air, const MicPlan& plan,
+                        MicPulls pulls) noexcept {
   plan_ = nullptr;
-  if (!plan.ready() || missing(board, air) != nullptr) return Status::invalid_argument;
-  Status made = take_parts(arena, board, air, plan);
+  if (!plan.ready() || missing(board, air, pulls) != nullptr) return Status::invalid_argument;
+  // The row of two kinds holds only for a plan with the same numbers.
+  if (pulls == MicPulls::three && plan.spec().patterns != patterns(board, pulls))
+    return Status::invalid_argument;
+  Status made = take_parts(arena, board, air, plan, pulls);
   if (made != Status::ok) return made;
   const std::size_t frequencies = all_frequencies(board, air);
   Taker taker(arena);
@@ -246,21 +240,23 @@ Status MicBuilder::init(Arena& arena, const ModeTable& board, const ModeTable& a
 /// On the way it learns how many patterns the response has, how much scratch a piece may need, and where each
 /// part's frequencies begin in a kind's curves. A part that the files have not stays empty, whatever the
 /// builder held before.
-Status MicBuilder::take_parts(Arena& arena, const ModeTable& board, const ModeTable& air,
-                              const MicPlan& plan) noexcept {
-  const MicModes modes(board);
-  if (modes.groups() < plan.layer(MicPlan::kLayers - 1).groups) return Status::invalid_argument;
-  samples_ = MicTables::samples(plan), modes_ = modes.modes(), groups_ = modes.groups();
-  Status made = tables_.init(arena, plan, modes);
+Status MicBuilder::take_parts(Arena& arena, const ModeTable& board, const ModeTable& air, const MicPlan& plan,
+                              MicPulls pulls) noexcept {
+  const MicModes modes(board, pulls);
+  samples_ = MicTables::samples(plan), modes_ = modes.modes(), others_ = modes.others();
+  int along = modes.groups() - others_;
+  Status made = tables_.init(arena, plan, modes, MicOrder(board, pulls));
   scratch_ = tables_.scratch();
   curve_[0] = 0;
   for (int n = 0; n < MicBand::kBands && made == Status::ok; ++n) {
     MicBand& band = band_[static_cast<std::size_t>(n)];
     band = MicBand{};
-    if (MicBand::there(board, n)) made = band.init(arena, board, n);
-    groups_ = std::max(groups_, band.groups()), scratch_ = std::max(scratch_, band.scratch());
+    if (MicBand::there(board, n)) made = band.init(arena, board, n, pulls);
+    others_ = std::max(others_, band.others()), along = std::max(along, band.groups() - band.others());
+    scratch_ = std::max(scratch_, band.scratch());
     curve_[static_cast<std::size_t>(n) + 1] = curve_[static_cast<std::size_t>(n)] + band.frequencies();
   }
+  groups_ = others_ + along;
   for (int n = 0; n < MicLow::kGrids && made == Status::ok; ++n) {
     MicLow& low = low_[static_cast<std::size_t>(n)];
     low = MicLow{};
@@ -437,12 +433,13 @@ void MicBuilder::piece(int phase, int i, std::byte* scratch) noexcept {
     case 4:
       return add_up(i);
     default:
-      return tables_.piece(i, {response_, samples_, groups_, ringing_}, table_, scratch);
+      return tables_.piece(i, {response_, samples_, groups_, ringing_, groups_ - others_}, table_, scratch);
   }
 }
 
 /// Every sample of its stretch from zero: what the grids say there, what each band says as far as its window
-/// reaches, and the rise before the first sound.
+/// reaches, and the rise before the first sound. A part may have fewer patterns than the response, so its
+/// second kind begins at a place of its own in the row.
 void MicBuilder::add_up(int piece) noexcept {
   if (piece == 0) {  // and what the modes ring with after that, for the last layer
     std::fill(ringing_, ringing_ + modes_, std::complex<double>(0.0));
@@ -454,15 +451,18 @@ void MicBuilder::add_up(int piece) noexcept {
     float* const row = response_ + (t + MicResponse::kBefore) * wide;
     std::fill(row, row + wide, 0.0F);
     if (t < -kRise) continue;
-    for (const MicLow& low : low_) low.add(t, row);
+    float* const along = row + 8 * static_cast<std::ptrdiff_t>(others_);
+    for (const MicLow& low : low_) low.add(t, row, along);
     for (const MicBand& band : band_) {
       const int at = t + MicBand::kLead, left = band.samples() - at;  // in its window, and to where it ends
       if (left <= 0) continue;
       const Eight fade = Eight::of(
           left > band.fade() ? 1.0F
                              : static_cast<float>(0.5 - 0.5 * std::cos(kPi * (left - 0.5) / band.fade())));
-      for (int g = 0; g < band.groups(); ++g)
-        fmadd(fade, Eight::load(band.at(at, g)), Eight::load(row + 8 * g)).store(row + 8 * g);
+      for (int g = 0; g < band.groups(); ++g) {
+        float* const its = g < band.others() ? row + 8 * g : along + 8 * (g - band.others());
+        fmadd(fade, Eight::load(band.at(at, g)), Eight::load(its)).store(its);
+      }
     }
     if (t < 0) {
       const Eight rise = Eight::of(static_cast<float>(0.5 - 0.5 * std::cos(kPi * (t + kRise + 0.5) / kRise)));
