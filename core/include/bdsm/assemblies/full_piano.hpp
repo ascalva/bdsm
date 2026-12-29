@@ -229,6 +229,9 @@ struct FullPianoPlan {
   /// themselves"). It takes a board whose rows have that direction. Without it such a board plays as well,
   /// and nothing pulls there.
   bool along = false;
+  /// Strings that swing far are stretched, and pull by that on themselves and on the bridge: the metal in the
+  /// bass (loop_sources.hpp, "Their stretch"; loud_key.hpp). Not without `along`.
+  bool metal = false;
   /// Strings and board may be put to rest when they hold no more than this together [J]; 0: they never
   /// are, but by clear(). LoopSources::silent_energy() has the number for a piano, a board and how loud
   /// somebody listens.
@@ -549,7 +552,8 @@ Status FullPiano<Board, Ears>::make(const FullPianoPlan& plan) noexcept {
   if (invalid_field(piano) != nullptr) return Status::invalid_argument;
   HeapArena engine_strings(LoopSources::required_bytes(piano, *plan.table, plan.along));
   LoopSources sources;
-  if (const Status s = sources.init(engine_strings, piano, *plan.table, plan.along); s != Status::ok)
+  if (const Status s = sources.init(engine_strings, piano, *plan.table, plan.along, plan.metal);
+      s != Status::ok)
     return s;
 
   // 2. The memory.
@@ -944,6 +948,7 @@ void FullPiano<Board, Ears>::enter_heads() noexcept BDSM_NONBLOCKING {
   const LoopDampers which = strings_.choose_loop();
   strings_.use_loop(which);
   (void)board_->use(which);  // both were made by init()
+  strings_.give_free_moves(board_->free_moves(), board_->steady(), board_->swinging());
   enter(Stage::heads);
 }
 
@@ -965,6 +970,7 @@ void FullPiano<Board, Ears>::closed() noexcept BDSM_NONBLOCKING {
   strings_.expect_dampers(coming_lift());
   // 3. The moves of this one.
   strings_.give_moves(board_->moves());
+  strings_.give_forces(board_->forces());
   enter(Stage::after);
 }
 

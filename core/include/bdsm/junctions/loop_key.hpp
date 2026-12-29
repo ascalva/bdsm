@@ -111,6 +111,10 @@ struct LoopStringSource {
   /// the bridge. Several strings of a key may be one here, on the row of the one that has it. nullptr: this
   /// string does nothing in that direction.
   const CBString<double>* along = nullptr;
+  // What its stretch needs (loud_string.hpp), if it is to have one when it is loud:
+  double stretch_n = 0.0;  ///< by how much more it is pulled when it is stretched, E A - T0 [N]; 0: never
+  double tension_n = 0.0;  ///< T0, the tension that it is tuned with [N]
+  double length_m = 0.0;   ///< L, its speaking length [m]
 };
 
 /// The hammer of a key.
@@ -218,6 +222,10 @@ class LoopKey {
   /// closing"). `loop` is the loop that the board has closed. The key has been asked at least once: it is
   /// ask() that goes through the block.
   void take(LoopDampers loop, const double* d) noexcept BDSM_NONBLOCKING;
+  /// Between take() and open() or leave(): string i has the motion `state` instead, by its free partials and
+  /// laid out as pair_state.hpp says. Where that moves its strike point, the felt goes along. For what a
+  /// block has done to the string beside hammer and damper: its stretch (loud_key.hpp).
+  void give(int i, const double* state) noexcept BDSM_NONBLOCKING;
   /// Between two blocks: a hammer is on its way, to the strings or back.
   [[nodiscard]] bool near() const noexcept BDSM_NONBLOCKING { return spine_.thrown(); }
   /// Between two blocks: the calm strings have the motion again. They have to turn() and pull() anew.
@@ -238,6 +246,13 @@ class LoopKey {
   }
   /// What the throws of that block have brought into the key [J].
   [[nodiscard]] double brought() const noexcept BDSM_NONBLOCKING { return brought_; }
+  /// From ask() to take(): the moves of row q with which the key has gone through the block, what it pulls
+  /// itself in them [m/s]: 32 numbers.
+  [[nodiscard]] const double* moves(int q) const noexcept BDSM_NONBLOCKING { return moves_[at(q)].data(); }
+  /// Likewise: the mean force of the hammer's felt on string i in each sample [N].
+  [[nodiscard]] const double* felt_force(int i) const noexcept BDSM_NONBLOCKING {
+    return force_[at(i)].data();
+  }
   /// Between two blocks, from go_in() to leave(): what strings, hammer and felts hold [J].
   [[nodiscard]] double energy() const noexcept;
   /// Likewise: the motion of string i, laid out as pair_state.hpp says, into state[pair_state_size()].
@@ -296,6 +311,7 @@ class LoopKey {
 
   RowLines moves_{};                         ///< the d with which it went through the block [m/s]
   RowLines last_{};                          ///< the d that its strings take in the end
+  std::array<Lines, kLoopUnison> force_{};   ///< felt_force()
   bool ran_ = false;                         ///< it has been asked in the block under way
   std::array<Catch, kMostThrows> caught_{};  ///< catches()
   int catches_ = 0;                          ///< how many of them there are

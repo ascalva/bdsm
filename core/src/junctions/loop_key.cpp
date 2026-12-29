@@ -195,6 +195,17 @@ void LoopKey::leave() noexcept BDSM_NONBLOCKING {
 }
 
 /// Declared in the header.
+void LoopKey::give(int i, const double* state) noexcept BDSM_NONBLOCKING {
+  for (int t = 0; t < kD; ++t) {
+    Spine::String& to = spine_.string(i, t);
+    const double before = to.place(0.0);
+    for (int n = 0; n < to.partials(); ++n)
+      to.set_state(n, state[pair_place(n) + t], state[pair_speed(n) + t]);
+    spine_.shift(i, t, to.place(0.0) - before);
+  }
+}
+
+/// Declared in the header.
 void LoopKey::clear() noexcept BDSM_NONBLOCKING {
   for (int q = 0; q < rows(); ++q) spine_.string(q / kD, q % kD).abandon();
   (void)spine_.stop();
@@ -246,6 +257,7 @@ void LoopKey::ask(LoopDampers loop, std::span<const Throw> throws, const double*
     for (; thrown < throws.size() && throws[thrown].sample <= m; ++thrown) strike(throws[thrown]);
     // 3. The key's small steps, and with them what its strings push in this sample beyond that.
     spine_.before(m);
+    for (int i = 0; i < strings_; ++i) force_[at(i)][at(m)] = spine_.force(i);
     for (int j = 0; j < n; ++j)
       line(dr, j)[m] = spine_.string(j / kD, j % kD).row_push(m) - reckoned[at(j)][at(m)];
     // 4. What that does to the key's rows, from this very sample on.

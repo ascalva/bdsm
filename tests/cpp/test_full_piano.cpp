@@ -29,6 +29,8 @@
 //   something that goes on after "all sound off"     "all sound off, clear and reset"
 //   a string that pulls along itself where it has    "the strings along themselves"
 //   no part, or on a board that does not know it
+//   a stretch that brings energy, that depends on    "the metal"
+//   who does the units, or that stays after a reset
 //   ears that hear a block twice, or never; a        every case: the Listener and Played::block() look
 //   result that is not there yet
 //   a piano made of nonsense; an allocation          "refusals, memory, and nothing allocates"
@@ -494,18 +496,15 @@ TEST_CASE("full piano: what it says in time", "[full_piano]") {
 // Claim: the forces have the same bits whoever does the units of a list, in whatever order, and however
 // many lists the ears work in, by both rules of who is asked. Method: the piece in order, shuffled, and on
 // threads that come and go (rt/list_job.hpp).
-TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
-  const Small small(48000.0);
-  FullPianoPlan plan = small.plan();
-  plan.rounds.asks = GENERATE(Asks::struck, Asks::all);
-  const Score score = a_short_piece();
+template <class On>
+void whoever_does_the_units(const Small& small, const FullPianoPlan& plan, const Score& score) {
   const int blocks = bdsmtest::pool::kTsan ? 220 : kBlocks;
-  Played<Tabled> plain(small, plan, blocks);
+  Played<On> plain(small, plan, blocks);
   for (int k = 0; k < blocks; ++k) plain.block(score);
   const std::span<const double> want = plain.ears.all();
   CHECK(largest(want) > 1.0);
 
-  Played<Tabled> shuffled(small, plan, blocks, Listener::kMostSteps);
+  Played<On> shuffled(small, plan, blocks, Listener::kMostSteps);
   shuffled.shuffled = true;
   for (int k = 0; k < blocks; ++k) shuffled.block(score);
   CHECK(std::equal(want.begin(), want.end(), shuffled.ears.all().begin()));
@@ -513,7 +512,7 @@ TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
 
   // On threads: the job's rounds are the blocks, two of them allowed at a time.
   struct Rounds {
-    Played<Tabled> p;
+    Played<On> p;
     std::vector<std::vector<bdsm::TimedMidi>> messages;
   } on_threads{{small, plan, blocks, 3}, {}};
   for (int k = 0; k < blocks; ++k) on_threads.messages.push_back(score.in(k * kB, kB));
@@ -533,13 +532,14 @@ TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
   bdsm::rt::ListJob job;
   REQUIRE(job.init(spec) == Status::ok);
   REQUIRE(job.bind<Wait>(pool) == Status::ok);
+  const auto numbers = static_cast<std::ptrdiff_t>(want.size() / at(blocks));
   for (int k = 0; k + 2 <= blocks; k += 2) {
     REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k + 1), spec.max_participants) == Status::ok);
     REQUIRE(job.allow(2, spec.max_participants) == Status::ok);
     REQUIRE(job.work_until(static_cast<std::uint64_t>(k + 1)) == Status::ok);
     // The first of the two can be heard: its forces stand.
-    if (!std::equal(want.begin() + k * 768, want.begin() + (k + 1) * 768, on_threads.p.ears.block(k).begin()))
-      FAIL("block " << k);
+    const auto from = want.begin() + k * numbers;
+    if (!std::equal(from, from + numbers, on_threads.p.ears.block(k).begin())) FAIL("block " << k);
     pool.end_block();
   }
   job.finish();
@@ -547,6 +547,15 @@ TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
   CHECK(on_threads.p.ears.blocks() == blocks);
   CHECK(std::equal(want.begin(), want.end(), on_threads.p.ears.all().begin()));
   CHECK((on_threads.p.ears.wrong() == 0));
+}
+TEST_CASE("full piano: whoever does the units", "[full_piano][tsan]") {
+  const Small small(48000.0);
+  FullPianoPlan plan = small.plan();
+  plan.rounds.asks = GENERATE(Asks::struck, Asks::all);
+  whoever_does_the_units<Tabled>(small, plan, a_short_piece());
+  // And with loud strings that are stretched.
+  plan.along = plan.metal = true;
+  whoever_does_the_units<Held>(small, plan, a_hard_piece());
 }
 
 // ===========================================================================================================
@@ -662,6 +671,72 @@ TEST_CASE("full piano: the strings along themselves", "[full_piano]") {
   FullPiano<LoopBoard, Listener> none;
   CHECK(none.init(plan, two.board, ears) == Status::invalid_argument);
   CHECK_FALSE(none.ready());
+}
+
+// ===========================================================================================================
+// The metal in the bass
+// ===========================================================================================================
+
+// Claim: a piano whose loud strings are stretched never holds more than its hammers have brought, and in no
+// block more than in the one before, but for what the hammers bring in it. The stretch is there: it changes
+// what the strings pull. The bits are the same whoever does the units, and after a reset it plays as new.
+// Method: hard blows, and soft ones after them, on the board with three rows a string; the same without a
+// stretch; in any order.
+TEST_CASE("full piano: the metal", "[full_piano]") {
+  const Small small(48000.0);
+  const Score score = a_hard_piece();
+  FullPianoPlan plan = small.plan();
+  plan.along = true;
+  Played<Held> without(small, plan, kBlocks);
+  plan.metal = true;
+  Played<Held> with(small, plan, kBlocks), shuffled(small, plan, kBlocks, Listener::kMostSteps);
+  shuffled.shuffled = true;
+
+  // 1. The books, and who is loud.
+  double before = 0.0, came = 0.0, most = 0.0, gain = -1.0, above = -1.0;
+  int loud = 0;
+  for (int k = 0; k < kBlocks; ++k) {
+    for (Played<Held>* p : {&with, &without, &shuffled}) p->block(score);
+    const double now = with.piano.energy(), in = with.piano.books().thrown - with.piano.books().caught;
+    gain = std::fmax(gain, (now - before) - (in - came));
+    above = std::fmax(above, now - in);
+    most = std::fmax(most, now);
+    before = now, came = in;
+    loud += with.piano.strings().census().loud > 0;
+    CHECK(without.piano.strings().census().loud == 0);
+  }
+  std::printf(
+      "[join] the metal: strings are loud in %d of %d blocks; the most that comes from nowhere in a block is "
+      "%.2g of the most there is, and in all %.2g\n",
+      loud, kBlocks, gain / most, above / most);
+  CHECK(gain < 1e-13 * most);
+  CHECK(above < 1e-13 * most);
+  CHECK(loud > kBlocks / 2);
+  CHECK(before < 0.1 * most);
+  const std::vector<double> want(with.ears.all().begin(), with.ears.all().end());
+  CHECK(std::equal(want.begin(), want.end(), shuffled.ears.all().begin()));
+
+  // 2. What it changes, across the strings (rows 0 to 23) and along them, before the first soft note.
+  std::array<double, 2> all{}, by_stretch{};
+  for (std::size_t i = 0; i < at(12000 / kB * 36 * kB); ++i) {
+    const std::size_t along = i / 32 % 36 < 24 ? 0 : 1;
+    all[along] = std::fmax(all[along], std::fabs(without.ears.all()[i]));
+    by_stretch[along] = std::fmax(by_stretch[along], std::fabs(want[i] - without.ears.all()[i]));
+  }
+  std::printf(
+      "[join] the metal: it changes what they pull by up to %.3g N of %.3g N across, and %.3g N of %.3g N "
+      "along the strings\n",
+      by_stretch[0], all[0], by_stretch[1], all[1]);
+  for (std::size_t along = 0; along < 2; ++along) CHECK(by_stretch[along] > 0.01 * all[along]);
+
+  // 3. From the beginning it plays as new.
+  with.piano.clear();
+  CHECK(with.piano.energy() == 0.0);
+  CHECK(with.piano.strings().census().loud == 0);
+  with.piano.reset();
+  for (int k = 0; k < 90; ++k) with.block(score);
+  CHECK(std::equal(with.ears.all().begin(), with.ears.all().end(), want.begin()));
+  for (const Played<Held>* p : {&with, &without, &shuffled}) CHECK(p->ears.wrong() + p->late == 0);
 }
 
 // ===========================================================================================================
@@ -1041,6 +1116,7 @@ TEST_CASE("full piano: refusals, memory, and nothing allocates", "[full_piano][r
   refused([](FullPianoPlan& p) { p.rounds.few = -1; });
   refused([](FullPianoPlan& p) { p.silent_j = -1.0; });
   refused([](FullPianoPlan& p) { p.silent_j = std::numeric_limits<double>::quiet_NaN(); });
+  refused([](FullPianoPlan& p) { p.metal = true; });  // without the strings along themselves
   auto other = small_piano(48000.0);
   other->damper_strength = -1.0;
   refused([&](FullPianoPlan& p) { p.piano = other.get(); });
@@ -1077,6 +1153,19 @@ TEST_CASE("full piano: refusals, memory, and nothing allocates", "[full_piano][r
   for (const bdsm::LoopKeySource& key : sources.keys())
     for (int i = 0; i < key.unisons; ++i)
       CHECK((key.string[at(i)].along != nullptr) == (&key == &sources.keys()[0] || i == 1));
+  // With the numbers of their stretch, no more: they stand in the keys.
+  CHECK(sources.keys()[0].string[0].stretch_n == 0.0);
+  bdsm::HeapArena for_loud(more);
+  REQUIRE(sources.init(for_loud, *small.spec, small.strings.table, true, true) == Status::ok);
+  CHECK(for_loud.used() == more);
+  for (const bdsm::LoopKeySource& key : sources.keys())
+    for (int i = 0; i < key.unisons; ++i) {
+      const bdsm::LoopStringSource& s = key.string[at(i)];
+      // Its steel resists far more than its tension; both are those of piano strings.
+      CHECK(s.stretch_n > 50.0 * s.tension_n);
+      CHECK((s.tension_n > 300.0 && s.tension_n < 1500.0 && s.length_m > 0.05 && s.length_m < 2.1));
+    }
+  CHECK(sources.init(for_loud, *small.spec, small.strings.table, false, true) == Status::invalid_argument);
   const auto nobody = piano_of({}, 48000.0);
   CHECK(sources.init(enough, *nobody, small.strings.table) == Status::invalid_argument);
 

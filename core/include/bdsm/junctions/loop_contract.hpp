@@ -33,7 +33,12 @@
 //         sample's beginning and half at its end, so the row's mean speed in the sample is v(m) + d(m) / 2,
 //         v(m) the speed that it had before.
 //   e(m)  the force of the string on the row in sample m, its mean [N]
-//   a(m)  the d(m) that there would be if no string pulled in this block
+//   s(m)  the row's reference [N]: a force that the board takes for granted. Most of what a string does to
+//   the
+//         bridge is the same in the next block, so the board reckons with the mean force of the last one, and
+//         its modes hear only what is new (block_board.hpp, "Rest, and the way back to the modes"). Two
+//         numbers for each row: steady + swinging in the even samples, steady - swinging in the odd ones
+//   a(m)  the d(m) that there would be if in this block the rows had their references and nothing else
 //   r(m)  the string's pull, -e(m), if the row kept the speed v through the block, d = 0. Its place goes on
 //         with that speed.
 //   z(l)  how much more the string pulls l samples after a unit change of the row's speed [N s/m]. It holds
@@ -42,9 +47,9 @@
 //   Y(l)  how much the speed of one row changes l samples after a force on another [m/(N s)]; only the board
 //         knows it, in a form of its own
 //
-//   the board       d = a + Y * e
+//   the board       d = a + Y * (e - s)
 //   the strings     e = -(r + z * d + dr)
-//   closed, dr = 0  d = a - G * (r + z * a),  G = (1 + Y * z)^-1 * Y
+//   closed, dr = 0  d = a - G * (r + s + z * a),  G = (1 + Y * z)^-1 * Y
 //
 // G is a constant as long as the strings answer alike, so it is made at plan time. But a felt that rests on a
 // string changes its answers. So there are two loops, one for strings whose dampers are all up and one for
@@ -71,7 +76,8 @@
 // units that any threads may take:
 //
 //   one   the events: hammers thrown, dampers' strengths. The strings choose the loop: choose_loop(),
-//         use_loop(); board.use()
+//         use_loop(); board.use(). strings.give_free_moves(a, s), for strings so loud that they have to
+//         know in time how the bridge will move (loud_key.hpp)
 //   all   strings, LoopPhase::pulls                                                              r
 //   one   board.set_pulls(r)
 //   all   board, kClosing, one list after the other                                              d, e
@@ -79,8 +85,8 @@
 //   all     strings, LoopPhase::deviation                                                        dr
 //   one     more_pull(rows, n, what is new in dr)
 //   all     kAgain, if they are to be asked once more, or kFinish: d, e of all rows              d, e
-//   one   d and e stand: whatever listens can have them. strings.give_moves(d); what the control layer
-//         knows of the next block
+//   one   d and e stand: whatever listens can have them. strings.give_moves(d), give_forces(e); what the
+//         control layer knows of the next block
 //   all   board, kFar, one list after the other; the strings' LoopPhase::finish goes into
 //         one list with the longest of them, kLong                            the next block's a and r
 //
@@ -97,7 +103,7 @@
 //
 //   r        from the end of pulls to the end of the block's last closing
 //   dr       from the end of deviation to the next deviation; only the irregular rows' lines have a meaning
-//   a        from the end of kFar to the end of the block's last closing
+//   a, s     from the end of kFar to the end of the block's last closing; s is [row]
 //   d, e     from the end of a closing to the beginning of the next one; the last ones to the next block's.
 //            After kPeek and kAgain only the asked rows' lines of d have a meaning.
 //   more     what more_pull() is told belongs to the join: [i][32] for the i-th row of its list, to the end
@@ -184,6 +190,7 @@ inline constexpr int kLoopPhases = 3;  ///< how many of them there are
 ///                              kBegin, kPeek, kAgain and kFinish, arrays of steps; kLong is the step of
 ///                              kFar with the most work
 ///   free_moves(), moves(), forces()   a, d, e
+///   steady(), swinging()       s, a number for each row; all 0 if the board takes nothing for granted
 ///   energy()                   one thread, between two blocks: what its modes and springs hold [J]. Now and
 ///                              then the join asks it on the audio path, so it must do nothing but sums
 ///   clear()                    at rest, between two blocks; kFar has to run once after it
@@ -207,6 +214,8 @@ concept BoardInLoop = requires(B& b, const B& c, LoopDampers which, const double
   { B::kFinish[0] } -> std::convertible_to<typename B::Step>;
   { B::kLong } -> std::convertible_to<typename B::Step>;
   { c.free_moves() } noexcept -> std::same_as<const double*>;
+  { c.steady() } noexcept -> std::same_as<const double*>;
+  { c.swinging() } noexcept -> std::same_as<const double*>;
   { c.moves() } noexcept -> std::same_as<const double*>;
   { c.forces() } noexcept -> std::same_as<const double*>;
   { c.energy() } -> std::same_as<double>;
@@ -230,7 +239,9 @@ concept BoardInLoop = requires(B& b, const B& c, LoopDampers which, const double
 ///   irregular(), irregular_rows()   after begin(pulls): how many irregular rows are asked, and which
 ///   rows_of_unit(u, first, n)  which stretch of that list unit u of `deviation` has
 ///   deviations()               dr
+///   give_free_moves(a, steady, swinging)   one thread, before begin(pulls): a and s
 ///   give_moves(d)              one thread, before `deviation` and `finish`: the moves to go by
+///   give_forces(e)             one thread, before `finish`: the forces that go with the last moves
 ///   energy()                   what strings, hammers and felts hold [J], between two blocks
 ///   clear()                    at rest, between two blocks
 template <class S>
@@ -249,7 +260,9 @@ concept StringsInLoop = requires(S& s, const S& c, LoopDampers which, LoopPhase 
   { c.irregular_rows() } noexcept -> std::same_as<const int*>;
   { c.rows_of_unit(n, first, count) } noexcept;
   { c.deviations() } noexcept -> std::same_as<const double*>;
+  { s.give_free_moves(x, x, x) } noexcept;
   { s.give_moves(x) } noexcept;
+  { s.give_forces(x) } noexcept;
   { c.energy() } -> std::same_as<double>;
   { s.clear() } noexcept;
 };
