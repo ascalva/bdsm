@@ -957,7 +957,8 @@ TEST_CASE("window: a mouse on the keys", "[grand][window]") {
 
 // Not a test: the window as images, "<BDSM_WINDOW_PNG>-blueprint.png" and so on, and how long its parts take
 // to draw. With BDSM_PIANO_LIVE_BOARD and BDSM_PIANO_MIC_FILES in the environment it plays the live board,
-// and its microphones are heard.
+// and its microphones are heard; with BDSM_PIANO_BOARD_FILES too it ends on the full one, in buffers that are
+// too short for that. Its workers are real-time threads, as in a host.
 TEST_CASE("window: as images", "[.window-image]") {
   const char* const prefix = std::getenv("BDSM_WINDOW_PNG");
   REQUIRE(prefix != nullptr);
@@ -1036,6 +1037,21 @@ TEST_CASE("window: as images", "[.window-image]") {
   time("the strings' sheet", w.editor.getLocalBounds(), [] {});
   time("the map of the partials", w.editor.map().getBounds(), [] {});
   time("one key's bars", w.editor.bars().getBounds(), [] {});
+
+  // The full soundboard, which the timer's look prepares, and what the line says of the host's buffers.
+  if (std::getenv("BDSM_PIANO_BOARD_FILES") == nullptr) return;
+  play({juce::MidiMessage::controllerEvent(1, 64, 0), juce::MidiMessage::allNotesOff(1)}, 1);
+  set_plain(param(*w.grand, "soundboard"), 2.0F);
+  w.grand->watch_threads();
+  w.editor.show_sheet(PianoEditor::Sheet::arrangement);
+  play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
+  save("full");
+  w.grand->watch_threads();  // what it has to say of the buffers so far
+  buffer.setSize(2, 16);
+  play({down(69, 96)}, half_a_second);
+  w.grand->watch_threads();
+  play({}, 1);
+  save("full-short-buffers");
 }
 
 }  // namespace

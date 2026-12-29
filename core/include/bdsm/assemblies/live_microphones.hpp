@@ -67,8 +67,9 @@ class LiveMicrophones {
   [[nodiscard]] static std::size_t required_bytes(const LiveBoard& b, Filters::Spec s,
                                                   int max_participants) noexcept {
     if (!b.ready() || max_participants < 1 || max_participants > rt::AheadJob::kMaxParticipants) return 0;
-    HeapArena room(way_bytes(b));
-    take_way(s, b, LiveBody::seats_for(b), room, [](int end) { return end; });
+    const int seats = LiveBody::seats_for(b);
+    HeapArena room(way_bytes(seats));
+    take_way(s, b, seats, room, [](int end) { return end; });
     const std::size_t filters = Filters::required_bytes(s);
     // How many units a round has only init() finds out; a job for the most that there may be asks for 0.3 MB.
     const std::size_t job =
@@ -87,7 +88,7 @@ class LiveMicrophones {
     ready_ = false;
     rounds_.unbind();
     if (!b.ready() || piano.listener_inputs() < 2 * b.strings()) return Status::invalid_argument;
-    HeapArena room(way_bytes(b));
+    HeapArena room(way_bytes(piano.listener_inputs()));
     take_way(s, b, piano.listener_inputs(), room, [&piano](int end) { return piano.seat_of_end(end); });
     if (const Status made = filters_.init(arena, s); made != Status::ok) return made;
     if (const Status made = rounds_.init(arena, filters_, max_participants); made != Status::ok) return made;
@@ -96,6 +97,33 @@ class LiveMicrophones {
   }
   /// init() has succeeded, and no later one failed.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
+
+  /// The room that take_way() needs for so many inputs.
+  [[nodiscard]] static std::size_t way_bytes(int seats) noexcept {
+    return Arena::bytes_for<int>(4 * at(seats)) + Arena::bytes_for<double>(4 * at(seats));
+  }
+  /// The way from the strings to the points of the bridges, into the filters' spec, for `seats` inputs: input
+  /// seat_of(i) is end i of board b (a string's end up and down, then all of them across), which pushes the
+  /// four points that it reads. The other inputs push nothing. The two arrays lie in `room`, and the filters
+  /// read them in their init() alone. Also for whoever hears the same strings on another board
+  /// (engine/mics_in_loop.hpp).
+  template <class SeatOf>
+  static void take_way(Filters::Spec& s, const LiveBoard& b, int seats, Arena& room,
+                       SeatOf&& seat_of) noexcept {
+    const std::span<int> point = room.alloc<int>(4 * at(seats));
+    const std::span<double> weight = room.alloc<double>(4 * at(seats));
+    if (room.failed()) return;
+    std::fill(point.begin(), point.end(), 0);
+    std::fill(weight.begin(), weight.end(), 0.0);
+    for (int end = 0; end < 2 * b.strings(); ++end) {
+      const ReadsFour& reads = b.reads(end);
+      for (std::size_t k = 0; k < 4; ++k) {
+        point[4 * at(seat_of(end)) + k] = reads.at[k];
+        weight[4 * at(seat_of(end)) + k] = reads.weight[k];
+      }
+    }
+    s.inputs = seats, s.points = b.points(), s.point = point, s.point_weight = weight;
+  }
 
   /// From the next sample on they hear `piano`, the one that init() was given: between two buffers.
   template <class P>
@@ -146,30 +174,6 @@ class LiveMicrophones {
 
   /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
-  /// Room for the two arrays of take_way(). Filters read them in init() alone.
-  static std::size_t way_bytes(const LiveBoard& b) noexcept {
-    const std::size_t n = 4 * at(LiveBody::seats_for(b));
-    return Arena::bytes_for<int>(n) + Arena::bytes_for<double>(n);
-  }
-  /// The forces' way to the points: input seat_of(i) is end i of the board, which pushes the four points
-  /// that it reads; the other inputs push nothing.
-  template <class SeatOf>
-  static void take_way(Filters::Spec& s, const LiveBoard& b, int seats, Arena& room,
-                       SeatOf&& seat_of) noexcept {
-    const std::span<int> point = room.alloc<int>(4 * at(seats));
-    const std::span<double> weight = room.alloc<double>(4 * at(seats));
-    if (room.failed()) return;
-    std::fill(point.begin(), point.end(), 0);
-    std::fill(weight.begin(), weight.end(), 0.0);
-    for (int end = 0; end < 2 * b.strings(); ++end) {
-      const ReadsFour& reads = b.reads(end);
-      for (std::size_t k = 0; k < 4; ++k) {
-        point[4 * at(seat_of(end)) + k] = reads.at[k];
-        weight[4 * at(seat_of(end)) + k] = reads.weight[k];
-      }
-    }
-    s.inputs = seats, s.points = b.points(), s.point = point, s.point_weight = weight;
-  }
 
   bool ready_ = false;
   Filters filters_;

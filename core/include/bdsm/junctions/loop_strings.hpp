@@ -272,6 +272,14 @@ class LoopStrings {
   [[nodiscard]] int strings() const noexcept BDSM_NONBLOCKING { return static_cast<int>(string_.size()); }
   /// how many keys,
   [[nodiscard]] int keys() const noexcept BDSM_NONBLOCKING { return static_cast<int>(key_.size()); }
+  /// a key's first string, which its others follow,
+  [[nodiscard]] int first_string(int key) const noexcept BDSM_NONBLOCKING {
+    return key_[static_cast<std::size_t>(key)].first;
+  }
+  /// how many it has,
+  [[nodiscard]] int strings_of(int key) const noexcept BDSM_NONBLOCKING {
+    return key_[static_cast<std::size_t>(key)].strings;
+  }
   /// and a string. While a hammer is near it only has its ends; its motion is with hammer().
   [[nodiscard]] const LoopString& string(int s) const noexcept BDSM_NONBLOCKING {
     return string_[static_cast<std::size_t>(s)].string;
