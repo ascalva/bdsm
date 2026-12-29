@@ -89,6 +89,11 @@
 // fallen silent ("forever": for good, as in a plug-in while its host plays). A play with pauses and
 // "--linger 0" shows what the first chord after a rest costs.
 //
+// "home" in its table is how often one of its threads has gone home in the middle of a buffer because it had
+// waited in vain (pools/block_pool.hpp). A thread that has lost its core sends another one home, and nothing
+// else should: a patience that is too short shows here. --patience gives the first worker another one, in
+// seconds.
+//
 // Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
 // "key_beside_key" for the job of two clusters; and the piano itself, "piano:rest", ":ring", ":chord",
@@ -165,6 +170,7 @@ struct Settings {
   std::vector<HostBuffer> buffers{{std::to_string(kBlock), {kBlock}, kBlock}};
   /// full's: how long the piano stays awake when it has fallen silent [s]
   double linger_s = std::numeric_limits<double>::infinity();
+  double patience_s = 0.0;        ///< full's: how long the first worker waits in vain; 0: the pool's own time
   std::vector<int> visits{3, 6};  ///< board's: the strings' visits, us a sample
   std::vector<int> ahead{1, 2};   ///< board's and live's: how many blocks the passes run ahead
   std::vector<Arm> arms;          ///< the workers' workgroups, in the order printed
@@ -1064,6 +1070,7 @@ bool full(const Settings& s) {
   struct Row {
     std::vector<double> block, attack, mhz;
     int late = 0, blocks = 0;
+    std::uint64_t went_home = 0;
   };
   std::map<Run, Row> rows;
   int refused = 0;
@@ -1080,7 +1087,7 @@ bool full(const Settings& s) {
       const double load = load_1m();
       const HostBuffer& buffer = s.buffers[x.buffer];
       const Config c{"full:" + x.name, x.threads, x.threads > 1 ? s.arms.front() : Arm::none};
-      Crew crew(x.threads, buffer.period_s(), c.arm);
+      Crew crew(x.threads, buffer.period_s(), c.arm, 0, s.patience_s);
       BlockLog log;
       std::vector<double> attack;
       attack.reserve(static_cast<std::size_t>(s.blocks));
@@ -1115,11 +1122,13 @@ bool full(const Settings& s) {
         if (in_attack[b] != 0) row.attack.push_back(us), attack.push_back(us);
       }
       row.blocks += log.blocks;
+      row.went_home += log.went_home;
       row.mhz.push_back(log.mhz());
       if (s.json != nullptr) {
         json_run(s.json, "full", c, r, load, crew.realtime(), log);
-        std::fprintf(s.json, ",\"buffer\":\"%s\",\"linger_s\":%.4g", buffer.name.c_str(),
-                     std::isinf(s.linger_s) ? -1.0 : s.linger_s);
+        std::fprintf(s.json, ",\"buffer\":\"%s\",\"linger_s\":%.4g,\"patience_s\":%.4g,\"went_home\":%llu",
+                     buffer.name.c_str(), std::isinf(s.linger_s) ? -1.0 : s.linger_s, s.patience_s,
+                     static_cast<unsigned long long>(log.went_home));
         json_quantiles(s.json, "block_us", log.block_us);
         json_quantiles(s.json, "attack_us", attack);
         std::fprintf(s.json, "}\n");
@@ -1130,15 +1139,15 @@ bool full(const Settings& s) {
   // 3. The table.
   std::printf(
       "\na buffer over its samples, microseconds, of which there are %.2f: of all, and of an attack's\n"
-      "%-14s %-12s %7s   %7s %7s %7s %7s   %7s %7s %7s   %12s %6s\n",
+      "%-14s %-12s %7s   %7s %7s %7s %7s   %7s %7s %7s   %12s %5s %6s\n",
       1e6 / kFs, "play", "buffer", "threads", "p50", "p99", "p99.9", "longest", "p50", "p99", "longest",
-      "late", "MHz");
+      "late", "home", "MHz");
   for (const auto& [x, row] : rows)
-    std::printf("%-14s %-12s %7d   %7.2f %7.2f %7.2f %7.2f   %7.2f %7.2f %7.2f   %5d/%6d %6.0f\n",
+    std::printf("%-14s %-12s %7d   %7.2f %7.2f %7.2f %7.2f   %7.2f %7.2f %7.2f   %5d/%6d %5llu %6.0f\n",
                 x.name.c_str(), s.buffers[x.buffer].name.c_str(), x.threads, quantile(row.block, 0.5),
                 quantile(row.block, 0.99), quantile(row.block, 0.999), quantile(row.block, 1.0),
                 quantile(row.attack, 0.5), quantile(row.attack, 0.99), quantile(row.attack, 1.0), row.late,
-                row.blocks, median(row.mhz));
+                row.blocks, static_cast<unsigned long long>(row.went_home), median(row.mhz));
   return ended("full", refused);
 }
 
@@ -1157,6 +1166,7 @@ void usage() {
       "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
       "                  [--strings 1,4] [--plays rest,ring,chord,ten] [--table FILE]\n"
       "                  [--asks struck|all] [--buffers 128,64,1+127,...] [--linger SECONDS|forever]\n"
+      "                  [--patience SECONDS]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
       "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
@@ -1285,6 +1295,9 @@ bool parse(int argc, char** argv, Settings& s) {
       if (s.buffers.empty()) return false;
     } else if (a == "--linger") {
       s.linger_s = v == "forever" ? std::numeric_limits<double>::infinity() : std::atof(v.c_str());
+    } else if (a == "--patience") {
+      s.patience_s = std::atof(v.c_str());
+      if (!(s.patience_s >= 0.0)) return false;
     } else if (a == "--json") {
       s.json = std::fopen(v.c_str(), "w");
       if (s.json == nullptr) return false;

@@ -4,8 +4,9 @@
 //            a workgroup or in none (Arm), a second pool beside it where the run asks for one, and the
 //            caller, a thread with a host audio thread's class that sleeps between blocks; run() paces blocks
 //            of audio over them and fills a BlockLog: each block's time, begin_block's, the last worker's
-//            join, participant 0's waits, the clock of its core, the process's CPU time, and the group of
-//            cores each participant ran each block on.
+//            join, participant 0's waits, how often a worker went home because it waited in vain, the clock
+//            of the caller's core, the process's CPU time, and the group of cores each participant ran each
+//            block on.
 // INVARIANT: one crew per run: a pool keeps its placement from block to block, so a second run on it would
 //            repeat the first's; every block is timed from begin_block's first instruction to end_block's
 //            return, the caller's sleep and the clock's reading never inside; the caller sleeps before every
@@ -189,8 +190,10 @@ struct BlockLog {
   std::vector<double> wait_us;       ///< participant 0's timed waits (TimedSpin's, WaitTimes::total_s)
   std::vector<double> chain_us;      ///< core_clock_us() on the caller, right after the block
   int blocks = 0;                    ///< run
-  int late = 0;         ///< begun after they were due: the block before left under 200 us of rest
-  int missing = 0;      ///< with a worker absent or at rest
+  int late = 0;     ///< begun after they were due: the block before left under 200 us of rest
+  int missing = 0;  ///< with a worker absent or at rest
+  /// How often a worker of the first pool left a block because it had waited in vain (block_pool.hpp).
+  std::uint64_t went_home = 0;
   double cpu_s = 0.0;   ///< the process's CPU time over the run, spinning included
   double wall_s = 0.0;  ///< the run's length, the sleeps included
   Placement where;      ///< the cores the threads ran on
@@ -224,12 +227,12 @@ class Team {
  public:
   using Pool = bdsm::pools::RealtimePool<bdsm::pools::TimedSpin>;  ///< the plug-in's pool
 
-  /// A pool for `participants`, whose workers are to be in `arm`. No thread yet.
-  Team(int participants, Arm arm)
-      : participants_(participants),
-        arm_(arm),
-        spotter_(tracks_),
-        pool_(std::make_unique<Pool>(participants)) {}
+  /// A pool for `participants`, whose workers are to be in `arm`, and the first of whom waits in vain for
+  /// `patience_s` seconds (PoolTiming::patience_s; 0: for as long as the pool says). No thread yet.
+  Team(int participants, Arm arm, double patience_s)
+      : participants_(participants), arm_(arm), patience_s_(patience_s), spotter_(tracks_) {
+    renew();
+  }
   ~Team() { stop(); }
   Team(const Team&) = delete;
   Team& operator=(const Team&) = delete;
@@ -265,8 +268,12 @@ class Team {
     (void)groups_.release();
 #endif
   }
-  /// A fresh pool in the place of one whose workers the system refused.
-  void renew() { pool_ = std::make_unique<Pool>(participants_); }
+  /// A fresh pool, at first and in the place of one whose workers the system refused.
+  void renew() {
+    bdsm::pools::PoolTiming timing;
+    timing.patience_s = patience_s_;
+    pool_ = std::make_unique<Pool>(participants_, timing);
+  }
 
   [[nodiscard]] Pool& pool() noexcept { return *pool_; }
   [[nodiscard]] int participants() const noexcept { return participants_; }
@@ -283,6 +290,12 @@ class Team {
 #else
     (void)entry, (void)end;
 #endif
+  }
+  /// How often a worker has left a block so far because it had waited in vain.
+  [[nodiscard]] std::uint64_t went_home() const noexcept {
+    std::uint64_t n = 0;
+    for (int w = 1; w < participants_; ++w) n += pool_->worker_counts(w).in_vain;
+    return n;
   }
   /// Every worker is where the arm says, as the workers themselves last noted it.
   [[nodiscard]] bool grouped() const noexcept {
@@ -329,8 +342,9 @@ class Team {
 
   int participants_;
   Arm arm_;
-  Tracks tracks_;    ///< each participant's own, written on its thread
-  Spotter spotter_;  ///< writes the workers' tracks
+  double patience_s_;  ///< the pool's PoolTiming::patience_s
+  Tracks tracks_;      ///< each participant's own, written on its thread
+  Spotter spotter_;    ///< writes the workers' tracks
 #if defined(__APPLE__)
   bdsm::pools::Membership<> groups_;  ///< the workers' workgroups; outlives the pool's threads
 #endif
@@ -350,14 +364,15 @@ class Crew {
   }
 
   /// `participants` of them (1: the caller alone), blocks every period_s seconds, the workers in `arm`; and
-  /// `beside` workers in a second pool, 0 for none. A crew that does not fit is not made: ready() says so.
-  Crew(int participants, double period_s, Arm arm, int beside = 0)
-      : period_s_(period_s), team_(participants, arm) {
+  /// `beside` workers in a second pool, 0 for none. The first worker's patience as Team has it. A crew that
+  /// does not fit is not made: ready() says so.
+  Crew(int participants, double period_s, Arm arm, int beside = 0, double patience_s = 0.0)
+      : period_s_(period_s), team_(participants, arm, patience_s) {
     if (!fits(participants, beside)) {
       fault_ = "more threads than this machine may have in real time";
       return;
     }
-    if (beside > 0) beside_ = std::make_unique<Team>(beside + 1, arm);
+    if (beside > 0) beside_ = std::make_unique<Team>(beside + 1, arm, patience_s);
     ready_ = start(bdsm::pools::ThreadClass::realtime);
     if (ready_ || !kMayBeOrdinary) return;
     // Refused: Linux without the privilege. Ordinary threads, workers and caller alike, on fresh pools.
@@ -480,12 +495,13 @@ class Crew {
     const double tick_s = period_s_ / static_cast<double>(period);
     const std::uint64_t rest = due_ticks(kRestS);
     double cpu = 0.0;
-    std::uint64_t t_start = 0;
+    std::uint64_t t_start = 0, went_home = 0;
     std::uint64_t due = due_now() + period;
     bool ok = true;
     for (int b = -kWarmBlocks; b < blocks && ok; ++b) {
       if (b == 0) {
         cpu = process_cpu_s();
+        went_home = team_.went_home();
         t_start = watch.now();
       }
       // 1. Asleep until the block is due; a late one still sleeps a little, or a run of them would be one
@@ -538,6 +554,7 @@ class Crew {
     }
     log.wall_s = 1e-6 * watch.us(t_start, watch.now());
     log.cpu_s = process_cpu_s() - cpu;
+    log.went_home = team_.went_home() - went_home;
 #if defined(__APPLE__)
     bdsm::pools::OsIntervalTraits::leave(host_, token);
 #endif
