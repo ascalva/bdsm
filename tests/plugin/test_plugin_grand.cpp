@@ -197,6 +197,52 @@ TEST_CASE("BDSM Piano with the whole piano: on the plug-in's threads", "[plugin]
   }
 }
 
+// Claim: on the live board the piano is to stay awake while the host's transport runs, and for two minutes of
+// silence when it stands or when the host says nothing of it; in a render, not at all. Method: what the
+// engine has been told after a block of each kind; and a piano that sleeps is awake after the block in which
+// the transport has started.
+TEST_CASE("BDSM Piano with the whole piano: awake while the transport runs", "[plugin][grand][board]") {
+  struct Transport final : juce::AudioPlayHead {
+    bool runs = false;
+    juce::Optional<PositionInfo> getPosition() const override {
+      PositionInfo at;
+      at.setIsPlaying(runs);
+      return at;
+    }
+  };
+  constexpr double kForEver = std::numeric_limits<double>::infinity();
+  SettingsFile file;
+  file.write("off");
+  const BoardFile board;
+  Transport transport;  // it outlives the processor
+  const auto p = make_grand(file);
+  p->set_live_board_file(board.file());
+  set_plain(param(*p, "soundboard"), 1.0F);
+  p->prepareToPlay(kRate, kBlock);
+  REQUIRE(p->concrete_engine().on_live_board());
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer none;
+  const auto told = [&] {
+    p->processBlock(buffer, none);
+    return p->concrete_engine().lingers_for();
+  };
+  CHECK(told() == Grand::kLingerS);
+  p->setPlayHead(&transport);
+  CHECK(told() == Grand::kLingerS);
+  transport.runs = true;
+  CHECK(told() == kForEver);
+  transport.runs = false;
+  CHECK(told() == Grand::kLingerS);
+  p->setNonRealtime(true);
+  transport.runs = true;
+  CHECK(told() == 0.0);
+  for (int b = 0; b < static_cast<int>(kRate) / kBlock; ++b) (void)told();
+  CHECK(p->concrete_engine().live_piano()->asleep());
+  p->setNonRealtime(false);
+  CHECK(told() == kForEver);
+  CHECK_FALSE(p->concrete_engine().live_piano()->asleep());
+}
+
 // ===========================================================================================================
 // The soundboard, a choice that the project keeps
 // ===========================================================================================================
