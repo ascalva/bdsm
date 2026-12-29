@@ -206,8 +206,8 @@ even spread was worse in most measures, and so were 10 and 14 points.
 closed loop asks for more resistance in this direction than the modes have there (3.5e-9 m/(N s) where 9e-10 are, on the Steinway B), and each of these points
 has a little of its own now: less than a hundredth of what the board itself conducts there. And above 2 kHz the 24 points are too few to say exactly where the
 steel holds the bridge. A partial across then dies away by 5 % faster or slower in the median, one in twenty by 18 % and more. To leave the steel out, as the
-piano does today, is further off: 7 and 25 %. With 32 points it would be a third of that from 2 to 5 kHz on the Steinway B, and half on the concert grand. The
-engine's times will say whether there is room for them.
+piano does today, is further off: 7 and 25 %. With 32 points the error from 2 to 5 kHz would be a third on the Steinway B, and half on the concert grand. But the
+first times of the whole piano with 24 points leave no room for more.
 
 | worst band below 8 kHz: median / 95 of 100 | Steinway B, 48 kHz | 44.1 kHz | concert grand, 48 kHz | 44.1 kHz |
 | --- | --- | --- | --- | --- |
@@ -230,8 +230,7 @@ Python on the Mac; the other three Mac jobs got no machine, and this Mac's runs 
 
 **Benchmarks:** none; nothing that the piano plays has changed. What the loop costs with 200 points instead of 176 comes with the strings' part.
 
-**Open:** 24 points or 32, when the engine's times are known. **To listen to:** nothing yet; the first piano with metal in its bass on the live soundboard comes
-with the strings' part.
+**To listen to:** nothing yet; the first piano with metal in its bass on the live soundboard comes with the strings' part.
 
 ### The whole piano on its full soundboard, in the core (ADR-0021, step 4) — PR #150
 
