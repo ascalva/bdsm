@@ -241,11 +241,11 @@ So an instrument can now say so (`Engine::threads_best()`), and "auto" goes on i
 thread is held up, the rules that then send some away for a while stop at the number that the instrument needs (`threads_needed()`, there since the live
 board): of the six, five go on. The pianos there are ask for what they had.
 
-**Tests** on this Mac at 2a580f58 (after it came only this entry): 1,691 of the core's 1,692 tests passed and one is for debug builds only; all 117 of the
-plug-in's passed, and 1,718 of Python's, with 5 skipped. New are fourteen cases: the core's hand-over (what is given back, once, and before it is freed; a
-piano that changes while it plays; the microphones' part), the rounds (every page of what is kept and no other, memory that goes while the thread reads, its
-class, a block that others write to), the pool with an instrument that brings memory, and the plug-in with the whole piano. The pool's cases on stalls and on
-the number of threads ask for six as well.
+**Tests** on this Mac at 2a580f58 (after it came this entry and one line of a test's helper): 1,691 of the core's 1,692 tests passed and one is for debug
+builds only; all 117 of the plug-in's passed, and 1,718 of Python's, with 5 skipped. New are fourteen cases: the core's hand-over (what is given back, once,
+and before it is freed; a piano that changes while it plays; the microphones' part), the rounds (every page of what is kept and no other, memory that goes
+while the thread reads, its class, a block that others write to), the pool with an instrument that brings memory, and the plug-in with the whole piano. The
+pool's cases on stalls and on the number of threads ask for six as well.
 
 ### ADR-0021: the full soundboard, live, accepted on 28 December — PR #140
 
