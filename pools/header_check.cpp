@@ -37,13 +37,13 @@
 #include "bdsm/pools/escape.hpp"
 #include "bdsm/pools/fork_guard.hpp"
 #include "bdsm/pools/late_watch.hpp"
+#include "bdsm/pools/page_rounds.hpp"
 #include "bdsm/pools/page_touch.hpp"
 #include "bdsm/pools/park_wait.hpp"
 #include "bdsm/pools/participation.hpp"
 #include "bdsm/pools/thread_class.hpp"
 #include "bdsm/pools/timed_spin.hpp"
 #include "bdsm/pools/topology.hpp"
-#include "bdsm/pools/wired_memory.hpp"
 #include "bdsm/rt/executor.hpp"
 #include "bdsm/rt/sync.hpp"
 
@@ -216,16 +216,17 @@ void* check_entry(void* arg) noexcept { return arg; }
 [[maybe_unused]] void check_caller_name(bdsm::pools::CallerSlot& slot) noexcept BDSM_NONBLOCKING {
   slot.publish();
 }
-/// And another thread reads its class; page_touch.hpp's call and wired_memory.hpp's, off the audio thread as
+/// And another thread reads its class; page_touch.hpp's calls and page_rounds.hpp's, off the audio thread as
 /// well.
 [[maybe_unused]] bool check_caller_read(bdsm::pools::CallerSlot& slot) noexcept {
   const auto c = slot.read();
   slot.forget();
-  bdsm::pools::WiredMemory wired;
-  const bool kept = wired.keep(&slot, sizeof(slot));
-  if (kept) wired.let_go(&slot, sizeof(slot));
+  bdsm::pools::PageRounds rounds;
+  const bool kept = rounds.keep(&slot, sizeof(slot));
+  rounds.go_round();
+  if (kept) rounds.let_go(&slot, sizeof(slot));
   return slot.empty() && c.has_value() && bdsm::pools::same_class(*c, *c) &&
-         bdsm::pools::touch_image_pages(&slot).pages > 0 && wired.report().blocks == 0;
+         bdsm::pools::touch_image_pages(&slot).pages > 0 && rounds.report().blocks == 0;
 }
 
 }  // namespace

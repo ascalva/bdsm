@@ -32,14 +32,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <dlfcn.h>
 #include <memory>
 #include <optional>
@@ -1757,8 +1755,7 @@ TEST_CASE("thread reports: a line is JSON whatever the format's name", "[worker_
 }
 
 // Claim: the pool's keeper keeps what it is given in place until it is given back, whatever the pool does in
-// the meantime, and the report says how much that is. Method: 64 KB, which the system either wires or
-// refuses, through a prepare, blocks and a release.
+// the meantime, and the report says how much that is. Method: 64 KB, through a prepare, blocks and a release.
 TEST_CASE("worker pool: a keeper for the instrument's memory", "[worker_pool][report][tsan]") {
   Instance<StubPiano> x;
   x.settings = threads(2);
@@ -1766,31 +1763,54 @@ TEST_CASE("worker pool: a keeper for the instrument's memory", "[worker_pool][re
   bdsmtest::Watchdog wd = watch("the keeper", x);
   std::vector<std::byte> memory(64 * 1024);
   bdsm::rt::KeptMemory kept;
-  const auto wired = [&] { return x.pool.report().wired; };
-  CHECK((wired().blocks == 0 && wired().refused == 0));
-  const bool agreed = kept.keep(&x.pool.memory_keeper(), memory.data(), memory.size());
-  const auto as_agreed = [&] {
-    return agreed ? wired().blocks == 1 && wired().bytes == memory.size() && wired().refused == 0
-                  : wired().blocks == 0 && wired().bytes == 0 && wired().refused == 1;
+  const auto now = [&] { return x.pool.report().kept; };
+  CHECK((now().blocks == 0 && now().bytes == 0));
+  REQUIRE(kept.keep(&x.pool.memory_keeper(), memory.data(), memory.size()));
+  const auto as_given = [&] {
+    return now().blocks == 1 && now().bytes == memory.size() && now().refused == 0;
   };
-  CHECK(as_agreed());
+  CHECK(as_given());
   x.prepare(256);
   x.blocks(3, 256);
-  CHECK(as_agreed());
+  CHECK(as_given());
   CHECK(bdsm::plugin::json_line(x.pool.report())
-            .find(agreed
-                      ? "\"wired_bytes\": 65536, \"wired_blocks\": 1, \"wire_refused\": 0"
-                      : "\"wired_bytes\": 0, \"wired_blocks\": 0, \"wire_refused\": 1") != std::string::npos);
+            .find("\"kept_bytes\": 65536, \"kept_blocks\": 1, \"keep_refused\": 0, \"page_rounds\": ") !=
+        std::string::npos);
   x.pool.release();
-  CHECK(as_agreed());
+  CHECK(as_given());
   kept.let_go();
-  CHECK((wired().blocks == 0 && wired().bytes == 0));
+  CHECK((now().blocks == 0 && now().bytes == 0));
+}
+
+// Claim: while a host plays live the plug-in's own code is in the keeper's hands, all that a prepare reads of
+// it, once however often it prepares; not after the release, nor while the host renders to a file. Method:
+// this binary's code, on one thread, so that nothing here is real time.
+TEST_CASE("worker pool: the plug-in's code is kept as well", "[worker_pool][report]") {
+  bdsm::plugin::WorkerPool<bdsm::plugin::NoGroups> pool;
+  const void* const image = reinterpret_cast<const void*>(&in_this_binary);
+  const std::size_t bytes = bdsm::pools::touch_image_pages(image).bytes;
+  REQUIRE(bytes > 0);
+  const auto prepare = [&](bool offline) {
+    (void)pool.prepare(
+        {.sample_rate_hz = kFs, .max_block = 128, .offline = offline, .image = image},
+        [] { return threads(1); }, [](auto*, auto*) { return true; });
+  };
+  prepare(false);
+  CHECK(pool.report().kept.bytes == bytes);
+  prepare(false);
+  CHECK(pool.report().kept.bytes == bytes);
+  prepare(true);
+  CHECK((pool.report().kept.bytes == 0 && pool.report().kept.blocks == 0));
+  prepare(false);
+  CHECK(pool.report().kept.bytes == bytes);
+  pool.release();
+  CHECK((pool.report().kept.bytes == 0 && pool.report().kept.blocks == 0));
 }
 
 // Claim: the log hears of what changes a user's threads, in words that are true of the case: the plan, with
 // the reason for fewer threads than asked and the pool's kind; each rule that acted, what follows from it,
-// and under a test mode that nothing does; once, that the system refuses to keep the memory in place; and
-// nothing at all while only counts of blocks move. Method: made-up reports, one after the other.
+// and under a test mode that nothing does; once, that not all of the memory is kept in place; and nothing at
+// all while only counts of blocks move. Method: made-up reports, one after the other.
 TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   using bdsm::plugin::news;
   const PoolReport none;
@@ -1870,15 +1890,12 @@ TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   c.turned = c.lowered = 0;
   c.stalls = 1;
   CHECK(news(b, c) == "waited too long for a worker: fewer threads for a while (1 so far)");
-  b = a;  // memory that the system may take away: what a prepare after this one asks for it refuses, too
-  b.wired.refused = 1;
-  b.wired.refused_bytes = 104'200'000;
-  b.wired.error = ENOMEM;
-  CHECK(news(a, b) == "the system does not keep 104 MB of its memory in place (" +
-                          std::string(std::strerror(ENOMEM)) +
-                          "): a first chord after a long rest may come late");
+  b = a;  // memory that nobody keeps: told once
+  b.kept.refused = 1;
+  CHECK(news(a, b) ==
+        "not all of its memory is kept in place: a first chord after a long rest may come late");
   c = b;
-  c.wired.refused = 3;
+  c.kept.refused = 3;
   CHECK(news(b, c).empty());
   // A test mode: its name and its own count, whatever became of it; nothing follows from a rule.
   PoolReport t;

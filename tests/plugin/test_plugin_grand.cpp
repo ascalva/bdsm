@@ -39,6 +39,8 @@
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/engine/grand_piano.hpp"
 #include "bdsm/engine/piano_params.hpp"
+#include "bdsm/pools/page_rounds.hpp"
+#include "bdsm/pools/page_touch.hpp"
 #include "bdsm/pools/thread_class.hpp"
 
 #include "block_pool_fixture.hpp"
@@ -165,33 +167,36 @@ TEST_CASE("BDSM Piano with the whole piano: the project's dampers", "[plugin][gr
 
 // Claim: while a host plays live the memory that the piano plays from is kept in place, from the prepare on
 // and for a piano built later too; not after the release, nor while the host renders to a file. Method: what
-// the pool's keeper holds after each of the host's calls. A Linux that lets a program keep less than the
-// piano is large refuses the one or the other of its two blocks, and does so each time.
+// the pool's keeper holds after each of the host's calls: beside the program's own code the piano's two
+// blocks.
 TEST_CASE("BDSM Piano with the whole piano: its memory is kept in place", "[plugin][grand][B31]") {
   SettingsFile file;
   file.write("off");
   const auto p = make_grand(file);
-  const auto wired = [&] { return p->pool().report().wired; };
+  const auto kept = [&] { return p->pool().report().kept; };
+  std::size_t stretches = 0, code = 0;
+  bdsm::pools::each_constant_range(reinterpret_cast<const void*>(&make_grand),
+                                   [&](const std::uint8_t* /*begin*/, std::size_t bytes) {
+                                     ++stretches;
+                                     code += bytes;
+                                   });
   p->prepareToPlay(kRate, kBlock);
-  const bdsm::pools::WiredReport live = wired();
-#if defined(__APPLE__)
-  CHECK((live.blocks == 2 && live.refused == 0));
-  CHECK(live.bytes > sizeof(bdsm::Piano<bdsm::sample_t>));
-#endif
-  CHECK((live.blocks == 2 || live.refused > 0));
-  const auto as_at_first = [&] { return wired().blocks == live.blocks && wired().bytes == live.bytes; };
+  const bdsm::pools::RoundsReport live = kept();
+  CHECK((live.blocks == stretches + 2 && live.refused == 0));
+  CHECK(live.bytes > code + sizeof(bdsm::Piano<bdsm::sample_t>));
+  const auto as_at_first = [&] { return kept().blocks == live.blocks && kept().bytes == live.bytes; };
   p->prepareToPlay(kRate, 2 * kBlock);  // the same piano
   CHECK(as_at_first());
   p->releaseResources();
-  CHECK((wired().blocks == 0 && wired().bytes == 0));
+  CHECK((kept().blocks == 0 && kept().bytes == 0));
   p->prepareToPlay(kRate, kBlock);
   CHECK(as_at_first());
   p->setNonRealtime(true);
   p->prepareToPlay(kRate, kBlock);
-  CHECK((wired().blocks == 0 && wired().bytes == 0));
+  CHECK((kept().blocks == 0 && kept().bytes == 0));
   p->setNonRealtime(false);
   p->prepareToPlay(44100.0, kBlock);  // another piano
-  CHECK(wired().blocks == live.blocks);
+  CHECK(kept().blocks == live.blocks);
   p->prepareToPlay(kRate, kBlock);
   CHECK(as_at_first());
 }

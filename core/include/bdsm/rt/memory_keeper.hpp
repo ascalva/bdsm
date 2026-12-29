@@ -1,11 +1,12 @@
 #pragma once
 // -- Runtime / Memory keeper: whoever sees to it that memory at rest stays where it is ----------------------
-// OBJECT:    MemoryKeeper, the interface of whoever can have the system leave a block of memory in place
-//            while nobody reads it; KeptMemory, one block in a keeper's hands for as long as the object is
-//            there.
+// OBJECT:    MemoryKeeper, the interface of whoever sees to it that the system leaves a block of memory in
+//            place while nobody plays from it; KeptMemory, one block in a keeper's hands for as long as the
+//            object is there.
 // INVARIANT: what a keeper has taken it is given back once, at the same address and in the same size, and
-//            before the memory is freed; a keeper that cannot take a block leaves everything as it was, and
-//            the block serves all the same; no sample depends on who keeps what.
+//            before the memory is freed; a keeper reads what it has and never writes there; one that cannot
+//            take a block leaves everything as it was, and the block serves all the same; no sample depends
+//            on who keeps what.
 // ENFORCED:  structural (KeptMemory gives back what it has before it takes something else, and when it
 //            goes); test: test_rt.cpp's "kept memory: ..." cases, with a keeper that writes down what it is
 //            asked for, and test_grand_change.cpp's "what a piano plays from is kept ..."; convention:
@@ -13,7 +14,7 @@
 //            thread.
 // SEE:       ADR-0003 5.8 (no page fault in a block) and ADR-0021 9 (why a whole piano needs a keeper);
 //            arena.hpp (HeapArena::keep, the largest user); engine/engine.hpp (Engine::keep_memory: how a
-//            front end says who keeps); pools/include/bdsm/pools/wired_memory.hpp (the plug-ins' keeper).
+//            front end says who keeps); pools/include/bdsm/pools/page_rounds.hpp (the plug-ins' keeper).
 //
 // Memory is lent. The system notices which pages of it are read, and when it runs short it takes away those
 // that have rested the longest: it presses them together, or writes them to the disk. Whoever reads such a
@@ -26,10 +27,10 @@
 // then had 250 to 520 pages fetched, at 5 to 8 us each: 1 to 4 ms, where a buffer of 128 samples lasts 2.7
 // (27 December 2026, on a prototype of the full soundboard).
 //
-// The system will leave a block in place if it is asked to, but the core asks the system for nothing. So the
-// front end brings a keeper, and whoever builds an instrument puts the blocks into its hands that the
-// instrument plays from. A keeper may refuse: a system allows a program only so much. Then the block is
-// memory like any other, and the piano plays as it would without a keeper.
+// Somebody has to see to it that these pages do not count as unused, and the core cannot: it asks the system
+// for nothing, and has no thread of its own. So the front end brings a keeper, and whoever builds an
+// instrument puts the blocks into its hands that the instrument plays from. A keeper may refuse a block. That
+// is memory like any other then, and the piano plays as it would without a keeper.
 //
 //   who                         what
 //   the front end               makes a keeper, and names it to its engine (Engine::keep_memory)
@@ -37,8 +38,8 @@
 //   thread                      it back before it is freed
 //   the audio thread            nothing
 //
-// Not here: the calls of the system (pools/: wired_memory.hpp); which memory is worth keeping (each owner's
-// to say, such as engine/grand_microphones.hpp).
+// Not here: how a block is kept in place (pools/: page_rounds.hpp); which memory is worth keeping (each
+// owner's to say, such as engine/grand_microphones.hpp).
 
 #include <cstddef>
 #include <utility>
@@ -49,10 +50,13 @@ namespace bdsm::rt {
 /// for blocks of its own. It must outlive every KeptMemory that names it.
 class MemoryKeeper {
  public:
-  /// From now on [block, block + bytes) stays in place, also while nobody reads it, until let_go(). False,
-  /// and nothing has changed, if that cannot be done; no let_go() follows then.
+  /// From now on the keeper sees to it that [block, block + bytes) stays in place, also while nobody plays
+  /// from it, until let_go(). It may read the block at any time and on any thread, also while the audio
+  /// thread writes there; so every byte of it has to be readable for as long. False, and nothing has changed,
+  /// if it does not take the block; no let_go() follows then.
   virtual bool keep(const void* block, std::size_t bytes) noexcept = 0;
-  /// The block may be taken away again. For exactly what keep() was given and has agreed to, once.
+  /// The block may be taken away again, and the keeper does not touch it any more once this has returned. For
+  /// exactly what keep() was given and has agreed to, once.
   virtual void let_go(const void* block, std::size_t bytes) noexcept = 0;
 
  protected:
