@@ -1141,3 +1141,15 @@ target_link_libraries(test_t21_mutants PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_t21_mutants DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_t21_mutants DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+
+# In the sanitizers' build, which is not optimized, a few programs take most of the time. With a little optimization
+# their cases run up to twenty times faster (test_full_grand, "a parameter that moves": 273 s and 13 s), but a file
+# takes three times as long to compile, on each of CI's four machines. So it is for the programs that run long, 11 to
+# 63 minutes each of the 883 that all tests took there on 2026-12-29, and for two that compile in a moment
+# (test_loop_microphones, test_mic_filters). T21's, test_live_set, test_wire and test_substep_dampers run long as
+# well, but their compiler would want 4 to 6.5 GB for each: too much for four at once.
+foreach(t test_bridge_pull test_full_grand test_grand_change test_grand_microphones test_grand_piano
+          test_loop_microphones test_mic_filters test_mic_placer test_piano test_piano_jobs test_piano_sleep
+          test_piano_turned test_treble_gate)
+  target_compile_options(${t} PRIVATE "$<$<CONFIG:Debug>:-O1;-Wno-pass-failed>")
+endforeach()
