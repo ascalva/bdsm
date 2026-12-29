@@ -15,7 +15,10 @@
 //   partial that is not there and counts
 //   a force that is no slope of the energy; a kick that      "a pass, with every sum written out"
 //   the bridge does not feel; a move or an answer that
-//   comes a sample late; the hammer's sign
+//   comes a sample late; the hammer's sign; a kick under
+//   the felt, or none when it has let go
+//   a partial that no kick can hold                          "which partials take part"
+//   numbers without end, or none at all, on the bridge       "a pass that runs away"
 //   something out of nothing                                 "a string at rest"
 //   a string made of nonsense; an allocation                 "refusals, memory, and nothing allocates"
 
@@ -206,9 +209,19 @@ TEST_CASE("loud string: its energy is that of its length", "[loud_string]") {
 // A pass
 // ===========================================================================================================
 
+/// How the felt pushes in a block: as sin(turn (m - from)) wherever that is above 0. Without a turn there is
+/// no hammer.
+struct Felt {
+  double from = 0.0, turn = 0.0;
+};
+/// And with how much at the most, so that a string lives through it [N].
+double hardest(int note) { return note < 60 ? 400.0 : 40.0; }
+/// No hammer; a push that is over within the block; one that begins in it; the end of one; one all along.
+constexpr std::array<Felt, 5> kFelts{{{}, {0.0, 0.13}, {12.0, 0.13}, {-12.0, 0.13}, {-2.0, 0.09}}};
+
 /// What stands around a string in a block.
 struct Around {
-  explicit Around(const Made& s, unsigned seed, bool struck) {
+  explicit Around(unsigned seed, const Felt& push = {}, double most_n = 0.0) {
     std::mt19937 rng(seed);
     std::normal_distribution<double> g;
     for (std::vector<double>& line : moves) line.resize(kB);
@@ -220,11 +233,10 @@ struct Around {
     for (int i = 0; i < kLoopAxes; ++i)
       for (int j = 0; j < kLoopAxes; ++j)
         for (int l = 0; l < kB; ++l) answers[at(i)][at(j)][at(kLead + l)] = 1e-4 * g(rng) / (1.0 + l);
-    if (!struck) return;
+    if (push.turn == 0.0) return;
     felt.resize(kB);
-    for (int m = 0; m < kB; ++m) felt[at(m)] = 400.0 * std::fmax(0.0, std::sin(0.13 * m));
+    for (int m = 0; m < kB; ++m) felt[at(m)] = most_n * std::fmax(0.0, std::sin(push.turn * (m - push.from)));
     share = {-0.995, -0.1};
-    (void)s;
   }
   [[nodiscard]] LoudString::Block block(std::array<std::vector<double>, kLoopAxes>& pulls) const {
     LoudString::Block b;
@@ -234,12 +246,14 @@ struct Around {
     }
     b.felt = felt.empty() ? nullptr : felt.data();
     b.share = share;
+    b.kept = kept;
     return b;
   }
   std::array<std::vector<double>, kLoopAxes> moves;
   std::array<std::array<std::vector<double>, kLoopAxes>, kLoopAxes> answers;  ///< zeros first
   std::vector<double> felt;
   std::array<double, kD> share{};
+  double kept = 0.0;
 };
 
 /// The string through a block with everything written out.
@@ -248,15 +262,21 @@ class Slow {
   Slow(const Made& s, const Moving& from) : s_(s), x_(from), own_(s) {}
 
   std::array<std::vector<double>, kLoopAxes> pulls;
+  double kept = 0.0;  ///< what the stretch has held at the last kick, or the most since
 
   void pass(const Around& a) {
     for (std::vector<double>& line : pulls) line.assign(kB, 0.0);
+    // Of every kick one half belongs to the sample before it and one to the sample after. If the stretch is
+    // even, a sample in which the felt pushes has neither.
+    const auto half = [&](int m) {
+      const bool waits = s_.loud.along() == 0 && !a.felt.empty() && m >= 0 && a.felt[at(m)] != 0.0;
+      return m < 0 || waits ? 0.0 : 0.5;
+    };
+    kept = a.kept;
     Forces before = forces();
     std::array<double, kLoopAxes> handed{};
-    double share = 0.5;  // of the kick at the block's start
     for (int m = 0; m < kB; ++m) {
-      kick(before, share);
-      share = 1.0;
+      kick(before, half(m - 1) + half(m));
       for (int t = 0; t < kD; ++t)
         go(s_.across, own_.state, x_.state, t, a.felt.empty() ? 0.0 : -a.felt[at(m)] * a.share[at(t)]);
       go(s_.along, own_.along, x_.along, 0, 0.0);
@@ -264,16 +284,18 @@ class Slow {
       x_.along_place += kT * x_.along_speed;
       // The momentum of the kicks' own motion at the end, with half of the next kick.
       const Forces now = forces();
+      const double holds = s_.loud.energy(x_.motion());
+      kept = half(m) > 0.0 ? holds : std::fmax(kept, holds);
       std::array<double, kLoopAxes> momentum{};
       for (int t = 0; t < kD; ++t)
         for (int n = 0; n < s_.across.partials(); ++n)
           momentum[at(t)] += s_.across.source().end[at(n)] *
                              (own_.state[at(pair_speed(n) + t)] +
-                              0.5 * kT * now.across[at(t)][at(n)] / s_.across.source().mass[at(n)]);
+                              half(m) * kT * now.across[at(t)][at(n)] / s_.across.source().mass[at(n)]);
       for (int k = 0; k < s_.along.partials(); ++k)
         momentum[2] +=
             s_.along.source().end[at(k)] *
-            (own_.along[at(pair_speed(k))] + 0.5 * kT * now.along[at(k)] / s_.along.source().mass[at(k)]);
+            (own_.along[at(pair_speed(k))] + half(m) * kT * now.along[at(k)] / s_.along.source().mass[at(k)]);
       for (std::size_t i = 0; i < pulls.size(); ++i) {
         pulls[i][at(m)] = (momentum[i] - handed[i]) / kT + 0.5 * (before.end[i] + now.end[i]);
         handed[i] = momentum[i];
@@ -293,7 +315,7 @@ class Slow {
       move(s_.along, x_.along, 0, d[2]);
       x_.along_place += 0.5 * kT * d[2], x_.along_speed += d[2];
     }
-    kick(before, 0.5);
+    kick(before, half(kB - 1));
   }
   /// What the kicks alone have made.
   [[nodiscard]] const Moving& own() const { return own_; }
@@ -381,14 +403,17 @@ double apart(std::span<const double> a, std::span<const double> b) {
 
 // Claim: a pass is the string with a kick at every sample's edge, the slope of its energy there, and the
 // exact motion between: what it pulls and what the kicks have made are those of the reference, with a hammer
-// and without, whatever the bridge does. Method: Slow, above.
+// and without, whatever the bridge does. If its stretch is even, a sample in which the felt pushes has no
+// kicks; and if the block ends in one, kept() is what the reference says. Method: Slow, above; a felt that
+// pushes all along comes with a stretch in the books that is more than all others.
 TEST_CASE("loud string: a pass, with every sum written out", "[loud_string]") {
-  const bool struck = GENERATE(false, true);
+  const int push = GENERATE(0, 1, 2, 3, 4);
   for (const Which which : kStrings) {
-    CAPTURE(which.note, which.along, struck);
+    CAPTURE(which.note, which.along, push);
     Made s(which.note, which.along);
     const Moving from = swinging(s, 6);
-    const Around around(s, 7, struck);
+    Around around(7, kFelts[at(push)], hardest(which.note));
+    around.kept = push == 4 ? 100.0 : 0.0;
     Slow slow(s, from);
     slow.pass(around);
     std::array<std::vector<double>, kLoopAxes> pulls;
@@ -409,7 +434,7 @@ TEST_CASE("loud string: a pass, with every sum written out", "[loud_string]") {
     const double state_along = apart(own.along, along);
     std::printf(
         "[loud string] note %d%s%s: pulls %.0f N at the most, off by %.1e, %.1e, %.1e; motion %.1e, %.1e\n",
-        which.note, which.along ? "" : ", none along", struck ? ", struck" : "",
+        which.note, which.along ? "" : ", none along", push > 0 ? ", struck" : "",
         std::fabs(*std::max_element(pulls[0].begin(), pulls[0].end(),
                                     [](double a, double b) { return std::fabs(a) < std::fabs(b); })),
         off[0], off[1], off[2], state, state_along);
@@ -417,6 +442,81 @@ TEST_CASE("loud string: a pass, with every sum written out", "[loud_string]") {
     CHECK(state < 1e-9);
     CHECK(state_along < 1e-9);
     CHECK(std::fabs(s.loud.level() / s.loud.level(from.motion()) - 1.0) < 1e-14);
+    REQUIRE(s.loud.waiting() == (s.loud.along() == 0 && (push == 2 || push == 4)));
+    if (s.loud.waiting()) CHECK(std::fabs(s.loud.kept() / slow.kept - 1.0) < 1e-9);
+  }
+}
+
+// Claim: every partial across below 4.5 kHz takes part, and above that those which fill a row of eight
+// places, whose first is the end; but none from a quarter of the sample rate on. Likewise along: 8 kHz, and
+// rows of four. Method: the pitches of all strings' partials, by their stiffness and mass.
+TEST_CASE("loud string: which partials take part", "[loud_string]") {
+  int cut = 0, some_along = 0;
+  for (int note = bdsm::PianoSpec::kLowestNote; note <= 108; ++note) {
+    CAPTURE(note);
+    const Made s(note);
+    const auto look = [&](const PairBody& body, int count, double top_hz, int row) {
+      const auto hz = [&](int n) {
+        const auto& b = body.source();
+        return std::atan(b.half * std::sqrt(body.stiffness(n) / b.mass[at(n)])) * b.steps / (kPi * kT);
+      };
+      REQUIRE(count > 0);
+      CHECK(hz(count - 1) < 0.25 / kT);
+      CHECK(hz(count / row * row - (count >= row ? 1 : 0)) < top_hz);  // the first of the last row
+      if (count == body.partials()) return;
+      const bool full = (count + 1) % row == 0, too_high = hz(count) >= 0.25 / kT;
+      CHECK(hz(count) >= top_hz);
+      CHECK((full || too_high));
+      cut += !full;
+    };
+    look(s.across, s.loud.partials(), 4500.0, 8);
+    if (s.loud.along() > 0) look(s.along, s.loud.along(), 8000.0, 4), ++some_along;
+  }
+  std::printf("[loud string] %d rows end at a quarter of the sample rate; %d strings with partials along\n",
+              cut, some_along);
+  CHECK((cut > 10 && some_along > 20));
+}
+
+// Claim: a pass that runs away has found nothing, whatever has made it do so: a swing that no string would
+// live through, or a move that is no number. The next one knows nothing of that. Method: strings that swing
+// harder than any hammer makes them, whose pulls are still far below the limit; the same with 300 times the
+// swing; and with one move spoiled.
+TEST_CASE("loud string: a pass that runs away", "[loud_string]") {
+  for (const Which which : kStrings) {
+    CAPTURE(which.note, which.along);
+    Made s(which.note, which.along);
+    const Moving good = swinging(s, 12);
+    Moving wild = good;
+    for (double& x : wild.state) x *= 300.0;
+    const Around around(13, kFelts[2], hardest(which.note));
+    Around spoiled = around;
+    spoiled.moves[1][9] = std::nan("");
+    std::array<std::vector<double>, kLoopAxes> once, again, none;
+    for (std::size_t i = 0; i < once.size(); ++i) once[i].resize(kB), again[i].resize(kB), none[i].resize(kB);
+    Moving first(s), second(s);
+    s.loud.pass(good.motion(), around.block(once));
+    s.loud.give(first.state.data()), s.loud.give_along(first.along.data());
+    double most = 0.0;
+    for (const std::vector<double>& line : once)
+      for (const double pull : line) most = std::fmax(most, std::fabs(pull));
+    CHECK((most > 0.0 && most < 0.8 * LoudString::kMostStretch * s.source.stretch_n));
+
+    for (const bool hard : {true, false}) {
+      for (std::vector<double>& line : none) line.assign(kB, 1.0);
+      s.loud.pass(hard ? wild.motion() : good.motion(), (hard ? around : spoiled).block(none));
+      Moving made(s);
+      s.loud.give(made.state.data()), s.loud.give_along(made.along.data());
+      const auto nothing = [](const std::vector<double>& line) {
+        return std::all_of(line.begin(), line.end(), [](double x) { return x == 0.0; });
+      };
+      CHECK((nothing(none[0]) && nothing(none[1]) && nothing(none[2])));
+      CHECK((nothing(made.state) && nothing(made.along)));
+      CHECK(!s.loud.waiting());
+    }
+
+    s.loud.pass(good.motion(), around.block(again));
+    s.loud.give(second.state.data()), s.loud.give_along(second.along.data());
+    CHECK((once == again && first.state == second.state && first.along == second.along));
   }
 }
 
@@ -425,7 +525,7 @@ TEST_CASE("loud string: a pass, with every sum written out", "[loud_string]") {
 TEST_CASE("loud string: a string at rest", "[loud_string]") {
   Made s(28);
   Moving x = swinging(s, 8);
-  const Around around(s, 9, false);
+  const Around around(9);
   std::array<std::vector<double>, kLoopAxes> once, again;
   for (std::size_t i = 0; i < once.size(); ++i) once[i].resize(kB), again[i].resize(kB);
   s.loud.pass(x.motion(), around.block(once));
@@ -437,7 +537,7 @@ TEST_CASE("loud string: a string at rest", "[loud_string]") {
   straight.along = x.along, straight.along_place = x.along_place, straight.along_speed = x.along_speed;
   CHECK(s.loud.energy(straight.motion()) == 0.0);
   CHECK(s.loud.level(straight.motion()) == 0.0);
-  Around still(s, 9, false);
+  Around still(9);
   for (std::vector<double>& line : still.moves) std::fill(line.begin(), line.end(), 0.0);
   std::array<std::vector<double>, kLoopAxes> none;
   for (std::vector<double>& line : none) line.assign(kB, 1.0);
@@ -483,7 +583,7 @@ TEST_CASE("loud string: refusals, memory, and nothing allocates", "[loud_string]
   CHECK(none.partials() == s.loud.partials());
 
   const Moving x = swinging(s, 10);
-  const Around around(s, 11, true);
+  const Around around(11, kFelts[1], hardest(28));
   std::array<std::vector<double>, kLoopAxes> pulls;
   for (std::vector<double>& line : pulls) line.resize(kB);
   const LoudString::Block block = around.block(pulls);

@@ -11,9 +11,9 @@
 //            every thread. No function on the audio path allocates, locks or calls the system
 //            (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_loud_key.cpp (strings alone and together on a small board: the moves that a pass
-//            reckoned with against those that the bridge made; the books, block by block; a hammer; who is
-//            loud; refusals); static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the
-//            compiler has it.
+//            reckoned with against those that the bridge made; a hammer, and where in a block it strikes; the
+//            books, block by block, and their law; quick hard blows at the top; who is loud; refusals);
+//            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       loud_string.hpp (one string's stretch: read its overview first); loop_string.hpp, loop_key.hpp
 //            (the same strings without it, calm and struck); loop_strings.hpp (in which lists the parts of a
 //            key are done); ADR-0009 (4: what of all this is heard).
@@ -33,11 +33,12 @@
 //
 //   d0_i = a_i + sum_j L_ij * (r_j + s_j + z_j * a_j)        (* a sum over the lags, j the rows of the key)
 //
-// and what the string's own stretch does to its end is added within the pass, by the same L. Two things it
-// does not hear in time: how the pulls of other keys change against the last block, and what the stretches of
-// its key's other strings do in this one. Both are in the loop when the board closes it, so the bridge moves
-// rightly and the string takes these moves in the end. Only the kicks of 32 samples were reckoned without
-// them. For a string that sounds alone nothing is missing, and the pass knows the bridge's moves to rounding.
+// and what the string's own stretch does to its end is added within the pass, by the same L. Two things that
+// move the bridge it does not hear in time: how the pulls of other keys change against the last block, and
+// what the stretches of its key's other strings do in this one. Both are in the loop when the board closes
+// it, so the bridge moves rightly and the string takes these moves in the end. Only the kicks of 32 samples
+// were reckoned without them. For a string that sounds alone nothing is missing, and the pass knows the
+// bridge's moves to rounding.
 //
 // So a calm key's loud strings are done in the strings' first list, before the board closes its loop at all,
 // and what they find is simply more pull in r. The loop is closed once, as without them.
@@ -46,15 +47,17 @@
 // the key is asked, after the first closing. There the passes follow right behind (ask()): the moves are
 // those that LoopKey has just worked out, the felt's force is known for each sample, and what the stretches
 // pull is more dr. If the key is asked again, LoopKey gets to see only the dr that it has said itself, and
-// each pass takes the moves without what its own pulls of the last time have done to them.
+// each pass takes the moves without what its own pulls of the last time have done to them. The felt is the
+// third that hears nothing of a stretch in time. Long strings do not mind, and those whose stretch is even
+// get no kicks before it has let go (loud_string.hpp, "Under a hammer").
 //
 // Who is loud. A string under its hammer always goes through a pass. Afterwards it stays loud while its
 // stretch matters. The measure is LoudString::level(), the square of what the stretch adds to the pull inside
 // the string; as that comes and goes twice in a period, the largest of late counts, which fades by 3 % a
 // block. A string falls quiet when that is less than (kQuiet T0)^2 / 4, T0 its tension, or less than kShare
 // of the loudest string's in the whole piano, for then that one covers it. A quiet string is looked at now
-// and then, and becomes loud again above four times these limits: a string can be driven by its neighbours,
-// too.
+// and then, unless it sleeps or its damper rests on it, and becomes loud again above four times these limits:
+// a string can be driven by its neighbours, too.
 //
 // The ledger. A pass is exact for the motion that it knows. But what it did not hear in time costs energy, or
 // brings some, a little in every block, and nobody could promise that this does not add up. So every loud
@@ -63,13 +66,18 @@
 //
 //   may = have + T sum_m pull(m) (v(m) + d(m) / 2)                              (all directions of its rows)
 //
-// If it holds more, stretch included, the speeds of all its partials go down together until the books are
-// right (settle()). A string that is just about to swing back has hardly any speed. If that is not enough,
-// it owes the rest, stays loud and pays in the next blocks. If it holds less than it may, that is what its
-// damping has taken, and it may not have it back. While a hammer is near there is one ledger for the key: the
-// strings, their stretches, the hammer and the felts, and what the throws have brought and a caught hammer
-// has taken with it. A string that becomes loud pays at the end of its first block for what its stretch
-// holds, for that was not counted before; and one that falls quiet gives it up.
+// If it holds more, stretch included, the speeds of all its partials across go down together until the books
+// are right (settle()). A string that is just about to swing back has hardly any speed. If that is not
+// enough, it owes the rest, stays loud and pays in the next blocks. If it holds less than it may, its damping
+// has taken that, or the pass has lost it, and it may not have it back. While a hammer is near there is one
+// ledger for the key: the strings, their stretches, the hammer and the felts, and what the throws have
+// brought and a caught hammer has taken with it. A string that becomes loud pays at the end of its first
+// block for what its stretch holds, for that was not counted before; and one that falls quiet gives it up.
+//
+// A string whose kicks wait for the felt has a stretch that comes and goes and costs it nothing. But when the
+// kicks go on it can turn into motion, and by then it has to be paid for. So in the books stands what the
+// stretch held at the last kick, or the most that it has held since (LoudString::kept()), and the speeds pay
+// while it grows.
 //
 // Along itself. Up to B2 every string is a rod of its own that holds the bridge along the string
 // (resonators/string_along.hpp), and the uneven part of its stretch drives that rod's partials. There the
@@ -137,10 +145,9 @@ class LoudKey {
   // Plan time
   // ---------------------------------------------------------------------------------------------------------
 
-  /// Whether this key's strings can be loud: their source has the numbers of a stretch.
-  [[nodiscard]] static bool wanted(const LoopKeySource& key) noexcept {
-    return key.unisons > 0 && key.string[0].stretch_n > 0.0;
-  }
+  /// Whether this key's strings are to be stretched: the source of one of them at least has something else
+  /// than 0 for it. Whether that can be done is init()'s to say.
+  [[nodiscard]] static bool wanted(const LoopKeySource& key) noexcept;
   /// How many rods the key has along itself: as many as strings, or one, or none.
   [[nodiscard]] static int rods_of(const LoopKeySource& key) noexcept;
 
@@ -217,12 +224,32 @@ class LoudKey {
   [[nodiscard]] const double* pulls(int i, int axis) const noexcept BDSM_NONBLOCKING {
     return one_[at(i)].pulls[at(axis)].data();
   }
-  /// Between two blocks: what the stretches of all strings hold that are in a ledger [J].
+  /// Between two blocks: what the ledgers have for the stretches of the strings [J].
   [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING;
   /// What the ledgers have taken from the strings since clear() [J], and
   [[nodiscard]] double paid() const noexcept;
   /// how the stretch of string i is reckoned, to look at.
   [[nodiscard]] const LoudString& string(int i) const noexcept { return one_[at(i)].string; }
+
+  // ---------------------------------------------------------------------------------------------------------
+  // The ledger's law
+  // ---------------------------------------------------------------------------------------------------------
+
+  /// The partials' speeds of some strings: sum m v^2 / 2 [J], and the end's speed times sum M_n v_n [J].
+  struct Speeds {
+    double square = 0.0;  ///< the first,
+    double mixed = 0.0;   ///< and the second
+  };
+  /// What a ledger asks of the speeds.
+  struct Settled {
+    double keep = 1.0;  ///< they become so much of what they are;
+    double took = 0.0;  ///< that takes so much energy [J],
+    bool done = true;   ///< and the books are right then
+  };
+  /// What the energy loses if the speeds become 1 - `by` of what they are [J].
+  [[nodiscard]] static double lost(const Speeds& of, double by) noexcept BDSM_NONBLOCKING;
+  /// How the speeds have to change if there is `over` too much energy [J].
+  [[nodiscard]] static Settled settle(double over, const Speeds& of) noexcept BDSM_NONBLOCKING;
 
  private:
   static constexpr int kB = kLoopBlock;            ///< samples in a block
@@ -246,22 +273,13 @@ class LoudKey {
     double quiet = 0.0;                    ///< the level below which it falls quiet [N^2]
     double level = 0.0;                    ///< level()
     double have = 0.0;                     ///< its ledger: what it may hold [J]
+    double stretch = 0.0;                  ///< and under a hammer, what of it the stretch holds [J]
     double paid = 0.0;                     ///< what this has taken from it so far [J]
     double along_place = 0.0;              ///< its rod's end where the last pass began [m],
     double along_speed = 0.0;              ///< and its speed [m/s]
     bool booked = false;                   ///< `have` counts
     bool passed = false;                   ///< passed()
     std::array<Lines, kLoopAxes> pulls{};  ///< pulls()
-  };
-  /// What a ledger asks of the speeds.
-  struct Settled {
-    double keep = 1.0;  ///< they become so much of what they are
-    bool done = true;   ///< and the books are right then
-  };
-  /// The partials' speeds of some strings: sum m v^2 / 2 [J], and the end's speed times sum M_n v_n [J].
-  struct Speeds {
-    double square = 0.0;  ///< the first,
-    double mixed = 0.0;   ///< and the second
   };
 
   /// An index, as the containers want it.
@@ -301,15 +319,16 @@ class LoudKey {
   /// String x's own rod takes the block's moves and what the pass has found, and its motion comes into
   /// `along`. Nothing if it shares one.
   void take_rod(One& x, const double* d, AlongState& along) noexcept BDSM_NONBLOCKING;
-  /// What string x holds in the motion `state`, `along`, with its own rod [J]; the stretch only if `loud`.
-  [[nodiscard]] double holds(const One& x, const double* state, const double* along, double along_place,
-                             bool loud) const noexcept BDSM_NONBLOCKING;
+  /// What string x holds in the motion `state`, `along`, with its own rod but without its stretch [J],
+  [[nodiscard]] double holds(const One& x, const double* state, const double* along,
+                             double along_place) const noexcept BDSM_NONBLOCKING;
+  /// and what the stretch holds.
+  [[nodiscard]] static double stretch(const One& x, const double* state, const double* along,
+                                      double along_place) noexcept BDSM_NONBLOCKING;
   /// String x gets a ledger: it may hold what it holds without its stretch.
   void book(One& x) noexcept BDSM_NONBLOCKING;
   /// The speeds of its partials in `state`, added to `all`.
   static void add_speeds(const One& x, const double* state, Speeds& all) noexcept BDSM_NONBLOCKING;
-  /// How the speeds have to change if there is `over` too much energy.
-  [[nodiscard]] static Settled settle(double over, const Speeds& of) noexcept BDSM_NONBLOCKING;
   /// All speeds in string x's `state` become `keep` of what they are.
   static void slow(const One& x, double keep, double* state) noexcept BDSM_NONBLOCKING;
   /// The ends' places of string x now, or their speeds.

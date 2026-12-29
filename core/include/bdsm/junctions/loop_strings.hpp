@@ -7,9 +7,10 @@
 //            units that any threads may take.
 // INVARIANT: r, dr and all motions have the same bits whoever runs the units, in whatever order. On a
 //            board that solves exactly what it is told, and with everybody asked until nobody has
-//            anything new to say, strings and hammers are the engine's, solved with the board sample by
-//            sample, to rounding. A string's motion is written by one unit of a list alone. No function
-//            on the audio path allocates, locks or calls the system (BDSM_NONBLOCKING).
+//            anything new to say, strings that are not stretched and their hammers are the engine's,
+//            solved with the board sample by sample, to rounding. A string's motion is written by one
+//            unit of a list alone. No function on the audio path allocates, locks or calls the system
+//            (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_loop_strings.cpp (against strings and a small board solved sample by sample;
 //            shuffled units; which loop and who is asked; a pedal; clear; refusals), test_loop_key.cpp
 //            (the same with hammers); static: StringsInLoop below, and BDSM_NONBLOCKING by
@@ -103,7 +104,8 @@
 // at the end of every block, each in the unit of the string whose row it holds, and nobody asks them
 // anything. A rod is a LoopString without a damper. That has two directions and the rod but one, so both are
 // the same: they get the same moves, move alike and write the same pull. A row that has no rod says nothing,
-// r = 0 and z = 0, and gets no force.
+// r = 0 and z = 0, and gets no force. (While a key is struck whose strings can be stretched, its rows along
+// are asked all the same: not for the rods, but for what the stretches pull there.)
 //
 // The strings that are stretched. A string that swings far is stretched by its own swing, pulls harder by it,
 // and rings along itself (loud_string.hpp). If the keys' sources have the numbers for that, loud_key.hpp does
@@ -114,7 +116,8 @@
 //               make by itself, so give_free_moves() has to come before
 //   deviation   a struck key's strings are stretched as soon as it has been asked
 //   finish      a loud string takes in what its stretch has done to it, and its ledger is kept: that takes
-//               the board's forces, give_forces(). Of the quiet ones, one in kLooks is looked at
+//               the board's forces, give_forces(). Of the quiet ones that are awake and on which no damper
+//               rests, one in kLooks is looked at
 //
 // How loud each string is stands in a list of its own. The one thread between two lists finds there which
 // keys have loud strings, and how loud the loudest is, for that sets a floor for all others. A key whose

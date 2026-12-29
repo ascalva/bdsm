@@ -212,7 +212,8 @@ std::vector<Motion> struck(const Keys& keys, unsigned seed, double louder = 1.0)
 
 /// The stretch of a string by the overview of loud_string.hpp, every sum written out. What takes part is what
 /// takes part there: its end, its partials across below 4.5 kHz and, if it is a rod of its own, those along
-/// below 8 kHz, and above these as many more as fill a row of eight places across and one of four along.
+/// below 8 kHz, and above these as many more as fill a row of eight places across and one of four along; but
+/// none from a quarter of the sample rate on.
 struct Stretch {
   /// The string at a moment, up, across and along: its partials' places, and its end's.
   struct Shape {
@@ -232,16 +233,18 @@ struct Stretch {
   }
   /// The slope that a place of 1 m makes [1/m]: n pi / L, times a power of the factor by which a stepped
   /// partial goes too fast for its place. For each partial below top_hz, and for the next ones until a row of
-  /// `wide` is full, in which the first number is no partial's; for none if the first is not below it.
+  /// `wide` is full, in which the first number is no partial's, or until they come to a quarter of the sample
+  /// rate; for none if the first is not below top_hz.
   [[nodiscard]] std::vector<double> slopes(const PairBody& body, double top_hz, int wide,
                                            double power) const {
     std::vector<double> all;
     const auto& b = body.source();
     for (int n = 0; n < body.partials(); ++n) {
       const double x = std::atan(b.half * std::sqrt(body.stiffness(n) / b.mass[at(n)]));
-      const bool below = x * b.steps / (std::numbers::pi * kT) < top_hz, full = (n + 1) % wide == 0;
+      const double hz = x * b.steps / (std::numbers::pi * kT);
+      const bool below = hz < top_hz, full = (n + 1) % wide == 0;
       // A rod without a partial below its limit has one that does not hang on the string.
-      if ((!below && (full || n == 0)) || b.end[at(n)] == 0.0) break;
+      if (hz >= 0.25 / kT || (!below && (full || n == 0)) || b.end[at(n)] == 0.0) break;
       all.push_back(std::pow(std::tan(x) / x, power) * (n + 1) * std::numbers::pi / length);
     }
     return all;

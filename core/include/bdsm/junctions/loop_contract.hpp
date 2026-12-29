@@ -6,10 +6,11 @@
 //            and tested without the other, and whoever plays both (assemblies/full_piano.hpp) knows what
 //            may run on several threads.
 // INVARIANT: the strings are given exactly the moves that the board makes, the same numbers, bit for bit, and
-//            every string goes by its own law under them. The board is given exactly the forces that the
-//            strings exert under these moves, but for the echo that "After the last closing" names, which
-//            is 0 for every string that answers as the closed loop has it. All bits are the same whoever
-//            runs a unit, in whatever order, on however many threads.
+//            every string goes by its own law under them. (Only what a loud string's stretch does is
+//            reckoned under moves that are expected beforehand: loud_key.hpp.) The board is given exactly
+//            the forces that the strings exert under these moves, but for the echo that "After the last
+//            closing" names, which is 0 for every string that answers as the closed loop has it. All bits
+//            are the same whoever runs a unit, in whatever order, on however many threads.
 // ENFORCED:  static: BoardInLoop and StringsInLoop below, which each side asserts of itself; test: each
 //            side's own (its laws under made-up numbers of the other's) and the join's (the books of both).
 //            That a side reads the other's arrays only while they hold is a convention: "Whose is what".

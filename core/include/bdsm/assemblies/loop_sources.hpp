@@ -42,8 +42,10 @@
 // on the bridges tell the strings' ends apart in this direction.
 //
 // Their stretch. If the piano is to have it as well (`metal`), each string up to kMetalToNote is given the
-// numbers of its own stretch: how hard its steel resists it, E A - T0, its tension and its length. Whether a
-// string is then so loud that it matters is found while the piano plays (loud_key.hpp).
+// numbers of its own stretch: how hard its steel resists it, E A - T0, its tension and its length. In the
+// bass it makes the metal of the tone. At the top it makes a hard blow begin too sharp: C7 by 12 cents after
+// 15 ms and by 9 after 30, at 6 m/s. Whether a string is so loud that it matters is found while the piano
+// plays (loud_key.hpp).
 //
 // Plan time only. A piano's strings take some 10 MB here, which nobody needs once LoopStrings is built.
 //
