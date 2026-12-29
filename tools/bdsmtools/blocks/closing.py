@@ -81,10 +81,10 @@ Along the strings
 A table may have points for the motion along the strings (design.py), which the steel of all strings
 holds. There h * s is not 5 but 200, and the last digits of G alone put (h * s)^2 times as much into
 N: it asks for 3.5e-9 on the Steinway B, where the modes have 9e-10. So those points have a
-resistance of their own. That is a hundred times what the others meet, and one number for all of
-them would count the errors along the strings against the resistance across. But the measure of a
-point's force is free as long as its speed is measured the other way round. So along the strings it
-is chosen so that the least resistance there is what it is in the other directions.
+resistance of their own, some forty times what the others meet, and one number for all of them would
+count the errors along the strings against the resistance across. But the measure of a point's force
+is free as long as its speed is measured the other way round. So along the strings it is chosen so
+that the least resistance there is what it is in the other directions.
 """
 
 from __future__ import annotations

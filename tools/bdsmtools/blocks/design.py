@@ -85,7 +85,8 @@ carry this motion (`Spec.along`). They are few, for it is not a string's end tha
 but the top of the whole bridge, and what they miss is hardly heard: check.py asks how much. The
 third direction is put behind the two others, which stay as they are without it:
 
-- its points stand behind the others, and its rows read them only;
+- its points come after the others, and its rows read them only. On each bridge they stand closer
+  together at the low end, where the strings that push along themselves are (`Spec.along_widen`);
 - in each band these points move with the patterns that are there as far as those go, and what is
   left of their motion gets some ten patterns more, in which the other points stand still;
 - modes from `Spec.along_hz` on stand still in this direction (stepped.py, `still_along`);
@@ -93,8 +94,10 @@ third direction is put behind the two others, which stay as they are without it:
   only, because the few points miss some of the give of most of them;
 - each of its points has a small resistance of its own (`ALONG_RESISTANCE`). In this direction the
   strings hold the bridge some four hundred times as hard as across, and what the closed loop is off
-  by grows with the square of that; what the modes have there would pay for a quarter of it. The
-  points then conduct 1e-7 m/(N s) more, still a thousandth of what the board does at most.
+  by grows with the square of that; what the modes have there would pay for a quarter of it on the
+  Steinway B. By this resistance a point conducts at most 1.4e-8 m/(N s) more. On both grands that
+  is less than a hundredth of what the board conducts at the strings' ends, from 100 Hz up, and less
+  than a ten-thousandth from 1 kHz up.
 
 So the modes tie the third direction to the two others, and nothing else does; and as long as
 nothing pulls along the strings, a board that has it does what one without it does.
