@@ -192,6 +192,35 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The pool keeps all its threads when they are needed most (ADR-0003, 5.2's P6 note) — PR #165
+
+Two rules of the thread pool did harm as soon as a piano's work filled nearly all of the time. It showed first on the concert grand with the metal in the bass,
+which is not on `main` yet: twenty keys, struck at once again and again with the pedal halfway, whose work takes some 92 % of the time. Six threads can do that. The
+plug-in could not.
+
+**The workers rest one after the other.** A real-time worker that has not slept for a tenth of a second sits out one buffer, because macOS takes the class from a
+thread that never rests. All five had last slept in the same gap, so their rests fell due in the same buffer, and the audio thread played that one alone. Now a
+buffer has one rest to give. Whoever asks first gets it, and the others ask again in the next. After 150 ms a worker rests in any case.
+
+**A worker that is still at work is not late.** The audio thread leaves a buffer as soon as its own sound is there, and the others finish the rest behind it, often
+until after the next buffer has begun. The pool measured how long they took to come to that one from its beginning. So heavy work made them late, and the
+rule for late threads took one away just when all six were needed. With five this piece falls behind for good. Now the time counts from when a worker came out of
+its work. If it is in there until the buffer ends, it counts as at work and not as absent. A thread whose core the system has taken away counts as before.
+
+The plug-in as a host calls it, on a real-time thread: the 274, full soundboard with the metal, four microphones, buffers of 128 at 48 kHz, six threads of an M2 Pro,
+the twenty keys. Share of a buffer's time:
+
+| | median | 999 of 1,000 | the longest | late |
+| --- | --- | --- | --- | --- |
+| before, in six runs | 91 to 100 % | 165 to 229 | 198 to 287 | 18 to 50 % of all |
+| only the thread kept, all resting at once | 40, 40 | 166, 198 | 231, 239 | 54 and 80 of 4,275 |
+| both | 38, 37 | 91, 92 | 109, 109 | 2 and 3 of 7,125 |
+
+In every piece that leaves the workers a pause between two buffers nothing changes: nobody was ever due for a rest there, and nobody late.
+
+**Tests.** A pool of real threads in back-to-back blocks: no block gives two rests, every worker gets its own, and one that has waited too long takes it beside
+another. Workers held inside a job of either kind across two blocks: at work in the one, absent or late in the other, by the job's own stamps.
+
 ### The full piano's threads wait less for each other: a second row of lists (ADR-0021, section 6) — PR #165
 
 On the full soundboard six threads share a block of 32 samples in a dozen lists of small units, one list after the other. At the end of each list they all
@@ -215,7 +244,9 @@ goes, in buffers of 128, on six threads of an M2 Pro with nothing else to do. Th
 | the microphones' forces in blocks | 44.4 | 55.5 |
 | `-O3` | 43.9 | 54.8 |
 
-How it looks from a host's side, with real-time threads in time with the music, is not measured yet. It comes with the metal's times.
+From a host's side, with real-time threads in time with the music (buffers of 128, two runs of 20 s each, together with the pool's two mends above), a buffer of the
+dense piece takes 23 % of its time on the 211 in the middle and 37 at the longest, on the 274 29 and 44 to 46. Twenty keys with the pedal halfway take 24 to 25 and
+43 on the 211, 28 to 29 and 46 to 58 on the 274. Nothing came late. The entry below has the numbers of the day before.
 
 **Why the whole work.** A host sees how long its own thread is busy, and that is over in the middle of a block. If the others do not finish behind it, the next
 buffer comes late; so the whole of it is the number to go by. There is a trap in measuring it. The pool lets a worker sit out a buffer when it has not slept for
