@@ -380,11 +380,11 @@ class GrandPiano final : public Engine {
     rt::KeptMemory kept;                      ///< the piano's own object, in the keeper's hands; or nothing
   };
 
-  /// No piano yet, the parameters at their defaults, no executor. `spec_of` describes the piano that
-  /// prepare() builds; of its description the gains, the bound of its sleep and the number of threads are
+  /// No piano yet, the parameters at their defaults, no executor. `describe` gives the description of the
+  /// piano that prepare() builds, of which the gains, the bound of its sleep and the number of threads are
   /// set here (the overview).
-  explicit GrandPiano(SpecOf spec_of = &standard_piano) noexcept : Engine(piano::kParams) {
-    next_.spec_of = spec_of;
+  explicit GrandPiano(SpecOf describe = &standard_piano) noexcept : Engine(piano::kParams) {
+    next_.spec_of = describe;
   }
 
   // -- What the next prepare() builds -----------------------------------------------------------------------

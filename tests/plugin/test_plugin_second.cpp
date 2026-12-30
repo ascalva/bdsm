@@ -451,7 +451,7 @@ TEST_CASE("BDSM Piano's second piano: in the window", "[plugin][grand][second][w
              second = partial_pitches(GrandPiano::concert_piano(kRate));
   REQUIRE_FALSE(first == second);
   auto& box = child<juce::ComboBox>(w.editor, "Which piano it is");
-  const auto& spot = child<juce::ComboBox>(w.editor.strip(1), "A listed place");
+  auto& spot = child<juce::ComboBox>(w.editor.strip(1), "A listed place");
   const auto shows = [&w, &spot](PianoEditor& window, PianoModel model) {
     window.look();
     return window.view().piano().plan() == plan_of(model) && spot.getText() == "hammers" &&
