@@ -25,6 +25,8 @@
 //   root
 //   a struck key that is asked twice, or by nobody              "asked ahead or after a closing"
 //   a string that is loud for too long or too late              "who is loud"
+//   more passes than a block has room for; room that nobody     "no room for all"
+//   uses; the wrong strings in it
 //   a quiet string that plays as if it were loud, or as if    "quiet strings", "what a quiet string keeps"
 //   it had no stretch at all
 //   bits that depend on the threads; a rest that is none        "whoever runs the units", "clear"
@@ -856,6 +858,81 @@ TEST_CASE("loud key: who is loud", "[loop][loud_key]") {
   CHECK((quiet > 20 && quiet < 2000));
   CHECK(loop.strings.stretch(0).level(0) >=
         LoudKey::kLouder * LoudKey::kShare * 0.97 * loop.strings.stretch(1).level(0));
+}
+
+// Claim: the passes of all calm strings together take no more than kMostWork, but for a block or two after
+// one of them has come back. Of more strings than that has room for the loudest have passes, and as many as
+// fit in; the others lean, and nobody gets energy by going from one side to the other. When there is room
+// again they come back. Method: sixteen low strings, each a key by itself, as loud as one another but for
+// 10 dB; 400 blocks; then dampers fall on the loud ones.
+TEST_CASE("loud key: no room for all", "[loop][loud_key]") {
+  std::vector<Keys::Key> of;
+  for (int note = 22; note < 38; ++note) of.push_back({{note}, 2, 0, false, each, true});
+  const Keys keys(of);
+  std::vector<Motion> start = struck(keys, 60);
+  Loop loop(keys, true, 100.0);
+  for (int k = 0; k < loop.strings.keys(); ++k) loop.strings.set_damper(k, 0.0);
+  loop.start(start);
+  const double loudest = loop.strings.stretch(0).level(0);
+  const auto level = [&](int k) { return loop.strings.stretch(k).level(0); };
+  for (int k = 0; k < loop.strings.keys(); ++k) {
+    // The level goes with the fourth power of the motion, as long as nothing has moved along itself. Neither
+    // the first strings nor the last are the loudest.
+    const double want = loudest * std::pow(10.0, -((7 * k) % 16) / 15.0);
+    for (double& x : start[at(k)].state) x *= std::pow(want / level(k), 0.25);
+  }
+  loop.strings.clear();
+  loop.board.clear();
+  loop.run_all(DenseBoard::kFar);
+  loop.start(start);
+  const auto work = [&](bool all) {
+    double sum = 0.0;
+    for (int k = 0; k < loop.strings.keys(); ++k)
+      if (all || level(k) > 0.0) sum += loop.strings.stretch(k).string(0).work();
+    return sum;
+  };
+  REQUIRE(work(false) > 1.5 * LoopStrings::kMostWork);
+  REQUIRE(loop.strings.census().loud == loop.strings.strings());
+  double held = 0.0, most = 0.0, least = 1.0, rises = -1.0;
+  int above = 0;
+  bool sorted = true;
+  for (int b = 0; b < 400; ++b) {
+    loop.play();
+    loop.finish();
+    const double now = loop.energy();
+    if (b > 0) rises = std::fmax(rises, now / held - 1.0);
+    held = now;
+    if (b == 1)
+      for (int j = 0; j < loop.strings.keys(); ++j)
+        for (int k = 0; k < loop.strings.keys(); ++k)
+          sorted = sorted && !(level(j) > 0.0 && level(k) == 0.0 && (7 * j) % 16 > (7 * k) % 16 + 2);
+    if (b < 1) continue;
+    const double share = work(false) / LoopStrings::kMostWork;
+    most = std::fmax(most, share), least = std::fmin(least, share), above += share > 1.0;
+  }
+  CHECK(sorted);
+  CHECK((most < 1.2 && above < 20));
+  CHECK(least > 0.6);
+  CHECK(rises < 1e-12);
+  CHECK(loop.strings.census().loud + loop.strings.census().leaning == loop.strings.strings());
+
+  // Whoever has had passes is damped now, and the others follow.
+  std::vector<int> calm;
+  for (int k = 0; k < loop.strings.keys(); ++k)
+    level(k) > 0.0 ? loop.strings.set_damper(k, 1.0) : calm.push_back(k);
+  int blocks = 0;
+  const auto back = [&] {
+    return std::all_of(calm.begin(), calm.end(), [&](int k) { return level(k) > 0.0; });
+  };
+  for (; blocks < 3000 && !back(); ++blocks) loop.play(), loop.finish();
+  std::printf(
+      "[loud key] %d low strings would take %.2f of the room for passes: they take %.2f at the least, %.2f "
+      "at "
+      "the most, and more than there is in %d of 400 blocks; the %d without come back %d blocks after the "
+      "others are damped\n",
+      loop.strings.strings(), work(true) / LoopStrings::kMostWork, least, most, above,
+      static_cast<int>(calm.size()), blocks);
+  CHECK((!calm.empty() && back()));
 }
 
 // Claim: strings that a louder one drowns go without passes, but swing as if they were stretched all the
