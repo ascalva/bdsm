@@ -134,21 +134,22 @@ void Look::drawButtonBackground(juce::Graphics& g, juce::Button& button, const j
   g.drawRect(all, kThin);
 }
 
-/// As on a form: a box, and a cross in it.
+/// As on a form: a box, and a cross in it. All of it is pale where there is nothing to choose.
 void Look::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button, bool over, bool) {
   constexpr float kBox = 11.0F;
+  const float ink = button.isEnabled() ? 1.0F : 0.5F;
   const float middle = 0.5F * static_cast<float>(button.getHeight());
   const juce::Rectangle<float> box(1.0F, middle - 0.5F * kBox, kBox, kBox);
-  g.setColour(findColour(static_cast<int>(over ? Ink::line : Ink::mid)));
+  const Ink edge = over && button.isEnabled() ? Ink::line : Ink::mid;
+  g.setColour(findColour(static_cast<int>(edge)).withMultipliedAlpha(ink));
   g.drawRect(box, kThin);
   if (button.getToggleState()) {
-    g.setColour(button.findColour(juce::ToggleButton::tickColourId));
+    g.setColour(button.findColour(juce::ToggleButton::tickColourId).withMultipliedAlpha(ink));
     const juce::Rectangle<float> in = box.reduced(2.5F);
     g.drawLine(juce::Line<float>(in.getTopLeft(), in.getBottomRight()), 1.6F);
     g.drawLine(juce::Line<float>(in.getTopRight(), in.getBottomLeft()), 1.6F);
   }
-  g.setColour(button.findColour(juce::ToggleButton::textColourId)
-                  .withMultipliedAlpha(button.isEnabled() ? 1.0F : 0.5F));
+  g.setColour(button.findColour(juce::ToggleButton::textColourId).withMultipliedAlpha(ink));
   g.setFont(letters(kControl));
   g.drawText(button.getButtonText(), button.getLocalBounds().withTrimmedLeft(17),
              juce::Justification::centredLeft, false);
