@@ -192,6 +192,50 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The full piano's threads wait less for each other: a second row of lists (ADR-0021, section 6) — PR #165
+
+On the full soundboard six threads share a block of 32 samples in a dozen lists of small units, one list after the other. At the end of each list they all
+wait for whoever does its last unit.
+
+**Two rows instead of one, in a block's second half.** When the forces on the bridges are known, three things are left that need nothing of each other: the
+board's modes move on, the microphones and the case make the sound, and the strings work out how they will pull next. Until now they shared one row of lists.
+Now the board's modes have a row of their own, and the rest goes in a second one beside it. Each thread has one of the rows for its own and helps in the other
+while it finds nothing to do there. So at the end of a list there is mostly something to take up instead of waiting.
+
+**The microphones take a block's forces as they come** instead of turning them round sample by sample. That was one unit of 21 µs, for which a whole list had
+to wait; now it takes 8. **And the plug-in is compiled with `-O3`,** as the core's measurements always were, instead of `-O2`.
+
+What the whole of the piano's work takes, in % of the time that the music lasts: the plug-in's piano with four microphones plays T19's dense piece as fast as it
+goes, in buffers of 128, on six threads of an M2 Pro with nothing else to do. The least of six runs by turns; every bit of the sound is the same.
+
+| | the 211 | the 274 |
+| --- | --- | --- |
+| before | 46.9 | 59.1 |
+| two rows | 44.8 | 56.1 |
+| the microphones' forces in blocks | 44.4 | 55.5 |
+| `-O3` | 43.9 | 54.8 |
+
+How it looks from a host's side, with real-time threads in time with the music, is not measured yet. It comes with the metal's times.
+
+**Why the whole work.** A host sees how long its own thread is busy, and that is over in the middle of a block. If the others do not finish behind it, the next
+buffer comes late; so the whole of it is the number to go by. There is a trap in measuring it. The pool lets a worker sit out a buffer when it has not slept for
+a tenth of a second, because macOS takes the real-time class from a thread that never rests. In real playing they sleep between two buffers. A program that plays
+without a pause has all five sit out the same buffer, some ten times a second, and the audio thread plays that one alone: 6 to 9 points too much. The numbers
+above are without this rule.
+
+**Tried, and left out:** the longest unit at either end of a list (nothing); the strings beside the board's longest list, as they were, and only the rest in the
+second row (1 to 2 points worse); work that goes over into the next block (1 to 1.5 points better, but by rules that are much harder to follow); each unit always
+with the same cluster of cores (at most 1.8 points to be had, since most of them stay there already).
+
+**With the metal in the bass,** which is not in the plug-in yet, prototypes of the two rows took 71.1 % on the 211 and 89.2 % on the 274, and 75.9 and 94.4 %
+before. There is next to no waiting left in that: a block of the 274 keeps the six threads for 3,570 µs in all, and its units are 3,515 of them. The rest is
+work, and the way to the main memory: a block reads some 27 MB of tables, nearly all that the two caches of 16 MB can hold between them.
+
+**Tests.** A round of `rt::ListJob` with a second row: every unit once, in any order the threads may take, with threads that come late, leave or never come; and
+the whole piano with one to six threads against its serial form, bit by bit. The microphones wake in any block of a sample's tick, against the direct sum.
+Sixteen planted faults, each found: fourteen by the tests, two by ThreadSanitizer, which finds nothing in the code as it is. On this Mac 1,847 tests of the core
+(6 more leave themselves out: 5 need the tables of record, 1 a debug build), 136 of 136 of the plug-in, and 1,744 in Python.
+
 ### BDSM Piano has a second grand: 274 cm beside 211 (ADR-0021, section 9; ADR-0012, section 8) — PR #164
 
 A box at the top of the window, and the parameter `Piano` at the end of the host's list, choose which grand plays. The longer one has 243 strings instead of
