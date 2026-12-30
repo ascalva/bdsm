@@ -1,9 +1,10 @@
 // -- Tests / GrandMicrophones: a piano with microphones, against the same thing put together by hand --------
 // OBJECT:    engine/grand_microphones.hpp and mic_rig.hpp, through GrandPiano (use_microphones, set_mic_rig,
-//            the microphones' parameters): what the four microphones make of a performance; how their travel
-//            times count; the case at their places; the outputs that they have besides the mix; when they
-//            sleep; a microphone that is moved; another piano in the place of the one that they hear; which
-//            of their memory is kept in place; and what belongs to which soundboard.
+//            the microphones' parameters): where they stand on either grand; what the four microphones make
+//            of a performance; how their travel times count; the case at their places; the outputs that they
+//            have besides the mix; when they sleep; a microphone that is moved; another piano in the place of
+//            the one that they hear; which of their memory is kept in place; and what belongs to which
+//            soundboard.
 // INVARIANT: the sound that these cases compare with is made here (ByHand): the live piano without a
 //            facade, and the microphones and the desk by hand (grand_mics_fixture.hpp). The files are made
 //            up; nothing is read from the disk.
@@ -33,6 +34,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include "bdsm/assemblies/live_microphones.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/engine/grand_microphones.hpp"
 #include "bdsm/engine/grand_piano.hpp"
@@ -60,6 +62,8 @@
 namespace {
 
 using namespace bdsmtest::grand_mics;
+using bdsm::PianoModel;
+using bdsm::engine::plan_of;
 using bdsm::output::MicPlan;
 using bdsmtest::engine::cc;
 using bdsmtest::engine::note_off;
@@ -129,7 +133,7 @@ struct ByHand : MicsByHand {
 
 // Claim: the usual rig is ADR-0007's on the Steinway B's board: small omnis, two over the hammers looking
 // down, two in the audience looking at the middle of the board, to a centimeter; all on, the nearest heard
-// first.
+// first. On the concert grand it is the same over its hammers, beside its longer and wider board.
 TEST_CASE("grand microphones: the usual rig", "[grand_piano][mics]") {
   const MicRig rig = usual_rig();
   CHECK(rig.travel == MicTravel::nearest_first);
@@ -143,14 +147,24 @@ TEST_CASE("grand microphones: the usual rig", "[grand_piano][mics]") {
     const Vec3 to = rig.stand[m].at.place + rig.stand[m].at.aim;
     CHECK(bdsm::output::length(to - Vec3{0.7485, 0.6615, 0.0}) < 0.01);
   }
+
+  const MicRig larger = usual_rig(plan_of(PianoModel::grand_274));
+  CHECK((larger.stand[0].at.place == Vec3{0.02, 0.64, 0.28} &&
+         larger.stand[1].at.place == Vec3{0.02, 0.94, 0.28}));
+  CHECK((larger.stand[2].at.place == Vec3{0.70, 3.44, 0.80} &&
+         larger.stand[3].at.place == Vec3{1.10, 3.44, 0.80}));
+  for (const std::size_t m : {std::size_t{2}, std::size_t{3}}) {
+    const Vec3 to = larger.stand[m].at.place + larger.stand[m].at.aim;
+    CHECK(bdsm::output::length(to - Vec3{1.047, 0.7195, 0.0}) < 0.01);
+  }
 }
 
 // Claim: an instrument knows the measures of the piano that its microphones' files are of, and every listed
 // place of that piano may be taken: the one over the hammers is where they strike, the one at the open side a
 // quarter of a meter outside it, the audience's two meters from the rim. A board whose outline is a
 // millimeter off has the same places. Method: the small piano, once with a board that fills its rectangle and
-// once with a bent one; and the Steinway B by its numbers.
-TEST_CASE("grand microphones: the listed places of three pianos", "[grand_piano][mics]") {
+// once with a bent one; and the two grands by their numbers.
+TEST_CASE("grand microphones: the listed places of four pianos", "[grand_piano][mics]") {
   using bdsm::engine::kMicSpots;
   using bdsm::engine::MicSpot;
   using bdsm::engine::PianoPlan;
@@ -178,14 +192,50 @@ TEST_CASE("grand microphones: the listed places of three pianos", "[grand_piano]
   CHECK(std::abs(place_at(MicSpot::open_side, 0, plan).place.y - plan.side_m - 0.25) < 0.0051);
   CHECK(std::abs(place_at(MicSpot::audience, 0, plan).place.y - plan.wide_m - 2.0) < 0.0051);
 
-  // The Steinway B's outline as its file has it, against the rounded numbers of the usual rig.
-  constexpr PianoPlan kFile{1.49721542, 1.32320685, 0.02, 0.87147366};
-  for (int spot = 0; spot < kMicSpots; ++spot)
+  // The two grands' outlines as their files have them, against the rounded numbers of mic_rig.hpp.
+  constexpr std::array<PianoPlan, bdsm::kPianoModels> kFiles{
+      {{1.49721542, 1.32320685, 0.02, 0.87147366}, {2.09388472, 1.43852913, 0.02, 0.94412167}}};
+  for (std::size_t model = 0; model < kFiles.size(); ++model)
+    for (int spot = 0; spot < kMicSpots; ++spot)
+      for (const int side : {-1, 0, 1}) {
+        const auto one = place_at(static_cast<MicSpot>(spot), side, plan_of(static_cast<PianoModel>(model))),
+                   other = place_at(static_cast<MicSpot>(spot), side, kFiles[model]);
+        CAPTURE(model, spot, side);
+        CHECK((one.place == other.place && one.aim == other.aim));
+      }
+}
+
+// Claim: when a player takes the other piano, a microphone at a listed place goes to the same place there and
+// looks the way the list has it there. If a hand has turned it, it keeps its aim; if a hand has put it
+// elsewhere, it stays. Whatever else has been set comes along as it was, and the way back ends where it
+// began. Method: every listed place of the smaller grand in turn, as it is, turned, and a centimeter off, the
+// fourth microphone in the audience as always; there and back.
+TEST_CASE("grand microphones: moved to another piano", "[grand_piano][mics]") {
+  using bdsm::engine::MicSpot;
+  using bdsm::engine::moved;
+  using bdsm::engine::place_at;
+  const bdsm::engine::PianoPlan &smaller = plan_of(PianoModel::grand_211),
+                                &larger = plan_of(PianoModel::grand_274);
+  CHECK(moved(usual_rig(), smaller, larger) == usual_rig(larger));
+  for (int k = 0; k < bdsm::engine::kMicSpots; ++k)
     for (const int side : {-1, 0, 1}) {
-      const auto one = place_at(static_cast<MicSpot>(spot), side),
-                 other = place_at(static_cast<MicSpot>(spot), side, kFile);
-      CAPTURE(spot, side);
-      CHECK((one.place == other.place && one.aim == other.aim));
+      CAPTURE(k, side);
+      const auto spot = static_cast<MicSpot>(k);
+      const auto here = place_at(spot, side, smaller), there = place_at(spot, side, larger);
+      MicRig rig = usual_rig();
+      rig.travel = MicTravel::real;
+      rig.stand[0].at.place = rig.stand[1].at.place = rig.stand[2].at.place = here.place;
+      rig.stand[0].at.aim = rig.stand[2].at.aim = here.aim;
+      rig.stand[1].at.aim = {0.6, 0.1, -0.8};
+      rig.stand[1].on = false, rig.stand[1].flipped = true, rig.stand[1].to[2] = true;
+      rig.stand[2].at.place.x += 0.01;
+      MicRig want = rig;
+      want.stand[0].at.place = want.stand[1].at.place = there.place, want.stand[0].at.aim = there.aim;
+      want.stand[3] = usual_rig(larger).stand[3];
+      const MicRig now = moved(rig, smaller, larger);
+      CHECK(now == want);
+      CHECK(moved(now, larger, smaller) == rig);
+      CHECK(moved(rig, smaller, smaller) == rig);
     }
 }
 
@@ -662,6 +712,25 @@ TEST_CASE("grand microphones: a render has the rig from its first sample on", "[
   REQUIRE(grand->prepare(kFs, 128) == Status::ok);
   REQUIRE(grand->microphones()->settle() == Status::ok);
   check_same(render(*grand), ref);
+}
+
+// Claim: the parameter that says which piano it is stands behind the microphones' in the table and is none of
+// theirs. Method: the performance before it was ever set, and with each of its values and every microphone's
+// level given anew behind it: taken for a fifth microphone's level it would write over the switches that say
+// which ones are in the mix, and that is heard when the next change comes.
+TEST_CASE("grand microphones: the parameter behind theirs", "[grand_piano][mics]") {
+  const std::unique_ptr<GrandPiano> grand = with_microphones();
+  const Stereo usual = render(*grand);
+  for (const float which : {1.0F, 0.0F}) {
+    CAPTURE(which);
+    grand->reset();
+    REQUIRE(grand->set_param(pp::piano, which));
+    for (int m = 0; m < kMics; ++m) {
+      const int level = pp::mic_a1_level_db + m * pp::mic_entries;
+      REQUIRE(grand->set_param(level, bdsm::engine::piano::kParams[at(level)].def));
+    }
+    check_same(render(*grand), usual);
+  }
 }
 
 // ===========================================================================================================

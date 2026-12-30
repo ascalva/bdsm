@@ -135,7 +135,7 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
       {pp::segment_resistance_kg_s, "segment_resistance_kg_s", 0, K::continuous, 0, 0, 0, 0, 0},
   }};
   // What came later, behind them.
-  const std::array<Pin, 17> later{{
+  const std::array<Pin, 18> later{{
       {pp::soundboard, "soundboard", 2, K::choice, 0.0F, 2.0F, 0.0F, 0.0F, 0.0F},
       {pp::mic_a1_level_db, "mic_a1_level_db", 3, K::continuous, -60.0F, 24.0F, 0.0F, 0.1F, 0.0F},
       {pp::mic_a1_pan, "mic_a1_pan", 3, K::continuous, -1.0F, 1.0F, -1.0F, 0.0F, 0.0F},
@@ -153,6 +153,7 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
       {pp::mic_b2_pan, "mic_b2_pan", 3, K::continuous, -1.0F, 1.0F, 1.0F, 0.0F, 0.0F},
       {pp::mic_b2_trim_ms, "mic_b2_trim_ms", 3, K::continuous, -10.0F, 10.0F, 0.0F, 0.01F, 0.0F},
       {pp::mic_b2_mute, "mic_b2_mute", 3, K::toggle, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
+      {pp::piano, "piano", 4, K::choice, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F},
   }};
   const auto& table = bdsm::engine::piano::kParams;
   REQUIRE(table.size() == exposed.size() + reserved.size() + later.size());
@@ -169,7 +170,7 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
     CHECK(p.def == want.def);
     CHECK(p.step == want.step);
     CHECK(p.skew_centre == want.skew_centre);
-    CHECK(p.plan_time == (want.index == pp::soundboard));
+    CHECK(p.plan_time == (want.index == pp::soundboard || want.index == pp::piano));
     CHECK(bdsm::engine::exposed(p));
     CHECK(bdsm::engine::sanitize(p, p.def) == p.def);
     CHECK(bdsm::engine::sanitize(p, p.min) == p.min);
@@ -196,6 +197,9 @@ TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
   CHECK(table[pp::soundboard].choices[0] == "Simplified");
   CHECK(table[pp::soundboard].choices[1] == "Live");
   CHECK(table[pp::soundboard].choices[2] == "Full, live");
+  REQUIRE(table[pp::piano].choices.size() == 2);
+  CHECK(table[pp::piano].choices[0] == "Grand, 211 cm");
+  CHECK(table[pp::piano].choices[1] == "Grand, 274 cm");
   STATIC_REQUIRE(bdsm::engine::valid_table(bdsm::engine::piano::kParams));
 }
 
