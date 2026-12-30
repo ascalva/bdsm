@@ -113,7 +113,10 @@
 //
 // The window (piano_editor.hpp) has two looks, and the project keeps which one it has, beside "params":
 //
-//   "window": {"look": "blueprint"}       or "paper"; anything else, or nothing, means the blueprint
+//   "window": {"look": "black"}       or "white"; anything else, or nothing, means the black one
+//
+// Projects from before the end of 2026 may have "blueprint" or "paper" there, after the two looks that the
+// window had then: the first one opens in the black look and the second one in the white one.
 
 #include <array>
 #include <atomic>
@@ -323,7 +326,7 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   bool mics_wait_ = false;         ///< the engine doesn't know of them yet
   std::string plays_;              ///< what_plays()
   std::string advice_;             ///< advice()
-  std::atomic<Style> style_{Style::blueprint};                                  ///< set_style()'s
+  std::atomic<Style> style_{Style::black};                                      ///< set_style()'s
   std::array<std::optional<output::MicHeard>, engine::MicRig::kMics> heard_{};  ///< between prepares
   PartialWatch partials_;  ///< between the audio thread and a window
 

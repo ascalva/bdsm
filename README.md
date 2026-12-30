@@ -75,23 +75,29 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   Where something is missing the next smaller board plays, and above 48 kHz the simplified one,
   but for renders. The window says what plays and why, and so does the log. Changing the board ends
   the notes and takes one to three seconds.
+- The window has six parts: the strings, the hammers, the dampers, the soundboard, the microphones
+  and the tuning. Each is a figure that the piano's own numbers draw, thirty times a second, and that
+  a hand can take hold of: touch a string and it sounds, turn the piano, drag a note of the tuning
+  round its circle. Beside it stand the controls of that part, and below it a value of the part for
+  each of the 88 keys, over a keyboard for the mouse and the computer's letters. A double click on a
+  number lets you type one, and the half circle at the right turns white on black into black on white.
 - On the computed boards four microphones hear the piano, in two pairs: one over the hammers and one in
-  the audience, in a new project. The plugin's window shows the piano from the audience and from
-  above. Take a microphone with the mouse and it moves, take the knob of its arrow and it turns, and
-  the sound follows while notes ring. Each has one of nine kinds, one of six listed places if you
-  like, and a strip with level, pan, trim, mute, solo and polarity. Level, pan, trim and mute are
-  parameters that a host can automate; the rest is saved with the project.
+  the audience, in a new project. In the window's part *microphones* take one with the mouse and it
+  moves, with the shift key up and down, and the sound follows while notes ring. Each has one of nine
+  kinds, one of six listed places if you like, two angles, level, pan, delay, mute, solo and polarity,
+  and any of five stereo outputs. Level, pan, delay and mute are parameters that a host can automate;
+  the rest is saved with the project.
   They need two files made for the same board, 1.0 GB together for the smaller grand and 1.8 GB for
   the other, which `tools/bdsmtools/mics` computes and the repository doesn't hold: `<name>-microphones.bdsmt` and
   `<name>-microphones-open.bdsmt`. The plugin looks for them in its own bundle, in
   `Contents/Resources/Microphones`, and then in the folder `Microphones` beside its settings file
   (below); `BDSM_PIANO_MIC_FILES` may name another. Without them the live board is heard by two
   microphones of its own that stand still, and the window says what is missing.
-- The strings can be tuned while the piano plays, in the window's column `TUNING`: the pitch of A4,
-  one of eight temperaments on any key, how far the octaves are stretched, and a scale and a map of
-  the keys from Scala's `.scl` and `.kbm` files. The old piano plays on while another one is built,
-  half a second on the simplified board and one or two on the others; then what rings fades out
-  in 30 ms.
+- The strings can be tuned while the piano plays, in the window's part *tuning*: the pitch of A4,
+  one of eight temperaments on any key, how far the octaves are stretched, a note moved by hand, and a
+  scale and a map of the keys from Scala's `.scl` and `.kbm` files. The old piano plays on while
+  another one is built, half a second on the simplified board and one or two on the others; then what
+  rings fades out in 30 ms.
   The project keeps the tuning, the files' texts included. A scale that lies more than 300 cents
   from what the strings are made for is refused, unless you tell them to follow all the same.
 - The bundles stay in `build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/`

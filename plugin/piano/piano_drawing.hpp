@@ -2,31 +2,25 @@
 // -- Plugin / PianoDrawing: what there is to draw of a piano ------------------------------------------------
 // OBJECT:    PianoDrawing, one piano as a drawing shows it: its board's edge, its ribs, its bridges and a
 //            line for each key's strings, as points in whole millimeters, and a few measures of its parts;
-//            the drawings that are built in; and drawing_of(), which finds the one of the board that is
-//            heard.
+//            the drawings that are built in; and drawing_of(), a piano's.
 // INVARIANT: every point and every measure is the piano's own, from the file of numbers that its sound is
-//            computed from; a board that has no drawing gets none, never another piano's.
-// ENFORCED:  test: test_plugin_window.cpp ("... the drawing of a board") and tests/python/
-//            test_piano_drawing.py (the points against the file of numbers).
+//            computed from.
+// ENFORCED:  test: test_plugin_figures.cpp ("the pianos' shapes": the edge against the board that the
+//            microphones hear) and tests/python/test_piano_drawing.py (the points against the file of
+//            numbers).
 // SEE:       tools/bdsmtools/body/drawing.py (who writes a drawing, and the one thing that it adds to the
-//            numbers); piano_lines.hpp (who draws it); mic_rig.hpp (the frame).
+//            numbers); grand_shape.hpp (what the window's figures make of it); mic_rig.hpp (the frame).
 //
 // Why a drawing is built in. The two files that make a computed board sound hold matrices: how the board
 // moves, and what of it a microphone hears. Neither says where a bridge runs or how a string lies. So the
 // lines come from the file of numbers in which the piano is designed, by a program that writes them down as
-// C++, some 600 points for each piano.
-//
-// Which drawing belongs to a board. The microphones' file does have the board's outline, with as few corners
-// as describe it closely. A drawing belongs to it if each of the two lines runs along the other, 20 mm apart
-// at most. That is more than the corners that were left out make, and far less than the difference between a
-// grand of 2.11 m and one of 2.74 m.
-//
-// Not here: the lines' place on the screen (piano_lines.hpp).
+// C++, some 600 points for each piano. The ribs, the bridges and the thicknesses are in it for a window that
+// shows them; today's shows the edge and the strings.
 
 #include <span>
 #include <string_view>
 
-#include <juce_graphics/juce_graphics.h>
+#include "bdsm/assemblies/piano_model.hpp"
 
 namespace bdsm::plugin::piano {
 
@@ -75,8 +69,7 @@ extern const PianoDrawing kGrand211Drawing;
 /// And the concert grand of 2.74 m (drawing_grand_274.cpp).
 extern const PianoDrawing kGrand274Drawing;
 
-/// The drawing of the board with this outline, whose corners stand one after the other [m]; null if none of
-/// those that are built in belongs to it. The message thread.
-[[nodiscard]] const PianoDrawing* drawing_of(std::span<const juce::Point<double>> outline);
+/// This piano's.
+[[nodiscard]] const PianoDrawing& drawing_of(PianoModel model) noexcept;
 
 }  // namespace bdsm::plugin::piano
