@@ -5,7 +5,7 @@
 //            (loop_strings.hpp), the board, the knocks on the case (case_ahead.hpp), and ears that hear
 //            what the strings do to the bridges. A block of 32 samples is a chain of lists of units that
 //            any threads may work through together (rt/list_job.hpp), with a little for one thread
-//            between two lists.
+//            between two lists. Its second half goes in two such rows, side by side.
 // INVARIANT: the same music gives the same bits, whoever runs the units, in whatever order. The strings
 //            get exactly the moves that the board makes, and the board gets the forces that the strings
 //            exert, as the contract has it: but for the echo of a block's own moves that a felt throws
@@ -30,7 +30,7 @@
 // A block
 // -------
 // "One" is what one thread does between two lists; the others are lists, and all threads share their
-// units.
+// units. In the end there are two rows of lists, `after` and `beside`, and neither waits for the other.
 //
 //   one       the player's events of these 32 samples: hammers thrown, dampers, pedals. The strings
 //             choose which of the board's two loops suits them
@@ -41,11 +41,16 @@
 //   one       d and e stand. The ears get the forces, the case hears of the hammers that were caught, and
 //             the strings of what is known of the next block: dampers that will press otherwise, a pedal
 //             on its way
-//   after     the board's modes take the forces and say how the rows would move next; the strings take
-//             the moves and say how they will pull next; the case makes its sound, the ears theirs
+//   after     the board's modes take the forces and say how the rows would move next
+//   beside    the case makes its sound, the ears theirs; then the strings take the moves and say how they
+//             will pull next
 //
-// The last part needs nothing of the next block's events. So it may still run when this block's sound has
-// long been handed over, and it is the greater half of the work.
+// The last two need nothing of the next block's events. So they may still run when this block's sound has
+// long been handed over, and they are the greater half of the work. They can go side by side because all that
+// they read of each other stands by then: d and e, which the board has written in the closing and does not
+// touch again before the next one (loop_contract.hpp, "Whose is what"). In a single row every thread would
+// wait at the end of each of the board's six lists; so it has something else to do there (rt/list_job.hpp,
+// "Two rows").
 //
 // Three ways through the closing. Which one a block takes depends on how many rows have to be asked:
 //
@@ -66,9 +71,10 @@
 // -----------
 // The ears are whatever turns the forces on the bridges into sound: the microphones' filters
 // (output/mic_filters.hpp) in the plug-in, two plain sums in a test. They get the forces of a block as
-// soon as these stand, and may do their work in steps, each beside one of the lists of `after`: so they
-// cost time but make nobody wait. When their last step is over, and the case has made its samples, the
-// block can be heard. That is what NextList::result says.
+// soon as these stand, and may do their work in steps: the first lists of the row `beside`, the first of
+// all together with the case. So they cost time but make nobody wait. When their last step is over, and the
+// case has made its samples, the block can be heard. That is what NextList::result says, and it is why they
+// come before the strings.
 //
 // How late is the sound? A block is played when all its events are known, that is, when its last sample
 // has been. Whoever asks for a buffer that ends in the middle of a block therefore cannot have the forces
@@ -106,8 +112,9 @@
 // -------
 //   the preparing thread   init(), and nobody plays
 //   the audio thread       between two blocks: control(), clear(), reset(), set_rounds()
-//   any threads            unit(), as many at a time as there are units in the open list
-//   one of them            begin() and next(), when no unit is running
+//   any threads            unit() and unit_beside(), as many at a time as there are units in the open lists
+//   one of them            begin(), when no unit is running; next(), when none of the first row's is, and
+//                          next_beside(), when none of the second's is
 //
 // rt::ListJob does exactly that, and full_player.hpp puts the two together for a host. play() does a
 // block on the calling thread alone. begin() takes the block's messages all at once. Its pieces open(),
@@ -127,6 +134,7 @@
 #include <memory>
 #include <new>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "bdsm/assemblies/board_standin.hpp"
@@ -162,7 +170,7 @@ namespace bdsm {
 ///   steps()              one thread, after it: in how many lists the ears want to work, one after the
 ///                        other
 ///   open(n)              one thread: step n begins, and everything before it is done. Returns how many
-///                        units it has, 0 or more
+///                        units it has, 0 or more. The board and the case may be at work meanwhile
 ///   run(n, u)            any thread: unit u of step n. It shares nothing with the other units of its
 ///                        step, nor with anything that the piano does meanwhile
 ///   clear()              one thread, between two blocks: nothing that was heard before sounds any more,
@@ -302,16 +310,25 @@ class FullPiano {
   /// The rest of the block brings nothing either.
   rt::NextList go() noexcept BDSM_NONBLOCKING;
   /// One thread, when all units of the open list are done: what comes behind it, and the next list. 0
-  /// units: the block is over. NextList::result: the block can be heard (with the end of a block it can
-  /// in any case).
+  /// units: this row is over. NextList::beside, once in every block: the second row begins, with a list of
+  /// so many units. The block is over when both rows are.
   rt::NextList next() noexcept BDSM_NONBLOCKING;
   /// Any thread: unit `unit` of the open list.
   void unit(int unit) noexcept BDSM_NONBLOCKING;
+  /// The same for the second row, whatever the first one does meanwhile: one thread, when all units of its
+  /// open list are done. NextList::result: the block can be heard. 0 units: this row is over.
+  rt::NextList next_beside() noexcept BDSM_NONBLOCKING;
+  /// Any thread: unit `unit` of the second row's open list.
+  void unit_beside(int unit) noexcept BDSM_NONBLOCKING;
   /// The whole block on this thread.
   void play(const TimedMidi* messages, int count) noexcept BDSM_NONBLOCKING {
     const DenormalGuard small_numbers;  // near zero is zero, as in every job (rt/denormal.hpp)
-    for (rt::NextList list = begin(messages, count); list.units > 0; list = next())
+    for (rt::NextList list = begin(messages, count);; list = next()) {
       for (int u = 0; u < list.units; ++u) unit(u);
+      for (int units = list.beside; units > 0; units = next_beside().units)
+        for (int u = 0; u < units; ++u) unit_beside(u);
+      if (list.units == 0) return;
+    }
   }
 
   // =========================================================================================================
@@ -385,9 +402,9 @@ class FullPiano {
     asking,   ///< their strings go through the block under those moves
     again,    ///< and once more, if the plan has several looks: the moves with what they have said
     finish,   ///< the loop is closed for good, for all rows
-    after     ///< what the next block needs, and the sound of this one
+    after     ///< the board makes what the next block needs of it; the second row has the rest
   };
-  /// What stands in the open list, in the order of its units: the dearest first, so that nobody begins
+  /// What stands in an open list, in the order of its units: the dearest first, so that nobody begins
   /// with it when the others are done.
   struct List {
     int knocks = 0;                      ///< the case: 1 or 0,
@@ -417,16 +434,6 @@ class FullPiano {
 
   /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
-  /// Which of the steps of the board's kFar is its kLong; as many as there are if it is none of them.
-  static constexpr int long_at() noexcept {
-    int i = 0;
-    for (const Step step : Board::kFar) {
-      if (step == Board::kLong) return i;
-      ++i;
-    }
-    return i;
-  }
-  static_assert(at(long_at()) < std::size(Board::kFar));  // the contract: the strings and the case go with it
 
   // -- Plan time ------------------------------------------------------------------------------------
 
@@ -465,7 +472,7 @@ class FullPiano {
 
   /// The first list of a block whose events are all known.
   rt::NextList first_list() noexcept BDSM_NONBLOCKING;
-  /// The next list that has any units, and all that one thread has to do on the way there.
+  /// The first row's next list that has any units, and all that one thread has to do on the way there.
   rt::NextList go_on() noexcept BDSM_NONBLOCKING;
   /// Opens the next list of the stage; false if it has no more.
   bool open_list() noexcept BDSM_NONBLOCKING;
@@ -474,8 +481,6 @@ class FullPiano {
   bool open_step(const Steps& steps, int i) noexcept BDSM_NONBLOCKING;
   /// The one list of a phase of the strings.
   bool open_phase(LoopPhase phase, int i) noexcept BDSM_NONBLOCKING;
-  /// List `i` of the stage `after`.
-  bool open_after(int i) noexcept BDSM_NONBLOCKING;
   /// Behind the last list of a stage: what one thread does there, and on to the next stage.
   void leave() noexcept BDSM_NONBLOCKING;
   /// The first list of a stage comes next.
@@ -487,9 +492,11 @@ class FullPiano {
   void enter_heads() noexcept BDSM_NONBLOCKING;
   /// The moves and forces of the block stand.
   void closed() noexcept BDSM_NONBLOCKING;
-  /// The ears get the forces of the block under way, or nullptr.
+  /// The ears get the forces of the block under way, or nullptr. With that the second row can begin.
   void let_hear(const double* forces) noexcept BDSM_NONBLOCKING;
 
+  /// Unit `unit` of a list, whichever row has it.
+  void run(const List& list, int unit) noexcept BDSM_NONBLOCKING;
   /// Unit `unit` of the strings that are asked: they go through the block under the moves that they were
   /// given, and what they pull beyond all that the board was told is put down for it.
   void ask_unit(int unit) noexcept BDSM_NONBLOCKING;
@@ -514,16 +521,21 @@ class FullPiano {
   int list_number_ = 0;        ///< how many lists of the stage have been opened,
   List list_;                  ///< and the last of them
   std::int64_t start_ = 0;     ///< the block's first sample, from open() or begin() on
-  int ear_steps_ = 0;          ///< in how many lists the ears work,
-  int heard_after_ = 0;      ///< and how many lists of `after` have to be over before the block can be heard
-  int asked_rows_ = 0;       ///< how many rows are asked in this block,
-  int look_ = 0;             ///< and how often they have been
-  std::span<double> known_;  ///< [place in the list of asked rows][32]: dr as the board has it
-  std::span<double> more_;   ///< the same places: what is new in it
+  int ear_steps_ = 0;          ///< in how many lists the ears work
+  int beside_ = 0;             ///< units of the second row's first list, until it has been opened
+  int asked_rows_ = 0;         ///< how many rows are asked in this block,
+  int look_ = 0;               ///< and how often they have been
+  std::span<double> known_;    ///< [place in the list of asked rows][32]: dr as the board has it
+  std::span<double> more_;     ///< the same places: what is new in it
+
+  // -- Its second row, on a granule of its own: the first one's steps write beside it ---------------
+  alignas(rt::kSharingGranule) int aside_lists_ = 0;  ///< how many lists it has, the empty ones among them,
+  int aside_number_ = 0;                              ///< how many of them have been opened,
+  List aside_;                                        ///< and the last of these
 
   // -- From block to block --------------------------------------------------------------------------
-  LoopRounds rounds_;          ///< set_rounds()
-  bool asleep_ = false;        ///< asleep()
+  alignas(rt::kSharingGranule) LoopRounds rounds_;  ///< set_rounds()
+  bool asleep_ = false;                             ///< asleep()
   bool silent_ = false;        ///< a look() has found that it could sleep, and no hammer was thrown since
   double held_j_ = 0.0;        ///< what strings and board held then, at the most [J]
   double linger_looks_ = 0.0;  ///< so many looks more it stays awake then: linger_for()
@@ -831,15 +843,33 @@ rt::NextList FullPiano<Board, Ears>::next() noexcept BDSM_NONBLOCKING {
 /// Declared in the class. Some lists have nothing in them: they are passed over.
 template <BoardInLoop Board, EarsInLoop Ears>
 rt::NextList FullPiano<Board, Ears>::go_on() noexcept BDSM_NONBLOCKING {
-  bool heard = false;
-  while (stage_ != Stage::over) {
+  int units = 0;
+  while (units == 0 && stage_ != Stage::over) {
     // Here the last list that was opened is over.
-    heard = heard || (stage_ == Stage::after && list_number_ >= heard_after_);
-    if (!open_list()) {
+    if (open_list())
+      units = list_.units();
+    else
       leave();
-    } else if (list_.units() > 0) {
-      return {.units = list_.units(), .result = heard};
+  }
+  return {.units = units, .beside = std::exchange(beside_, 0)};
+}
+
+/// Declared in the class. The ears' steps, and the case with the first of them; then, but in a sleeping
+/// piano, the strings. When they begin the block can be heard, and also if there is nothing for them to do.
+template <BoardInLoop Board, EarsInLoop Ears>
+rt::NextList FullPiano<Board, Ears>::next_beside() noexcept BDSM_NONBLOCKING {
+  while (aside_number_ < aside_lists_) {
+    const int i = aside_number_++;
+    const bool last = aside_number_ == aside_lists_;  // the strings'
+    aside_ = List{};
+    if (last && !asleep_) {
+      aside_.phase = LoopPhase::finish;
+      aside_.said = strings_.begin(LoopPhase::finish);
+    } else if (!last) {
+      aside_.knocks = i == 0 ? 1 : 0;
+      if (i < ear_steps_) aside_.heard = ears_->open(aside_.ear = i);
     }
+    if (aside_.units() > 0) return {.units = aside_.units(), .result = last};
   }
   return {.units = 0, .result = true};
 }
@@ -869,7 +899,7 @@ bool FullPiano<Board, Ears>::open_list() noexcept BDSM_NONBLOCKING {
     case Stage::finish:
       return open_step(Board::kFinish, i);
     case Stage::after:
-      return open_after(i);
+      return !asleep_ && open_step(Board::kFar, i);
   }
   return false;
 }
@@ -891,20 +921,6 @@ bool FullPiano<Board, Ears>::open_phase(LoopPhase phase, int i) noexcept BDSM_NO
   list_.phase = phase;
   list_.said = strings_.begin(phase);
   return true;
-}
-
-/// Declared in the class. The strings and the case go with the board's longest list: a third of the
-/// block's work, in which nobody waits for anybody. While strings and board sleep there are only the case
-/// and the ears.
-template <BoardInLoop Board, EarsInLoop Ears>
-bool FullPiano<Board, Ears>::open_after(int i) noexcept BDSM_NONBLOCKING {
-  const bool board = !asleep_ && open_step(Board::kFar, i);
-  const bool with_strings = board && list_.step == Board::kLong;
-  if (with_strings) (void)open_phase(LoopPhase::finish, 0);
-  list_.knocks = with_strings || (asleep_ && i == 0) ? 1 : 0;
-  const bool ears = i < ear_steps_;
-  if (ears) list_.heard = ears_->open(list_.ear = i);
-  return board || ears || list_.knocks > 0;
 }
 
 /// Declared in the class: the overview's table, "one".
@@ -981,13 +997,15 @@ void FullPiano<Board, Ears>::closed() noexcept BDSM_NONBLOCKING {
   enter(Stage::after);
 }
 
-/// Declared in the class. The case makes its samples in the list of the board's longest step or, while
-/// that sleeps, in the first one (open_after()).
+/// Declared in the class. The second row's first list is found out here and opened by whatever comes behind
+/// this step: until then nobody runs a unit of it, so the case may still hear of what has landed on it.
 template <BoardInLoop Board, EarsInLoop Ears>
 void FullPiano<Board, Ears>::let_hear(const double* forces) noexcept BDSM_NONBLOCKING {
   ears_->hear(start_, forces);
   ear_steps_ = ears_->steps();
-  heard_after_ = std::max(ear_steps_, (asleep_ ? 0 : long_at()) + 1);
+  aside_lists_ = std::max(ear_steps_, 1) + 1;  // the case has one in any case, and the strings the last
+  aside_number_ = 0;
+  beside_ = next_beside().units;
 }
 
 // ===========================================================================================================
@@ -997,13 +1015,25 @@ void FullPiano<Board, Ears>::let_hear(const double* forces) noexcept BDSM_NONBLO
 /// Declared in the class.
 template <BoardInLoop Board, EarsInLoop Ears>
 void FullPiano<Board, Ears>::unit(int unit) noexcept BDSM_NONBLOCKING {
-  if (unit < list_.knocks) return case_.run();
-  unit -= list_.knocks;
-  if (unit < list_.heard) return ears_->run(list_.ear, unit);
-  unit -= list_.heard;
-  if (unit >= list_.said) return board_->run(list_.step, unit - list_.said);
-  if (list_.phase == LoopPhase::deviation) return ask_unit(unit);
-  strings_.run_unit(list_.phase, unit);
+  run(list_, unit);
+}
+
+/// Declared in the class.
+template <BoardInLoop Board, EarsInLoop Ears>
+void FullPiano<Board, Ears>::unit_beside(int unit) noexcept BDSM_NONBLOCKING {
+  run(aside_, unit);
+}
+
+/// Declared in the class.
+template <BoardInLoop Board, EarsInLoop Ears>
+void FullPiano<Board, Ears>::run(const List& list, int unit) noexcept BDSM_NONBLOCKING {
+  if (unit < list.knocks) return case_.run();
+  unit -= list.knocks;
+  if (unit < list.heard) return ears_->run(list.ear, unit);
+  unit -= list.heard;
+  if (unit >= list.said) return board_->run(list.step, unit - list.said);
+  if (list.phase == LoopPhase::deviation) return ask_unit(unit);
+  strings_.run_unit(list.phase, unit);
 }
 
 /// Declared in the class. The strings write dr into lines of their own rows, the board wants the lines of
