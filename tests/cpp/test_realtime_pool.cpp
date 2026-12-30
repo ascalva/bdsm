@@ -1133,9 +1133,16 @@ TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; no
   bdsmtest::Watchdog wd = guard("class failure", pool, &job);
   std::mt19937_64 rng(41);
   std::uint64_t id = 0;
-  // One block at P = bp with one job, against the twin; it must admit what the model says.
+  // One block at P = bp with one job, against the twin; it must admit what the model says. A machine that
+  // stood still for more than a tenth of a second in the block before has made the workers give their class
+  // up (rule 1 of the guard; GitHub's Macs do that now and then): they get it back first, but for the failed
+  // one, whose call fails again.
   auto block = [&](int bp) {
     INFO("block " << id << " at P = " << bp);
+    if (ready != 0 && pool.gave_up() != 0) {
+      REQUIRE(wait_until([&] { return all_parked(pool, workers); }, kBoundS * kSlow));
+      REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
+    }
     const int want = admits(bp);
     REQUIRE(pool.begin_block(id++, bp) == Status::ok);
     CHECK(pool.admitted() == want);

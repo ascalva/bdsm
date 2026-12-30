@@ -35,7 +35,8 @@
 //   one       the player's events of these 32 samples: hammers thrown, dampers, pedals. The strings
 //             choose which of the board's two loops suits them
 //   heads     r, the strings' pulls: most said it in the block before; now those whose hammer is thrown
-//             or whose damper went otherwise than was known then
+//             or whose damper went otherwise than was known then. With the metal, too, those that swing far
+//             enough to be stretched, and struck keys that are asked ahead (loud_key.hpp)
 //   closing   the board closes the loop: how all rows move, d, and with what forces, e. Rows whose string
 //             does not answer as the loop has it are asked in between (below)
 //   one       d and e stand. The ears get the forces, the case hears of the hammers that were caught, and
@@ -62,13 +63,13 @@
 //   many      more. To close it for all rows twice is no more work then, and simpler
 //
 // LoopRounds says who is asked, when, and how often. Struck keys always are, and once is enough: what a
-// second look would change in the forces is less than a millionth of them. With the metal it is some
-// hundredth, and in the top octaves up to a third, which is no more than chance does there (loop_strings.hpp,
-// "With the metal"). Keys that are struck at once are then asked ahead of the closing, unless somebody says
-// otherwise: that is as good, and it saves the second closing where a block has most to do. Whether the
-// strings under other felts than the loop has are asked as well is a matter of what a computer has time
-// for. They go by their own laws in any case, and what the bridge does not hear of them is small
-// (loop_strings.hpp, "Who is asked"). So whoever plays leaves them alone, and that is what happens if
+// second look would change in the forces is less than a millionth of them. With the metal it is up to three
+// hundredths, and in the top octaves up to a third, which is no more than chance does there
+// (loop_strings.hpp, "With the metal"). Keys that are struck at once are then asked ahead of the closing,
+// unless somebody says otherwise: that is as good, and it saves the second closing where a block has most to
+// do. Whether the strings under other felts than the loop has are asked as well is a matter of what a
+// computer has time for. They go by their own laws in any case, and what the bridge does not hear of them is
+// small (loop_strings.hpp, "Who is asked"). So whoever plays leaves them alone, and that is what happens if
 // nobody says otherwise. A render has the time to ask them all, and twice, which leaves only rounding; or
 // with the metal three times, for the strings at the top.
 //
