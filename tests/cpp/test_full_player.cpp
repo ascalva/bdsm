@@ -357,10 +357,10 @@ TEST_CASE("full player: how late, and how long a call waits", "[full_player]") {
   CHECK(left(plainest, 0, 128, 2) == 0);
   CHECK(left(plainest, 1, 128, 2) == kB);
   CHECK(left(plainest, 3, 64, 2) == 3 * kB);
-  // The filters' sound is there at the very end of a block, and whoever ends a block begins the next one
-  // at once. So of the two that are left one has begun.
+  // The filters' sound is there in the middle of a block's work, before the strings of that block have
+  // finished. So the caller goes before anybody has begun one of the two that are left.
   Microphones mics;
-  for (const int n : {64, 100, 128}) CHECK(left(mics.ears, 0, n, 2) == kB);
+  for (const int n : {64, 100, 128}) CHECK(left(mics.ears, 0, n, 2) == 2 * kB);
   CHECK(left(mics.ears, 0, 128, 1) == 0);
 }
 

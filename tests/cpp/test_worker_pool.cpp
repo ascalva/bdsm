@@ -1674,8 +1674,8 @@ TEST_CASE("worker pool: a report in the middle of a release", "[worker_pool][rep
 
 // Claim: the report's numbers are the pool's own records of its blocks, added up, for either pool: the
 // workers that did not come, those that rested, the blocks every worker joined, the wakes, and each
-// participant's units. Method: long blocks back to back until both workers have rested in one, then short
-// ones, some of them without worker 1; the records added up beside the report.
+// participant's units. Method: long blocks back to back until both workers have rested, one after the other,
+// then short ones, some of them without worker 1; the records added up beside the report.
 TEST_CASE("worker pool: the report adds up the pool's records", "[worker_pool][report][tsan]") {
   for (const Test mode : {Test::offline, Test::realtime_normal}) {
     INFO(bdsm::plugin::name_of(mode));
@@ -1700,21 +1700,20 @@ TEST_CASE("worker pool: the report adds up the pool's records", "[worker_pool][r
       wakes += static_cast<std::uint64_t>(s.wakes);
       together += s.joined == 2 ? 1U : 0U;
       for (std::size_t p = 0; p < units.size(); ++p) units[p] += s.units[p];
-      return s.rested == 2;
     };
     const auto last = [&]() -> const bdsm::pools::BlockStats& {
       return mode == Test::offline ? x.pool.offline().last_block() : x.pool.realtime().last_block();
     };
     // Nothing but blocks here: a worker that finds the next one open does not sleep, and must rest at last.
     const TimeBound on(kSlow == 1.0 ? 5.0 * kBoundS : 0.5);
-    for (bool both = false; !both && on.left();) {
+    while (rested < 2 && on.left()) {
       x.pool.begin_block(4096, false);
       const auto choice = x.pool.next();
       x.engine->set_participants(choice.count, choice.rule);
       x.engine->process(l.data(), r.data(), 4096);
       x.pool.done(x.engine->opened_blocks(), 0);
       x.pool.end_block();
-      both = add_up(last());
+      add_up(last());
     }
     for (int b = 0; b < 400; ++b) {
       away.hold = b % 50 > 40;
