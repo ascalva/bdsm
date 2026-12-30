@@ -47,7 +47,8 @@
 // - the block's records and the rules that read them: the counter's stamps (start, joins, end) and
 //   participant 0's waits; the stall detector fires on a held unit at a sample-scope site and at the
 //   job-scope site, not on a slow but progressing unit; the adaptive cap falls for absent and late
-//   workers, not for rests, budget exclusions or short blocks; the budget never grants beyond its total.
+//   workers, not for rests, budget exclusions or short blocks, nor for workers still busy with a job that
+//   outlasts its block; the budget never grants beyond its total.
 // And the real-time evidence the P6 plan asks of the real-time instantiation: the probe's per-thread
 // checks from block one in a fresh instance, RealtimeSanitizer around a block function at P = 1, 2 and
 // min(4, the cores) (the rtsan build runs every case under it: the workers' in-block loop is nonblocking
@@ -1993,6 +1994,126 @@ TEST_CASE(
   judge("heavy blocks", heavy);
   judge("workers left out by the budget", budgeted);
   judge("rests", rested);
+}
+
+namespace {
+
+/// A job whose workers stay in it until the test lets them out. The caller leaves it at once.
+struct StayIn {
+  /// Where worker w is held, while the test has it armed.
+  std::array<HoldPoint, bdsm::rt::JobPlan::kMaxParticipants> hold{};
+  /// The counter as worker w was about to leave the job.
+  std::array<std::atomic<std::uint64_t>, bdsm::rt::JobPlan::kMaxParticipants> left{};
+
+  /// The job's function; its context is the StayIn.
+  static void enter(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
+    if (call.participant == 0) return;
+    StayIn& me = *static_cast<StayIn*>(call.ctx);
+    const auto w = static_cast<std::size_t>(call.participant);
+    me.hold[w].pass();
+    me.left[w].store(bdsm::pools::counter_now(), std::memory_order_relaxed);
+  }
+};
+
+}  // namespace
+
+// Claim: a worker that is still in an earlier block's job when a block begins has done nothing wrong if that
+// job goes ahead of the caller. Its time to join counts from when it came out of there, and if it does not
+// come out before the block ends it counts as at work, not as absent. A job of the other kind is over when
+// the caller leaves it: a worker that is still in there is late or absent as ever. So the adaptive cap falls
+// for the second and not for the first. Method: a RealtimePool at P = min(4, cores) whose jobs hold their
+// workers until the test lets them go. Three blocks belong together: one with such a job, one that passes
+// beside the workers from its start to its end, and one that they come out into, a millisecond after its
+// start. Eight times for each kind of job. What a join must be less than is read from the job's own stamps,
+// so a machine that is slow to run a worker cannot spoil the case.
+TEST_CASE("realtime pool: a worker still at work for an earlier block is neither late nor absent",
+          "[rt_pool][adaptive][tsan]") {
+  if (bdsm::pools::counter_info().source == bdsm::pools::CounterSource::none) SKIP("no usable counter here");
+  const int p = rt_participants(4);
+  if (p < 2) SKIP("one core: no worker can run beside the caller");
+  constexpr double kPeriod = 1e-3;  // the late threshold: 100 us
+  const double hz = bdsm::pools::counter_info().hz;
+  PoolTiming timing = rt_timing();
+  timing.rest_after_s = 60.0;  // nobody rests here
+  RtPool pool(p, timing);
+  StayIn stay;
+  const auto let_go = [&stay] {
+    for (HoldPoint& h : stay.hold) h.release();
+  };
+  OnExit release_held{let_go};
+  bool realtime = false;
+  REQUIRE(start_workers(pool, p - 1, realtime));
+  bdsmtest::Watchdog wd = guard("still at work", pool);
+  const bdsm::rt::Job nop{[](const bdsm::rt::JobCall&) noexcept BDSM_NONBLOCKING {}, nullptr};
+  std::uint64_t id = 0;
+  // Every worker, w = 1 .. p - 1.
+  const auto each = [p](auto&& is_so) {
+    for (int w = 1; w < p; ++w) {
+      if (!is_so(w, static_cast<std::size_t>(w))) return false;
+    }
+    return true;
+  };
+  for (const JobKind kind : {JobKind::ahead, JobKind::step}) {
+    const bool goes_ahead = kind == JobKind::ahead;
+    INFO("a job that " << (goes_ahead ? "goes ahead of the caller" : "is over when the caller leaves it"));
+    bdsm::pools::AdaptiveCap cap;  // it judges the blocks that passed beside the workers
+    for (int round = 0; round < 8; ++round) {
+      // 1. The job's own block: all go in, and the caller leaves.
+      for (HoldPoint& h : stay.hold) h.arm();
+      REQUIRE(pool.begin_block(id++, p) == Status::ok);
+      REQUIRE(pool.run(bdsm::rt::Job{&StayIn::enter, &stay, kind}, p) == Status::ok);
+      REQUIRE(wait_until([&] { return each([&](int, std::size_t i) { return stay.hold[i].is_holding(); }); },
+                         kBoundS * kSlow));
+      pool.end_block();
+      const BlockStats own = pool.last_block();
+      CHECK(own.joined == p - 1);
+      CHECK((own.at_work == 0 && own.absent == 0));  // it is this block's own work
+      // 2. A block that begins and ends while they are in there.
+      REQUIRE(pool.begin_block(id++, p) == Status::ok);
+      REQUIRE(pool.run(nop, p) == Status::ok);
+      busy_counter(300e-6, hz);
+      pool.end_block();
+      const BlockStats beside = pool.last_block();
+      CHECK((beside.joined == 0 && beside.rested == 0));
+      CHECK(beside.at_work == (goes_ahead ? p - 1 : 0));
+      CHECK(beside.absent == (goes_ahead ? 0 : p - 1));
+      CHECK(cap.evidence(beside, kPeriod));
+      cap.after_block(beside, kPeriod);
+      // 3. A block that they come out into.
+      std::array<std::uint64_t, bdsm::rt::JobPlan::kMaxParticipants> joins{};
+      (void)each([&](int w, std::size_t i) {
+        joins[i] = pool.worker_counts(w).joins;
+        return true;
+      });
+      REQUIRE(pool.begin_block(id++, p) == Status::ok);
+      REQUIRE(pool.run(nop, p) == Status::ok);
+      busy_counter(1e-3, hz);
+      let_go();
+      REQUIRE(wait_until(
+          [&] { return each([&](int w, std::size_t i) { return pool.worker_counts(w).joins > joins[i]; }); },
+          kBoundS * kSlow));
+      pool.end_block();
+      const BlockStats into = pool.last_block();
+      CHECK(into.joined == p - 1);
+      (void)each([&](int w, std::size_t i) {
+        const std::uint64_t joined_at = pool.record(w).join.load();
+        const double after_start = static_cast<double>(joined_at - into.start) / hz;
+        const double after_job = static_cast<double>(joined_at - stay.left[i].load()) / hz;
+        INFO("worker " << w << " joined " << after_start * 1e6 << " us after the start, " << after_job * 1e6
+                       << " us after it had left the job: " << into.join_s[i] * 1e6);
+        CHECK(after_start >= 0.9e-3);
+        if (goes_ahead)
+          CHECK((into.join_s[i] >= 0.0 && into.join_s[i] <= after_job + 1e-9));
+        else
+          CHECK(std::abs(into.join_s[i] - after_start) <= 1e-9);
+        CHECK(into.last_join_s >= into.join_s[i]);
+        return true;
+      });
+      wd.tick();
+      REQUIRE(wait_until([&] { return all_parked(pool, p - 1); }, kBoundS * kSlow));
+    }
+    CHECK(cap.lowered() == (goes_ahead ? 0U : 1U));
+  }
 }
 
 // Claim: the budget, shared by three real-time pools on three callers, never has more workers admitted at

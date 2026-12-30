@@ -441,8 +441,9 @@ if(BDSM_PYTHON3)
     bdsm_add_mutant(${m} test_quiet_keys.cpp)
   endforeach()
   # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/bdsm/pools/block_pool.hpp, built
-  # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
-  foreach(m W1 W2 W3a W3b W4 W5 W6a W6b)
+  # from test_block_pool.cpp, whose cases tagged [W1] .. [W6], [W20] and [W21] must fail on them
+  # (scripts/mutants/run.sh).
+  foreach(m W1 W2 W3a W3b W4 W5 W6a W6b W20 W21)
     bdsm_add_mutant(${m} test_block_pool.cpp)
   endforeach()
   # The real-time pool's (P6.2): W9 (a worker whose class failed admitted) of block_pool.hpp, W10 and W10b
