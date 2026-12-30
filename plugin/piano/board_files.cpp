@@ -1,5 +1,6 @@
 // -- Plugin / Soundboards' files: the search in a folder ----------------------------------------------------
-// OBJECT:    BoardBytes::find_full, and where a bundle's folders are (board_files.hpp).
+// OBJECT:    BoardBytes' search for a piano's own live table and for its full one, and where a bundle's folders
+//            are (board_files.hpp).
 // INVARIANT: that header's.
 // ENFORCED:  test: as board_files.hpp says.
 // SEE:       board_files.hpp (the tables and the folder); full_grand.hpp (misfit()).
