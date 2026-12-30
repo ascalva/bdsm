@@ -1,6 +1,6 @@
 --- a/pools/include/bdsm/pools/block_pool.hpp
 +++ b/pools/include/bdsm/pools/block_pool.hpp
-@@ -1897,8 +1897,7 @@
+@@ -1934,8 +1934,7 @@
    [[nodiscard]] bool rests_in(std::uint32_t seq, const Cursor& c) noexcept {
      const std::uint64_t awake = ticks_between(c.last_blocked, worker_now());
      if (awake < rest_after_) return false;

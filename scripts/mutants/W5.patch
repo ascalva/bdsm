@@ -1,6 +1,6 @@
 --- a/pools/include/bdsm/pools/block_pool.hpp
 +++ b/pools/include/bdsm/pools/block_pool.hpp
-@@ -1379,7 +1379,8 @@
+@@ -1409,7 +1409,8 @@
      if (running_) return Status::not_ready;  // R12: fn called run
      // The WaitClock published is participant 0's: each worker replaces it with its own (take).
      WaitClock* const p0 = &records_[0].clock;

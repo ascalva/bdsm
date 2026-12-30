@@ -1,6 +1,6 @@
 --- a/pools/include/bdsm/pools/block_pool.hpp
 +++ b/pools/include/bdsm/pools/block_pool.hpp
-@@ -1898,7 +1898,7 @@
+@@ -1935,7 +1935,7 @@
      const std::uint64_t awake = ticks_between(c.last_blocked, worker_now());
      if (awake < rest_after_) return false;
      const bool its_own = rest_turn_.take(seq);

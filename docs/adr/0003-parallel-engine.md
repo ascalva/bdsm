@@ -2106,7 +2106,10 @@ review.
   never the total, which counts a slow but progressing unit like a descheduled holder. The stall
   detector and the adaptive cap act on the real-time pool only; blocks at $P = 1$ and blocks shorter
   than the late threshold give no evidence, rests and budget exclusions are not absences, and
-  repeated firings back off.
+  repeated firings back off. *(Built 2026-12-30:)* a worker that is still at work for an earlier
+  block, in a job that goes ahead of the caller, is neither late nor absent. How long it takes to
+  join counts from when it came out of that job. Otherwise a full piano whose work fills nine
+  tenths of the time loses its sixth thread for being busy, and with five it falls behind.
 - **The park on Linux, in place of 5.3's `std::atomic<uint32_t>::wait`** (added on 2026-12-21, after
   P6.2; your words: "i approve adding it"). On Linux the block word's park and wake are the futex
   calls (`FUTEX_WAIT`, `FUTEX_WAKE`), after a 4 us poll of the word, so that a rest counts as
