@@ -350,8 +350,8 @@ that of 274 cm none in the dense music; a whole minute of it at 128 took at the 
 halfway fill the time of the longer grand to 92%, and there a buffer of 128 comes late now and then, 5 of 14,250.
 
 All 88 keys at once do not fit on either grand. A string under a hammer always goes through twice, so every string does then. At full force
-about two buffers of 128 came late after each such blow, the longest by two fifths of its time. Without the metal none does, though the rods
-leave only 5%.
+about two buffers of 128 came late on the grand of 211 cm after each such blow, the longest by two fifths of its time. Without the metal
+none does, though the rods leave only 5%.
 
 Beside a music program at work there is less room. In short trials on the evening of 29 December (half a second to a second each, the limit
 still at 30 dB) twenty keys at full force came late with the metal in 70 of 800 buffers of 128 and in 35 of 800 of 256, twenty hard keys one
