@@ -27,8 +27,12 @@
 // load, for as long as it is told to: for ever, unless a run is to measure what waking up costs.
 //
 // The microphones. Their filters are those of the live piano: the board's points on two bridges and in
-// two directions, a pattern for each of them, and a table of answers for every microphone. Noise in the
-// tables costs what a real room costs.
+// two directions, the patterns in which these push, and a table of answers for every microphone, all in the
+// sizes that the Steinway B's files have. Noise in the tables costs what a real room costs.
+//
+// Along the strings. Told to, the strings hold the bridges in their own direction, too
+// (FullPianoPlan::along). The board's file has to have that direction then; the made-up one gets it, with 24
+// points more, and the microphones get two more runs of points for it.
 
 #include <algorithm>
 #include <array>
@@ -66,33 +70,36 @@ class NoiseMicrophones {
  public:
   static constexpr int kMics = 4;  ///< how many
 
-  /// For a piano whose loop has `rows` rows, its sound kept as long as a player of it needs.
-  explicit NoiseMicrophones(int rows) : plan_memory_(Plan::required_bytes(cut())) {
-    // 1. The points and patterns: bass and treble bridge, up and across. The patterns of the four runs
-    //    take turns, as their order from slow to fast has them.
+  /// For a piano whose loop has these rows, its sound kept as long as a player of it needs.
+  explicit NoiseMicrophones(bdsm::LoopRows of) : plan_memory_(Plan::required_bytes(cut(of.axes))) {
+    // 1. The points and patterns: bass and treble bridge, up and across, and along if there are such rows.
+    //    The patterns of the runs take turns, as their order from slow to fast has them. The last few are
+    //    nobody's: a file has them in sixteens, and zeros where a bridge has no more.
+    const int rows = of.count(), runs = 2 * of.axes, patterns = cut(of.axes).patterns[0];
     std::mt19937 random(1);
     std::uniform_real_distribution<double> some(-1.0, 1.0);
-    if (plan_.init(plan_memory_, cut()) != bdsm::Status::ok) return;
-    pattern_.resize(at(kRun[4]) * at(kPatterns));
+    if (plan_.init(plan_memory_, cut(of.axes)) != bdsm::Status::ok) return;
+    const int points = kRun[at(runs)];
+    pattern_.resize(at(points) * at(patterns));
     int q = 0;
-    for (int i = 0; q < kPatterns; ++i)
-      for (int r = 0; r < 4; ++r) {
+    for (int i = 0; i < *std::max_element(kOfRun.begin(), kOfRun.end()); ++i)
+      for (int r = 0; r < runs; ++r) {
         if (i >= kOfRun[at(r)]) continue;
         for (int p = kRun[at(r)]; p < kRun[at(r + 1)]; ++p)
-          pattern_[at(p) * at(kPatterns) + at(q)] = some(random);
+          pattern_[at(p) * at(patterns) + at(q)] = some(random);
         ++q;
       }
     // 2. Every row pushes four points next to each other, all in one run.
     for (int i = 0; i < rows; ++i) {
-      int first = i * kRun[4] / rows, r = 0;
+      int first = i * points / rows, r = 0;
       while (first >= kRun[at(r + 1)]) ++r;
       first = std::min(first, kRun[at(r + 1)] - 4);
       for (int k = 0; k < 4; ++k) point_.push_back(first + k), weight_.push_back(some(random));
     }
     // 3. The filters, and a table for each of them.
     bdsm::output::MicFilters::Spec s;
-    s.plan = &plan_, s.inputs = rows, s.points = kRun[4], s.point = point_, s.point_weight = weight_;
-    s.pattern = pattern_, s.run = kRun, s.mics = kMics,
+    s.plan = &plan_, s.inputs = rows, s.points = points, s.point = point_, s.point_weight = weight_;
+    s.pattern = pattern_, s.run = std::span(kRun).first(at(runs + 1)), s.mics = kMics,
     s.tables = kMics + 1;  // one more than are heard at once
     s.most_delay = 1500;
     const int kept = bdsm::FullPlayer<bdsm::LoopBoard, bdsm::LoopMicrophones>::kKept;
@@ -114,16 +121,17 @@ class NoiseMicrophones {
 
  private:
   using Plan = bdsm::output::MicPlan;
-  static constexpr std::array<int, 5> kRun{0, 21, 92, 113, 184};  ///< where the runs of points begin
-  static constexpr std::array<int, 4> kOfRun{20, 68, 20, 68};     ///< the patterns of each run
-  static constexpr int kPatterns = 176;                           ///< all of them
+  /// Where the runs of points begin; the last two are those along the strings.
+  static constexpr std::array<int, 7> kRun{0, 16, 68, 84, 136, 152, 204};
+  static constexpr std::array<int, 6> kOfRun{16, 51, 16, 51, 11, 37};  ///< the patterns of each run
 
   /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
-  /// How the filters are cut into layers, and how many patterns each of these hears.
-  static Plan::Spec cut() {
+  /// How the filters are cut into layers, and how many patterns each of these hears: in the first one all.
+  static Plan::Spec cut(int axes) {
     Plan::Spec s;
-    s.sample_rate = PianoMessages::kFs, s.patterns = {kPatterns, 144, 96, 48};
+    s.sample_rate = PianoMessages::kFs, s.patterns = {144, 128, 112, 48};
+    if (axes == 3) s.patterns = {192, 176, 144, 64};
     return s;
   }
 
@@ -145,9 +153,10 @@ class FullPianoLoad {
   static constexpr double kLouder = 158.0;
 
   /// The piano on the board of the block table in `file`, or on a made-up one if that is empty; `asks`:
-  /// which strings are asked in a block. A file that is none, or another rate's or piano's, leaves it not
+  /// which strings are asked in a block; `along`: whether they hold the bridges along themselves, too. A file
+  /// that is none, or another rate's or piano's, or one without that direction if it is wanted, leaves it not
   /// ready().
-  FullPianoLoad(const std::string& file, bdsm::LoopStrings::Asks asks)
+  FullPianoLoad(const std::string& file, bdsm::LoopStrings::Asks asks, bool along)
       : spec_(std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(PianoMessages::kFs))) {
     // 1. The board, its loop still open.
     bdsm::ModeTable table;
@@ -157,6 +166,7 @@ class FullPianoLoad {
     if (file.empty()) {
       bdsmtest::MadeLoop::Size size = bdsmtest::MadeLoop::grand();
       size.coupling = 1e-2;
+      if (along) size.directions = 3, size.points = 200;
       made = std::make_unique<bdsmtest::MadeLoop>(size);
       if (made->status != bdsm::Status::ok) return;
     } else if (!read(file, bytes) || table.open(bytes) != bdsm::Status::ok ||
@@ -168,7 +178,7 @@ class FullPianoLoad {
     of_board_ = std::make_unique<bdsm::HeapArena>(Board::required_bytes(loop));
     if (board_.init(*of_board_, loop) != bdsm::Status::ok) return;
     // 2. Who listens, and the piano, which keeps nothing of the strings' table.
-    microphones_ = std::make_unique<NoiseMicrophones>(loop.counts().rows());
+    microphones_ = std::make_unique<NoiseMicrophones>(board_.rows());
     bdsm::HeapArena of_strings(bdsm::PianoStringTable::required_bytes(*spec_));
     bdsm::PianoStringTable strings;
     if (bdsm::make_piano_strings(*spec_, of_strings, strings) != bdsm::Status::ok) return;
@@ -178,6 +188,7 @@ class FullPianoLoad {
     plan.piano.mics = places_;
     plan.piano.case_spare = bdsm::CaseAhead::kUsualSpare;
     plan.piano.rounds.asks = asks;
+    plan.piano.along = along;
     plan.piano.silent_j = bdsm::LoopSources::silent_energy(*spec_, loop, kLouder);
     plan.max_participants = kMostThreads;
     ready_ = player_->init(plan, board_, microphones_->ears()) == bdsm::Status::ok;

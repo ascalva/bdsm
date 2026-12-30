@@ -78,10 +78,10 @@
 // "full": full_piano.hpp's piano in the same plays, on the one group of threads that --strings names, with
 // four microphones. --table gives it the real board's table for blocks; without one the board is made up.
 // --asks says which strings are asked in a block (loop_strings.hpp, "Who is asked"): "struck", as it is
-// played, or "all". Its time is the caller's: it leaves a block when the sound is there that the host wants
-// now, while the others finish what is heard later, and a block that they do not finish in time makes the
-// next one longer. A play may be any performance here: a name that ends with ".mid" is a file in --midi's
-// folder.
+// played, or "all". --along says what goes on along the strings: "none", or "rods": they hold the bridges
+// that way, too. Its time is the caller's: it leaves a block when the sound is there that the host wants now,
+// while the others finish what is heard later, and a block that they do not finish in time makes the next one
+// longer. A play may be any performance here: a name that ends with ".mid" is a file in --midi's folder.
 //
 // --buffers names the host's buffers for "full", each by its samples: "128,64,1+127". A sum is a buffer that
 // the host cuts, with a call for each part, as hosts do that let a parameter change between two calls; it has
@@ -166,6 +166,7 @@ struct Settings {
   std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's and full's
   std::string table;            ///< full's: the board's table for blocks, a file; empty: made up
   std::string asks = "struck";  ///< full's: which strings are asked, struck or all
+  std::string along = "none";   ///< full's: what goes on along the strings, none or rods
   /// full's: the buffers of the host's sound card
   std::vector<HostBuffer> buffers{{std::to_string(kBlock), {kBlock}, kBlock}};
   /// full's: how long the piano stays awake when it has fallen silent [s]
@@ -1037,7 +1038,7 @@ bool live(const Settings& s, int ahead) {
 /// "full" (the file comment). False where the piano or a play was not built or a run was refused.
 bool full(const Settings& s) {
   using Asks = bdsm::LoopStrings::Asks;
-  FullPianoLoad piano(s.table, s.asks == "struck" ? Asks::struck : Asks::all);
+  FullPianoLoad piano(s.table, s.asks == "struck" ? Asks::struck : Asks::all, s.along == "rods");
   if (!piano.ready()) {
     std::fprintf(stderr, "bdsm_threads: the full piano did not build\n");
     return false;
@@ -1075,8 +1076,8 @@ bool full(const Settings& s) {
   std::map<Run, Row> rows;
   int refused = 0;
   std::mt19937_64 rng(s.seed + 7);
-  std::printf("\nfull, on %s, asked: %s, awake %s; %d rounds of %zu runs, %d buffers each\n",
-              piano.text().c_str(), s.asks.c_str(),
+  std::printf("\nfull, on %s, along: %s, asked: %s, awake %s; %d rounds of %zu runs, %d buffers each\n",
+              piano.text().c_str(), s.along.c_str(), s.asks.c_str(),
               std::isinf(s.linger_s) ? "for ever" : ("for " + std::to_string(s.linger_s) + " s").c_str(),
               s.rounds, runs.size(), s.blocks);
   for (int r = 0; r < s.rounds; ++r) {
@@ -1126,9 +1127,11 @@ bool full(const Settings& s) {
       row.mhz.push_back(log.mhz());
       if (s.json != nullptr) {
         json_run(s.json, "full", c, r, load, crew.realtime(), log);
-        std::fprintf(s.json, ",\"buffer\":\"%s\",\"linger_s\":%.4g,\"patience_s\":%.4g,\"went_home\":%llu",
-                     buffer.name.c_str(), std::isinf(s.linger_s) ? -1.0 : s.linger_s, s.patience_s,
-                     static_cast<unsigned long long>(log.went_home));
+        std::fprintf(s.json,
+                     ",\"along\":\"%s\",\"buffer\":\"%s\",\"linger_s\":%.4g,\"patience_s\":%.4g,"
+                     "\"went_home\":%llu",
+                     s.along.c_str(), buffer.name.c_str(), std::isinf(s.linger_s) ? -1.0 : s.linger_s,
+                     s.patience_s, static_cast<unsigned long long>(log.went_home));
         json_quantiles(s.json, "block_us", log.block_us);
         json_quantiles(s.json, "attack_us", attack);
         std::fprintf(s.json, "}\n");
@@ -1166,7 +1169,7 @@ void usage() {
       "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
       "                  [--strings 1,4] [--plays rest,ring,chord,ten] [--table FILE]\n"
       "                  [--asks struck|all] [--buffers 128,64,1+127,...] [--linger SECONDS|forever]\n"
-      "                  [--patience SECONDS]\n"
+      "                  [--patience SECONDS] [--along none|rods]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
       "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
@@ -1285,6 +1288,9 @@ bool parse(int argc, char** argv, Settings& s) {
     } else if (a == "--asks") {
       if (v != "all" && v != "struck") return false;
       s.asks = v;
+    } else if (a == "--along") {
+      if (v != "none" && v != "rods") return false;
+      s.along = v;
     } else if (a == "--buffers") {
       s.buffers.clear();
       for (const std::string& x : split(v)) {
