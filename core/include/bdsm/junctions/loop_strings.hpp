@@ -119,23 +119,23 @@
 // cases the work is dealt out so that all blocks take about the same time: turns() has the rule. Without
 // a warning it still works, only one block is then a long one.
 //
-// The units. A unit of `finish` is a run of neighbouring strings with about as many partials as any other
-// unit's, for it is partials that take the time. There are at most kMostUnits of them, enough to fill the
-// gaps that the board's lists leave. The other two lists change from block to block: strings in fours for
-// `pulls`, sixteen rows for `deviation`. A struck key is a unit by itself in every list, and stands
-// before all others, for it is the dearest. The one thread that makes these lists reads a small record of
-// each key that nobody else writes. The strings themselves lie in the caches of whoever has had them
-// last.
+// The units. A unit of `finish` is a run of neighbouring keys with about as many partials as any other
+// unit's, for it is partials that take the time. No key is cut, for its strings may share a rod (below).
+// There are at most kMostUnits of them, enough to fill the gaps that the board's lists leave. The other two
+// lists change from block to block: strings in fours for `pulls`, sixteen rows for `deviation`. A struck key
+// is a unit by itself in every list, and stands before all others, for it is the dearest. The one thread that
+// makes these lists reads a small record of each key that nobody else writes. The strings themselves lie in
+// the caches of whoever has had them last.
 //
 // The strings along themselves. A string also holds the bridge in its own direction, as a stiff rod with
 // partials of its own (resonators/string_along.hpp). If the board knows that direction, a third row for each
 // string, and the keys' sources have such rods, they play in the same loop. Neither hammer nor felt touches
 // them there, so they are always regular, with either loop: they take their moves and say what they will pull
-// at the end of every block, each in the unit of the string whose row it holds, and nobody asks them
-// anything. A rod is a LoopString without a damper. That has two directions and the rod but one, so both are
-// the same: they get the same moves, move alike and write the same pull. A row that has no rod says nothing,
-// r = 0 and z = 0, and gets no force. (While a key is struck whose strings can be stretched, its rows along
-// are asked all the same: not for the rods, but for what the stretches pull there.)
+// at the end of every block, each in the unit of its key, and nobody asks them anything. A rod is a
+// LoopString without a damper. That has two directions and the rod but one, so both are the same: they get
+// the same moves, move alike and write the same pull. A row that has no rod says nothing, r = 0 and z = 0,
+// and gets no force. (While a key is struck whose strings can be stretched, its rows along are asked all the
+// same: not for the rods, but for what the stretches pull there.)
 //
 // The strings that are stretched. A string that swings far is stretched by its own swing, pulls harder by it,
 // and rings along itself (loud_string.hpp). If the keys' sources have the numbers for that, loud_key.hpp does
@@ -147,12 +147,24 @@
 //               is asked ahead: its hammer flies here, and everything that it pulls beyond is added to r
 //   deviation   any other struck key's strings are stretched as soon as it has been asked
 //   finish      a loud string takes in what its stretch has done to it, and its ledger is kept: that takes
-//               the board's forces, give_forces(). Of the quiet ones that are awake and on which no damper
-//               rests, one in kLooks is looked at
+//               the board's forces, give_forces(). A quiet one that is awake and goes by its free partials
+//               glides, and leans on the bridge: what that pulls is in r before the block ends. One in kLooks
+//               of these is looked at. While a string leans it neither sleeps nor goes over to its own
+//               partials; a damper that rests on it soon puts an end to that
 //
 // How loud each string is stands in a list of its own. The one thread between two lists finds there which
 // keys have loud strings, and how loud the loudest is, for that sets a floor for all others. A key whose
 // strings may be stretched counts its rows along as its own: struck, it pulls on them, too.
+//
+// How many may be loud. Most of what the metal costs are passes. All strings of the piano at once would need
+// 1.3 ms of them a block on one core of an M2 Pro, twice as long as a block lasts. So together they may take
+// kMostWork, 0.17 ms: first the strings under a hammer, which get their passes whatever the others have, and
+// then the loudest. If more than that are above the floor, it rises until they fit in, at once, and comes
+// down again by a hundredth a block. Whoever finds no room keeps the mean of its stretch (loud_key.hpp). What
+// that does, against a piano with passes for every string, thirds of an octave in quarter seconds, rms:
+// nothing in a passage or a chord, which have room for all who are above the floor; 0.76 dB for 0.62 in a
+// dense piece in the pedal; 0.20 for 0.03 with twenty keys at full force and the pedal halfway, and there a
+// tenth of all work is saved.
 //
 // Not here: how fast a hammer flies for a key pressed, and the noise of its catch
 // (assemblies/full_piano.hpp); how a pedal's way becomes a damper's strength (assemblies/dampers.hpp);
@@ -204,6 +216,8 @@ class LoopStrings {
   static constexpr int kStringsAUnit = 4;       ///< strings in a unit of `pulls`
   static constexpr int kRowsAUnit = 16;         ///< rows in a unit of `deviation`
   static constexpr int kLooks = 8;              ///< in one of so many blocks a string sees if it may sleep
+  /// The passes of all strings may take so much of a block (LoudString::work()), unless hammers need more.
+  static constexpr double kMostWork = 2600.0;
 
   /// Without strings until init.
   LoopStrings() noexcept = default;
@@ -342,12 +356,12 @@ class LoopStrings {
   // Queries, between two blocks
   // ------------------------------------------------------------------------------------------------
 
-  /// What all strings hold, the hammers and the felts, and the stretches of loud strings [J].
+  /// What all strings hold, the hammers and the felts, and the stretches of the strings [J].
   [[nodiscard]] double energy() const noexcept;
   /// The same or a number above it (LoopString::energy_at_most), in a time that a block has: for whoever
   /// wants to know whether the piano may sleep. The strings are asked from the bass on, and no more of
   /// them when it is above `enough`: then the number only says that it is. Infinity with a hammer near or a
-  /// string that is loud.
+  /// string that is loud or leans.
   [[nodiscard]] double energy_at_most(double enough) const noexcept BDSM_NONBLOCKING;
   /// How many strings there are (0 until init),
   [[nodiscard]] int strings() const noexcept BDSM_NONBLOCKING { return static_cast<int>(string_.size()); }
@@ -394,7 +408,8 @@ class LoopStrings {
     int pressed = 0;  ///< they go by small steps under a felt,
     int own = 0;      ///< by their own partials with it,
     int struck = 0;   ///< or a hammer is near
-    int loud = 0;     ///< Of all these, their stretch counts.
+    int loud = 0;     ///< Of all these, their stretch counts,
+    int leaning = 0;  ///< or its mean does.
   };
   [[nodiscard]] Census census() const noexcept;  ///< counts them; O(strings)
 
@@ -440,19 +455,23 @@ class LoopStrings {
   static bool fits(std::span<const LoopKeySource> keys, int axes) noexcept;
   /// Deals out the blocks in which each string changes its partials when a pedal moves.
   void turns() noexcept;
-  /// Cuts the strings into the units of `finish`.
+  /// Cuts the keys into the units of `finish`.
   void cut() noexcept;
 
-  int begin_pulls() noexcept BDSM_NONBLOCKING;              ///< begin(), phase by phase
-  int begin_finish() noexcept BDSM_NONBLOCKING;             ///< likewise
+  int begin_pulls() noexcept BDSM_NONBLOCKING;   ///< begin(), phase by phase
+  int begin_finish() noexcept BDSM_NONBLOCKING;  ///< likewise
+  /// Between two lists: how loud a string has to be in the next block to be worth a pass: the overview's
+  /// "How many may be loud".
+  [[nodiscard]] double find_floor() noexcept BDSM_NONBLOCKING;
   void pulls_unit(int unit) noexcept BDSM_NONBLOCKING;      ///< run_unit(), phase by phase
   void deviation_unit(int unit) noexcept BDSM_NONBLOCKING;  ///< likewise
   void finish_unit(int unit) noexcept BDSM_NONBLOCKING;     ///< likewise
-  void finish_key(int k) noexcept BDSM_NONBLOCKING;         ///< the unit of a struck key in it
-  void struck_unit(int k) noexcept BDSM_NONBLOCKING;        ///< that of one in `pulls`,
-  void loud_unit(int k) noexcept BDSM_NONBLOCKING;          ///< and of a calm key with loud strings there
-  /// The rod on string s's row in `finish`, if there is one, always in the string's own unit: the block's
-  /// moves into it,
+  void finish_key(int k) noexcept BDSM_NONBLOCKING;         ///< the unit of a struck key in it,
+  /// and a calm key in another one. `waiting`: whoever waits to write its r (say()); returns who does then.
+  int finish_calm(int k, int waiting) noexcept BDSM_NONBLOCKING;
+  void struck_unit(int k) noexcept BDSM_NONBLOCKING;  ///< that of one in `pulls`,
+  void loud_unit(int k) noexcept BDSM_NONBLOCKING;    ///< and of a calm key with loud strings there
+  /// The rod on string s's row in `finish`, if there is one: the block's moves into it,
   void take_rod(int s) noexcept BDSM_NONBLOCKING;
   /// and how it goes on.
   void go_on_rod(int s) noexcept BDSM_NONBLOCKING;
@@ -513,11 +532,12 @@ class LoopStrings {
   std::span<Hammer> hammer_;         ///< [k]: hammer()
   std::span<Loud> loud_;             ///< [k]: stretch(); empty if no key has one
   std::span<double> level_;          ///< [s]: how loud each string has been of late (LoudKey::level())
+  std::span<double> work_;           ///< [s]: what a pass of it takes (LoudString::work()); 0: it has none
   std::span<Key> key_;               ///< [k]
   std::span<LoopKey::Throw> throw_;  ///< [k][kMostThrows]: the blows of the coming block
   std::span<bool> near_;             ///< [k]: struck(); written by the unit that the key has
   std::span<int> key_of_;            ///< [s]: whose string it is
-  std::span<int> unit_;              ///< [u]: the first string of unit u of `finish`; behind the last unit: S
+  std::span<int> unit_;              ///< [u]: the first key of unit u of `finish`; behind the last: keys()
   std::span<double> r_;              ///< [row][32]: pulls()
   std::span<double> dr_;             ///< [row][32]: deviations()
   std::span<double> reckoned_;       ///< [row][32]: the moves by which keys go that are asked ahead [m/s];
@@ -534,7 +554,8 @@ class LoopStrings {
   const double* swinging_ = nullptr;      ///< and likewise
   const double* d_ = nullptr;             ///< give_moves()
   const double* e_ = nullptr;             ///< give_forces()
-  double floor_ = 0.0;                    ///< below it nobody is loud, for the loudest string covers it
+  double floor_ = 0.0;                    ///< find_floor()'s: below it nobody is loud,
+  double cap_ = 0.0;                      ///< and what of that is there because there is no room
   LoopOutlook outlook_{};                 ///< what the strings are told in the `finish` that was begun last
   LoopDampers loop_ = LoopDampers::down;  ///< the loop in use,
   LoopDampers told_loop_ =

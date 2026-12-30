@@ -25,7 +25,10 @@
 //   root
 //   a struck key that is asked twice, or by nobody              "asked ahead or after a closing"
 //   a string that is loud for too long or too late              "who is loud"
-//   a quiet string that plays as if it were loud                "quiet strings"
+//   more passes than a block has room for; room that nobody     "no room for all"
+//   uses; the wrong strings in it
+//   a quiet string that plays as if it were loud, or as if    "quiet strings", "what a quiet string keeps"
+//   it had no stretch at all
 //   bits that depend on the threads; a rest that is none        "whoever runs the units", "clear"
 //   a key made of nonsense; an allocation                       "refusals, memory, and nothing allocates"
 
@@ -86,10 +89,10 @@ void play(Loop& loop, Stepped& stepped, Off& off) {
   }
 }
 /// The energy of the difference of all strings' motions across from the reference's over that of the
-/// motions, and the root of it.
-double all_apart(const LoopStrings& strings, const Stepped& stepped) {
+/// motions, and the root of it. first: the strings from this one on.
+double all_apart(const LoopStrings& strings, const Stepped& stepped, int first = 0) {
   double all = 0.0, off = 0.0;
-  for (int s = 0; s < strings.strings(); ++s) {
+  for (int s = first; s < strings.strings(); ++s) {
     const PairBody& body = strings.string(s).body();
     std::vector<double> state(at(bdsm::pair_state_size(body.partials())));
     strings.free_state(s, state.data());
@@ -145,8 +148,9 @@ TEST_CASE("loud key: a string by itself is the one solved sample by sample", "[l
 }
 
 // Claim: the same holds if other strings of its key swing beside it, but softly: what they pull is known
-// before the board closes its loop. Method: the first case's, with the reference's quiet strings not
-// stretched. One key whose strings are three rods, one whose strings are one.
+// before the board closes its loop, also what they lean on it with. Method: the first case's, with the
+// reference's quiet strings not stretched, and a steady pull where they lean. One key whose strings are three
+// rods, one whose strings are one.
 TEST_CASE("loud key: a loud string among quiet ones of its key", "[loop][loud_key]") {
   const bool rods = GENERATE(false, true);
   CAPTURE(rods);
@@ -163,15 +167,25 @@ TEST_CASE("loud key: a loud string among quiet ones of its key", "[loop][loud_ke
   loop.finish();
   Off off;
   double off_state = 0.0;
+  int leaning = 0;
   for (int k = 0; k < 60; ++k) {
-    for (int i = 0; i < 3; ++i) REQUIRE((loop.strings.stretch(0).level(i) > 0.0) == (i == 1));
+    std::fill(stepped.leant.begin(), stepped.leant.end(), 0.0);
+    for (int i = 0; i < 3; ++i) {
+      REQUIRE((loop.strings.stretch(0).level(i) > 0.0) == (i == 1));
+      // One rod for all is the middle string's.
+      stepped.leant[at(stepped.rows.row(rods ? i : 1, kD))] += loop.strings.stretch(0).leans(i);
+    }
+    leaning += loop.strings.census().leaning;
     go_on_from(stepped, loop);
     play(loop, stepped, off);
     loop.finish();
-    off_state = std::fmax(off_state, motions_apart(loop.strings, stepped));
+    off_state = std::fmax(off_state, motions_apart(loop.strings, stepped, 1));
   }
-  std::printf("[loud key] among quiet ones%s: moves off by %.1e, forces by %.1e, motions by %.1e\n",
-              rods ? ", rods of their own" : "", off.d / off.most_d, off.e / off.most_e, off_state);
+  std::printf(
+      "[loud key] among quiet ones%s, of which %.1f lean: moves off by %.1e, forces by %.1e, motions by "
+      "%.1e\n",
+      rods ? ", rods of their own" : "", leaning / 60.0, off.d / off.most_d, off.e / off.most_e, off_state);
+  CHECK(leaning > 0);
   CHECK(off.d < 1e-11 * off.most_d);
   CHECK(off.e < 1e-11 * off.most_e);
   CHECK(off_state < 1e-10);
@@ -572,6 +586,7 @@ TEST_CASE("loud key: the books", "[loop][loud_key]") {
   std::vector<double> allowed(at(count)), may(at(count));  // what each key may hold
   std::vector<int> owes(at(count));                        // for how many blocks now
   int thrown = 0, loud_blocks = 0, most_loud = 0, debts = 0, longest = 0, by_itself = 0, together = 0;
+  int leaning = 0;
   for (int k = 0; k < kBlocks; ++k) {
     thrown += strike(loop.strings, k);
     std::vector<double> speeds;
@@ -602,15 +617,17 @@ TEST_CASE("loud key: the books", "[loop][loud_key]") {
     }
     const int loud = loop.strings.census().loud;
     loud_blocks += loud > 0, most_loud = std::max(most_loud, loud);
+    leaning += loop.strings.census().leaning;
   }
   std::printf(
       "[loud key] the books, asked %s: %d blows brought %.2f J; the piano at most %.1e above what it had; %d "
       "debts of a key, the largest %.1e of all energy, the longest %d blocks; loud in %d blocks, %d of 9 "
-      "strings at once; the ledgers took %.1e of all energy\n",
+      "strings at once, and %.1f leaning in the mean; the ledgers took %.1e of all energy\n",
       often                 ? "often"
       : who == Asks::struck ? "once"
                             : "ahead",
-      thrown, brought, worst, debts, debt, longest, loud_blocks, most_loud, paid(loop.strings) / brought);
+      thrown, brought, worst, debts, debt, longest, loud_blocks, most_loud,
+      static_cast<double>(leaning) / kBlocks, paid(loop.strings) / brought);
   CHECK(thrown == static_cast<int>(kBlows.size()));
   CHECK((by_itself > 10 && together > 10));
   CHECK(worst < 1e-12);
@@ -713,9 +730,9 @@ TEST_CASE("loud key: the ledger's law", "[loop][loud_key]") {
 // Claim: the top strings bear any playing: struck as fast as their hammers come back, harder than the piano's
 // hammers fly, with nothing to damp them but the bridge, every number stays finite, and what they and the
 // bridge hold is never more than the blows have brought. Struck as hard as the piano strikes, up to thirty
-// times a second, no block leaves them more than it found and the blows brought. Method: three equal
-// strings, or two such keys at once, which are asked ahead of the closing;
-// blows 2 to 20 ms apart at 8 m/s, and 30 to 60 at 6.
+// times a second, hardly a block leaves them more than it found and the blows brought, and what a key owes
+// then it has paid in the next. Method: three equal strings, or two such keys at once, which are asked ahead
+// of the closing; blows 2 to 20 ms apart at 8 m/s, and 30 to 60 at 6.
 TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
   const int count = GENERATE(1, 2);
   CAPTURE(count);
@@ -731,7 +748,7 @@ TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
       std::mt19937_64 rng(17);
       std::uniform_real_distribution<double> unit(0.0, 1.0);
       const int least = wild ? 3 : 45, more = wild ? 27 : 45;
-      int next = 0, blows = 0, above = 0;
+      int next = 0, blows = 0, above = 0, row = 0, longest = 0;
       double held = 0.0, brought = 0.0, worst = 0.0, share = 0.0;
       for (int k = 0; k < 2000; ++k) {
         if (k == next) {
@@ -747,7 +764,9 @@ TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
         loop.finish();
         held = loop.energy();
         REQUIRE(std::isfinite(held));
-        above += held > (1.0 + 1e-12) * may, worst = std::fmax(worst, held / may - 1.0);
+        const bool owes = held > (1.0 + 1e-12) * may;
+        above += owes, row = owes ? row + 1 : 0, longest = std::max(longest, row);
+        worst = std::fmax(worst, held / may - 1.0);
         share = std::fmax(share, held / brought);
       }
       std::printf(
@@ -756,7 +775,7 @@ TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
           "blocks above what they may, by %.1e at the most; the ledgers took %.1e of it all\n",
           note, count, blows, wild ? 8.0 : 6.0, share, above, worst, paid(loop.strings) / brought);
       CHECK(share < 1.0);
-      if (!wild) CHECK(above == 0);
+      if (!wild) CHECK((above <= 4 && longest <= 1 && worst < 0.01));
     }
 }
 
@@ -765,10 +784,11 @@ TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
 // ===========================================================================================================
 
 // Claim: a string is loud from four times its own limit on, at once if it is put into motion so, and stays so
-// down to that limit; what counts is the largest of late, which fades by 3 % a block. Its limit is a quarter
-// of the square of 1e-4 of its tension. And no string is loud whose level is less than a thousandth of the
-// loudest's: it falls quiet, and is looked at again when that one has faded. Method: one string, its motion
-// made so large that its level is what is asked for; and two of different keys.
+// down to that limit and for one block more, in which it goes over to its mean; what counts is the largest of
+// late, which fades by 3 % a block. Its limit is a quarter of the square of 1e-4 of its tension. And no
+// string is loud whose level is less than kShare of the loudest's: it falls quiet, and is looked at again
+// when that one has faded. Method: one string, its motion made so large that its level is what is asked for;
+// and two of different keys.
 TEST_CASE("loud key: who is loud", "[loop][loud_key]") {
   const Keys keys({{{40}, 0, 0, false, each, true}, {{45}, 2, 0, false, each, true}});
   const std::vector<Motion> start = struck(keys, 55);
@@ -803,17 +823,20 @@ TEST_CASE("loud key: who is loud", "[loop][loud_key]") {
   CHECK(std::isinf(loop.strings.energy_at_most(0.0)));  // and nobody sends the piano to sleep
   double before = loop.strings.stretch(0).level(0);
   int loud = 0;
-  for (; loud < 4000 && loop.strings.census().loud == 1; ++loud) {
-    CHECK(before >= limit(0));
+  for (; loud < 4000 && before >= limit(0); ++loud) {
+    CHECK((loop.strings.census().loud == 1 && loop.strings.census().leaning == 0));
     block();
     const double now = loop.strings.stretch(0).level(0);
-    if (loop.strings.census().loud == 0) break;
     CHECK(now >= 0.97 * before * (1.0 - 1e-15));
     before = now;
   }
   CHECK((loud > 40 && loud < 4000));  // 45 blocks by the fading alone
-  CHECK(before < limit(0) / 0.96);
-  CHECK(loop.strings.stretch(0).energy() == 0.0);
+  CHECK(loop.strings.census().loud == 1);
+  block();
+  CHECK((loop.strings.census().loud == 0 && loop.strings.census().leaning == 1));
+  const LoudKey& key = loop.strings.stretch(0);
+  CHECK((key.level(0) == 0.0 && key.leans(0) > LoudKey::kStill * keys.sources[0].string[0].tension_n));
+  CHECK(key.energy() == key.string(0).energy_of(key.leans(0), loop.strings.along(0)->place(0)));
 
   // 2. Beside a louder one, whose damper falls after a while.
   loop.strings.clear();
@@ -822,9 +845,9 @@ TEST_CASE("loud key: who is loud", "[loop][loud_key]") {
   loop.strings.set_damper(1, 0.0);
   put(1, 1e5 * limit(1));
   block();
-  put(0, 0.9e-3 * loop.strings.stretch(1).level(0));
+  put(0, 0.9 * LoudKey::kShare * loop.strings.stretch(1).level(0));
   CHECK(loop.strings.stretch(0).level(0) == 0.0);  // it would be loud by its own limit
-  CHECK(0.9e-3 * loop.strings.stretch(1).level(0) > 20.0 * limit(0));
+  CHECK(0.9 * LoudKey::kShare * loop.strings.stretch(1).level(0) > 20.0 * limit(0));
   loop.strings.set_damper(1, 1.0);
   int quiet = 0;
   while (quiet < 2000 && loop.strings.stretch(0).level(0) == 0.0) block(), ++quiet;
@@ -833,12 +856,146 @@ TEST_CASE("loud key: who is loud", "[loop][loud_key]") {
       "damped, it waits for %d\n",
       loud, quiet);
   CHECK((quiet > 20 && quiet < 2000));
-  CHECK(loop.strings.stretch(0).level(0) >= 4e-3 * 0.97 * loop.strings.stretch(1).level(0));
+  CHECK(loop.strings.stretch(0).level(0) >=
+        LoudKey::kLouder * LoudKey::kShare * 0.97 * loop.strings.stretch(1).level(0));
 }
 
-// Claim: a string that falls quiet has no stretch any more, and if that held less than nothing, because the
-// bridge had let the string out along itself, its speeds pay for it. Method: a loud string is drowned by one
-// that is suddenly much louder, after 1 to 60 blocks, so at any moment of its swing; the books of its key.
+// Claim: the passes of all calm strings together take no more than kMostWork, but for a block or two after
+// one of them has come back. Of more strings than that has room for the loudest have passes, and as many as
+// fit in; the others lean, and nobody gets energy by going from one side to the other. When there is room
+// again they come back. Method: sixteen low strings, each a key by itself, as loud as one another but for
+// 10 dB; 400 blocks; then dampers fall on the loud ones.
+TEST_CASE("loud key: no room for all", "[loop][loud_key]") {
+  std::vector<Keys::Key> of;
+  for (int note = 22; note < 38; ++note) of.push_back({{note}, 2, 0, false, each, true});
+  const Keys keys(of);
+  std::vector<Motion> start = struck(keys, 60);
+  Loop loop(keys, true, 100.0);
+  for (int k = 0; k < loop.strings.keys(); ++k) loop.strings.set_damper(k, 0.0);
+  loop.start(start);
+  const double loudest = loop.strings.stretch(0).level(0);
+  const auto level = [&](int k) { return loop.strings.stretch(k).level(0); };
+  for (int k = 0; k < loop.strings.keys(); ++k) {
+    // The level goes with the fourth power of the motion, as long as nothing has moved along itself. Neither
+    // the first strings nor the last are the loudest.
+    const double want = loudest * std::pow(10.0, -((7 * k) % 16) / 15.0);
+    for (double& x : start[at(k)].state) x *= std::pow(want / level(k), 0.25);
+  }
+  loop.strings.clear();
+  loop.board.clear();
+  loop.run_all(DenseBoard::kFar);
+  loop.start(start);
+  const auto work = [&](bool all) {
+    double sum = 0.0;
+    for (int k = 0; k < loop.strings.keys(); ++k)
+      if (all || level(k) > 0.0) sum += loop.strings.stretch(k).string(0).work();
+    return sum;
+  };
+  REQUIRE(work(false) > 1.5 * LoopStrings::kMostWork);
+  REQUIRE(loop.strings.census().loud == loop.strings.strings());
+  double held = 0.0, most = 0.0, least = 1.0, rises = -1.0;
+  int above = 0;
+  bool sorted = true;
+  for (int b = 0; b < 400; ++b) {
+    loop.play();
+    loop.finish();
+    const double now = loop.energy();
+    if (b > 0) rises = std::fmax(rises, now / held - 1.0);
+    held = now;
+    if (b == 1)
+      for (int j = 0; j < loop.strings.keys(); ++j)
+        for (int k = 0; k < loop.strings.keys(); ++k)
+          sorted = sorted && !(level(j) > 0.0 && level(k) == 0.0 && (7 * j) % 16 > (7 * k) % 16 + 2);
+    if (b < 1) continue;
+    const double share = work(false) / LoopStrings::kMostWork;
+    most = std::fmax(most, share), least = std::fmin(least, share), above += share > 1.0;
+  }
+  CHECK(sorted);
+  CHECK((most < 1.2 && above < 20));
+  CHECK(least > 0.6);
+  CHECK(rises < 1e-12);
+  CHECK(loop.strings.census().loud + loop.strings.census().leaning == loop.strings.strings());
+
+  // Whoever has had passes is damped now, and the others follow.
+  std::vector<int> calm;
+  for (int k = 0; k < loop.strings.keys(); ++k)
+    level(k) > 0.0 ? loop.strings.set_damper(k, 1.0) : calm.push_back(k);
+  int blocks = 0;
+  const auto back = [&] {
+    return std::all_of(calm.begin(), calm.end(), [&](int k) { return level(k) > 0.0; });
+  };
+  for (; blocks < 3000 && !back(); ++blocks) loop.play(), loop.finish();
+  std::printf(
+      "[loud key] %d low strings would take %.2f of the room for passes: they take %.2f at the least, %.2f "
+      "at "
+      "the most, and more than there is in %d of 400 blocks; the %d without come back %d blocks after the "
+      "others are damped\n",
+      loop.strings.strings(), work(true) / LoopStrings::kMostWork, least, most, above,
+      static_cast<int>(calm.size()), blocks);
+  CHECK((!calm.empty() && back()));
+}
+
+// Claim: strings that a louder one drowns go without passes, but swing as if they were stretched all the
+// same, but for a part of what that does to them: a tenth where they share a rod and the stretch is even, a
+// third where each has its own, whose uneven part the mean does not know. When a damper rests on them they
+// let go of the bridge, and then they may sleep. Method: three strings of a key beside one that is 20 dB
+// louder, a quarter of a second, on a board as stiff as a piano's; the reference with all of them stretched,
+// and with the loud one alone.
+TEST_CASE("loud key: what a quiet string keeps", "[loop][loud_key]") {
+  constexpr double kHeavier = 100.0;
+  const bool rods = GENERATE(false, true);
+  CAPTURE(rods);
+  const Keys keys(
+      {{{28}, 0, 0, false, each, true},
+       {rods ? std::vector{45, 46, 47} : std::vector{57, 58, 59}, 2, 0, false, rods ? each : one, true}});
+  std::vector<Motion> start = struck(keys, 58);
+  Loop loop(keys, true, kHeavier);
+  loop.strings.set_damper(1, 0.0);
+  loop.start(start);
+  const double loudest = loop.strings.stretch(0).level(0);
+  for (int i = 0; i < 3; ++i) {
+    // The level goes with the fourth power of the motion, as long as nothing has moved along itself.
+    const double times = std::pow(1e-2 * loudest / loop.strings.stretch(1).level(i), 0.25);
+    REQUIRE(std::isfinite(times));
+    for (double& x : start[at(1 + i)].state) x *= times;
+  }
+  loop.strings.clear();
+  loop.board.clear();
+  loop.run_all(DenseBoard::kFar);
+  loop.start(start);
+  for (int k = 0; k < 10; ++k) loop.play(), loop.finish();
+  Stepped all(keys, start, kHeavier), calm(keys, start, kHeavier);
+  calm.stretched.erase(calm.stretched.begin() + 1, calm.stretched.end());
+  for (Stepped* x : {&all, &calm}) go_on_from(*x, loop), x->share[1] = 0.0;
+  int passes = 0;
+  double leant = 0.0;
+  for (int k = 0; k < 375; ++k) {
+    passes += loop.strings.census().loud - 1;
+    for (int i = 0; i < 3; ++i) leant = std::fmax(leant, loop.strings.stretch(1).leans(i));
+    loop.play();
+    loop.finish();
+    for (int m = 0; m < kB; ++m) all.sample(), calm.sample();
+  }
+  const double off = all_apart(loop.strings, all, 1), none = all_apart(loop.strings, calm, 1);
+  std::printf(
+      "[loud key] quiet strings%s that lean with %.3f N at the most: after 375 blocks their motions are off "
+      "by "
+      "%.1e, from strings without a stretch by %.1e; %d passes of theirs\n",
+      rods ? ", rods of their own" : "", leant, off, none, passes);
+  CHECK(passes == 0);
+  CHECK(loop.strings.census().leaning == 3);
+  CHECK(none > 0.5);
+  CHECK(off < (rods ? 0.3 : 0.1) * none);
+
+  loop.strings.set_damper(1, 1.0);
+  int leaning = 0;
+  while (leaning < 1000 && loop.strings.census().leaning > 0) loop.play(), loop.finish(), ++leaning;
+  CHECK((leaning > 3 && leaning < 60));
+}
+
+// Claim: a string that falls quiet has only the mean of its stretch any more, and if that holds more than the
+// stretch did, its speeds pay for it. Method: a loud string is drowned by one that is suddenly much louder,
+// after 1 to 60 blocks, so at any moment of its swing; the books of its key in the two blocks that it takes.
 TEST_CASE("loud key: drowned", "[loop][loud_key]") {
   const Keys keys({{{33}, 0, 0, false, each, true}, {{45}, 0, 0, false, each, true}});
   std::vector<Motion> start = struck(keys, 57);
@@ -846,7 +1003,7 @@ TEST_CASE("loud key: drowned", "[loop][loud_key]") {
   for (double& x : start[1].state) x = 0.0;
   Loop loop(keys);
   double worst = -1.0;
-  int owed = 0;
+  int owed = 0, leaning = 0;
   for (int blocks = 1; blocks <= 60; ++blocks) {
     loop.strings.clear();
     loop.board.clear();
@@ -859,25 +1016,28 @@ TEST_CASE("loud key: drowned", "[loop][loud_key]") {
     const LoopString& other = loop.strings.string(1);
     loop.strings.set_state(1, state.data(), {other.place(0), other.place(1)},
                            {other.speed(0), other.speed(1)});
-    std::vector<double> speeds;
-    for (int r = 0; r < loop.strings.rows().count(); ++r) speeds.push_back(loop.host.bank.flow_now(r));
-    const double held = held_by(loop.strings, keys, 0);
-    loop.play();
-    const double may = held + work_on(loop, keys, 0, speeds);
-    loop.finish();
-    const double now = held_by(loop.strings, keys, 0);
+    double held = held_by(loop.strings, keys, 0);
+    for (int k = 0; k < 2; ++k) {
+      std::vector<double> speeds;
+      for (int r = 0; r < loop.strings.rows().count(); ++r) speeds.push_back(loop.host.bank.flow_now(r));
+      loop.play();
+      const double may = held + work_on(loop, keys, 0, speeds);
+      loop.finish();
+      held = held_by(loop.strings, keys, 0);
+      worst = std::fmax(worst, held / may - 1.0);
+    }
     owed += loop.strings.stretch(0).level(0) > 0.0;
-    worst = std::fmax(worst, now / may - 1.0);
+    leaning += loop.strings.stretch(0).leans(0) > 0.0;
   }
   std::printf("[loud key] drowned at 60 moments: at most %.1e above what it had; %d times it owed\n", worst,
               owed);
   CHECK(worst < 1e-12);
-  CHECK(owed < 6);
+  CHECK((owed < 6 && leaning + owed == 60));
 }
 
-// Claim: a key whose strings could be loud but are not plays bit for bit as one whose strings cannot be
-// stretched. Method: the same soft playing, hammers and all but the stretch's own, on both; under a hammer a
-// string always has a pass, so here nothing is struck, and the strings begin in motion.
+// Claim: a key whose strings could be loud but hardly swing (LoudKey::kStill) plays bit for bit as one whose
+// strings cannot be stretched. Method: the same soft playing, hammers and all but the stretch's own, on both;
+// under a hammer a string always has a pass, so here nothing is struck, and the strings begin in motion.
 TEST_CASE("loud key: quiet strings play as if they had no stretch", "[loop][loud_key]") {
   std::vector<Motion> start = struck(small_piano(), 56);
   for (Motion& m : start)
@@ -887,7 +1047,7 @@ TEST_CASE("loud key: quiet strings play as if they had no stretch", "[loop][loud
   for (Loop* x : {&with, &without}) x->start(start);
   for (int k = 0; k < 100; ++k) {
     for (Loop* x : {&with, &without}) x->play();
-    CHECK(with.strings.census().loud == 0);
+    CHECK((with.strings.census().loud == 0 && with.strings.census().leaning == 0));
     differ += !std::equal(with.board.moves(), with.board.moves() + with.strings.rows().numbers(),
                           without.board.moves());
     for (Loop* x : {&with, &without}) {
@@ -911,7 +1071,7 @@ TEST_CASE("loud key: whoever runs the units", "[loop][loud_key]") {
   Loop a(small_piano()), b(small_piano());
   for (Loop* x : {&a, &b}) x->strings.ask(who);
   b.shuffled = true;
-  int differ = 0, loud = 0;
+  int differ = 0, loud = 0, leaning = 0;
   for (int k = 0; k < 150; ++k) {
     for (Loop* x : {&a, &b}) {
       tell(x->strings, k - 1);
@@ -922,11 +1082,12 @@ TEST_CASE("loud key: whoever runs the units", "[loop][loud_key]") {
     differ += !std::equal(a.board.moves(), a.board.moves() + numbers, b.board.moves());
     for (Loop* x : {&a, &b}) x->finish();
     differ += !std::equal(a.strings.pulls(), a.strings.pulls() + numbers, b.strings.pulls());
-    differ += a.strings.census().loud != b.strings.census().loud;
-    loud += a.strings.census().loud;
+    const LoopStrings::Census one = a.strings.census(), other = b.strings.census();
+    differ += one.loud != other.loud || one.leaning != other.leaning;
+    loud += one.loud, leaning += one.leaning;
   }
   CHECK(differ == 0);
-  CHECK(loud > 300);
+  CHECK((loud > 300 && leaning > 100));
   CHECK_FALSE(a.energy() != b.energy());
 }
 
