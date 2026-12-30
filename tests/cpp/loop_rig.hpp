@@ -160,15 +160,16 @@ struct Keys {
 };
 
 /// A bank of modes with a port for each row, its shapes drawn. Light modes, so that strings and board
-/// feel each other well.
+/// feel each other well, unless it is told to be `heavier` by so many times.
 struct Bank {
-  explicit Bank(int rows) : arena(bdsm::ModalBank<double>::required_bytes(kModes, rows)) {
+  explicit Bank(int rows, double heavier = 1.0)
+      : arena(bdsm::ModalBank<double>::required_bytes(kModes, rows)) {
     std::mt19937_64 rng(21);
     std::uniform_real_distribution<double> draw(-1.0, 1.0);
     REQUIRE(bank.init(arena, kModes, rows, kFs) == Status::ok);
     for (int n = 0; n < kModes; ++n) {
       bdsm::ModeCoeffs c;
-      REQUIRE(bdsm::design_resonant_mode(60.0 * std::pow(1.45, n), 15.0 + 40.0 * n, 0.1, kFs, c) ==
+      REQUIRE(bdsm::design_resonant_mode(60.0 * std::pow(1.45, n), 15.0 + 40.0 * n, 0.1 * heavier, kFs, c) ==
               Status::ok);
       bank.set_mode(n, c);
       for (int r = 0; r < rows; ++r) bank.set_weight(r, n, draw(rng));
@@ -327,14 +328,15 @@ struct SteppedKey {
 /// if the row kept its speed, and Z the same whatever hammer and felt do. The bank says d = d0 + Y0 e. So
 /// (1 + Y0 Z) d = d0 - Y0 R, for all rows at once.
 struct Stepped {
-  Stepped(const Keys& keys, const std::vector<Motion>& start)
-      : rows{keys.strings(), keys.axes}, n(rows.count()), host(n), lu(at(n * n)), pivot(at(n)) {
+  /// heavier: the board is so many times as heavy (Bank).
+  Stepped(const Keys& keys, const std::vector<Motion>& start, double heavier = 1.0)
+      : rows{keys.strings(), keys.axes}, n(rows.count()), host(n, heavier), lu(at(n * n)), pivot(at(n)) {
     std::size_t bytes = 0;
     for (const auto& key : keys.made) bytes += kD * PairBody::required_bytes(key->string.bank().modes());
     for (const auto& rod : keys.rods)
       bytes += rod != nullptr ? PairBody::required_bytes(rod->string.bank().modes()) : 0;
     arena = std::make_unique<bdsm::HeapArena>(bytes);
-    for (auto* x : {&place, &speed, &d, &e, &pull}) x->assign(at(n), 0.0);
+    for (auto* x : {&place, &speed, &d, &e, &pull, &leant}) x->assign(at(n), 0.0);
     for (const LoopKeySource& source : keys.sources) {
       const int first = static_cast<int>(key_of.size());
       key_of.insert(key_of.end(), at(source.unisons), static_cast<int>(share.size()));
@@ -470,6 +472,7 @@ struct Stepped {
       place = here;
     };
     trial(false);
+    for (int r = 0; r < n; ++r) pull[at(r)] += leant[at(r)];
     for (std::size_t k = 0; k < struck.size(); ++k) {
       if (struck[k] == nullptr) continue;
       SteppedKey& its = *struck[k];
@@ -604,7 +607,8 @@ struct Stepped {
   std::vector<double> place, speed;                 ///< [row]
   std::vector<double> lu;
   std::vector<int> pivot;
-  std::vector<double> d, e, pull;                             ///< [row]: of the last sample
+  std::vector<double> d, e, pull;  ///< [row]: of the last sample
+  std::vector<double> leant;       ///< [row]: a steady pull more, of who leans on it [N]
   std::vector<std::pair<int, std::vector<double>>> put_back;  ///< rows' states before a trial
   std::vector<Caught> caught;                                 ///< all so far
   double brought = 0.0;                                       ///< by all throws [J]
@@ -617,9 +621,9 @@ struct Stepped {
 
 /// A block in the contract's order, on one thread.
 struct Loop {
-  /// local: struck keys are told how the board answers them.
-  explicit Loop(const Keys& keys, bool local = true)
-      : host(keys.strings() * keys.axes),
+  /// local: struck keys are told how the board answers them. heavier: it is so many times as heavy (Bank).
+  explicit Loop(const Keys& keys, bool local = true, double heavier = 1.0)
+      : host(keys.strings() * keys.axes, heavier),
         board(host.bank, LoopRows{keys.strings(), keys.axes}),
         arena(LoopStrings::required_bytes(keys.sources, keys.axes)) {
     std::vector<bdsm::la::Dd> scratch(LoopStrings::scratch(keys.sources));
@@ -730,11 +734,11 @@ inline void go_on_from(Stepped& stepped, const Loop& loop) {
   }
 }
 
-/// The largest distance of a string's motion from the reference's, over all strings and directions: the
-/// square root of the energy of the difference over that of the motion.
-inline double motions_apart(const LoopStrings& strings, const Stepped& stepped) {
+/// The largest distance of a string's motion from the reference's, over all strings and directions, or those
+/// of string `only`: the square root of the energy of the difference over that of the motion.
+inline double motions_apart(const LoopStrings& strings, const Stepped& stepped, int only = -1) {
   double most = 0.0;
-  for (int i = 0; i < 2 * strings.strings(); ++i) {
+  for (int i = only < 0 ? 0 : 2 * only; i < (only < 0 ? 2 * strings.strings() : 2 * only + 2); ++i) {
     // Its two directions first, then the string along itself, if it is there and has moved at all.
     const int s = i / 2;
     const bool rod = i % 2 == 1;

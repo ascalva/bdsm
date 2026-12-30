@@ -1,4 +1,4 @@
-// -- Junctions / LoudString: the tables of a stretched string, the look at its shape, the pass --------------
+// -- Junctions / LoudString: the tables of a stretched string, the look at its shape, pass and mean ---------
 // OBJECT:    the bodies of LoudString.
 // INVARIANT: that of loud_string.hpp. Every sum over places is added up in four lanes, which reduce_tree()
 //            joins, and every sum over lags in the order of the lags: so the bits do not depend on the width
@@ -133,6 +133,16 @@ void add_answers(double* BDSM_RESTRICT y, const std::array<const double*, kLoopA
 /// lag with itself counts half.
 alignas(kCacheLine) constexpr double kFrom[2][kLanes] = {{0.5, 1.0, 1.0, 1.0}, {0.0, 0.0, 0.5, 1.0}};
 
+/// The way from 0 to 1 within a block, at each edge between two samples: x^2 (3 - 2 x), x = m / 32.
+constexpr std::array<double, at(kB + 1)> kRamp = [] {
+  std::array<double, at(kB + 1)> way{};
+  for (int m = 0; m <= kB; ++m) {
+    const double x = static_cast<double>(m) / kB;
+    way[at(m)] = x * x * (3.0 - 2.0 * x);
+  }
+  return way;
+}();
+
 /// What the board answers if nobody has said it: nothing.
 alignas(kCacheLine) constexpr std::array<double, LoudString::kLead + kB> kNoAnswer{};
 
@@ -186,7 +196,7 @@ std::size_t LoudString::required_bytes(int partials, int along) noexcept {
   const std::size_t chunks = at(places_for(partials) / kPlaces), lags = at(lags_for(along));
   return Arena::bytes_for<double>(chunks * at(kColumns * kPlaces)) +
          Arena::bytes_for<double>(chunks * at(kChunk)) + Arena::bytes_for<double>(at(kAlongColumns) * lags) +
-         Arena::bytes_for<double>(2 * lags);
+         Arena::bytes_for<double>(2 * lags) + Arena::bytes_for<Turn>(chunks * at(kPlaces));
 }
 
 /// Declared in the header.
@@ -198,6 +208,7 @@ Status LoudString::init(Arena& arena, int partials, int along) noexcept {
   own_ = arena.alloc<double>(at(places / kPlaces * kChunk));
   along_table_ = arena.alloc<double>(at(kAlongColumns * lags));
   own_along_ = arena.alloc<double>(at(2 * lags));
+  turn_ = arena.alloc<Turn>(at(places));
   if (arena.failed()) return Status::out_of_memory;
   room_ = places, lags_ = lags;
   all_ = partials, all_along_ = along;
@@ -244,6 +255,10 @@ Status LoudString::build(const Source& source) noexcept {
     cell(kSlope, i) = slope;
     cell(kKick, i) = -T * slope * 0.25 * L / bank.mass[at(n)];
     cell(kEnd, i) = bank.end[at(n)];
+    turn_[at(n)] = {.slope = slope * slope,
+                    .still = bank.mass[at(n)] / across->stiffness(n),
+                    .ahead = 0.125 * kB * T * L * slope * slope / bank.mass[at(n)],
+                    .share = share};
   }
 
   // 2. Along itself, partial k at lag k. A push that comes in kicks holds a partial that turns fast a little
@@ -341,11 +356,11 @@ double LoudString::even_kicks(const double* slopes, double pull,
 /// line of p_0 is a quarter of all squares less an eighth of the end's, and the bracket of the force on the
 /// end is four times what the bridge is pulled with.
 template <int J>
-LoudString::Looked LoudString::look(Room& x, const Sums& sums,
-                                    const EndAlong& end) const noexcept BDSM_NONBLOCKING {
+LoudString::Looked LoudString::look(Room& x, const Sums& sums, const EndAlong& end,
+                                    double part) const noexcept BDSM_NONBLOCKING {
   double* const u = x.slopes();
   const double* const h = x.across.data();
-  const double C = stretch_n_;
+  const double C = stretch_n_ * part;
   Looked l;
   // With p_0 and the kicks along it is known what the string has pulled along itself in the sample that ends
   // here: half of what the end's pull is now, and half of the next kicks' momentum. So the end's move is
@@ -401,12 +416,13 @@ LoudString::Looked LoudString::look(Room& x, const Sums& sums,
     const auto along = [this](int column, int k) noexcept BDSM_NONBLOCKING {
       return V::load(along_table_.data() + column * lags_ + k);
     };
-    const V half = V::broadcast(0.5), by = V::broadcast(C);
+    const V half = V::broadcast(0.5), by = V::broadcast(C), some = V::broadcast(part);
     BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) BDSM_SIMD_UNROLL
     for (int r = 0; r < kVectors; ++r) {
       const int k = kGroup * j + r * kW;
-      const V p = simd::mul(simd::mul(sum[j][r], half), along(kThere, k)), f = simd::mul(p, along(kBKick, k));
+      const V p = simd::mul(simd::mul(sum[j][r], half), along(kThere, k));
+      const V f = simd::mul(simd::mul(p, some), along(kBKick, k));
       simd::store(x.p.data() + k, p);
       simd::store(x.kick_along.data() + k, f);
       push.part[r] = simd::fmadd(f, along(kBEnd, k), push.part[r]);
@@ -465,19 +481,19 @@ LoudString::Looked LoudString::look_at(Room& x, double end_along) const noexcept
   static_assert(kMostGroups == 6);
   switch (groups_) {
     case 0:
-      return look<0>(x, sums, end);
+      return look<0>(x, sums, end, 1.0);
     case 1:
-      return look<1>(x, sums, end);
+      return look<1>(x, sums, end, 1.0);
     case 2:
-      return look<2>(x, sums, end);
+      return look<2>(x, sums, end, 1.0);
     case 3:
-      return look<3>(x, sums, end);
+      return look<3>(x, sums, end, 1.0);
     case 4:
-      return look<4>(x, sums, end);
+      return look<4>(x, sums, end, 1.0);
     case 5:
-      return look<5>(x, sums, end);
+      return look<5>(x, sums, end, 1.0);
     default:
-      return look<6>(x, sums, end);
+      return look<6>(x, sums, end, 1.0);
   }
 }
 
@@ -629,7 +645,11 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
     else
       return true;
   };
-  Looked before = look<J>(x, squares(x), end);
+  // How much of the stretch there is where sample m begins.
+  const auto part = [&b](int m) noexcept BDSM_NONBLOCKING {
+    return b.starts + (b.ends - b.starts) * kRamp[at(m)];
+  };
+  Looked before = look<J>(x, squares(x), end, part(0));
   level_ = loudness(x, before);
   kicked(0) ? halve_kicks() : no_kicks();
 
@@ -655,15 +675,17 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
     end.move = b.moves[2][m] + felt_by_end[2][at(m)];
     for (std::size_t t = 0; t < pulls.size(); ++t) {
       pulls[t] = fmadd(rate_, free[t] - handed[t], 0.5 * before.end[t]);
+      // The mean has what of the stretch is not there, in the mean over the sample.
+      if (t == 2) pulls[t] = fmadd(b.mean, 1.0 - 0.5 * (part(m) + part(m + 1)), pulls[t]);
       end.move = fmadd(answers[2][t][0], pulls[t], end.move);
     }
 
     // 3. Its shape there: the next kicks. Of what they hand to the end one half belongs to this sample.
-    Looked now = look<J>(x, sums, end);
+    Looked now = look<J>(x, sums, end, part(m + 1));
     end.place = fmadd(0.5 * sample_, now.move, end.place);
     speed_along += now.move;
     if constexpr (Struck && J == 0) {
-      const double holds = stretch_n_ * now.even * fmadd(0.5 * length_m_, now.even, end.place);
+      const double holds = part(m + 1) * stretch_n_ * now.even * fmadd(0.5 * length_m_, now.even, end.place);
       kept_ = kicked(m) ? holds : std::fmax(kept_, holds);
       if (!kicked(m)) now.push = {};
       // What stands in the room is for the end of this sample and the beginning of the next. After the last
@@ -751,6 +773,47 @@ void LoudString::give_along(double* state) const noexcept BDSM_NONBLOCKING {
       state[pair_place(k - 1) + t] += own_along_[at(k)];
       state[pair_speed(k - 1) + t] += own_along_[at(lags_ + k)];
     }
+}
+
+// ===========================================================================================================
+// Without a pass
+// ===========================================================================================================
+
+/// Declared in the header; the overview's "Without a pass".
+double LoudString::mean(const double* state,
+                        const std::array<double, kPairDirections>& speed) const noexcept BDSM_NONBLOCKING {
+  std::array<double, kD> sum{};
+  for (int n = 0; n < partials_; ++n) {
+    const Turn& x = turn_[at(n)];
+    const double *const place = state + pair_place(n), *const fast = state + pair_speed(n);
+    for (int t = 0; t < kD; ++t) {
+      const double q = place[t], v = fmadd(x.share, speed[at(t)], fast[t]);
+      sum[at(t)] = fmadd(x.slope, fmadd(x.still * v, v, q * q), sum[at(t)]);
+    }
+  }
+  return 0.125 * stretch_n_ * (sum[0] + sum[1]);
+}
+
+/// Declared in the header; the overview's "Without a pass". With h the tangent of half an angle, its cosine
+/// is (1 - h^2) / (1 + h^2) and its sine 2 h / (1 + h^2), and these two make a turn that keeps the partial's
+/// energy whatever h is. That h is taken for half the angle itself makes the angle too small by two
+/// thousandths of itself where a partial of 8 kHz is pulled more tightly by a hundredth of the tension, and
+/// by less elsewhere.
+void LoudString::glide(double* state, const std::array<double, kPairDirections>& speed,
+                       double pull) const noexcept BDSM_NONBLOCKING {
+  const double own = 0.0625 * stretch_n_;
+  for (int n = 0; n < partials_; ++n) {
+    const Turn& x = turn_[at(n)];
+    double *const place = state + pair_place(n), *const fast = state + pair_speed(n);
+    for (int t = 0; t < kD; ++t) {
+      // Its speed beyond what the end's motion makes of it.
+      const double still = x.share * speed[at(t)], q = place[t], v = fast[t] + still;
+      const double h = x.ahead * fmadd(own * x.slope, fmadd(x.still * v, v, q * q), pull);  // times w_n
+      const double square = h * h * x.still, by = 1.0 / (1.0 + square), less = 1.0 - square;
+      place[t] = by * fmadd(less, q, 2.0 * h * x.still * v);
+      fast[t] = fmadd(by, fmadd(less, v, -2.0 * h * q), -still);
+    }
+  }
 }
 
 }  // namespace bdsm

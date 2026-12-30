@@ -40,6 +40,10 @@
 //                         more than m = 0 is what the stretch costs, in the blocks under the hammer
 //                         (us_struck) and in those after it (us_calm)
 //
+//   BM_Glide/s            what the stretch costs strings without a pass, on top of m = 0: every partial gets
+//                         ahead by what the mean of its string's stretch does, and in one block of eight
+//                         that mean is worked out anew. s as in BM_PairStrings
+//
 // One iteration is a block of 32 samples, or a blow. items_per_second counts partials moved by a sample in
 // one direction, ns_per_partial is the time that takes, and core_share_48k the share of a core that the
 // entry needs in real time at 48 kHz. For a blow: how many blocks it lasts, and us_a_block, what each costs.
@@ -65,6 +69,8 @@
 #include "bdsm/assemblies/string_key.hpp"
 #include "bdsm/junctions/loop_contract.hpp"
 #include "bdsm/junctions/loop_strings.hpp"
+#include "bdsm/junctions/loud_key.hpp"
+#include "bdsm/junctions/loud_string.hpp"
 #include "bdsm/la/dd.hpp"
 #include "bdsm/resonators/own_partials.hpp"
 #include "bdsm/resonators/pair_body.hpp"
@@ -415,5 +421,45 @@ void BM_LoudKeys(benchmark::State& state) {
   state.counters["us_calm"] = calm > 0 ? calm_us / static_cast<double>(calm) : 0.0;
 }
 BENCHMARK(BM_LoudKeys)->ArgsProduct({{21, 28, 36, 60, 84}, {0, 1}})->Unit(benchmark::kMicrosecond);
+
+/// Strings without a pass, their bridge at rest.
+void BM_Glide(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  const Keys keys(true, true);
+  if (!keys.ok) {
+    state.SkipWithError("the piano was not built");
+    return;
+  }
+  constexpr int kC2 = 36 - bdsm::PianoSpec::kLowestNote;
+  const std::span<const bdsm::LoopKeySource> all = keys.sources.keys();
+  const LoopRig rig(state.range(0) == 0 ? all : all.subspan(kC2, 1), 3);
+  if (!rig.ok) {
+    state.SkipWithError("the strings were not built");
+    return;
+  }
+  struct Quiet {
+    const bdsm::LoudString* string;
+    std::vector<double> state;
+    double pull = 0.0;  ///< the mean of its stretch [N]
+  };
+  std::vector<Quiet> quiet;
+  for (int k = 0, s = 0; k < rig.strings.keys(); ++k)
+    for (int i = 0; i < rig.strings.stretch(k).strings() && (state.range(0) == 0 || i == 0); ++i, ++s)
+      quiet.push_back({&rig.strings.stretch(k).string(i), all_moving(rig.strings.string(s).partials())});
+  int partials = 0;
+  for (const Quiet& x : quiet) partials += x.string->partials();
+  constexpr std::array<double, 2> kStill{};
+  unsigned block = 0;
+  for (auto _ : state) {
+    for (Quiet& x : quiet) {
+      if (block % 8 == 0) x.pull = x.string->mean(x.state.data(), kStill);
+      x.string->glide(x.state.data(), kStill, x.pull);
+    }
+    ++block;
+    benchmark::ClobberMemory();
+  }
+  count(state, partials);
+}
+BENCHMARK(BM_Glide)->Arg(1)->Arg(0)->Unit(benchmark::kMicrosecond);
 
 }  // namespace

@@ -3,17 +3,20 @@
 // OBJECT:    what the stretch of one loud string does in 32 samples: how its own swing lengthens it, how that
 //            changes the pull inside it from place to place, and what this pulls on its partials across, on
 //            its partials along itself and on its end. It comes out as what the string pulls on the bridge
-//            beyond what it would pull without a stretch, and as what its motion becomes beyond that.
+//            beyond what it would pull without a stretch, and as what its motion becomes beyond that. And
+//            what the mean of its stretch does, if the string is not worth so much.
 // INVARIANT: all its forces are the slopes of one energy, energy(), which depends on the string's shape
 //            alone, so a string that lies still in any shape is neither driven nor braked by them; a string
 //            without a swing gets none. What the partials are given and what the bridge is pulled with is one
 //            and the same momentum, to rounding. Whatever a pass is given, what it hands on are finite
-//            numbers. The same bits on every thread and for vectors of any width. No function on the audio
-//            path allocates, locks or calls the system (BDSM_NONBLOCKING).
+//            numbers. glide() leaves the string the energy that it has. The same bits on every thread and
+//            for vectors of any width. No function on the audio path allocates, locks or calls the system
+//            (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_loud_string.cpp (its energy against the integral over the string's length; its forces
 //            against that energy; a pass against the same string solved with sums written out, with a felt
-//            and without; its momentum; which partials take part; a pass that runs away; refusals); static:
-//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+//            and without; its momentum; which partials take part; a pass that runs away; the mean against
+//            passes, in pull and pitch; a stretch that comes and goes; refusals); static: BDSM_NONBLOCKING,
+//            by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0009 (2 to 4: the physics, the exact step, and what of it is heard); loud_key.hpp (which
 //            strings are loud, the bridge's answers, and the ledger that keeps the energy from rising);
 //            loop_string.hpp (the same string without a stretch); resonators/string_along.hpp (its motion
@@ -124,6 +127,30 @@
 // less than a steady one, once more by the same factor. So b_k carries all of it. Both stand in V like this,
 // and energy and forces belong together as before.
 //
+// Without a pass. Of the strings that sound together a few are so loud that they drown what the stretch of
+// all others does: whatever comes and goes with a swing, that is. One thing they do not drown. While a string
+// swings its pull is higher in the mean, too, so all its partials are a little too high, and the pitch glides
+// down as the note dies away. By itself nobody hears that of a soft string. But a tone of the piano is the
+// sum of two or three strings and of others that sing along, and which of them stand against each other at a
+// moment is a matter of their pitches: a thousandth of a semitone turns it round within seconds. So a string
+// without a pass keeps the mean of its even pull, as it is while each partial swings by itself,
+//
+//   S = C / 8 sum_t sum_n (n pi / L)^2 R_tn,    R_tn = q_n^2 + v_n^2 / w_n^2                        mean()
+//
+// with w_n = 2 pi times the partial's pitch. This falls as slowly as the note does, so it needs no samples.
+// The string pulls its end along itself by S, all through a block. And when the block is over every partial
+// has got ahead by the angle that a higher pull makes in 32 samples:
+//
+//   32 T (n pi / L)^2 L / (4 m_n w_n) [S + C w_L / L + C / 16 (n pi / L)^2 R_tn]                      glide()
+//
+// (The last term is there because the pull is highest just when the partial itself is at its farthest.) Such
+// a turn takes no energy and brings none, if v_n is the speed that the partial has beyond its share in the
+// end's, -M_n / m_n V, for by that its energy goes. S itself holds V of above for p_0 = S / C and no p_k.
+//
+// Where a string goes over from the mean to passes, or back, its pull must not jump, for that would be heard
+// as a click. So in the first pass the stretch comes within the block, from nothing to all of it, and in the
+// last one it goes likewise (Block::starts, Block::ends). The rest of the pull along itself is the mean's.
+//
 // How loud. level() is the mean square, over the string's length, of what the stretch adds to the pull
 // inside it: C^2 (p_0^2 + 1/2 sum p_k^2). It says whether the string is worth its pass. A pass costs about as
 // much as going through the block sample by sample would: 0.7 us a sample for A0, 0.4 for a string of C2 and
@@ -137,6 +164,7 @@
 #include <span>
 
 #include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
 #include "bdsm/junctions/loop_contract.hpp"
 #include "bdsm/resonators/pair_body.hpp"
 #include "bdsm/resonators/pair_state.hpp"
@@ -147,9 +175,9 @@ namespace bdsm {
 /// One loud string's tables and its pass through a block: the overview at the top of this file.
 ///
 /// Life cycle: init from an arena, build from the string's numbers. Then, block after block, pass(), and when
-/// the block is over give() and, if it has partials along of its own, give_along(). Between two passes it
-/// remembers only what the last one has made. It owns no memory: its arrays are views of the arena. One
-/// thread at a time, any one.
+/// the block is over give() and, if it has partials along of its own, give_along(). Or, for a block without a
+/// pass, glide() when it is over. Between two passes it remembers only what the last one has made. It owns no
+/// memory: its arrays are views of the arena. One thread at a time, any one.
 class LoudString {
  public:
   /// All partials across below this pitch take part [Hz], and as many more as the last registers have room
@@ -200,6 +228,10 @@ class LoudString {
     std::array<double, kPairDirections> share{};
     /// kept() of the block before if that has ended waiting(), otherwise what the stretch holds now [J].
     double kept = 0.0;
+    /// How much of the stretch there is when the block starts and when it ends: 1, or 0 where the string
+    /// comes from its mean or goes over to it. On the way neither end has a corner.
+    double starts = 1.0, ends = 1.0;
+    double mean = 0.0;  ///< and mean(), which has the rest of the pull along itself [N]
     /// What the string pulls on the bridge beyond a string without a stretch [N]: written by the pass.
     std::array<double*, kLoopAxes> pulls{};
   };
@@ -246,7 +278,24 @@ class LoudString {
   /// And if so, what the stretch has held at its last kick or since then, whichever is more [J].
   [[nodiscard]] double kept() const noexcept BDSM_NONBLOCKING { return kept_; }
 
-  /// The same for any motion,
+  /// A string without a pass: S of the overview's "Without a pass" [N], for a motion by its free partials
+  /// whose end has the speed `speed`, up and across [m/s];
+  [[nodiscard]] double mean(const double* state,
+                            const std::array<double, kPairDirections>& speed) const noexcept BDSM_NONBLOCKING;
+  /// and its partials get ahead by what a pull that is higher by `pull` [N] all along the string has made of
+  /// them in a block, and by their own.
+  void glide(double* state, const std::array<double, kPairDirections>& speed,
+             double pull) const noexcept BDSM_NONBLOCKING;
+  /// What S = `pull` holds with the string's end at `along_place` along itself [J].
+  [[nodiscard]] double energy_of(double pull, double along_place) const noexcept BDSM_NONBLOCKING {
+    return pull * fmadd(0.5 * pull / stretch_n_, length_m_, along_place);
+  }
+  /// How much a string is pulled more tightly by its end alone if that stands at `along_place` [N].
+  [[nodiscard]] double pull_of(double along_place) const noexcept BDSM_NONBLOCKING {
+    return stretch_n_ * along_place / length_m_;
+  }
+
+  /// The same as level() for any motion,
   [[nodiscard]] double level(const Motion& at) const noexcept BDSM_NONBLOCKING;
   /// and V [J], what the stretch holds there. Below 0 if the string is let out along itself; with the motion
   /// along, whose energy the partials along and the end's spring have, never.
@@ -297,6 +346,14 @@ class LoudString {
     kThere,   ///< 1 where there is a partial, else 0
     kAlongColumns
   };
+  /// What glide() and mean() have to know of a partial. Four numbers and no more: every string that sounds
+  /// reads them in every block, and by then the board has been through the caches.
+  struct Turn {
+    double slope = 0.0;  ///< (n pi / L)^2 with the root that kSlope has in it, squared [1/m^2],
+    double still = 0.0;  ///< 1 / w_n^2 [s^2],
+    double ahead = 0.0;  ///< w_n times the tangent of half the angle, per newton of pull [1/(N s)], and
+    double share = 0.0;  ///< M_n / m_n
+  };
   /// Places come in chunks of eight, and a chunk of a motion is the places up, the speeds up, and the same
   /// across.
   static constexpr int kChunk = 2 * kD * kBlockLanes;
@@ -337,9 +394,10 @@ class LoudString {
   template <int J>
   double sample_along(Room& x, double* own, double owed) const noexcept BDSM_NONBLOCKING;
   /// What the slopes in the room pull with J groups of lags; the kicks go into the room. On the way it finds
-  /// how the end has moved along itself, and moves the room's partials along with it.
+  /// how the end has moved along itself, and moves the room's partials along with it. part: how much of the
+  /// stretch there is.
   template <int J>
-  Looked look(Room& x, const Sums& sums, const EndAlong& end) const noexcept BDSM_NONBLOCKING;
+  Looked look(Room& x, const Sums& sums, const EndAlong& end, double part) const noexcept BDSM_NONBLOCKING;
   /// look() for whichever J the string has, and an end that stands at end_along [m].
   Looked look_at(Room& x, double end_along) const noexcept BDSM_NONBLOCKING;
   /// The kicks across from an even pull alone, for direction t.
@@ -364,6 +422,7 @@ class LoudString {
 
   std::span<double> table_;        ///< [chunk][column][8]
   std::span<double> along_table_;  ///< [column][lag]
+  std::span<Turn> turn_;           ///< [n]: for a string without a pass
   std::span<double> own_;          ///< [chunk][kChunk]: what the last pass's kicks have made across,
   std::span<double> own_along_;    ///< and along, [place, speed][lag]
   double stretch_n_ = 0.0;         ///< C [N]
