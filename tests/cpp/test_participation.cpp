@@ -304,6 +304,14 @@ TEST_CASE(
   s.absent = 0;
   s.join_s[3] = -1.0;
   CHECK_FALSE(a.bad(s, kPeriodS));
+  // Nor is a worker that was at work for an earlier block all through this one.
+  s = clean_block();
+  s.joined = 1;
+  s.at_work = 2;
+  s.absent = 0;
+  s.join_s[2] = s.join_s[3] = -1.0;
+  CHECK(a.evidence(s, kPeriodS));
+  CHECK_FALSE(a.bad(s, kPeriodS));
   // The budget granted one of three: the others were never admitted, so nothing is absent.
   s = clean_block();
   s.wanted = 3;

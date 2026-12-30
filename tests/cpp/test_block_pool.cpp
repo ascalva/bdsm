@@ -49,7 +49,10 @@
 // - W5, a smaller cap published: "every participant's JobCall carries the cap run() was given";
 // - W6, a dead pool that waits in quiesce() (W6a) or joins its threads (W6b): the fork cases, whose child
 //   runs into its limit and is killed (a wait in quiesce(); a join, on Linux), or reports that stop()
-//   moved the block word (a join, on macOS, where joining a parent's thread in the child returns at once).
+//   moved the block word (a join, on macOS, where joining a parent's thread in the child returns at once);
+// - W20, every worker that is due rests at once: "the rest rule, one worker after the other": a block with
+//   three rests;
+// - W21, nobody ever rests beside another: "the rest rule, whoever has waited too long": no such block.
 // Two more, of the pool's own lines, were built only as throwaway copies of block_pool.hpp and caught on
 // 2026-12-21: run()'s rejoin counting an early park from the block before (the defect the rejoin case
 // found) fails "the parking pool's second wake"; end_block() taking a record whatever its seq fails "the
@@ -57,6 +60,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1113,8 +1117,9 @@ namespace {
 
 /// The rest rule's bound on a worker's processor time between two parks that blocked: twice rest_after
 /// (the rule's N, 100 ms), plus 50 ms for the block in which it notices and a rest retried. A margin, not
-/// a measurement: the rule itself rests a worker once rest_after of wall time has passed, and its
-/// processor time is at most that (the case reports the longest measured). In CI (the CI variable set) it
+/// a measurement: the rule itself rests a worker once rest_after of wall time has passed, or half as long
+/// again if others are due with it, and its processor time is at most that (the case reports the longest
+/// measured). In CI (the CI variable set) it
 /// is a second: a hosted machine is a guest whose cores can be taken from it, and what passes meanwhile
 /// counts there as processor time of the thread that was running (262 ms once on a Mac runner, whose other
 /// stretches were 100; PR #80, 2026-12-25). Without the rule the stretch is the whole run, three seconds.
@@ -1442,6 +1447,85 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
             << "% of blocks; begin_block's median " << median_us << " us");
 }
 
+/// Block `id` of a pool at `p` participants, `seconds` long: a job that does nothing, then the caller's own
+/// work until the time is over. Returns what the pool says of it (last_block()).
+template <class Pool>
+BlockStats plain_block(Pool& pool, std::uint64_t id, int p, double seconds) {
+  const TimeBound end(seconds);
+  REQUIRE(pool.begin_block(id, p) == Status::ok);
+  REQUIRE(pool.run(bdsm::rt::Job{&nop_job, nullptr}, p) == Status::ok);
+  while (end.left()) bdsm::rt::cpu_relax();
+  pool.end_block();
+  return pool.last_block();
+}
+
+/// Workers that are due together rest one after the other. Blocks of half a millisecond back to back, with
+/// the pool's own timing, until each worker has rested some four times: in none of them two workers rest.
+///
+/// A crowded machine may break that rightly: a worker that has had no core for 50 ms comes back too late to
+/// wait for its turn, and one that is a whole block late may take a turn that is over. So a block is judged
+/// only if it is the seventh calm one in a row at least, calm meaning that every worker came and that it took
+/// no longer than 5 ms. Then all that happened in it was decided in it, and nobody can have waited in vain
+/// for 50 ms: it would have seen a rest given to somebody else in each of these blocks, and the others are no
+/// more than two. With fewer cores than that the machine may have no calm at all; there the case only
+/// reports.
+template <class Pool>
+void check_rests_in_a_row(const char* what, int p) {
+  INFO(what << " at P = " << p);
+  Pool pool(p);
+  REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
+  bdsmtest::Watchdog wd = guard(what, pool);
+  const std::uint64_t enough = 4U * static_cast<std::uint64_t>(p - 1);
+  std::uint64_t blocks = 0;
+  std::uint64_t alone = 0;     // blocks judged in which one worker rested
+  std::uint64_t together = 0;  // and those in which more than one did
+  std::uint64_t restless = 0;  // blocks with a rest that were not judged
+  int calm = 0;                // calm blocks in a row
+  const TimeBound on(5.0 * kSlow);
+  while (alone < enough && together == 0 && on.left()) {
+    const TimeBound short_enough(5e-3);
+    const BlockStats s = plain_block(pool, blocks++, p, 0.5e-3);
+    calm = s.absent == 0 && short_enough.left() ? calm + 1 : 0;
+    if (s.rested > 0) ++(calm < 7 ? restless : s.rested == 1 ? alone : together);
+    wd.tick();
+  }
+  pool.stop();
+  INFO(blocks << " blocks; one worker rested in " << alone << ", more than one in " << together << "; "
+              << restless << " more with a rest were not calm");
+  CHECK(together == 0);  // W20: the first
+  const bool room = kSlow == 1.0 && p < cores() && std::getenv("CI") == nullptr;
+  if (room) CHECK(alone > 0);  // coverage
+  if (alone < enough) WARN(what << ": only " << alone << " blocks to judge in " << blocks);
+}
+
+/// A worker that has waited too long for its turn rests beside another. In blocks of 3 ms with a rest due
+/// every millisecond nobody has time for turns: whoever was in a block has been awake for three times as long
+/// when the next one opens. So they all rest in every second block. Runs until a block shows two rests, in
+/// which nobody was absent, nor in the one before it (a worker a whole block late may take a second turn).
+template <class Pool>
+void check_rests_together(const char* what, int p) {
+  INFO(what << " at P = " << p);
+  PoolTiming timing;
+  timing.rest_after_s = 1e-3;
+  timing.spin_cap_s = 1.0;  // nobody parks early, in the offline pool neither
+  Pool pool(p, timing);
+  REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
+  bdsmtest::Watchdog wd = guard(what, pool);
+  bool together = false;
+  int complete = 0;  // blocks in a row that every worker came to
+  std::uint64_t blocks = 0;
+  const TimeBound on(5.0 * kSlow);
+  while (!together && on.left()) {
+    const BlockStats s = plain_block(pool, blocks++, p, 3e-3);
+    complete = s.absent == 0 ? complete + 1 : 0;
+    together = complete >= 2 && s.rested >= 2;
+    wd.tick();
+  }
+  pool.stop();
+  INFO(blocks << " blocks");
+  CHECK(together);  // W21: never
+}
+
 }  // namespace
 
 // Claim: no worker runs rest_after (100 ms) of processor time without blocking in back-to-back blocks
@@ -1491,6 +1575,59 @@ TEST_CASE(
   const double seconds = static_cast<double>(env_int("BDSM_P6_SHORT_MS", 2000)) / 1000.0;
   check_rest_short<SpinPool>("short blocks, BlockPool<SpinWait>", p, seconds, 20e-6);
   check_rest_short<OfflinePool>("short blocks, OfflinePool", p, seconds, 20e-6);
+}
+
+// Claim: a block has one rest to give, and gives it to one of those who ask, however many ask at once; the
+// next block has one again, also where the seqs begin anew (RestTurn). Method: a few threads ask for the same
+// blocks, all together for each; the seqs run past their end half way.
+TEST_CASE("block pool: a block has one rest to give", "[pool][block_pool][rest][tsan]") {
+  bdsm::pools::RestTurn turn;
+  CHECK(turn.take(1));
+  CHECK_FALSE(turn.take(1));
+  CHECK(turn.take(2));
+  CHECK_FALSE(turn.take(2));
+
+  constexpr int kBlocks = kTsan ? 2'000 : 10'000;
+  const int askers = std::clamp(max_spin_p(), 2, 4);
+  std::barrier together(askers);
+  std::atomic<int> given{0};
+  int wrong = 0;  // blocks whose rest went to nobody or to several; the first thread's
+  const auto ask = [&](bool counts) {
+    std::uint32_t seq = bdsm::pools::block_word::kMaxSeq - static_cast<std::uint32_t>(kBlocks / 2);
+    for (int b = 0; b < kBlocks; ++b) {
+      together.arrive_and_wait();
+      if (turn.take(seq)) given.fetch_add(1, std::memory_order_relaxed);
+      together.arrive_and_wait();
+      if (counts && given.exchange(0, std::memory_order_relaxed) != 1) ++wrong;
+      seq = bdsm::pools::block_word::next_seq(seq);
+    }
+  };
+  std::vector<std::thread> others;
+  for (int i = 1; i < askers; ++i) others.emplace_back(ask, false);
+  ask(true);
+  for (std::thread& t : others) t.join();
+  CHECK(wrong == 0);
+}
+
+// Claim: workers whose rests fall due in the same block take them in blocks of their own, one after the
+// other, on both pools: a block played back to back never loses more than one of them. Method:
+// check_rests_in_a_row at P = min(4, the spin range), three at least.
+TEST_CASE("block pool: the rest rule, one worker after the other", "[pool][block_pool][rest][W20][tsan]") {
+  const int p = std::min(4, max_spin_p());
+  if (p < 3) SKIP("two cores: a single worker has nobody to wait for");
+  check_rests_in_a_row<SpinPool>("rests in a row, BlockPool<SpinWait>", p);
+  check_rests_in_a_row<OfflinePool>("rests in a row, OfflinePool", p);
+}
+
+// Claim: no worker waits for its turn longer than half of rest_after: then it rests in any case, beside
+// another if need be, on both pools. Method: check_rests_together at P = min(4, the spin range), three at
+// least.
+TEST_CASE("block pool: the rest rule, whoever has waited too long rests beside another",
+          "[pool][block_pool][rest][W21][tsan]") {
+  const int p = std::min(4, max_spin_p());
+  if (p < 3) SKIP("two cores: a single worker has nobody to wait for");
+  check_rests_together<SpinPool>("rests together, BlockPool<SpinWait>", p);
+  check_rests_together<OfflinePool>("rests together, OfflinePool", p);
 }
 
 // ===========================================================================================================

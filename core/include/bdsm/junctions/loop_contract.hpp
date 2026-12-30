@@ -81,8 +81,8 @@
 //   all     kAgain, if they are to be asked once more, or kFinish: d, e of all rows              d, e
 //   one   d and e stand: whatever listens can have them. strings.give_moves(d); what the control layer
 //         knows of the next block
-//   all   board, kFar, one list after the other; the strings' LoopPhase::finish goes into
-//         one list with the longest of them, kLong                            the next block's a and r
+//   all   board, kFar, one list after the other; at the same time the strings' LoopPhase::finish,
+//         beside whichever of them                                            the next block's a and r
 //
 // So nothing of the last part waits for the next block's events, and it may still run when this block's sound
 // has long been handed over.

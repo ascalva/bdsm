@@ -10,19 +10,20 @@
 //            at P = 1 (or one that admitted no worker) is no evidence for either; the stall detector fires
 //            only on participant 0's longest sample-scope wait or its job-scope excess, never on the total;
 //            the adaptive cap counts only admitted workers that were absent or late, never rests, budget
-//            exclusions or heavy work; blocks with fewer participants than the last firing's (or fall's)
-//            use up neither rule's backoff; every decision changes who runs, never what is computed (the
-//            pool's exactness: the same bits at every cap); every member is nonblocking and allocates
-//            nothing (the front end calls them on the audio thread, after end_block).
+//            exclusions, heavy work or workers still at work for an earlier block; blocks with fewer
+//            participants than the last firing's (or fall's) use up neither rule's backoff; every decision
+//            changes who runs, never what is computed (the pool's exactness: the same bits at every cap);
+//            every member is nonblocking and allocates nothing (the front end calls them on the audio
+//            thread, after end_block).
 // ENFORCED:  test: test_participation.cpp's cases on synthetic statistics (each rule's threshold at both
 //            sides, the hold and its probe, the doubling at its last block and past it, its ceiling, the
 //            reset after clean blocks; the window of evidence, the step down and the step up with its
 //            backoff; blocks that are no evidence; both backoffs under a load that alternates light and
 //            heavy blocks) and test_realtime_pool.cpp's cases that drive both from a real pool's blocks (a
 //            held unit fires the detector, a slow but progressing one does not; absent and late workers
-//            lower the cap, rests and budget exclusions do not; the twin's bits while they move the
-//            cap); static: every member BDSM_NONBLOCKING, compiled inside a nonblocking function by
-//            pools/header_check.cpp under -Werror=function-effects (clang 20+).
+//            lower the cap, rests, budget exclusions and work that outlasts its block do not; the twin's
+//            bits while they move the cap); static: every member BDSM_NONBLOCKING, compiled inside a
+//            nonblocking function by pools/header_check.cpp under -Werror=function-effects (clang 20+).
 // SEE:       ADR-0003 5.2 (the stall detector), 5.4 (late and absent workers, the adaptation) and 5.2's P6
 //            note of 2026-12-20, item (k) (the measure, the evidence, the backoff); the P6 plan's question
 //            11(b) (provisional values, re-tuned from the sessions of record and at A9); timed_spin.hpp
@@ -81,14 +82,18 @@
 // since in a shorter block a worker on time could not have joined. In such a block an admitted worker
 // is absent if it neither joined nor rested by end_block, and late if it joined more than the late
 // threshold after the block's start (measured: a join's p50 11 us, its maximum 24-27 us). Rests and
-// workers the budget did not admit are neither: the pool counts them apart. A block with an absent or
-// late worker is a bad block; 8 bad blocks in the last 64 evidence blocks lower the cap by one (never
-// below 1) and clear the window. After a wait of `retry` more blocks (256 at first) one step up is tried;
-// if the cap falls again within the first 64 test blocks after that step, the wait doubles, up to 16,384.
-// A test block here is an evidence block with at least the participants of the block that lowered the cap
-// last, for the stall detector's reason: only such a block puts the raised cap to the test. Once no step
-// down is left, 4,096 test blocks without a fall reset the wait to 256; while one is left the wait keeps
-// its length, since it guards a cap that has not been tried again yet.
+// workers the budget did not admit are neither: the pool counts them apart. Nor is a worker that is still
+// at work for an earlier block, in a job that goes ahead of the caller: its join counts from when it came out
+// of there, and if it does not come out before the block ends it is not absent (block_pool.hpp, "Still at
+// work"). Otherwise a full piano whose work fills nine tenths of the time would lose its sixth thread for
+// being busy, and with five it falls behind for good (seen on 2026-12-30). A block with an absent or late
+// worker is a bad block; 8 bad blocks in the last 64 evidence blocks lower the cap by one (never below 1) and
+// clear the window. After a wait of `retry` more blocks (256 at first) one step up is tried; if the cap falls
+// again within the first 64 test blocks after that step, the wait doubles, up to 16,384. A test block here is
+// an evidence block with at least the participants of the block that lowered the cap last, for the stall
+// detector's reason: only such a block puts the raised cap to the test. Once no step down is left, 4,096 test
+// blocks without a fall reset the wait to 256; while one is left the wait keeps its length, since it guards a
+// cap that has not been tried again yet.
 //
 // The wait itself counts evidence blocks and blocks of one: at a cap of 1 every block is a block of one,
 // which gives no evidence, so a wait that counted evidence alone, as the P6 plan words it, would never end
@@ -240,8 +245,8 @@ class AdaptiveCap {
     return std::max(rules_.late_share * period_s, rules_.late_floor_s);
   }
 
-  /// A bad block: an admitted worker absent, or one that joined later than the late threshold. False for
-  /// a block that is no evidence (admitted none, too short, or without the counter's stamps).
+  /// A bad block: an admitted worker absent, or one that took longer than the late threshold to join. False
+  /// for a block that is no evidence (admitted none, too short, or without the counter's stamps).
   [[nodiscard]] bool bad(const BlockStats& s, double period_s) const noexcept BDSM_NONBLOCKING {
     if (!evidence(s, period_s)) return false;
     return s.absent > 0 || s.last_join_s > late_s(period_s);

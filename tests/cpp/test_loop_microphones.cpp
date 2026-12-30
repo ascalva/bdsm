@@ -14,8 +14,9 @@
 //   step's units while the step before it is under way;
 //   sound that is said to be there before it is
 //   a rest that begins before everything has rung out; a       "pauses leave out nothing but zeros"
-//   sound at the wrong sample after one; a first tick that
-//   lacks its beginning because the piano woke in its middle
+//   sound at the wrong sample after one
+//   a first tick that lacks its beginning, because the piano   "awake in any block of a tick"
+//   woke in its middle, or has too much of it
 //   a clear that changes what can be heard already, or that    "a clear takes nothing back"
 //   leaves something behind
 //   a new table that nobody takes in, because nobody plays     "a table that comes at rest"
@@ -289,6 +290,34 @@ TEST_CASE("loop microphones: pauses leave out nothing but zeros", "[loop_microph
   CHECK(twin < 1e-13);
   CHECK(nothing == 0.0);
   CHECK(ears.changed + awake.changed == 0);
+}
+
+// Claim: the forces that wake the ears are heard at their own sample in whichever block of a tick they come,
+// and so are those of the next blocks. At twice the rate a tick has four blocks, so up to three of them may
+// have gone by without the ears. Method: against the sum that defines the sound. The response ends where the
+// filters begin to leave out what is above 22.5 kHz, so that it is all in the table.
+TEST_CASE("loop microphones: awake in any block of a tick", "[loop_microphones]") {
+  const int first = 8 + GENERATE(0, 1, 2, 3), blocks = 300;
+  CAPTURE(first);
+  const Bridges b(true);
+  MicPlan::Spec cut = whole();
+  cut.sample_rate = 96000.0;
+  Filters made(b, 1, 5, 5.0, cut);
+  REQUIRE((made.plan.tick() == 4 * kB && made.plan.layer(2).start > 4 * kB));
+  std::vector<double> h = response(made.plan, 61);
+  std::fill(h.begin() + made.plan.layer(2).start * kPatterns[0], h.end(), 0.0);
+  Ears ears(made.spec);
+  ears.use(table(made.plan, h), 0, 6.0, 0);
+  ears.mics.settle();
+
+  Pushes pushes = in_blocks(b, {first, first + 1, first + 2, first + 3, first + 4, first + 50}, 62);
+  pushes.samples = blocks * kB;
+  ears.play(pushes, blocks, true, 0, [&](std::int64_t k) { CHECK((k > first || ears.mics.rests())); });
+  CHECK_FALSE(ears.mics.rests());
+  const std::vector<double> want = reference(made.plan, b, pushes, h, 6);
+  CHECK(largest(want) > 0.0);
+  CHECK(apart(ears.heard[0], want) < 1e-13);
+  CHECK(ears.changed == 0);
 }
 
 // Claim: a table that is handed over while the ears rest waits until they work again; listen_for() makes
