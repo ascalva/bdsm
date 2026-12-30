@@ -135,26 +135,42 @@ struct Moving {
   double along_place = 0.0, along_speed = 0.0;
 };
 
-/// A string that swings with slopes of some percent, all partials at random, along itself as well: louder
-/// than any hammer makes it.
+/// Numbers at random from the bell curve, after Box and Muller, the same with every library: the standard
+/// says to the bit what mt19937 gives, but not what std::normal_distribution makes of it.
+class Bell {
+ public:
+  explicit Bell(unsigned seed) : rng_(seed) {}
+  double operator()() {
+    const double far = std::sqrt(-2.0 * std::log(even()));
+    return far * std::cos(2.0 * kPi * even());
+  }
+
+ private:
+  /// Between 0 and 1, and neither of them.
+  double even() { return (static_cast<double>(rng_()) + 0.5) / 4294967296.0; }
+  std::mt19937 rng_;
+};
+
+/// A string that swings with slopes of a hundredth, all partials at random, along itself as well. Its stretch
+/// pulls with 12 to 183 N, more than after a blow at velocity 127 (9 to 53 N), and with less than half of
+/// what makes a pass count as run away.
 Moving swinging(const Made& s, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::normal_distribution<double> g;
+  Bell g(seed);
   Moving x(s);
   for (int n = 0; n < s.across.partials(); ++n)
     for (int t = 0; t < kD; ++t) {
-      const double q = 0.02 * g(rng) / (1.0 + 0.2 * n) / s.slope(n);
+      const double q = 0.01 * g() / (1.0 + 0.2 * n) / s.slope(n);
       const double turn = std::sqrt(s.across.stiffness(n) / s.across.source().mass[at(n)]);
       x.state[at(pair_place(n) + t)] = q;
-      x.state[at(pair_speed(n) + t)] = 0.7 * g(rng) * q * turn;
+      x.state[at(pair_speed(n) + t)] = 0.7 * g() * q * turn;
     }
   for (int k = 0; k < s.along.partials(); ++k)
     for (int t = 0; t < kD; ++t) {
-      x.along[at(pair_place(k))] = x.along[at(pair_place(k) + 1)] = 1e-4 * g(rng) / s.slope_along(k);
-      x.along[at(pair_speed(k))] = x.along[at(pair_speed(k) + 1)] = 0.5 * g(rng);
+      x.along[at(pair_place(k))] = x.along[at(pair_place(k) + 1)] = 1e-4 * g() / s.slope_along(k);
+      x.along[at(pair_speed(k))] = x.along[at(pair_speed(k) + 1)] = 0.5 * g();
     }
-  x.place = {3e-4 * g(rng), 2e-4 * g(rng)}, x.speed = {0.1 * g(rng), 0.1 * g(rng)};
-  x.along_place = 5e-5 * g(rng), x.along_speed = 0.02 * g(rng);
+  x.place = {3e-4 * g(), 2e-4 * g()}, x.speed = {0.1 * g(), 0.1 * g()};
+  x.along_place = 5e-5 * g(), x.along_speed = 0.02 * g();
   return x;
 }
 
@@ -223,24 +239,23 @@ struct Felt {
   double from = 0.0, turn = 0.0;
 };
 /// And with how much at the most, so that a string lives through it [N].
-double hardest(int note) { return note < 60 ? 400.0 : 40.0; }
+double hardest(int note) { return note < 60 ? 200.0 : 20.0; }
 /// No hammer; a push that is over within the block; one that begins in it; the end of one; one all along.
 constexpr std::array<Felt, 5> kFelts{{{}, {0.0, 0.13}, {12.0, 0.13}, {-12.0, 0.13}, {-2.0, 0.09}}};
 
 /// What stands around a string in a block.
 struct Around {
   explicit Around(unsigned seed, const Felt& push = {}, double most_n = 0.0) {
-    std::mt19937 rng(seed);
-    std::normal_distribution<double> g;
+    Bell g(seed);
     for (std::vector<double>& line : moves) line.resize(kB);
     for (auto& row : answers)
       for (std::vector<double>& line : row) line.assign(at(kLead + kB), 0.0);
     // The bridge moves as fast as it does under a loud note, and gives way as a soundboard does, only faster.
     for (std::vector<double>& line : moves)
-      for (double& d : line) d = 0.02 * g(rng);
+      for (double& d : line) d = 0.02 * g();
     for (int i = 0; i < kLoopAxes; ++i)
       for (int j = 0; j < kLoopAxes; ++j)
-        for (int l = 0; l < kB; ++l) answers[at(i)][at(j)][at(kLead + l)] = 1e-4 * g(rng) / (1.0 + l);
+        for (int l = 0; l < kB; ++l) answers[at(i)][at(j)][at(kLead + l)] = 1e-4 * g() / (1.0 + l);
     if (push.turn == 0.0) return;
     felt.resize(kB);
     for (int m = 0; m < kB; ++m) felt[at(m)] = most_n * std::fmax(0.0, std::sin(push.turn * (m - push.from)));
@@ -441,6 +456,8 @@ double apart(std::span<const double> a, std::span<const double> b) {
 // kicks; and if the block ends in one, kept() is what the reference says. Where the string comes from its
 // mean or goes over to it, only a part of the stretch is there, and the mean pulls for the rest. Method:
 // Slow, above; a felt that pushes all along comes with a stretch in the books that is more than all others.
+// Slow has no limit to its pulls, a pass has one; so they have to be well below it, or there is nothing to
+// compare.
 TEST_CASE("loud string: a pass, with every sum written out", "[loud_string]") {
   // Which felt, and how much of the stretch there is at the start and at the end.
   const auto [push, starts, ends] = GENERATE(table<int, double, double>({{0, 1.0, 1.0},
@@ -460,6 +477,10 @@ TEST_CASE("loud string: a pass, with every sum written out", "[loud_string]") {
     around.starts = starts, around.ends = ends, around.mean = 37.0;
     Slow slow(s, from);
     slow.pass(around);
+    double most = 0.0;
+    for (const std::vector<double>& line : slow.pulls)
+      for (const double pull : line) most = std::fmax(most, std::fabs(pull));
+    REQUIRE(most < 0.8 * LoudString::kMostStretch * s.source.stretch_n);
     std::array<std::vector<double>, kLoopAxes> pulls;
     for (std::vector<double>& line : pulls) line.resize(kB);
     s.loud.pass(from.motion(), around.block(pulls));
@@ -478,10 +499,8 @@ TEST_CASE("loud string: a pass, with every sum written out", "[loud_string]") {
     const double state_along = apart(own.along, along);
     std::printf(
         "[loud string] note %d%s%s: pulls %.0f N at the most, off by %.1e, %.1e, %.1e; motion %.1e, %.1e\n",
-        which.note, which.along ? "" : ", none along", push > 0 ? ", struck" : "",
-        std::fabs(*std::max_element(pulls[0].begin(), pulls[0].end(),
-                                    [](double a, double b) { return std::fabs(a) < std::fabs(b); })),
-        off[0], off[1], off[2], state, state_along);
+        which.note, which.along ? "" : ", none along", push > 0 ? ", struck" : "", most, off[0], off[1],
+        off[2], state, state_along);
     for (const double x : off) CHECK(x < 1e-9);
     CHECK(state < 1e-9);
     CHECK(state_along < 1e-9);
