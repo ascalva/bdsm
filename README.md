@@ -67,6 +67,13 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   | `Live` | every mode up to 10 kHz | a table of 2 to 4 MB; eight performance cores, for a second group of threads works out the board's motion ahead of the strings |
   | `Full, live` | every mode up to 16 kHz (`docs/adr/0021-the-full-soundboard-live.md`) | that table, the microphones' files (below), and a table of its own of 16 to 21 MB for the project's sample rate, 44.1 or 48 kHz; six threads, and five at least |
 
+  On `Full, live` the parameter `Metal in the Bass`, on in a new project, lets every string also pull
+  along itself, and one that is struck hard stretches in its swing
+  (`docs/adr/0009-nonlinear-core.md`, 4.6). For that the board has a second table, of 19 to 24 MB, and
+  the microphones' files need patterns along the strings; such a pair has 1.4 GB for the smaller grand
+  and 2.5 GB for the other, and serves without the metal too. Where one of these is missing the board
+  plays without the metal. A project from before there was the switch has it off.
+
   Build the smaller grand's live table in with `-DBDSM_LIVE_BOARD_FILE=<table>.bdsmt`, or name one
   in the environment variable `BDSM_PIANO_LIVE_BOARD`. The full one's, `<board>-blocks-48k-<...>.bdsmt`,
   and the concert grand's live one, `<board>-live-<...>.bdsmt`, the plugin looks for in its own
