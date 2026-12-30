@@ -35,6 +35,11 @@
 //                         hammer is thrown to the one in which it has gone: the same three lists, for this
 //                         key's strings alone
 //
+//   BM_LoudKeys/note/m    a blow on one key from rest at 6 m/s and what follows, 200 blocks in all; its
+//                         strings are rods along themselves, and m = 1: they are stretched. What m = 1 costs
+//                         more than m = 0 is what the stretch costs, in the blocks under the hammer
+//                         (us_struck) and in those after it (us_calm)
+//
 // One iteration is a block of 32 samples, or a blow. items_per_second counts partials moved by a sample in
 // one direction, ns_per_partial is the time that takes, and core_share_48k the share of a core that the
 // entry needs in real time at 48 kHz. For a blow: how many blocks it lasts, and us_a_block, what each costs.
@@ -43,6 +48,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -224,14 +230,16 @@ BENCHMARK(BM_PairStrings)->ArgsProduct({{0, 1, 2}, {1, 0}})->Unit(benchmark::kMi
 // The closed loop's strings
 // ===========================================================================================================
 
-/// The default piano's keys as the closed loop takes them; `along`: with the strings along themselves.
+/// The default piano's keys as the closed loop takes them; `along`: with the strings along themselves;
+/// `metal`: with their stretch.
 struct Keys {
-  explicit Keys(bool along = false) : spec(std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs))) {
+  explicit Keys(bool along = false, bool metal = false)
+      : spec(std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs))) {
     bdsm::HeapArena rows(bdsm::PianoStringTable::required_bytes(*spec));
     bdsm::PianoStringTable table;
     if (bdsm::make_piano_strings(*spec, rows, table) != bdsm::Status::ok) return;
     arena = std::make_unique<bdsm::HeapArena>(bdsm::LoopSources::required_bytes(*spec, table, along));
-    ok = sources.init(*arena, *spec, table, along) == bdsm::Status::ok;
+    ok = sources.init(*arena, *spec, table, along, metal) == bdsm::Status::ok;
   }
   std::unique_ptr<bdsm::PianoSpec> spec;
   std::unique_ptr<bdsm::HeapArena> arena;
@@ -251,6 +259,7 @@ struct LoopRig {
     for (int i = 0; i < strings.strings(); ++i) partials += strings.string(i).partials();
     // Moves without a mean, so that the ends stay where they are.
     d.resize(strings.rows().numbers());
+    none.resize(static_cast<std::size_t>(strings.rows().count()), 0.0);
     for (std::size_t i = 0; i < d.size(); ++i)
       d[i] = 1e-6 * (i % 2 == 0 ? 1.0 : -1.0) * std::sin(0.7 * static_cast<double>(i / 2));
   }
@@ -261,11 +270,14 @@ struct LoopRig {
       strings.set_state(s, all_moving(strings.string(s).partials()).data(), {}, {});
     for (int k = 0; k < strings.keys(); ++k) strings.set_damper(k, share);
   }
-  /// A block of all strings on this thread.
+  /// A block of all strings on this thread. The bridge would make its moves without the strings, too, and
+  /// their pulls are not worked out: a loud string's ledger sees work that nobody has done.
   void block() {
     strings.use_loop(strings.choose_loop());
+    strings.give_free_moves(d.data(), none.data(), none.data());
     list(bdsm::LoopPhase::pulls);
     strings.give_moves(d.data());
+    strings.give_forces(d.data());
     list(bdsm::LoopPhase::deviation);
     list(bdsm::LoopPhase::finish);
   }
@@ -275,7 +287,8 @@ struct LoopRig {
   }
   std::unique_ptr<bdsm::HeapArena> arena;
   bdsm::LoopStrings strings;
-  std::vector<double> d;  ///< [row][32]
+  std::vector<double> d;     ///< [row][32]
+  std::vector<double> none;  ///< [row]: the bridge's references, all 0
   int partials = 0;
   bool ok = false;  ///< everything was built
 };
@@ -350,5 +363,57 @@ void BM_LoopKeys(benchmark::State& state) {
       static_cast<double>(blocks) * 1e-6, benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
 }
 BENCHMARK(BM_LoopKeys)->Arg(24)->Arg(36)->Arg(60)->Arg(84)->Arg(108)->Unit(benchmark::kMicrosecond);
+
+/// A hard blow and 200 blocks, with a stretch or without. The bridge stands still and answers a key as a
+/// soundboard would, a little and at once: the work is that of a real one.
+void BM_LoudKeys(benchmark::State& state) {
+  bdsm::DenormalGuard guard;
+  const Keys keys(true, state.range(1) == 1);
+  const auto k = static_cast<std::size_t>(state.range(0) - bdsm::PianoSpec::kLowestNote);
+  if (!keys.ok || k >= keys.sources.keys().size()) {
+    state.SkipWithError("no such key");
+    return;
+  }
+  LoopRig rig(keys.sources.keys().subspan(k, 1), 3);
+  if (!rig.ok) {
+    state.SkipWithError("the strings were not built");
+    return;
+  }
+  std::fill(rig.d.begin(), rig.d.end(), 0.0);
+  std::array<int, bdsm::kLoopKeyRows> row{};
+  const int n = rig.strings.rows_of(0, row.data());
+  std::vector<double> answers(static_cast<std::size_t>(n * n * kB));
+  for (int i = 0; i < n; ++i) answers[static_cast<std::size_t>((i * n + i) * kB)] = -1e-5;
+  for (const bdsm::LoopDampers which : {bdsm::LoopDampers::up, bdsm::LoopDampers::down})
+    rig.strings.set_local(0, which, answers.data());
+  rig.strings.set_damper(0, 0.0);
+  constexpr int kBlocks = 200;
+  using Clock = std::chrono::steady_clock;
+  double struck_us = 0.0, calm_us = 0.0;
+  std::int64_t struck = 0, calm = 0, loud = 0;
+  for (auto _ : state) {
+    rig.strings.clear();
+    if (!rig.strings.strike(0, 0, 6.0)) {
+      state.SkipWithError("the hammer was not thrown");
+      break;
+    }
+    Clock::time_point from = Clock::now();
+    int block = 0;
+    do {
+      rig.block(), ++block;
+    } while (rig.strings.struck(0) && block < kBlocks);
+    const Clock::time_point gone = Clock::now();
+    struck_us += std::chrono::duration<double, std::micro>(gone - from).count(), struck += block;
+    for (; block < kBlocks; ++block) rig.block(), ++calm;
+    calm_us += std::chrono::duration<double, std::micro>(Clock::now() - gone).count();
+    loud += rig.strings.census().loud;
+    benchmark::ClobberMemory();
+  }
+  state.counters["partials"] = rig.partials;
+  state.counters["loud"] = benchmark::Counter(static_cast<double>(loud), benchmark::Counter::kAvgIterations);
+  state.counters["us_struck"] = struck > 0 ? struck_us / static_cast<double>(struck) : 0.0;
+  state.counters["us_calm"] = calm > 0 ? calm_us / static_cast<double>(calm) : 0.0;
+}
+BENCHMARK(BM_LoudKeys)->ArgsProduct({{21, 28, 36, 60, 84}, {0, 1}})->Unit(benchmark::kMicrosecond);
 
 }  // namespace

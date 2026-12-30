@@ -170,6 +170,63 @@ TEST_CASE("loop board: a pull more after a whole closing does what the local ans
   CHECK(off < kLoopRounding * most);
 }
 
+// Strings that are so loud that they are stretched need their moves before the loop is closed (loud_key.hpp).
+// They have them from what the board says when a block begins: a, the references that are in it, and L.
+TEST_CASE("loop board: a key that sounds alone knows its moves before the loop is closed", "[loop_board]") {
+  const WideBlockBoard wide(48000);
+  const LoopTable& t = wide.loop;
+  using Board = LoopBoard;
+  const int S = t.counts().strings;
+  const std::vector<int> rows = {7, 8, S + 7, S + 8};  // two strings of the third key; nobody else is there
+  const int n = static_cast<int>(rows.size());
+  Numbers z = free_strings(t).answers();
+  for (int row = 0; row < 2 * S; ++row)
+    if (std::find(rows.begin(), rows.end(), row) == rows.end()) std::fill_n(z.begin() + row * K, K, 0.0);
+  Rig rig(t);
+  REQUIRE(rig.board.close_loop(LoopDampers::up, z.data()) == Status::ok);
+  REQUIRE(rig.board.use(LoopDampers::up) == Status::ok);
+  Numbers local(at(n * n * K));
+  REQUIRE(rig.board.local(LoopDampers::up, rows.data(), n, local.data()) == Status::ok);
+  rig.run(Board::kFar);
+  std::mt19937_64 rng(6);
+  double most = 0.0, off = 0.0, granted = 0.0;
+  for (int block = 0; block < 6; ++block) {
+    // They pull steadily, and otherwise as they like.
+    const Numbers wild = random_numbers(rng, n * K);
+    Numbers r(at(2 * S * K), 0.0), push(at(n * K)), move(at(n * K));
+    for (int j = 0; j < n; ++j) {
+      const int row = rows[at(j)];
+      const double *const a = rig.board.free_moves() + row * K, *const answer = z.data() + row * K;
+      const double steady = rig.board.steady()[row], swinging = rig.board.swinging()[row];
+      granted = std::max(granted, std::fabs(steady));
+      for (int m = 0; m < K; ++m) {
+        r[at(row * K + m)] = 3.0 + j + wild[at(j * K + m)];
+        double sum = r[at(row * K + m)] + steady + (m % 2 == 0 ? swinging : -swinging);
+        for (int l = 0; l <= m; ++l) sum += answer[l] * a[m - l];
+        push[at(j * K + m)] = sum;
+      }
+    }
+    for (int i = 0; i < n; ++i)
+      for (int m = 0; m < K; ++m) {
+        double sum = rig.board.free_moves()[rows[at(i)] * K + m];
+        for (int j = 0; j < n; ++j)
+          for (int l = 0; l <= m; ++l) sum += local[at((i * n + j) * K + l)] * push[at(j * K + m - l)];
+        move[at(i * K + m)] = sum;
+      }
+    rig.board.set_pulls(r.data());
+    rig.run(Board::kClosing);
+    for (int i = 0; i < n; ++i)
+      for (int m = 0; m < K; ++m) {
+        const double d = rig.board.moves()[rows[at(i)] * K + m];
+        most = std::max(most, std::fabs(d)), off = std::max(off, std::fabs(d - move[at(i * K + m)]));
+      }
+    rig.run(Board::kFar);
+  }
+  CAPTURE(most, off, granted);
+  CHECK(granted > 1.0);
+  CHECK(off < kMoveRounding * most);
+}
+
 TEST_CASE("loop board: the loop may change from one block to the next", "[loop_board]") {
   const WideBlockBoard wide(48000);
   const LoopTable& t = wide.loop;

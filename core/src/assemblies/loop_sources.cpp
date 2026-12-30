@@ -161,10 +161,10 @@ std::size_t LoopSources::required_bytes(const PianoSpec& piano, const PianoStrin
 }
 
 /// Declared in the header.
-Status LoopSources::init(Arena& arena, const PianoSpec& piano, const PianoStringTable& table,
-                         bool along) noexcept {
+Status LoopSources::init(Arena& arena, const PianoSpec& piano, const PianoStringTable& table, bool along,
+                         bool metal) noexcept {
   keys_ = {};
-  if (invalid_field(piano) != nullptr) return Status::invalid_argument;
+  if (invalid_field(piano) != nullptr || (metal && !along)) return Status::invalid_argument;
   std::size_t keys = 0, strings = 0;
   for (int k = 0; k < kKeys; ++k) {
     const StringKeySpec& key = piano.keys[k].key;
@@ -210,6 +210,13 @@ Status LoopSources::init(Arena& arena, const PianoSpec& piano, const PianoString
         return st;
       if (const Status st = configure_string_along(string[s], own, kAlongTopHz); st != Status::ok) return st;
       to.string[at(row)].along = &string[s];
+    }
+    for (int i = 0; metal && PianoSpec::kLowestNote + k <= kMetalToNote && i < ks.unison; ++i) {
+      const StringPhysics physics = StringKey<double>::tuned(ks, i);
+      const StringAlong own = string_along(physics);
+      to.string[at(i)].stretch_n = own.hold_n - physics.tension_n;
+      to.string[at(i)].tension_n = physics.tension_n;
+      to.string[at(i)].length_m = own.length_m;
     }
   }
   keys_ = source;
