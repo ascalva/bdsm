@@ -325,6 +325,12 @@ but for seven late buffers in its heaviest piece, and broke down on four beside 
   blow comes within 0.5 dB of the exact form up to 4 kHz; after several hard blows on one key C2 and C3 are 1 to 4 dB
   off (m). It was reckoned to bring the longest buffer to 13 to 19 µs (e), before the piano became a tenth quicker
   (section 7). No real-time thread has played it.
+  *(Built 2026-12-30:)* both are in the core, off by default, in the form of ADR-0009, 4.6, which the owner approved
+  that day. A string is still linear in the closed loop. If it swings far, it goes through the block a second time with
+  its stretch, and only what it pulls more is new to the board. One loud blow comes within 0.8 dB of the exact step up
+  to 4 kHz, four in a row within 1.3 dB in the mean on A0, E1, C2 and C3 (m). On six real-time threads the longest
+  buffer of 128 in dense music took 7.9 µs a sample without both, 10.4 with the third direction and 10.2 with the metal
+  as well, with twenty keys at full force 10.2, 12.4 and 13.0, and none was late (m).
 - **The concert grand** has its tables: 7,355 modes that ring, on 176 points, all limits held beside the exact step,
   every mode proved (c). It takes 17% more work. By the times of section 7 that comes to 6.5 to 8.5 µs in the median,
   some 11 at the longest in music and 18 with all 88 keys at once (e); with buffers of 256 those 88 would be late.
@@ -336,6 +342,9 @@ but for seven late buffers in its heaviest piece, and broke down on four beside 
   first. Time is looked for where no digit is lost. Three such places have been found: the case in pieces (section 9),
   the patterns of the points stored once and used both ways, and work that stays with the cores that have its tables at
   hand. The search goes on.
+  *(2026-12-30:)* as first built, both together did not fit: on the longer grand 94% of a buffer's time was work, in
+  dense music in the plug-in with six threads. Since fewer strings are stretched at a time (ADR-0009, 4.6) it is 77%,
+  and in a minute of that music no buffer of 128 was late, the longest at 51% of its time (m).
 - **Other machines.** It needs six fast cores as quick as this Mac's. With fewer the plug-in says so beside the setting
   (ADR-0012, section 8). Where the board's table is missing the simplified board plays, the log says why, and the
   project keeps its choice. On other Macs and on Linux nobody has timed it.

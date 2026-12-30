@@ -100,6 +100,11 @@
 //   twenty keys at once, the pedal halfway      -47                  -56
 //   clusters                                    -46                  -57
 //
+// (That was measured on ten of the piano's strings, when more were stretched, down to 30 dB below the
+// loudest. Over all rows, and with the limits of loud_key.hpp and "How many may be loud", what is asked
+// ahead lies at -32 dB in the dense piece, at -52 and -55 with ten keys at once and at -51 with twenty. With
+// 30 dB it was -31, -52, -47 and -53 there.)
+//
 // What one look gets wrong at low and middle notes lies high up, by either rule: in the first tenth of a
 // second of a hard blow a microphone hears up to 3 dB too much above 9 kHz, in thirds of an octave that lie
 // 40 dB and more below the loudest one.
