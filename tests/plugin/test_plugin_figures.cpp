@@ -285,9 +285,10 @@ TEST_CASE("canvas: pictures over each other", "[figures]") {
 // ===========================================================================================================
 
 // Claim: every sign lies within its square, has about the same amount of line as any other, and is another
-// picture than all the rest.
+// picture than all the rest. Method: a picture is known by a number that all its bytes go into (FNV-1a); two
+// numbers that differ are two pictures.
 TEST_CASE("signs: every one in its square", "[figures]") {
-  std::set<std::vector<std::uint8_t>> all;
+  std::set<std::uint64_t> all;
   for (int s = 0; s < kSigns; ++s) {
     CAPTURE(s);
     Canvas c;
@@ -295,11 +296,11 @@ TEST_CASE("signs: every one in its square", "[figures]") {
     draw_sign(c, static_cast<Sign>(s), {36.0F, 36.0F}, 48.0F, {1.0F, 1.0F});
     const double line = ink(c);
     CHECK((line > 60.0 && line < 330.0));
-    std::vector<std::uint8_t> picture;
+    std::uint64_t picture = 14695981039346656037ULL;
     for (int y = 0; y < c.height(); ++y)
       for (int x = 0; x < c.width(); ++x) {
         const std::uint8_t i = c.row(y)[at(x)];
-        picture.push_back(i);
+        picture = (picture ^ i) * 1099511628211ULL;
         const bool inside = x >= 23 && x < 121 && y >= 23 && y < 121;
         if (i > 0 && !inside) FAIL("ink beside the square at " << x << ", " << y);
       }
