@@ -228,7 +228,9 @@ or three hundred times as much gains energy (m). That is a test now (section 10)
 One group of six threads, the host's and five workers, over both groups of fast cores. Two fast cores stay free. The
 work is cut into lists of small units, and any thread takes any unit of the list that is open. That is all the waiting
 there is, so a thread that does not come costs time and nothing else. One that is stopped inside a unit is waited for,
-0.1 s at most.
+0.1 s at most. *(Built 2026-12-30:)* in a block's second half there are two such rows of lists side by side: the board's
+modes move on in one, and in the other are the case, the microphones and then the strings' next pulls, which need
+nothing of the modes. A thread that finds nothing to do in its own row helps in the other.
 
 | Rule | On this board |
 | --- | --- |
