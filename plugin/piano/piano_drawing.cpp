@@ -17,8 +17,8 @@ namespace {
 
 using Corners = std::span<const juce::Point<double>>;  ///< a closed line [m]
 
-/// All of them. The next piano's goes behind the first.
-constexpr std::array kDrawings{&kGrand211Drawing};
+/// All of them. The next piano's goes behind these.
+constexpr std::array kDrawings{&kGrand211Drawing, &kGrand274Drawing};
 /// How far the two outlines may run from each other [m].
 constexpr double kWithin = 0.020;
 

@@ -86,9 +86,10 @@
 // its way glides to the new length, and shown() says where the microphone is heard now.
 //
 // Memory, at 48 kHz: the builder 83 MB, the filters 16 MB, and 10 MB for each of the eight tables. The two
-// files, 890 MB, are read where they lie: whoever has them maps them, and they must stay. What the audio
-// thread reads, the filters and the tables, somebody may keep in place while the piano sleeps (keep()); the
-// builder and the files are for whoever makes a table, who may wait for them.
+// files, 1.0 GB for the grand of 211 cm and 1.8 GB for that of 274 cm, are read where they lie: whoever has
+// them maps them, and they must stay. What the audio thread reads, the filters and the tables, somebody may
+// keep in place while the piano sleeps (keep()); the builder and the files are for whoever makes a table, who
+// may wait for them.
 //
 // Not here: the helper threads and the files (the front end's); the parameters' numbers and their glide in
 // decibels (grand_piano.hpp); more than four microphones and other states of the lid (ADR-0007 13.6).

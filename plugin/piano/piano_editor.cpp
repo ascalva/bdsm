@@ -72,6 +72,11 @@ constexpr std::array<const char*, 5> kStringHints{
 /// Where the line over pair `p` of the strips begins.
 constexpr int pair_top(int p) noexcept { return kFirstPair + p * kPairHigh; }
 
+/// How high this piano's partials lie in equal temperament [Hz].
+PartialTable partials_of(PianoModel model) {
+  return partial_pitches(engine::GrandPiano::spec_of(model)(kDrawnRateHz));
+}
+
 }  // namespace
 
 // ===========================================================================================================
@@ -90,7 +95,8 @@ PianoEditor::PianoEditor(GrandProcessor& piano)
             [this](int mic) { choose(mic); }),
       outputs_([this](const MicSetup& s) { give(s); }),
       keys_(piano, piano.wrapperType == juce::AudioProcessor::wrapperType_Standalone),
-      map_(keys_.middles(), partial_pitches(engine::GrandPiano::standard_piano(kDrawnRateHz))),
+      strung_(piano.model()),
+      map_(keys_.middles(), partials_of(strung_)),
       chart_(keys_.middles()),
       tuning_(piano) {
   setLookAndFeel(&look_);
@@ -119,11 +125,11 @@ PianoEditor::~PianoEditor() {
   setLookAndFeel(nullptr);
 }
 
-/// Two switches of some buttons each, and two of the host's parameters. When one button of a switch is
+/// Two switches of some buttons each, and three of the host's parameters. When one button of a switch is
 /// clicked JUCE clicks the one that goes off too, and first.
 void PianoEditor::make_top() {
-  constexpr std::array<const char*, kSheets> kNames{
-      "sheet 1   arrangement and microphones", "sheet 2   strings and tuning", "sheet 3   all parameters"};
+  constexpr std::array<const char*, kSheets> kNames{"sheet 1   microphones", "sheet 2   strings and tuning",
+                                                    "sheet 3   all parameters"};
   constexpr std::array<const char*, 2> kStyles{"blueprint", "paper"};
   const auto one_of = [this](juce::TextButton& button, const char* name, int group) {
     button.setButtonText(name);
@@ -148,10 +154,18 @@ void PianoEditor::make_top() {
     };
   }
 
-  if (juce::RangedAudioParameter* const p = processor_.host_param("soundboard"); p != nullptr) {
-    board_.addItemList(p->getAllValueStrings(), 1);
-    board_link_ = std::make_unique<juce::ComboBoxParameterAttachment>(*p, board_);
-  }
+  const auto choose_from = [this](const char* id, juce::ComboBox& box, auto& link) {
+    juce::RangedAudioParameter* const p = processor_.host_param(id);
+    if (p == nullptr) return;
+    box.addItemList(p->getAllValueStrings(), 1);
+    link = std::make_unique<juce::ComboBoxParameterAttachment>(*p, box);
+  };
+  choose_from("piano", piano_, piano_link_);
+  piano_.setTooltip(
+      "Which piano it is, by its length from the keys to the tail. Each has its own strings and its own "
+      "soundboard, and the microphones go to the same places at the other one. A change builds the piano "
+      "anew, which takes some seconds of silence");
+  choose_from("soundboard", board_, board_link_);
   board_.setTooltip(
       "What the strings stand on. Simplified: a board that costs little. Live: every mode of a computed one "
       "up to 10 kHz, for seven fast cores. Full, live: all of them up to 16 kHz, for six. A change builds "
@@ -171,7 +185,8 @@ void PianoEditor::make_top() {
   plays_.setMinimumHorizontalScale(1.0F);
   room_.setTooltip("Twice as much of the room, or back; the wheel does it by degrees");
   room_.onClick = [this] { view_.zoom(); };
-  for (juce::Component* const c : std::initializer_list<juce::Component*>{&board_, &output_, &plays_, &room_})
+  for (juce::Component* const c :
+       std::initializer_list<juce::Component*>{&piano_, &board_, &output_, &plays_, &room_})
     addAndMakeVisible(*c);
 }
 
@@ -298,6 +313,8 @@ void PianoEditor::look() {
   plays_.setColour(juce::Label::textColourId,
                    color_of(*this, plays && advice.isEmpty() ? Ink::soft : Ink::text));
   keys_.look();
+  if (const PianoModel now = processor_.model(); std::exchange(strung_, now) != now)
+    map_.string(partials_of(now));
   if (sheet_ != Sheet::parameters) processor_.look_at_partials(energies_);
   if (sheet_ == Sheet::arrangement) light_strings();
   if (sheet_ == Sheet::strings) look_at_strings();
@@ -417,12 +434,13 @@ void PianoEditor::paint(juce::Graphics& g) {
 
 /// As the overview draws it. The window has one size.
 void PianoEditor::resized() {
-  sheets_[0].setBounds(176, 28, 226, kRow), sheets_[1].setBounds(402, 28, 164, kRow);
-  sheets_[2].setBounds(566, 28, 142, kRow);
+  sheets_[0].setBounds(176, 28, 140, kRow), sheets_[1].setBounds(316, 28, 164, kRow);
+  sheets_[2].setBounds(480, 28, 142, kRow);
   sheets_[0].setConnectedEdges(juce::Button::ConnectedOnRight);
   sheets_[1].setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
   sheets_[2].setConnectedEdges(juce::Button::ConnectedOnLeft);
-  styles_[0].setBounds(720, 28, 74, kRow), styles_[1].setBounds(794, 28, 62, kRow);
+  styles_[0].setBounds(634, 28, 74, kRow), styles_[1].setBounds(708, 28, 62, kRow);
+  piano_.setBounds(782, 28, 112, kRow);
   board_.setBounds(970, 28, 116, kRow);
   output_.setBounds(1108, 28, 160, kRow);
   plays_.setBounds(32, 58, 664, 20);

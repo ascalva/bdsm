@@ -9,8 +9,9 @@
 //            tools/bdsmtools/mics/make.py (who makes them); piano_plugin.hpp (who asks, and when);
 //            board_files.hpp (the soundboards' files, and the rest about the folders).
 //
-// Two files, 890 MB together: how the soundboard answers to its bridges, and how the air round the piano with
-// its open lid carries that to any place. The tool that makes them names them after the board's table:
+// Two files, 1.0 GB together for the grand of 211 cm and 1.8 GB for the concert grand: how the soundboard
+// answers to its bridges, and how the air round the piano with its open lid carries that to any place. The
+// tool that makes them names them after the board's table:
 //
 //   <table>-microphones.bdsmt         the board's
 //   <table>-microphones-open.bdsmt    the air's, for the lid on its long stick

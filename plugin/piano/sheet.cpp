@@ -145,7 +145,7 @@ void paint_parts(const Pen& pen, Point corner, const PianoDrawing& piano) {
 
 /// Each part's place is found by the strings, since they lead over both bridges: the strings of the fourth
 /// key for the bass bridge, and so on. The board shows beyond the bass bridge.
-void paint_part_numbers(const Pen& pen, const Axes& axes, const PianoLines& piano) {
+void paint_part_numbers(const Pen& pen, const Axes& axes, const PianoLines& piano, float floor) {
   const PianoDrawing* const it = piano.drawing();
   if (it == nullptr || it->strings.size() < 88 || it->ribs.size() < 3) return;
   const auto at = [&](double x_mm, double y_mm) {
@@ -159,8 +159,10 @@ void paint_part_numbers(const Pen& pen, const Axes& axes, const PianoLines& pian
       at(low.bridge.x + 70.0, low.bridge.y + 150.0), at(long_one.bridge.x, long_one.bridge.y),
       at(0.5 * (high.agraffe.x + high.bridge.x), 0.5 * (high.agraffe.y + high.bridge.y))};
   const float x = axes.to_screen(Side::above, {piano.along().getEnd(), 0.0, 0.0}).x + 56.0F;
-  float y = axes.to_screen(Side::above, {0.0, 0.30, 0.0}).y;
-  for (std::size_t i = 0; i < parts.size(); ++i, y += 22.0F) {
+  constexpr float kApart = 22.0F, kBelow = 14.0F;  // from one number to the next, and under the last [px]
+  float y = std::min(axes.to_screen(Side::above, {0.0, 0.30, 0.0}).y,
+                     floor - kBelow - kApart * static_cast<float>(parts.size() - 1));
+  for (std::size_t i = 0; i < parts.size(); ++i, y += kApart) {
     const Point middle(x, y);
     const Point way = (middle - parts[i]) / std::max(middle.getDistanceFrom(parts[i]), 1.0F);
     pen.line(parts[i], middle - way * 9.0F, pen[Ink::mid], 0.7F);

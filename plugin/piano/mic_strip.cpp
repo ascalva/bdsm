@@ -60,12 +60,8 @@ double number_of(const juce::String& text) {
 
 /// The spot of this piano at which a microphone stands and looks as the list has it, or -1.
 int spot_of(const output::MicSetting& s, const engine::PianoPlan& plan) {
-  for (int spot = 0; spot < engine::kMicSpots; ++spot)
-    for (const int side : {-1, 0, 1}) {
-      const engine::MicPlace there = engine::place_at(static_cast<MicSpot>(spot), side, plan);
-      if (there.place == s.place && there.aim == s.aim) return spot;
-    }
-  return -1;
+  const std::optional<engine::MicListed> at = engine::listed_at(s.place, plan);
+  return at && engine::place_at(at->spot, at->side, plan).aim == s.aim ? static_cast<int>(at->spot) : -1;
 }
 
 }  // namespace
