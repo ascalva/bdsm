@@ -371,6 +371,19 @@
 // the facts) is never counted in the next block's statistics, and converts the ticks to seconds.
 // last_block() returns them; participation.hpp decides from them.
 //
+// Still at work. In a job that goes ahead of the caller (rt::JobKind::ahead) the workers go on when the
+// caller has left with what it needs, often until after the next block's start. Such a worker cannot come
+// sooner, however well the system treats it. So the time it takes to join counts from when it came out of
+// that job, and if it is still in there when the block ends it counts as at work, not as absent:
+//
+//   the caller   | block 1 |             | block 2                    |
+//   a worker     | at work for block 1           |   | in block 2     |
+//                                         <----->        at work: no fault of its own
+//                                                 <->    join_s: how long it took to join
+//
+// A job of the other kind is over when the caller leaves it. A worker that is still in there has lost its
+// core, and counts as late or absent as ever.
+//
 // A worker's start, and the pool's lifecycle. start(setup, workers) runs off the audio thread, outside
 // any DenormalGuard (Linux threads inherit their creator's floating-point state). It makes the workers
 // with thread_class.hpp's create_thread, in setup's class, and returns once each has, on itself: set or
@@ -533,7 +546,10 @@ struct BlockStats {
   int admitted = 0;  ///< of them, the workers admitted: the budget's grant (wanted without a budget)
   int joined = 0;    ///< of them, those that joined the block (their records say so)
   int rested = 0;    ///< of them, those that sat it out to rest (the rest rule)
-  int absent = 0;    ///< admitted - joined - rested: late past the block's end, or gone
+  /// Of them, those that were in an earlier block's job all through this one, because that job goes ahead of
+  /// the caller (the overview: still at work).
+  int at_work = 0;
+  int absent = 0;  ///< admitted - joined - rested - at_work: late past the block's end, or gone
   /// The wakes the caller made in the block (begin_block's, and run()'s rejoin): one whenever a worker had
   /// counted itself as a sleeper. On Linux each is a system call (FUTEX_WAKE), whether or not a worker is
   /// in its wait yet; elsewhere the library makes one only if a worker is.
@@ -547,10 +563,11 @@ struct BlockStats {
   std::uint64_t start = 0;  ///< the counter at begin_block's start, ticks (0 without one)
   std::uint64_t end = 0;    ///< the counter at end_block, ticks (0 without one)
   double duration_s = 0.0;  ///< end - start, seconds (0 without stamps)
-  /// Worker w's join, seconds after the block's start (its record's stamp less begin_block's, never
-  /// below 0); -1 for a worker that did not join it (and for participant 0).
+  /// How long worker w took to join, seconds: from the block's start, or, if it was still at work for an
+  /// earlier block then (the overview), from when it came out of that; never below 0. -1 for a worker that
+  /// did not join it (and for participant 0).
   std::array<double, rt::JobPlan::kMaxParticipants> join_s{};
-  double last_join_s = -1.0;  ///< the latest join_s of any worker (-1: none joined)
+  double last_join_s = -1.0;  ///< the longest join_s of any worker (-1: none joined)
   WaitTimes p0{};             ///< participant 0's timed waits (TimedSpin)
 };
 
@@ -701,6 +718,9 @@ struct alignas(rt::kSharingGranule) ParticipantRecord {
   std::atomic<std::uint32_t> seq{0};
   std::atomic<RecordRole> role{RecordRole::none};  ///< what it did in that block
   std::atomic<std::uint64_t> join{0};  ///< a worker: the counter as it joined the block (0 in the fallback)
+  /// A worker: the counter as it came out of the last job that went ahead of the caller, whenever that was
+  /// (0: none yet, or the fallback).
+  std::atomic<std::uint64_t> came_out{0};
   /// Its units and, for participant 0, its timed waits in that block (reset as a worker joins a block,
   /// and by begin_block for participant 0); its two flags are the pool's (timed: participant 0's record;
   /// spin_clock: the fallback), set at construction; and a real-time worker's bound, which start() gives it.
@@ -1252,6 +1272,7 @@ class BlockPool final : public rt::Executor {
     open_.id = block_id;
     open_.participants = participants;
     open_.start = start;
+    open_.base = last_published_;
     word_open_ = false;
     rejoin_sent_ = false;
     // 2. A block of one changes no word and wakes nobody: its jobs run on the caller, every worker
@@ -1332,6 +1353,7 @@ class BlockPool final : public rt::Executor {
     s.kind = BlockKind::step;
     s.joined = 0;
     s.rested = 0;
+    s.at_work = 0;
     s.units.fill(0);
     s.join_s.fill(-1.0);
     s.last_join_s = -1.0;
@@ -1348,23 +1370,31 @@ class BlockPool final : public rt::Executor {
     for (std::uint64_t left = open_.admit_mask; left != 0; left &= left - 1) {
       const auto i = static_cast<std::size_t>(std::countr_zero(left));  // the lowest worker left
       const ParticipantRecord& r = records_[i];
-      if (r.seq.load(std::memory_order_acquire) != open_.seq) continue;
+      if (r.seq.load(std::memory_order_acquire) != open_.seq) {
+        // It has not come. If it is in a job that goes ahead, and that job is from before this block, it
+        // could not (the overview: still at work).
+        const std::uint64_t job = state_[i].ahead.load(std::memory_order_relaxed);
+        if (job != 0 && job <= open_.base) ++s.at_work;
+        continue;
+      }
       const RecordRole role = r.role.load(std::memory_order_relaxed);
       if (role == RecordRole::joined) {
         ++s.joined;
         s.units[i] = r.clock.units.load(std::memory_order_relaxed);
         if (s.timed) {
-          // A join stamped before the block's start can only be another core's counter a few ticks
-          // behind (a virtual machine's): it counts as a join at the start (ticks_between).
+          // From when it could come: the block's start, or later if it was still at work then. A join
+          // stamped before that can only be another core's counter a few ticks behind (a virtual
+          // machine's): it counts as a join at once (ticks_between).
           const std::uint64_t at = r.join.load(std::memory_order_relaxed);
-          s.join_s[i] = static_cast<double>(ticks_between(open_.start, at)) * tick_s_;
+          const std::uint64_t could = std::max(open_.start, r.came_out.load(std::memory_order_relaxed));
+          s.join_s[i] = static_cast<double>(ticks_between(could, at)) * tick_s_;
           s.last_join_s = std::max(s.last_join_s, s.join_s[i]);
         }
       } else if (role == RecordRole::rested) {
         ++s.rested;
       }
     }
-    s.absent = s.admitted - s.joined - s.rested;
+    s.absent = s.admitted - s.joined - s.rested - s.at_work;
   }
 
   /// Publishes the job as the next generation with exactly the cap given (the overview: G1) and runs fn
@@ -1575,6 +1605,9 @@ class BlockPool final : public rt::Executor {
   struct alignas(rt::kSharingGranule) WorkerState {
     /// The job it is entering or is in (0: none): quiesce()'s handshake, seq_cst on the way in.
     std::atomic<std::uint64_t> inside{0};
+    /// The same if the job goes ahead of the caller, else 0: end_block()'s, for those still at work
+    /// (relaxed).
+    std::atomic<std::uint64_t> ahead{0};
     std::atomic<WorkerPhase> phase{WorkerPhase::stopped};  ///< what it is doing
     std::atomic<bool> class_ok{false};                     ///< its latest class call succeeded
     std::atomic<std::uint64_t> joins{0};                   ///< WorkerCounts::joins
@@ -1607,6 +1640,7 @@ class BlockPool final : public rt::Executor {
     std::uint64_t admit_mask = 0;     ///< them, bit w: worker w (end_block reads their records)
     int wakes = 0;                    ///< the caller's wakes in it (BlockStats::wakes)
     std::uint64_t start = 0;          ///< the counter at its start (0 in the fallback)
+    std::uint64_t base = 0;           ///< the last generation published before it
     ProcessBudget* budget = nullptr;  ///< the budget its grant came from (end_block returns it); null: none
   };
 
@@ -1630,6 +1664,7 @@ class BlockPool final : public rt::Executor {
     std::uint64_t park_id = 0;         ///< the block id its next park is noted under
     std::uint64_t done = 0;            ///< the last generation it entered or passed over
     std::uint64_t last_blocked = 0;    ///< when its last park that blocked ended (worker_now)
+    std::uint64_t came_out = 0;        ///< ParticipantRecord::came_out, stored there as it joins a block
     PoolObserver* observer = nullptr;  ///< the observer, read once per block
   };
 
@@ -1680,6 +1715,7 @@ class BlockPool final : public rt::Executor {
     s.pool = this;
     s.index = w;
     s.inside.store(0, std::memory_order_relaxed);
+    s.ahead.store(0, std::memory_order_relaxed);
     s.phase.store(WorkerPhase::starting, std::memory_order_relaxed);
     s.class_ok.store(false, std::memory_order_relaxed);
     s.early_seq.store(0, std::memory_order_relaxed);
@@ -1859,6 +1895,7 @@ class BlockPool final : public rt::Executor {
         rec.clock.reset();
         rec.clock.bound.start = info.start;  // what its waits measure the block's age from (the fallback: 0)
         rec.join.store(spin_clock_ ? 0 : counter_now(), std::memory_order_relaxed);
+        rec.came_out.store(c.came_out, std::memory_order_relaxed);
         write_record(rec, info.seq, RecordRole::joined);
         bump(me.joins);
       } else {
@@ -2038,11 +2075,12 @@ class BlockPool final : public rt::Executor {
         if (!block_word::is_open(after) || block_word::seq(after) != block_word::seq(word)) break;
         c.done = d.generation;
         take(w, d);
+        if (!spin_clock_) last = counter_now();
+        if (d.kind == rt::JobKind::ahead) c.came_out = last;  // the next block may have begun by now
         if (patience.over) {  // the job's wait policy has sent it home (timed_spin.hpp)
           why = Leave::in_vain;
           break;
         }
-        if (!spin_clock_) last = counter_now();
         late = far_too_late(w, last);
         idle = 0;
         spins = 0;
@@ -2088,9 +2126,11 @@ class BlockPool final : public rt::Executor {
     records_[i].clock.patience.spared = d.kind == rt::JobKind::ahead;
     call.core_group = core_groups_.here();
     bump(me.jobs);
+    me.ahead.store(d.kind == rt::JobKind::ahead ? d.generation : 0, std::memory_order_relaxed);
     me.phase.store(WorkerPhase::in_fn, std::memory_order_relaxed);
     d.fn(call);
     me.phase.store(WorkerPhase::in_block, std::memory_order_relaxed);
+    me.ahead.store(0, std::memory_order_relaxed);
     // Release: quiesce()'s caller, which reads 0 here, then sees every access the worker made in fn.
     me.inside.store(0, std::memory_order_release);
   }
