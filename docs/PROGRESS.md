@@ -192,6 +192,27 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The strings along themselves, live (ADR-0009, sections 2 and 6) — PR #156
+
+A string also holds its bridge along its own length, like a thin rod of steel that is fixed at its far end. Struck or not, it does so for every note of the
+piano, soft ones too, and moves single bands by a few decibels. The full piano on the live board can have this now: `FullPianoPlan::along`, **off by default**,
+and only on a table with three directions (PR #154). Without it every bit is as before. The plug-in does not use it yet.
+
+**What:** `resonators/string_along` has a string's numbers along itself, from its wire: stiffness, partials, losses. In the closed loop it is a string like any
+other, without a damper. `LoopSources` makes 114 rods for the Steinway B's 236 strings: up to B2 each string is one, above it the strings of a key are one
+together. Their partials go to 9 kHz.
+
+**How close:** a rod answers a move of its end like the continuous rod, off by 1% and its loss factor at the most, up to a third of its top. A small piano with
+rods in blocks of 32 is the same piano solved sample by sample: moves within 7e-14, forces 3e-14, motions 3e-13 of their size.
+
+**Benchmarks,** µs a block of 32 on one thread, an M2 Pro: all dampers up 269.7 with the rods, 244.2 without (`BM_LoopStrings/5` and `/0`). On six real-time
+threads with four microphones and buffers of 128 (measured with PR #155), µs a sample of 20.83, median and longest: Ocean with the pedal halfway 8.3 to 8.5 and
+10.2 (7.1 and 8.7 without the rods), twenty keys at 127 7.9 to 8.1 and 12.4 (6.7 and 10.5), none late.
+
+**Tests:** `test_string_along` (new), and cases in `test_loop_strings`, `test_loop_key` and `test_full_piano`. On an M2 Pro the light ctest suite passes (1,537 tests),
+and pytest (1,719, 5 skipped); 126 of the plug-in's tests ran there in place of GitHub's Mac job, which got no machine. GCC 14, which only GitHub has, refused a
+test at first; `scripts/ci_local.sh gcc` finds the same with GCC 16.
+
 ### The full soundboard takes strings that also pull along themselves (ADR-0021; for ADR-0009) — PR #155
 
 Every string of a grand holds its bridge in its own direction too, like a thin rod, and the metallic sound of the bass comes from there (ADR-0009). For the
