@@ -1,8 +1,8 @@
 // -- Junctions / LoudKey: a key's loud strings before, in and after a block ---------------------------------
 // OBJECT:    the bodies of LoudKey: the moves that a pass is given, the passes of a calm key and of a struck
-//            one, the ledgers, who becomes loud and who falls quiet.
-// INVARIANT: that of loud_key.hpp. finish() and look() for one string touch nothing of another's. One order
-//            for every sum, so the same bits on every thread and at every width of the vectors.
+//            one, the ledgers, who becomes loud and who falls quiet, and how a quiet one glides.
+// INVARIANT: that of loud_key.hpp. One order for every sum, so the same bits on every thread and at every
+//            width of the vectors.
 // ENFORCED:  test: test_loud_key.cpp.
 // SEE:       loud_key.hpp (the model: read its overview first); loud_string.cpp (a pass).
 
@@ -158,6 +158,7 @@ Status LoudKey::build(const LoopKeySource& key, const Strings& strings, LoopKey*
       return status;
     const double pull = kQuiet * s.tension_n;
     x.quiet = 0.25 * pull * pull;
+    x.still = kStill * s.tension_n;
     // How the string and its rod answer the bridge: three lines for each loop.
     for (const LoopDampers which : {LoopDampers::up, LoopDampers::down})
       for (int axis = 0; axis < kLoopAxes; ++axis) {
@@ -210,7 +211,7 @@ void LoudKey::run(One& x, const double* state, LoopDampers loop, const std::arra
                   const double* felt) noexcept BDSM_NONBLOCKING {
   AlongState along;
   if (own_) x.rod->free_state(along.data());
-  x.along_place = x.rod->place(0), x.along_speed = x.rod->speed(0);
+  x.along_speed = x.rod->speed(0);
   LoudString::Block block;
   for (std::size_t t = 0; t < moves.size(); ++t) {
     block.moves[t] = moves[t].data();
@@ -220,7 +221,10 @@ void LoudKey::run(One& x, const double* state, LoopDampers loop, const std::arra
   block.felt = felt;
   block.share = x.share;
   block.kept = x.stretch;
-  x.string.pass(motion(x, state, along.data(), x.along_place, x.along_speed), block);
+  block.starts = x.way == Way::comes ? 0.0 : 1.0;
+  block.ends = x.way == Way::goes ? 0.0 : 1.0;
+  block.mean = x.mean;
+  x.string.pass(motion(x, state, along.data(), x.rod->place(0), x.along_speed), block);
   x.passed = true;
 }
 
@@ -249,11 +253,7 @@ void LoudKey::reckon(LoopDampers loop, int q, const double* a, const RowLines& p
 /// Declared in the header; the overview's "When it knows enough".
 void LoudKey::pass(LoopDampers loop, const double* a, const double* steady, const double* swinging,
                    double* r) noexcept BDSM_NONBLOCKING {
-  // 1. Who has become loud when the last block ended.
-  for (One& x : one_)
-    if (x.level > 0.0 && !x.booked) book(x);
-
-  // 2. The moves of the loud ones' rows without a stretch, and with them the passes.
+  // 1. The moves of the loud ones' rows without a stretch, and with them the passes.
   RowLines pushed;
   push(loop, a, steady, swinging, r, pushed);
   State state;
@@ -265,7 +265,7 @@ void LoudKey::pass(LoopDampers loop, const double* a, const double* steady, cons
     run(x, state.data(), loop, moves, nullptr);
   }
 
-  // 3. Only now into r, for all of them have read it.
+  // 2. Only now into r, for all of them have read it.
   for (const One& x : one_)
     for (std::size_t t = 0; t < x.pulls.size() && x.passed; ++t) {
       double* const to = line(r, x.row[t]);
@@ -311,8 +311,8 @@ void LoudKey::book(One& x) noexcept BDSM_NONBLOCKING {
   AlongState along;
   x.calm->free_state(state.data());
   if (own_) x.rod->free_state(along.data());
-  x.have = holds(x, state.data(), along.data(), x.rod->place(0));
-  x.booked = true;
+  x.have =
+      holds(x, state.data(), along.data(), x.rod->place(0)) + x.string.energy_of(x.mean, x.rod->place(0));
 }
 
 /// Declared in the header.
@@ -379,24 +379,13 @@ void LoudKey::finish(int i, const double* d, const double* e, double floor) noex
   take_rod(x, d, along);
   x.passed = false;
 
-  // 2. Where the end is along itself. A rod that the strings share may be with another thread just now, so
-  //    this goes by what was read when the pass began: a move counts half in its own sample.
-  double end = x.along_place;
-  if (own_) {
-    end = x.rod->place(0);
-  } else {
-    const double* const moves = line(d, x.row[kD]);
-    double way = kB * x.along_speed;
-    for (int m = 0; m < kB; ++m) way = fmadd(moves[m], kB - 0.5 - m, way);
-    end = fmadd(sample_, way, end);
-  }
-
-  // 3. Whether it stays loud, and the books. Who falls quiet has no stretch any more, and what it held is
-  //    gone; if it pulled the string along itself, it was less than nothing, and that has to be paid for.
-  x.level = std::fmax(x.string.level(), kFades * x.level);
-  const bool stays = x.level >= x.quiet && x.level >= floor;
-  const double may = x.have + came, now = holds(x, state.data(), along.data(), end) +
-                                          (stays ? stretch(x, state.data(), along.data(), end) : 0.0);
+  // 2. The books. Who has gone over to the mean has no stretch any more. What that held beyond the mean is
+  //    gone; if it held less, the rest has to be paid for.
+  const double end = x.rod->place(0);
+  const bool gone = x.way == Way::goes;
+  const double may = x.have + came,
+               now = holds(x, state.data(), along.data(), end) +
+                     (gone ? x.string.energy_of(x.mean, end) : stretch(x, state.data(), along.data(), end));
   Settled how;
   if (const double over = now - may; over > 0.0) {
     Speeds of;
@@ -407,10 +396,51 @@ void LoudKey::finish(int i, const double* d, const double* e, double floor) noex
   }
   x.calm->set_state(state.data(), places(x), speeds(x));
   x.have = how.done ? std::fmin(now, may) : may;
-  // What it cannot pay at once it owes: it stays in the books.
-  if (stays || !how.done) return;
-  x.level = 0.0;
-  x.booked = false;
+
+  // 3. How it goes on. Who falls quiet has a last block of passes before it. What a string cannot pay at once
+  //    it owes: then it is not gone, but comes back.
+  x.level = std::fmax(x.string.level(), kFades * x.level);
+  if (gone) {
+    x.way = how.done ? Way::mean : Way::comes;
+    if (how.done) x.level = 0.0;
+    return;
+  }
+  x.way = x.level >= x.quiet && x.level >= floor ? Way::loud : Way::goes;
+  x.mean = x.way == Way::goes ? x.string.mean(state.data(), speeds(x)) : 0.0;
+}
+
+/// Declared in the header; the overview's "What a quiet string keeps".
+void LoudKey::glide(int i, bool anew, bool rests, double* state) noexcept BDSM_NONBLOCKING {
+  One& x = one_[at(i)];
+  const double end = x.rod->place(0);
+  // 1. By what has pulled in the block that is over. That its end stands elsewhere than in the middle counts,
+  //    too, and here where it stands now does for the whole block.
+  if (x.mean > 0.0) x.string.glide(state, speeds(x), x.mean + x.string.pull_of(end));
+  if (!anew && !rests) return;
+
+  // 2. What it leans with from now on, and the books: if that holds more than before, the speeds pay for it.
+  double next = rests ? kLetsGo * x.mean : x.string.mean(state, speeds(x));
+  if (next < x.still) next = 0.0;
+  if (const double over = x.string.energy_of(next, end) - x.string.energy_of(x.mean, end); over > 0.0) {
+    Speeds of;
+    add_speeds(x, state, of);
+    const Settled how = settle(over, of);
+    if (!how.done) return;
+    slow(x, how.keep, state);
+    x.paid += how.took;
+  }
+  x.mean = next;
+}
+
+/// Declared in the header.
+void LoudKey::steady(const One& x, double by, double* r) const noexcept BDSM_NONBLOCKING {
+  double* const to = line(r, x.row[kD]);
+  for (int m = 0; m < kB; ++m) to[m] += by;
+}
+
+/// Declared in the header.
+void LoudKey::lean(int i, double* r) const noexcept BDSM_NONBLOCKING {
+  if (leans(i) > 0.0) steady(one_[at(i)], leans(i), r);
 }
 
 /// Declared in the header.
@@ -421,7 +451,10 @@ void LoudKey::look(int i, double floor) noexcept BDSM_NONBLOCKING {
   x.calm->free_state(state.data());
   if (own_) x.rod->free_state(along.data());
   const double level = x.string.level(motion(x, state.data(), along.data(), 0.0, 0.0));
-  if (level >= kLouder * x.quiet && level >= kLouder * floor) x.level = level;
+  if (!(level >= kLouder * x.quiet && level >= kLouder * floor)) return;
+  x.level = level;
+  book(x);
+  x.way = Way::comes;
 }
 
 // ===========================================================================================================
@@ -429,19 +462,25 @@ void LoudKey::look(int i, double floor) noexcept BDSM_NONBLOCKING {
 // ===========================================================================================================
 
 /// Declared in the header.
-void LoudKey::go_in() noexcept BDSM_NONBLOCKING {
+void LoudKey::go_in(double* r) noexcept BDSM_NONBLOCKING {
   have_ = 0.0;
   State state;
   AlongState along;
-  for (One& x : one_) {
-    // The ledger of a loud string has its stretch in it, that of any other not.
-    x.stretch = 0.0;
-    if (x.booked) {
+  for (int i = 0; i < strings_; ++i) {
+    One& x = one_[at(i)];
+    if (x.way == Way::loud || x.way == Way::goes) {
+      // Its stretch is there and in its ledger, and it stays.
       x.calm->free_state(state.data());
       if (own_) x.rod->free_state(along.data());
       x.stretch = stretch(x, state.data(), along.data(), x.rod->place(0));
+      x.way = Way::loud, x.mean = 0.0;
     } else {
-      book(x);
+      // It has its mean, and the stretch comes in this block. Where there is no mean there is nothing to
+      // take over from, and the stretch of a string that hardly swings may be there at once.
+      if (x.way == Way::mean) book(x);
+      if (leans(i) > 0.0) steady(x, -x.mean, r);
+      x.stretch = x.string.energy_of(x.mean, x.rod->place(0));
+      x.way = x.mean > 0.0 ? Way::comes : Way::loud;
     }
     have_ += x.have;
   }
@@ -555,6 +594,7 @@ void LoudKey::take(LoopDampers loop, const double* d, const double* e) noexcept 
     now += held[at(i)];
     add_speeds(x, at_end, of);
     x.level = std::fmax(x.string.level(), kFades * x.level);
+    x.way = Way::loud, x.mean = 0.0;
     x.passed = false;
   }
   now += hammer_->spine().stored();
@@ -581,7 +621,8 @@ void LoudKey::take(LoopDampers loop, const double* d, const double* e) noexcept 
   if (hammer_->near()) return;
   struck_ = false;
   // A string that did not move at all has nothing in its books, either.
-  for (One& x : one_) x.booked = x.level > 0.0;
+  for (One& x : one_)
+    if (!(x.level > 0.0)) x.way = Way::mean;
 }
 
 // ===========================================================================================================
@@ -590,19 +631,25 @@ void LoudKey::take(LoopDampers loop, const double* d, const double* e) noexcept 
 
 /// Declared in the header.
 void LoudKey::clear() noexcept BDSM_NONBLOCKING {
-  for (int i = 0; i < strings_; ++i) {
-    forget(i);
-    one_[at(i)].paid = 0.0;
+  for (One& x : one_) {
+    reset(x);
+    x.paid = 0.0;
   }
   have_ = 0.0;
   asked_ = struck_ = false;
 }
 
 /// Declared in the header.
-void LoudKey::forget(int i) noexcept BDSM_NONBLOCKING {
-  One& x = one_[at(i)];
-  x.level = x.have = x.stretch = 0.0;
-  x.booked = x.passed = false;
+void LoudKey::reset(One& x) noexcept BDSM_NONBLOCKING {
+  x.level = x.mean = x.have = x.stretch = 0.0;
+  x.way = Way::mean;
+  x.passed = false;
+}
+
+/// Declared in the header.
+void LoudKey::forget(int i, double* r) noexcept BDSM_NONBLOCKING {
+  if (leans(i) > 0.0) steady(one_[at(i)], -leans(i), r);
+  reset(one_[at(i)]);
 }
 
 /// Declared in the header.
@@ -612,8 +659,14 @@ double LoudKey::energy() const noexcept BDSM_NONBLOCKING {
   AlongState along;
   for (int i = 0; i < strings_; ++i) {
     const One& x = one_[at(i)];
-    if (struck_) all += x.stretch;
-    if (struck_ || !x.booked) continue;
+    if (struck_) {
+      all += x.stretch;
+      continue;
+    }
+    if (x.way == Way::mean || x.way == Way::comes) {
+      all += x.string.energy_of(x.mean, x.rod->place(0));
+      continue;
+    }
     x.calm->free_state(state.data());
     if (own_) x.rod->free_state(along.data());
     all += stretch(x, state.data(), along.data(), x.rod->place(0));
