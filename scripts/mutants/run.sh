@@ -23,9 +23,10 @@
 #   to a copy of the tree). A T21 run that fails names its first difference (its "[t21-mut]", "[t21-turns]" or
 #   "[t21-frozen]" report line), which the table keeps;
 # - the block pool's, W, change pools/include/bdsm/pools/block_pool.hpp and are built from
-#   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6]), which
-#   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
-#   W2, the fence pairing that ThreadSanitizer does not model, under ThreadSanitizer too. The real-time
+#   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6], and [W20]
+#   and [W21] of the rests' order), which runs both pools (BlockPool<SpinWait> and OfflinePool's
+#   ParkWait<UnitCount>), in a plain build; W1 and W2, the fence pairing that ThreadSanitizer does not
+#   model, under ThreadSanitizer too. The real-time
 #   pool's (P6.2): W9 of block_pool.hpp, W10, W10b of pools/include/bdsm/pools/thread_class.hpp and W18 and
 #   W19 of timed_spin.hpp beside it, built from tests/cpp/test_realtime_pool.cpp, each failing its tagged
 #   case ([W9], [W10], [W18], [W19]) in a plain build. The
@@ -174,6 +175,8 @@ ROWS=(
   "W3a|dev|[W3]|3 (worker 1 held at its first claim)|BlockPool<ParkWait<StragglerHooks>>|quiesce() raises no floor"
   "W3b|dev|[W3]|3 (worker 1 held at its first claim)|BlockPool<ParkWait<StragglerHooks>>|take() reads no floor"
   "W4|dev|[W4]|min(4, cores), 3 s back to back|BlockPool<SpinWait> and OfflinePool|no rest: a worker that finds the next block open always joins it"
+  "W20|dev|[W20]|min(4, cores), 3 at least, back to back|BlockPool<SpinWait> and OfflinePool|every worker whose rest is due rests at once, not one after the other"
+  "W21|dev|[W21]|min(4, cores), 3 at least, long blocks back to back|BlockPool<SpinWait> and OfflinePool|a worker waits for a block of its own to rest in, however long"
   "W5|dev|[W5]|every cap, up to min(8, cores) (spin) and 8 (offline)|BlockPool<SpinWait> and OfflinePool|a cap one smaller published than run() was given (G1)||30"
   "W6a|dev|[W6]|min(4, cores) (spin) and 4 (offline), three forks each|BlockPool<SpinWait> and OfflinePool|a dead pool's quiesce() waits for its workers||90"
   "W6b|dev|[W6]|min(4, cores) (spin) and 4 (offline), three forks each|BlockPool<SpinWait> and OfflinePool|a dead pool's stop() runs a live one's: the word moved, a wake, the joins||90"
@@ -257,7 +260,7 @@ for b in dev tsan; do # the controls: the real headers' checks pass
     fi
     spec=""
     [ "$t" = test_executor ] && spec="[slots]"
-    [ "$t" = test_block_pool ] && spec="[W1],[W2],[W3],[W4],[W5],[W6]" # the cases the W mutants must fail
+    [ "$t" = test_block_pool ] && spec="[W1],[W2],[W3],[W4],[W5],[W6],[W20],[W21]" # the cases the W mutants must fail
     [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10],[W18],[W19]"
     [ "$t" = test_engine_jobs ] && spec="[W13],[W14]"
     [ "$t" = test_worker_pool ] && spec="[W17]"

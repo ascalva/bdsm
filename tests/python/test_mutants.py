@@ -44,6 +44,7 @@ NAMES = (
     *("M25a", "M25b", "M25c", "M26"),  # P2's: the live set
     *("M27a", "M27b", "M28"),  # the quiet keys'
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
+    *("W20", "W21"),  # the block pool's rests, one after the other
     *("W8", "W9", "W10", "W10b", "W18", "W19"),  # P6.2's: the real-time pool, its class and waits
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
     *("W13", "W14"),  # P6.4's: the stub piano's job and the engine facade
