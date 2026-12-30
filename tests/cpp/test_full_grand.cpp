@@ -57,6 +57,7 @@
 #include "bdsm/assemblies/full_player.hpp"
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/assemblies/loop_microphones.hpp"
+#include "bdsm/assemblies/loop_sources.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_strings.hpp"
 #include "bdsm/config.hpp"
@@ -157,6 +158,10 @@ class ByHand : public MicsByHand {
     plan.piano.piano = &spec, plan.piano.table = &strings, plan.piano.mics = places;
     plan.piano.case_spare = bdsm::CaseAhead::kUsualSpare;
     plan.piano.along = plan.piano.metal = metal;
+    // It sleeps when the instrument does. With the metal the sound depends on that, at -78 dB: a string
+    // without a pass looks at its stretch in one block of eight, and they are counted only while the piano is
+    // awake.
+    plan.piano.silent_j = bdsm::LoopSources::silent_energy(spec, table_, spec.output_gain);
     REQUIRE(player_.init(plan, board_, ears_) == Status::ok);
     REQUIRE(player_.delay() == 0);
   }
