@@ -128,6 +128,12 @@ static float contact_s(int key, float speed_mps) {
   return 0.0042F * std::exp(-static_cast<float>(key) / 48.0F) * std::pow(0.5F * speed_mps, -0.2F);
 }
 
+/// The direction of a key's ray, clockwise from the right as angles go on a screen [rad]: from the top down,
+/// the even keys on the right side and the odd ones on the left.
+static float ray_of(int key) {
+  return -0.5F * kPi + (key % 2 == 1 ? -1.0F : 1.0F) * kPi * (static_cast<float>(key) + 0.5F) / 88.0F;
+}
+
 /// A key that has just been struck shows that stroke, the others one at six tenths of the velocities. A disc
 /// runs along a fresh ray from its beginning to its end.
 void HammerFigure::draw(Canvas& on, const Scene& scene, std::vector<Word>& words) {
@@ -154,9 +160,7 @@ void HammerFigure::draw(Canvas& on, const Scene& scene, std::vector<Word>& words
     const float v = fresh ? strings.speed_mps(k) : scene.speed_at(0.6F);
     const float ms = 1000.0F * contact_s(k, std::max(0.05F, v));
     const float push = scene.hammer_kg[at(k)] * v / (0.001F * ms);  // [N], as if it were even
-    const float angle =
-        -0.5F * kPi + (k % 2 == 1 ? -1.0F : 1.0F) * kPi * (static_cast<float>(k) + 0.5F) / 88.0F;
-    const float dx = std::cos(angle), dy = std::sin(angle);
+    const float dx = std::cos(ray_of(k)), dy = std::sin(ray_of(k));
     const float reach = std::min(ms * per_ms, outer - inner_);
     const float broad = std::clamp(0.28F * push, 0.5F, 5.4F) * all.y / 540.0F;
     line_.clear();
@@ -238,15 +242,17 @@ void HammerFigure::draw_eye(Canvas& on, const Scene& scene) {
   }
 }
 
-/// By the direction alone, from where the rays begin outward: they are thin, and there is nothing else to
-/// hit.
+/// The ray whose direction is nearest, from where the rays begin outward: they are thin, and there is nothing
+/// else to hit.
 int HammerFigure::key_at(Spot p) const {
   const float dx = p.x - middle_.x, dy = p.y - middle_.y;
   if (!(std::hypot(dx, dy) > inner_)) return -1;
-  // From the top, to the right for the even keys, 0 to 1 at the bottom.
-  const float turn = std::atan2(dx, -dy) / kPi;
-  const int i = static_cast<int>(std::abs(turn) * 88.0F);
-  return std::clamp(turn >= 0.0F ? i - i % 2 : i - (i % 2 == 1 ? 0 : 1), 0, kKeys - 1);
+  const float hand = std::atan2(dy, dx);
+  const auto beside = [hand](int k) { return std::abs(std::remainder(hand - ray_of(k), kTurn)); };
+  int nearest = 0;
+  for (int k = 1; k < kKeys; ++k)
+    if (beside(k) < beside(nearest)) nearest = k;
+  return nearest;
 }
 
 // ===========================================================================================================

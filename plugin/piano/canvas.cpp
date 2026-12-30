@@ -115,9 +115,10 @@ void Canvas::trace(std::span<const Spot> through, bool closed, float reach, cons
   for (std::size_t i = 0; i < pieces; ++i) {
     const Spot &p = through[i], &q = through[(i + 1) % n];
     const float ax = p.x * scale_, ay = p.y * scale_, dx = q.x * scale_ - ax, dy = q.y * scale_ - ay;
-    // Written so that a place that is no number is left out as well.
-    if (!(std::max(ax, ax + dx) > -reach && std::min(ax, ax + dx) < w + reach &&
-          std::max(ay, ay + dy) > -reach && std::min(ay, ay + dy) < h + reach))
+    // Written so that a piece is left out as well if either of its ends is no number: std::max() then gives
+    // its first argument, and no comparison with that is true.
+    if (!(std::max(ax + dx, ax) > -reach && std::min(ax, ax + dx) < w + reach &&
+          std::max(ay + dy, ay) > -reach && std::min(ay, ay + dy) < h + reach))
       continue;
     const float long2 = dx * dx + dy * dy, per = long2 > 0.0F ? 1.0F / std::sqrt(long2) : 0.0F;
     const auto touch = [&](int x, int y) {

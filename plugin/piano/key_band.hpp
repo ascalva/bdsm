@@ -3,10 +3,10 @@
 // OBJECT:    KeyBand, the row of 88 keys at the window's foot, which the mouse and in the stand-alone app the
 //            computer's letters play; over each key a stem that shows one value of it; OverKeys, that value;
 //            and HandKeys, which keys the hands in this window have down, all of them together.
-// INVARIANT: a key that is pressed here is let go when the hand slides off it, when the hand lets go, when
-//            the window loses the letters, and at the latest when the window goes; a key that two hands have
-//            down, the mouse and a letter, sounds until both have let go; the stem over a key stands over its
-//            middle.
+// INVARIANT: a key that is pressed here is let go when the hand slides on to the next one, when the hand lets
+//            go, when the window loses the letters, and at the latest when the window goes; a key that two
+//            hands have down, the mouse and a letter, sounds until both have let go; the stem over a key
+//            stands over its middle.
 // ENFORCED:  test: test_plugin_window.cpp ("... the row of keys", "... a stem over every key").
 // SEE:       scene.hpp (what is down and what lights up); stage.hpp (the other place where a hand plays);
 //            piano_editor.hpp (which value it is); hand_notes.hpp (how the notes get to the audio thread).

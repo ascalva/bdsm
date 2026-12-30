@@ -46,8 +46,7 @@
 //                         asks for it: the blocks beside a thread that makes a piano. A line for each says
 //                         when it was asked for and when it was there, on the trace's clock
 //   BDSM_LIVE_LOOKS       set: a window looks at the strings some 30 times a second, as BDSM Piano's does
-//   while
-//                         it is open, and the audio thread reads partials after its blocks
+//                         while it is open, and the audio thread reads partials after its blocks
 //                         (partial_watch.hpp)
 //   BDSM_LIVE_TRACE       a file for a line per block: when it began [s], its messages, what it took of its
 //                         period, read at its end the audio thread's core and that core's clock [MHz], and

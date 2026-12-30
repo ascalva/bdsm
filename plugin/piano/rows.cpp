@@ -118,7 +118,7 @@ void SlideRow::paint(juce::Graphics& g) {
 
 /// On the line the handle jumps to the pointer; on the words above it stays, and follows a quarter as far.
 void SlideRow::mouseDown(const juce::MouseEvent& e) {
-  setSliderSnapsToMousePosition(e.position.y > kRowBase + 3.0F);
+  setSliderSnapsToMousePosition(e.position.y >= kWordsFoot);
   setMouseDragSensitivity(juce::roundToInt(4.0F * line_of(*this).getLength()));  // where it doesn't
   juce::Slider::mouseDown(e);
 }
@@ -126,7 +126,7 @@ void SlideRow::mouseDown(const juce::MouseEvent& e) {
 /// On the value: where it is written, and a little around it.
 void SlideRow::mouseDoubleClick(const juce::MouseEvent& e) {
   const float words = juce::GlyphArrangement::getStringWidth(mono(), text() + " " + unit_) + 10.0F;
-  if (isEnabled() && e.position.y < kRowBase + 6.0F && e.position.x > wide(*this) - words)
+  if (isEnabled() && e.position.y < kWordsFoot && e.position.x > wide(*this) - words)
     open_field();
   else
     juce::Slider::mouseDoubleClick(e);
@@ -190,7 +190,10 @@ bool SlideRow::type(const juce::String& text) {
 // ===========================================================================================================
 
 /// The name is also the title, for whoever has the window read out.
-MenuRow::MenuRow(RowName name) : name_(std::move(name)) { setTitle(name_.name); }
+MenuRow::MenuRow(RowName name) : name_(std::move(name)) {
+  setTitle(name_.name);
+  setWantsKeyboardFocus(false);
+}
 
 /// getText() has only what is chosen.
 juce::String MenuRow::shown() const {
@@ -222,6 +225,7 @@ void MenuRow::paint(juce::Graphics& g) {
 FlagRow::FlagRow(RowName name) : name_(std::move(name)) {
   setTitle(name_.name);
   setButtonText(name_.name);
+  setWantsKeyboardFocus(false);
 }
 
 /// Some are told their name at every look of the window, so only another one counts.
@@ -288,7 +292,7 @@ namespace {
 class Cross final : public juce::Button {
  public:
   /// Its owner knows what it is for.
-  Cross() : juce::Button({}) {}
+  Cross() : juce::Button({}) { setWantsKeyboardFocus(false); }
   /// Two short lines, at the height of small letters.
   void paintButton(juce::Graphics& g, bool over, bool) override {
     const juce::Point<float> m(wide(*this) - 4.5F, kRowBase - 4.5F);
@@ -304,6 +308,7 @@ class Cross final : public juce::Button {
 FileRow::FileRow(RowName name, juce::String none)
     : juce::Button(name.name), name_(std::move(name)), none_(std::move(none)), remove_(new Cross) {
   setTitle(name_.name);
+  setWantsKeyboardFocus(false);
   addChildComponent(*remove_);
 }
 /// The cross comes and goes with it.
@@ -337,6 +342,7 @@ class PickRow::Word final : public juce::Button {
   explicit Word(const Item& item) : juce::Button(item.word), item_(item) {
     setTooltip(item.tip);
     setClickingTogglesState(false);
+    setWantsKeyboardFocus(false);
   }
   /// Whether its mark is full, and whether it is the chosen one.
   bool full = false, chosen = false;

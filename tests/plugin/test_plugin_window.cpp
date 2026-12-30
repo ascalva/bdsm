@@ -1,9 +1,9 @@
 // -- Tests / BDSM Piano's window: its rows, its hands, its microphones and its keys -------------------------
-// OBJECT:    what the window shows and what a hand does in it: the rows, all on the same lines; the host's
-//            parameters in them; a number that is typed; the hands on the figures, and a microphone that one
-//            of them moves; what a microphone is and where it goes; a project loaded while the window is
-//            open; the two looks; what the host hears of all that; the stems and the keys, the mouse and the
-//            letters on them, and the way of their notes.
+// OBJECT:    what the window shows and what a hand does in it: the rows, all on the same lines; a click on
+//            one, a number that is typed, and whose the keyboard is; the host's parameters; the hands on the
+//            figures, on the pedal, on a note and on a microphone; what a microphone is and where it goes; a
+//            project loaded while the window is open; the two looks; what the host hears of all that; the
+//            stems and the keys, the mouse and the letters on them, and the way of their notes.
 // INVARIANT: no display is needed: the mouse is a call of JUCE's callbacks, and nothing is put on a screen.
 //            The microphones' sound is another file's matter (test_plugin_mics.cpp).
 // ENFORCED:  test (these cases).
@@ -48,6 +48,7 @@
 #include "plugin_window_fixture.hpp"
 #include "rows.hpp"
 #include "stage.hpp"
+#include "tuning_setup.hpp"
 
 namespace {
 
@@ -75,6 +76,7 @@ using bdsm::plugin::piano::kRowBase;
 using bdsm::plugin::piano::kRowHigh;
 using bdsm::plugin::piano::kRowLine;
 using bdsm::plugin::piano::kRowName;
+using bdsm::plugin::piano::kWordsFoot;
 using bdsm::plugin::piano::line_of;
 using bdsm::plugin::piano::Look;
 using bdsm::plugin::piano::MenuRow;
@@ -93,6 +95,7 @@ using bdsm::plugin::piano::SlideRow;
 using bdsm::plugin::piano::Stage;
 using bdsm::plugin::piano::StringMotion;
 using bdsm::plugin::piano::Style;
+using bdsm::plugin::piano::TuningSetup;
 using bdsm::plugin::piano::utf8;
 using bdsm::plugin::piano::WordRow;
 using bdsm::plugin::test::child;
@@ -113,6 +116,17 @@ constexpr auto kByHand = juce::sendNotificationSync;  ///< as a hand moves a con
 constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
 /// How far two places are apart [m].
 double apart(Vec3 a, Vec3 b) { return length(a - b); }
+/// The pointer's events for a component: down and up at one place.
+void click(juce::Component& c, Point p) {
+  c.mouseDown(mouse(c, p, p));
+  c.mouseUp(mouse(c, p, p, 0));
+}
+/// `c` and all that is in it, to any depth, one after the other to `each`.
+template <class F>
+void all_in(juce::Component& c, F&& each) {
+  each(c);
+  for (juce::Component* const child : c.getChildren()) all_in(*child, each);
+}
 /// The n-th row of words in a column, from the top.
 PickRow& words_in(Column& column, int n) {
   for (juce::Component* const c : column.getChildren())
@@ -279,6 +293,74 @@ TEST_CASE("window: a typed number", "[grand][window]") {
   CHECK((times.type("2 x") && times.getValue() == 2.0 && times.text() == "2.00"));
 }
 
+// Claim: a click on a row's words leaves its value, and one on its line brings the handle there; so a double
+// click on the value finds it as it was and opens the field to type another, and one on the line brings the
+// usual value back.
+TEST_CASE("window: a click on a row", "[grand][window]") {
+  Look look(Style::black);  // where the handle can be is the look's matter
+  SlideRow row({"A", "pitch"}, "Hz", 1);
+  row.setLookAndFeel(&look);
+  row.setSize(Column::kWidth, kRowHigh);
+  row.range(300.0, 600.0, 440.0);
+  row.setValue(410.0, kByHand);
+  // What JUCE tells of a double click.
+  const auto twice = [&row](Point p) {
+    click(row, p);
+    row.mouseDown(mouse(row, p, p)), row.mouseDoubleClick(mouse(row, p, p)), row.mouseUp(mouse(row, p, p, 0));
+  };
+  const auto field = [&row] {
+    juce::TextEditor* found = nullptr;
+    all_in(row, [&found](juce::Component& c) {
+      if (auto* const it = dynamic_cast<juce::TextEditor*>(&c)) found = it;
+    });
+    return found;
+  };
+  const Point there = line_of(row).getPointAlongLineProportionally(0.9F);
+  for (const float y : {3.0F, kRowBase, kWordsFoot - 0.5F}) {
+    CAPTURE(y);
+    click(row, {there.x, y});
+    CHECK((row.getValue() == 410.0 && !row.held()));
+  }
+  twice({static_cast<float>(row.getWidth()) - 12.0F, kWordsFoot - 0.5F});
+  REQUIRE(field() != nullptr);
+  CHECK((row.getValue() == 410.0 && field()->getText() == "410.0"));
+  for (const float y : {kWordsFoot + 0.5F, kRowLine, static_cast<float>(kRowHigh) - 1.0F}) {
+    CAPTURE(y);
+    row.setValue(410.0, kByHand);
+    click(row, {there.x, y});
+    CHECK(std::abs(row.getValue() - 570.0) < 1.5);
+  }
+  twice(there);
+  CHECK(row.getValue() == 440.0);
+  row.setLookAndFeel(nullptr);
+}
+
+// Claim: in a host nothing in the window takes the computer's keyboard, in neither look and on no page, but
+// the field that a number is typed into, for as long as it is open. So no arrow key steps a menu on, and the
+// host's own keys stay the host's.
+TEST_CASE("window: the keyboard is not the window's", "[grand][window]") {
+  Window w;
+  const auto takers = [&w] {
+    std::vector<juce::Component*> found;
+    all_in(w.editor, [&found](juce::Component& c) {
+      if (c.getWantsKeyboardFocus()) found.push_back(&c);
+    });
+    return found;
+  };
+  CHECK(takers().empty());
+  child<juce::Button>(w.editor, "Black on white").onClick();
+  CHECK(takers().empty());
+  auto& row = child<SlideRow>(w.editor.column(Part::hammers), "How the speeds between");
+  row.open_field();
+  const std::vector<juce::Component*> now = takers();
+  REQUIRE(now.size() == 1);
+  auto* const field = dynamic_cast<juce::TextEditor*>(now.front());
+  REQUIRE((field != nullptr && row.isParentOf(field)));
+  field->setText("1.5", juce::dontSendNotification);
+  field->onReturnKey();
+  CHECK(std::abs(plain(param(*w.grand, "touch_gamma")) - 1.5F) < 1e-6F);
+}
+
 // Claim: a measure is read as people write it, and what is no length is none; and a measure in words is in
 // whole millimeters.
 TEST_CASE("window: a length in words", "[grand][window]") {
@@ -384,6 +466,98 @@ TEST_CASE("window: the host's parameters", "[grand][window]") {
   words_in(mics, 0).on_pick(3);
   CHECK((level.getValue() == static_cast<double>(of_right) && !mute.getToggleState()));
   CHECK(plain(b_left) == 3.0F);
+}
+
+/// A host, as far as it hears that a hand takes a parameter and lets go of it.
+struct Gestures final : juce::AudioProcessorListener {
+  void audioProcessorParameterChanged(juce::AudioProcessor* /*p*/, int /*index*/, float /*value*/) override {}
+  void audioProcessorChanged(juce::AudioProcessor* /*p*/, const ChangeDetails& /*what*/) override {}
+  void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor* /*p*/, int /*index*/) override {
+    ++begun;
+  }
+  void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor* /*p*/, int /*index*/) override {
+    ++ended;
+  }
+  int begun = 0;  ///< how often a hand has come
+  int ended = 0;  ///< and gone
+};
+
+// Claim: of every change of a parameter that a hand begins the host hears the end, once: also if the window
+// goes while the hand still has the row, as some hosts close one by a key. Else a host would play no
+// automation of that parameter any more.
+TEST_CASE("window: a window that goes under a hand", "[grand][window]") {
+  for (const auto& [part, tip] :
+       {std::pair(Part::hammers, "How the speeds between"), std::pair(Part::mics, "Its level")})
+    for (const bool held : {true, false}) {
+      CAPTURE(tip, held);
+      Window w;
+      Gestures host;
+      w.grand->addListener(&host);
+      auto& row = child<SlideRow>(w.editor.column(part), tip);
+      const Point p = line_of(row).getPointAlongLineProportionally(0.3F);
+      row.mouseDown(mouse(row, p, p));
+      CHECK((row.held() && host.begun == 1 && host.ended == 0));
+      if (!held) {
+        row.mouseUp(mouse(row, p, p, 0));
+        CHECK((!row.held() && host.ended == 1));
+      }
+      w.owned.reset();  // the window goes, w.editor with it
+      CHECK((host.begun == 1 && host.ended == 1));
+      w.grand->removeListener(&host);
+    }
+}
+
+// Claim: a menu tells of a hand's pick only a message later, and a look of the window's that comes in between
+// leaves each of them at what was picked; so no pick is lost. Method: every menu in the window at another one
+// of its choices, without its telling anybody; and three of the microphones' that then tell.
+TEST_CASE("window: a pick that a look comes after", "[grand][window]") {
+  Window w;
+  w.grand->prepareToPlay(kRate, kBlock);
+  w.editor.look();
+  int menus = 0;
+  all_in(w.editor, [&](juce::Component& c) {
+    auto* const menu = dynamic_cast<juce::ComboBox*>(&c);
+    if (menu == nullptr) return;
+    ++menus;
+    CAPTURE(menu->getTitle().toStdString());
+    const int was = menu->getSelectedItemIndex(), other = was == 0 ? 1 : 0;
+    menu->setSelectedItemIndex(other, juce::dontSendNotification);
+    w.editor.look();
+    CHECK(menu->getSelectedItemIndex() == other);
+    menu->setSelectedItemIndex(was, juce::dontSendNotification);
+  });
+  CHECK(menus == 9);
+
+  const auto pick = [&w](const char* tip, int n) {
+    auto& menu = child<juce::ComboBox>(w.editor.mics(), tip);
+    menu.setSelectedItemIndex(n, juce::dontSendNotification);
+    w.editor.look();
+    menu.onChange();
+  };
+  pick("The kind", static_cast<int>(MicKind::ribbon));
+  CHECK(w.grand->mics().stand(0).at.kind == MicKind::ribbon);
+  pick("A listed place", static_cast<int>(MicSpot::under));
+  CHECK(w.grand->mics().stand(0).at.place == place_at(MicSpot::under, -1).place);
+  pick("Sound takes 2.9 ms", 2);
+  CHECK(w.grand->mics().rig.travel == bdsm::engine::MicTravel::aligned);
+}
+
+// Claim: wherever the half pedal is set, the dampers of the picture rest with the pedal up and are clear with
+// it down, as the engine's are; and in between their middle is where it was set.
+TEST_CASE("window: the dampers' way in the picture", "[grand][window]") {
+  Window w;
+  for (const float bite : {0.0F, 0.1F, 0.5F, 1.0F})
+    for (const float width : {0.01F, 0.3F, 1.0F}) {
+      CAPTURE(bite, width);
+      set_plain(param(*w.grand, "half_pedal_bite"), bite);
+      set_plain(param(*w.grand, "half_pedal_width"), width);
+      w.editor.look();
+      const bdsm::LiftCurve& lift = w.editor.stage().scene().lift;
+      CHECK((lift.valid() && lift.lift(0.0) < 1e-6 && lift.lift(1.0) > 1.0 - 1e-6));
+      CHECK(std::abs(lift.width - static_cast<double>(width)) < 1e-6);
+      if (bite >= 0.5F * width && bite <= 1.0F - 0.5F * width)
+        CHECK(std::abs(lift.lift(static_cast<double>(bite)) - 0.5) < 1e-4);
+    }
 }
 
 // ===========================================================================================================
@@ -537,6 +711,105 @@ TEST_CASE("window: hands on the figures", "[grand][window]") {
   quiet.stage.on_turned = std::move(before);
 }
 
+// Claim: the pedal that a hand has put somewhere is seen there at once, in the figure and in its row; if the
+// audio thread hasn't heard of it after half a second, the window shows the pedal that there is, and the hand
+// can put it there again. A window that goes while its host stands still takes its pedal with it, however
+// long ago a hand has put it down.
+TEST_CASE("window: a pedal that nobody has heard of", "[grand][window]") {
+  Hand hand(Part::dampers);
+  const KeysDown& keys = hand.w.grand->keys_down();
+  auto& row = child<juce::Slider>(hand.w.editor.column(Part::dampers), "Down, every note goes on");
+  const Point right(830.0F, 200.0F);
+  const auto put_down = [&] { hand.press(right), hand.let_go(right), hand.w.editor.look(); };
+  const auto shows = [&](float down) {
+    return hand.stage.scene().pedal == down && std::abs(row.getValue() - static_cast<double>(down)) < 1e-6;
+  };
+  put_down();
+  CHECK(shows(1.0F));
+  hand.w.grand->prepareToPlay(kRate, kBlock);  // begins anew, and forgets what waited
+  hand.play();
+  CHECK((keys.pedal_value() == 0 && shows(1.0F)));
+  for (int i = 0; i < 20; ++i) hand.w.editor.look();
+  CHECK(shows(0.0F));
+  put_down();
+  hand.play();
+  CHECK((keys.pedal_value() == 127 && shows(1.0F)));
+  // The row says the pedal at every look, whatever it said before.
+  row.setValue(0.3, juce::dontSendNotification);
+  hand.w.editor.look();
+  CHECK(shows(1.0F));
+
+  Window still;
+  still.grand->prepareToPlay(kRate, kBlock);
+  child<juce::Slider>(still.editor.column(Part::dampers), "Down, every note goes on").setValue(1.0, kByHand);
+  for (int i = 0; i < 40; ++i) still.editor.look();
+  still.owned.reset();  // the window goes, still.editor with it
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer none;
+  still.grand->processBlock(buffer, none);
+  CHECK(still.grand->keys_down().pedal_value() == 0);
+}
+
+// Claim: a click on a note of the circle tunes nothing, also if the hand shakes a little, and neither does a
+// hand that comes back to where it was: the temperament stays. A hand that goes on takes the note with it by
+// as much as it goes, wherever on the note's disc it has it, by a quarter of a tone from its usual place at
+// most, and no other note; and if another part comes meanwhile the note is where it was.
+TEST_CASE("window: a hand on a note of the tuning", "[grand][window]") {
+  constexpr int kNoteD = 2;
+  Hand hand(Part::tuning);
+  TuningSetup setup;
+  setup.temperament = bdsm::Temperament::werckmeister_iii;
+  const auto as_it_was = [&] {
+    REQUIRE(hand.w.grand->set_tuning(setup).empty());
+    hand.w.editor.look(), hand.settle();
+  };
+  as_it_was();
+  const auto lies = [&hand](int note) { return static_cast<double>(hand.stage.scene().cents[at(note)]); };
+  std::array<double, 12> was{};
+  for (int n = 0; n < 12; ++n) was[at(n)] = lies(n);
+  REQUIRE(std::abs(was[at(kNoteD)] - 192.18) < 0.01);
+
+  std::vector<Point> disc;  // all places at which one has the D
+  for (float y = 1.0F; y < 500.0F; y += 2.0F)
+    for (float x = 1.0F; x < 836.0F; x += 2.0F)
+      if (hand.hover({x, y}); hand.stage.scene().note == kNoteD) disc.push_back({x, y});
+  REQUIRE(disc.size() > 100);
+  const Point middle(0.5F * static_cast<float>(hand.stage.getWidth()),
+                     0.5F * static_cast<float>(hand.stage.getHeight()));
+  const auto around = [middle](Point p) {  // from the top, clockwise: once is an octave [cent]
+    return 1200.0 * std::atan2(static_cast<double>(p.x - middle.x), static_cast<double>(middle.y - p.y)) /
+           juce::MathConstants<double>::twoPi;
+  };
+  for (const Point p : {disc.front(), disc[disc.size() / 2], disc.back()}) {
+    CAPTURE(p.x, p.y);
+    for (const Point by : {Point(), Point(1.5F, -1.5F)}) {
+      hand.press(p), hand.move(p + by, p), hand.let_go(p + by);
+      CHECK((hand.w.grand->tuning() == setup && lies(kNoteD) == was[at(kNoteD)]));
+    }
+    const Point to = p + Point(9.0F, 14.0F);
+    const double way = around(to) - around(p);
+    REQUIRE((way > 5.0 && way < 45.0));
+    hand.press(p), hand.move(to, p);
+    CHECK(std::abs(lies(kNoteD) - was[at(kNoteD)] - way) < 0.01);
+    hand.move(p, p), hand.let_go(p);
+    CHECK(hand.w.grand->tuning() == setup);
+
+    hand.press(p), hand.move(p + (to - p) * 0.5F, p), hand.move(to, p), hand.let_go(to);
+    CHECK(hand.w.grand->tuning().scale.name == "by hand");
+    hand.w.editor.look();
+    for (int n = 0; n < 12; ++n) {
+      CAPTURE(n);
+      CHECK(std::abs(lies(n) - was[at(n)] - (n == kNoteD ? way : 0.0)) < 0.01);
+    }
+    as_it_was();
+  }
+  hand.press(disc.front());
+  hand.move(middle - Point(100.0F, -160.0F), disc.front());
+  CHECK(std::abs(std::abs(lies(kNoteD) - 200.0) - 50.0) < 1e-3);
+  hand.turn_to(Part::strings);
+  CHECK((lies(kNoteD) == was[at(kNoteD)] && hand.w.grand->tuning() == setup));
+}
+
 // Claim: the four words over the figure turn the piano, within a second and by the shorter way, and the one
 // that is lit is the side from which it is seen; once a hand has turned it none is; they are there where the
 // piano is, and nowhere else.
@@ -636,8 +909,11 @@ TEST_CASE("window: a hand moves a microphone", "[grand][window]") {
         CHECK(now.stand(n).at.aim == before.stand(n).at.aim);
         if (n / 2 != m / 2) CHECK(now.stand(n) == before.stand(n));
       }
-      // Back by many small steps.
-      for (int i = 60; i >= 0; --i) hand.move(from + (to - from) * (static_cast<float>(i) / 60.0F), from);
+      // Back by many small steps, with the window's looks at the processor in between.
+      for (int i = 60; i >= 0; --i) {
+        hand.move(from + (to - from) * (static_cast<float>(i) / 60.0F), from);
+        hand.w.editor.look();
+      }
       CHECK(hand.w.grand->mics() == before);
       // Up, and then along at the new height.
       hand.move(from + Point(0.0F, -50.0F), from, true);
@@ -657,7 +933,9 @@ TEST_CASE("window: a hand moves a microphone", "[grand][window]") {
 }
 
 // Claim: where a microphone may not be it stays at the nearest place where it may, to the last digit, and a
-// partner at the same height likewise; elsewhere places are whole millimeters.
+// partner at the same height likewise; elsewhere places are whole millimeters. Where no engine has
+// microphones there is still an end: five meters beyond the board, four over it, and the floor; so a hand
+// that drags one to the picture's horizon doesn't lose it.
 TEST_CASE("window: a microphone stays where it may be", "[grand][window]") {
   const auto over = [](Vec3 p) {
     p.z = std::max(p.z, 0.1305);
@@ -672,6 +950,46 @@ TEST_CASE("window: a microphone stays where it may be", "[grand][window]") {
     CHECK(std::abs(low.stand(m).at.place.x - usual.stand(m).at.place.x - 0.1) < 1e-12);
   }
   for (const int m : {2, 3}) CHECK(low.stand(m) == usual.stand(m));
+
+  Hand hand(Part::mics);
+  const auto allowed = [&hand](Vec3 p) { return hand.w.grand->allowed(p); };
+  const bdsm::engine::PianoPlan& plan = bdsm::engine::plan_of(hand.w.grand->model());
+  for (const double far : {1.0e3, std::numeric_limits<double>::infinity()}) {
+    CHECK(allowed({far, far, far}) == Vec3{plan.long_m + 5.0, plan.wide_m + 5.0, 4.0});
+    CHECK(allowed({-far, -far, -far}) == Vec3{-5.0, -5.0, -0.9});
+  }
+  CHECK(allowed({0.6, 0.5, 0.3}) == Vec3{0.6, 0.5, 0.3});
+
+  // Seen from the side, almost along the floor, and a hand that goes straight up in the picture.
+  const MicSetup before = hand.w.grand->mics();
+  double farthest = 0.0;
+  for (const float tilt : {0.08F, 0.14F, PianoFigure::kSide.tilt}) {
+    CAPTURE(tilt);
+    hand.stage.look_from({PianoFigure::kSide.turn, tilt});
+    hand.settle();
+    std::optional<Point> from;
+    for (float y = 499.0F; y > 0.0F && !from; y -= 3.0F)
+      for (float x = 1.0F; x < 836.0F && !from; x += 3.0F) {
+        hand.hover({x, y});
+        if (hand.stage.getMouseCursor() == juce::MouseCursor(juce::MouseCursor::PointingHandCursor))
+          from = {x, y};
+      }
+    REQUIRE(from.has_value());
+    hand.press(*from);
+    const int m = hand.w.editor.mics().mic();
+    int outside = 0;
+    for (float y = from->y; y > 1.0F; y -= 1.5F) {
+      hand.move({from->x, y}, *from);
+      const Vec3 is = hand.w.grand->mics().stand(m).at.place;
+      if (!(is == allowed(is))) ++outside;
+      farthest = std::max(farthest, apart(is, before.stand(m).at.place));
+    }
+    CHECK(outside == 0);
+    hand.move(*from, *from), hand.let_go(*from);
+    CHECK(hand.w.grand->mics() == before);
+  }
+  CHECK(farthest > 4.0);
+  CHECK(farthest < 12.0);
 }
 
 // Claim: a kind, a pattern, a listed place, a tilt and a turn go to both microphones of a linked pair, a
@@ -765,6 +1083,52 @@ TEST_CASE("window: a microphone tilts and turns", "[grand][window]") {
   CHECK((std::abs(tilt.getValue() - 45.0) < 0.01 && std::abs(turn.getValue() + 90.0) < 0.01));
   for (const int m : {0, 1}) CHECK(w.grand->mics().stand(m).at.place == MicSetup{}.stand(m).at.place);
   for (const int m : {2, 3}) CHECK(w.grand->mics().stand(m) == MicSetup{}.stand(m));
+}
+
+// Claim: while a hand has one of the five rows of a place, its whole way counts from how both microphones of
+// a linked pair were when it came. So whatever has stopped one of them on the way, the last place where a
+// microphone may be or the end of a row, a hand that comes back finds both as they were, also if the window
+// has looked at the processor in between. Method: the partner stands farther out and is tilted farther, so it
+// is stopped first; each row to its one end, to its other, and back.
+TEST_CASE("window: a hand on a row that comes back", "[grand][window]") {
+  Window w;
+  MicSetup before;
+  before.stand(0).at.aim = {0.7071, 0.0, -0.7071};  // with four digits, as the rows give one
+  before.stand(1).at.place = before.stand(1).at.place + Vec3{0.9, 0.7, 0.8};
+  before.stand(1).at.aim = {0.0, 0.8, 0.6};
+  w.grand->set_mics(before);
+  w.editor.look();
+  const Vec3 between = before.stand(1).at.place - before.stand(0).at.place;
+  for (const char* const tip : {"X: along the strings", "Y: across", "Z: up from the soundboard",
+                                "How far it is tilted", "Which way it is tilted"}) {
+    CAPTURE(tip);
+    auto& row = child<SlideRow>(w.editor.mics(), tip);
+    const double value = row.getValue();
+    // On the words: there the handle doesn't jump to the pointer, it follows from where it is, a quarter as
+    // far.
+    const Point from{40.0F, 6.0F};
+    row.mouseDown(mouse(row, from, from));
+    double nearest = 1.0e3, most = value, least = value;
+    for (const float way : {0.4F, 1.0F, 0.3F, -0.5F, -1.0F, -0.2F, 0.0F}) {
+      const Point to = from + Point(way * 5.0F * static_cast<float>(row.getWidth()), 0.0F);
+      row.mouseDrag(mouse(row, to, from));
+      w.editor.look();
+      const MicSetup now = w.grand->mics();
+      nearest = std::min(nearest, apart(now.stand(1).at.place, now.stand(0).at.place));
+      most = std::max(most, row.getValue()), least = std::min(least, row.getValue());
+    }
+    row.mouseUp(mouse(row, from, from, 0));
+    CHECK((std::abs(least - row.getMinimum()) < 0.01 && std::abs(most - row.getMaximum()) < 0.01));
+    // The partner was stopped: the two have been nearer to each other than they are.
+    const bool goes = row.getMaximum() > 1.0e3;
+    CHECK((nearest < length(between) - 0.1) == goes);
+    CHECK(std::abs(row.getValue() - value) < 1e-9);
+    const MicSetup now = w.grand->mics();
+    for (int m = 0; m < MicRig::kMics; ++m) {
+      CHECK(apart(now.stand(m).at.place, before.stand(m).at.place) < 1e-9);
+      CHECK(apart(now.stand(m).at.aim, before.stand(m).at.aim) < 1e-9);
+    }
+  }
 }
 
 // Claim: a number that is typed over one of the three measures moves the microphone there, and its partner by
@@ -913,6 +1277,49 @@ TEST_CASE("window: a project under it", "[grand][window]") {
     CHECK(w.editor.part() == part);
     for (int q = 0; q < kPartCount; ++q) CHECK(w.editor.column(static_cast<Part>(q)).isVisible() == (p == q));
   }
+}
+
+// Claim: a project that is loaded while a hand has a microphone stays as it was saved: in the picture the
+// hand has it no more, and can take it again; a row that a hand still has goes on from the loaded places, and
+// the partner by as much.
+TEST_CASE("window: a project under a hand", "[grand][window]") {
+  Hand hand(Part::mics);
+  const auto mics = [&hand] { return hand.w.grand->mics(); };
+  MicSetup other;
+  other.stand(0).at.place = {0.611, 0.5, 0.4};
+  other.stand(1).at.place = {0.7, 0.9, 0.6};
+  const auto second = make_grand(hand.w.settings);
+  second->set_mics(other);
+  const auto load = [&] {
+    REQUIRE(hand.w.grand->load_state_json(second->state_json()));
+    hand.w.editor.look();
+  };
+
+  const Point from = mic_places(hand)[0], to = from + Point(30.0F, 0.0F);
+  hand.press(from), hand.move(to, from);
+  CHECK_FALSE(mics() == MicSetup{});
+  load();
+  hand.move(to + Point(40.0F, 5.0F), from), hand.let_go(to);
+  CHECK(mics() == other);
+  hand.settle();
+  const Point there = mic_places(hand)[0];
+  hand.press(there), hand.move(there + Point(30.0F, 0.0F), there), hand.let_go(there);
+  CHECK_FALSE(mics() == other);
+
+  auto& x = child<SlideRow>(hand.w.editor.mics(), "X: along the strings");
+  const Point words{40.0F, 6.0F};
+  x.mouseDown(mouse(x, words, words));
+  x.mouseDrag(mouse(x, words + Point(30.0F, 0.0F), words));
+  CHECK_FALSE(mics() == other);
+  load();
+  CHECK(mics() == other);
+  x.mouseDrag(mouse(x, words + Point(40.0F, 0.0F), words));
+  const Vec3 way = mics().stand(0).at.place - other.stand(0).at.place;
+  CHECK((std::abs(way.x) > 0.01 && way.y == 0.0 && way.z == 0.0));
+  CHECK(apart(mics().stand(1).at.place, other.stand(1).at.place + way) < 1e-9);
+  load();
+  x.mouseUp(mouse(x, words, words, 0));
+  CHECK(mics() == other);
 }
 
 /// A host, as far as it hears of changes to the project that no parameter has.

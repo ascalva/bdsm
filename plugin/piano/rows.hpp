@@ -4,10 +4,12 @@
 //            and its fellows, the measures that all of them share; line_of(), where a slider's line lies.
 // INVARIANT: every row is kRowHigh high; its name begins at kRowName and stands on kRowBase, its value ends
 //            at the right edge and stands on the same line; a line to slide along lies at kRowLine. A row
-//            draws nothing of its own that is not at one of these places. What somebody types is never taken
-//            for another value than it says: what cannot be read changes nothing.
+//            draws nothing of its own that is not at one of these places. What somebody types is the value,
+//            or the end of the row's range that is nearest to it; what cannot be read changes nothing. No
+//            row takes the keyboard but the field that a number is typed into.
 // ENFORCED:  test: test_plugin_window.cpp ("... every row on the same lines", which finds the ink in a
-//            picture of each; "... a typed number").
+//            picture of each; "... a typed number", "... a click on a row", "... the keyboard is not the
+//            window's").
 // SEE:       column.hpp (rows one below the other); look.hpp (the inks and letters, menus and tips).
 //
 //   0   28                                     width
@@ -22,7 +24,12 @@
 //
 // Sliding. On the line the handle jumps to the pointer; higher up, on the words, it goes along with it from
 // where it is, a quarter as far, for small changes. A double click brings the usual value back, or on the
-// value itself opens a field to type one.
+// value itself opens a field to type one. What lies above kWordsFoot belongs to the words, for both: else the
+// first click of the two would already have moved the value.
+//
+// The keyboard. JUCE's menus and buttons ask for it, and a click anywhere in a window gives it to the first
+// one that does. A menu that has it steps on with the arrow keys: whoever has just played a string would have
+// exchanged the piano with the next one. So these give it up, and the keys stay the host's.
 
 #include <functional>
 #include <memory>
@@ -40,6 +47,8 @@ inline constexpr int kRowHigh = 48;       ///< from one row to the next [px]
 inline constexpr float kRowName = 28.0F;  ///< where the names begin [px]
 inline constexpr float kRowBase = 25.0F;  ///< what the words stand on [px]
 inline constexpr float kRowLine = 39.5F;  ///< where the line lies [px]
+/// Above this a click is one on the words, below it one on the line [px].
+inline constexpr float kWordsFoot = kRowBase + 6.0F;
 
 /// Where the middle of this slider's handle can be: from the least value to the greatest.
 [[nodiscard]] juce::Line<float> line_of(const juce::Component& slider);
@@ -86,10 +95,14 @@ class SlideRow final : public juce::Slider {
   /// Somebody has typed this: the value from now on, if it is one. "440,5" and "440.5 Hz" are, for a row that
   /// counts in Hz; "0.44 kHz" is none.
   bool type(const juce::String& text);
+  /// Whether a hand has it: a change has begun and isn't over.
+  [[nodiscard]] bool held() const noexcept { return held_; }
 
   void paint(juce::Graphics& g) override;                     ///< the overview's picture
   void mouseDown(const juce::MouseEvent& e) override;         ///< on the line, or on the words
   void mouseDoubleClick(const juce::MouseEvent& e) override;  ///< the usual value, or a field to type one
+  void startedDragging() override { held_ = true; }           ///< for held()
+  void stoppedDragging() override { held_ = false; }          ///< likewise
 
  private:
   RowName name_;        ///< who it is
@@ -101,6 +114,7 @@ class SlideRow final : public juce::Slider {
 
   Words words_;                              ///< say()
   Reader reader_;                            ///< say() or read_by(); empty: number_in()
+  bool held_ = false;                        ///< held()
   std::unique_ptr<juce::TextEditor> field_;  ///< open_field(), while it is open
 };
 

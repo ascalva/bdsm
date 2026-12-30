@@ -38,7 +38,7 @@ HostSlide::HostSlide(EngineProcessor& processor, const char* id, RowName name, c
     : row(std::move(name), utf8(unit), digits, times) {
   row.setTooltip(utf8(tip));
   if (juce::RangedAudioParameter* const p = processor.host_param(id); p != nullptr)
-    link = std::make_unique<juce::SliderParameterAttachment>(*p, row);
+    link = std::make_unique<SlideLink>(*p, row);
 }
 /// The choices first, since the attachment chooses among them at once.
 HostMenu::HostMenu(EngineProcessor& processor, const char* id, RowName name, const char* tip)

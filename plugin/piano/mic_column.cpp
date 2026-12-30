@@ -90,12 +90,15 @@ double around(double turn) { return std::remainder(turn, 360.0); }
 /// then say what is.
 template <class F>
 void MicColumn::change(F&& f) {
-  MicSetup to = setup_;
+  MicSetup to = now_.setup;
   f(to);
-  if (to == setup_)
-    show(setup_);
+  goes_on_ = tilt_.held() || turned_.held() ||
+             std::any_of(measures_.begin(), measures_.end(), [](const SlideRow& row) { return row.held(); });
+  if (to == now_.setup)
+    show(to);
   else
     hands_.give(to);
+  goes_on_ = false;
 }
 /// MicSetup knows who is linked with whom.
 template <class F>
@@ -114,34 +117,35 @@ void MicColumn::go_to(MicSpot spot) {
   });
 }
 
-/// The three rows are the measures that the hand wants.
-void MicColumn::move() {
-  const output::Vec3 wish{0.001 * measures_[0].getValue(), 0.001 * measures_[1].getValue(),
-                          0.001 * measures_[2].getValue()};
-  change([&](MicSetup& to) { to = moved_to(setup_, mic_, placed(wish, plan_), hands_.allowed); });
+/// The other two measures are as they were when the hand came, also if the lid has since pushed the
+/// microphone aside on its way.
+void MicColumn::move(std::size_t i) {
+  output::Vec3 wish = measured(from_.setup.stand(mic_).at.place, plan_);
+  (i == 0 ? wish.x : i == 1 ? wish.y : wish.z) = 0.001 * measures_[i].getValue();
+  change([&](MicSetup& to) { to = moved_to(from_.setup, mic_, placed(wish, plan_), hands_.allowed); });
 }
 
 /// The partner by as much as this one.
 void MicColumn::aim() {
-  const Angles was = angles_of(mic_);
+  const Angles was = from_.angles_of(mic_);
   const double tilt = tilt_.getValue(), turn = turned_.getValue();
   change([&](MicSetup& to) {
     to.both(mic_, [&](MicStand& s, int m) {
-      const Angles own = angles_of(m);
+      const Angles own = from_.angles_of(m);
       const double t = m == mic_ ? tilt : std::clamp(own.tilt + tilt - was.tilt, 0.0, 2.0 * kPiHalf);
       const double p = m == mic_ ? turn : around(own.turn + turn - was.turn);
-      turn_[static_cast<std::size_t>(m)] = p;
+      now_.turns[static_cast<std::size_t>(m)] = p;
       s.at.aim = direction(t, p);
     });
   });
 }
 
 /// A direction that is all but vertical has none to the side.
-MicColumn::Angles MicColumn::angles_of(int mic) const {
-  const output::Vec3 a = setup_.stand(mic).at.aim;
+MicColumn::Angles MicColumn::State::angles_of(int mic) const {
+  const output::Vec3 a = setup.stand(mic).at.aim;
   const double flat = std::hypot(a.x, a.y);
   const double turn = flat > 1e-3 * std::abs(a.z) ? juce::radiansToDegrees(std::atan2(a.y, a.x))
-                                                  : turn_[static_cast<std::size_t>(mic)];
+                                                  : turns[static_cast<std::size_t>(mic)];
   return {juce::radiansToDegrees(std::atan2(flat, -a.z)), turn};
 }
 
@@ -182,10 +186,10 @@ MicColumn::MicColumn(EngineProcessor& processor, Hands hands)
   pages_.on_pick = [this](int p) { turn_to(static_cast<Page>(p)); };
   add(mics_), add(pages_);
   make_place(), make_sound(), make_outputs();
-  show_plan(plan_);
+  lay_lines();
   attach();
   show_used({true, false, false, false, false});
-  show(setup_);
+  show(now_.setup);
   turn_to(Page::place);
 }
 
@@ -210,7 +214,7 @@ void MicColumn::make_place() {
       const std::optional<double> meters = meters_of(text);
       return meters ? std::optional(1000.0 * *meters) : std::nullopt;
     });
-    row.onValueChange = [this] { move(); };
+    row.onValueChange = [this, i] { move(i); };
   }
   tilt_.setTooltip(
       "How far it is tilted from looking straight down: at 90 it looks along the board, at 180 up");
@@ -218,6 +222,9 @@ void MicColumn::make_place() {
   turned_.setTooltip("Which way it is tilted: 0 toward the tail, 90 toward the treble side, -90 the bass");
   turned_.range(-2.0 * kPiHalf, 2.0 * kPiHalf, 0.0);
   tilt_.onValueChange = turned_.onValueChange = [this] { aim(); };
+  // The next hand's way begins where this one's has ended.
+  for (SlideRow* const row : {&measures_[0], &measures_[1], &measures_[2], &tilt_, &turned_})
+    row->onDragEnd = [this] { from_ = now_; };
   linked_.setTooltip("The two of a pair move, turn and change their kind together");
   linked_.onClick = [this] {
     change(
@@ -308,7 +315,7 @@ void MicColumn::attach() {
        {std::pair(&level_, "level_db"), std::pair(&pan_, "pan"), std::pair(&trim_, "trim_ms")}) {
     shared->link.reset();
     if (juce::RangedAudioParameter* const p = processor_.host_param(id + what); p != nullptr)
-      shared->link = std::make_unique<juce::SliderParameterAttachment>(*p, shared->row);
+      shared->link = std::make_unique<SlideLink>(*p, shared->row);
     shared->row.repaint();
   }
   mute_link_.reset();
@@ -322,12 +329,13 @@ void MicColumn::attach() {
 
 /// The rows follow, without saying so to anybody.
 void MicColumn::show(const MicSetup& setup) {
-  setup_ = setup;
+  now_.setup = setup;
   const MicStand& s = setup.stand(mic_);
   for (int m = 0; m < engine::MicRig::kMics; ++m) {
     mics_.fill(m, setup.stand(m).on);
-    turn_[static_cast<std::size_t>(m)] = angles_of(m).turn;
+    now_.turns[static_cast<std::size_t>(m)] = now_.angles_of(m).turn;
   }
+  if (!goes_on_) from_ = now_;
   if (const int spot = spot_of(s.at, plan_); spot >= 0)
     spot_.setSelectedItemIndex(spot, kQuiet);
   else
@@ -336,7 +344,7 @@ void MicColumn::show(const MicSetup& setup) {
   measures_[0].setValue(1000.0 * is.x, kQuiet);
   measures_[1].setValue(1000.0 * is.y, kQuiet);
   measures_[2].setValue(1000.0 * is.z, kQuiet);
-  const Angles look = angles_of(mic_);
+  const Angles look = now_.angles_of(mic_);
   tilt_.setValue(look.tilt, kQuiet), turned_.setValue(look.turn, kQuiet);
   linked_.rename("linked with " + juce::String(kMicSigns[static_cast<std::size_t>(mic_ ^ 1)]));
   linked_.setToggleState(setup.is_linked(mic_), kQuiet);
@@ -355,24 +363,32 @@ void MicColumn::show(const MicSetup& setup) {
                        kQuiet);
 }
 
-/// The lines reach as far as a microphone may go (mic_builder.hpp: five meters beyond the board, four over
-/// it), and their ticks are at the usual places.
+/// The window asks for it at every look. A menu tells of a hand's pick only a message later: if the rows were
+/// all set again in between, the menu would say the old choice by then, and the pick would be lost.
 void MicColumn::show_plan(const engine::PianoPlan& plan) {
+  if (plan == plan_) return;
   plan_ = plan;
-  constexpr double kFar = 5000.0, kFine = 250.0;
-  const output::Vec3 low = measured({0.0, 0.0, 0.0}, plan),
-                     high = measured({plan.long_m, plan.wide_m, 0.0}, plan);
-  const std::array<double, 3> least{1000.0 * low.x - kFar, 1000.0 * low.y - kFar, -900.0};
-  const std::array<double, 3> most{1000.0 * high.x + kFar, 1000.0 * high.y + kFar, 4000.0};
-  const engine::MicRig usual = engine::moved(engine::usual_rig(), engine::kSteinwayB, plan);
-  const output::Vec3 there = measured(usual.stand[static_cast<std::size_t>(mic_)].at.place, plan);
+  lay_lines();
+  show(now_.setup);
+}
+
+/// They reach as far as a microphone may go (within(), mic_place.hpp), and their ticks are at the usual
+/// places.
+void MicColumn::lay_lines() {
+  constexpr double kFine = 250.0;
+  constexpr double kBeyond = 1.0e3;  // meters, farther than any bound
+  const output::Vec3 low = measured(within({-kBeyond, -kBeyond, -kBeyond}, plan_), plan_),
+                     high = measured(within({kBeyond, kBeyond, kBeyond}, plan_), plan_);
+  const std::array<double, 3> least{1000.0 * low.x, 1000.0 * low.y, 1000.0 * low.z};
+  const std::array<double, 3> most{1000.0 * high.x, 1000.0 * high.y, 1000.0 * high.z};
+  const engine::MicRig usual = engine::moved(engine::usual_rig(), engine::kSteinwayB, plan_);
+  const output::Vec3 there = measured(usual.stand[static_cast<std::size_t>(mic_)].at.place, plan_);
   const std::array<double, 3> tick{1000.0 * there.x, 1000.0 * there.y, 1000.0 * there.z};
   const std::array<double, 3> middle{0.5 * (least[0] + most[0]), 0.5 * (least[1] + most[1]), 300.0};
   for (std::size_t i = 0; i < measures_.size(); ++i) {
     measures_[i].setNormalisableRange(lens(least[i], most[i], middle[i], kFine));
     measures_[i].setDoubleClickReturnValue(true, tick[i]);
   }
-  show(setup_);
 }
 
 /// One that the host doesn't take keeps its switch: the project may be opened where it does.
@@ -389,7 +405,8 @@ void MicColumn::choose(int mic) {
   mic_ = mic;
   mics_.choose(mic);
   attach();
-  show_plan(plan_);
+  lay_lines();
+  show(now_.setup);
 }
 
 /// Rows that aren't seen keep their places and their values.

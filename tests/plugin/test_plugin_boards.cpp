@@ -36,6 +36,7 @@
 #include "board_files.hpp"
 #include "grand_full_fixture.hpp"
 #include "key_tables.hpp"
+#include "look.hpp"
 #include "piano_editor.hpp"
 #include "piano_plugin.hpp"
 #include "plugin_grand_fixture.hpp"
@@ -46,6 +47,7 @@ namespace {
 using bdsm::engine::usual_rig;
 using bdsm::engine::piano::Soundboard;
 using bdsm::plugin::PoolReport;
+using bdsm::plugin::piano::mono;
 using bdsm::plugin::piano::PartialTable;
 using bdsm::plugin::piano::PianoEditor;
 using bdsm::plugin::test::Environment;
@@ -323,20 +325,26 @@ TEST_CASE("BDSM Piano's full soundboard: on the plug-in's threads", "[plugin][po
 // What the window is told beside it
 // ===========================================================================================================
 
-/// The line about the soundboard in a new window of this instance's. It has to have room for it: checked
-/// where the window's letters are the system's own, on macOS; a test machine with Linux may have wider ones.
-juce::String line_about_the_board(Grand& p) {
+/// The line at the top of a new window of this instance's.
+struct TopLine {
+  juce::String says;  ///< its words
+  juce::String tip;   ///< and all that there is to say
+};
+/// It has to have room for its words: checked where the window's letters are the system's own, on macOS; a
+/// test machine with Linux may have wider ones.
+TopLine top_line(Grand& p) {
   const std::unique_ptr<juce::AudioProcessorEditor> window{p.createEditor()};
-  dynamic_cast<PianoEditor&>(*window).look();
-  for (juce::Component* const child : window->getChildren()) {
-    const auto* const label = dynamic_cast<const juce::Label*>(child);
-    if (label == nullptr || !label->getText().startsWith("Plays: ")) continue;
+  auto& editor = dynamic_cast<PianoEditor&>(*window);
+  editor.look();
+  for (juce::Component* const child : editor.getChildren()) {
+    auto* const line = dynamic_cast<juce::SettableTooltipClient*>(child);
+    if (line == nullptr || !line->getTooltip().startsWith("Plays: ")) continue;
 #if JUCE_MAC
-    const int room = label->getWidth() - label->getBorderSize().getLeftAndRight();
-    INFO(label->getText().toStdString() << ", in " << room << " points");
-    CHECK(juce::GlyphArrangement::getStringWidthInt(label->getFont(), label->getText()) <= room);
+    INFO(editor.says().toStdString() << ", in " << child->getWidth() << " points");
+    CHECK(juce::GlyphArrangement::getStringWidth(mono(), editor.says()) <=
+          static_cast<float>(child->getWidth()));
 #endif
-    return label->getText();
+    return {editor.says(), line->getTooltip()};
   }
   return {};
 }
@@ -379,9 +387,9 @@ TEST_CASE("BDSM Piano's full soundboard: awake before the first chord", "[plugin
 // Claim: the window hears that the board needs more threads than it has, and if it has them that the host's
 // buffers are short for it; on the full board also that the dampers or the felt have been turned since it was
 // built; of all this only the gravest, nothing on the simplified board or in a render, and nothing once it is
-// mended. The board stays what it is. The window says it in its line about the soundboard, which has room for
-// the longest of them. Method: the timer's look after blocks of several lengths, with one thread, and with
-// five from the test mode; a window each time.
+// mended. The board stays what it is. The window's line at the top says it instead of what plays, and has
+// room for the longest of them; its tip says both. Method: the timer's look after blocks of several lengths,
+// with one thread, and with five from the test mode; a window each time.
 TEST_CASE("BDSM Piano's full soundboard: what could be better", "[plugin][pool][grand][board][full]") {
   const BoardFile board;
   const Folder folder;
@@ -393,9 +401,12 @@ TEST_CASE("BDSM Piano's full soundboard: what could be better", "[plugin][pool][
     for (int b = 0; b < 4; ++b) p.processBlock(buffer, none);
     p.watch_threads();
     const std::string advice = p.advice();
-    const juce::String line = line_about_the_board(p);
-    CAPTURE(line.toStdString());
-    CHECK((advice.empty() ? line.startsWith("Plays: ") : line.endsWith(". " + juce::String(advice))));
+    const TopLine line = top_line(p);
+    CAPTURE(advice, line.says.toStdString(), line.tip.toStdString());
+    if (advice.empty())
+      CHECK((line.says.isNotEmpty() && line.tip.endsWith(line.says)));
+    else
+      CHECK((line.says == juce::String(advice) && line.tip.endsWith(". " + line.says)));
     return advice;
   };
   {
