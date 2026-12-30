@@ -57,6 +57,7 @@
 #include "bdsm/assemblies/full_player.hpp"
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/assemblies/loop_microphones.hpp"
+#include "bdsm/assemblies/loop_sources.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_strings.hpp"
 #include "bdsm/config.hpp"
@@ -157,6 +158,10 @@ class ByHand : public MicsByHand {
     plan.piano.piano = &spec, plan.piano.table = &strings, plan.piano.mics = places;
     plan.piano.case_spare = bdsm::CaseAhead::kUsualSpare;
     plan.piano.along = plan.piano.metal = metal;
+    // It sleeps when the instrument does. With the metal the sound depends on that, at -78 dB: a string
+    // without a pass looks at its stretch in one block of eight, and they are counted only while the piano is
+    // awake.
+    plan.piano.silent_j = bdsm::LoopSources::silent_energy(spec, table_, spec.output_gain);
     REQUIRE(player_.init(plan, board_, ears_) == Status::ok);
     REQUIRE(player_.delay() == 0);
   }
@@ -296,16 +301,24 @@ Stereo render_of(GrandPiano& grand, const std::vector<Timed>& score) {
 // pull along themselves as well, stretch when they are struck hard, and the microphones hear it, whose files
 // have to know of it. The sound is that of the parts put together by hand, for hard blows and soft ones, and
 // it is another one than without the metal. Method: ByHand with the metal, as above; then the same piano
-// without it, whose microphones' files know of it all the same: bit for bit as with files that do not.
+// without it, whose microphones' files know of it all the same: bit for bit as with files that do not. The
+// microphones are 12 dB softer here, so that the limiter stays out of it: with the metal hard blows are loud,
+// and made-up microphones are not equally loud everywhere (std::normal_distribution draws other numbers in
+// each standard library): the loudest sample was 0.61 with LLVM's and 1.30 with GCC's.
 TEST_CASE("full grand: the metal in the bass", "[grand_piano][full]") {
   CHECK((FullGrand::brings_metal(metal_board()) && !FullGrand::brings_metal(full_board())));
   CHECK_FALSE(FullGrand::brings_metal(board()));
   CHECK_FALSE(FullGrand::brings_metal({}));
-  const auto on = [](const std::vector<std::byte>& full, const bdsmtest::MicBytes& its_files) {
-    return with_microphones(usual_rig(), its_files, &few_keys, nullptr, nullptr, nullptr, full);
+  Desk desk;
+  for (double& level : desk.level_db) level -= 12.0;
+  const auto on = [&desk](const std::vector<std::byte>& full, const bdsmtest::MicBytes& its_files) {
+    std::unique_ptr<GrandPiano> grand =
+        with_microphones(usual_rig(), its_files, &few_keys, nullptr, nullptr, nullptr, full);
+    desk.give(*grand);
+    return grand;
   };
   for (const std::vector<Timed>& score : {performance(), blows()}) {
-    const Stereo ref = ByHand(usual_rig(), Desk{}, true).play(score, kPerformance);
+    const Stereo ref = ByHand(usual_rig(), desk, true).play(score, kPerformance);
     const double most = loudest(ref);
     CAPTURE(most);
     REQUIRE((most > 1e-3 && most < 0.8));
