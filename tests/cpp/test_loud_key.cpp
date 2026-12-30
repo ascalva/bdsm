@@ -308,8 +308,10 @@ double hammer_place(const Keys& keys, const LoopStrings& strings, int k, int s, 
 
 // Claim: when a struck key has been asked until it has nothing new to say, each of its strings has gone
 // through its pass by the moves that the bridge makes and by the felt's force, whether it is alone under the
-// hammer or not. The felts' forces are what brakes the hammer, and what a stretch does to a strike point is
-// done to the felt there, not to the hammer. Asked once after a closing, a string by itself knows all of
+// hammer or not. (To some millionths: the bridge's last moves have in them, too, what the string's own pull
+// across at a sample's end does to it along the string, and a pass has that a sample later: loud_string.hpp,
+// "The end's moves".) The felts' forces are what brakes the hammer, and what a stretch does to a strike point
+// is done to the felt there, not to the hammer. Asked once after a closing, a string by itself knows all of
 // that, too; among others a pass is off by what their stretches do. Asked ahead of the closing it is the same
 // in the first block. Later a string is also off by what others pull that the bridge has set going, for this
 // board takes nothing for granted. Method: Again; the hammer's change of speed times its mass; and its way in
@@ -384,8 +386,8 @@ TEST_CASE("loud key: under a hammer", "[loop][loud_key]") {
     CHECK((most_asks > 0) != ahead);
     if (ahead) CHECK(loop.strings.struck(1));
     const bool others = several && (ahead || asks == 1);
-    CHECK((first > 0.0 && first < (others ? 0.2 : 1e-10)));
-    CHECK(off < (others ? 0.2 : ahead ? 0.02 : 1e-10));
+    CHECK((first > 0.0 && first < (others ? 0.2 : 1e-5)));
+    CHECK(off < (others ? 0.2 : ahead ? 0.02 : 1e-5));
     CHECK(braked < 1e-11 * pushed);
     CHECK(way < 1e-15);
   }
@@ -711,8 +713,8 @@ TEST_CASE("loud key: the ledger's law", "[loop][loud_key]") {
 // Claim: the top strings bear any playing: struck as fast as their hammers come back, harder than the piano's
 // hammers fly, with nothing to damp them but the bridge, every number stays finite, and what they and the
 // bridge hold is never more than the blows have brought. Struck as hard as the piano strikes, up to thirty
-// times a second, no block leaves them more than it found and the blows brought; only C8 may owe a hundredth
-// for a block. Method: three equal strings, or two such keys at once, which are asked ahead of the closing;
+// times a second, no block leaves them more than it found and the blows brought. Method: three equal
+// strings, or two such keys at once, which are asked ahead of the closing;
 // blows 2 to 20 ms apart at 8 m/s, and 30 to 60 at 6.
 TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
   const int count = GENERATE(1, 2);
@@ -754,7 +756,7 @@ TEST_CASE("loud key: quick hard blows at the top", "[loop][loud_key]") {
           "blocks above what they may, by %.1e at the most; the ledgers took %.1e of it all\n",
           note, count, blows, wild ? 8.0 : 6.0, share, above, worst, paid(loop.strings) / brought);
       CHECK(share < 1.0);
-      if (!wild) CHECK((note == 108 ? above <= 3 && worst < 0.01 : above == 0));
+      if (!wild) CHECK(above == 0);
     }
 }
 

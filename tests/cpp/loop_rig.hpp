@@ -425,25 +425,23 @@ struct Stepped {
       if (!x.now.partial[at(t)].empty()) bodies[at(r)]->begin_walk(now.data(), lane(r));
     }
   }
-  /// What a string pulls more in a sample between two such pushes: the momentum of half of each, which its
-  /// partials hand to the end, and the pull on the end itself.
+  /// What a string pulls more in direction t in a sample because of `f`, the push at its beginning or at its
+  /// end: the momentum of half of it, which the partials hand to the end, and half the pull on the end
+  /// itself.
   template <class S>
-  void pull_more(const S& x) {
-    for (const Stretch::Pulls* f : {&x.before, &x.now})
-      for (int t = 0; t < bdsm::kLoopAxes; ++t) {
-        const int r = x.row[at(t)];
-        double momentum = f->end[at(t)];
-        for (std::size_t k = 0; k < f->partial[at(t)].size(); ++k)
-          momentum += bodies[at(r)]->source().end[k] * f->partial[at(t)][k] / bodies[at(r)]->source().mass[k];
-        pull[at(r)] += 0.5 * momentum;
-      }
+  void pull_more(const S& x, const Stretch::Pulls& f, int t) {
+    const int r = x.row[at(t)];
+    double momentum = f.end[at(t)];
+    for (std::size_t k = 0; k < f.partial[at(t)].size(); ++k)
+      momentum += bodies[at(r)]->source().end[k] * f.partial[at(t)][k] / bodies[at(r)]->source().mass[k];
+    pull[at(r)] += 0.5 * momentum;
   }
   /// One sample.
   void sample() {
     const int eighth = count % SteppedKey::kEight;
     // 0. What a stretch pushes counts half in the sample before and half in the one after. As in the blocks
-    //    it goes by where the strings' ends would be without their moves in the sample before; only a block's
-    //    first push knows them.
+    //    it goes by where the strings' ends would be without their moves across in the sample before; only a
+    //    block's first push knows them.
     const bool first = count % kB == 0, last = count % kB == kB - 1;
     for (auto& x : stretched) {
       if (first) x.now = x.law(shape(x));
@@ -452,20 +450,26 @@ struct Stepped {
     }
     // 1. What each would pull if its row kept its speed. A string that no hammer can reach: a trial,
     //    after which it is put back. A key with a hammer: its small steps, and the end's spring on top.
-    std::vector<std::vector<double>> begun(at(n));
-    for (int r = 0; r < n; ++r) {
-      if (by_its_key(r) || bodies[at(r)] == nullptr) continue;
-      begun[at(r)] = state(r);
-      double u = place[at(r)], v = speed[at(r)];
-      pull[at(r)] = bodies[at(r)]->walk(0.0, strength(r), u, v).reaction;
-    }
-    for (int r = 0; r < n; ++r) place[at(r)] += kT * speed[at(r)];
-    for (auto& x : stretched) x.now = x.law(shape(x));
-    for (int r = 0; r < n; ++r) {
-      place[at(r)] -= kT * speed[at(r)];
-      if (!begun[at(r)].empty()) bodies[at(r)]->begin_walk(begun[at(r)].data(), lane(r));
-    }
-    for (const auto& x : stretched) pull_more(x);
+    //    Where the trial ends, the strings' shapes make the next pushes. moved: the rows along themselves
+    //    move by d meanwhile.
+    const auto trial = [&](bool moved) {
+      const std::vector<double> here = place;
+      for (int r = 0; r < n; ++r) {
+        const double by = moved && r / rows.strings == kD ? d[at(r)] : 0.0;
+        place[at(r)] += kT * (speed[at(r)] + 0.5 * by);
+        if (by_its_key(r) || bodies[at(r)] == nullptr) continue;
+        const std::vector<double> begun = state(r);
+        double u = here[at(r)], v = speed[at(r)];
+        const double reaction = bodies[at(r)]->walk(by, strength(r), u, v).reaction;
+        if (!moved) pull[at(r)] = reaction;
+        put_back.emplace_back(r, begun);
+      }
+      for (auto& x : stretched) x.now = x.law(shape(x));
+      for (const auto& [r, begun] : put_back) bodies[at(r)]->begin_walk(begun.data(), lane(r));
+      put_back.clear();
+      place = here;
+    };
+    trial(false);
     for (std::size_t k = 0; k < struck.size(); ++k) {
       if (struck[k] == nullptr) continue;
       SteppedKey& its = *struck[k];
@@ -492,13 +496,27 @@ struct Stepped {
                       bodies[at(r)]->spring() * (place[at(r)] + 0.5 * kT * speed[at(r)]);
       }
     }
-    // 2. The rows' moves and the forces that go with them.
+    // 2. The rows' moves and the forces that go with them. What a stretch pulls along itself hangs on the
+    //    shape across alone. So that comes first, and with the moves that it makes the pushes across.
     host.bank.free_pass(nullptr);
-    for (int i = 0; i < n; ++i) {
-      d[at(i)] = host.bank.flow_free(i) - host.bank.flow_now(i);
-      for (int j = 0; j < n; ++j) d[at(i)] -= host.bank.Y0(i, j) * pull[at(j)];
+    const auto solve = [&] {
+      for (int i = 0; i < n; ++i) {
+        d[at(i)] = host.bank.flow_free(i) - host.bank.flow_now(i);
+        for (int j = 0; j < n; ++j) d[at(i)] -= host.bank.Y0(i, j) * pull[at(j)];
+      }
+      bdsm::la::lu_solve(lu.data(), pivot.data(), n, d.data());
+    };
+    for (const auto& x : stretched) {
+      for (int t = 0; t < bdsm::kLoopAxes; ++t) pull_more(x, x.before, t);
+      pull_more(x, x.now, kD);
     }
-    bdsm::la::lu_solve(lu.data(), pivot.data(), n, d.data());
+    solve();
+    if (!stretched.empty()) {
+      trial(true);
+      for (const auto& x : stretched)
+        for (int t = 0; t < kD; ++t) pull_more(x, x.now, t);
+      solve();
+    }
     for (int i = 0; i < n; ++i) e[at(i)] = -(pull[at(i)] + first_answer(i) * d[at(i)]);
     // 3. Both sides go through the sample.
     host.bank.apply(e.data());
@@ -586,10 +604,11 @@ struct Stepped {
   std::vector<double> place, speed;                 ///< [row]
   std::vector<double> lu;
   std::vector<int> pivot;
-  std::vector<double> d, e, pull;  ///< [row]: of the last sample
-  std::vector<Caught> caught;      ///< all so far
-  double brought = 0.0;            ///< by all throws [J]
-  int count = 0;                   ///< samples so far
+  std::vector<double> d, e, pull;                             ///< [row]: of the last sample
+  std::vector<std::pair<int, std::vector<double>>> put_back;  ///< rows' states before a trial
+  std::vector<Caught> caught;                                 ///< all so far
+  double brought = 0.0;                                       ///< by all throws [J]
+  int count = 0;                                              ///< samples so far
 };
 
 // ===========================================================================================================

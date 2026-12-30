@@ -81,8 +81,19 @@
 // The end's moves. The pass runs before the board closes its loop, or before it closes it for the last time.
 // So it is given the moves that the end would make without the stretch, and the board's answers: how the end
 // moves, l samples later, when this string pulls by one newton more. With these it adds what its own pulls
-// do to its end as they come. How the pulls of other loud strings change in the same 32 samples it does not
-// hear; that comes with the next block (loud_key.hpp).
+// do to its end as they come. How the pulls of other strings change in the same 32 samples it does not hear;
+// that comes with the next block (loud_key.hpp).
+//
+// The end also moves within a sample, and how far depends on what the string pulls in that very sample. Along
+// itself this can be known in time: what the string pulls there follows from its shape across alone, from
+// p_0 and p_k, wherever its end is. So that pull comes first, then the end's move along itself, and only then
+// the stretch, which needs the end's place (EndAlong). At the top this order matters. A string there is
+// short, so one sample's move changes w_L / L by a good part of p_0, and both go at twice a partial's pitch,
+// up to half the sample rate. If the kicks saw the end where it would be without its last move, S_0 would
+// have the wrong size at the wrong time of its period, and that brings energy: the fourth partial of a C7
+// that rang on, its stretch a fiftieth of its tension, had five times its energy after 30 blocks. Across, the
+// end's place is one slope among many. There its move counts from the next sample on, and so does what the
+// last part of a sample's pull across does to the end along itself.
 //
 // Under a hammer. How hard the felt pushes depends on where the string is, and that is worked out before the
 // pass (loop_key.hpp), for the string without the stretch of this block. In the bass this is as good as the
@@ -295,6 +306,14 @@ class LoudString {
     std::array<double, kLoopAxes> push{};  ///< the half of the kicks' momentum at the end [N s]
     std::array<double, kLoopAxes> end{};   ///< the pull on the end itself [N]
     double even = 0.0;                     ///< p_0
+    double move = 0.0;                     ///< the end's move along itself in the sample that ends here [m/s]
+  };
+  /// The string's end along itself where a sample ends, as far as it is known before a look: the overview's
+  /// "The end's moves".
+  struct EndAlong {
+    double place = 0.0;   ///< its place, all but what its move in that sample makes of it [m]
+    double move = 0.0;    ///< that move [m/s], all but what the string pulls along where the sample ends
+    double answer = 0.0;  ///< by how much it grows with each newton of that pull [m/(N s)]
   };
   /// Room for a pass, on the stack.
   struct Room;
@@ -309,19 +328,19 @@ class LoudString {
   /// The squares of the slopes that stand in the room.
   [[nodiscard]] Sums squares(const Room& x) const noexcept BDSM_NONBLOCKING;
   /// From one kick to the next, both motions across (`own` is that of the kicks alone): the kicks, the
-  /// exact sample, and the slopes at its end. owed: the end's moves of the sample before; push: the hammer's
-  /// force in this one, up and across [N].
+  /// exact sample, and the slopes at its end. owed: what the end's moves of the sample before have not done
+  /// yet; push: the hammer's force in this one, up and across [N].
   template <bool Struck, bool Even>
   Sums sample(Room& x, double* own, const std::array<double, kLoopAxes>& owed,
               const std::array<double, kD>& push) const noexcept BDSM_NONBLOCKING;
   /// The same along itself: returns the momentum of the kicks' own motion there [N s].
   template <int J>
   double sample_along(Room& x, double* own, double owed) const noexcept BDSM_NONBLOCKING;
-  /// What the slopes in the room pull with J groups of lags; the kicks go into the room. end_along: the
-  /// end's place along [m].
+  /// What the slopes in the room pull with J groups of lags; the kicks go into the room. On the way it finds
+  /// how the end has moved along itself, and moves the room's partials along with it.
   template <int J>
-  Looked look(Room& x, const Sums& sums, double end_along) const noexcept BDSM_NONBLOCKING;
-  /// look() for whichever J the string has.
+  Looked look(Room& x, const Sums& sums, const EndAlong& end) const noexcept BDSM_NONBLOCKING;
+  /// look() for whichever J the string has, and an end that stands at end_along [m].
   Looked look_at(Room& x, double end_along) const noexcept BDSM_NONBLOCKING;
   /// The kicks across from an even pull alone, for direction t.
   double even_kicks(const double* slopes, double pull, double* kick) const noexcept BDSM_NONBLOCKING;
@@ -350,6 +369,7 @@ class LoudString {
   double stretch_n_ = 0.0;         ///< C [N]
   double length_m_ = 0.0;          ///< L [m]
   double sample_ = 0.0;            ///< T [s]
+  double rate_ = 0.0;              ///< 1 / T [1/s]
   double level_ = 0.0;             ///< level()
   double kept_ = 0.0;              ///< kept()
   int all_ = 0;                    ///< partials across that the string has,
