@@ -67,6 +67,11 @@
 // Such ears need no waking: they work as long as they have something in them, beside the piano's own work.
 // The rest of this overview is about the small live board, where the audio thread does it all.
 //
+// A full piano may have the metal in the bass (full_grand.hpp). Its strings then pull along themselves as
+// well, and the microphones hear that by patterns of its own, which the board's file has beside the others
+// (output/mic_pulls.hpp). Files with these do for every piano: whoever doesn't pull there is heard by the
+// old patterns alone, bit for bit as with files that have no others.
+//
 // Asleep. A piano that nobody plays sleeps and costs nothing, but its microphones still ring: the filters
 // hold three seconds. When those are over and nothing changes any more, the filters stop too: nobody tells
 // them zeros, no thread is woken for them. A note, or a new table for a microphone, wakes them. All that is
@@ -116,6 +121,7 @@
 #include "bdsm/output/mic_filters.hpp"
 #include "bdsm/output/mic_placer.hpp"
 #include "bdsm/output/mic_plan.hpp"
+#include "bdsm/output/mic_pulls.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/rt/memory_keeper.hpp"
 #include "bdsm/rt/newest.hpp"
@@ -151,9 +157,11 @@ class GrandMicrophones {
 
   /// What is wrong with two files as the microphones of the live board whose table is `live`: the name of the
   /// first array that is missing or doesn't fit ("microphones.board": they were made for another table), or
-  /// null. Reads the whole table for its fingerprint, some ten milliseconds.
+  /// null. `pulls`: three for a piano with the metal in the bass, for which files without patterns along the
+  /// strings lack something. Reads the whole table for its fingerprint, some ten milliseconds.
   [[nodiscard]] static const char* misfit(std::span<const std::byte> live, std::span<const std::byte> board,
-                                          std::span<const std::byte> air) noexcept;
+                                          std::span<const std::byte> air,
+                                          output::MicPulls pulls = output::MicPulls::two) noexcept;
 
   /// The microphones of `piano`, which was built on `live` (whose table's file is `live_file`), set up as
   /// `rig` says, silent and without tables until settle() or work(). `ahead`: the most participants of the
@@ -164,7 +172,7 @@ class GrandMicrophones {
               int ahead) noexcept;
   /// The microphones of a piano on the full board, which has been made with the same strings as `live`, the
   /// small one of the same soundboard: the files belong to that one's table, and the points of the bridges
-  /// are its own. All else as above.
+  /// are its own. For a piano with the metal in the bass they need patterns for it. All else as above.
   Status init(FullGrand& piano, const LiveBoard& live, std::span<const std::byte> live_file,
               std::span<const std::byte> board, std::span<const std::byte> air, const MicRig& rig) noexcept;
   /// The threads that make the small live board's passes work on the filters too. After that piano's
@@ -322,9 +330,10 @@ class GrandMicrophones {
 
   // From init(); only move_to() changes whom they hear, and only the preparing thread and the one that has
   // the audio thread's part may look at that:
-  bool ready_ = false;                 ///< the last init() succeeded
-  bool in_loop_ = false;               ///< they are a full piano's: the filters are in loop_, not in mics_
-  LivePiano* piano_ = nullptr;         ///< whom they hear, on the small live board; or null
+  bool ready_ = false;    ///< the last init() succeeded
+  bool in_loop_ = false;  ///< they are a full piano's: the filters are in loop_, not in mics_
+  output::MicPulls pulls_ = output::MicPulls::two;  ///< which pulls of its strings they hear
+  LivePiano* piano_ = nullptr;                      ///< whom they hear, on the small live board; or null
   FullGrand* full_ = nullptr;          ///< and on the full one; both null: not ready, or it has been left
   double fs_ = 0.0;                    ///< the sample rate [Hz]
   double sound_m_s_ = 0.0;             ///< the speed of sound for the case

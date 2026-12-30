@@ -19,6 +19,7 @@
 #include <new>
 
 #include "bdsm/fp.hpp"
+#include "bdsm/output/mic_points.hpp"
 #include "bdsm/tables/sha256.hpp"
 
 namespace bdsm::engine {
@@ -27,6 +28,8 @@ using output::GlidingDelay;
 using output::MicBuilder;
 using output::MicFilters;
 using output::MicPlan;
+using output::MicPoints;
+using output::MicPulls;
 
 namespace {
 
@@ -65,11 +68,11 @@ struct Patterns {
 
 /// The files against each other, then against the soundboard, then what only the filters read of them.
 const char* GrandMicrophones::misfit(std::span<const std::byte> live, std::span<const std::byte> board,
-                                     std::span<const std::byte> air) noexcept {
+                                     std::span<const std::byte> air, MicPulls pulls) noexcept {
   ModeTable of_board, of_air;
   if (of_board.open(board) != Status::ok) return "the board's file";
   if (of_air.open(air) != Status::ok) return "the air's file";
-  if (const char* const name = MicBuilder::missing(of_board, of_air); name != nullptr) return name;
+  if (const char* const name = MicBuilder::missing(of_board, of_air, pulls); name != nullptr) return name;
   // Made for this soundboard, and not for another one that looks like it.
   const TableArray mark = of_board.find("microphones.board");
   const Sha256 its = sha256(live);
@@ -82,7 +85,7 @@ const char* GrandMicrophones::misfit(std::span<const std::byte> live, std::span<
   const auto patterns = static_cast<std::size_t>(MicBuilder::patterns(of_board)[0]);
   if (weight.cols < patterns || !weight.is(static_cast<std::size_t>(points), weight.cols))
     return "pattern.weight";
-  return nullptr;
+  return pulls == MicPulls::three ? MicPoints::missing(of_board, pulls) : nullptr;
 }
 
 /// The sample-by-sample piano: it tells the filters its forces itself.
@@ -90,7 +93,7 @@ Status GrandMicrophones::init(LivePiano& piano, const LiveBoard& live, std::span
                               std::span<const std::byte> board, std::span<const std::byte> air,
                               const MicRig& rig, int ahead) noexcept {
   leave();
-  in_loop_ = false, piano_ = &piano;
+  in_loop_ = false, pulls_ = MicPulls::two, piano_ = &piano;
   const Status made = set_up(piano, live, live_file, board, air, rig, ahead);
   if (made != Status::ok) piano_ = nullptr;
   return made;
@@ -102,6 +105,7 @@ Status GrandMicrophones::init(FullGrand& piano, const LiveBoard& live, std::span
                               const MicRig& rig) noexcept {
   leave();
   in_loop_ = true, piano_ = nullptr, full_ = &piano;
+  pulls_ = piano.has_metal() ? MicPulls::three : MicPulls::two;
   Status made = set_up(piano, live, live_file, board, air, rig, 1);
   if (made == Status::ok) made = piano.lend(&loop_);
   if (made != Status::ok) full_ = nullptr, ready_ = false;
@@ -114,7 +118,7 @@ Status GrandMicrophones::set_up(const AnyPiano& piano, const LiveBoard& live,
                                 std::span<const std::byte> live_file, std::span<const std::byte> board,
                                 std::span<const std::byte> air, const MicRig& rig, int ahead) noexcept {
   ready_ = false;
-  if (!piano.ready() || misfit(live_file, board, air) != nullptr) return Status::invalid_argument;
+  if (!piano.ready() || misfit(live_file, board, air, pulls_) != nullptr) return Status::invalid_argument;
   ModeTable of_board, of_air;  // opened by misfit() once: they can be
   (void)of_board.open(board), (void)of_air.open(air);
   fs_ = piano.spec().fs;
@@ -141,23 +145,31 @@ Status GrandMicrophones::make(const LiveBoard& live, const ModeTable& board, con
                               int ahead) noexcept {
   // 1. How a response of three seconds is cut at this rate.
   MicPlan::Spec cut;
-  cut.sample_rate = fs_, cut.patterns = MicBuilder::patterns(board);
+  cut.sample_rate = fs_, cut.patterns = MicBuilder::patterns(board, pulls_);
   plan_memory_.reset(new (std::nothrow) HeapArena(MicPlan::required_bytes(cut)));
   if (plan_memory_ == nullptr) return Status::out_of_memory;
   if (const Status s = plan_.init(*plan_memory_, cut); s != Status::ok) return s;
-  // 2. What the filters are made for.
+  // 2. What the filters are made for. Which points an end pushes the small live board says, for the two
+  //    directions that it has; for three of them the file says it, together with the patterns.
+  const bool three = pulls_ == MicPulls::three;
   const Patterns patterns(board);
+  HeapArena points_memory(three ? MicPoints::required_bytes(board, pulls_) : 0);
+  MicPoints points;
   if (patterns.memory.failed()) return Status::out_of_memory;
   most_way_ = std::ceil(kFarthestS * fs_);
   MicFilters::Spec spec;
   spec.plan = &plan_;
   spec.pattern = patterns.weights, spec.run = patterns.run;
+  if (three) {
+    if (const Status s = points.init(points_memory, board, pulls_); s != Status::ok) return s;
+    points.describe(spec);
+  }
   spec.mics = kMics, spec.tables = kTables;
   spec.most_delay = static_cast<int>(most_way_), spec.most_block = kControlPeriod;
   // 3. Room for everything.
   const std::size_t ring = std::bit_ceil(
       static_cast<std::size_t>(GlidingDelay::reach(static_cast<int>(most_way_)) + kControlPeriod));
-  const std::size_t of_builder = MicBuilder::required_bytes(board, air, plan_);
+  const std::size_t of_builder = MicBuilder::required_bytes(board, air, plan_, pulls_);
   const std::size_t of_filters =
       in_loop_ ? MicsInLoop::required_bytes(live, spec) : LiveMicrophones::required_bytes(live, spec, ahead);
   if (of_builder == 0 || of_filters == 0) return Status::invalid_argument;
@@ -169,7 +181,7 @@ Status GrandMicrophones::make(const LiveBoard& live, const ModeTable& board, con
   ring_mask_ = ring - 1;
   // 4. The parts, one on the other.
   if (const Status s = between_.init(*memory_); s != Status::ok) return s;
-  if (const Status s = builder_.init(*builder_memory_, board, air, plan_); s != Status::ok) return s;
+  if (const Status s = builder_.init(*builder_memory_, board, air, plan_, pulls_); s != Status::ok) return s;
   if (const Status s =
           in_loop_ ? loop_.init(*memory_, live, spec) : mics_.init(*memory_, *piano_, live, spec, ahead);
       s != Status::ok)

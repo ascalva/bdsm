@@ -27,6 +27,10 @@
 // The folder is called Microphones, and where it is board_files.hpp says: the one that BDSM_PIANO_MIC_FILES
 // names, else the bundle's, else the user's.
 //
+// With the metal in the bass the strings also pull along themselves, and the board's file needs patterns for
+// that. The newer pairs have them (1.4 GB for the smaller grand, 2.5 for the other) and serve with the metal
+// and without. An older pair serves only without.
+//
 // The build leaves the bundle without them. Whoever hands one over may put them in, and then signs it again,
 // since a signature covers them. Such a bundle is all there is to copy, and it works in any host: files among
 // the user's documents would not, because macOS lets a program read there only if the user has said yes.
@@ -51,12 +55,15 @@ class MicFiles {
   /// Nothing.
   MicFiles() = default;
 
-  /// Looks in `folder` for the pair that was made for the soundboard whose table is `live`. What the log
-  /// should hear if there is none: why; empty if there is one, which this object then holds. If there is
-  /// none it holds nothing. Reads every candidate's beginning: some ten milliseconds each.
-  std::string find(const juce::File& folder, std::span<const std::byte> live);
+  /// Looks in `folder` for the pair that was made for the soundboard whose table is `live`; if there are
+  /// several and it is for a piano with the metal in the bass, for one that knows of it. What the log should
+  /// hear if there is none: why; empty if there is one, which this object then holds. If there is none it
+  /// holds nothing. Reads every candidate's beginning: some ten milliseconds each.
+  std::string find(const juce::File& folder, std::span<const std::byte> live, bool metal);
   /// There is a pair.
   [[nodiscard]] bool found() const noexcept { return board_ != nullptr && air_ != nullptr; }
+  /// And it knows of the metal in the bass.
+  [[nodiscard]] bool know_metal() const noexcept { return found() && metal_; }
   /// The board's file; empty: none.
   [[nodiscard]] std::span<const std::byte> board() const noexcept { return bytes_of(board_.get()); }
   /// The air's.
@@ -64,6 +71,7 @@ class MicFiles {
 
  private:
   std::unique_ptr<juce::MemoryMappedFile> board_, air_;  ///< their files' pages: both or neither
+  bool metal_ = false;                                   ///< know_metal()
 };
 
 }  // namespace bdsm::plugin::piano

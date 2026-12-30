@@ -30,6 +30,11 @@
 //
 // Both work out the delays by the same rule from the same numbers, so they agree without talking.
 //
+// Two directions or three. Which points of the bridges a string's end pushes the small live board knows, for
+// the directions that it has: up and down, and across. A piano with the metal in the bass pulls along its
+// strings as well (full_grand.hpp), and for that the microphones' own file has points and patterns
+// (output/mic_points.hpp). Whoever makes the filters then says it for all three.
+//
 // When nobody plays. A thread that prepares, or that puts another piano into the place of the one that
 // plays, may call change(), settle() and reset() itself, after the piano's last block is done
 // (FullPlayer::finish).
@@ -78,23 +83,19 @@ class MicsInLoop {
   // Nobody plays
   // =========================================================================================================
 
-  /// Arena bytes that init() takes; 0 for what it refuses. Of `s` everything counts but its inputs and
-  /// points.
+  /// Arena bytes that init() takes; 0 for what it refuses.
   [[nodiscard]] static std::size_t required_bytes(const LiveBoard& b, Filters::Spec s) noexcept {
-    const int seats = 2 * b.strings();
-    HeapArena room(LiveMicrophones::way_bytes(seats));
-    LiveMicrophones::take_way(s, b, seats, room, [](int end) { return end; });
-    return room.failed() ? 0 : LoopMicrophones::required_bytes(s, kKept);
+    HeapArena room(LiveMicrophones::way_bytes(2 * b.strings()));
+    return take_ends(s, b, room) ? LoopMicrophones::required_bytes(s, kKept) : 0;
   }
   /// The filters `s` for a full piano that has the strings of the small live board b, silent and without
-  /// tables. The two boards stand for one and the same, so an end of a string pushes the same four points of
-  /// the bridge in both; and both count the ends alike: all strings up and down, then all of them across.
-  /// What LoopMicrophones::init() says.
+  /// tables. If `s` has inputs, they are the rows of the piano's loop, and it says which points each of them
+  /// pushes. If it has none, they are the ends that the small board has. The two boards stand for one and the
+  /// same, so an end of a string pushes the same four points of the bridge in both; and both count the ends
+  /// alike: all strings up and down, then all of them across. What LoopMicrophones::init() says.
   Status init(Arena& arena, const LiveBoard& b, Filters::Spec s) noexcept {
-    const int seats = 2 * b.strings();
-    HeapArena room(LiveMicrophones::way_bytes(seats));
-    LiveMicrophones::take_way(s, b, seats, room, [](int end) { return end; });
-    if (room.failed()) return Status::out_of_memory;
+    HeapArena room(LiveMicrophones::way_bytes(2 * b.strings()));
+    if (!take_ends(s, b, room)) return Status::out_of_memory;
     delays_ = MicDelays{};
     return ears_.init(arena, s, kKept);
   }
@@ -176,6 +177,12 @@ class MicsInLoop {
  private:
   /// i as an index.
   static constexpr std::size_t at(int i) noexcept { return static_cast<std::size_t>(i); }
+  /// The small board's ends into a spec without inputs. The arrays lie in `room`, and the filters read them
+  /// in their init() alone. False: there is no memory for them.
+  static bool take_ends(Filters::Spec& s, const LiveBoard& b, Arena& room) noexcept {
+    if (s.inputs == 0) LiveMicrophones::take_way(s, b, 2 * b.strings(), room, [](int end) { return end; });
+    return !room.failed();
+  }
   /// The delays by the rule, to the filters, which take them with their next round.
   void aim() noexcept BDSM_NONBLOCKING {
     for (int m = 0; m < kMics; ++m) {

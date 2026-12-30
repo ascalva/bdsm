@@ -26,7 +26,9 @@
 // A plug-in may add entries of its own beside these (EngineProcessor::add_to_state): BDSM Piano has its
 // microphones there (mic_setup.hpp) and its tuning (tuning_setup.hpp). An entry that is not there means what
 // a new project has, so a state from before it was thought of needs no migration. The same holds for a value
-// that is not of the kind that belongs there, which is what the read() functions are for.
+// that is not of the kind that belongs there, which is what the read() functions are for. One parameter means
+// something else where it is missing: a new project has the metal in the bass, and an old one is to sound as
+// it did. The parameters' own table says so (ParamSpec::absent), so that needs no migration either.
 //
 // Why plain values and not a host's normalized ones. They can be read by a person, and by anything else that
 // knows the parameter table; and they keep their meaning if a slider's range should ever have to change.

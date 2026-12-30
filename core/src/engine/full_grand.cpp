@@ -55,6 +55,14 @@ const char* FullGrand::misfit(std::span<const std::byte> full, std::span<const s
   return table.open(whole) == Status::ok ? nullptr : table.invalid_field();
 }
 
+/// A row for each direction of each string's end.
+bool FullGrand::brings_metal(std::span<const std::byte> full) noexcept {
+  ModeTable table;
+  if (table.open(full) != Status::ok || !LoopTable::is_loop(table)) return false;
+  const std::size_t strings = table.find("string.note").rows;
+  return strings > 0 && table.find("row.point").rows == at(kLoopAxes) * strings;
+}
+
 /// Key by key: both tables list the strings from the bass on, but nobody has promised that.
 bool FullGrand::same_strings(const LoopTable& table, const LiveBoard& small) noexcept {
   if (table.counts().strings != small.strings()) return false;
@@ -92,6 +100,7 @@ Status FullGrand::init(const PianoSpec& spec, const PianoStringTable& strings, c
   FullPlayerPlan plan;
   plan.piano.piano = &spec_, plan.piano.table = &strings;
   plan.piano.mics = places, plan.piano.case_spare = CaseAhead::kUsualSpare;
+  plan.piano.along = plan.piano.metal = has_metal();
   plan.piano.silent_j = LoopSources::silent_energy(spec_, table, spec_.output_gain);
   most_ = std::clamp(threads, 1, kMostThreads);
   plan.max_participants = most_;

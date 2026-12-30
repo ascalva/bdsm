@@ -125,7 +125,7 @@ PianoEditor::~PianoEditor() {
   setLookAndFeel(nullptr);
 }
 
-/// Two switches of some buttons each, and three of the host's parameters. When one button of a switch is
+/// Two switches of some buttons each, and four of the host's parameters. When one button of a switch is
 /// clicked JUCE clicks the one that goes off too, and first.
 void PianoEditor::make_top() {
   constexpr std::array<const char*, kSheets> kNames{"sheet 1   microphones", "sheet 2   strings and tuning",
@@ -171,6 +171,12 @@ void PianoEditor::make_top() {
       "up to 10 kHz, for seven fast cores. Full, live: all of them up to 16 kHz, for six. A change builds "
       "the piano anew, which takes some seconds of silence. On the full one the dampers' strength and the "
       "soft pedal's felt are built in as well");
+  if (juce::RangedAudioParameter* const p = processor_.host_param("metal"); p != nullptr)
+    metal_link_ = std::make_unique<juce::ButtonParameterAttachment>(*p, metal_);
+  metal_.setTooltip(
+      "The metal in the bass, on the full live soundboard only. On: every string also pulls along itself, "
+      "and a string that is struck hard stretches. Off: neither, which leaves the computer more time. A "
+      "change builds the piano anew, which takes some seconds of silence");
   output_.setSliderStyle(juce::Slider::LinearBar);
   output_.setTooltip("The output's level");
   if (juce::RangedAudioParameter* const p = processor_.host_param("output_gain_db"); p != nullptr)
@@ -186,7 +192,7 @@ void PianoEditor::make_top() {
   room_.setTooltip("Twice as much of the room, or back; the wheel does it by degrees");
   room_.onClick = [this] { view_.zoom(); };
   for (juce::Component* const c :
-       std::initializer_list<juce::Component*>{&piano_, &board_, &output_, &plays_, &room_})
+       std::initializer_list<juce::Component*>{&piano_, &board_, &metal_, &output_, &plays_, &room_})
     addAndMakeVisible(*c);
 }
 
@@ -294,6 +300,8 @@ void PianoEditor::look() {
     // The title says how long the piano is.
     if (view_.show_board(std::move(board->outline), board->plan)) repaint();
   }
+  // What the project asks for decides, and not what plays: a hand may choose before the piano is there.
+  metal_.setEnabled(board_.getSelectedItemIndex() == static_cast<int>(engine::piano::Soundboard::full));
   const bool plays = processor_.has_mics();
   view_.show_playing(plays);
   for (int m = 0; m < engine::MicRig::kMics; ++m) {
@@ -441,8 +449,9 @@ void PianoEditor::resized() {
   sheets_[2].setConnectedEdges(juce::Button::ConnectedOnLeft);
   styles_[0].setBounds(634, 28, 74, kRow), styles_[1].setBounds(708, 28, 62, kRow);
   piano_.setBounds(782, 28, 112, kRow);
-  board_.setBounds(970, 28, 116, kRow);
-  output_.setBounds(1108, 28, 160, kRow);
+  board_.setBounds(970, 28, 104, kRow);
+  metal_.setBounds(1080, 28, 62, kRow);
+  output_.setBounds(1148, 28, 120, kRow);
   plays_.setBounds(32, 58, 664, 20);
   room_.setBounds(702, 59, 110, 18);
 

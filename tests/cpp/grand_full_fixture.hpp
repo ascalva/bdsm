@@ -38,10 +38,12 @@ namespace bdsmtest::grand_full {
 
 /// The file of a made block table for this sample rate, with a place for every string that these keys, the
 /// lowest first, have on that piano (seed: which one). Small: 32 points, and 86 modes in three bands, two
-/// more than a made live board has.
+/// more than a made live board has. `metal`: its strings' ends have a third direction, along the string, and
+/// 16 points more for it, so that they have the metal in the bass.
 inline std::vector<std::byte> full_board_for(std::span<const int> notes,
                                              double rate_hz = bdsmtest::engine::kFs, std::uint64_t seed = 5,
-                                             bdsm::PianoModel model = bdsm::PianoModel::grand_211) {
+                                             bdsm::PianoModel model = bdsm::PianoModel::grand_211,
+                                             bool metal = false) {
   const bdsm::PianoSpec spec = bdsm::default_piano_spec(rate_hz, model);
   bdsmtest::MadeLoop::Size size;
   size.rate_hz = rate_hz, size.low_note = notes.front();
@@ -49,7 +51,8 @@ inline std::vector<std::byte> full_board_for(std::span<const int> notes,
   for (const int note : notes)
     size.strings[static_cast<std::size_t>(note - notes.front())] =
         spec.keys[note - bdsm::PianoSpec::kLowestNote].key.unison;
-  size.points = 32, size.mics = 2, size.coupling = 1e-2;
+  size.directions = metal ? 3 : 2;
+  size.points = metal ? 48 : 32, size.mics = 2, size.coupling = 1e-2;
   size.bands = {{6, 8, {5, 4}}, {8, 6, {12, 12, 12}}, {9, 6, {14, 14, 13}}};
   bdsmtest::MadeLoop made(size, seed);
   REQUIRE(made.status == bdsm::Status::ok);
@@ -58,6 +61,12 @@ inline std::vector<std::byte> full_board_for(std::span<const int> notes,
 /// The one that most cases play on.
 inline const std::vector<std::byte>& full_board() {
   static const std::vector<std::byte> file = full_board_for(bdsmtest::grand_live::kNotes);
+  return file;
+}
+/// And one with the metal in the bass.
+inline const std::vector<std::byte>& metal_board() {
+  static const std::vector<std::byte> file = full_board_for(
+      bdsmtest::grand_live::kNotes, bdsmtest::engine::kFs, 5, bdsm::PianoModel::grand_211, true);
   return file;
 }
 

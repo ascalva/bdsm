@@ -15,9 +15,10 @@ namespace bdsm::plugin::piano {
 
 /// Every file whose name ends as a board's does, with the air's file beside it; the first pair that says it
 /// was made for this soundboard. A pair for another one is no fault: the other piano's lies there by right.
-/// That there are such is said if there is no better one; a file that cannot be read is named.
-std::string MicFiles::find(const juce::File& folder, std::span<const std::byte> live) {
-  board_.reset(), air_.reset();
+/// That there are such is said if there is no better one; a file that cannot be read is named. A pair without
+/// the metal is taken too, but the search goes on for one with it if that is wanted.
+std::string MicFiles::find(const juce::File& folder, std::span<const std::byte> live, bool metal) {
+  board_.reset(), air_.reset(), metal_ = false;
   if (!folder.isDirectory())
     return "no microphones to move, there is no folder " + folder.getFullPathName().toStdString();
   constexpr const char* kBoard = "-microphones.bdsmt";
@@ -36,11 +37,16 @@ std::string MicFiles::find(const juce::File& folder, std::span<const std::byte> 
     }
     auto board = std::make_unique<juce::MemoryMappedFile>(of_board, juce::MemoryMappedFile::readOnly);
     auto air = std::make_unique<juce::MemoryMappedFile>(of_air, juce::MemoryMappedFile::readOnly);
-    const char* const wrong =
-        engine::GrandMicrophones::misfit(live, bytes_of(board.get()), bytes_of(air.get()));
+    const auto misfit = [&](output::MicPulls pulls) {
+      return engine::GrandMicrophones::misfit(live, bytes_of(board.get()), bytes_of(air.get()), pulls);
+    };
+    const char* const wrong = misfit(output::MicPulls::two);
     if (wrong == nullptr) {
-      board_ = std::move(board), air_ = std::move(air);
-      return {};
+      const bool with = misfit(output::MicPulls::three) == nullptr;
+      if (found() && !with) continue;  // no better than the one that there is
+      board_ = std::move(board), air_ = std::move(air), metal_ = with;
+      if (with || !metal) return {};
+      continue;
     }
     const std::string_view what = wrong;
     const juce::File& bad = what == "the air's file" ? of_air : of_board;
@@ -48,7 +54,7 @@ std::string MicFiles::find(const juce::File& folder, std::span<const std::byte> 
                                                                     : bad.getFullPathName().toStdString() +
                                                                           " cannot be read (" + wrong + ")");
   }
-  return why;
+  return found() ? std::string{} : why;
 }
 
 }  // namespace bdsm::plugin::piano

@@ -938,6 +938,12 @@ TEST_CASE("grand microphones: refusals", "[grand_piano][mics]") {
   CHECK(GrandMicrophones::misfit(board(), good.air, good.board) != nullptr);
   CHECK(GrandMicrophones::misfit(board(), std::span(good.board).first(good.board.size() / 2), good.air) !=
         nullptr);
+  const MicBytes& three = files_with_three();
+  for (const MicPulls pulls : {MicPulls::two, MicPulls::three})
+    CHECK(GrandMicrophones::misfit(board(), three.board, three.air, pulls) == nullptr);
+  const char* const lacks = GrandMicrophones::misfit(board(), good.board, good.air, MicPulls::three);
+  REQUIRE(lacks != nullptr);
+  CHECK(std::string(lacks).find("along") != std::string::npos);
 
   GrandPiano grand(&few_keys);
   grand.use_microphones(good.board, good.air);
@@ -957,6 +963,13 @@ TEST_CASE("grand microphones: refusals", "[grand_piano][mics]") {
   REQUIRE(grand.microphones() != nullptr);
   REQUIRE(grand.microphones()->settle() == Status::ok);
   check_same(render(grand), render(*with_microphones()));
+}
+
+// Claim: files that also know what the strings pull along themselves do for a piano whose strings do not: it
+// sounds as with those that don't, to the last bit. Method: the same numbers for the other two directions,
+// with the third one in the files and without.
+TEST_CASE("grand microphones: files with the metal in the bass", "[grand_piano][mics]") {
+  check_same(render(*with_microphones(usual_rig(), files_with_three())), render(*with_microphones()));
 }
 
 // Claim: nothing the audio thread calls allocates: notes, parameters, a rig that changes with new tables, a

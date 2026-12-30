@@ -221,7 +221,8 @@ class EngineProcessor : public juce::AudioProcessor {
   [[nodiscard]] juce::String state_json() const;
   /// Loads a state. False, with nothing changed, for text that is not a JSON object, a schema
   /// the migrations cannot bring to the current one, or "params" that is not an object. A
-  /// parameter missing from the state takes its default; unknown IDs are ignored; "meta" is
+  /// parameter missing from the state takes its default, or what its table has for such a project
+  /// (ParamSpec::absent); unknown IDs are ignored; "meta" is
   /// kept as it is. Each host parameter then holds its value exactly (a value it cannot hold,
   /// such as one between a stepped parameter's steps, becomes the nearest one it can), and
   /// one that holds it already is left alone: a saved state loads back bit for bit, and

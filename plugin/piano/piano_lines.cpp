@@ -382,7 +382,13 @@ void PianoLines::paint_plan(const Pen& pen, const Axes& axes, double cut) const 
     if (p.x > tail_ - 1e-3) end = std::max(end, p.y);
   pen.line(near.translated(0.0F, 3.0F), {near.x, under + 4.0F}, far);
   pen.line(at(tail_, end).translated(0.0F, 3.0F), {at(tail_, 0.0).x, under + 4.0F}, far);
-  pen.measure({near.x, under}, {at(tail_, 0.0).x, under}, juce::String(drawing_->long_mm), pen[Ink::soft]);
+  // Its number stands in the middle, or so far beside it that the section's line doesn't go through it.
+  const juce::String number(drawing_->long_mm);
+  const Point from(near.x, under), to(at(tail_, 0.0).x, under);
+  const float room = 0.5F * Pen::width(number, 12.0F, Weight::medium) + 8.0F,
+              off = 0.5F * (from.x + to.x) - at(cut, 0.0).x;
+  const float aside = std::abs(off) < room ? std::copysign(room, off) - off : 0.0F;
+  pen.measure(from, to, number, pen[Ink::soft], aside);
 }
 
 /// What lies behind the cut first, then what is cut.
