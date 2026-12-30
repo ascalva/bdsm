@@ -1,19 +1,17 @@
 # -- Tests / Python: a piano's lines for the plug-in's window --------------------------------------
-# OBJECT:    tests of tools/bdsmtools/body/drawing.py, and of plugin/piano/drawing_grand_211.cpp,
-#            which it has written.
-# INVARIANT: every line of the drawing is where the piano's file of numbers says, to a millimeter or
-#            two; and the C++ file is what the program writes today, byte for byte. So whoever
-#            changes the piano's numbers and forgets the drawing is told here.
+# OBJECT:    tests of tools/bdsmtools/body/drawing.py, and of plugin/piano/drawing_grand_211.cpp and
+#            drawing_grand_274.cpp, which it has written.
+# INVARIANT: every line of a drawing is where the piano's file of numbers says, to a millimeter or
+#            two; and the C++ files are what the program writes today, byte for byte. So whoever
+#            changes a piano's numbers and forgets the drawing is told here.
 # ENFORCED:  runtime check (the assertions of this file); the job "python" in
 #            .github/workflows/ci.yml runs them.
 # SEE:       test_mics_body.py (the frame, and the outline in it); tests/plugin/
-#            test_plugin_window.cpp (the same drawing in the window).
+#            test_plugin_window.cpp (the same drawings in the window).
 """What is compared with what. The program turns the numbers into the microphones' frame, takes away
 the points that a line can do without, and rounds to whole millimeters. Here the lines are turned
 back or measured, and stand against the numbers themselves. Rounding moves a point by 0.71 mm at
 most, so a length between two points is right to 1.42 mm.
-
-Both pianos are drawn, though only the smaller one is in the plug-in so far.
 """
 
 import math
@@ -27,11 +25,9 @@ from bdsmtools.body.pianos import Piano, distance_m
 from bdsmtools.mics.body import outline_of
 from bdsmtools.mics.outline import area_m2, inside
 
-IN_THE_PLUGIN = Path(__file__).parents[2] / "plugin/piano/drawing_grand_211.cpp"
-SMALLER = Piano.read("grand_211")
-BOTH = pytest.mark.parametrize(
-    "piano", [SMALLER, Piano.read("grand_274")], ids=lambda piano: piano.numbers["name"]
-)
+IN_THE_PLUGIN = Path(__file__).parents[2] / "plugin/piano"
+LONG_MM = {"grand_211": 2110, "grand_274": 2740}  # each piano from its keys to its tail
+BOTH = pytest.mark.parametrize("piano", [Piano.read(name) for name in LONG_MM], ids=list(LONG_MM))
 ROUNDED_M = 0.00071  # so far a point moves when both its numbers are rounded to a millimeter
 
 
@@ -52,9 +48,11 @@ def lengths(vectors: np.ndarray) -> np.ndarray:
     return np.hypot(vectors[..., 0], vectors[..., 1])
 
 
-def test_the_file_in_the_plugin_is_todays():
+@pytest.mark.parametrize("name", LONG_MM)
+def test_the_file_in_the_plugin_is_todays(name):
     """Write it again with the command at the top of drawing.py if this fails."""
-    assert IN_THE_PLUGIN.read_text() == drawing.cpp_source("grand_211", 2110, SMALLER)
+    written = (IN_THE_PLUGIN / f"drawing_{name}.cpp").read_text()
+    assert written == drawing.cpp_source(name, LONG_MM[name], Piano.read(name))
 
 
 @BOTH

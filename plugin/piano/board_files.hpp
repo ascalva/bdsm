@@ -1,30 +1,34 @@
 #pragma once
 // -- Plugin / Soundboards' files: the tables that a piano stands on, and where the plug-in's files lie ------
-// OBJECT:    BoardBytes, the tables of one computed soundboard in memory: the small live board's and, if the
-//            piano is to play on all of it, the full one's, which it finds in a folder; folder_in_bundle(),
-//            where a plug-in's own files are.
+// OBJECT:    BoardBytes, the tables of one computed soundboard in memory: the small live board's, which it is
+//            given or finds in a folder for a piano, and, if the piano is to play on all of it, the full
+//            one's, which it finds there too; folder_in_bundle(), where a plug-in's own files are.
 // INVARIANT: the two are always of one soundboard, and the full one for the sample rate that was asked for;
 //            nothing is copied, written or fetched; bytes stay for as long as anybody holds a BoardBytes with
 //            them.
 // ENFORCED:  test: test_plugin_boards.cpp ("... what is missing", "... at other sample rates", "... the
-//            folders in a bundle").
-// SEE:       full_grand.hpp (misfit(): whether two tables are of one soundboard); tools/bdsmtools/blocks (who
-//            makes the full one); piano_plugin.hpp, "The soundboard" (who asks, and when); mic_files.hpp (the
-//            microphones', which are found in the same way).
+//            folders in a bundle") and test_plugin_second.cpp (the other piano's).
+// SEE:       grand_piano.hpp (misfit(): whose small board it is); full_grand.hpp (misfit(): whether it and a
+//            full one are one soundboard's); tools/bdsmtools/blocks (who makes the full one);
+//            piano_plugin.hpp, "The soundboard" (who asks, and when); mic_files.hpp (the microphones', which
+//            are found in the same way).
 //
 // Two tables of one soundboard:
 //
-//   the small live board's   2 to 4 MB, every mode below 10 kHz (ADR-0012). Built into the plug-in, or a
-//                            file that the environment names. The piano has its pitch and its level from it
-//                            on either board, so it is always there
-//   the full board's         16 to 21 MB, every mode up to 16 kHz with its numbers for blocks of 32 samples
-//                            (ADR-0021). One file for each sample rate
+//   the small live board's   2 to 4 MB, every mode below 10 kHz (ADR-0012). The piano has its pitch and its
+//                            level from it on either board, so it is always there. The one of the grand of
+//                            211 cm is built into the plug-in, or a file that the environment names; the
+//                            concert grand's lies in the folder
+//   the full board's         16 to 24 MB, every mode up to 16 kHz with its numbers for blocks of 32 samples
+//                            (ADR-0021). One file for each sample rate, in the folder
 //
-// The full ones are not built in: each soundboard has one for 44.1 and one for 48 kHz, and a build would
-// carry both around for whoever never plays on them. A user puts them into a folder. The tool that makes them
-// names them after the soundboard and the rate, "...-blocks-48k-....bdsmt", but the names are for people:
-// which is the right one the tables say themselves, since the small board's modes are the first of the full
-// one's (FullGrand::misfit). So the folder may hold the tables of several soundboards, and other files too.
+// So little is built in because each soundboard has a full table for 44.1 and one for 48 kHz, and a build
+// would carry them around for whoever never plays on them. A user puts them into a folder. The tools that
+// make them name them after the soundboard and the rate, "...-blocks-48k-....bdsmt", but the names are for
+// people: which is the right one the tables say themselves. A small board's has a place for each string of
+// its piano, and the two grands have not the same strings (GrandPiano::misfit); and its modes are the first
+// of its full one's (FullGrand::misfit). So the folder may hold the tables of several soundboards, and other
+// files too.
 //
 // Where a folder of files is, the first of these: a test's; the one that the environment names (an absolute
 // path); the one in the plug-in's own bundle, if there is one; the user's, beside the settings' file:
@@ -36,6 +40,7 @@
 //   the bundle's   BDSM Piano.vst3/Contents/Resources/Soundboards
 //   the user's     ~/Library/Application Support/BDSM/Soundboards      (Linux: ~/.config/BDSM/Soundboards)
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -45,7 +50,13 @@
 
 #include <juce_core/juce_core.h>
 
+#include "bdsm/assemblies/piano_model.hpp"
+
 namespace bdsm::plugin::piano {
+
+/// The pianos as a line for a player has them, in PianoModel's order.
+inline constexpr std::array<const char*, kPianoModels> kGrandNames{"the grand of 211 cm",
+                                                                   "the grand of 274 cm"};
 
 /// The folder of the soundboards' tables, in the bundle and beside the settings' file.
 inline constexpr const char* kBoardFolder = "Soundboards";
@@ -76,6 +87,11 @@ class BoardBytes {
     *this = {};
     live_ = std::make_shared<const std::vector<std::byte>>(std::move(bytes));
   }
+  /// The small live board's for this piano from the files in `folder`: the first that has a place for each of
+  /// its strings. What the log should hear if there is none, and then nothing has changed; nothing if there
+  /// is one, and no full one any more. Maps every *.bdsmt there and reads its beginning, and a small board's
+  /// to its end: some milliseconds.
+  std::string find_live(const juce::File& folder, PianoModel model);
   /// The full board's is there, for this sample rate.
   [[nodiscard]] bool has_full(double rate_hz) const noexcept {
     return full_ != nullptr && full_rate_hz_ == rate_hz;

@@ -14,7 +14,7 @@
 //            piano_plugin.hpp (what the processor does with all that); ADR-0007 6.
 //
 //   +-1-----------2-----------3-----------4-----------5-----------6-----------7-----------8-+
-//   | BDSM PIANO [sheet 1][2][3]              [blueprint][paper]  soundboard [v]  output --- |
+//   | BDSM PIANO [sheet 1][2][3] [blueprint][paper] [piano v]  soundboard [v]  output ------ |
 //   A what plays now, or what is missing          [more of the room]   MICROPHONES           A
 //   | elevation               | section                                PAIR A  [x] linked    |
 //   |                         |                                        AL  kind, place, X Y Z |
@@ -45,6 +45,11 @@
 // to all the others. look(), the timer's, takes what has changed elsewhere: another setup (a project), where
 // each microphone is heard, what plays, which keys are down, which look the project has.
 //
+// The piano in the drawing is the one that plays, not the one that the box at the top asks for: between the
+// two there are the seconds in which it is built, and a piano whose files are missing is never drawn. With
+// the other piano come its lines and its scale, its partials in the second sheet's chart, and the microphones
+// at its own listed places.
+//
 // The computer's letters play the piano in the stand-alone app (key_row.hpp). They come to the component that
 // has the focus, and from there up to this one, unless somebody on the way has use for them, such as a field
 // that is being typed in. So the window itself takes the focus when none of its parts has it.
@@ -55,6 +60,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+
+#include "bdsm/assemblies/piano_model.hpp"
 
 #include "key_row.hpp"
 #include "key_tables.hpp"
@@ -155,10 +162,12 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
 
   std::array<juce::TextButton, kSheets> sheets_;                   ///< in Sheet's order
   std::array<juce::TextButton, 2> styles_;                         ///< in Style's
+  juce::ComboBox piano_;                                           ///< which piano
   juce::ComboBox board_;                                           ///< the soundboard
   juce::Slider output_;                                            ///< the output's level
   juce::Label plays_;                                              ///< what plays now
-  std::unique_ptr<juce::ComboBoxParameterAttachment> board_link_;  ///< to the host's parameters
+  std::unique_ptr<juce::ComboBoxParameterAttachment> piano_link_;  ///< to the host's parameters
+  std::unique_ptr<juce::ComboBoxParameterAttachment> board_link_;  ///< -
   std::unique_ptr<juce::SliderParameterAttachment> output_link_;   ///< -
 
   MicView view_;                                                         ///< the three views
@@ -169,6 +178,7 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   OutputTable outputs_;                                                  ///< which one goes where
   juce::TextButton room_{"more of the room"};                            ///< MicView::zoom()
   KeyRow keys_;                                                          ///< to play with the mouse
+  PianoModel strung_;                                                    ///< whose partials the map has
   PartialMap map_;                                                       ///< every partial of every key
   PitchChart chart_;                                                     ///< every key's pitch
   TuningStrip tuning_;                                                   ///< the tuning's controls

@@ -227,9 +227,9 @@ TEST_CASE("BDSM Piano's full soundboard: what is missing", "[plugin][grand][boar
   p->set_board_folder(folder.path());
   live_plays_and_says(" for 48 kHz in ");
   folder.write("another.bdsmt", made_full_board(kRate, false));
-  live_plays_and_says("another.bdsmt does not belong to this soundboard (mode.freq_hz)");
+  live_plays_and_says(" for 48 kHz, only other soundboards' in ");
   folder.write("half.bdsmt", std::span(ours()).first(ours().size() / 2));
-  live_plays_and_says("half.bdsmt does not belong to this soundboard (the file)");
+  live_plays_and_says("half.bdsmt cannot be read (the file)");
   folder.write("mine.bdsmt", ours());
   p->prepareToPlay(kRate, kBlock);
   CHECK((p->concrete_engine().on_full_board() && has(log.take(), "the full soundboard, four microphones")));

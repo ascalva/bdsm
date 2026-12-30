@@ -43,6 +43,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/control/tuning.hpp"
@@ -101,9 +102,10 @@ struct Tuned {
   std::string fault;  ///< why the strings cannot have the tuning, and so keep their tables'; empty: they can
   std::string note;   ///< what else the player should know of it; mostly empty
 };
-/// The same for a piano at this sample rate [Hz], which decides only whether the highest keys of an unusual
-/// scale can sound. About a millisecond; it allocates.
-[[nodiscard]] Tuned tuned_as(const TuningSetup& setup, double fs);
+/// The same for this piano, whose strings say how they are stretched and how far they can be pulled, at this
+/// sample rate [Hz], which decides only whether the highest keys of an unusual scale can sound. About a
+/// millisecond; it allocates.
+[[nodiscard]] Tuned tuned_as(const TuningSetup& setup, double fs, PianoModel model = PianoModel::grand_211);
 
 /// The text of `file` into `to`, whether it is a scale or not; else why it cannot be had, and `to` is as it
 /// was. A file in another encoding than UTF-8 is read as Latin-1, in which old ones are written.

@@ -182,7 +182,7 @@ TEST_CASE("BDSM Piano's microphones: the board's shape for a window", "[plugin][
 
 // Claim: where the files cannot be had the live board's own two microphones play, and the log says what is
 // missing, once; a later prepare finds files that have come. Method: no folder, an empty one, one file
-// without the other, a pair for another board, the right ones; the environment's folder.
+// without the other, half of one, a pair for another board, the right ones; the environment's folder.
 TEST_CASE("BDSM Piano's microphones: files that cannot be had", "[plugin][grand][mics]") {
   SettingsFile settings;
   settings.write("off");
@@ -213,7 +213,10 @@ TEST_CASE("BDSM Piano's microphones: files that cannot be had", "[plugin][grand]
   folder.write("mine-microphones-open.bdsmt", half);
   const auto p = with_folder(settings, board, folder);
   p->prepareToPlay(kRate, kBlock);
-  CHECK((heard("does not belong to this soundboard (the air's file)") && !p->has_mics()));
+  CHECK((heard("mine-microphones-open.bdsmt cannot be read (the air's file)") && !p->has_mics()));
+  folder.write_pair("mine", made_mics(bdsm::PianoModel::grand_274));
+  p->prepareToPlay(kRate, kBlock);
+  CHECK((heard("no microphones to move, only other soundboards' files in ") && !p->has_mics()));
   folder.write_pair("mine", made_mics());
   p->prepareToPlay(kRate, kBlock);
   CHECK((heard("the live soundboard, four microphones") && p->has_mics()));
