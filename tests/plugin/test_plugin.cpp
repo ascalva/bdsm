@@ -55,7 +55,7 @@ constexpr int kBlock = 256;
 constexpr bool kStub = std::is_same_v<bdsm::plugin::piano::PianoEngine, bdsm::engine::StubPiano>;
 
 // Never rename, reorder or remove one (params.hpp): hosts store these with every project.
-constexpr std::array<std::string_view, 32> kHostIds{"output_gain_db",
+constexpr std::array<std::string_view, 33> kHostIds{"output_gain_db",
                                                     "touch_gamma",
                                                     "hammer_speed_min_mps",
                                                     "hammer_speed_max_mps",
@@ -86,7 +86,8 @@ constexpr std::array<std::string_view, 32> kHostIds{"output_gain_db",
                                                     "mic_b2_pan",
                                                     "mic_b2_trim_ms",
                                                     "mic_b2_mute",
-                                                    "piano"};
+                                                    "piano",
+                                                    "metal"};
 
 constexpr std::uint32_t fourcc(const char (&c)[5]) {
   return (static_cast<std::uint32_t>(static_cast<unsigned char>(c[0])) << 24U) |
@@ -128,9 +129,10 @@ TEST_CASE("BDSM Piano: the host parameters are the table's exposed entries, by s
     CHECK(p->getVersionHint() == (spec.id == "soundboard"       ? 2
                                   : spec.id.starts_with("mic_") ? 3
                                   : spec.id == "piano"          ? 4
+                                  : spec.id == "metal"          ? 5
                                                                 : bdsm::engine::piano::kTableVersion));
-    // The instrument is built from these two.
-    CHECK(p->isAutomatable() == (spec.id != "soundboard" && spec.id != "piano"));
+    // The instrument is built from these three.
+    CHECK(p->isAutomatable() == (spec.id != "soundboard" && spec.id != "piano" && spec.id != "metal"));
     CHECK(p->getName(64) == to_juce(spec.name));
     CHECK(p->getLabel() == to_juce(spec.unit));
     const juce::NormalisableRange<float>& range = p->getNormalisableRange();
