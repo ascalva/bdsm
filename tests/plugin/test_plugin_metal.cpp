@@ -1,6 +1,5 @@
-// -- Tests / the metal in the bass in BDSM Piano
-// ------------------------------------------------------------- OBJECT:    the parameter `metal` in the
-// plug-in: which of the full board's tables plays and which pair of
+// -- Tests / BDSM Piano: the metal in the bass and its switch -----------------------------------------------
+// OBJECT:    the parameter `metal` in the plug-in: which of the full board's tables plays and which pair of
 //            the microphones' files hears it, where either is missing or refused, a saved project, a render,
 //            and the window's switch.
 // INVARIANT: the files are made up, for the strings of the real pianos, in folders of the tests' own. No test
