@@ -13,8 +13,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numeric>
 #include <span>
@@ -91,9 +93,9 @@ std::size_t LoopStrings::required_bytes(std::span<const LoopKeySource> keys, int
          Arena::bytes_for<Hammer>(keys.size()) + Arena::bytes_for<Key>(keys.size()) +
          Arena::bytes_for<LoopKey::Throw>(keys.size() * at(LoopKey::kMostThrows)) +
          Arena::bytes_for<Loud>(stretched) + Arena::bytes_for<double, kRowAlign>(strings) +
-         Arena::bytes_for<bool>(keys.size()) + 3 * Arena::bytes_for<int>(strings) +
-         4 * Arena::bytes_for<int>(keys.size()) + Arena::bytes_for<int>(at(kMostUnits) + 1) +
-         Arena::bytes_for<int>(rows) +
+         Arena::bytes_for<double>(strings) + Arena::bytes_for<bool>(keys.size()) +
+         3 * Arena::bytes_for<int>(strings) + 4 * Arena::bytes_for<int>(keys.size()) +
+         Arena::bytes_for<int>(at(kMostUnits) + 1) + Arena::bytes_for<int>(rows) +
          (stretched > 0 ? 3 : 2) * Arena::bytes_for<double, kRowAlign>(rows * at(kLoopBlock));
 }
 
@@ -125,6 +127,7 @@ Status LoopStrings::init(Arena& arena, std::span<const LoopKeySource> keys, int 
   hammer_ = arena.alloc<Hammer>(keys.size());
   loud_ = arena.alloc<Loud>(stretched);
   level_ = arena.alloc<double, kRowAlign>(strings);
+  work_ = arena.alloc<double>(strings);
   const std::span<Key> key = arena.alloc<Key>(keys.size());
   throw_ = arena.alloc<LoopKey::Throw>(keys.size() * at(LoopKey::kMostThrows));
   near_ = arena.alloc<bool>(keys.size());
@@ -177,6 +180,7 @@ Status LoopStrings::init(Arena& arena, std::span<const LoopKeySource> keys, int 
 Status LoopStrings::build(std::span<const LoopKeySource> keys, double sample_s,
                           std::span<la::Dd> scratch) noexcept {
   if (keys.empty() || keys.size() != key_.size() || !fits(keys, axes_)) return Status::invalid_argument;
+  std::fill(work_.begin(), work_.end(), 0.0);
   for (std::size_t k = 0; k < keys.size(); ++k) {
     Key& key = key_[k];
     LoopKey& hammer = hammer_[k].key;
@@ -222,6 +226,7 @@ Status LoopStrings::build(std::span<const LoopKeySource> keys, double sample_s,
             loud_[k].key.build(keys[k], both, hammer.rows() > 0 ? &hammer : nullptr, key_rows, sample_s);
         s != Status::ok)
       return s;
+    for (int i = 0; i < key.strings; ++i) work_[at(key.first + i)] = loud_[k].key.string(i).work();
   }
   turns();
   cut();
@@ -363,7 +368,7 @@ void LoopStrings::clear() noexcept BDSM_NONBLOCKING {
   }
   for (Loud& x : loud_) x.key.clear();
   std::fill(level_.begin(), level_.end(), 0.0);
-  floor_ = 0.0;
+  floor_ = cap_ = 0.0;
   for (std::size_t k = 0; k < key_.size(); ++k) {
     if (hammer_[k].key.rows() > 0) hammer_[k].key.clear();
     near_[k] = key_[k].in = false;
@@ -455,12 +460,41 @@ int LoopStrings::begin_finish() noexcept BDSM_NONBLOCKING {
     key.told = key.share = key.then;
     key.throws = 0;
   }
-  double loudest = 0.0;
-  for (const double level : level_) loudest = std::fmax(loudest, level);
-  floor_ = LoudKey::kShare * loudest;
+  floor_ = find_floor();
   outlook_ = {.loop = loop_, .lifting = lift_ != Lift::none, .warned = warned_};
   blocks_ = (blocks_ + 1) % kLooks;
   return struck_ + units_;
+}
+
+/// Declared in the header. To know who is in, nobody has to be sorted. The work of the loud strings is added
+/// up by how far each is below the loudest, in steps of a 32nd of a doubling: the bits of a positive number,
+/// read as a whole one, grow with it, by 2^52 for every doubling. Then the steps are gone down from the top
+/// until there is no more room.
+double LoopStrings::find_floor() noexcept BDSM_NONBLOCKING {
+  constexpr int kStep = 47, kSteps = 160;  // which go down by 15 dB; whoever is lower is in the last one
+  double loudest = 0.0;
+  for (const double level : level_) loudest = std::fmax(loudest, level);
+  cap_ *= 0.99;
+  const auto bits = [](double x) noexcept BDSM_NONBLOCKING { return std::bit_cast<std::uint64_t>(x); };
+  std::array<double, at(kSteps)> work{};
+  double taken = 0.0;
+  for (const Key& key : key_)
+    for (int s = key.first; s < key.first + key.strings; ++s) {
+      if (key.in) {
+        taken += work_[at(s)];
+      } else if (level_[at(s)] > 0.0) {
+        const std::uint64_t below = (bits(loudest) - bits(level_[at(s)])) >> kStep;
+        work[std::min<std::size_t>(below, kSteps - 1)] += work_[at(s)];
+      }
+    }
+  for (std::size_t i = 0; i < work.size(); ++i) {
+    taken += work[i];
+    if (taken <= kMostWork || work[i] == 0.0) continue;
+    // Just above the loudest that this step can have.
+    cap_ = std::fmax(cap_, std::bit_cast<double>(bits(loudest) - (std::uint64_t{i} << kStep) + 1));
+    break;
+  }
+  return std::fmax(LoudKey::kShare * loudest, cap_);
 }
 
 /// Declared in the header. In the list of `deviation` the struck keys come first, among the rows they

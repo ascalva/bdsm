@@ -69,9 +69,10 @@
 // stretch matters. The measure is LoudString::level(), the square of what the stretch adds to the pull inside
 // the string; as that comes and goes twice in a period, the largest of late counts, which fades by 3 % a
 // block. A string falls quiet when that is less than (kQuiet T0)^2 / 4, T0 its tension, or less than kShare
-// of the loudest string's in the whole piano, for then that one covers it. A quiet string is looked at now
-// and then, unless it sleeps or its damper rests on it, and becomes loud again above four times these limits:
-// a string can be driven by its neighbours, too.
+// of the loudest string's in the whole piano, for then that one covers it; and if there are more strings than
+// a block has room for, the quieter ones of them do, too (loop_strings.hpp, "How many may be loud"). A quiet
+// string is looked at now and then, unless it sleeps or its damper rests on it, and becomes loud again above
+// four times these limits: a string can be driven by its neighbours, too.
 //
 // What a quiet string keeps. The loudest string covers its growl, but not its pitch (loud_string.hpp,
 // "Without a pass"). So a string without a pass leans on the bridge: it pulls it along itself by the mean S
@@ -89,6 +90,7 @@
 //   a string is quiet from 30 dB on, and keeps nothing  0.83 dB    53      100 %
 //   from 15 dB on, and keeps nothing                    1.63       13       33
 //   from 15 dB on, and keeps its mean                   0.62       13       38
+//   the same, and no more than there is room for        0.76        9       29
 //   every key one velocity step harder                  0.64
 //
 // The ledger. A pass is exact for the motion that it knows. But what it did not hear in time costs energy, or
@@ -124,8 +126,8 @@
 // there, and the work of that is in its ledger; the rod has nothing to do with it. But all of the key's
 // strings want to know where its end is, and all lean on its row. So a key's strings are one thread's.
 //
-// Not here: the pass (loud_string.hpp); in which list and by whom these functions are called, and the floor
-// that the loudest string sets (loop_strings.hpp); an exact step for renders (ADR-0009, 4).
+// Not here: the pass (loud_string.hpp); in which list and by whom these functions are called, and how loud a
+// string has to be to stay loud (loop_strings.hpp); an exact step for renders (ADR-0009, 4).
 
 #include <array>
 #include <cstddef>
