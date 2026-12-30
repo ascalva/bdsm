@@ -696,8 +696,11 @@ TEST_CASE("BDSM Piano: a value on a parameter's grid, a default and a missing va
         id == "hammer_speed_max_mps") {
       continue;
     }
-    INFO(std::string(id));  // missing from the state: exactly its default
-    CHECK(std::bit_cast<std::uint32_t>(loaded[i]) == std::bit_cast<std::uint32_t>(defaults[i]));
+    INFO(std::string(id));
+    // Missing from the state: exactly its default. Only the metal in the bass is off then, as it was in every
+    // project from before there was a switch for it: they are to sound as they did.
+    const float want = id == "metal" ? 0.0F : defaults[i];
+    CHECK(std::bit_cast<std::uint32_t>(loaded[i]) == std::bit_cast<std::uint32_t>(want));
   }
 
   // The defaults written out, as a new instance saves them.
