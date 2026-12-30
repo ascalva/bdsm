@@ -326,6 +326,10 @@ but for seven late buffers in its heaviest piece, and broke down on four beside 
 - **The concert grand** has its tables: 7,355 modes that ring, on 176 points, all limits held beside the exact step,
   every mode proved (c). It takes 17% more work. By the times of section 7 that comes to 6.5 to 8.5 µs in the median,
   some 11 at the longest in music and 18 with all 88 keys at once (e); with buffers of 256 those 88 would be late.
+  *(Timed 2026-12-30:)* in the plug-in, with four microphones and six threads, by turns with the other piano: a buffer
+  of 128 samples takes 31 to 35% of its time in the median and 45 to 56% at the longest, one of 256 takes 44 to 52% and
+  53 to 75%; with all 88 keys at once 96 and 91% at the longest. After the first twentieth of each run none was late.
+  BDSM Piano offers this piano since then.
 - Each of these two fits by estimate, in the heaviest bars only just; **both together probably do not.** The metal comes
   first. Time is looked for where no digit is lost. Three such places have been found: the case in pieces (section 9),
   the patterns of the points stored once and used both ways, and work that stays with the cores that have its tables at

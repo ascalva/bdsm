@@ -6,6 +6,7 @@
 
 #include "mic_files.hpp"
 
+#include <string_view>
 #include <utility>
 
 #include "bdsm/engine/grand_microphones.hpp"
@@ -13,15 +14,16 @@
 namespace bdsm::plugin::piano {
 
 /// Every file whose name ends as a board's does, with the air's file beside it; the first pair that says it
-/// was made for this soundboard. A pair for another one is no fault, and nobody hears of it unless there is
-/// no other.
+/// was made for this soundboard. A pair for another one is no fault: the other piano's lies there by right.
+/// That there are such is said if there is no better one; a file that cannot be read is named.
 std::string MicFiles::find(const juce::File& folder, std::span<const std::byte> live) {
   board_.reset(), air_.reset();
   if (!folder.isDirectory())
     return "no microphones to move, there is no folder " + folder.getFullPathName().toStdString();
   constexpr const char* kBoard = "-microphones.bdsmt";
   constexpr const char* kAir = "-microphones-open.bdsmt";
-  std::string why = "no microphones to move, no files in " + folder.getFullPathName().toStdString();
+  const std::string where = " in " + folder.getFullPathName().toStdString();
+  std::string why = "no microphones to move, no files" + where;
   juce::Array<juce::File> candidates =
       folder.findChildFiles(juce::File::findFiles, false, juce::String("*") + kBoard);
   candidates.sort();  // the same choice on every machine
@@ -40,8 +42,11 @@ std::string MicFiles::find(const juce::File& folder, std::span<const std::byte> 
       board_ = std::move(board), air_ = std::move(air);
       return {};
     }
-    why = "no microphones to move, " + of_board.getFullPathName().toStdString() +
-          " does not belong to this soundboard (" + wrong + ")";
+    const std::string_view what = wrong;
+    const juce::File& bad = what == "the air's file" ? of_air : of_board;
+    why = "no microphones to move, " + (what == "microphones.board" ? "only other soundboards' files" + where
+                                                                    : bad.getFullPathName().toStdString() +
+                                                                          " cannot be read (" + wrong + ")");
   }
   return why;
 }

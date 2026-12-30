@@ -192,6 +192,99 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### BDSM Piano has a second grand: 274 cm beside 211 (ADR-0021, section 9; ADR-0012, section 8) — PR #164
+
+A box at the top of the window, and the parameter `Piano` at the end of the host's list, choose which grand plays. The longer one has 243 strings instead of
+236, the longest sounding over 2.03 m instead of 1.51, a soundboard of its own, its own files for the microphones and its own drawing. Hammers, felts and the
+dampers' rule are the same for both. All of it had been computed before; what nobody knew was whether it can be played.
+
+**It can.** The plug-in as a host calls it, on a real-time thread in its device's workgroup: the full soundboard, four microphones, six threads, 48 kHz, a
+minute for each piece, the two pianos by turns on an M2 Pro with Ableton Live open beside them. Share of a buffer's time, each twice:
+
+| buffer | piece | piano | median | 999 of 1,000 | the longest | late |
+| --- | --- | --- | --- | --- | --- | --- |
+| 128 | dense (T19) | 211 | 25, 26 % | 34, 35 % | 39, 41 % | 0 of 42,750 |
+| | | 274 | 31, 32 | 40, 41 | 45, 46 | 0 of 42,750 |
+| 128 | twenty keys, the pedal halfway | 211 | 29, 31 | 45, 46 | 47, 48 | 0 of 42,750 |
+| | | 274 | 35, 35 | 51, 52 | 53, 56 | 0 of 42,750 |
+| 256 | dense | 211 | 35, 37 | 43, 45 | 44, 48 | 0 of 21,376 |
+| | | 274 | 44, 46 | 52, 54 | 53, 58 | 0 of 21,376 |
+| 256 | twenty keys, the pedal halfway | 211 | 43, 45 | 63, 65 | 65, 66 | 0 of 21,376 |
+| | | 274 | 51, 52 | 72, 72 | 74, 75 | 0 of 21,376 |
+
+The first twentieth of each run is left out. In it a chord in the very first buffer came late with either piano, as always; at most two buffers a run.
+All 88 keys at once, twice a second for half a minute: the longest buffer took 73 % (128) and 85 % (256) on the 211, 96 and 91 % on the 274, and none was late.
+That is the edge for the longer one: nothing else may want the fast cores then.
+
+**What goes with the piano**
+- *Its files,* found by what they say and not by their names, so both pianos' may lie in one folder: the small live board's table, the full board's for 44.1
+  and 48 kHz (21 MB each; the other's 16.5), and the microphones' two (1.8 GB; 1.0). Where the live board's is missing the window says "no soundboard of the
+  grand of 274 cm", and the first piano plays on. The simplified board needs no files, with either.
+- *The microphones' listed places,* each at its own case. A microphone at a listed place goes to the same one at the other piano; one that you have put
+  elsewhere stays where it is. A project keeps them as your hand left them.
+- *The window:* the drawing with its measures, by the same tool as the other's; the strings and partials of sheet 2; the tuning's curve, since these strings
+  ask for another stretch.
+
+**A change of the piano goes the way of a change of the soundboard:** the notes end, the other piano is built, and it is silent for one to three seconds. So a
+host cannot automate it.
+
+**Projects of builds 1 to 4 open on the 211 and sound as before, to the last bit.** Tried with the four builds themselves: each gave its state for every
+soundboard that it has, with knobs turned, and again with a microphone moved, another one off, the outputs changed and another tuning. Build 4 and the new
+plug-in then played the same four seconds on all ten outputs, the new one having stood on the other piano before. All seventeen came out alike.
+
+**The longer piano is louder, and once too loud.** Both have the same constant of level, so the difference is the pianos' own. Before the safety limiter, the
+output at 0 dB:
+
+| | 211: peak, mean | 274: peak, mean |
+| --- | --- | --- |
+| dense (T19) | -3.4, -25.7 dB | **+0.4**, -23.8 dB |
+| twenty keys at velocity 127, the pedal halfway | -0.7, -21.3 | **+0.2**, -20.7 |
+
+The limiter is a curve that every sample goes through; it begins to bend at -1 dB. The dense piece's highest peak comes out 0.56 dB lower, that of the twenty
+keys 0.39. Nothing has been changed for it. With the output 2 dB lower the longer piano has the shorter one's mean level in the dense piece.
+
+**The smaller live board wants the computer almost for itself.** Found with build 4 on the evening of 29 December, builds 3 and 4 by turns, a minute each,
+Ableton Live open beside them and at rest, its engine at 58 % of a core. The typical piece of T19 on that board at 256 samples: 957 to 1,338 of 11,250 buffers
+late in the four runs; the dense one 1 and 4, and 6 and 11 of 22,500 at 128. In build 3's night, with Live closed, none had been late. The full board, on six
+threads instead of seven, kept up on the same evening. So take *Full, live* for playing too. ADR-0012 has a note of it in section 8.
+
+**Tests.** On an M2 Pro all 136 cases of the plug-in passed, and 1,844 of the 1,850 others; six skip themselves (the tables of record, a debug build).
+pytest: 1,744 passed, 5 skipped. Eight faults planted in the new code were caught, each by a case.
+
+**To look at:** `artifacts/m3/second/window/`: `w-second.png` (the longer grand, blueprint), `w-second-near-paper.png` (ink on paper, the microphones close
+by), `w-second-strings-paper.png`, and `w-full.png` for the 211. Nobody has listened to the second piano in the plug-in yet; the next build for you will have
+it.
+
+### The strings along themselves: their times on six threads, and both grands of record (ADR-0009, ADR-0021) — PR #162
+
+Since PR #156 every string of the full piano can also hold its bridge in its own direction. This part lets that be timed on real-time threads and played on
+the tables of record. The piano itself is as it was, and the plug-in still plays without it.
+
+**What:** `bdsm_threads --parts full --along rods` plays the full piano that way; without a table the made-up board gets the third direction and 24 points
+more. Its microphones have the sizes of the Steinway B's files now, a little less than before, so older times are not quite comparable. `test_full_record`
+does the same wherever the table that it is given has that direction. `test_full_piano` has the test of `LoopRounds::few_along` that PR #155 could not have.
+
+**Times** in the night to 30 December, on an M2 Pro on which no other program took more than 13% of a core: six real-time threads, four microphones, buffers
+of 128 samples, the Steinway B's tables. Four runs of 3,000 buffers for each number, µs a sample of 20.83, median and longest; none of the 120,000 was late.
+
+| | without | with |
+| --- | --- | --- |
+| Ocean, the pedal always halfway | 6.9 and 8.5 | 8.3 and 10.2 |
+| a dense piece | 5.0 and 7.7 | 6.6 and 9.7 |
+| clusters | 5.6 and 8.3 | 7.3 and 9.6 |
+| a storm of blows in the bass | 5.3 and 6.5 | 6.7 and 7.8 |
+| twenty keys at 127, the pedal halfway | 6.3 and 10.1 | 7.9 and 12.1 |
+
+In the same night a program from another branch, which plays the same piano without them, had one disturbed run of the twenty keys: 17 of its 3,000 buffers
+came late, the longest took 17.6 ms of its 2.7. The cause is not known; its other runs were clean, and so were four repeats.
+
+**Both grands of record** at 48 and 44.1 kHz, with the strings along themselves: 0.0011 to 0.0029 nm are left two seconds after a push of twenty (limit 1),
+silence 4.4 to 5.0 s after the last key (limit 6.1), no block gains energy in ten seconds with the pedal trembling halfway, and it holds with 100 to 200 times
+the forces that the rule "struck" leaves out; all as without. One limit of the test is wider: what half a second under a steady force may seem to gain is
+5e-14 of what is held, not 1e-14, for it is the rounding of 700 blocks, and one table comes to 1.04e-14.
+
+**Tests:** on an M2 Pro 1,845 of 1,851 ctest cases passed, the other six skip themselves without the tables; pytest 1,743 passed, 5 skipped.
+
 ### The strings along themselves, live (ADR-0009, sections 2 and 6) — PR #156
 
 A string also holds its bridge along its own length, like a thin rod of steel that is fixed at its far end. Struck or not, it does so for every note of the

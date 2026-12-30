@@ -35,8 +35,9 @@ void paint_title(const Pen& pen, juce::Rectangle<float> in, const PianoLines& pi
 inline constexpr float kPartsWide = 330.0F, kPartsHigh = 108.0F;  ///< the parts list's size [px]
 /// The parts of a piano, with their materials and sizes, kPartsWide by kPartsHigh.
 void paint_parts(const Pen& pen, juce::Point<float> corner, const PianoDrawing& piano);
-/// The same parts' numbers beside the plan, in circles, each with a line to its part.
-void paint_part_numbers(const Pen& pen, const Axes& axes, const PianoLines& piano);
+/// The same parts' numbers beside the plan, in circles, each with a line to its part, and all of them above
+/// `floor`.
+void paint_part_numbers(const Pen& pen, const Axes& axes, const PianoLines& piano, float floor);
 
 /// What the lines mean, and half a meter to the scale, in one row.
 void paint_key(const Pen& pen, juce::Rectangle<float> in, const Axes& axes);

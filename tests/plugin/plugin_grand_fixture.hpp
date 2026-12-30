@@ -1,16 +1,17 @@
 #pragma once
 // -- Tests / The plug-in over the whole piano: what its test files share ------------------------------------
 // OBJECT:    an instance of the processor over GrandPiano (make_grand), a performance as a host gives it
-//            (midi_of, played), the same from the engine alone (alone, alone_heard), and a computed board
-//            that is made up: the live one's table as bytes and in a file (made_board, BoardFile), the full
-//            one's and the microphones' files (made_full_board, made_mics), and a folder to put them in
-//            (Folder).
+//            (midi_of, played), the same from the engine alone (alone, alone_heard), and for each piano a
+//            computed board that is made up: the live one's table as bytes and in a file (made_board,
+//            BoardFile), the full one's and the microphones' files (made_full_board, made_mics), and a
+//            folder to put them in (Folder).
 // INVARIANT: the engine alone knows nothing of JUCE, of threads or of files; the numbers are the same in
 //            every run; no user's settings are read.
 // ENFORCED:  by construction.
-// SEE:       test_plugin_grand.cpp, test_plugin_boards.cpp, test_plugin_mics.cpp and test_plugin_tuning.cpp
-//            (the users); made_live_board.hpp and grand_full_fixture.hpp (the boards); mic_bytes_fixture.hpp
-//            (the microphones' files); plugin_test_util.hpp (what all of the plug-in's tests share).
+// SEE:       test_plugin_grand.cpp, test_plugin_boards.cpp, test_plugin_second.cpp, test_plugin_mics.cpp and
+//            test_plugin_tuning.cpp (the users); made_live_board.hpp and grand_full_fixture.hpp (the boards);
+//            mic_bytes_fixture.hpp (the microphones' files); plugin_test_util.hpp (what all of the plug-in's
+//            tests share).
 
 #include <algorithm>
 #include <array>
@@ -30,6 +31,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_tuning.hpp"
 #include "bdsm/config.hpp"
@@ -107,24 +109,27 @@ inline juce::MidiBuffer midi_of(int b) {
   return m;
 }
 
-/// The table of a made-up live board with a place for every string of the default piano. It is no soundboard
-/// that anybody would play, but every number of it is heard.
-inline const std::vector<std::byte>& made_board() {
-  static const std::vector<std::byte> file = [] {
-    const PianoSpec spec = bdsm::default_piano_spec(kRate);
-    bdsmtest::MadeLive::Size size;
-    size.note.clear(), size.unison.clear();
-    for (int k = 0; k < PianoSpec::kKeys; ++k)
-      for (int i = 0; i < spec.keys[k].key.unison; ++i) {
-        size.note.push_back(static_cast<std::uint8_t>(PianoSpec::kLowestNote + k));
-        size.unison.push_back(static_cast<std::uint8_t>(i));
-      }
-    return bdsmtest::MadeLive(5, size).table().file();
-  }();
+/// The table of a made-up live board with a place for every string of this piano; each piano has another one,
+/// made when it is first asked for. It is no soundboard that anybody would play, but every number of it is
+/// heard.
+inline const std::vector<std::byte>& made_board(PianoModel model = PianoModel::grand_211) {
+  static std::array<std::vector<std::byte>, bdsm::kPianoModels> files;
+  std::vector<std::byte>& file = files[static_cast<std::size_t>(model)];
+  if (!file.empty()) return file;
+  const PianoSpec spec = bdsm::default_piano_spec(kRate, model);
+  bdsmtest::MadeLive::Size size;
+  size.note.clear(), size.unison.clear();
+  for (int k = 0; k < PianoSpec::kKeys; ++k)
+    for (int i = 0; i < spec.keys[k].key.unison; ++i) {
+      size.note.push_back(static_cast<std::uint8_t>(PianoSpec::kLowestNote + k));
+      size.unison.push_back(static_cast<std::uint8_t>(i));
+    }
+  if (model != PianoModel::grand_211) size.top_hz *= 0.97;  // by its modes a soundboard is known
+  file = bdsmtest::MadeLive(5U + static_cast<unsigned>(model), size).table().file();
   return file;
 }
 
-/// It in a file, removed at the end.
+/// The first piano's in a file, removed at the end.
 class BoardFile {
  public:
   BoardFile() { write(made_board()); }
@@ -143,18 +148,22 @@ class BoardFile {
   const juce::File file_ = juce::File::createTempFile("bdsmt");
 };
 
-/// The table in blocks of the full soundboard of which that live one is a part, for this sample rate; or, if
-/// not `ours`, of another soundboard.
-inline std::vector<std::byte> made_full_board(double rate_hz = kRate, bool ours = true) {
+/// The table in blocks of the full soundboard of which this piano's live one is a part, for this sample rate;
+/// or, if not `ours`, of another soundboard.
+inline std::vector<std::byte> made_full_board(double rate_hz = kRate, bool ours = true,
+                                              PianoModel model = PianoModel::grand_211) {
   std::vector<int> keys(static_cast<std::size_t>(PianoSpec::kKeys));
   std::iota(keys.begin(), keys.end(), PianoSpec::kLowestNote);
-  std::vector<std::byte> file = bdsmtest::grand_full::full_board_for(keys, rate_hz);
-  return ours ? bdsmtest::grand_full::of_one_board(std::move(file), made_board()) : file;
+  const std::uint64_t seed = 5U + static_cast<unsigned>(model);
+  std::vector<std::byte> file = bdsmtest::grand_full::full_board_for(keys, rate_hz, seed, model);
+  return ours ? bdsmtest::grand_full::of_one_board(std::move(file), made_board(model)) : file;
 }
-/// The movable microphones' files for it.
-inline const bdsmtest::MicBytes& made_mics() {
-  static const bdsmtest::MicBytes made(made_board());
-  return made;
+/// The movable microphones' files for this piano's board, made when they are first asked for.
+inline const bdsmtest::MicBytes& made_mics(PianoModel model = PianoModel::grand_211) {
+  static std::array<std::unique_ptr<const bdsmtest::MicBytes>, bdsm::kPianoModels> made;
+  std::unique_ptr<const bdsmtest::MicBytes>& pair = made[static_cast<std::size_t>(model)];
+  if (pair == nullptr) pair = std::make_unique<const bdsmtest::MicBytes>(made_board(model));
+  return *pair;
 }
 
 /// A folder of a test's own, gone at the end.
@@ -210,9 +219,9 @@ inline std::vector<float> played(EngineProcessor& p) {
   return out;
 }
 
-/// The same from the engine alone, at `rate`, with these values of its parameters from the start, on the live
-/// board whose table is in `board`, or on the simplified one if that is empty, and in this tuning, or in that
-/// of its strings' tables for null.
+/// The same from the engine alone, at `rate`, with these values of its parameters from the start (the
+/// parameter `piano` says which one it is), on the live board whose table is in `board`, or on the simplified
+/// one if that is empty, and in this tuning, or in that of its strings' tables for null.
 inline std::vector<float> alone(double rate, const std::vector<std::pair<int, float>>& values,
                                 std::span<const std::byte> board = {},
                                 const bdsm::PianoTuning* tuning = nullptr) {
@@ -221,6 +230,7 @@ inline std::vector<float> alone(double rate, const std::vector<std::pair<int, fl
   engine.use_tuning(tuning);
   for (const auto& [index, value] : values) REQUIRE(engine.set_param(index, value));
   engine.use_dampers(engine.param(engine::piano::param::damper_strength_scale));  // as the plug-in does
+  engine.use_piano(static_cast<PianoModel>(std::lround(engine.param(engine::piano::param::piano))));
   REQUIRE(engine.prepare(rate, kBlock) == bdsm::Status::ok);
   std::vector<float> out;
   std::array<float, kBlock> l{};
@@ -235,18 +245,20 @@ inline std::vector<float> alone(double rate, const std::vector<std::pair<int, fl
   return out;
 }
 
-/// The performance from the engine alone at `rate`, heard by these microphones, on the made-up live board, or
-/// on the full one whose table is in `full`: the main output's two channels in each block, then those of the
-/// microphones' own outputs `further`, 0 the first. In this tuning, or in that of its strings' tables for
-/// null.
+/// The performance on this piano from the engine alone at `rate`, heard by these microphones, on its made-up
+/// live board, or on the full one whose table is in `full`: the main output's two channels in each block,
+/// then those of the microphones' own outputs `further`, 0 the first. In this tuning, or in that of its
+/// strings' tables for null.
 inline std::vector<float> alone_heard(const engine::MicRig& rig,
                                       std::initializer_list<std::size_t> further = {},
                                       std::span<const std::byte> full = {}, double rate = kRate,
-                                      const bdsm::PianoTuning* tuning = nullptr) {
+                                      const bdsm::PianoTuning* tuning = nullptr,
+                                      PianoModel model = PianoModel::grand_211) {
   GrandPiano engine;
-  engine.use_live_board(made_board());
+  engine.use_piano(model);
+  engine.use_live_board(made_board(model));
   engine.use_full_board(full);
-  engine.use_microphones(made_mics().board, made_mics().air);
+  engine.use_microphones(made_mics(model).board, made_mics(model).air);
   engine.use_tuning(tuning);
   engine.set_mic_rig(rig);
   REQUIRE(engine.set_param(engine::piano::param::output_gain_db, kQuietDb));

@@ -25,9 +25,10 @@
 //      +---------------+--------------+
 //
 // So a microphone is on one upright line in the two views on the left, and on one level line in the two at
-// the top. How much room each view gets depends on the scale. Near, the piano fills it. Farther away most of
-// what is gained goes to y, on the audience's side, since that is where microphones stand that are not at the
-// piano; then all sides gain.
+// the top. How much room each view gets depends on the piano and on the scale. Near, the piano fills it, with
+// the same margins in meters around a small one and a large one, so a concert grand is drawn to a smaller
+// scale. Farther away most of what is gained goes to y, on the audience's side, since that is where
+// microphones stand that are not at the piano; then all sides gain.
 //
 // The case. The sound of the files belongs to a board with walls right around it, 0.12 m under it to 0.20 m
 // over it, a lid of the board's own form, hinged at the top of the bass wall and 35 degrees open, and a floor
@@ -71,8 +72,9 @@ class Axes {
  public:
   static constexpr float kFarthest = 2.0F;  ///< the smallest scale, in octaves below the nearest one
 
-  /// In `all`, `far` octaves from the scale at which the piano fills the views.
-  Axes(juce::Rectangle<float> all, float far) noexcept;
+  /// In `all`, `far` octaves from the scale at which a piano fills the views whose case has these ends and
+  /// these sides [m] (PianoLines::along() and across()).
+  Axes(juce::Rectangle<float> all, float far, juce::Range<double> along, juce::Range<double> across) noexcept;
 
   /// Pixels to a meter.
   [[nodiscard]] float scale() const noexcept { return scale_; }
@@ -132,6 +134,9 @@ class PianoLines {
   void paint_plan(const Pen& pen, const Axes& axes, double cut) const;
   /// Cut across.
   void paint_section(const Pen& pen, const Axes& axes, double cut) const;
+  /// The lid's edge when it is shut: the board's line round the tail. In front, where its flap has the
+  /// hinges, it goes straight from one side to the other, whatever steps the board's edge has under it.
+  [[nodiscard]] std::span<const juce::Point<double>> lid() const noexcept;
 
   engine::PianoPlan plan_;                 ///< the constructor's
   const PianoDrawing* drawing_ = nullptr;  ///< the board's

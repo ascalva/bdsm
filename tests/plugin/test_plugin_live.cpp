@@ -27,6 +27,9 @@
 //                         built in or finds by BDSM_PIANO_LIVE_BOARD; 2: the full one, live, whose table it
 //                         finds in the folder BDSM_PIANO_BOARD_FILES, and which has to have the microphones'
 //                         files, in BDSM_PIANO_MIC_FILES). The first line says which one it plays
+//   BDSM_LIVE_PIANO       the project's (0: the grand of 211 cm; 1: the one of 274 cm, whose live table too
+//   is
+//                         found in the folder BDSM_PIANO_BOARD_FILES)
 //   BDSM_LIVE_HOST        what the audio thread is to macOS, whose scheduler this decides much for: "vst3",
 //                         the usual one (in its audio device's workgroup, as every host's is, and the plug-in
 //                         is not told: it has no way to be), "au" (and it is told), "none" (a real-time
@@ -308,6 +311,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   const double seconds = std::atof(setting("BDSM_LIVE_S", "20").c_str());
   const std::string threads = setting("BDSM_LIVE_THREADS", "auto");
   const double soundboard = std::atof(setting("BDSM_LIVE_SOUNDBOARD", "0").c_str());
+  const double piano = std::atof(setting("BDSM_LIVE_PIANO", "0").c_str());
   const int beside = std::atoi(setting("BDSM_LIVE_BESIDE", "0").c_str());
   const double beside_share = std::atof(setting("BDSM_LIVE_BESIDE_SHARE", "0.5").c_str());
   const std::vector<bdsmbench::TimedMessage> music = bdsmbench::read_midi_file(file, kRate);
@@ -320,6 +324,7 @@ TEST_CASE("BDSM Piano plays live", "[.live]") {
   const std::unique_ptr<EngineProcessor> proc = make_piano();
   proc->set_settings_file(settings.file());
   set_plain(param(*proc, "soundboard"), static_cast<float>(soundboard));
+  set_plain(param(*proc, "piano"), static_cast<float>(piano));
   Cores caller, first, ahead;  // the audio thread, and the workers of the two groups
   if (std::getenv("BDSM_LIVE_CORES") != nullptr) {
     auto& pool = dynamic_cast<bdsm::plugin::piano::PianoProcessor&>(*proc).pool();

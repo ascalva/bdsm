@@ -72,6 +72,8 @@ struct PianoDrawing {
 
 /// The grand of 2.11 m (drawing_grand_211.cpp).
 extern const PianoDrawing kGrand211Drawing;
+/// And the concert grand of 2.74 m (drawing_grand_274.cpp).
+extern const PianoDrawing kGrand274Drawing;
 
 /// The drawing of the board with this outline, whose corners stand one after the other [m]; null if none of
 /// those that are built in belongs to it. The message thread.

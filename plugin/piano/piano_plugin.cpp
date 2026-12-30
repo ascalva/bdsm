@@ -1,6 +1,6 @@
 // -- Plugin / BDSM Piano: what it says of itself, and where JUCE begins -------------------------------------
-// OBJECT:    piano_plugin.hpp's functions: what the plug-in is, which soundboard its piano stands on, how its
-//            strings are tuned, the microphones that hear it, and how long it stays awake.
+// OBJECT:    piano_plugin.hpp's functions: what the plug-in is, which piano plays and which soundboard it
+//            stands on, how its strings are tuned, the microphones that hear it, and how long it stays awake.
 // INVARIANT: piano_plugin.hpp's; the engine is never left with a table or a file that is no longer there.
 // ENFORCED:  test: as piano_plugin.hpp says.
 // SEE:       engine_processor.hpp (PluginInfo; Processor); thread_settings.hpp (the environment's variables).
@@ -47,35 +47,62 @@ const PluginInfo& info() noexcept {
   return kInfo;
 }
 
-/// The dampers and the felt that the piano is built for, its strings, and what it is to stand on.
+/// The dampers and the felt that the piano is built for, which one it is, its strings, and what it is to
+/// stand on.
 std::string GrandProcessor::choose_plan() {
   dampers_ = value_of("damper_strength_scale"), felt_ = value_of("una_corda_felt_scale");
   concrete_engine().use_dampers(dampers_);
   concrete_engine().use_una_corda(felt_);
+  choose_piano();
   const std::string tuning = choose_tuning(), board = choose_board();
   return tuning + (tuning.empty() || board.empty() ? "" : "; ") + board;
 }
 
 // ===========================================================================================================
-// The soundboard, and the microphones' files
+// The piano, its soundboard, and the microphones' files
 // ===========================================================================================================
+
+/// By the parameter and the sample rate.
+engine::piano::Soundboard GrandProcessor::wanted_board() {
+  using engine::piano::Soundboard;
+  if (rate_hz() > kLiveRateHz && !isNonRealtime()) return Soundboard::simplified;
+  return static_cast<Soundboard>(juce::roundToInt(value_of("soundboard")));
+}
+
+/// The concert grand's table is asked for first, since without it that piano cannot be had: the other one's
+/// files stay until it is there.
+void GrandProcessor::choose_piano() {
+  const auto wanted = static_cast<PianoModel>(juce::roundToInt(value_of("piano")));
+  PianoModel plays = wanted;
+  BoardBytes its;  // the concert grand's table, if it is not here yet
+  no_piano_.clear();
+  const bool here = model() == wanted && !board_.live().empty();
+  if (wanted == PianoModel::grand_274 && wanted_board() != engine::piano::Soundboard::simplified && !here) {
+    no_piano_ = its.find_live(folder_of(kBoardFolder, "_BOARD_FILES", board_folder_), wanted);
+    if (!no_piano_.empty()) plays = PianoModel::grand_211;
+  }
+  if (plays != model()) use_no_files();
+  model_ = plays;
+  concrete_engine().use_piano(plays);
+  if (its.live().empty()) return;
+  board_ = std::move(its);
+  concrete_engine().use_live_board(board_.live());
+}
 
 /// What the piano is to stand on, from the parameter, and who hears it. The live board's table comes first,
 /// since the piano has its pitch from it on the full one too; then the microphones' files, without which
 /// nobody hears that one; then its own.
 std::string GrandProcessor::choose_board() {
-  using bdsm::engine::piano::Soundboard;
-  bdsm::engine::GrandPiano& piano = concrete_engine();
-  const auto wanted = static_cast<Soundboard>(juce::roundToInt(value_of("soundboard")));
+  using engine::piano::Soundboard;
+  engine::GrandPiano& piano = concrete_engine();
+  const Soundboard wanted = wanted_board();
   if (wanted == Soundboard::simplified) {
     use_no_files();
+    if (static_cast<Soundboard>(juce::roundToInt(value_of("soundboard"))) != wanted)
+      return news(plays("the simplified soundboard: above 48 kHz the others are for renders only"));
     (void)plays("the simplified soundboard");
     told_board_.clear();  // what is asked for needs no word, and what comes after it is news
     return {};
-  }
-  if (rate_hz() > kLiveRateHz && !isNonRealtime()) {
-    use_no_files();
-    return news(plays("the simplified soundboard: above 48 kHz the others are for renders only"));
   }
   if (board_.live().empty()) {
     if (std::string why = read_board(); !why.empty()) return news(plays(std::move(why)));
@@ -113,6 +140,9 @@ void GrandProcessor::use_no_files() {
 
 /// Kept for the window.
 std::string GrandProcessor::plays(std::string line) {
+  if (model() != PianoModel::grand_211 || !no_piano_.empty())
+    line = std::string(kGrandNames[static_cast<std::size_t>(model())]) + ", " + line;
+  if (!no_piano_.empty()) line += "; " + no_piano_;
   const std::lock_guard<std::mutex> lock(mics_mutex_);
   plays_ = std::move(line);
   return plays_;
@@ -236,7 +266,7 @@ std::string GrandProcessor::choose_tuning() {
   maker_.forget();
   loaded_ = false;
   if (rate_hz() > 0.0) look_at_hz_ = rate_hz();
-  tuned_ = tuned_as(tuning_, rate_hz()), put_by_.reset();
+  tuned_ = tuned_as(tuning_, rate_hz(), model()), put_by_.reset();
   concrete_engine().use_tuning(for_engine(tuned_));
   if (std::exchange(told_, tuned_.fault) == tuned_.fault || tuned_.fault.empty()) return {};
   return not_had("the", tuned_.fault);
@@ -259,11 +289,15 @@ std::string GrandProcessor::put_tuning_by() {
   return line;
 }
 
-/// Looked at first, which takes a millisecond, and for nobody to wait for.
+/// Looked at first, which takes a millisecond, and for nobody to wait for; and once more if a prepare has
+/// brought the other piano meanwhile.
 std::string GrandProcessor::set_tuning(const TuningSetup& setup) {
-  Tuned tuned = tuned_as(setup, look_at_hz_);
+  const PianoModel strings = model();
+  Tuned tuned = tuned_as(setup, look_at_hz_, strings);
   if (!tuned.fault.empty()) return tuned.fault;
   const std::lock_guard<std::mutex> lock(tuning_mutex_);
+  if (strings != model()) tuned = tuned_as(setup, look_at_hz_, model());
+  if (!tuned.fault.empty()) return tuned.fault;
   if (setup == tuning_ && !maker_.failed()) return {};  // after a failure the same wish means: once more
   tuning_ = setup, tuned_ = std::move(tuned), loaded_ = false;
   maker_.make(for_engine(tuned_));
@@ -368,7 +402,7 @@ void GrandProcessor::give_mics() {
   engine::MicRig rig;
   {
     const std::lock_guard<std::mutex> lock(mics_mutex_);
-    rig = mics_.rig, mics_wait_ = false;
+    rig = mics_.at(model()).rig, mics_wait_ = false;
   }
   concrete_engine().set_mic_rig(rig);
   helpers_.wake();
@@ -418,6 +452,7 @@ std::optional<BoardShape> GrandProcessor::shape() {
   std::optional<BoardShape> is;
   (void)between_prepares([&] {
     is.emplace();
+    is->plan = engine::plan_of(model());
     const bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones();
     if (there == nullptr) return;
     is->plan = there->plan();
@@ -432,15 +467,19 @@ std::optional<BoardShape> GrandProcessor::shape() {
 /// JUCE owns it.
 juce::AudioProcessorEditor* GrandProcessor::createEditor() { return new PianoEditor(*this); }
 
-/// A copy.
+/// A copy, for that piano.
 MicSetup GrandProcessor::mics() const {
   const std::lock_guard<std::mutex> lock(mics_mutex_);
-  return mics_;
+  return mics_.at(model());
 }
 
-/// Always all of it (mic_setup.hpp, tuning_setup.hpp).
+/// Always all of it (mic_setup.hpp, tuning_setup.hpp), and the microphones as a hand has left them, whichever
+/// piano plays.
 void GrandProcessor::add_to_state(juce::DynamicObject& state) const {
-  state.setProperty("microphones", to_state(mics()));
+  {
+    const std::lock_guard<std::mutex> lock(mics_mutex_);
+    state.setProperty("microphones", to_state(mics_));
+  }
   state.setProperty("tuning", to_state(tuning()));
   const juce::DynamicObject::Ptr window = new juce::DynamicObject();
   window->setProperty("look", kStyleNames[static_cast<std::size_t>(style())]);
@@ -454,7 +493,7 @@ void GrandProcessor::take_from_state(const juce::DynamicObject& state) {
   set_mics(from_state(state.getProperty("microphones")));
   {
     const TuningSetup setup = tuning_from_state(state.getProperty("tuning"));
-    Tuned tuned = tuned_as(setup, look_at_hz_);
+    Tuned tuned = tuned_as(setup, look_at_hz_, model());
     const std::lock_guard<std::mutex> lock(tuning_mutex_);
     tuning_ = setup, tuned_ = std::move(tuned), loaded_ = true;
     maker_.forget();
