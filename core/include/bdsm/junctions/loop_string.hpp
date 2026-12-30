@@ -270,6 +270,11 @@ class LoopString {
   [[nodiscard]] double energy_at_most() const noexcept BDSM_NONBLOCKING;
   /// Its motion by its free partials, whatever its form: into state [pair_state_size(partials())].
   void free_state(double* state) const noexcept BDSM_NONBLOCKING;
+  /// Between take() and turn(): that motion itself, for whoever has something to change in it; nullptr if it
+  /// sleeps or goes by its own partials.
+  [[nodiscard]] double* free_motion() noexcept BDSM_NONBLOCKING {
+    return asleep_ || form_ == Form::own ? nullptr : state_.data();
+  }
   /// Puts it into motion: `state` by its free partials, its ends at `place` [m] with `speed` [m/s]. It is
   /// awake then, under the strength it had, and has to pull anew.
   void set_state(const double* state, const std::array<double, kPairDirections>& place,

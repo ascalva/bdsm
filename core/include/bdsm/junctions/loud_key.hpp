@@ -3,17 +3,19 @@
 // OBJECT:    one key whose strings may swing so far that they are stretched (loud_string.hpp), in the words
 //            of the loop's contract (loop_contract.hpp): which of its strings are loud, what each of them has
 //            to know of the bridge before it goes through a block, what the stretch adds to the pulls r and
-//            dr, how it comes into the strings' motions, and the books that keep it from bringing energy.
+//            dr, how it comes into the strings' motions, and the books that keep it from bringing energy. Of
+//            the strings that are not loud, how they lean on the bridge and glide in pitch.
 // INVARIANT: no block leaves the key more energy than it had, the bridge has done work on it and blows have
 //            brought: strings, their stretch, their motion along themselves, the hammer and its felts
 //            together, to rounding. What a string cannot pay at once it owes and pays in the next blocks. A
-//            string that is not loud plays as if this file were not there, bit for bit. The same bits on
-//            every thread. No function on the audio path allocates, locks or calls the system
+//            string that hardly swings (kStill) plays as if this file were not there, bit for bit. The same
+//            bits on every thread. No function on the audio path allocates, locks or calls the system
 //            (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_loud_key.cpp (strings alone and together on a small board: the moves that a pass
 //            reckoned with against those that the bridge made; a hammer, and where in a block it strikes; the
-//            books, block by block, and their law; quick hard blows at the top; who is loud; refusals);
-//            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+//            books, block by block, and their law; quick hard blows at the top; who is loud, and how the
+//            others lean and glide; refusals); static: BDSM_NONBLOCKING, by -Werror=function-effects in the
+//            tests wherever the compiler has it.
 // SEE:       loud_string.hpp (one string's stretch: read its overview first); loop_string.hpp, loop_key.hpp
 //            (the same strings without it, calm and struck); loop_strings.hpp (in which lists the parts of a
 //            key are done); ADR-0009 (4: what of all this is heard).
@@ -71,6 +73,24 @@
 // and then, unless it sleeps or its damper rests on it, and becomes loud again above four times these limits:
 // a string can be driven by its neighbours, too.
 //
+// What a quiet string keeps. The loudest string covers its growl, but not its pitch (loud_string.hpp,
+// "Without a pass"). So a string without a pass leans on the bridge: it pulls it along itself by the mean S
+// of its stretch, steadily, which is simply more pull in the r of its rod's row. And at every block's end its
+// partials get ahead by what S has done to them (glide()). S is worked out anew when the string is looked at,
+// one block in eight. If its damper rests on it, it lets go, by a third a block; and an S below kStill T0 is
+// none. For a string of C2 all that takes 0.25 us a block, a fiftieth of its pass (BM_Glide, BM_LoudKeys).
+//
+// This is what lets kShare be so large. A dense piece in the pedal, on a grand of 2.11 m, against the same
+// piece with a pass for every string that has a stretch: how far the levels in thirds of an octave from
+// 125 Hz to 8 kHz are off in windows of a quarter of a second, in roots of the mean squares; how many strings
+// are loud in the mean; and what the metal takes of a block's work:
+//
+//                                                       off by     loud    work
+//   a string is quiet from 30 dB on, and keeps nothing  0.83 dB    53      100 %
+//   from 15 dB on, and keeps nothing                    1.63       13       33
+//   from 15 dB on, and keeps its mean                   0.62       13       38
+//   every key one velocity step harder                  0.64
+//
 // The ledger. A pass is exact for the motion that it knows. But what it did not hear in time costs energy, or
 // brings some, a little in every block, and nobody could promise that this does not add up. So every loud
 // string has a ledger. When a block is over it may hold what it was allowed when the block began and what the
@@ -84,7 +104,13 @@
 // has taken that, or the pass has lost it, and it may not have it back. While a hammer is near there is one
 // ledger for the key: the strings, their stretches, the hammer and the felts, and what the throws have
 // brought and a caught hammer has taken with it. A string that becomes loud pays at the end of its first
-// block for what its stretch holds, for that was not counted before; and one that falls quiet gives it up.
+// block for what its stretch holds beyond its mean, for that was not counted before; and one that falls quiet
+// gives it up.
+//
+// A string without a pass needs no ledger. A steady pull S with the end at w holds S (S L / (2 C) + w), and
+// while S stays as it is, what the bridge does on that end is just the change of this; and a turn of the
+// partials takes nothing. Only when S is worked out anew can there be more than before. Then the partials pay
+// at once, and if they cannot, the old S stays.
 //
 // A string whose kicks wait for the felt has a stretch that comes and goes and costs it nothing. But when the
 // kicks go on it can turn into motion, and by then it has to be paid for. So in the books stands what the
@@ -95,13 +121,15 @@
 // (resonators/string_along.hpp), and the uneven part of its stretch drives that rod's partials. There the
 // pass has the whole stretch, and the rod is in the string's ledger. Above, the strings of a key share one
 // rod, and their stretches are even: they only pull on the bridge, at the rod's row. A string pulls by C p_0
-// there, and the work of that is in its ledger; the rod has nothing to do with it.
+// there, and the work of that is in its ledger; the rod has nothing to do with it. But all of the key's
+// strings want to know where its end is, and all lean on its row. So a key's strings are one thread's.
 //
 // Not here: the pass (loud_string.hpp); in which list and by whom these functions are called, and the floor
 // that the loudest string sets (loop_strings.hpp); an exact step for renders (ADR-0009, 4).
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 #include "bdsm/config.hpp"
@@ -121,24 +149,30 @@ namespace bdsm {
 /// must not move; set_local if there is a board. Then, block after block, either for a calm key
 ///
 ///   pass       in the strings' first list, if a string is loud
-///   finish     when the block is over, for each string that passed(); look for each other one now and then
+///   finish     when the block is over and a rod that the strings share has taken it, for each string that
+///              passed(); for each other one that is awake glide, and look now and then
+///   lean       for each string, when the rods have said what they will pull in the next block
 ///
 /// or for a struck one go_in before LoopKey's, then ask or ask_ahead, and take in the place of LoopKey's.
 ///
 /// Its rows are counted string by string, up and across of each, and behind them the rows along: one for each
 /// string if every string is a rod of its own, else a single one. It owns no memory: its arrays are views of
-/// the arena. One thread at a time, but finish() and look() for different strings from different threads.
+/// the arena. One thread at a time, any one.
 class LoudKey {
  public:
   /// A string falls quiet when its stretch adds less than half this share of its tension to the pull inside
   /// it,
   static constexpr double kQuiet = 1e-4;
-  /// or when the square of what it adds is less than this share of the loudest string's: 30 dB.
-  static constexpr double kShare = 1e-3;
+  /// or when the square of what it adds is less than this share of the loudest string's: 15 dB.
+  static constexpr double kShare = 0.0316;
   /// It becomes loud above so many times these limits.
   static constexpr double kLouder = 4.0;
   /// What is left after a block of the most that the stretch has added of late.
   static constexpr double kFades = 0.97;
+  /// A quiet string leans on the bridge while the mean of its stretch is at least this share of its tension.
+  static constexpr double kStill = 1e-6;
+  /// So much of it is left after a block in which its damper has rested on it.
+  static constexpr double kLetsGo = 0.7;
 
   /// The strings of the key without their stretch.
   struct Strings {
@@ -198,15 +232,22 @@ class LoudKey {
   /// whether it stays loud. floor: LoudString::level() below which nobody stays so. The string, and its own
   /// rod, have to turn() and pull() anew.
   void finish(int i, const double* d, const double* e, double floor) noexcept BDSM_NONBLOCKING;
-  /// Between two blocks: whether string i, which is awake and not loud, has become so.
+  /// The block is over for string i, which has not passed(), is awake and goes by its free partials, `state`
+  /// (LoopString::free_motion()): these get ahead by what it has leaned with. anew: what it leans with from
+  /// now on is to be worked out. rests: its damper rests on it.
+  void glide(int i, bool anew, bool rests, double* state) noexcept BDSM_NONBLOCKING;
+  /// Between two blocks: whether such a string has become loud.
   void look(int i, double floor) noexcept BDSM_NONBLOCKING;
+  /// What string i leans with in the coming block, if it goes without a pass, is added to r.
+  void lean(int i, double* r) const noexcept BDSM_NONBLOCKING;
 
   // ---------------------------------------------------------------------------------------------------------
   // The audio path: a struck key
   // ---------------------------------------------------------------------------------------------------------
 
-  /// Before LoopKey::go_in(): the strings' ledgers become the key's.
-  void go_in() noexcept BDSM_NONBLOCKING;
+  /// Before LoopKey::go_in(): the strings' ledgers become the key's, and what they lean with is taken out of
+  /// r again, for all of them go through passes now.
+  void go_in(double* r) noexcept BDSM_NONBLOCKING;
   /// LoopKey::ask(), and then the passes: their pulls are added to dr, and the lines of the rows along are
   /// written.
   void ask(LoopDampers loop, std::span<const LoopKey::Throw> throws, const double* d, const double* r,
@@ -224,8 +265,9 @@ class LoudKey {
 
   /// All strings are quiet, and there is nothing in the books.
   void clear() noexcept BDSM_NONBLOCKING;
-  /// String i has got another motion from outside, and nothing that was known of its stretch holds.
-  void forget(int i) noexcept BDSM_NONBLOCKING;
+  /// String i has got another motion from outside, and nothing that was known of its stretch holds. What it
+  /// leans with is taken out of r again.
+  void forget(int i, double* r) noexcept BDSM_NONBLOCKING;
 
   // ---------------------------------------------------------------------------------------------------------
   // Queries
@@ -239,13 +281,18 @@ class LoudKey {
   [[nodiscard]] bool own_rods() const noexcept BDSM_NONBLOCKING { return own_; }
   /// How loud string i has been of late [N^2]; 0: it is quiet.
   [[nodiscard]] double level(int i) const noexcept BDSM_NONBLOCKING { return one_[at(i)].level; }
+  /// What it leans on the bridge with if it is quiet [N], else 0.
+  [[nodiscard]] double leans(int i) const noexcept BDSM_NONBLOCKING {
+    return one_[at(i)].way == Way::mean ? one_[at(i)].mean : 0.0;
+  }
   /// What the stretch of string i has pulled in the block under way in direction `axis` [N], 32 numbers.
   [[nodiscard]] const double* pulls(int i, int axis) const noexcept BDSM_NONBLOCKING {
     return one_[at(i)].pulls[at(axis)].data();
   }
-  /// Between two blocks: what the ledgers have for the stretches of the strings [J].
+  /// Between two blocks: what the ledgers have for the stretches of the strings, and what the means of the
+  /// quiet ones hold [J].
   [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING;
-  /// What the ledgers have taken from the strings since clear() [J], and
+  /// What the strings have paid for their stretches since clear() [J], and
   [[nodiscard]] double paid() const noexcept;
   /// how the stretch of string i is reckoned, to look at.
   [[nodiscard]] const LoudString& string(int i) const noexcept { return one_[at(i)].string; }
@@ -283,6 +330,14 @@ class LoudKey {
   using State = std::array<double, static_cast<std::size_t>(pair_state_size(LoopString::kMostPartials))>;
   using AlongState = std::array<double, static_cast<std::size_t>(pair_state_size(kMostAlong))>;
 
+  /// How a string goes through the coming block (the overview, "What a quiet string keeps").
+  enum class Way : std::uint8_t {
+    mean,   ///< without a pass, by the mean of its stretch;
+    comes,  ///< by a pass in which the stretch takes over from the mean,
+    loud,   ///< by a whole one,
+    goes    ///< or by one in which it hands over to the mean
+  };
+
   /// What is known of a string's stretch. On cache lines of its own: its neighbour may be another thread's.
   struct alignas(rt::kSharingGranule) One {
     LoudString string;                     ///< its tables, and what its last pass has found
@@ -292,12 +347,13 @@ class LoudKey {
     std::array<double, kD> share{};        ///< its part in how its felt closes (LoopHammerSource)
     double quiet = 0.0;                    ///< the level below which it falls quiet [N^2]
     double level = 0.0;                    ///< level()
-    double have = 0.0;                     ///< its ledger: what it may hold [J]
+    double still = 0.0;                    ///< kStill T0 [N]
+    double mean = 0.0;                     ///< the mean of its stretch, if it comes from it or goes over [N]
+    double have = 0.0;                     ///< its ledger, unless it goes by the mean: what it may hold [J]
     double stretch = 0.0;                  ///< and under a hammer, what of it the stretch holds [J]
-    double paid = 0.0;                     ///< what this has taken from it so far [J]
-    double along_place = 0.0;              ///< its rod's end where the last pass began [m],
-    double along_speed = 0.0;              ///< and its speed [m/s]
-    bool booked = false;                   ///< `have` counts
+    double paid = 0.0;                     ///< what its stretch has cost it so far [J]
+    double along_speed = 0.0;              ///< the speed of its rod's end where the last pass began [m/s]
+    Way way = Way::mean;                   ///< how it goes on
     bool passed = false;                   ///< passed()
     std::array<Lines, kLoopAxes> pulls{};  ///< pulls()
   };
@@ -352,8 +408,12 @@ class LoudKey {
   /// and what the stretch holds.
   [[nodiscard]] static double stretch(const One& x, const double* state, const double* along,
                                       double along_place) noexcept BDSM_NONBLOCKING;
-  /// String x gets a ledger: it may hold what it holds without its stretch.
+  /// String x gets a ledger: it may hold what it holds now, without a stretch but for its mean.
   void book(One& x) noexcept BDSM_NONBLOCKING;
+  /// A steady pull `by` of string x along itself, added to its line of r.
+  void steady(const One& x, double by, double* r) const noexcept BDSM_NONBLOCKING;
+  /// Nothing is known of string x.
+  static void reset(One& x) noexcept BDSM_NONBLOCKING;
   /// The speeds of its partials in `state`, added to `all`.
   static void add_speeds(const One& x, const double* state, Speeds& all) noexcept BDSM_NONBLOCKING;
   /// All speeds in string x's `state` become `keep` of what they are.

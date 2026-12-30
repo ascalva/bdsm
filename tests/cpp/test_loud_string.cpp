@@ -17,12 +17,15 @@
 //   the bridge does not feel; a move or an answer that
 //   comes a sample late, or a stretch that does not see
 //   the end's last move; the hammer's sign; a kick under
-//   the felt, or none when it has let go
+//   the felt, or none when it has let go; a pull that
+//   jumps where a string comes from its mean or goes there
 //   energy out of nothing, by a stretch that is counted      "an end that gives way"
 //   at the wrong moment
 //   a partial that no kick can hold                          "which partials take part"
 //   numbers without end, or none at all, on the bridge       "a pass that runs away"
 //   something out of nothing                                 "a string at rest"
+//   a mean that is not that of the pull; a pitch that is     "without a pass"
+//   not a pass's; a turn that brings energy
 //   a string made of nonsense; an allocation                 "refusals, memory, and nothing allocates"
 
 #include <algorithm>
@@ -35,6 +38,7 @@
 #include <random>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_message.hpp>
@@ -251,14 +255,25 @@ struct Around {
     b.felt = felt.empty() ? nullptr : felt.data();
     b.share = share;
     b.kept = kept;
+    b.starts = starts, b.ends = ends, b.mean = mean;
     return b;
   }
   std::array<std::vector<double>, kLoopAxes> moves;
   std::array<std::array<std::vector<double>, kLoopAxes>, kLoopAxes> answers;  ///< zeros first
   std::vector<double> felt;
   std::array<double, kD> share{};
-  double kept = 0.0;
+  double kept = 0.0, starts = 1.0, ends = 1.0, mean = 0.0;
 };
+
+/// Partial n of a body through a sample from a place and a speed, small step by small step.
+void through(const PairBody& body, int n, double& q, double& v, double push) {
+  const auto& b = body.source();
+  for (int j = 0; j < b.steps; ++j) {
+    const double next = v - b.c_q[at(n)] * (q + b.half * v) - b.delta[at(n)] * v + b.y0[at(n)] * push;
+    q += b.half * (v + next);
+    v = next;
+  }
+}
 
 /// The string through a block with everything written out.
 class Slow {
@@ -277,7 +292,12 @@ class Slow {
       return m < 0 || waits ? 0.0 : 0.5;
     };
     kept = a.kept;
-    Forces before = forces();
+    // How much of the stretch there is where sample m begins.
+    const auto part = [&](int m) {
+      const double x = static_cast<double>(m) / kB;
+      return a.starts + (a.ends - a.starts) * (3.0 * x * x - 2.0 * x * x * x);
+    };
+    Forces before = forces(part(0));
     std::array<double, kLoopAxes> handed{};
     for (int m = 0; m < kB; ++m) {
       kick(before, half(m - 1) + half(m));
@@ -300,6 +320,8 @@ class Slow {
         }
         const double end = before.end[at(i)] + (now == nullptr ? 0.0 : now->end[at(i)]);
         pulls[at(i)][at(m)] = (momentum - handed[at(i)]) / kT + 0.5 * end;
+        // What there is not of the stretch the mean pulls, along itself.
+        if (i == 2) pulls[2][at(m)] += a.mean * (1.0 - 0.5 * (part(m) + part(m + 1)));
         return momentum;
       };
       // How its end moves in this sample by all that it has pulled so far.
@@ -311,12 +333,12 @@ class Slow {
       };
       // The forces along itself hang on the shape across alone. So they are known first, and with them how
       // the end moves along itself, but for what the forces across at the sample's end add to that.
-      const Forces along = forces();
+      const Forces along = forces(part(m + 1));
       for (int i = 0; i < kLoopAxes; ++i) pull(i, i < kD ? nullptr : &along);
       const double first = moved(2);
       take(2, first);
-      const Forces now = forces();
-      const double holds = s_.loud.energy(x_.motion());
+      const Forces now = forces(part(m + 1));
+      const double holds = part(m + 1) * s_.loud.energy(x_.motion());
       kept = half(m) > 0.0 ? holds : std::fmax(kept, holds);
       for (int i = 0; i < kLoopAxes; ++i) handed[at(i)] = pull(i, &now);
       for (int i = 0; i < kLoopAxes; ++i) take(i, moved(i) - (i == 2 ? first : 0.0));
@@ -344,7 +366,8 @@ class Slow {
     place = here;
     return d;
   }
-  Forces forces() {
+  /// The forces of so much of the stretch.
+  Forces forces(double part) {
     Forces f;
     for (int t = 0; t < kD; ++t) {
       f.across[at(t)].assign(at(s_.across.partials()), 0.0);
@@ -356,6 +379,9 @@ class Slow {
     for (int k = 0; k < s_.loud.along(); ++k)
       f.along[at(k)] = -slope_of_energy(x_.along[at(pair_place(k))], 1e-4 / s_.slope_along(k));
     f.end[2] = slope_of_energy(x_.along_place, 1e-4 * s_.source.length_m);
+    for (std::vector<double>* line : {&f.across[0], &f.across[1], &f.along})
+      for (double& x : *line) x *= part;
+    for (double& x : f.end) x *= part;
     return f;
   }
   void kick(const Forces& f, double share) {
@@ -366,15 +392,6 @@ class Slow {
               share * kT * f.across[at(t)][at(n)] / s_.across.source().mass[at(n)];
       for (int k = 0; k < s_.along.partials(); ++k)
         x->along[at(pair_speed(k))] += share * kT * f.along[at(k)] / s_.along.source().mass[at(k)];
-    }
-  }
-  /// Partial n through a sample from a place and a speed, small step by small step.
-  static void through(const PairBody& body, int n, double& q, double& v, double push) {
-    const auto& b = body.source();
-    for (int j = 0; j < b.steps; ++j) {
-      const double next = v - b.c_q[at(n)] * (q + b.half * v) - b.delta[at(n)] * v + b.y0[at(n)] * push;
-      q += b.half * (v + next);
-      v = next;
     }
   }
   /// Both motions through a sample; push: the hammer's force on the whole one.
@@ -421,16 +438,26 @@ double apart(std::span<const double> a, std::span<const double> b) {
 // Claim: a pass is the string with a kick at every sample's edge, the slope of its energy there, and the
 // exact motion between: what it pulls and what the kicks have made are those of the reference, with a hammer
 // and without, whatever the bridge does. If its stretch is even, a sample in which the felt pushes has no
-// kicks; and if the block ends in one, kept() is what the reference says. Method: Slow, above; a felt that
-// pushes all along comes with a stretch in the books that is more than all others.
+// kicks; and if the block ends in one, kept() is what the reference says. Where the string comes from its
+// mean or goes over to it, only a part of the stretch is there, and the mean pulls for the rest. Method:
+// Slow, above; a felt that pushes all along comes with a stretch in the books that is more than all others.
 TEST_CASE("loud string: a pass, with every sum written out", "[loud_string]") {
-  const int push = GENERATE(0, 1, 2, 3, 4);
+  // Which felt, and how much of the stretch there is at the start and at the end.
+  const auto [push, starts, ends] = GENERATE(table<int, double, double>({{0, 1.0, 1.0},
+                                                                         {1, 1.0, 1.0},
+                                                                         {2, 1.0, 1.0},
+                                                                         {3, 1.0, 1.0},
+                                                                         {4, 1.0, 1.0},
+                                                                         {0, 0.0, 1.0},
+                                                                         {0, 1.0, 0.0},
+                                                                         {2, 0.0, 1.0}}));
   for (const Which which : kStrings) {
-    CAPTURE(which.note, which.along, push);
+    CAPTURE(which.note, which.along, push, starts, ends);
     Made s(which.note, which.along);
     const Moving from = swinging(s, 6);
     Around around(7, kFelts[at(push)], hardest(which.note));
     around.kept = push == 4 ? 100.0 : 0.0;
+    around.starts = starts, around.ends = ends, around.mean = 37.0;
     Slow slow(s, from);
     slow.pass(around);
     std::array<std::vector<double>, kLoopAxes> pulls;
@@ -664,6 +691,117 @@ TEST_CASE("loud string: a string at rest", "[loud_string]") {
   s.loud.pass(x.motion(), around.block(again));
   s.loud.give(second.data());
   CHECK((once == again && first == second));
+}
+
+// ===========================================================================================================
+// Without a pass
+// ===========================================================================================================
+
+/// The energy of the difference of two motions of a string's partials across over that of the second, and
+/// the root of it.
+double motions_apart(const PairBody& body, const std::vector<double>& a, const std::vector<double>& b) {
+  double off = 0.0, all = 0.0;
+  for (int n = 0; n < body.partials(); ++n)
+    for (int t = 0; t < kD; ++t)
+      for (const auto& [j, by] : {std::pair{pair_place(n) + t, body.stiffness(n)},
+                                  std::pair{pair_speed(n) + t, body.source().mass[at(n)]}}) {
+        off += by * (a[at(j)] - b[at(j)]) * (a[at(j)] - b[at(j)]);
+        all += by * b[at(j)] * b[at(j)];
+      }
+  return std::sqrt(off / all);
+}
+
+// Claim: a string that goes by passes pulls along itself with mean(), in the mean; and glide() takes the
+// partials to where the passes take them, but for a tenth of the way that these make them get ahead.
+// Method: strings whose stretch is even, in a third of a second, the end held still: by passes; by glide(),
+// the mean worked out anew in one block of eight; and as if there were no stretch.
+TEST_CASE("loud string: without a pass", "[loud_string]") {
+  constexpr int kBlocks = 500;
+  for (const int note : {52, 60, 72, 84}) {
+    CAPTURE(note);
+    Made s(note, false);
+    Moving passes = swinging(s, 12);
+    for (double& x : passes.state) x *= 0.1;
+    passes.place = passes.speed = {};
+    passes.along_place = passes.along_speed = 0.0;
+    std::vector<double> glides = passes.state, calm = passes.state;
+    std::array<std::vector<double>, kLoopAxes> pulls;
+    for (std::vector<double>& line : pulls) line.resize(kB);
+    Around still(1);
+    for (std::vector<double>& line : still.moves) std::fill(line.begin(), line.end(), 0.0);
+    for (auto& row : still.answers)
+      for (std::vector<double>& line : row) std::fill(line.begin(), line.end(), 0.0);
+    const std::array<double, kD> nowhere{};
+    double pulled = 0.0, meant = 0.0, mean = s.loud.mean(glides.data(), nowhere);
+    const double first = mean;
+    for (int k = 0; k < kBlocks; ++k) {
+      s.loud.pass(passes.motion(), still.block(pulls));
+      for (const double x : pulls[2]) pulled += x / (kB * kBlocks);
+      meant += mean / kBlocks;
+      for (std::vector<double>* state : {&passes.state, &glides, &calm})
+        for (int n = 0; n < s.across.partials(); ++n)
+          for (int t = 0; t < kD; ++t)
+            for (int m = 0; m < kB; ++m)
+              through(s.across, n, (*state)[at(pair_place(n) + t)], (*state)[at(pair_speed(n) + t)], 0.0);
+      s.loud.give(passes.state.data());
+      s.loud.glide(glides.data(), nowhere, mean);
+      if (k % 8 == 7) mean = s.loud.mean(glides.data(), nowhere);
+    }
+    const double off = motions_apart(s.across, glides, passes.state);
+    const double none = motions_apart(s.across, calm, passes.state);
+    std::printf(
+        "[loud string] note %d: pulled along itself by %.3f N, in the mean by passes; mean() says %.3f, %.3f "
+        "at first; after %d blocks the motion is off by %.1e, without a mean by %.1e\n",
+        note, pulled, meant, first, kBlocks, off, none);
+    CHECK(std::fabs(meant / pulled - 1.0) < 0.02);
+    CHECK(none > 0.1);
+    CHECK(off < 0.1 * none);
+  }
+}
+
+// Claim: glide() leaves a string the energy that it has, its end's part included, however hard it is pulled
+// and whatever its end does; and a string that lies still where its end stands stays so. energy_of() is what
+// energy() says for a string that is as long as the mean makes it. Method: strings at random; and a single
+// partial, whose stretch at a moment is that of a pull.
+TEST_CASE("loud string: a turn costs nothing", "[loud_string]") {
+  double worst = 0.0;
+  for (const Which which : kStrings) {
+    CAPTURE(which.note, which.along);
+    const Made s(which.note, which.along);
+    for (unsigned seed = 20; seed < 30; ++seed) {
+      Moving x = swinging(s, seed);
+      const auto held = [&] {
+        double all = 0.0;
+        for (int t = 0; t < kD; ++t)
+          all += s.across.energy(x.state.data(), t, x.place[at(t)], x.speed[at(t)]);
+        return all;
+      };
+      const double before = held();
+      const std::vector<double> from = x.state;
+      s.loud.glide(x.state.data(), x.speed, 100.0);
+      CHECK(from != x.state);
+      worst = std::fmax(worst, std::fabs(held() / before - 1.0));
+    }
+    // At rest in the room while its end moves: each partial goes back as fast as its share says.
+    Moving rest(s);
+    rest.speed = {0.3, -0.2};
+    for (int n = 0; n < s.across.partials(); ++n)
+      for (int t = 0; t < kD; ++t) rest.state[at(pair_speed(n) + t)] = -s.across.share(n) * rest.speed[at(t)];
+    const std::vector<double> from = rest.state;
+    CHECK(s.loud.mean(rest.state.data(), rest.speed) < 1e-30);
+    s.loud.glide(rest.state.data(), rest.speed, 100.0);
+    CHECK(apart(rest.state, from) < 1e-15);
+  }
+  std::printf("[loud string] a turn changes the energy by %.1e at the most\n", worst);
+  CHECK(worst < 1e-14);
+
+  // The first partial of a string whose stretch is even: p_0 = (slope q)^2 / 4.
+  const Made s(60, false);
+  Moving one(s);
+  one.state[at(pair_place(0))] = 1e-3;
+  one.along_place = -2e-5;
+  const double pull = s.source.stretch_n * std::pow(1e-3 * s.slope(0), 2) / 4.0;
+  CHECK(std::fabs(s.loud.energy_of(pull, one.along_place) / s.loud.energy(one.motion()) - 1.0) < 1e-12);
 }
 
 // Claim: what is no string is refused, required_bytes() is exact, and the audio path allocates nothing.
