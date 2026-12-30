@@ -156,6 +156,16 @@
 // keys have loud strings, and how loud the loudest is, for that sets a floor for all others. A key whose
 // strings may be stretched counts its rows along as its own: struck, it pulls on them, too.
 //
+// How many may be loud. Most of what the metal costs are passes. All strings of the piano at once would need
+// 1.5 ms of them a block on one core of an M2 Pro, more than twice what a block lasts. So together they may
+// take kMostWork, 0.2 ms: first the strings under a hammer, which get their passes whatever the others have,
+// and then the loudest. If more than that are above the floor, it rises until they fit in, at once, and
+// comes down again by a hundredth a block. Whoever finds no room keeps the mean of its stretch
+// (loud_key.hpp). What that does, against a piano with passes for every string, thirds of an octave in
+// quarter seconds, rms: nothing in a passage or a chord, which have room for all who are above the floor;
+// 0.76 dB for 0.62 in a dense piece in the pedal; 0.20 for 0.03 with twenty keys at full force and the pedal
+// halfway, and there a tenth of all work is saved.
+//
 // Not here: how fast a hammer flies for a key pressed, and the noise of its catch
 // (assemblies/full_piano.hpp); how a pedal's way becomes a damper's strength (assemblies/dampers.hpp);
 // when the lists are run, and how often is asked (assemblies/full_piano.hpp).
@@ -206,6 +216,8 @@ class LoopStrings {
   static constexpr int kStringsAUnit = 4;       ///< strings in a unit of `pulls`
   static constexpr int kRowsAUnit = 16;         ///< rows in a unit of `deviation`
   static constexpr int kLooks = 8;              ///< in one of so many blocks a string sees if it may sleep
+  /// The passes of all strings may take so much of a block (LoudString::work()), unless hammers need more.
+  static constexpr double kMostWork = 2600.0;
 
   /// Without strings until init.
   LoopStrings() noexcept = default;
@@ -446,8 +458,11 @@ class LoopStrings {
   /// Cuts the keys into the units of `finish`.
   void cut() noexcept;
 
-  int begin_pulls() noexcept BDSM_NONBLOCKING;              ///< begin(), phase by phase
-  int begin_finish() noexcept BDSM_NONBLOCKING;             ///< likewise
+  int begin_pulls() noexcept BDSM_NONBLOCKING;   ///< begin(), phase by phase
+  int begin_finish() noexcept BDSM_NONBLOCKING;  ///< likewise
+  /// Between two lists: how loud a string has to be in the next block to be worth a pass: the overview's
+  /// "How many may be loud".
+  [[nodiscard]] double find_floor() noexcept BDSM_NONBLOCKING;
   void pulls_unit(int unit) noexcept BDSM_NONBLOCKING;      ///< run_unit(), phase by phase
   void deviation_unit(int unit) noexcept BDSM_NONBLOCKING;  ///< likewise
   void finish_unit(int unit) noexcept BDSM_NONBLOCKING;     ///< likewise
@@ -517,6 +532,7 @@ class LoopStrings {
   std::span<Hammer> hammer_;         ///< [k]: hammer()
   std::span<Loud> loud_;             ///< [k]: stretch(); empty if no key has one
   std::span<double> level_;          ///< [s]: how loud each string has been of late (LoudKey::level())
+  std::span<double> work_;           ///< [s]: what a pass of it takes (LoudString::work()); 0: it has none
   std::span<Key> key_;               ///< [k]
   std::span<LoopKey::Throw> throw_;  ///< [k][kMostThrows]: the blows of the coming block
   std::span<bool> near_;             ///< [k]: struck(); written by the unit that the key has
@@ -538,7 +554,8 @@ class LoopStrings {
   const double* swinging_ = nullptr;      ///< and likewise
   const double* d_ = nullptr;             ///< give_moves()
   const double* e_ = nullptr;             ///< give_forces()
-  double floor_ = 0.0;                    ///< below it nobody is loud, for the loudest string covers it
+  double floor_ = 0.0;                    ///< find_floor()'s: below it nobody is loud,
+  double cap_ = 0.0;                      ///< and what of that is there because there is no room
   LoopOutlook outlook_{};                 ///< what the strings are told in the `finish` that was begun last
   LoopDampers loop_ = LoopDampers::down;  ///< the loop in use,
   LoopDampers told_loop_ =
