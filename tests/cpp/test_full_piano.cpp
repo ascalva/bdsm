@@ -410,10 +410,10 @@ TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
 // layer knows of the dampers and of a pedal on its way reaches the strings a block before it counts: so
 // no string has to say its pulls anew but one whose hammer is thrown, however the pedal moves; and before
 // a pedal lifts the first damper, the strings have come back from their own partials, a few in every
-// block and not all at once. (2) Up to LoopRounds::few rows are asked by themselves, and no more. (3)
-// After reset() a piano does what a new one does, although a pedal was down. (4) It keeps none of the
-// board's arrays longer than the contract allows. Method: how many units each list of a block has; on a
-// board that spoils what is out of date.
+// block and not all at once. (2) Up to LoopRounds::few rows are asked by themselves, and no more; on a
+// board with rows along the strings up to LoopRounds::few_along. (3) After reset() a piano does what a new
+// one does, although a pedal was down. (4) It keeps none of the board's arrays longer than the contract
+// allows. Method: how many units each list of a block has; on a board that spoils what is out of date.
 TEST_CASE("full piano: what it says in time", "[full_piano]") {
   using Board = LoopBoard;
   constexpr std::size_t kAfter = std::size(Board::kFar), kCalm = std::size(Board::kClosing) + kAfter;
@@ -457,18 +457,24 @@ TEST_CASE("full piano: what it says in time", "[full_piano]") {
   CHECK(asked > 20);
   CHECK((at_once > 0 && at_once <= damped / 2));
 
-  // 2. One key, three strings in two directions: six rows.
-  const auto with = [&](int few) {
-    plan.rounds.few = few;
-    Played<Tabled> one(small, plan, 1);
+  // 2. One key, three strings in two directions: six rows. Each board has its own limit, and the other one
+  //    says nothing about it.
+  const auto with = [&]<class On>(std::type_identity<On>, int few, int few_along) {
+    plan.rounds.few = few, plan.rounds.few_along = few_along;
+    Played<On> one(small, plan, 1);
     return one.block(Score({on(3, 60, 90)}));
   };
-  const std::vector<int> as_few = with(6), as_many = with(5);
+  const std::type_identity<Tabled> two;
+  const std::type_identity<Held> three;
+  const std::vector<int> as_few = with(two, 6, 0), as_many = with(two, 5, 100);
   CHECK(as_few != as_many);
-  CHECK((with(7) == as_few && with(0) == as_many));
+  CHECK((with(two, 7, 0) == as_few && with(two, 0, 100) == as_many));
+  const std::vector<int> few_of_three = with(three, 0, 6), many_of_three = with(three, 100, 5);
+  CHECK(few_of_three != many_of_three);
+  CHECK((with(three, 0, 7) == few_of_three && with(three, 100, 0) == many_of_three));
 
   // 3. A reset while the pedal is down.
-  plan.rounds.few = LoopRounds{}.few;
+  plan.rounds.few = LoopRounds{}.few, plan.rounds.few_along = LoopRounds{}.few_along;
   Played<Tabled> fresh(small, plan, 20);
   p.piano.reset();
   for (int k = 0; k < kDown + 50; ++k) p.block(score);

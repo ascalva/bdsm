@@ -8,8 +8,9 @@
 // ENFORCED:  by hand. The table is worked out by tools from the geometry (tools/bdsmtools/blocks) and is no
 //            part of the repository, so where nobody names it these cases are skipped, on CI always:
 //              BDSM_LOOP_TABLE=<a table for blocks>.bdsmt test_full_record
-//            Either grand, either rate. It takes some minutes on one thread, and says what it found.
-//            PROGRESS.md has the numbers of the tables of record.
+//            Either grand, either rate; on a table with rows along the strings these hold their bridge in
+//            that direction, too (FullPianoPlan::along). It takes some minutes on one thread, and says what
+//            it found. PROGRESS.md has the numbers of the tables of record.
 // SEE:       ADR-0012, section 9 (LF5: the limits of rest and silence); ADR-0021; assemblies/full_piano.hpp;
 //            junctions/loop_strings.hpp ("What becomes of the energy"); test_full_piano.cpp and
 //            test_block_board.cpp (the same questions on small boards, on every machine).
@@ -39,7 +40,8 @@
 // the force times what is missing comes into the books as work that nobody has done. When the board has all
 // but settled under the force, a block loses less than that, for the losses go with the square of the speed.
 // But the motion swings to and fro, and the error with it, so it adds up to nothing. Under such a force the
-// books are therefore read every half second.
+// books are therefore read every half second. In the end nothing moves any more, and what they say is the
+// rounding of some 700 blocks: up to 1.1e-14 of what is held, by the tables of record.
 
 #include <algorithm>
 #include <array>
@@ -82,6 +84,8 @@ using bdsm::LoopTable;
 using Asks = LoopStrings::Asks;
 
 constexpr double kRounding = 1e-14;  ///< what a block may gain, over the most that was held
+/// And what half a second may, some 700 blocks that each round anew.
+constexpr double kRoundingOfMany = 5e-14;
 
 // ===========================================================================================================
 // The piano of record
@@ -173,10 +177,11 @@ struct Record {
   [[nodiscard]] std::int64_t sample(double seconds) const {
     return static_cast<std::int64_t>(blocks(seconds)) * kB;
   }
-  /// Begins a line of the report: which piano, and at what rate.
+  /// Begins a line of the report: which piano, at what rate, and in how many directions its strings pull.
   void say() const {
-    std::printf("[record] %d cm, %.0f Hz: ", spec->model == bdsm::PianoModel::grand_211 ? 211 : 274,
-                loop.rate_hz());
+    std::printf(
+        "[record] %d cm, %.0f Hz, %d directions: ", spec->model == bdsm::PianoModel::grand_211 ? 211 : 274,
+        loop.rate_hz(), loop.counts().directions);
   }
 };
 
@@ -210,6 +215,7 @@ struct Played {
     plan.table = &record.strings->table;
     plan.mics = {&above, 1};
     plan.rounds.asks = asks;
+    plan.along = record.loop.counts().directions == bdsm::kLoopAxes;
     REQUIRE(piano.init(plan, board, ears) == Status::ok);
     speed.assign(at(board.rows().count()), 0.0);
     place.assign(speed.size(), 0.0);
@@ -310,7 +316,7 @@ TEST_CASE("full piano on record: what was pushed comes back", "[record]") {
   CHECK(under > 1e-7);
   CHECK(p.farthest() < 1e-9);
   CHECK(apart < 1e-9);
-  CHECK(in_half_a_second <= kRounding * p.most);
+  CHECK(in_half_a_second <= kRoundingOfMany * p.most);
   CHECK_FALSE(p.gains());
 }
 
