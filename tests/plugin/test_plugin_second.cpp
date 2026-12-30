@@ -36,6 +36,8 @@
 
 #include "key_tables.hpp"
 #include "mic_setup.hpp"
+#include "partial_stems.hpp"
+#include "parts.hpp"
 #include "piano_editor.hpp"
 #include "piano_plugin.hpp"
 #include "plugin_grand_fixture.hpp"
@@ -57,8 +59,12 @@ using bdsm::engine::plan_of;
 using bdsm::engine::usual_rig;
 using bdsm::engine::piano::Soundboard;
 using bdsm::plugin::PoolReport;
+using bdsm::plugin::piano::kKeyA4;
 using bdsm::plugin::piano::MicSetup;
+using bdsm::plugin::piano::Part;
 using bdsm::plugin::piano::partial_pitches;
+using bdsm::plugin::piano::PartialStems;
+using bdsm::plugin::piano::PartialTable;
 using bdsm::plugin::piano::PianoEditor;
 using bdsm::plugin::piano::Tuned;
 using bdsm::plugin::piano::tuned_as;
@@ -442,33 +448,46 @@ TEST_CASE("BDSM Piano's second piano: its tuning", "[plugin][grand][second][tuni
 // The window
 // ===========================================================================================================
 
-// Claim: the box at the top is the host's parameter, both ways. What the window shows is the piano that
-// plays, not the one that is asked for: its measures, its listed places and its partials come once it is
-// built. A window that is opened later has them from the start.
+// Claim: the menu at the top is the host's parameter, both ways. What the window shows is the piano that
+// plays, not the one that is asked for: its shape, its listed places, how many strings it has and where their
+// partials lie come once it is built. A window that is opened later has them from the start.
 TEST_CASE("BDSM Piano's second piano: in the window", "[plugin][grand][second][window]") {
   Window w;
-  const auto first = partial_pitches(GrandPiano::standard_piano(kRate)),
-             second = partial_pitches(GrandPiano::concert_piano(kRate));
-  REQUIRE_FALSE(first == second);
-  auto& box = child<juce::ComboBox>(w.editor, "Which piano it is");
-  auto& spot = child<juce::ComboBox>(w.editor.strip(1), "A listed place");
-  const auto shows = [&w, &spot](PianoEditor& window, PianoModel model) {
+  /// The partials of A4 as the window has them, in words: they are as stiff as this piano's string is.
+  const auto partials = [](const PartialStems& stems) {
+    juce::StringArray all;
+    for (int n = 0; n < stems.partials(); ++n) all.add(stems.in_numbers(n));
+    return all;
+  };
+  const auto right = [&](const bdsm::PianoSpec& spec) {
+    const PartialTable table = partial_pitches(spec);
+    PartialStems stems;
+    stems.show(kKeyA4, table[kKeyA4], {}, {});
+    return partials(stems);
+  };
+  const juce::StringArray first = right(GrandPiano::standard_piano(kRate)),
+                          second = right(GrandPiano::concert_piano(kRate));
+  REQUIRE((first.size() > 10 && second.size() > 10 && first != second));
+  auto& menu = child<juce::ComboBox>(w.editor, "Which piano it is");
+  const auto shows = [&](PianoEditor& window, PianoModel model) {
+    window.open(Part::strings);
     window.look();
-    return window.view().piano().plan() == plan_of(model) && spot.getText() == "hammers" &&
-           w.grand->mics().piano == model;
+    auto& spot = child<juce::ComboBox>(window.mics(), "A listed place");
+    return window.stage().scene().piano->model == model && spot.getText() == "hammers" &&
+           w.grand->mics().piano == model &&
+           partials(window.strings().stems()) == (model == kFirst ? first : second) &&
+           window.foot()[1].endsWith(model == kFirst ? " of 236" : " of 243");
   };
   w.grand->prepareToPlay(kRate, kBlock);
-  CHECK((box.getText() == "Grand, 211 cm" && shows(w.editor, kFirst) && w.editor.map().pitches() == first));
-  box.setSelectedItemIndex(1, juce::sendNotificationSync);
-  CHECK(asks_for_second(*w.grand));
-  CHECK((shows(w.editor, kFirst) && w.editor.map().pitches() == first));
+  CHECK((menu.getText() == "Grand, 211 cm" && shows(w.editor, kFirst)));
+  menu.setSelectedItemIndex(1, juce::sendNotificationSync);
+  CHECK((asks_for_second(*w.grand) && shows(w.editor, kFirst)));
   w.grand->watch_threads();
-  CHECK((shows(w.editor, kSecond) && w.editor.map().pitches() == second));
+  CHECK(shows(w.editor, kSecond));
   const std::unique_ptr<juce::AudioProcessorEditor> later{w.grand->createEditor()};
-  auto& another = dynamic_cast<PianoEditor&>(*later);
-  CHECK((another.map().pitches() == second && shows(another, kSecond)));
+  CHECK(shows(dynamic_cast<PianoEditor&>(*later), kSecond));
   set_plain(param(*w.grand, "piano"), 0.0F);
-  CHECK(box.getText() == "Grand, 211 cm");
+  CHECK(menu.getText() == "Grand, 211 cm");
   w.grand->watch_threads();
-  CHECK((shows(w.editor, kFirst) && w.editor.map().pitches() == first));
+  CHECK(shows(w.editor, kFirst));
 }

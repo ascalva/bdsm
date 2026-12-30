@@ -11,13 +11,14 @@ include(Catch)
 # (BDSM_PIANO_ENGINE); the three others run over that one. test_plugin_boards.cpp: its full soundboard, and what
 # plays where that cannot be had. test_plugin_metal.cpp: the metal in the bass on it. test_plugin_second.cpp:
 # the second piano. test_plugin_mics.cpp: the movable microphones. test_plugin_tuning.cpp: its tunings.
-# test_plugin_window.cpp: its window, and hidden an image of it. test_plugin_strings.cpp: the window's sheet of
-# the strings.
+# test_plugin_window.cpp: its window, and the hands in it. test_plugin_figures.cpp: the window's figures.
+# test_plugin_strings.cpp: the strings' partials in it. test_plugin_pictures.cpp: hidden, the window as images
+# ("test_plugin [.window-image]").
 # test_plugin_live.cpp: hidden, a performance in time and what its blocks take ("test_plugin [.live]").
 add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_boards.cpp test_plugin_grand.cpp
                test_plugin_live.cpp test_plugin_mics.cpp test_plugin_pool.cpp test_plugin_realtime.cpp
                test_plugin_metal.cpp test_plugin_second.cpp test_plugin_strings.cpp test_plugin_tuning.cpp
-               test_plugin_window.cpp)
+               test_plugin_window.cpp test_plugin_figures.cpp test_plugin_pictures.cpp)
 # BdsmPiano is JUCE's shared-code library: the processor, the engine and the JUCE modules,
 # compiled once. It links the modules privately, so the tests add their include root.
 target_include_directories(test_plugin SYSTEM PRIVATE "${JUCE_MODULES_DIR}")

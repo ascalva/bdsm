@@ -8,13 +8,13 @@
 # ENFORCED:  test: tests/python/test_piano_drawing.py (the lines against the numbers; and the C++
 #            file in the repository is the one that this program writes).
 # SEE:       pianos.py (the file of numbers); mics/body.py (the frame); plugin/piano/
-#            piano_drawing.hpp (who reads the C++ file), mic_view.hpp (who draws).
+#            piano_drawing.hpp (who reads the C++ file), piano_figure.hpp (who draws).
 r"""A piano drawn from its numbers.
 
     uv run python -m bdsmtools.body.drawing grand_211 plugin/piano/drawing_grand_211.cpp
 
-The plug-in's window shows the piano as a drawing, with the microphones in it. The lines of that
-drawing are those of the board that is heard, so they are taken from the file from which the board
+The plug-in's window shows the piano, with the microphones around it. The lines of that picture
+are those of the board that is heard, so they are taken from the file from which the board
 itself is computed. The plug-in cannot read that file. It gets the lines as a table of whole
 millimeters, some 600 points, written here into a C++ file that is a part of its code.
 

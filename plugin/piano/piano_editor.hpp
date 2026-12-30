@@ -1,79 +1,73 @@
 #pragma once
-// -- Plugin / PianoEditor: BDSM Piano's window, an engineer's drawing of it ---------------------------------
-// OBJECT:    PianoEditor, the plug-in's window: three sheets, each with a frame, a title block and the row of
-//            keys. The first one has the piano in three views with its microphones, their table and the
-//            outputs they go to; the second one the strings, with their tuning and what each partial does;
-//            the third one JUCE's list of all parameters.
+// -- Plugin / PianoEditor: BDSM Piano's window --------------------------------------------------------------
+// OBJECT:    PianoEditor, the plug-in's window: the six parts of the piano, of which one is open, with its
+//            figure, its controls and one value of it over the keys.
 // INVARIANT: the window keeps nothing: what it shows is the processor's and the host's, asked for thirty
 //            times a second and at every change of its own, so a window that is closed and opened again, or a
-//            project that is loaded under it, shows what is; it never waits for a prepare.
-// ENFORCED:  test: test_plugin_window.cpp, test_plugin_strings.cpp (the second sheet).
-// SEE:       mic_view.hpp (the views); mic_strip.hpp (a microphone in the table); output_table.hpp (which one
-//            goes where); partial_map.hpp, pitch_chart.hpp, partial_bars.hpp and tuning_strip.hpp (the second
-//            sheet); key_row.hpp (the keys); sheet.hpp (frame, title, notes); look.hpp (its two looks);
-//            piano_plugin.hpp (what the processor does with all that); ADR-0007 6.
+//            project that is loaded under it, shows what is; it never waits for a prepare; what a hand has
+//            down here, keys and pedal, goes up at the latest with the window.
+// ENFORCED:  test: test_plugin_window.cpp, test_plugin_strings.cpp, test_plugin_tuning.cpp ("... the
+//            column").
+// SEE:       parts.hpp (the six parts); stage.hpp (the figure and the hands on it); column.hpp,
+//            mic_column.hpp, tuning_column.hpp (the controls); key_band.hpp (the keys); look.hpp (its inks
+//            and letters); piano_plugin.hpp (what the processor does with all that); ADR-0007 6.
 //
-//   +-1-----------2-----------3-----------4-----------5-----------6-----------7-----------8-+
-//   | BDSM PIANO [sheet 1][2][3] [blueprint][paper] [piano v]  soundboard [v] [x] metal out --- |
-//   A what plays now, or what is missing          [more of the room]   MICROPHONES           A
-//   | elevation               | section                                PAIR A  [x] linked    |
-//   |                         |                                        AL  kind, place, X Y Z |
-//   B                         |                                        AR  ...               B
-//   | plan                    | the parts                              PAIR B  [x] linked    |
-//   |                         |                                        BL, BR                |
-//   C                         |                                        distance delay [v]    C
-//   |                         |                                        OUTPUTS, NOTES        |
-//   | keys, sustain pedal                                              title block           |
-//   +-1-----------2-----------3-----------4-----------5-----------6-----------7-----------8-+
+//   BDSM piano   piano v   what plays now                     output  -------[]----
+//   strings   hammers   dampers   soundboard   microphones   tuning             (|)      the look's switch
+//   ------------------------------__________----------------------------------------
+//   XXI  a sentence about it        slant above front side
+//                                                         controls, all on the same lines
+//                the part's figure                        ---------[]--------------
+//                                                         -[]----------------------
+//   one value of every key                                                 A4  so much
+//   o   o  |   o                                                 a stem over each key
+//   | | |  | | |  the keys  | | |
+//   H so much in the strings      so many of them sounding             the equation
 //
-//   B strings and partials: a mark for each partial of each key    TUNING its controls       B
-//   |                                                                                        |
-//   |                                                              PARTIALS OF A4            |
-//   C pitches: how far each key is from equal temperament          one key's, as bars        C
-//   | keys, sustain pedal                                          notes, title block        |
+// The equation is all there is to the engine. x is everything that moves: where each string, hammer, damper
+// and mode of the board is and how fast it goes; H(x) is the energy in it; J passes energy on between the
+// parts and neither makes nor loses any; R is what is lost; and G u is what comes in from outside, by the
+// hands.
 //
-// The second sheet's two charts stand over the keys, each mark and each line over its own.
+// Who changes what. A row or the figure gives a whole MicSetup, and give() passes it to the processor and to
+// all the others. The host's parameters are the rows' own business (column.hpp). look(), the timer's, takes
+// what has changed elsewhere: another setup or tuning (a project), what the host's parameters say, where each
+// microphone is heard, what plays, which keys are down and how hard they were struck, what every partial
+// holds, which look the project has. Of all that it makes the scene, from which the figures are drawn.
 //
-// While one of the first two sheets is open, and only then, the window asks the audio thread what every
-// partial holds (partial_watch.hpp). The second sheet shows each of them, the first one each key's together,
-// as a glow of its strings in the plan.
+// The piano in the figures is the one that plays, not the one that the menu at the top asks for: between the
+// two there are the seconds in which it is built, and a piano whose files are missing is never drawn.
 //
-// The list of all parameters is JUCE's own, until there is a design for the rest of the piano. It is made
-// when it is first asked for.
+// Hands. Four things in the window play keys: the figure of the strings, that of the hammers, the row of
+// keys, and in the stand-alone app the computer's letters. They all go through one HandKeys, so that a key
+// which two of them have down sounds until both have let go. Three move the sustain pedal: the dampers'
+// figure, its row and the space bar. The pedal stays where the hand has left it, until somebody else moves
+// it.
 //
-// Who changes what. A strip or the picture gives a whole MicSetup, and give() passes it to the processor and
-// to all the others. look(), the timer's, takes what has changed elsewhere: another setup (a project), where
-// each microphone is heard, what plays, which keys are down, which look the project has.
-//
-// The piano in the drawing is the one that plays, not the one that the box at the top asks for: between the
-// two there are the seconds in which it is built, and a piano whose files are missing is never drawn. With
-// the other piano come its lines and its scale, its partials in the second sheet's chart, and the microphones
-// at its own listed places.
-//
-// The computer's letters play the piano in the stand-alone app (key_row.hpp). They come to the component that
-// has the focus, and from there up to this one, unless somebody on the way has use for them, such as a field
-// that is being typed in. So the window itself takes the focus when none of its parts has it.
+// Letters come to the component that has the focus, and from there up to this one, unless somebody on the way
+// has use for them, such as a field that is being typed in. So the window itself takes the focus when none of
+// its parts has it.
 
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "bdsm/assemblies/piano_model.hpp"
 
-#include "key_row.hpp"
+#include "column.hpp"
+#include "key_band.hpp"
 #include "key_tables.hpp"
 #include "look.hpp"
+#include "mic_column.hpp"
 #include "mic_setup.hpp"
-#include "mic_strip.hpp"
-#include "mic_view.hpp"
-#include "output_table.hpp"
-#include "partial_bars.hpp"
-#include "partial_map.hpp"
-#include "pitch_chart.hpp"
-#include "tuning_strip.hpp"
+#include "parts.hpp"
+#include "rows.hpp"
+#include "stage.hpp"
+#include "tuning_column.hpp"
 
 namespace bdsm::plugin::piano {
 
@@ -84,111 +78,128 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
  public:
   static constexpr int kWidth = 1300, kHeight = 860;  ///< its size [px]
   static constexpr int kLooksPerS = 30;               ///< how often it asks the processor [Hz]
-  /// What it shows.
-  enum class Sheet : std::uint8_t {
-    arrangement,  ///< the piano and its microphones
-    strings,      ///< their tuning, and what each partial does
-    parameters    ///< the list of all parameters
-  };
-  static constexpr int kSheets = 3;  ///< how many there are
 
   /// All of it for this processor, with the first look done and the timer begun.
   explicit PianoEditor(GrandProcessor& piano);
-  /// The timer stops; the processor keeps everything.
+  /// The timer stops, and the hands let go; the processor keeps everything.
   ~PianoEditor() override;
   PianoEditor(const PianoEditor&) = delete;
   PianoEditor& operator=(const PianoEditor&) = delete;
 
   /// What the timer does: everything that may have changed elsewhere, shown.
   void look();
-  /// This sheet.
-  void show_sheet(Sheet sheet);
-
-  /// The picture, for tests.
-  [[nodiscard]] MicView& view() noexcept { return view_; }
-  /// A strip, for tests.
-  [[nodiscard]] MicStrip& strip(int mic) noexcept { return *strips_[static_cast<std::size_t>(mic)]; }
-  /// The outputs' wiring, for tests.
-  [[nodiscard]] OutputTable& outputs() noexcept { return outputs_; }
-  /// The row of keys, for tests.
-  [[nodiscard]] KeyRow& keys() noexcept { return keys_; }
-  /// The map of the partials, for tests.
-  [[nodiscard]] PartialMap& map() noexcept { return map_; }
-  /// One key's, for tests.
-  [[nodiscard]] PartialBars& bars() noexcept { return bars_; }
-  /// What every partial held at the last look at the strings [J], for tests.
+  /// This part is open from now on.
+  void open(Part part);
+  /// The one that is.
+  [[nodiscard]] Part part() const noexcept { return stage_.part(); }
+  /// The figure.
+  [[nodiscard]] Stage& stage() noexcept { return stage_; }
+  /// The controls of a part.
+  [[nodiscard]] Column& column(Part part) noexcept;
+  /// The strings', with one key's partials.
+  [[nodiscard]] StringColumn& strings() noexcept { return strings_; }
+  /// The microphones'.
+  [[nodiscard]] MicColumn& mics() noexcept { return mics_; }
+  /// The tuning's.
+  [[nodiscard]] TuningColumn& tuning() noexcept { return tuning_; }
+  /// The keys.
+  [[nodiscard]] KeyBand& keys() noexcept { return band_; }
+  /// What the line at the top says.
+  [[nodiscard]] juce::String says() const;
+  /// The line at the foot: what the strings hold in all, and how many of them sound.
+  [[nodiscard]] const std::array<juce::String, 2>& foot() const noexcept { return foot_; }
+  /// What every partial held at the last look [J].
   [[nodiscard]] const PartialTable& energies() const noexcept { return energies_; }
 
-  void paint(juce::Graphics& g) override;               ///< the frame and all words
-  void resized() override;                              ///< the overview's picture
-  bool keyPressed(const juce::KeyPress& key) override;  ///< a letter for the row of keys
+  void paint(juce::Graphics& g) override;               ///< the title, the part's sentence, the foot
+  bool keyPressed(const juce::KeyPress& key) override;  ///< a letter for the keys
   bool keyStateChanged(bool down) override;             ///< likewise
   void focusLost(FocusChangeType cause) override;       ///< letters that are down are let go
 
  private:
+  class Line;  ///< the words at the top
+
   /// JUCE's.
   void timerCallback() override { look(); }
+  [[nodiscard]] Stage::Hands figure_hands();   ///< where the hands on the figure go
+  [[nodiscard]] MicColumn::Hands mic_hands();  ///< and those on the microphones' rows
+  void make_top();                             ///< the top line: what plays, which piano, how loud
+  void make_parts();                           ///< the parts' names
+  /// The switch for the look, and the four sides from which the piano can be seen.
+  void make_views();
+
   /// A hand has changed the microphones: everybody hears of it.
   void give(const MicSetup& setup);
   /// The host hears that the project is no longer as it was saved, once the hand has let go; else a host may
   /// close it without a question. A parameter's changes it sees by itself.
   void tell_host();
-  /// All of the window's parts show this setup.
+  /// All of the window's parts show these microphones.
   void show(const MicSetup& setup);
-  /// Microphone `mic` is the chosen one.
+  /// Microphone `mic` is the one that is shown.
   void choose(int mic);
   /// The window in this look.
   void wear(Style style);
-  /// The controls of the top row, and who hears them.
-  void make_top();
-  /// The table, and what stands under it.
-  void make_table();
-  /// The charts of the strings, and their tuning.
-  void make_strings();
-  /// look(), for the first sheet's strings.
-  void light_strings();
-  /// look(), for the second sheet.
-  void look_at_strings();
-  /// f(component, its sheet), for every part that stands on one sheet only.
-  template <class F>
-  void each_part(F&& f);
+  /// The piano is that one from now on.
+  void use(PianoModel model);
+  /// A hand has the sustain pedal so far down, 0 to 1.
+  void press_pedal(float down);
 
-  GrandProcessor& processor_;         ///< whose window it is
-  Look look_;                         ///< goes last: the controls use it
-  juce::TooltipWindow tips_;          ///< what the controls say about themselves
-  MicSetup setup_;                    ///< as it is shown
-  bool untold_ = false;               ///< a hand has changed something that tell_host() has not told yet
-  Sheet sheet_ = Sheet::arrangement;  ///< show_sheet()'s
+  /// What look() takes: what plays, and the board it asks for;
+  void look_at_words();
+  /// the microphones;
+  void look_at_mics();
+  /// the host's parameters that a figure needs;
+  void look_at_settings();
+  /// where the keys' pitches lie;
+  void look_at_tuning();
+  /// the keys that are down, the strokes and the pedal;
+  void look_at_hands();
+  /// and what the strings hold, `after_s` later.
+  void look_at_strings(float after_s);
+  /// The open part's value of every key, for the stems.
+  [[nodiscard]] OverKeys over_keys();
+  /// Letters go nowhere while the window is in front but none of its parts has the focus: then it takes it.
+  void take_focus();
+  /// A host parameter's value.
+  [[nodiscard]] float value_of(const char* id) const;
 
-  std::array<juce::TextButton, kSheets> sheets_;                   ///< in Sheet's order
-  std::array<juce::TextButton, 2> styles_;                         ///< in Style's
-  juce::ComboBox piano_;                                           ///< which piano
-  juce::ComboBox board_;                                           ///< the soundboard
-  juce::ToggleButton metal_{"metal"};                              ///< the metal in the bass, on the full one
-  juce::Slider output_;                                            ///< the output's level
-  juce::Label plays_;                                              ///< what plays now
-  std::unique_ptr<juce::ComboBoxParameterAttachment> piano_link_;  ///< to the host's parameters
-  std::unique_ptr<juce::ComboBoxParameterAttachment> board_link_;  ///< -
-  std::unique_ptr<juce::ButtonParameterAttachment> metal_link_;    ///< -
-  std::unique_ptr<juce::SliderParameterAttachment> output_link_;   ///< -
+  GrandProcessor& processor_;  ///< whose window it is
+  Look look_;                  ///< before everything that is drawn with it
+  juce::TooltipWindow tips_;   ///< what a control is for
+  HandKeys hands_;             ///< before everything that plays on it
+  Stage stage_;                ///< stage()
+  KeyBand band_;               ///< keys()
 
-  MicView view_;                                                         ///< the three views
-  std::array<std::unique_ptr<MicStrip>, engine::MicRig::kMics> strips_;  ///< the four strips
-  std::array<juce::ToggleButton, engine::MicRig::kMics / 2> linked_;     ///< the two links
-  juce::ComboBox travel_;                                                ///< how the travel times count
-  juce::ToggleButton even_{"keep loudness when moving"};                 ///< MicSetting::even, of all four
-  OutputTable outputs_;                                                  ///< which one goes where
-  juce::TextButton room_{"more of the room"};                            ///< MicView::zoom()
-  KeyRow keys_;                                                          ///< to play with the mouse
-  PianoModel strung_;                                                    ///< whose partials the map has
-  PartialMap map_;                                                       ///< every partial of every key
-  PitchChart chart_;                                                     ///< every key's pitch
-  TuningStrip tuning_;                                                   ///< the tuning's controls
-  PartialBars bars_;                                                     ///< one key's partials
-  PartialTable energies_{};                                              ///< energies()
-  LevelScale scale_;                                                     ///< how bright they are
-  LevelScale plan_scale_;                                                ///< how bright a key's strings are
-  std::unique_ptr<juce::AudioProcessorEditor> list_;  ///< all parameters; made when asked for
+  StringColumn strings_;  ///< the six columns
+  HammerColumn hammers_;  ///< -
+  DamperColumn dampers_;  ///< -
+  BoardColumn board_;     ///< -
+  MicColumn mics_;        ///< -
+  TuningColumn tuning_;   ///< -
+
+  std::unique_ptr<Line> plays_;                                  ///< what plays now
+  HostMenu piano_;                                               ///< which piano
+  HostSlide output_;                                             ///< how loud
+  std::array<std::unique_ptr<juce::Button>, kPartCount> parts_;  ///< the parts' names
+  std::unique_ptr<juce::Button> style_;                          ///< the look's switch
+  std::array<std::unique_ptr<juce::Button>, 4> views_;           ///< where the piano is seen from
+
+  MicSetup setup_;                             ///< the microphones as they are shown
+  std::optional<PianoModel> strung_;           ///< the piano as it is; nothing before the first look
+  PartialTable equal_{};                       ///< its partials in equal temperament [Hz],
+  PartialTable pitches_{};                     ///< and in the tuning that it has
+  KeyCents cents_{};                           ///< that tuning
+  bool new_tuning_ = true;                     ///< cents_ is to be taken anew, whether it differs or not
+  std::array<float, 8> settings_{};            ///< what look_at_settings() has found last
+  std::array<std::uint32_t, kKeys> struck_{};  ///< KeysDown::struck() of each key, as it was last
+  PartialTable energies_{};                    ///< energies()
+  LevelScale key_scale_;                       ///< what is how high over the keys,
+  LevelScale partial_scale_;                   ///< and among one key's partials
+  std::array<juce::String, 2> foot_;           ///< foot()
+  std::optional<int> pedal_;                   ///< where a hand has put the pedal, while it is its
+  bool pedal_came_ = false;                    ///< and the audio thread has heard of it
+  bool untold_ = false;                        ///< the host doesn't know of a change yet
+  double looked_ms_ = 0.0;                     ///< when the last look was
 };
 
 }  // namespace bdsm::plugin::piano

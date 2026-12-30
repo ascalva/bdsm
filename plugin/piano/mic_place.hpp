@@ -7,8 +7,8 @@
 //            in whole millimeters, or the nearest one that is allowed; what a person types is never taken for
 //            another number than it says: what cannot be read changes nothing.
 // ENFORCED:  test: test_plugin_window.cpp ("... a typed number", "... a hand moves a microphone").
-// SEE:       mic_rig.hpp (the frame); mic_setup.hpp (what a link means); mic_view.hpp and mic_strip.hpp
-//            (where these measures stand); mic_builder.hpp (where a microphone may be).
+// SEE:       mic_rig.hpp (the frame); mic_setup.hpp (what a link means); mic_column.hpp and stage.hpp (where
+//            these measures stand, and where a hand moves a microphone); mic_builder.hpp (where one may be).
 //
 // The frame that the sound is computed in begins at the soundboard's corner. Nobody can lay a ruler there. A
 // drawing measures from what one can see:

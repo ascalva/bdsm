@@ -25,7 +25,7 @@ namespace bdsm::plugin::piano {
 namespace {
 
 /// The looks as a state has them, in Style's order.
-constexpr std::array<const char*, 2> kStyleNames{"blueprint", "paper"};
+constexpr std::array<const char*, 2> kStyleNames{"black", "white"};
 
 }  // namespace
 
@@ -542,7 +542,7 @@ void GrandProcessor::take_from_state(const juce::DynamicObject& state) {
     maker_.forget();
   }
   const juce::String look = state.getProperty("window").getProperty("look", {}).toString();
-  set_style(look == kStyleNames[1] ? Style::paper : Style::blueprint);
+  set_style(look == kStyleNames[1] || look == "paper" ? Style::white : Style::black);
 }
 
 }  // namespace bdsm::plugin::piano

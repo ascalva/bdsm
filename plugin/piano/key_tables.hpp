@@ -1,13 +1,13 @@
 #pragma once
 // -- Plugin / Key tables: numbers for every key, and for every partial of every key -------------------------
-// OBJECT:    the tables that the sheet of the strings passes around, A0 first: where the keys stand, how far
-//            each is from equal temperament, and a number for every partial of every key; partial_pitches(),
+// OBJECT:    the tables that the window's parts pass around, A0 first: how far each key is from equal
+//            temperament, a number for each key, and one for every partial of every key; partial_pitches(),
 //            how high a piano's partials lie; key_energies(), what each key's strings hold in all; and
 //            LevelScale, which turns energies into brightness.
 // INVARIANT: a partial that a string doesn't have is 0 in every table; the loudest partial of a picture never
 //            stands above 0 dB; between two pictures the scale falls by no more than kFallDb a second.
 // ENFORCED:  test: test_plugin_strings.cpp ("... where the partials lie", "... the scale of the levels").
-// SEE:       partial_map.hpp, partial_bars.hpp, pitch_chart.hpp, mic_view.hpp (who draws them);
+// SEE:       string_motion.hpp, partial_stems.hpp, key_band.hpp (who draws them);
 //            string_modes.hpp (where a string's partials lie, and why they are not in the ratio of whole
 //            numbers).
 //
@@ -30,9 +30,8 @@ namespace bdsm::plugin::piano {
 inline constexpr int kKeys = PianoSpec::kKeys;  ///< A0 to C8
 inline constexpr int kPartials = 96;            ///< as many as a string has at most (max_modes)
 inline constexpr int kKeyA4 = 48;               ///< the one that a tuning fork gives
+inline constexpr int kLowestNote = 21;          ///< A0, as MIDI numbers it
 
-/// Where the middle of each key lies from the left edge [px].
-using KeyMiddles = std::array<float, kKeys>;
 /// How far each key is from equal temperament with its A4 at 440 Hz [cent]; NaN: it doesn't play.
 using KeyCents = std::array<double, kKeys>;
 /// A number for each key: what its strings hold in all [J], or how bright that is.

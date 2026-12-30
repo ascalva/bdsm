@@ -1,8 +1,8 @@
-// -- Tests / The tuning in the plug-in: what a setup means, a project, a piano that plays, the strip --------
+// -- Tests / The tuning in the plug-in: what a setup means, a project, a piano that plays, the column -------
 // OBJECT:    what BDSM Piano adds to the engine's tunings: what a project's setup means for the keys, or why
 //            the strings cannot have it, and its form in a state (tuning_setup.hpp); that every prepare has
 //            it ready, and that a piano which plays gets another one from a thread of the instance's own
-//            (tuning_maker.hpp); and the controls for it (tuning_strip.hpp).
+//            (tuning_maker.hpp); and the controls for it (tuning_column.hpp).
 // INVARIANT: what these cases compare with is the engine alone, without JUCE, threads or files, or an
 //            instance that was prepared in the tuning; the scales are made up or facts of history; nothing
 //            outside a temporary folder is read or written.
@@ -17,7 +17,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -25,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -37,14 +37,14 @@
 
 #include "block_pool_fixture.hpp"
 #include "host_fixture.hpp"
-#include "look.hpp"
 #include "mic_bytes_fixture.hpp"
 #include "piano_plugin.hpp"
 #include "plugin_grand_fixture.hpp"
 #include "plugin_test_util.hpp"
+#include "rows.hpp"
+#include "tuning_column.hpp"
 #include "tuning_maker.hpp"
 #include "tuning_setup.hpp"
-#include "tuning_strip.hpp"
 
 namespace {
 
@@ -52,15 +52,17 @@ using bdsm::PianoSpec;
 using bdsm::PianoTuning;
 using bdsm::Temperament;
 using bdsm::engine::piano::Soundboard;
+using bdsm::plugin::piano::FileRow;
 using bdsm::plugin::piano::key_name;
 using bdsm::plugin::piano::read_file;
+using bdsm::plugin::piano::SlideRow;
 using bdsm::plugin::piano::to_state;
 using bdsm::plugin::piano::Tuned;
 using bdsm::plugin::piano::tuned_as;
 using bdsm::plugin::piano::tuning_from_state;
+using bdsm::plugin::piano::TuningColumn;
 using bdsm::plugin::piano::TuningMaker;
 using bdsm::plugin::piano::TuningSetup;
-using bdsm::plugin::piano::TuningStrip;
 using bdsm::plugin::piano::TuningText;
 using bdsm::plugin::test::child;
 using bdsm::plugin::test::Log;
@@ -651,120 +653,126 @@ TEST_CASE("BDSM Piano's tuning: an instance that stops or goes meanwhile", "[plu
 }
 
 // ===========================================================================================================
-// The strip
+// The column
 // ===========================================================================================================
 
 // Claim: every control gives the processor what it says, and shows what the project has; what has no say
 // cannot be moved; what the strings cannot have changes nothing and is explained, and the switch tries it
 // again. Method: an instance that nobody has prepared, whose controls are moved as a hand moves them.
-TEST_CASE("BDSM Piano's tuning: the strip", "[plugin][grand][tuning][window]") {
-  using Kind = TuningStrip::Kind;
+TEST_CASE("BDSM Piano's tuning: the column", "[plugin][grand][tuning][window]") {
+  using Kind = TuningColumn::Kind;
   constexpr auto kByHand = juce::sendNotificationSync;
   SettingsFile settings;
   const auto p = make_grand(settings);
-  TuningStrip strip(*p);
-  auto& a4 = child<juce::Slider>(strip, "The pitch of the A");
-  auto& usual = child<juce::ComboBox>(strip, "Pitches that many");
-  auto& temperament = child<juce::ComboBox>(strip, "How the octave");
-  auto& tonic = child<juce::ComboBox>(strip, "The key that the temperament");
-  auto& stretch = child<juce::Slider>(strip, "A string's partials");
-  auto& keep = child<juce::ToggleButton>(strip, "The strings reach 300 cents");
+  TuningColumn column(*p);
+  auto& a4 = child<SlideRow>(column, "The pitch of the A");
+  auto& usual = child<juce::ComboBox>(column, "Pitches that many");
+  auto& temperament = child<juce::ComboBox>(column, "How the octave is divided");
+  auto& tonic = child<juce::ComboBox>(column, "The key that the temperament");
+  auto& stretch = child<SlideRow>(column, "How the octaves are widened");
+  auto& keep = child<juce::ToggleButton>(column, "The strings reach 300 cents");
   CHECK((a4.getValue() == 440.0 && usual.getText().startsWith("440") && temperament.getText() == "equal"));
-  CHECK((tonic.getText() == "on C" && stretch.getValue() == 0.0 && !keep.getToggleState()));
+  CHECK((tonic.getText() == "C" && stretch.getValue() == 0.0 && !keep.getToggleState()));
 
   TuningSetup expected = at(431.5);
   a4.setValue(431.5, kByHand);
-  CHECK((p->tuning() == expected && usual.getSelectedId() == 0));
+  CHECK((p->tuning() == expected && usual.getSelectedId() == 0 && a4.text() == "431.5"));
   usual.setSelectedItemIndex(1, kByHand), expected.a4_hz = 415.0;
   CHECK((p->tuning() == expected && a4.getValue() == 415.0));
-  CHECK((a4.getValueFromText("440,5 Hz") == 440.5 && a4.getValueFromText("442") == 442.0));
-  CHECK(std::fabs(stretch.getValueFromText("12,5 %") - 0.125) < 1e-12);
+  CHECK((!a4.type("high") && p->tuning() == expected));
+  CHECK((a4.type("440,5 Hz") && (expected.a4_hz = 440.5, p->tuning() == expected)));
+  CHECK((a4.type("442") && (expected.a4_hz = 442.0, p->tuning() == expected)));
+  CHECK(
+      (stretch.type("12 %") && (expected.stretch = 0.12, p->tuning() == expected) && stretch.text() == "12"));
   CHECK((!a4.isScrollWheelEnabled() && !stretch.isScrollWheelEnabled()));  // a piano for every step
   temperament.setSelectedItemIndex(3, kByHand), expected.temperament = Temperament::werckmeister_iii;
   CHECK(p->tuning() == expected);
   tonic.setSelectedItemIndex(7, kByHand), expected.tonic = 7;
-  CHECK(p->tuning() == expected);
+  CHECK((p->tuning() == expected && tonic.getText() == "G"));
   stretch.setValue(0.75, kByHand), expected.stretch = 0.75;
   CHECK(p->tuning() == expected);
 
   // A scale that lies too far away, and then all the same.
   const Folder folder;
-  strip.open(Kind::scale, folder.write("nineteen.scl", equal_steps(19)));
-  CHECK((p->tuning() == expected && strip.says().starts_with("A0 would lie ")));
-  CHECK(strip.says().find("With the switch above") != std::string::npos);
-  strip.look();
-  CHECK(strip.says().starts_with("A0 would lie "));  // until something else happens
+  column.open(Kind::scale, folder.write("nineteen.scl", equal_steps(19)));
+  CHECK((p->tuning() == expected && column.says().starts_with("A0 would lie ")));
+  CHECK(column.says().find("With the switch above") != std::string::npos);
+  column.look();
+  CHECK(column.says().starts_with("A0 would lie "));  // until something else happens
   keep.setToggleState(true, kByHand);
   expected.scale = {"nineteen.scl", equal_steps(19)}, expected.keep_strings = true;
-  CHECK((p->tuning() == expected && keep.getToggleState() && !strip.says().starts_with("A0")));
+  CHECK((p->tuning() == expected && keep.getToggleState() && !column.says().starts_with("A0")));
   CHECK((!temperament.isEnabled() && tonic.isEnabled() && a4.isEnabled() && usual.isEnabled()));
   keep.setToggleState(false, kByHand);
-  CHECK((p->tuning() == expected && keep.getToggleState() && strip.says().starts_with("A0 would lie ")));
+  CHECK((p->tuning() == expected && keep.getToggleState() && column.says().starts_with("A0 would lie ")));
 
   // A map of the keys, and both away again.
-  strip.open(Kind::key_map, folder.write("white.kbm", white_keys(432.0)));
+  column.open(Kind::key_map, folder.write("white.kbm", white_keys(432.0)));
   expected.key_map = {"white.kbm", white_keys(432.0)};
   CHECK((p->tuning() == expected && !tonic.isEnabled() && !a4.isEnabled() && !usual.isEnabled()));
-  child<juce::TextButton>(strip, "The temperament again").onClick(), expected.scale = {};
+  child<FileRow>(column, "Your own scale instead").remover().onClick(), expected.scale = {};
   CHECK((p->tuning() == expected && !temperament.isEnabled()));
-  child<juce::TextButton>(strip, "Key by key again").onClick(), expected.key_map = {};
-  CHECK((p->tuning() == expected && temperament.isEnabled() && a4.isEnabled() && a4.getValue() == 415.0));
+  child<FileRow>(column, "Which key plays which").remover().onClick(), expected.key_map = {};
+  CHECK((p->tuning() == expected && temperament.isEnabled() && a4.isEnabled() && a4.getValue() == 442.0));
 
-  strip.open(Kind::scale, folder.write("letter.scl", "Dear Sir,\n"));
-  CHECK((p->tuning() == expected && strip.says().starts_with("letter.scl, line ")));
-  strip.open(Kind::scale, folder.path().getChildFile("gone.scl"));
-  CHECK(strip.says() == "gone.scl cannot be read");
+  column.open(Kind::scale, folder.write("letter.scl", "Dear Sir,\n"));
+  CHECK((p->tuning() == expected && column.says().starts_with("letter.scl, line ")));
+  column.open(Kind::scale, folder.path().getChildFile("gone.scl"));
+  CHECK(column.says() == "gone.scl cannot be read");
 
   // Changed elsewhere: another project.
   REQUIRE(p->set_tuning(at(430.0)).empty());
-  strip.look();
+  column.look();
   CHECK((a4.getValue() == 430.0 && usual.getText().startsWith("430") && stretch.getValue() == 0.0));
-  CHECK(wait_until([&] { return strip.look(), strip.says().empty(); }, kLongest));
+  CHECK(wait_until([&] { return column.look(), column.says().empty(); }, kLongest));
 }
 
-// Not a test: the strip as images, "<BDSM_WINDOW_PNG>-tuning-blueprint.png" and so on.
-TEST_CASE("BDSM Piano's tuning: the strip as images", "[.tuning-image]") {
-  using bdsm::plugin::piano::color_of;
-  using bdsm::plugin::piano::Ink;
-  using bdsm::plugin::piano::Look;
-  using bdsm::plugin::piano::Style;
-  const char* const prefix = std::getenv("BDSM_WINDOW_PNG");
-  REQUIRE(prefix != nullptr);
-  /// The sheet that it lies on.
-  struct Sheet final : juce::Component {
-    void paint(juce::Graphics& g) override { g.fillAll(color_of(*this, Ink::ground)); }  ///< its ground
-  };
+// Claim: a note that a hand moves becomes part of a scale of twelve notes, called "by hand": every key of
+// that note goes by as many cents, on top of the stretch, and no other one does; A4 keeps its pitch, so that
+// whoever moves the A moves all others the other way. A second note joins the first. A scale or a map from a
+// file is left as it is, and the line says why. Method: where the project's setup has all keys, before and
+// after.
+TEST_CASE("BDSM Piano's tuning: a note moved by hand", "[plugin][grand][tuning][window]") {
+  constexpr int kNoteA = 9;
   SettingsFile settings;
   const auto p = make_grand(settings);
-  TuningStrip strip(*p);
-  const Folder folder;
-  for (const Style style : {Style::blueprint, Style::paper}) {
-    Look look(style);
-    Sheet sheet;
-    sheet.setLookAndFeel(&look);
-    sheet.setSize(TuningStrip::kWidth + 20, TuningStrip::kHeight + 20);
-    sheet.addAndMakeVisible(strip);
-    strip.setTopLeftPosition(10, 10);
-    sheet.sendLookAndFeelChange();
-    const auto save = [&](const char* name) {
-      REQUIRE(wait_until([&] { return strip.look(), !is_tuning(*p); }, kLongest));
-      strip.look();
-      juce::FileOutputStream out{juce::File(juce::String(prefix) + "-tuning-" + name + ".png")};
-      REQUIRE(out.openedOk());
-      out.setPosition(0), (void)out.truncate();
-      REQUIRE(juce::PNGImageFormat().writeImageToStream(
-          sheet.createComponentSnapshot(sheet.getLocalBounds(), true, 2.0F), out));
-    };
-    if (style == Style::blueprint) {
-      REQUIRE(p->set_tuning(meantone()).empty());
-      save("blueprint");
-    } else {
-      strip.open(TuningStrip::Kind::scale, folder.write("nineteen equal steps.scl", equal_steps(19)));
-      save("refused");
-      child<juce::ToggleButton>(strip, "The strings reach").setToggleState(true, juce::sendNotificationSync);
-      save("paper");
+  TuningColumn column(*p);
+  const auto lies = [&p] { return tuned_as(p->tuning(), kRate).cents; };
+  for (const int tonic : {0, 7}) {
+    TuningSetup setup = at(431.5);
+    setup.temperament = Temperament::werckmeister_iii, setup.tonic = tonic, setup.stretch = 0.5;
+    REQUIRE(p->set_tuning(setup).empty());
+    column.look();
+    for (const auto& [note, by] : {std::pair(2, 12.5), std::pair(tonic, -7.0), std::pair(kNoteA, 5.0)}) {
+      CAPTURE(tonic, note, by);
+      const Cents before = lies();
+      column.move_note(note, by);
+      CHECK((column.says().empty() || column.says().starts_with("The strings are being tuned")));
+      CHECK(
+          (p->tuning().scale.name == "by hand" && p->tuning().stretch == 0.5 && p->tuning().tonic == tonic));
+      const Cents after = lies();
+      double off = 0.0;
+      for (std::size_t k = 0; k < after.size(); ++k) {
+        const bool it = (k + 9) % 12 == static_cast<std::size_t>(note);
+        const double goes = note == kNoteA ? (it ? 0.0 : -by) : it ? by : 0.0;
+        off = std::max(off, std::fabs(after[k] - before[k] - goes));
+      }
+      // The scale's text has three decimals. And a string that is pulled more sounds less stiff, so the half
+      // of the stretch that the setup asks for is another one by a hundredth of the way.
+      CHECK(off < 0.002 + 0.012 * std::fabs(by));
     }
-    sheet.removeChildComponent(&strip);
-    sheet.setLookAndFeel(nullptr);
   }
+
+  const Folder folder;
+  column.open(TuningColumn::Kind::scale, folder.write("meantone.scl", kMeantoneText));
+  REQUIRE(p->tuning().scale.name == "meantone.scl");
+  const TuningSetup from_file = p->tuning();
+  column.move_note(2, 5.0);
+  CHECK((p->tuning() == from_file && column.says().starts_with("The notes come from a file")));
+  child<FileRow>(column, "Your own scale instead").remover().onClick();
+  column.open(TuningColumn::Kind::key_map, folder.write("white.kbm", white_keys(432.0)));
+  const TuningSetup with_map = p->tuning();
+  REQUIRE(with_map.key_map.is_there());
+  column.move_note(2, 5.0);
+  CHECK((p->tuning() == with_map && column.says().starts_with("The notes come from a file")));
 }
