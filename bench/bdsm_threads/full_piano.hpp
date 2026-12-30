@@ -31,8 +31,9 @@
 // sizes that the Steinway B's files have. Noise in the tables costs what a real room costs.
 //
 // Along the strings. Told to, the strings hold the bridges in their own direction, too
-// (FullPianoPlan::along). The board's file has to have that direction then; the made-up one gets it, with 24
-// points more, and the microphones get two more runs of points for it.
+// (FullPianoPlan::along), and loud ones are stretched (FullPianoPlan::metal). The board's file has to have
+// that direction then; the made-up one gets it, with 24 points more, and the microphones get two more runs of
+// points for it.
 
 #include <algorithm>
 #include <array>
@@ -153,10 +154,10 @@ class FullPianoLoad {
   static constexpr double kLouder = 158.0;
 
   /// The piano on the board of the block table in `file`, or on a made-up one if that is empty; `asks`:
-  /// which strings are asked in a block; `along`: whether they hold the bridges along themselves, too. A file
-  /// that is none, or another rate's or piano's, or one without that direction if it is wanted, leaves it not
-  /// ready().
-  FullPianoLoad(const std::string& file, bdsm::LoopStrings::Asks asks, bool along)
+  /// which strings are asked in a block; `along`: whether they hold the bridges along themselves, too;
+  /// `metal`: whether loud ones are stretched, not without `along`. A file that is none, or another rate's or
+  /// piano's, or one without that direction if it is wanted, leaves it not ready().
+  FullPianoLoad(const std::string& file, bdsm::LoopStrings::Asks asks, bool along, bool metal)
       : spec_(std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(PianoMessages::kFs))) {
     // 1. The board, its loop still open.
     bdsm::ModeTable table;
@@ -188,7 +189,7 @@ class FullPianoLoad {
     plan.piano.mics = places_;
     plan.piano.case_spare = bdsm::CaseAhead::kUsualSpare;
     plan.piano.rounds.asks = asks;
-    plan.piano.along = along;
+    plan.piano.along = along, plan.piano.metal = metal;
     plan.piano.silent_j = bdsm::LoopSources::silent_energy(*spec_, loop, kLouder);
     plan.max_participants = kMostThreads;
     ready_ = player_->init(plan, board_, microphones_->ears()) == bdsm::Status::ok;
