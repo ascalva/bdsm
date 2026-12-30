@@ -198,6 +198,11 @@
 // - *It is heard by the movable microphones or not at all.* Without their files the prepare() refuses.
 // - *A table is for one sample rate.* At another one the prepare() refuses as well, and whoever chooses the
 //   table chooses the small live board there.
+// - *It may have the metal in the bass* (ADR-0009). Its table comes in two kinds. With the one every string
+//   also pulls along itself, softly struck ones too, and one that is struck hard stretches in its swing;
+//   with the other the strings do neither (full_grand.hpp). So the choice of the table is the choice of the
+//   metal. The microphones' files need patterns for it, or the prepare() refuses. Files that have them do
+//   for every other piano, which sounds as with files that have none, bit for bit.
 //
 // It takes its pitch and its level from the small live board. Below 10 kHz the two have the same modes; so
 // the bridge pulls the strings by the same cents, and a performance is as loud on the one as on the other,
@@ -401,9 +406,10 @@ class GrandPiano final : public Engine {
   /// Off the audio thread, before a prepare(): from that one on the piano stands on the full soundboard whose
   /// table in blocks is in `file` (tables/loop_table.hpp); on the live or the simplified one again if `file`
   /// is empty. It needs the live board's table besides, computed from the same soundboard, which is the
-  /// caller's word, and the microphones' files. The bytes stay as those do. That prepare() refuses
-  /// (invalid_argument) where one of these is missing, for a table that is none, and for one that is for
-  /// another sample rate or another piano.
+  /// caller's word, and the microphones' files. The bytes stay as those do. With a table that brings the
+  /// metal in the bass (FullGrand::brings_metal) the piano has it. That prepare() refuses (invalid_argument)
+  /// where one of these is missing, for a table that is none, for one that is for another sample rate or
+  /// another piano, and for one with the metal if the microphones' files know nothing of it.
   void use_full_board(std::span<const std::byte> file) noexcept;
   /// Off the audio thread, before a prepare(): from that one on, if it builds a piano on the live board, the
   /// movable microphones hear it whose two files are given (mic_builder.hpp: the board's, the air's); its own
@@ -480,6 +486,8 @@ class GrandPiano final : public Engine {
   [[nodiscard]] bool on_live_board() const noexcept { return piano_.live != nullptr; }
   /// It stands on the full one.
   [[nodiscard]] bool on_full_board() const noexcept { return piano_.full != nullptr; }
+  /// And its strings have the metal in the bass.
+  [[nodiscard]] bool has_metal() const noexcept { return piano_.full != nullptr && piano_.full->has_metal(); }
   /// kThreadsAhead for a piano on the live board; 0 for the two others, which have one group of threads.
   [[nodiscard]] int threads_ahead() const noexcept override {
     return next_.board.empty() || !next_.full.empty() ? 0 : kThreadsAhead;

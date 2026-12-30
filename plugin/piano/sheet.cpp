@@ -144,7 +144,9 @@ void paint_parts(const Pen& pen, Point corner, const PianoDrawing& piano) {
 }
 
 /// Each part's place is found by the strings, since they lead over both bridges: the strings of the fourth
-/// key for the bass bridge, and so on. The board shows beyond the bass bridge.
+/// key for the bass bridge, and so on. The board shows beyond the ends of its ribs; the place there is a
+/// little farther from the bass side than the rib's that has the number above, on every piano, so that the
+/// lines to the two numbers do not cross.
 void paint_part_numbers(const Pen& pen, const Axes& axes, const PianoLines& piano, float floor) {
   const PianoDrawing* const it = piano.drawing();
   if (it == nullptr || it->strings.size() < 88 || it->ribs.size() < 3) return;
@@ -152,11 +154,14 @@ void paint_part_numbers(const Pen& pen, const Axes& axes, const PianoLines& pian
     return axes.to_screen(Side::above, {0.001 * x_mm, 0.001 * y_mm, 0.0});
   };
   const DrawnString &low = it->strings[3], &long_one = it->strings[42], &high = it->strings[66];
-  const DrawnPoint(&rib)[4] = it->ribs[2].corner;
+  const auto end_of = [&](std::size_t rib) {
+    const DrawnPoint(&corner)[4] = it->ribs[rib].corner;
+    return juce::Point<double>(0.5 * (corner[2].x + corner[3].x), 0.5 * (corner[2].y + corner[3].y));
+  };
+  const juce::Point<double> rib = end_of(2), beyond = (end_of(1) + rib) * 0.5;
   const std::array<Point, 5> parts{
-      at(low.bridge.x, low.bridge.y),
-      at(0.5 * (rib[2].x + rib[3].x) - 14.0, 0.5 * (rib[2].y + rib[3].y) - 14.0),
-      at(low.bridge.x + 70.0, low.bridge.y + 150.0), at(long_one.bridge.x, long_one.bridge.y),
+      at(low.bridge.x, low.bridge.y), at(rib.x - 14.0, rib.y - 14.0), at(beyond.x + 60.0, beyond.y + 60.0),
+      at(long_one.bridge.x, long_one.bridge.y),
       at(0.5 * (high.agraffe.x + high.bridge.x), 0.5 * (high.agraffe.y + high.bridge.y))};
   const float x = axes.to_screen(Side::above, {piano.along().getEnd(), 0.0, 0.0}).x + 56.0F;
   constexpr float kApart = 22.0F, kBelow = 14.0F;  // from one number to the next, and under the last [px]

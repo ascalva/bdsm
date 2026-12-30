@@ -89,7 +89,7 @@ void GrandProcessor::choose_piano() {
   concrete_engine().use_live_board(board_.live());
 }
 
-/// What the piano is to stand on, from the parameter, and who hears it. The live board's table comes first,
+/// What the piano is to stand on, from the parameters, and who hears it. The live board's table comes first,
 /// since the piano has its pitch from it on the full one too; then the microphones' files, without which
 /// nobody hears that one; then its own.
 std::string GrandProcessor::choose_board() {
@@ -108,25 +108,59 @@ std::string GrandProcessor::choose_board() {
     if (std::string why = read_board(); !why.empty()) return news(plays(std::move(why)));
     piano.use_live_board(board_.live());
   }
-  std::string no_mics;  // why there are none to move
-  if (!mic_files_.found()) {
-    no_mics = mic_files_.find(folder_of(kMicFolder, "_MIC_FILES", mic_folder_), board_.live());
-    piano.use_microphones(mic_files_.board(), mic_files_.air());
-  }
-  std::string no_full;  // and why not the full board
-  if (wanted != Soundboard::full || !no_mics.empty()) {
-    board_.drop_full();
+  const bool metal = wanted == Soundboard::full && value_of("metal") >= 0.5F;
+  const std::string no_mics = choose_mics(metal);  // why there are none to move,
+  std::string no_full, no_metal;                   // why not the full board, and why not the metal on it
+  if (wanted == Soundboard::full && no_mics.empty()) {
+    no_full = choose_full(metal, no_metal);
+  } else {
     piano.use_full_board({});
+    board_.drop_full();
     if (wanted == Soundboard::full) no_full = "and nothing else hears the full one";
-  } else if (!board_.has_full(rate_hz())) {
-    piano.use_full_board({});  // before the one for another rate goes
-    no_full = board_.find_full(folder_of(kBoardFolder, "_BOARD_FILES", board_folder_), rate_hz());
-    piano.use_full_board(board_.full());
   }
   std::string line = board_.full().empty() ? "the live soundboard" : "the full soundboard";
+  if (board_.has_full(rate_hz(), true)) line += " with the metal in the bass";
   line += no_mics.empty() ? ", four microphones" : "; " + no_mics;
   if (!no_full.empty()) line += (no_mics.empty() ? "; " : ", ") + no_full;
+  if (!board_.full().empty() && !no_metal.empty()) line += "; without the metal in the bass, " + no_metal;
   return news(plays(std::move(line)));
+}
+
+/// A pair that is there stays, unless there is one that knows of the metal, now that it is wanted: to the
+/// engine another pair is another piano, even with the same numbers.
+std::string GrandProcessor::choose_mics(bool metal) {
+  if (mic_files_.found() && (!metal || mic_files_.know_metal())) return {};
+  MicFiles pair;
+  std::string why = pair.find(folder_of(kMicFolder, "_MIC_FILES", mic_folder_), board_.live(), metal);
+  if (mic_files_.found() && !pair.know_metal()) return {};
+  concrete_engine().use_microphones(pair.board(), pair.air());
+  mic_files_ = std::move(pair);
+  return why;
+}
+
+/// The one with the metal is looked for first. If it cannot be had, a table without it that is there already
+/// stays where it is, so that a host that prepares again keeps its piano.
+std::string GrandProcessor::choose_full(bool metal, std::string& no_metal) {
+  const juce::File folder = folder_of(kBoardFolder, "_BOARD_FILES", board_folder_);
+  if (metal) {
+    if (board_.has_full(rate_hz(), true)) return {};
+    BoardBytes with = board_;
+    no_metal = mic_files_.know_metal() ? with.find_full(folder, rate_hz(), true)
+                                       : "the microphones' files know nothing of it";
+    if (no_metal.empty()) return take_full(std::move(with)), std::string{};
+  }
+  if (board_.has_full(rate_hz(), false)) return {};
+  BoardBytes without = board_;
+  std::string none = without.find_full(folder, rate_hz(), false);
+  take_full(std::move(without));
+  return none;
+}
+
+/// The engine lets go of the old one before that goes.
+void GrandProcessor::take_full(BoardBytes with) {
+  concrete_engine().use_full_board({});
+  board_ = std::move(with);
+  concrete_engine().use_full_board(board_.full());
 }
 
 /// The engine first, which reads them.
@@ -229,6 +263,15 @@ std::string GrandProcessor::choose_simpler_plan() {
   if (std::string line = put_tuning_by(); !line.empty()) return line;
   if (board_.live().empty()) return {};
   told_board_.clear();  // the log hears what comes next, whatever it has heard before
+  if (board_.has_full(rate_hz(), true)) {
+    BoardBytes without = board_;
+    const std::string none =
+        without.find_full(folder_of(kBoardFolder, "_BOARD_FILES", board_folder_), rate_hz(), false);
+    if (none.empty()) {
+      take_full(std::move(without));
+      return plays("the full soundboard, four microphones; its table with the metal in the bass is refused");
+    }
+  }
   if (!board_.full().empty()) {
     concrete_engine().use_full_board({});
     board_.drop_full();

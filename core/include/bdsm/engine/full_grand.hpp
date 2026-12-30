@@ -11,7 +11,8 @@
 // ENFORCED:  test: test_full_grand.cpp ("the same bits whatever the blocks", "... whatever the threads", "a
 //            buffer is played at once", "a parameter that moves", "one that is left in the middle of a
 //            block", "more messages than there is room for", "asleep it wakes nobody", "what each partial
-//            holds", "another piano while it plays", "refusals", "which table is whose", "T5 ...");
+//            holds", "another piano while it plays", "the metal in the bass", "refusals", "which table is
+//            whose", "T5 ...");
 //            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0021 (why the loop between strings and board is closed once a block, what that costs, and
 //            how many threads it takes); full_player.hpp (blocks, and a host that asks for any number of
@@ -62,6 +63,14 @@
 //
 // Built in. How strong the dampers are and how soft the shifted hammer's felt is are parts of the strings'
 // own tables here. A player's change of either is heard after the next prepare (grand_piano.hpp).
+//
+// The metal in the bass (ADR-0009). What the board's table has, the piano has. A table may give the strings'
+// ends three directions instead of two: up and down, across, and along the string. Then every string holds
+// its bridge in its own direction as well, like a thin rod of steel, softly struck or not; and one that
+// swings far gets longer by it, which pulls on the bridge and on the string itself (loop_sources.hpp,
+// loud_key.hpp). On a table of two directions the strings do neither, and the piano is the one of before to
+// the last bit. So there is nothing to choose here but the table. The ears need the third direction as well,
+// or nobody hears what the strings pull there.
 //
 // Threads. Six at most, whatever the front end has: more would take the last fast cores of an M2 Pro from the
 // host, and then all of them wait for each other (ADR-0021 6). With fewer than five it cannot keep up when
@@ -188,6 +197,9 @@ class FullGrand {
   /// other. Reads all of `full`, about a millisecond, unless the first look says no.
   [[nodiscard]] static const char* misfit(std::span<const std::byte> full, std::span<const std::byte> live,
                                           double rate_hz) noexcept;
+  /// Whether a piano on the board of this table's file has the metal in the bass (the overview): the strings'
+  /// ends have three directions there. False for a file that is no table in blocks. Reads its directory.
+  [[nodiscard]] static bool brings_metal(std::span<const std::byte> full) noexcept;
 
   /// The piano `spec` on the full board of `table`, with the strings' numbers in `strings`. `small`: the
   /// small live board that was made from the same soundboard, for the two places at which the case is heard.
@@ -199,6 +211,8 @@ class FullGrand {
               const LiveBoard& small, int threads) noexcept;
   /// init() has succeeded.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
+  /// Its strings have the metal in the bass (the overview), and its ears should hear three directions.
+  [[nodiscard]] bool has_metal() const noexcept { return board_.rows().axes == kLoopAxes; }
 
   /// The blocks from now on go to the executor's workers as well, waiting as Wait says. FullPlayer::bind().
   template <rt::WaitPolicy Wait>

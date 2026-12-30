@@ -30,14 +30,14 @@ namespace {
 using bdsm::engine::ParamKind;
 using bdsm::engine::ParamSpec;
 
-/// The value a state holds for `spec`: a number (or a bool) sanitized like the engine does,
-/// anything else its default.
+/// The value a state holds for `spec`: a number (or a bool) sanitized like the engine does; for anything
+/// else, or nothing, what the table says of a project without it: mostly the default.
 float state_value(const juce::var& v, const ParamSpec& spec) {
   if (v.isInt() || v.isInt64() || v.isDouble() || v.isBool()) {
     const auto d = static_cast<double>(v);
     if (std::isfinite(d)) return bdsm::engine::sanitize(spec, static_cast<float>(d));
   }
-  return spec.def;
+  return bdsm::engine::when_absent(spec);
 }
 
 /// A JSON object with nothing in it.

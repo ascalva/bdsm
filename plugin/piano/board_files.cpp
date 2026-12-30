@@ -65,18 +65,21 @@ std::string BoardBytes::find_live(const juce::File& folder, PianoModel model) {
 
 /// Tables of another kind or for another rate lie there by right, so nobody hears of them. That there are
 /// other soundboards' is said if there is no better one, but no file is blamed for it, since the other
-/// piano's are among them. One that cannot be read is named, as above.
-std::string BoardBytes::find_full(const juce::File& folder, double rate_hz) {
+/// piano's are among them. One that cannot be read is named, as above. Whether a table brings the metal is
+/// asked last: only the right soundboard's matters.
+std::string BoardBytes::find_full(const juce::File& folder, double rate_hz, bool metal) {
   drop_full();
-  const std::string where = folder.getFullPathName().toStdString();
-  if (!folder.isDirectory()) return "no table of the full one, there is no folder " + where;
+  const std::string none = metal ? "no table with it" : "no table of the full one",
+                    where = folder.getFullPathName().toStdString();
+  if (!folder.isDirectory()) return none + ", there is no folder " + where;
   std::string unread;
   bool others = false;
   for (const juce::File& file : tables_in(folder)) {
     auto map = std::make_shared<const juce::MemoryMappedFile>(file, juce::MemoryMappedFile::readOnly);
     const char* const wrong = engine::FullGrand::misfit(bytes_of(map.get()), live(), rate_hz);
     if (wrong == nullptr) {
-      full_ = std::move(map), full_rate_hz_ = rate_hz;
+      if (engine::FullGrand::brings_metal(bytes_of(map.get())) != metal) continue;
+      full_ = std::move(map), full_rate_hz_ = rate_hz, metal_ = metal;
       return {};
     }
     if (const std::string_view what = wrong; what == "mode.freq_hz")
@@ -84,9 +87,8 @@ std::string BoardBytes::find_full(const juce::File& folder, double rate_hz) {
     else if (what != "block.samples" && what != "block.rate_hz")
       unread = file.getFullPathName().toStdString() + " cannot be read (" + wrong + ")";
   }
-  if (!unread.empty()) return "no table of the full one, " + unread;
-  return "no table of the full one for " + in_khz(rate_hz) + (others ? ", only other soundboards'" : "") +
-         " in " + where;
+  if (!unread.empty()) return none + ", " + unread;
+  return none + " for " + in_khz(rate_hz) + (others ? ", only other soundboards'" : "") + " in " + where;
 }
 
 }  // namespace bdsm::plugin::piano
