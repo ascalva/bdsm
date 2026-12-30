@@ -2088,6 +2088,10 @@ review.
   of every block cannot block when the next block is already open (the wait returns at once on a
   changed word), and forcing it would cost every other block in back-to-back sequences. So 5.8's
   "one park per block" reads "at most one park per block, and at least one every N ms".
+  *(Built 2026-12-30:)* the workers rest one after the other. They sleep in the same gaps, so their
+  rests fall due in the same block, which the caller then played alone. Now a block gives a rest to
+  one of them, and the others ask again in the next. A worker that has not blocked for one and a half
+  times N rests in any case, so "at least one every N ms" is one every 1.5 N.
 - **The offline pool's parks and wakes within a block** (4(j)). Between a block's jobs it spins
   2 ms, then parks early, and its `run()` may wake those workers once per block id, through a rejoin
   bit in the block word. That wake is a named escape of a non-real-time pool, which P3's protocol

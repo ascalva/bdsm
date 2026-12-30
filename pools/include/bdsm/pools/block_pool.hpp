@@ -24,15 +24,16 @@
 //            begin_block, end_block, run, set_block_timing, last_block and a worker's in-block loop are
 //            nonblocking (the counter, never a clock call), with begin_block's wake the one escape a
 //            real-time pool (Wait::kRealtime) instantiates and run()'s rejoin wake a second only in the
-//            others; no worker runs rest_after without a park that blocked, which on Linux means the kernel
-//            put it to sleep (the futex says so); no real-time worker spins on in its class in a block that
-//            is give_up_s later than it was due: it parks, or inside a job gives its class up, and joins no
-//            block until apply_caller_class has given it back; one that waits in vain for work in a job that
-//            can spare it parks sooner, until the next block; a worker calls its workgroups (WorkerGroups)
-//            on itself, outside its regions and its jobs, from its start to its last act before its thread
-//            returns; once install_fork_guard() has run (bdsmcore and the tests; never the plugin), a pool
-//            from before a fork is dead in the child: it runs jobs on the caller alone, wakes nobody, waits
-//            for nothing and never joins its threads.
+//            others; a worker that has gone rest_after without a park that blocked (on Linux: one in which
+//            the kernel put it to sleep, the futex says so) sits out the next block whose one rest is still
+//            to be had, and half as long after that whatever block it comes to; no real-time worker spins on
+//            in its class in a block that is give_up_s later than it was due: it parks, or inside a job gives
+//            its class up, and joins no block until apply_caller_class has given it back; one that waits in
+//            vain for work in a job that can spare it parks sooner, until the next block; a worker calls its
+//            workgroups (WorkerGroups) on itself, outside its regions and its jobs, from its start to its
+//            last act before its thread returns; once install_fork_guard() has run (bdsmcore and the tests;
+//            never the plugin), a pool from before a fork is dead in the child: it runs jobs on the caller
+//            alone, wakes nobody, waits for nothing and never joins its threads.
 // ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are BDSM_NONBLOCKING, and
 //            so are the workers' in_block and take, checked where pools/header_check.cpp and the tests call
 //            them from a nonblocking function under -Werror=function-effects (clang 20+), with the wakes'
@@ -48,7 +49,8 @@
 //            rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of its processor time,
 //            a margin: about rest_after measured, and on Linux by the kernel's voluntary switches too; in
 //            blocks shorter than 100 us, one rest per worker per rest_after, each blocking; with idle time,
-//            it never rests); the parks and wakes per block id, and "the parking pool's second wake";
+//            it never rests; one worker at a time, and two at once only when one has waited too long for its
+//            turn); the parks and wakes per block id, and "the parking pool's second wake";
 //            quiesce() with a straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller handed
 //            over between threads; the forks; the statistics' sequence; the block's facts and kind, and their
 //            two slots across the seq's wrap; no allocation after start (T5's hook); test_realtime_pool.cpp's
@@ -68,10 +70,10 @@
 //            W1-W6: a wake without the sleeper check, the sleepers read before the word's store, quiesce()
 //            without its floor, no rest, a smaller cap published, a dead pool that waits or joins; W8, the
 //            wake outside RealtimeOff, which CI's Linux rtsan job reports; W9, a worker whose class failed
-//            admitted), each of which its case must fail, and W7, a real-time pool instantiated with
-//            ParkWait, which must not compile; review: the fences (ThreadSanitizer models none): the fence
-//            pairing of begin_block and the workers' park, and of run()'s rejoin, and quiesce()'s seq_cst
-//            pair.
+//            admitted; W20 and W21, all rests at once, or never two), each of which its case must fail, and
+//            W7, a real-time pool instantiated with ParkWait, which must not compile; review: the fences
+//            (ThreadSanitizer models none): the fence pairing of begin_block and the workers' park, and of
+//            run()'s rejoin, and quiesce()'s seq_cst pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
 //            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (b) the timed spin, (c) and
 //            (f) the class, (i) the rest rule, (j) the offline pool's parks and wakes and (k) the records),
@@ -178,8 +180,8 @@
 // after which macOS's fail-safe demotes a real-time thread, ADR-0003 3.7). Then it rests: it parks on
 // the open block's word, sits that block out, and the next begin_block wakes it. Time inside a job
 // function counts as not blocking: a worker that spent rest_after in long jobs (or held in one, as
-// tests hold workers) rests at its next block. So no worker runs for a second without blocking, and
-// back-to-back blocks lose one block per worker per rest_after. Whether a park blocked:
+// tests hold workers) is due for its rest at its next block. So no worker runs for a second without
+// blocking, and back-to-back blocks lose one block per worker per rest_after. Whether a park blocked:
 //
 //   platform   a park blocked if                           how it knows
 //   Linux      it lasted rest_min (10 us), and the         FUTEX_WAIT returned 0: it was queued, and
@@ -189,6 +191,15 @@
 //                                                          got into the kernel's
 //
 // A rest that did not block is tried again at the next block's end (its block is joined first).
+//
+// One after the other. The workers sleep in the same gaps between blocks, so their rests fall due in the
+// same block. If they all took them there, the caller would play that block alone: with five workers, six
+// times its share of the work, and just when there is no time to spare, for nobody is due for a rest as
+// long as there are gaps. So a block has one rest to give (RestTurn). The first worker that asks has it; the
+// others that are due join the block and ask again in the next one. Five blocks then take a fifth longer,
+// instead of one that takes six times as long. Blocks may be so long that the last in the row would wait for
+// too many of them. So a worker that has not blocked for one and a half times rest_after (150 ms) rests in
+// any case, whoever rests beside it.
 //
 // Why Linux parks on the futex itself (your decision of 2026-12-21: P6.2 makes the rule exact there).
 // libstdc++'s std::atomic wait polls with pauses and then sched_yield calls before it sleeps, and a
@@ -581,6 +592,11 @@ inline constexpr double kSpinPoolSpinCapS = 0.05;
 inline constexpr double kParkingSpinCapS = 0.002;
 /// The rest rule's N: 100 ms (5.2's P6 note, item (i); provisional, re-tuned from measurements).
 inline constexpr double kRestAfterS = 0.1;
+/// How long a worker may wait for a block of its own to rest in, as a multiple of rest_after: after one and a
+/// half times that long without blocking it rests beside others too (the overview, "One after the other").
+/// Half of 100 ms is time enough for five workers' turns in blocks of up to 10 ms, and it leaves them far
+/// from the second after which macOS takes their class away.
+inline constexpr double kRestLatest = 1.5;
 /// The shortest park that counts as blocking: 10 us (the same item; provisional too). libc++ polls the
 /// word for 4 us before its wait sleeps in the kernel, so a park that ended within the poll never slept,
 /// and one that lasted 10 us got past the poll into the kernel's wait (or was preempted while it polled);
@@ -616,7 +632,7 @@ struct PoolTiming {
   /// In a block, the time without a job after which a worker leaves it and parks: 0 takes the pool's
   /// default, kSpinPoolSpinCapS for a real-time policy's pool, kParkingSpinCapS for the others.
   double spin_cap_s = 0.0;
-  double rest_after_s = kRestAfterS;  ///< the rest rule's N: a worker that has not blocked this long rests
+  double rest_after_s = kRestAfterS;  ///< the rest rule's N: who has not blocked this long is due for a rest
   /// A park counts as blocking if it lasted this long (0 .. rest_after; kRestMinS says why 10 us) and,
   /// on Linux, the futex says the worker slept in it. Below the library's poll it counts, elsewhere than
   /// on Linux, parks that never slept: at 0 every park that waited counts, and back-to-back workers then
@@ -719,6 +735,30 @@ class UnitCount {
   WaitClock* clock_;  ///< the participant's units; null: count nothing
 };
 static_assert(WaitHooks<UnitCount>);
+
+// ===========================================================================================================
+// Whose rest it is
+// ===========================================================================================================
+
+/// The one rest that a block has to give (the overview, "One after the other"): the seq of the latest block
+/// whose rest somebody has taken. Any worker may ask; relaxed throughout, since the answer decides who sits a
+/// block out and orders nothing else. A worker that asks for a block that is over already sets the word back,
+/// and the block now open may then give a second rest: a matter of time, never of what is computed.
+class RestTurn {
+ public:
+  /// Is block `seq`'s rest the caller's? Yes for the first that asks, no for everyone after it.
+  [[nodiscard]] bool take(std::uint32_t seq) noexcept BDSM_NONBLOCKING {
+    std::uint32_t last = last_.load(std::memory_order_relaxed);
+    // Each turn of the loop means that somebody else has just taken a rest, so it ends after a few.
+    while (last != seq) {
+      if (last_.compare_exchange_weak(last, seq, std::memory_order_relaxed)) return true;
+    }
+    return false;
+  }
+
+ private:
+  std::atomic<std::uint32_t> last_{0};  ///< that block's seq; 0, which no block has, before the first rest
+};
 
 // ===========================================================================================================
 // The tests' seams: the observer and the hold points
@@ -952,6 +992,7 @@ class BlockPool final : public rt::Executor {
     spin_clock_ = counter_.source == CounterSource::none;
     const double between = spin_clock_ ? 1e9 : counter_.hz;  // the workers' clock between blocks
     rest_after_ = to_ticks(timing_.rest_after_s, between);
+    rest_latest_ = to_ticks(kRestLatest * timing_.rest_after_s, between);
     rest_min_ = to_ticks(timing_.rest_min_s, between);
     park_poll_ = to_ticks(kParkPollS, between);
     if (spin_clock_) {
@@ -1803,9 +1844,9 @@ class BlockPool final : public rt::Executor {
           if (groups_ != nullptr) groups_->block_entry(w, info, false);
           continue;
         }
-        // 6. The rest rule (the overview): it has not blocked for rest_after, so it sits this block out,
-        //    parked on its word until the next begin_block, unless its last rest did not block.
-        if (!c.retry && ticks_between(c.last_blocked, worker_now()) >= rest_after_) {
+        // 6. The rest rule (the overview): if it is due for a rest and this block has one for it, it sits the
+        //    block out, parked on its word until the next begin_block, unless its last rest did not block.
+        if (!c.retry && rests_in(info.seq, c)) {
           write_record(rec, info.seq, RecordRole::rested);
           rest = true;
           if (groups_ != nullptr) groups_->block_entry(w, info, false);
@@ -1848,6 +1889,16 @@ class BlockPool final : public rt::Executor {
     }
     if (groups_ != nullptr) groups_->worker_stopping(w);  // out of its workgroup before the thread exits
     me.phase.store(WorkerPhase::stopped, std::memory_order_relaxed);
+  }
+
+  /// The rest rule for a worker that comes to block `seq` (the overview): not before it has gone rest_after
+  /// without blocking; then if the block's one rest is still to be had; and after kRestLatest times
+  /// rest_after in any case, though it asks first, so that nobody who is only due rests beside it.
+  [[nodiscard]] bool rests_in(std::uint32_t seq, const Cursor& c) noexcept {
+    const std::uint64_t awake = ticks_between(c.last_blocked, worker_now());
+    if (awake < rest_after_) return false;
+    const bool its_own = rest_turn_.take(seq);
+    return its_own || awake >= rest_latest_;
   }
 
   /// Linux: checks the word for news, or for stop(), for up to kParkPollS, before the worker counts itself
@@ -2075,6 +2126,7 @@ class BlockPool final : public rt::Executor {
   std::uint64_t spin_cap_ticks_ = 0;  ///< timing_.spin_cap_s in counter ticks
   std::uint64_t spin_cap_spins_ = 0;  ///< timing_.spin_cap_s in spins (the fallback)
   std::uint64_t rest_after_ = 0;      ///< timing_.rest_after_s in worker_now ticks
+  std::uint64_t rest_latest_ = 0;     ///< kRestLatest times as long, in the same ticks
   std::uint64_t rest_min_ = 0;        ///< timing_.rest_min_s in worker_now ticks
   std::uint64_t park_poll_ = 0;       ///< kParkPollS in worker_now ticks (Linux's poll)
   WorkerSetup setup_{};               ///< the workers' class and stack (start())
@@ -2087,6 +2139,7 @@ class BlockPool final : public rt::Executor {
   alignas(rt::kSharingGranule) std::atomic<std::uint32_t> block_word_{0};    ///< the overview's block word
   alignas(rt::kSharingGranule) std::atomic<std::uint32_t> sleepers_{0};      ///< workers that may be parked
   alignas(rt::kSharingGranule) std::atomic<std::uint32_t> early_parked_{0};  ///< workers in an early park
+  alignas(rt::kSharingGranule) RestTurn rest_turn_;                          ///< which block's rest is taken
   alignas(rt::kSharingGranule) std::atomic<std::uint64_t> floor_{0};         ///< quiesce()'s retired floor
   alignas(rt::kSharingGranule) std::atomic<bool> stop_{false};               ///< stop(): every worker leaves
   alignas(rt::kSharingGranule) std::atomic<int> reported_{0};                ///< workers started (start())
