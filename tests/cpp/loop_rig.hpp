@@ -11,16 +11,18 @@
 //            steps with BlockKey<8>, sample by sample (test_block_key.cpp holds it against the engine's
 //            cluster and against 32 digits). The board is the engine's own bank.
 //            A string along itself it steps with PairBody's walk as well, with one row for the two directions
-//            of that body.
+//            of that body. The stretch of a loud string it kicks into the partials at every sample's edge, by
+//            the formulas of loud_string.hpp with every sum written out (Stretch); not under a hammer.
 // ENFORCED:  by construction.
-// SEE:       its users, test_loop_strings.cpp and test_loop_key.cpp; dense_board.hpp (the board in
-//            blocks); block_rig.hpp (single strings); junctions/loop_contract.hpp (a block's order).
+// SEE:       its users, test_loop_strings.cpp, test_loop_key.cpp and test_loud_key.cpp; dense_board.hpp (the
+//            board in blocks); block_rig.hpp (single strings); junctions/loop_contract.hpp (a block's order).
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <numbers>
 #include <numeric>
 #include <random>
 #include <span>
@@ -81,14 +83,15 @@ constexpr std::size_t at(int row, int m) { return static_cast<std::size_t>(row *
 struct Keys {
   /// A key: the notes that its strings are taken from (so that no two of them are alike), the points of
   /// its damper (0: none), its small steps (0: as the table has them for its first note), whether it has a
-  /// hammer, that of its first note, and which of its strings hold the bridge along themselves: none, each,
-  /// or all as one on the row of the middle one.
+  /// hammer, that of its first note, which of its strings hold the bridge along themselves: none, each, or
+  /// all as one on the row of the middle one, and whether they are stretched when they swing far.
   enum class Along { none, each, one };
   struct Key {
     std::vector<int> notes;
     int points = 2, steps = 0;
     bool hammer = false;
     Along along = Along::none;
+    bool metal = false;
   };
   explicit Keys(const std::vector<Key>& of) {
     for (const Key& key : of) {
@@ -99,6 +102,14 @@ struct Keys {
         made.push_back(std::make_unique<KeyString>(key.notes[i], key.points, source.steps));
         const KeyString& s = *made.back();
         source.string[i] = {.direction = {&s.string, &s.string}, .damper = s.full};
+        if (key.metal) {
+          const bdsm::StringPhysics p = bdsm::StringKey<double>::tuned(
+              blockrig::keys().keys[key.notes[i] - bdsm::PianoSpec::kLowestNote].key, 0);
+          const bdsm::StringAlong own = bdsm::string_along(p);
+          source.string[i].stretch_n = own.hold_n - p.tension_n;
+          source.string[i].tension_n = p.tension_n;
+          source.string[i].length_m = own.length_m;
+        }
         const bool middle = i == key.notes.size() / 2;
         rods.push_back(nullptr);
         if (key.along == Along::none || (key.along == Along::one && !middle)) continue;
@@ -175,8 +186,8 @@ struct Motion {
   std::vector<double> state;
   std::array<double, 2> place{}, speed{};
 };
-/// Motions such as hammers leave, one for each string.
-std::vector<Motion> struck(const Keys& keys, unsigned seed) {
+/// Motions such as hammers leave, one for each string; `louder`: by so much.
+std::vector<Motion> struck(const Keys& keys, unsigned seed, double louder = 1.0) {
   std::mt19937_64 rng(seed);
   std::vector<Motion> all;
   for (const auto& key : keys.made) {
@@ -186,8 +197,8 @@ std::vector<Motion> struck(const Keys& keys, unsigned seed) {
       std::vector<double> q, v;
       blockrig::strike(rng, key->string, q, v);
       for (std::size_t n = 0; n < q.size(); ++n) {
-        m.state[at(bdsm::pair_place(static_cast<int>(n)) + t)] = (t == 0 ? 1.0 : 0.3) * q[n];
-        m.state[at(bdsm::pair_speed(static_cast<int>(n)) + t)] = (t == 0 ? 1.0 : 0.3) * v[n];
+        m.state[at(bdsm::pair_place(static_cast<int>(n)) + t)] = (t == 0 ? 1.0 : 0.3) * q[n] * louder;
+        m.state[at(bdsm::pair_speed(static_cast<int>(n)) + t)] = (t == 0 ? 1.0 : 0.3) * v[n] * louder;
       }
     }
     all.push_back(m);
@@ -198,6 +209,82 @@ std::vector<Motion> struck(const Keys& keys, unsigned seed) {
 // ===========================================================================================================
 // The reference: strings, hammers and board solved together in every sample
 // ===========================================================================================================
+
+/// The stretch of a string by the overview of loud_string.hpp, every sum written out. What takes part is what
+/// takes part there: its end, its partials across below 4.5 kHz and, if it is a rod of its own, those along
+/// below 8 kHz, and above these as many more as fill a row of eight places across and one of four along; but
+/// none from a quarter of the sample rate on.
+struct Stretch {
+  /// The string at a moment, up, across and along: its partials' places, and its end's.
+  struct Shape {
+    std::array<std::vector<double>, bdsm::kLoopAxes> partial;
+    std::array<double, bdsm::kLoopAxes> end{};
+  };
+  /// What it does then: the force on each partial, the pull on the bridge, and the energy.
+  struct Pulls {
+    std::array<std::vector<double>, bdsm::kLoopAxes> partial;
+    std::array<double, bdsm::kLoopAxes> end{};
+    double energy = 0.0;
+  };
+  /// `rod`: its own body along itself, or nullptr.
+  Stretch(const bdsm::LoopStringSource& from, const PairBody& across, const PairBody* rod)
+      : hold(from.stretch_n), length(from.length_m), slope(slopes(across, 4500.0, 8, 0.5)) {
+    if (rod != nullptr) slope_along = slopes(*rod, 8000.0, 4, 1.0);
+  }
+  /// The slope that a place of 1 m makes [1/m]: n pi / L, times a power of the factor by which a stepped
+  /// partial goes too fast for its place. For each partial below top_hz, and for the next ones until a row of
+  /// `wide` is full, in which the first number is no partial's, or until they come to a quarter of the sample
+  /// rate; for none if the first is not below top_hz.
+  [[nodiscard]] std::vector<double> slopes(const PairBody& body, double top_hz, int wide,
+                                           double power) const {
+    std::vector<double> all;
+    const auto& b = body.source();
+    for (int n = 0; n < body.partials(); ++n) {
+      const double x = std::atan(b.half * std::sqrt(body.stiffness(n) / b.mass[at(n)]));
+      const double hz = x * b.steps / (std::numbers::pi * kT);
+      const bool below = hz < top_hz, full = (n + 1) % wide == 0;
+      // A rod without a partial below its limit has one that does not hang on the string.
+      if (hz >= 0.25 / kT || (!below && (full || n == 0)) || b.end[at(n)] == 0.0) break;
+      all.push_back(std::pow(std::tan(x) / x, power) * (n + 1) * std::numbers::pi / length);
+    }
+    return all;
+  }
+  [[nodiscard]] Pulls operator()(const Shape& x) const {
+    const int most = static_cast<int>(slope.size()), lags = static_cast<int>(slope_along.size());
+    // The slopes: a_n for all n from -most to most, a_0 twice as large.
+    const auto a = [&](int t, int n) {
+      const int i = std::abs(n);
+      if (i > most) return 0.0;
+      return i == 0 ? 2.0 * x.end[at(t)] / length : slope[at(i - 1)] * x.partial[at(t)][at(i - 1)];
+    };
+    std::vector<double> p(at(lags + 1)), S(p), b(p);
+    for (int n = -most; n <= most; ++n) p[0] += (a(0, n) * a(0, n) + a(1, n) * a(1, n)) / 8.0;
+    for (int k = 1; k <= lags; ++k)
+      for (int n = -most - k; n <= most; ++n) p[at(k)] += a(0, n) * a(0, n + k) / 4.0;
+    b[0] = x.end[2] / length;
+    for (int k = 1; k <= lags; ++k) b[at(k)] = slope_along[at(k - 1)] * x.partial[2][at(k - 1)];
+    for (int k = 0; k <= lags; ++k) S[at(k)] = hold * (p[at(k)] + b[at(k)]);
+    Pulls f;
+    for (int t = 0; t < kD; ++t)
+      for (int n = 0; n <= most; ++n) {
+        double sum = 2.0 * S[0] * a(t, n);
+        for (int k = 1; k <= lags && t == 0; ++k) sum += S[at(k)] * (a(t, n + k) + a(t, n - k));
+        if (n == 0)
+          f.end[at(t)] = 0.25 * sum;
+        else
+          f.partial[at(t)].push_back(-slope[at(n - 1)] * 0.25 * length * sum);
+      }
+    f.end[2] = hold * p[0];
+    f.energy = hold * length * p[0] * (0.5 * p[0] + b[0]);
+    for (int k = 1; k <= lags; ++k) {
+      f.partial[2].push_back(-slope_along[at(k - 1)] * 0.5 * length * hold * p[at(k)]);
+      f.energy += 0.5 * hold * length * p[at(k)] * (0.5 * p[at(k)] + b[at(k)]);
+    }
+    return f;
+  }
+  double hold, length;                     ///< C = E A - T0 [N], and L [m]
+  std::vector<double> slope, slope_along;  ///< of its partials across, and along
+};
 
 /// A key with a hammer, sample by sample: the engine's struck key in blocks of 8, in which all strings of
 /// the key are all the time.
@@ -287,6 +374,25 @@ struct Stepped {
       for (int j = 0; j < n; ++j)
         lu[at(i * n + j)] = (i == j ? 1.0 : 0.0) + host.bank.Y0(i, j) * first_answer(j);
     REQUIRE(bdsm::la::lu_factor(lu.data(), n, pivot.data()));
+    for (int s = 0; s < rows.strings; ++s) {
+      const LoopKeySource& source = keys.sources[at(key_of[at(s)])];
+      int first = s;  // the key's first string
+      while (first > 0 && key_of[at(first - 1)] == key_of[at(s)]) --first;
+      if (!(source.string[at(s - first)].stretch_n > 0.0)) continue;
+      REQUIRE(source.hammer.port < 0);
+      // Its own rod, or the one string's of its key that has one for all.
+      int rods = 0, rod = s;
+      for (int i = first; i < first + source.unisons; ++i)
+        if (bodies[at(rows.row(i, kD))] != nullptr) ++rods, rod = rods == 1 ? i : rod;
+      const bool own = rods == source.unisons;
+      const std::array<int, bdsm::kLoopAxes> row{rows.row(s, 0), rows.row(s, 1), rows.row(own ? s : rod, kD)};
+      stretched.push_back({Stretch(source.string[at(s - first)], *bodies[at(row[0])],
+                                   own ? bodies[at(row[2])].get() : nullptr),
+                           row,
+                           own,
+                           {},
+                           {}});
+    }
   }
   /// A hammer is thrown before the next sample; the damper lifts, and stays up until share says
   /// otherwise.
@@ -295,20 +401,75 @@ struct Stepped {
   }
   /// Row q of a key with a hammer.
   [[nodiscard]] int row(const SteppedKey& key, int q) const { return rows.row(key.first + q / kD, q % kD); }
+  /// The shape of a stretched string now.
+  template <class S>
+  [[nodiscard]] Stretch::Shape shape(const S& x) const {
+    Stretch::Shape now;
+    for (int t = 0; t < bdsm::kLoopAxes; ++t) {
+      now.end[at(t)] = place[at(x.row[at(t)])];
+      if (t == kD && !x.own) continue;
+      for (int k = 0; k < bodies[at(x.row[at(t)])]->partials(); ++k)
+        now.partial[at(t)].push_back(bodies[at(x.row[at(t)])]->walk_position(k));
+    }
+    return now;
+  }
+  /// So much of a sample's push of its stretch goes into the partials' speeds at once.
+  template <class S>
+  void kick(const S& x, double part) {
+    for (int t = 0; t < bdsm::kLoopAxes; ++t) {
+      const int r = x.row[at(t)];
+      std::vector<double> now = state(r);
+      for (std::size_t k = 0; k < x.now.partial[at(t)].size(); ++k)
+        now[at(bdsm::pair_speed(static_cast<int>(k)) + lane(r))] +=
+            part * kT * x.now.partial[at(t)][k] / bodies[at(r)]->source().mass[k];
+      if (!x.now.partial[at(t)].empty()) bodies[at(r)]->begin_walk(now.data(), lane(r));
+    }
+  }
+  /// What a string pulls more in direction t in a sample because of `f`, the push at its beginning or at its
+  /// end: the momentum of half of it, which the partials hand to the end, and half the pull on the end
+  /// itself.
+  template <class S>
+  void pull_more(const S& x, const Stretch::Pulls& f, int t) {
+    const int r = x.row[at(t)];
+    double momentum = f.end[at(t)];
+    for (std::size_t k = 0; k < f.partial[at(t)].size(); ++k)
+      momentum += bodies[at(r)]->source().end[k] * f.partial[at(t)][k] / bodies[at(r)]->source().mass[k];
+    pull[at(r)] += 0.5 * momentum;
+  }
   /// One sample.
   void sample() {
     const int eighth = count % SteppedKey::kEight;
+    // 0. What a stretch pushes counts half in the sample before and half in the one after. As in the blocks
+    //    it goes by where the strings' ends would be without their moves across in the sample before; only a
+    //    block's first push knows them.
+    const bool first = count % kB == 0, last = count % kB == kB - 1;
+    for (auto& x : stretched) {
+      if (first) x.now = x.law(shape(x));
+      kick(x, first ? 0.5 : 1.0);
+      x.before = x.now;
+    }
     // 1. What each would pull if its row kept its speed. A string that no hammer can reach: a trial,
     //    after which it is put back. A key with a hammer: its small steps, and the end's spring on top.
-    for (int r = 0; r < n; ++r) {
-      if (by_its_key(r) || bodies[at(r)] == nullptr) continue;
-      PairBody& body = *bodies[at(r)];
-      const int t = lane(r);
-      const std::vector<double> before = state(r);
-      double u = place[at(r)], v = speed[at(r)];
-      pull[at(r)] = body.walk(0.0, strength(r), u, v).reaction;
-      body.begin_walk(before.data(), t);
-    }
+    //    Where the trial ends, the strings' shapes make the next pushes. moved: the rows along themselves
+    //    move by d meanwhile.
+    const auto trial = [&](bool moved) {
+      const std::vector<double> here = place;
+      for (int r = 0; r < n; ++r) {
+        const double by = moved && r / rows.strings == kD ? d[at(r)] : 0.0;
+        place[at(r)] += kT * (speed[at(r)] + 0.5 * by);
+        if (by_its_key(r) || bodies[at(r)] == nullptr) continue;
+        const std::vector<double> begun = state(r);
+        double u = here[at(r)], v = speed[at(r)];
+        const double reaction = bodies[at(r)]->walk(by, strength(r), u, v).reaction;
+        if (!moved) pull[at(r)] = reaction;
+        put_back.emplace_back(r, begun);
+      }
+      for (auto& x : stretched) x.now = x.law(shape(x));
+      for (const auto& [r, begun] : put_back) bodies[at(r)]->begin_walk(begun.data(), lane(r));
+      put_back.clear();
+      place = here;
+    };
+    trial(false);
     for (std::size_t k = 0; k < struck.size(); ++k) {
       if (struck[k] == nullptr) continue;
       SteppedKey& its = *struck[k];
@@ -335,13 +496,27 @@ struct Stepped {
                       bodies[at(r)]->spring() * (place[at(r)] + 0.5 * kT * speed[at(r)]);
       }
     }
-    // 2. The rows' moves and the forces that go with them.
+    // 2. The rows' moves and the forces that go with them. What a stretch pulls along itself hangs on the
+    //    shape across alone. So that comes first, and with the moves that it makes the pushes across.
     host.bank.free_pass(nullptr);
-    for (int i = 0; i < n; ++i) {
-      d[at(i)] = host.bank.flow_free(i) - host.bank.flow_now(i);
-      for (int j = 0; j < n; ++j) d[at(i)] -= host.bank.Y0(i, j) * pull[at(j)];
+    const auto solve = [&] {
+      for (int i = 0; i < n; ++i) {
+        d[at(i)] = host.bank.flow_free(i) - host.bank.flow_now(i);
+        for (int j = 0; j < n; ++j) d[at(i)] -= host.bank.Y0(i, j) * pull[at(j)];
+      }
+      bdsm::la::lu_solve(lu.data(), pivot.data(), n, d.data());
+    };
+    for (const auto& x : stretched) {
+      for (int t = 0; t < bdsm::kLoopAxes; ++t) pull_more(x, x.before, t);
+      pull_more(x, x.now, kD);
     }
-    bdsm::la::lu_solve(lu.data(), pivot.data(), n, d.data());
+    solve();
+    if (!stretched.empty()) {
+      trial(true);
+      for (const auto& x : stretched)
+        for (int t = 0; t < kD; ++t) pull_more(x, x.now, t);
+      solve();
+    }
     for (int i = 0; i < n; ++i) e[at(i)] = -(pull[at(i)] + first_answer(i) * d[at(i)]);
     // 3. Both sides go through the sample.
     host.bank.apply(e.data());
@@ -363,6 +538,8 @@ struct Stepped {
         caught.push_back({static_cast<int>(k), count, its.key.stop()});
       if (eighth == SteppedKey::kEight - 1) its.key.close();
     }
+    if (last)
+      for (const auto& x : stretched) kick(x, 0.5);
     ++count;
   }
   /// Row r's string is stepped by its key, which has a hammer. Along itself no string is.
@@ -399,8 +576,16 @@ struct Stepped {
       if (bodies[at(r)] != nullptr)
         all += bodies[at(r)]->energy(state(r).data(), lane(r), place[at(r)], speed[at(r)]);
     for (const auto& its : struck) all += its != nullptr ? its->key.stored() : 0.0;
+    for (const auto& x : stretched) all += x.law(shape(x)).energy;
     return all;
   }
+  /// A string that is stretched, whether it is loud or not.
+  struct Stretched {
+    Stretch law;
+    std::array<int, bdsm::kLoopAxes> row;  ///< its rows, the last one perhaps another string's rod's
+    bool own;                              ///< that rod is its own
+    Stretch::Pulls before, now;            ///< at the last sample's start, and at its end
+  };
   /// A hammer that was caught.
   struct Caught {
     int key = 0, sample = 0;  ///< whose, and after which sample since the beginning
@@ -414,14 +599,16 @@ struct Stepped {
   std::vector<double> share;  ///< [key]: how hard its damper presses from now on, 0 to 1
   std::vector<std::unique_ptr<SteppedKey>> struck;  ///< [key]: nullptr for one without a hammer
   std::vector<std::unique_ptr<PairBody>> bodies;    ///< [row]: it walks in the row's direction; or nullptr
+  std::vector<Stretched> stretched;                 ///< the strings that have a stretch
   std::vector<double> full;                         ///< [row]: its damper's full strength
   std::vector<double> place, speed;                 ///< [row]
   std::vector<double> lu;
   std::vector<int> pivot;
-  std::vector<double> d, e, pull;  ///< [row]: of the last sample
-  std::vector<Caught> caught;      ///< all so far
-  double brought = 0.0;            ///< by all throws [J]
-  int count = 0;                   ///< samples so far
+  std::vector<double> d, e, pull;                             ///< [row]: of the last sample
+  std::vector<std::pair<int, std::vector<double>>> put_back;  ///< rows' states before a trial
+  std::vector<Caught> caught;                                 ///< all so far
+  double brought = 0.0;                                       ///< by all throws [J]
+  int count = 0;                                              ///< samples so far
 };
 
 // ===========================================================================================================
@@ -466,6 +653,7 @@ struct Loop {
     const LoopDampers which = strings.choose_loop();
     strings.use_loop(which);
     board.use(which);
+    strings.give_free_moves(board.free_moves(), board.steady(), board.swinging());
     run(LoopPhase::pulls);
     board.set_pulls(strings.pulls());
     run_all(DenseBoard::kClosing);
@@ -491,6 +679,7 @@ struct Loop {
       run_all(DenseBoard::kFinish);
     }
     strings.give_moves(board.moves());
+    strings.give_forces(board.forces());
   }
   /// What is left to do when the block's sound stands.
   void finish() {
@@ -519,6 +708,27 @@ struct Loop {
   bool shuffled = false;
   std::mt19937_64 rng{5};
 };
+
+/// Between two blocks: the reference, whose keys have no hammers, goes on from where the loop stands.
+inline void go_on_from(Stepped& stepped, const Loop& loop) {
+  stepped.host.bank.set_states([&](int n) { return loop.host.bank.position(n); },
+                               [&](int n) { return loop.host.bank.velocity(n); });
+  const auto take = [&](const LoopString& x, const double* state, int r, int t) {
+    stepped.bodies[at(r)]->begin_walk(state, t);
+    stepped.place[at(r)] = x.place(t), stepped.speed[at(r)] = x.speed(t);
+  };
+  for (int s = 0; s < loop.strings.strings(); ++s) {
+    const LoopString& x = loop.strings.string(s);
+    std::vector<double> state(at(bdsm::pair_state_size(x.partials())));
+    loop.strings.free_state(s, state.data());
+    for (int t = 0; t < kD; ++t) take(x, state.data(), stepped.rows.row(s, t), t);
+    const LoopString* const rod = loop.strings.along(s);
+    if (rod == nullptr) continue;
+    state.assign(at(bdsm::pair_state_size(rod->partials())), 0.0);
+    rod->free_state(state.data());
+    take(*rod, state.data(), stepped.rows.row(s, kD), 0);
+  }
+}
 
 /// The largest distance of a string's motion from the reference's, over all strings and directions: the
 /// square root of the energy of the difference over that of the motion.

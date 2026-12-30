@@ -148,6 +148,10 @@ class LoopBoard {
 
   /// a [row][32] [m/s].
   [[nodiscard]] const double* free_moves() const noexcept BDSM_NONBLOCKING { return board_.free_moves(); }
+  /// s, the forces that a takes for granted: the steady part [row] [N],
+  [[nodiscard]] const double* steady() const noexcept BDSM_NONBLOCKING { return board_.steady(); }
+  /// and the one that changes sign from sample to sample [row] [N].
+  [[nodiscard]] const double* swinging() const noexcept BDSM_NONBLOCKING { return board_.swinging(); }
   /// d [row][32] [m/s].
   [[nodiscard]] const double* moves() const noexcept BDSM_NONBLOCKING { return board_.moves(); }
   /// e [row][32] [N].

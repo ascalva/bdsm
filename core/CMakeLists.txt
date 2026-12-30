@@ -51,7 +51,8 @@ if(NOT BDSM_EMBEDDED)
     src/junctions/block_board.cpp)
   # The piano's strings, felts and hammers on it, and what the whole of it is made from (assemblies/full_piano.hpp).
   target_sources(bdsm_core PRIVATE src/resonators/string_along.cpp src/junctions/loop_string.cpp
-    src/junctions/loop_strings.cpp src/junctions/loop_key.cpp src/assemblies/loop_sources.cpp)
+    src/junctions/loop_strings.cpp src/junctions/loop_key.cpp src/junctions/loud_string.cpp
+    src/junctions/loud_key.cpp src/assemblies/loop_sources.cpp)
   # The piano behind the facade: engine/grand_piano.hpp, and its microphones, engine/grand_microphones.hpp.
   target_sources(bdsm_core PRIVATE src/engine/full_grand.cpp src/engine/grand_piano.cpp
                                    src/engine/grand_microphones.cpp)
