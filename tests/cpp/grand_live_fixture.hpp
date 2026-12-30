@@ -24,6 +24,7 @@
 #include "bdsm/assemblies/live_ahead.hpp"
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/assemblies/piano.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_strings.hpp"
 #include "bdsm/config.hpp"
@@ -61,9 +62,11 @@ inline bdsm::PianoSpec few_keys(double fs) noexcept {
   return spec;
 }
 
-/// The file of a made live board (seed: which one) with a place for every string of these keys.
-inline std::vector<std::byte> board_for(std::span<const int> notes, unsigned seed) {
-  const bdsm::PianoSpec spec = bdsm::default_piano_spec(kFs);
+/// The file of a made live board (seed: which one) with a place for every string that these keys have on that
+/// piano.
+inline std::vector<std::byte> board_for(std::span<const int> notes, unsigned seed,
+                                        bdsm::PianoModel model = bdsm::PianoModel::grand_211) {
+  const bdsm::PianoSpec spec = bdsm::default_piano_spec(kFs, model);
   bdsmtest::MadeLive::Size size;
   size.note.clear(), size.unison.clear();
   for (const int note : notes)
