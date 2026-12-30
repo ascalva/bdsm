@@ -218,7 +218,7 @@ Status LoudString::build(const Source& source) noexcept {
       (!along->built() || along->source().steps != 1 || along->source().sample != across->source().sample))
     return Status::invalid_argument;
   stretch_n_ = source.stretch_n, length_m_ = source.length_m;
-  sample_ = across->source().sample;
+  sample_ = across->source().sample, rate_ = 1.0 / sample_;
   const double T = sample_, L = length_m_, pi = std::numbers::pi;
 
   // 1. Across. Place 0 is the end: its place goes along with its speed, and a move of it in a sample counts
@@ -342,18 +342,27 @@ double LoudString::even_kicks(const double* slopes, double pull,
 /// end is four times what the bridge is pulled with.
 template <int J>
 LoudString::Looked LoudString::look(Room& x, const Sums& sums,
-                                    double end_along) const noexcept BDSM_NONBLOCKING {
+                                    const EndAlong& end) const noexcept BDSM_NONBLOCKING {
   double* const u = x.slopes();
   const double* const h = x.across.data();
   const double C = stretch_n_;
   Looked l;
+  // With p_0 and the kicks along it is known what the string has pulled along itself in the sample that ends
+  // here: half of what the end's pull is now, and half of the next kicks' momentum. So the end's move is
+  // known, too, and with it its place and twice S_0.
+  const auto end_pulled = [&]() noexcept BDSM_NONBLOCKING {
+    l.end[2] = C * l.even;
+    l.move = fmadd(end.answer, fmadd(rate_, l.push[2], 0.5 * l.end[2]), end.move);
+    return 2.0 * C * (l.even + fmadd(0.5 * sample_, l.move, end.place) / length_m_);
+  };
   if constexpr (J == 0) {
     // An even pull: the same factor for every slope.
     l.even = 0.25 * (sums.squares[0] + sums.squares[1]) - 0.125 * (u[0] * u[0] + h[0] * h[0]);
-    const double pull = 2.0 * C * (l.even + end_along / length_m_);
+    const double pull = end_pulled();
     l.push[0] = even_kicks(u, pull, x.kick[0].data());
     l.push[1] = even_kicks(h, pull, x.kick[1].data());
-    l.end = {0.25 * pull * u[0], 0.25 * pull * h[0], C * l.even};
+    l.end[0] = 0.25 * pull * u[0];
+    l.end[1] = 0.25 * pull * h[0];
     return l;
   } else {
     constexpr int kLags = kGroup * J;
@@ -386,10 +395,9 @@ LoudString::Looked LoudString::look(Room& x, const Sums& sums,
     }
     l.even = 0.25 * (raw[0] + sums.squares[1]) - 0.125 * (u[0] * u[0] + h[0] * h[0]);
 
-    // 4. p_k where there is a partial along, the kick that it gets, and how much the pull rises, S_k.
-    alignas(kCacheLine) double S[kLags];
-    Sum push, end;
-    begin(push), begin(end);
+    // 4. p_k where there is a partial along, and the kick that it gets; with these the end's move.
+    Sum push;
+    begin(push);
     const auto along = [this](int column, int k) noexcept BDSM_NONBLOCKING {
       return V::load(along_table_.data() + column * lags_ + k);
     };
@@ -399,19 +407,34 @@ LoudString::Looked LoudString::look(Room& x, const Sums& sums,
     for (int r = 0; r < kVectors; ++r) {
       const int k = kGroup * j + r * kW;
       const V p = simd::mul(simd::mul(sum[j][r], half), along(kThere, k)), f = simd::mul(p, along(kBKick, k));
-      const V s = simd::mul(simd::fmadd(along(kBSlope, k), V::load(x.w.data() + k), p), by);
       simd::store(x.p.data() + k, p);
       simd::store(x.kick_along.data() + k, f);
-      simd::store(S + k, s);
       push.part[r] = simd::fmadd(f, along(kBEnd, k), push.part[r]);
-      end.part[r] = simd::fmadd(s, V::load(u + k), end.part[r]);
     }
-    const double pull = 2.0 * C * (l.even + end_along / length_m_);
-    S[0] = pull;
     l.push[2] = 0.5 * simd::reduce_tree(push.part);
-    l.end = {0.25 * fmadd(pull, u[0], 2.0 * simd::reduce_tree(end.part)), 0.25 * pull * h[0], C * l.even};
+    const double pull = end_pulled();
 
-    // 5. The kicks across. S_0 stands for both sides of lag 0, so it is there twice as large already.
+    // 5. The partials along with that move in them, and how much the pull rises, S_k.
+    alignas(kCacheLine) double S[kLags];
+    Sum at_end;  // of S_k a_k, which pull the end up and down
+    begin(at_end);
+    const V moved = V::broadcast(l.move);
+    BDSM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) BDSM_SIMD_UNROLL
+    for (int r = 0; r < kVectors; ++r) {
+      const int k = kGroup * j + r * kW;
+      const V w = simd::fmadd(along(kBGq, k), moved, V::load(x.w.data() + k));
+      const V s = simd::mul(simd::fmadd(along(kBSlope, k), w, V::load(x.p.data() + k)), by);
+      simd::store(x.w.data() + k, w);
+      simd::store(x.v.data() + k, simd::fmadd(along(kBGv, k), moved, V::load(x.v.data() + k)));
+      simd::store(S + k, s);
+      at_end.part[r] = simd::fmadd(s, V::load(u + k), at_end.part[r]);
+    }
+    S[0] = pull;
+    l.end[0] = 0.25 * fmadd(pull, u[0], 2.0 * simd::reduce_tree(at_end.part));
+    l.end[1] = 0.25 * pull * h[0];
+
+    // 6. The kicks across. S_0 stands for both sides of lag 0, so it is there twice as large already.
     V rises[kLags];
     BDSM_SIMD_UNROLL
     for (int k = 0; k < kLags; ++k) rises[k] = V::broadcast(S[k]);
@@ -438,22 +461,23 @@ LoudString::Looked LoudString::look(Room& x, const Sums& sums,
 /// Declared in the header.
 LoudString::Looked LoudString::look_at(Room& x, double end_along) const noexcept BDSM_NONBLOCKING {
   const Sums sums = squares(x);
+  const EndAlong end{end_along, 0.0, 0.0};
   static_assert(kMostGroups == 6);
   switch (groups_) {
     case 0:
-      return look<0>(x, sums, end_along);
+      return look<0>(x, sums, end);
     case 1:
-      return look<1>(x, sums, end_along);
+      return look<1>(x, sums, end);
     case 2:
-      return look<2>(x, sums, end_along);
+      return look<2>(x, sums, end);
     case 3:
-      return look<3>(x, sums, end_along);
+      return look<3>(x, sums, end);
     case 4:
-      return look<4>(x, sums, end_along);
+      return look<4>(x, sums, end);
     case 5:
-      return look<5>(x, sums, end_along);
+      return look<5>(x, sums, end);
     default:
-      return look<6>(x, sums, end_along);
+      return look<6>(x, sums, end);
   }
 }
 
@@ -522,7 +546,7 @@ LoudString::Sums LoudString::sample(Room& x, double* own, const std::array<doubl
         simd::store(place, simd::fmadd(a1, v, simd::mul(a0, q)));
         simd::store(speed, after);
         free[t].part[r] = simd::fmadd(end, after, free[t].part[r]);
-        // The whole motion. The end's move in the sample before counts only now, for it was not known then.
+        // The whole motion. The end's move across in the sample before counts only now.
         double *const at_place = motion + 2 * t * kPlaces + i, *const at_speed = at_place + kPlaces;
         q = simd::fmadd(gq, moved[t], V::load(at_place));
         v = simd::fmadd(gv, moved[t], simd::add(V::load(at_speed), kick));
@@ -579,7 +603,8 @@ template <int J, bool Struck>
 void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKING {
   Room x;
   enter(from, x);
-  double end_along = from.along_place, speed_along = from.along_speed;
+  EndAlong end{from.along_place, 0.0, 0.0};
+  double speed_along = from.along_speed;
   double *const own = own_.data(), *const own_along = own_along_.data();
   std::fill(own_.begin(), own_.end(), 0.0);
   std::fill(own_along_.begin(), own_along_.end(), 0.0);
@@ -604,15 +629,15 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
     else
       return true;
   };
-  Looked before = look<J>(x, squares(x), end_along);
+  Looked before = look<J>(x, squares(x), end);
   level_ = loudness(x, before);
   kicked(0) ? halve_kicks() : no_kicks();
 
   alignas(kCacheLine) std::array<std::array<double, kB>, kLoopAxes> felt_by_end{};  // of its own pulls
-  std::array<double, kLoopAxes> owed{};    // the end's moves in the sample before
+  std::array<double, kLoopAxes> owed{};    // what the end's moves in the sample before have not done yet
   std::array<double, kLoopAxes> handed{};  // the momentum that the kicks' motion has given the end so far
   kept_ = b.kept;
-  const double per = 1.0 / sample_;
+  end.answer = answers[2][2][0];
   for (int m = 0; m < kB; ++m) {
     // 2. The string to the end of the sample, all but its end's move in it.
     std::array<double, kD> push{};
@@ -621,14 +646,24 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
     const Sums sums = sample<Struck, J == 0>(x, own, owed, push);
     std::array<double, kLoopAxes> free = {sums.free[0], sums.free[1], 0.0};
     if constexpr (J > 0) free[2] = sample_along<J>(x, own_along, owed[2]);
-    end_along = fmadd(0.5 * sample_, owed[2], end_along);
+    end.place = fmadd(0.5 * sample_, owed[2], end.place);
     speed_along += owed[2];
-    end_along = fmadd(sample_, speed_along, end_along);
+    end.place = fmadd(sample_, speed_along, end.place);
+    // What the string pulls in this sample, all but what its shape at the end adds; and what is known by
+    // that of the end's move along itself.
+    std::array<double, kLoopAxes> pulls;
+    end.move = b.moves[2][m] + felt_by_end[2][at(m)];
+    for (std::size_t t = 0; t < pulls.size(); ++t) {
+      pulls[t] = fmadd(rate_, free[t] - handed[t], 0.5 * before.end[t]);
+      end.move = fmadd(answers[2][t][0], pulls[t], end.move);
+    }
 
     // 3. Its shape there: the next kicks. Of what they hand to the end one half belongs to this sample.
-    Looked now = look<J>(x, sums, end_along);
+    Looked now = look<J>(x, sums, end);
+    end.place = fmadd(0.5 * sample_, now.move, end.place);
+    speed_along += now.move;
     if constexpr (Struck && J == 0) {
-      const double holds = stretch_n_ * now.even * fmadd(0.5 * length_m_, now.even, end_along);
+      const double holds = stretch_n_ * now.even * fmadd(0.5 * length_m_, now.even, end.place);
       kept_ = kicked(m) ? holds : std::fmax(kept_, holds);
       if (!kicked(m)) now.push = {};
       // What stands in the room is for the end of this sample and the beginning of the next. After the last
@@ -636,20 +671,19 @@ void LoudString::go(const Motion& from, const Block& b) noexcept BDSM_NONBLOCKIN
       if (const bool next = m + 1 == kB || kicked(m + 1); !kicked(m) || !next)
         kicked(m) || next ? halve_kicks() : no_kicks();
     }
-    std::array<double, kLoopAxes> pulls;
     for (std::size_t t = 0; t < pulls.size(); ++t) {
-      const double all = free[t] + now.push[t];
-      pulls[t] = fmadd(per, all - handed[t], 0.5 * (before.end[t] + now.end[t]));
-      handed[t] = all;
+      pulls[t] = fmadd(rate_, now.push[t], fmadd(0.5, now.end[t], pulls[t]));
+      handed[t] = free[t] + now.push[t];
       b.pulls[t][m] = pulls[t];
     }
     before = now;
 
-    // 4. How the end moves by that, from this very sample on.
+    // 4. How the end moves by that, from this very sample on. Along itself most of it is done.
     for (std::size_t t = 0; t < owed.size(); ++t) {
       add_answers(felt_by_end[t].data(), answers[t], pulls, m);
       owed[t] = b.moves[t][m] + felt_by_end[t][at(m)];
     }
+    owed[2] -= now.move;
   }
 
   // 5. Half of the last kick still belongs to this block.
