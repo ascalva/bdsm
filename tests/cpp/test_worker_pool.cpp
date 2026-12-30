@@ -776,16 +776,18 @@ int up_to(int n) { return std::min(n, most_here()); }
 
 /// The host's thread plays `count` blocks of n samples; the last one's participants. `want` is what the count
 /// set gives. A busy machine may keep a worker from running until one of the rules, rightly, lowers the count
-/// for a while: then the host plays on until the count is back, or gives up after a time.
+/// for a while: then the host plays on until the count is back, or gives up after a time. One that stood
+/// still for a tenth of a second may have cost workers their class, and poll() gives it back.
 template <class X>
 int settled(X& x, AudioThread& host, int count, int want, int n = 128) {
   int participants = 0;
   host.run([&] { participants = x.blocks(count, n); });
   const auto ruled = [&x] {
     const PoolReport r = x.pool.report();
-    return r.stalls + r.lowered + r.too_late + r.no_pause > 0;
+    return r.stalls + r.lowered + r.too_late + r.no_pause + r.gave_up > 0;
   };
   for (const TimeBound on(kPatienceS); participants < want && ruled() && on.left();) {
+    if (x.pool.report().out_of_class > 0) (void)x.pool.poll();
     host.run([&] { participants = x.block(n); });
   }
   return participants;
@@ -3012,7 +3014,9 @@ TEST_CASE("worker pool: late for good, both groups stay away for a while",
 // prepare, since the others would wait for it. Method: one instance, and two that a real-time thread calls in
 // turn, with blocks of 512 samples (10.7 ms) that take far less, one right after the other, under rules
 // fifty times as quick, until there were three rests; then a hundred rounds with 1 ms of sleep after each;
-// then a block begun and not ended.
+// then a block begun and not ended. poll() looks after the class of the workers all along, as in the plug-in:
+// a machine that stands still for a tenth of a second (a virtual one now and then) costs them that, and the
+// blocks it stood still in are far too late for the late watch.
 TEST_CASE("worker pool: no pause in common, and all instances' workers sleep for a moment",
           "[worker_pool][realtime][late][tsan]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
@@ -3032,17 +3036,27 @@ TEST_CASE("worker pool: no pause in common, and all instances' workers sleep for
       host.run([&] { all[i].block(); });
       REQUIRE(all[i].pool.poll());
     }
-    std::array<int, 2> with{};     // blocks with two participants
-    std::array<int, 2> without{};  // and with one, and no worker ahead
-    host.run([&] {
+    std::array<int, 2> with{};            // blocks with two participants
+    std::array<int, 2> without{};         // and with one, and no worker ahead
+    std::array<std::uint64_t, 2> late{};  // and those that took longer than they play
+    std::atomic<bool> over{false};
+    host.start([&] {
       for (const TimeBound on(kPatienceS); on.left() && (common.rests() < 3 || with[count - 1] == 0);) {
         for (std::size_t i = 0; i < count; ++i) {
+          const TimeBound due(512.0 / kFs);
           const int p = all[i].block(512);
+          if (!due.left()) ++late[i];
           if (p == 2) ++with[i];
           if (p == 1 && all[i].allowed_ahead == 1) ++without[i];
         }
       }
+      over = true;
     });
+    while (!over) {
+      for (std::size_t i = 0; i < count; ++i) (void)all[i].pool.poll();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    host.wait();
     CHECK(common.busy() == 0);
     CHECK(common.rests() >= 3);
     std::uint64_t told = 0;
@@ -3052,22 +3066,30 @@ TEST_CASE("worker pool: no pause in common, and all instances' workers sleep for
                        << bdsm::plugin::json_line(r));
       CHECK(with[i] > 0);
       CHECK(without[i] >= static_cast<int>(r.no_pause));
-      if (kSlow == 1.0) CHECK(r.too_late == 0);
+      if (kSlow == 1.0) CHECK(r.too_late <= late[i]);
       CHECK(all[i].same_as_serial());
       told += r.no_pause;
     }
-    CHECK(told >= common.rests());  // each instance that asked while they rested counts it once
+    // Each instance that asked while they rested counts it once. If a block of the other's took so long that
+    // the next rest was due behind it, this one has not asked in between and takes the two for one.
+    CHECK(told + late[0] + late[1] >= common.rests());
     const std::uint64_t rests = common.rests();
+    std::uint64_t stretches = 0;  // rounds as long as the rules let anybody work without a pause
     for (int k = 0; k < 100; ++k) {
       host.run([&] {
+        const TimeBound stretch(quick_pauses().work_s);
         for (std::size_t i = 0; i < count; ++i) all[i].block(512);
+        if (!stretch.left()) ++stretches;
       });
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    CHECK(common.rests() <= rests + (kSlow == 1.0 ? 0 : 100));
-    for (const TimeBound on(kPatienceS);
-         common.busy() == 0 && on.left();) {  // until the rules allow a worker
+    CHECK(common.rests() <= rests + stretches);
+    // The block that does not end, once the rules allow a worker. They look at blocks that do end: so a whole
+    // one goes before each try.
+    for (const TimeBound on(kPatienceS); common.busy() == 0 && on.left();) {
+      (void)all[0].pool.poll();
       host.run([&] {
+        all[0].block(512);
         all[0].pool.begin_block(512, false);
         (void)all[0].pool.next();
       });
