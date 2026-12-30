@@ -368,6 +368,12 @@ Status FullPlayer<Board, Ears>::init(const FullPlayerPlan& plan, Board& board, E
   work.unit = [](void* me, int unit, int /*participant*/) noexcept BDSM_NONBLOCKING {
     static_cast<FullPlayer*>(me)->piano_.unit(unit);
   };
+  work.next_beside = [](void* me, int /*participant*/) noexcept BDSM_NONBLOCKING {
+    return static_cast<FullPlayer*>(me)->piano_.next_beside();
+  };
+  work.unit_beside = [](void* me, int unit, int /*participant*/) noexcept BDSM_NONBLOCKING {
+    static_cast<FullPlayer*>(me)->piano_.unit_beside(unit);
+  };
   work.max_participants = plan.max_participants;
   if (const Status s = job_.init(work); s != Status::ok) return s;
   lost_ = 0, lingers_s_ = 0.0;
