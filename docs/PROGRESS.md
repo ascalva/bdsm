@@ -192,6 +192,36 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The strings along themselves: their times on six threads, and both grands of record (ADR-0009, ADR-0021) — PR #162
+
+Since PR #156 every string of the full piano can also hold its bridge in its own direction. This part lets that be timed on real-time threads and played on
+the tables of record. The piano itself is as it was, and the plug-in still plays without it.
+
+**What:** `bdsm_threads --parts full --along rods` plays the full piano that way; without a table the made-up board gets the third direction and 24 points
+more. Its microphones have the sizes of the Steinway B's files now, a little less than before, so older times are not quite comparable. `test_full_record`
+does the same wherever the table that it is given has that direction. `test_full_piano` has the test of `LoopRounds::few_along` that PR #155 could not have.
+
+**Times** in the night to 30 December, on an M2 Pro on which no other program took more than 13% of a core: six real-time threads, four microphones, buffers
+of 128 samples, the Steinway B's tables. Four runs of 3,000 buffers for each number, µs a sample of 20.83, median and longest; none of the 120,000 was late.
+
+| | without | with |
+| --- | --- | --- |
+| Ocean, the pedal always halfway | 6.9 and 8.5 | 8.3 and 10.2 |
+| a dense piece | 5.0 and 7.7 | 6.6 and 9.7 |
+| clusters | 5.6 and 8.3 | 7.3 and 9.6 |
+| a storm of blows in the bass | 5.3 and 6.5 | 6.7 and 7.8 |
+| twenty keys at 127, the pedal halfway | 6.3 and 10.1 | 7.9 and 12.1 |
+
+In the same night a program from another branch, which plays the same piano without them, had one disturbed run of the twenty keys: 17 of its 3,000 buffers
+came late, the longest took 17.6 ms of its 2.7. The cause is not known; its other runs were clean, and so were four repeats.
+
+**Both grands of record** at 48 and 44.1 kHz, with the strings along themselves: 0.0011 to 0.0029 nm are left two seconds after a push of twenty (limit 1),
+silence 4.4 to 5.0 s after the last key (limit 6.1), no block gains energy in ten seconds with the pedal trembling halfway, and it holds with 100 to 200 times
+the forces that the rule "struck" leaves out; all as without. One limit of the test is wider: what half a second under a steady force may seem to gain is
+5e-14 of what is held, not 1e-14, for it is the rounding of 700 blocks, and one table comes to 1.04e-14.
+
+**Tests:** on an M2 Pro 1,845 of 1,851 ctest cases passed, the other six skip themselves without the tables; pytest 1,743 passed, 5 skipped.
+
 ### The strings along themselves, live (ADR-0009, sections 2 and 6) — PR #156
 
 A string also holds its bridge along its own length, like a thin rod of steel that is fixed at its far end. Struck or not, it does so for every note of the
