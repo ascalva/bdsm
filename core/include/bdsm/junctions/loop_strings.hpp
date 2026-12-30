@@ -157,14 +157,14 @@
 // strings may be stretched counts its rows along as its own: struck, it pulls on them, too.
 //
 // How many may be loud. Most of what the metal costs are passes. All strings of the piano at once would need
-// 1.3 ms of them a block on one core of an M2 Pro, twice as long as a block lasts. So together they may take
-// kMostWork, 0.17 ms: first the strings under a hammer, which get their passes whatever the others have, and
-// then the loudest. If more than that are above the floor, it rises until they fit in, at once, and comes
-// down again by a hundredth a block. Whoever finds no room keeps the mean of its stretch (loud_key.hpp). What
-// that does, against a piano with passes for every string, thirds of an octave in quarter seconds, rms:
-// nothing in a passage or a chord, which have room for all who are above the floor; 0.76 dB for 0.62 in a
-// dense piece in the pedal; 0.20 for 0.03 with twenty keys at full force and the pedal halfway, and there a
-// tenth of all work is saved.
+// 1.5 ms of them a block on one core of an M2 Pro, more than twice what a block lasts. So together they may
+// take kMostWork, 0.2 ms: first the strings under a hammer, which get their passes whatever the others have,
+// and then the loudest. If more than that are above the floor, it rises until they fit in, at once, and
+// comes down again by a hundredth a block. Whoever finds no room keeps the mean of its stretch
+// (loud_key.hpp). What that does, against a piano with passes for every string, thirds of an octave in
+// quarter seconds, rms: nothing in a passage or a chord, which have room for all who are above the floor;
+// 0.76 dB for 0.62 in a dense piece in the pedal; 0.20 for 0.03 with twenty keys at full force and the pedal
+// halfway, and there a tenth of all work is saved.
 //
 // Not here: how fast a hammer flies for a key pressed, and the noise of its catch
 // (assemblies/full_piano.hpp); how a pedal's way becomes a damper's strength (assemblies/dampers.hpp);
