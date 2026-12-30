@@ -5,8 +5,8 @@
 // INVARIANT: a hand's change goes out as one whole setup, and only show() decides what the rows say, so they
 //            never disagree with the picture; what two microphones do together as a pair both of them get
 //            while they are linked, and what is each one's own only the one that is shown.
-// ENFORCED:  test: test_plugin_window.cpp ("... a microphone's rows", "... a typed number", "... where the
-//            microphones go").
+// ENFORCED:  test: test_plugin_window.cpp ("... a microphone's rows", "... a hand on a row that comes back",
+//            "... a pick that a look comes after", "... a typed number", "... where the microphones go").
 // SEE:       mic_setup.hpp (the setup); mic_place.hpp (the three measures); pattern.hpp (the patterns'
 //            names); stage.hpp (the same microphones in the picture); piano_params.hpp (level, pan, trim and
 //            mute, which are the host's); ADR-0007 6.
@@ -14,9 +14,8 @@
 //   (o) AL   (o) AR   [ ] BL   [ ] BR       which one; its mark is full while it is on
 //   place    sound    outputs               which page
 //
-//   place     a listed place; x, y and z; how far it is tilted from looking straight down, and which way it
-//   is
-//             turned then; linked                                              both of a pair
+//   place     a listed place; x, y and z; how far it is tilted from
+//             looking straight down, and which way it is turned then; linked   both of a pair
 //   sound     the kind, and the ideal kind's pattern                           both of a pair
 //             level, left-right, later by, muted (the host's); on, solo,
 //             upside down                                                      its own
@@ -30,6 +29,10 @@
 // 0 to 180 degrees, and the turn around the vertical, from the tail (0) toward the treble side (90). One that
 // looks straight down or up has no turn. The column then keeps the last one, so that a hand that goes on
 // tilting comes out where it went in. A linked partner tilts and turns by as much.
+//
+// Pairs. A wall, the lid or the end of a row may stop one of two that are linked and not the other. So as
+// long as a hand has a row, its whole way counts from how both were when it came, and not from step to step:
+// a hand that comes back has changed nothing.
 //
 // Distances. A microphone may be five meters away, and the difference between two good places is a hand's
 // width. So the lines of x, y and z are like a map seen through a lens: fine near the piano, and the coarser
@@ -71,7 +74,7 @@ class MicColumn final : public Column {
 
   /// This setup is everybody's now.
   void show(const MicSetup& setup);
-  /// The listed places, and the measures, are this piano's.
+  /// The listed places, and the measures, are this piano's. Nothing happens if they are already.
   void show_plan(const engine::PianoPlan& plan);
   /// The host takes these outputs.
   void show_used(const Outputs& used);
@@ -87,16 +90,21 @@ class MicColumn final : public Column {
  private:
   /// A row for a number of the host's that is another one for each microphone.
   struct Shared {
-    SlideRow row;                                           ///< the row
-    std::unique_ptr<juce::SliderParameterAttachment> link;  ///< to the shown microphone's; goes first
+    SlideRow row;                     ///< the row
+    std::unique_ptr<SlideLink> link;  ///< to the shown microphone's; goes first
   };
   /// How a microphone looks: its two angles [degrees].
   struct Angles {
     double tilt = 0.0;  ///< from straight down
     double turn = 0.0;  ///< from the tail toward the treble side
   };
-  /// Microphone `mic`'s; one that has no turn has the last one that it had.
-  [[nodiscard]] Angles angles_of(int mic) const;
+  /// The microphones at one moment.
+  struct State {
+    MicSetup setup;                                     ///< all that they are,
+    std::array<double, engine::MicRig::kMics> turns{};  ///< and the last turn that each had [degrees]
+    /// How microphone `mic` looks; one that has no turn has the last one.
+    [[nodiscard]] Angles angles_of(int mic) const;
+  };
   /// What the hand has made of the last setup: f(setup) on a copy, given if it is another one, and shown.
   template <class F>
   void change(F&& f);
@@ -105,8 +113,8 @@ class MicColumn final : public Column {
   void change_pair(F&& f);
   /// To a listed place.
   void go_to(engine::MicSpot spot);
-  /// A hand has set one of the three measures.
-  void move();
+  /// A hand has set measure `i`: 0 for x, 1 for y, 2 for z.
+  void move(std::size_t i);
   /// Or one of the two angles.
   void aim();
 
@@ -115,14 +123,17 @@ class MicColumn final : public Column {
   void make_outputs();  ///< the third's
   /// The rows for level, pan, trim and mute are the shown microphone's.
   void attach();
+  /// The lines of x, y and z, with their ticks, are the shown microphone's at this piano.
+  void lay_lines();
 
-  EngineProcessor& processor_;                        ///< who has the host's parameters
-  Hands hands_;                                       ///< the constructor's
-  MicSetup setup_;                                    ///< show()'s
-  engine::PianoPlan plan_ = engine::kSteinwayB;       ///< show_plan()'s
-  int mic_ = 0;                                       ///< mic()
-  Page page_ = Page::place;                           ///< turn_to()'s
-  std::array<double, engine::MicRig::kMics> turn_{};  ///< the last turn that each had [degrees]
+  EngineProcessor& processor_;                   ///< who has the host's parameters
+  Hands hands_;                                  ///< the constructor's
+  State now_;                                    ///< show()'s
+  State from_;                                   ///< the same, or as it was when a hand took a row
+  bool goes_on_ = false;                         ///< what show() gets comes from a hand that has one
+  engine::PianoPlan plan_ = engine::kSteinwayB;  ///< show_plan()'s
+  int mic_ = 0;                                  ///< mic()
+  Page page_ = Page::place;                      ///< turn_to()'s
 
   PickRow mics_, pages_;                                        ///< the two rows at the top
   MenuRow spot_;                                                ///< place: a listed one

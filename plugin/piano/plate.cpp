@@ -169,7 +169,7 @@ void Plate::touch(Place p, float how) {
     const auto n = static_cast<std::size_t>(point);
     held[n] = now_[n], before[n] = last_[n];
   }
-  now_ = held, last_ = before;
+  now_.swap(held), last_.swap(before);
   moves_ = true;
 }
 

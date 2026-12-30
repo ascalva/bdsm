@@ -222,7 +222,8 @@ void KeyBand::mouseDown(const juce::MouseEvent& e) {
   const int key = key_at(e.position);
   point_at(key), take(key, e.position.y);
 }
-/// Every key that the hand comes to is struck, also when it slides a little over their edge.
+/// Every key that the hand comes to is struck, also when it slides a little over their edge. Beyond the first
+/// or the last one there is no next: it keeps that.
 void KeyBand::mouseDrag(const juce::MouseEvent& e) {
   if (mouse_ < 0) return;
   const float y = std::clamp(e.position.y, kKeysFrom, kKeysFrom + kLong - 1.0F);

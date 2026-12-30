@@ -107,8 +107,10 @@ void TuningColumn::choose(Kind kind) {
                         });
 }
 
-/// The overview's scale: degrees from the first note up, in cents with three decimals, and the octave.
+/// The overview's scale: degrees from the first note up, in cents with three decimals, and the octave. A way
+/// that these decimals don't show is none.
 void TuningColumn::move_note(int note, double cents) {
+  if (std::abs(cents) < 0.0005) return;
   if (setup_.key_map.is_there() || (setup_.scale.is_there() && setup_.scale.name != kByHand)) {
     why_not_ = "The notes come from a file. Remove it, and you can move them by hand";
     refused_.reset(), look();

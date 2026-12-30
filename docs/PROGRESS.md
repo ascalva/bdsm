@@ -192,6 +192,58 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### BDSM Piano has another window: six parts, each a figure that the piano itself draws — PR #167
+
+The old window was a drawing board: three sheets with frames, measures and title blocks. The new one is white on black, or black on white, without any color. It shows one
+part of the piano at a time: strings, hammers, dampers, soundboard, microphones or tuning. Each part has one figure, its controls beside it, all of them on the same
+lines, and below it one value of that part for each of the 88 keys, over the keyboard.
+
+| part | what its figure is | what a hand does on it |
+| --- | --- | --- |
+| strings | the 88 keys' strings, each as long as it is; one that sounds rises in the shape in which it swings | touches a string and it sounds; runs over many |
+| hammers | the push of every hammer on its string as a ray, as long as it lasts; in the middle the felt's loop of force and way, as an eye | touches a ray and the key is struck |
+| dampers | a disc of lines, one for each key; bright as far as the key rings on after it has been let go | drags across it: that is the sustain pedal |
+| soundboard | the piano in space, its board in ripples, over a ring with the signs of twelve materials | pokes the board, turns the ring, or turns the piano |
+| microphones | the same piano with its microphones and their patterns, over circles one, two and three meters away | moves a microphone, with the shift key up and down |
+| tuning | the octave as a circle, with its twelve notes and the fifths between them, which swing as often as they beat | drags a note to another place |
+
+**What the figures are drawn from.** Nothing in them is made up, but some of it is made visible. The strings' shapes are the sums of their partials, with the energies that
+the solver says they hold; they swing slower than they do. The ripples are a plate of the size and shape of this piano's board, with the two stiffnesses of its wood and its
+ribs, pulled at by the sounding strings where they stand on their bridges. Its time goes some 400 times slower than the real one's, or one would see a blur, and soft tones
+are drawn larger than they are beside loud ones. It is a picture of the board and not the board that is heard, so a finger on it makes a wave that one sees and doesn't hear.
+
+**What can be set** is what could be set before, and it is in the same project entries and the same parameters of the host. What is new is the way in: every number can be
+typed after a double click, for the microphones in any unit of length; a note of the tuning can be dragged; the mouse can hold the pedal at any height. The ring's other
+materials cannot be chosen yet. Each needs a soundboard computed for it, and the ring says so and turns back to spruce. The chart with every partial of every key is gone;
+the partials of the key at hand are there as stems, beside the strings.
+
+**What it costs.** The window draws its figure itself, into one byte of ink for each pixel, and lets JUCE only write the words. Thirty pictures a second are drawn while
+something moves, and none when nothing does. Time for one picture on an M2 Pro, two pixels to the point, the mean of 100 with a chord sounding:
+
+| | strings | hammers | dampers | soundboard | microphones | tuning |
+| --- | --- | --- | --- | --- | --- | --- |
+| the 211 | 3.6 ms | 1.9 | 2.6 | 7.5 | 3.6 | 2.0 |
+| the 274 | 3.2 | 1.9 | 2.6 | 7.2 | 4.1 | 2.0 |
+
+In the first form the soundboard took 11.6 ms and the microphones 6.7. Most of that was the blurred ring that one sees through the piano; it is drawn with half the
+resolution now, which nobody can see in something blurred.
+
+**Projects** of earlier builds open with it and sound as they did. One that was on white paper opens in the white look.
+
+**A second look at the code**, before anybody had it, found eleven faults, and the tests written for them a twelfth. All are mended, and each has a test. The worst
+was JUCE's way with the computer's keyboard: a click on something that has no use for it gives it to the first menu in the window. Whoever touched a string and then
+pressed an arrow key would have changed the piano. Now nothing in the window takes the keyboard but a field that a number is typed into. Next to it: a mere click on
+a note of the tuning put a scale made by hand in the place of the temperament; a pick from one of the microphones' menus was lost if a picture was drawn in the same
+moment; a microphone that was dragged to the horizon was gone; of two linked ones that a hand took along and back, one came home at another distance from its partner
+if a wall or the lid had stopped it on the way; and a window that a host closed while the mouse still held a slider left the host waiting for the hand to let go.
+
+**Tests.** The window's 30 cases have hands in it: every row stands on the common lines and writes its parameter or its entry of the project; numbers and lengths
+are typed; microphones move, tilt, and stop where they may not go; a note of the tuning is turned; keys and letters play, and a note that nobody took is let go; both
+looks and both pianos are drawn; a project changes under the open window. The figures' 17 compare ink with areas and places with numbers: lines and shapes against their
+exact cover, what hides what, both pianos' outlines against their drawings, the motion of the strings and of the board, and that nothing is drawn while nothing moves.
+
+**To look at:** `artifacts/m3/window/`, one picture for each part (`w-strings.png` to `w-tuning.png`), the soundboard from its four sides, `w-white.png` and `w-second.png`.
+
 ### The pool keeps all its threads when they are needed most (ADR-0003, 5.2's P6 note) — PR #165
 
 Two rules of the thread pool did harm as soon as a piano's work filled nearly all of the time. It showed first on the concert grand with the metal in the bass,

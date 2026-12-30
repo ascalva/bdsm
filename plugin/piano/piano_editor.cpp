@@ -72,6 +72,7 @@ class PartButton final : public juce::Button {
   /// This part's.
   explicit PartButton(const PartWords& part) : juce::Button(part.name), sign_(part.sign) {
     setTitle(part.name);
+    setWantsKeyboardFocus(false);
   }
   /// How wide it is [px].
   [[nodiscard]] int wide() const {
@@ -96,7 +97,10 @@ class PartButton final : public juce::Button {
 class ViewButton final : public juce::Button {
  public:
   /// Called so.
-  explicit ViewButton(const juce::String& name) : juce::Button(name) { setTitle("seen from " + name); }
+  explicit ViewButton(const juce::String& name) : juce::Button(name) {
+    setTitle("seen from " + name);
+    setWantsKeyboardFocus(false);
+  }
   /// Bright while the piano is seen from there, or while it is pointed at.
   void paintButton(juce::Graphics& g, bool over, bool) override {
     write(g, getName(), 0.0F, 16.0F, mono(),
@@ -108,7 +112,10 @@ class ViewButton final : public juce::Button {
 class LookButton final : public juce::Button {
  public:
   /// Its name is for whoever has the window read out.
-  LookButton() : juce::Button("the other look") { setTitle("the other look"); }
+  LookButton() : juce::Button("the other look") {
+    setTitle("the other look");
+    setWantsKeyboardFocus(false);
+  }
   /// A circle with its right half full, in the ink of the look that one has.
   void paintButton(juce::Graphics& g, bool over, bool) override {
     const juce::Rectangle<float> circle(static_cast<float>(getWidth()) - 17.0F, 14.5F, 17.0F, 17.0F);
@@ -184,6 +191,7 @@ PianoEditor::PianoEditor(GrandProcessor& piano)
   setOpaque(true);
   setTitle("BDSM Piano");
   setWantsKeyboardFocus(band_.letters());
+  addMouseListener(this, true);  // what is clicked in it: mouseDown()
   make_top(), make_parts(), make_views();
   addAndMakeVisible(stage_);
   stage_.setBounds(kStage);
@@ -206,10 +214,11 @@ PianoEditor::PianoEditor(GrandProcessor& piano)
 }
 
 /// The controls let go of the look before it goes. The keys go up by themselves, with band_, stage_ and
-/// hands_; the pedal only if it is still where a hand here has put it.
+/// hands_; the pedal only if a hand here was the last to move it. Some hosts close a window by a key while
+/// the mouse still has something in it: so the host is told whether the button is down or not.
 PianoEditor::~PianoEditor() {
   stopTimer();
-  tell_host();
+  tell_host(true);
   band_.let_go();
   if (pedal_) press_pedal(0.0F);
   setLookAndFeel(nullptr);
@@ -240,7 +249,7 @@ void PianoEditor::make_parts() {
   }
 }
 
-/// A click on a button leaves the focus where it is, so that the letters go on playing.
+/// The views stand from the right to the left, the last one at the figure's edge.
 void PianoEditor::make_views() {
   style_ = std::make_unique<LookButton>();
   style_->setTooltip("Black on white, or white on black. The project keeps it");
@@ -275,18 +284,16 @@ void PianoEditor::make_views() {
   stage_.on_turned = [this] {
     for (const auto& view : views_) view->setToggleState(false, juce::dontSendNotification);
   };
-  for (juce::Component* const child : getChildren())
-    if (dynamic_cast<juce::Button*>(child) != nullptr) child->setMouseClickGrabsKeyboardFocus(false);
 }
 
-/// The scene hears of a microphone's new place at once, since the hand's next step begins there.
+/// A microphone's whole way counts from `from`, how they all were when the hand took it (stage.cpp).
 Stage::Hands PianoEditor::figure_hands() {
   return {[this](int key, float velocity) { hands_.press(key, velocity); },
           [this](int key) { hands_.release(key); },
           [this](float down) { press_pedal(down); },
           [this](int mic) { choose(mic); },
-          [this](int mic, output::Vec3 place) {
-            give(moved_to(setup_, mic, place, [this](output::Vec3 p) { return processor_.allowed(p); }));
+          [this](const MicSetup& from, int mic, output::Vec3 place) {
+            give(moved_to(from, mic, place, [this](output::Vec3 p) { return processor_.allowed(p); }));
           },
           [this] { tell_host(); },
           [this](int note, float cents) {
@@ -347,8 +354,8 @@ void PianoEditor::give(const MicSetup& setup) {
 }
 
 /// Not at every step of a hand on its way: thirty times a second would be too often for some hosts.
-void PianoEditor::tell_host() {
-  if (!untold_ || isMouseButtonDownAnywhere()) return;
+void PianoEditor::tell_host(bool at_once) {
+  if (!untold_ || (isMouseButtonDownAnywhere() && !at_once)) return;
   untold_ = false;
   processor_.updateHostDisplay(
       juce::AudioProcessorListener::ChangeDetails{}.withNonParameterStateChanged(true));
@@ -374,11 +381,12 @@ void PianoEditor::wear(Style style) {
   sendLookAndFeelChange();
 }
 
-/// MIDI's controller 64, in its 128 steps.
+/// MIDI's controller 64, in its 128 steps, and each of them once. A place that nobody has heard of is told
+/// again.
 void PianoEditor::press_pedal(float down) {
   const int value = std::clamp(juce::roundToInt(127.0F * down), 0, 127);
-  if (pedal_ == value) return;
-  pedal_ = value, pedal_came_ = false;
+  if (pedal_ == value && has_pedal()) return;
+  pedal_ = value, pedal_came_ = false, pedal_waits_ = 0;
   processor_.play({0xB0, 64, static_cast<std::uint8_t>(value)});
 }
 
@@ -444,7 +452,7 @@ void PianoEditor::look_at_words() {
 /// Another setup than the last one comes from a project, or from whoever else has set it: the window's own
 /// hands have already gone through show().
 void PianoEditor::look_at_mics() {
-  if (const MicSetup now = processor_.mics(); !(now == setup_)) show(now);
+  if (const MicSetup now = processor_.mics(); !(now == setup_)) stage_.lose_mic(), show(now);
   if (const std::optional<BoardShape> board = processor_.shape(); board) mics_.show_plan(board->plan);
   MicColumn::Outputs used{};
   for (std::size_t o = 0; o < used.size(); ++o)
@@ -465,7 +473,9 @@ void PianoEditor::look_at_mics() {
   if (news) stage_.wake();
 }
 
-/// The curves from the hand to the hammers and the dampers, as ADR-0011 has them.
+/// The curves from the hand to the hammers and the dampers, as ADR-0011 has them. The dampers' begins and
+/// ends between the pedal's two ends: near them the engine moves its middle inwards
+/// (GrandPiano::give_half_pedal), and so does this.
 void PianoEditor::look_at_settings() {
   const std::array<float, 8> now{value_of("hammer_speed_min_mps"), value_of("hammer_speed_max_mps"),
                                  value_of("touch_gamma"),          value_of("half_pedal_bite"),
@@ -475,7 +485,9 @@ void PianoEditor::look_at_settings() {
   Scene& scene = stage_.scene();
   scene.touch.v_min_mps = static_cast<double>(now[0]), scene.touch.v_max_mps = static_cast<double>(now[1]);
   scene.touch.gamma = static_cast<double>(now[2]);
-  scene.lift.bite = static_cast<double>(now[3]), scene.lift.width = static_cast<double>(now[4]);
+  const double half = 0.5 * static_cast<double>(now[4]);
+  scene.lift.width = 2.0 * half;
+  scene.lift.bite = std::fmin(std::fmax(static_cast<double>(now[3]), half), 1.0 - half);
   scene.damper_strength = now[5], scene.damper_fall_s = std::sqrt(now[6] * now[7]);
   stage_.wake();
 }
@@ -501,7 +513,8 @@ void PianoEditor::look_at_tuning() {
 }
 
 /// A pedal that a hand here has moved is its own until the audio thread has heard of it and then tells of
-/// another place: somebody else has moved it.
+/// another place: somebody else has moved it. While nobody has heard of it, it isn't forgotten either: the
+/// message may only be waiting for a host that stands still, and then the pedal has to go up with the window.
 void PianoEditor::look_at_hands() {
   const KeysDown& keys = processor_.keys_down();
   const KeysDown::Bits bits = keys.now();
@@ -522,8 +535,11 @@ void PianoEditor::look_at_hands() {
     pedal_came_ = true;
   else if (pedal_came_)
     pedal_.reset(), pedal_came_ = false;
-  const float down = static_cast<float>(pedal_.value_or(pedal)) / 127.0F;
-  if (std::exchange(scene.pedal, down) != down) dampers_.show_pedal(down), news = true;
+  else
+    pedal_waits_ = std::min(pedal_waits_ + 1, kPatience);
+  const float down = static_cast<float>(has_pedal() ? *pedal_ : pedal) / 127.0F;
+  dampers_.show_pedal(down);
+  news |= std::exchange(scene.pedal, down) != down;
   if (news) stage_.wake();
 }
 
@@ -671,6 +687,15 @@ void PianoEditor::paint(juce::Graphics& g) {
 // ===========================================================================================================
 // The letters of the computer's keyboard
 // ===========================================================================================================
+
+/// A click beside a field ends the typing in it, as Return does. JUCE by itself would leave the field its
+/// focus if nothing at the click's place wants it, and in a host nothing here does.
+void PianoEditor::mouseDown(const juce::MouseEvent& e) {
+  const auto* const field = dynamic_cast<const juce::TextEditor*>(getCurrentlyFocusedComponent());
+  if (field != nullptr && isParentOf(field) && e.eventComponent != field &&
+      !field->isParentOf(e.eventComponent))
+    unfocusAllComponents();
+}
 
 /// Only in the window in front, and never from a part of it that has the focus, such as a field that is being
 /// typed in.

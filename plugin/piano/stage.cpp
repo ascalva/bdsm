@@ -23,6 +23,7 @@ constexpr float kStroke = 0.70F;  ///< and a hammer
 constexpr float kPoke = 0.11F;    ///< how far a finger pushes the board of the picture [m],
 constexpr float kRub = 0.03F;     ///< and how far in each step on its way over it
 constexpr float kLatest = 0.1F;   ///< a picture that comes late moves on by no more than this [s]
+constexpr float kMeant = 3.0F;    ///< a hand that has gone so far wants to move a note, and not to click [pt]
 
 /// A pointer's place.
 Spot place_of(const juce::MouseEvent& e) { return {e.position.x, e.position.y}; }
@@ -45,10 +46,12 @@ void Stage::use(PianoModel model) {
   wake();
 }
 
-/// Whatever a hand had on the last figure it lets go of, and what the pointer was over is no more.
+/// Whatever a hand had on the last figure it lets go of, and what the pointer was over is no more. A note
+/// that was on its way goes back: nobody has been told of it.
 void Stage::show(Part part) {
   if (part == part_) return;
   drop();
+  if (grip_ == Grip::note) scene_.cents[static_cast<std::size_t>(scene_.note)] = note_was_;
   part_ = part, grip_ = Grip::none;
   piano_.show_mics(part == Part::mics), piano_.hold(false), piano_.let_ring_go();
   scene_.over = scene_.note = scene_.material = -1;
@@ -209,14 +212,17 @@ void Stage::mouseDown(const juce::MouseEvent& e) {
         grip_ = Grip::mic;
         piano_.hold(true);
         hands_.choose_mic(mic);
+        mics_were_ = scene_.mics;
         hold_mic(p, e.mods.isShiftDown());
       } else {
         grip_ = Grip::view;
       }
       break;
     case Part::tuning:
-      if (scene_.note >= 0)
-        grip_ = Grip::note, note_way_ = scene_.cents[static_cast<std::size_t>(scene_.note)];
+      if (scene_.note >= 0) {
+        grip_ = Grip::note, note_moves_ = false, note_hand_ = star_.cents_at(p);
+        note_was_ = note_way_ = scene_.cents[static_cast<std::size_t>(scene_.note)];
+      }
       break;
   }
 }
@@ -271,9 +277,13 @@ void Stage::mouseDrag(const juce::MouseEvent& e) {
       drag_mic(p, e.mods.isShiftDown());
       break;
     case Grip::note: {
-      // By a quarter of a tone at most from its place in equal steps.
+      // A hand shakes a little even in a click.
+      note_moves_ = note_moves_ || std::hypot(p.x - taken_.x, p.y - taken_.y) > kMeant;
+      if (!note_moves_) break;
+      // As far as the hand has gone, wherever on its disc it has the note; and by a quarter of a tone at most
+      // from its place in equal steps.
       const float usual = 100.0F * static_cast<float>(scene_.note);
-      const float off = std::remainder(star_.cents_at(p) - usual, 1200.0F);
+      const float off = std::remainder(note_was_ + star_.cents_at(p) - note_hand_ - usual, 1200.0F);
       note_way_ = usual + std::clamp(off, -50.0F, 50.0F);
       scene_.cents[static_cast<std::size_t>(scene_.note)] = note_way_;
       break;
@@ -300,8 +310,8 @@ void Stage::hold_mic(Spot p, bool lifts) {
   mic_hand_ = p, lifts_ = lifts;
 }
 /// Along the plane at its height, or straight up and down. The whole way counts from where the hand has taken
-/// it, not from step to step: each step is rounded to a millimeter, and a hand that comes back finds the
-/// microphone where it was.
+/// it, not from step to step: each step is rounded to a millimeter, and the lid or a wall may stop one of two
+/// that are linked and not the other. So a hand that comes back finds both where they were.
 void Stage::drag_mic(Spot p, bool lifts) {
   if (lifts != lifts_) hold_mic(from_, lifts);
   output::Vec3 place = mic_was_;
@@ -312,17 +322,25 @@ void Stage::drag_mic(Spot p, bool lifts) {
     const std::optional<Place> was = piano_.at(mic_hand_, high), is = piano_.at(p, high);
     if (!was || !is) return;
     place.x += static_cast<double>(is->x - was->x), place.y += static_cast<double>(is->y - was->y);
+    if (!std::isfinite(place.x) || !std::isfinite(place.y)) return;  // at the horizon
   }
-  hands_.move_mic(scene_.mic, place);
+  hands_.move_mic(mics_were_, scene_.mic, place);
+}
+/// As if it had let go, but there is nothing to tell.
+void Stage::lose_mic() {
+  if (grip_ != Grip::mic) return;
+  grip_ = Grip::none, piano_.hold(false);
 }
 
-/// A note is tuned only now, because every new tuning builds the piano anew.
+/// A note is tuned only now, because every new tuning builds the piano anew; and only if it lies elsewhere
+/// than before, because a note that is moved by hand makes a scale of its own of whatever temperament there
+/// was.
 void Stage::mouseUp(const juce::MouseEvent& e) {
   drop();
   const Grip had = std::exchange(grip_, Grip::none);
   if (had == Grip::ring) piano_.let_ring_go();
   if (had == Grip::mic) piano_.hold(false), hands_.let_go();
-  if (had == Grip::note) hands_.tune(scene_.note, note_way_);
+  if (had == Grip::note && note_way_ != note_was_) hands_.tune(scene_.note, note_way_);
   point_at(place_of(e));
   wake();
 }

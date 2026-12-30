@@ -4,8 +4,10 @@
 //            turns what a hand does there into notes, a pedal, a microphone's place or a tuned note.
 // INVARIANT: it plays and sets nothing by itself: all of that goes out through Hands; a key that a hand has
 //            pressed here is let go when the hand lets go, when another figure comes, and when the component
-//            goes; while nothing sounds, moves or is touched no picture is drawn.
-// ENFORCED:  test: test_plugin_window.cpp ("... hands on the figures", "... a hand moves a microphone").
+//            goes; a click that moves nothing changes nothing; while nothing sounds, moves or is touched no
+//            picture is drawn.
+// ENFORCED:  test: test_plugin_window.cpp ("... hands on the figures", "... a hand moves a microphone", "...
+//            a hand on a note of the tuning").
 // SEE:       figures.hpp, piano_figure.hpp (the figures); piano_editor.hpp (who fills the scene and answers
 //            the hands); parts.hpp (the parts).
 //
@@ -17,7 +19,8 @@
 //                 both the hand turns the piano
 //   microphones   one can be taken and moved at its height, with the shift key up and down; beside them the
 //                 hand turns the piano
-//   tuning        a note can be taken and moved along the circle; the piano is tuned when the hand lets go
+//   tuning        a note can be taken and moved along the circle, by as much as the hand goes; the piano is
+//                 tuned when the hand lets go
 //
 // Drawing. A picture has some thousand lines. They are drawn into a Canvas, which knows only how much ink
 // lies on each pixel, and then every number from 0 to 255 gets its gray. The words come on top, by JUCE.
@@ -41,13 +44,14 @@ class Stage final : public juce::Component {
  public:
   /// Where a hand's doing goes. All are called on the message thread; none may be empty.
   struct Hands {
-    std::function<void(int key, float velocity)> press;         ///< a key goes down, 0 to 1 hard
-    std::function<void(int key)> release;                       ///< and up again
-    std::function<void(float down)> pedal;                      ///< the sustain pedal is so far down, 0 to 1
-    std::function<void(int mic)> choose_mic;                    ///< this microphone is the one that is shown
-    std::function<void(int mic, output::Vec3 place)> move_mic;  ///< and is to stand there
-    std::function<void()> let_go;                               ///< the hand has left the microphone
-    std::function<void(int note, float cents)> tune;            ///< this note is to lie so far above the C
+    std::function<void(int key, float velocity)> press;  ///< a key goes down, 0 to 1 hard
+    std::function<void(int key)> release;                ///< and up again
+    std::function<void(float down)> pedal;               ///< the sustain pedal is so far down, 0 to 1
+    std::function<void(int mic)> choose_mic;             ///< this microphone is the one that is shown
+    /// and is to stand there, as if it had gone at once from where it stood in `from`
+    std::function<void(const MicSetup& from, int mic, output::Vec3 place)> move_mic;
+    std::function<void()> let_go;                     ///< the hand has left the microphone
+    std::function<void(int note, float cents)> tune;  ///< this note is to lie so far above the C
   };
 
   /// This piano's, with nothing sounding.
@@ -77,6 +81,8 @@ class Stage final : public juce::Component {
   [[nodiscard]] PianoFigure::Look look() const noexcept { return piano_.look(); }
   /// A hand has turned the piano.
   std::function<void()> on_turned;
+  /// Other microphones have come, and not from a hand here: one that a hand has it has no more.
+  void lose_mic();
 
   /// So much later [s]: things move on, and a new picture is asked for if there is something new in it.
   void step(float dt_s);
@@ -130,10 +136,14 @@ class Stage final : public juce::Component {
   PianoFigure::Look look_was_;  ///< how the piano stood then
   float ring_angle_ = 0.0F;     ///< where on the ring the hand is [rad]
   float ring_way_ = 0.0F;       ///< and how far it has turned it [signs]
-  output::Vec3 mic_was_;        ///< where the microphone stood when the hand took it, or changed its way
+  MicSetup mics_were_;          ///< the microphones when the hand took one of them
+  output::Vec3 mic_was_;        ///< where that one stood then, or when the hand changed its way
   Spot mic_hand_;               ///< and where the hand was then
   bool lifts_ = false;          ///< it moves it up and down
-  float note_way_ = 0.0F;       ///< a note's place, while the hand has it [cent]
+  float note_was_ = 0.0F;       ///< where a note lay when the hand took it [cent],
+  float note_hand_ = 0.0F;      ///< where on the circle the hand was then [cent],
+  float note_way_ = 0.0F;       ///< and where the note lies now [cent]
+  bool note_moves_ = false;     ///< the hand has gone far enough since to mean it
 
   Canvas canvas_;            ///< the figure in one ink
   std::vector<Word> words_;  ///< and its words

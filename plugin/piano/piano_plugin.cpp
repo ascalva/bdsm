@@ -14,6 +14,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "mic_place.hpp"
 #include "piano_editor.hpp"
 
 #if defined(BDSM_PIANO_HAS_LIVE_BOARD)
@@ -481,8 +482,10 @@ std::optional<output::MicHeard> GrandProcessor::heard(int mic) {
   return now;
 }
 
-/// The engine's answer, if there is one.
+/// The engine's answer, if there is one. Without microphones that play there is none, and a hand that points
+/// near the picture's horizon means a place hundreds of meters away.
 output::Vec3 GrandProcessor::allowed(output::Vec3 place) {
+  place = within(place, engine::plan_of(model()));
   (void)between_prepares([&] {
     if (const bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones(); there != nullptr)
       place = there->allowed(place);

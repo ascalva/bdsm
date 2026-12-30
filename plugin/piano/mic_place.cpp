@@ -6,7 +6,10 @@
 
 #include "mic_place.hpp"
 
+#include <algorithm>
 #include <cmath>
+
+#include "bdsm/output/mic_builder.hpp"
 
 #include "grand_shape.hpp"
 
@@ -65,6 +68,14 @@ Vec3 settled_by(Vec3 place, double steps, const Allowed& allowed) {
 }
 
 }  // namespace
+
+/// The floor is a number in the air's file, 78 cm under the board, and no microphone comes nearer to it than
+/// 8 cm. Without that file it is this, a little lower.
+Vec3 within(Vec3 place, const engine::PianoPlan& plan) noexcept {
+  constexpr double kFar = output::MicBuilder::kFar, kHigh = output::MicBuilder::kHigh, kLow = -0.9;
+  return {std::clamp(place.x, -kFar, plan.long_m + kFar), std::clamp(place.y, -kFar, plan.wide_m + kFar),
+          std::clamp(place.z, kLow, kHigh)};
+}
 
 /// What a hand sets is a whole number of millimeters.
 Vec3 settled(Vec3 place, const Allowed& allowed) { return settled_by(place, kMillimeters, allowed); }

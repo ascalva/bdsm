@@ -15,11 +15,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -190,6 +192,14 @@ TEST_CASE("canvas: beyond the edge", "[figures]") {
   CHECK((same(c, used) && ink(used) == once));
   c.begin(100.0F, 60.0F, 2.0F);
   CHECK(ink(c) == 0.0);
+  // A place that is no number, whichever end of a line it is and in whichever direction.
+  constexpr float kNone = std::numeric_limits<float>::quiet_NaN();
+  constexpr Spot kThere{50.0F, 30.0F};
+  for (const Spot none : {Spot{kNone, 30.0F}, Spot{50.0F, kNone}, Spot{kNone, kNone}}) {
+    c.line(std::array{none, kThere}, {1.0F, 1.0F});
+    c.line(std::array{kThere, none}, {1.0F, 1.0F});
+    CHECK(ink(c) == 0.0);
+  }
 }
 
 // Claim: of a line behind others only what stands higher than they do is drawn; and a line can be drawn only
@@ -525,7 +535,8 @@ struct Set {
 
 // Claim: in the figures of the strings, the hammers and the dampers every key has a place of its own, those
 // of the strings and the dampers from the lowest at the bottom to the highest at the top; beside the figure
-// there is none; what is drawn stays in the picture; and the keys' own motion is in it.
+// there is none; and in that of the hammers a key's place is where its own ray is. Method for the last: what
+// is another one in the picture when only this key's hammer weighs nothing, and the middle of that.
 TEST_CASE("figures: the key under a place", "[figures]") {
   for (const PianoModel model : kBoth) {
     Set s(model);
@@ -568,6 +579,21 @@ TEST_CASE("figures: the key under a place", "[figures]") {
     }
     CHECK(found.size() == static_cast<std::size_t>(kKeys));
     CHECK(sun.key_at({0.5F * kWide, 0.5F * kHigh}) == -1);
+    const Canvas usual = s.canvas;
+    for (int k = 0; k < kKeys; ++k) {
+      const float weighs = std::exchange(s.scene.hammer_kg[at(k)], 0.0F);
+      s.draw(sun);
+      s.scene.hammer_kg[at(k)] = weighs;
+      double much = 0.0, across = 0.0, down = 0.0;
+      for (int y = 0; y < usual.height(); ++y)
+        for (int x = 0; x < usual.width(); ++x) {
+          const double d = std::abs(int{usual.row(y)[at(x)]} - int{s.canvas.row(y)[at(x)]});
+          much += d, across += d * (x + 0.5), down += d * (y + 0.5);
+        }
+      CAPTURE(k, much);
+      REQUIRE(much > 0.0);
+      CHECK(sun.key_at({static_cast<float>(across / much), static_cast<float>(down / much)}) == k);
+    }
   }
 }
 

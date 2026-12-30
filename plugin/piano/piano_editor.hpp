@@ -5,7 +5,8 @@
 // INVARIANT: the window keeps nothing: what it shows is the processor's and the host's, asked for thirty
 //            times a second and at every change of its own, so a window that is closed and opened again, or a
 //            project that is loaded under it, shows what is; it never waits for a prepare; what a hand has
-//            down here, keys and pedal, goes up at the latest with the window.
+//            down here, keys and pedal, goes up at the latest with the window; in a host nothing in it takes
+//            the computer's keyboard but a field that somebody types a number into.
 // ENFORCED:  test: test_plugin_window.cpp, test_plugin_strings.cpp, test_plugin_tuning.cpp ("... the
 //            column").
 // SEE:       parts.hpp (the six parts); stage.hpp (the figure and the hands on it); column.hpp,
@@ -42,11 +43,13 @@
 // keys, and in the stand-alone app the computer's letters. They all go through one HandKeys, so that a key
 // which two of them have down sounds until both have let go. Three move the sustain pedal: the dampers'
 // figure, its row and the space bar. The pedal stays where the hand has left it, until somebody else moves
-// it.
+// it. What a hand does shows at once; but if the audio thread hasn't heard of it after half a second, because
+// it was told of another place right after or has begun anew, the window shows the pedal that there is.
 //
 // Letters come to the component that has the focus, and from there up to this one, unless somebody on the way
-// has use for them, such as a field that is being typed in. So the window itself takes the focus when none of
-// its parts has it.
+// has use for them, such as a field that is being typed in. In the stand-alone app the window itself takes
+// the focus when no such field has it. In a host it never does: there the letters, the arrows and the space
+// bar are the host's.
 
 #include <array>
 #include <cstdint>
@@ -112,6 +115,7 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   [[nodiscard]] const PartialTable& energies() const noexcept { return energies_; }
 
   void paint(juce::Graphics& g) override;               ///< the title, the part's sentence, the foot
+  void mouseDown(const juce::MouseEvent& e) override;   ///< anywhere in it: a field's typing is over
   bool keyPressed(const juce::KeyPress& key) override;  ///< a letter for the keys
   bool keyStateChanged(bool down) override;             ///< likewise
   void focusLost(FocusChangeType cause) override;       ///< letters that are down are let go
@@ -130,9 +134,9 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
 
   /// A hand has changed the microphones: everybody hears of it.
   void give(const MicSetup& setup);
-  /// The host hears that the project is no longer as it was saved, once the hand has let go; else a host may
-  /// close it without a question. A parameter's changes it sees by itself.
-  void tell_host();
+  /// The host hears that the project is no longer as it was saved, once the hand has let go, or `at_once`;
+  /// else a host may close it without a question. A parameter's changes it sees by itself.
+  void tell_host(bool at_once = false);
   /// All of the window's parts show these microphones.
   void show(const MicSetup& setup);
   /// Microphone `mic` is the one that is shown.
@@ -143,6 +147,10 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   void use(PianoModel model);
   /// A hand has the sustain pedal so far down, 0 to 1.
   void press_pedal(float down);
+  /// The pedal is a hand's here: the audio thread has it from there, or may still hear of it.
+  [[nodiscard]] bool has_pedal() const noexcept {
+    return pedal_ && (pedal_came_ || pedal_waits_ < kPatience);
+  }
 
   /// What look() takes: what plays, and the board it asks for;
   void look_at_words();
@@ -196,8 +204,10 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   LevelScale key_scale_;                       ///< what is how high over the keys,
   LevelScale partial_scale_;                   ///< and among one key's partials
   std::array<juce::String, 2> foot_;           ///< foot()
-  std::optional<int> pedal_;                   ///< where a hand has put the pedal, while it is its
-  bool pedal_came_ = false;                    ///< and the audio thread has heard of it
+  static constexpr int kPatience = 15;         ///< so many looks without an answer: nobody has heard of it
+  std::optional<int> pedal_;                   ///< where a hand has put the pedal, until somebody else does
+  bool pedal_came_ = false;                    ///< the audio thread has heard of it
+  int pedal_waits_ = 0;                        ///< and if not yet, for how many looks
   bool untold_ = false;                        ///< the host doesn't know of a change yet
   double looked_ms_ = 0.0;                     ///< when the last look was
 };

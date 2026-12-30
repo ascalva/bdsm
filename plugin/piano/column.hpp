@@ -1,11 +1,13 @@
 #pragma once
 // -- Plugin / Column: what can be set of a part, one row below the other ------------------------------------
 // OBJECT:    Column, rows one below the other; HostSlide, HostMenu and HostFlag, rows that hold one of the
-//            host's parameters; and the columns of four parts: StringColumn, HammerColumn, DamperColumn and
-//            BoardColumn.
+//            host's parameters, the first by a SlideLink; and the columns of four parts: StringColumn,
+//            HammerColumn, DamperColumn and BoardColumn.
 // INVARIANT: every row stands kRowHigh below the one before it; a row of the host's keeps nothing of its own:
-//            it shows the parameter and changes it; what has no say on the piano that is chosen is gray.
-// ENFORCED:  test: test_plugin_window.cpp ("... every row on the same lines", "... the host's parameters").
+//            it shows the parameter and changes it; of every change that a hand begins the host hears the
+//            end; what has no say on the piano that is chosen is gray.
+// ENFORCED:  test: test_plugin_window.cpp ("... every row on the same lines", "... the host's parameters",
+//            "... a window that goes under a hand").
 // SEE:       rows.hpp (the rows); mic_column.hpp, tuning_column.hpp (the other two parts); piano_params.hpp
 //            (the parameters, and what they do); piano_editor.hpp (who shows which column).
 //
@@ -52,14 +54,35 @@ class Column : public juce::Component {
   std::vector<Place> places_;  ///< from the top down
 };
 
+/// What joins a row to one of the host's parameters. A host plays no automation of a parameter while a hand
+/// has it, from the hand's beginning to its end; and JUCE's attachment alone never says the end if the window
+/// goes in between. This one does.
+class SlideLink {
+ public:
+  /// Joined. Both must outlive it.
+  SlideLink(juce::RangedAudioParameter& parameter, SlideRow& row)
+      : parameter_(parameter), row_(row), link_(parameter, row) {}
+  /// Parted, and if a hand still has the row, the host hears that it is over.
+  ~SlideLink() {
+    if (row_.held()) parameter_.endChangeGesture();
+  }
+  SlideLink(const SlideLink&) = delete;
+  SlideLink& operator=(const SlideLink&) = delete;
+
+ private:
+  juce::RangedAudioParameter& parameter_;  ///< the host's
+  SlideRow& row_;                          ///< who knows whether a hand has it
+  juce::SliderParameterAttachment link_;   ///< JUCE's
+};
+
 /// A number that the host has.
 struct HostSlide {
   /// The parameter `id` as this row, with this tip. As SlideRow has it: `digits` after the point of the
   /// number that one reads, which is the value times `times`.
   HostSlide(EngineProcessor& processor, const char* id, RowName name, const char* unit, int digits,
             const char* tip, double times = 1.0);
-  SlideRow row;                                           ///< the row
-  std::unique_ptr<juce::SliderParameterAttachment> link;  ///< to the host; goes first
+  SlideRow row;                     ///< the row
+  std::unique_ptr<SlideLink> link;  ///< to the host; goes first
 };
 /// One of several that the host has.
 struct HostMenu {
@@ -110,7 +133,8 @@ class DamperColumn final : public Column {
  public:
   /// For this processor. `pedal(down)`: a hand has the sustain pedal so far down, 0 to 1.
   DamperColumn(EngineProcessor& processor, std::function<void(float)> pedal);
-  /// The pedal is there now, whoever has moved it.
+  /// The pedal is there now, whoever has moved it. For every look of the window's: as long as a hand has the
+  /// row it changes nothing.
   void show_pedal(float down);
 
  private:
