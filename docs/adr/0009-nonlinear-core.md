@@ -689,7 +689,8 @@ to 0.8 dB there, for twice the work on those strings.
 turns it on with the full soundboard of the grand of 211 cm, with a switch in its window for projects that need the time; on the concert
 grand as soon as it fits there. (b) No: live, low strings stay without metal and hard notes do not begin sharp. Other renders are to have
 both either way, by the exact step; until that is built nothing has them. **Answer:** (a), approved by the owner on 30 December 2026. By the
-times in 4.6 it fits on the concert grand, too.
+times in 4.6 it fits on the concert grand, too. *(Built the same day:)* the switch is in BDSM Piano's window, on by
+default with both grands; a project from before it opens with the metal off.
 
 ## Papers
 
