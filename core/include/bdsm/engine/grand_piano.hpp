@@ -1,33 +1,34 @@
 #pragma once
 // -- Engine / GrandPiano: the whole piano, as a front end plays it ------------------------------------------
-// OBJECT:    GrandPiano, the instrument BDSM Piano is made for: the piano of 88 keys on one of three
-//            soundboards (assemblies/piano.hpp, engine/full_grand.hpp) behind the facade. It builds the piano
-//            for the host's sample rate and in its tuning, hands it the MIDI messages and the samples to
-//            play, shares its steps among an executor's threads, and mixes what the microphones hear of the
-//            board, of the board's high band and of the case, at levels that a host may move while it plays.
-//            It also lets another piano take the place of the one that plays: so a player hears another
-//            tuning.
+// OBJECT:    GrandPiano, the instrument BDSM Piano is made for: one of two pianos of 88 keys, on one of
+//            three soundboards (assemblies/piano.hpp, engine/full_grand.hpp), behind the facade. It builds
+//            the piano for the host's sample rate and in its tuning, hands it the MIDI messages and the
+//            samples to play, shares its steps among an executor's threads, and mixes what the microphones
+//            hear of the board, of the board's high band and of the case, at levels that a host may move
+//            while it plays. It also lets another piano take the place of the one that plays: so a player
+//            hears another tuning.
 // INVARIANT: with every level at its default the output has the bits of Piano::process() on the same
 //            messages, or of FullPlayer::play(); it depends on absolute sample positions alone, never on the
 //            host's blocks or on the number of threads; a level glides and never jumps while the piano plays;
-//            a prepare() at the rate it has, for the same board, the same tuning and dampers as strong, keeps
-//            the piano, and any other builds the one it is for; a piano that takes another one's place has
-//            from its first sample on the bits of one that prepare() built; if somebody keeps its memory in
-//            place, that holds for every piano that plays, from before its first sample until it is freed;
-//            what the audio thread calls allocates nothing.
+//            a prepare() at the rate it has, for the same piano on the same board, the same tuning and
+//            dampers as strong, keeps it, and any other builds the one it is for; a piano that takes another
+//            one's place has from its first sample on the bits of one that prepare() built; if somebody keeps
+//            its memory in place, that holds for every piano that plays, from before its first sample until
+//            it is freed; what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_grand_piano.cpp ("GrandPiano: the piano's own samples", "... whatever the blocks",
-//            "... a level glides", "... kept at the same rate, built anew at another", "... built for the
-//            dampers it is to have", "... on a pool's threads", "... asleep it wakes nobody", "T5
-//            GrandPiano ..." for the allocations);
-//            test_grand_piano_live.cpp (the same on the live board, with a second group of threads);
+//            "... a level glides", "... kept at the same rate, built anew at another", "... the other piano
+//            from the next prepare on", "... built for the dampers it is to have", "... on a pool's
+//            threads", "... asleep it wakes nobody", "T5 GrandPiano ..." for the allocations);
+//            test_grand_piano_live.cpp (the same on the live board, with a second group of threads; and "...
+//            which piano a board is for");
 //            test_full_grand.cpp (the same on the full one);
 //            test_grand_change.cpp (its tuning, and another piano while it plays); static:
 //            BDSM_NONBLOCKING, by -Wfunction-effects (an error in CI's builds); and at run time
 //            RealtimeSanitizer, in CI's rtsan jobs.
 // SEE:       engine.hpp (the facade: events, ticks, the block's threads); assemblies/piano.hpp (the
 //            instrument, its jobs and its sleep); full_grand.hpp (the one on the full board);
-//            piano_params.hpp (the parameters);
-//            assemblies/piano_tuning.hpp (how a piano is tuned); change_over.hpp (how the audio thread and
+//            piano_params.hpp (the parameters); assemblies/piano_model.hpp (which pianos there are);
+//            assemblies/piano_tuning.hpp (how one is tuned); change_over.hpp (how the audio thread and
 //            another one exchange an instrument); stub_piano.hpp (a sine per key: the small instrument of
 //            the facade's and the pools' tests); ADR-0002's step A9; ADR-0013 (tuning).
 //
@@ -103,13 +104,22 @@
 // player turns the parameter, the dampers are computed: the same sound to its last digits, for three times
 // the work at each such string. (On the full board the parameter waits for the next prepare(), see there.)
 //
-// Which piano. By default the engine's grand of 211 cm on the simplified soundboard (default_piano_spec). A
-// test may give another description, such as a piano of a few keys, which costs a fraction.
+// Which piano. There are two to choose from (use_piano), with the tables of default_piano_spec: the grand of
+// 211 cm, which is there at first, and the concert grand of 274 cm. The second one has other strings, longer
+// ones and seven more, under the same hammers; so its partials lie differently, and so does the curve by
+// which a tuner stretches it. Each has a computed soundboard of its own, whose files the front end brings
+// along; misfit() says whether a live board's table belongs to a piano. On the simplified board the strings
+// of either stand on the same plate. The gain at the microphones is the same for both, so which one is
+// louder their physics says. On the full board (below) the concert grand takes a good fifth more of a
+// buffer's time: 31 % of 128 samples at 48 kHz where the other one takes 26, on six threads of an M2 Pro (a
+// dense piece, four microphones; 30 December 2026).
+//
+// A test may give another description, such as a piano of a few keys, which costs a fraction.
 //
 // The live soundboard (ADR-0012). Given the table of one (use_live_board), the next prepare() builds the same
 // strings, hammers and case on it: a board with every mode of the computed one below 10 kHz, 1,972 for the
-// Steinway B's, and for each key a few that stand for what lies above. It is the same instrument to the host,
-// with three differences.
+// Steinway B's and 3,046 for the concert grand's, and for each key a few that stand for what lies above. It
+// is the same instrument to the host, with three differences.
 //
 // - *It takes a second group of threads* (engine.hpp, "The second group of threads"). How the board's modes
 //   will move is worked out some blocks of four samples ahead, kBlocksAhead, by kThreadsAhead workers, while
@@ -173,12 +183,12 @@
 // board's own two. kMicsLevel takes that away: in T19's dense performance the piano is then a third of an LU
 // softer than on the simplified board, in the sparse one as much louder.
 //
-// The full soundboard (ADR-0021). Every mode of the computed board up to 16 kHz, 4,607 for the Steinway
-// B's, and behind them a spring that stands for all the rest. The next prepare() builds the piano on it if
-// it has been given that board's table (use_full_board), and with it the small live board's of the same
-// soundboard and the microphones' two files. The strings, the hammers and the case are the same again, but
-// played in another way: strings and board in blocks of 32 samples, on one group of up to six threads
-// (full_grand.hpp). To the host it is the same instrument, with these differences.
+// The full soundboard (ADR-0021). Every mode of the computed board up to 16 kHz, 4,607 for the Steinway B's
+// and 7,355 for the concert grand's, and behind them a spring that stands for all the rest. The next
+// prepare() builds the piano on it if it has been given that board's table (use_full_board), and with it the
+// small live board's of the same soundboard and the microphones' two files. The strings, the hammers and the
+// case are the same again, but played in another way: strings and board in blocks of 32 samples, on one group
+// of up to six threads (full_grand.hpp). To the host it is the same instrument, with these differences.
 //
 // - *It takes five or six threads*, and no second group. The two last fast cores of an M2 Pro stay the
 //   host's.
@@ -262,8 +272,8 @@
 // playing, the front end does the audio thread's part as well (change_now). It must only be sure that none
 // begins meanwhile.
 //
-// Not yet here: another board or other dampers in the same way (ADR-0012 8, ADR-0014 4.3), which end the
-// notes at a prepare() now; a tuning that moves under notes that ring (ADR-0013 6).
+// Not yet here: the other grand, another board or other dampers in the same way (ADR-0012 8, ADR-0014 4.3),
+// which end the notes at a prepare() now; a tuning that moves under notes that ring (ADR-0013 6).
 
 #include <array>
 #include <cstddef>
@@ -370,15 +380,19 @@ class GrandPiano final : public Engine {
     rt::KeptMemory kept;                      ///< the piano's own object, in the keeper's hands; or nothing
   };
 
-  /// No piano yet, the parameters at their defaults, no executor. `spec_of` describes the piano that
-  /// prepare() builds; of its description the gains, the bound of its sleep and the number of threads are
+  /// No piano yet, the parameters at their defaults, no executor. `describe` gives the description of the
+  /// piano that prepare() builds, of which the gains, the bound of its sleep and the number of threads are
   /// set here (the overview).
-  explicit GrandPiano(SpecOf spec_of = &standard_piano) noexcept : Engine(piano::kParams) {
-    next_.spec_of = spec_of;
+  explicit GrandPiano(SpecOf describe = &standard_piano) noexcept : Engine(piano::kParams) {
+    next_.spec_of = describe;
   }
 
   // -- What the next prepare() builds -----------------------------------------------------------------------
 
+  /// Off the audio thread, before a prepare(): from that one on it builds this piano (the overview's "Which
+  /// piano"); at first the constructor's. What else it is to have, its own live board, full board and
+  /// microphones or none of them, the caller gives it as well.
+  void use_piano(PianoModel model) noexcept { next_.spec_of = spec_of(model); }
   /// Off the audio thread, before a prepare(): from that one on the piano stands on the live soundboard whose
   /// table is in `file`, the bytes of a table's file (tables/mode_table.hpp); on the simplified one again if
   /// `file` is empty. The bytes stay where they are until the next call or the end of the engine. A table
@@ -541,8 +555,20 @@ class GrandPiano final : public Engine {
   /// a picture. While there is no piano, or while it sleeps, 0 and nothing but zeros. It calls finish().
   int partial_energies(int key, std::span<double> to) const noexcept BDSM_NONBLOCKING;
 
-  /// default_piano_spec() of the grand of 211 cm: what BDSM Piano plays.
+  /// default_piano_spec() of the grand of 211 cm: what BDSM Piano plays at first.
   static PianoSpec standard_piano(double fs) noexcept;
+  /// The same of the concert grand of 274 cm.
+  static PianoSpec concert_piano(double fs) noexcept;
+  /// Whichever of the two describes this piano.
+  [[nodiscard]] static SpecOf spec_of(PianoModel model) noexcept {
+    return model == PianoModel::grand_274 ? &concert_piano : &standard_piano;
+  }
+  /// Whether `live` is the table of a small live board that has a place for every string of this piano and
+  /// for no other: null if it is; "the file" if it is no whole table; else the first array that is missing or
+  /// doesn't fit, "string.note" for the board of a piano with other strings. For whoever has files to choose
+  /// from: the two pianos differ by the third strings of seven keys. Reads all of a live board's table, some
+  /// milliseconds, and of any other the beginning.
+  [[nodiscard]] static const char* misfit(std::span<const std::byte> live, PianoModel model) noexcept;
 
  protected:  // Engine's hooks, as Engine declares them (the class is final)
   /// The piano for this rate: the one that it has, if it fits, or a new one; at rest at sample 0, without an

@@ -2,13 +2,14 @@
 // -- Engine / MicRig: where the microphones stand, and what a project keeps of them -------------------------
 // OBJECT:    MicStand, one microphone as a player has set it up: its place, aim, kind and pattern, its
 //            switches, and the outputs it goes to; MicRig, all of them, with the one choice that concerns
-//            them together, how their travel times count; usual_rig(), what a new project has; and the listed
+//            them together, how their travel times count; usual_rig(), what a new project has; the listed
 //            spots, places to choose from, which are worked out for the piano that plays from four of its
-//            measures (PianoPlan).
+//            measures (PianoPlan); and moved(), the same microphones on another piano.
 // INVARIANT: plain values, compared field by field; every number is in the piano's frame and in SI units; the
 //            usual rig stays what it is, since a project that says nothing of its microphones means it; a
 //            listed place and its aim are whole centimeters.
-// ENFORCED:  test: test_grand_microphones.cpp ("the usual rig", "the listed places of three pianos").
+// ENFORCED:  test: test_grand_microphones.cpp ("the usual rig", "the listed places of four pianos", "moved to
+//            another piano").
 // SEE:       ADR-0007 6 (what each microphone has, and which part of it is the host's and which the
 //            project's); mic_placer.hpp (MicSetting: a place, and what stands there); mic_desk.hpp (levels
 //            and pans, which are the host's); grand_microphones.hpp (who takes a rig).
@@ -36,7 +37,8 @@
 // Another piano, other places. Half-way to the tail is not the same point on a concert grand as on a small
 // one, and the first piano's plate even begins 45 cm before its hammers, while on a real board they strike at
 // its front edge. So a listed place is a rule, and what it needs of a piano is its plan: how long and how
-// wide the rectangle around the board is, where the hammers strike, and where the open side runs.
+// wide the rectangle around the board is, where the hammers strike, and where the open side runs. The two
+// grands that a player can choose from (PianoModel) have theirs below, by plan_of().
 //
 //        y ^                              audience: 2 m from the rim
 //     wide |____
@@ -52,11 +54,17 @@
 // looking down, and another pair two meters away in the audience, looking at the middle of the board. All
 // four are made as loud as the usual microphone one meter away; how much each pair has in the mix is its
 // level, a parameter. All of them go to the mix, and each pair to an output of its own as well.
+//
+// When a player takes the other piano, the microphones come along (moved()): one at a listed place goes to
+// the same place there, so the pair over the hammers is over the hammers again, and the audience's stays two
+// meters from the rim. One that a hand has put elsewhere means a point in the room, and stays there.
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/output/mic_placer.hpp"
 
 namespace bdsm::engine {
@@ -112,6 +120,12 @@ struct PianoPlan {
 };
 /// The piano's own board, scaled to a Steinway B.
 inline constexpr PianoPlan kSteinwayB{1.497, 1.323, 0.02, 0.871};
+/// The concert grand's: its board is 60 cm longer and 12 cm wider.
+inline constexpr PianoPlan kConcertGrand{2.094, 1.439, 0.02, 0.944};
+/// The plan of a piano that a player can choose.
+[[nodiscard]] constexpr const PianoPlan& plan_of(PianoModel model) noexcept {
+  return model == PianoModel::grand_274 ? kConcertGrand : kSteinwayB;
+}
 /// The first piano's plate, which fills its rectangle: a test case now.
 inline constexpr PianoPlan kPlate{2.10, 1.45, 0.45, 1.45};
 
@@ -173,17 +187,48 @@ constexpr output::Vec3 in_cm(output::Vec3 a) noexcept { return {in_cm(a.x), in_c
   return {in_cm({middle.x, bass + 0.15 * s, -0.40}), kUp};
 }
 
-/// What a new project has (the overview), on the Steinway B's board.
-[[nodiscard]] constexpr MicRig usual_rig() noexcept {
+/// One of the listed places by its name.
+struct MicListed {
+  MicSpot spot = MicSpot::hammers;  ///< which spot
+  int side = 0;                     ///< and which of its three: -1, 0 or 1, as place_at() takes them
+};
+/// Which of this piano's listed places `place` is; none of them: nothing.
+[[nodiscard]] constexpr std::optional<MicListed> listed_at(output::Vec3 place,
+                                                           const PianoPlan& plan) noexcept {
+  for (int spot = 0; spot < kMicSpots; ++spot)
+    for (const int side : {-1, 0, 1}) {
+      const MicListed one{static_cast<MicSpot>(spot), side};
+      if (place_at(one.spot, one.side, plan).place == place) return one;
+    }
+  return {};
+}
+
+/// What a new project has (the overview), on the piano with this plan: the Steinway B's, if nobody says.
+[[nodiscard]] constexpr MicRig usual_rig(const PianoPlan& plan = kSteinwayB) noexcept {
   MicRig rig;
-  const auto stand = [&rig](std::size_t m, MicSpot spot, int side) {
-    const MicPlace there = place_at(spot, side);
+  const auto stand = [&](std::size_t m, MicSpot spot, int side) {
+    const MicPlace there = place_at(spot, side, plan);
     rig.stand[m].at.place = there.place, rig.stand[m].at.aim = there.aim;
     rig.stand[m].at.kind = output::MicKind::small_omni;
   };
   stand(0, MicSpot::hammers, -1), stand(1, MicSpot::hammers, 1);
   stand(2, MicSpot::audience, -1), stand(3, MicSpot::audience, 1);
   for (std::size_t m = 0; m < rig.stand.size(); ++m) rig.stand[m].to[1 + m / 2] = true;
+  return rig;
+}
+
+/// The microphones of a piano with the plan `from` on one with the plan `to` (the overview). One at a listed
+/// place goes to that place there, and if it looks the way that the list has it, it does so there too; if a
+/// hand has turned it, it keeps its aim. All others stay. So the way there and back changes nothing, unless a
+/// hand has put one to the centimeter where only the other piano has a listed place.
+[[nodiscard]] constexpr MicRig moved(MicRig rig, const PianoPlan& from, const PianoPlan& to) noexcept {
+  for (MicStand& s : rig.stand) {
+    const std::optional<MicListed> at = listed_at(s.at.place, from);
+    if (!at) continue;
+    const MicPlace here = place_at(at->spot, at->side, from), there = place_at(at->spot, at->side, to);
+    s.at.place = there.place;
+    if (s.at.aim == here.aim) s.at.aim = there.aim;
+  }
   return rig;
 }
 

@@ -44,6 +44,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "bdsm/assemblies/piano.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/engine/engine.hpp"
@@ -54,12 +55,14 @@
 
 #include "block_pool_fixture.hpp"
 #include "engine_fixture.hpp"
+#include "memory_keeper_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
 #include "rt_probe.hpp"
 #include "watchdog.hpp"
 
 namespace {
 
+using bdsm::PianoModel;
 using bdsm::PianoSpec;
 using bdsm::sample_t;
 using bdsm::Status;
@@ -215,11 +218,12 @@ Stereo render(GrandPiano& grand, const std::vector<Timed>& score, const Stereo& 
 
 // Claim: a host hears the piano's own samples: the same messages at the same samples give, at the default
 // levels, the bits of Piano::process() on both channels. Method: a performance through the facade in blocks
-// of 512, and through a piano alone in one call, for the small piano and for the whole one; the limiter
+// of 512, and through a piano alone in one call, for the small piano and for the two whole ones; the limiter
 // stayed out of it, so the comparison is the piano's.
 TEST_CASE("GrandPiano: the piano's own samples", "[grand_piano][B24]") {
   const std::vector<Timed> score = performance();
-  for (const GrandPiano::SpecOf spec_of : {&few_keys, &GrandPiano::standard_piano}) {
+  for (const GrandPiano::SpecOf spec_of :
+       {&few_keys, &GrandPiano::standard_piano, &GrandPiano::concert_piano}) {
     const Stereo want = Alone(spec_of(kFs)).play(score, kPerformance);
     auto grand = std::make_unique<GrandPiano>(spec_of);
     REQUIRE(grand->prepare(kFs, 512) == Status::ok);
@@ -526,6 +530,48 @@ TEST_CASE("GrandPiano: kept at the same rate, built anew at another", "[grand_pi
   CHECK(g_described == 2);
   CHECK(grand.piano()->spec().fs == 44100.0);
   check_same(render(grand, score, silence(kPerformance)), at_44);
+}
+
+// Claim: a player may take the other piano: from the next prepare() on, and not before, the concert grand
+// plays, and later the first one again, each with the bits of an instrument that was made for it; asked for
+// the one that it has, a prepare() keeps it. Method: the performance before and after each change; how many
+// strings a key has that has a third one only on the concert grand; and whether something was built, by how
+// often a keeper of the memory was given any.
+TEST_CASE("GrandPiano: the other piano from the next prepare on", "[grand_piano][B31]") {
+  const std::vector<Timed> score = performance();
+  constexpr std::size_t kC2 = 36 - PianoSpec::kLowestNote;
+  bdsmtest::NotingKeeper keeper;  // before the instrument, so it goes after it
+  GrandPiano grand;
+  grand.keep_memory(&keeper);
+  const auto heard = [&] {
+    grand.reset();
+    return render(grand, score, silence(kPerformance));
+  };
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  CHECK(grand.piano()->spec().keys[kC2].key.unison == 2);
+  const Stereo first = heard();
+
+  grand.use_piano(PianoModel::grand_274);
+  check_same(heard(), first);  // the piano there is plays on
+  int built = keeper.asked;
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  CHECK(keeper.asked > built);
+  CHECK(grand.piano()->spec().model == PianoModel::grand_274);
+  CHECK(grand.piano()->spec().keys[kC2].key.unison == 3);
+  const Stereo second = heard();
+  CHECK(first_difference(second.l, first.l) < kPerformance);
+  GrandPiano made_for_it(&GrandPiano::concert_piano);
+  REQUIRE(made_for_it.prepare(kFs, 512) == Status::ok);
+  check_same(render(made_for_it, score, silence(kPerformance)), second);
+
+  built = keeper.asked;
+  grand.use_piano(PianoModel::grand_274);
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  CHECK(keeper.asked == built);  // kept
+  grand.use_piano(PianoModel::grand_211);
+  REQUIRE(grand.prepare(kFs, 512) == Status::ok);
+  CHECK(keeper.asked > built);
+  check_same(heard(), first);
 }
 
 // Claim: a piano prepared for the dampers that the project has (use_dampers) lets every string go by its own

@@ -100,7 +100,7 @@ void TuningStrip::give(const TuningSetup& setup) {
     refused_ = setup;
     TuningSetup pulled = setup;
     pulled.keep_strings = true;
-    if (!setup.keep_strings && tuned_as(pulled, 48000.0).fault.empty())
+    if (!setup.keep_strings && tuned_as(pulled, 48000.0, processor_.model()).fault.empty())
       why_not_ += ". With the switch above they are pulled there all the same";
     show(setup_);
   }

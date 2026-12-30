@@ -51,6 +51,13 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   in the worst (`docs/adr/0017-the-live-piano.md`).
   `-DBDSM_PIANO_ENGINE=stub` builds the plugin with a quiet sine per key instead, to look at
   MIDI, parameters and threads alone.
+- Which piano it is, is a parameter of the plugin, `Piano`, saved with the project: a grand of
+  211 cm, which every new project has, or a concert grand of 274 cm, with longer strings and a
+  soundboard of its own. On the simplified soundboard it needs nothing more. On the two others
+  (below) it needs its own tables and its own microphones' files, which may lie in the same folders
+  as the other piano's; where its live board's table is missing the smaller grand plays on.
+  Changing the piano goes as changing the soundboard does, and the microphones go to the same
+  places at the other piano.
 - The soundboard is a parameter of the plugin, `Soundboard`, saved with the project. The last two
   are one computed board, in tables that `tools/bdsmtools` makes and the repository doesn't hold:
 
@@ -60,21 +67,22 @@ scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebI
   | `Live` | every mode up to 10 kHz | a table of 2 to 4 MB; eight performance cores, for a second group of threads works out the board's motion ahead of the strings |
   | `Full, live` | every mode up to 16 kHz (`docs/adr/0021-the-full-soundboard-live.md`) | that table, the microphones' files (below), and a table of its own of 16 to 21 MB for the project's sample rate, 44.1 or 48 kHz; six threads, and five at least |
 
-  Build the live board's table in with `-DBDSM_LIVE_BOARD_FILE=<table>.bdsmt`, or name one in the
-  environment variable `BDSM_PIANO_LIVE_BOARD`. The full one's, `<board>-blocks-48k-<...>.bdsmt`,
-  the plugin looks for in its own bundle, in `Contents/Resources/Soundboards`, and then in the
-  folder `Soundboards` beside its settings file (below); `BDSM_PIANO_BOARD_FILES` may name another.
+  Build the smaller grand's live table in with `-DBDSM_LIVE_BOARD_FILE=<table>.bdsmt`, or name one
+  in the environment variable `BDSM_PIANO_LIVE_BOARD`. The full one's, `<board>-blocks-48k-<...>.bdsmt`,
+  and the concert grand's live one, `<board>-live-<...>.bdsmt`, the plugin looks for in its own
+  bundle, in `Contents/Resources/Soundboards`, and then in the folder `Soundboards` beside its
+  settings file (below); `BDSM_PIANO_BOARD_FILES` may name another.
   Where something is missing the next smaller board plays, and above 48 kHz the simplified one,
   but for renders. The window says what plays and why, and so does the log. Changing the board ends
-  the notes and takes one or two seconds.
+  the notes and takes one to three seconds.
 - On the computed boards four microphones hear the piano, in two pairs: one over the hammers and one in
   the audience, in a new project. The plugin's window shows the piano from the audience and from
   above. Take a microphone with the mouse and it moves, take the knob of its arrow and it turns, and
   the sound follows while notes ring. Each has one of nine kinds, one of six listed places if you
   like, and a strip with level, pan, trim, mute, solo and polarity. Level, pan, trim and mute are
   parameters that a host can automate; the rest is saved with the project.
-  They need two files made for the same board, 890 MB together, which `tools/bdsmtools/mics`
-  computes and the repository doesn't hold: `<name>-microphones.bdsmt` and
+  They need two files made for the same board, 1.0 GB together for the smaller grand and 1.8 GB for
+  the other, which `tools/bdsmtools/mics` computes and the repository doesn't hold: `<name>-microphones.bdsmt` and
   `<name>-microphones-open.bdsmt`. The plugin looks for them in its own bundle, in
   `Contents/Resources/Microphones`, and then in the folder `Microphones` beside its settings file
   (below); `BDSM_PIANO_MIC_FILES` may name another. Without them the live board is heard by two

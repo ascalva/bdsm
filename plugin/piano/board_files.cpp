@@ -1,5 +1,6 @@
 // -- Plugin / Soundboards' files: the search in a folder ----------------------------------------------------
-// OBJECT:    BoardBytes::find_full, and where a bundle's folders are (board_files.hpp).
+// OBJECT:    BoardBytes' search for a piano's own live table and for its full one, and where a bundle's
+//            folders are (board_files.hpp).
 // INVARIANT: that header's.
 // ENFORCED:  test: as board_files.hpp says.
 // SEE:       board_files.hpp (the tables and the folder); full_grand.hpp (misfit()).
@@ -12,6 +13,7 @@
 #include <utility>
 
 #include "bdsm/engine/full_grand.hpp"
+#include "bdsm/engine/grand_piano.hpp"
 
 namespace bdsm::plugin::piano {
 
@@ -25,6 +27,13 @@ std::string in_khz(double rate_hz) {
   return text.str();
 }
 
+/// The tables in a folder, in the same order on every machine.
+juce::Array<juce::File> tables_in(const juce::File& folder) {
+  juce::Array<juce::File> files = folder.findChildFiles(juce::File::findFiles, false, "*.bdsmt");
+  files.sort();
+  return files;
+}
+
 }  // namespace
 
 /// The program's folder and Resources lie side by side in Contents.
@@ -32,27 +41,52 @@ juce::File folder_in_bundle(const juce::File& code, const char* name) {
   return code.getParentDirectory().getSiblingFile("Resources").getChildFile(name);
 }
 
-/// Tables of another kind or for another rate lie there by right, so nobody hears of them; of one that is
-/// broken or another soundboard's, if there is no better one.
+/// The other piano's lies there by right, and so do the full boards'. A file that cannot be read is named if
+/// there is no better one: a copy may have been cut short. The table is read into memory, as the one that is
+/// built in: the full board's pages are many, these are few.
+std::string BoardBytes::find_live(const juce::File& folder, PianoModel model) {
+  const std::string none = std::string("no soundboard of ") + kGrandNames[static_cast<std::size_t>(model)],
+                    where = folder.getFullPathName().toStdString();
+  if (!folder.isDirectory()) return none + ", there is no folder " + where;
+  std::string why = none + " in " + where;
+  for (const juce::File& file : tables_in(folder)) {
+    const juce::MemoryMappedFile map(file, juce::MemoryMappedFile::readOnly);
+    const std::span<const std::byte> bytes = bytes_of(&map);
+    const char* const wrong = engine::GrandPiano::misfit(bytes, model);
+    if (wrong == nullptr) {
+      set_live({bytes.begin(), bytes.end()});
+      return {};
+    }
+    if (std::string_view(wrong) == "the file")
+      why = none + ", " + file.getFullPathName().toStdString() + " cannot be read";
+  }
+  return why;
+}
+
+/// Tables of another kind or for another rate lie there by right, so nobody hears of them. That there are
+/// other soundboards' is said if there is no better one, but no file is blamed for it, since the other
+/// piano's are among them. One that cannot be read is named, as above.
 std::string BoardBytes::find_full(const juce::File& folder, double rate_hz) {
   drop_full();
   const std::string where = folder.getFullPathName().toStdString();
   if (!folder.isDirectory()) return "no table of the full one, there is no folder " + where;
-  std::string why = "no table of the full one for " + in_khz(rate_hz) + " in " + where;
-  juce::Array<juce::File> candidates = folder.findChildFiles(juce::File::findFiles, false, "*.bdsmt");
-  candidates.sort();  // the same choice on every machine
-  for (const juce::File& file : candidates) {
+  std::string unread;
+  bool others = false;
+  for (const juce::File& file : tables_in(folder)) {
     auto map = std::make_shared<const juce::MemoryMappedFile>(file, juce::MemoryMappedFile::readOnly);
     const char* const wrong = engine::FullGrand::misfit(bytes_of(map.get()), live(), rate_hz);
     if (wrong == nullptr) {
       full_ = std::move(map), full_rate_hz_ = rate_hz;
       return {};
     }
-    if (const std::string_view what = wrong; what != "block.samples" && what != "block.rate_hz")
-      why = "no table of the full one, " + file.getFullPathName().toStdString() +
-            " does not belong to this soundboard (" + wrong + ")";
+    if (const std::string_view what = wrong; what == "mode.freq_hz")
+      others = true;
+    else if (what != "block.samples" && what != "block.rate_hz")
+      unread = file.getFullPathName().toStdString() + " cannot be read (" + wrong + ")";
   }
-  return why;
+  if (!unread.empty()) return "no table of the full one, " + unread;
+  return "no table of the full one for " + in_khz(rate_hz) + (others ? ", only other soundboards'" : "") +
+         " in " + where;
 }
 
 }  // namespace bdsm::plugin::piano

@@ -133,9 +133,10 @@ void MicView::show(const MicSetup& setup) {
 /// Told only what is new, as above: the lines take a while to find.
 bool MicView::show_board(PianoLines::Corners outline, const engine::PianoPlan& plan) {
   if (outline == outline_ && plan == piano_.plan()) return false;
+  const float more = far_ - fitting();
   piano_ = PianoLines(outline, plan);
   outline_ = std::move(outline);
-  all_anew();
+  scale_to(fitting() + more);
   return true;
 }
 /// Likewise.
@@ -181,13 +182,13 @@ bool MicView::in_sight(const Axes& axes) const noexcept {
 float MicView::fitting() const noexcept {
   const juce::Rectangle<float> all = getLocalBounds().toFloat();
   for (float far = 0.0F; far < Axes::kFarthest; far += 0.0625F)
-    if (in_sight(Axes(all, far))) return far;
+    if (in_sight(Axes(all, far, piano_.along(), piano_.across()))) return far;
   return Axes::kFarthest;
 }
 /// Within its limits.
 void MicView::scale_to(float far) {
   far_ = std::clamp(far, 0.0F, Axes::kFarthest);
-  axes_ = Axes(getLocalBounds().toFloat(), far_);
+  axes_ = Axes(getLocalBounds().toFloat(), far_, piano_.along(), piano_.across());
   all_anew();
 }
 
@@ -320,11 +321,11 @@ void MicView::paint_piano(const Pen& pen) const {
     paint_view(pen, side);
   }
   const juce::Rectangle<float> free = axes_.free();
+  const float key = free.getBottom() - (piano_.drawing() != nullptr ? kPartsHigh + 1.0F : 0.0F) - 32.0F;
   if (piano_.drawing() != nullptr) {
     paint_parts(pen, free.getBottomRight() - Point(kPartsWide + 1.0F, kPartsHigh + 1.0F), *piano_.drawing());
-    paint_part_numbers(pen, axes_, piano_);
+    paint_part_numbers(pen, axes_, piano_, key);
   }
-  const float key = free.getBottom() - (piano_.drawing() != nullptr ? kPartsHigh + 1.0F : 0.0F) - 32.0F;
   paint_key(pen, {free.getRight() - kPartsWide - 1.0F, key, kPartsWide, 24.0F}, axes_);
 }
 
@@ -379,11 +380,11 @@ void MicView::paint_view(const Pen& pen, Side side) const {
   pen.words(name, line.withWidth(wide + 4.0F), Where::centredLeft, pen[Ink::text], 15.0F, Weight::bold);
   pen.words(words, line.withTrimmedLeft(wide + 9.0F), Where::centredLeft, pen[Ink::soft], 12.0F);
   if (side != Side::above) return;
-  const Point corner = axes_.area(side).getBottomLeft() + Point(10.0F, -6.0F);
-  pen.line(corner - Point(0.0F, 16.0F), corner, pen[Ink::soft]);
-  pen.arrow(corner, {0.0F, 1.0F}, pen[Ink::soft]);
-  pen.words("audience", {corner.x + 8.0F, corner.y - 14.0F, 80.0F, 14.0F}, Where::centredLeft, pen[Ink::soft],
-            12.0F);
+  // Where the audience sits: at the end of the name's line, since the measures have the lower edge.
+  const Point tip(line.getRight() - 58.0F, line.getY() + 17.0F);
+  pen.line(tip - Point(0.0F, 14.0F), tip, pen[Ink::soft]);
+  pen.arrow(tip, {0.0F, 1.0F}, pen[Ink::soft]);
+  pen.words("audience", line.withLeft(tip.x + 8.0F), Where::centredLeft, pen[Ink::soft], 12.0F);
 }
 
 /// X stands under the case, Y to the right of it, Z beside the microphone in the section. A measure of a
