@@ -100,6 +100,11 @@
 //   twenty keys at once, the pedal halfway      -47                  -56
 //   clusters                                    -46                  -57
 //
+// (That was measured on ten of the piano's strings, when more were stretched, down to 30 dB below the
+// loudest. Over all rows, and with the limits of loud_key.hpp and "How many may be loud", what is asked
+// ahead lies at -32 dB in the dense piece, at -52 and -55 with ten keys at once and at -51 with twenty. With
+// 30 dB it was -31, -52, -47 and -53 there.)
+//
 // What one look gets wrong at low and middle notes lies high up, by either rule: in the first tenth of a
 // second of a hard blow a microphone hears up to 3 dB too much above 9 kHz, in thirds of an octave that lie
 // 40 dB and more below the loudest one.
@@ -157,14 +162,14 @@
 // strings may be stretched counts its rows along as its own: struck, it pulls on them, too.
 //
 // How many may be loud. Most of what the metal costs are passes. All strings of the piano at once would need
-// 1.3 ms of them a block on one core of an M2 Pro, twice as long as a block lasts. So together they may take
-// kMostWork, 0.17 ms: first the strings under a hammer, which get their passes whatever the others have, and
-// then the loudest. If more than that are above the floor, it rises until they fit in, at once, and comes
-// down again by a hundredth a block. Whoever finds no room keeps the mean of its stretch (loud_key.hpp). What
-// that does, against a piano with passes for every string, thirds of an octave in quarter seconds, rms:
-// nothing in a passage or a chord, which have room for all who are above the floor; 0.76 dB for 0.62 in a
-// dense piece in the pedal; 0.20 for 0.03 with twenty keys at full force and the pedal halfway, and there a
-// tenth of all work is saved.
+// 1.5 ms of them a block on one core of an M2 Pro, more than twice what a block lasts. So together they may
+// take kMostWork, 0.2 ms: first the strings under a hammer, which get their passes whatever the others have,
+// and then the loudest. If more than that are above the floor, it rises until they fit in, at once, and
+// comes down again by a hundredth a block. Whoever finds no room keeps the mean of its stretch
+// (loud_key.hpp). What that does, against a piano with passes for every string, thirds of an octave in
+// quarter seconds, rms: nothing in a passage or a chord, which have room for all who are above the floor;
+// 0.76 dB for 0.62 in a dense piece in the pedal; 0.20 for 0.03 with twenty keys at full force and the pedal
+// halfway, and there a tenth of all work is saved.
 //
 // Not here: how fast a hammer flies for a key pressed, and the noise of its catch
 // (assemblies/full_piano.hpp); how a pedal's way becomes a damper's strength (assemblies/dampers.hpp);

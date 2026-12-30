@@ -1,6 +1,7 @@
 # ADR-0009: One nonlinear core: strings along their length, cymbals, drumheads
 
-- Status: accepted (2026-12-23), approved by the owner, all questions as recommended (14). Nothing here is built.
+- Status: accepted (2026-12-23), approved by the owner, all questions as recommended (14). *(2026-12-30:)* a second form of the step for live
+  playing is approved by the owner (4.6, Q10) and built, on the full soundboard played live. The exact step is not built.
 - Decides: how a string's tension may differ from place to place along it, how that is computed without losing energy, how its pull along the
   string reaches the soundboard, and that cymbals and drumheads use the same method.
 - It adds a third row per segment to the bridge of ADR-0002 (6), a line to the mode discretization (4.3) and a feature to milestone 4 that
@@ -258,9 +259,104 @@ densities do.
 
 The second row has no energy balance, so nothing would tell us when it goes wrong.
 
-**For live playing** these are settings of the plan, off by default and never used offline. First the tolerance of a step: at $10^{-9}$ two
-rounds are nearly always enough, and the sound changes by less than a 100,000th of its size, which nobody hears. Then the two cut-offs, and
-the highest key that moves along itself. Section 9 has what each saves.
+**For live playing** there is a second form of this step, approved by the owner on 30 December 2026 (Q10) and built the same week:
+`junctions/loud_string.hpp`, `loud_key.hpp` and `loop_strings.hpp` in the core. A plan asks for it with `metal`, and with `along`, which
+lets every string move along itself; both are off by default. It is for playing and for a bounce "as played"; every other render is to take
+the exact step, which is not built yet. The settings of 2026-12-23, a looser tolerance, lower cut-offs and fewer keys that move along
+themselves (section 9 has what each saves), do not reach far enough: with them ten loud notes still take 3.8 to 5.7 µs of the 20.8 that a
+sample lasts, on four threads, and the step has to ask the bridge in every sample, while the full soundboard answers once in 32 (ADR-0021).
+
+*What it does.* Every string moves along itself, softly struck ones too. A string that swings far goes through each block of 32 samples
+twice, once as if it did not stretch and once sample by sample with its stretch. In the second pass the stretch gives it a push at every
+sample's edge, and between two edges it moves freely, which is known exactly. What comes on top is what it pulls more on the bridge. How the
+bridge moves meanwhile it knows beforehand, all but one thing: what the other strings pull differently in these two thirds of a millisecond
+than in the last ones.
+
+*What it leaves out.* Partials across above some 4.5 kHz and partials along above 8 kHz neither make a stretch nor feel one. From C3 up only
+the even part of the stretch counts, the one that lets a hard note begin sharp: at 6 m/s by 5 cents at C3, by 9 at C5 and by 14 at C7, and
+the pitch sinks to its place as the swing dies down. While the hammer pushes such a string, its stretch pulls on the bridge alone and does
+not act on the string itself. Worked out in 64 steps a sample, that costs no partial up to C6 more than 0.2 dB, up to C7 0.8, and single
+weak ones above it 3. Sideways motion counts for the even part alone. A string whose stretch pulls 15 dB less than the loudest string's goes
+through the block only once. It keeps the mean of its stretch, and with it its pitch; what it loses is its growl, which the louder ones
+cover. If there are more loud strings than a block has room for, the quieter ones of them do the same. In dense music that is 0.8 dB from a
+piano in which every string goes through twice, about as much as one step of velocity makes (0.6).
+
+*The energy.* The exact step keeps its books to $10^{-10}$ by itself. This one does not, so each loud string has a ledger: after a block it
+may hold what it held before and the work that the bridge did on it, not more. If it holds more, its partials are slowed until it does not.
+The mean that a quieter string keeps turns its partials a little ahead at the end of a block, which takes no energy, and where the mean
+grows its partials pay for it. So a stretch may take energy but never bring any. In ten seconds with 348 wild blows and in a minute with 373
+hard ones on A0 to C2, and in six seconds with 132 quick ones at full force from C7 to C8, the piano never held more after a block than
+before it, blows apart (114,000 blocks). The ledgers took 0.06, 0.25 and 0.7% of what the blows brought.
+
+*How close it comes.* Differences from the exact step in third octaves, for notes at 6 m/s, the hardest there are. "One step harder" is the
+exact step again, struck with one more step of MIDI velocity.
+
+| dB | A0 | E1 | C2 | C3 |
+| --- | --- | --- | --- | --- |
+| one blow, 125 Hz to 4 kHz, the largest difference | 0.8 | 0.2 | 0.7 | 0.5 |
+| the same, played without any metal | 9 | 7 | 6 | 2 |
+| four blows half a second apart, 125 Hz to 8 kHz, in the mean: blow 1, 2, 3, 4 | 0.9 0.7 0.9 1.3 | 0.4 0.5 0.6 0.9 | 0.6 0.6 0.7 1.2 | 0.4 0.7 1.0 1.0 |
+| the exact step against itself, struck one step harder | 0.4 0.6 0.8 0.7 | 0.3 0.5 0.6 1.7 | 0.3 0.9 0.8 2.0 | 0.2 0.9 1.1 1.2 |
+| the exact step against itself, blows 2 to 4 struck 0.7 ms later | 3.5 3.4 2.9 | 3.3 2.6 2.5 | 3.6 2.0 4.1 | 4.1 3.3 4.1 |
+
+A0's 0.8 lies at 4 kHz and C2's 0.7 at 3.2, and both are there without the metal, too, against the exact step without it: they are the full
+live soundboard's. In the third octave at 8 kHz A0 is 3.8 dB too loud, 57 dB below its loudest one. Above 8 kHz the metal is missing; it
+would lie 55 dB and more below. If the same key is struck again and again, the difference grows a little: after the fourth blow it is about
+1 dB in the mean. In the exact step itself one more step of velocity makes as much, and blows that fall 0.7 ms later make three times as
+much; nobody plays that evenly. Single third octaves are up to 6 dB off then, 19 of 20 less than 3.
+
+With several keys at once a string does not know in time what the others' stretches do anew in the same block. That costs little: the forces
+on the bridges are 2.5% off in dense music and 0.2 to 0.3% with ten or twenty keys struck at once at full force. Only a treble key that is
+struck hard again and again in the pedal comes out otherwise from the second blow on, about as much as if its blows fell 2 ms later; in the
+mean over eleven blows that is 0.1 dB at the most.
+
+*What it costs.* A loud string takes 0.7 µs a sample on one thread for A0, 0.4 for each of C2's two, 0.1 to 0.2 for each of three from C4
+up; one that keeps only its mean takes a fiftieth of that. All second passes of a block together get 0.2 of its 0.67 ms, on one thread;
+strings under a hammer come first, then the loudest. The whole piano, the grand of 211 cm, was timed with `bdsm_threads` on the afternoon of
+30 December, on an M2 Pro on which compilers and tests of other work ran at low priority: six real-time threads, four microphones, the three
+ways by turns, four runs each. The numbers are the longest of 12,000 buffers, in percent of the time that a buffer lasts.
+
+| | neither rods nor metal | rods | rods and metal |
+| --- | --- | --- | --- |
+| dense music, buffers of 128 samples | 38 | 50 | 49 |
+| twenty keys at full force, the pedal halfway, 128 | 49 | 59 | 63 |
+| dense music, 256 | 49 | 60 | 63 |
+| twenty keys, 256 | 68 | 76 | 79 |
+
+No buffer came late. In the middle a buffer of 128 took 36% in the dense music, against 25 without both. The night before, with strings that
+went through twice down to 30 dB below the loudest one and with nothing that bounded all passes together, the last column was 52, 64, 74 and
+81.
+
+A larger buffer makes hardly more room. A call never waits for its last two blocks of 32, because the sound needs longer than that to the
+nearest microphone; they are half of a buffer of 128 and a quarter of one of 256. In the dense music with the metal the longest buffer of
+128 left 1.4 of its 2.7 ms, and the longest of 256 left 2.0 of its 5.3.
+
+These numbers say when a buffer's sound is ready. The threads go on after that, with what is heard later. So the plug-in was measured the
+same afternoon, too: four microphones, six threads, both grands, each without rods and metal and with both, by turns. (With the changes of
+ascalva/bdsm#165.) In percent of the time that the music lasts, or a buffer:
+
+| | 211 cm, neither | 211 cm, rods and metal | 274 cm, neither | 274 cm, rods and metal |
+| --- | --- | --- | --- | --- |
+| all work of the dense music | 44 | 63 | 56 | 77 |
+| the same with the limit at 30 dB | | 71 | | 90 |
+| all work of the twenty keys | 57 | 73 | 66 | 92 |
+| as a host calls it, the longest buffer: dense music, 128 | 37 | 46 | 46 | 51 |
+| dense music, 256 | 43 | 58 | 52 | 70 |
+| twenty keys, 128 | 43 | 61 | 58 | 109 |
+| twenty keys, 256 | 64 | 73 | 68 | 87 |
+
+In the first second of a run up to three buffers came late, with the metal and without. After that the grand of 211 cm had none late, and
+that of 274 cm none in the dense music; a whole minute of it at 128 took at the longest 43 and 51%. Twenty keys at full force with the pedal
+halfway fill the time of the longer grand to 92%, and there a buffer of 128 comes late now and then, 5 of 14,250.
+
+All 88 keys at once do not fit on either grand. A string under a hammer always goes through twice, so every string does then. At full force
+about two buffers of 128 came late on the grand of 211 cm after each such blow, the longest by two fifths of its time. Without the metal
+none does, though the rods leave only 5%.
+
+Beside a music program at work there is less room. In short trials on the evening of 29 December (half a second to a second each, the limit
+still at 30 dB) twenty keys at full force came late with the metal in 70 of 800 buffers of 128 and in 35 of 800 of 256, twenty hard keys one
+after the other in 4 of 200, and a passage with the pedal halfway in 5 of 200. The dense music never came late, and without rods and metal
+nothing did. That is what the switch in Q10 is for.
 
 ## 5. What the parallel engine needs
 
@@ -336,7 +432,9 @@ height only until then; the strings' silent ends come at milestone 10. Nothing n
 the computed body has these silent ends itself: their pull across the strings and their steel along them, ADR-0010 6.)
 
 **On the full board** (ADR-0004) the bridge has two rows per string, 468. Offline each string gets a third one, 702 in all, as the roadmap has
-it. The live version of that board (ADR-0012) has to find room for them; until it does, it plays with ADR-0006's strings.
+it. The live version of that board (ADR-0012) has to find room for them; until it does, it plays with ADR-0006's strings. *(2026-12-30:)*
+The full soundboard played live (ADR-0021) has the third direction now, on 24 points more, and loud strings are stretched there (4.6). The
+small live board has neither.
 
 ## 7. Drumheads
 
@@ -413,6 +511,11 @@ takes 1.1 seconds more on one core. Whether such a chord fits live depends on sa
 What section 4.6's settings save, for the ten loud notes on four threads, 7.3 µs as planned: with a tolerance of $10^{-9}$ they take 4.7. With
 the cut-offs at 8 and 4 kHz they take 5.7, with 4 and 2 kHz 3.8. With motion along only up to B3 they take 5.6, only up to G2 4.4.
 
+*(Measured 2026-12-30:)* the form for live playing that took these settings' place (4.6) takes 0.7 µs a sample on one thread for a loud A0
+and 0.8 for a C2, and the second passes of all strings together at most some 6, more only while many keys are struck at once. The rods that
+every string is along itself added 1.7 to 2.5 of the 20.8 µs to the longest buffer of the whole piano on six threads, and the stretch up to
+0.8 more.
+
 ## 10. Tests
 
 | Test | Passes when |
@@ -426,6 +529,11 @@ the cut-offs at 8 and 4 kHz they take 5.7, with 4 and 2 kHz 3.8. With motion alo
 | New: tones along the string | A0 and C2 at 6 m/s, one second against a stored run of the rod: the ten strongest tones of the pull along below 4 kHz within 0.2 Hz and 0.5 dB (the prototype: 0.07 and 0.2) |
 | New: first arrival | the pull along reaches the bridge before the wave across by the rod's lead, within 0.1 ms, on A0, C2 and C4 |
 | T16 at milestone 8 | as it stands; the core's own books as in T3 |
+
+*(2026-12-30:)* The form for live playing (4.6) has tests of its own: one pass against the same string with every sum written out; strings
+and board together against a solution of both in every sample; a string whose end gives way never holds more than at the beginning; no block
+after which a key holds more than it had and the bridge and the blows brought (`test_loud_string.cpp`, `test_loud_key.cpp`,
+`test_loop_strings.cpp`, `test_loop_board.cpp`, `test_full_piano.cpp`).
 
 ADR-0006's test of the stretch gets new references with this ADR: with the bridge's third row the tension rises by up to 4% less between 10
 and 20 ms after the throw.
@@ -541,7 +649,7 @@ everything in this ADR. One key on the whole soundboard, two microphones at 2.5 
 ## 14. The questions and your answers
 
 You answered Q1, Q2, Q3 and Q8 with (a) on 2026-12-23. Q4, Q5, Q7 and Q9 change nothing one could hear and were settled the same day, each
-with (a).
+with (a). Q10 came with the form for live playing and was answered on 2026-12-30.
 
 **Q1. Shall strings move along themselves, with the full coupling and exact books?** (a) Yes, *recommended*: A0 to D6 get 840 partials along
 their length; the uneven tension acts back on the partials; every step's energy closes to $10^{-10}$. It adds a line to the mode
@@ -568,14 +676,20 @@ simple cymbal, and T16 decides. (b) Leave milestone 8 to choose its method.
 **Q6** asked whether to measure first how much of these tones the wood makes. It fell away on 2026-12-23. A recorded grand now says how much
 of them sounds in all (2), though not who makes it, and nothing here depends on the answer.
 
-**Q7. Shall the plan carry section 4.6's settings for live playing?** (a) Yes, off by default, *recommended*. (b) No: live and offline always
-compute the same.
+**Q7. Shall the plan carry section 4.6's settings for live playing?** (a) Yes, off by default, *recommended*. (b) No: live and offline
+always compute the same. *(2026-12-30:)* The settings give way to the form of Q10; the plan has none of them.
 
 **Q8. Shall the motion along the strings make one step a sample, like everything else?** ADR-0005 left this to you. (a) Yes, *recommended*: in
 the treble the pull along between 4 and 8 kHz is off by up to 1.3 dB, everything below by 0.3 at most. (b) Two steps a sample from C4 up: up
 to 0.8 dB there, for twice the work on those strings.
 
 **Q9. Shall section 12's text go into DESIGN.md, and the notes into the older ADRs?** (a) Yes, *recommended*. (b) With changes you name.
+
+**Q10. Shall the full soundboard have this form for live playing?** (a) Yes, *recommended*: off by default in the plan, and the plug-in
+turns it on with the full soundboard of the grand of 211 cm, with a switch in its window for projects that need the time; on the concert
+grand as soon as it fits there. (b) No: live, low strings stay without metal and hard notes do not begin sharp. Other renders are to have
+both either way, by the exact step; until that is built nothing has them. **Answer:** (a), approved by the owner on 30 December 2026. By the
+times in 4.6 it fits on the concert grand, too.
 
 ## Papers
 

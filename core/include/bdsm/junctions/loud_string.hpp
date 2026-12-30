@@ -310,8 +310,8 @@ class LoudString {
   /// and how many along. 0: the stretch is even.
   [[nodiscard]] int along() const noexcept BDSM_NONBLOCKING { return along_; }
   /// About how much time a pass takes, a place in its rows counting 1: four lags cost each place 0.42 more,
-  /// and every pass has 42 to begin with. That is within a tenth of what was timed for each string of two
-  /// grands; on one core of an M2 Pro, 1 is 0.066 us a block.
+  /// and every pass has 42 to begin with. On one core of an M2 Pro, 1 is 0.077 us a block; that is within a
+  /// tenth of what was timed for every key of two grands but three, which take up to 15 % less.
   [[nodiscard]] double work() const noexcept { return 42.0 + places_ * (1.0 + 0.42 * groups_); }
 
  private:
