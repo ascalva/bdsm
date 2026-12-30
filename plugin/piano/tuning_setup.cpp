@@ -158,14 +158,14 @@ TuningSetup tuning_from_state(const juce::var& state) {
 }
 
 /// The strings are tuned on a description of the piano that nobody plays.
-Tuned tuned_as(const TuningSetup& setup, double fs) {
+Tuned tuned_as(const TuningSetup& setup, double fs, PianoModel model) {
   Tuned is;
   if (setup.is_the_tables()) return is;
   PianoTuning tuning;
   is.fault = pitches_of(setup, tuning.pitches);
   if (!is.fault.empty()) return is;
   tuning.stretch = setup.stretch, tuning.keep_strings = setup.keep_strings;
-  const auto spec = std::make_unique<PianoSpec>(engine::GrandPiano::standard_piano(fs));  // 70 KB
+  const auto spec = std::make_unique<PianoSpec>(engine::GrandPiano::spec_of(model)(fs));  // 70 KB
   TunedPiano tuned;
   if (tune_piano(*spec, tuning, tuned) != Status::ok) {
     is.fault = why_not(tuning, tuned);

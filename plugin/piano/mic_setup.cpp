@@ -84,6 +84,7 @@ void read(const juce::var& v, MicStand& s) {
 /// Every value is written, the usual ones too, so that a project says what it means.
 juce::var to_state(const MicSetup& setup) {
   const juce::DynamicObject::Ptr o = new juce::DynamicObject();
+  o->setProperty("piano", to_juce(kPianoNames[static_cast<std::size_t>(setup.piano)]));
   o->setProperty("travel", to_juce(kMicTravelNames[static_cast<std::size_t>(setup.rig.travel)]));
   juce::Array<juce::var> linked;
   for (const bool pair : setup.linked) linked.add(pair);
@@ -93,10 +94,13 @@ juce::var to_state(const MicSetup& setup) {
   return juce::var(o.get());
 }
 
-/// From the usual setup on, whatever can be read in its place.
+/// From the usual setup of its piano on, whatever can be read in its place.
 MicSetup from_state(const juce::var& state) {
   MicSetup setup;
   if (state.getDynamicObject() == nullptr) return setup;
+  PianoModel piano = setup.piano;
+  read(state.getProperty("piano", {}), kPianoNames, piano);
+  setup = setup.at(piano);
   read(state.getProperty("travel", {}), kMicTravelNames, setup.rig.travel);
   if (const juce::Array<juce::var>* const a = state.getProperty("linked", {}).getArray(); a != nullptr)
     for (std::size_t p = 0; p < setup.linked.size() && static_cast<int>(p) < a->size(); ++p)

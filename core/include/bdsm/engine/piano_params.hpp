@@ -46,6 +46,9 @@
 //                                the loudspeakers (-1 left, 1 right), how much later it is heard than its
 //                                distance says, and whether it is heard at all. Where it stands and what it
 //                                is belongs to the project, not to the host (mic_rig.hpp)
+//   piano                        which piano it is (PianoModel): the grand of 211 cm, or the concert grand of
+//                                274 cm. A choice of what is built, as the soundboard is: the front end
+//                                tells GrandPiano (use_piano()), with the files of that piano's board
 //
 // The reserved entries, version 0, hold IDs for parameters that change the strings and the board while they
 // sound: tension, stiffness, the unisons' detuning, where the hammer strikes, the board's wood and the
@@ -53,17 +56,19 @@
 // DESIGN.md), which will set their ranges and expose them with version 2. Until then the ranges are
 // placeholders and nothing uses the values.
 //
-// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry. On the two
-// computed boards high_band_level_db has nothing to move, because those have modes where the simplified one
-// has the network. On the full one damper_strength_scale and una_corda_felt_scale are heard once the piano is
-// built again. The microphones' entries have only something to move where there are movable microphones. The
-// stub (stub_piano.hpp: a sine per key, for tests and to look at a host without the piano) applies
-// output_gain_db and sidechain_monitor and stores the rest.
+// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry; the two that say
+// what is built, soundboard and piano, by way of the front end. On the two computed boards
+// high_band_level_db has nothing to move, because those have modes where the simplified one has the network.
+// On the full one damper_strength_scale and una_corda_felt_scale are heard once the piano is built again. The
+// microphones' entries have only something to move where there are movable microphones. The stub
+// (stub_piano.hpp: a sine per key, for tests and to look at a host without the piano) applies output_gain_db
+// and sidechain_monitor and stores the rest.
 
 #include <array>
 #include <cstdint>
 #include <string_view>
 
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/engine/params.hpp"
 
 namespace bdsm::engine::piano {
@@ -112,18 +117,20 @@ enum : int {
   mic_b2_pan,               ///< -
   mic_b2_trim_ms,           ///< -
   mic_b2_mute,              ///< -
+  piano,                    ///< a PianoModel: which piano it is
   count                     ///< how many there are
 };
 /// The entries that each microphone has, in this order from mic_a1_level_db on, microphone after microphone.
 enum : int {
-  mic_level_db,  ///< its level
-  mic_pan,       ///< its pan
-  mic_trim_ms,   ///< its trim
-  mic_mute,      ///< its mute
-  mic_entries,   ///< how many it has
-  kMics = 4      ///< microphones with entries
+  mic_level_db,                                    ///< its level
+  mic_pan,                                         ///< its pan
+  mic_trim_ms,                                     ///< its trim
+  mic_mute,                                        ///< its mute
+  mic_entries,                                     ///< how many it has
+  kMics = 4,                                       ///< microphones with entries
+  mic_end = mic_a1_level_db + kMics * mic_entries  ///< the place behind the last one's last entry
 };
-static_assert(count == mic_a1_level_db + kMics * mic_entries);
+static_assert(mic_end == mic_b2_mute + 1);
 }  // namespace param
 
 /// The plugin version that exposed the version-1 entries: their version hint (ParamSpec::version).
@@ -137,6 +144,10 @@ enum class Soundboard : std::uint8_t {
 };
 /// Their labels (ADR-0012 8, with its note of 28 December 2026).
 inline constexpr std::array<std::string_view, 3> kSoundboards{"Simplified", "Live", "Full, live"};
+
+/// The pianos' labels, by PianoModel's values, which projects have saved: by their length, from the keys to
+/// the tail.
+inline constexpr std::array<std::string_view, kPianoModels> kPianos{"Grand, 211 cm", "Grand, 274 cm"};
 
 /// The labels of sostenuto_mode, by control_spec.hpp's SostenutoMode: "Mechanical" catches every damper that
 /// is at least half lifted when the pedal goes down, whoever lifted it; "Keys down only" catches the dampers
@@ -227,6 +238,9 @@ inline constexpr std::array<ParamSpec, param::count> kParams{{
    .min = -10.0F, .max = 10.0F, .def = 0.0F, .step = 0.01F, .version = 3},
   {.id = "mic_b2_mute", .name = "Mic B Right Mute", .unit = "", .kind = ParamKind::toggle,
    .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 3},
+  // Version 4: the second piano.
+  {.id = "piano", .name = "Piano", .unit = "", .kind = ParamKind::choice,
+   .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 4, .choices = kPianos, .plan_time = true},
 }};
 // clang-format on
 

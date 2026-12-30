@@ -25,6 +25,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/tables/mode_table.hpp"
@@ -35,12 +36,13 @@
 
 namespace bdsmtest::grand_full {
 
-/// The file of a made block table for this sample rate, with a place for every string of these keys, the
-/// lowest first (seed: which one). Small: 32 points, and 86 modes in three bands, two more than a made live
-/// board has.
+/// The file of a made block table for this sample rate, with a place for every string that these keys, the
+/// lowest first, have on that piano (seed: which one). Small: 32 points, and 86 modes in three bands, two
+/// more than a made live board has.
 inline std::vector<std::byte> full_board_for(std::span<const int> notes,
-                                             double rate_hz = bdsmtest::engine::kFs, std::uint64_t seed = 5) {
-  const bdsm::PianoSpec spec = bdsm::default_piano_spec(rate_hz);
+                                             double rate_hz = bdsmtest::engine::kFs, std::uint64_t seed = 5,
+                                             bdsm::PianoModel model = bdsm::PianoModel::grand_211) {
+  const bdsm::PianoSpec spec = bdsm::default_piano_spec(rate_hz, model);
   bdsmtest::MadeLoop::Size size;
   size.rate_hz = rate_hz, size.low_note = notes.front();
   size.strings.assign(static_cast<std::size_t>(notes.back() - notes.front() + 1), 0);

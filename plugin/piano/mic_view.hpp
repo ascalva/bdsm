@@ -81,7 +81,8 @@ class MicView final : public juce::Component {
   /// The microphones as they stand now.
   void show(const MicSetup& setup);
   /// The board that is heard: the corners of its outline one after the other, x and y in the piano's frame
-  /// [m], none if nobody knows them; and what the listed places know of it. True if that is another one.
+  /// [m], none if nobody knows them; and what the listed places know of it. True if that is another one: then
+  /// it is drawn with as much more of the room as the last one was.
   bool show_board(PianoLines::Corners outline, const engine::PianoPlan& plan);
   /// Where microphone `mic` is heard now; nothing: nowhere yet.
   void show_heard(int mic, std::optional<output::Vec3> place);
@@ -181,7 +182,7 @@ class MicView final : public juce::Component {
   bool plays_ = false;                                                      ///< show_playing()'s
   KeyLevels bright_{};                                                      ///< show_strings()'s
   float far_ = 0.0F;                                                        ///< the scale: scale_to()'s
-  Axes axes_{{}, 0.0F};                                                     ///< the views at this scale
+  Axes axes_{{}, 0.0F, {}, {}};                                             ///< the views at this scale
   Layer still_{*this, &MicView::paint_piano};                               ///< the piano
   Layer glow_{*this, &MicView::paint_glow};                                 ///< its strings
   Layer signs_{*this, &MicView::paint_signs};                               ///< the microphones

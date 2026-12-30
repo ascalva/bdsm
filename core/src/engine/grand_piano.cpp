@@ -22,7 +22,9 @@
 
 #include "bdsm/assemblies/bridge_pull.hpp"
 #include "bdsm/assemblies/live_board.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
 #include "bdsm/assemblies/piano_strings.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
 #include "bdsm/control/control_layer.hpp"
 #include "bdsm/control/midi.hpp"
 #include "bdsm/fp.hpp"
@@ -79,12 +81,35 @@ TimedMidi for_the_piano(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
 // Off the audio thread: the piano
 // ===========================================================================================================
 
-/// The spec as the engine describes its grand, its strings in blocks; what prepare() changes in it, build()
+/// The spec as the engine describes its grand, its strings in blocks; what prepare() changes in it, make()
 /// does.
 PianoSpec GrandPiano::standard_piano(double fs) noexcept {
   PianoSpec spec = default_piano_spec(fs);
   spec.blocks = true;  // 16 samples at a time (ADR-0017), or it would not keep up
   return spec;
+}
+/// Likewise.
+PianoSpec GrandPiano::concert_piano(double fs) noexcept {
+  PianoSpec spec = default_piano_spec(fs, PianoModel::grand_274);
+  spec.blocks = true;
+  return spec;
+}
+
+/// A live board's table lists the strings key by key from the bass on (LiveBoard::invalid_table_field), so
+/// the piano's own list, made in that order, has to be the same.
+const char* GrandPiano::misfit(std::span<const std::byte> live, PianoModel model) noexcept {
+  ModeTable table;
+  if (table.open(live) != Status::ok) return "the file";
+  if (const char* const bad = LiveBoard::invalid_table_field(table); bad != nullptr) return bad;
+  const TableArray note = table.find("string.note");
+  constexpr double kAnyRateHz = 48000.0;  // how many strings a key has doesn't depend on it
+  std::size_t row = 0;
+  for (int k = 0; k < PianoSpec::kKeys; ++k) {
+    const int its = PianoSpec::kLowestNote + k;
+    for (int left = default_piano_key(its, kAnyRateHz, model).unison; left > 0; --left, ++row)
+      if (row >= note.rows || note.byte(row) != its) return "string.note";
+  }
+  return row == note.rows ? nullptr : "string.note";
 }
 
 /// The same bytes at the same place may have another content now, so only two empty ones are the same board.
@@ -484,7 +509,7 @@ void GrandPiano::give(int index, float value) noexcept BDSM_NONBLOCKING {
       break;
     default:
       // A microphone's, or a level, or a reserved entry, or what the next prepare() goes by.
-      if (index >= param::mic_a1_level_db && mics_ != nullptr)
+      if (index >= param::mic_a1_level_db && index < param::mic_end && mics_ != nullptr)
         set_microphone(index - param::mic_a1_level_db, v);
       return;
   }

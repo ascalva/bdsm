@@ -4,7 +4,7 @@
 //            high as its pitch, which lights up as the partial sounds.
 // INVARIANT: every mark stands over its own key, at the height of its pitch; it is as bright as LevelScale
 //            says, and the brighter one of two that overlap lies on top; the chart keeps nothing but what
-//            tune() and show() said last.
+//            string(), tune() and show() said last.
 // ENFORCED:  test: test_plugin_strings.cpp ("strings: the map of the partials").
 // SEE:       key_tables.hpp (the tables, and how bright what is); partial_bars.hpp (one key's partials in
 //            detail); key_row.hpp (where the keys stand); piano_editor.hpp (the sheet that it is on).
@@ -47,6 +47,8 @@ class PartialMap final : public juce::Component {
   /// Over keys that stand here, of a piano whose partials lie so high in equal temperament.
   PartialMap(const KeyMiddles& middles, const PartialTable& equal);
 
+  /// Another piano's strings: its partials lie so high in equal temperament.
+  void string(const PartialTable& equal);
   /// The keys are tuned like this now.
   void tune(const KeyCents& cents);
   /// The partials hold these energies now [J], and `scale` says how bright that is.
@@ -89,7 +91,7 @@ class PartialMap final : public juce::Component {
   };
 
   const KeyMiddles middles_;    ///< the constructor's
-  const PartialTable equal_;    ///< likewise
+  PartialTable equal_;          ///< likewise, or string()'s
   PartialTable pitches_;        ///< tune()'s
   KeyCents cents_{};            ///< likewise
   PartialTable energies_{};     ///< show()'s
