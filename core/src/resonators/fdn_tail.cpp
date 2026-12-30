@@ -544,8 +544,13 @@ Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections
   out.gain = std::exp(best[0]);
   out.sections = K;
   int order[kMaxSections];
-  for (int k = 0; k < K; ++k) order[k] = k;
-  std::sort(order, order + K, [&](int a, int b) { return best[1 + a] < best[1 + b]; });
+  // Each goes to its place among those before it. (In std::sort GCC sees reads behind so short an array when
+  // it compiles with -O3, and there are none.)
+  for (int k = 0; k < K; ++k) {
+    int place = k;
+    for (; place > 0 && best[1 + order[place - 1]] > best[1 + k]; --place) order[place] = order[place - 1];
+    order[place] = k;
+  }
   for (int k = 0; k < K; ++k) {
     out.pole[k] = std::exp(best[1 + order[k]]);
     out.zero[k] = out.pole[k] * std::exp(best[1 + K + order[k]]);
