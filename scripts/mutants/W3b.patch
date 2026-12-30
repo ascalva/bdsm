@@ -1,6 +1,6 @@
 --- a/pools/include/bdsm/pools/block_pool.hpp
 +++ b/pools/include/bdsm/pools/block_pool.hpp
-@@ -2026,8 +2026,8 @@
+@@ -2077,8 +2077,8 @@
      if (w >= d.participants || d.fn == nullptr) return;  // outside the job's cap
      const auto i = static_cast<std::size_t>(w);
      WorkerState& me = state_[i];
