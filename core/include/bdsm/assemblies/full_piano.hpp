@@ -35,7 +35,8 @@
 //   one       the player's events of these 32 samples: hammers thrown, dampers, pedals. The strings
 //             choose which of the board's two loops suits them
 //   heads     r, the strings' pulls: most said it in the block before; now those whose hammer is thrown
-//             or whose damper went otherwise than was known then
+//             or whose damper went otherwise than was known then. With the metal, too, those that swing far
+//             enough to be stretched, and struck keys that are asked ahead (loud_key.hpp)
 //   closing   the board closes the loop: how all rows move, d, and with what forces, e. Rows whose string
 //             does not answer as the loop has it are asked in between (below)
 //   one       d and e stand. The ears get the forces, the case hears of the hammers that were caught, and
