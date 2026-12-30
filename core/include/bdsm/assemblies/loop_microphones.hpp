@@ -2,7 +2,7 @@
 // -- Assemblies / LoopMicrophones: the microphones that hear a full piano -----------------------------------
 // OBJECT:    LoopMicrophones, the microphones' filters (output/mic_filters.hpp) as the ears of a piano
 //            that goes in blocks of 32 samples (full_piano.hpp): they take the forces on the bridges
-//            block by block, do their rounds beside the piano's own lists, and keep what each microphone
+//            block by block, do their rounds beside the piano's own work, and keep what each microphone
 //            hears until the host wants it.
 // INVARIANT: each microphone's sound is that of the filters under the same forces, bit for bit, whoever
 //            does the units and however the host cuts the time. What can be heard once stands: no later
@@ -27,8 +27,8 @@
 //   block 2   put its forces in
 //   ...
 //
-// Each entry is a step for the piano (EarsInLoop::steps), done in a list of the piano's while that is
-// busy with its board. So the round costs time and nobody waits for it.
+// Each entry is a step for the piano (EarsInLoop::steps): a list in the second row of its block, which
+// goes on beside the board's work. So the round costs time and nobody waits for it.
 //
 // Nobody waits for the sound either. No microphone hears a force at once: the filters' first sound comes
 // 72 samples behind it. That is why a round makes sound that lies ahead, up to 64 samples behind the last
@@ -98,7 +98,7 @@ class LoopMicrophones {
   [[nodiscard]] static std::size_t required_bytes(Filters::Spec s, int kept) noexcept {
     if (!fit(s, kept)) return 0;
     return Filters::required_bytes(s) + Arena::bytes_for<double>(at(s.mics) * length_for(s, kept)) +
-           Arena::bytes_for<double>(at(s.inputs) + at(s.plan->tick()));
+           Arena::bytes_for<double>(at(s.plan->tick()));
   }
   /// The filters `s`, whose inputs are the rows of the piano's loop, in their order; silent, all tables
   /// free. `s.most_block` does not count. `kept`: how many samples behind heard_after() of the block
@@ -112,7 +112,7 @@ class LoopMicrophones {
     mask_ = length_for(s, kept) - 1;
     sound_ = arena.alloc<double>(at(s.mics) * (mask_ + 1));
     inputs_ = s.inputs, tick_ = s.plan->tick();
-    line_ = arena.alloc<double>(at(inputs_) + at(tick_));
+    unheard_ = arena.alloc<double>(at(tick_));
     if (arena.failed()) return Status::out_of_memory;
     // The longest that anything stays in the filters: the response, the way behind it, and the blocks of
     // the last layer, whose input is a block old when its output begins and whose output takes another
@@ -135,8 +135,7 @@ class LoopMicrophones {
   /// a reset(). For the preparing thread: so a piano has its microphones from its first sample on.
   void settle() noexcept {
     if (!ready_) return;
-    std::fill(line_.begin(), line_.end(), 0.0);
-    while (!filters_.full()) filters_.put(line_.data());
+    while (!filters_.full()) filters_.put(nullptr, 1);  // whatever the tick still lacks: silence
     filters_.begin();
     filters_.run();
     clean_ = false;
@@ -199,7 +198,7 @@ class LoopMicrophones {
       // The sound of the first tick, which no round makes: it is silence. Then taking is a tick ahead of
       // putting in for good.
       std::array<double*, Filters::kMostMics> nowhere{};
-      nowhere.fill(line_.data() + inputs_);
+      nowhere.fill(unheard_.data());
       filters_.take(nowhere.data(), tick_);
     }
     clean_ = true;
@@ -257,18 +256,13 @@ class LoopMicrophones {
   double* place(int m, std::int64_t first) noexcept BDSM_NONBLOCKING {
     return sound_.data() + at(m) * (mask_ + 1) + (static_cast<std::size_t>(first) & mask_);
   }
-  /// The block's forces go into the filters, sample by sample. They may have been cleared, or have
+  /// The block's forces go into the filters, which take them as the piano has them, row by row: 8 us on
+  /// a grand, and 21 sample by sample (M2 Pro, 2026-12-30). The filters may have been cleared, or have
   /// rested, in the first part of this tick: then that is silence.
   void put() noexcept BDSM_NONBLOCKING {
-    double* const x = line_.data();
-    if (put_ < before_ || forces_ == nullptr) std::fill_n(x, inputs_, 0.0);
-    for (; put_ < before_; ++put_) filters_.put(x);
-    for (int m = 0; m < kBlock; ++m) {
-      if (forces_ != nullptr)
-        for (int i = 0; i < inputs_; ++i) x[i] = forces_[i * kBlock + m];
-      filters_.put(x);
-    }
-    put_ += kBlock;
+    if (put_ < before_) filters_.put(nullptr, before_ - put_);
+    filters_.put(forces_, kBlock);  // nullptr: silence too
+    put_ = before_ + kBlock;
     clean_ = false;
   }
   /// At rest: the next tick's sound is silence.
@@ -277,14 +271,14 @@ class LoopMicrophones {
   }
 
   // -- For good, from init() ------------------------------------------------------------------------
-  Filters filters_;          ///< the filters
-  std::span<double> sound_;  ///< [microphone][mask_ + 1]: sample t at t & mask_ [Pa]
-  std::span<double> line_;   ///< [inputs + tick]: the forces of one sample; and a tick that nobody hears
-  std::size_t mask_ = 0;     ///< the length of a microphone's row less one
-  int inputs_ = 0;           ///< the filters' inputs
-  int tick_ = kBlock;        ///< samples of a tick
-  int rings_for_ = 0;        ///< samples after the last force in which something can still be in the filters
-  bool ready_ = false;       ///< ready()
+  Filters filters_;            ///< the filters
+  std::span<double> sound_;    ///< [microphone][mask_ + 1]: sample t at t & mask_ [Pa]
+  std::span<double> unheard_;  ///< [tick]: where the sound goes that nobody hears
+  std::size_t mask_ = 0;       ///< the length of a microphone's row less one
+  int inputs_ = 0;             ///< the filters' inputs
+  int tick_ = kBlock;          ///< samples of a tick
+  int rings_for_ = 0;          ///< samples after the last force in which the filters may hold something
+  bool ready_ = false;         ///< ready()
 
   // -- The block under way --------------------------------------------------------------------------
   const double* forces_ = nullptr;  ///< hear()'s

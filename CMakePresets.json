@@ -70,8 +70,9 @@
     {
       "name": "plugins",
       "inherits": "dev",
-      "displayName": "Plugins: BDSM Piano (VST3, AU, Standalone) with JUCE 9, and the plugin tests",
+      "displayName": "Plugins: BDSM Piano (VST3, AU, Standalone) with JUCE 9, and the plugin tests; -O3, for they are played",
       "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O3 -g -DNDEBUG",
         "BDSM_BUILD_PLUGINS": "ON",
         "BDSM_BUILD_BENCH": "OFF"
       }

@@ -239,8 +239,8 @@ TEST_CASE("window: the piano's own case", "[grand][window]") {
   Corners other(round.rbegin(), round.rend());
   std::rotate(other.begin(), other.begin() + 2, other.end());
   // Askew at the front, as the boards of real pianos are, and with a step there.
-  Corners askew = round, stepped = round;
-  askew[0].x = stepped[0].x = 0.1;
+  const Corners askew{{0.1, 0.0}, {1.5, 0.0}, {1.5, 0.6}, {0.9, 0.8}, {0.2, 1.3}, {0.0, 1.3}};
+  Corners stepped = askew;
   stepped.emplace_back(0.03, 0.9), stepped.emplace_back(0.08, 0.9);
   for (const Corners& outline : {round, other, dense(round, 0.01), dense(other, 0.01), dense(askew, 0.01),
                                  askew, stepped, dense(stepped, 0.01)}) {

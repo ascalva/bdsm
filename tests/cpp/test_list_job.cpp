@@ -1,8 +1,9 @@
 // -- Tests / ListJob: lists of units one after the other, whoever does them and however late they come ------
 // OBJECT:    the tests of bdsm/rt/list_job.hpp: rounds of made-up work whose lists are as many and as long
-//            as a seed says, on the tests' pool, whose workers can be told to come late, stay away, stop,
-//            hesitate or hold still (test_pool.hpp's Controls), and on the pool that plays its threads in a
-//            chosen order (turns.hpp), held against the same rounds done in plain order by one thread.
+//            as a seed says, in one row or in two, on the tests' pool, whose workers can be told to come
+//            late, stay away, stop, hesitate or hold still (test_pool.hpp's Controls), and on the pool that
+//            plays its threads in a chosen order (turns.hpp), held against the same rounds done in plain
+//            order by one thread.
 // INVARIANT: the work's data are plain numbers, not atomics: a unit that ran twice, too early, or beside a
 //            step between two lists is a data race that ThreadSanitizer reports, and a wrong number
 //            everywhere.
@@ -26,6 +27,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -73,30 +75,45 @@ constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
 /// of them the round's output is there are drawn from the seed: most rounds go on behind their output, some
 /// have it only at their end, some before their first list, and some have no list at all.
 ///
+/// Three rounds of four have a second row, if the work has two: it begins behind any list of the first one,
+/// or before that, and has states of its own. It may have the output. The next round needs the last sums of
+/// both rows.
+///
 /// Four rounds at the most are allowed and not heard yet. So the inputs and outputs have eight places, which
 /// the rounds use in turns.
 struct Work {
   static constexpr int kPlaces = 8, kUnder = 4;  ///< places; rounds that may be under way
+  /// One of the two rows. Whoever runs a step or a unit of it reads and writes these, and nothing guards them
+  /// but the job.
+  struct Row {
+    std::vector<double> state, answer;  ///< per unit
+    std::vector<long> ran;              ///< per unit: the last list that it has run in
+    std::vector<int> by;                ///< per unit: the participant who has done it then
+    long lists = 0;                     ///< how many have been opened, over all rounds: the open one's number
+    int list = 0, of = 0;               ///< the open one's number in its round; how many that has
+    int output_at = 0;                  ///< behind which list the output is there; more than `of`: see step()
+    int units = 0;                      ///< of the open list
+    double push = 0.0, last = 0.0;      ///< the open list's push; the last round's last sum
+    int over = 0;                       ///< rounds in which it is over
+  };
   unsigned seed;
-  int most_lists, most_units;  ///< of a round, of a list
-  // Whoever runs a step or a unit reads and writes these, and nothing guards them but the job.
-  std::vector<double> state, answer;    ///< per unit
-  std::vector<long> ran;                ///< per unit: the last list that it has run in
-  std::vector<int> by;                  ///< per unit: the participant who has done it then
-  long lists = 0;                       ///< how many have been opened, over all rounds: the open one's number
-  int list = 0, of = 0, output_at = 0;  ///< the open one's number in its round; how many that has; see step()
-  int units = 0;                        ///< of the open list
-  double push = 0.0, carry = 0.0;       ///< the open list's push; the last round's last sum
-  int done = 0;                         ///< rounds
+  int most_lists, most_units;  ///< of a row in a round, of a list
+  int rows;                    ///< 1 or 2
+  Row row[2];
+  int begun = 0;       ///< rounds,
+  int with_two = 0;    ///< and how many of them have had two rows
+  int beside_at = -1;  ///< behind which list of the first row the second one begins; -1: it does not
   double in[kPlaces] = {}, out[kPlaces] = {};
   int fed = 0;                 ///< the rounds that feed() has made an input for: the caller's
   std::atomic<int> wrong = 0;  ///< units and steps that ran out of their order
   double small = 1.0;          ///< scales everything: near the smallest numbers a flush to zero shows
 
-  explicit Work(unsigned s, int lists_of = 5, int units_of = 12)
-      : seed(s), most_lists(lists_of), most_units(units_of) {
-    state.assign(at(most_units), 0.0), answer.assign(at(most_units), 0.0);
-    ran.assign(at(most_units), 0), by.assign(at(most_units), 0);
+  explicit Work(unsigned s, int lists_of = 5, int units_of = 12, int rows_of = 2)
+      : seed(s), most_lists(lists_of), most_units(units_of), rows(rows_of) {
+    for (Row& w : row) {
+      w.state.assign(at(most_units), 0.0), w.answer.assign(at(most_units), 0.0);
+      w.ran.assign(at(most_units), 0), w.by.assign(at(most_units), 0);
+    }
   }
   void expect(bool x) noexcept BDSM_NONBLOCKING { wrong.fetch_add(x ? 0 : 1, std::memory_order_relaxed); }
   /// A number in 0 .. n - 1 that belongs to round r and to `what` in it.
@@ -107,54 +124,77 @@ struct Work {
     z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
     return static_cast<int>((z ^ (z >> 31U)) % static_cast<std::uint64_t>(n));
   }
+  /// How many rounds are done: for the caller, while nothing is under way.
+  [[nodiscard]] int done() const { return std::min(row[0].over, row[1].over); }
 
-  /// Behind list `list` of the round under way (0: before the first): the output, if this is where it is
-  /// there; then the next list or the round's end.
-  NextList step(double sum) noexcept BDSM_NONBLOCKING {
-    const int r = done + 1;
-    const double x = in[r % kPlaces];
+  /// Behind list `list` of row `which` in the round under way (0: before the first): the output, if this is
+  /// where it is there; then the row's next list, or its end.
+  NextList step(int which, double sum) noexcept BDSM_NONBLOCKING {
+    Row& w = row[which];
+    const double x = in[begun % kPlaces];
     NextList n;
-    if (list == output_at || (list == of && output_at > of)) out[r % kPlaces] = x + 0.5 * sum;
-    n.result = list == output_at;  // output_at = of + 1: nobody says so, and the round's end says it all
-    push = 0.3 * x + 1e-2 * sum;
-    if (list == of) {
-      carry = sum, units = 0, ++done;
+    // output_at = of + 1: nobody says so, and the round's end says it all.
+    if (w.list == w.output_at || (w.list == w.of && w.output_at == w.of + 1))
+      out[begun % kPlaces] = x + 0.5 * sum;
+    n.result = w.list == w.output_at;
+    if (which == 0 && w.list == beside_at) n.beside = open(1, 0.2 * x + 1e-2 * sum);
+    if (w.list == w.of) {
+      w.last = sum, w.units = 0, ++w.over;
       return n;
     }
-    ++list, ++lists;
-    n.units = units = 1 + pick(r, 2 + list, most_units);
+    n.units = open(which, 0.3 * x + 1e-2 * sum);
     return n;
   }
-  NextList begin() noexcept BDSM_NONBLOCKING {
-    const int r = done + 1;
-    expect(units == 0);
-    of = pick(r, 0, 8) == 0 ? 0 : 1 + pick(r, 1, most_lists);
-    output_at = pick(r, 2, of + 2);
-    list = 0;
-    return step(carry);
+  /// The next list of a row begins: how many units it has.
+  int open(int which, double push) noexcept BDSM_NONBLOCKING {
+    Row& w = row[which];
+    ++w.list, ++w.lists;
+    w.push = push;
+    return w.units = 1 + pick(begun, 2 + 24 * which + w.list, most_units);
   }
-  NextList next() noexcept BDSM_NONBLOCKING {
+  NextList begin() noexcept BDSM_NONBLOCKING {
+    Row &first = row[0], &second = row[1];
+    expect(first.units == 0 && second.units == 0 && first.over == begun && second.over == begun);
+    const int r = ++begun;
+    first.of = pick(r, 0, 8) == 0 ? 0 : 1 + pick(r, 1, most_lists);
+    first.output_at = pick(r, 2, first.of + 2);
+    first.list = second.list = 0;
+    beside_at = -1, second.output_at = -1;
+    if (rows == 2 && pick(r, 50, 4) != 0) {
+      ++with_two;
+      beside_at = pick(r, 51, first.of + 1);
+      second.of = 1 + pick(r, 52, most_lists);
+      if (pick(r, 53, 2) == 0) first.output_at = -1, second.output_at = 1 + pick(r, 54, second.of + 1);
+    } else {
+      ++second.over;
+    }
+    return step(0, first.last + second.last);
+  }
+  /// Behind an open list of the row.
+  NextList next(int which) noexcept BDSM_NONBLOCKING {
+    const Row& w = row[which];
     double sum = 0.0;
-    for (int u = 0; u < units; ++u) expect(ran[at(u)] == lists), sum += answer[at(u)];
+    for (int u = 0; u < w.units; ++u) expect(w.ran[at(u)] == w.lists), sum += w.answer[at(u)];
     // The even participants have taken their units from the beginning, the odd ones from the end: they met
     // somewhere. But before that each of these may have had one at the beginning, while the first was free.
     unsigned came_early = 0;
-    int even = units - 1;
-    while (even >= 0 && by[at(even)] % 2 != 0) --even;
+    int even = w.units - 1;
+    while (even >= 0 && w.by[at(even)] % 2 != 0) --even;
     for (int u = 0; u < even; ++u) {
-      if (by[at(u)] % 2 == 0) continue;
-      expect((came_early >> by[at(u)] & 1U) == 0);
-      came_early |= 1U << by[at(u)];
+      if (w.by[at(u)] % 2 == 0) continue;
+      expect((came_early >> w.by[at(u)] & 1U) == 0);
+      came_early |= 1U << w.by[at(u)];
     }
-    return step(sum);
+    return step(which, sum);
   }
-  /// Unit u, on participant p. The pools say that every other one is on a second group of cores.
-  void unit(int u, int p) noexcept BDSM_NONBLOCKING {
-    expect(u < units && ran[at(u)] < lists);
-    ran[at(u)] = lists, by[at(u)] = p;
-    double x = state[at(u)];
-    for (int n = 0; n < 30; ++n) x = 0.97 * x + push * (0.1 + 0.01 * u);
-    state[at(u)] = x, answer[at(u)] = 0.7 * x;
+  /// Unit u of the row, on participant p. The pools say that every other one is on a second group of cores.
+  void unit(int which, int u, int p) noexcept BDSM_NONBLOCKING {
+    Row& w = row[which];
+    expect(u < w.units && w.ran[at(u)] < w.lists);
+    w.ran[at(u)] = w.lists, w.by[at(u)] = p;
+    double x = w.state[at(u)];
+    for (int n = 0; n < 30; ++n) x = 0.97 * x + w.push * (0.1 + 0.01 * u);
+    w.state[at(u)] = x, w.answer[at(u)] = 0.7 * x;
   }
 
   /// The input of the next round, from something new and the output of round `heard`, which must be there.
@@ -162,26 +202,37 @@ struct Work {
     ++fed;
     in[fed % kPlaces] = small * x - 0.01 * out[heard % kPlaces];
   }
-  /// The next n rounds, by one thread in plain order.
+  /// The next n rounds, by one thread in plain order: the second row as soon as it begins.
   void alone(int n) {
     for (int i = 0; i < n; ++i)
-      for (NextList l = begin(); l.units > 0; l = next())
-        for (int u = 0; u < l.units; ++u) unit(u, 0);
+      for (NextList l = begin();; l = next(0)) {
+        for (int units = l.beside; units > 0; units = next(1).units)
+          for (int u = 0; u < units; ++u) unit(1, u, 0);
+        for (int u = 0; u < l.units; ++u) unit(0, u, 0);
+        if (l.units == 0) break;
+      }
   }
   /// As a job's spec.
   ListSpec spec(int participants) {
     ListSpec s;
     s.ctx = this;
     s.begin = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->begin(); };
-    s.next = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->next(); };
-    s.unit = [](void* w, int u, int p) noexcept BDSM_NONBLOCKING { static_cast<Work*>(w)->unit(u, p); };
+    s.next = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->next(0); };
+    s.unit = [](void* w, int u, int p) noexcept BDSM_NONBLOCKING { static_cast<Work*>(w)->unit(0, u, p); };
+    s.next_beside = [](void* w, int) noexcept BDSM_NONBLOCKING { return static_cast<Work*>(w)->next(1); };
+    s.unit_beside = [](void* w, int u, int p) noexcept BDSM_NONBLOCKING {
+      static_cast<Work*>(w)->unit(1, u, p);
+    };
     s.max_participants = participants;
     return s;
   }
   /// All rounds that have been fed are done, and everything is as o has it.
   [[nodiscard]] bool same(const Work& o) const {
-    return done == fed && o.done == done && state == o.state && ran == o.ran && carry == o.carry &&
-           out[done % kPlaces] == o.out[done % kPlaces];
+    bool all = done() == fed && o.done() == fed && out[fed % kPlaces] == o.out[fed % kPlaces];
+    for (const int r : {0, 1})
+      all =
+          all && row[r].state == o.row[r].state && row[r].ran == o.row[r].ran && row[r].last == o.row[r].last;
+    return all;
   }
 };
 
@@ -283,13 +334,18 @@ struct Keeper final : bdsm::rt::Executor {
 };
 
 /// Rounds of lists of given lengths, which only write down what runs when; and inside a unit the test does
-/// what it likes. A round's result is behind its first list.
+/// what it likes. A round's result is behind its first list or, if it has a second row, behind that row's
+/// first list.
 struct Lists {
-  std::vector<int> lengths;       ///< of every round's lists
-  std::string log;                ///< b: a round begins; a digit: a unit; a comma behind each list
-  std::function<void()> at_unit;  ///< called in each unit, after it is written down
-  std::size_t open = 0;           ///< the open list's place in lengths
-  std::vector<int> by;            ///< the participants of the units in their order
+  std::vector<int> lengths;  ///< of every round's lists
+  std::vector<int> aside;    ///< of those of its second row; none: it has no such row
+  std::size_t from = 0;      ///< behind so many lists of the first row the second one begins
+  /// b: a round begins; a digit: a unit; a comma behind each list. In the second row letters and semicolons.
+  std::string log;
+  std::function<void()> at_unit;         ///< called in each unit, after it is written down
+  std::size_t open = 0, open_aside = 0;  ///< the open lists' places in lengths and in aside
+  std::vector<int> by;                   ///< the participants of the units in their order
+  std::mutex writing;                    ///< of these two, if several threads are at it
 
   /// As a job's spec, for four participants.
   ListSpec spec() {
@@ -297,28 +353,57 @@ struct Lists {
     s.ctx = this;
     s.begin = [](void* c, int) noexcept BDSM_NONBLOCKING { return static_cast<Lists*>(c)->begin(); };
     s.next = [](void* c, int) noexcept BDSM_NONBLOCKING { return static_cast<Lists*>(c)->next(); };
-    s.unit = [](void* c, int u, int p) noexcept BDSM_NONBLOCKING { static_cast<Lists*>(c)->unit(u, p); };
+    s.unit = [](void* c, int u, int p) noexcept BDSM_NONBLOCKING { static_cast<Lists*>(c)->unit('0', u, p); };
+    s.next_beside = [](void* c, int) noexcept BDSM_NONBLOCKING {
+      return static_cast<Lists*>(c)->next_beside();
+    };
+    s.unit_beside = [](void* c, int u, int p) noexcept BDSM_NONBLOCKING {
+      static_cast<Lists*>(c)->unit('A', u, p);
+    };
     s.max_participants = 4;
     return s;
+  }
+  /// What is written down so far.
+  std::string so_far() {
+    const std::lock_guard<std::mutex> alone(writing);
+    return log;
   }
 
  private:
   BDSM_POOLS_ESCAPE_BEGIN  // plays the caller and other workers, and may allocate: no audio thread is here
-      NextList begin() noexcept BDSM_NONBLOCKING {
+      void write(char c) noexcept BDSM_NONBLOCKING {
     [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
-    log += 'b', open = 0;
-    return {lengths[0], false};
+    const std::lock_guard<std::mutex> alone(writing);
+    log += c;
+  }
+  NextList begin() noexcept BDSM_NONBLOCKING {
+    write('b');
+    open = open_aside = 0;
+    return step();
   }
   NextList next() noexcept BDSM_NONBLOCKING {
-    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
-    log += ',';
+    write(',');
     ++open;
-    return {open < lengths.size() ? lengths[open] : 0, open == 1};
+    return step();
   }
-  void unit(int u, int participant) noexcept BDSM_NONBLOCKING {
+  /// The first row's next list, and with it the second row, if this is where it begins.
+  NextList step() const noexcept BDSM_NONBLOCKING {
+    return {.units = open < lengths.size() ? lengths[open] : 0,
+            .result = open == 1 && aside.empty(),
+            .beside = open == from && !aside.empty() ? aside[0] : 0};
+  }
+  NextList next_beside() noexcept BDSM_NONBLOCKING {
+    write(';');
+    ++open_aside;
+    return {.units = open_aside < aside.size() ? aside[open_aside] : 0, .result = open_aside == 1};
+  }
+  void unit(char first, int u, int participant) noexcept BDSM_NONBLOCKING {
     [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
-    log += static_cast<char>('0' + u % 10);
-    by.push_back(participant);
+    {
+      const std::lock_guard<std::mutex> alone(writing);
+      log += static_cast<char>(first + u % 10);
+      by.push_back(participant);
+    }
     if (at_unit) at_unit();
   }
   BDSM_POOLS_ESCAPE_END
@@ -332,7 +417,8 @@ struct Lists {
 
 // Claim: for 1 to max_spin_p() participants (never more than cores, for they spin) every unit and every step
 // of every round runs once and in its order, and the numbers are those of one thread. Method: rounds of 0 to
-// 5 lists of 1 to 12 units on the tests' pool with every disturbance on.
+// 5 lists of 1 to 12 units, most of them with a second row of 1 to 5 lists, on the tests' pool with every
+// disturbance on.
 TEST_CASE("list job: the numbers of one thread, with workers that come and go", "[list_job][tsan]") {
   for (int p = 1; p <= bdsmtest::pool::max_spin_p(); ++p) {
     for (const unsigned seed : {1U, 2U}) {
@@ -382,19 +468,22 @@ struct Seen {
 
 /// `buffers` buffers of a round each, in every order with at most `most_taken` turns taken: at each the
 /// caller allows the round and works until its result is there, and at the end it waits for the rest. Every
-/// order must leave the numbers of one thread. Seed `seed`, at most `lists` lists of `units` units.
-Seen every_order(int participants, unsigned seed, int lists, int units, int buffers, int most_taken) {
-  Work twin(seed, lists, units);
+/// order must leave the numbers of one thread. Seed `seed`, at most `lists` lists of `units` units in each of
+/// `rows` rows.
+Seen every_order(int participants, unsigned seed, int rows, int lists, int units, int buffers,
+                 int most_taken) {
+  Work twin(seed, lists, units, rows);
   std::vector<double> want;
   for (int b = 1; b <= buffers; ++b) {
     twin.feed(0.1 * b, b - 1), twin.alone(1);
     want.push_back(twin.out[b % Work::kPlaces]);
   }
+  REQUIRE((rows == 1 ? twin.with_two == 0 : twin.with_two > 0));
   EveryOrder order(most_taken);
   TurnPool pool(participants, order);
   std::uint64_t wrong = 0;
   do {
-    Work work(seed, lists, units);
+    Work work(seed, lists, units, rows);
     ListJob job;
     REQUIRE((job.init(work.spec(participants)) == Status::ok && job.bind<TurnWait>(pool) == Status::ok));
     REQUIRE(pool.begin_block(1, participants) == Status::ok);
@@ -413,24 +502,28 @@ Seen every_order(int participants, unsigned seed, int lists, int units, int buff
   Seen seen{order.orders(), 0};
   for (int p = 1; p < participants; ++p) seen.units += pool.units(p);
   std::printf(
-      "[list job] every order: P = %d, seed %u, lists <= %d, units <= %d, %d buffers, at most %d taken: %llu "
-      "orders, %llu units on workers\n",
-      participants, seed, lists, units, buffers, most_taken, static_cast<unsigned long long>(seen.orders),
-      static_cast<unsigned long long>(seen.units));
+      "[list job] every order: P = %d, seed %u, rows %d, lists <= %d, units <= %d, %d buffers, at most %d "
+      "taken: %llu orders, %llu units on workers\n",
+      participants, seed, rows, lists, units, buffers, most_taken,
+      static_cast<unsigned long long>(seen.orders), static_cast<unsigned long long>(seen.units));
   return seen;
 }
 
 // Claim: small jobs give the numbers of one thread in every order in which the turn is taken a few times,
 // whatever the moments, and whoever stays away: no round is lost, and none played twice, when one thread ends
-// a round while the caller allows the next, or comes back to the token when the others have played on.
+// a round while the caller allows the next, or comes back to the token when the others have played on; nor
+// when two threads end the two rows of a round, whichever is first, or one of them opens the second row while
+// the other ends the first.
 TEST_CASE("list job: small jobs in every order", "[list_job][turns]") {
   const int less = kTsan ? 1 : 0;
   std::uint64_t units = 0;
   for (const unsigned seed : {1U, 2U, 3U}) {
-    units += every_order(2, seed, 2, 1, 3, 5 - 2 * less).units;
-    units += every_order(3, seed, 2, 2, 2, 3 - less).units;
+    units += every_order(2, seed, 1, 2, 1, 3, 5 - 2 * less).units;
+    units += every_order(3, seed, 1, 2, 2, 2, 3 - less).units;
+    units += every_order(2, seed, 2, 2, 1, 2, 4 - less).units;
+    units += every_order(3, seed, 2, 2, 1, 2, 3 - less).units;
   }
-  units += every_order(2, 1, 1, 1, 3, 7 - 2 * less).units;
+  units += every_order(2, 1, 1, 1, 1, 3, 7 - 2 * less).units;
   CHECK(units > 0);
 }
 
@@ -839,6 +932,83 @@ TEST_CASE("list job: two groups of cores work from the two ends", "[list_job]") 
   CHECK((w.log == "b054123," && w.by == std::vector<int>{0, 1, 1, 2, 2, 2}));
 }
 
+// Claim: the caller and every third participant look into the second row first, the others into the first;
+// who has nothing left in its own helps in the other. The round is over when both rows are, whichever ends
+// last and wherever the second one begins, and either of them can have the result. Method: an executor
+// without threads.
+TEST_CASE("list job: who looks into which row", "[list_job]") {
+  Keeper keeper;
+  Lists w;
+  w.lengths = {2, 1}, w.aside = {2, 1};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<HasPatience>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, two rows", [](std::FILE*) {});
+  const auto round = [&](std::size_t from, int worker) {
+    w.log.clear(), w.from = from;
+    REQUIRE(job.allow(1, 4) == Status::ok);
+    worker == 0 ? job.finish() : keeper.participant(worker);
+    CHECK(job.done());
+    return w.log;
+  };
+  // 1. Everybody alone, the second row from the round's beginning on.
+  CHECK((round(0, 0) == "bAB;A;01,0," && round(0, 3) == "bAB;A;01,0,"));
+  CHECK((round(0, 1) == "b01,0,AB;A;" && round(0, 2) == "b01,0,AB;A;"));
+  // 2. It begins behind the first list, or behind the last one, when the first row is over.
+  CHECK((round(1, 0) == "b01,AB;A;0," && round(1, 1) == "b01,0,AB;A;"));
+  CHECK((round(2, 0) == "b01,0,AB;A;" && round(2, 1) == "b01,0,AB;A;"));
+  w.lengths = {0};  // there is no other
+  CHECK((round(0, 0) == "bAB;A;" && round(0, 1) == "bAB;A;"));
+  // 3. The caller leaves when the second row has the result; others do the rest.
+  w.lengths = {2, 1}, w.from = 0;
+  w.log.clear();
+  REQUIRE((job.allow(1, 4) == Status::ok && job.work_until(job.allowed()) == Status::ok));
+  CHECK((w.log == "bAB;" && job.has_result(job.allowed()) && !job.done()));
+  keeper.participant(1);
+  CHECK((w.log == "bAB;01,0,A;" && job.done()));
+  // 4. A job without functions for it has no second row, whatever a step says; and there is no half of one.
+  ListSpec s = w.spec();
+  s.next_beside = nullptr;
+  CHECK(job.init(s) == Status::invalid_argument);
+  s.unit_beside = nullptr;
+  REQUIRE((job.init(s) == Status::ok && job.bind<HasPatience>(keeper) == Status::ok));
+  CHECK(round(0, 0) == "b01,0,");
+  s.unit_beside = w.spec().unit_beside;
+  CHECK(job.init(s) == Status::invalid_argument);
+}
+
+// Claim: whoever helps in the other row goes back as soon as its own has work again, and reports before it
+// goes, although there is more to do where it is. Method: the caller on this thread and worker 3 on another,
+// both at home in the second row. The caller has that row's only unit, so the worker goes to the first row.
+// It is held in its first unit there until the caller has opened the second row's next list, of two units,
+// and is in the first of these. The worker's next unit has to be the other one.
+TEST_CASE("list job: whoever helps in the other row goes back", "[list_job][tsan]") {
+  Keeper keeper;
+  Lists w;
+  w.lengths = {4}, w.aside = {1, 2};
+  ListJob job;
+  REQUIRE((job.init(w.spec()) == Status::ok && job.bind<bdsm::rt::SpinWait>(keeper) == Status::ok));
+  bdsmtest::Watchdog dog("list job, back to its own row", [](std::FILE*) {});
+  std::thread worker;
+  const auto until = [&](const std::string& log) {
+    while (!w.so_far().starts_with(log)) std::this_thread::yield();
+  };
+  w.at_unit = [&] {
+    const std::string log = w.so_far();
+    if (log == "bA") {
+      worker = std::thread([&] { keeper.participant(3); });
+      until("bA0");
+    } else if (log == "bA0") {
+      until("bA0;A");
+    } else if (log == "bA0;A") {
+      while (w.so_far() == "bA0;A") std::this_thread::yield();  // the worker's next unit, whichever it is
+    }
+  };
+  REQUIRE(job.allow(1, 4) == Status::ok);
+  job.finish();
+  worker.join();
+  CHECK((job.done() && w.log.starts_with("bA0;AB") && w.log.size() == std::string("bA;AB;0123,").size()));
+}
+
 // Claim: an executor may return from run() only when its workers have left: they find the round begun, do it,
 // and go.
 TEST_CASE("list job: a pool that comes back when its workers have left", "[list_job]") {
@@ -979,22 +1149,22 @@ TEST_CASE("list job: what it refuses", "[list_job]") {
   REQUIRE(j.bind<bdsm::rt::SpinWait>(keeper) == Status::ok);
   CHECK((j.allow(0, 1) == Status::invalid_argument && j.allow(-1, 1) == Status::invalid_argument));
   CHECK((j.allow(1, 0) == Status::invalid_argument && j.allow(1, 5) == Status::invalid_argument));
-  CHECK((j.allowed() == 0 && keeper.jobs == 0 && work.done == 0));
+  CHECK((j.allowed() == 0 && keeper.jobs == 0 && work.done() == 0));
   // A job function that is handed another kind of job, or none, does nothing.
   work.feed(1.0, 0);
   REQUIRE(j.allow(1, 2) == Status::ok);
   keeper.job.fn(bdsm::rt::JobCall{&j, nullptr, 1, 0, 1, 2, bdsm::rt::JobKind::step});
   keeper.job.fn(bdsm::rt::JobCall{nullptr, nullptr, 1, 0, 1, 2, bdsm::rt::JobKind::ahead});
   j.finish();
-  CHECK((j.done() && work.wrong == 0 && work.done == 1));
+  CHECK((j.done() && work.wrong == 0 && work.done() == 1));
   // From the beginning again, with an earlier job's rounds under way: they are finished first.
   work.feed(1.0, 1);
   REQUIRE(j.allow(1, 2) == Status::ok);
   Work fresh(12);
   REQUIRE(j.init(fresh.spec(2)) == Status::ok);
-  CHECK((work.done == 2 && j.allowed() == 0 && j.done() && !j.has_result(1)));
+  CHECK((work.done() == 2 && j.allowed() == 0 && j.done() && !j.has_result(1)));
   fresh.feed(1.0, 0);
   REQUIRE((j.allow(1, 2) == Status::ok && j.work_until(1) == Status::ok));
   j.finish();
-  CHECK((fresh.wrong == 0 && fresh.done == 1));
+  CHECK((fresh.wrong == 0 && fresh.done() == 1));
 }

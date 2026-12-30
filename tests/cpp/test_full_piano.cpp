@@ -255,32 +255,59 @@ struct Played {
   Listener ears;
   FullPiano<typename On::Board, Listener> piano;
   std::mt19937_64 rng{7};
-  bool shuffled = false;  ///< the units of each list in any order
+  bool shuffled = false;  ///< the units of each list in any order, and the two rows of lists mixed
   int late = 0;           ///< steps after which the result was told too early or too late
 
   Played(const Small& small, const FullPianoPlan& plan, int blocks, int ear_steps = 0)
       : on(small), ears(blocks, ear_steps, on.board.rows().count()) {
     REQUIRE(piano.init(plan, on.board, ears) == Status::ok);
   }
-  /// The next block of the score. How many units each of its lists had.
+  /// One of the two rows of lists in a block.
+  struct Row {
+    std::vector<int> units;  ///< what is left of the open list, the next one last; none: the row is over
+    std::vector<int> lists;  ///< how many units each of its lists had
+  };
+  /// Opens a list of n units in the row; 0: it is over.
+  void open(Row& row, int n) {
+    if (n > 0) row.lists.push_back(n);
+    row.units.resize(at(n));
+    std::iota(row.units.rbegin(), row.units.rend(), 0);
+    if (shuffled) std::shuffle(row.units.begin(), row.units.end(), rng);
+  }
+  /// The next block of the score: all of the first row and then the second, or both mixed. How many units
+  /// each of its lists had, the first row's and then the second's.
   std::vector<int> block(const Score& score) {
     const std::vector<bdsm::TimedMidi> now = score.in(piano.time(), kB);
     const std::int64_t before = ears.blocks();
-    std::vector<int> lists;
-    NextList list = piano.begin(now.data(), static_cast<int>(now.size()));
-    for (;;) {
+    Row first, second;
+    // Behind a list of the first row, which knows nothing of the sound, but when the second one begins: once.
+    const auto go_on = [&](const NextList& list) {
+      late += list.result || (list.beside > 0 && !second.lists.empty());
+      if (list.beside > 0) open(second, list.beside);
+      open(first, list.units);
+    };
+    go_on(piano.begin(now.data(), static_cast<int>(now.size())));
+    while (!first.units.empty() || !second.units.empty()) {
+      const bool aside = first.units.empty() || (shuffled && !second.units.empty() && rng() % 2 == 0);
+      Row& row = aside ? second : first;
+      const int u = row.units.back();
+      row.units.pop_back();
+      aside ? piano.unit_beside(u) : piano.unit(u);
+      if (!row.units.empty()) continue;
+      if (!aside) {
+        go_on(piano.next());
+        continue;
+      }
       // The block can be heard when the ears have had their last step and the case has made its samples.
+      const NextList list = piano.next_beside();
       const bool can_be_heard =
           ears.blocks() == before + 1 && ears.all_done() && piano.knocks().time() == piano.time();
       late += list.result != can_be_heard;
-      if (list.units == 0) return lists;
-      lists.push_back(list.units);
-      std::vector<int> units(at(list.units));
-      std::iota(units.begin(), units.end(), 0);
-      if (shuffled) std::shuffle(units.begin(), units.end(), rng);
-      for (const int u : units) piano.unit(u);
-      list = piano.next();
+      open(second, list.units);
     }
+    late += second.lists.empty();
+    first.lists.insert(first.lists.end(), second.lists.begin(), second.lists.end());
+    return first.lists;
   }
 };
 
@@ -416,9 +443,10 @@ TEST_CASE("full piano: who is asked, and how", "[full_piano]") {
 // board with rows along the strings up to LoopRounds::few_along. (3) After reset() a piano does what a new
 // one does, although a pedal was down. (4) It keeps none of the board's arrays longer than the contract
 // allows. Method: how many units each list of a block has; on a board that spoils what is out of date.
+// Nobody listens here, so the second row has two lists: the case, and the strings.
 TEST_CASE("full piano: what it says in time", "[full_piano]") {
   using Board = LoopBoard;
-  constexpr std::size_t kAfter = std::size(Board::kFar), kCalm = std::size(Board::kClosing) + kAfter;
+  constexpr std::size_t kAfter = std::size(Board::kFar) + 2, kCalm = std::size(Board::kClosing) + kAfter;
   constexpr std::size_t kAsked = std::size(Board::kClosing) + 1 + std::size(Board::kFinish) + kAfter;
   static_assert(std::size(Board::kBegin) + std::size(Board::kPeek) == std::size(Board::kClosing));
   static_assert(kCalm + 1 <
@@ -499,9 +527,10 @@ TEST_CASE("full piano: what it says in time", "[full_piano]") {
 // The units
 // ===========================================================================================================
 
-// Claim: the forces have the same bits whoever does the units of a list, in whatever order, and however
-// many lists the ears work in, by all rules of who is asked. Method: the piece in order, shuffled, and on
-// threads that come and go (rt/list_job.hpp).
+// Claim: the forces have the same bits whoever does the units of a list, in whatever order, however the two
+// rows of lists come between each other, and however many lists the ears work in, by all rules of who is
+// asked. Method: the piece in order, the first row of every block before the second; shuffled; and on threads
+// that come and go (rt/list_job.hpp).
 template <class On>
 void whoever_does_the_units(const Small& small, const FullPianoPlan& plan, const Score& score) {
   const int blocks = bdsmtest::pool::kTsan ? 220 : kBlocks;
@@ -531,6 +560,12 @@ void whoever_does_the_units(const Small& small, const FullPianoPlan& plan, const
   };
   spec.next = [](void* c, int) noexcept BDSM_NONBLOCKING { return static_cast<Rounds*>(c)->p.piano.next(); };
   spec.unit = [](void* c, int u, int) noexcept BDSM_NONBLOCKING { static_cast<Rounds*>(c)->p.piano.unit(u); };
+  spec.next_beside = [](void* c, int) noexcept BDSM_NONBLOCKING {
+    return static_cast<Rounds*>(c)->p.piano.next_beside();
+  };
+  spec.unit_beside = [](void* c, int u, int) noexcept BDSM_NONBLOCKING {
+    static_cast<Rounds*>(c)->p.piano.unit_beside(u);
+  };
   spec.max_participants = std::min(4, bdsmtest::pool::max_spin_p());
   using Wait = bdsmtest::pool::HookedParkWait;
   bdsmtest::pool::TestPool<Wait> pool(
@@ -920,13 +955,13 @@ TEST_CASE("full piano: it falls asleep, and wakes up as new", "[full_piano]") {
   // Asleep nobody has anything to do but the case and the ears.
   tired.piano.reset();
   for (int k = 0; k < 8; ++k) {
-    int units = 0, lists = 0;
-    for (NextList list = tired.piano.begin(nullptr, 0); list.units > 0; list = tired.piano.next(), ++lists)
-      for (int u = 0; u < list.units; ++u) tired.piano.unit(u), ++units;
+    const std::vector<int> lists = tired.block(Score({}));
     int theirs = 0;
     for (int n = 0; n < tired.ears.steps(); ++n) theirs += tired.ears.units(n);
     // In the first block the board, which was cleared, says that nothing moves.
-    if (k > 0) CHECK((units == theirs + 1 && lists == std::max(tired.ears.steps(), 1)));
+    if (k > 0)
+      CHECK((std::accumulate(lists.begin(), lists.end(), 0) == theirs + 1 &&
+             std::ssize(lists) == std::max(tired.ears.steps(), 1)));
   }
 
   // A board that rings on keeps the piano awake when all strings are silent.
@@ -1154,6 +1189,7 @@ TEST_CASE("full piano: refusals, memory, and nothing allocates", "[full_piano][r
   // 1. Before init() there is nothing to play.
   CHECK_FALSE(piano.ready());
   CHECK((piano.begin(nullptr, 0).units == 0 && piano.next().units == 0 && piano.begin(nullptr, 0).result));
+  CHECK((piano.begin(nullptr, 0).beside == 0 && piano.next_beside().units == 0));
   piano.clear(), piano.reset();
   CHECK(piano.energy() == 0.0);
   CHECK(ears.clears() == 0);
