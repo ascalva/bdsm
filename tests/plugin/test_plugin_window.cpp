@@ -52,9 +52,11 @@
 
 namespace {
 
+using bdsm::engine::kConcertGrand;
 using bdsm::engine::kSteinwayB;
 using bdsm::engine::MicRig;
 using bdsm::engine::MicSpot;
+using bdsm::engine::PianoPlan;
 using bdsm::engine::place_at;
 using bdsm::output::length;
 using bdsm::output::MicKind;
@@ -69,6 +71,7 @@ using bdsm::plugin::piano::DrawnPoint;
 using bdsm::plugin::piano::DrawnString;
 using bdsm::plugin::piano::Ink;
 using bdsm::plugin::piano::kGrand211Drawing;
+using bdsm::plugin::piano::kGrand274Drawing;
 using bdsm::plugin::piano::kSides;
 using bdsm::plugin::piano::Look;
 using bdsm::plugin::piano::meters_of;
@@ -77,6 +80,7 @@ using bdsm::plugin::piano::MicStrip;
 using bdsm::plugin::piano::MicView;
 using bdsm::plugin::piano::mm_text;
 using bdsm::plugin::piano::OutputTable;
+using bdsm::plugin::piano::PianoDrawing;
 using bdsm::plugin::piano::PianoEditor;
 using bdsm::plugin::piano::PianoLines;
 using bdsm::plugin::piano::Side;
@@ -142,54 +146,73 @@ Corners meters(std::span<const DrawnPoint> points) {
   return moved(points, [](juce::Point<double> p) { return p; });
 }
 
+/// One of the two pianos, as a window knows it.
+struct Known {
+  const PianoDrawing& drawing;  ///< its lines
+  PianoPlan plan;               ///< what the listed places know of it
+  int strings = 0;              ///< how many it has
+};
+/// Both, the first one first.
+const std::array<Known, 2>& both() {
+  static const std::array<Known, 2> kBoth{
+      {{kGrand211Drawing, kSteinwayB, 236}, {kGrand274Drawing, kConcertGrand, 243}}};
+  return kBoth;
+}
+
 // ===========================================================================================================
 // The views
 // ===========================================================================================================
 
-// Claim: all three views have one scale, near and far; a place has one x in the two on the left and one
-// height in the two at the top; a point of a view is the place that is drawn there; and the quarter that no
-// view needs belongs to none.
-TEST_CASE("window: a place there and back", "[grand][window]") {
+/// The three views of one piano, `far` octaves from the scale at which it fills them.
+void check_axes(const PianoLines& piano, float far) {
+  CAPTURE(far, piano.along().getLength());
   const juce::Rectangle<float> all(10.0F, 20.0F, 780.0F, 676.0F);
-  for (const float far : {0.0F, 0.5F, 1.0F, Axes::kFarthest}) {
-    CAPTURE(far);
-    const Axes axes(all, far);
-    const float meter = axes.scale();
-    CHECK(std::abs(meter - Axes(all, 0.0F).scale() * std::exp2(-far)) < 1e-3F);
-    CHECK(meter > 40.0F);
-    const Vec3 place{0.37, 1.21, 0.63};
-    const auto step = [&](Side side, Vec3 way) {
-      return axes.to_screen(side, place + way) - axes.to_screen(side, place);
-    };
-    const auto is = [](Point a, float x, float y) { return a.getDistanceFrom({x, y}) < 0.01F; };
-    CHECK(is(step(Side::audience, {1.0, 0.0, 0.0}), meter, 0.0F));
-    CHECK(is(step(Side::audience, {0.0, 1.0, 0.0}), 0.0F, 0.0F));
-    CHECK(is(step(Side::audience, {0.0, 0.0, 1.0}), 0.0F, -meter));
-    CHECK(is(step(Side::above, {1.0, 0.0, 0.0}), meter, 0.0F));
-    CHECK(is(step(Side::above, {0.0, 1.0, 0.0}), 0.0F, meter));
-    CHECK(is(step(Side::section, {0.0, 1.0, 0.0}), meter, 0.0F));
-    CHECK(is(step(Side::section, {0.0, 0.0, 1.0}), 0.0F, -meter));
-    CHECK(axes.to_screen(Side::audience, place).x == axes.to_screen(Side::above, place).x);
-    CHECK(axes.to_screen(Side::audience, place).y == axes.to_screen(Side::section, place).y);
+  const Axes axes(all, far, piano.along(), piano.across());
+  const float meter = axes.scale();
+  CHECK(std::abs(meter - Axes(all, 0.0F, piano.along(), piano.across()).scale() * std::exp2(-far)) < 1e-3F);
+  CHECK(meter > 35.0F);
+  const Vec3 place{0.37, 1.21, 0.63};
+  const auto step = [&](Side side, Vec3 way) {
+    return axes.to_screen(side, place + way) - axes.to_screen(side, place);
+  };
+  const auto is = [](Point a, float x, float y) { return a.getDistanceFrom({x, y}) < 0.01F; };
+  CHECK(is(step(Side::audience, {1.0, 0.0, 0.0}), meter, 0.0F));
+  CHECK(is(step(Side::audience, {0.0, 1.0, 0.0}), 0.0F, 0.0F));
+  CHECK(is(step(Side::audience, {0.0, 0.0, 1.0}), 0.0F, -meter));
+  CHECK(is(step(Side::above, {1.0, 0.0, 0.0}), meter, 0.0F));
+  CHECK(is(step(Side::above, {0.0, 1.0, 0.0}), 0.0F, meter));
+  CHECK(is(step(Side::section, {0.0, 1.0, 0.0}), meter, 0.0F));
+  CHECK(is(step(Side::section, {0.0, 0.0, 1.0}), 0.0F, -meter));
+  CHECK(axes.to_screen(Side::audience, place).x == axes.to_screen(Side::above, place).x);
+  CHECK(axes.to_screen(Side::audience, place).y == axes.to_screen(Side::section, place).y);
 
-    // The piano is in every view, whatever the scale.
-    for (const Side side : kSides) {
-      const juce::Rectangle<float> area = axes.area(side);
-      CHECK(all.contains(area));
-      for (const Vec3 corner : {Vec3{-0.60, -0.10, -0.78}, Vec3{1.60, 1.42, 1.10}})
-        CHECK(area.contains(axes.to_screen(side, corner)));
-      CHECK(axes.side_at(area.getCentre()) == side);
-      const Vec3 back = axes.from_screen(side, axes.to_screen(side, place), place);
-      CHECK(apart(back, place) < 1e-5);
-      // What the view doesn't show stays to the bit.
-      CHECK((side == Side::above      ? back.z == place.z
-             : side == Side::audience ? back.y == place.y
-                                      : back.x == place.x));
-    }
-    CHECK(axes.free().getWidth() > 300.0F);
-    CHECK_FALSE(axes.side_at(axes.free().getCentre()).has_value());
-    CHECK_FALSE(axes.side_at({0.0F, 0.0F}).has_value());
+  // The piano is in every view, whatever the scale.
+  for (const Side side : kSides) {
+    const juce::Rectangle<float> area = axes.area(side);
+    CHECK(all.contains(area));
+    for (const Vec3 corner : {Vec3{piano.along().getStart(), piano.across().getStart(), PianoLines::kFloor},
+                              Vec3{piano.along().getEnd(), piano.across().getEnd(), 1.10}})
+      CHECK(area.contains(axes.to_screen(side, corner)));
+    CHECK(axes.side_at(area.getCentre()) == side);
+    const Vec3 back = axes.from_screen(side, axes.to_screen(side, place), place);
+    CHECK(apart(back, place) < 1e-5);
+    // What the view doesn't show stays to the bit.
+    CHECK((side == Side::above      ? back.z == place.z
+           : side == Side::audience ? back.y == place.y
+                                    : back.x == place.x));
   }
+  CHECK(axes.free().getWidth() > 300.0F);
+  CHECK_FALSE(axes.side_at(axes.free().getCentre()).has_value());
+  CHECK_FALSE(axes.side_at({0.0F, 0.0F}).has_value());
+}
+
+// Claim: all three views have one scale, near and far, for either piano; a place has one x in the two on the
+// left and one height in the two at the top; a point of a view is the place that is drawn there; and the
+// quarter that no view needs belongs to none.
+TEST_CASE("window: a place there and back", "[grand][window]") {
+  for (const Known& one : both())
+    for (const float far : {0.0F, 0.5F, 1.0F, Axes::kFarthest})
+      check_axes(PianoLines(meters(one.drawing.outline), one.plan), far);
 }
 
 /// A closed line with a corner at least every `step` meters.
@@ -249,12 +272,10 @@ TEST_CASE("window: the piano's own case", "[grand][window]") {
   CHECK(p.view.piano().across() == juce::Range<double>(-0.075, kSteinwayB.wide_m + 0.075));
 }
 
-// Claim: the drawing that is built in belongs to the board that it was made from, and to an outline of the
-// same board with fewer corners, but to none that is five percent larger or lacks a part; and what it draws
-// hangs together: 88 keys from the bass to the treble, every string from its agraffe over a bridge to its
-// end.
-TEST_CASE("window: the drawing of a board", "[grand][window]") {
-  const auto& drawing = kGrand211Drawing;
+/// What a drawing says of itself, and to which outlines it belongs.
+void check_drawing(const Known& one) {
+  CAPTURE(one.strings);
+  const PianoDrawing& drawing = one.drawing;
   const Corners outline = meters(drawing.outline);
   CHECK(drawing_of(outline) == &drawing);
   Corners fewer;
@@ -262,10 +283,9 @@ TEST_CASE("window: the drawing of a board", "[grand][window]") {
   CHECK(fewer.size() < outline.size());
   CHECK(drawing_of(fewer) == &drawing);
   CHECK(drawing_of(moved(drawing.outline, [](juce::Point<double> p) { return p * 1.05; })) == nullptr);
-  CHECK(drawing_of(moved(drawing.outline, [](juce::Point<double> p) {
-          return juce::Point<double>(std::min(p.x, 1.2), p.y);
+  CHECK(drawing_of(moved(drawing.outline, [&one](juce::Point<double> p) {
+          return juce::Point<double>(std::min(p.x, 0.8 * one.plan.long_m), p.y);
         })) == nullptr);
-  CHECK(drawing_of({}) == nullptr);
 
   const auto within = [](std::span<const DrawnPoint> wood, const DrawnPoint& p) {
     const std::vector<double> y = crossings(meters(wood), 0.001 * p.x);
@@ -283,14 +303,51 @@ TEST_CASE("window: the drawing of a board", "[grand][window]") {
     CHECK((on(drawing.bass_bridge, s.bridge) || on(drawing.treble_bridge, s.bridge)));
     count += s.count;
   }
-  CHECK(count == 236);
+  CHECK(count == one.strings);
   CHECK(drawing.strings.front().agraffe.y < drawing.strings.back().agraffe.y);
 
   // The view finds it, and then knows how long the whole piano is.
   Picture p;
-  CHECK(p.view.show_board(outline, kSteinwayB));
+  CHECK(p.view.show_board(outline, one.plan));
   REQUIRE(p.view.piano().drawing() == &drawing);
   CHECK(std::abs(p.view.piano().along().getLength() - 0.001 * drawing.long_mm) < 1e-9);
+}
+
+// Claim: each of the two drawings that are built in belongs to the board that it was made from, and to an
+// outline of the same board with fewer corners, but to none that is five percent larger or lacks a part; and
+// what it draws hangs together: 88 keys from the bass to the treble, every string from its agraffe over a
+// bridge to its end.
+TEST_CASE("window: the drawing of a board", "[grand][window]") {
+  for (const Known& one : both()) check_drawing(one);
+  CHECK(drawing_of({}) == nullptr);
+}
+
+// Claim: when another piano comes the views have it whole, as near as if they had never known the first one;
+// a view that showed more of the room than it had to goes on showing as much more. Method: two microphones
+// near the piano, so that it is the piano that decides how near the views can be.
+TEST_CASE("window: another piano in the views", "[grand][window]") {
+  const auto show = [](Picture& p, const Known& one) {
+    return p.view.show_board(meters(one.drawing.outline), one.plan);
+  };
+  Picture p, fresh;
+  MicSetup near;
+  for (const int m : {2, 3}) near.stand(m).on = false;
+  p.view.show(near), fresh.view.show(near);
+  const auto& [first, second] = both();
+  REQUIRE(show(p, first));
+  p.view.fit();
+  const float first_scale = p.view.axes().scale();
+  CHECK(show(p, second));
+  const float second_scale = p.view.axes().scale();
+  CHECK((second_scale > 0.8F * first_scale && second_scale < 0.95F * first_scale));
+  REQUIRE(show(fresh, second));
+  fresh.view.fit();
+  CHECK(fresh.view.axes().scale() == second_scale);
+  p.view.zoom();
+  CHECK(p.view.axes().scale() < 0.7F * second_scale);
+  const float more = p.view.axes().scale() / second_scale;
+  CHECK(show(p, first));
+  CHECK(std::abs(p.view.axes().scale() / first_scale - more) < 1e-3F);
 }
 
 // ===========================================================================================================
@@ -957,12 +1014,14 @@ TEST_CASE("window: a mouse on the keys", "[grand][window]") {
 
 // Not a test: the window as images, "<BDSM_WINDOW_PNG>-blueprint.png" and so on, and how long its parts take
 // to draw. With BDSM_PIANO_LIVE_BOARD and BDSM_PIANO_MIC_FILES in the environment it plays the live board,
-// and its microphones are heard; with BDSM_PIANO_BOARD_FILES too it ends on the full one, in buffers that are
-// too short for that. Its workers are real-time threads, as in a host.
+// and its microphones are heard; with BDSM_PIANO_BOARD_FILES too it goes on to the full one, to the second
+// piano on it, and at last to buffers that are too short. All but that is played as a render, without
+// real-time threads; what the window says of short buffers a render never hears.
 TEST_CASE("window: as images", "[.window-image]") {
   const char* const prefix = std::getenv("BDSM_WINDOW_PNG");
   REQUIRE(prefix != nullptr);
   Window w;
+  w.grand->setNonRealtime(true);
   set_plain(param(*w.grand, "soundboard"), 1.0F);
   w.grand->prepareToPlay(kRate, kBlock);
   MicView& view = w.editor.view();
@@ -1038,20 +1097,41 @@ TEST_CASE("window: as images", "[.window-image]") {
   time("the map of the partials", w.editor.map().getBounds(), [] {});
   time("one key's bars", w.editor.bars().getBounds(), [] {});
 
-  // The full soundboard, which the timer's look prepares, and what the line says of the host's buffers.
+  // The full soundboard, which the timer's look prepares; and the second piano in both looks.
   if (std::getenv("BDSM_PIANO_BOARD_FILES") == nullptr) return;
-  play({juce::MidiMessage::controllerEvent(1, 64, 0), juce::MidiMessage::allNotesOff(1)}, 1);
-  set_plain(param(*w.grand, "soundboard"), 2.0F);
+  const auto chord_on = [&](const char* id, float value, PianoEditor::Sheet sheet) {
+    play({juce::MidiMessage::controllerEvent(1, 64, 0), juce::MidiMessage::allNotesOff(1)}, 1);
+    set_plain(param(*w.grand, id), value);
+    w.grand->watch_threads();
+    w.editor.show_sheet(sheet);
+    play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
+  };
+  chord_on("soundboard", 2.0F, PianoEditor::Sheet::arrangement);
+  save("full");
+  w.grand->set_mics(MicSetup{});
+  chord_on("piano", 1.0F, PianoEditor::Sheet::arrangement);
+  view.fit();
+  save("second");
+  time("the second piano's three views, all anew", view.getBounds(), [&] { view.fit(); });
+  w.grand->set_mics(close.at(w.grand->model()));
+  w.grand->set_style(Style::paper);
+  w.editor.look();
+  view.fit();
+  save("second-near-paper");
+  chord_on("piano", 1.0F, PianoEditor::Sheet::strings);
+  save("second-strings-paper");
+
+  // What the line says of a host's short buffers. The first look forgets the long ones before them.
+  w.grand->set_style(Style::blueprint);
+  w.grand->setNonRealtime(false);
+  w.grand->prepareToPlay(kRate, kBlock);
   w.grand->watch_threads();
   w.editor.show_sheet(PianoEditor::Sheet::arrangement);
-  play({down(33, 90), down(45, 80), down(52, 76), down(57, 80), down(61, 88), down(64, 84)}, half_a_second);
-  save("full");
-  w.grand->watch_threads();  // what it has to say of the buffers so far
   buffer.setSize(2, 16);
   play({down(69, 96)}, half_a_second);
   w.grand->watch_threads();
   play({}, 1);
-  save("full-short-buffers");
+  save("second-short-buffers");
 }
 
 }  // namespace

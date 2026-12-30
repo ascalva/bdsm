@@ -1,7 +1,8 @@
 // -- Tests / GrandPiano on the live soundboard: against the live piano alone --------------------------------
 // OBJECT:    GrandPiano::use_live_board (engine/grand_piano.hpp): that a host hears the live piano's own
 //            samples through the facade, on one thread and on two groups of them; when the board changes and
-//            when the piano is kept; what it says to a table that is none; and what it asks of the memory.
+//            when the piano is kept; what it says to a table that is none; how it tells whose table one is
+//            (misfit); and what it asks of the memory.
 // INVARIANT: the piano these cases compare with is built and played here, with no part of the facade in it
 //            (grand_live_fixture.hpp); the board is made up for the strings of a few keys; every wait
 //            for a thread is bounded, and a case that runs a pool does so under the watchdog.
@@ -16,18 +17,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "bdsm/assemblies/piano_model.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/config.hpp"
 #include "bdsm/engine/grand_piano.hpp"
 #include "bdsm/engine/piano_params.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "engine_fixture.hpp"
+#include "grand_full_fixture.hpp"
 #include "grand_live_fixture.hpp"
 #include "realtime_pool_fixture.hpp"
 #include "rt_probe.hpp"
@@ -159,6 +165,31 @@ TEST_CASE("GrandPiano, live: the board changes at a prepare", "[grand_piano][liv
   grand.use_live_board({});  // the simplified one it has
   REQUIRE(grand.prepare(kFs, 512) == Status::ok);
   CHECK(g_described == 0);
+}
+
+// Claim: misfit() says which of the two pianos a live board's table is for. It has a place for each string of
+// that one and for no other string, in the order of the keys; what is no such table, it names. Method: made
+// boards with the places of either piano's 88 keys, one of them without the last key's; half a file, one with
+// nothing in it, and a table in blocks.
+TEST_CASE("GrandPiano, live: which piano a board is for", "[grand_piano][live]") {
+  constexpr auto kSmaller = bdsm::PianoModel::grand_211, kLarger = bdsm::PianoModel::grand_274;
+  std::array<int, bdsm::PianoSpec::kKeys> keys{};
+  std::iota(keys.begin(), keys.end(), bdsm::PianoSpec::kLowestNote);
+  const std::vector<std::byte> smaller = board_for(keys, 3), larger = board_for(keys, 3, kLarger);
+  CHECK(GrandPiano::misfit(smaller, kSmaller) == nullptr);
+  CHECK(GrandPiano::misfit(larger, kLarger) == nullptr);
+  const auto named = [](std::span<const std::byte> file, bdsm::PianoModel model) {
+    const char* const what = GrandPiano::misfit(file, model);
+    return std::string(what != nullptr ? what : "nothing");
+  };
+  CHECK(named(smaller, kLarger) == "string.note");
+  CHECK(named(larger, kSmaller) == "string.note");
+  const std::vector<std::byte> shorter = board_for(std::span(keys).first(keys.size() - 1), 3);
+  CHECK(named(shorter, kSmaller) == "string.note");
+  CHECK(named(board(), kSmaller) == "string.note");  // four keys
+  CHECK(named(std::span(smaller).first(smaller.size() / 2), kSmaller) == "the file");
+  CHECK(named({}, kSmaller) == "the file");
+  CHECK(named(bdsmtest::grand_full::full_board(), kSmaller) != "nothing");
 }
 
 // ===========================================================================================================

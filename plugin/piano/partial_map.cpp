@@ -68,6 +68,12 @@ PartialMap::PartialMap(const KeyMiddles& middles, const PartialTable& equal)
 /// Both layers cover all of it, so that a place means the same in each.
 void PartialMap::resized() { at_rest_.setBounds(getLocalBounds()), lit_.setBounds(getLocalBounds()); }
 
+/// In the tuning that the keys have.
+void PartialMap::string(const PartialTable& equal) {
+  equal_ = equal;
+  pitches_ = retuned(equal_, cents_);
+  at_rest_.repaint(), lit_.repaint();
+}
 /// Drawn again only if there is something new, since the window asks thirty times a second.
 void PartialMap::tune(const KeyCents& cents) {
   const auto same = [](double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); };

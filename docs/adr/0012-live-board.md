@@ -674,6 +674,13 @@ leaves the choice to you.
 *(2026-12-28, ADR-0021:)* there is a third choice while playing, **full, live**: the full board in blocks of 32
 samples, at 44.1 and 48 kHz. *Full* among the bounces, and in a scene, stays the exact step.
 
+*(2026-12-30, measured the evening before:)* the live board wants the computer almost for itself. Two builds of the plug-in
+played on it by turns on an M2 Pro, a minute each, while Ableton Live was open beside them and at rest, its engine at 58%
+of a core. In the piece `typical` 957 to 1,338 of 11,250 buffers of 256 samples came late in four runs, every eighth to
+twelfth. In `dense` it was 1 and 4 of 11,250, and with buffers of 128 samples 6 and 11 of 22,500. In an earlier night with
+Live closed none came late. The full board, on six threads instead of seven, kept up on the same evening. So where its files
+are there, the full board is the better choice for playing too, not only for the sound. Nothing is changed for the live one.
+
 **In a scene file**, one new key beside the plate's own (`assembly.board` in `scene.schema.json`):
 
 ```json

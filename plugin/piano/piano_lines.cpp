@@ -25,9 +25,10 @@ using output::Vec3;
 using Point = juce::Point<float>;
 using Place = juce::Point<double>;
 
-// What the views show when the piano fills them [m]: the lowest place of each axis, and how much from there.
-constexpr float kLowX = -0.84F, kNearX = 2.60F;
-constexpr float kLowY = -0.30F, kNearY = 2.12F;
+// What the views show when the piano fills them [m]: so much beyond the case's ends and its sides; and from
+// under the floor up to over the open lid of either piano.
+constexpr double kBeforeKeys = 0.302, kBehindTail = 0.188;
+constexpr double kBesideBass = 0.225, kBesideTreble = 0.422;
 constexpr float kLowZ = -0.88F, kNearZ = 1.98F;
 constexpr float kToAudience = 1.55F;  // of what comes with a smaller scale, so much goes to y first
 constexpr float kShareY = 0.55F;      // and then this share; z gets the rest
@@ -73,7 +74,7 @@ bool within(std::span<const Place> corners, Place p) {
 
 /// A closed path through the corners, each where `on_screen` has it.
 template <class F>
-juce::Path closed(const PianoLines::Corners& corners, F&& on_screen) {
+juce::Path closed(std::span<const Place> corners, F&& on_screen) {
   juce::Path path;
   for (std::size_t i = 0; i < corners.size(); ++i) {
     const Point at = on_screen(corners[i]);
@@ -111,15 +112,20 @@ std::vector<double> crossings(std::span<const Place> corners, double x) {
 // ===========================================================================================================
 
 /// The picture is as wide as x and y together, and as high as z and y. So y takes from both.
-Axes::Axes(juce::Rectangle<float> all, float far) noexcept : all_(all) {
-  const float nearest = std::min(all.getWidth() / (kNearX + kNearY), all.getHeight() / (kNearZ + kNearY));
+Axes::Axes(juce::Rectangle<float> all, float far, juce::Range<double> along,
+           juce::Range<double> across) noexcept
+    : all_(all) {
+  const auto near_x = static_cast<float>(along.getLength() + kBeforeKeys + kBehindTail);
+  const auto near_y = static_cast<float>(across.getLength() + kBesideBass + kBesideTreble);
+  const float nearest = std::min(all.getWidth() / (near_x + near_y), all.getHeight() / (kNearZ + near_y));
   scale_ = std::max(nearest, 1.0F) * std::exp2(-far);
   const float wide = all.getWidth() / scale_, high = all.getHeight() / scale_;
-  const float more = std::max(high - kNearZ - kNearY, 0.0F);
+  const float more = std::max(high - kNearZ - near_y, 0.0F);
   const float later = std::max(more - kToAudience, 0.0F);
-  const float y = std::min(kNearY + std::min(more, kToAudience) + kShareY * later, wide - kNearX);
+  const float y = std::min(near_y + std::min(more, kToAudience) + kShareY * later, wide - near_x);
   const float x = wide - y, z = high - y;
-  low_x_ = kLowX - kShareKeys * (x - kNearX), low_y_ = kLowY - kShareBass * later, low_z_ = kLowZ;
+  low_x_ = static_cast<float>(along.getStart() - kBeforeKeys) - kShareKeys * (x - near_x);
+  low_y_ = static_cast<float>(across.getStart() - kBesideBass) - kShareBass * later, low_z_ = kLowZ;
   across_ = all.getX() + x * scale_, down_ = all.getY() + z * scale_;
 }
 
@@ -218,6 +224,11 @@ PianoLines::PianoLines(Corners outline, const engine::PianoPlan& plan)
   case_.emplace_back(front_, treble_), case_.emplace_back(front_, bass_);
 }
 
+/// The rim's inner side without its two corners at the keys.
+std::span<const Place> PianoLines::lid() const noexcept {
+  return std::span(inside_).first(inside_.size() - 2);
+}
+
 /// A little inside of its ends, where there is something to cut.
 double PianoLines::cut_at(double x) const noexcept { return std::clamp(x, front_ + 0.04, tail_ - 0.10); }
 
@@ -252,13 +263,8 @@ void PianoLines::paint_elevation(const Pen& pen, const Axes& axes) const {
       thin);
   pen.line(at(front_ + 0.06, -0.70), at(front_ - 0.03, -0.715), thin, Pen::kMiddle);  // the pedals
 
-  Corners lid;
-  double wide = 0.0;
-  for (const Place& p : board_) {
-    lid.emplace_back(p.x, kRimHigh + kLidSin * p.y);
-    wide = std::max(wide, p.y);
-  }
-  pen.stroke(shape(lid), known_ ? edge : thin, Pen::kMiddle);
+  pen.stroke(closed(lid(), [&](Place p) { return at(p.x, kRimHigh + kLidSin * p.y); }), known_ ? edge : thin,
+             Pen::kMiddle);
   const double stick = kStick * (tail_ - kRim);
   if (const std::vector<double> there = crossings(board_, stick); !there.empty())
     pen.line(at(stick, kRimHigh), at(stick + 0.02, kRimHigh + 0.93 * kLidSin * there.back()), edge,
@@ -316,7 +322,7 @@ void PianoLines::paint_plan(const Pen& pen, const Axes& axes, double cut) const 
   }
   pen.stroke(closed(case_, on), known_ ? edge : thin, known_ ? Pen::kThick : Pen::kMiddle);
   if (known_)
-    pen.dashed(closed(board_, [&](Place p) { return at(p.x, kLidCos * p.y); }), Dashes::phantom, far);
+    pen.dashed(closed(lid(), [&](Place p) { return at(p.x, kLidCos * p.y); }), Dashes::phantom, far);
 
   // The keys: 52 white ones, and the black ones between them.
   const double low = 0.5 * (bass_ + treble_) - 26.0 * kWhite;
@@ -365,7 +371,9 @@ void PianoLines::paint_plan(const Pen& pen, const Axes& axes, double cut) const 
   if (!roomy) return;
   const auto mm = [](double m) { return juce::String(juce::roundToInt(1000.0 * m)); };
   const Point corner = at(front_, bass_), near = at(front_, treble_);
-  const float left = corner.x - 22.0F, under = near.y + 50.0F;
+  const float under = near.y + 50.0F;
+  const float left =
+      std::max(corner.x - 22.0F, axes.area(Side::above).getX() + 17.0F);  // its number in sight
   for (const Point from : {corner, near}) pen.line(from.translated(-3.0F, 0.0F), {left - 4.0F, from.y}, far);
   pen.measure({left, corner.y}, {left, near.y}, mm(treble_ - bass_), pen[Ink::soft]);
   if (drawing_ == nullptr) return;
